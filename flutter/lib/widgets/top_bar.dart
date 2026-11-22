@@ -347,7 +347,7 @@ class TopBar extends StatelessWidget {
     );
   }
 
-  /// PR 音域：单按钮下拉（88/128/256），避免三段开关挤占顶栏宽度。
+  /// PR 音域：单按钮下拉（88/128/256），图标+数字上下排，避免挤占顶栏宽度。
   Widget _buildKeyCountButton() {
     return PopupMenuButton<int>(
       color: YinheTheme.bg,
@@ -359,14 +359,23 @@ class TopBar extends StatelessWidget {
           PopupMenuItem(value: count, child: Text('$count')),
       ],
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
-        child: Text(
-          '$keyCount',
-          style: TextStyle(
-            color: YinheTheme.textSecondary,
-            fontSize: 13,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.piano, size: 16, color: YinheTheme.textSecondary),
+            Text(
+              '$keyCount',
+              maxLines: 1,
+              style: TextStyle(
+                color: YinheTheme.textSecondary,
+                fontSize: 13,
+                height: 1.0,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -511,53 +520,28 @@ class TopBar extends StatelessWidget {
           ),
       ],
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 2 : 6),
-        child: compact
-            // 竖屏顶栏第二行横向紧张：图标与量化文字上下排，
-            // 不缩小字号也能给左侧按钮组省出约 20px。
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.motion_photos_on,
-                    size: 16,
-                    color: YinheTheme.textSecondary,
-                  ),
-                  Text(
-                    switch (quantizeLabel) {
-                      '关闭' => l.quantizeOff,
-                      '自动' => l.quantizeAuto,
-                      _ => quantizeLabel,
-                    },
-                    maxLines: 1,
-                    style: TextStyle(
-                      color: YinheTheme.textLabel,
-                      fontSize: 13,
-                      height: 1.0,
-                    ),
-                  ),
-                ],
-              )
-            : Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.motion_photos_on,
-                    size: 16,
-                    color: YinheTheme.textSecondary,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    switch (quantizeLabel) {
-                      '关闭' => l.quantizeOff,
-                      '自动' => l.quantizeAuto,
-                      _ => quantizeLabel,
-                    },
-                    style: TextStyle(color: YinheTheme.textLabel, fontSize: 13),
-                  ),
-                ],
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        // 图标与量化文字上下排：竖屏省横向空间，横屏也保持同一套按钮形态。
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.grid_3x3, size: 16, color: YinheTheme.textSecondary),
+            Text(
+              switch (quantizeLabel) {
+                '关闭' => l.quantizeOff,
+                '自动' => l.quantizeAuto,
+                _ => quantizeLabel,
+              },
+              maxLines: 1,
+              style: TextStyle(
+                color: YinheTheme.textLabel,
+                fontSize: 13,
+                height: 1.0,
               ),
+            ),
+          ],
+        ),
       ),
     );
   }

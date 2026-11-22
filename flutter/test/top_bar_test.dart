@@ -145,11 +145,39 @@ void main() {
     );
 
     expect(tester.takeException(), isNull);
-    final icon = tester.getCenter(find.byIcon(Icons.motion_photos_on));
+    final icon = tester.getCenter(find.byIcon(Icons.grid_3x3));
     final label = tester.getCenter(find.text('自动'));
-    expect(icon.dy, lessThan(label.dy), reason: '竖屏量化按钮应上下排');
+    expect(icon.dy, lessThan(label.dy), reason: '量化按钮应上下排');
     final text = tester.widget<Text>(find.text('自动'));
     expect(text.style?.fontSize, 13, reason: '两行布局不能靠缩小字号换宽度');
+  });
+
+  testWidgets('横屏量化/音域按钮同样上下排，图标正确', (tester) async {
+    final status = ValueNotifier<EditStatus?>(null);
+    final timecode = ValueNotifier<String>('1.0.000');
+    final docState = ValueNotifier<int>(4);
+
+    await tester.pumpWidget(
+      _app(
+        status: status,
+        timecode: timecode,
+        docState: docState,
+        width: 900,
+        height: 42,
+        compact: false,
+        isPr: true,
+        keyCount: 128,
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    final quantizeIcon = tester.getCenter(find.byIcon(Icons.grid_3x3));
+    final quantizeLabel = tester.getCenter(find.text('自动'));
+    expect(quantizeIcon.dy, lessThan(quantizeLabel.dy), reason: '横屏量化也上下排');
+
+    final piano = tester.getCenter(find.byIcon(Icons.piano));
+    final keys = tester.getCenter(find.text('128'));
+    expect(piano.dy, lessThan(keys.dy), reason: '音域按钮图标在上、数字在下');
   });
 
   testWidgets('竖屏双行顶栏不溢出，左右两组按钮都在', (tester) async {
@@ -169,7 +197,7 @@ void main() {
     );
 
     expect(tester.takeException(), isNull, reason: '竖屏顶栏不应 RenderFlex 溢出');
-    expect(find.byIcon(Icons.motion_photos_on), findsOneWidget);
+    expect(find.byIcon(Icons.grid_3x3), findsOneWidget);
     expect(find.byIcon(Icons.repeat), findsOneWidget);
     expect(find.byIcon(Icons.undo), findsOneWidget);
     expect(find.byIcon(Icons.save_outlined), findsOneWidget);
@@ -178,7 +206,7 @@ void main() {
     expect(title.dx - bar.left, closeTo(bar.width / 2, 1), reason: '竖屏第二行标题居中');
     final menu = tester.getCenter(find.byIcon(Icons.menu));
     expect(menu.dx - bar.left, lessThan(30), reason: '菜单按钮保持在左上角');
-    final quantizeY = tester.getCenter(find.byIcon(Icons.motion_photos_on)).dy;
+    final quantizeY = tester.getCenter(find.byIcon(Icons.grid_3x3)).dy;
     expect(menu.dy, lessThan(quantizeY), reason: '主运输在第一行，量化在第二行');
     final undoX = tester.getCenter(find.byIcon(Icons.undo)).dx;
     final redoX = tester.getCenter(find.byIcon(Icons.redo)).dx;
