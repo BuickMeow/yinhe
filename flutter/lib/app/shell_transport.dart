@@ -149,6 +149,8 @@ mixin _ShellTransport on _ShellBase {
       // 面板展开才需要自动化/力度数据（收起时上面两处刷新会跳过）。
       _loadAutomation();
       _loadVelocity();
+      // 空闲时 ticker 已停：必须唤醒才会递减预热帧，否则 AM 纹理永远不显示。
+      _wake();
     }
   }
 
@@ -189,6 +191,8 @@ mixin _ShellTransport on _ShellBase {
     });
     // 高度大跳变：等 surface 跟上再画纹理，避免旧尺寸层闪现。
     _amTextureWarmup = 3;
+    // 空闲时 ticker 已停：唤醒后才能递减预热帧。
+    _wake();
   }
 
   // ── 走带 ──
