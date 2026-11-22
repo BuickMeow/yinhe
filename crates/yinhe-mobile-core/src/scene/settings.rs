@@ -44,6 +44,16 @@ pub fn velocity_fill_mode() -> u32 {
     crate::audio::velocity_fill_mode()
 }
 
+/// 事件行掩码（view: 0=AR，1=PR）。写入后立即持久化。
+pub fn set_event_rows_mask(view: u32, mask: u32) {
+    crate::audio::set_event_rows_mask(view, mask);
+    save_audio_settings();
+}
+
+pub fn event_rows_mask(view: u32) -> u32 {
+    crate::audio::event_rows_mask(view)
+}
+
 /// 播放时视口跟随播放头（居中）。
 pub fn set_follow_playhead(on: bool) {
     crate::audio::set_follow_playhead(on);
@@ -97,7 +107,7 @@ fn write_settings() {
     let a = crate::audio::settings();
     text.push_str(&format!(
         "max_voices={}\nbuffer_size={}\nignore_velocity={}\nallow_overlapping_notes={}\n\
-         show_keyboard_labels={}\nfollow_playhead={}\npause_on_home={}\npause_on_exit={}\nauto_save={}\nexport_audio_metadata={}\nvelocity_fill_mode={}\n",
+         show_keyboard_labels={}\nfollow_playhead={}\npause_on_home={}\npause_on_exit={}\nauto_save={}\nexport_audio_metadata={}\nvelocity_fill_mode={}\nevent_rows_ar={}\nevent_rows_pr={}\n",
         a.max_voices,
         a.buffer_size,
         a.ignore_velocity,
@@ -108,7 +118,9 @@ fn write_settings() {
         if a.pause_on_exit { 1 } else { 0 },
         if a.auto_save_enabled { 1 } else { 0 },
         if a.export_audio_metadata { 1 } else { 0 },
-        a.velocity_fill_mode
+        a.velocity_fill_mode,
+        a.event_rows_ar,
+        a.event_rows_pr
     ));
     if let Err(e) = std::fs::write(format!("{dir}/settings.txt"), text) {
         log::error!("设置写入失败: {e}");
@@ -135,6 +147,8 @@ pub(super) fn load_settings() {
     let mut auto_save = defaults.auto_save_enabled;
     let mut export_audio_metadata = defaults.export_audio_metadata;
     let mut velocity_fill_mode = defaults.velocity_fill_mode;
+    let mut event_rows_ar = defaults.event_rows_ar;
+    let mut event_rows_pr = defaults.event_rows_pr;
     let mut soundfonts: Vec<crate::audio::SoundfontEntry> = Vec::new();
     let mut language = String::new();
     let mut theme = String::new();
@@ -188,6 +202,10 @@ pub(super) fn load_settings() {
             export_audio_metadata = v.trim() != "0";
         } else if let Some(v) = line.strip_prefix("velocity_fill_mode=") {
             velocity_fill_mode = v.trim().parse().unwrap_or(velocity_fill_mode).min(2);
+        } else if let Some(v) = line.strip_prefix("event_rows_ar=") {
+            event_rows_ar = v.trim().parse().unwrap_or(event_rows_ar) & 0b1_1111;
+        } else if let Some(v) = line.strip_prefix("event_rows_pr=") {
+            event_rows_pr = v.trim().parse().unwrap_or(event_rows_pr) & 0b1_1111;
         }
     }
     if !language.is_empty() {
@@ -209,6 +227,8 @@ pub(super) fn load_settings() {
     crate::audio::set_auto_save_enabled(auto_save);
     crate::audio::set_export_audio_metadata(export_audio_metadata);
     crate::audio::set_velocity_fill_mode(velocity_fill_mode);
+    crate::audio::set_event_rows_mask(0, event_rows_ar);
+    crate::audio::set_event_rows_mask(1, event_rows_pr);
     crate::soundfont_archive::cleanup();
 }
 

@@ -235,6 +235,24 @@ final SetVelocityFillModeDart setVelocityFillMode = bridge
       'yinhe_set_velocity_fill_mode',
     );
 
+typedef EventRowsMaskNative = ffi.Uint32 Function(ffi.Int32);
+typedef EventRowsMaskDart = int Function(int);
+
+/// 事件行掩码（view: 0=AR，1=PR）。
+final EventRowsMaskDart eventRowsMask = bridge
+    .lookupFunction<EventRowsMaskNative, EventRowsMaskDart>(
+      'yinhe_event_rows_mask',
+    );
+
+typedef SetEventRowsMaskNative = ffi.Int32 Function(ffi.Int32, ffi.Uint32);
+typedef SetEventRowsMaskDart = int Function(int, int);
+
+/// 设置事件行掩码并持久化。
+final SetEventRowsMaskDart setEventRowsMask = bridge
+    .lookupFunction<SetEventRowsMaskNative, SetEventRowsMaskDart>(
+      'yinhe_set_event_rows_mask',
+    );
+
 typedef SetFollowPlayheadNative = ffi.Int32 Function(ffi.Int32);
 typedef SetFollowPlayheadDart = int Function(int);
 

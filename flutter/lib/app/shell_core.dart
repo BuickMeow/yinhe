@@ -505,6 +505,7 @@ mixin _ShellCore on _ShellBase {
       _textureId = id;
       _amTextureId = amId;
     });
+    _loadEventRowPrefs();
     await _ensureSurface();
     _syncArrPanelWidth();
     await _restoreAutosaveIfAny();
@@ -646,21 +647,64 @@ mixin _ShellCore on _ShellBase {
     }
   }
 
+  /// 事件行掩码位：与 Rust settings 的 `event_rows_ar/pr` 一致。
+  static const Map<String, int> _eventRowBits = {
+    'marker': 0,
+    'meter': 1,
+    'key': 2,
+    'chord': 3,
+    'lyrics': 4,
+  };
+
+  Set<String> _decodeEventRows(int mask) => {
+    for (final e in _eventRowBits.entries)
+      if (mask & (1 << e.value) != 0) e.key,
+  };
+
+  int _encodeEventRows(Set<String> kinds) {
+    var mask = 0;
+    for (final e in _eventRowBits.entries) {
+      if (kinds.contains(e.key)) {
+        mask |= 1 << e.value;
+      }
+    }
+    return mask;
+  }
+
+  /// 启动时恢复 AR/PR 各自的事件行设置。
+  void _loadEventRowPrefs() {
+    final ar = _decodeEventRows(rust.eventRowsMask(kViewArrangement));
+    final pr = _decodeEventRows(rust.eventRowsMask(kViewPianoroll));
+    setState(() {
+      _eventRowKindsAr
+        ..clear()
+        ..addAll(ar);
+      _eventRowKindsPr
+        ..clear()
+        ..addAll(pr);
+    });
+  }
+
   /// 可见事件行（固定顺序；LOOP 跟随循环开关）。
   @override
-  List<String> get _visibleEventRowKinds => [
-    if (_loop.value.enabled) 'loop',
-    for (final kind in const ['marker', 'meter', 'key', 'chord', 'lyrics'])
-      if (_eventRowKinds.contains(kind)) kind,
-  ];
+  List<String> get _visibleEventRowKinds => _visibleEventRowKindsFor(_viewMode);
 
-  /// AR 事件区高度：只包含事件行；EVENT 按钮固定在左上角。
+  /// 指定视图的可见事件行：切视图前预先算目标高度用。
   @override
-  double get _eventRowsHeight => _viewMode == kViewArrangement
-      ? _visibleEventRowKinds.length * kEventRowHeight
-      : 0;
+  List<String> _visibleEventRowKindsFor(int mode) {
+    final kinds = mode == kViewPianoroll ? _eventRowKindsPr : _eventRowKindsAr;
+    return [
+      if (_loop.value.enabled) 'loop',
+      for (final kind in const ['marker', 'meter', 'key', 'chord', 'lyrics'])
+        if (kinds.contains(kind)) kind,
+    ];
+  }
 
-  /// 事件行显示开关。
+  /// 事件区高度：PR/AR 都包含事件行；EVENT 按钮固定在左上角。
+  @override
+  double get _eventRowsHeight => _visibleEventRowKinds.length * kEventRowHeight;
+
+  /// 事件行显示开关：只改当前视图的那一份，并立即持久化。
   @override
   void _setEventRowEnabled(String kind, bool enabled) {
     if (kind == 'loop') {
@@ -674,6 +718,7 @@ mixin _ShellCore on _ShellBase {
         _eventRowKinds.remove(kind);
       }
     });
+    rust.setEventRowsMask(_viewMode, _encodeEventRows(_eventRowKinds));
   }
 
   @override

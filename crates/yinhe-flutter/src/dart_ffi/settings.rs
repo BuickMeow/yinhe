@@ -168,6 +168,19 @@ pub extern "C" fn yinhe_set_velocity_fill_mode(mode: i32) -> i32 {
     1
 }
 
+/// 事件行掩码（view: 0=AR，1=PR；bit0=marker、bit1=meter、bit2=key、bit3=chord、bit4=lyrics）。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_event_rows_mask(view: i32) -> u32 {
+    scene::event_rows_mask(if view == 0 { 0 } else { 1 })
+}
+
+/// 设置事件行掩码并持久化。成功 1。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_set_event_rows_mask(view: i32, mask: u32) -> i32 {
+    scene::set_event_rows_mask(if view == 0 { 0 } else { 1 }, mask);
+    1
+}
+
 /// 播放时视口跟随播放头（居中）。
 #[unsafe(no_mangle)]
 pub extern "C" fn yinhe_set_follow_playhead(on: i32) -> i32 {

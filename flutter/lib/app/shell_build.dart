@@ -84,10 +84,8 @@ mixin _ShellBuild on _ShellBase {
       return;
     }
     // 自动化提手不参与布局：画布/卷帘/wgpu 始终铺到内容区底部。
-    // AR 事件行夹在标尺与音轨之间，需要从高度里扣掉；EVENT 按钮在左上角浮层。
-    final eventH = mode == kViewArrangement
-        ? _visibleEventRowKinds.length * kEventRowHeight
-        : 0.0;
+    // 事件行夹在标尺与音轨/卷帘之间，PR/AR 都要从高度里扣掉。
+    final eventH = _visibleEventRowKindsFor(mode).length * kEventRowHeight;
     final lh = (_canvasAreaH - RulerPainter.height - eventH).clamp(
       1.0,
       double.infinity,
@@ -301,11 +299,9 @@ mixin _ShellBuild on _ShellBase {
                                       amMax,
                                     )
                                   : 0.0;
-                              // 内容画布 = 画布区减去标尺条；AR 再减去事件行区。
+                              // 内容画布 = 画布区减去标尺条和事件行区；PR/AR 都显示事件行。
                               // AM 提手只是浮层，不再让 PR/卷帘/wgpu 为它让出高度。
-                              final eventRowsH = _viewMode == kViewArrangement
-                                  ? _eventRowsHeight
-                                  : 0.0;
+                              final eventRowsH = _eventRowsHeight;
                               final contentTop =
                                   RulerPainter.height + eventRowsH;
                               final contentH = (canvasH - contentTop).clamp(
@@ -548,21 +544,20 @@ mixin _ShellBuild on _ShellBase {
                                               ),
                                             ),
                                           ),
-                                          // AR 固定事件行：标尺下方、音轨上方；EVENT 入口在左上角。
-                                          if (_viewMode == kViewArrangement)
-                                            Positioned(
-                                              left: 0,
-                                              right: 0,
-                                              top: RulerPainter.height,
-                                              height: _eventRowsHeight,
-                                              child: EventRowsBar(
-                                                snap: _snap,
-                                                loop: _loop,
-                                                data: _eventRowsData,
-                                                visibleKinds:
-                                                    _visibleEventRowKinds,
-                                              ),
+                                          // 固定事件行：标尺下方、音轨/卷帘上方；EVENT 入口在左上角。
+                                          Positioned(
+                                            left: 0,
+                                            right: 0,
+                                            top: RulerPainter.height,
+                                            height: _eventRowsHeight,
+                                            child: EventRowsBar(
+                                              snap: _snap,
+                                              loop: _loop,
+                                              data: _eventRowsData,
+                                              visibleKinds:
+                                                  _visibleEventRowKinds,
                                             ),
+                                          ),
                                           Positioned(
                                             left: 0,
                                             right: 0,

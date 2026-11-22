@@ -112,6 +112,10 @@ pub struct AudioSettings {
     pub export_audio_metadata: bool,
     /// PR 音符力度显示方式：0=底部向上，1=从左向右，2=深浅颜色。
     pub velocity_fill_mode: u32,
+    /// AR 事件行掩码：bit0=marker、bit1=meter、bit2=key、bit3=chord、bit4=lyrics。
+    pub event_rows_ar: u32,
+    /// PR 事件行掩码（含义同 `event_rows_ar`）。
+    pub event_rows_pr: u32,
 }
 
 /// “自动复音”的平台默认值。
@@ -127,6 +131,9 @@ fn auto_max_voices() -> usize {
     }
 }
 
+/// 事件行默认只开 METER（bit1）。
+const DEFAULT_EVENT_ROWS: u32 = 1 << 1;
+
 impl Default for AudioSettings {
     fn default() -> Self {
         Self {
@@ -141,6 +148,8 @@ impl Default for AudioSettings {
             auto_save_enabled: true,
             export_audio_metadata: true,
             velocity_fill_mode: 0,
+            event_rows_ar: DEFAULT_EVENT_ROWS,
+            event_rows_pr: DEFAULT_EVENT_ROWS,
         }
     }
 }
@@ -295,6 +304,8 @@ pub fn set_settings(max_voices: u32, buffer_size: u32, ignore_velocity: u8) {
         let auto_save_enabled = g.auto_save_enabled;
         let export_audio_metadata = g.export_audio_metadata;
         let velocity_fill_mode = g.velocity_fill_mode;
+        let event_rows_ar = g.event_rows_ar;
+        let event_rows_pr = g.event_rows_pr;
         *g = AudioSettings {
             max_voices,
             buffer_size,
@@ -307,6 +318,8 @@ pub fn set_settings(max_voices: u32, buffer_size: u32, ignore_velocity: u8) {
             auto_save_enabled,
             export_audio_metadata,
             velocity_fill_mode,
+            event_rows_ar,
+            event_rows_pr,
         };
     }
     let Some(mut guard) = lock_audio() else {
@@ -345,6 +358,27 @@ pub fn set_velocity_fill_mode(mode: u32) {
 
 pub fn velocity_fill_mode() -> u32 {
     settings().velocity_fill_mode
+}
+
+/// 事件行掩码（view: 0=AR，1=PR）。
+pub fn event_rows_mask(view: u32) -> u32 {
+    let s = settings();
+    if view == 0 {
+        s.event_rows_ar
+    } else {
+        s.event_rows_pr
+    }
+}
+
+/// 写入事件行掩码（只保留低 5 位：marker/meter/key/chord/lyrics）。
+pub fn set_event_rows_mask(view: u32, mask: u32) {
+    if let Ok(mut g) = settings_slot().lock() {
+        if view == 0 {
+            g.event_rows_ar = mask & 0b1_1111;
+        } else {
+            g.event_rows_pr = mask & 0b1_1111;
+        }
+    }
 }
 
 /// 播放时视口跟随播放头。
@@ -404,7 +438,7 @@ pub fn export_audio_metadata() -> bool {
 pub fn settings_json() -> String {
     let s = settings();
     format!(
-        "{{\"max_voices\":{},\"buffer_size\":{},\"ignore_velocity\":{},\"allow_overlapping_notes\":{},\"show_keyboard_labels\":{},\"follow_playhead\":{},\"pause_on_home\":{},\"pause_on_exit\":{},\"auto_save\":{},\"export_audio_metadata\":{},\"velocity_fill_mode\":{}}}",
+        "{{\"max_voices\":{},\"buffer_size\":{},\"ignore_velocity\":{},\"allow_overlapping_notes\":{},\"show_keyboard_labels\":{},\"follow_playhead\":{},\"pause_on_home\":{},\"pause_on_exit\":{},\"auto_save\":{},\"export_audio_metadata\":{},\"velocity_fill_mode\":{},\"event_rows_ar\":{},\"event_rows_pr\":{}}}",
         s.max_voices,
         s.buffer_size,
         s.ignore_velocity,
@@ -415,7 +449,9 @@ pub fn settings_json() -> String {
         s.pause_on_exit,
         s.auto_save_enabled,
         s.export_audio_metadata,
-        s.velocity_fill_mode
+        s.velocity_fill_mode,
+        s.event_rows_ar,
+        s.event_rows_pr
     )
 }
 

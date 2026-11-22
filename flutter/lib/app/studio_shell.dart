@@ -268,7 +268,12 @@ abstract class _ShellBase extends State<StudioShell>
   EventRowsData _eventRowsData = EventRowsData.empty;
 
   /// 用户显示的事件行：loop 由循环开关驱动，其余按需开启。
-  final Set<String> _eventRowKinds = {'meter'};
+  /// AR/PR 各记一份，互不影响；启动时从 Rust settings 恢复。
+  final Set<String> _eventRowKindsAr = {'meter'};
+  final Set<String> _eventRowKindsPr = {'meter'};
+
+  Set<String> get _eventRowKinds =>
+      _viewMode == kViewPianoroll ? _eventRowKindsPr : _eventRowKindsAr;
 
   /// PR 音域键数（88/128/256）。
   int _keyCount = 128;
@@ -582,6 +587,7 @@ abstract class _ShellBase extends State<StudioShell>
   void _setKeyCount(int count);
   void _setEventRowEnabled(String kind, bool enabled);
   List<String> get _visibleEventRowKinds;
+  List<String> _visibleEventRowKindsFor(int mode);
   double get _eventRowsHeight;
   void _finishAutoPanelResize();
   void _setView(int mode);
