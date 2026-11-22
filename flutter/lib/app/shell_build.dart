@@ -489,6 +489,7 @@ mixin _ShellBuild on _ShellBase {
                                                   _snap,
                                                   _playing,
                                                   _activeTrack ?? -1,
+                                                  contentTop,
                                                 ),
                                               ),
                                             ),

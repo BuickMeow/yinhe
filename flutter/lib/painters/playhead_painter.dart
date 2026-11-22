@@ -6,8 +6,13 @@ import '../core/theme.dart';
 
 /// 播放光标：竖线，x 由 Rust 按当前视口换算（逻辑像素）。
 class PlayheadPainter extends CustomPainter {
-  PlayheadPainter(this.x, this.snap, this.playing, this.activeTrack)
-    : super(repaint: Listenable.merge([x, snap]));
+  PlayheadPainter(
+    this.x,
+    this.snap,
+    this.playing,
+    this.activeTrack,
+    this.contentTop,
+  ) : super(repaint: Listenable.merge([x, snap]));
 
   final ValueNotifier<double> x;
 
@@ -17,6 +22,10 @@ class PlayheadPainter extends CustomPainter {
   /// 播放中画满高；暂停时 AR 只画当前选中轨所在行。
   final bool playing;
   final int activeTrack;
+
+  /// 内容区顶部（标尺 + AR 事件行）。AR 的轨道 y 是相对内容区的，
+  /// 画在整块画布上时必须加这个偏移。
+  final double contentTop;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -40,8 +49,14 @@ class PlayheadPainter extends CustomPainter {
       final laneH = s[SnapField.laneHeight];
       final scrollY = s[SnapField.scrollY];
       if (laneH > 0) {
-        top = (activeTrack * laneH - scrollY).clamp(0.0, size.height);
-        bottom = ((activeTrack + 1) * laneH - scrollY).clamp(top, size.height);
+        top = (contentTop + activeTrack * laneH - scrollY).clamp(
+          contentTop.clamp(0.0, size.height),
+          size.height,
+        );
+        bottom = (contentTop + (activeTrack + 1) * laneH - scrollY).clamp(
+          top,
+          size.height,
+        );
       }
     }
     canvas.drawLine(
