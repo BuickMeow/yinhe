@@ -161,6 +161,13 @@ pub extern "C" fn yinhe_show_keyboard_labels() -> i32 {
     i32::from(scene::show_keyboard_labels())
 }
 
+/// PR 音符力度显示方式（0=底部向上，1=从左向右，2=深浅颜色）。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_set_velocity_fill_mode(mode: i32) -> i32 {
+    scene::set_velocity_fill_mode(mode.clamp(0, 2) as u32);
+    1
+}
+
 /// 播放时视口跟随播放头（居中）。
 #[unsafe(no_mangle)]
 pub extern "C" fn yinhe_set_follow_playhead(on: i32) -> i32 {

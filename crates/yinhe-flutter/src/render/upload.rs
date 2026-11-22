@@ -132,8 +132,18 @@ pub(super) fn upload_pianoroll(
     // 从顶部栏切轨时它可能为空；这里把 active_track 并入渲染专用集合，
     // 不改文档里的真实选择集。
     let z_selected = z_order_track_set(track_selected, active_track);
-    // 移动端暂不跟随桌面端的力度显示设置：保持最初的深浅颜色。
-    let mut job = build_render_job(w as u32, h as u32, view, selection, &colors, 0.0, true, 2);
+    // PR 力度显示方式与桌面端共用编码：0=底部向上，1=从左向右，2=深浅颜色。
+    let velocity_fill_mode = crate::audio::velocity_fill_mode();
+    let mut job = build_render_job(
+        w as u32,
+        h as u32,
+        view,
+        selection,
+        &colors,
+        0.0,
+        true,
+        velocity_fill_mode,
+    );
     job.uniforms.ghost_dx = preview_offset.0;
     job.uniforms.ghost_dy = preview_offset.1;
     t.renderer.upload_uniforms(job.uniforms);
@@ -283,7 +293,7 @@ pub(super) fn upload_arrangement(
         trk_last as u64,
         revision.wrapping_mul(0x9E37_79B9_7F4A_7C15),
         model_epoch.wrapping_mul(0xD6E8_FEB8_6659_FD93),
-        model.note_count.rotate_left(11),
+        u64::from(model.note_count).rotate_left(11),
         preview.hidden_hash.wrapping_mul(0x94D0_49BB_1331_11EB),
         visible_hash,
     ])

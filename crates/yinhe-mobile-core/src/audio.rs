@@ -110,6 +110,8 @@ pub struct AudioSettings {
     pub auto_save_enabled: bool,
     /// 导出音频时写入歌曲信息（关闭 = 隐私/省空间）。
     pub export_audio_metadata: bool,
+    /// PR 音符力度显示方式：0=底部向上，1=从左向右，2=深浅颜色。
+    pub velocity_fill_mode: u32,
 }
 
 /// “自动复音”的平台默认值。
@@ -138,6 +140,7 @@ impl Default for AudioSettings {
             pause_on_exit: false,
             auto_save_enabled: true,
             export_audio_metadata: true,
+            velocity_fill_mode: 0,
         }
     }
 }
@@ -291,6 +294,7 @@ pub fn set_settings(max_voices: u32, buffer_size: u32, ignore_velocity: u8) {
         let pause_on_exit = g.pause_on_exit;
         let auto_save_enabled = g.auto_save_enabled;
         let export_audio_metadata = g.export_audio_metadata;
+        let velocity_fill_mode = g.velocity_fill_mode;
         *g = AudioSettings {
             max_voices,
             buffer_size,
@@ -302,6 +306,7 @@ pub fn set_settings(max_voices: u32, buffer_size: u32, ignore_velocity: u8) {
             pause_on_exit,
             auto_save_enabled,
             export_audio_metadata,
+            velocity_fill_mode,
         };
     }
     let Some(mut guard) = lock_audio() else {
@@ -329,6 +334,17 @@ pub fn set_show_keyboard_labels(show: bool) {
 
 pub fn show_keyboard_labels() -> bool {
     settings().show_keyboard_labels
+}
+
+/// PR 音符力度显示方式（0=底部向上，1=从左向右，2=深浅颜色）。
+pub fn set_velocity_fill_mode(mode: u32) {
+    if let Ok(mut g) = settings_slot().lock() {
+        g.velocity_fill_mode = mode.min(2);
+    }
+}
+
+pub fn velocity_fill_mode() -> u32 {
+    settings().velocity_fill_mode
 }
 
 /// 播放时视口跟随播放头。
@@ -388,7 +404,7 @@ pub fn export_audio_metadata() -> bool {
 pub fn settings_json() -> String {
     let s = settings();
     format!(
-        "{{\"max_voices\":{},\"buffer_size\":{},\"ignore_velocity\":{},\"allow_overlapping_notes\":{},\"show_keyboard_labels\":{},\"follow_playhead\":{},\"pause_on_home\":{},\"pause_on_exit\":{},\"auto_save\":{},\"export_audio_metadata\":{}}}",
+        "{{\"max_voices\":{},\"buffer_size\":{},\"ignore_velocity\":{},\"allow_overlapping_notes\":{},\"show_keyboard_labels\":{},\"follow_playhead\":{},\"pause_on_home\":{},\"pause_on_exit\":{},\"auto_save\":{},\"export_audio_metadata\":{},\"velocity_fill_mode\":{}}}",
         s.max_voices,
         s.buffer_size,
         s.ignore_velocity,
@@ -398,7 +414,8 @@ pub fn settings_json() -> String {
         s.pause_on_home,
         s.pause_on_exit,
         s.auto_save_enabled,
-        s.export_audio_metadata
+        s.export_audio_metadata,
+        s.velocity_fill_mode
     )
 }
 

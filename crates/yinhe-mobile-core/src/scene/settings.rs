@@ -34,6 +34,16 @@ pub fn show_keyboard_labels() -> bool {
     crate::audio::show_keyboard_labels()
 }
 
+/// PR 音符力度显示方式（0=底部向上，1=从左向右，2=深浅颜色）。
+pub fn set_velocity_fill_mode(mode: u32) {
+    crate::audio::set_velocity_fill_mode(mode);
+    save_audio_settings();
+}
+
+pub fn velocity_fill_mode() -> u32 {
+    crate::audio::velocity_fill_mode()
+}
+
 /// 播放时视口跟随播放头（居中）。
 pub fn set_follow_playhead(on: bool) {
     crate::audio::set_follow_playhead(on);
@@ -87,7 +97,7 @@ fn write_settings() {
     let a = crate::audio::settings();
     text.push_str(&format!(
         "max_voices={}\nbuffer_size={}\nignore_velocity={}\nallow_overlapping_notes={}\n\
-         show_keyboard_labels={}\nfollow_playhead={}\npause_on_home={}\npause_on_exit={}\nauto_save={}\nexport_audio_metadata={}\n",
+         show_keyboard_labels={}\nfollow_playhead={}\npause_on_home={}\npause_on_exit={}\nauto_save={}\nexport_audio_metadata={}\nvelocity_fill_mode={}\n",
         a.max_voices,
         a.buffer_size,
         a.ignore_velocity,
@@ -97,7 +107,8 @@ fn write_settings() {
         if a.pause_on_home { 1 } else { 0 },
         if a.pause_on_exit { 1 } else { 0 },
         if a.auto_save_enabled { 1 } else { 0 },
-        if a.export_audio_metadata { 1 } else { 0 }
+        if a.export_audio_metadata { 1 } else { 0 },
+        a.velocity_fill_mode
     ));
     if let Err(e) = std::fs::write(format!("{dir}/settings.txt"), text) {
         log::error!("设置写入失败: {e}");
@@ -123,6 +134,7 @@ pub(super) fn load_settings() {
     let mut pause_on_exit = defaults.pause_on_exit;
     let mut auto_save = defaults.auto_save_enabled;
     let mut export_audio_metadata = defaults.export_audio_metadata;
+    let mut velocity_fill_mode = defaults.velocity_fill_mode;
     let mut soundfonts: Vec<crate::audio::SoundfontEntry> = Vec::new();
     let mut language = String::new();
     let mut theme = String::new();
@@ -174,6 +186,8 @@ pub(super) fn load_settings() {
             auto_save = v.trim() != "0";
         } else if let Some(v) = line.strip_prefix("export_audio_metadata=") {
             export_audio_metadata = v.trim() != "0";
+        } else if let Some(v) = line.strip_prefix("velocity_fill_mode=") {
+            velocity_fill_mode = v.trim().parse().unwrap_or(velocity_fill_mode).min(2);
         }
     }
     if !language.is_empty() {
@@ -194,6 +208,7 @@ pub(super) fn load_settings() {
     crate::audio::set_pause_on_exit(pause_on_exit);
     crate::audio::set_auto_save_enabled(auto_save);
     crate::audio::set_export_audio_metadata(export_audio_metadata);
+    crate::audio::set_velocity_fill_mode(velocity_fill_mode);
     crate::soundfont_archive::cleanup();
 }
 

@@ -60,6 +60,7 @@ class _SettingsViewState extends State<SettingsView> {
   int _ignoreVelocity = 1;
   bool _allowOverlappingNotes = false;
   bool _followPlayhead = true;
+  int _velocityFillMode = 0;
   bool _autoSave = true;
   bool _exportAudioMetadata = true;
   bool _pauseOnHome = false;
@@ -214,6 +215,8 @@ class _SettingsViewState extends State<SettingsView> {
         _allowOverlappingNotes =
             json['allow_overlapping_notes'] as bool? ?? _allowOverlappingNotes;
         _followPlayhead = json['follow_playhead'] as bool? ?? _followPlayhead;
+        _velocityFillMode =
+            (json['velocity_fill_mode'] as num?)?.toInt() ?? _velocityFillMode;
         _autoSave = json['auto_save'] as bool? ?? _autoSave;
         _exportAudioMetadata =
             json['export_audio_metadata'] as bool? ?? _exportAudioMetadata;
@@ -252,6 +255,11 @@ class _SettingsViewState extends State<SettingsView> {
   void _setFollowPlayhead(bool value) {
     setState(() => _followPlayhead = value);
     rust.setFollowPlayhead(value ? 1 : 0);
+  }
+
+  void _setVelocityFillMode(int mode) {
+    setState(() => _velocityFillMode = mode);
+    rust.setVelocityFillMode(mode);
   }
 
   void _setPauseOnHome(bool value) {
@@ -534,6 +542,24 @@ class _SettingsViewState extends State<SettingsView> {
               ],
             ),
           ),
+        ),
+        const SizedBox(height: 22),
+        _sectionTitle(
+          L10n.isZh ? '音符力度显示' : 'Note velocity display',
+          hint: L10n.isZh
+              ? '只影响钢琴卷帘的音符填充；纵向卷帘保持深浅颜色'
+              : 'Affects piano-roll note fill; vertical roll keeps color fade',
+        ),
+        const SizedBox(height: 8),
+        _options(
+          const [0, 1, 2],
+          _velocityFillMode,
+          (v) => switch (v) {
+            0 => L10n.isZh ? '底部向上填充' : 'Fill from bottom',
+            1 => L10n.isZh ? '从左向右填充' : 'Fill from left',
+            _ => L10n.isZh ? '深浅颜色' : 'Brightness',
+          },
+          _setVelocityFillMode,
         ),
       ],
     );

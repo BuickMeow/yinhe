@@ -226,6 +226,15 @@ final ShowKeyboardLabelsDart showKeyboardLabels = bridge
       'yinhe_show_keyboard_labels',
     );
 
+typedef SetVelocityFillModeNative = ffi.Int32 Function(ffi.Int32);
+typedef SetVelocityFillModeDart = int Function(int);
+
+/// PR 音符力度显示方式（0=底部向上，1=从左向右，2=深浅颜色）。
+final SetVelocityFillModeDart setVelocityFillMode = bridge
+    .lookupFunction<SetVelocityFillModeNative, SetVelocityFillModeDart>(
+      'yinhe_set_velocity_fill_mode',
+    );
+
 typedef SetFollowPlayheadNative = ffi.Int32 Function(ffi.Int32);
 typedef SetFollowPlayheadDart = int Function(int);
 
