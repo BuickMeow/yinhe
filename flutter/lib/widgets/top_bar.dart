@@ -511,23 +511,53 @@ class TopBar extends StatelessWidget {
           ),
       ],
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.motion_photos_on,
-              size: 16,
-              color: YinheTheme.textSecondary,
-            ),
-            const SizedBox(width: 4),
-            Text(switch (quantizeLabel) {
-              '关闭' => l.quantizeOff,
-              '自动' => l.quantizeAuto,
-              _ => quantizeLabel,
-            }, style: TextStyle(color: YinheTheme.textLabel, fontSize: 13)),
-          ],
-        ),
+        padding: EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 2 : 6),
+        child: compact
+            // 竖屏顶栏第二行横向紧张：图标与量化文字上下排，
+            // 不缩小字号也能给左侧按钮组省出约 20px。
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.motion_photos_on,
+                    size: 16,
+                    color: YinheTheme.textSecondary,
+                  ),
+                  Text(
+                    switch (quantizeLabel) {
+                      '关闭' => l.quantizeOff,
+                      '自动' => l.quantizeAuto,
+                      _ => quantizeLabel,
+                    },
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: YinheTheme.textLabel,
+                      fontSize: 13,
+                      height: 1.0,
+                    ),
+                  ),
+                ],
+              )
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.motion_photos_on,
+                    size: 16,
+                    color: YinheTheme.textSecondary,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    switch (quantizeLabel) {
+                      '关闭' => l.quantizeOff,
+                      '自动' => l.quantizeAuto,
+                      _ => quantizeLabel,
+                    },
+                    style: TextStyle(color: YinheTheme.textLabel, fontSize: 13),
+                  ),
+                ],
+              ),
       ),
     );
   }

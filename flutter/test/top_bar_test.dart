@@ -126,6 +126,32 @@ void main() {
     expect(find.byIcon(Icons.timeline), findsOneWidget);
   });
 
+  testWidgets('竖屏量化按钮图标在上、文字在下，且不缩小字号', (tester) async {
+    final status = ValueNotifier<EditStatus?>(null);
+    final timecode = ValueNotifier<String>('1.0.000');
+    final docState = ValueNotifier<int>(4);
+
+    await tester.pumpWidget(
+      _app(
+        status: status,
+        timecode: timecode,
+        docState: docState,
+        width: 360,
+        height: 84,
+        compact: true,
+        isPr: true,
+        keyCount: 256,
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    final icon = tester.getCenter(find.byIcon(Icons.motion_photos_on));
+    final label = tester.getCenter(find.text('自动'));
+    expect(icon.dy, lessThan(label.dy), reason: '竖屏量化按钮应上下排');
+    final text = tester.widget<Text>(find.text('自动'));
+    expect(text.style?.fontSize, 13, reason: '两行布局不能靠缩小字号换宽度');
+  });
+
   testWidgets('竖屏双行顶栏不溢出，左右两组按钮都在', (tester) async {
     final status = ValueNotifier<EditStatus?>(null);
     final timecode = ValueNotifier<String>('1.0.000');
