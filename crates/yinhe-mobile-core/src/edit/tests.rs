@@ -31,6 +31,61 @@ fn conductor_active_has_no_write_track_even_with_all_tracks() {
     assert_eq!(write_track(&scene(None, Some(0), 3)), None);
 }
 
+fn ar_scene(tracks: usize) -> RenderScene {
+    RenderScene {
+        num_tracks: tracks,
+        document: Some(yinhe_editor_core::Document::empty()),
+        ..Default::default()
+    }
+}
+
+fn drag_rows(r0: usize, r1: usize) -> DragState {
+    DragState {
+        box_rows: Some((0.0, 100.0, r0, r1)),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn ar_move_stops_before_conductor_when_box_excludes_it() {
+    let s = ar_scene(17);
+    let d = drag_rows(1, 2);
+    let (min, max) = ar_track_delta_bounds(&s, &d);
+    assert_eq!(min, 0, "选框上缘已在第 1 轨，不能再向上");
+    assert_eq!(max, 14, "下缘可移到最后一轨");
+
+    let d = drag_rows(3, 5);
+    let (min, _) = ar_track_delta_bounds(&s, &d);
+    assert_eq!(min, -2, "第 3 轨最多上移到第 1 轨，不能进 Conductor");
+
+    let d = drag_rows(2, 4);
+    let (min, _) = ar_track_delta_bounds(&s, &d);
+    assert_eq!(min, -1);
+}
+
+#[test]
+fn ar_move_box_including_conductor_cannot_move_up() {
+    let s = ar_scene(17);
+    let d = drag_rows(0, 2);
+    let (min, max) = ar_track_delta_bounds(&s, &d);
+    assert_eq!(min, 0, "选框已含 Conductor，不能再向上");
+    assert_eq!(max, 14);
+}
+
+#[test]
+fn ar_move_without_conductor_uses_plain_bounds() {
+    // 没有 Master 轨道时，选框可以贴到第 0 轨。
+    let s = RenderScene {
+        num_tracks: 4,
+        document: None,
+        ..Default::default()
+    };
+    let (min, max) = ar_track_delta_bounds(&s, &drag_rows(0, 1));
+    assert_eq!((min, max), (0, 2));
+    let (min, _) = ar_track_delta_bounds(&s, &drag_rows(2, 3));
+    assert_eq!(min, -2);
+}
+
 #[test]
 fn selection_handles_map_corner_scale_and_gate() {
     // 选框 0..100 × 0..100，量化格 20px。

@@ -100,6 +100,34 @@ pub fn note_move_start_abs(s: &RenderScene, q: QuantizePreset, d: &DragState, x:
         .round() as u32
 }
 
+/// AR 选区整体移动时允许的轨道增量闭区间。
+///
+/// 选框本身就是“可移动范围”的来源：
+/// - 没框住 Conductor（r0 > 0）时，上缘最多贴到第 1 轨，手指继续上移也不会
+///   把 ghost/选框挪到 Conductor 上；视觉上等于拉到头。
+/// - 已框住 Conductor（r0 == 0）的选框不能再向上（Conductor 不承载音符）。
+/// - 下缘按轨道总数夹住。
+///
+/// ghost、提交、顶部栏读数都走 `move_box_delta`，因此三者使用同一份夹取结果。
+pub(super) fn ar_track_delta_bounds(s: &RenderScene, d: &DragState) -> (i32, i32) {
+    let Some((_, _, r0, r1)) = d.box_rows else {
+        return (0, 0);
+    };
+    let last = s.num_tracks.saturating_sub(1) as i32;
+    let conductor_at_top = s
+        .document
+        .as_ref()
+        .and_then(|doc| doc.data.model.tracks.first())
+        .is_some_and(|t| t.kind == TrackKind::Master);
+    let min = if conductor_at_top && r0 > 0 {
+        1 - r0 as i32
+    } else {
+        -(r0 as i32)
+    };
+    let max = (last - r1 as i32).max(min);
+    (min, max)
+}
+
 pub fn move_box_delta(s: &RenderScene, d: &DragState, x: f32, y: f32) -> Option<(f64, i32, i32)> {
     let q = quantize_of(s);
     match s.view_mode {
@@ -120,7 +148,8 @@ pub fn move_box_delta(s: &RenderScene, d: &DragState, x: f32, y: f32) -> Option<
             if t0 + dt < 0.0 {
                 dt = -t0;
             }
-            let dtr = geom.y_to_row(y) as i32 - d.anchor_row as i32;
+            let (min_dtr, max_dtr) = ar_track_delta_bounds(s, d);
+            let dtr = (geom.y_to_row(y) as i32 - d.anchor_row as i32).clamp(min_dtr, max_dtr);
             Some((dt, 0, dtr))
         }
     }
@@ -476,22 +505,10 @@ pub fn update_riff_fill(d: &mut DragState, s: &mut RenderScene, x: f32, y: f32) 
     bump(s);
 }
 
-/// 按最新指针位置与视图刷新拖拽预览（选框/移动框实时吸附量化网格）。
-/// AR ghost 目标轨道：与 `offset_track_skip_conductor` 同规则。
-pub fn ghost_track(src: u16, delta: i32, num_tracks: i32, conductor: Option<u16>) -> u16 {
-    if delta == 0 || num_tracks <= 0 {
-        return src;
-    }
-    let raw = (i32::from(src) + delta).clamp(0, num_tracks - 1);
-    if Some(raw as u16) == conductor {
-        if delta < 0 {
-            (raw + 1).min(num_tracks - 1) as u16
-        } else {
-            (raw - 1).max(0) as u16
-        }
-    } else {
-        raw as u16
-    }
+/// AR ghost 目标轨道：`dtr` 已在 [`move_box_delta`] 按选框范围夹住，
+/// 这里只做最终边界保护，不再向反方向弹跳。
+fn ghost_track(src: u16, delta: i32, num_tracks: i32) -> u16 {
+    (i32::from(src) + delta).clamp(0, num_tracks.max(1) - 1) as u16
 }
 
 /// 构建 AR 自动化竖线 ghost：选中锚点按 `(dt, dtr)` 移动后的副本。
@@ -503,7 +520,6 @@ pub fn build_ar_auto_ghost(s: &RenderScene, dt: i64, dtr: i32) -> Vec<scene::Aut
     if num_tracks <= 0 {
         return Vec::new();
     }
-    let conductor = doc.edit.track_cache.conductor_idx;
 
     let mut selected_tracks = std::collections::HashSet::new();
     for &(_t0, _t1, _k0, _k1, tl, th) in &doc.edit.selected.rects {
@@ -542,7 +558,7 @@ pub fn build_ar_auto_ghost(s: &RenderScene, dt: i64, dtr: i32) -> Vec<scene::Aut
             if events.is_empty() {
                 continue;
             }
-            let new_track = ghost_track(ti as u16, dtr, num_tracks, conductor);
+            let new_track = ghost_track(ti as u16, dtr, num_tracks);
             let max_val = if lane.target == AutomationTarget::Tempo {
                 lane.events
                     .iter()

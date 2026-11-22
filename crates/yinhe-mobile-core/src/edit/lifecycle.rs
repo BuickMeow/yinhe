@@ -443,7 +443,7 @@ pub fn begin_selection_move(x: f32, y: f32) -> i32 {
     let Ok(mut s) = scene::scene().lock() else {
         return 0;
     };
-    if s.document.is_none() || s.active_track == Some(0) {
+    if s.document.is_none() {
         return 0;
     }
     // 手势真正开始时只重置起点；选区快照在下面命中选框后直接 clone。
