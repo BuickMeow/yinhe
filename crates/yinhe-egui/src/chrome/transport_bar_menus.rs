@@ -209,6 +209,7 @@ pub fn show_view_menu(
 ) {
     use super::transport_bar_actions::{ViewAction, ViewAction as V};
     let has_active = ctx.doc.is_some();
+    let loading = ctx.file_loader.is_loading();
     let vertical = ctx.orientation_vertical;
     let profile = ctx.settings.profile;
     // 自动化面板当前状态（无文档 = 关）与可用性（纵向瀑布流不提供 AM 视图）。
@@ -250,7 +251,7 @@ pub fn show_view_menu(
         &groups,
         has_active,
         false,
-        false,
+        loading,
         &settings.keybindings,
         None,
         &mut pending,

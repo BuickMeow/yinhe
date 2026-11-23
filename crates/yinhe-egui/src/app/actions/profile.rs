@@ -29,6 +29,10 @@ impl App {
         if self.profile() == profile || self.pending_profile.is_some() {
             return;
         }
+        // 加载中/待激活切换会与 bring-up 抢机架，等音频就绪再说。
+        if self.file_loader.is_loading() || self.audio_state.pending_doc_activate.is_some() {
+            return;
+        }
         self.sync_all_plugin_states();
         {
             let Self {
