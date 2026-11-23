@@ -72,6 +72,38 @@ impl App {
         }
     }
 
+    /// 切到某文档时补齐插件机架。
+    ///
+    /// 只补当前文档：切工作区时若批量实例化所有打开的工程，插件多的会话
+    /// 会卡住 UI。其它文档等真正切过去时再补。
+    pub(crate) fn ensure_active_profile_racks(&mut self, idx: usize) {
+        if !self.cap(Cap::PluginEffect) && !self.cap(Cap::PluginInstrument) {
+            return;
+        }
+        let Some(has_config) = self.workspace.documents.get(idx).map(doc_has_plugin_config) else {
+            return;
+        };
+        if !has_config {
+            return;
+        }
+        if self.cap(Cap::PluginEffect)
+            && self
+                .mixer_racks
+                .get(idx)
+                .is_none_or(|rack| rack.is_plugin_free())
+        {
+            self.restore_mixer_rack(idx);
+        }
+        if self.cap(Cap::PluginInstrument)
+            && self
+                .instrument_racks
+                .get(idx)
+                .is_none_or(|rack| rack.is_plugin_free())
+        {
+            self.restore_instrument_rack(idx);
+        }
+    }
+
     /// 把所有文档的插件实例状态写回 `doc.mixer`（不标脏）。
     pub(crate) fn sync_all_plugin_states(&mut self) {
         let Self {
@@ -119,9 +151,10 @@ impl App {
             if idx < self.instrument_racks.len() {
                 self.instrument_racks[idx] = crate::mix::InstrumentRack::default();
             }
-            if profile.has(Cap::PluginEffect) || profile.has(Cap::PluginInstrument) {
-                self.restore_profile_racks(idx);
-            }
+        }
+        // 只恢复活动文档；其它文档切过去时由 ensure_active_profile_racks 补。
+        if let Some(idx) = self.workspace.active_doc {
+            self.restore_profile_racks(idx);
         }
 
         self.audio_settings.save();
@@ -171,4 +204,17 @@ impl App {
             self.mix.send_source = None;
         }
     }
+}
+
+/// 工程里是否有任何插件配置（乐器或效果器）。
+///
+/// 只用来决定「切到该文档时要不要恢复机架」；空工程不应触发 256 个 Rack
+/// 的实例化。
+fn doc_has_plugin_config(doc: &yinhe_editor_core::document::Document) -> bool {
+    doc.mixer
+        .racks
+        .iter()
+        .any(|rack| !rack.instruments.is_empty())
+        || !doc.mixer.master.inserts.is_empty()
+        || doc.mixer.nodes().any(|node| !node.inserts.is_empty())
 }

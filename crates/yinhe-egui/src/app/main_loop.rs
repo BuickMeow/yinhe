@@ -492,6 +492,11 @@ impl eframe::App for App {
                     self.prev_selected_nonempty = false;
                 }
             }
+            // 切到某文档时，若该文档在其它工作区被加载过而机架为空，
+            // 从工程配置补齐（只补当前文档，避免切换时批量实例化插件）。
+            if let Some(i) = self.workspace.active_doc {
+                self.ensure_active_profile_racks(i);
+            }
         }
 
         // ── Conductor 颜色随主文字切换 + 刷新 AM 曲线 GPU（烘焙色需重建）──
