@@ -283,10 +283,49 @@ DAW 专属（黑乐谱禁用）：
 尚未完成：
 
 - 每 Profile 独立 `LayoutSettings`（当前是一份全局布局，切换时 clamp）。
-- File > Import Audio 等菜单项的隐藏（目前只有部分 dispatch 门控）。
+- File > Import Audio、Export Audio 分轨选项等菜单项尚未隐藏/门控。
 - 黑乐谱保存后切回 DAW 的往返无损回归测试。
 - 切换进度提示（插件多的工程切回 DAW 可能卡住 UI）。
-- 切换时只恢复活动文档（当前恢复所有文档，文档多时偏慢）。
+- 已声明但尚未消费的能力：
+  `MidiAutomation`、`AudioTrack`、`Freeze`、`MixerAutomation`、
+  `MixerMastering`、`Clip`、`StemExport`。
+- 自动化面板 / 事件浏览器仍会列出 `MixerGain/MixerPan/MixerSend/InsertParam`
+  lane；黑乐谱下应隐藏（数据保留）。
+- Clip 工具栏与 AR Clip 块仍受 `clip_enabled` 控制，未跟 `Cap::Clip`。
+- 音频轨的编辑/录音/冻结入口、导出分轨选项尚未逐个 gate。
+- 动作 dispatch 的兜底只覆盖已接 UI 的入口，快捷键/脚本路径未全量审计。
+
+---
+
+## 八、定位与跨点音符
+
+用户在中途定位/播放时，当前行为是**重触发跨点音符**：
+
+- `engine_state/notes.rs::crossing_notes` 扫描 `start < tick < end` 的可听音符；
+- `restart_note` 在 seek 位置发一个全新的 NoteOn，`end_sample` 仍是原音符结束点。
+
+所以长音会从音头（attack）重新弹一次，而不是从采样/包络的中间继续。
+这是显式实现，不是 bug。
+
+成熟 DAW 的常见做法：
+
+- MIDI 音符是事件，不是音频片段。多数传统 MIDI DAW（Logic、Cubase、
+  Reaper 的 note chase）在定位到音符中间时会补发 NoteOn，音源从自己的
+  音头开始；部分以 Clip/Loop 为中心的 DAW 默认不 chase，或把它做成选项。
+  插件没有标准的「从 note offset 继续」事件。
+- 音频 Clip 才会从中间继续，因为 DAW 知道采样位置。
+- 少数采样器支持 sample offset / envelope offset chase，但需要音源配合，
+  且遇到 round-robin / random layer 时无法保证复现原 voice。
+- 因此「重触发」是跨 MIDI 设备最一致的行为；「无缝续播」只对内置采样器
+  可做，会和插件行为分叉。
+
+建议：
+
+- 默认保持重触发。
+- 如果要做「无缝」，只在 `CpuSynth` 增加可选的 `start_offset_samples` /
+  包络偏移；插件仍重触发，并在 UI 上说明差异。
+- 循环回绕当前不重启跨点音符（在小节线处切断），与用户 seek 语义不同；
+  这是为了循环边界去咔哒，暂不改。
 
 ---
 
