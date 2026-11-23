@@ -12,6 +12,7 @@ use egui_material_icons::icons::*;
 use rust_i18n::t;
 
 use crate::chrome::transport_bar_recent::{format_opened_at, recent_display_name};
+use yinhe_editor_core::profile::Profile;
 
 /// 欢迎页动作（独立窗口 / 主界面占位共用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,10 +21,14 @@ pub(crate) enum WelcomeAction {
     OpenProject,
     OpenRecent(String),
     OpenSettings,
+    /// 在欢迎页直接切换工作区。
+    SetProfile(Profile),
 }
 
 /// 主按钮高度（逻辑像素，随字体缩放）。
 const BTN_H: f32 = 38.0;
+/// 顶部工作区卡片高度。
+const WORKSPACE_CARD_H: f32 = 76.0;
 /// 最近列表行高估算（用于垂直居中；实际行高由 MenuItemButton 决定）。
 const ROW_H: f32 = 26.0;
 /// 最近列表最大高度（超出滚动）。
@@ -61,6 +66,7 @@ pub(crate) fn show_window(
     ctx: &egui::Context,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
+    profile: Profile,
 ) -> (bool, Option<WelcomeAction>) {
     let mut closed = false;
     let action = ctx.show_viewport_immediate(
@@ -78,7 +84,7 @@ pub(crate) fn show_window(
                 .show(ui, |ui| {
                     // 先内容（含水印），后标题栏：标题栏的标题/关闭按钮始终在最上层，
                     // 不被水印或背景覆盖。背景由 CentralPanel frame 铺满。
-                    action = welcome_content(ui, recent, recent_times);
+                    action = welcome_content(ui, recent, recent_times, profile);
                     crate::chrome::dialog::title_bar(ui, "Yinhe", &mut closed, false);
                 });
             action
@@ -92,6 +98,7 @@ pub(crate) fn welcome_content(
     ui: &mut egui::Ui,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
+    profile: Profile,
 ) -> Option<WelcomeAction> {
     let rect = ui.max_rect();
     // 装饰（水印/版本号）直接绘制，不参与布局；背景由调用方铺垫
@@ -110,14 +117,30 @@ pub(crate) fn welcome_content(
     let list_h = recent_list_height(ui.ctx(), recent.len());
     let right_h = scale(18.0) + scale(6.0) + list_h;
     let left_h = btn_h * 3.0 + scale(20.0);
-    let total_h = left_h.max(right_h);
+    // 顶部工作区卡片占满一整行，下面才是操作/最近两栏。
+    let card_h = scale(WORKSPACE_CARD_H);
+    let card_gap = scale(26.0);
+    let content_h = left_h.max(right_h);
+    let total_h = card_h + card_gap + content_h;
     let top = ((rect.height() - total_h) * 0.5).max(14.0);
-    let col_rect = egui::Rect::from_min_size(
+    let cards_rect = egui::Rect::from_min_size(
         egui::pos2(rect.center().x - total_w * 0.5, rect.min.y + top),
-        egui::vec2(total_w, total_h),
+        egui::vec2(total_w, card_h),
+    );
+    let col_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.center().x - total_w * 0.5,
+            rect.min.y + top + card_h + card_gap,
+        ),
+        egui::vec2(total_w, content_h),
     );
 
     let mut action = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(cards_rect), |ui| {
+        if let Some(chosen) = workspace_cards(ui, total_w, profile) {
+            action = Some(WelcomeAction::SetProfile(chosen));
+        }
+    });
     ui.scope_builder(egui::UiBuilder::new().max_rect(col_rect), |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         crate::widgets::grid::two_columns(ui, col_gap, left_w, |cells| {
@@ -204,6 +227,85 @@ fn recent_list_height(ctx: &egui::Context, count: usize) -> f32 {
         let row_h = crate::scaling::scaled_font(ctx, ROW_H);
         (count as f32 * (row_h + 2.0)).min(RECENT_MAX_H)
     }
+}
+
+/// 顶部两个工作区大卡片：占满一整行，点击切换（当前工作区高亮）。
+fn workspace_cards(ui: &mut egui::Ui, width: f32, profile: Profile) -> Option<Profile> {
+    let ctx = ui.ctx().clone();
+    let gap = crate::scaling::scaled_font(&ctx, 12.0);
+    let card_h = crate::scaling::scaled_font(&ctx, WORKSPACE_CARD_H);
+    let card_w = (width - gap) / 2.0;
+    let radius = crate::scaling::scaled_font(&ctx, 10.0);
+    let icon_gap = crate::scaling::scaled_font(&ctx, 10.0);
+    let mut chosen = None;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for p in Profile::ALL {
+            let (label, icon) = match p {
+                Profile::Daw => (t!("menu.workspace.daw"), ICON_TUNE),
+                Profile::BlackMidi => (t!("menu.workspace.black_midi"), ICON_PIANO),
+            };
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref())
+            });
+            let selected = p == profile;
+            if ui.is_rect_visible(rect) {
+                let base = if selected {
+                    crate::theme::selected_bg()
+                } else {
+                    crate::theme::btn_bg()
+                };
+                let fill = if resp.is_pointer_button_down_on() {
+                    crate::theme::pressed_color(base)
+                } else if resp.hovered() {
+                    crate::theme::hover_color(base)
+                } else {
+                    base
+                };
+                ui.painter().rect_filled(rect, radius, fill);
+
+                let fg = if selected {
+                    crate::theme::accent_active()
+                } else {
+                    crate::theme::text_primary()
+                };
+                let icon_font =
+                    egui::FontId::new(crate::scaling::scaled_font(&ctx, 26.0), icon.font_family());
+                let text_font = egui::FontId::proportional(crate::scaling::scaled_font(
+                    &ctx,
+                    crate::theme::SUB_TITLE_FONT,
+                ));
+                let icon_galley =
+                    ui.painter()
+                        .layout_no_wrap(icon.codepoint.to_string(), icon_font, fg);
+                let text_galley = ui
+                    .painter()
+                    .layout_no_wrap(label.to_string(), text_font, fg);
+                let icon_w = icon_galley.size().x;
+                let content_w = icon_w + icon_gap + text_galley.size().x;
+                let start = rect.center().x - content_w / 2.0;
+                let cy = rect.center().y;
+                ui.painter().galley(
+                    egui::pos2(start, cy - icon_galley.size().y / 2.0),
+                    icon_galley,
+                    fg,
+                );
+                ui.painter().galley(
+                    egui::pos2(start + icon_w + icon_gap, cy - text_galley.size().y / 2.0),
+                    text_galley,
+                    fg,
+                );
+            }
+            if resp.clicked() && !selected {
+                chosen = Some(p);
+            }
+        }
+    });
+    chosen
 }
 
 /// 欢迎页主按钮：全宽/定宽自绘，视觉与对话框底部按钮一致
@@ -359,7 +461,7 @@ mod tests {
                     }
                     let times = HashMap::new();
                     // 多帧 run 时后续帧返回 None，需累积记录。
-                    if let Some(a) = welcome_content(ui, &recent, &times) {
+                    if let Some(a) = welcome_content(ui, &recent, &times, Profile::Daw) {
                         st.action = Some(a);
                     }
                 },
@@ -400,6 +502,19 @@ mod tests {
             .click();
         h.run();
         assert_eq!(h.state().action, Some(WelcomeAction::OpenSettings));
+    }
+
+    #[test]
+    fn workspace_card_returns_profile() {
+        let mut h = harness(vec![]);
+        h.run();
+        h.get_by_label(leak_label(t!("menu.workspace.black_midi").as_ref()))
+            .click();
+        h.run();
+        assert_eq!(
+            h.state().action,
+            Some(WelcomeAction::SetProfile(Profile::BlackMidi))
+        );
     }
 
     #[test]

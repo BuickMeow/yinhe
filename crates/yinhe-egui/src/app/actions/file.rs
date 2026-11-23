@@ -122,6 +122,7 @@ impl App {
             WelcomeAction::OpenSettings => {
                 self.handle_file_action(transport_bar::FileAction::Settings, ctx);
             }
+            WelcomeAction::SetProfile(profile) => self.switch_profile(profile, ctx),
         }
     }
 

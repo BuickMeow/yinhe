@@ -158,6 +158,7 @@ impl App {
                 &ctx,
                 &self.audio_settings.recent_files,
                 &self.audio_settings.recent_file_times,
+                self.audio_settings.profile,
             );
             if closed {
                 self.show_welcome_page = false;
