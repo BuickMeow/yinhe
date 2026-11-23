@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::GlobalSfConfig;
+use crate::profile::Profile;
 use crate::shortcuts::Keybindings;
 use yinhe_midi::MidiImportEncoding;
 
@@ -196,6 +197,9 @@ pub struct AudioSettings {
     /// 自动保存间隔（秒）。
     #[serde(default = "default_auto_save_interval_secs")]
     pub auto_save_interval_secs: u64,
+    /// 工作区配置档（全局，不写进工程）。
+    #[serde(default)]
+    pub profile: Profile,
     pub layout: LayoutSettings,
     pub keybindings: Keybindings,
     pub pinned_file_actions: Vec<bool>,
@@ -284,6 +288,7 @@ impl Default for AudioSettings {
             auto_save_enabled: default_auto_save_enabled(),
             auto_save_interval_secs: default_auto_save_interval_secs(),
             layout: LayoutSettings::default(),
+            profile: Profile::Daw,
             keybindings: Keybindings::default(),
             pinned_file_actions: vec![false; PINNED_FILE_ACTIONS_LEN],
             pinned_edit_actions: vec![false; PINNED_EDIT_ACTIONS_LEN],
