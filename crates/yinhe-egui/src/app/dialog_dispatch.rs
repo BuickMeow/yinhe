@@ -2,6 +2,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::app::App;
+use yinhe_editor_core::profile::Cap;
 
 use yinhe_theme::AutomationTargetLabel;
 
@@ -515,6 +516,7 @@ impl App {
         };
 
         let plugins = self.mix.scanned.clone().unwrap_or_default();
+        let plugins_enabled = self.cap(Cap::PluginInstrument);
         let mut created = false;
         let mut created_specs: Vec<yinhe_editor_core::NewTrackSpec> = Vec::new();
         let mut instrument = None;
@@ -524,6 +526,7 @@ impl App {
                 &mut self.new_track_dialog,
                 &doc.data.model.tracks,
                 &plugins,
+                plugins_enabled,
             );
             match action {
                 crate::dialogs::new_track::NewTrackAction::Confirm {

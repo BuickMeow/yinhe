@@ -6,6 +6,7 @@ use crate::chrome::title_bar;
 
 use crate::chrome::mode_bar;
 use crate::chrome::transport_bar;
+use yinhe_editor_core::profile::Cap;
 
 // ── Panic-safe take guard ──
 /// Restores a taken value back into its slot on drop, preventing data loss
@@ -193,6 +194,7 @@ impl eframe::App for App {
             .unwrap_or((false, false, false));
         let has_active_doc = self.workspace.active_doc.is_some();
         let view_menu_state = crate::platform::ViewMenuState {
+            profile: self.audio_settings.profile,
             pr_vertical,
             show_automation_panels,
             has_active_doc,
@@ -411,6 +413,10 @@ impl eframe::App for App {
                 }
                 MenuAction::SetTool(tool) => {
                     self.active_tool = tool;
+                    continue;
+                }
+                MenuAction::SetProfile(profile) => {
+                    self.switch_profile(profile, ui.ctx());
                     continue;
                 }
                 MenuAction::OpenRecent(path) => {
@@ -632,7 +638,7 @@ impl eframe::App for App {
 
         // ── 音色库异步加载进度（完成计数驱动 stage 2）──
         self.poll_audio_progress();
-        self.poll_insert_returns();
+        self.poll_teardown_returns(ui.ctx());
         self.poll_pending_doc_activate();
 
         // ── 混音台 insert：回收退回处理器 + 插件反向请求（restart 等）──
@@ -724,6 +730,11 @@ impl eframe::App for App {
             self.set_automation_panels(show);
         }
 
+        // ── 工作区切换（视图菜单单选）──
+        if let Some(profile) = transport_response.set_profile {
+            self.switch_profile(profile, ui.ctx());
+        }
+
         // ── 时间码编辑事件（BPM/拍号/PPQ/位置/调式/量化）──
         if !transport_response.timecode_events.is_empty() {
             let ctx = ui.ctx().clone();
@@ -804,14 +815,17 @@ impl eframe::App for App {
         }
 
         // ── 插件扫描（后台线程；首次启动、每帧轮询结果）──
-        if self.mix.scanned.is_none() && !self.mix.scan_in_progress {
+        if self.cap(Cap::PluginScan) && self.mix.scanned.is_none() && !self.mix.scan_in_progress {
             crate::mix::start_plugin_scan(self);
         }
-        crate::mix::poll_plugin_scan(self);
+        if self.cap(Cap::PluginScan) {
+            crate::mix::poll_plugin_scan(self);
+        }
 
         // ── Bottom mode bar ──
         mode_bar::show(
             ui,
+            self.profile(),
             &mut self.view_mode,
             &mut self.show_pianoroll_in_arrange,
             &mut self.show_bottom_dock,
@@ -865,9 +879,13 @@ impl eframe::App for App {
         let right_panel_rect = self.right_panel_placeholder(ui);
 
         // ── Bottom device dock（三视图通用；Panel::bottom 自动扣减可用区）──
-        crate::chrome::device_chain::show(self, ui);
+        if self.cap(Cap::MixerView) {
+            crate::chrome::device_chain::show(self, ui);
+        }
         // ── 主输出表（同样用 Panel::bottom，自动扣减可用区）──
-        crate::chrome::meter_panel::show(self, ui);
+        if self.cap(Cap::MeterPanel) {
+            crate::chrome::meter_panel::show(self, ui);
+        }
 
         // ── Main content area ──
         let layout = self.compute_layout(ui, right_panel_rect);

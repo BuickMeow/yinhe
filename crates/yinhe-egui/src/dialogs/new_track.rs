@@ -225,6 +225,7 @@ pub(crate) fn show_viewport(
     state: &mut NewTrackDialogState,
     tracks: &[Arc<yinhe_core::TrackData>],
     plugins: &[crate::mix::plugin_instance::PluginEntry],
+    daw: bool,
 ) -> NewTrackAction {
     let viewport_id = egui::ViewportId::from_hash_of("new_track_dialog");
 
@@ -242,6 +243,11 @@ pub(crate) fn show_viewport(
         ),
         move |vctx, _class| {
             let mut close = false;
+            // 黑乐谱工作区：只允许 MIDI 轨、只用内置音源；清掉上次选的插件。
+            if !daw {
+                state.kind = KindChoice::Midi;
+                state.instrument_id = None;
+            }
             if vctx.input(|i| i.viewport().close_requested()) {
                 *action_cb.borrow_mut() = Some(NewTrackAction::Cancel);
                 close = true;
@@ -294,20 +300,23 @@ pub(crate) fn show_viewport(
                                         ) {
                                             state.kind = KindChoice::Midi;
                                         }
-                                        if kind_card(
-                                            ui,
-                                            ICON_GRAPHIC_EQ.codepoint,
-                                            ICON_GRAPHIC_EQ.font_family(),
-                                            t!("dialog.new_track.kind.audio").as_ref(),
-                                            state.kind == KindChoice::Audio,
-                                        ) {
+                                        if daw
+                                            && kind_card(
+                                                ui,
+                                                ICON_GRAPHIC_EQ.codepoint,
+                                                ICON_GRAPHIC_EQ.font_family(),
+                                                t!("dialog.new_track.kind.audio").as_ref(),
+                                                state.kind == KindChoice::Audio,
+                                            )
+                                        {
                                             state.kind = KindChoice::Audio;
                                         }
                                     });
                                     ui.add_space(10.0);
 
-                                    // 乐器：仅 MIDI 轨；列出扫描到的乐器插件（与插件选择器同源）。
-                                    if state.kind == KindChoice::Midi {
+                                    // 乐器：仅 MIDI 轨；DAW 工作区列出扫描到的乐器插件
+                                    // （与插件选择器同源），黑乐谱工作区只用内置音源。
+                                    if daw && state.kind == KindChoice::Midi {
                                         let mut options: Vec<(Option<String>, String)> =
                                             vec![(
                                                 None,

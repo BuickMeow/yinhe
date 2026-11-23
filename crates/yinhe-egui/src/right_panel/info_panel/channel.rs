@@ -11,6 +11,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_mixer::StripParams;
 use yinhe_types::{ChannelId, ChannelSource, RackId, RackOutputMode};
 
@@ -25,6 +26,8 @@ pub(crate) struct ChannelInfoOut {
     pub model_changed: bool,
     /// 混音参数 / 主输出改动（需推送引擎）。
     pub mixer_changed: bool,
+    /// 请求打开该通道的内置音源音色库配置窗口。
+    pub open_synth_config: Option<u8>,
 }
 
 /// 从 `info_content` 或选中轨解析当前通道。
@@ -50,6 +53,7 @@ pub(crate) fn show_channel_info(
     doc: &mut Document,
     info_content: &mut Option<crate::right_panel::InfoContent>,
     per_track_supported: bool,
+    profile: Profile,
 ) -> ChannelInfoOut {
     crate::right_panel::region_hint(ui, t!("hint.panel.info_channel"));
     let Some(ch) = resolve_channel(doc, info_content) else {
@@ -60,9 +64,9 @@ pub(crate) fn show_channel_info(
     *info_content = Some(crate::right_panel::InfoContent::Channel(ch));
 
     if ch == ChannelId::Master {
-        show_master(ui, doc)
+        show_master(ui, doc, profile)
     } else {
-        show_channel(ui, doc, ch, per_track_supported)
+        show_channel(ui, doc, ch, per_track_supported, profile)
     }
 }
 
@@ -107,64 +111,71 @@ fn show_channel(
     doc: &mut Document,
     ch: ChannelId,
     per_track_supported: bool,
+    profile: Profile,
 ) -> ChannelInfoOut {
     let mut out = ChannelInfoOut::default();
     let tracks = tracks_on_channel(doc, ch);
     header(ui, channel_title(doc, ch), &tracks);
 
-    let mut strip = doc.mixer.node_strip(ch);
-    if strip_controls(ui, &mut strip) {
-        doc.mixer_mut().set_node_strip(ch, strip);
-        out.mixer_changed = true;
+    if profile.has(Cap::MixerStrip) {
+        let mut strip = doc.mixer.node_strip(ch);
+        if strip_controls(ui, &mut strip) {
+            doc.mixer_mut().set_node_strip(ch, strip);
+            out.mixer_changed = true;
+        }
     }
 
-    section_header(ui, t!("track.output").as_ref());
-    if output_selector(ui, doc, ch) {
-        out.mixer_changed = true;
+    if profile.has(Cap::MixerRouting) {
+        section_header(ui, t!("track.output").as_ref());
+        if output_selector(ui, doc, ch) {
+            out.mixer_changed = true;
+        }
     }
 
     if let Some(global) = midi_channel_of(doc, ch) {
-        section_header(ui, t!("rack.output").as_ref());
-        let rack = RackId::from_midi_channel(global);
-        let plugin = !doc.mixer.rack_instruments(rack).is_empty();
-        if plugin {
-            value_row(
-                ui,
-                t!("rack.output.single").to_string(),
-                "Main · 2ch".to_string(),
-            );
-        } else if !per_track_supported {
-            value_row(
-                ui,
-                t!("rack.output.shared").to_string(),
-                t!("rack.output.requires_yinhe_cpu").to_string(),
-            );
-        } else {
-            let current = doc.rack_output_mode(global);
-            let mut sel = usize::from(current == RackOutputMode::PerTrack);
-            let options = [
-                (0usize, t!("rack.output.shared").to_string()),
-                (1usize, t!("rack.output.per_track").to_string()),
-            ];
-            let mut changed = false;
-            panel_row(ui, "", |ui| {
-                changed = crate::widgets::combo::combo_select(
+        if profile.has(Cap::MixerRouting) {
+            section_header(ui, t!("rack.output").as_ref());
+            let rack = RackId::from_midi_channel(global);
+            let plugin = !doc.mixer.rack_instruments(rack).is_empty();
+            if plugin {
+                value_row(
                     ui,
-                    "rack_output_mode",
-                    &mut sel,
-                    ui.available_width().max(1.0),
-                    &options,
+                    t!("rack.output.single").to_string(),
+                    "Main · 2ch".to_string(),
                 );
-            });
-            if changed {
-                let mode = if sel == 0 {
-                    RackOutputMode::Shared
-                } else {
-                    RackOutputMode::PerTrack
-                };
-                if doc.set_rack_output_mode(global, mode) {
-                    out.model_changed = true;
-                    out.mixer_changed = true;
+            } else if !per_track_supported {
+                value_row(
+                    ui,
+                    t!("rack.output.shared").to_string(),
+                    t!("rack.output.requires_yinhe_cpu").to_string(),
+                );
+            } else {
+                let current = doc.rack_output_mode(global);
+                let mut sel = usize::from(current == RackOutputMode::PerTrack);
+                let options = [
+                    (0usize, t!("rack.output.shared").to_string()),
+                    (1usize, t!("rack.output.per_track").to_string()),
+                ];
+                let mut changed = false;
+                panel_row(ui, "", |ui| {
+                    changed = crate::widgets::combo::combo_select(
+                        ui,
+                        "rack_output_mode",
+                        &mut sel,
+                        ui.available_width().max(1.0),
+                        &options,
+                    );
+                });
+                if changed {
+                    let mode = if sel == 0 {
+                        RackOutputMode::Shared
+                    } else {
+                        RackOutputMode::PerTrack
+                    };
+                    if doc.set_rack_output_mode(global, mode) {
+                        out.model_changed = true;
+                        out.mixer_changed = true;
+                    }
                 }
             }
         }
@@ -174,25 +185,42 @@ fn show_channel(
             out.model_changed |= instrument::show(ui, doc, global);
         }
 
-        section_header(ui, t!("mix.instrument").as_ref());
-        show_instrument_summary(ui, doc, global);
+        if profile.has(Cap::SoundFont) {
+            panel_row(ui, t!("soundfont.title").as_ref(), |ui| {
+                if ui.button(t!("soundfont.open").as_ref()).clicked() {
+                    out.open_synth_config = Some(global);
+                }
+            });
+        }
+
+        if profile.has(Cap::PluginInstrument) {
+            section_header(ui, t!("mix.instrument").as_ref());
+            show_instrument_summary(ui, doc, global);
+        }
     }
 
-    section_header(ui, t!("mix.sends").as_ref());
-    show_channel_sends(ui, doc, ch);
+    if profile.has(Cap::MixerSend) {
+        section_header(ui, t!("mix.sends").as_ref());
+        show_channel_sends(ui, doc, ch);
+    }
 
-    section_header(ui, t!("channel.inserts").as_ref());
-    show_inserts(
-        ui,
-        doc.mixer
-            .channel_node(ch)
-            .map(|node| node.inserts.as_slice()),
-    );
+    if profile.has(Cap::PluginEffect) {
+        section_header(ui, t!("channel.inserts").as_ref());
+        show_inserts(
+            ui,
+            doc.mixer
+                .channel_node(ch)
+                .map(|node| node.inserts.as_slice()),
+        );
+    }
     out
 }
 
-fn show_master(ui: &mut egui::Ui, doc: &mut Document) -> ChannelInfoOut {
+fn show_master(ui: &mut egui::Ui, doc: &mut Document, profile: Profile) -> ChannelInfoOut {
     let mut out = ChannelInfoOut::default();
+    if !profile.has(Cap::MixerView) {
+        return out;
+    }
     header(ui, t!("mix.master").to_string(), &[]);
 
     let mut gain_db = crate::widgets::meter::gain_to_db(doc.mixer.master.gain);

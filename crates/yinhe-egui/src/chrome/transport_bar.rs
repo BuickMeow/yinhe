@@ -32,6 +32,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
     let mut pending_open_path = None;
     let mut set_orientation = None;
     let mut set_automation_panels = None;
+    let mut set_profile = None;
     let mut selection_action = None;
     let mut timecode_events: Vec<crate::widgets::timecode::TimecodeEvent> = Vec::new();
 
@@ -154,6 +155,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
                     ctx,
                     &mut set_orientation,
                     &mut set_automation_panels,
+                    &mut set_profile,
                 );
 
                 let insert_btn = menu_button(ui, "insert_menu", ICON_ADD_CIRCLE, btn_size)
@@ -392,6 +394,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
         tap_tempo: play_actions.tap_tempo,
         set_orientation,
         set_automation_panels,
+        set_profile,
         timecode_events,
         set_loop: play_actions.set_loop,
         loop_selection: play_actions.loop_selection,

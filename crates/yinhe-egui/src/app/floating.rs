@@ -13,6 +13,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::app::App;
+use yinhe_editor_core::profile::Cap;
 
 /// 浮动钢琴卷帘窗口 id。
 pub(crate) fn pianoroll_id() -> egui::ViewportId {
@@ -67,9 +68,13 @@ impl App {
     pub(in crate::app) fn show_floating_panels(&mut self, ctx: &egui::Context) {
         self.show_float_arrange(ctx);
         self.show_float_pianoroll(ctx);
-        self.show_float_dock(ctx);
-        self.show_float_mixer(ctx);
-        self.show_float_meter(ctx);
+        if self.cap(Cap::MixerView) {
+            self.show_float_dock(ctx);
+            self.show_float_mixer(ctx);
+        }
+        if self.cap(Cap::MeterPanel) {
+            self.show_float_meter(ctx);
+        }
     }
 
     /// 浮动工程走带窗口。

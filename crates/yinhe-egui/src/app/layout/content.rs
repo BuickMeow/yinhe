@@ -9,6 +9,7 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::audio_settings::LayoutSettings;
 use yinhe_editor_core::batch_ops::summarize_selected;
+use yinhe_editor_core::profile::Cap;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::time_format::{format_tick_bar_beat_with_time_sig, measure_ticks};
 use yinhe_types::{AnchorSelRect, NoteSource, VelocityEdit};
@@ -25,9 +26,10 @@ impl App {
     /// Show the main content area: arrangement view, pianoroll, and note drag handling.
     pub(in crate::app) fn show_main_content(&mut self, ui: &mut egui::Ui, layout: &LayoutInfo) {
         use crate::chrome::mode_bar::ViewMode;
-        let is_mix = self.view_mode == ViewMode::Mix;
-        let has_mixer =
-            self.show_mixer_panel && matches!(self.view_mode, ViewMode::Arrange | ViewMode::Mix);
+        let is_mix = self.view_mode == ViewMode::Mix && self.cap(Cap::MixerView);
+        let has_mixer = self.cap(Cap::MixerView)
+            && self.show_mixer_panel
+            && matches!(self.view_mode, ViewMode::Arrange | ViewMode::Mix);
         let has_piano = self
             .view_mode
             .show_pianoroll(self.show_pianoroll_in_arrange)
@@ -202,6 +204,7 @@ impl App {
         // Right panel（rect 来自 Panel::right 占位：整条，dock 不截断）
         if self.right_tab.is_some() {
             let right_rect = layout.right_panel_rect;
+            let profile = self.profile();
             let doc = self
                 .workspace
                 .active_doc
@@ -213,6 +216,7 @@ impl App {
                 width_drag_ended,
                 mixer_changed,
                 routing_changed,
+                synth_config,
             ) = crate::right_panel::show(
                 ui,
                 right_rect,
@@ -220,12 +224,20 @@ impl App {
                 &mut self.right_tab,
                 &mut self.right_panel_layout,
                 self.view_mode == crate::chrome::mode_bar::ViewMode::Mix,
+                profile,
                 doc,
                 self.audio_state.handle.as_ref(),
                 &mut self.event_browser_state,
                 &mut self.info_content,
                 self.automation_drag_ghost,
             );
+            if let Some(ch) = synth_config {
+                self.mix.synth_config_for = Some(ch);
+                crate::chrome::dialog::raise_viewport(
+                    ui.ctx(),
+                    crate::dialogs::synth_config::viewport_id(ch),
+                );
+            }
             if routing_changed {
                 // 音频目标（LC / AP / ---）改变：ChannelLayout 可能新增/删除
                 // LC 通道，必须强制重建引擎；随后全量推混音参数。

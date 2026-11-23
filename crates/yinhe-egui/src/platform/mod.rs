@@ -73,6 +73,8 @@ pub enum MenuAction {
     SetFollowMode(yinhe_editor_core::follow::FollowMode),
     /// 工具菜单：切换当前工具。
     SetTool(crate::widgets::tools_panel::Tool),
+    /// 视图菜单「工作区」单选。
+    SetProfile(yinhe_editor_core::profile::Profile),
     /// 视图菜单「钢琴卷帘方向」单选。
     SetOrientation(yinhe_types::Orientation),
     /// 视图菜单「自动化面板」显示开关。
@@ -98,6 +100,8 @@ pub enum MenuAction {
 /// macOS 原生菜单视图状态（视图菜单勾选与可用性同步用）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ViewMenuState {
+    /// 当前工作区配置档（决定工作区菜单勾选）。
+    pub profile: yinhe_editor_core::profile::Profile,
     /// 当前文档钢琴卷帘是否纵向（决定方向勾选与自动化面板项可用性）。
     pub pr_vertical: bool,
     /// 当前文档自动化面板是否显示。

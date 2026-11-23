@@ -11,6 +11,7 @@ mod dispatch;
 mod file;
 mod history;
 mod note_edit;
+mod profile;
 mod save;
 mod selection;
 mod timecode;

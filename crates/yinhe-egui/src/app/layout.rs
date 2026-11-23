@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::app::{App, ViewFocus};
+use yinhe_editor_core::profile::Cap;
 
 pub mod chord;
 pub mod content;
@@ -73,6 +74,7 @@ impl App {
         let has_arr = has_doc && self.view_mode.show_transport();
         // 底部混音台面板（ARRANGE/MIX 都可；与 PR/dock 三选一）。
         let has_mixer = has_doc
+            && self.cap(Cap::MixerView)
             && self.show_mixer_panel
             && matches!(
                 self.view_mode,

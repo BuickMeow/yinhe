@@ -268,6 +268,52 @@ impl MixerRack {
                 .all(|rt| rt.instance.is_none() && !rt.sent)
     }
 
+    /// 关闭全部插件原生窗口（切工作区 / 拆引擎前调用）。
+    pub(crate) fn close_all_gui(&mut self) {
+        fn close(chain: &mut [SlotRuntime]) {
+            for rt in chain {
+                if rt.gui_open {
+                    close_plugin_view(rt);
+                    #[cfg(target_os = "macos")]
+                    {
+                        rt.gui_window = None;
+                    }
+                    rt.gui_open = false;
+                }
+            }
+        }
+        for chain in self.slots.values_mut() {
+            close(chain);
+        }
+        close(&mut self.master);
+        close(&mut self.orphan);
+    }
+
+    /// 主动收回全部已安装的 insert 处理器（不删除槽位/实例）。
+    ///
+    /// 渲染线程退回后 `on_returns` 置 `sent = false`，槽位保留以便切回
+    /// DAW 时由 `ensure_all_sent` 重新安装。
+    pub(crate) fn deactivate_all(&mut self, handle: &AudioHandle) {
+        for (target, chain) in &self.slots {
+            for (slot, rt) in chain.iter().enumerate() {
+                if rt.sent {
+                    handle.send(AudioCommand::InsertRemove {
+                        target: *target,
+                        slot,
+                    });
+                }
+            }
+        }
+        for (slot, rt) in self.master.iter().enumerate() {
+            if rt.sent {
+                handle.send(AudioCommand::InsertRemove {
+                    target: ChannelId::Master,
+                    slot,
+                });
+            }
+        }
+    }
+
     /// 插件 GUI 状态轮询：插件主动关窗 / 用户关宿主窗口 / 尺寸请求 / 主题同步。
     #[cfg(target_os = "macos")]
     fn poll_gui(rt: &mut SlotRuntime) {

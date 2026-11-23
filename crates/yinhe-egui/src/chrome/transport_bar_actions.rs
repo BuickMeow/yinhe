@@ -1,5 +1,6 @@
 use egui_material_icons::icons::*;
 use rust_i18n::t;
+use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::shortcuts;
 
 use crate::widgets::action_menu::{MenuGroup, PopupRow};
@@ -469,6 +470,8 @@ impl PopupRow for PlayMenuAction {
 /// 视图菜单动作：跟随档（单选）｜钢琴卷帘方向（单选）｜自动化面板显隐。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewAction {
+    /// 工作区配置档（第二项 = 当前选中档）。
+    Profile(Profile, bool),
     /// 跟随档（第二项 = 当前选中档）。
     Follow(crate::view_interaction::FollowMode, bool),
     /// 钢琴卷帘方向（第二项 = 当前方向）。
@@ -494,6 +497,7 @@ impl PopupRow for ViewAction {
     fn icon(self) -> egui_material_icons::MaterialIcon {
         use crate::view_interaction::FollowModeExt;
         match self {
+            ViewAction::Profile(..) => ICON_DASHBOARD,
             ViewAction::Follow(mode, _) => mode.icon(),
             ViewAction::Orientation(orientation, _) => match orientation {
                 yinhe_types::Orientation::Horizontal => ICON_EAST,
@@ -506,6 +510,10 @@ impl PopupRow for ViewAction {
     fn label_key(self) -> &'static str {
         use crate::view_interaction::FollowMode;
         match self {
+            ViewAction::Profile(profile, _) => match profile {
+                Profile::Daw => "menu.workspace.daw",
+                Profile::BlackMidi => "menu.workspace.black_midi",
+            },
             ViewAction::Follow(mode, _) => match mode {
                 FollowMode::None => "follow.none",
                 FollowMode::Centered => "follow.centered",
@@ -522,6 +530,7 @@ impl PopupRow for ViewAction {
 
     fn is_selected(self) -> bool {
         match self {
+            ViewAction::Profile(_, selected) => selected,
             ViewAction::Follow(_, selected) => selected,
             ViewAction::Orientation(_, selected) => selected,
             ViewAction::AutomationPanels { show, .. } => show,
@@ -530,6 +539,8 @@ impl PopupRow for ViewAction {
 
     fn is_enabled(self, has_active: bool, _loading: bool) -> bool {
         match self {
+            // 工作区是全局模式，无文档也可切换；加载中暂不允许。
+            ViewAction::Profile(..) => !_loading,
             // 跟随是全局播放模式，无文档也可切换。
             ViewAction::Follow(..) => true,
             ViewAction::Orientation(..) => has_active,
@@ -583,6 +594,8 @@ pub struct TransportResponse {
     pub tap_tempo: bool,
     /// 直接设定钢琴卷帘方向（单按钮切换时下发目标方向；None = 未点击）。
     pub set_orientation: Option<yinhe_types::Orientation>,
+    /// 视图菜单「工作区」单选（Some = 切换到该工作区）。
+    pub set_profile: Option<Profile>,
     /// 视图菜单「自动化面板」开关（Some = 设为该值）。
     pub set_automation_panels: Option<bool>,
     /// 时间码编辑事件（BPM/拍号/PPQ/位置/调式/量化）。

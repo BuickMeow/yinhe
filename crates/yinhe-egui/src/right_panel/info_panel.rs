@@ -24,6 +24,7 @@ use eframe::egui;
 
 use rust_i18n::t;
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::profile::Profile;
 use yinhe_types::{AutomationEvent, AutomationTarget};
 
 use super::InfoContent;
@@ -116,12 +117,13 @@ pub(crate) fn show_channel(
     doc: Option<&mut Document>,
     info_content: &mut Option<InfoContent>,
     per_track_supported: bool,
+    profile: Profile,
 ) -> channel::ChannelInfoOut {
     let Some(doc) = doc else {
         crate::widgets::hint::empty_hint(ui, t!("common.no_document").as_ref());
         return channel::ChannelInfoOut::default();
     };
-    channel::show_channel_info(ui, doc, info_content, per_track_supported)
+    channel::show_channel_info(ui, doc, info_content, per_track_supported, profile)
 }
 
 /// 「图层」选项卡。`is_mix` 时显示 MIX 通道级图层（MIX 图层面板），

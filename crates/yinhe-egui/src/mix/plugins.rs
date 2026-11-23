@@ -8,6 +8,16 @@ pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
     let Some(idx) = app.workspace.active_doc else {
         return;
     };
+    // 黑乐谱工作区：插件选择器/参数面板不可达；内置音源参数仍可打开。
+    if !app.cap(yinhe_editor_core::profile::Cap::PluginInstrument)
+        && !app.cap(yinhe_editor_core::profile::Cap::PluginEffect)
+    {
+        app.mix.picker_for = None;
+        app.mix.instrument_picker_for = None;
+        app.mix.param_panel = None;
+        crate::dialogs::instrument_params::show(app, ctx);
+        return;
+    }
     let mut actions: Vec<MixAction> = Vec::new();
     if let Some(target) = app.mix.picker_for {
         strip::plugin_picker(app, ctx, target, &mut actions);

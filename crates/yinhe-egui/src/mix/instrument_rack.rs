@@ -69,6 +69,43 @@ impl InstrumentRack {
         self.slots.iter().all(|s| s.instance.is_none() && !s.sent) && self.pending_return.is_empty()
     }
 
+    /// 关闭全部插件原生窗口（切工作区 / 拆引擎前调用）。
+    pub(crate) fn close_all_gui(&mut self) {
+        for slot in &mut self.slots {
+            if slot.gui_open {
+                close_plugin_view(slot);
+                #[cfg(target_os = "macos")]
+                {
+                    slot.gui_window = None;
+                }
+                slot.gui_open = false;
+            }
+        }
+    }
+
+    /// 主动收回全部已安装的乐器处理器（不删除配置/实例）。
+    ///
+    /// 处理器退回后由 `on_returns` 置 `sent = false`；是否重新激活由调用方
+    /// 按工作区决定。用于切到黑乐谱工作区时停止插件发声。
+    pub(crate) fn deactivate_all(&mut self, handle: &AudioHandle) {
+        for slot in &self.slots {
+            if !slot.sent {
+                continue;
+            }
+            handle.send(AudioCommand::SetInstrumentSlot {
+                target: match slot.lc {
+                    Some(id) => yinhe_types::ChannelId::Lc(id),
+                    None => yinhe_types::ChannelId::Ap(yinhe_types::ApChannelId::new(
+                        yinhe_types::ApGroupId(u16::from(slot.channel)),
+                        0,
+                    )),
+                },
+                slot_id: slot.slot_id,
+                processor: None,
+            });
+        }
+    }
+
     /// 该通道下第 `index` 个**唯一 slot_id** 的代表实例。
     ///
     /// 方案 C：一个 Rack 配置（slot_id）在 AP 共享模式下只有一个实例；

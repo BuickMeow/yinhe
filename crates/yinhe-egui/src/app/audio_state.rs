@@ -46,9 +46,12 @@ pub(crate) struct PendingDocActivate {
     pub detail: Option<String>,
 }
 
-/// 后台 teardown 回传的 insert 处理器批次（+ 归属文档索引）。
-type InsertReturnBatch = (
-    std::sync::mpsc::Receiver<Vec<Box<dyn yinhe_mixer::InsertProcessor>>>,
+/// 后台 teardown 回传的处理器批次（inserts + instruments）+ 归属文档索引。
+type TeardownReturnBatch = (
+    std::sync::mpsc::Receiver<(
+        Vec<Box<dyn yinhe_mixer::InsertProcessor>>,
+        Vec<(u64, Box<dyn yinhe_mixer::InstrumentProcessor>)>,
+    )>,
     usize,
 );
 
@@ -89,9 +92,9 @@ pub(crate) struct AudioState {
     pub pending_playback: bool,
     /// 诊断：Play/Resume 发出时刻（音频确认播放时打印等待时长）。
     pub pending_playback_since: Option<std::time::Instant>,
-    /// teardown 后台线程回收的 insert 处理器（渲染线程 join 完成后回传）
-    /// 与归属文档索引。`poll_insert_returns` 每帧尝试收取。
-    pub pending_insert_returns: Option<InsertReturnBatch>,
+    /// teardown 后台线程回收的 insert / instrument 处理器（渲染线程 join
+    /// 完成后回传）与归属文档索引。`poll_teardown_returns` 每帧尝试收取。
+    pub pending_teardown_returns: Option<TeardownReturnBatch>,
     /// 待激活的文档（音频就绪后由 `poll_pending_doc_activate` 激活显示）。
     pub pending_doc_activate: Option<PendingDocActivate>,
     /// 设备切换对话框是否需要显示。
@@ -161,7 +164,7 @@ impl AudioState {
             loop_sent: None,
             pending_playback: false,
             pending_playback_since: None,
-            pending_insert_returns: None,
+            pending_teardown_returns: None,
             pending_doc_activate: None,
             device_switch_pending: false,
             device_switch_required: false,

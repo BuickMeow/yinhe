@@ -8,6 +8,7 @@ use rust_i18n::t;
 
 use yinhe_editor_core::audio_settings::LayoutSettings;
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::right_panel_layout::{PanelKind, RightPanelLayout};
 use yinhe_types::AutomationTarget;
 
@@ -72,6 +73,7 @@ pub fn show(
     layout: &mut RightPanelLayout,
     // MIX 视图：图层选项卡显示通道级图层（MIX 图层）。
     is_mix: bool,
+    profile: Profile,
     mut doc: Option<&mut Document>,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
     event_browser_state: &mut event_browser::EventBrowserState,
@@ -84,9 +86,10 @@ pub fn show(
     bool,
     bool,
     bool,
+    Option<u8>,
 ) {
     let Some(tab) = *right_tab else {
-        return (false, None, None, false, false, false);
+        return (false, None, None, false, false, false, None);
     };
     // 旧入口（右键/快捷键 focus Info/EventBrowser）→ 仅在切换的那一帧定位选项卡，
     // 避免每帧重置用户手动选择的选项卡。
@@ -161,6 +164,8 @@ pub fn show(
     let mut routing_changed = false;
     // 通道属性面板的混音参数改动（单独推送，避免重建音频模型）。
     let mut mixer_changed = false;
+    // 通道属性面板请求打开内置音源音色库配置窗口。
+    let mut open_synth_config: Option<u8> = None;
     // 图层拖动排序等音轨结构变化 → 需 drop 引擎重建（与 port_changed 同路径）。
     let mut structural_changed = false;
     let mut jump_request: Option<event_browser::JumpRequest> = None;
@@ -201,9 +206,11 @@ pub fn show(
                             doc_ref.as_deref_mut(),
                             info_content,
                             per_track_supported,
+                            profile,
                         );
                         port_changed |= out.model_changed;
                         mixer_changed |= out.mixer_changed;
+                        open_synth_config = out.open_synth_config;
                     });
             }
             PanelKind::Batch => {
@@ -272,5 +279,6 @@ pub fn show(
         width_drag_ended || layout_changed,
         mixer_changed,
         routing_changed,
+        open_synth_config,
     )
 }

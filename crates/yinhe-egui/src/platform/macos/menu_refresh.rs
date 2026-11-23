@@ -60,6 +60,9 @@ pub(super) fn refresh_view_checks(
     use yinhe_types::Orientation;
     NATIVE_MENU.with(|cell| {
         if let Some(native) = cell.get() {
+            for (profile, item) in &native.profile_checks {
+                item.set_checked(*profile == view.profile);
+            }
             for (m, _, item) in &native.follow_checks {
                 item.set_checked(*m == mode);
             }

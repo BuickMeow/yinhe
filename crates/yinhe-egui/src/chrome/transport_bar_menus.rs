@@ -8,6 +8,7 @@ use super::transport_bar_actions::{
 };
 use super::transport_bar_recent::{recent_files_section, recent_parent_width};
 use crate::view_interaction::FollowMode;
+use yinhe_editor_core::profile::Profile;
 use yinhe_types::Orientation;
 
 const RECENT_SUBMENU_OPEN_ID: &str = "recent_files_submenu_open";
@@ -204,16 +205,22 @@ pub fn show_view_menu(
     ctx: &mut super::transport_bar_actions::TransportContext<'_>,
     set_orientation: &mut Option<yinhe_types::Orientation>,
     set_automation_panels: &mut Option<bool>,
+    set_profile: &mut Option<Profile>,
 ) {
     use super::transport_bar_actions::{ViewAction, ViewAction as V};
     let has_active = ctx.doc.is_some();
     let vertical = ctx.orientation_vertical;
+    let profile = ctx.settings.profile;
     // 自动化面板当前状态（无文档 = 关）与可用性（纵向瀑布流不提供 AM 视图）。
     let panels = ctx.doc.map(|d| d.edit.show_controller_panels);
     let panels_enabled = has_active && !vertical;
     let follow_mode = &mut ctx.follow_mode;
     let settings = &mut ctx.settings;
 
+    let workspace_items = [
+        V::Profile(Profile::Daw, profile == Profile::Daw),
+        V::Profile(Profile::BlackMidi, profile == Profile::BlackMidi),
+    ];
     let follow_items = [
         V::Follow(FollowMode::None, **follow_mode == FollowMode::None),
         V::Follow(FollowMode::Centered, **follow_mode == FollowMode::Centered),
@@ -232,6 +239,7 @@ pub fn show_view_menu(
         },
     ];
     let groups = [
+        MenuGroup::titled("menu.view.group.workspace", &workspace_items),
         MenuGroup::titled("menu.view.group.follow", &follow_items),
         MenuGroup::titled("menu.view.group.display", &control_items),
     ];
@@ -250,6 +258,7 @@ pub fn show_view_menu(
     );
     if let Some(action) = pending {
         match action {
+            V::Profile(profile, _) => *set_profile = Some(profile),
             V::Follow(mode, _) => **follow_mode = mode,
             V::Orientation(orientation, _) => *set_orientation = Some(orientation),
             V::AutomationPanels { show, .. } => *set_automation_panels = Some(!show),

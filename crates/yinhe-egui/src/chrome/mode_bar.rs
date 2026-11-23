@@ -1,6 +1,7 @@
 use eframe::egui;
 use egui_material_icons::icons::*;
 use rust_i18n::t;
+use yinhe_editor_core::profile::{Cap, Profile};
 
 use crate::right_panel::RightTab;
 
@@ -217,6 +218,7 @@ fn metric_clickable_with_value_sz(
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn show(
     ui: &mut egui::Ui,
+    profile: Profile,
     view_mode: &mut ViewMode,
     show_pianoroll_in_arrange: &mut bool,
     show_bottom_dock: &mut bool,
@@ -235,6 +237,10 @@ pub fn show(
     lod_block: Option<u32>,
     show_mem_breakdown: &mut bool,
 ) {
+    // 工作区不开放 MIX 时，遗留的 Mix 视图回退到 Arrange。
+    if !profile.has(Cap::MixerView) && *view_mode == ViewMode::Mix {
+        *view_mode = ViewMode::Arrange;
+    }
     // 面板按钮本帧信息（浮动气泡锚点/触发用；Panel 闭包内收集，闭包外消费）。
     let mut panel_buttons: Vec<PanelButtonInfo> = Vec::new();
     egui::Panel::bottom("bottom_bar")
@@ -271,37 +277,39 @@ pub fn show(
 
                     ui.add_space(2.0);
 
-                    let mix_resp = mode_button(ui, "MIX", *view_mode == ViewMode::Mix, || {
-                        *view_mode = ViewMode::Mix;
-                        // 通道 AR 已删除：MIX 没有底部面板时是空白，进入 MIX
-                        // 默认打开混音台，避免"点了 MIX 什么都看不到"。
-                        let has_bottom = *show_pianoroll_in_arrange
-                            || *show_bottom_dock
-                            || *show_mixer_panel
-                            || *show_meter_panel;
-                        if !has_bottom {
-                            set_mixer_visible(
-                                show_pianoroll_in_arrange,
-                                show_bottom_dock,
-                                show_mixer_panel,
-                                show_meter_panel,
-                                true,
-                            );
+                    if profile.has(Cap::MixerView) {
+                        let mix_resp = mode_button(ui, "MIX", *view_mode == ViewMode::Mix, || {
+                            *view_mode = ViewMode::Mix;
+                            // 通道 AR 已删除：MIX 没有底部面板时是空白，进入 MIX
+                            // 默认打开混音台，避免"点了 MIX 什么都看不到"。
+                            let has_bottom = *show_pianoroll_in_arrange
+                                || *show_bottom_dock
+                                || *show_mixer_panel
+                                || *show_meter_panel;
+                            if !has_bottom {
+                                set_mixer_visible(
+                                    show_pianoroll_in_arrange,
+                                    show_bottom_dock,
+                                    show_mixer_panel,
+                                    show_meter_panel,
+                                    true,
+                                );
+                            }
+                        });
+                        if mix_resp.hovered() {
+                            hovered_hint = Some(t!("hint.mode_mix").to_string());
                         }
-                    });
-                    if mix_resp.hovered() {
-                        hovered_hint = Some(t!("hint.mode_mix").to_string());
-                    }
-                    // MIX 的气泡浮动「混音台」（通道走带主视图暂不支持浮动）。
-                    panel_buttons.push(PanelButtonInfo {
-                        button: BubbleButton::MixMode,
-                        kind: PanelKind::Mixer,
-                        rect: mix_resp.rect,
-                        hovered: mix_resp.hovered(),
-                        secondary_clicked: mix_resp.secondary_clicked(),
-                    });
+                        // MIX 的气泡浮动「混音台」（通道走带主视图暂不支持浮动）。
+                        panel_buttons.push(PanelButtonInfo {
+                            button: BubbleButton::MixMode,
+                            kind: PanelKind::Mixer,
+                            rect: mix_resp.rect,
+                            hovered: mix_resp.hovered(),
+                            secondary_clicked: mix_resp.secondary_clicked(),
+                        });
 
-                    ui.add_space(2.0);
+                        ui.add_space(2.0);
+                    }
 
                     let edit_resp = mode_button(ui, "EDIT", *view_mode == ViewMode::Edit, || {
                         *view_mode = ViewMode::Edit;
@@ -373,7 +381,7 @@ pub fn show(
                     }
 
                     // ── Bottom dock toggle（三视图通用设备栏；紧贴钢琴按钮，无分隔线）──
-                    {
+                    if profile.has(Cap::MixerView) {
                         let dock_icon = egui_material_icons::icons::ICON_DOCK_TO_RIGHT;
                         let dock_resp = crate::widgets::hover::hover_button(
                             ui,
@@ -414,7 +422,7 @@ pub fn show(
                     }
 
                     // ── Master meter toggle（三视图通用主输出表；紧贴设备链）──
-                    {
+                    if profile.has(Cap::MeterPanel) {
                         let meter_icon = egui_material_icons::icons::ICON_GRAPHIC_EQ;
                         let meter_resp = crate::widgets::hover::hover_button(
                             ui,
@@ -454,7 +462,9 @@ pub fn show(
                     }
 
                     // ── Mixer toggle（ARRANGE/MIX：底部三选一之混音台）──
-                    if matches!(*view_mode, ViewMode::Arrange | ViewMode::Mix) {
+                    if profile.has(Cap::MixerView)
+                        && matches!(*view_mode, ViewMode::Arrange | ViewMode::Mix)
+                    {
                         let mixer_icon = egui_material_icons::icons::ICON_TUNE;
                         // 图标旋转：顺时针 270°（= 逆时针 90°），朝向与实际混音台一致
                         let mixer_resp = crate::widgets::hover::hover_button_rotated(

@@ -12,6 +12,7 @@ use eframe::egui;
 
 use super::App;
 use super::splash::{draw_splash, splash_viewport_builder, splash_viewport_id};
+use yinhe_editor_core::profile::Cap;
 
 /// 启动阶段状态（`App` 字段）。
 pub(crate) struct StartupState {
@@ -91,11 +92,11 @@ impl App {
         self.rebuild_audio_if_needed();
         self.poll_audio_spawn();
         self.poll_audio_progress();
-        self.poll_insert_returns();
+        self.poll_teardown_returns(ui.ctx());
         self.poll_pending_doc_activate();
 
         // 插件扫描：首次启动立刻发起；完成判定见 startup_ready。
-        if self.mix.scanned.is_none() && !self.mix.scan_in_progress {
+        if self.cap(Cap::PluginScan) && self.mix.scanned.is_none() && !self.mix.scan_in_progress {
             crate::mix::start_plugin_scan(self);
         }
         crate::mix::poll_plugin_scan(self);
@@ -108,7 +109,10 @@ impl App {
             &self.audio_settings.recent_files,
             self.follow_mode,
             self.active_tool,
-            crate::platform::ViewMenuState::default(),
+            crate::platform::ViewMenuState {
+                profile: self.audio_settings.profile,
+                ..Default::default()
+            },
         ) {
             if matches!(action, crate::platform::MenuAction::Exit) {
                 self.should_exit = true;
@@ -234,9 +238,9 @@ impl App {
         self.rebuild_audio_if_needed();
         self.poll_audio_spawn();
         self.poll_audio_progress();
-        self.poll_insert_returns();
+        self.poll_teardown_returns(ui.ctx());
         self.poll_pending_doc_activate();
-        if self.mix.scanned.is_none() && !self.mix.scan_in_progress {
+        if self.cap(Cap::PluginScan) && self.mix.scanned.is_none() && !self.mix.scan_in_progress {
             crate::mix::start_plugin_scan(self);
         }
         crate::mix::poll_plugin_scan(self);
@@ -253,7 +257,10 @@ impl App {
             &self.audio_settings.recent_files,
             self.follow_mode,
             self.active_tool,
-            crate::platform::ViewMenuState::default(),
+            crate::platform::ViewMenuState {
+                profile: self.audio_settings.profile,
+                ..Default::default()
+            },
         ) {
             use crate::platform::MenuAction;
             match action {

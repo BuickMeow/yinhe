@@ -1,4 +1,5 @@
 use super::*;
+use yinhe_editor_core::profile::Cap;
 
 impl App {
     /// 活跃文档的机架（不存在则补默认——机架与 documents 平行，正常路径必然同长）。
@@ -197,14 +198,18 @@ impl App {
             workspace,
             mixer_racks,
             instrument_racks,
+            audio_settings,
             ..
         } = self;
         let Some(audio) = audio_state.handle.as_ref() else {
             return;
         };
         // 失效冻结保留在工程里（UI 可显示/重新冻结），但推给引擎的副本剔除，
-        // 播放回退到实时输出。
-        let mut params = workspace.documents[idx].mixer.clone();
+        // 播放回退到实时输出。黑乐谱工作区再额外中性化混音参数。
+        let mut params = yinhe_editor_core::engine_mixer_params(
+            &workspace.documents[idx].mixer,
+            audio_settings.profile,
+        );
         params.strip_stale_freezes(workspace.documents[idx].data.revision);
         audio
             .handle
@@ -214,11 +219,15 @@ impl App {
         if idx >= mixer_racks.len() {
             mixer_racks.resize_with(idx + 1, MixerRack::default);
         }
-        mixer_racks[idx].ensure_all_sent(&audio.handle, audio.sample_rate);
+        if audio_settings.profile.has(Cap::PluginEffect) {
+            mixer_racks[idx].ensure_all_sent(&audio.handle, audio.sample_rate);
+        }
         if idx >= instrument_racks.len() {
             instrument_racks.resize_with(idx + 1, InstrumentRack::default);
         }
-        instrument_racks[idx].ensure_all_sent(&audio.handle, audio.sample_rate);
+        if audio_settings.profile.has(Cap::PluginInstrument) {
+            instrument_racks[idx].ensure_all_sent(&audio.handle, audio.sample_rate);
+        }
     }
 
     /// 每帧：回收渲染线程退回的 insert 处理器 + 轮询插件反向请求。
@@ -229,6 +238,7 @@ impl App {
             audio_state,
             mixer_racks,
             instrument_racks,
+            audio_settings,
             ..
         } = self;
         let Some(audio) = audio_state.handle.as_ref() else {
@@ -267,7 +277,11 @@ impl App {
         }
         rack.poll_requests(Some(&audio.handle));
         irack.poll_requests(&audio.handle);
-        rack.ensure_all_sent(&audio.handle, audio.sample_rate);
-        irack.ensure_all_sent(&audio.handle, audio.sample_rate);
+        if audio_settings.profile.has(Cap::PluginEffect) {
+            rack.ensure_all_sent(&audio.handle, audio.sample_rate);
+        }
+        if audio_settings.profile.has(Cap::PluginInstrument) {
+            irack.ensure_all_sent(&audio.handle, audio.sample_rate);
+        }
     }
 }

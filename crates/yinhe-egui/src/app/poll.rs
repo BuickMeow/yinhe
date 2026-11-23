@@ -51,8 +51,7 @@ impl App {
                         let replace_untitled = self.should_replace_initial_untitled();
                         let insert_idx = self.workspace.documents.len();
                         self.workspace.documents.push(doc);
-                        self.restore_mixer_rack(insert_idx);
-                        self.restore_instrument_rack(insert_idx);
+                        self.restore_profile_racks(insert_idx);
                         // 音频就绪前不切换显示：保证"看到音符即可立即播放"，
                         // 避免用户看到 MIDI 就点播放而音频初始化还在跑。
                         // 不在这里 teardown：下一帧 `rebuild_audio_if_needed`
@@ -145,8 +144,7 @@ impl App {
                     if let Some(entry) = restore {
                         self.apply_restore_to(insert_idx, &entry);
                     }
-                    self.restore_mixer_rack(insert_idx);
-                    self.restore_instrument_rack(insert_idx);
+                    self.restore_profile_racks(insert_idx);
                     // 同 ModelLoaded：不在此 teardown，交给下一帧
                     // `rebuild_audio_if_needed`（优先 try_adopt_engine 复用引擎）。
                     // 打开成功 → 记录到「最近修改的文件」

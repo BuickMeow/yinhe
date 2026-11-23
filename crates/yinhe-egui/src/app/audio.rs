@@ -1,4 +1,5 @@
 use crate::app::App;
+use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::progress;
 
@@ -445,7 +446,10 @@ impl App {
         audio
             .handle
             .send(yinhe_audio::AudioCommand::SetMixerParams {
-                params: Box::new(doc.mixer.clone()),
+                params: Box::new(yinhe_editor_core::engine_mixer_params(
+                    &doc.mixer,
+                    self.audio_settings.profile,
+                )),
             });
         audio.handle.set_skip_tracks(doc.compute_skip_mask());
         audio.set_am_ms(std::sync::Arc::new(doc.edit.arr_am_ms.clone()));
@@ -1143,15 +1147,21 @@ impl App {
     /// `CpalAudioHandle::Drop` 会 join 渲染线程，而渲染线程退出时要释放 GPU
     /// 资源（device/buffer）并 `purge_free_pages`（jemalloc 归还 500MB 级采样
     /// 缓冲给 OS），可达数百 ms——同步做会把 UI 卡住（toast 停住、恢复后跳到
-    /// 最新进度）。这里把 drop 扔到后台线程，渲染线程关机时退回的 insert
-    /// 处理器由后台线程收齐后经 std mpsc 回传，`poll_insert_returns` 每帧取回。
+    /// 最新进度）。这里把 drop 扔到后台线程，渲染线程关机时退回的 insert /
+    /// instrument 处理器由后台线程收齐后经 std mpsc 回传，`poll_teardown_returns`
+    /// 每帧取回。
     pub(crate) fn teardown_audio(&mut self) {
         // 先克隆接收端再 drop 句柄（关机退回的处理器经它取回）。
-        let return_rx = self
+        let insert_return_rx = self
             .audio_state
             .handle
             .as_ref()
             .map(|a| a.handle.clone_insert_return_rx());
+        let instrument_return_rx = self
+            .audio_state
+            .handle
+            .as_ref()
+            .map(|a| a.handle.clone_instrument_return_rx());
         let bound_doc = self.audio_state.active_doc;
         if let Some(a) = self.audio_state.handle.take() {
             // 同步暂停输出流（立即静音）：drop 在后台线程做（join 渲染线程
@@ -1162,18 +1172,26 @@ impl App {
             std::thread::spawn(move || {
                 let t = std::time::Instant::now();
                 drop(a);
-                let mut returned: Vec<Box<dyn yinhe_mixer::InsertProcessor>> = Vec::new();
-                if let Some(rx) = return_rx {
+                let mut inserts: Vec<Box<dyn yinhe_mixer::InsertProcessor>> = Vec::new();
+                if let Some(rx) = insert_return_rx {
                     while let Ok(mut batch) = rx.try_recv() {
-                        returned.append(&mut batch);
+                        inserts.append(&mut batch);
                     }
                 }
-                let _ = tx.send(returned);
+                let mut instruments: Vec<(u64, Box<dyn yinhe_mixer::InstrumentProcessor>)> =
+                    Vec::new();
+                if let Some(rx) = instrument_return_rx {
+                    while let Ok(p) = rx.try_recv() {
+                        instruments.push(p);
+                    }
+                }
+                let _ = tx.send((inserts, instruments));
                 tracing::info!("[audio] 后台 teardown（join + 回收）={:?}", t.elapsed());
             });
-            if let Some(idx) = bound_doc {
-                self.audio_state.pending_insert_returns = Some((rx, idx));
-            }
+            let return_doc = bound_doc
+                .or(self.workspace.active_doc)
+                .unwrap_or(usize::MAX);
+            self.audio_state.pending_teardown_returns = Some((rx, return_doc));
         }
         self.audio_state.active_doc = None;
         self.audio_state.last_channel_layout = None;
@@ -1196,22 +1214,26 @@ impl App {
         }
     }
 
-    /// 每帧收取后台 teardown 回传的 insert 处理器，交回机架 deactivate
-    /// （CLAP deactivate 必须在 UI/管理线程做）。
-    pub(crate) fn poll_insert_returns(&mut self) {
-        let Some((rx, idx)) = self.audio_state.pending_insert_returns.as_ref() else {
+    /// 每帧收取后台 teardown 回传的 insert / instrument 处理器，交回机架
+    /// deactivate（CLAP deactivate 必须在 UI/管理线程做）。
+    pub(crate) fn poll_teardown_returns(&mut self, ctx: &egui::Context) {
+        let Some((rx, idx)) = self.audio_state.pending_teardown_returns.as_ref() else {
             return;
         };
         let idx = *idx;
-        let returned = match rx.try_recv() {
-            Ok(returned) => returned,
+        let (inserts, instruments) = match rx.try_recv() {
+            Ok(batch) => batch,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Vec::new(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => (Vec::new(), Vec::new()),
         };
-        self.audio_state.pending_insert_returns = None;
-        if !returned.is_empty() && idx < self.mixer_racks.len() {
-            self.mixer_racks[idx].on_returns(returned);
+        self.audio_state.pending_teardown_returns = None;
+        if !inserts.is_empty() && idx < self.mixer_racks.len() {
+            self.mixer_racks[idx].on_returns(inserts);
         }
+        if !instruments.is_empty() && idx < self.instrument_racks.len() {
+            self.instrument_racks[idx].on_returns(instruments);
+        }
+        self.finish_pending_profile_switch(ctx);
     }
 }
 
