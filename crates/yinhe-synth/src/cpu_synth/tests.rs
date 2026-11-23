@@ -746,3 +746,18 @@ fn per_track_output_routes_to_separate_buffers() {
     assert!(sum0 > 0.0, "track 0 应写入 buffer 0");
     assert!(sum1 > 0.0, "track 1 应写入 buffer 1");
 }
+
+/// CC121 Reset All Controllers 必须保留 SFZ `<control> set_ccN=v` 默认值。
+///
+/// Starry Studio Grand 用 `set_cc14=127` + `xfin_locc14=0` 把 CC14 当音量开关；
+/// MIDI 开头的 CC121 若把 CC14 清零，xfin 门控会让整层静音——表现为
+/// 「播放头在走但完全没声音」。GM 默认控制器仍照常重置。
+#[test]
+fn cc121_reset_keeps_sfz_cc_defaults() {
+    let mut synth = CpuSynth::new(48_000);
+    synth.channel_cc_defaults[0] = vec![(14, 127)];
+    synth.channels[0].set_cc_default(14, 127);
+    synth.process_control_channel(0, ControlEvent::Raw(0x79, 127.0), 0, 0);
+    assert_eq!(synth.channels[0].cc[14], 127, "SFZ set_cc14 必须保留");
+    assert_eq!(synth.channels[0].cc[7], 0, "非 SFZ 控制器按 CC121 重置");
+}

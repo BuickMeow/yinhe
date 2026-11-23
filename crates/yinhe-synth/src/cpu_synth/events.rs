@@ -573,7 +573,17 @@ impl CpuSynth {
         let Some(ch_idx) = dense_channel(channel as usize) else {
             return;
         };
+        // CC121 Reset All Controllers：`ChannelState` 会回 GM 默认值（CC7=100 等），
+        // 但 SFZ `<control> set_ccN=v` 定义的通道默认值必须保留——Starry Studio
+        // Grand 用 CC14 当音量开关，被 CC121 清零后 xfin 门控整层静音。
+        let is_reset = matches!(event, ControlEvent::Raw(0x79, _));
         let action = self.channels[ch_idx].process_control(event);
+        if is_reset {
+            let defaults = self.channel_cc_defaults[ch_idx].clone();
+            for (cc, v) in defaults {
+                self.channels[ch_idx].set_cc_default(cc, v);
+            }
+        }
         // CC120 All Sound Off：立即结束该通道全部 voice（1ms 淡出）。
         if action.all_sound_off {
             for v in self.voices.iter_mut() {
