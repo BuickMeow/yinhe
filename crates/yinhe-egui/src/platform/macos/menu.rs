@@ -24,6 +24,7 @@ thread_local! {
 pub(crate) trait MenuText: IsMenuItem {
     fn set_text(&self, text: &str);
     fn update_accelerator(&self, accelerator: Option<Accelerator>);
+    fn set_enabled(&self, enabled: bool);
 }
 
 impl MenuText for MenuItem {
@@ -35,6 +36,9 @@ impl MenuText for MenuItem {
             tracing::warn!("Failed to update menu accelerator: {e:?}");
         }
     }
+    fn set_enabled(&self, enabled: bool) {
+        MenuItem::set_enabled(self, enabled);
+    }
 }
 
 impl MenuText for Submenu {
@@ -42,11 +46,15 @@ impl MenuText for Submenu {
         Submenu::set_text(self, text);
     }
     fn update_accelerator(&self, _accelerator: Option<Accelerator>) {}
+    fn set_enabled(&self, enabled: bool) {
+        Submenu::set_enabled(self, enabled);
+    }
 }
 
 impl MenuText for PredefinedMenuItem {
     fn set_text(&self, _text: &str) {}
     fn update_accelerator(&self, _accelerator: Option<Accelerator>) {}
+    fn set_enabled(&self, _enabled: bool) {}
 }
 
 impl MenuText for CheckMenuItem {
@@ -57,6 +65,9 @@ impl MenuText for CheckMenuItem {
         if let Err(e) = CheckMenuItem::set_accelerator(self, accelerator) {
             tracing::warn!("Failed to update menu accelerator: {e:?}");
         }
+    }
+    fn set_enabled(&self, enabled: bool) {
+        CheckMenuItem::set_enabled(self, enabled);
     }
 }
 

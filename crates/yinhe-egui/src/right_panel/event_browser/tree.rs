@@ -19,6 +19,7 @@ pub(super) fn render_tree(
     ui: &mut egui::Ui,
     doc: &yinhe_editor_core::document::Document,
     state: &mut EventBrowserState,
+    midi_only: bool,
 ) {
     let model = &doc.data.model;
     let conductor_idx = doc.edit.track_cache.conductor_idx;
@@ -162,13 +163,19 @@ pub(super) fn render_tree(
             }
 
             for &track_idx in track_indices {
-                render_track_row(ui, model, track_idx, state);
+                render_track_row(ui, model, track_idx, state, midi_only);
             }
         }
     }
 }
 
-fn render_track_row(ui: &mut egui::Ui, model: &YinModel, idx: u16, state: &mut EventBrowserState) {
+fn render_track_row(
+    ui: &mut egui::Ui,
+    model: &YinModel,
+    idx: u16,
+    state: &mut EventBrowserState,
+    midi_only: bool,
+) {
     let track = &model.tracks[idx as usize];
     let track_key = ArchiveKey::Track(idx);
     let expanded = state.expanded_keys.contains(&track_key);
@@ -185,7 +192,11 @@ fn render_track_row(ui: &mut egui::Ui, model: &YinModel, idx: u16, state: &mut E
     let summary = format!(
         "{} notes \u{00b7} {} auto \u{00b7} {} PC",
         note_count,
-        track.automation_lanes.len(),
+        track
+            .automation_lanes
+            .iter()
+            .filter(|l| !midi_only || l.target.is_midi_native())
+            .count(),
         pc_count
     );
 
@@ -295,6 +306,9 @@ fn render_track_row(ui: &mut egui::Ui, model: &YinModel, idx: u16, state: &mut E
         );
         // 所有 automation lane 都作为叶子显示（CC/PB/RPN/NRPN）
         for lane in &track.automation_lanes {
+            if midi_only && !lane.target.is_midi_native() {
+                continue;
+            }
             let icon = automation_icon(&lane.target);
             render_leaf_item(
                 ui,

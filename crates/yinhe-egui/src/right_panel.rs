@@ -224,7 +224,13 @@ pub fn show(
                     });
             }
             PanelKind::ProjectTree => {
-                event_browser::show_tree(ui, doc_ref.as_deref_mut(), event_browser_state);
+                event_browser::show_tree(
+                    ui,
+                    doc_ref.as_deref_mut(),
+                    event_browser_state,
+                    !profile.has(yinhe_editor_core::profile::Cap::MixerAutomation)
+                        && !profile.has(yinhe_editor_core::profile::Cap::PluginInstrument),
+                );
             }
             PanelKind::EventBrowser => {
                 jump_request =

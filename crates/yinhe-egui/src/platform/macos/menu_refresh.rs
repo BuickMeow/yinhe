@@ -3,6 +3,7 @@ use rust_i18n::t;
 
 use super::menu::{NATIVE_MENU, menu_map};
 use yinhe_editor_core::follow::FollowMode;
+use yinhe_editor_core::profile::Cap;
 
 pub(super) fn refresh_native_menu_texts() {
     NATIVE_MENU.with(|cell| {
@@ -62,6 +63,11 @@ pub(super) fn refresh_view_checks(
         if let Some(native) = cell.get() {
             for (profile, item) in &native.profile_checks {
                 item.set_checked(*profile == view.profile);
+            }
+            for (key, item) in &native._items {
+                if *key == "file.import_audio" {
+                    item.set_enabled(view.profile.has(Cap::AudioTrack));
+                }
             }
             for (m, _, item) in &native.follow_checks {
                 item.set_checked(*m == mode);

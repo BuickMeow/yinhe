@@ -8,7 +8,7 @@ use super::transport_bar_actions::{
 };
 use super::transport_bar_recent::{recent_files_section, recent_parent_width};
 use crate::view_interaction::FollowMode;
-use yinhe_editor_core::profile::Profile;
+use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_types::Orientation;
 
 const RECENT_SUBMENU_OPEN_ID: &str = "recent_files_submenu_open";
@@ -30,9 +30,22 @@ pub fn show_file_menu(
         recent_files_section(ui, recent, recent_times, any_row_hovered, pending_open_path);
     };
     let has_recent = !recent.is_empty();
+    // 黑乐谱工作区：隐藏“导入音频”而不是留下一个点了报错的入口。
+    let mut project_items: Vec<FileAction> = Vec::with_capacity(3);
+    project_items.push(FileAction::NewProject);
+    project_items.push(FileAction::Open);
+    if settings.profile.has(Cap::AudioTrack) {
+        project_items.push(FileAction::ImportAudio);
+    }
+    let mut groups: Vec<MenuGroup<'_, FileAction>> = Vec::with_capacity(FILE_GROUPS.len());
+    groups.push(MenuGroup::titled("menu.file.group.project", &project_items));
+    groups.extend(FILE_GROUPS[1..].iter().map(|g| MenuGroup {
+        title: g.title,
+        items: g.items,
+    }));
     let outcome = show_action_menu(
         button,
-        &FILE_GROUPS,
+        &groups,
         has_active,
         false,
         file_loader.is_loading(),
