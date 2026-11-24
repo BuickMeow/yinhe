@@ -266,9 +266,9 @@ DAW 专属（黑乐谱禁用）：
 |---|---|---|
 | P1 | `Profile` + `Cap` + `is_daw` + `AudioSettings.profile` + 混音中性化 + 单测 | 完成 |
 | P2 | UI gate：MIX 视图、菜单、设备链、主输出表、插件入口、快捷键 dispatch | 大部分完成 |
-| P3 | 统一激活状态机：切工作区/切文档/加载工程收敛到一个入口 | 完成（切换流程 + teardown 回收乐器/效果器） |
-| P4 | 每 Profile 的 `LayoutSettings`、切换入口与进度提示 | 部分完成（视图菜单入口；布局分档未做） |
-| P5 | 启动跳过插件扫描、往返无损回归测试、release 验证 | 部分完成（启动跳过扫描；回归测试待做） |
+| P3 | 统一激活状态机：切工作区/切文档/加载工程收敛到一个入口 | 完成（不拆引擎 + 实例 parked + 懒恢复） |
+| P4 | 每 Profile 的 `LayoutSettings`、切换入口与进度提示 | 部分完成（视图菜单/欢迎页入口；布局分档未做） |
+| P5 | 启动跳过插件扫描、往返无损回归测试、release 验证 | 完成（扫描跳过 + 混音段插件配置往返测试） |
 
 已完成的具体门控：
 
@@ -280,20 +280,28 @@ DAW 专属（黑乐谱禁用）：
 - 通道属性面板：黑乐谱隐藏通道条、输出路由、发送、insert、插件乐器摘要；
   保留默认乐器，并新增内置音源音色库配置入口。
 
-尚未完成：
+第一版已完成：
 
-- 每 Profile 独立 `LayoutSettings`（当前是一份全局布局，切换时 clamp）。
-- File > Import Audio、Export Audio 分轨选项等菜单项尚未隐藏/门控。
-- 黑乐谱保存后切回 DAW 的往返无损回归测试。
-- 切换进度提示（插件多的工程切回 DAW 可能卡住 UI）。
-- 已声明但尚未消费的能力：
-  `MidiAutomation`、`AudioTrack`、`Freeze`、`MixerAutomation`、
-  `MixerMastering`、`Clip`、`StemExport`。
-- 自动化面板 / 事件浏览器仍会列出 `MixerGain/MixerPan/MixerSend/InsertParam`
-  lane；黑乐谱下应隐藏（数据保留）。
-- Clip 工具栏与 AR Clip 块仍受 `clip_enabled` 控制，未跟 `Cap::Clip`。
-- 音频轨的编辑/录音/冻结入口、导出分轨选项尚未逐个 gate。
-- 动作 dispatch 的兜底只覆盖已接 UI 的入口，快捷键/脚本路径未全量审计。
+- 切工作区不拆引擎，插件实例 parked；切回直接重新激活。
+- AR 自动化只显示纯 MIDI target，行布局/渲染/命中映射一致。
+- 添加自动化窗口忽略残留插件乐器，并过滤非 MIDI target。
+- 黑乐谱导出 MIDI 只写纯 MIDI target（`MidiExportOptions::midi_only_automation`）。
+- 文件菜单导入音频在非 DAW 工作区直接拦截并提示。
+- 音频片段编辑命令在非 DAW 工作区丢弃，波形仍只读显示。
+- 混音段插件配置/state/insert 链往返测试。
+
+第一版未覆盖（有意或后续）：
+
+- 每 Profile 独立 `LayoutSettings`（当前一份全局布局，切换时 clamp）。
+- 事件浏览器 / 图层统计里的 lane 列表尚未按 target 过滤（AR 已过滤）。
+- 运行时 `flatten_automation_to_cc_events` 对旧工程里的 `Param` lane
+  尚未按 profile 过滤；UI 已无法新建/选择，混音 lane 已被中性化清空。
+- Clip 暂缓：`clip_enabled=true` 时黑乐谱仍能进入 CLIP / 看到 AR Clip 块。
+- 冻结不保留，后续用独立播放渲染缓存替代。
+- 切换进度提示（当前切换已快，插件 activate 慢时仍可能卡一下）。
+- 菜单项隐藏（Import Audio 目前是拦截 + 提示，不是隐藏）。
+- 快捷键/脚本路径的 dispatch 兜底未全量审计。
+- Android / iOS 未跟进。
 
 ---
 
