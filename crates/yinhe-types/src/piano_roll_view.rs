@@ -742,8 +742,10 @@ mod tests {
 
     #[test]
     fn keys_span_includes_boundary_rows_horizontal() {
-        let mut v = PianoRollView::default();
-        v.key_height = 10.0;
+        let v = PianoRollView {
+            key_height: 10.0,
+            ..PianoRollView::default()
+        };
         let (lo, hi) = v.keys_to_cross_span(41, 60);
         let top = v.key_to_cross_px(60);
         let bottom = v.key_to_cross_px(41) + 10.0;
