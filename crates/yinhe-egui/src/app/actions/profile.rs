@@ -24,6 +24,11 @@ impl App {
         self.audio_settings.profile.has(cap)
     }
 
+    /// 黑乐谱工作区：自动化只保留纯 MIDI target。
+    pub(crate) fn midi_only_automation(&self) -> bool {
+        !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument)
+    }
+
     /// 切换工作区。
     ///
     /// 不拆音频引擎：只收回插件处理器（实例留在内存），推新的混音参数，

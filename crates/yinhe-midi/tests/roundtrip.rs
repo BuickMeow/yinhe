@@ -1280,3 +1280,46 @@ fn parse_progress_advances_within_single_track() {
     );
     assert_eq!(samples.last().expect("progress").fraction, 1.0);
 }
+
+/// 黑乐谱导出：只写纯 MIDI target；`Param`（即使能映射成 CC）不导出。
+#[test]
+fn midi_only_export_skips_param_automation() {
+    let mut model = model_with_point(AutomationTarget::CC { controller: 7 }, 0, 1.0);
+    let track = Arc::make_mut(&mut model.tracks[0]);
+    track.automation_lanes.push(AutomationLane {
+        target: xsynth_target(0, builtin_synth_param::SUSTAIN),
+        track: 0,
+        events: vec![AutomationEvent {
+            id: 1,
+            tick: 0,
+            value: 1.0,
+            shape: SegmentShape::Step,
+        }],
+    });
+    model.rebuild();
+
+    let opts = MidiExportOptions {
+        midi_only_automation: true,
+        strip_empty_tracks: false,
+        ..MidiExportOptions::default()
+    };
+    let bytes = write_with_options(&model, &opts).unwrap();
+    let parsed = parse_bytes(&bytes).unwrap();
+    let lanes: Vec<&AutomationLane> = parsed
+        .tracks
+        .iter()
+        .flat_map(|t| t.automation_lanes.iter())
+        .collect();
+    assert!(
+        lanes
+            .iter()
+            .any(|l| l.target == AutomationTarget::CC { controller: 7 }),
+        "CC7 必须导出"
+    );
+    assert!(
+        !lanes
+            .iter()
+            .any(|l| l.target == AutomationTarget::CC { controller: 64 }),
+        "Param(Sustain→CC64) 在黑乐谱导出中应被跳过"
+    );
+}

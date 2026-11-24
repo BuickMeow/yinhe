@@ -26,6 +26,8 @@ pub struct MidiExportOptions {
     pub curve_density: u32,
     pub strip_empty_tracks: bool,
     pub dedup_overlaps: bool,
+    /// 黑乐谱工作区：只导出纯 MIDI 自动化 target。
+    pub midi_only_automation: bool,
 }
 
 impl Default for MidiExportOptions {
@@ -37,6 +39,7 @@ impl Default for MidiExportOptions {
             curve_density: 1,
             strip_empty_tracks: true,
             dedup_overlaps: false,
+            midi_only_automation: false,
         }
     }
 }
@@ -718,6 +721,9 @@ fn build_aux_events<'a>(
     let mut events: Vec<(u32, TrackEventKind<'a>)> = Vec::new();
 
     for lane in &track.automation_lanes {
+        if opts.midi_only_automation && !lane.target.is_midi_native() {
+            continue;
+        }
         let n = lane.events.len();
         for (idx, ev) in lane.events.iter().enumerate() {
             push_lane_event(&mut events, lane, ev.tick, ev.value, ch, opts.rpn_full);

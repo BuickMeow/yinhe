@@ -104,6 +104,7 @@ impl App {
             curve_density: self.audio_settings.midi_export_curve_density,
             strip_empty_tracks: self.audio_settings.midi_export_strip_empty_tracks,
             dedup_overlaps: self.audio_settings.midi_export_dedup_overlaps,
+            midi_only_automation: self.midi_only_automation(),
         };
         let progress = Arc::new(Mutex::new(0.0));
         let pause = Arc::new(AtomicBool::new(false));
