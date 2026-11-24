@@ -1588,4 +1588,26 @@ mod easing_presets_tests {
             assert_close(preset.curve.interpolate(1.0), 1.0);
         }
     }
+    #[test]
+    fn midi_native_classification() {
+        assert!(AutomationTarget::CC { controller: 7 }.is_midi_native());
+        assert!(AutomationTarget::PitchBend.is_midi_native());
+        assert!(AutomationTarget::Rpn { parameter: 0 }.is_midi_native());
+        assert!(AutomationTarget::Nrpn { parameter: 0 }.is_midi_native());
+        assert!(AutomationTarget::Tempo.is_midi_native());
+        assert!(
+            !AutomationTarget::Param {
+                device: ParamDevice::ChannelInstrument { channel: 0 },
+                id: 0,
+                name: String::new(),
+            }
+            .is_midi_native()
+        );
+        assert!(
+            !AutomationTarget::MixerGain {
+                channel: crate::ChannelId::Master
+            }
+            .is_midi_native()
+        );
+    }
 }
