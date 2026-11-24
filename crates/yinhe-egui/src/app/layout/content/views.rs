@@ -44,6 +44,7 @@ impl App {
         let mut menu_actions: Vec<crate::arrange::context_menu::TimelineMenuAction> = Vec::new();
         let midi_only_automation =
             !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument);
+        let audio_edit_enabled = self.cap(Cap::AudioTrack);
         {
             let mut guard =
                 crate::app::main_loop::ReplaceGuard::new(&mut self.workspace.documents[idx]);
@@ -57,6 +58,7 @@ impl App {
                 revision: guard.as_ref().data.revision,
                 clip_enabled: self.audio_settings.clip_enabled,
                 midi_only_automation,
+                audio_edit_enabled,
             };
             let (renderer, render_ctx) = if floating {
                 (&mut self.float_arr_renderer, &mut self.float_arr_render_ctx)

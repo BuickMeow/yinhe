@@ -75,6 +75,8 @@ pub(crate) struct ArrangeViewCfg<'a> {
     pub clip_enabled: bool,
     /// 黑乐谱工作区：AR 只显示纯 MIDI target 的自动化 lane。
     pub midi_only_automation: bool,
+    /// 是否允许编辑音频片段（黑乐谱只读播放）。
+    pub audio_edit_enabled: bool,
 }
 
 /// Arrange 布局几何。

@@ -238,8 +238,13 @@ pub fn show(
 
     // 应用音频片段编辑（移动/裁剪/淡入淡出/分割/复制/删除/反向/归一化）。
     if !audio_commands.is_empty() {
-        apply_audio_edit_commands(doc, audio_library, std::mem::take(&mut audio_commands));
-        *needs_audio_notify = true;
+        if cfg.audio_edit_enabled {
+            apply_audio_edit_commands(doc, audio_library, std::mem::take(&mut audio_commands));
+            *needs_audio_notify = true;
+        } else {
+            // 黑乐谱：已有音频轨只读；波形照常显示，丢弃编辑命令。
+            audio_commands.clear();
+        }
     }
 
     draw_horizontal_scrollbar(
