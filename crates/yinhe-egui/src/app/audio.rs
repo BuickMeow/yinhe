@@ -440,6 +440,11 @@ impl App {
             return false;
         };
         audio.handle.send(yinhe_audio::AudioCommand::Stop);
+        audio
+            .handle
+            .send(yinhe_audio::AudioCommand::SetMidiOnlyAutomation {
+                midi_only: self.midi_only_automation(),
+            });
         audio.handle.send(yinhe_audio::AudioCommand::LoadModel {
             model: model.clone(),
         });
@@ -586,6 +591,12 @@ impl App {
                 threshold: self.audio_settings.ignore_velocity,
             });
 
+        // 自动化过滤必须先于 LoadModel 到达（worker 首次 prepare 即生效）。
+        audio
+            .handle
+            .send(yinhe_audio::AudioCommand::SetMidiOnlyAutomation {
+                midi_only: self.midi_only_automation(),
+            });
         // Load MIDI
         audio.handle.send(yinhe_audio::AudioCommand::LoadModel {
             model: doc.data.model.clone(),

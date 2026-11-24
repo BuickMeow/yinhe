@@ -119,6 +119,8 @@ pub(crate) struct PlaybackState {
     pub(crate) automation_density: u32,
     /// cc_events / 模型的代次（过期 chase 结果据此丢弃）。
     pub(crate) chase_generation: u64,
+    /// 黑乐谱工作区：自动化只展平纯 MIDI target。
+    pub(crate) midi_only_automation: bool,
     /// 当前 dispatch 段起点的绝对 sample。
     pub(crate) segment_start_sample: u64,
     /// 走带循环开关（tick 域）。
@@ -292,6 +294,7 @@ impl AudioEngine {
                     am_lane_skip: Vec::new(),
                     pending_play_from_sample: None,
                     automation_density: 1,
+                    midi_only_automation: false,
                     chase_generation: 0,
                     segment_start_sample: 0,
                     loop_enabled: false,
@@ -521,6 +524,9 @@ impl AudioEngine {
             }
             AudioCommand::SetIgnoreVelocity { threshold } => {
                 self.synth.ignore_velocity = threshold;
+            }
+            AudioCommand::SetMidiOnlyAutomation { midi_only } => {
+                self.playback.midi_only_automation = midi_only;
             }
             AudioCommand::SetMaxVoices { max } => {
                 self.set_max_voices(max);

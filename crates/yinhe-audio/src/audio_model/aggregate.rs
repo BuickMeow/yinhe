@@ -147,9 +147,20 @@ where
 ///
 /// Returns `Arc<Vec>` so the same events can be shared between the renderer and
 /// the worker thread (for chase computation) without cloning.
+#[cfg(test)]
 pub(crate) fn flatten_automation_to_cc_events(
     model: &YinModel,
     density: u32,
+) -> Arc<Vec<SortedCC>> {
+    flatten_automation_to_cc_events_filtered(model, density, false)
+}
+
+/// `midi_only`：黑乐谱工作区只展平纯 MIDI target，跳过 `Param` / `Mixer*` /
+/// `InsertParam`，避免旧工程里的 DAW lane 仍转成 CC 影响声音。
+pub(crate) fn flatten_automation_to_cc_events_filtered(
+    model: &YinModel,
+    density: u32,
+    midi_only: bool,
 ) -> Arc<Vec<SortedCC>> {
     let density = density.max(1);
     let mut cc_events = Vec::new();
@@ -180,6 +191,9 @@ pub(crate) fn flatten_automation_to_cc_events(
             .unwrap_or_else(|| u32::from(track.global_channel()));
 
         for (lane_idx, lane) in track.automation_lanes.iter().enumerate() {
+            if midi_only && !lane.target.is_midi_native() {
+                continue;
+            }
             let lane_idx_u16 = lane_idx as u16;
             let n = lane.events.len();
             for (i, e) in lane.events.iter().enumerate() {

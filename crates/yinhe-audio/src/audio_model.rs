@@ -1081,4 +1081,52 @@ mod tests {
         let vals: Vec<f32> = reps.iter().map(|&i| agg_value(&events[i])).collect();
         assert_eq!(vals, vec![0.9, 0.4]);
     }
+    /// 黑乐谱：midi_only 展平必须跳过 Param（即使内置参数能映射到 CC）。
+    #[test]
+    fn midi_only_flatten_skips_param_lane() {
+        let mut t = TrackData::new(0, 0);
+        t.automation_lanes = vec![
+            AutomationLane {
+                target: AutomationTarget::CC { controller: 7 },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 1.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+            AutomationLane {
+                target: AutomationTarget::Param {
+                    device: ParamDevice::ChannelInstrument { channel: 0 },
+                    id: builtin_synth_param::SUSTAIN,
+                    name: String::new(),
+                },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 1,
+                    tick: 0,
+                    value: 1.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+        ];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(t)],
+            ..Default::default()
+        };
+        model.rebuild();
+
+        let events = flatten_automation_to_cc_events_filtered(&model, 1, true);
+        let has_cc = |cc: u8| {
+            events.iter().any(|e| {
+                matches!(
+                    e.event,
+                    AudioEvent::Cc { controller, .. } if controller == cc
+                )
+            })
+        };
+        assert!(has_cc(7), "CC7 必须保留");
+        assert!(!has_cc(64), "Param(Sustain→CC64) 必须被跳过");
+    }
 }

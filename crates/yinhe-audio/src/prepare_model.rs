@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use yinhe_core::YinModel;
 
-use crate::audio_model::{AudioModel, PreparedModel, flatten_automation_to_cc_events};
+use crate::audio_model::{AudioModel, PreparedModel, flatten_automation_to_cc_events_filtered};
 
 /// 全曲时长（秒）：MIDI/自动化末尾与音频片段末尾取大者。
 pub(crate) fn model_duration_seconds(model: &YinModel) -> f64 {
@@ -33,8 +33,9 @@ pub(crate) fn prepare_model(
     model: &Arc<YinModel>,
     sample_rate: u32,
     density: u32,
+    midi_only: bool,
 ) -> PreparedModel {
-    let cc_events = flatten_automation_to_cc_events(model, density);
+    let cc_events = flatten_automation_to_cc_events_filtered(model, density, midi_only);
 
     let duration_samples = (model_duration_seconds(model) * sample_rate as f64) as u64;
 

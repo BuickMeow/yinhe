@@ -18,7 +18,7 @@ impl AudioRenderer {
         let mut did_work = false;
         let mut pending_reload: Option<Arc<yinhe_core::YinModel>> = None;
         let mut pending_update_notes: Option<Arc<yinhe_core::YinModel>> = None;
-        let mut pending_density_rebuild: bool = false;
+        let mut pending_automation_rebuild: bool = false;
 
         // latest-wins 槽：M/S 掩码必达（命令通道满合并时不丢最新值）。
         // 先取值、放锁，再应用（避免临时 guard 借用贯穿 &mut self 调用）。
@@ -54,7 +54,7 @@ impl AudioRenderer {
                     cmd,
                     &mut pending_reload,
                     &mut pending_update_notes,
-                    &mut pending_density_rebuild,
+                    &mut pending_automation_rebuild,
                 );
             }
         }
@@ -67,7 +67,7 @@ impl AudioRenderer {
                         cmd,
                         &mut pending_reload,
                         &mut pending_update_notes,
-                        &mut pending_density_rebuild,
+                        &mut pending_automation_rebuild,
                     );
                 }
                 Err(TryRecvError::Empty) => break,
@@ -79,13 +79,21 @@ impl AudioRenderer {
             // 不提前清 ring / 不 seek：已渲染（旧模型）音频继续播到 PreparedModel
             // 应用时，由 apply_prepared_model(consumer) 无缝接新模型——位置不移动。
             let density = self.engine.playback.automation_density;
-            let _ = self.worker_tx.send(WorkerCmd::PrepareModel(model, density));
+            let _ = self.worker_tx.send(WorkerCmd::PrepareModel(
+                model,
+                density,
+                self.engine.playback.midi_only_automation,
+            ));
             did_work = true;
-        } else if pending_density_rebuild {
+        } else if pending_automation_rebuild {
             // density 改变后用当前模型重建 cc_events。
             if let Some(model) = self.engine.playback.yin_model.clone() {
                 let density = self.engine.playback.automation_density;
-                let _ = self.worker_tx.send(WorkerCmd::PrepareModel(model, density));
+                let _ = self.worker_tx.send(WorkerCmd::PrepareModel(
+                    model,
+                    density,
+                    self.engine.playback.midi_only_automation,
+                ));
                 did_work = true;
             }
         } else if let Some(model) = pending_update_notes {
@@ -105,7 +113,7 @@ impl AudioRenderer {
         cmd: AudioCommand,
         pending_reload: &mut Option<Arc<yinhe_core::YinModel>>,
         pending_update_notes: &mut Option<Arc<yinhe_core::YinModel>>,
-        pending_density_rebuild: &mut bool,
+        pending_automation_rebuild: &mut bool,
     ) {
         match cmd {
             AudioCommand::LoadModel { model } => {
@@ -118,7 +126,18 @@ impl AudioRenderer {
                 // 首次加载：消费位置 == 前沿 == 0，锚定无差别。
                 self.clear_buffered_audio(self.engine.sample_position());
                 let density = self.engine.playback.automation_density;
-                let _ = self.worker_tx.send(WorkerCmd::PrepareModel(model, density));
+                let _ = self.worker_tx.send(WorkerCmd::PrepareModel(
+                    model,
+                    density,
+                    self.engine.playback.midi_only_automation,
+                ));
+            }
+            AudioCommand::SetMidiOnlyAutomation { midi_only } => {
+                if self.engine.playback.midi_only_automation != midi_only {
+                    self.engine.playback.midi_only_automation = midi_only;
+                    // 用当前模型重建 cc_events；不移动播放位置。
+                    *pending_automation_rebuild = true;
+                }
             }
             AudioCommand::SetIgnoreVelocity { threshold } => {
                 // dispatch 时逐音符实时过滤：改阈值立即生效，不需要重建任何缓存。
@@ -290,7 +309,7 @@ impl AudioRenderer {
                 self.engine.playback.automation_density = density.max(1);
                 // 若已加载模型，触发 worker 重建 cc_events
                 if self.engine.playback.yin_model.is_some() {
-                    *pending_density_rebuild = true;
+                    *pending_automation_rebuild = true;
                 }
             }
             AudioCommand::SkipTracks { skip } => {

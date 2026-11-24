@@ -5,7 +5,7 @@ use std::sync::Arc;
 use yinhe_core::YinModel;
 use yinhe_types::KEY_COUNT;
 
-use crate::audio_model::{AudioModel, PreparedModel, flatten_automation_to_cc_events};
+use crate::audio_model::{AudioModel, PreparedModel, flatten_automation_to_cc_events_filtered};
 use crate::channel::ChaseSkip;
 use crate::engine::AudioEngine;
 
@@ -14,8 +14,11 @@ impl AudioEngine {
         let audio_model = AudioModel::from_model(model);
         self.setup_percussion(&audio_model);
 
-        self.playback.cc_events =
-            flatten_automation_to_cc_events(model, self.playback.automation_density);
+        self.playback.cc_events = flatten_automation_to_cc_events_filtered(
+            model,
+            self.playback.automation_density,
+            self.playback.midi_only_automation,
+        );
         self.playback.chase_generation = self.playback.chase_generation.wrapping_add(1);
         self.playback.loop_chase = None;
         self.playback.cc_cursor = 0;

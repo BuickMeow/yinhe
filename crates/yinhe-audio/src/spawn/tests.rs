@@ -313,20 +313,20 @@ fn merge_pending_commands_keeps_latest_and_defers_others() {
     let (tx, rx) = unbounded::<WorkerCmd>();
     let m_old = Arc::new(yinhe_core::YinModel::default());
     let m_new = Arc::new(yinhe_core::YinModel::default());
-    tx.send(WorkerCmd::PrepareModel(Arc::clone(&m_old), 1))
+    tx.send(WorkerCmd::PrepareModel(Arc::clone(&m_old), 1, false))
         .unwrap();
-    tx.send(WorkerCmd::PrepareModel(Arc::clone(&m_new), 2))
+    tx.send(WorkerCmd::PrepareModel(Arc::clone(&m_new), 2, false))
         .unwrap();
     tx.send(WorkerCmd::PrepareNotes(Arc::clone(&m_old)))
         .unwrap();
 
     let mut pending = std::collections::VecDeque::new();
-    let (latest, density) = merge_pending_commands(
+    let (latest, density, midi_only) = merge_pending_commands(
         &rx,
         &mut pending,
-        (Arc::clone(&m_old), 0u32),
+        (Arc::clone(&m_old), 0u32, false),
         |cmd| match cmd {
-            WorkerCmd::PrepareModel(m, d) => Ok((m, d)),
+            WorkerCmd::PrepareModel(m, d, f) => Ok((m, d, f)),
             other => Err(other),
         },
     );
@@ -336,6 +336,7 @@ fn merge_pending_commands_keeps_latest_and_defers_others() {
         "latest 必须被最新的 PrepareModel 覆盖"
     );
     assert_eq!(density, 2);
+    assert!(!midi_only);
     assert_eq!(pending.len(), 1, "异类命令应回填 pending");
     assert!(matches!(pending[0], WorkerCmd::PrepareNotes(..)));
     assert!(rx.is_empty(), "合并应取尽通道内命令");

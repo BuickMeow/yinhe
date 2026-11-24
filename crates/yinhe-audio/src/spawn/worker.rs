@@ -42,14 +42,14 @@ pub(crate) fn spawn_worker(
                     },
                 };
                 match cmd {
-                    WorkerCmd::PrepareModel(model, density) => {
+                    WorkerCmd::PrepareModel(model, density, midi_only) => {
                         // 合并连续 PrepareModel，只保留最新
-                        let (latest, latest_density) = merge_pending_commands(
+                        let (latest, latest_density, latest_midi_only) = merge_pending_commands(
                             &cmd_rx,
                             &mut pending,
-                            (model, density),
+                            (model, density, midi_only),
                             |cmd| match cmd {
-                                WorkerCmd::PrepareModel(m, d) => Ok((m, d)),
+                                WorkerCmd::PrepareModel(m, d, f) => Ok((m, d, f)),
                                 other => Err(other),
                             },
                         );
@@ -58,6 +58,7 @@ pub(crate) fn spawn_worker(
                             &latest,
                             sample_rate,
                             latest_density,
+                            latest_midi_only,
                         );
                         crate::audio_renderer::play_log(&format!(
                             "[play] worker prepare_model={:?}",

@@ -69,6 +69,10 @@ pub enum AudioCommand {
     SetIgnoreVelocity {
         threshold: u8,
     },
+    /// 黑乐谱工作区：自动化只展平纯 MIDI target（CC/PB/RPN/NRPN/Tempo）。
+    SetMidiOnlyAutomation {
+        midi_only: bool,
+    },
     /// Set global max voices (None = automatic / system recommended).
     SetMaxVoices {
         max: Option<usize>,
@@ -252,6 +256,7 @@ impl AudioCommand {
             AudioCommand::SetAmMs { .. } => ("SetAmMs", false),
             AudioCommand::SetLayerCount { .. } => ("SetLayerCount", true),
             AudioCommand::SetIgnoreVelocity { .. } => ("SetIgnoreVelocity", true),
+            AudioCommand::SetMidiOnlyAutomation { .. } => ("SetMidiOnlyAutomation", true),
             AudioCommand::SetMaxVoices { .. } => ("SetMaxVoices", true),
             AudioCommand::SetAutomationDensity { .. } => ("SetAutomationDensity", true),
             AudioCommand::PreviewNotes { .. } => ("PreviewNotes", false),
@@ -292,7 +297,7 @@ pub(crate) enum ChasePurpose {
 
 pub(crate) enum WorkerCmd {
     /// Full prepare: cc_events + duration (LoadModel / ReloadNotes).
-    PrepareModel(Arc<YinModel>, u32),
+    PrepareModel(Arc<YinModel>, u32, bool),
     /// Notes-only prepare: 换模型引用 + duration（UpdateNotes），不重建 cc_events。
     PrepareNotes(Arc<YinModel>),
     /// Compute channel-state snapshot at `target_tick` by **querying the model
