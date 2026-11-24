@@ -250,6 +250,7 @@ pub fn show(
         data.tracks,
         data.track_mixer_lanes,
         view.lane_height(),
+        cfg.midi_only_automation,
     );
     let mut am_ghost: Option<(yinhe_wgpu::AutomationGhost, f32, f32, f32)> = None;
     let mut am_marquee: Option<egui::Rect> = None;

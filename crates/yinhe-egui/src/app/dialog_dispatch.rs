@@ -605,6 +605,8 @@ impl App {
     )> {
         use crate::dialogs::automation_picker::AutomationEntry;
         let idx = self.workspace.active_doc?;
+        // 黑乐谱工作区：只允许纯 MIDI target，忽略工程里可能残留的插件乐器。
+        let midi_only = !self.cap(Cap::PluginInstrument) && !self.cap(Cap::MixerAutomation);
         let (title, device_name, mut entries, channel) = {
             let doc = &self.workspace.documents[idx];
             let track = doc.data.model.tracks.get(track_idx)?;
@@ -622,7 +624,7 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default();
-            if instruments.is_empty() {
+            if midi_only || instruments.is_empty() {
                 // XSynth 设备：内置参数（音源 + 通道 DSP；跳过 Tempo，那是工程级）。
                 // Pitch Bend 单独提到列表首位（见下方统一插入），这里先排除。
                 let pb = pitch_bend_target(ch);
@@ -679,6 +681,9 @@ impl App {
             }
         };
         // 每个设备（XSynth / 插件）必备的 Pitch Bend，固定放列表首位。
+        if midi_only {
+            entries.retain(|e| e.target.is_midi_native());
+        }
         let pb = pitch_bend_target(channel);
         entries.insert(
             0,

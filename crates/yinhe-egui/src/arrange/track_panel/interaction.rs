@@ -225,6 +225,7 @@ pub fn handle_interactions(
     tracks: &[Arc<yinhe_core::TrackData>],
     actions: &mut Vec<TrackAction>,
     max_scroll: f32,
+    midi_only: bool,
 ) {
     let dragging = drag.is_some();
     if dragging {
@@ -270,7 +271,12 @@ pub fn handle_interactions(
         let cmd = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
 
         let lane_hit = match row_hit {
-            ArRow::Automation(t, s) => Some((t, s)),
+            ArRow::Automation(t, s) => tracks
+                .get(t)
+                .and_then(|tr| {
+                    super::super::am_lanes::source_lane_index(&tr.automation_lanes, s, midi_only)
+                })
+                .map(|s| (t, s)),
             ArRow::Track(_) => None,
         };
         if let Some((t, s)) = lane_hit {
@@ -352,6 +358,15 @@ pub fn handle_interactions(
                     });
                 }
                 ArRow::Automation(idx, sub) => {
+                    let Some(sub) = tracks.get(idx).and_then(|tr| {
+                        super::super::am_lanes::source_lane_index(
+                            &tr.automation_lanes,
+                            sub,
+                            midi_only,
+                        )
+                    }) else {
+                        return;
+                    };
                     prepare_track_menu(
                         idx,
                         Some(sub),

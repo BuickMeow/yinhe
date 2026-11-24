@@ -183,6 +183,21 @@ impl App {
         if !self.cap(Cap::MixerSend) {
             self.mix.send_source = None;
         }
+        // 黑乐谱：PR 自动化面板不能停留在 DAW 专属 target 上。
+        if !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument) {
+            for doc in &mut self.workspace.documents {
+                for panel in &mut doc.edit.controller_panels {
+                    if !panel.selected_target.is_midi_native() {
+                        panel.selected_target = yinhe_types::AutomationTarget::CC { controller: 7 };
+                    }
+                }
+                for view in doc.edit.arr_am_views.values_mut() {
+                    if !view.selected_target.is_midi_native() {
+                        view.selected_target = yinhe_types::AutomationTarget::CC { controller: 7 };
+                    }
+                }
+            }
+        }
     }
 }
 

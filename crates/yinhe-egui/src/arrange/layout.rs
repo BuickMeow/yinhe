@@ -5,6 +5,7 @@ pub(super) fn build_row_layout(
     num_tracks: usize,
     conductor_idx: Option<u16>,
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
+    midi_only: bool,
 ) -> yinhe_types::ArRowLayout {
     let counts: Vec<u32> = (0..num_tracks)
         .map(|i| {
@@ -15,11 +16,15 @@ pub(super) fn build_row_layout(
                     .tracks
                     .get(i)
                     .map(|t| {
-                        t.automation_lanes.len()
-                            + track_mixer_lanes
-                                .get(i)
-                                .map(|lanes| lanes.iter().map(|(_, l)| l.len()).sum::<usize>())
-                                .unwrap_or(0)
+                        super::am_lanes::visible_lane_count(&t.automation_lanes, midi_only)
+                            + if midi_only {
+                                0
+                            } else {
+                                track_mixer_lanes
+                                    .get(i)
+                                    .map(|lanes| lanes.iter().map(|(_, l)| l.len()).sum::<usize>())
+                                    .unwrap_or(0)
+                            }
                     })
                     .unwrap_or(0) as u32
             } else {

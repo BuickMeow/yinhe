@@ -39,6 +39,33 @@ pub(crate) struct AmRowRef {
     pub height: f32,
 }
 
+/// 黑乐谱工作区只保留纯 MIDI target；返回原始下标（用于索引
+/// `track.automation_lanes`，避免克隆事件）。
+pub(crate) fn source_lane_index(
+    lanes: &[AutomationLane],
+    sub: usize,
+    midi_only: bool,
+) -> Option<usize> {
+    if !midi_only {
+        return (sub < lanes.len()).then_some(sub);
+    }
+    lanes
+        .iter()
+        .enumerate()
+        .filter(|(_, lane)| lane.target.is_midi_native())
+        .nth(sub)
+        .map(|(idx, _)| idx)
+}
+
+/// 过滤后的 lane 数。
+pub(crate) fn visible_lane_count(lanes: &[AutomationLane], midi_only: bool) -> usize {
+    if midi_only {
+        lanes.iter().filter(|l| l.target.is_midi_native()).count()
+    } else {
+        lanes.len()
+    }
+}
+
 /// 收集可视范围内的 AM 行（展开 lane + Conductor 主行）。
 /// 轨道 AR 行高均匀：y_top = row * lane_height、height = lane_height。
 #[allow(clippy::too_many_arguments)] // 行布局上下文透传
@@ -50,32 +77,39 @@ pub(crate) fn visible_am_rows(
     tracks: &[Arc<yinhe_core::TrackData>],
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<AutomationLane>)>],
     lane_height: f32,
+    midi_only: bool,
 ) -> Vec<AmRowRef> {
     let mut out = Vec::new();
     for row in first_row..last_row.min(layout.total_rows()) {
         let y_top = row as f32 * lane_height;
         match layout.row_hit(row) {
             Some(ArRow::Automation(track, sub)) => {
-                let track_lane_count = tracks
-                    .get(track)
-                    .map(|t| t.automation_lanes.len())
+                let track_lanes = tracks.get(track).map(|t| t.automation_lanes.as_slice());
+                let track_lane_count = track_lanes
+                    .map(|lanes| visible_lane_count(lanes, midi_only))
                     .unwrap_or(0);
                 if sub < track_lane_count {
-                    out.push(AmRowRef {
-                        track,
-                        sub: Some(sub),
-                        node: None,
-                        y_top,
-                        height: lane_height,
-                    });
-                } else if let Some((node, lane_idx)) = track_mixer_lane_at(
-                    track_mixer_lanes
-                        .get(track)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]),
-                    track_lane_count,
-                    sub,
-                ) {
+                    let original =
+                        track_lanes.and_then(|lanes| source_lane_index(lanes, sub, midi_only));
+                    if let Some(original) = original {
+                        out.push(AmRowRef {
+                            track,
+                            sub: Some(original),
+                            node: None,
+                            y_top,
+                            height: lane_height,
+                        });
+                    }
+                } else if !midi_only
+                    && let Some((node, lane_idx)) = track_mixer_lane_at(
+                        track_mixer_lanes
+                            .get(track)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]),
+                        track_lane_count,
+                        sub,
+                    )
+                {
                     out.push(AmRowRef {
                         track,
                         sub: Some(lane_idx),

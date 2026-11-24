@@ -42,6 +42,8 @@ impl App {
         let mut dock_req: Option<crate::chrome::device_chain::DockContext> = None;
         // 音乐区右键菜单动作。
         let mut menu_actions: Vec<crate::arrange::context_menu::TimelineMenuAction> = Vec::new();
+        let midi_only_automation =
+            !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument);
         {
             let mut guard =
                 crate::app::main_loop::ReplaceGuard::new(&mut self.workspace.documents[idx]);
@@ -54,6 +56,7 @@ impl App {
                 min_border_width: self.audio_settings.min_border_width,
                 revision: guard.as_ref().data.revision,
                 clip_enabled: self.audio_settings.clip_enabled,
+                midi_only_automation,
             };
             let (renderer, render_ctx) = if floating {
                 (&mut self.float_arr_renderer, &mut self.float_arr_render_ctx)

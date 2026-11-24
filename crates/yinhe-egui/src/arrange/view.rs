@@ -103,24 +103,30 @@ pub fn show(
         doc.data.model.meta.ppq,
     );
     let num_tracks = doc.edit.track_visible.len();
+    let midi_only = cfg.midi_only_automation;
 
     // ── AM 展开状态与行布局：音轨面板与 GPU 视图共用（子行高 = 音轨行高）──
     // Conductor 不展开（主行直显 Tempo）。
     doc.edit.arr_am_expanded.resize(num_tracks, false);
     let conductor_idx = doc.edit.track_cache.conductor_idx;
     let track_mixer_lanes: Vec<Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>> =
-        doc.data
-            .model
-            .tracks
-            .iter()
-            .map(|track| am_lanes::track_mixer_lanes(track, &doc.mixer))
-            .collect();
+        if midi_only {
+            vec![Vec::new(); doc.data.model.tracks.len()]
+        } else {
+            doc.data
+                .model
+                .tracks
+                .iter()
+                .map(|track| am_lanes::track_mixer_lanes(track, &doc.mixer))
+                .collect()
+        };
     let mut row_layout = build_row_layout(
         &doc.edit,
         &doc.data.model,
         num_tracks,
         conductor_idx,
         &track_mixer_lanes,
+        midi_only,
     );
     // 清理已删除 lane 的残留视图状态（undo 删除 lane 后）
     let lane_exists = |t: u16, target: &yinhe_types::AutomationTarget| {
@@ -176,6 +182,7 @@ pub fn show(
         num_tracks,
         conductor_idx,
         &track_mixer_lanes,
+        cfg.midi_only_automation,
         track_meters,
         request_pianoroll,
         info_content,
@@ -259,6 +266,7 @@ pub fn show(
         gpu_rect,
         music_rect,
         &row_layout,
+        midi_only,
         num_tracks,
         tp_w,
         sel_hint,
@@ -669,6 +677,7 @@ fn draw_track_panel(
     num_tracks: usize,
     conductor_idx: Option<u16>,
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
+    midi_only: bool,
     track_meters: &[crate::widgets::meter::StereoMeter],
     request_pianoroll: &mut bool,
     info_content: &mut Option<crate::right_panel::InfoContent>,
@@ -748,6 +757,7 @@ fn draw_track_panel(
                 track_mixer_lanes,
                 doc.edit.cursor_tick,
                 &doc.data.model.conductor.tempo,
+                midi_only,
             )
         })
         .inner;
@@ -793,6 +803,7 @@ fn draw_track_panel(
         num_tracks,
         conductor_idx,
         track_mixer_lanes,
+        midi_only,
     );
     doc.edit.arrange_view.clamp_scroll(
         gpu_rect.width(),
@@ -1005,6 +1016,7 @@ fn draw_hover_hint(
     gpu_rect: egui::Rect,
     music_rect: egui::Rect,
     row_layout: &yinhe_types::ArRowLayout,
+    midi_only: bool,
     num_tracks: usize,
     tp_w: f32,
     sel_hint: Option<&crate::app::layout::SelHintInfo>,
@@ -1025,13 +1037,11 @@ fn draw_hover_hint(
             let my = y - tp_rect.min.y + scroll_y;
             match row_layout.hit_at_music_y(my, lh) {
                 Some(yinhe_types::ArRow::Automation(t, sub)) => {
-                    match doc
-                        .data
-                        .model
-                        .tracks
-                        .get(t)
-                        .and_then(|tr| tr.automation_lanes.get(sub))
-                    {
+                    match doc.data.model.tracks.get(t).and_then(|tr| {
+                        let idx =
+                            am_lanes::source_lane_index(&tr.automation_lanes, sub, midi_only)?;
+                        tr.automation_lanes.get(idx)
+                    }) {
                         Some(lane) => {
                             format!("{} · {}", track_str(t), am_lanes::lane_label(&lane.target))
                         }

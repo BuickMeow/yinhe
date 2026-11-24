@@ -79,6 +79,8 @@ pub(crate) fn show(
     cursor_tick: Option<f64>,
     // Conductor 的 Tempo lane（Conductor 行自动化表）。
     tempo_lane: &AutomationLane,
+    // 黑乐谱工作区：只显示纯 MIDI target。
+    midi_only: bool,
 ) -> (bool, bool, Vec<TrackAction>) {
     let panel_rect = ui.max_rect();
     let panel_w = panel_rect.width();
@@ -176,7 +178,11 @@ pub(crate) fn show(
         if let ArRow::Automation(track, sub) = row_hit {
             let track_data = tracks.get(track);
             let lane = track_data
-                .and_then(|t| t.automation_lanes.get(sub))
+                .and_then(|t| {
+                    let idx =
+                        super::am_lanes::source_lane_index(&t.automation_lanes, sub, midi_only)?;
+                    t.automation_lanes.get(idx)
+                })
                 .or_else(|| {
                     let t = track_data?;
                     let track_lanes = t.automation_lanes.len();
@@ -324,6 +330,7 @@ pub(crate) fn show(
         tracks,
         &mut actions,
         max_scroll,
+        midi_only,
     );
 
     // 听感开关手势结束（松开鼠标）：把整段点击合并成一条 undo。

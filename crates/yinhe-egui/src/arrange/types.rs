@@ -73,6 +73,8 @@ pub(crate) struct ArrangeViewCfg<'a> {
     pub min_border_width: f32,
     pub revision: u64,
     pub clip_enabled: bool,
+    /// 黑乐谱工作区：AR 只显示纯 MIDI target 的自动化 lane。
+    pub midi_only_automation: bool,
 }
 
 /// Arrange 布局几何。

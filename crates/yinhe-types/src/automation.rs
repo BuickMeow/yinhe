@@ -685,6 +685,21 @@ pub enum AutomationTarget {
 }
 
 impl AutomationTarget {
+    /// 是否纯 MIDI 事件，可原样写入 SMF。
+    ///
+    /// 黑乐谱工作区只允许这类 target；`Param` 即使内置参数能映射到 CC/RPN，
+    /// 也是 DAW 的友好封装，不在纯 MIDI 边界内。
+    pub fn is_midi_native(&self) -> bool {
+        matches!(
+            self,
+            AutomationTarget::CC { .. }
+                | AutomationTarget::PitchBend
+                | AutomationTarget::Rpn { .. }
+                | AutomationTarget::Nrpn { .. }
+                | AutomationTarget::Tempo
+        )
+    }
+
     /// 宿主通道（`Param` 取 device 的通道；其他变体由 lane 所在轨决定，返回 `None`）。
     pub fn channel(&self) -> Option<u8> {
         match self {
