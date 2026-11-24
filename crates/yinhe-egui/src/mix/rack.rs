@@ -268,6 +268,14 @@ impl MixerRack {
                 .all(|rt| rt.instance.is_none() && !rt.sent)
     }
 
+    /// 引擎侧是否没有本机架安装的处理器（parked 实例不算）。
+    pub(crate) fn is_engine_clean(&self) -> bool {
+        fn clean(chain: &[SlotRuntime]) -> bool {
+            chain.iter().all(|rt| !rt.sent)
+        }
+        self.slots.values().all(|v| clean(v)) && clean(&self.master) && clean(&self.orphan)
+    }
+
     /// 关闭全部插件原生窗口（切工作区 / 拆引擎前调用）。
     pub(crate) fn close_all_gui(&mut self) {
         fn close(chain: &mut [SlotRuntime]) {

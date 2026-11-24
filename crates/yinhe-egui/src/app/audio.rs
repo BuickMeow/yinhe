@@ -489,11 +489,13 @@ impl App {
 
     /// 文档 idx 的两个机架是否都没有插件实例（引擎侧无本机架插件残留）。
     fn racks_plugin_free(&self, idx: usize) -> bool {
-        self.mixer_racks.get(idx).is_none_or(|r| r.is_plugin_free())
+        self.mixer_racks
+            .get(idx)
+            .is_none_or(|r| r.is_engine_clean())
             && self
                 .instrument_racks
                 .get(idx)
-                .is_none_or(|r| r.is_plugin_free())
+                .is_none_or(|r| r.is_engine_clean())
     }
 
     /// 关闭设置窗口时让所有设置落地（设置必生效）：
@@ -1216,7 +1218,7 @@ impl App {
 
     /// 每帧收取后台 teardown 回传的 insert / instrument 处理器，交回机架
     /// deactivate（CLAP deactivate 必须在 UI/管理线程做）。
-    pub(crate) fn poll_teardown_returns(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_teardown_returns(&mut self, _ctx: &egui::Context) {
         let Some((rx, idx)) = self.audio_state.pending_teardown_returns.as_ref() else {
             return;
         };
@@ -1233,7 +1235,6 @@ impl App {
         if !instruments.is_empty() && idx < self.instrument_racks.len() {
             self.instrument_racks[idx].on_returns(instruments);
         }
-        self.finish_pending_profile_switch(ctx);
     }
 }
 

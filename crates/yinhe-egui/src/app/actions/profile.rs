@@ -25,8 +25,11 @@ impl App {
     }
 
     /// 切换工作区。
+    ///
+    /// 不拆音频引擎：只收回插件处理器（实例留在内存），推新的混音参数，
+    /// 音色库 key map / 采样 / 管线全部复用。切回 DAW 时重新激活实例即可。
     pub(crate) fn switch_profile(&mut self, profile: Profile, ctx: &egui::Context) {
-        if self.profile() == profile || self.pending_profile.is_some() {
+        if self.profile() == profile {
             return;
         }
         // 加载中/待激活切换会与 bring-up 抢机架，等音频就绪再说。
@@ -43,8 +46,7 @@ impl App {
             } = self;
             if let Some(audio) = audio_state.handle.as_ref() {
                 audio.handle.send(yinhe_audio::AudioCommand::Stop);
-                // 先主动收回处理器，让插件尽早停止发声；随后的 teardown 会
-                // 兜底收齐尚未处理的槽位。
+                // 收回处理器但保留实例：不拆引擎，音色库/采样/管线不重载。
                 for rack in mixer_racks.iter_mut() {
                     rack.deactivate_all(&audio.handle);
                 }
@@ -54,11 +56,17 @@ impl App {
             }
         }
         self.close_all_plugin_gui();
-        self.pending_profile = Some(profile);
-        self.teardown_audio();
-        // 没有引擎（或没有绑定文档）时不会产生待回收批次，直接落地。
-        if self.audio_state.pending_teardown_returns.is_none() {
-            self.finish_pending_profile_switch(ctx);
+
+        // 先切 profile：restore/cap 都按新工作区判断。
+        self.audio_settings.profile = profile;
+        self.audio_settings.save();
+        self.clamp_profile_ui(ctx);
+
+        if let Some(idx) = self.workspace.active_doc {
+            // 黑乐谱下加载过的文档机架为空；切回 DAW 时在这里补实例。
+            self.ensure_active_profile_racks(idx);
+            // 发中性化/原始混音参数；DAW 下 ensure_all_sent 重新激活实例。
+            self.push_mixer_state_to_engine(idx);
         }
     }
 
@@ -131,34 +139,6 @@ impl App {
         for rack in &mut self.instrument_racks {
             rack.close_all_gui();
         }
-    }
-
-    /// teardown 收回全部处理器后落地工作区切换。
-    ///
-    /// 旧机架里的实例已经不在渲染线程（处理器由 `on_returns` 收回），
-    /// 可以直接 drop。切回 DAW 时从 `doc.mixer` 重新加载配置。
-    pub(crate) fn finish_pending_profile_switch(&mut self, ctx: &egui::Context) {
-        let Some(profile) = self.pending_profile.take() else {
-            return;
-        };
-
-        // 先切 profile：restore_profile_racks 按 `cap()` 决定是否加载。
-        self.audio_settings.profile = profile;
-        for idx in 0..self.workspace.documents.len() {
-            if idx < self.mixer_racks.len() {
-                self.mixer_racks[idx] = crate::mix::MixerRack::default();
-            }
-            if idx < self.instrument_racks.len() {
-                self.instrument_racks[idx] = crate::mix::InstrumentRack::default();
-            }
-        }
-        // 只恢复活动文档；其它文档切过去时由 ensure_active_profile_racks 补。
-        if let Some(idx) = self.workspace.active_doc {
-            self.restore_profile_racks(idx);
-        }
-
-        self.audio_settings.save();
-        self.clamp_profile_ui(ctx);
     }
 
     /// 把当前工作区不开放的视图/浮窗/选择器收起。

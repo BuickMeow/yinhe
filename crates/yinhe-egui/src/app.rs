@@ -32,7 +32,6 @@ use crate::dialogs::system_monitor::SystemMonitor;
 use crate::file_loader::FileLoader;
 use crate::render_context::RenderContext;
 use yinhe_editor_core::document::Document;
-use yinhe_editor_core::profile::Profile;
 
 /// A file action that was deferred because the current document has unsaved changes.
 #[derive(Clone, Debug)]
@@ -117,8 +116,6 @@ pub struct App {
 
     // ── View mode ──
     pub(crate) view_mode: ViewMode,
-    /// 正在等待引擎 teardown 完成后落地的工作区切换。
-    pub(crate) pending_profile: Option<Profile>,
     /// 当前聚焦的编辑视图（鼠标所在视图；Ctrl+A 等快捷键按它路由）。
     /// 由 `update_view_focus` 每帧根据指针位置与视图可见性维护。
     pub(crate) view_focus: ViewFocus,
@@ -406,7 +403,6 @@ impl App {
             insert_pc: crate::dialogs::insert_event::InsertPcState::default(),
 
             view_mode: ViewMode::Arrange,
-            pending_profile: None,
             view_focus: ViewFocus::Arrange,
             show_pianoroll_in_arrange: audio_settings.layout.show_pianoroll_in_arrange,
             show_bottom_dock: audio_settings.layout.show_bottom_dock,

@@ -69,6 +69,11 @@ impl InstrumentRack {
         self.slots.iter().all(|s| s.instance.is_none() && !s.sent) && self.pending_return.is_empty()
     }
 
+    /// 引擎侧是否没有本机架安装的处理器（parked 实例不算）。
+    pub(crate) fn is_engine_clean(&self) -> bool {
+        self.slots.iter().all(|s| !s.sent) && self.pending_return.is_empty()
+    }
+
     /// 关闭全部插件原生窗口（切工作区 / 拆引擎前调用）。
     pub(crate) fn close_all_gui(&mut self) {
         for slot in &mut self.slots {
