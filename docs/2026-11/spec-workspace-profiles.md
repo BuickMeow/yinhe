@@ -336,3 +336,78 @@ DAW 专属（黑乐谱禁用）：
 - 音频轨隐藏入口，已有数据保留。
 - 工作区存全局应用设置。
 - 代码名 `Profile::Daw` / `Profile::BlackMidi`，UI 文案「工作区」。
+
+---
+
+## 九、切换性能：不拆引擎、保留插件实例
+
+当前切换会 teardown 引擎并清空机架，导致双向都要重开音频流、重传采样、
+重新实例化插件。音色库本身有进程级缓存，不是主要耗时；大头是
+**插件实例的销毁/重建 + 引擎 teardown/spawn**。
+
+改为：
+
+1. 只同步活动文档的插件 state（非活动文档的实例是 parked 状态）；
+2. 关闭插件原生窗口；
+3. 对已安装的乐器/insert 发 `SetInstrumentSlot{None}` / `InsertRemove`，
+   等处理器退回后 `sent=false`，**实例保留在内存**；
+4. 设置 `AudioSettings.profile`，推中性化/原始 `MixerParams`；
+5. 不 teardown、不 drop 机架、不重开音频流。
+
+切回 DAW 时只做第 4 步的反向参数推送 + `ensure_all_sent` 重新激活。
+引擎、ChannelLayout、音色库 key map、采样上传、管线全部复用。
+
+配套调整：
+
+- `try_adopt_engine` 的「机架无插件」判断改为「没有已安装处理器」
+  （parked 实例不算），否则黑乐谱下跨文档复用引擎会被阻止。
+- 保留实例会占内存；后续可加「切换时释放插件内存」选项，默认不释放。
+- 插件重新 activate 仍有成本，但不再有文件 IO、构造/析构、设备重开。
+
+## 十、自动化边界：只保留可导出 MIDI 的事件
+
+黑乐谱工作区严格只允许：
+
+- `CC`
+- `PitchBend`
+- `Rpn`
+- `Nrpn`
+- `Tempo`（conductor tempo，SMF meta）
+- 轨道事件里的 `ProgramChange` / Bank Select（不是 lane，但保留）
+
+禁用：
+
+- `MixerGain` / `MixerPan` / `MixerSend` / `InsertParam`
+- 所有 `Param`（包括内置音源的 MidiBinding 参数）
+- `Clip`（暂缓，见下）
+
+理由：`Param` 是 DAW 的友好封装，即使部分内置参数能映射到 CC/RPN，
+也会和同义的 CC lane 重复；黑乐谱要的是可直接导出、可直接对照 MIDI
+文件的纯事件集。
+
+三层一致：
+
+1. UI：AM lane 列表、添加自动化选择器、事件浏览器、图层/统计过滤；
+2. 运行时：`flatten_automation_to_cc_events` 在黑乐谱下跳过非 MIDI target，
+   避免内置 `Param` 仍被转成 CC 影响声音；
+3. 导出：黑乐谱导出 MIDI 只写 MIDI 专有 target。
+
+数据层不删除：切回 DAW 原样恢复，保存 `.yin` 完整保留。
+
+## 十一、冻结：黑乐谱第一版不保留
+
+冻结对 1 亿音符场景有性能价值，但它依赖 LC/混音图/内嵌音频源/失效重渲染，
+入口也在 DAW 面板里。黑乐谱保留会带出半套音频/混音语义，且插件源冻结
+与黑乐谱内置音源回退的听感不一致。
+
+第一版不保留 `Cap::Freeze` 的消费。若后续确认黑乐谱性能是瓶颈，做独立的
+「播放渲染缓存」：按轨道/通道离线渲染 PCM、编辑后局部失效、不暴露音频轨
+和混音台，不复用 DAW 冻结语义。
+
+## 十二、移动端与 Clip
+
+- Android / iOS 不跟进：移动端没有工作区功能，`yinhe-mobile-core` 不依赖
+  `Profile`。文档与 commit 统一写「未覆盖：Android/iOS」。
+- Clip 暂缓：`Cap::Clip` 保留声明但暂不消费。已知缺口是 `clip_enabled=true`
+  时黑乐谱仍能进入 CLIP / 看到 AR Clip 块；等恢复时必须同时 gate
+  PR 工具条、AR 渲染、拖动/进入 dispatch，并保留数据。
