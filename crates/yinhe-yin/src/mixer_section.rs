@@ -118,3 +118,42 @@ mod tests {
         assert!(mixer.nodes().all(|node| node.id != ChannelId::Master));
     }
 }
+
+/// 工作区往返：插件配置、state、insert 链在混音段编解码后必须完整保留。
+#[test]
+fn plugin_config_and_state_survive_mixer_section() {
+    use yinhe_types::ChannelId;
+    let mut mixer = MixerParams::default();
+    mixer.ensure_len();
+    let insert = yinhe_mixer::InsertRef {
+        uid: 42,
+        plugin_path: "/tmp/demo.clap".into(),
+        plugin_id: "com.example.demo".into(),
+        name: "Demo".into(),
+        format: yinhe_mixer::PluginFormat::Clap,
+        bypassed: false,
+        state: Some(vec![1, 2, 3, 4]),
+    };
+    mixer.racks[3].instruments.push(insert.clone());
+    let lc = mixer.add_track_lc(0);
+    mixer
+        .node_mut(ChannelId::Lc(lc))
+        .expect("track lc")
+        .inserts
+        .push(insert.clone());
+    mixer.master.inserts.push(insert.clone());
+
+    let section = encode_mixer_section(&mixer, 0).expect("encode");
+    let loaded = decode_mixer_section(&section).expect("decode");
+
+    assert_eq!(loaded.racks[3].instruments, vec![insert.clone()]);
+    assert_eq!(
+        loaded.node(ChannelId::Lc(lc)).expect("track lc").inserts,
+        vec![insert.clone()]
+    );
+    assert_eq!(loaded.master.inserts, vec![insert.clone()]);
+    assert_eq!(
+        loaded.racks[3].instruments[0].state.as_deref(),
+        Some(&[1, 2, 3, 4][..])
+    );
+}
