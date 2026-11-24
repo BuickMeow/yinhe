@@ -267,7 +267,7 @@ DAW 专属（黑乐谱禁用）：
 | P1 | `Profile` + `Cap` + `is_daw` + `AudioSettings.profile` + 混音中性化 + 单测 | 完成 |
 | P2 | UI gate：MIX 视图、菜单、设备链、主输出表、插件入口、快捷键 dispatch | 大部分完成 |
 | P3 | 统一激活状态机：切工作区/切文档/加载工程收敛到一个入口 | 完成（不拆引擎 + 实例 parked + 懒恢复） |
-| P4 | 每 Profile 的 `LayoutSettings`、切换入口与进度提示 | 部分完成（视图菜单/欢迎页入口；布局分档未做） |
+| P4 | 每 Profile 的 `LayoutSettings`、切换入口与进度提示 | 完成（视图菜单/欢迎页入口 + 独立布局） |
 | P5 | 启动跳过插件扫描、往返无损回归测试、release 验证 | 完成（扫描跳过 + 混音段插件配置往返测试） |
 
 已完成的具体门控：
@@ -288,18 +288,18 @@ DAW 专属（黑乐谱禁用）：
 - 黑乐谱导出 MIDI 只写纯 MIDI target（`MidiExportOptions::midi_only_automation`）。
 - 文件菜单导入音频在非 DAW 工作区直接拦截并提示。
 - 音频片段编辑命令在非 DAW 工作区丢弃，波形仍只读显示。
+- 每 Profile 独立 `LayoutSettings`：切出时快照，切入时恢复。
+- 运行时 `flatten_automation_to_cc_events_filtered` 按 profile 跳过
+  `Param` / `Mixer*` / `InsertParam`；`SetMidiOnlyAutomation` 在载入模型前送达。
+- 事件浏览器 lane 列表按 `is_midi_native` 过滤。
+- 文件菜单在非 DAW 工作区隐藏「导入音频」；macOS 原生菜单同步禁用。
 - 混音段插件配置/state/insert 链往返测试。
 
 第一版未覆盖（有意或后续）：
 
-- 每 Profile 独立 `LayoutSettings`（当前一份全局布局，切换时 clamp）。
-- 事件浏览器 / 图层统计里的 lane 列表尚未按 target 过滤（AR 已过滤）。
-- 运行时 `flatten_automation_to_cc_events` 对旧工程里的 `Param` lane
-  尚未按 profile 过滤；UI 已无法新建/选择，混音 lane 已被中性化清空。
 - Clip 暂缓：`clip_enabled=true` 时黑乐谱仍能进入 CLIP / 看到 AR Clip 块。
 - 冻结不保留，后续用独立播放渲染缓存替代。
 - 切换进度提示（当前切换已快，插件 activate 慢时仍可能卡一下）。
-- 菜单项隐藏（Import Audio 目前是拦截 + 提示，不是隐藏）。
 - 快捷键/脚本路径的 dispatch 兜底未全量审计。
 - Android / iOS 未跟进。
 
