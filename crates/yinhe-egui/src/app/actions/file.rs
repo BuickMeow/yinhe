@@ -5,6 +5,7 @@ use rust_i18n::t;
 
 use crate::app::{App, PendingFileAction};
 use crate::chrome::transport_bar;
+use yinhe_editor_core::profile::Cap;
 
 /// 退出保存队列的推进结果。
 enum ExitSaveStep {
@@ -141,6 +142,13 @@ impl App {
                 );
             }
             transport_bar::FileAction::ImportAudio => {
+                if !self.cap(Cap::AudioTrack) {
+                    self.notifications.error(
+                        t!("toast.workspace_audio_disabled").to_string(),
+                        String::new(),
+                    );
+                    return;
+                }
                 self.import_audio_dialog();
             }
             transport_bar::FileAction::ImportMidi => {
