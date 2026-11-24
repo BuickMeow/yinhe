@@ -201,6 +201,12 @@ pub struct AudioSettings {
     #[serde(default)]
     pub profile: Profile,
     pub layout: LayoutSettings,
+    /// DAW 工作区独立布局（切回时恢复；None = 还没切过）。
+    #[serde(default)]
+    pub daw_layout: Option<LayoutSettings>,
+    /// 黑乐谱工作区独立布局。
+    #[serde(default)]
+    pub black_midi_layout: Option<LayoutSettings>,
     pub keybindings: Keybindings,
     pub pinned_file_actions: Vec<bool>,
     pub pinned_edit_actions: Vec<bool>,
@@ -289,6 +295,8 @@ impl Default for AudioSettings {
             auto_save_interval_secs: default_auto_save_interval_secs(),
             layout: LayoutSettings::default(),
             profile: Profile::Daw,
+            daw_layout: None,
+            black_midi_layout: None,
             keybindings: Keybindings::default(),
             pinned_file_actions: vec![false; PINNED_FILE_ACTIONS_LEN],
             pinned_edit_actions: vec![false; PINNED_EDIT_ACTIONS_LEN],

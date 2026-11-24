@@ -344,4 +344,32 @@ impl App {
             self.layout_needs_save = false;
         }
     }
+
+    /// 把设置里的布局应用到 App 字段（切工作区恢复该工作区的布局）。
+    pub(in crate::app) fn apply_layout_settings(&mut self) {
+        let l = self.audio_settings.layout.clone();
+        self.right_panel_width = l.right_panel_width;
+        self.arr_split = l.arr_split;
+        self.transport_panel_width = l.transport_panel_width;
+        self.show_pianoroll_in_arrange = l.show_pianoroll_in_arrange;
+        self.show_bottom_dock = l.show_bottom_dock;
+        self.bottom_dock_height = l.bottom_dock_height;
+        self.show_mixer_panel = l.show_mixer_panel;
+        self.mix_height = l.mix_height;
+        self.show_meter_panel = l.show_meter_panel;
+        self.meter_height = l.meter_height;
+        self.mix_height_auto = l.mix_height_auto;
+        self.meter_panel.load_layout(&l.meter_modules);
+        self.float_pianoroll = l.float_pianoroll.floating;
+        self.float_bottom_dock = l.float_bottom_dock.floating;
+        self.float_mixer = l.float_mixer.floating;
+        self.float_arrange = l.float_arrange.floating;
+        self.float_meter = l.float_meter.floating;
+        self.float_pianoroll_rect = l.float_pianoroll.rect.map(floating::arr_to_rect);
+        self.float_bottom_dock_rect = l.float_bottom_dock.rect.map(floating::arr_to_rect);
+        self.float_mixer_rect = l.float_mixer.rect.map(floating::arr_to_rect);
+        self.float_arrange_rect = l.float_arrange.rect.map(floating::arr_to_rect);
+        self.float_meter_rect = l.float_meter.rect.map(floating::arr_to_rect);
+        self.right_panel_layout = l.right_panel_layout;
+    }
 }

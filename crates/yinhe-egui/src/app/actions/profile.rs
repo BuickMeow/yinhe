@@ -62,10 +62,49 @@ impl App {
         }
         self.close_all_plugin_gui();
 
+        // 每个工作区独立布局：先快照旧布局，再载入目标工作区布局。
+        let old_profile = self.audio_settings.profile;
+        self.sync_layout_settings();
+        let old_layout = self.audio_settings.layout.clone();
+        match old_profile {
+            Profile::Daw => self.audio_settings.daw_layout = Some(old_layout.clone()),
+            Profile::BlackMidi => self.audio_settings.black_midi_layout = Some(old_layout.clone()),
+        }
+        let next_layout = match profile {
+            Profile::Daw => self.audio_settings.daw_layout.clone(),
+            Profile::BlackMidi => self.audio_settings.black_midi_layout.clone(),
+        };
+        self.audio_settings.layout = next_layout.unwrap_or_else(|| {
+            let mut layout = old_layout;
+            if profile == Profile::BlackMidi {
+                layout.show_mixer_panel = false;
+                layout.show_bottom_dock = false;
+                layout.show_meter_panel = false;
+                layout.float_mixer.floating = false;
+                layout.float_bottom_dock.floating = false;
+                layout.float_meter.floating = false;
+            }
+            if !layout.show_pianoroll_in_arrange
+                && !layout.show_mixer_panel
+                && !layout.show_bottom_dock
+                && !layout.show_meter_panel
+            {
+                layout.show_pianoroll_in_arrange = true;
+            }
+            layout
+        });
+        self.apply_layout_settings();
+
         // 先切 profile：restore/cap 都按新工作区判断。
         self.audio_settings.profile = profile;
         self.audio_settings.save();
         self.clamp_profile_ui(ctx);
+        let midi_only = self.midi_only_automation();
+        if let Some(audio) = self.audio_state.handle.as_ref() {
+            audio
+                .handle
+                .send(yinhe_audio::AudioCommand::SetMidiOnlyAutomation { midi_only });
+        }
 
         if let Some(idx) = self.workspace.active_doc {
             // 黑乐谱下加载过的文档机架为空；切回 DAW 时在这里补实例。
