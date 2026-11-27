@@ -166,5 +166,9 @@ fn parse_options(json: &str) -> MidiExportOptions {
             .get("dedup_overlaps")
             .and_then(|x| x.as_bool())
             .unwrap_or(defaults.dedup_overlaps),
+        midi_only_automation: v
+            .get("midi_only_automation")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(defaults.midi_only_automation),
     }
 }
