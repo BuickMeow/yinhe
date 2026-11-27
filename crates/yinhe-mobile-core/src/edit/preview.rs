@@ -599,36 +599,50 @@ pub fn build_ar_auto_ghost(s: &RenderScene, dt: i64, dtr: i32) -> Vec<scene::Aut
         .collect()
 }
 
-/// 直线工具：起点 → 当前点的量化列插值。
+/// 直线工具：起点 → 当前点。
 ///
-/// 时间方向每列一个音符（gate = 一个量化间隔），音高沿起止 key 线性插值取整，
-/// 与刷子共用同一套预览/提交路径（`d.cells`）。
+/// 起点/终点 tick 已按当前量化吸附；中间按 **key 逐行** 线性插值，
+/// 每个 key 都生成一个音符，中间 tick 只取整到 tick，不再吸附量化。
+/// 同一 key 的水平线只生成一个普通音符；同一 tick 的垂直线为每个 key
+/// 生成一个音符。gate 由调用方按当前量化间隔统一设置。
 pub fn line_cells(d: &DragState, s: &RenderScene, x: f32, y: f32) -> Vec<(u32, u8)> {
     let geom = PrGeom::new(&s.pr_view);
     let q = quantize_of(s);
     let snap = scene::SnapCtx::new(s);
-    let interval = q.tick_interval(s.ppq).max(1) as f64;
-    let end_tick = snap.round(q, geom.x_to_tick(x).max(0.0)).max(0.0);
+    let start_tick = d.anchor_tick.max(0.0).round() as u32;
+    let end_tick = snap.round(q, geom.x_to_tick(x).max(0.0)).max(0.0).round() as u32;
     let end_key = geom.y_to_key(y);
-    let start_idx = (d.anchor_tick / interval).floor().max(0.0) as i64;
-    let end_idx = (end_tick / interval).floor().max(0.0) as i64;
-    let span = (end_idx - start_idx).abs();
-    let (lo, hi) = if start_idx <= end_idx {
-        (start_idx, end_idx)
-    } else {
-        (end_idx, start_idx)
-    };
-    let k0 = f64::from(d.anchor_key);
-    let k1 = f64::from(end_key);
+    line_cells_between(start_tick, end_tick, d.anchor_key, end_key)
+}
+
+/// 纯函数版本，便于单测：按键逐行插值，端点 tick 由调用方先量化。
+pub(super) fn line_cells_between(
+    start_tick: u32,
+    end_tick: u32,
+    start_key: u8,
+    end_key: u8,
+) -> Vec<(u32, u8)> {
+    // 同一 key：水平拖动只落一个普通音符。
+    if start_key == end_key {
+        return vec![(start_tick, start_key)];
+    }
+    let k0 = i32::from(start_key);
+    let k1 = i32::from(end_key);
+    let (lo, hi) = if k0 <= k1 { (k0, k1) } else { (k1, k0) };
+    let span = f64::from(k1 - k0);
+    let t0 = f64::from(start_tick);
+    let t1 = f64::from(end_tick);
     let mut cells = Vec::with_capacity((hi - lo + 1) as usize);
-    for idx in lo..=hi {
-        let f = if span == 0 {
-            0.0
+    for key in lo..=hi {
+        let tick = if key == k0 {
+            start_tick
+        } else if key == k1 {
+            end_tick
         } else {
-            (idx - start_idx) as f64 / span as f64
+            let f = (f64::from(key) - f64::from(k0)) / span;
+            (t0 + (t1 - t0) * f).round().max(0.0) as u32
         };
-        let key = (k0 + (k1 - k0) * f).round().clamp(0.0, 255.0) as u8;
-        cells.push((idx as u32, key));
+        cells.push((tick, key as u8));
     }
     cells
 }
@@ -640,10 +654,7 @@ pub fn preview_line(s: &mut RenderScene, d: &mut DragState) {
         let ghost: Vec<(u32, u32, u8, u16)> = d
             .cells
             .iter()
-            .map(|&(idx, key)| {
-                let start = idx.saturating_mul(interval);
-                (start, start.saturating_add(interval), key, track as u16)
-            })
+            .map(|&(start, key)| (start, start.saturating_add(interval), key, track as u16))
             .collect();
         apply_preview(s, d, ghost, false);
     } else {

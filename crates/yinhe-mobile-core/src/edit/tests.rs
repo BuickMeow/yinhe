@@ -124,6 +124,53 @@ fn pr_geom_handles_88_key_range() {
 }
 
 #[test]
+fn line_cells_interpolate_every_key_and_keep_endpoints() {
+    let cells = line_cells_between(0, 480, 60, 64);
+    assert_eq!(
+        cells,
+        vec![(0, 60), (120, 61), (240, 62), (360, 63), (480, 64)]
+    );
+}
+
+#[test]
+fn line_cells_intermediate_ticks_are_not_quantized() {
+    let cells = line_cells_between(0, 1000, 60, 64);
+    assert_eq!(
+        cells,
+        vec![(0, 60), (250, 61), (500, 62), (750, 63), (1000, 64)]
+    );
+}
+
+#[test]
+fn line_cells_horizontal_is_one_note() {
+    assert_eq!(line_cells_between(0, 1920, 60, 60), vec![(0, 60)]);
+}
+
+#[test]
+fn line_cells_vertical_fills_every_key_at_same_tick() {
+    assert_eq!(
+        line_cells_between(240, 240, 60, 63),
+        vec![(240, 60), (240, 61), (240, 62), (240, 63)]
+    );
+}
+
+#[test]
+fn line_cells_supports_downward_direction() {
+    assert_eq!(
+        line_cells_between(0, 480, 64, 60),
+        vec![(480, 60), (360, 61), (240, 62), (120, 63), (0, 64)]
+    );
+}
+
+#[test]
+fn line_cells_steep_line_still_fills_every_key() {
+    assert_eq!(
+        line_cells_between(0, 96, 60, 64),
+        vec![(0, 60), (24, 61), (48, 62), (72, 63), (96, 64)]
+    );
+}
+
+#[test]
 fn note_move_snaps_start_to_absolute_grid() {
     let mut s = RenderScene::default();
     s.pr_view.base.pixels_per_tick = 10.0;

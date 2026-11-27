@@ -621,12 +621,20 @@ pub fn commit_brush(
     let notes: Vec<yinhe_core::NoteEvent> = d
         .cells
         .iter()
-        .map(|(idx, key)| yinhe_core::NoteEvent {
-            id: 0,
-            key: *key,
-            start_tick: idx.saturating_mul(interval),
-            end_tick: idx.saturating_mul(interval).saturating_add(interval),
-            velocity: DEFAULT_VELOCITY,
+        .map(|&(tick, key)| {
+            // 刷子 cells 是量化格索引；直线 cells 已经是绝对 tick。
+            let start = if d.kind == kind::LINE {
+                tick
+            } else {
+                tick.saturating_mul(interval)
+            };
+            yinhe_core::NoteEvent {
+                id: 0,
+                key,
+                start_tick: start,
+                end_tick: start.saturating_add(interval),
+                velocity: DEFAULT_VELOCITY,
+            }
         })
         .collect();
     let doc = s.document.as_mut()?;

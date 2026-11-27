@@ -1070,10 +1070,7 @@ pub fn begin_pr(d: &mut DragState, s: &mut RenderScene, x: f32, y: f32, tool: To
             d.kind = kind::LINE;
             d.anchor_tick = anchor_tick;
             d.anchor_key = anchor_key;
-            d.cells = vec![(
-                (anchor_tick / f64::from(q.tick_interval(s.ppq).max(1))) as u32,
-                anchor_key,
-            )];
+            d.cells = vec![(anchor_tick.max(0.0).round() as u32, anchor_key)];
             preview_line(s, d);
         }
         Tool::Pan => {}

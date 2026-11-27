@@ -132,7 +132,7 @@ pub struct DragState {
     /// 铅笔：吸附后起点与当前终点。
     start_f: f64,
     cur_end: f64,
-    /// 刷子：已落格与最后一次格。
+    /// 刷子/直线：已落格。刷子存量化格索引；直线存绝对 tick（见 kind::LINE）。
     cells: Vec<(u32, u8)>,
     last_cell: (u32, u8),
     /// 本次长按来自时间标尺（插入落点微调只在标尺上开放）。
