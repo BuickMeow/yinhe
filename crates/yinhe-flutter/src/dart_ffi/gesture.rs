@@ -95,12 +95,6 @@ pub extern "C" fn yinhe_edit_long_press() -> i32 {
 /// Flutter 手势应用：先平移，再围绕当前焦点缩放，最后统一 clamp。
 ///
 /// `mode`：0=只平移 1=PR 时间轴 2=PR 音高轴 3=AR 时间轴 4=AR 行高。
-/// PR 单击：命中音符删除，否则量化位置插入。返回 1 = 有改动。
-#[unsafe(no_mangle)]
-pub extern "C" fn yinhe_tap_note(x: f32, y: f32) -> i32 {
-    edit::tap_note(x, y)
-}
-
 /// 按当前工具处理 PR 单击：铅笔/画刷命中选中、空白插入；橡皮命中删除。
 #[unsafe(no_mangle)]
 pub extern "C" fn yinhe_tap_tool(x: f32, y: f32) -> i32 {
