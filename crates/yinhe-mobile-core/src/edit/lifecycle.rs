@@ -628,8 +628,9 @@ pub fn note_rect_at(x: f32, y: f32) -> String {
 }
 
 /// 按当前工具处理 PR 单击：
+/// - 铅笔：命中删除，空白插入（与无工具时的单击语义一致）；
 /// - 橡皮：命中删除，空白不动作；
-/// - 铅笔/画刷/直线：命中选中，空白插入；
+/// - 画刷/直线：命中选中，空白插入；
 /// - 其他工具：无动作。
 pub fn tap_tool(x: f32, y: f32) -> i32 {
     let tool = scene::scene()
@@ -637,8 +638,9 @@ pub fn tap_tool(x: f32, y: f32) -> i32 {
         .map(|s| s.tool)
         .unwrap_or(Tool::Pencil);
     match tool {
+        Tool::Pencil => tap_note_impl(x, y, true, true),
         Tool::Eraser => tap_note_impl(x, y, true, false),
-        Tool::Pencil | Tool::Brush | Tool::Line => tap_note_impl(x, y, false, true),
+        Tool::Brush | Tool::Line => tap_note_impl(x, y, false, true),
         _ => 0,
     }
 }

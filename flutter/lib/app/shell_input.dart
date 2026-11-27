@@ -141,8 +141,8 @@ mixin _ShellInput on _ShellBase {
     } else if (rust.clearSelection() == 1) {
       // 有选框：这一次点击只负责清除选框，不落音/删除/切轨。
     } else if (_viewMode == kViewPianoroll) {
-      // 没有选框才允许编辑：按当前工具落音/选中/删除。
-      final deleted = _tool == 3 ? _noteRectAt(p) : null;
+      // 没有选框才允许编辑：铅笔/橡皮命中的删除需要做淡出残影。
+      final deleted = _tool == 2 || _tool == 3 ? _noteRectAt(p) : null;
       if (rust.tapTool(p.dx, p.dy) == 1) {
         _refreshDocumentMeta();
         if (deleted != null) {
@@ -185,9 +185,9 @@ mixin _ShellInput on _ShellBase {
             rust.beginNoteMove(hit.dx, hit.dy) == 1;
       }
       if (!editing) {
-        // 只有 PR 的创建工具接管单指拖动；AR 保持单指平移，
-        // 长按选框由 Flutter 的 long press 入口接管。
-        if (_viewMode == kViewPianoroll && _tool != 0) {
+        // 铅笔刻意保持无工具时的行为：单指空白拖动平移，不进入绘制。
+        // 画刷/直线/橡皮才接管单指拖动。
+        if (_viewMode == kViewPianoroll && _tool != 0 && _tool != 2) {
           editing = rust.editBegin(hit.dx, hit.dy) == 1;
         }
       }
