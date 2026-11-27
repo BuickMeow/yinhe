@@ -13,7 +13,9 @@ Widget _app({
   bool compact = false,
   bool isPr = false,
   int keyCount = 128,
+  ValueNotifier<String>? automationType,
 }) {
+  final automation = automationType ?? ValueNotifier<String>('Velocity');
   return MaterialApp(
     locale: const Locale('zh'),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -51,7 +53,7 @@ Widget _app({
             onToggleTimecode: () {},
             onQuantize: (_) {},
             automationOpen: false,
-            automationType: ValueNotifier<String>('Velocity'),
+            automationType: automation,
             onToggleAutomation: () {},
             onTool: (_) {},
             onQuickTool: (_) {},
@@ -179,6 +181,42 @@ void main() {
     final piano = tester.getCenter(find.byIcon(Icons.piano));
     final keys = tester.getCenter(find.text('128'));
     expect(piano.dy, lessThan(keys.dy), reason: '音域按钮图标在上、数字在下');
+  });
+
+  testWidgets('自动化按钮使用短标签且不撑宽顶栏', (tester) async {
+    final status = ValueNotifier<EditStatus?>(null);
+    final timecode = ValueNotifier<String>('1.0.000');
+    final docState = ValueNotifier<int>(4);
+    final automation = ValueNotifier<String>('Pitch Bend');
+
+    await tester.pumpWidget(
+      _app(
+        status: status,
+        timecode: timecode,
+        docState: docState,
+        width: 360,
+        height: 84,
+        compact: true,
+        isPr: true,
+        keyCount: 256,
+        automationType: automation,
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Pitch'), findsOneWidget);
+
+    for (final (full, short) in const [
+      ('Velocity', 'Vel'),
+      ('Tempo', 'Tempo'),
+      ('CC 74 Brightness', 'CC74'),
+      ('RPN 0', 'RPN0'),
+    ]) {
+      automation.value = full;
+      await tester.pump();
+      expect(find.text(short), findsOneWidget, reason: '$full 应缩写为 $short');
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('竖屏双行顶栏不溢出，左右两组按钮都在', (tester) async {

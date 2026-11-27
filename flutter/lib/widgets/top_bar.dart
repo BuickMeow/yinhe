@@ -489,16 +489,36 @@ class TopBar extends StatelessWidget {
     );
   }
 
+  /// 自动化按钮的短标签：控制顶栏宽度，完整名称留给 tooltip。
+  String _shortAutomationLabel(String type) {
+    final t = type.trim();
+    if (t == 'Velocity') {
+      return 'Vel';
+    }
+    if (t == 'Pitch Bend') {
+      return 'Pitch';
+    }
+    if (t.startsWith('CC')) {
+      final digits = RegExp(r'\d+').firstMatch(t)?.group(0);
+      return digits == null ? t : 'CC$digits';
+    }
+    if (t.startsWith('RPN')) {
+      final digits = RegExp(r'\d+').firstMatch(t)?.group(0);
+      return digits == null ? t : 'RPN$digits';
+    }
+    return t;
+  }
+
   Widget _buildAutomationButton(AppLocalizations l) {
     return ValueListenableBuilder<String>(
       valueListenable: automationType,
       builder: (context, type, _) => Tooltip(
-        message: l.automation,
+        message: type.isEmpty ? l.automation : '${l.automation} · $type',
         child: InkWell(
           onTap: onToggleAutomation,
           borderRadius: BorderRadius.circular(4),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 76),
+            constraints: const BoxConstraints(minWidth: 44, maxWidth: 76),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               child: Column(
@@ -513,7 +533,7 @@ class TopBar extends StatelessWidget {
                         : YinheTheme.textSecondary,
                   ),
                   Text(
-                    type,
+                    _shortAutomationLabel(type),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
