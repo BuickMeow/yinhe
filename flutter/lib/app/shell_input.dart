@@ -141,13 +141,9 @@ mixin _ShellInput on _ShellBase {
     } else if (rust.clearSelection() == 1) {
       // 有选框：这一次点击只负责清除选框，不落音/删除/切轨。
     } else if (_viewMode == kViewPianoroll) {
-      // 没有选框才允许编辑：铅笔/橡皮命中的删除需要做淡出残影。
-      final deleted = _tool == 2 || _tool == 3 ? _noteRectAt(p) : null;
+      // 没有选框才允许写音符：点空白落音、点音符删除。
       if (rust.tapTool(p.dx, p.dy) == 1) {
         _refreshDocumentMeta();
-        if (deleted != null) {
-          _startNoteFade(deleted);
-        }
       }
     } else {
       _handleCanvasTap(p);
@@ -320,11 +316,6 @@ mixin _ShellInput on _ShellBase {
       return;
     }
     final p = d.localPosition;
-    // 长按接管为选择手势：取消按下时可能已经开始的铅笔/画刷/橡皮绘制。
-    if (_gestureEditing) {
-      rust.editCancel();
-      _gestureEditing = false;
-    }
     if (_viewMode == kViewArrangement) {
       final idx = _rowAt(p);
       if (idx != null && idx < _tracks.value.length) {
@@ -409,67 +400,6 @@ mixin _ShellInput on _ShellBase {
     _marqueeHintFadeStart = null;
     _marqueeHintPos.value = null;
     _marqueeHint.value = 0;
-  }
-
-  /// 读取命中音符的像素矩形；无命中返回 null。
-  (Rect, int)? _noteRectAt(Offset p) {
-    final ptr = rust.noteRectAt(p.dx, p.dy);
-    if (ptr == ffi.nullptr) {
-      return null;
-    }
-    try {
-      final decoded = jsonDecode(ptr.toDartString());
-      if (decoded is Map<String, dynamic>) {
-        final x0 = (decoded['x0'] as num?)?.toDouble();
-        final y0 = (decoded['y0'] as num?)?.toDouble();
-        final x1 = (decoded['x1'] as num?)?.toDouble();
-        final y1 = (decoded['y1'] as num?)?.toDouble();
-        final track = (decoded['track'] as num?)?.toInt();
-        if (x0 == null ||
-            y0 == null ||
-            x1 == null ||
-            y1 == null ||
-            track == null) {
-          return null;
-        }
-        return (Rect.fromLTRB(x0, y0, x1, y1), track);
-      }
-    } catch (_) {
-      return null;
-    } finally {
-      rust.freeString(ptr);
-    }
-    return null;
-  }
-
-  /// 开始一个删除残影：选中色保持一小段后快速淡出。
-  void _startNoteFade((Rect, int)? hit) {
-    if (hit == null) {
-      return;
-    }
-    final (rect, track) = hit;
-    final rows = _tracks.value;
-    final base = track >= 0 && track < rows.length
-        ? rows[track].color
-        : YinheTheme.accent;
-    final target = Theme.of(context).brightness == Brightness.dark
-        ? Colors.white
-        : Colors.black;
-    _noteFades.add(
-      NoteDeleteFade(rect, Color.lerp(base, target, 0.7)!, DateTime.now()),
-    );
-    _noteFadeTick.value++;
-  }
-
-  void _tickNoteFades() {
-    if (_noteFades.isEmpty) {
-      return;
-    }
-    final now = DateTime.now();
-    _noteFades.removeWhere(
-      (f) => now.difference(f.start) >= NoteDeleteFade.duration,
-    );
-    _noteFadeTick.value++;
   }
 
   /// 读取 Rust 长按上下文（插入/粘贴菜单用）。

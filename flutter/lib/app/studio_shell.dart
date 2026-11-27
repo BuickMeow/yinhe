@@ -358,10 +358,6 @@ abstract class _ShellBase extends State<StudioShell>
   bool _handlesShown = false;
   DateTime? _handlesStart;
 
-  /// 删除音符的残影：立即删除模型，只画一小段选中色淡出。
-  final List<NoteDeleteFade> _noteFades = [];
-  final ValueNotifier<int> _noteFadeTick = ValueNotifier(0);
-
   /// 刚保存成功：顶栏保存按钮临时显示对勾（2 秒）。
   bool _saveDone = false;
   Timer? _saveDoneTimer;
@@ -675,7 +671,6 @@ class _StudioShellState extends _ShellBase
     if (_rulerScrubbing) return true;
     if (_lpStartTime != null) return true;
     if (_marqueeHintPos.value != null) return true;
-    if (_noteFades.isNotEmpty) return true;
     if (_amTextureWarmup > 0) return true;
     if (!_loadUiSettled) return true;
     if (_saving || _archiveBusy || _archivePolling) return true;
@@ -787,7 +782,6 @@ class _StudioShellState extends _ShellBase
         }
         _tickMarqueeHint();
         _tickHandlesAppear();
-        _tickNoteFades();
         if (selState != 2 && _selectionStatusActive) {
           _selectionStatusActive = false;
           _editStatus.value = null;
@@ -891,7 +885,6 @@ class _StudioShellState extends _ShellBase
     _marqueeHintPos.dispose();
     _marqueeHint.dispose();
     _handlesScale.dispose();
-    _noteFadeTick.dispose();
     _lpPosNotifier.dispose();
     _moveDashed.dispose();
     _lpIndicator.dispose();
