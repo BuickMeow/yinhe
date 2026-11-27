@@ -631,6 +631,26 @@ pub fn note_rect_at(x: f32, y: f32) -> String {
 ///
 /// 只处理内容区（键盘列不响应）；描述符与现有编辑路径共用同一套轨道可见性。
 pub fn tap_note(x: f32, y: f32) -> i32 {
+    tap_note_impl(x, y, true, true)
+}
+
+/// 按当前工具处理 PR 单击：
+/// - 橡皮：命中删除，空白不动作；
+/// - 铅笔/画刷/直线：命中选中，空白插入；
+/// - 其他工具：无动作。
+pub fn tap_tool(x: f32, y: f32) -> i32 {
+    let tool = scene::scene()
+        .lock()
+        .map(|s| s.tool)
+        .unwrap_or(Tool::Pencil);
+    match tool {
+        Tool::Eraser => tap_note_impl(x, y, true, false),
+        Tool::Pencil | Tool::Brush | Tool::Line => tap_note_impl(x, y, false, true),
+        _ => 0,
+    }
+}
+
+fn tap_note_impl(x: f32, y: f32, delete_on_hit: bool, add_on_empty: bool) -> i32 {
     let Ok(mut s) = scene::scene().lock() else {
         return 0;
     };
@@ -659,7 +679,7 @@ pub fn tap_note(x: f32, y: f32) -> i32 {
         .unwrap_or_default();
     let only = s.display_track;
     // 命中：同一个 key 上，起点 <= tick < 终点，且轨道可见。
-    let mut hit: Option<(u16, u32)> = None;
+    let mut hit: Option<(u16, u32, u32)> = None;
     if let Some(doc) = s.document.as_ref() {
         for n in doc.data.model.key_notes_in_range(key, tick, tick + 1) {
             if n.start_tick <= tick
@@ -667,13 +687,21 @@ pub fn tap_note(x: f32, y: f32) -> i32 {
                 && visible.get(n.track as usize).copied().unwrap_or(true)
                 && only.is_none_or(|o| o == n.track as usize)
             {
-                hit = Some((n.track, n.start_tick));
+                hit = Some((n.track, n.start_tick, n.end_tick));
                 break;
             }
         }
     }
-    if hit.is_none() && write.is_none() {
+    if hit.is_none() && (!add_on_empty || write.is_none()) {
         return 0;
+    }
+    // 绘制工具单击已有音符：选中它，不删除。删除统一交给橡皮。
+    if let Some((track, note_start, note_end)) = hit
+        && !delete_on_hit
+    {
+        select_note(&mut s, track, note_start, note_end, key);
+        after_selection_change(&mut s);
+        return 1;
     }
     let mut preview: Option<yinhe_audio::PreviewNoteParams> = None;
     let edited = {
@@ -681,7 +709,7 @@ pub fn tap_note(x: f32, y: f32) -> i32 {
             return 0;
         };
         let before = doc.capture_snapshot();
-        if let Some((track, note_start)) = hit {
+        if let Some((track, note_start, _)) = hit {
             doc.delete_notes(&[(track, note_start, key)]).map(|action| {
                 doc.push_undo(action, "undo.delete_note", before);
             })

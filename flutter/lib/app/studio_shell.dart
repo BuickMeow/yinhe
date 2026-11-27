@@ -22,6 +22,7 @@ import '../dialogs/inputs.dart';
 import '../widgets/automation_panel.dart';
 import '../menus/canvas_menus.dart';
 import '../widgets/sidebar.dart';
+import '../widgets/tool_dock.dart';
 import '../dialogs/insert_flow.dart';
 import '../l10n.dart';
 import '../l10n/app_localizations.dart';
@@ -202,13 +203,13 @@ abstract class _ShellBase extends State<StudioShell>
   /// AM 纹理预热帧数：展开后头几帧先不画 Texture，避免旧的小尺寸层闪现。
   int _amTextureWarmup = 0;
 
-  /// 当前工具（PR 5 种；AR 2 种；索引对应 `toolDefs`）。
-  int _toolPr = 0;
+  /// 当前工具（PR 默认铅笔；AR 默认选框；索引对应 `toolDefs`）。
+  int _toolPr = 2;
   int _toolAr = 0;
 
   /// 两个工具按钮各自记住的槽位工具。点击某个槽位会把它设为当前工具，
   /// 但不会改写另一个槽位，因此两个工具按钮互相独立。
-  int _mainToolPr = 0;
+  int _mainToolPr = 2;
   int _mainToolAr = 0;
 
   /// 初始备用工具：PR 铅笔、AR 手型；主槽位都是选框。
@@ -586,6 +587,7 @@ abstract class _ShellBase extends State<StudioShell>
   void _toggleLoop();
   void _setKeyCount(int count);
   void _setEventRowEnabled(String kind, bool enabled);
+  void _pushTool();
   List<String> get _visibleEventRowKinds;
   List<String> _visibleEventRowKindsFor(int mode);
   double get _eventRowsHeight;

@@ -101,6 +101,12 @@ pub extern "C" fn yinhe_tap_note(x: f32, y: f32) -> i32 {
     edit::tap_note(x, y)
 }
 
+/// 按当前工具处理 PR 单击：铅笔/画刷命中选中、空白插入；橡皮命中删除。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_tap_tool(x: f32, y: f32) -> i32 {
+    edit::tap_tool(x, y)
+}
+
 /// 长按位置上下文 JSON（只用于弹菜单，不进入拖拽态）。
 #[unsafe(no_mangle)]
 pub extern "C" fn yinhe_long_press_context_at(x: f32, y: f32) -> *mut std::ffi::c_char {

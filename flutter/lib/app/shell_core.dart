@@ -96,9 +96,9 @@ mixin _ShellCore on _ShellBase {
       _viewMode == kViewPianoroll ? _quickSlotActivePr : _quickSlotActiveAr;
 
   /// 把当前视图的工具同步给 Rust。
+  @override
   void _pushTool() {
-    // 移动端只保留一套手势：Rust 固定手形，单击/长按由 Flutter 统一分发。
-    rust.setTool(1);
+    rust.setTool(_tool);
   }
 
   @override
@@ -174,7 +174,6 @@ mixin _ShellCore on _ShellBase {
     rust.setDisplayTrack(-1);
     rust.setGrayOtherTracks(0);
     rust.setActiveTrack(-1);
-    rust.setTool(1);
     _syncArrPanelWidth();
     _pushAllQuantizes();
     setState(() {
@@ -191,6 +190,7 @@ mixin _ShellCore on _ShellBase {
       _songTitle = '';
       _playing = false;
     });
+    _pushTool();
     _updateTimecode();
     _ensureSurface();
   }
@@ -506,6 +506,7 @@ mixin _ShellCore on _ShellBase {
       _amTextureId = amId;
     });
     _loadEventRowPrefs();
+    _pushTool();
     await _ensureSurface();
     _syncArrPanelWidth();
     await _restoreAutosaveIfAny();

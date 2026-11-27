@@ -141,9 +141,9 @@ mixin _ShellInput on _ShellBase {
     } else if (rust.clearSelection() == 1) {
       // 有选框：这一次点击只负责清除选框，不落音/删除/切轨。
     } else if (_viewMode == kViewPianoroll) {
-      // 没有选框才允许写音符：点空白落音、点音符删除。
-      final deleted = _noteRectAt(p);
-      if (rust.tapNote(p.dx, p.dy) == 1) {
+      // 没有选框才允许编辑：按当前工具落音/选中/删除。
+      final deleted = _tool == 3 ? _noteRectAt(p) : null;
+      if (rust.tapTool(p.dx, p.dy) == 1) {
         _refreshDocumentMeta();
         if (deleted != null) {
           _startNoteFade(deleted);
@@ -173,13 +173,25 @@ mixin _ShellInput on _ShellBase {
     _gestureEditing = false;
     if (d.pointerCount == 1) {
       // 用按下点判定（scale 起手点已经被第一次移动带偏）。
-      // 优先级：选框锚点 → 选框内部 → 音符右端改长度 → 音符移动。
+      // 选择层优先：选框控制点 → 选框内部 → 音符边缘/中部。
+      // 橡皮不抢音符移动，交给 editBegin 拖动擦除。
       final hit = downPos ?? d.localFocalPoint;
-      _gestureEditing =
+      var editing =
           rust.beginSelectionHandle(hit.dx, hit.dy) == 1 ||
-          rust.beginSelectionMove(hit.dx, hit.dy) == 1 ||
-          rust.beginNoteResize(hit.dx, hit.dy) == 1 ||
-          rust.beginNoteMove(hit.dx, hit.dy) == 1;
+          rust.beginSelectionMove(hit.dx, hit.dy) == 1;
+      if (!editing && _tool != 3) {
+        editing =
+            rust.beginNoteResize(hit.dx, hit.dy) == 1 ||
+            rust.beginNoteMove(hit.dx, hit.dy) == 1;
+      }
+      if (!editing) {
+        // 只有 PR 的创建工具接管单指拖动；AR 保持单指平移，
+        // 长按选框由 Flutter 的 long press 入口接管。
+        if (_viewMode == kViewPianoroll && _tool != 0) {
+          editing = rust.editBegin(hit.dx, hit.dy) == 1;
+        }
+      }
+      _gestureEditing = editing;
       _gestureWasEditing = _gestureEditing;
     }
   }
@@ -308,6 +320,11 @@ mixin _ShellInput on _ShellBase {
       return;
     }
     final p = d.localPosition;
+    // 长按接管为选择手势：取消按下时可能已经开始的铅笔/画刷/橡皮绘制。
+    if (_gestureEditing) {
+      rust.editCancel();
+      _gestureEditing = false;
+    }
     if (_viewMode == kViewArrangement) {
       final idx = _rowAt(p);
       if (idx != null && idx < _tracks.value.length) {

@@ -805,8 +805,7 @@ mixin _ShellBuild on _ShellBase {
                                                           _tool == 2 ||
                                                           _tool == 5,
                                                       lineTool: _tool == 5,
-                                                      marqueeEnabled:
-                                                          _tool == 0,
+                                                      marqueeEnabled: true,
                                                       onInsertAtTick: (tick) {
                                                         final track =
                                                             _activeTrack ?? 0;
@@ -838,6 +837,20 @@ mixin _ShellBuild on _ShellBase {
                                                   : const SizedBox.shrink(),
                                             ),
                                           ],
+                                        ),
+                                      ),
+                                    if (_viewMode == kViewPianoroll)
+                                      Positioned(
+                                        right: 12,
+                                        bottom:
+                                            12 +
+                                            (amVisible
+                                                ? kAmHandleHeight + amH
+                                                : 0),
+                                        child: ToolDock(
+                                          activeTool: _tool,
+                                          tools: toolDockPr,
+                                          onSelected: _selectTool,
                                         ),
                                       ),
                                   ],

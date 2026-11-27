@@ -56,6 +56,10 @@ final Float2IntDart editUpdate = bridge
 final Float2IntDart tapNote = bridge
     .lookupFunction<Float2IntNative, Float2IntDart>('yinhe_tap_note');
 
+/// 按当前工具处理单击：铅笔/画刷命中选中、空白插入；橡皮命中删除。
+final Float2IntDart tapTool = bridge
+    .lookupFunction<Float2IntNative, Float2IntDart>('yinhe_tap_tool');
+
 typedef Float2PtrNative = ffi.Pointer<Utf8> Function(ffi.Float, ffi.Float);
 typedef Float2PtrDart = ffi.Pointer<Utf8> Function(double, double);
 

@@ -444,11 +444,11 @@ mixin _ShellDocument on _ShellBase {
       _quickToolAr = quickToolsAr.last;
       _quickSlotActiveAr = false;
     });
+    _pushTool();
     rust.setViewMode(kViewArrangement);
     rust.setDisplayTrack(-1);
     rust.setGrayOtherTracks(0);
     rust.setActiveTrack(-1);
-    rust.setTool(1);
     _syncArrPanelWidth();
     final p = path.toNativeUtf8();
     try {
