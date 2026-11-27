@@ -39,6 +39,7 @@ class AutomationPanel extends StatefulWidget {
     required this.isConductor,
     required this.status,
     required this.formatTick,
+    required this.automationType,
     required this.onReload,
     required this.textureId,
     required this.pencilActive,
@@ -70,6 +71,9 @@ class AutomationPanel extends StatefulWidget {
 
   /// tick → 顶部栏位置文本（跟随时间码的小节/秒模式）。
   final String Function(double tick) formatTick;
+
+  /// 当前自动化类型同步给顶部栏按钮。
+  final ValueNotifier<String> automationType;
   final VoidCallback onReload;
 
   /// AM wgpu 独立纹理 ID；null = 尚未创建（退回 Flutter 绘制）。
@@ -204,6 +208,7 @@ class _AutomationPanelState extends State<AutomationPanel>
     super.initState();
     _lpTicker = createTicker(_onLpTick);
     _marqueeTicker = createTicker(_onMarqueeTick);
+    _publishType();
   }
 
   @override
@@ -242,7 +247,24 @@ class _AutomationPanelState extends State<AutomationPanel>
         _pendingTarget = null;
       }
     }
+    _publishType();
     _sendAmState();
+  }
+
+  /// 把当前 lane 的显示名同步给顶栏自动化按钮。
+  void _publishType() {
+    final label = widget.isConductor
+        ? 'Tempo'
+        : _laneIdx == null
+        ? 'Velocity'
+        : () {
+            final lane = widget.lanes[_laneIdx!];
+            final text = _canonicalLabel(lane) ?? _laneLabel(lane);
+            return text.isEmpty ? 'Velocity' : text;
+          }();
+    if (widget.automationType.value != label) {
+      widget.automationType.value = label;
+    }
   }
 
   /// 同步 AM wgpu 状态（独立纹理）。
@@ -1576,6 +1598,7 @@ class _AutomationPanelState extends State<AutomationPanel>
                                 setState(
                                   () => _selectedLane = v == 0 ? null : v - 1,
                                 );
+                                _publishType();
                                 _sendAmState();
                                 return;
                               }

@@ -792,6 +792,8 @@ mixin _ShellBuild on _ShellBase {
                                                       status: _editStatus,
                                                       formatTick:
                                                           _formatEditTick,
+                                                      automationType:
+                                                          _automationType,
                                                       onReload: _loadAutomation,
                                                       textureId: _amTextureId,
                                                       pencilActive:
@@ -1003,6 +1005,7 @@ mixin _ShellBuild on _ShellBase {
       },
       onQuantize: (v) => unawaited(_selectQuantize(v)),
       automationOpen: !_autoCollapsed,
+      automationType: _automationType,
       onToggleAutomation: () => _setAutoCollapsed(!_autoCollapsed),
       onTool: _selectTool,
       onQuickTool: _selectQuickTool,
@@ -1042,6 +1045,12 @@ mixin _ShellBuild on _ShellBase {
     if (!_showAllTracks) {
       rust.setDisplayTrack(track);
     }
+    _automationType.value =
+        track >= 0 &&
+            track < _tracks.value.length &&
+            _tracks.value[track].master
+        ? 'Tempo'
+        : 'Velocity';
     if (_viewMode == kViewPianoroll && !_autoCollapsed) {
       _loadAutomation();
       _loadVelocity();

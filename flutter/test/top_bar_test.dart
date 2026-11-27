@@ -51,6 +51,7 @@ Widget _app({
             onToggleTimecode: () {},
             onQuantize: (_) {},
             automationOpen: false,
+            automationType: ValueNotifier<String>('Velocity'),
             onToggleAutomation: () {},
             onTool: (_) {},
             onQuickTool: (_) {},

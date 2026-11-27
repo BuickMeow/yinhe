@@ -268,6 +268,9 @@ abstract class _ShellBase extends State<StudioShell>
   /// 全局事件行数据（AR 固定行）。
   EventRowsData _eventRowsData = EventRowsData.empty;
 
+  /// 当前自动化类型标签（顶栏按钮显示；面板关闭后保留）。
+  final ValueNotifier<String> _automationType = ValueNotifier('Velocity');
+
   /// 用户显示的事件行：loop 由循环开关驱动，其余按需开启。
   /// AR/PR 各记一份，互不影响；启动时从 Rust settings 恢复。
   final Set<String> _eventRowKindsAr = {'meter'};
@@ -904,6 +907,7 @@ class _StudioShellState extends _ShellBase
     _velocityRetryTimer?.cancel();
     _docState.dispose();
     _editStatus.dispose();
+    _automationType.dispose();
     calloc.free(_snapPtr);
     calloc.free(_statePtr);
     calloc.free(_dragDtPtr);

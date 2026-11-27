@@ -39,6 +39,7 @@ class TopBar extends StatelessWidget {
     required this.onToggleTimecode,
     required this.onQuantize,
     required this.automationOpen,
+    required this.automationType,
     required this.onToggleAutomation,
     required this.onTool,
     required this.onQuickTool,
@@ -108,6 +109,9 @@ class TopBar extends StatelessWidget {
 
   /// PR 自动化全屏面板是否打开（AR 隐藏该按钮）。
   final bool automationOpen;
+
+  /// 当前要编辑的自动化类型标签（Velocity/Tempo/CC/RPN/Pitch Bend）。
+  final ValueListenable<String> automationType;
   final VoidCallback onToggleAutomation;
   final ValueChanged<int> onTool;
   final ValueChanged<int> onQuickTool;
@@ -369,7 +373,7 @@ class TopBar extends StatelessWidget {
               '$keyCount',
               maxLines: 1,
               style: TextStyle(
-                color: YinheTheme.textSecondary,
+                color: YinheTheme.textLabel,
                 fontSize: 13,
                 height: 1.0,
                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -486,14 +490,46 @@ class TopBar extends StatelessWidget {
   }
 
   Widget _buildAutomationButton(AppLocalizations l) {
-    return IconButton(
-      onPressed: onToggleAutomation,
-      icon: const Icon(Icons.timeline),
-      color: automationOpen ? YinheTheme.accent : YinheTheme.textSecondary,
-      tooltip: l.automation,
-      visualDensity: VisualDensity.compact,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+    return ValueListenableBuilder<String>(
+      valueListenable: automationType,
+      builder: (context, type, _) => Tooltip(
+        message: l.automation,
+        child: InkWell(
+          onTap: onToggleAutomation,
+          borderRadius: BorderRadius.circular(4),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 76),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.timeline,
+                    size: 16,
+                    color: automationOpen
+                        ? YinheTheme.accent
+                        : YinheTheme.textSecondary,
+                  ),
+                  Text(
+                    type,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: automationOpen
+                          ? YinheTheme.accent
+                          : YinheTheme.textLabel,
+                      fontSize: 13,
+                      height: 1.0,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
