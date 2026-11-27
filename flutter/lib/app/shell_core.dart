@@ -720,6 +720,9 @@ mixin _ShellCore on _ShellBase {
       }
     });
     rust.setEventRowsMask(_viewMode, _encodeEventRows(_eventRowKinds));
+    // 事件行高度改变会重排内容区；空闲时 ticker 已停，必须唤醒才能同时
+    // 重画 wgpu 音符与自动化竖线，避免只更新其中一层。
+    _wake();
   }
 
   @override

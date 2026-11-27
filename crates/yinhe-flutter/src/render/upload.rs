@@ -285,7 +285,15 @@ pub(super) fn upload_arrangement(
             visible_hash ^= 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(i as u64 + 1);
         }
     }
+    // 音符层和自动化竖线层共用同一份布局键：事件行增减、画布尺寸变化、
+    // 滚动/缩放等任何会重排 AR 内容的改动都必须同时让两层失效。
+    let layout_key = yinhe_wgpu::layer_cache_key(&[
+        u64::from(w.to_bits()),
+        u64::from(h.to_bits()),
+        view.render_hash(),
+    ]);
     let key = yinhe_wgpu::layer_cache_key(&[
+        layout_key,
         tick_lo.to_bits(),
         tick_hi.to_bits(),
         u64::from(view.base.pixels_per_tick.to_bits()),
@@ -336,9 +344,7 @@ pub(super) fn upload_arrangement(
 
     // 折叠自动化竖线：只给可见轨道、只生成可见 tick 的事件，画在 layer 3。
     let lanes = folded_automation_lanes(model, view, &visible, h, preview.auto_ghost.as_slice());
-    let mut am_key = view.render_hash();
-    am_key ^= (w.to_bits() as u64) << 17;
-    am_key ^= (h.to_bits() as u64) << 29;
+    let mut am_key = layout_key;
     am_key ^= revision.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     am_key ^= model_epoch.wrapping_mul(0xD6E8_FEB8_6659_FD93);
     yinhe_wgpu::prepare_folded_automation(
