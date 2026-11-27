@@ -183,6 +183,45 @@ void main() {
     expect(piano.dy, lessThan(keys.dy), reason: '音域按钮图标在上、数字在下');
   });
 
+  testWidgets('音域 88/256 切换不改变量化/自动化按钮位置', (tester) async {
+    final status = ValueNotifier<EditStatus?>(null);
+    final timecode = ValueNotifier<String>('1.0.000');
+    final docState = ValueNotifier<int>(4);
+
+    await tester.pumpWidget(
+      _app(
+        status: status,
+        timecode: timecode,
+        docState: docState,
+        width: 900,
+        height: 42,
+        compact: false,
+        isPr: true,
+        keyCount: 88,
+      ),
+    );
+    final quantize88 = tester.getCenter(find.byIcon(Icons.grid_3x3)).dx;
+    final automation88 = tester.getCenter(find.byIcon(Icons.timeline)).dx;
+
+    await tester.pumpWidget(
+      _app(
+        status: status,
+        timecode: timecode,
+        docState: docState,
+        width: 900,
+        height: 42,
+        compact: false,
+        isPr: true,
+        keyCount: 256,
+      ),
+    );
+    final quantize256 = tester.getCenter(find.byIcon(Icons.grid_3x3)).dx;
+    final automation256 = tester.getCenter(find.byIcon(Icons.timeline)).dx;
+
+    expect(quantize256, closeTo(quantize88, 0.5));
+    expect(automation256, closeTo(automation88, 0.5));
+  });
+
   testWidgets('自动化按钮使用短标签且不撑宽顶栏', (tester) async {
     final status = ValueNotifier<EditStatus?>(null);
     final timecode = ValueNotifier<String>('1.0.000');

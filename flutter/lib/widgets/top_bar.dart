@@ -343,43 +343,56 @@ class TopBar extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (isPr) _buildKeyCountButton(),
+        if (isPr) ...[_buildKeyCountButton(), const SizedBox(width: _toolGap)],
         _buildQuantizeButton(context, l),
-        if (isPr) _buildAutomationButton(l),
+        if (isPr) ...[
+          const SizedBox(width: _toolGap),
+          _buildAutomationButton(l),
+        ],
+        const SizedBox(width: _toolGap),
         _buildHistory(l),
       ],
     );
   }
 
+  /// 顶栏三个状态按钮的固定槽宽：不随 88/128/256、量化档位、自动化类型变宽。
+  static const double _keyCountSlotWidth = 44;
+  static const double _quantizeSlotWidth = 72;
+  static const double _automationSlotWidth = 64;
+  static const double _toolGap = 4;
+
   /// PR 音域：单按钮下拉（88/128/256），图标+数字上下排，避免挤占顶栏宽度。
   Widget _buildKeyCountButton() {
-    return PopupMenuButton<int>(
-      color: YinheTheme.bg,
-      tooltip: '88 / 128 / 256',
-      padding: EdgeInsets.zero,
-      onSelected: onKeyCount,
-      itemBuilder: (_) => [
-        for (final count in const [88, 128, 256])
-          PopupMenuItem(value: count, child: Text('$count')),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.piano, size: 16, color: YinheTheme.textSecondary),
-            Text(
-              '$keyCount',
-              maxLines: 1,
-              style: TextStyle(
-                color: YinheTheme.textLabel,
-                fontSize: 13,
-                height: 1.0,
-                fontFeatures: const [FontFeature.tabularFigures()],
+    return SizedBox(
+      width: _keyCountSlotWidth,
+      child: PopupMenuButton<int>(
+        color: YinheTheme.bg,
+        tooltip: '88 / 128 / 256',
+        padding: EdgeInsets.zero,
+        onSelected: onKeyCount,
+        itemBuilder: (_) => [
+          for (final count in const [88, 128, 256])
+            PopupMenuItem(value: count, child: Text('$count')),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.piano, size: 16, color: YinheTheme.textSecondary),
+              Text(
+                '$keyCount',
+                maxLines: 1,
+                style: TextStyle(
+                  color: YinheTheme.textLabel,
+                  fontSize: 13,
+                  height: 1.0,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -417,9 +430,16 @@ class TopBar extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       _buildLoopButton(),
-                      if (isPr) _buildKeyCountButton(),
+                      const SizedBox(width: _toolGap),
+                      if (isPr) ...[
+                        _buildKeyCountButton(),
+                        const SizedBox(width: _toolGap),
+                      ],
                       _buildQuantizeButton(context, l),
-                      if (isPr) _buildAutomationButton(l),
+                      if (isPr) ...[
+                        const SizedBox(width: _toolGap),
+                        _buildAutomationButton(l),
+                      ],
                     ],
                   ),
                 ),
@@ -510,17 +530,17 @@ class TopBar extends StatelessWidget {
   }
 
   Widget _buildAutomationButton(AppLocalizations l) {
-    return ValueListenableBuilder<String>(
-      valueListenable: automationType,
-      builder: (context, type, _) => Tooltip(
-        message: type.isEmpty ? l.automation : '${l.automation} · $type',
-        child: InkWell(
-          onTap: onToggleAutomation,
-          borderRadius: BorderRadius.circular(4),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 44, maxWidth: 76),
+    return SizedBox(
+      width: _automationSlotWidth,
+      child: ValueListenableBuilder<String>(
+        valueListenable: automationType,
+        builder: (context, type, _) => Tooltip(
+          message: type.isEmpty ? l.automation : '${l.automation} · $type',
+          child: InkWell(
+            onTap: onToggleAutomation,
+            borderRadius: BorderRadius.circular(4),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -554,49 +574,53 @@ class TopBar extends StatelessWidget {
   }
 
   Widget _buildQuantizeButton(BuildContext context, AppLocalizations l) {
-    return PopupMenuButton<String>(
-      color: YinheTheme.bg,
-      // 保留原展开动画，但裁剪内容：否则背景还在放大时文字会先画到背景外。
-      clipBehavior: Clip.antiAlias,
-      tooltip: l.quantize,
-      padding: EdgeInsets.zero,
-      onSelected: onQuantize,
-      itemBuilder: (_) => [
-        PopupMenuItem(value: '关闭', child: Text(l.quantizeOff)),
-        PopupMenuItem(value: '自动', child: Text(l.quantizeAuto)),
-        PopupMenuItem(value: '自定义', child: Text(l.quantizeCustom)),
-        for (final (label, ticks) in quantizePresetsForPpq(ppq))
-          PopupMenuItem(
-            value: label,
-            child: Text(
-              label == '1 tick'
-                  ? '1 tick（1/${(ppq * 4).round()} 音符）'
-                  : '$label（$ticks tick）',
-            ),
-          ),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        // 图标与量化文字上下排：竖屏省横向空间，横屏也保持同一套按钮形态。
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.grid_3x3, size: 16, color: YinheTheme.textSecondary),
-            Text(
-              switch (quantizeLabel) {
-                '关闭' => l.quantizeOff,
-                '自动' => l.quantizeAuto,
-                _ => quantizeLabel,
-              },
-              maxLines: 1,
-              style: TextStyle(
-                color: YinheTheme.textLabel,
-                fontSize: 13,
-                height: 1.0,
+    return SizedBox(
+      width: _quantizeSlotWidth,
+      child: PopupMenuButton<String>(
+        color: YinheTheme.bg,
+        // 保留原展开动画，但裁剪内容：否则背景还在放大时文字会先画到背景外。
+        clipBehavior: Clip.antiAlias,
+        tooltip: l.quantize,
+        padding: EdgeInsets.zero,
+        onSelected: onQuantize,
+        itemBuilder: (_) => [
+          PopupMenuItem(value: '关闭', child: Text(l.quantizeOff)),
+          PopupMenuItem(value: '自动', child: Text(l.quantizeAuto)),
+          PopupMenuItem(value: '自定义', child: Text(l.quantizeCustom)),
+          for (final (label, ticks) in quantizePresetsForPpq(ppq))
+            PopupMenuItem(
+              value: label,
+              child: Text(
+                label == '1 tick'
+                    ? '1 tick（1/${(ppq * 4).round()} 音符）'
+                    : '$label（$ticks tick）',
               ),
             ),
-          ],
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          // 图标与量化文字上下排：竖屏省横向空间，横屏也保持同一套按钮形态。
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.grid_3x3, size: 16, color: YinheTheme.textSecondary),
+              Text(
+                switch (quantizeLabel) {
+                  '关闭' => l.quantizeOff,
+                  '自动' => l.quantizeAuto,
+                  _ => quantizeLabel,
+                },
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: YinheTheme.textLabel,
+                  fontSize: 13,
+                  height: 1.0,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
