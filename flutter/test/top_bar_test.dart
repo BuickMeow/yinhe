@@ -183,6 +183,38 @@ void main() {
     expect(piano.dy, lessThan(keys.dy), reason: '音域按钮图标在上、数字在下');
   });
 
+  testWidgets('状态按钮与撤销/重做/保存按钮同宽', (tester) async {
+    final status = ValueNotifier<EditStatus?>(null);
+    final timecode = ValueNotifier<String>('1.0.000');
+    final docState = ValueNotifier<int>(4);
+
+    await tester.pumpWidget(
+      _app(
+        status: status,
+        timecode: timecode,
+        docState: docState,
+        width: 900,
+        height: 42,
+        compact: false,
+        isPr: true,
+        keyCount: 128,
+      ),
+    );
+
+    for (final key in const [
+      'topbar-keycount',
+      'topbar-quantize',
+      'topbar-automation',
+    ]) {
+      expect(tester.getSize(find.byKey(ValueKey(key))).width, 40);
+    }
+    final undo = find.ancestor(
+      of: find.byIcon(Icons.undo),
+      matching: find.byType(IconButton),
+    );
+    expect(tester.getSize(undo).width, 40);
+  });
+
   testWidgets('音域 88/256 切换不改变量化/自动化按钮位置', (tester) async {
     final status = ValueNotifier<EditStatus?>(null);
     final timecode = ValueNotifier<String>('1.0.000');
