@@ -16,9 +16,9 @@
 //! 变体：
 //! - `render`：只跑 `AudioEngine::render`，不含限幅/WAV/进度
 //! - `export`：完整 `ExportJob::step`（渲染 + 限幅 + WAV + 进度锁）
-//! - `export_sleep`：`export` 再加当前导出主循环的 1ms sleep
+//! - `export_sleep`：`export` 再加旧导出主循环的 1ms sleep（优化前对照）
 //!
-//! CSV：`fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum`
+//! CSV：`fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum`
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -189,6 +189,7 @@ struct Stats {
     x_realtime: f64,
     ns_per_voice_sample: f64,
     checksum: u64,
+    peak: f32,
 }
 
 fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -214,6 +215,13 @@ fn hash_file(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// WAV 校验和 + 峰值。峰值是全零时说明测量链路没出声，结果不可信。
+fn wav_stats(path: &Path) -> (u64, f32) {
+    let samples = read_wav_f32(path);
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    (hash_file(path), peak)
+}
+
 fn build_engine(fixture: &Fixture, layout: &crate::channel_layout::ChannelLayout) -> AudioEngine {
     let mut engine = AudioEngine::new(SR, layout.clone());
     engine.handle_command(AudioCommand::LoadModel {
@@ -225,6 +233,17 @@ fn build_engine(fixture: &Fixture, layout: &crate::channel_layout::ChannelLayout
         .load_dense_soundfonts_many(&denses, &[sfz_path()])
         .expect("加载音色库失败");
     engine.synth.cpu_synth = synth;
+    // 替换合成器会丢掉 LoadModel 时写入的 track→dense 映射，必须重推。
+    engine.sync_track_lc_routing();
+    // 方案 C：每个源通道要有 AP 节点和默认 Master send，否则混音台会按
+    // 空闲通道跳过（输出全零）。真实 App 在加轨时做这一步。
+    for ch in 0..256u16 {
+        if layout.is_active(ch as usize) {
+            engine.mix.mixer_params.ensure_ap(ch as u8);
+        }
+    }
+    let params = engine.mix.mixer_params.clone();
+    engine.set_mixer_params(params);
     engine.handle_command(AudioCommand::Play {
         from_sample: fixture.start_sample,
     });
@@ -264,6 +283,7 @@ fn run_round(
     let mut peak_voices = 0u64;
     let mut voice_samples = 0u64;
     let mut checksum = 0xcbf2_9ce4_8422_2325u64;
+    let mut peak = 0.0f32;
     let start = Instant::now();
     for _ in 0..blocks {
         let voices = engine.voice_count();
@@ -273,6 +293,7 @@ fn run_round(
         match variant {
             Variant::Render => {
                 engine.render(&mut buf);
+                peak = buf.iter().fold(peak, |m, s| m.max(s.abs()));
                 checksum = hash_f32(checksum, &buf);
             }
             Variant::Export => {
@@ -292,7 +313,9 @@ fn run_round(
     let elapsed = start.elapsed().as_secs_f64();
     if let Some(job) = job {
         job.finalize()?;
-        checksum = hash_file(wav_path);
+        let (ck, pk) = wav_stats(wav_path);
+        checksum = ck;
+        peak = pk;
     }
     durs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p50 = durs[durs.len() / 2];
@@ -307,6 +330,7 @@ fn run_round(
         x_realtime: (blocks * FRAMES) as f64 / SR as f64 / elapsed.max(1e-9),
         ns_per_voice_sample: elapsed * 1e9 / voice_samples.max(1) as f64,
         checksum,
+        peak,
     })
 }
 
@@ -340,7 +364,7 @@ fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
     }
     let Some(s) = best else { return };
     println!(
-        "{},{},{},{:.3},{},{},{:.3},{:.3},{:.3},{:.2},{:.1},{:016x}",
+        "{},{},{},{:.3},{},{},{:.3},{:.3},{:.3},{:.2},{:.1},{:.4},{:016x}",
         fixture.name,
         variant.name(),
         fixture.notes,
@@ -352,6 +376,7 @@ fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
         s.max_ms,
         s.x_realtime,
         s.ns_per_voice_sample,
+        s.peak,
         s.checksum,
     );
 }
@@ -368,7 +393,7 @@ fn bench_export_matrix() {
     let secs = env_f64("YINHE_BENCH_SECS", 1.0);
     let rounds = env_f64("YINHE_BENCH_ROUNDS", 3.0) as usize;
     println!(
-        "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum"
+        "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum"
     );
     for name in fixtures.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let Some(fixture) = load_fixture(name, SR) else {

@@ -11,7 +11,7 @@
 //! - `YINHE_BENCH_ROUNDS`：重复轮数（默认 3，取最快一轮）
 //!
 //! 输出一行一个场景，CSV：
-//! `scenario,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum`
+//! `scenario,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum,note_on_pct,par_of_render_pct,block_end_pct`
 //!
 //! 四个场景分别对应：
 //! - `sustain`：88 键 × 4 层长音，测常数包络快路径；
@@ -20,9 +20,11 @@
 //! - `dup`：同一音符重复 N 次，测完全重复合批上限。
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use yinhe_mixer::ChannelBuffers;
+use yinhe_synth::cpu_synth::{PROF_BLOCK_END_NS, PROF_NOTE_ON_NS, PROF_PAR_NS, PROF_RENDER_NS};
 use yinhe_synth::{CpuSynth, SynthEvent};
 
 const SR: u32 = 48_000;
@@ -116,6 +118,13 @@ struct Stats {
     x_realtime: f64,
     ns_per_voice_sample: f64,
     checksum: u64,
+    note_on_pct: f64,
+    par_pct: f64,
+    block_end_pct: f64,
+}
+
+fn pct(part: u64, total_ns: f64) -> f64 {
+    100.0 * part as f64 / total_ns.max(1.0)
 }
 
 fn run_round(synth: &mut CpuSynth, buffers: &mut [ChannelBuffers], blocks: usize) -> (Stats, f64) {
@@ -123,6 +132,10 @@ fn run_round(synth: &mut CpuSynth, buffers: &mut [ChannelBuffers], blocks: usize
     let mut voice_samples = 0u64;
     let mut peak_voices = 0usize;
     let mut checksum = 0xcbf2_9ce4_8422_2325u64;
+    let base_on = PROF_NOTE_ON_NS.load(Ordering::Relaxed);
+    let base_render = PROF_RENDER_NS.load(Ordering::Relaxed);
+    let base_par = PROF_PAR_NS.load(Ordering::Relaxed);
+    let base_end = PROF_BLOCK_END_NS.load(Ordering::Relaxed);
     let start = Instant::now();
     for _ in 0..blocks {
         let voices = synth.voice_count();
@@ -139,6 +152,7 @@ fn run_round(synth: &mut CpuSynth, buffers: &mut [ChannelBuffers], blocks: usize
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
+    let total_ns = elapsed * 1e9;
     durs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p50 = durs[durs.len() / 2];
     let p95 = durs[(durs.len() as f64 * 0.95) as usize % durs.len()];
@@ -152,6 +166,15 @@ fn run_round(synth: &mut CpuSynth, buffers: &mut [ChannelBuffers], blocks: usize
         x_realtime: (blocks * FRAMES) as f64 / SR as f64 / elapsed.max(1e-9),
         ns_per_voice_sample: elapsed * 1e9 / voice_samples.max(1) as f64,
         checksum,
+        note_on_pct: pct(PROF_NOTE_ON_NS.load(Ordering::Relaxed) - base_on, total_ns),
+        par_pct: pct(
+            PROF_PAR_NS.load(Ordering::Relaxed) - base_par,
+            (PROF_RENDER_NS.load(Ordering::Relaxed) - base_render) as f64,
+        ),
+        block_end_pct: pct(
+            PROF_BLOCK_END_NS.load(Ordering::Relaxed) - base_end,
+            total_ns,
+        ),
     };
     (stats, elapsed)
 }
@@ -183,7 +206,7 @@ fn run_scenario(name: &str, events: Vec<SynthEvent>, secs: f64, rounds: usize) {
     }
     let s = best.expect("至少一轮");
     println!(
-        "{name},{},{},{:.3},{:.3},{:.3},{:.2},{:.1},{:016x}",
+        "{name},{},{},{:.3},{:.3},{:.3},{:.2},{:.1},{:016x},{:.1},{:.1},{:.1}",
         s.peak_voices,
         s.blocks,
         s.p50_ms,
@@ -192,6 +215,9 @@ fn run_scenario(name: &str, events: Vec<SynthEvent>, secs: f64, rounds: usize) {
         s.x_realtime,
         s.ns_per_voice_sample,
         s.checksum,
+        s.note_on_pct,
+        s.par_pct,
+        s.block_end_pct,
     );
 }
 
@@ -205,7 +231,7 @@ fn bench_voice_kernel() {
     let secs = env_f64("YINHE_BENCH_SECS", 1.0);
     let rounds = env_f64("YINHE_BENCH_ROUNDS", 3.0) as usize;
     println!(
-        "scenario,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum"
+        "scenario,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum,note_on_pct,par_of_render_pct,block_end_pct"
     );
     run_scenario("sustain", sustain_events(), secs, rounds);
     run_scenario("short", short_events(secs), secs, rounds);
