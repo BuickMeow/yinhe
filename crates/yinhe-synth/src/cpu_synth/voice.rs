@@ -454,13 +454,28 @@ impl CpuVoice {
         } else {
             0.0
         };
-        sf2.resonance = (sf2.base_resonance * 10.0f32.powf(all.get(GEN_FILTER_Q) / 10.0 / 20.0))
-            .clamp(0.1, 40.0);
+        let q_delta = all.get(GEN_FILTER_Q);
+        sf2.resonance = if q_delta == 0.0 {
+            sf2.base_resonance
+        } else {
+            sf2.base_resonance * 10.0f32.powf(q_delta / 10.0 / 20.0)
+        }
+        .clamp(0.1, 40.0);
 
         let tune = all.get(GEN_FINE_TUNE) + all.get(GEN_COARSE_TUNE) * 100.0;
-        sf2.base_speed = sf2.static_speed * 2.0f32.powf(tune / 1200.0);
+        sf2.base_speed = if tune == 0.0 {
+            sf2.static_speed
+        } else {
+            sf2.static_speed * 2.0f32.powf(tune / 1200.0)
+        };
 
-        let sec_scale = |tc: f32| 2.0f32.powf(tc / 1200.0);
+        let sec_scale = |tc: f32| {
+            if tc == 0.0 {
+                1.0
+            } else {
+                2.0f32.powf(tc / 1200.0)
+            }
+        };
         let sr = sample_rate as f32;
         self.delay_frames = sf2.base_env_sec[0] * sr * sec_scale(all.get(GEN_DELAY_VOLENV));
         let orig_attack = sf2.base_env_sec[1] * sr * sec_scale(all.get(GEN_ATTACK_VOLENV));

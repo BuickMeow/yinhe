@@ -314,17 +314,20 @@ fn parse_zones(
             }
         }
         // 每个 zone 只读自己的 modulator 区间（模组索引同样由 bag 指定）。
-        let mod_start = u16_at(bags, i * BAG_SIZE + 2) as usize;
+        let mod_count = mods.len() / MOD_SIZE;
+        let mod_start = (u16_at(bags, i * BAG_SIZE + 2) as usize).min(mod_count);
         let mod_end = if i + 1 < zone_count {
             u16_at(bags, (i + 1) * BAG_SIZE + 2) as usize
         } else {
             last_mod_end
         }
-        .min(mods.len() / MOD_SIZE);
-        parse_modulators(
-            &mods[mod_start * MOD_SIZE..mod_end * MOD_SIZE],
-            &mut zone.mods,
-        );
+        .min(mod_count);
+        if mod_start < mod_end {
+            parse_modulators(
+                &mods[mod_start * MOD_SIZE..mod_end * MOD_SIZE],
+                &mut zone.mods,
+            );
+        }
         out.push(zone);
     }
     out
@@ -613,10 +616,10 @@ impl RawSf2 {
 
         let ibag = read_chunk_exact(&mut file, chunks.ibag, "ibag")?;
         let igen = read_chunk_exact(&mut file, chunks.igen, "igen")?;
-        let imod = read_chunk_exact(&mut file, chunks.imod, "imod")?;
+        let imod = read_chunk_optional(&mut file, chunks.imod)?;
         let pbag = read_chunk_exact(&mut file, chunks.pbag, "pbag")?;
         let pgen = read_chunk_exact(&mut file, chunks.pgen, "pgen")?;
-        let pmod = read_chunk_exact(&mut file, chunks.pmod, "pmod")?;
+        let pmod = read_chunk_optional(&mut file, chunks.pmod)?;
         let phdr = read_chunk_exact(&mut file, chunks.phdr, "phdr")?;
         let inst = read_chunk_exact(&mut file, chunks.inst, "inst")?;
 
@@ -821,6 +824,14 @@ fn read_chunk_exact(
 ) -> Result<Vec<u8>, String> {
     let (off, len) = chunk.ok_or_else(|| format!("SF2 missing {name}"))?;
     read_at(file, off, len)
+}
+
+/// pmod/imod 在规范里必须存在，但部分精简/导出库省略；按空列表处理。
+fn read_chunk_optional(file: &mut File, chunk: Option<(u64, u64)>) -> Result<Vec<u8>, String> {
+    match chunk {
+        Some((off, len)) => read_at(file, off, len),
+        None => Ok(Vec::new()),
+    }
 }
 
 #[cfg(test)]

@@ -466,9 +466,13 @@ pub(crate) fn attack_timecents_to_sec(tc: f32) -> f32 {
     }
 }
 
-/// 衰减 cB → 线性增益（cB = 0.1 dB）。
+/// 衰减 cB → 线性增益（cB = 0.1 dB）。0 直接返回 1，省一次 powf。
 pub(crate) fn centibels_to_amp(cb: f32) -> f32 {
-    10.0f32.powf(-cb / 200.0)
+    if cb == 0.0 {
+        1.0
+    } else {
+        10.0f32.powf(-cb / 200.0)
+    }
 }
 
 /// 绝对音分 → Hz（SF2 以 8.176 Hz 为 0 音分）。
