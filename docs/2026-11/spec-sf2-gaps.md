@@ -1,152 +1,140 @@
-# SF2 功能缺口与实现状态
+# SF2 功能覆盖与实现状态
 
-> 状态：2026-11-30 审计稿。范围：`yinhe-synth` 当前 CPU 音源 + `xsynth-soundfonts 0.4` 的 SF2 解析路径。
-> 相关代码：`crates/yinhe-synth/src/sf_parser/sf2.rs`、`crates/yinhe-synth/src/sf_parser/sf2_raw.rs`、
-> `crates/yinhe-synth/src/cpu_synth/voice/render.rs`、`crates/yinhe-synth/src/voice_params.rs`。
+> 状态：2026-11-30。范围：`yinhe-synth` 的 SF2 2.04 解析 / CPU 音源。
+> 相关代码：`crates/yinhe-synth/src/sf_parser/sf2_raw.rs`（RIFF/hydra 解析）、
+> `sf2.rs`（zone 合并与 KeyInfo 展开）、`sf2_runtime.rs`（modulator/ModEnv/LFO）、
+> `cpu_synth/voice.rs`（运行期求值）、`effects.rs`（chorus/reverb）。
 >
-> 本文只列**实际影响听感**的缺口，不把 Unused/Reserved 字段算作“未实现功能”。
+> 本文按“SF2 规范定义的 generator / modulator”统计，不把 Unused/Reserved 算作功能。
 
 ## 一、结论
 
-SF2 2.04 共有 61 个 generator 编号。去掉 9 个 Unused/Reserved/EndOper 后，
-**52 个有效 generator 中 32 个有实际消费，20 个未实现**。
+SF2 2.04 的 52 个有效 generator **全部实现**（上一版遗留的 20 个也已补齐）：
 
-本 MIDI（program 39/89/49/98/81）的短循环 mono 音色已走源采样率回放；
-逐音单音对照 FluidSynth，MSGS/Roland、GeneralUser、Timbres Of Heaven 均无
-超过 10 音分的偏差。和弦里仍可能听到的轻微拍频来自音色库自身的双层 detune
-（FluidSynth 同样存在），不是引擎的音准偏移。
-
-最影响听感的未实现项集中在四类：
-
-1. **ModEnv（第二包络）**：`Delay/Attack/Hold/Decay/Sustain/ReleaseModEnv`、
-   `KeynumToModEnvHold/Decay`、`ModEnvToPitch`、`ModEnvToFilterFc`。
-   铜管、弦乐、人声的“咬字/渐强”主要靠它。
-2. **ModLFO / VibLFO**：两个 LFO 的 delay/frequency 以及到 pitch/filter/volume 的调制。
-   弦乐、管乐、人声的颤音/呼吸感。
-3. **运行期 modulator**：目前只支持 note-on velocity/key 作为调制源；
-   CC、channel pressure、poly pressure、pitch wheel、LFO/ModEnv 作为源的 modulator 全部丢弃。
-4. **Chorus/Reverb send**：`ChorusEffectsSend`、`ReverbEffectsSend` 未接入，
-   SF2 自带的发送量不生效。
-
-## 二、Generator 清单
-
-### 2.1 已实现（32 个）
-
-| 类别 | Generator |
-|---|---|
-| 采样定位 | `StartAddrsOffset`、`EndAddrsOffset`、`StartAddrsCoarseOffset`、`EndAddrsCoarseOffset`、`StartloopAddrsOffset`、`EndloopAddrsOffset`、`StartloopAddrsCoarseOffset`、`EndloopAddrsCoarseOffset`、`SampleModes` |
-| 音高 | `OverridingRootKey`、`CoarseTune`、`FineTune`、`ScaleTuning` |
-| 音量/声像 | `InitialAttenuation`、`Pan` |
-| 滤波 | `InitialFilterFc`、`InitialFilterQ` |
-| 音量包络 | `DelayVolEnv`、`AttackVolEnv`、`HoldVolEnv`、`DecayVolEnv`、`SustainVolEnv`、`ReleaseVolEnv`、`KeynumToVolEnvHold`、`KeynumToVolEnvDecay` |
-| 区域/选择 | `KeyRange`、`VelRange`、`Keynum`、`Velocity`、`Instrument`、`SampleID` |
-| 互斥 | `ExclusiveClass` |
-
-补充说明：
-
-- `ExclusiveClass` 已接入 `cut_exclusive`（鼓组闭镲/开镲互斥）。
-- `KeynumToVolEnvHold/Decay` 已在 `note_params` 展开时按 key 计算。
-- `InitialFilterQ` 支持；但中性 CC71/74 的路径仍需保持 Q 安全上限，防止极端库自激。
-- `SampleModes` 支持 no-loop / continuous / loop-until-release；`2`（规范未使用）忽略。
-- `dwEndloop` 按**闭区间最后一帧**处理（`idx > loop_end` 回绕）；少一帧在 42 帧
-  短循环上会高约 42 音分，源采样率路径已按此语义实现。
-- 短循环（目标长度 < 4096 帧）的 mono 采样会走 `sf2_raw.rs` 的**源采样率回放**：
-  保留源循环点，播放倍率乘 `源采样率 / 目标采样率`，避免目标率取整造成
-  短循环 1 帧十几音分的误差。长循环和 stereo 采样仍走 xsynth 的目标率数据。
-
-### 2.2 未实现（20 个）
-
-| 类别 | Generator | 影响 |
+| 功能块 | generator | 状态 |
 |---|---|---|
-| ModLFO / VibLFO 到目标 | `ModLfoToPitch`、`VibLfoToPitch`、`ModLfoToFilterFc`、`ModLfoToVolume` | 颤音、滤波呼吸、音量起伏 |
-| ModLFO / VibLFO 参数 | `DelayModLFO`、`FreqModLFO`、`DelayVibLFO`、`FreqVibLFO` | 上述 LFO 的延迟/频率 |
-| ModEnv 参数 | `DelayModEnv`、`AttackModEnv`、`HoldModEnv`、`DecayModEnv`、`SustainModEnv`、`ReleaseModEnv` | 第二包络本身 |
-| ModEnv 到目标 | `ModEnvToPitch`、`ModEnvToFilterFc` | 铜管/弦乐咬字、滤波扫频 |
-| ModEnv 键位跟踪 | `KeynumToModEnvHold`、`KeynumToModEnvDecay` | 不同音区的 ModEnv 时长 |
-| 效果发送 | `ChorusEffectsSend`、`ReverbEffectsSend` | SF2 自带合唱/混响发送量 |
+| ModEnv 包络 | `Delay/Attack/Hold/Decay/Sustain/ReleaseModEnv`、`KeynumToModEnvHold/Decay` | 已实现 |
+| ModEnv 到目标 | `ModEnvToPitch`、`ModEnvToFilterFc` | 已实现 |
+| ModLFO | `Delay/FreqModLFO`、`ModLfoToPitch/FilterFc/Volume` | 已实现 |
+| VibLFO | `Delay/FreqVibLFO`、`VibLfoToPitch` | 已实现 |
+| 效果发送 | `ChorusEffectsSend`、`ReverbEffectsSend` | 已实现（每轨 chorus/reverb） |
+| 其余 32 个 | 采样定位、音高、声像、滤波、音量包络、区域/互斥 | 已实现 |
 
-上述 20 个在 `Sf2Zone::parse`（xsynth）里根本没有对应字段；不是“解析了没生效”，
-而是解析层直接丢弃。
+Modulator 系统也已补齐到 SF2 规范范围：
 
-## 三、Modulator 系统
+- 来源：`NoController`、`NoteOnVelocity`、`NoteOnKeyNumber`、`PolyPressure`、
+  `ChannelPressure`、`PitchWheel`、`PitchWheelSensitivity`、CC 0..127；
+- 副来源、方向（Positive/Negative）、极性（Unipolar/Bipolar）、
+  曲线（Linear/Concave/Convex/Switch）、变换（Linear/Absolute）全部支持；
+- 静态来源在 note-on 求值；CC/压力/弯音来源在 note-on **以及事件变化时**
+  更新仍在发声的 voice（衰减/声像/滤波/音高/包络/LFO 深度/发送量）。
 
-### 3.1 已支持
+## 二、加载路径
 
-- 主源：`NoteOnVelocity`、`NoteOnKeyNumber`。
-- 副源（amount source）：同上，或 `NoController`。
-- 曲线：Linear / Concave / Convex / Switch。
-- 方向：Positive / Negative；极性：Unipolar / Bipolar。
-- 变换：Linear / Absolute。
-- 目标：`InitialAttenuation`、`InitialFilterFc`、`InitialFilterQ`、`Pan`、
-  `Delay/Attack/Hold/Decay/Sustain/ReleaseVolEnv`、`FineTune`、`CoarseTune`。
-- 默认 modulator 只烘焙两个：velocity→attenuation、velocity→filter cutoff
-  （后者按 BASSMIDI 实测行为做了补偿）。
+SF2 不再委托 xsynth 解析（SFZ 仍用 xsynth）：
 
-### 3.2 未支持
+- `sf2_raw.rs` 直接解析 `phdr/pbag/pgen/pmod/inst/ibag/igen/imod/shdr/smpl/sm24`；
+- 采样保留**源采样率**，播放倍率乘 `源采样率 / 目标采样率`；
+  `dwEndloop` 按闭区间最后一帧处理，短循环不再有目标率取整误差；
+- 立体声按 `sample_link` 在加载期交错；mono/stereo 都走同一路径；
+- zone 合并语义按 SF2.04 9.4：
+  - instrument 局部 zone 覆盖 global zone；
+  - preset zone 的合法 generator 叠加到 instrument；非法项按规范忽略；
+  - instrument modulator 覆盖同 identity 的默认 modulator；
+  - preset modulator 叠加到同 identity 的现有 modulator；
+- 每个 key 按所有 region 的 velocity 边界切成互不重叠区间，每个区间只生成
+  一份 `KeyInfo`，避免按 0..127 力度逐份复制（大音色库内存从十几 GB 降到
+  百 MB 级）；
+- `sm24` 24-bit、`keynum`/`velocity` 固定值、`scaleTuning`、
+  `overridingRootKey`、`exclusiveClass` 均已覆盖。
 
-- 源：CC（CC1/7/10/11/91/93 等）、Channel Pressure、Poly Pressure、Pitch Wheel、
-  LFO 输出、ModEnv 输出。
-- 目标：Chorus/Reverb send、LFO 参数、ModEnv 参数、其他未列 generator。
-- 运行期更新：所有已解析 modulator 只在 note-on 时求值一次；CC/压力/LFO
-  驱动的实时变化不会作用到已经发声的 voice。
-- 默认 modulator 缺项：CC1→VibLFO、Channel Pressure→VibLFO、CC91→Reverb、
-  CC93→Chorus 等。CC7/10/11 目前由通道层近似处理，不是 per-region modulator。
+## 三、Modulator 细节
 
-## 四、其他缺口
+### 3.1 默认 modulator
 
-| 项 | 现状 | 影响/边界 |
+实现了实际影响听感且混音台不负责的部分：
+
+| 默认 modulator | 目标 | amount |
+|---|---|---:|
+| NoteOnVelocity | InitialAttenuation | 960 |
+| ChannelPressure | VibLfoToPitch | 50 |
+| CC1 | VibLfoToPitch | 50 |
+| CC91 | ReverbEffectsSend | 200 |
+| CC93 | ChorusEffectsSend | 200 |
+
+**有意不放进 voice 层**：
+
+- CC7/CC10/CC11：混音台通道条已经处理，放进 voice 会双重衰减/声像；
+- PitchWheel：`ChannelState` 已按 RPN0 灵敏度施加弯音，voice 再乘会翻倍；
+- 默认 velocity→FilterFc：BASSMIDI 实测不应用（旧实现已按此标定）；
+  文件里显式写出的 velocity→filter modulator 仍然生效。
+
+### 3.2 运行期更新
+
+- CC：按 `cc_mask` 位图只扫描声明了该来源的 voice；
+- ChannelPressure / PolyPressure：更新对应通道/按键的 voice；
+- PitchWheel：更新声明了 PitchWheel/PitchWheelSens 来源的 voice；
+- CC121 Reset All Controllers：按 GM 默认值重算所有 SF2 voice；
+- CC71/74：与 SF2 自身的 filter 调制叠加（不替换）。
+
+### 3.3 已知边界
+
+- **MIDI aftertouch 导入**：synth 的 `ControlEvent::ChannelPressure/KeyPressure`
+  与 modulator 求值已支持，但当前 MIDI 模型/播放事件流还没有把
+  `MidiMessage::Aftertouch/ChannelAftertouch` 导入内存模型；带 aftertouch 的
+  文件暂时听不到这部分调制。这是 MIDI 模型缺口，不是 synth 缺口。
+- **链接 modulator**（modulator 的 dest bit 15，指向另一个 modulator）未实现；
+  规范里极少使用，遇到时忽略该条 modulator。
+- 文件显式写出的 CC7/CC10/CC11→目标 modulator 会与混音台通道条同时生效；
+  这是“忠实 SF2”和“通道条统一处理”的取舍，普通 GM 文件不会同时使用。
+
+## 四、ModEnv / LFO 实现
+
+- ModEnv：Delay/Attack/Hold/Decay/Sustain/Release 线性分段，支持
+  `KeynumToModEnvHold/Decay`；
+- ModLFO / VibLFO：正弦波、delay、频率（absolute cents）；
+- 调制目标：Pitch（音分）、FilterFc（音分）、ModLfoToVolume（cB）；
+- 网格：每 64 帧重算一次 LFO/ModEnv 与滤波系数，锚定在 voice 起音；
+  与块长、CPU/GPU 分片无关；
+- ModEnv/LFO 即使暂时没有可听目标也会推进时间轴，之后 CC 打开颤音时
+  相位/包络仍然正确。
+
+## 五、Chorus / Reverb
+
+- `ChorusEffectsSend` / `ReverbEffectsSend` 进入每轨独立的 chorus（调制延迟）
+  与 reverb（Freeverb 8 comb + 4 allpass）；
+- 发送为 0 时不创建状态、不消耗 CPU；
+- 发送停止后效果尾音继续处理 4 秒；
+- 参数取 FluidSynth 默认量级（合唱 wet 0.5、混响 wet 0.9、room 0.756）。
+- 不做全局单总线：yinhe 的混音台按通道条路由，全局效果返回无法正确回到
+  各通道，因此按轨处理，听感等价且路由正确。
+
+## 六、剩余非 generator 缺口
+
+| 项 | 现状 | 影响 |
 |---|---|---|
-| `sm24` 24-bit | 自有原始采样路径支持 16/24-bit；xsynth 路径对奇数帧可能解析失败 | 24-bit 库的动态余量 |
-| ROM samples | 不支持 | 老式 ROM SoundFont |
-| SF3 Vorbis samples | 不支持 | SF3 不是 SF2 规范，但部分库使用 |
-| GS/XG 鼓 bank 120/127 | `PercussionMode` 固定成 bank 128 | 使用 GS/XG 鼓 bank 的库会找不到鼓组 |
-| stereo 短循环 | 短循环原生路径只覆盖 mono；stereo 仍走目标率 + 尾部补偿 | stereo 短循环仍可能有 1 帧级音准误差/循环相位变化 |
-| 长循环 | 走 xsynth 目标率 | 1 帧误差 < 0.4 音分，听感可忽略 |
-| 循环 crossfade | 未实现 | SF2 规范本身没有；长循环接缝可能有轻微点击 |
-| `sampleModes = 2` | 忽略 | 规范未定义 |
-| 原生采样率流式 | 没有 | 所有长循环/非短循环采样加载期转 f32，内存占用高 |
-| 逐 region 效果发送 | 没有 | 见 Chorus/Reverb send |
+| SF3 Vorbis samples | 跳过（sample_type 0x0010） | 只支持 SF2 的 PCM；SF3 需 Vorbis 解码器 |
+| ROM samples | 跳过（sample_type 0x8000） | 老式 ROM SoundFont |
+| 链接 modulator | 忽略 dest bit 15 | 极少数库的串联调制 |
+| `sampleModes = 2` | 忽略 | SF2 规范未定义 |
+| MIDI aftertouch 导入 | 未接入 MIDI 模型 | 文件里的 aftertouch 不生效 |
+| 全采样解码内存 | 每个 `shdr` 采样解码为 f32 常驻 | 400MB 级大库选中大 preset 时峰值高 |
 
-## 五、优先级建议
+## 七、验证
 
-### P0：决定“像不像真乐器”
+- `cargo test -p yinhe-synth`：80 + 9 + 1 + 1 passed；
+- 短循环/音准：MSGS、GeneralUser、Timbres Of Heaven 单音对照 FluidSynth，
+  测试音色均在 ±1 音分内，Program 39 合成贝斯为 0.0 音分；
+- 力度/衰减：同一 MIDI 的单轨峰值与旧 xsynth 路径基本一致
+  （MSGS ch1 0.120→0.120、ch4 0.931→0.939、ch9 0.645→0.635，关闭效果时）；
+- Modulator：CC1=127 时 440Hz 单音的频谱峰值展宽从 ±1.6Hz 增至 ±8.2Hz，
+  与 VibLFO→Pitch 50 音分深度一致；
+- ModEnv：GeneralUser Harpsichord（instrument 2，ModEnvToFilterFc -3600）
+  的滤波随时间变化与 FluidSynth 同趋势；
+- `cargo clippy -p yinhe-synth --all-targets`：yinhe-synth 无 warning。
 
-1. **ModEnv + ModLfo/VibLFO**：每条 voice 增加第二包络和两个 LFO，
-   并接到 pitch/filter/volume。工作量中等偏大，但收益最高。
-2. **运行期 CC modulator**：需要 per-region modulator 表 + 通道 CC 状态，
-   note-on 只做初始求值，CC 变化时更新活跃 voice。工作量大。
-3. **Chorus/Reverb send**：先确认 `yinhe-dsp` 是否已有可复用的 chorus/reverb；
-   目前没有，需先做效果器再接 SF2 send。
-4. **自研 SF2 加载/重采样**：彻底摆脱 xsynth 的尾部截断和 LGPL 依赖；
-   短循环源采样率路径是过渡方案。
+## 八、相关提交
 
-### P1：专业音色常用
-
-- `KeynumToModEnvHold/Decay`
-- `ModEnvToPitch`、`ModEnvToFilterFc`
-- GS/XG 鼓 bank 120/127 保留
-- stereo 短循环原生路径
-- `sm24` 奇数帧边界
-
-### P2：边缘/兼容
-
-- ROM samples、SF3 Vorbis
-- `sampleModes = 2`
-- 循环 crossfade
-- 原生采样率流式/磁盘流（与 `.sfy` 一起做）
-
-## 六、验证现状
-
-- `cargo test -p yinhe-synth`：全部通过。
-- 短循环原生路径对照 FluidSynth 的测试（MSGS/Roland、GeneralUser、Timbres Of Heaven）：
-  - MSGS `Synth Bass 2` 全部测试键从 +89/+870 音分回到 **0.0 音分**；
-  - GeneralUser 测试音色在 **±0.1 音分**内；
-  - Timbres Of Heaven 在 **±0.6 音分**内。
-- 长循环/无循环音色仍由 xsynth 目标率路径处理；短循环 mono 以外的 fallback
-  仍有 1 帧级取整误差，属于本文第四节列出的边界。
-
-## 七、相关提交
-
-- `5307101d fix(synth): 循环采样在 Sustain 段被插值放大成爆音`
-- `7ed7698d fix(synth): SF2 循环点按播放起点换算并补偿重采样尾部`
-- 后续短循环源采样率路径见 `sf2_raw.rs` 与 `native_sample_layout`。
+- `8ba9b6eb fix(synth): 短循环 SF2 按源采样率回放消除音准取整`
+- `33fd080c docs(synth): 整理 SF2 未实现功能清单`
+- 本轮：完整 SF2 解析 + 全部 generator/modulator + ModEnv/LFO + 效果发送

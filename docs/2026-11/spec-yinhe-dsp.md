@@ -82,7 +82,9 @@ yinhe 已有效果器链（`yinhe-mixer` 的 `InsertProcessor`，每通道/bus/m
 ### 2.2 合成器（yinhe-synth / yinhe-audio）
 
 - 音频引擎用 `ChannelSet`（`crates/yinhe-audio/src/channel_set.rs`）自建"分通道渲染版 ChannelGroup"：每 MIDI 通道一个 xsynth `VoiceChannel`，输出 planar 进混音台通道缓冲。
-- **xsynth-core 0.4 只有 `filter.rs` / `limiter.rs` 两个 effect，没有 reverb/chorus**——GM2 效果必须由 yinhe-dsp 新做。
+- **xsynth-core 0.4 只有 `filter.rs` / `limiter.rs` 两个 effect，没有 reverb/chorus**；
+  内置音源的 SF2 效果发送已由 `yinhe-synth/src/effects.rs` 的每轨 chorus/reverb 实现，
+  通道级 GM2 效果仍归 yinhe-dsp。
 - xsynth 的 CC 处理分两层（`channel/mod.rs:154-190` `apply_channel_effects`）：
   - **通道级音频处理**（可迁移）：CC7/11 增益、CC10 等功率声像。
   - CC71/74 虽在 xsynth 里是通道 biquad，但 GM2/BASSMIDI 语义是 per-voice 偏移，**不迁移**（D24）。
@@ -97,7 +99,8 @@ yinhe 已有效果器链（`yinhe-mixer` 的 `InsertProcessor`，每通道/bus/m
 - 导入 `crates/yinhe-midi/src/parser.rs`：SysEx 在 `:563`（每轨）与 `:265`（conductor pass）被丢弃；RPN/NRPN 解析流程可作参考。
 - 导出 `crates/yinhe-midi/src/writer.rs`：不写 SysEx；`push_lane_event`（`:362`）对 `Tempo` 与第三方插件参数静默跳过；`sort_by_key` 稳定，同 tick 顺序 = push 顺序。
 - 回放 `crates/yinhe-audio/src/audio_model.rs`：`flatten_automation_to_cc_events`（`:302`）把 lane 展平为 `SortedCC`；dispatch 在 `engine_render.rs:112`，`ChannelInstrument` 参数仅路由到乐器插件。
-- CC91/93 现为普通 CC（`channel.rs:413` 存入通用 cc_values，随事件发 xsynth；xsynth 无 reverb/chorus 故实际无效果），与混音台 bus send 无关联。
+- CC91/93 现在由内置音源的 SF2 默认 modulator 接到每轨 chorus/reverb 发送
+  （`yinhe-synth/src/effects.rs`）；外部插件通道仍按普通 CC 透传，与混音台 bus send 无关联。
 
 ### 2.4 测试数据现状
 
