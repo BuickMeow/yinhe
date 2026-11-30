@@ -61,6 +61,7 @@ impl CpuVoice {
             usize::MAX
         };
         let mut done = begin.saturating_sub(fi_start);
+        let rendered_frames = frames.saturating_sub(done);
         if release_at <= done {
             if damper {
                 self.held_by_damper = true;
@@ -69,10 +70,11 @@ impl CpuVoice {
             }
             release_at = usize::MAX;
         }
+        // LFO/ModEnv 在整段内是否启用（网格子段在下面切）。
+        let lfo_on = self.has_lfo();
         while done < frames {
-            // SFZ LFO：网格（每 `LFO_GRID` 帧）锚定在 voice 起音，子段在网格
-            // 边界处切开，因此增益/音高只与"已渲染帧数"有关，与块长和后端无关。
-            let lfo_on = self.has_lfo();
+            // SFZ/SF2 LFO：网格（每 `LFO_GRID` 帧）锚定在 voice 起音，子段在
+            // 网格边界处切开，因此增益/音高只与"已渲染帧数"有关，与块长无关。
             let (mut sub, constant) = self.env_slice(frames - done);
             if lfo_on {
                 let next_grid = (self.lfo_frames / LFO_GRID + 1) * LFO_GRID;
@@ -88,8 +90,12 @@ impl CpuVoice {
                 do_release = true;
             }
             if lfo_on {
-                // 网格起点处重算振幅增益（音高 LFO 暂不施加，见 refresh_lfo）。
-                self.refresh_lfo();
+                // 网格起点重算 LFO/ModEnv：增益、音高（set_speed）与滤波偏移。
+                self.refresh_lfo(sub as u32);
+                self.set_speed(self.pitch_mult, (fi_start + done) as u32, sample_start);
+                if self.sf2_filter_modulated() {
+                    self.update_sf2_filter(self.sample_rate);
+                }
             }
             let time0 = time0_at(self);
             self.render_sub(out, done, sub, fi_start, time0, constant, profile_mode);
@@ -105,6 +111,12 @@ impl CpuVoice {
                 }
                 release_at = usize::MAX;
             }
+        }
+        // SF2 的 LFO delay/ModEnv 以 note-on 为起点：即使当前没有可听效果，
+        // 也要推进时间轴，之后 CC1 打开颤音时相位/包络才是正确的。
+        if !lfo_on && self.sf2.is_some() {
+            self.lfo_frames += rendered_frames as u32;
+            self.advance_mod_env(rendered_frames as u32);
         }
     }
 
@@ -184,6 +196,7 @@ impl CpuVoice {
         profile_mode: u8,
     ) {
         let gain = self.base_gain * self.dup as f32 * self.lfo_gain;
+        let (chorus_send, reverb_send) = self.sf2_send_levels();
         // 循环不变量提出：self 是 &mut 且循环内有 advance_env 调用，
         // LLVM 无法证明这些字段不被改，逐帧字段 load 全部省掉。
         let max_idx = self.sample_length.saturating_sub(1);
@@ -316,9 +329,15 @@ impl CpuVoice {
                             s_r = s_l;
                         }
                     }
-                    let oi = (offset + i) * 2;
-                    out[oi] += s_l * pan_l;
-                    out[oi + 1] += s_r * pan_r;
+                    let oi = (offset + i) * 6;
+                    let ol = s_l * pan_l;
+                    let or = s_r * pan_r;
+                    out[oi] += ol;
+                    out[oi + 1] += or;
+                    out[oi + 2] += ol * chorus_send;
+                    out[oi + 3] += or * chorus_send;
+                    out[oi + 4] += ol * reverb_send;
+                    out[oi + 5] += or * reverb_send;
                 } else if end_when_over {
                     finished = true;
                     break;
@@ -445,9 +464,15 @@ impl CpuVoice {
                         s_r = s_l;
                     }
                 }
-                let oi = (offset + i) * 2;
-                out[oi] += s_l * pan_l;
-                out[oi + 1] += s_r * pan_r;
+                let oi = (offset + i) * 6;
+                let ol = s_l * pan_l;
+                let or = s_r * pan_r;
+                out[oi] += ol;
+                out[oi + 1] += or;
+                out[oi + 2] += ol * chorus_send;
+                out[oi + 3] += or * chorus_send;
+                out[oi + 4] += ol * reverb_send;
+                out[oi + 5] += or * reverb_send;
             } else if !loop_cont {
                 // 采样播完（NoLoop/OneShot/LoopSustain release 后）：结束 voice
                 self.env_stage = ENV_FINISHED;

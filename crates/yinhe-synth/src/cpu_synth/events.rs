@@ -153,8 +153,12 @@ impl CpuSynth {
                 &ch,
                 block_start_abs,
             );
-            // 门控增益/音高：只缩放 region 基础倍率（不动通道弯音倍率）
-            voice.apply_gate(gate_speed_scale, info_volume);
+            // 门控增益/音高：只缩放 region 基础倍率（不动通道弯音倍率）。
+            // 没有门控时不要调用：SF2 的 velocity/CC 调制已经在 `new` 里
+            // 改写了 base_gain，用 `info.volume` 再覆盖会丢掉衰减。
+            if extra.is_some() || gate_speed_scale != 1.0 {
+                voice.apply_gate(gate_speed_scale, info_volume);
+            }
             if let Some(extra) = extra {
                 voice.one_shot = extra.one_shot;
                 voice.off_group = extra.group;
@@ -548,7 +552,9 @@ impl CpuSynth {
                 &ch,
                 block_start_abs,
             );
-            voice.apply_gate(speed_scale, volume);
+            if extra.is_some() || speed_scale != 1.0 {
+                voice.apply_gate(speed_scale, volume);
+            }
             voice.is_release_trigger = true;
             voice.release_spawned = true;
             if let Some(extra) = extra {
@@ -632,11 +638,54 @@ impl CpuSynth {
                 }
         ) {
             let mult = self.channels[ch_idx].pitch_multiplier();
+            let ch = self.channels[ch_idx];
+            let sr = self.sample_rate;
             for v in self.voices.iter_mut() {
                 if v.channel == channel && !v.finished() {
+                    if v.sf2_wants_pitch_wheel() {
+                        v.apply_sf2_modulation(&ch, sr);
+                    }
                     v.set_speed(mult, frame, block_start_abs);
                 }
             }
+        }
+
+        // SF2 运行期 modulator：CC/通道压力/按键压力变化时，按新值重算
+        // 该通道（或该键）活跃 voice 的衰减/声像/滤波/音高/包络/LFO/发送量。
+        // 只扫描声明了对应来源的 voice（`cc_mask` 位图预筛）。
+        let ch = self.channels[ch_idx];
+        let sr = self.sample_rate;
+        match event {
+            ControlEvent::Raw(cc, _) => {
+                let reset = cc == 0x79;
+                for v in self.voices.iter_mut() {
+                    if v.channel == channel && !v.finished() && (reset || v.sf2_wants_cc(cc)) {
+                        v.apply_sf2_modulation(&ch, sr);
+                        v.set_speed(ch.pitch_multiplier(), frame, block_start_abs);
+                    }
+                }
+            }
+            ControlEvent::ChannelPressure(_) => {
+                for v in self.voices.iter_mut() {
+                    if v.channel == channel && !v.finished() && v.sf2_wants_channel_pressure() {
+                        v.apply_sf2_modulation(&ch, sr);
+                        v.set_speed(ch.pitch_multiplier(), frame, block_start_abs);
+                    }
+                }
+            }
+            ControlEvent::KeyPressure { key, .. } => {
+                for v in self.voices.iter_mut() {
+                    if v.channel == channel
+                        && v.key == key
+                        && !v.finished()
+                        && v.sf2_wants_key_pressure()
+                    {
+                        v.apply_sf2_modulation(&ch, sr);
+                        v.set_speed(ch.pitch_multiplier(), frame, block_start_abs);
+                    }
+                }
+            }
+            _ => {}
         }
         // CC72/73/121：重算活跃 voice 的包络时长
         if is_env_effect_cc(&event) {

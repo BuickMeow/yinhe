@@ -14,7 +14,12 @@
 use std::sync::Arc;
 
 use crate::channel_state::{ChannelState, env_curve_frames};
-use crate::sf_parser::{KeyInfo, LayerExtra, Lfo};
+use crate::sf_parser::sf2_runtime::{
+    GEN_ATTACK_VOLENV, GEN_ATTENUATION, GEN_COARSE_TUNE, GEN_DECAY_VOLENV, GEN_DELAY_VOLENV,
+    GEN_FILTER_FC, GEN_FILTER_Q, GEN_FINE_TUNE, GEN_HOLD_VOLENV, GEN_PAN, GEN_RELEASE_VOLENV,
+    GEN_SUSTAIN_VOLENV, centibels_to_amp, cents_to_hz,
+};
+use crate::sf_parser::{KeyInfo, LayerExtra, Lfo, Sf2Runtime, evaluate_mods};
 
 /// LFO 增益/音高的重算网格（帧）。与块长无关是 CPU/GPU 一致的前提。
 pub(super) const LFO_GRID: u32 = 64;
@@ -27,6 +32,49 @@ pub(super) const ENV_RELEASE: u32 = 5;
 /// 单声道/立体声采样帧数（交错立体声按帧折算）。
 fn frame_count(info: &KeyInfo) -> u32 {
     (info.sample_data.len() / (1 + info.is_stereo as usize)) as u32
+}
+
+/// SF2 运行期状态（每条 voice 一份；`runtime` 按 region 共享）。
+pub(super) struct Sf2VoiceState {
+    runtime: Arc<Sf2Runtime>,
+    /// 有效键/力度（`keynum`/`velocity` generator 固定后）。
+    key: u8,
+    vel: u8,
+
+    // 烘焙基准（KeyInfo 静态值；运行期 CC 调制在此之上加增量）
+    base_gain: f32,
+    project_gain: f32,
+    base_pan: f32,
+    base_cutoff_cents: f32,
+    base_resonance: f32,
+    static_speed: f32,
+    base_speed: f32,
+    base_env_sec: [f32; 5],
+    base_sustain: f32,
+    project_pan_l: f32,
+    project_pan_r: f32,
+
+    // 当前滤波基准（含运行期 CC 调制，未含 LFO/ModEnv）
+    cutoff_cents: f32,
+    resonance: f32,
+    filter_cc_cents: f32,
+    filter_cc_db: f32,
+    project_filter: bool,
+
+    // ModEnv/LFO/发送量（note-on 与 CC 变化时重算）
+    mod_env: [f32; 6],
+    mod_lfo_delay: f32,
+    mod_lfo_freq: f32,
+    vib_lfo_delay: f32,
+    vib_lfo_freq: f32,
+    mod_lfo_to_pitch: f32,
+    vib_lfo_to_pitch: f32,
+    mod_env_to_pitch: f32,
+    mod_lfo_to_filter: f32,
+    mod_env_to_filter: f32,
+    mod_lfo_to_volume: f32,
+    chorus_send: f32,
+    reverb_send: f32,
 }
 
 pub(super) struct CpuVoice {
@@ -137,8 +185,30 @@ pub(super) struct CpuVoice {
     lfo_gain: f32,
     /// 弯音/调音倍率（`set_speed` 写入；与 LFO 倍率相乘得到最终 speed）。
     pitch_mult: f32,
+    /// SF2 ModLFO/ModEnv/SFZ LFO 的最终音高倍率。
+    lfo_pitch_mult: f32,
+    /// SF2 ModLFO/ModEnv 对滤波器的音分偏移（网格重算）。
+    lfo_filter_cents: f32,
     /// 采样率（LFO 时间基准换算）。
     sample_rate: u32,
+
+    // ── SF2 运行期 ──
+    sf2: Option<Sf2VoiceState>,
+    /// ModEnv 阶段：0 delay / 1 attack / 2 hold / 3 decay / 4 sustain / 5 release / 6 finished。
+    mod_env_stage: u32,
+    mod_env_progress: f32,
+    mod_env_value: f32,
+    mod_env_release_start: f32,
+}
+
+/// SF2 LFO：正弦，延迟前输出 0。
+#[inline]
+fn lfo_at(t: f32, delay: f32, freq: f32) -> f32 {
+    if t < delay {
+        0.0
+    } else {
+        (std::f32::consts::TAU * freq * (t - delay)).sin()
+    }
 }
 
 mod render;
@@ -167,6 +237,62 @@ impl CpuVoice {
         // 衰减 √2，我们不做该层（声像保持标准正确）；响度差由输出软限幅兜底。
         // 增益在加载期烘焙（`sf_parser::pan_gains`），运行期零三角函数。
         let p = crate::voice_params::VoiceParams::from_key_info(info, ch, sample_rate);
+        let sf2 = info.sf2.as_ref().map(|runtime| {
+            let ekey = if runtime.key_fixed >= 0 {
+                runtime.key_fixed as u8
+            } else {
+                key
+            };
+            let evel = if runtime.vel_fixed >= 0 {
+                runtime.vel_fixed as u8
+            } else {
+                velocity
+            };
+            let attack_scale = ch.synth.attack_scale.clamp(0.1, 10.0);
+            let release_scale = ch.synth.release_scale.clamp(0.1, 10.0);
+            Sf2VoiceState {
+                runtime: Arc::clone(runtime),
+                key: ekey,
+                vel: evel,
+                base_gain: p.base_gain,
+                project_gain: p.project_gain,
+                base_pan: info.pan,
+                base_cutoff_cents: info.cutoff_cents,
+                base_resonance: info.resonance,
+                static_speed: p.base_speed,
+                base_speed: p.base_speed,
+                base_env_sec: [
+                    info.ampeg_delay,
+                    info.ampeg_attack * attack_scale,
+                    info.ampeg_hold,
+                    info.ampeg_decay,
+                    info.ampeg_release * release_scale,
+                ],
+                base_sustain: info.ampeg_sustain,
+                project_pan_l: p.project_pan_l,
+                project_pan_r: p.project_pan_r,
+                cutoff_cents: info.cutoff_cents,
+                resonance: info.resonance,
+                filter_cc_cents: crate::voice_params::cutoff_cents_offset(ch.filter_cutoff_cc)
+                    + ch.synth.brightness_cents,
+                filter_cc_db: crate::voice_params::resonance_db_offset(ch.filter_resonance_cc)
+                    + ch.synth.resonance_db,
+                project_filter: ch.synth.brightness_cents != 0.0 || ch.synth.resonance_db != 0.0,
+                mod_env: [0.0; 6],
+                mod_lfo_delay: 0.0,
+                mod_lfo_freq: 0.0,
+                vib_lfo_delay: 0.0,
+                vib_lfo_freq: 0.0,
+                mod_lfo_to_pitch: 0.0,
+                vib_lfo_to_pitch: 0.0,
+                mod_env_to_pitch: 0.0,
+                mod_lfo_to_filter: 0.0,
+                mod_env_to_filter: 0.0,
+                mod_lfo_to_volume: 0.0,
+                chorus_send: 0.0,
+                reverb_send: 0.0,
+            }
+        });
 
         let mut voice = Self {
             channel,
@@ -235,7 +361,14 @@ impl CpuVoice {
             lfo_frames: 0,
             lfo_gain: 1.0,
             pitch_mult: ch.pitch_multiplier(),
+            lfo_pitch_mult: 1.0,
+            lfo_filter_cents: 0.0,
             sample_rate,
+            sf2,
+            mod_env_stage: 0,
+            mod_env_progress: 0.0,
+            mod_env_value: 0.0,
+            mod_env_release_start: 0.0,
         };
         // 播放长度（帧）：min(采样帧数, stop) - offset（stop=u32::MAX 表示无）。
         let total = frame_count(info);
@@ -249,12 +382,24 @@ impl CpuVoice {
             voice.flt_a1 = a1;
             voice.flt_a2 = a2;
         }
+        if voice.sf2.is_some() {
+            voice.apply_sf2_modulation(ch, sample_rate);
+            // 运行期 tune modulator 在 note-on 即生效；此时尚未渲染任何帧，
+            // 直接按新 base_speed 求速度（无需锚点校正）。
+            voice.speed = voice.base_speed * voice.pitch_mult * voice.lfo_pitch_mult;
+        }
         voice
     }
 
     /// CC71/74 变化：按新值重算该 voice 的滤波器系数（保留滤波器状态，
     /// 与 BASSMIDI 的"对正在发声的音符也生效"一致）。
     pub(super) fn apply_filter_cc(&mut self, ch: &ChannelState, sample_rate: u32) {
+        if self.sf2.is_some() {
+            // SF2 的 cutoff 基准在 sf2 状态里（含运行期 modulator），CC71/74
+            // 作为额外偏移在 update_sf2_filter 里叠加。
+            self.apply_sf2_modulation(ch, sample_rate);
+            return;
+        }
         let (coeffs, cutoff) = crate::voice_params::filter_coeffs(
             self.base_cutoff,
             self.base_resonance,
@@ -271,6 +416,169 @@ impl CpuVoice {
         self.flt_b2 = b2;
         self.flt_a1 = a1;
         self.flt_a2 = a2;
+    }
+
+    /// 运行期 SF2 modulator 求值：以 KeyInfo 静态值为基准，叠加
+    /// CC/压力/弯音来源的增量；ModEnv/LFO/发送量从 generator 基础值重算。
+    ///
+    /// note-on 与相关 CC 变化时调用（不是逐帧）。调和后的 `speed` 由调用方
+    /// 通过 `set_speed` 应用，避免事件边界上的相位跳变。
+    pub(super) fn apply_sf2_modulation(&mut self, ch: &ChannelState, sample_rate: u32) {
+        let Some(sf2) = self.sf2.as_mut() else {
+            return;
+        };
+        let runtime = Arc::clone(&sf2.runtime);
+        let (_, all) = evaluate_mods(&runtime.mods, sf2.key, sf2.vel, ch);
+
+        self.base_gain = sf2.base_gain * centibels_to_amp(all.get(GEN_ATTENUATION));
+
+        let pan = (sf2.base_pan + all.get(GEN_PAN)).clamp(-500.0, 500.0);
+        let (pan_l, pan_r) = crate::sf_parser::pan_gains((pan / 500.0 + 1.0) * 0.5);
+        self.pan_l = pan_l * sf2.project_pan_l;
+        self.pan_r = pan_r * sf2.project_pan_r;
+
+        let old_cutoff = sf2.cutoff_cents;
+        let old_resonance = sf2.resonance;
+        let old_cc_cents = sf2.filter_cc_cents;
+        let old_cc_db = sf2.filter_cc_db;
+        sf2.filter_cc_cents = crate::voice_params::cutoff_cents_offset(ch.filter_cutoff_cc)
+            + ch.synth.brightness_cents;
+        sf2.filter_cc_db = crate::voice_params::resonance_db_offset(ch.filter_resonance_cc)
+            + ch.synth.resonance_db;
+        sf2.project_filter = ch.synth.brightness_cents != 0.0 || ch.synth.resonance_db != 0.0;
+        let cutoff_mod = all.get(GEN_FILTER_FC);
+        sf2.cutoff_cents = if sf2.base_cutoff_cents > 0.0 {
+            sf2.base_cutoff_cents + cutoff_mod
+        } else if cutoff_mod != 0.0 {
+            13_500.0 + cutoff_mod
+        } else {
+            0.0
+        };
+        sf2.resonance = (sf2.base_resonance * 10.0f32.powf(all.get(GEN_FILTER_Q) / 10.0 / 20.0))
+            .clamp(0.1, 40.0);
+
+        let tune = all.get(GEN_FINE_TUNE) + all.get(GEN_COARSE_TUNE) * 100.0;
+        sf2.base_speed = sf2.static_speed * 2.0f32.powf(tune / 1200.0);
+
+        let sec_scale = |tc: f32| 2.0f32.powf(tc / 1200.0);
+        let sr = sample_rate as f32;
+        self.delay_frames = sf2.base_env_sec[0] * sr * sec_scale(all.get(GEN_DELAY_VOLENV));
+        let orig_attack = sf2.base_env_sec[1] * sr * sec_scale(all.get(GEN_ATTACK_VOLENV));
+        let orig_release = sf2.base_env_sec[4] * sr * sec_scale(all.get(GEN_RELEASE_VOLENV));
+        self.orig_attack_frames = orig_attack;
+        self.orig_release_frames = orig_release;
+        self.attack_frames = match ch.env_attack {
+            Some(cc) => env_curve_frames(cc, orig_attack, sample_rate, false),
+            None => orig_attack,
+        };
+        self.release_frames = match ch.env_release {
+            Some(cc) => env_curve_frames(cc, orig_release, sample_rate, true),
+            None => orig_release,
+        };
+        self.hold_frames = sf2.base_env_sec[2] * sr * sec_scale(all.get(GEN_HOLD_VOLENV));
+        self.decay_frames = sf2.base_env_sec[3] * sr * sec_scale(all.get(GEN_DECAY_VOLENV));
+        self.sustain_level =
+            (sf2.base_sustain * centibels_to_amp(all.get(GEN_SUSTAIN_VOLENV))).clamp(0.0, 1.0);
+
+        sf2.mod_env = runtime.mod_env_values(sf2.key, &all);
+        let (mod_delay, mod_freq) = runtime.mod_lfo_values(&all);
+        let (vib_delay, vib_freq) = runtime.vib_lfo_values(&all);
+        sf2.mod_lfo_delay = mod_delay;
+        sf2.mod_lfo_freq = mod_freq;
+        sf2.vib_lfo_delay = vib_delay;
+        sf2.vib_lfo_freq = vib_freq;
+        sf2.mod_lfo_to_pitch = runtime.mod_lfo_to_pitch(&all);
+        sf2.vib_lfo_to_pitch = runtime.vib_lfo_to_pitch(&all);
+        sf2.mod_env_to_pitch = runtime.mod_env_to_pitch(&all);
+        sf2.mod_lfo_to_filter = runtime.mod_lfo_to_filter(&all);
+        sf2.mod_env_to_filter = runtime.mod_env_to_filter(&all);
+        sf2.mod_lfo_to_volume = runtime.mod_lfo_to_volume(&all);
+        sf2.chorus_send = runtime.chorus_send(&all);
+        sf2.reverb_send = runtime.reverb_send(&all);
+
+        // 只有滤波相关参数真的变化时才重算 biquad（CC1 等常见调制器
+        // 不应让每 voice 每次 CC 都跑一遍 sin/cos）。
+        let filter_changed = (sf2.cutoff_cents - old_cutoff).abs() > 1e-4
+            || (sf2.resonance - old_resonance).abs() > 1e-6
+            || (sf2.filter_cc_cents - old_cc_cents).abs() > 1e-6
+            || (sf2.filter_cc_db - old_cc_db).abs() > 1e-6;
+        if filter_changed {
+            self.update_sf2_filter(sample_rate);
+        }
+    }
+
+    /// 用当前 `cutoff_cents + LFO/ModEnv 偏移` 重算 biquad（保留滤波状态）。
+    fn update_sf2_filter(&mut self, sample_rate: u32) {
+        let Some(sf2) = &self.sf2 else {
+            return;
+        };
+        if sf2.cutoff_cents <= 0.0 {
+            self.cutoff = 0.0;
+            self.flt_b0 = 0.0;
+            self.flt_b1 = 0.0;
+            self.flt_b2 = 0.0;
+            self.flt_a1 = 0.0;
+            self.flt_a2 = 0.0;
+            return;
+        }
+        let cents = (sf2.cutoff_cents + self.lfo_filter_cents).clamp(1_500.0, 13_500.0);
+        let hz = cents_to_hz(cents).clamp(1.0, sample_rate as f32 / 2.0 - 100.0);
+        let (coeffs, cutoff) = crate::voice_params::filter_coeffs_at(
+            hz,
+            sf2.resonance,
+            0,
+            sf2.filter_cc_cents,
+            sf2.filter_cc_db,
+            sf2.project_filter,
+            sample_rate,
+        );
+        self.cutoff = cutoff;
+        self.base_cutoff = hz;
+        self.base_resonance = sf2.resonance;
+        let (b0, b1, b2, a1, a2) = coeffs
+            .map(|b| (b[0], b[1], b[2], b[3], b[4]))
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0));
+        self.flt_b0 = b0;
+        self.flt_b1 = b1;
+        self.flt_b2 = b2;
+        self.flt_a1 = a1;
+        self.flt_a2 = a2;
+    }
+
+    /// 该 voice 的 SF2 modulator 是否监听某个 CC。
+    pub(super) fn sf2_wants_cc(&self, cc: u8) -> bool {
+        self.sf2.as_ref().is_some_and(|s| s.runtime.wants_cc(cc))
+    }
+
+    pub(super) fn sf2_wants_channel_pressure(&self) -> bool {
+        self.sf2
+            .as_ref()
+            .is_some_and(|s| s.runtime.uses_channel_pressure)
+    }
+
+    pub(super) fn sf2_wants_key_pressure(&self) -> bool {
+        self.sf2
+            .as_ref()
+            .is_some_and(|s| s.runtime.uses_key_pressure)
+    }
+
+    pub(super) fn sf2_wants_pitch_wheel(&self) -> bool {
+        self.sf2
+            .as_ref()
+            .is_some_and(|s| s.runtime.uses_pitch_wheel)
+    }
+
+    fn sf2_filter_modulated(&self) -> bool {
+        self.sf2
+            .as_ref()
+            .is_some_and(|s| s.mod_lfo_to_filter != 0.0 || s.mod_env_to_filter != 0.0)
+    }
+
+    pub(super) fn sf2_send_levels(&self) -> (f32, f32) {
+        self.sf2
+            .as_ref()
+            .map(|s| (s.chorus_send, s.reverb_send))
+            .unwrap_or((0.0, 0.0))
     }
 
     pub(in crate::cpu_synth) fn finished(&self) -> bool {
@@ -320,7 +628,11 @@ impl CpuVoice {
     pub(super) fn apply_gate(&mut self, speed_scale: f32, volume: f32) {
         self.base_gain = volume;
         self.base_speed *= speed_scale;
-        self.speed = self.base_speed * self.pitch_mult;
+        self.speed = self.base_speed * self.pitch_mult * self.lfo_pitch_mult;
+        if let Some(sf2) = &mut self.sf2 {
+            sf2.base_gain = volume * sf2.project_gain;
+            sf2.base_speed = self.base_speed;
+        }
     }
 
     /// 挂上 SFZ LFO（`amplfo_*` / `pitchlfo_*`）。
@@ -337,19 +649,69 @@ impl CpuVoice {
     /// 是否有振幅 LFO（热路径跳过判定）。
     #[inline]
     pub(super) fn has_lfo(&self) -> bool {
-        self.amp_lfo.is_some()
+        self.amp_lfo.is_some() || self.sf2_has_lfo_effect()
     }
 
-    /// 网格边界处重算振幅 LFO 增益。
+    /// SF2 只有 LFO/ModEnv 真正接到音高/滤波/音量时才需要网格路径。
+    fn sf2_has_lfo_effect(&self) -> bool {
+        self.sf2.as_ref().is_some_and(|s| {
+            s.mod_lfo_to_pitch != 0.0
+                || s.vib_lfo_to_pitch != 0.0
+                || s.mod_env_to_pitch != 0.0
+                || s.mod_lfo_to_filter != 0.0
+                || s.mod_env_to_filter != 0.0
+                || s.mod_lfo_to_volume != 0.0
+        })
+    }
+
+    /// 网格边界处重算 LFO/ModEnv；返回本网格的振幅增益。
     ///
     /// 网格锚定在 voice 起音（`lfo_frames` 只按已渲染帧累加）：块长与分段边界
-    /// 都不影响结果，这是 CPU 与 GPU 逐样本一致（离线导出 = 实时回放）的前提。
-    /// LFO 频率远低于网格率（0.5Hz vs 64 帧 ≈ 750Hz），阶梯不可闻。
-    ///
-    /// 音高 LFO 只解析不施加（见 `docs/2026-11/spec-sfz-coverage.md` 的取舍：需要与
-    /// 弯音共用同一条换速路径，留待与 pitch envelope 一起做）。
+    /// 都不影响结果，离线导出 = 实时回放。
     #[inline]
-    pub(super) fn refresh_lfo(&mut self) -> f32 {
+    pub(super) fn refresh_lfo(&mut self, frames: u32) -> f32 {
+        if self.sf2.is_some() {
+            self.advance_mod_env(frames);
+            let sr = self.sample_rate as f32;
+            let t = self.lfo_frames as f32 / sr;
+            let (
+                mod_delay,
+                mod_freq,
+                vib_delay,
+                vib_freq,
+                to_pitch,
+                vib_to_pitch,
+                env_to_pitch,
+                to_filter,
+                env_to_filter,
+                to_volume,
+            ) = {
+                let Some(sf2) = self.sf2.as_ref() else {
+                    return 1.0;
+                };
+                (
+                    sf2.mod_lfo_delay,
+                    sf2.mod_lfo_freq,
+                    sf2.vib_lfo_delay,
+                    sf2.vib_lfo_freq,
+                    sf2.mod_lfo_to_pitch,
+                    sf2.vib_lfo_to_pitch,
+                    sf2.mod_env_to_pitch,
+                    sf2.mod_lfo_to_filter,
+                    sf2.mod_env_to_filter,
+                    sf2.mod_lfo_to_volume,
+                )
+            };
+            let mod_lfo = lfo_at(t, mod_delay, mod_freq);
+            let vib_lfo = lfo_at(t, vib_delay, vib_freq);
+            let env = self.mod_env_value;
+            let cents = mod_lfo * to_pitch + vib_lfo * vib_to_pitch + env * env_to_pitch;
+            self.lfo_pitch_mult = 2.0f32.powf(cents / 1200.0);
+            self.lfo_gain = 10.0f32.powf(-(mod_lfo * to_volume) / 200.0);
+            self.lfo_filter_cents = mod_lfo * to_filter + env * env_to_filter;
+            return self.lfo_gain;
+        }
+
         let t = f64::from(self.lfo_frames) / f64::from(self.sample_rate);
         self.lfo_gain = match self.amp_lfo {
             Some(l) => {
@@ -362,21 +724,106 @@ impl CpuVoice {
         self.lfo_gain
     }
 
-    /// 段边界换速（弯音/调音/音色切换）：复刻 WGSL 的 time 校正，
-    /// 保持"上一帧末 + 新速度"的位置连续（`(n−1)(old−new)` 逐字保留）。
-    /// 锚点版：把校正结果记为新的 `(anchor_abs = 块首, anchor_time)`。
+    /// ModEnv 按网格推进（线性段，与 FluidSynth `fluid_adsr_env` 一致）。
+    fn advance_mod_env(&mut self, frames: u32) {
+        if self.mod_env_stage >= 6 {
+            return;
+        }
+        let Some(sf2) = &self.sf2 else {
+            return;
+        };
+        let sr = self.sample_rate as f32;
+        let delay = sf2.mod_env[0] * sr;
+        let attack = sf2.mod_env[1] * sr;
+        let hold = sf2.mod_env[2] * sr;
+        let decay = sf2.mod_env[3] * sr;
+        let sustain = sf2.mod_env[4];
+        let release = sf2.mod_env[5] * sr;
+        let n = frames as f32;
+        match self.mod_env_stage {
+            0 => {
+                self.mod_env_progress += n;
+                if self.mod_env_progress >= delay {
+                    self.mod_env_stage = 1;
+                    self.mod_env_progress = 0.0;
+                }
+            }
+            1 => {
+                if attack <= 0.0 {
+                    self.mod_env_value = 1.0;
+                    self.mod_env_stage = 2;
+                    self.mod_env_progress = 0.0;
+                } else {
+                    self.mod_env_progress += n;
+                    let t = (self.mod_env_progress / attack).min(1.0);
+                    self.mod_env_value = t;
+                    if t >= 1.0 {
+                        self.mod_env_stage = 2;
+                        self.mod_env_progress = 0.0;
+                    }
+                }
+            }
+            2 => {
+                self.mod_env_progress += n;
+                if self.mod_env_progress >= hold {
+                    self.mod_env_stage = 3;
+                    self.mod_env_progress = 0.0;
+                }
+            }
+            3 => {
+                if decay <= 0.0 {
+                    self.mod_env_value = sustain;
+                    self.mod_env_stage = 4;
+                    self.mod_env_progress = 0.0;
+                } else {
+                    self.mod_env_progress += n;
+                    let t = (self.mod_env_progress / decay).min(1.0);
+                    self.mod_env_value = 1.0 + (sustain - 1.0) * t;
+                    if t >= 1.0 {
+                        self.mod_env_stage = 4;
+                        self.mod_env_progress = 0.0;
+                    }
+                }
+            }
+            4 => self.mod_env_value = sustain,
+            5 => {
+                if release <= 0.0 {
+                    self.mod_env_value = 0.0;
+                    self.mod_env_stage = 6;
+                } else {
+                    self.mod_env_progress += n;
+                    let t = (self.mod_env_progress / release).min(1.0);
+                    self.mod_env_value = self.mod_env_release_start * (1.0 - t);
+                    if t >= 1.0 {
+                        self.mod_env_value = 0.0;
+                        self.mod_env_stage = 6;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn signal_sf2_modenv_release(&mut self) {
+        if self.sf2.is_some() && self.mod_env_stage < 5 && self.mod_env_stage < 6 {
+            self.mod_env_stage = 5;
+            self.mod_env_progress = 0.0;
+            self.mod_env_release_start = self.mod_env_value;
+        }
+    }
+
+    /// 段边界换速（弯音/调音/LFO）：复刻 WGSL 的 time 校正，
+    /// 保持"上一帧末 + 新速度"的位置连续。
     pub(super) fn set_speed(&mut self, multiplier: f32, block_frame: u32, sample_start: u64) {
-        let new_speed = self.base_speed * multiplier;
         self.pitch_mult = multiplier;
+        let new_speed = self.base_speed * multiplier * self.lfo_pitch_mult;
         if new_speed == self.speed {
             return;
         }
         let old_speed = self.speed;
         self.speed = new_speed;
-        // 块首进度（旧速度外推）→ 应用校正 → 重新锚定到块首
         let time_at_block_start =
             self.anchor_time + (sample_start - self.anchor_abs) as f64 * f64::from(old_speed);
-        // n 基准：创建块用 start_offset（此后 start_offset 已是历史值，忽略）
         let base = if self.started { 0 } else { self.start_offset };
         let n = block_frame.saturating_sub(base) as f64;
         self.anchor_time = time_at_block_start + (n - 1.0) * (old_speed - new_speed) as f64;
@@ -388,6 +835,7 @@ impl CpuVoice {
     /// 移除），但它无全局上限、淘汰罕见；我们淘汰频繁（8192 上限 + 同键 layer），
     /// 硬切会产生 click（用户实测）。
     pub(in crate::cpu_synth) fn signal_kill(&mut self, sample_rate: u32) {
+        self.signal_sf2_modenv_release();
         self.env_start = self.envelope;
         self.env_stage = ENV_RELEASE;
         self.stage_progress = 0.0;
@@ -398,6 +846,7 @@ impl CpuVoice {
 
     /// release/kill：复刻 WGSL release 指令（env_start = 当前 amp，从当前阶段重走）。
     pub(in crate::cpu_synth) fn signal_release(&mut self, stage: u32) {
+        self.signal_sf2_modenv_release();
         self.env_start = self.envelope;
         self.env_stage = stage;
         self.stage_progress = 0.0;

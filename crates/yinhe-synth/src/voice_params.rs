@@ -87,14 +87,33 @@ pub(crate) fn filter_coeffs(
     ch: &ChannelState,
     sample_rate: u32,
 ) -> (Option<[f32; 5]>, f32) {
-    let cents = cutoff_cents_offset(ch.filter_cutoff_cc) + ch.synth.brightness_cents;
-    let db = resonance_db_offset(ch.filter_resonance_cc) + ch.synth.resonance_db;
+    filter_coeffs_at(
+        base_cutoff_hz,
+        base_resonance,
+        filter_type,
+        cutoff_cents_offset(ch.filter_cutoff_cc) + ch.synth.brightness_cents,
+        resonance_db_offset(ch.filter_resonance_cc) + ch.synth.resonance_db,
+        ch.synth.brightness_cents != 0.0 || ch.synth.resonance_db != 0.0,
+        sample_rate,
+    )
+}
+
+/// 按显式 cents/dB 偏移计算滤波器（供 SF2 LFO 调制在渲染网格上重算，
+/// 避免每帧持有整个 `ChannelState`）。
+pub(crate) fn filter_coeffs_at(
+    base_cutoff_hz: f32,
+    base_resonance: f32,
+    filter_type: u32,
+    cents: f32,
+    db: f32,
+    project_wants: bool,
+    sample_rate: u32,
+) -> (Option<[f32; 5]>, f32) {
     let wants_darken = cents < 0.0;
     let wants_resonance = db > 0.0;
     // 音色库没有滤波器：MIDI CC71/74 没有可偏移的对象 → 旁路（实测 BASSMIDI
     // 对 program 48 Strings 的 CC 完全不响应）；但工程级旋钮是用户显式意图，
     // 从 8 kHz 的可听位置启用滤波器，保证旋钮不会"拧了没反应"。
-    let project_wants = ch.synth.brightness_cents != 0.0 || ch.synth.resonance_db != 0.0;
     if base_cutoff_hz <= 0.0 && !project_wants {
         return (None, 0.0);
     }
@@ -143,9 +162,14 @@ pub(crate) struct VoiceParams {
     pub(crate) speed: f32,
     pub(crate) base_speed: f32,
     pub(crate) base_gain: f32,
+    /// 工程级音量倍率（不含音色库 volume；SF2 运行期衰减重算的基准）。
+    pub(crate) project_gain: f32,
     /// 加载期烘焙的等功率声像增益。
     pub(crate) pan_l: f32,
     pub(crate) pan_r: f32,
+    /// 工程级声像增益（不含音色库 pan；SF2 运行期声像重算的基准）。
+    pub(crate) project_pan_l: f32,
+    pub(crate) project_pan_r: f32,
     /// per-voice biquad 系数（按当前 CC71/74 计算；`None` = 旁路）。
     pub(crate) biquad: Option<[f32; 5]>,
     /// 实际 cutoff（0 = 旁路；shader 用它做 on/off 判定）。
@@ -187,12 +211,16 @@ impl VoiceParams {
             filter_coeffs(info.cutoff, info.resonance, filter_type, ch, sample_rate);
         let tune_mult = 2.0f32.powf(synth.tune_cents / 1200.0);
         let (pan_l, pan_r) = pan_offset_gains(synth.pan);
+        let project_gain = 10.0f32.powf(synth.volume_db / 20.0);
         Self {
             speed: info.speed_mult * ch.pitch_multiplier() * tune_mult,
             base_speed: info.speed_mult * tune_mult,
-            base_gain: info.volume * 10.0f32.powf(synth.volume_db / 20.0),
+            base_gain: info.volume * project_gain,
+            project_gain,
             pan_l: info.pan_l * pan_l,
             pan_r: info.pan_r * pan_r,
+            project_pan_l: pan_l,
+            project_pan_r: pan_r,
             biquad,
             cutoff,
             base_cutoff: info.cutoff,

@@ -23,6 +23,7 @@ use crate::channel_state::{
     ChannelState, ChaseSkip, MAX_CHANNELS, dense_channel, is_env_effect_cc,
 };
 use crate::cpu_synth::voice::{CpuVoice, ENV_RELEASE};
+use crate::effects::TrackFx;
 use crate::events::{ControlEvent, SynthEvent};
 use crate::sf_parser::{self, KeyMapEntry};
 use crate::{DEFAULT_MAX_LAYERS, DEFAULT_MAX_VOICES};
@@ -138,6 +139,12 @@ pub struct CpuSynth {
     /// CpuSynth 专用 rayon 池（线程数 = 性能核数，见 `render_thread_count`）。
     /// 专用池不影响其他 rayon 使用者；构建失败（资源不足）为 None，回退全局池。
     par_pool: Option<rayon::ThreadPool>,
+    /// 每轨 SF2 效果器（合唱/混响）；发送为 0 时不创建。
+    fx: Vec<Option<Box<TrackFx>>>,
+    /// 每轨效果尾音剩余帧数（发送停止后继续处理 4 秒）。
+    fx_tail: Vec<u32>,
+    /// 无 voice 的轨道处理效果尾音时的零输入块（6 float/帧）。
+    fx_zero: Vec<f32>,
 }
 
 impl CpuSynth {
@@ -175,6 +182,9 @@ impl CpuSynth {
                 .thread_name(|i| format!("yinhe-synth-{i}"))
                 .build()
                 .ok(),
+            fx: Vec::new(),
+            fx_tail: Vec::new(),
+            fx_zero: Vec::new(),
         }
     }
 
@@ -347,6 +357,8 @@ impl CpuSynth {
         self.slot_track.clear();
         self.track_peaks.clear();
         self.track_mix.clear();
+        self.fx.clear();
+        self.fx_tail.clear();
     }
 
     /// 为当前 voices 分配紧凑 slot，返回活跃轨道数。
@@ -595,18 +607,16 @@ impl CpuSynth {
         frames: usize,
         sample_start: u64,
     ) {
-        if frames == 0 || self.voices.is_empty() {
+        if frames == 0 {
             return;
         }
         // 并行策略：voice 按物理顺序 `par_chunks_mut` 分片（分片间 voice 数相同、
         // 单 voice 工作量近似 → 天然负载均衡，不依赖通道分布，黑乐谱通道集中
-        // 也不失衡）。每分片累加到私有 scratch（分片 × 活跃轨 × 帧 × 2），随后
-        // 按轨归约、汇总进通道缓冲，并顺手发布每轨峰值。
-        //
-        // 按**活跃轨**（而不是全部轨道/通道）分配 scratch：799 轨但只有 30 轨
-        // 在发声时只为 30 轨付内存；slot 编号每块重建。
+        // 也不失衡）。每分片累加到私有 scratch（分片 × 活跃轨 × 帧 × 6：
+        // 干声 L/R + 合唱 L/R + 混响 L/R），随后按轨归约、跑效果、汇总进通道。
         let k = self.build_track_slots();
-        if k == 0 {
+        if k == 0 || self.voices.is_empty() {
+            self.process_fx_tails(buffers, out_offset, frames);
             return;
         }
         let threads = self
@@ -618,7 +628,7 @@ impl CpuSynth {
         let chunk = self.voices.len().div_ceil(threads).max(1);
         let n_chunks = self.voices.len().div_ceil(chunk);
         let channels = buffers.len().min(MAX_CHANNELS);
-        let stride = k * frames * 2;
+        let stride = k * frames * 6;
         self.par_scratch.clear();
         self.par_scratch.resize(n_chunks * stride, 0.0);
 
@@ -649,8 +659,8 @@ impl CpuSynth {
                             continue;
                         }
                         let damper = damper_flags[v.channel as usize];
-                        let base = slot as usize * frames * 2;
-                        let out = &mut out[base..base + frames * 2];
+                        let base = slot as usize * frames * 6;
+                        let out = &mut out[base..base + frames * 6];
                         v.render_block(out, frames, fi_start, sample_start, damper, profile_mode);
                     }
                 });
@@ -676,8 +686,9 @@ impl CpuSynth {
             }
         }
 
-        // 每轨：峰值发布 + 汇总进所属通道（多轨共享通道时相加）。
+        // 每轨：运行效果器（有发送或尾音未结束时）→ 峰值 → 汇总进所属通道。
         let n = channels;
+        let sr = self.sample_rate;
         for slot in 0..k {
             let track = self.slot_track[slot] as usize;
             let ch = self.track_channel[track] as usize;
@@ -691,13 +702,29 @@ impl CpuSynth {
             } else {
                 ch
             };
-            let base = slot * frames * 2;
+            let base = slot * frames * 6;
+            let block = &mut self.track_mix[base..base + frames * 6];
+            let send_present = block[2..].iter().any(|v| v.abs() > 1e-7);
+            let tail = self.fx_tail.get(track).copied().unwrap_or(0);
+            if send_present || tail > 0 {
+                if self.fx.len() <= track {
+                    self.fx.resize_with(track + 1, || None);
+                    self.fx_tail.resize(track + 1, 0);
+                }
+                let state = self.fx[track].get_or_insert_with(|| Box::new(TrackFx::new(sr)));
+                state.process(block, frames);
+                self.fx_tail[track] = if send_present {
+                    sr.saturating_mul(4)
+                } else {
+                    tail.saturating_sub(frames as u32)
+                };
+            }
             let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
             if dest < n {
                 let buf = buffers[dest].borrow_mut();
                 for i in 0..frames {
-                    let l = self.track_mix[base + i * 2];
-                    let r = self.track_mix[base + i * 2 + 1];
+                    let l = block[i * 6];
+                    let r = block[i * 6 + 1];
                     buf.left[out_offset + i] += l;
                     buf.right[out_offset + i] += r;
                     peak_l = peak_l.max(l.abs());
@@ -705,8 +732,8 @@ impl CpuSynth {
                 }
             } else {
                 for i in 0..frames {
-                    peak_l = peak_l.max(self.track_mix[base + i * 2].abs());
-                    peak_r = peak_r.max(self.track_mix[base + i * 2 + 1].abs());
+                    peak_l = peak_l.max(block[i * 6].abs());
+                    peak_r = peak_r.max(block[i * 6 + 1].abs());
                 }
             }
             if let Some(slot_peak) = self.track_peaks.get_mut(track) {
@@ -716,9 +743,57 @@ impl CpuSynth {
                 slot_peak.1 = slot_peak.1.max(peak_r);
             }
         }
+        self.process_fx_tails(buffers, out_offset, frames);
         PROF_REDUCE_NS.fetch_add(
             t_red.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
+    }
+
+    /// 没有 voice 的轨道：继续跑效果尾音（发送停止后 4 秒）。
+    fn process_fx_tails<B: BorrowMut<ChannelBuffers>>(
+        &mut self,
+        buffers: &mut [B],
+        out_offset: usize,
+        frames: usize,
+    ) {
+        if self.fx.is_empty() {
+            return;
+        }
+        let channels = buffers.len().min(MAX_CHANNELS);
+        self.fx_zero.clear();
+        self.fx_zero.resize(frames * 6, 0.0);
+        for track in 0..self.fx.len() {
+            if self.fx[track].is_none() || self.fx_tail.get(track).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            // 本段有活跃 voice 的轨道已在主循环处理。
+            if self.track_slot.get(track).copied().unwrap_or(u16::MAX) != u16::MAX {
+                continue;
+            }
+            self.fx_zero.fill(0.0);
+            if let Some(state) = self.fx[track].as_mut() {
+                state.process(&mut self.fx_zero, frames);
+            }
+            let ch = self.track_channel.get(track).copied().unwrap_or(u8::MAX) as usize;
+            let routed = self
+                .track_output_dense
+                .get(track)
+                .copied()
+                .unwrap_or(u32::MAX);
+            let dest = if routed != u32::MAX {
+                routed as usize
+            } else {
+                ch
+            };
+            if dest < channels {
+                let buf = buffers[dest].borrow_mut();
+                for i in 0..frames {
+                    buf.left[out_offset + i] += self.fx_zero[i * 6];
+                    buf.right[out_offset + i] += self.fx_zero[i * 6 + 1];
+                }
+            }
+            self.fx_tail[track] = self.fx_tail[track].saturating_sub(frames as u32);
+        }
     }
 }
