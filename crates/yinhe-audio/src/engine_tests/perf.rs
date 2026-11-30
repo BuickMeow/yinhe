@@ -64,6 +64,7 @@ struct Fixture {
     model: Arc<YinModel>,
     start_sample: u64,
     notes: usize,
+    active_notes: usize,
     parse_ms: f64,
 }
 
@@ -154,11 +155,30 @@ fn load_fixture(name: &str, sr: u32) -> Option<Fixture> {
     let start_sample = forced_start
         .map(|s| (s * sr as f64) as u64)
         .unwrap_or(start_sample);
+    // 起点那一刻仍在门内的音符数（不含 release 尾音）。voice 峰值减去它，
+    // 就是尾音/叠层带来的额外 voice。
+    let active_notes = {
+        let layout = crate::spawn::channels_for_model(&model);
+        let mut probe = AudioEngine::new(sr, layout);
+        probe.handle_command(AudioCommand::LoadModel {
+            model: Arc::clone(&model),
+        });
+        let tick = probe.sample_to_tick(start_sample);
+        (0..KEY_COUNT)
+            .map(|k| {
+                model.notes[k]
+                    .range_including_long(tick, tick + 1)
+                    .filter(|n| n.start_tick <= tick && n.end_tick > tick)
+                    .count()
+            })
+            .sum()
+    };
     Some(Fixture {
         name: name.to_string(),
         model,
         start_sample,
         notes,
+        active_notes,
         parse_ms,
     })
 }
@@ -244,6 +264,11 @@ fn build_engine(fixture: &Fixture, layout: &crate::channel_layout::ChannelLayout
     }
     let params = engine.mix.mixer_params.clone();
     engine.set_mixer_params(params);
+    if let Ok(v) = std::env::var("YINHE_BENCH_IGNORE_VEL")
+        && let Ok(v) = v.parse::<u8>()
+    {
+        engine.synth.ignore_velocity = v;
+    }
     engine.handle_command(AudioCommand::Play {
         from_sample: fixture.start_sample,
     });
@@ -400,9 +425,10 @@ fn bench_export_matrix() {
             continue;
         };
         eprintln!(
-            "=== {} notes={} start={:.2}s parse={:.0}ms",
+            "=== {} notes={} active_at_start={} start={:.2}s parse={:.0}ms",
             fixture.name,
             fixture.notes,
+            fixture.active_notes,
             fixture.start_sample as f64 / SR as f64,
             fixture.parse_ms,
         );
@@ -447,20 +473,28 @@ fn bench_compare_wav() {
     assert_eq!(a.len(), b.len(), "样本数不同");
     let mut max_abs = 0.0f32;
     let mut sum_sq = 0.0f64;
+    let mut ref_sq = 0.0f64;
     for (x, y) in a.iter().zip(&b) {
         let d = (x - y).abs();
         max_abs = max_abs.max(d);
         sum_sq += f64::from(d) * f64::from(d);
+        ref_sq += f64::from(*x) * f64::from(*x);
     }
     let rms = (sum_sq / a.len().max(1) as f64).sqrt();
+    let ref_rms = (ref_sq / a.len().max(1) as f64).sqrt();
     let dbfs = if rms > 0.0 {
         20.0 * rms.log10()
     } else {
         f64::NEG_INFINITY
     };
+    let rel_db = if rms > 0.0 && ref_rms > 0.0 {
+        20.0 * (rms / ref_rms).log10()
+    } else {
+        f64::NEG_INFINITY
+    };
     let tol = env_f64("YINHE_BENCH_TOL", 1e-6);
     println!(
-        "samples={} max_abs_diff={max_abs:.3e} rms_diff={rms:.3e} ({dbfs:.1} dBFS) tol={tol:.1e}",
+        "samples={} max_abs_diff={max_abs:.3e} rms_diff={rms:.3e} ({dbfs:.1} dBFS) ref_rms={ref_rms:.3e} diff_rel={rel_db:.1} dB tol={tol:.1e}",
         a.len()
     );
     assert!(
