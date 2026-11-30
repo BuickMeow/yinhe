@@ -567,5 +567,7 @@ fn tail_peak(engine: &mut AudioEngine) -> f32 {
 mod dispatch;
 #[path = "engine_tests/lifecycle.rs"]
 mod lifecycle;
+#[path = "engine_tests/perf.rs"]
+mod perf;
 #[path = "engine_tests/render.rs"]
 mod render;

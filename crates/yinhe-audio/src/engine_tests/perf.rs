@@ -1,0 +1,445 @@
+//! 端到端导出基准（ignored）：真实工程素材下的渲染/导出墙钟成本。
+//!
+//! 运行：
+//! ```sh
+//! cargo test --release -p yinhe-audio bench_export_matrix -- --ignored --nocapture
+//! ```
+//!
+//! 环境变量：
+//! - `YINHE_BENCH_FIXTURES`：逗号分隔，默认 `synth,tau,cyber`；可选 `bw`
+//! - `YINHE_BENCH_SECS`：每个变体渲染秒数（默认 1）
+//! - `YINHE_BENCH_ROUNDS`：重复轮数（默认 3，取最快一轮）
+//! - `YINHE_BENCH_SFZ`：音色库路径
+//! - `YINHE_BENCH_START_SECS`：强制所有素材从同一秒开始
+//! - `YINHE_BENCH_DUMP`：把 ExportCore 的 WAV 另存为 `<dump>.<fixture>.wav`
+//!
+//! 变体：
+//! - `render`：只跑 `AudioEngine::render`，不含限幅/WAV/进度
+//! - `export`：完整 `ExportJob::step`（渲染 + 限幅 + WAV + 进度锁）
+//! - `export_sleep`：`export` 再加当前导出主循环的 1ms sleep
+//!
+//! CSV：`fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum`
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::export::{ExportError, ExportJob, ExportProgress, WavBitDepth};
+use yinhe_core::YinModel;
+use yinhe_synth::CpuSynth;
+use yinhe_types::KEY_COUNT;
+
+const SR: u32 = 48_000;
+const FRAMES: usize = 512;
+
+const TAU: &str = "/Users/jieneng/Music/MIDIs/tau2.5.9.mid";
+const CYBER: &str = "/Users/jieneng/Music/MIDIs/cyber-night.mid";
+const BW_DIR: &str = "/Users/jieneng/Music/MIDIs/[LC](Original)Broken World 44,444,444 Notes =)";
+const BW: &str = "[LC] (Original) Broken World 44,444,444 Notes =).mid";
+/// `bitmap_bench` 里 Broken World 的固定测点（秒）。
+const BW_START_SECS: f64 = 415.38;
+
+fn env_f64(key: &str, default: f64) -> f64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn sfz_path() -> PathBuf {
+    std::env::var_os("YINHE_BENCH_SFZ")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                "/Users/jieneng/Music/Soundfonts/Starry Studio Grand v2.7~/Presets/A_Standard/Studio Grand - Standard (No Hammer).sfz",
+            )
+        })
+}
+
+struct Fixture {
+    name: String,
+    model: Arc<YinModel>,
+    start_sample: u64,
+    notes: usize,
+    parse_ms: f64,
+}
+
+fn note_count(model: &YinModel) -> usize {
+    (0..KEY_COUNT).map(|k| model.notes[k].len()).sum()
+}
+
+/// 峰值拍前一拍作为固定起点（与 `prof_blackmidi_cost_breakdown` 同口径）。
+fn peak_start_sample(model: &Arc<YinModel>, sr: u32) -> u64 {
+    let ppq = model.meta.ppq.max(1);
+    let mut per_beat: HashMap<u32, usize> = HashMap::new();
+    for key in 0..KEY_COUNT {
+        for note in model.notes[key].iter() {
+            *per_beat.entry(note.start_tick / ppq).or_default() += 1;
+        }
+    }
+    let Some(peak_beat) = per_beat
+        .iter()
+        .max_by_key(|(_, count)| **count)
+        .map(|(beat, _)| *beat)
+    else {
+        return 0;
+    };
+    let layout = crate::spawn::channels_for_model(model);
+    let mut probe = AudioEngine::new(sr, layout);
+    probe.handle_command(AudioCommand::LoadModel {
+        model: Arc::clone(model),
+    });
+    let tick = peak_beat
+        .saturating_mul(ppq)
+        .saturating_sub(ppq.saturating_mul(2));
+    probe.tick_to_sample(tick)
+}
+
+fn parse_fixture(path: &str) -> Option<Arc<YinModel>> {
+    if !Path::new(path).exists() {
+        eprintln!("跳过：文件不存在：{path}");
+        return None;
+    }
+    yinhe_midi::parse_path(path).ok().map(Arc::new)
+}
+
+fn load_fixture(name: &str, sr: u32) -> Option<Fixture> {
+    let forced_start = std::env::var("YINHE_BENCH_START_SECS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok());
+    let (model, start_sample, parse_ms) = match name {
+        "synth" => {
+            // 64k 音符压在同一 tick（128 键 × 500），gate 半拍。
+            let mut notes = Vec::with_capacity(128 * 500);
+            for key in 0..128u8 {
+                for i in 0..500usize {
+                    let velocity = 1 + ((i * 37) % 126) as u8;
+                    notes.push((key, 0u32, 240u32, velocity, 0u8));
+                }
+            }
+            let t = Instant::now();
+            let model = Arc::new(super::make_model_with_notes(notes));
+            (model, 0, t.elapsed().as_secs_f64() * 1000.0)
+        }
+        "tau" => {
+            let t = Instant::now();
+            let model = parse_fixture(TAU)?;
+            let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let start = peak_start_sample(&model, sr);
+            (model, start, parse_ms)
+        }
+        "cyber" => {
+            let t = Instant::now();
+            let model = parse_fixture(CYBER)?;
+            let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let start = peak_start_sample(&model, sr);
+            (model, start, parse_ms)
+        }
+        "bw" => {
+            let path = format!("{BW_DIR}/{BW}");
+            let t = Instant::now();
+            let model = parse_fixture(&path)?;
+            let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
+            (model, (BW_START_SECS * sr as f64) as u64, parse_ms)
+        }
+        other => {
+            eprintln!("跳过：未知素材 {other}");
+            return None;
+        }
+    };
+    let notes = note_count(&model);
+    let start_sample = forced_start
+        .map(|s| (s * sr as f64) as u64)
+        .unwrap_or(start_sample);
+    Some(Fixture {
+        name: name.to_string(),
+        model,
+        start_sample,
+        notes,
+        parse_ms,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    Render,
+    Export,
+    ExportSleep,
+}
+
+impl Variant {
+    fn name(self) -> &'static str {
+        match self {
+            Variant::Render => "render",
+            Variant::Export => "export",
+            Variant::ExportSleep => "export_sleep",
+        }
+    }
+}
+
+struct Stats {
+    peak_voices: u64,
+    blocks: usize,
+    p50_ms: f64,
+    p95_ms: f64,
+    max_ms: f64,
+    x_realtime: f64,
+    ns_per_voice_sample: f64,
+    checksum: u64,
+}
+
+fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+fn hash_f32(hash: u64, samples: &[f32]) -> u64 {
+    let mut h = hash;
+    for &s in samples {
+        h ^= u64::from(s.to_bits());
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+fn hash_file(path: &Path) -> u64 {
+    std::fs::read(path)
+        .map(|bytes| fnv_update(0xcbf2_9ce4_8422_2325, &bytes))
+        .unwrap_or(0)
+}
+
+fn build_engine(fixture: &Fixture, layout: &crate::channel_layout::ChannelLayout) -> AudioEngine {
+    let mut engine = AudioEngine::new(SR, layout.clone());
+    engine.handle_command(AudioCommand::LoadModel {
+        model: Arc::clone(&fixture.model),
+    });
+    let mut synth = CpuSynth::new(SR);
+    let denses: Vec<u32> = (0..layout.num_channels()).collect();
+    synth
+        .load_dense_soundfonts_many(&denses, &[sfz_path()])
+        .expect("加载音色库失败");
+    engine.synth.cpu_synth = synth;
+    engine.handle_command(AudioCommand::Play {
+        from_sample: fixture.start_sample,
+    });
+    engine
+}
+
+fn make_export_job(path: &Path, main_duration: u64) -> ExportJob {
+    ExportJob::new(
+        path,
+        WavBitDepth::Bit32Float,
+        SR,
+        main_duration,
+        FRAMES,
+        ExportProgress::new(),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("创建导出任务失败")
+}
+
+fn run_round(
+    fixture: &Fixture,
+    variant: Variant,
+    blocks: usize,
+    wav_path: &Path,
+) -> Result<Stats, ExportError> {
+    let layout = crate::spawn::channels_for_model(&fixture.model);
+    let mut engine = build_engine(fixture, &layout);
+    let mut job = match variant {
+        Variant::Render => None,
+        Variant::Export | Variant::ExportSleep => {
+            Some(make_export_job(wav_path, (blocks * FRAMES) as u64))
+        }
+    };
+    let mut buf = vec![0.0f32; FRAMES * 2];
+    let mut durs = Vec::with_capacity(blocks);
+    let mut peak_voices = 0u64;
+    let mut voice_samples = 0u64;
+    let mut checksum = 0xcbf2_9ce4_8422_2325u64;
+    let start = Instant::now();
+    for _ in 0..blocks {
+        let voices = engine.voice_count();
+        peak_voices = peak_voices.max(voices);
+        voice_samples += voices * FRAMES as u64;
+        let t = Instant::now();
+        match variant {
+            Variant::Render => {
+                engine.render(&mut buf);
+                checksum = hash_f32(checksum, &buf);
+            }
+            Variant::Export => {
+                if let Some(job) = job.as_mut() {
+                    job.step(&mut engine)?;
+                }
+            }
+            Variant::ExportSleep => {
+                if let Some(job) = job.as_mut() {
+                    job.step(&mut engine)?;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        durs.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    if let Some(job) = job {
+        job.finalize()?;
+        checksum = hash_file(wav_path);
+    }
+    durs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p50 = durs[durs.len() / 2];
+    let p95 = durs[(durs.len() as f64 * 0.95) as usize % durs.len()];
+    let max = *durs.last().unwrap_or(&0.0);
+    Ok(Stats {
+        peak_voices,
+        blocks,
+        p50_ms: p50,
+        p95_ms: p95,
+        max_ms: max,
+        x_realtime: (blocks * FRAMES) as f64 / SR as f64 / elapsed.max(1e-9),
+        ns_per_voice_sample: elapsed * 1e9 / voice_samples.max(1) as f64,
+        checksum,
+    })
+}
+
+fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
+    let blocks = (secs * SR as f64 / FRAMES as f64).ceil() as usize;
+    let dump = std::env::var_os("YINHE_BENCH_DUMP").map(PathBuf::from);
+    let dir = tempfile::tempdir().expect("临时目录");
+    let wav_path = dir.path().join("round.wav");
+    let mut best: Option<Stats> = None;
+    for _ in 0..rounds.max(1) {
+        match run_round(fixture, variant, blocks, &wav_path) {
+            Ok(stats) => {
+                if best
+                    .as_ref()
+                    .is_none_or(|b| stats.x_realtime > b.x_realtime)
+                {
+                    best = Some(stats);
+                }
+                if let Some(dump) = &dump
+                    && variant == Variant::Export
+                {
+                    let out = dump.with_extension(format!("{}.wav", fixture.name));
+                    let _ = std::fs::copy(&wav_path, &out);
+                }
+            }
+            Err(e) => {
+                eprintln!("  {} {} 失败：{e:?}", fixture.name, variant.name());
+                return;
+            }
+        }
+    }
+    let Some(s) = best else { return };
+    println!(
+        "{},{},{},{:.3},{},{},{:.3},{:.3},{:.3},{:.2},{:.1},{:016x}",
+        fixture.name,
+        variant.name(),
+        fixture.notes,
+        fixture.start_sample as f64 / SR as f64,
+        s.peak_voices,
+        s.blocks,
+        s.p50_ms,
+        s.p95_ms,
+        s.max_ms,
+        s.x_realtime,
+        s.ns_per_voice_sample,
+        s.checksum,
+    );
+}
+
+#[test]
+#[ignore = "release 性能基准，需要本地 MIDI + SoundFont"]
+fn bench_export_matrix() {
+    if !sfz_path().exists() {
+        eprintln!("跳过：音色库不存在：{}", sfz_path().display());
+        return;
+    }
+    let fixtures =
+        std::env::var("YINHE_BENCH_FIXTURES").unwrap_or_else(|_| "synth,tau,cyber".into());
+    let secs = env_f64("YINHE_BENCH_SECS", 1.0);
+    let rounds = env_f64("YINHE_BENCH_ROUNDS", 3.0) as usize;
+    println!(
+        "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum"
+    );
+    for name in fixtures.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(fixture) = load_fixture(name, SR) else {
+            continue;
+        };
+        eprintln!(
+            "=== {} notes={} start={:.2}s parse={:.0}ms",
+            fixture.name,
+            fixture.notes,
+            fixture.start_sample as f64 / SR as f64,
+            fixture.parse_ms,
+        );
+        for variant in [Variant::Render, Variant::Export, Variant::ExportSleep] {
+            run_variant(&fixture, variant, secs, rounds);
+        }
+    }
+}
+
+fn read_wav_f32(path: &Path) -> Vec<f32> {
+    let mut reader = hound::WavReader::open(path).expect("打开 WAV");
+    let spec = reader.spec();
+    match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().map(|s| s.expect("样本")).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.expect("样本") as f32 / scale)
+                .collect()
+        }
+    }
+}
+
+/// A/B 正确性闸门：比较两份 32-bit float WAV。
+///
+/// 同一台机器、同一线程数下，无损优化要求 `max_abs_diff == 0`；
+/// 改了求和顺序时用 `YINHE_BENCH_TOL` 放宽容差（默认 1e-6 ≈ -120dBFS）。
+#[test]
+#[ignore = "手动 A/B：设置 YINHE_BENCH_REF 与 YINHE_BENCH_NEW 指向两份 WAV"]
+fn bench_compare_wav() {
+    let Some(ref_path) = std::env::var_os("YINHE_BENCH_REF") else {
+        eprintln!("跳过：未设置 YINHE_BENCH_REF");
+        return;
+    };
+    let Some(new_path) = std::env::var_os("YINHE_BENCH_NEW") else {
+        eprintln!("跳过：未设置 YINHE_BENCH_NEW");
+        return;
+    };
+    let a = read_wav_f32(Path::new(&ref_path));
+    let b = read_wav_f32(Path::new(&new_path));
+    assert_eq!(a.len(), b.len(), "样本数不同");
+    let mut max_abs = 0.0f32;
+    let mut sum_sq = 0.0f64;
+    for (x, y) in a.iter().zip(&b) {
+        let d = (x - y).abs();
+        max_abs = max_abs.max(d);
+        sum_sq += f64::from(d) * f64::from(d);
+    }
+    let rms = (sum_sq / a.len().max(1) as f64).sqrt();
+    let dbfs = if rms > 0.0 {
+        20.0 * rms.log10()
+    } else {
+        f64::NEG_INFINITY
+    };
+    let tol = env_f64("YINHE_BENCH_TOL", 1e-6);
+    println!(
+        "samples={} max_abs_diff={max_abs:.3e} rms_diff={rms:.3e} ({dbfs:.1} dBFS) tol={tol:.1e}",
+        a.len()
+    );
+    assert!(
+        f64::from(max_abs) <= tol,
+        "max_abs_diff {max_abs:.3e} 超过容差 {tol:.1e}"
+    );
+}
