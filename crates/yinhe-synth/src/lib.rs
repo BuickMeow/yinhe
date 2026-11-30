@@ -6,7 +6,7 @@
 //! （见 `docs/2026-11/spec-yinhe-dsp.md`）。
 //!
 //! - CpuSynth（播放/导出统一接口，多线程分片渲染）
-//! - SFZ/SF2 解析器（委托 xsynth-soundfonts）
+//! - SFZ 解析器（委托 xsynth-soundfonts）；SF2 由本 crate 完整解析
 //! - Voice 状态管理（7 阶段 ADSR envelope + per-voice biquad 滤波器 = 音色自带 filter）
 //! - 32 通道 MIDI 状态机（仅音源层：bank/program、pitch bend/RPN、damper、ADSR CC）
 
@@ -14,6 +14,7 @@ mod biquad;
 pub mod channel_state;
 pub mod cpu_synth;
 pub mod denormals;
+mod effects;
 pub mod events;
 pub(crate) mod sf_cache;
 pub mod sf_diagnostics;

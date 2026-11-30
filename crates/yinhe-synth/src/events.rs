@@ -44,6 +44,10 @@ pub enum ControlEvent {
     /// 原始 MIDI CC 事件 (controller, value)。`value` 为 f32（0..127 域）：
     /// 自动化插值不再量化到 7-bit，音源侧按需取整（如 RPN data / bank）。
     Raw(u8, f32),
+    /// 通道压力（Aftertouch，0..127）。SF2 modulator 的 ChannelPressure 来源。
+    ChannelPressure(f32),
+    /// 按键压力（Poly Aftertouch，0..127）。SF2 modulator 的 KeyPressure 来源。
+    KeyPressure { key: u8, value: f32 },
     /// 弯音值 -1..1。
     PitchBend(f32),
     /// 弯音灵敏度（半音）。

@@ -160,6 +160,9 @@ pub(super) fn build_key_map_from_sfz_with_progress(
                     exclusive_class: 0,
                     pan_l,
                     pan_r,
+                    pan: 0.0,
+                    cutoff_cents: 0.0,
+                    sf2: None,
                     extra: extra_idx,
                 };
                 match region.trigger {

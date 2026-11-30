@@ -62,6 +62,13 @@ pub(crate) struct ChannelState {
     /// 全部 128 个 CC 的当前值。SFZ 门控（`xfin_*` / `on_loccN`）与
     /// `<control> set_ccN=v` 默认值都读写这里。
     pub(crate) cc: [u8; 128],
+    /// 哪些 CC 被显式设置过（SF2 modulator 用：未设置时取 GM 默认值，
+    /// 避免把“默认 0”当成用户值；SFZ 门控仍直接读 `cc`）。
+    pub(crate) cc_set: u128,
+    /// 通道压力（Aftertouch，0..127）。
+    pub(crate) channel_pressure: u8,
+    /// 每键压力（Poly Aftertouch，0..127）。
+    pub(crate) key_pressure: [u8; 128],
     /// keyswitch 当前值（SFZ `sw_last`；0xFF = 未设置）。
     pub(crate) sw_last: u8,
 }
@@ -91,7 +98,40 @@ impl ChannelState {
             env_attack: None,
             env_release: None,
             cc: [0; 128],
+            cc_set: 0,
+            channel_pressure: 0,
+            key_pressure: [0; 128],
             sw_last: 0xFF,
+        }
+    }
+
+    /// SF2 modulator 读取 CC：未显式设置过的 CC 用 GM 默认值。
+    ///
+    /// CC7/10/11 由混音台通道条处理，但文件自定义 modulator 仍可能拿它们
+    /// 当来源，所以这里保持 GM 默认值（100/64/127）；CC91/93 是 SF2 默认
+    /// 混响/合唱发送，默认 40/0。
+    pub(crate) fn sf2_cc(&self, cc: u8) -> u8 {
+        if cc >= 128 {
+            return 0;
+        }
+        if cc == 0x40 {
+            return if self.damper { 127 } else { 0 };
+        }
+        if cc == 0x47 {
+            return self.filter_resonance_cc;
+        }
+        if cc == 0x4A {
+            return self.filter_cutoff_cc;
+        }
+        if self.cc_set & (1u128 << cc) != 0 {
+            return self.cc[cc as usize];
+        }
+        match cc {
+            7 => 100,
+            10 => 64,
+            11 => 127,
+            91 => 40,
+            _ => 0,
         }
     }
 
@@ -116,11 +156,15 @@ impl ChannelState {
                 // `<control> set_ccN` 默认值都从这里取。
                 if (controller as usize) < 128 {
                     self.cc[controller as usize] = vi;
+                    self.cc_set |= 1u128 << controller;
                 }
                 match controller {
                     0x00 => {
-                        // Bank select MSB：鼓组通道（bank==128）锁定不变（xsynth set_bank）
-                        if self.bank != 128 {
+                        // Bank select MSB：鼓组通道默认锁 128；但 GS/XG 的
+                        // 鼓组 bank 120..127 必须能选中（否则这些库的鼓组
+                        // 永远落在 128/0）。其余值仍忽略，避免普通 CC0
+                        // 把鼓通道意外改成旋律 bank。
+                        if self.bank != 128 || (120..=127).contains(&vi) {
                             self.bank = vi;
                         }
                     }
@@ -209,6 +253,12 @@ impl ChannelState {
                     _ => {}
                 }
             }
+            ControlEvent::ChannelPressure(value) => {
+                self.channel_pressure = value.round().clamp(0.0, 127.0) as u8;
+            }
+            ControlEvent::KeyPressure { key, value } => {
+                self.key_pressure[key as usize & 127] = value.round().clamp(0.0, 127.0) as u8;
+            }
             ControlEvent::PitchBend(value) => self.pitch_bend = value,
             ControlEvent::PitchBendSensitivity(value) => self.pitch_bend_sensitivity = value,
             ControlEvent::FineTune(value) => self.fine_tune = value,
@@ -227,6 +277,7 @@ impl ChannelState {
     pub(crate) fn set_cc_default(&mut self, cc: u8, value: u8) {
         if (cc as usize) < 128 {
             self.cc[cc as usize] = value;
+            self.cc_set |= 1u128 << cc;
         }
         match cc {
             0x20 => self.bank_lsb = value,
@@ -296,6 +347,7 @@ pub fn chase_skip(events: &[crate::SynthEvent]) -> ChaseSkip {
         };
         match event {
             crate::ControlEvent::Raw(cc, _) => skip.cc_mask[ch] |= 1u128 << cc,
+            crate::ControlEvent::ChannelPressure(_) | crate::ControlEvent::KeyPressure { .. } => {}
             crate::ControlEvent::PitchBend(_) => skip.pitch_bend[ch] = true,
             crate::ControlEvent::PitchBendSensitivity(_) => skip.pbs[ch] = true,
             crate::ControlEvent::FineTune(_) => skip.fine_tune[ch] = true,

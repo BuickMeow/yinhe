@@ -1,6 +1,7 @@
 //! SoundFont 解析器 — 统一支持 SFZ 和 SF2 格式。
 //!
-//! 委托 xsynth-soundfonts 解析 SFZ/SF2，按 (key, vel) 展开为**最终合成参数快照**，
+//! SFZ 委托 xsynth-soundfonts；SF2 由 `sf2_raw`/`sf2` 完整解析。按
+//! (key, velocity 区间) 展开为**最终合成参数快照**，
 //! 公式与 xsynth `SampleSoundfont` 的 spawner 构建逻辑完全对齐
 //! （音量曲线、声像、滤波器、包络、vel2release 修正全部在 build 时算好）。
 //! `note_on` 时零公式计算，直接消费快照字段。
@@ -20,9 +21,11 @@ const Q_BUTTERWORTH: f32 = std::f32::consts::FRAC_1_SQRT_2;
 pub mod extra;
 mod sf2;
 mod sf2_raw;
+pub(crate) mod sf2_runtime;
 mod sfz;
 
 pub use extra::{CcGate, GateCtx, GateResult, LayerExtra, Lfo, OnGate, evaluate};
+pub(crate) use sf2_runtime::{Sf2Runtime, evaluate_mods};
 
 /// 滤波器类型 → 渲染器编码（WGSL/CPU voice 共用；shader `filter_type` 字段）。
 pub(crate) fn filter_type_code(ft: FilterType) -> u32 {
@@ -93,6 +96,15 @@ pub struct KeyInfo {
     /// 等功率声像增益（`pan` 的 cos/sin 预计算，与 CpuVoice::new 原公式一致）。
     pub pan_l: f32,
     pub pan_r: f32,
+    /// SF2 原始 pan 值（0.1% 单位，-500..500；SFZ 为 0）。
+    /// 运行期 CC/调制器改声像时以它为基准重算等功率增益。
+    pub(crate) pan: f32,
+    /// SF2 滤波器 cutoff 的绝对音分（0 = 无滤波器）。
+    /// 运行期 cutoff 调制以它为基准，避免 Hz→音分往返。
+    pub(crate) cutoff_cents: f32,
+
+    /// SF2 运行期数据（ModEnv/LFO/发送/CC 调制器）；SFZ 为 None。
+    pub(crate) sf2: Option<Arc<Sf2Runtime>>,
 
     /// 运行期附加行为在 `KeyMapEntry.extras` 中的索引（`u32::MAX` = 无）。
     /// 门控/round-robin/release 触发/LFO 都放侧表，避免每 (key,vel) 快照膨胀。
@@ -155,6 +167,9 @@ impl Default for KeyInfo {
             exclusive_class: 0,
             pan_l: 1.0,
             pan_r: 1.0,
+            pan: 0.0,
+            cutoff_cents: 0.0,
+            sf2: None,
             extra: u32::MAX,
         }
     }
@@ -382,6 +397,12 @@ pub fn select_key_infos_multi(
     ) {
         return Some(infos);
     }
+    // GS/XG 鼓组 bank 120..127 找不到时回退到标准鼓 bank 128/0。
+    if (120..128).contains(&bank)
+        && let Some(infos) = select_in_program(entries, [128, 128], 0, key, velocity)
+    {
+        return Some(infos);
+    }
     let (rb, rp) = if bank == 128 { (128, 0) } else { (0, preset) };
     if let Some(infos) = select_in_program(entries, [rb, rb], rp, key, velocity) {
         return Some(infos);
@@ -457,6 +478,11 @@ fn select_layers_inner(
         velocity,
         release,
     ) {
+        return Some(s);
+    }
+    if (120..128).contains(&bank)
+        && let Some(s) = select_in_program_ex(entries, [128, 128], 0, key, velocity, release)
+    {
         return Some(s);
     }
     let (rb, rp) = if bank == 128 { (128, 0) } else { (0, preset) };
@@ -684,15 +710,6 @@ fn same_layer_params(a: &KeyInfo, b: &KeyInfo) -> bool {
 // ── SFZ ──
 
 // ── 工具函数 ──
-
-fn convert_loop_mode(mode: xsynth_soundfonts::LoopMode) -> LoopMode {
-    match mode {
-        xsynth_soundfonts::LoopMode::NoLoop => LoopMode::NoLoop,
-        xsynth_soundfonts::LoopMode::LoopContinuous => LoopMode::LoopContinuous,
-        xsynth_soundfonts::LoopMode::LoopSustain => LoopMode::LoopSustain,
-        xsynth_soundfonts::LoopMode::OneShot => LoopMode::OneShot,
-    }
-}
 
 /// 对交错立体声数据重采样：先按声道解交错，逐声道重采样后再交错。
 fn resample_interleaved(raw: Vec<f32>, src_sr: u32, dst_sr: u32) -> Arc<[f32]> {
