@@ -48,6 +48,43 @@ pub(super) fn build_key_maps_from_sf2(
     Ok(entries)
 }
 
+/// SF2 region 的循环点（xsynth：采样内绝对帧）→ KeyInfo（播放起点为 0）。
+///
+/// - 减 `offset`：播放器从 `offset` 开始读，loop 点必须同一坐标系。
+/// - 重采样尾部补偿：xsynth 的 `resample_vec` 不 flush，输出比名义长度少
+///   约 `18 × dst/src` 帧（实测 22050→48000 少 39 帧、44100→48000 少 19 帧）；
+///   `loop_end` 在采样末尾时被 clamp 到缩短后的长度，短循环会因此变短
+///   （22050Hz 库的合成器音色明显跑调/出怪声）。SF2 的 `loop_end` 通常是
+///   采样最后一帧，所以把 `loop_start` 前移 `17 × dst/src` 帧，恢复原本的
+///   循环长度。
+///
+/// 这是对 xsynth 重采样行为的临时补偿；根治要在自己的 SF2 加载里
+/// flush 重采样器尾部（或直接保留源采样率，按 region 的 `sample_rate` 变速）。
+fn sf2_loop_points(
+    loop_start: u32,
+    loop_end: u32,
+    sample_end: u32,
+    offset: u32,
+    rendered_frames: u32,
+    source_rate: u32,
+    target_rate: u32,
+) -> (u32, u32) {
+    let mut start = loop_start.saturating_sub(offset);
+    let mut end = loop_end.saturating_sub(offset);
+    let playable = sample_end.saturating_sub(offset);
+    // 只在重采样确实截断、且循环确实贴着采样末尾时补偿。
+    let clamped =
+        source_rate != target_rate && loop_end == sample_end && sample_end >= rendered_frames;
+    if clamped && end > start {
+        let missing = (17.0 * target_rate as f32 / source_rate as f32).round() as u32;
+        start = start.saturating_sub(missing);
+    }
+    // 播放器把 loop_end 当**闭区间**末帧；clamp 到采样长度会得到
+    // “最后一帧之后”的下标，循环每周多出一个静音帧（短循环音准变低/咔哒）。
+    end = end.min(playable.saturating_sub(1));
+    (start, end)
+}
+
 /// 展开单个 SF2 preset 为 `map[key] = 力度层列表`。
 fn expand_preset(
     preset: &xsynth_soundfonts::sf2::Sf2Preset,
@@ -139,6 +176,19 @@ fn expand_preset(
                 } else {
                     convert_loop_mode(region.loop_mode)
                 };
+                // KeyInfo 的 offset/loop 都以“播放起点”为 0：xsynth 的
+                // loop_start/end 是采样内的绝对帧，播放器从 offset 开始读，
+                // 不减 offset 会让有起始偏移的 region 永远进不了循环。
+                let frames = (sample_data.len() / (1 + is_stereo as usize)) as u32;
+                let (loop_start, loop_end) = sf2_loop_points(
+                    region.loop_start,
+                    region.loop_end,
+                    region.sample_end,
+                    region.offset,
+                    frames,
+                    region.sample_rate,
+                    sample_rate,
+                );
 
                 key_map[key as usize].push(KeyInfo {
                     sample_data: sample_data.clone(),
@@ -157,8 +207,8 @@ fn expand_preset(
                     lovel: vel,
                     hivel: vel,
                     loop_mode,
-                    loop_start: region.loop_start,
-                    loop_end: region.loop_end,
+                    loop_start,
+                    loop_end,
                     stop: region.sample_end,
                     cutoff,
                     resonance,
@@ -192,4 +242,45 @@ fn expand_preset(
         });
     }
     key_map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sf2_loop_points;
+
+    #[test]
+    fn loop_points_follow_play_start_offset() {
+        // 采样绝对 loop 100..200，播放从 50 开始 → KeyInfo 50..150。
+        assert_eq!(
+            sf2_loop_points(100, 200, 300, 50, 300, 48_000, 48_000),
+            (50, 150)
+        );
+        // 无重采样、循环不贴末尾：原样减去 offset。
+        assert_eq!(
+            sf2_loop_points(100, 200, 300, 0, 300, 48_000, 48_000),
+            (100, 200)
+        );
+    }
+
+    #[test]
+    fn truncated_resample_tail_restores_loop_length() {
+        // MSGS 合成贝斯：22050→48000 后实际 6729 帧，名义 loop 6026..6729
+        // （末尾被 clamp）。补偿后循环长度应接近名义的 740 帧。
+        let (start, end) = sf2_loop_points(6026, 6729, 6729, 0, 6729, 22_050, 48_000);
+        assert_eq!(end, 6728, "闭区间末帧不能落在采样长度之外");
+        assert!(
+            (end - start) >= 735 && (end - start) <= 745,
+            "循环长度应恢复到 ~740 帧，实际 {}",
+            end - start
+        );
+    }
+
+    #[test]
+    fn loop_not_at_sample_end_is_not_shifted() {
+        // loop 在采样中部（如 GeneralUser 的钢琴），尾部缺失不影响循环长度。
+        assert_eq!(
+            sf2_loop_points(1000, 2000, 30_000, 0, 30_000, 44_100, 48_000),
+            (1000, 2000)
+        );
+    }
 }
