@@ -348,18 +348,14 @@ impl AudioRenderer {
             if self.export.is_some() {
                 // 导出模式：不推 ring、不发布播放状态（UI 保持停止外观），
                 // 连续离线渲染；每轮仍处理命令（取消/参数/编辑）。
+                // 不与实时线程争节奏：这里不 sleep，否则 512 帧/1ms 会把
+                // 导出速度硬顶在约 10.7x 实时（48k）。
                 self.step_export();
-                if !did_work {
-                    thread::sleep(WAKE_SLEEP);
-                }
                 continue;
             }
             if self.freeze.is_some() {
-                // 冻结离线渲染：与导出相同，不推 ring。
+                // 冻结离线渲染：与导出相同，不推 ring、不按实时节奏让出 CPU。
                 self.step_freeze();
-                if !did_work {
-                    thread::sleep(WAKE_SLEEP);
-                }
                 continue;
             }
 
