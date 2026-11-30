@@ -19,6 +19,7 @@ const Q_BUTTERWORTH: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 pub mod extra;
 mod sf2;
+mod sf2_raw;
 mod sfz;
 
 pub use extra::{CcGate, GateCtx, GateResult, LayerExtra, Lfo, OnGate, evaluate};

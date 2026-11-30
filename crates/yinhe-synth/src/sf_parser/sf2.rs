@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 
+use super::sf2_raw::{RawSampleHeader, RawSf2};
 use super::*;
 
 /// 立体声交错缓存：同一对 (left, right) 样本可能被多个 preset/region 引用
@@ -30,6 +31,8 @@ pub(super) fn build_key_maps_from_sf2(
     // 跨 preset 共享的去重缓存（惰性展开时多个 preset 可能并发/先后展开）。
     let stereo_cache: Arc<StereoCache> = Arc::new(Mutex::new(HashMap::new()));
     let peak_cache: Arc<PeakCache> = Arc::new(Mutex::new(HashMap::new()));
+    // 原始采样只用于短循环的源采样率回放；解析失败不影响主路径。
+    let raw_sf2 = RawSf2::load(sf2_path).ok().map(Arc::new);
 
     // 每个 preset 一个条目（bank, preset）→ key map，program 切换直接索引。
     // **惰性展开**：只有 program 命中该 (bank, preset) 时才真正展开，未用到的
@@ -41,8 +44,16 @@ pub(super) fn build_key_maps_from_sf2(
         let presets = Arc::clone(&presets);
         let stereo_cache = Arc::clone(&stereo_cache);
         let peak_cache = Arc::clone(&peak_cache);
+        let raw_sf2 = raw_sf2.clone();
         entries.push(KeyMapEntry::lazy(bank, preset_num, move || {
-            expand_preset(&presets[i], sample_rate, interp, &stereo_cache, &peak_cache)
+            expand_preset(
+                &presets[i],
+                sample_rate,
+                interp,
+                &stereo_cache,
+                &peak_cache,
+                raw_sf2.as_deref(),
+            )
         }));
     }
     Ok(entries)
@@ -85,6 +96,94 @@ fn sf2_loop_points(
     (start, end)
 }
 
+/// 在原始 `shdr` 里找当前 region 对应的 sample。
+///
+/// 只对 mono、源采样率 != 目标率、目标循环长度较短（< 4096 帧）的 region
+/// 启用：短循环在目标率取整后 1 帧误差可达十几音分，改用源采样率数据可完全
+/// 避开；长循环 1 帧误差 < 0.4 音分，继续用 xsynth 的目标率数据。
+fn match_raw_sample(
+    raw: &RawSf2,
+    region: &xsynth_soundfonts::sf2::Sf2Region,
+    target_rate: u32,
+) -> Option<usize> {
+    if region.sample.len() != 1 || region.sample_rate == target_rate {
+        return None;
+    }
+    let ratio = target_rate as f64 / region.sample_rate as f64;
+    let actual_len = region.sample[0].len() as f64;
+    // xsynth 重采样不 flush 尾部，实际长度比名义少约 18×ratio。
+    let tail = 18.0 * ratio;
+    let mut best: Option<(usize, f64)> = None;
+    for (i, h) in raw.samples.iter().enumerate() {
+        if h.sample_rate != region.sample_rate || !h.is_mono() {
+            continue;
+        }
+        let ideal_len = (h.end - h.start) as f64 * ratio;
+        let len_err = (ideal_len - tail - actual_len).abs();
+        if len_err > 2.0 * ratio + 4.0 {
+            continue;
+        }
+        let conv_loop_start = (h.loop_start - h.start) as f64 * ratio;
+        let start_err = (conv_loop_start - region.loop_start as f64).abs();
+        if start_err > 2.5 {
+            continue;
+        }
+        let ideal_loop_len = (h.loop_end - h.loop_start) as f64 * ratio;
+        if ideal_loop_len < 1.0 || ideal_loop_len >= 4096.0 {
+            continue;
+        }
+        let root_pen = if h.origpitch == region.root_key {
+            0.0
+        } else {
+            10.0
+        };
+        let score = start_err * 4.0 + len_err / ratio + root_pen;
+        if best.is_none_or(|(_, s)| score < s) {
+            best = Some((i, score));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// 源采样率回放布局：offset/stop/loop 全部换算回源采样帧。
+///
+/// SF2 的 `dwEndloop` 是循环最后一帧（闭区间），这里不做 `-1`；播放器的
+/// `idx > loop_end` 回绕语义正好读满这一帧。
+fn native_sample_layout(
+    region_loop_start: u32,
+    region_loop_end: u32,
+    region_sample_end: u32,
+    region_offset: u32,
+    h: &RawSampleHeader,
+    target_rate: u32,
+) -> Option<(u32, u32, u32, u32, f32)> {
+    let ratio = h.sample_rate as f64 / target_rate as f64;
+    let src_len = h.end - h.start;
+    let offset = (region_offset as f64 * ratio).round() as u32;
+    let stop = if region_loop_end == region_sample_end {
+        src_len
+    } else {
+        (region_sample_end as f64 * ratio)
+            .round()
+            .min(src_len as f64) as u32
+    };
+    let loop_start = (region_loop_start as f64 * ratio).round() as u32;
+    let loop_end_src = if region_loop_end == region_sample_end {
+        h.loop_end - h.start
+    } else {
+        (region_loop_end as f64 * ratio).round() as u32
+    }
+    .min(src_len);
+    let loop_start = loop_start.saturating_sub(offset);
+    let loop_end = loop_end_src
+        .saturating_sub(offset)
+        .min(stop.saturating_sub(offset).saturating_sub(1));
+    if loop_end <= loop_start || loop_end >= src_len {
+        return None;
+    }
+    Some((offset, stop, loop_start, loop_end, ratio as f32))
+}
+
 /// 展开单个 SF2 preset 为 `map[key] = 力度层列表`。
 fn expand_preset(
     preset: &xsynth_soundfonts::sf2::Sf2Preset,
@@ -92,6 +191,7 @@ fn expand_preset(
     interp: u32,
     stereo_cache: &StereoCache,
     peak_cache: &PeakCache,
+    raw_sf2: Option<&RawSf2>,
 ) -> Vec<Vec<KeyInfo>> {
     let mut key_map: Vec<Vec<KeyInfo>> = vec![Vec::new(); 128];
     for region in &preset.regions {
@@ -123,6 +223,56 @@ fn expand_preset(
             continue;
         };
 
+        let loop_mode = if region.loop_start == region.loop_end {
+            LoopMode::NoLoop
+        } else {
+            convert_loop_mode(region.loop_mode)
+        };
+        // 短循环优先走源采样率数据：目标率取整 1 帧误差在短循环上可达
+        // 十几音分。长循环继续用 xsynth 的目标率数据（1 帧误差 < 0.4 音分）。
+        let native = raw_sf2.and_then(|raw| {
+            let idx = match_raw_sample(raw, region, sample_rate)?;
+            let data = raw.sample_data(idx)?;
+            let h = raw.samples.get(idx)?;
+            let (offset, stop, loop_start, loop_end, scale) = native_sample_layout(
+                region.loop_start,
+                region.loop_end,
+                region.sample_end,
+                region.offset,
+                h,
+                sample_rate,
+            )?;
+            Some((data, offset, stop, loop_start, loop_end, scale))
+        });
+
+        let (sample_data, is_stereo, offset, stop, loop_start, loop_end, speed_scale) =
+            if let Some((data, offset, stop, loop_start, loop_end, scale)) = native {
+                (data, false, offset, stop, loop_start, loop_end, scale)
+            } else {
+                // KeyInfo 的 offset/loop 都以“播放起点”为 0：xsynth 的
+                // loop_start/end 是采样内的绝对帧，播放器从 offset 开始读，
+                // 不减 offset 会让有起始偏移的 region 永远进不了循环。
+                let frames = (sample_data.len() / (1 + is_stereo as usize)) as u32;
+                let (loop_start, loop_end) = sf2_loop_points(
+                    region.loop_start,
+                    region.loop_end,
+                    region.sample_end,
+                    region.offset,
+                    frames,
+                    region.sample_rate,
+                    sample_rate,
+                );
+                (
+                    sample_data,
+                    is_stereo,
+                    region.offset,
+                    region.sample_end,
+                    loop_start,
+                    loop_end,
+                    1.0,
+                )
+            };
+
         let sample_ptr = sample_data.as_ptr() as usize;
         let peak = {
             let mut cache = peak_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -149,7 +299,7 @@ fn expand_preset(
                         + region.coarse_tune as f32 * 100.0
                         + np.tune_cents)
                         / 1200.0,
-                );
+                ) * speed_scale;
 
                 // BASSMIDI 不应用 SF2 默认的 velocity→initialFilterFc 调制
                 // （实测：显式滤波音色在 vel 1..127 下亮度不变）。xsynth 会
@@ -171,32 +321,13 @@ fn expand_preset(
                 let resonance = 10.0f32.powf(np.resonance / 20.0);
                 let filter_type = FilterType::LowPass;
                 let (pan_l, pan_r) = pan_gains(pan);
-                let loop_mode = if region.loop_start == region.loop_end {
-                    LoopMode::NoLoop
-                } else {
-                    convert_loop_mode(region.loop_mode)
-                };
-                // KeyInfo 的 offset/loop 都以“播放起点”为 0：xsynth 的
-                // loop_start/end 是采样内的绝对帧，播放器从 offset 开始读，
-                // 不减 offset 会让有起始偏移的 region 永远进不了循环。
-                let frames = (sample_data.len() / (1 + is_stereo as usize)) as u32;
-                let (loop_start, loop_end) = sf2_loop_points(
-                    region.loop_start,
-                    region.loop_end,
-                    region.sample_end,
-                    region.offset,
-                    frames,
-                    region.sample_rate,
-                    sample_rate,
-                );
-
                 key_map[key as usize].push(KeyInfo {
                     sample_data: sample_data.clone(),
                     is_stereo,
                     interp: interp as u8,
                     speed_mult,
                     volume: np.volume,
-                    offset: region.offset,
+                    offset,
                     ampeg_start: ampeg.ampeg_start / 100.0,
                     ampeg_delay: ampeg.ampeg_delay,
                     ampeg_attack: ampeg.ampeg_attack.max(0.001),
@@ -209,7 +340,7 @@ fn expand_preset(
                     loop_mode,
                     loop_start,
                     loop_end,
-                    stop: region.sample_end,
+                    stop,
                     cutoff,
                     resonance,
                     filter_type,
@@ -246,7 +377,27 @@ fn expand_preset(
 
 #[cfg(test)]
 mod tests {
-    use super::sf2_loop_points;
+    use super::{RawSampleHeader, native_sample_layout, sf2_loop_points};
+
+    #[test]
+    fn native_layout_keeps_inclusive_loop_end() {
+        // MSGS Synth Bass 2：源 loop 2956..2998，dwEndloop 是最后一帧。
+        let h = RawSampleHeader {
+            start: 1_369_146,
+            end: 1_372_145,
+            loop_start: 1_372_102,
+            loop_end: 1_372_144,
+            sample_rate: 22_050,
+            origpitch: 72,
+            sample_type: 1,
+        };
+        let (offset, stop, start, end, scale) =
+            native_sample_layout(6435, 6490, 6490, 0, &h, 48_000).expect("native");
+        assert_eq!((offset, stop, start, end), (0, 2999, 2956, 2998));
+        assert!((scale - 22_050.0 / 48_000.0).abs() < 1e-6);
+        // 43 帧闭区间循环；少一帧会高约 42 音分。
+        assert_eq!(end - start + 1, 43);
+    }
 
     #[test]
     fn loop_points_follow_play_start_offset() {
