@@ -73,6 +73,59 @@ fn stereo_sample_offset_is_frame_based() {
     );
 }
 
+/// 循环采样进入 Sustain 常数段后，插值必须使用回绕后的循环内位置。
+///
+/// 回归：常数段快路径先回绕 `idx`、再算 `frac = t - idx`，得到从循环起点
+/// 累计的巨大小数；Linear/Cubic 会把样本放大成爆炸值（长音听起来像爆音/
+/// 怪叫）。这里用 100 帧循环跑 1 秒，峰值必须保持在样本幅度附近。
+#[test]
+fn looped_sustain_interpolation_stays_bounded() {
+    for interp in [1u32, 2] {
+        let mut synth = CpuSynth::new(48_000);
+        synth.set_interpolation(interp);
+        let frames = 100usize;
+        let data: Vec<f32> = (0..frames)
+            .map(|i| (2.0 * std::f32::consts::PI * i as f32 / frames as f32).sin() * 0.5)
+            .collect();
+        let mut map = vec![Vec::new(); 128];
+        map[60] = vec![crate::sf_parser::KeyInfo {
+            sample_data: Arc::from(data),
+            interp: interp as u8,
+            loop_mode: crate::sf_parser::LoopMode::LoopSustain,
+            loop_start: 0,
+            loop_end: frames as u32 - 1,
+            stop: frames as u32,
+            ampeg_attack: 0.001,
+            ampeg_decay: 0.001,
+            ampeg_sustain: 1.0,
+            ampeg_release: 0.01,
+            lovel: 0,
+            hivel: 127,
+            ..Default::default()
+        }];
+        synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded(0, 0, map)]);
+        synth.send_event(SynthEvent::NoteOn {
+            track: 0,
+            sample: 0,
+            channel: 0,
+            key: 60,
+            velocity: 100,
+            end_sample: u64::MAX,
+        });
+        let mut bufs = buffers(48_000);
+        synth.render_to_mixer(&mut bufs);
+        let peak = bufs[0]
+            .left
+            .iter()
+            .chain(bufs[0].right.iter())
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            peak.is_finite() && peak < 1.0,
+            "interp={interp}: 循环 Sustain 峰值应保持在样本幅度内，实际 {peak}"
+        );
+    }
+}
+
 /// 块内结束的 voice 仍要标记"本块出过声"：混音台空闲通道跳过否则会
 /// 把整颗短音符（或 release 尾音）当静音丢掉。
 #[test]

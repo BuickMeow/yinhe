@@ -231,10 +231,13 @@ impl CpuVoice {
                 // t 以段起点为基准（time0 对齐到 sample_start；fi 为块内坐标）
                 let t = time0 + (fi as usize - fi_start) as f64 * speed;
                 let mut idx = t as u64;
+                // frac 必须取**未回绕**位置的尾数：回绕后的 idx 是循环内坐标，
+                // 用 t - idx 会得到从循环起点累计的巨大小数，线性/四点插值
+                // 会把样本放大成爆炸值（长音进入 Sustain 常数段后触发）。
+                let frac = (t - idx as f64) as f32;
                 if loop_active && idx > loop_end as u64 {
                     idx = (idx - loop_end as u64 - 1) % loop_len as u64 + loop_start as u64;
                 }
-                let frac = (t - idx as f64) as f32;
                 if idx < sample_length as u64 {
                     let si = ((sample_offset as u64 + idx) * scale as u64) as usize;
                     let mut l0 = sample.get(si).copied().unwrap_or(0.0);
