@@ -52,6 +52,12 @@ fn yinhe_cpu_engine_render_smoke() {
         .load_dense_soundfonts(0, &[std::path::PathBuf::from(sfz)])
         .expect("音色库加载");
     engine.synth.cpu_synth = synth;
+    // 替换合成器会丢掉 LoadModel 时写入的 track→dense 映射。
+    engine.sync_track_lc_routing();
+    // 方案 C：通道必须有 AP 节点 + 默认 Master send，否则混音台按空闲跳过。
+    engine.mix.mixer_params.ensure_ap(0);
+    let params = engine.mix.mixer_params.clone();
+    engine.set_mixer_params(params);
 
     engine.handle_command(AudioCommand::Play { from_sample: 0 });
     let mut out = vec![0.0f32; 512 * 2];
