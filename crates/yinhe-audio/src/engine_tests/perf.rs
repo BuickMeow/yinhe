@@ -11,6 +11,8 @@
 //! - `YINHE_BENCH_ROUNDS`：重复轮数（默认 3，取最快一轮）
 //! - `YINHE_BENCH_SFZ`：音色库路径
 //! - `YINHE_BENCH_START_SECS`：强制所有素材从同一秒开始
+//! - `YINHE_BENCH_IGNORE_VEL`：忽略力度 ≤N 的音符
+//! - `YINHE_BENCH_MAX_VOICES` / `YINHE_BENCH_LAYERS`：覆盖复音上限 / 每 key 层数
 //! - `YINHE_BENCH_DUMP`：把 ExportCore 的 WAV 另存为 `<dump>.<fixture>.wav`
 //!
 //! 变体：
@@ -111,6 +113,17 @@ fn load_fixture(name: &str, sr: u32) -> Option<Fixture> {
     let forced_start = std::env::var("YINHE_BENCH_START_SECS")
         .ok()
         .and_then(|v| v.parse::<f64>().ok());
+    let display = {
+        let path = Path::new(name);
+        if path.exists() {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("midi")
+                .to_string()
+        } else {
+            name.to_string()
+        }
+    };
     let (model, start_sample, parse_ms) = match name {
         "synth" => {
             // 64k 音符压在同一 tick（128 键 × 500），gate 半拍。
@@ -147,8 +160,16 @@ fn load_fixture(name: &str, sr: u32) -> Option<Fixture> {
             (model, (BW_START_SECS * sr as f64) as u64, parse_ms)
         }
         other => {
-            eprintln!("跳过：未知素材 {other}");
-            return None;
+            if Path::new(other).exists() {
+                let t = Instant::now();
+                let model = parse_fixture(other)?;
+                let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
+                let start = peak_start_sample(&model, sr);
+                (model, start, parse_ms)
+            } else {
+                eprintln!("跳过：未知素材 {other}");
+                return None;
+            }
         }
     };
     let notes = note_count(&model);
@@ -174,7 +195,7 @@ fn load_fixture(name: &str, sr: u32) -> Option<Fixture> {
             .sum()
     };
     Some(Fixture {
-        name: name.to_string(),
+        name: display,
         model,
         start_sample,
         notes,
@@ -252,6 +273,16 @@ fn build_engine(fixture: &Fixture, layout: &crate::channel_layout::ChannelLayout
     synth
         .load_dense_soundfonts_many(&denses, &[sfz_path()])
         .expect("加载音色库失败");
+    if let Ok(v) = std::env::var("YINHE_BENCH_MAX_VOICES")
+        && let Ok(v) = v.parse::<usize>()
+    {
+        synth.set_max_voices(v);
+    }
+    if let Ok(v) = std::env::var("YINHE_BENCH_LAYERS")
+        && let Ok(v) = v.parse::<usize>()
+    {
+        synth.set_layer_count(Some(v));
+    }
     engine.synth.cpu_synth = synth;
     // 替换合成器会丢掉 LoadModel 时写入的 track→dense 映射，必须重推。
     engine.sync_track_lc_routing();

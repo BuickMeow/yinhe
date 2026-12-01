@@ -569,5 +569,7 @@ mod dispatch;
 mod lifecycle;
 #[path = "engine_tests/perf.rs"]
 mod perf;
+#[path = "engine_tests/profile.rs"]
+mod profile;
 #[path = "engine_tests/render.rs"]
 mod render;
