@@ -90,6 +90,32 @@
 tau/BW 的模板词汇量大得多，20ms 前缀就要 157–465MB（按通道 368MB–1.2GB），
 有界 LRU 会频繁淘汰，命中率下降。必须按项目/段落自适应。
 
+## 更多语料（10ms 前缀）
+
+| 文件 | 音符 | unique | 命中率 | 10ms | 20ms |
+|---|---:|---:|---:|---:|---:|
+| `start.mid` | 164.2M | 5,188 | 667x | 19.3 MB | 38.3 MB |
+| TQP2 | 69.4M | 24,425 | 193x | 90.9 MB | 180.4 MB |
+| Reptilian | 40.0M | 4,262 | 843x | 15.9 MB | 31.5 MB |
+| BW | 44.4M | 63,036 | 44x | 234.7 MB | 465.5 MB |
+| Ouranos | 24.3M | 8,614 | 210x | 32.1 MB | 63.6 MB |
+| Drawing notes | 18.2M | 11,438 | 150x | 42.6 MB | 84.5 MB |
+| tau2 | 12.6M | 13,769 | 94x | 51.3 MB | 101.7 MB |
+| tau2.5.9 | 6.3M | 21,200 | 34x | 78.9 MB | 156.6 MB |
+
+读法：
+
+- **大多数大型黑乐谱是 100–800x 命中，10ms 16–91MB**；tau/BW 是离群点，
+  不代表整个语料。
+- `start.mid` 164M 音符只有 5,188 个模板；**工程越大、重复越多，缓存越划算**。
+- Drawing notes 的按通道统计炸到 188k 模板 / 702MB，是因为把 **channel id**
+  当成了状态 key。真实 CC/program/filter 状态多数通道相同，key 应该用
+  **状态哈希**，不是 channel id；用状态哈希后应接近全局的 11k / 43MB。
+- `.zip` / `.7z` / `.rar` 里是 `.mid`，可以 `unzip` / `tar` 解；`.dms` 是
+  `PortalSequenceData` 容器，yinhe 解析器不直接支持，但本地
+  `midirenderer/nezha` 的 `nezha-dms` 可以转 SMF。`tau2.dms` 转出 74MB
+  MIDI（12.56M 音符），模板数据与 `tau2.mid` 一致（13,673 / 94x / 10ms 50.9MB）。
+
 ## 结论
 
 **缓存可行，但对素材敏感；Reptilian 是理想情况，tau/BW 需要自适应预算。**
