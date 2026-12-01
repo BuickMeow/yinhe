@@ -52,6 +52,38 @@ pub static PROF_ON_NEW_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 // 已在 release/kill 中的 voice），淘汰走 1ms 淡出（ENV_KILL）听感无咔哒；
 // 不在 note_on 热路径 O(V) 扫描，块内允许短暂超出（上限是软约束）。
 
+/// Voice 存活时长直方图（诊断）：用于决定 note template 缓存前缀长度，
+/// 以及估算“超过前缀需要 tail fallback”的比例。
+///
+/// 12 档：<1 / 1-2 / 2-5 / 5-10 / 10-20 / 20-50 / 50-100 / 100-200 /
+/// 200-500 / 500-1000 / 1000-2000 / >=2000 ms。
+/// `killed` 是各档里被 layer/voice 上限淘汰的数量。
+#[derive(Clone, Default)]
+pub struct VoiceLifetimeStats {
+    pub buckets: [u64; 12],
+    pub killed: [u64; 12],
+    pub total: u64,
+    pub killed_total: u64,
+}
+
+impl VoiceLifetimeStats {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn record(&mut self, age_frames: u64, sample_rate: u32, killed: bool) {
+        const MS: [u64; 11] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000];
+        let ms = age_frames.saturating_mul(1000) / u64::from(sample_rate.max(1));
+        let idx = MS.iter().position(|&b| ms < b).unwrap_or(11);
+        self.buckets[idx] += 1;
+        self.total += 1;
+        if killed {
+            self.killed[idx] += 1;
+            self.killed_total += 1;
+        }
+    }
+}
+
 /// 纯 CPU 合成器。
 /// 渲染并行线程数：macOS 取**性能核（P 核）数**——实测 M 系列 10 核
 /// (4P+6E) 下 4 线程比 10 线程快 15~25%（E 核分片成为长尾），6~10 线程
@@ -145,6 +177,8 @@ pub struct CpuSynth {
     fx_tail: Vec<u32>,
     /// 无 voice 的轨道处理效果尾音时的零输入块（6 float/帧）。
     fx_zero: Vec<f32>,
+    /// voice 存活时长直方图（诊断；每次 voice 结束一次增量，开销可忽略）。
+    voice_lifetime: VoiceLifetimeStats,
 }
 
 impl CpuSynth {
@@ -185,6 +219,7 @@ impl CpuSynth {
             fx: Vec::new(),
             fx_tail: Vec::new(),
             fx_zero: Vec::new(),
+            voice_lifetime: VoiceLifetimeStats::default(),
         }
     }
 
@@ -293,6 +328,15 @@ impl CpuSynth {
         self.peak_voices
     }
 
+    /// voice 存活时长分布（诊断；用于模板缓存前缀/tail fallback 选型）。
+    pub fn voice_lifetime_stats(&self) -> &VoiceLifetimeStats {
+        &self.voice_lifetime
+    }
+
+    pub fn reset_voice_lifetime_stats(&mut self) {
+        self.voice_lifetime.reset();
+    }
+
     /// 登记一个音轨的归属通道（note_on 热路径调用；只在首次/变化时扩容）。
     fn register_track(&mut self, track: u16, channel: u8) {
         let t = track as usize;
@@ -359,6 +403,7 @@ impl CpuSynth {
         self.track_mix.clear();
         self.fx.clear();
         self.fx_tail.clear();
+        self.voice_lifetime.reset();
     }
 
     /// 为当前 voices 分配紧凑 slot，返回活跃轨道数。
@@ -530,8 +575,12 @@ impl CpuSynth {
         // 块内结束的 voice 本块仍写出了音频（release 尾音/整颗短音符），
         // 必须先标记通道再移除，否则混音台的空闲通道跳班会丢掉这块。
         let mut died = [0u64; 4];
+        let voice_end = sample_start + frames as u64;
+        let sample_rate = self.sample_rate;
+        let lifetime = &mut self.voice_lifetime;
         self.voices.retain(|v| {
             if v.finished() {
+                lifetime.record(v.lifetime_frames(voice_end), sample_rate, v.killed);
                 let c = v.channel as usize;
                 if c < MAX_CHANNELS {
                     died[c / 64] |= 1u64 << (c % 64);

@@ -32,7 +32,9 @@ use super::*;
 use crate::export::{ExportError, ExportJob, ExportProgress, WavBitDepth};
 use yinhe_core::YinModel;
 use yinhe_synth::CpuSynth;
-use yinhe_synth::cpu_synth::{PROF_BLOCK_END_NS, PROF_NOTE_ON_NS, PROF_PAR_NS, PROF_RENDER_NS};
+use yinhe_synth::cpu_synth::{
+    PROF_BLOCK_END_NS, PROF_NOTE_ON_NS, PROF_PAR_NS, PROF_RENDER_NS, VoiceLifetimeStats,
+};
 use yinhe_types::KEY_COUNT;
 
 const SR: u32 = 48_000;
@@ -235,6 +237,7 @@ struct Stats {
     note_on_pct: f64,
     par_pct: f64,
     block_end_pct: f64,
+    lifetime: Option<VoiceLifetimeStats>,
 }
 
 fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -348,6 +351,7 @@ fn run_round(
     let base_render = PROF_RENDER_NS.load(Ordering::Relaxed);
     let base_par = PROF_PAR_NS.load(Ordering::Relaxed);
     let base_end = PROF_BLOCK_END_NS.load(Ordering::Relaxed);
+    engine.synth.cpu_synth.reset_voice_lifetime_stats();
     let start = Instant::now();
     for _ in 0..blocks {
         let voices = engine.voice_count();
@@ -380,6 +384,11 @@ fn run_round(
     let d_render = PROF_RENDER_NS.load(Ordering::Relaxed) - base_render;
     let d_par = PROF_PAR_NS.load(Ordering::Relaxed) - base_par;
     let d_end = PROF_BLOCK_END_NS.load(Ordering::Relaxed) - base_end;
+    let lifetime = if std::env::var("YINHE_BENCH_LIFETIME").is_ok() {
+        Some(engine.synth.cpu_synth.voice_lifetime_stats().clone())
+    } else {
+        None
+    };
     if let Some(job) = job {
         job.finalize()?;
         let (ck, pk) = wav_stats(wav_path);
@@ -403,6 +412,7 @@ fn run_round(
         note_on_pct: 100.0 * d_on as f64 / total_ns.max(1.0),
         par_pct: 100.0 * d_par as f64 / d_render.max(1) as f64,
         block_end_pct: 100.0 * d_end as f64 / total_ns.max(1.0),
+        lifetime,
     })
 }
 
@@ -453,6 +463,40 @@ fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
         s.note_on_pct,
         s.par_pct,
         s.block_end_pct,
+    );
+    if let Some(lifetime) = &s.lifetime {
+        print_lifetime(lifetime);
+    }
+}
+
+fn print_lifetime(s: &VoiceLifetimeStats) {
+    const LABELS: [&str; 12] = [
+        "<1", "1-2", "2-5", "5-10", "10-20", "20-50", "50-100", "100-200", "200-500", "500-1k",
+        "1k-2k", ">=2k",
+    ];
+    eprintln!(
+        "  voice lifetime ms (n={} killed={:.1}%):",
+        s.total,
+        100.0 * s.killed_total as f64 / s.total.max(1) as f64,
+    );
+    for (i, label) in LABELS.iter().enumerate() {
+        let n = s.buckets[i];
+        if n == 0 {
+            continue;
+        }
+        eprintln!(
+            "    {label:>7}: {n:>8} ({:>5.1}%) killed={:>5.1}%",
+            n as f64 * 100.0 / s.total.max(1) as f64,
+            s.killed[i] as f64 * 100.0 / n.max(1) as f64,
+        );
+    }
+    let cum = |k: usize| s.buckets[..=k].iter().sum::<u64>() as f64 * 100.0 / s.total.max(1) as f64;
+    eprintln!(
+        "    累计 <10ms {:.1}%  <20ms {:.1}%  <50ms {:.1}%  <100ms {:.1}%",
+        cum(3),
+        cum(4),
+        cum(5),
+        cum(6),
     );
 }
 
