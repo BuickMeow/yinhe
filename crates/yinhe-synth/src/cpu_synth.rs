@@ -20,7 +20,7 @@ use rayon::prelude::*;
 use yinhe_mixer::ChannelBuffers;
 
 use crate::channel_state::{
-    ChannelState, ChaseSkip, MAX_CHANNELS, dense_channel, is_env_effect_cc,
+    ChannelState, ChaseSkip, MAX_CHANNELS, dense_channel, is_env_effect_cc, is_vibrato_effect_cc,
 };
 use crate::cpu_synth::voice::{CpuVoice, ENV_RELEASE};
 use crate::effects::TrackFx;

@@ -46,6 +46,12 @@ pub(crate) struct ChannelState {
     pub(crate) filter_cutoff_cc: u8,
     /// CC71 共振（0..127，64 = 不改变音色库自身 Q）。
     pub(crate) filter_resonance_cc: u8,
+    /// CC76 颤音速率（0..127，64 = 音色库原值）。
+    pub(crate) vib_rate: u8,
+    /// CC77 颤音深度（0..127，64 = 音色库原值）。
+    pub(crate) vib_depth: u8,
+    /// CC78 颤音延迟（0..127，64 = 音色库原值）。
+    pub(crate) vib_delay: u8,
     /// 滤波器 CC 已变化、活跃 voice 尚未重算系数（块内首个段边界消费）。
     pub(crate) filter_dirty: bool,
     /// 工程级内置音源参数（默认 = 不改变音色库）。
@@ -57,6 +63,8 @@ pub(crate) struct ChannelState {
     sample_rate: u32,
     /// CC73 attack 时长倍率（u8，None = 用 region 原始值）
     pub(crate) env_attack: Option<u8>,
+    /// CC75 decay 时长倍率（u8，None = 用 region 原始值）
+    pub(crate) env_decay: Option<u8>,
     /// CC72 release 时长倍率（u8，None = 用 region 原始值）
     pub(crate) env_release: Option<u8>,
     /// 全部 128 个 CC 的当前值。SFZ 门控（`xfin_*` / `on_loccN`）与
@@ -90,12 +98,16 @@ impl ChannelState {
             bank_lsb: 0,
             filter_cutoff_cc: 64,
             filter_resonance_cc: 64,
+            vib_rate: 64,
+            vib_depth: 64,
+            vib_delay: 64,
             filter_dirty: false,
             synth: yinhe_types::SynthParams::default(),
             rpn_msb: -1,
             rpn_lsb: -1,
             sample_rate,
             env_attack: None,
+            env_decay: None,
             env_release: None,
             cc: [0; 128],
             cc_set: 0,
@@ -130,6 +142,8 @@ impl ChannelState {
             7 => 100,
             10 => 64,
             11 => 127,
+            // GM2 的包络/颤音控制器默认 64（中性）。
+            72..=78 => 64,
             91 => 40,
             _ => 0,
         }
@@ -205,6 +219,7 @@ impl ChannelState {
                     }
                     0x48 => self.env_release = Some(vi),
                     0x49 => self.env_attack = Some(vi),
+                    0x4B => self.env_decay = Some(vi),
                     // CC71 共振 / CC74 亮度：GM2/BASSMIDI 语义，64 = 中性。
                     // 实际作用在 note_on / 段边界的 per-voice 滤波器上
                     // （见 `voice_params::filter_coeffs`），不是通道总线滤波。
@@ -228,6 +243,11 @@ impl ChannelState {
                         self.damper = damper;
                         action.damper_released = released;
                     }
+                    // GM2 颤音三件套：只改通道态，具体作用在 SF2 运行期
+                    // 由 `apply_sf2_modulation` 叠加到 VibLFO。
+                    0x4C => self.vib_rate = vi,
+                    0x4D => self.vib_depth = vi,
+                    0x4E => self.vib_delay = vi,
                     // CC121 Reset All Controllers。
                     // 标准语义：控制器回默认值，但**不改变** program/bank。
                     // GM2 默认 CC71/74 = 64（中性），由 `ChannelState::new` 保证；
@@ -264,8 +284,17 @@ impl ChannelState {
             ControlEvent::FineTune(value) => self.fine_tune = value,
             ControlEvent::CoarseTune(value) => self.coarse_tune = value,
             ControlEvent::Rpn { parameter, value } => self.apply_rpn(parameter, value),
-            // NRPN：协议已是一等 u16 事件，当前无标准语义（留待扩展参数）。
-            ControlEvent::Nrpn { .. } => {}
+            // NRPN：GM2 的常用参数是 CC 的别名（0108/0109/010A 颤音、
+            // 0120/0121 滤波、0163/0164/0166 包络）。复用 Raw 分支，
+            // 同时保持 `cc` 数组与 `cc_set` 一致。
+            ControlEvent::Nrpn { parameter, value } => {
+                if let Some(cc) = nrpn_alias_cc(parameter) {
+                    return self.process_control(ControlEvent::Raw(
+                        cc,
+                        (value.clamp(0.0, 1.0) * 127.0).round(),
+                    ));
+                }
+            }
             ControlEvent::ProgramChange(value) => self.program = value,
             ControlEvent::PercussionMode(set) => self.bank = if set { 128 } else { 0 },
         }
@@ -283,6 +312,9 @@ impl ChannelState {
             0x20 => self.bank_lsb = value,
             0x47 => self.filter_resonance_cc = value,
             0x4A => self.filter_cutoff_cc = value,
+            0x4C => self.vib_rate = value,
+            0x4D => self.vib_depth = value,
+            0x4E => self.vib_delay = value,
             _ => {}
         }
     }
@@ -386,10 +418,49 @@ pub(crate) fn env_curve_frames(
     secs * sample_rate as f32
 }
 
-/// CC72/73（包络时长）与 CC121（重置包络）需要重算活跃 voice 的包络时长。
+/// GM2 NRPN → 现有 CC 语义的别名。
+///
+/// 0108/0109/010A 颤音、0120/0121 滤波、0163/0164/0166 包络。
+/// 参数号是 NRPN 的 14-bit 编号（MSB<<8 | LSB），值与 CC 同为 0..127。
+fn nrpn_alias_cc(parameter: u16) -> Option<u8> {
+    match parameter {
+        0x0108 => Some(0x4C), // Vibrato Rate → CC76
+        0x0109 => Some(0x4D), // Vibrato Depth → CC77
+        0x010A => Some(0x4E), // Vibrato Delay → CC78
+        0x0120 => Some(0x4A), // Filter Cutoff → CC74
+        0x0121 => Some(0x47), // Filter Resonance → CC71
+        0x0163 => Some(0x49), // EG Attack → CC73
+        0x0164 => Some(0x4B), // EG Decay → CC75
+        0x0166 => Some(0x48), // EG Release → CC72
+        _ => None,
+    }
+}
+
+/// CC72/73/75（包络时长）、GM2 NRPN 包络别名与 CC121（重置包络）
+/// 需要重算活跃 voice 的包络时长。
 pub(crate) fn is_env_effect_cc(event: &ControlEvent) -> bool {
-    matches!(event, ControlEvent::Raw(0x48 | 0x49, _))
+    matches!(event, ControlEvent::Raw(0x48 | 0x49 | 0x4B, _))
+        || matches!(
+            event,
+            ControlEvent::Nrpn {
+                parameter: 0x0163 | 0x0164 | 0x0166,
+                ..
+            }
+        )
         || matches!(event, &ControlEvent::Raw(0x79, v) if v < 0.5)
+}
+
+/// CC76/77/78 与 GM2 NRPN 0108/0109/010A 需要更新 SF2 活跃 voice 的
+/// VibLFO 参数（频率/深度/delay）。
+pub(crate) fn is_vibrato_effect_cc(event: &ControlEvent) -> bool {
+    matches!(event, ControlEvent::Raw(0x4C..=0x4E, _))
+        || matches!(
+            event,
+            ControlEvent::Nrpn {
+                parameter: 0x0108..=0x010A,
+                ..
+            }
+        )
 }
 
 #[cfg(test)]
@@ -580,6 +651,89 @@ mod tests {
         assert!(a.damper_released && a.filter_changed);
         assert_eq!(ch.filter_cutoff_cc, 64);
         assert_eq!((ch.bank, ch.bank_lsb, ch.program), (8, 3, 42));
+    }
+
+    /// GM2 声音控制器：CC75-78 与 NRPN 0108/0109/010A/0120/0121/0163/0164/0166。
+    #[test]
+    fn gm2_sound_controllers_and_nrpn_aliases() {
+        let mut ch = ChannelState::new(44_100);
+
+        ch.process_control(ControlEvent::Raw(75, 32.0));
+        assert_eq!(ch.env_decay, Some(32));
+        ch.process_control(ControlEvent::Raw(76, 100.0));
+        assert_eq!(ch.vib_rate, 100);
+        ch.process_control(ControlEvent::Raw(77, 20.0));
+        assert_eq!(ch.vib_depth, 20);
+        ch.process_control(ControlEvent::Raw(78, 90.0));
+        assert_eq!(ch.vib_delay, 90);
+
+        // CC75 是包络时长类事件（活跃 voice 需要重算 decay）。
+        assert!(is_env_effect_cc(&ControlEvent::Raw(75, 0.0)));
+        assert!(is_env_effect_cc(&ControlEvent::Nrpn {
+            parameter: 0x0164,
+            value: 0.0,
+        }));
+        assert!(is_vibrato_effect_cc(&ControlEvent::Raw(76, 0.0)));
+        assert!(is_vibrato_effect_cc(&ControlEvent::Nrpn {
+            parameter: 0x0108,
+            value: 0.0,
+        }));
+
+        // NRPN 0120 → CC74：0.25 × 127 ≈ 32；置脏供段边界重算。
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x0120,
+            value: 0.25,
+        });
+        assert_eq!(ch.filter_cutoff_cc, 32);
+        assert!(ch.filter_dirty);
+        ch.filter_dirty = false;
+        // NRPN 0121 → CC71。
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x0121,
+            value: 1.0,
+        });
+        assert_eq!(ch.filter_resonance_cc, 127);
+        assert!(ch.filter_dirty);
+
+        // NRPN 0163/0164/0166 → CC73/75/72。
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x0163,
+            value: 1.0,
+        });
+        assert_eq!(ch.env_attack, Some(127));
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x0164,
+            value: 0.5,
+        });
+        assert_eq!(ch.env_decay, Some(64));
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x0166,
+            value: 0.0,
+        });
+        assert_eq!(ch.env_release, Some(0));
+
+        // NRPN 0108/0109/010A → CC76/77/78。
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x0108,
+            value: 0.5,
+        });
+        assert_eq!(ch.vib_rate, 64);
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x0109,
+            value: 1.0,
+        });
+        assert_eq!(ch.vib_depth, 127);
+        ch.process_control(ControlEvent::Nrpn {
+            parameter: 0x010A,
+            value: 0.0,
+        });
+        assert_eq!(ch.vib_delay, 0);
+
+        // GM2 默认：包络/颤音 CC 未显式设置时是 64（中性），不是 0。
+        let default = ChannelState::new(44_100);
+        for cc in [72u8, 73, 75, 76, 77, 78] {
+            assert_eq!(default.sf2_cc(cc), 64, "CC{cc} 默认值");
+        }
     }
 
     /// 乐器库 `<control> set_ccN=v` 必须同步语义字段（否则门控与滤波器对不上）。

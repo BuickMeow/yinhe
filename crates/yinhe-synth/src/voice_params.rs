@@ -49,6 +49,14 @@ pub(crate) fn env_frames_for(
     (attack_frames, release_frames)
 }
 
+/// CC75 修正后的 decay 帧数（region 原始值 + 通道当前 CC）。
+pub(crate) fn env_decay_frames(ch: &ChannelState, orig_decay_frames: f32, sample_rate: u32) -> f32 {
+    match ch.env_decay {
+        Some(cc) => env_curve_frames(cc, orig_decay_frames, sample_rate, false),
+        None => orig_decay_frames,
+    }
+}
+
 /// CC74 亮度 → cutoff 的相对偏移（音分）。
 ///
 /// 实测 BASSMIDI：`(cc - 64) * 75`（±4800 cents），不是 SF2 2.04 默认
@@ -183,8 +191,9 @@ pub(crate) struct VoiceParams {
     pub(crate) hold_frames: f32,
     pub(crate) decay_frames: f32,
     pub(crate) release_frames: f32,
-    /// region 原始 attack/release 帧数（CC72/73 重算的基准）。
+    /// region 原始 attack/decay/release 帧数（CC72/73/75 重算的基准）。
     pub(crate) orig_attack_frames: f32,
+    pub(crate) orig_decay_frames: f32,
     pub(crate) orig_release_frames: f32,
     pub(crate) sustain_level: f32,
     pub(crate) env_start: f32,
@@ -203,9 +212,11 @@ impl VoiceParams {
         let attack_scale = synth.attack_scale.clamp(0.1, 10.0);
         let release_scale = synth.release_scale.clamp(0.1, 10.0);
         let orig_attack_frames = info.ampeg_attack * sr * attack_scale;
+        let orig_decay_frames = info.ampeg_decay * sr;
         let orig_release_frames = info.ampeg_release * sr * release_scale;
         let (attack_frames, release_frames) =
             env_frames_for(ch, orig_attack_frames, orig_release_frames, sample_rate);
+        let decay_frames = env_decay_frames(ch, orig_decay_frames, sample_rate);
         let filter_type = crate::sf_parser::filter_type_code(info.filter_type);
         let (biquad, cutoff) =
             filter_coeffs(info.cutoff, info.resonance, filter_type, ch, sample_rate);
@@ -229,9 +240,10 @@ impl VoiceParams {
             delay_frames: info.ampeg_delay * sr,
             attack_frames,
             hold_frames: info.ampeg_hold * sr,
-            decay_frames: info.ampeg_decay * sr,
+            decay_frames,
             release_frames,
             orig_attack_frames,
+            orig_decay_frames,
             orig_release_frames,
             sustain_level: info.ampeg_sustain,
             env_start: info.ampeg_start,
@@ -363,6 +375,23 @@ mod tests {
         assert!((speed_ratio - 2.0).abs() < 1e-4);
         assert!((p.attack_frames / neutral.attack_frames - 2.0).abs() < 1e-4);
         assert!((p.orig_attack_frames / neutral.orig_attack_frames - 2.0).abs() < 1e-4);
+    }
+
+    /// CC75 与 CC72/73 同一套曲线：64 中性，32 时 decay 缩短到 1/32。
+    #[test]
+    fn cc75_scales_decay() {
+        let info = KeyInfo::default();
+        let mut ch = ChannelState::new(48_000);
+
+        ch.env_decay = Some(64);
+        let neutral = VoiceParams::from_key_info(&info, &ch, 48_000);
+        assert!((neutral.decay_frames - neutral.orig_decay_frames).abs() < 1e-6);
+
+        ch.env_decay = Some(32);
+        let half = VoiceParams::from_key_info(&info, &ch, 48_000);
+        let expected = neutral.orig_decay_frames * 0.5f32.powi(5);
+        assert!((half.decay_frames - expected).abs() < 1e-4);
+        assert!(half.decay_frames < neutral.decay_frames);
     }
 
     /// CC71 只改 Q：cutoff 不变，系数变化。

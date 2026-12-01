@@ -684,13 +684,27 @@ impl CpuSynth {
             }
             _ => {}
         }
-        // CC72/73/121：重算活跃 voice 的包络时长
+        // CC72/73/75/121：重算活跃 voice 的包络时长
         if is_env_effect_cc(&event) {
             let ch = self.channels[ch_idx];
             let sr = self.sample_rate;
             for v in self.voices.iter_mut() {
                 if v.channel == channel && !v.finished() {
                     v.apply_env_update(&ch, sr);
+                }
+            }
+        }
+        // CC76/77/78（及 GM2 NRPN 0108/0109/010A）：更新 SF2 VibLFO。
+        // 这些是通道级参数，不依赖 region 是否声明 CC 来源，因此扫全部
+        // SF2 voice；SFZ voice 没有 SF2 VibLFO，直接跳过。
+        if is_vibrato_effect_cc(&event) {
+            let ch = self.channels[ch_idx];
+            let sr = self.sample_rate;
+            let mult = ch.pitch_multiplier();
+            for v in self.voices.iter_mut() {
+                if v.channel == channel && !v.finished() && v.has_sf2_runtime() {
+                    v.apply_sf2_modulation(&ch, sr);
+                    v.set_speed(mult, frame, block_start_abs);
                 }
             }
         }

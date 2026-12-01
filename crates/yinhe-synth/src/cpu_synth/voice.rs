@@ -132,6 +132,7 @@ pub(super) struct CpuVoice {
     pub(super) decay_frames: f32,
     pub(super) release_frames: f32,
     orig_attack_frames: f32,
+    orig_decay_frames: f32,
     orig_release_frames: f32,
 
     // 声像（音色库基础声像；通道音量/声像在 yinhe-dsp）
@@ -209,6 +210,24 @@ fn lfo_at(t: f32, delay: f32, freq: f32) -> f32 {
     } else {
         (std::f32::consts::TAU * freq * (t - delay)).sin()
     }
+}
+
+/// GM2 CC76 颤音速率：64 = 原值，0 = 半速，127 ≈ 2 倍。
+#[inline]
+fn vib_rate_factor(cc: u8) -> f32 {
+    2.0f32.powf((f32::from(cc) - 64.0) / 64.0)
+}
+
+/// GM2 CC77 颤音深度：64 = 原值，0 = 关闭，127 ≈ 2 倍。
+#[inline]
+fn vib_depth_factor(cc: u8) -> f32 {
+    (f32::from(cc) / 64.0).clamp(0.0, 2.0)
+}
+
+/// GM2 CC78 颤音延迟：64 = 原值，0 = 不延迟，127 ≈ +1 秒。
+#[inline]
+fn vib_delay_offset(cc: u8) -> f32 {
+    ((f32::from(cc) - 64.0) / 64.0).clamp(0.0, 1.0)
 }
 
 mod render;
@@ -331,6 +350,7 @@ impl CpuVoice {
             decay_frames: p.decay_frames,
             release_frames: p.release_frames,
             orig_attack_frames: p.orig_attack_frames,
+            orig_decay_frames: p.orig_decay_frames,
             orig_release_frames: p.orig_release_frames,
             pan_l: p.pan_l,
             pan_r: p.pan_r,
@@ -479,8 +499,10 @@ impl CpuVoice {
         let sr = sample_rate as f32;
         self.delay_frames = sf2.base_env_sec[0] * sr * sec_scale(all.get(GEN_DELAY_VOLENV));
         let orig_attack = sf2.base_env_sec[1] * sr * sec_scale(all.get(GEN_ATTACK_VOLENV));
+        let orig_decay = sf2.base_env_sec[3] * sr * sec_scale(all.get(GEN_DECAY_VOLENV));
         let orig_release = sf2.base_env_sec[4] * sr * sec_scale(all.get(GEN_RELEASE_VOLENV));
         self.orig_attack_frames = orig_attack;
+        self.orig_decay_frames = orig_decay;
         self.orig_release_frames = orig_release;
         self.attack_frames = match ch.env_attack {
             Some(cc) => env_curve_frames(cc, orig_attack, sample_rate, false),
@@ -491,7 +513,10 @@ impl CpuVoice {
             None => orig_release,
         };
         self.hold_frames = sf2.base_env_sec[2] * sr * sec_scale(all.get(GEN_HOLD_VOLENV));
-        self.decay_frames = sf2.base_env_sec[3] * sr * sec_scale(all.get(GEN_DECAY_VOLENV));
+        self.decay_frames = match ch.env_decay {
+            Some(cc) => env_curve_frames(cc, orig_decay, sample_rate, false),
+            None => orig_decay,
+        };
         self.sustain_level =
             (sf2.base_sustain * centibels_to_amp(all.get(GEN_SUSTAIN_VOLENV))).clamp(0.0, 1.0);
 
@@ -500,10 +525,10 @@ impl CpuVoice {
         let (vib_delay, vib_freq) = runtime.vib_lfo_values(&all);
         sf2.mod_lfo_delay = mod_delay;
         sf2.mod_lfo_freq = mod_freq;
-        sf2.vib_lfo_delay = vib_delay;
-        sf2.vib_lfo_freq = vib_freq;
+        sf2.vib_lfo_delay = vib_delay + vib_delay_offset(ch.vib_delay);
+        sf2.vib_lfo_freq = vib_freq * vib_rate_factor(ch.vib_rate);
         sf2.mod_lfo_to_pitch = runtime.mod_lfo_to_pitch(&all);
-        sf2.vib_lfo_to_pitch = runtime.vib_lfo_to_pitch(&all);
+        sf2.vib_lfo_to_pitch = runtime.vib_lfo_to_pitch(&all) * vib_depth_factor(ch.vib_depth);
         sf2.mod_env_to_pitch = runtime.mod_env_to_pitch(&all);
         sf2.mod_lfo_to_filter = runtime.mod_lfo_to_filter(&all);
         sf2.mod_env_to_filter = runtime.mod_env_to_filter(&all);
@@ -517,7 +542,17 @@ impl CpuVoice {
             || (sf2.resonance - old_resonance).abs() > 1e-6
             || (sf2.filter_cc_cents - old_cc_cents).abs() > 1e-6
             || (sf2.filter_cc_db - old_cc_db).abs() > 1e-6;
-        if filter_changed {
+
+        // CC77=0 或 CC1 回零可能让所有 LFO 目标归零；此时必须把网格状态
+        // 复位，否则 `render_block` 走非 LFO 快路径后会保留旧的音高倍率。
+        let had_filter_lfo = self.lfo_filter_cents != 0.0;
+        let lfo_off = !self.sf2_has_lfo_effect();
+        if lfo_off {
+            self.lfo_pitch_mult = 1.0;
+            self.lfo_gain = 1.0;
+            self.lfo_filter_cents = 0.0;
+        }
+        if filter_changed || (lfo_off && had_filter_lfo) {
             self.update_sf2_filter(sample_rate);
         }
     }
@@ -670,6 +705,12 @@ impl CpuVoice {
     #[inline]
     pub(super) fn has_lfo(&self) -> bool {
         self.amp_lfo.is_some() || self.sf2_has_lfo_effect()
+    }
+
+    /// 是否挂有 SF2 运行期状态（CC76/77/78 更新 VibLFO 时预筛）。
+    #[inline]
+    pub(super) fn has_sf2_runtime(&self) -> bool {
+        self.sf2.is_some()
     }
 
     /// SF2 只有 LFO/ModEnv 真正接到音高/滤波/音量时才需要网格路径。
@@ -875,12 +916,17 @@ impl CpuVoice {
         }
     }
 
-    /// CC72/73：重算 attack/release 时长并从当前 amp 重走当前阶段（WGSL env_cmds 语义）。
+    /// CC72/73/75：重算 attack/decay/release 时长并从当前 amp 重走当前阶段
+    /// （WGSL env_cmds 语义）。
     pub(super) fn apply_env_update(&mut self, ch: &ChannelState, sample_rate: u32) {
         // 与 WGSL/GPU 一致：None 时保持 region 原始值，不重算
         self.attack_frames = match ch.env_attack {
             Some(cc) => env_curve_frames(cc, self.orig_attack_frames, sample_rate, false),
             None => self.orig_attack_frames,
+        };
+        self.decay_frames = match ch.env_decay {
+            Some(cc) => env_curve_frames(cc, self.orig_decay_frames, sample_rate, false),
+            None => self.orig_decay_frames,
         };
         self.release_frames = match ch.env_release {
             Some(cc) => env_curve_frames(cc, self.orig_release_frames, sample_rate, true),
