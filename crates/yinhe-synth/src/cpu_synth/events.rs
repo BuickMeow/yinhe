@@ -245,25 +245,27 @@ impl CpuSynth {
     ///
     /// 引擎事件表不生成 NoteOff（由 `end_sample` 取代），所以释放层只能在这里
     /// 按到期声音补齐。`release_spawned` 保证一个音符只触发一次。
+    ///
+    /// 同一次 NoteOn 的各层在 `voices` 里连续创建、组号单调递增，因此到期组
+    /// 也按组号有序；用 `last_group` 去重即可。旧实现为每个到期组再全表扫一遍
+    /// 标记 `release_spawned`（O(due × V)），在 1 tick 音符密集的文件上是主成本。
     pub(super) fn spawn_due_release_layers(&mut self, block_start: u64, frames: usize) {
         let block_end = block_start + frames as u64;
-        // 先收集（避免迭代 voices 时 push 触发 Vec 重分配/借用冲突）。
-        // 同一组只取第一条：同一次 NoteOn 的多层共享 end_sample，重复触发会
-        // 叠出多份释放声。
         let mut due: Vec<(u8, u16, u8, u8, u32, u32)> = Vec::new();
-        let mut seen: Vec<u32> = Vec::new();
-        for v in &self.voices {
+        let mut last_group: Option<u32> = None;
+        for v in &mut self.voices {
             if v.is_release_trigger
                 || v.release_spawned
                 || v.finished()
                 || v.killed
                 || v.end_sample < block_start
                 || v.end_sample >= block_end
-                || seen.contains(&v.group)
+                || last_group == Some(v.group)
             {
                 continue;
             }
-            seen.push(v.group);
+            last_group = Some(v.group);
+            v.release_spawned = true;
             due.push((
                 v.channel,
                 v.track,
@@ -273,12 +275,7 @@ impl CpuSynth {
                 v.group,
             ));
         }
-        for (channel, track, key, vel, frame, group) in due {
-            for v in self.voices.iter_mut() {
-                if v.group == group {
-                    v.release_spawned = true;
-                }
-            }
+        for (channel, track, key, vel, frame, _group) in due {
             self.spawn_release_layers(channel, track, key, vel, frame, block_start);
         }
     }
