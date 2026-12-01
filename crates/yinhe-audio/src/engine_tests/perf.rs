@@ -76,7 +76,7 @@ fn note_count(model: &YinModel) -> usize {
 }
 
 /// 峰值拍前一拍作为固定起点（与 `prof_blackmidi_cost_breakdown` 同口径）。
-fn peak_start_sample(model: &Arc<YinModel>, sr: u32) -> u64 {
+pub(super) fn peak_start_sample(model: &Arc<YinModel>, sr: u32) -> u64 {
     let ppq = model.meta.ppq.max(1);
     let mut per_beat: HashMap<u32, usize> = HashMap::new();
     for key in 0..KEY_COUNT {

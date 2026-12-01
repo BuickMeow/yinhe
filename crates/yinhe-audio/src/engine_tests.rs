@@ -573,3 +573,5 @@ mod perf;
 mod profile;
 #[path = "engine_tests/render.rs"]
 mod render;
+#[path = "engine_tests/template.rs"]
+mod template;
