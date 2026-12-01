@@ -109,6 +109,10 @@ fn dup_events(count: usize) -> Vec<SynthEvent> {
     (0..count).map(|_| note_on(0, 60, 100, SR as u64)).collect()
 }
 
+fn dup_low_events(count: usize) -> Vec<SynthEvent> {
+    (0..count).map(|_| note_on(0, 60, 6, SR as u64)).collect()
+}
+
 struct Stats {
     peak_voices: usize,
     blocks: usize,
@@ -237,4 +241,5 @@ fn bench_voice_kernel() {
     run_scenario("short", short_events(secs), secs, rounds);
     run_scenario("funnel", funnel_events(500), secs, rounds);
     run_scenario("dup", dup_events(10_000), secs, rounds);
+    run_scenario("dup_low", dup_low_events(10_000), secs, rounds);
 }
