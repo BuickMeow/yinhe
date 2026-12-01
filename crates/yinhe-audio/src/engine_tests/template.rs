@@ -268,16 +268,22 @@ fn bench_note_template_census() {
         probe.sample_to_tick(start_sample + (secs * SR as f64) as u64)
     };
 
+    let (tick_lo, tick_hi) = if whole {
+        (0, u32::MAX)
+    } else {
+        (start_tick, end_tick)
+    };
+
     eprintln!(
-        "\n=== {}\n  parse={parsed_ms:.0}ms sf={sf_ms:.0}ms notes={total} 窗口=[{start_tick},{end_tick}) 起点={:.2}s",
+        "\n=== {}\n  parse={parsed_ms:.0}ms sf={sf_ms:.0}ms notes={total} 窗口=[{tick_lo},{tick_hi}) 起点={:.2}s",
         midi.rsplit('/').next().unwrap_or(&midi),
         start_sample as f64 / SR as f64,
     );
 
-    let global = run_census(&model, &entries, &probe, start_tick, end_tick, false);
+    let global = run_census(&model, &entries, &probe, tick_lo, tick_hi, false);
     print_census("全局模板", &global);
     if !whole {
-        let per_ch = run_census(&model, &entries, &probe, start_tick, end_tick, true);
+        let per_ch = run_census(&model, &entries, &probe, tick_lo, tick_hi, true);
         print_census("按通道状态", &per_ch);
     }
 
