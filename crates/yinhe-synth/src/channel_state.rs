@@ -311,7 +311,10 @@ impl ChannelState {
         match cc {
             0x20 => self.bank_lsb = value,
             0x47 => self.filter_resonance_cc = value,
+            0x48 => self.env_release = Some(value),
+            0x49 => self.env_attack = Some(value),
             0x4A => self.filter_cutoff_cc = value,
+            0x4B => self.env_decay = Some(value),
             0x4C => self.vib_rate = value,
             0x4D => self.vib_depth = value,
             0x4E => self.vib_delay = value,
