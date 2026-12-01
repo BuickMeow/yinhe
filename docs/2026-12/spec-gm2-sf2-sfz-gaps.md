@@ -108,6 +108,9 @@
 
 补充：
 
+- **GM2 音色集约定**：GM2 用 `CC0=121` + `CC32=variation bank` 访问 256 个音色。
+  当前没有“GM2 模式”状态，但显式发 CC0/32 会按 14-bit bank 查库；库没有
+  bank 121 时会回退到 bank 0 的同 program（`select_key_infos_multi` 的兜底）。
 - **14-bit CC**：除 Bank Select、RPN、NRPN 外，其他 CC 的 LSB（33–37、39/40、
   42–45、48–51）没有与 MSB 合并。`CC1=64 + CC33=127` 不会得到 14-bit 精度。
 - **CC121 的复位范围**：`yinhe-synth` 会复位自己的 `ChannelState`，但
@@ -270,8 +273,9 @@ CC75–78、CC7/10/11 路由**。GM2 效果参数和 KBC/Controller Destination
 
 ### 2.2 SF2 默认 modulator
 
-SF2.04 8.4 定义了 10 条默认 modulator。当前音源层实现了 6 条，另外 3 条
-由混音台近似替代，1 条有意关闭：
+SF2.04 8.4 定义了 10 条默认 modulator。当前端到端生效 6 条（其中 #10 由
+`ChannelState` 统一施加，不在 `default_modulators()` 表里），3 条由混音台
+近似替代，1 条有意关闭：
 
 | # | 默认 modulator | 当前 | 说明 |
 |---:|---|---|---|
@@ -286,8 +290,9 @@ SF2.04 8.4 定义了 10 条默认 modulator。当前音源层实现了 6 条，�
 | 9 | CC93 → chorusEffectsSend，amount 200 | 已实现 | 每轨 chorus |
 | 10 | PitchWheel → initial pitch，amount 12700，受 PitchWheelSensitivity 控制 | 已实现 | 由 `ChannelState::pitch_multiplier` 统一施加，不在 modulator 表里 |
 
-因此，严格按“SF2 音源层 modulator 表”统计，缺口是 #2、#5、#6、#7；
-按“最终听感”统计，#5/#6/#7 有混音台近似，#2 是有意关闭。
+因此，只数 `default_modulators()` 表，表内缺 #2、#5、#6、#7；#10 虽不在
+表里，但由 `ChannelState` 实现了。按“最终听感”统计，#5/#6/#7 有混音台
+近似，#2 是有意关闭。
 
 ### 2.3 Modulator 系统
 
@@ -350,7 +355,7 @@ SF2.04 8.4 定义了 10 条默认 modulator。当前音源层实现了 6 条，�
 | SF3 Vorbis (`sample_type 0x0010`) | 跳过该 region；`.sf3` 扩展名直接拒绝 | SF3 库不能播 |
 | ROM sample (`sample_type 0x8000`) | 跳过该 region | 老式 ROM SoundFont |
 | linked sample (`sample_type 0x0008`) | 只认 left/right，linked 当 mono | 极少数库的链接采样 |
-| `origpitch = 255` | 没有“无音高样本”特判，会得到极低播放倍率 | 个别效果样本可能几乎静音 |
+| `origpitch = 255` | 没有“无音高样本”特判；若库用 255 表示无音高，会得到极低播放倍率 | 个别效果样本可能几乎静音 |
 | `sampleModes = 2` | 规范未定义，按不循环 | 不算缺口 |
 | `pmod`/`imod` 缺失 | 按空表处理 | 已容错 |
 | preset/instrument 名称、`INAM/ISFT/ICRD/...` | 不读 | 非发声项 |
@@ -518,7 +523,8 @@ note-on 立即开始，而不是延迟 1 秒。
 #### 采样格式
 
 当前只支持 WAV（hound）：16/24/32-bit 整数、1/2 声道（>2 取前两声道）。
-不支持 FLAC、OGG、AIFF、MP3、8-bit WAV、32-bit float WAV。
+不支持 FLAC、OGG、AIFF、MP3、8-bit WAV；32-bit float WAV 会按整数读取，
+不能当浮点样本使用。
 
 ### 3.5 已实现 opcode 的语义差距
 
