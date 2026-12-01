@@ -27,9 +27,9 @@
    modulator 接上了（`sf2_raw.rs::default_modulators`）。但 SFZ 路径没有 CC1
    颤音；GM2 的“Controller Destination”也没有实现，所以不能把 CC1 当成
    通用、可分配的 GM2 调制轮。
-3. **CC7/10/11 不是音源层实现的**：它们由混音台通道处理段
-   （`yinhe-audio/src/channel_dsp.rs`）消费。副作用是这些 CC 不会进入音源层，
-   SF2 文件里显式写出的 `CC7/10/11 → 某 generator` modulator 读不到实时值。
+3. **CC7/10/11 是两层共用的**：混音台通道处理段
+   （`yinhe-audio/src/channel_dsp.rs`）负责实际音量/声像/表情；2026-12-01
+   起这些 CC 也进入音源层，供 SF2 文件显式 modulator 和 SFZ 门控读取实时值。
 4. **SFZ 已经不是“xsynth 只认 39 个 opcode”的状态**：现在是自有解析器
    （`crates/yinhe-synth/src/sfz/`）。本机 6254 个 `.sfz` 文件（展开 include
    后 6400 个）实际只出现 67 个不同 opcode，真正落到“未识别”分支的只有
@@ -53,10 +53,10 @@
 | 4 | Foot Controller MSB | 只存档 | 未实现 |
 | 5 | Portamento Time MSB | 只存档；无滑音 | 未实现 |
 | 6 | Data Entry MSB | RPN/NRPN 数据入口；RPN 0/1/2 生效 | 部分 |
-| 7 | Channel Volume MSB | 混音台通道 `(v/127)^2` 增益；不进音源层 | 部分 |
+| 7 | Channel Volume MSB | 混音台通道 `(v/127)^2` 增益 + 音源层状态（SF2 modulator/SFZ 门控） | 已实现 |
 | 8 | Balance MSB | 只有 Pan，没有 Balance | 未实现 |
-| 10 | Pan MSB | 混音台等功率声像；不进音源层 | 部分 |
-| 11 | Expression MSB | 混音台通道增益；不进音源层 | 部分 |
+| 10 | Pan MSB | 混音台等功率声像 + 音源层状态 | 已实现 |
+| 11 | Expression MSB | 混音台通道增益 + 音源层状态 | 已实现 |
 | 12/13 | Effect Control 1/2 | 只存档 | 未实现 |
 | 16–19 | General Purpose 1–4 | 只存档 | 未实现 |
 | 32 | Bank Select LSB | 与 MSB 组合成 14-bit bank 候选 | 已实现 |
@@ -80,10 +80,10 @@
 | 72 | Release Time | per-voice release 时长缩放 | 已实现 |
 | 73 | Attack Time | per-voice attack 时长缩放 | 已实现 |
 | 74 | Brightness / Cutoff | per-voice cutoff 偏移，64 中性 | 已实现 |
-| 75 | Decay Time | 只存档 | 未实现 |
-| 76 | Vibrato Rate | 只存档；SF2 只有 CC1 的固定 VibLFO | 未实现 |
-| 77 | Vibrato Depth | 只存档；不能改 CC1 深度 | 未实现 |
-| 78 | Vibrato Delay | 只存档 | 未实现 |
+| 75 | Decay Time | per-voice decay 时长缩放 | 已实现 |
+| 76 | Vibrato Rate | SF2 VibLFO 频率覆盖；SFZ 无 | 部分 |
+| 77 | Vibrato Depth | SF2 VibLFO 深度覆盖；SFZ 无 | 部分 |
+| 78 | Vibrato Delay | SF2 VibLFO delay 覆盖；SFZ 无 | 部分 |
 | 79 | Sound Controller 10 | 只存档 | 未实现 |
 | 80–83 | General Purpose 5–8 | 只存档 | 未实现 |
 | 84 | Portamento Control | 只存档 | 未实现 |
@@ -117,29 +117,28 @@
   `ChannelDspChain`（CC7/10/11）不会收到 CC121，因此音量/声像/表情保持在
   复位前的值。MIDI 规范里 CC121 也不复位 CC7，但会复位 CC10/CC11，所以
   这里至少 CC10/CC11 的复位是缺的。
-- **CC7/10/11 的路由**：`crates/yinhe-audio/src/synth_events.rs` 在转发给
-  `yinhe-synth` 前把 `DSP_CHANNEL_CCS`（7/10/11）过滤掉了。因此：
-  - 混音台正常；
-  - SF2/SFZ 的 `xfin_cc7`、`xfin_cc10`、`xfin_cc11` 以及文件显式
-    `CC7/10/11` modulator 只能读到默认值/旧值，不能跟随实时 CC。
-  这是当前最值得先修的“路由 bug 级”缺口之一。
+- **CC7/10/11 的路由**：2026-12-01 已修复。`crates/yinhe-audio/src/synth_events.rs`
+  现在把 7/10/11 同时转发给 `yinhe-synth`；混音台增益/声像逻辑不变，
+  音源层用它们做 SF2 modulator 来源与 SFZ `xfin/xfout` 门控。
 
 ### 1.2 GM2 NRPN
 
-GM2 的 NRPN 参数当前**全部没有语义**：MIDI 导入会保留成
-`AutomationTarget::Nrpn`，播放时转成 `ControlEvent::Nrpn`，但
-`yinhe-synth/src/channel_state.rs` 里是空分支。
+GM2 的常用 NRPN 参数已经作为 CC 别名接入：
+0108/0109/010A/0120/0121/0163/0164/0166 分别映射到 CC76/77/78/
+74/71/73/75/72。其余 NRPN 仍无音源语义：MIDI 导入会保留成
+`AutomationTarget::Nrpn`，播放时转成 `ControlEvent::Nrpn`，未命中的
+参数号在 `yinhe-synth/src/channel_state.rs` 里被忽略。
 
 | NRPN MSB/LSB | 参数 | 状态 | 备注 |
 |---|---|---|---|
-| 01 08 | Vibrato Rate | 未实现 | 可映射到 VibLFO 频率 |
-| 01 09 | Vibrato Depth | 未实现 | 可映射到 VibLFO 深度 |
-| 01 0A | Vibrato Delay | 未实现 | 可映射到 VibLFO delay |
-| 01 20 | Filter Cutoff | 未实现 | CC74 已实现，NRPN 别名没接 |
-| 01 21 | Filter Resonance | 未实现 | CC71 已实现，NRPN 别名没接 |
-| 01 63 | EG Attack Time | 未实现 | CC73 已实现，NRPN 别名没接 |
-| 01 64 | EG Decay Time | 未实现 | 没有 CC75 对应实现 |
-| 01 66 | EG Release Time | 未实现 | CC72 已实现，NRPN 别名没接 |
+| 01 08 | Vibrato Rate | 已实现 | 映射到 CC76 |
+| 01 09 | Vibrato Depth | 已实现 | 映射到 CC77 |
+| 01 0A | Vibrato Delay | 已实现 | 映射到 CC78 |
+| 01 20 | Filter Cutoff | 已实现 | 映射到 CC74 |
+| 01 21 | Filter Resonance | 已实现 | 映射到 CC71 |
+| 01 63 | EG Attack Time | 已实现 | 映射到 CC73 |
+| 01 64 | EG Decay Time | 已实现 | 映射到 CC75 |
+| 01 66 | EG Release Time | 已实现 | 映射到 CC72 |
 | 14rr | Drum Filter Cutoff | 未实现 | rr = 鼓键号 |
 | 15rr | Drum Filter Resonance | 未实现 |  |
 | 18rr | Drum Pitch Coarse | 未实现 |  |
@@ -217,8 +216,8 @@ Channel Pressure 优先。
 | CC72 Release | 64（中性） | `None`（用库原值） | 语义等价 |
 | CC73 Attack | 64（中性） | `None`（用库原值） | 语义等价 |
 | CC74 Brightness | 64 | 64 | 一致 |
-| CC75 Decay | 64（中性） | 无 | 未实现 |
-| CC76/77/78 Vibrato | 64 | 无 | 未实现 |
+| CC75 Decay | 64（中性） | 64（中性） | 一致 |
+| CC76/77/78 Vibrato | 64 | 64（SF2） | 一致（SFZ 无） |
 | CC91 Reverb Send | 40 | 40（SF2） | 一致 |
 | CC93 Chorus Send | 0 | 0（SF2） | 一致 |
 
@@ -237,9 +236,9 @@ Channel Pressure 优先。
 | GM2 System On | 1 文件 | 极少 |
 | GM2 04 05 | 1 文件，仅 Reverb 组 | 极少 |
 
-优先级建议：**Master Volume、Channel Pressure、NRPN 的 8 个常用参数、
-CC75–78、CC7/10/11 路由**。GM2 效果参数和 KBC/Controller Destination
-本机几乎没有样本，可以排后。
+优先级建议：P0 剩 **Master Volume、Channel Pressure**。CC75–78、
+常用 NRPN、CC7/10/11 路由已于 2026-12-01 接入；GM2 效果参数和
+KBC/Controller Destination 本机几乎没有样本，可以排后。
 
 ---
 
@@ -283,7 +282,7 @@ SF2.04 8.4 定义了 10 条默认 modulator。当前端到端生效 6 条（其�
 | 2 | Velocity → initialFilterFc，amount -2400 | 未实现（有意） | BASSMIDI 实测不应用；文件显式写出的 velocity→filter 仍生效 |
 | 3 | ChannelPressure → vibLfoToPitch，amount 50 | 已实现 | 但 MIDI 导入还不会产生 ChannelPressure |
 | 4 | CC1 → vibLfoToPitch，amount 50 | 已实现 | 这是“CC1 没实现”误解的来源 |
-| 5 | CC7 → initialAttenuation，amount 960 | 未在音源层 | 混音台 `(v/127)^2` 近似；CC7 事件被过滤，显式 modulator 读不到实时值 |
+| 5 | CC7 → initialAttenuation，amount 960 | 未在音源层 | 混音台 `(v/127)^2` 近似；CC7 已进入音源层，文件显式 modulator 可读实时值 |
 | 6 | CC10 → pan，amount 500，bipolar | 未在音源层 | 混音台等功率声像近似；同上 |
 | 7 | CC11 → initialAttenuation，amount 960 | 未在音源层 | 混音台增益近似；同上 |
 | 8 | CC91 → reverbEffectsSend，amount 200 | 已实现 | 每轨 Freeverb |
@@ -366,8 +365,8 @@ SF2.04 8.4 定义了 10 条默认 modulator。当前端到端生效 6 条（其�
 只列会改变声音或行为的：
 
 1. 默认 modulator #2（velocity→filter）——有意关闭，可按需做成开关。
-2. 默认 modulator #5/#6/#7 的音源层版本——目前由混音台近似，且
-   CC7/10/11 被路由过滤，文件显式 modulator 读不到实时值。
+2. 默认 modulator #5/#6/#7 的音源层版本——目前由混音台近似；CC7/10/11
+   已进入音源层，文件显式 modulator 可读实时值，但默认三条仍不在 voice 层。
 3. 链接 modulator（dest bit 15）与链接来源（index 127）。
 4. SF3 / ROM / linked sample / origpitch 255。
 5. GM2 SysEx 对 SF2 效果参数的实时控制（Type/Time/Feedback 等）。
@@ -586,12 +585,12 @@ note-on 立即开始，而不是延迟 1 秒。
 
 ### 4.2 路由
 
-- CC7/10/11：混音台 DSP；音源层收不到。
+- CC7/10/11：混音台 DSP + 音源层状态（SF2 modulator 来源 / SFZ 门控）。
 - CC71/74：音源层 per-voice 滤波；不进混音台 DSP。
 - CC91/93：音源层每轨效果发送；不是混音台 bus send。
 - CC64、CC72/73、CC0/32、CC6/38、CC100/101：音源层。
 - CC120/121/123：音源层；混音台 DSP 不参与。
-- CC92/94/95、CC1（SFZ）、CC75–78 等：只存档，无消费者。
+- CC92/94/95、CC1（SFZ）等：只存档，无消费者；CC75–78 已接入音源层。
 
 ### 4.3 效果
 
@@ -606,30 +605,30 @@ note-on 立即开始，而不是延迟 1 秒。
 
 ## 五、建议实施顺序
 
-### P0：影响面最大、已有用户语料证据
+### 已完成（2026-12-01）
+
+- CC7/10/11 同时进入音源层（混音台增益/声像不变）。
+- CC75 Decay Time。
+- CC76/77/78 接到 SF2 VibLFO（SFZ 仍无）。
+- GM2 NRPN 0108/0109/010A/0120/0121/0163/0164/0166 的 CC 别名。
+
+### P0 剩余：影响面最大、已有用户语料证据
 
 1. **Master Volume SysEx 导入/回放**（本机 5.6 万条，淡出完全无效）。
 2. **Channel Pressure 导入**（1.5 万条；synth 侧已就绪，只差模型和事件）。
-3. **CC7/10/11 同时送音源层**（只给 SF2 modulator 读，不再重复施加增益；
-   解决显式 modulator 和 SFZ CC7/10/11 门控读不到实时值）。
-4. **NRPN 0108/0109/010A/0120/0121/0163/0164/0166**（对应 CC76/77/78/
-   74/71/73/75/72 的别名；本机 NRPN 集中在这些参数）。
-5. **CC75 Decay Time**；与 CC72/73 一样做包络时长缩放。
-6. **CC76/77/78**：接到 SF2 VibLFO 的频率/深度/delay；SFZ 可先只影响
-   已有 `pitchlfo`（如果后续实现）。
 
 ### P1：GM2 完整性
 
-7. **CC65/66/67/68/69/84**：portamento、sostenuto、soft、legato、hold 2。
+3. **CC65/66/67/68/69/84**：portamento、sostenuto、soft、legato、hold 2。
    其中 portamento 需要 per-voice 滑音状态，工作量最大。
-8. **CC92/94/95**：tremolo/detune/phaser 深度；可以先只做参数存储和
+4. **CC92/94/95**：tremolo/detune/phaser 深度；可以先只做参数存储和
    SF2 效果的深度缩放。
-9. **CC96/97 Data Increment/Decrement**：RPN 数据增减。
-10. **RPN 5 Modulation Depth Range**：CC1/压力的调制深度可调。
-11. **CC121 复位混音台 CC10/CC11**（至少让 DSP 收到复位或单独处理）。
-12. **GM2 Reverb/Chorus 参数 SysEx**：先把固定参数变成可调参数。
-13. **GM2 Controller Destination / KBC / Scale-Octave Tuning**：
-    本机语料极少，可按需求排后。
+5. **CC96/97 Data Increment/Decrement**：RPN 数据增减。
+6. **RPN 5 Modulation Depth Range**：CC1/压力的调制深度可调。
+7. **CC121 复位混音台 CC10/CC11**（至少让 DSP 收到复位或单独处理）。
+8. **GM2 Reverb/Chorus 参数 SysEx**：先把固定参数变成可调参数。
+9. **GM2 Controller Destination / KBC / Scale-Octave Tuning**：
+   本机语料极少，可按需求排后。
 
 ### P2：SFZ 音色表现力
 
