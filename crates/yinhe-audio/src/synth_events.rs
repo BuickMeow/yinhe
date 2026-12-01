@@ -36,23 +36,17 @@ pub(crate) fn to_backend_control_event(
     use crate::audio_model::AudioEvent;
     match *ev {
         // 引擎内部浮点 CC → yinhe-synth f32（全精度）。
+        //
+        // CC7/10/11 同时送音源层：混音台通道段仍负责音量/声像/表情，
+        // 音源层只用它们做 SF2 文件 modulator 的来源与 SFZ `xfin/xfout`
+        // 门控；不在这里过滤，否则 seek/实时改动后音源层拿到的是旧值。
         AudioEvent::Cc { controller, value } => {
-            // 通道级 DSP CC 由 yinhe-dsp 效果器处理，合成器不再接收。
-            if yinhe_dsp::cc::DSP_CHANNEL_CCS.contains(&controller) {
-                return None;
-            }
             Some(yinhe_synth::ControlEvent::Raw(controller, value))
         }
         AudioEvent::Channel(crate::audio_model::ChannelAudioEvent::Control(ControlEvent::Raw(
             c,
             v,
-        ))) => {
-            // 通道级 DSP CC 由 yinhe-dsp 效果器处理，合成器不再接收。
-            if yinhe_dsp::cc::DSP_CHANNEL_CCS.contains(&c) {
-                return None;
-            }
-            Some(yinhe_synth::ControlEvent::Raw(c, f32::from(v)))
-        }
+        ))) => Some(yinhe_synth::ControlEvent::Raw(c, f32::from(v))),
         AudioEvent::Channel(crate::audio_model::ChannelAudioEvent::Control(
             ControlEvent::PitchBendValue(v),
         )) => Some(yinhe_synth::ControlEvent::PitchBend(v)),
@@ -70,5 +64,40 @@ pub(crate) fn to_backend_control_event(
             Some(yinhe_synth::ControlEvent::Nrpn { parameter, value })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_model::AudioEvent;
+
+    #[test]
+    fn cc7_10_11_reach_synth() {
+        for cc in [7u8, 10, 11] {
+            let out = to_backend_control_event(&AudioEvent::Cc {
+                controller: cc,
+                value: 100.0,
+            });
+            assert!(
+                matches!(out, Some(yinhe_synth::ControlEvent::Raw(c, _)) if c == cc),
+                "CC{cc} 必须进入音源层"
+            );
+        }
+    }
+
+    #[test]
+    fn nrpn_stays_native() {
+        let out = to_backend_control_event(&AudioEvent::Nrpn {
+            parameter: 0x0120,
+            value: 0.5,
+        });
+        assert!(matches!(
+            out,
+            Some(yinhe_synth::ControlEvent::Nrpn {
+                parameter: 0x0120,
+                ..
+            })
+        ));
     }
 }

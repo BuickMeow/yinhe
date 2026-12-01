@@ -274,8 +274,10 @@ impl ChannelState {
             push_raw(73, self.attack);
             push_raw(72, self.release);
         }
-        // 通道级 DSP CC（7/10/11/71/74）由 yinhe-dsp 模块处理，不再发合成器；
-        // chase 回填见 `AudioEngine::apply_chase_result`。
+        // CC7/10/11 的增益/声像由 yinhe-dsp 通道段处理，但音源层也要拿到
+        // 实时值（SF2 文件 modulator 的来源、SFZ `xfin/xfout` 门控），所以
+        // 这里仍作为普通 CC 重放；CC71/74 只走音源层。
+        // DSP 侧的回填见 `AudioEngine::apply_chase_result`。
         if !skip.program[channel] {
             out.push(AudioEvent::ProgramChange(self.program));
         }
@@ -303,10 +305,11 @@ impl ChannelState {
         }
 
         // 通用 CC：发送未被特定字段覆盖、未被 dispatch 覆盖且非 0 的控制器。
-        // CCs already sent: 0, 7, 10, 11, 32, 64, 72, 73。
+        // CCs already sent: 0, 32, 64, 72, 73。
+        // CC7/10/11 不在排除列表：音源层需要它们做 modulator 来源/门控。
         // RPN-related CCs (100, 101, 6, 38) are carried by the native RPN
         // events above (never replayed as raw CC).
-        const ALREADY_SENT: [u8; 10] = [0, 6, 7, 10, 11, 32, 38, 64, 72, 73];
+        const ALREADY_SENT: [u8; 7] = [0, 6, 32, 38, 64, 72, 73];
         for cc in 0u8..128u8 {
             let val = self.cc_values[cc as usize];
             if val != 0
@@ -453,6 +456,9 @@ mod tests {
         };
         state.cc_values[91] = 80; // 通用 CC（reverb），不走专门字段
         state.cc_values[1] = 64; // Modulation（音源层 CC，会发送）
+        state.cc_values[7] = 100; // 通道音量：DSP 与音源层都要
+        state.cc_values[10] = 64; // 声像：DSP 与音源层都要
+        state.cc_values[11] = 127; // 表情：DSP 与音源层都要
 
         let mut skip = ChaseSkip::default();
         skip.cc_mask[0] |= 1u128 << 1; // CC1 已 dispatch
@@ -466,13 +472,26 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, AudioEvent::Cc { controller: c, .. } if *c == cc))
         };
-        // 通道级 DSP CC（7/10/11/71/74）不走合成器事件（由 yinhe-dsp 模块处理）。
-        for cc in [7u8, 10, 11, 71, 74] {
-            assert!(!has_raw_cc(cc), "DSP CC{cc} 不应出现在 chase 事件中");
+        // CC7/10/11：混音台 DSP 处理，但音源层也要拿实时值做 modulator 来源/门控。
+        for cc in [7u8, 10, 11] {
+            assert!(has_raw_cc(cc), "CC{cc} 应同时出现在 chase 事件中");
+        }
+        // CC71/74 只走音源层；值为 0 时不会出现在通用 CC 重放里。
+        for cc in [71u8, 74] {
+            assert!(!has_raw_cc(cc), "CC{cc} 当前无值，不应出现");
         }
         // skip 标记的 CC 不发送
         assert!(!has_raw_cc(1));
         assert!(!has_raw_cc(91));
+        // CC7 被实时 dispatch 覆盖时，chase 也不能把旧值打回去。
+        let mut skip7 = skip;
+        skip7.cc_mask[0] |= 1u128 << 7;
+        let events7 = state.events_to_send(0, &skip7);
+        assert!(
+            !events7
+                .iter()
+                .any(|e| matches!(e, AudioEvent::Cc { controller: 7, .. }))
+        );
         // skip 标记的 RPN 0 不发送
         assert!(
             !events
