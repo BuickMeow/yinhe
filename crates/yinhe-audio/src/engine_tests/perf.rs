@@ -20,18 +20,19 @@
 //! - `export`：完整 `ExportJob::step`（渲染 + 限幅 + WAV + 进度锁）
 //! - `export_sleep`：`export` 再加旧导出主循环的 1ms sleep（优化前对照）
 //!
-//! CSV：`fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum`
+//! CSV：`fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum,note_on_pct,par_of_render_pct,block_end_pct`
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::export::{ExportError, ExportJob, ExportProgress, WavBitDepth};
 use yinhe_core::YinModel;
 use yinhe_synth::CpuSynth;
+use yinhe_synth::cpu_synth::{PROF_BLOCK_END_NS, PROF_NOTE_ON_NS, PROF_PAR_NS, PROF_RENDER_NS};
 use yinhe_types::KEY_COUNT;
 
 const SR: u32 = 48_000;
@@ -231,6 +232,9 @@ struct Stats {
     ns_per_voice_sample: f64,
     checksum: u64,
     peak: f32,
+    note_on_pct: f64,
+    par_pct: f64,
+    block_end_pct: f64,
 }
 
 fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -340,6 +344,10 @@ fn run_round(
     let mut voice_samples = 0u64;
     let mut checksum = 0xcbf2_9ce4_8422_2325u64;
     let mut peak = 0.0f32;
+    let base_on = PROF_NOTE_ON_NS.load(Ordering::Relaxed);
+    let base_render = PROF_RENDER_NS.load(Ordering::Relaxed);
+    let base_par = PROF_PAR_NS.load(Ordering::Relaxed);
+    let base_end = PROF_BLOCK_END_NS.load(Ordering::Relaxed);
     let start = Instant::now();
     for _ in 0..blocks {
         let voices = engine.voice_count();
@@ -367,6 +375,11 @@ fn run_round(
         durs.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     let elapsed = start.elapsed().as_secs_f64();
+    let total_ns = elapsed * 1e9;
+    let d_on = PROF_NOTE_ON_NS.load(Ordering::Relaxed) - base_on;
+    let d_render = PROF_RENDER_NS.load(Ordering::Relaxed) - base_render;
+    let d_par = PROF_PAR_NS.load(Ordering::Relaxed) - base_par;
+    let d_end = PROF_BLOCK_END_NS.load(Ordering::Relaxed) - base_end;
     if let Some(job) = job {
         job.finalize()?;
         let (ck, pk) = wav_stats(wav_path);
@@ -387,6 +400,9 @@ fn run_round(
         ns_per_voice_sample: elapsed * 1e9 / voice_samples.max(1) as f64,
         checksum,
         peak,
+        note_on_pct: 100.0 * d_on as f64 / total_ns.max(1.0),
+        par_pct: 100.0 * d_par as f64 / d_render.max(1) as f64,
+        block_end_pct: 100.0 * d_end as f64 / total_ns.max(1.0),
     })
 }
 
@@ -420,7 +436,7 @@ fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
     }
     let Some(s) = best else { return };
     println!(
-        "{},{},{},{:.3},{},{},{:.3},{:.3},{:.3},{:.2},{:.1},{:.4},{:016x}",
+        "{},{},{},{:.3},{},{},{:.3},{:.3},{:.3},{:.2},{:.1},{:.4},{:016x},{:.1},{:.1},{:.1}",
         fixture.name,
         variant.name(),
         fixture.notes,
@@ -434,6 +450,9 @@ fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
         s.ns_per_voice_sample,
         s.peak,
         s.checksum,
+        s.note_on_pct,
+        s.par_pct,
+        s.block_end_pct,
     );
 }
 
@@ -449,7 +468,7 @@ fn bench_export_matrix() {
     let secs = env_f64("YINHE_BENCH_SECS", 1.0);
     let rounds = env_f64("YINHE_BENCH_ROUNDS", 3.0) as usize;
     println!(
-        "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum"
+        "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum,note_on_pct,par_of_render_pct,block_end_pct"
     );
     for name in fixtures.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let Some(fixture) = load_fixture(name, SR) else {
