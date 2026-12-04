@@ -136,8 +136,9 @@ impl App {
                 ),
             );
             // 岛间隙本身就是拖拽区域：不画分割条控件，鼠标悬停时给 resize 光标。
+            // 可视线只有 2px；命中区上下各扩 2px，保证好拖。
             let h_split_resp = ui.interact(
-                h_split_rect,
+                h_split_rect.expand2(egui::vec2(0.0, 2.0)),
                 ui.scope_id().with("__h_split_island__"),
                 egui::Sense::drag(),
             );
@@ -258,7 +259,7 @@ impl App {
                 egui::pos2(full.min.x, layout.remaining.max.y),
             );
             let gap_resp = ui.interact(
-                gap_rect,
+                gap_rect.expand2(egui::vec2(2.0, 0.0)),
                 ui.scope_id().with("__right_island_gap__"),
                 egui::Sense::drag(),
             );
