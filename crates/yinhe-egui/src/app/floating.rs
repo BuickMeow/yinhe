@@ -185,6 +185,7 @@ impl App {
                     let rect = float_content_rect(ui);
                     let layout = crate::app::layout::LayoutInfo {
                         remaining: rect,
+                        workspace_rect: rect,
                         arr_h: 0.0,
                         bottom_y: rect.min.y,
                         right_panel_rect: egui::Rect::NOTHING,

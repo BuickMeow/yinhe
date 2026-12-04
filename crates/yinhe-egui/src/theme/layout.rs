@@ -10,6 +10,10 @@ pub const SCROLLBAR_H: f32 = 24.0;
 pub const SCROLLBAR_W: f32 = 24.0;
 pub const SPLIT_GAP: f32 = 2.0;
 pub const SPLIT_HANDLE_W: f32 = 2.0;
+/// 岛之间的间距（AR/PR/属性栏）；这个间隙本身就是拖拽区域，不再放分割条控件。
+pub const ISLAND_GAP: f32 = 4.0;
+/// 岛表面圆角。
+pub const ISLAND_RADIUS: f32 = 6.0;
 /// 钢琴卷帘内容层（调式色带等）不透明度。固定值，不再暴露为设置项。
 pub const CONTENT_OPACITY: f32 = 0.7;
 

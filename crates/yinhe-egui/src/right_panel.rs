@@ -6,7 +6,6 @@ pub mod info_panel;
 use eframe::egui;
 use rust_i18n::t;
 
-use yinhe_editor_core::audio_settings::LayoutSettings;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::right_panel_layout::{PanelKind, RightPanelLayout};
@@ -60,8 +59,7 @@ pub(crate) fn region_hint(ui: &egui::Ui, text: impl Into<String>) {
 
 /// Render the right panel (if a tab is active).
 ///
-/// `rect` is the full area reserved for the right panel, including a 4px
-/// split-handle strip at its left edge.  Returns `true` if the audio engine
+/// `rect` 是属性栏岛的矩形；岛间 gap 的拖拽由 App::show_panels_and_overlays 处理。  Returns `true` if the audio engine
 /// needs to be reloaded (soundfont config changed), plus whether the width
 /// drag just ended this frame (layout settings persist trigger).
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
@@ -130,35 +128,10 @@ pub fn show(
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.right_panel"));
     }
 
-    let theme = crate::theme::RIGHT_PANEL_MIN_WIDTH;
-    // 宽度 clamp 由 App::right_panel_total_width 在布局时统一处理；这里只算拖拽上限。
-    // 基准取窗口宽（不能取 ui.available：右栏占位 Panel 已扣掉右栏宽度）。
-    let max_w = (ui.ctx().viewport_rect().width() - 60.0).max(theme + 4.0);
-
-    // ── Split handle (SPLIT_HANDLE_W at the left edge) ──
-    let handle_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.min.x, rect.min.y),
-        egui::pos2(rect.min.x + crate::theme::SPLIT_HANDLE_W, rect.max.y),
-    );
-    let resp = crate::widgets::split_handle::vertical(ui, "__right_split__", handle_rect);
-    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.panel.right_split"));
-    let width_drag_ended = resp.drag_stopped() || resp.double_clicked();
-    if resp.dragged() {
-        // Handle is at the left edge of a right-aligned panel.
-        // Dragging right → panel narrows (width decreases).
-        *right_panel_width = (*right_panel_width - resp.drag_delta().x)
-            .clamp(theme, max_w - crate::theme::SPLIT_HANDLE_W);
-    }
-    if resp.double_clicked() {
-        // 双击分割线 → 还原右侧栏默认宽度
-        *right_panel_width = LayoutSettings::default().right_panel_width;
-    }
-
-    // ── Panel content area: full width after the split handle ──
-    let content_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.min.x + crate::theme::SPLIT_HANDLE_W, rect.min.y),
-        egui::pos2(rect.max.x, rect.max.y),
-    );
+    // 岛间 gap 的拖拽由 App::show_panels_and_overlays 统一处理；这里只画内容。
+    let _ = right_panel_width;
+    let width_drag_ended = false;
+    let content_rect = rect;
 
     let mut port_changed = false;
     let mut routing_changed = false;
@@ -173,8 +146,11 @@ pub fn show(
 
     // 边距由 dock 按「标签卡 / 内容」分别施加：分割线因此能铺满整宽。
     let mut layout_changed = false;
-    ui.painter()
-        .rect_filled(content_rect, 0.0, crate::theme::app_bg());
+    ui.painter().rect_filled(
+        content_rect,
+        crate::theme::ISLAND_RADIUS,
+        crate::theme::island_bg(),
+    );
 
     let per_track_supported = audio.is_some();
     let doc_ref = &mut doc;

@@ -878,6 +878,14 @@ impl eframe::App for App {
             self.layout_needs_save = true;
         }
 
+        // 岛屿化后，主内容区的 gap、未铺满的边缘都必须有不透明底色。
+        // 窗口 clear_color 是透明，不能依赖默认背景，否则会直接看到后面的桌面/窗口。
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            0.0,
+            crate::theme::workspace_bg(),
+        );
+
         // ── 右栏布局占位（必须先于 dock）──
         // 右栏优先级高于 dock：右栏占右侧整条（走带栏下沿→底栏上沿），
         // dock 只能在右栏左侧展开（与 PR 同规则）。

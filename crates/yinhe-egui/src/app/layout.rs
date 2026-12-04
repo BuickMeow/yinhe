@@ -9,7 +9,7 @@ pub mod sel_hint;
 
 pub(crate) use sel_hint::SelHintInfo;
 
-/// `Panel::right` 占位：扣出右栏区域并返回其矩形（含左缘分割条）。
+/// `Panel::right` 占位：扣出右栏区域并返回其矩形（含岛间 gap 与右缘留白）。
 /// 必须在 dock 之前调用，保证右栏占整条、dock 只在左区（见回归测试）。
 pub(in crate::app) fn show_right_panel_placeholder(ui: &mut egui::Ui, total_w: f32) -> egui::Rect {
     egui::Panel::right("right_panel_area")
@@ -24,17 +24,19 @@ pub(in crate::app) fn show_right_panel_placeholder(ui: &mut egui::Ui, total_w: f
 
 /// Layout geometry computed once per frame, shared by arrangement and pianoroll.
 pub(in crate::app) struct LayoutInfo {
-    /// 中央内容区（Panel 扣减后：右栏、dock、底栏、走带栏都已排除）。
+    /// 中央内容区减去岛间距后的可绘制矩形（AR/PR 岛的内缘）。
     pub remaining: egui::Rect,
+    /// 岛间距外的完整工作区（含 AR/PR 与右栏之间的 gap）。
+    pub workspace_rect: egui::Rect,
     pub arr_h: f32,
     pub bottom_y: f32,
-    /// 右栏完整矩形（含左缘分割条；从走带栏下沿到底栏上沿，dock 不截断它）。
+    /// 右栏完整矩形（含岛间 gap；从走带栏下沿到底栏上沿，dock 不截断它）。
     /// 右栏未打开时为 [`egui::Rect::NOTHING`]。
     pub right_panel_rect: egui::Rect,
 }
 
 impl App {
-    /// 右栏总宽（含左缘分割条）；未打开时返回 0。
+    /// 右栏总宽（= 属性栏岛宽 + 岛间 gap）；未打开时返回 0。
     ///
     /// 宽度 clamp 的唯一来源：布局（`right_panel_placeholder`）与右栏拖拽共用，
     /// 避免两处 clamp 基准不一致（Dock/主内容依赖这里扣出的宽度）。
@@ -42,10 +44,11 @@ impl App {
         if self.right_tab.is_none() {
             return 0.0;
         }
-        let max_w = (avail_w - 60.0).max(crate::theme::RIGHT_PANEL_MIN_WIDTH + 4.0);
+        let gap = crate::theme::ISLAND_GAP;
+        let max_w = (avail_w - 60.0).max(crate::theme::RIGHT_PANEL_MIN_WIDTH + gap);
         let pw =
-            (self.right_panel_width + 4.0).clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH + 4.0, max_w);
-        self.right_panel_width = (pw - 4.0).max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+            (self.right_panel_width + gap).clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH + gap, max_w);
+        self.right_panel_width = (pw - gap).max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
         pw
     }
 
@@ -67,7 +70,9 @@ impl App {
         ui: &mut egui::Ui,
         right_panel_rect: egui::Rect,
     ) -> LayoutInfo {
-        let remaining = ui.available_rect_before_wrap();
+        let workspace_rect = ui.available_rect_before_wrap();
+        // 岛的内缘：四周留 4px 工作区底色，间隙本身就是拖拽区域。
+        let remaining = workspace_rect.shrink(crate::theme::ISLAND_GAP);
 
         let has_doc = self.workspace.active_doc.is_some();
         // 上方主视图：轨道 AR（Arrange）。MIX 的通道 AR 已删除。
@@ -96,10 +101,10 @@ impl App {
                     if self.mix_height_auto {
                         self.mix_height = crate::mix::auto_panel_height();
                     }
-                    let max_h = (total.y - crate::theme::MIN_ARR_HEIGHT - crate::theme::SPLIT_GAP)
+                    let max_h = (total.y - crate::theme::MIN_ARR_HEIGHT - crate::theme::ISLAND_GAP)
                         .max(crate::theme::MIN_ARR_HEIGHT);
                     self.mix_height = self.mix_height.clamp(crate::theme::MIN_ARR_HEIGHT, max_h);
-                    (total.y - self.mix_height - crate::theme::SPLIT_GAP)
+                    (total.y - self.mix_height - crate::theme::ISLAND_GAP)
                         .max(crate::theme::MIN_ARR_HEIGHT)
                 } else {
                     // 其余底部面板（钢琴卷帘等）：与 ARRANGE 视图一致，用分割比例。
@@ -114,13 +119,14 @@ impl App {
         let bottom_y = remaining.min.y
             + arr_h
             + if has_arr && has_bottom {
-                crate::theme::SPLIT_GAP
+                crate::theme::ISLAND_GAP
             } else {
                 0.0
             };
 
         LayoutInfo {
             remaining,
+            workspace_rect,
             arr_h,
             bottom_y,
             right_panel_rect,

@@ -35,18 +35,43 @@ impl App {
             .show_pianoroll(self.show_pianoroll_in_arrange)
             && !has_mixer;
 
+        // 工作区底色 + 岛表面。标题栏/走带栏/Mode Bar 不参与，只有主内容区。
+        ui.painter()
+            .rect_filled(layout.workspace_rect, 0.0, crate::theme::workspace_bg());
+        if layout.arr_h > 0.0 {
+            let ar_rect = egui::Rect::from_min_max(
+                layout.remaining.min,
+                egui::pos2(
+                    layout.remaining.max.x,
+                    layout.remaining.min.y + layout.arr_h,
+                ),
+            );
+            ui.painter().rect_filled(
+                ar_rect,
+                crate::theme::ISLAND_RADIUS,
+                crate::theme::island_bg(),
+            );
+        }
+        if has_piano {
+            let pr_rect = egui::Rect::from_min_max(
+                egui::pos2(layout.remaining.min.x, layout.bottom_y),
+                layout.remaining.max,
+            );
+            ui.painter().rect_filled(
+                pr_rect,
+                crate::theme::ISLAND_RADIUS,
+                crate::theme::island_bg(),
+            );
+        }
+
         // MIX 无工程：只铺背景（原行为）。
         // 主区域绝不能是全透明（clear_color 为全透明，透明模式下会露出桌面）。
         if is_mix && self.workspace.active_doc.is_none() {
-            ui.painter()
-                .rect_filled(layout.remaining, 0.0, crate::theme::track_bg());
             return;
         }
         // EDIT 之外一定有一个主视图（轨道 AR / 通道 AR / 全屏 PR）。
         let has_view = self.view_mode.show_transport() || has_piano || is_mix;
         if !has_view {
-            ui.painter()
-                .rect_filled(layout.remaining, 0.0, crate::theme::track_bg());
             return;
         }
         let Some(idx) = self.workspace.active_doc else {
@@ -112,20 +137,28 @@ impl App {
                 ),
                 egui::pos2(
                     layout.remaining.max.x,
-                    layout.remaining.min.y + layout.arr_h + crate::theme::SPLIT_GAP,
+                    layout.remaining.min.y + layout.arr_h + crate::theme::ISLAND_GAP,
                 ),
             );
-            let h_split_resp =
-                crate::widgets::split_handle::horizontal(ui, "__h_split__", h_split_rect);
+            // 岛间隙本身就是拖拽区域：不画分割条控件，鼠标悬停时给 resize 光标。
+            let h_split_resp = ui.interact(
+                h_split_rect,
+                ui.scope_id().with("__h_split_island__"),
+                egui::Sense::drag(),
+            );
+            if h_split_resp.hovered() || h_split_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            crate::widgets::hint::hover(ui.ctx(), &h_split_resp, t!("hint.pr.auto_split"));
             if h_split_resp.dragged() {
                 let total_y = layout.remaining.size().y;
                 let delta = h_split_resp.drag_delta().y;
                 if has_mixer {
                     // 底部混音台高度（px）：向上拖（delta < 0）变高；拖拽后转为手动高度。
                     self.mix_height_auto = false;
-                    let max_h = (total_y - crate::theme::MIN_ARR_HEIGHT - crate::theme::SPLIT_GAP)
+                    let max_h = (total_y - crate::theme::MIN_ARR_HEIGHT - crate::theme::ISLAND_GAP)
                         .max(crate::theme::MIN_ARR_HEIGHT);
-                    self.mix_height = (total_y - (layout.arr_h + delta) - crate::theme::SPLIT_GAP)
+                    self.mix_height = (total_y - (layout.arr_h + delta) - crate::theme::ISLAND_GAP)
                         .clamp(crate::theme::MIN_ARR_HEIGHT, max_h);
                 } else {
                     let ratio = ((layout.arr_h + delta) / total_y)
@@ -134,7 +167,7 @@ impl App {
                 }
             }
             if h_split_resp.double_clicked() {
-                // 双击分割线 → 还原默认分割
+                // 双击岛间隙 → 还原默认分割
                 if has_mixer {
                     // 混音台恢复「随通道数自动高度」。
                     self.mix_height_auto = true;
@@ -203,7 +236,45 @@ impl App {
     ) {
         // Right panel（rect 来自 Panel::right 占位：整条，dock 不截断）
         if self.right_tab.is_some() {
-            let right_rect = layout.right_panel_rect;
+            let full = layout.right_panel_rect;
+            let gap = crate::theme::ISLAND_GAP;
+            // 岛间间隙：直接拖这条 4px 工作区缝，不再画分割条控件。
+            let gap_rect = egui::Rect::from_min_max(
+                egui::pos2(layout.remaining.max.x, layout.remaining.min.y),
+                egui::pos2(full.min.x, layout.remaining.max.y),
+            );
+            let gap_resp = ui.interact(
+                gap_rect,
+                ui.scope_id().with("__right_island_gap__"),
+                egui::Sense::drag(),
+            );
+            if gap_resp.hovered() || gap_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.right_split"));
+            if gap_resp.dragged() {
+                let max_w = (ui.ctx().viewport_rect().width() - 60.0)
+                    .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+                self.right_panel_width = (self.right_panel_width - gap_resp.drag_delta().x)
+                    .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
+            }
+            if gap_resp.drag_stopped() || gap_resp.double_clicked() {
+                if gap_resp.double_clicked() {
+                    self.right_panel_width = LayoutSettings::default().right_panel_width;
+                }
+                self.layout_needs_save = true;
+            }
+
+            // 属性栏岛：上/下各留 4px，右缘留 4px；左侧的 4px 就是上面拖拽的 gap。
+            let right_rect = egui::Rect::from_min_max(
+                egui::pos2(full.min.x, full.min.y + gap),
+                egui::pos2(full.max.x - gap, full.max.y - gap),
+            );
+            ui.painter().rect_filled(
+                right_rect,
+                crate::theme::ISLAND_RADIUS,
+                crate::theme::island_bg(),
+            );
             let profile = self.profile();
             let doc = self
                 .workspace

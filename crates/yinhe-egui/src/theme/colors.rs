@@ -77,6 +77,28 @@ theme_getters! {
     line_fg => line_fg,
 }
 
+/// 工作区底色：比 `app_bg` 略深，用来露出岛之间的 4px 间隙。
+pub fn workspace_bg() -> egui::Color32 {
+    let c = app_bg();
+    let d = if dark_mode() { 5 } else { 8 };
+    egui::Color32::from_rgb(
+        c.r().saturating_sub(d),
+        c.g().saturating_sub(d),
+        c.b().saturating_sub(d),
+    )
+}
+
+/// 岛表面：比 `app_bg` 略亮，内容区仍保持原有控件配色。
+pub fn island_bg() -> egui::Color32 {
+    let c = app_bg();
+    let d = if dark_mode() { 5 } else { 7 };
+    egui::Color32::from_rgb(
+        c.r().saturating_add(d),
+        c.g().saturating_add(d),
+        c.b().saturating_add(d),
+    )
+}
+
 pub fn marquee_fill_alpha() -> f32 {
     current().marquee_fill_alpha
 }
