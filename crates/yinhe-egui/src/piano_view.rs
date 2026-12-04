@@ -499,6 +499,35 @@ pub fn show(
         exclude_mask,
     );
 
+    // 力度 marker 悬停 → PR 音符高亮。AM 的命中来自本帧交互，PR 纹理已在
+    // 前面画完，所以用 egui 直接叠一个描边，不重建 GPU 层。
+    let velocity_hover = ui
+        .ctx()
+        .data(|d| {
+            d.get_temp::<Option<crate::piano_view::automation_panel::VelocityHoverNote>>(
+                egui::Id::unique("yinhe_am_velocity_hover"),
+            )
+        })
+        .flatten();
+    if let Some(hover) = velocity_hover {
+        let a = crate::selection::drag::tick_to_main_px_dir(view, hover.start_tick as f64);
+        let b = crate::selection::drag::tick_to_main_px_dir(view, hover.end_tick as f64);
+        let c = view.key_to_cross_px(hover.key);
+        let row_h = view.layout.row_units(u16::from(hover.key)) * view.key_height;
+        let local = crate::selection::drag::orient_rect(view, a, b, c, c + row_h);
+        let rect = local
+            .translate(content_rect.min.to_vec2())
+            .intersect(music_rect);
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.5, crate::theme::contrast_fg()),
+                egui::StrokeKind::Outside,
+            );
+        }
+    }
+
     let pr_orientation = view.orientation();
     let auto_buttons = auto_ctx.as_mut().map(|ctx| {
         (

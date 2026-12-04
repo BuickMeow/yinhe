@@ -55,6 +55,12 @@ pub fn show_panels(
     let mut feedback = PanelPianorollFeedback::default();
     let mut all_drag_info: Option<(u32, f32)> = None;
     if !*state.show_panels || state.panels.is_empty() {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("yinhe_am_velocity_hover"),
+                Option::<VelocityHoverNote>::None,
+            )
+        });
         return (0.0, edits, velocity_edits, feedback, None);
     }
 
@@ -203,6 +209,7 @@ pub fn show_panels(
         );
         edits.extend(out.automation_edits);
         velocity_edits.extend(out.velocity_edits);
+        feedback.velocity_hover = out.velocity_hover;
         if out.anchor_drag.is_some() {
             all_drag_info = out.anchor_drag;
         }
@@ -369,6 +376,14 @@ pub fn show_panels(
         edit.info_content,
         edit.right_tab,
     );
+
+    // PR 在 AM 之前绘制；把本帧 marker hover 暂存到 ctx，供 piano_view 叠加高亮。
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("yinhe_am_velocity_hover"),
+            feedback.velocity_hover,
+        )
+    });
 
     (
         lay.panels_visible_h,

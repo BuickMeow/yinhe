@@ -12,6 +12,8 @@ use yinhe_core::Selection;
 use yinhe_types::{AutomationPanelView, NoteSource, VelocityEdit};
 use yinhe_wgpu::VelocityBarInstance;
 
+use super::types::VelocityHoverNote;
+
 /// 笔划命中的像素容差（pt）：单击时也会命中 start 在 ±HIT_PX 内的力度条。
 const HIT_PX: f32 = 2.0;
 
@@ -341,6 +343,7 @@ pub(crate) fn handle_velocity_marker_interaction(
     Vec<VelocityEdit>,
     Option<VelocityPreview>,
     Option<VelocityHover>,
+    Option<VelocityHoverNote>,
 ) {
     let drag_id = ui.scope_id().with("velocity_marker_drag").with(panel_index);
     let pos = ui.input(|i| i.pointer.hover_pos());
@@ -443,7 +446,18 @@ pub(crate) fn handle_velocity_marker_interaction(
         }
     }
 
-    (edits, preview, tooltip)
+    let hover_note = if drag.is_none() {
+        hit.map(|m| VelocityHoverNote {
+            track: m.track(),
+            key: m.key(),
+            start_tick: m.tick,
+            end_tick: m.tick.saturating_add(m.length),
+        })
+    } else {
+        None
+    };
+
+    (edits, preview, tooltip, hover_note)
 }
 
 #[cfg(test)]

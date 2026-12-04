@@ -95,6 +95,15 @@ pub(crate) type PanelsOutput = (
     Option<(u32, f32)>,
 );
 
+/// 力度 marker 悬停时对应的音符（用于 PR 区域高亮）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VelocityHoverNote {
+    pub track: u16,
+    pub key: u8,
+    pub start_tick: u32,
+    pub end_tick: u32,
+}
+
 /// automation 面板交互产生的 pianoroll 联动反馈.
 ///
 /// `show_panels` 返回，由 `piano_view::show` 应用到 pianoroll view。
@@ -107,6 +116,8 @@ pub struct PanelPianorollFeedback {
     pub zoom_center_x: f32,
     /// 状态栏讲解行：鼠标悬停在面板 grid 区时的提示（位置 + 值）。
     pub status_hint: Option<String>,
+    /// 力度 marker 悬停命中的音符（PR 区域同步高亮）。
+    pub velocity_hover: Option<VelocityHoverNote>,
 }
 
 impl Default for PanelPianorollFeedback {
@@ -116,6 +127,7 @@ impl Default for PanelPianorollFeedback {
             zoom_factor: 1.0,
             zoom_center_x: 0.0,
             status_hint: None,
+            velocity_hover: None,
         }
     }
 }
@@ -134,6 +146,8 @@ pub(crate) struct PanelInteractionOut {
     pub(crate) ghost: Option<AutomationGhost>,
     /// velocity 笔划预览（仅 velocity 模式）
     pub(crate) preview: Option<VelocityPreview>,
+    /// 力度 marker 悬停命中的音符（PR 区域同步高亮）
+    pub(crate) velocity_hover: Option<VelocityHoverNote>,
     /// 锚点拖拽的实时 (tick, value)，供 InfoPanel 显示
     pub(crate) anchor_drag: Option<(u32, f32)>,
     /// Select 工具框选矩形（egui painter 绘制 + 渲染层高亮预览）

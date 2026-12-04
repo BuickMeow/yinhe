@@ -35,6 +35,7 @@ pub(crate) fn dispatch_edit_interaction(
     let mut out = PanelInteractionOut {
         automation_edits: Vec::new(),
         velocity_edits: Vec::new(),
+        velocity_hover: None,
         ghost: None,
         preview: None,
         anchor_drag: None,
@@ -77,18 +78,20 @@ pub(crate) fn dispatch_edit_interaction(
                 }
                 // Select / SelectVertical：只选择 + 拖动 marker，不画笔划。
                 Tool::Select | Tool::SelectVertical => {
-                    let (vel_edits, preview, tip) = velocity::handle_velocity_marker_interaction(
-                        ui,
-                        grid_area,
-                        panel_rect,
-                        panel,
-                        markers,
-                        selected,
-                        track_colors,
-                        panel_index,
-                    );
+                    let (vel_edits, preview, tip, hover_note) =
+                        velocity::handle_velocity_marker_interaction(
+                            ui,
+                            grid_area,
+                            panel_rect,
+                            panel,
+                            markers,
+                            selected,
+                            track_colors,
+                            panel_index,
+                        );
                     out.velocity_edits = vel_edits;
                     out.preview = preview;
+                    out.velocity_hover = hover_note;
                     tooltip = tip.map(|(tick, value, pos)| interaction::HoverTooltip::Anchor {
                         tick,
                         value,
