@@ -247,7 +247,7 @@ pub fn show(
         .show_separator_line(false)
         .frame(egui::Frame {
             inner_margin: egui::Margin::symmetric(8, 0),
-            fill: crate::theme::app_bg(),
+            fill: crate::theme::workspace_bg(),
             ..Default::default()
         })
         .show(ui, |ui| {

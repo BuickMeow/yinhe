@@ -228,9 +228,9 @@ impl App {
                 crate::theme::ISLAND_RADIUS,
                 super::IslandCorners {
                     tl: true,
-                    tr: !has_inspector,
-                    br: !has_piano && !has_inspector,
-                    bl: !has_piano,
+                    tr: has_inspector,
+                    br: has_piano || has_inspector,
+                    bl: true,
                 },
             );
         }
@@ -244,9 +244,9 @@ impl App {
                 pr_rect,
                 crate::theme::ISLAND_RADIUS,
                 super::IslandCorners {
-                    tl: layout.arr_h <= 0.0,
-                    tr: !has_inspector,
-                    br: !has_inspector,
+                    tl: true,
+                    tr: true,
+                    br: true,
                     bl: true,
                 },
             );
@@ -389,9 +389,10 @@ impl App {
                 right_rect,
                 crate::theme::ISLAND_RADIUS,
                 super::IslandCorners {
+                    tl: true,
                     tr: true,
                     br: true,
-                    ..Default::default()
+                    bl: true,
                 },
             );
         }

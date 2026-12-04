@@ -205,9 +205,8 @@ pub(in crate::app) fn paint_island_corners(
         return;
     }
     let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    // “往外放”：角落外侧补岛色而不是 gap 色，岛不会在圆角处缩进去，
-    // gap 也就不会在角落扩成楔形。
-    let bg = crate::theme::island_bg();
+    // 圆角外补 gap 色，保持传统岛圆角；半径压到 2px，角落楔形只剩 2px。
+    let bg = crate::theme::workspace_bg();
     let corner = |corner: egui::Pos2, center: egui::Pos2, start: f32, end: f32| {
         let n = 8;
         let mut prev = center + egui::vec2(start.cos(), start.sin()) * r;
