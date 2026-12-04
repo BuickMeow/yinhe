@@ -266,12 +266,12 @@ pub fn prepare(
     let theme = renderer.theme();
 
     // Layer 0 是否真正重建（缓存命中时为 false）。上层据此跳过无变化的离屏重画。
+    let mut velocity_markers: Option<Vec<crate::vertex::VelocityBarInstance>> = None;
     let layer0_rebuilt = if is_velocity {
         // Velocity bars via velocity pipeline (VelocityBarInstance, 16B)
         if let Some(midi) = midi {
             // LOD 摘要（Arc clone，不借用 renderer，闭包内可安全使用）。
             let summary = renderer.velocity_summary();
-            let mut markers: Option<Vec<crate::vertex::VelocityBarInstance>> = None;
             let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
                 velocity_bars::build_velocity_bars(
                     out,
@@ -282,12 +282,12 @@ pub fn prepare(
                     track_selected,
                     summary.as_deref(),
                 );
-                // 16B/条；只在层重建时克隆一份给命中测试。
-                markers = Some(out.clone());
+                // 16B/条；只在层重建时克隆一份给命中测试和置顶层。
+                velocity_markers = Some(out.clone());
             });
             // 缓存命中时闭包不执行，保留上一帧的 markers 供命中测试。
-            if let Some(markers) = markers {
-                renderer.set_velocity_markers(markers);
+            if let Some(markers) = &velocity_markers {
+                renderer.set_velocity_markers(markers.clone());
             }
             rebuilt
         } else {
@@ -328,20 +328,46 @@ pub fn prepare(
         })
     };
 
-    // Layer 1: ghost (拖拽预览)。有 ghost 时用 key=0 强制每帧重建；无 ghost 时
-    // 用固定的非零 key，首次清空后即命中缓存不再上传（否则会永远强制上传，
-    // 让 prepare 的返回值恒真、离屏重画省不下来）。
-    let ghost_rebuilt = renderer.upload_curve_layer(
-        layer_base + 1,
-        if ghost.is_some() { 0 } else { EMPTY_GHOST_KEY },
-        |out| {
-            if let Some(g) = ghost {
-                ghost::build_ghost(out, g, w, view, max_val, show_anchors, anchor_scale, &theme);
-            }
-        },
-    );
+    // Velocity 模式 Layer 1 = 选中 marker 置顶层：重复同一批实例、reserved=1，
+    // shader 只让 selected 通过。这样选中的 marker 永远画在未选中之上，且
+    // 选区变化不需要重建实例（只更新 uniform）。
+    // 普通 lane 模式 Layer 1 = ghost 拖拽预览。
+    let extra_rebuilt = if is_velocity {
+        if let Some(markers) = &velocity_markers {
+            let overlay: Vec<crate::vertex::VelocityBarInstance> = markers
+                .iter()
+                .map(|m| crate::vertex::VelocityBarInstance { reserved: 1, ..*m })
+                .collect();
+            renderer.upload_velocity_layer(layer_base + 1, bars_key, |out| {
+                out.extend_from_slice(&overlay);
+            })
+        } else {
+            false
+        }
+    } else {
+        // 有 ghost 时用 key=0 强制每帧重建；无 ghost 时用固定的非零 key，
+        // 首次清空后即命中缓存不再上传。
+        renderer.upload_curve_layer(
+            layer_base + 1,
+            if ghost.is_some() { 0 } else { EMPTY_GHOST_KEY },
+            |out| {
+                if let Some(g) = ghost {
+                    ghost::build_ghost(
+                        out,
+                        g,
+                        w,
+                        view,
+                        max_val,
+                        show_anchors,
+                        anchor_scale,
+                        &theme,
+                    );
+                }
+            },
+        )
+    };
 
-    layer0_rebuilt || ghost_rebuilt || selection_changed
+    layer0_rebuilt || extra_rebuilt || selection_changed
 }
 
 /// AR 共享纹理中一条可见的自动化 lane。

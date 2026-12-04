@@ -655,8 +655,16 @@ fn vs_main_velocity(
     let packed = instance.data.z;
     let track = packed & 0xFFFFu;
     let velocity = (packed >> 16u) & 0x7Fu;
-    // key 预留给选中判定；当前片段只按 track 取色。
     let key = (packed >> 23u) & 0x1FFu;
+    // reserved bit0 = 置顶层：只画 selected，保证选中的 marker 压在所有未选中之上。
+    let is_overlay = (instance.data.w & 1u) != 0u;
+    let selected = in_selection_rects(tick, key, track)
+        && !in_exclude_table(key | (track << 9u), tick)
+        && selection_filter_passes(key, track, velocity, length);
+    if is_overlay && !selected {
+        out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
 
     let ppu = u.pixels_per_tick;
     let x_offset = u.keyboard_width - u.scroll_x;
@@ -709,10 +717,6 @@ fn vs_main_velocity(
     }
     base_color = to_target_space(base_color);
 
-    // 与 PR 音符同一套选中判定：矩形 + 排除表 + 属性筛选。
-    let selected = in_selection_rects(tick, key, track)
-        && !in_exclude_table(key | (track << 9u), tick)
-        && selection_filter_passes(key, track, velocity, length);
     var line_color = base_color.rgb * BORDER_DARKEN_FACTOR;
     var fill_color = base_color.rgb;
     if selected {

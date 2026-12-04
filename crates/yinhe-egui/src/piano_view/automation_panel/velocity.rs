@@ -123,8 +123,8 @@ fn build_preview(
 ) -> VelocityPreview {
     let ppu = panel.base.pixels_per_tick;
     let scroll_x = panel.base.scroll_x;
-    // egui 坐标是逻辑点；桌面 marker 直径 8pt。
-    let radius = 4.0;
+    // egui 坐标是逻辑点；桌面 marker 直径 4pt。
+    let radius = 2.0;
     let markers = stroke
         .touched
         .values()
@@ -304,8 +304,8 @@ fn hit_test_velocity_marker(
 ) -> Option<VelocityBarInstance> {
     let ppu = panel.base.pixels_per_tick;
     let x_offset = grid_area.min.x - panel.base.scroll_x;
-    // 与 shader 的 8px 直径对应到 egui 逻辑点：半径 4pt，再给 3pt 容差。
-    let circle_slop = 4.0 + 3.0;
+    // 与 shader 的 4px 直径对应到 egui 逻辑点：半径 2pt，再给 4pt 容差。
+    let circle_slop = 2.0 + 4.0;
     let circle_slop_sq = circle_slop * circle_slop;
     let line_slop = 3.0;
 
@@ -415,7 +415,7 @@ pub(crate) fn handle_velocity_marker_interaction(
         preview = Some(VelocityPreview {
             markers: vec![VelocityMarkerPreview {
                 center: egui::pos2(x, y),
-                radius: 4.0,
+                radius: 2.0,
                 line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
                 selected: true,
             }],

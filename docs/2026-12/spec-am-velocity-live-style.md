@@ -5,7 +5,7 @@
 > 结论先行：把“每个音符一个空心矩形”改成“每个音符一个圆点手柄 + 一条 gate 横线”，交互从“按 tick 窗口扫过”改成“命中 marker 后直接拖动”，并让力度 marker 与 PR 音符共享同一套选择与 hover 状态。移动端使用同一套语义，圆圈更大。
 >
 > 实现状态（2026-12-05）：
-> - 已落地：LOD 每块保留最长 + 最响两个代表、AM 块宽 2px；桌面圆点 + gate 横线、Select 点选/拖动 marker、AM 与 PR 共享 Selection、AM hover 高亮 PR 音符。
+> - 已落地：LOD 每块保留最长 + 最响两个代表、AM 块宽 2px；桌面圆点（4px）+ gate 横线、选中 marker wgpu 置顶层、Select 点选/拖动 marker、AM 与 PR 共享 Selection、AM hover 高亮 PR 音符。
 > - 已落地：移动端 GPU shader 共用圆点 + 横线（12px 圆点）、Flutter CPU fallback 同步绘制、选框工具下单点拖动 marker。
 > - 未完成：PR 音符 hover 反向高亮 AM marker、多选/框选拖动、键盘输入、移动端跨轨精确编辑（需要新 FFI）、移动端 Dart analyze/真机验证。
 >
@@ -42,7 +42,7 @@ Ableton Live 12 的 Velocity Editor 在 MIDI Note Editor 下方，几个关键�
 - 横线本身就是很好的点击区域，长音符不需要精确点中那个小圆点。
 - 同一 tick 上不同力度的音符会落在不同 y，圆点和横线不会像矩形框那样互相遮挡。
 
-移动端的圆点要比桌面更大，保证手指能点中；桌面建议直径 8px，移动端建议直径 12px（按 `pixels_per_point`/DPR 缩放，具体可在实现时微调）。
+移动端的圆点要比桌面更大，保证手指能点中；桌面最终定为直径 4px，移动端直径 12px（按 `pixels_per_point`/DPR 缩放）。
 
 ## 2. 成熟 DAW 的共同做法
 
@@ -172,7 +172,7 @@ AutomationPanelView { show_velocity: true }
 
 每个可见音符在力度区画两个元素：
 
-- **圆点**：圆心 `(x(start_tick), y(velocity))`，屏幕空间直径桌面 8px、移动端 12px（HiDPI 按 `pixels_per_point` 缩放）。填充轨道色，外圈 1px 深色描边，保证在浅色/深色主题下都能看清。
+- **圆点**：圆心 `(x(start_tick), y(velocity))`，屏幕空间直径桌面 4px、移动端 12px（HiDPI 按 `pixels_per_point` 缩放）。填充轨道色，外圈 1px 深色描边，保证在浅色/深色主题下都能看清。
 - **gate 横线**：从圆点中心到 `x(end_tick)`，1px 粗，轨道色约 55% 不透明度。短音符横线长度为 0，只剩圆点；长音符横线可以延伸出视口，由 GPU 裁剪。
 
 y 映射沿用现有规则：`velocity <= 1` 不显示，vel 2..127 映射到 126 级（`y = (vel - 1) / 126`）。这样保留“vel=1 是静音/画图音符”的现有语义。
@@ -182,6 +182,9 @@ y 映射沿用现有规则：`velocity <= 1` 不显示，vel 2..127 映射到 12
 - 圆点外圈改成高亮色，2px；填充保持轨道色或略微提亮。
 - 横线改成高亮色，2px。
 - 高亮色与 PR 音符选中使用同一个目标色（暗色主题偏白，亮色主题偏黑），不另造一套主题色。
+- 选中的 marker 会额外画进一个 wgpu 置顶层（同一批实例、`reserved` 置位，shader 只让 selected 通过），保证它压在所有未选中 marker 之上；选区变化只更新 uniform，不重建基础层。
+
+所有圆点与 gate 横线都由 wgpu 的 `vs_main_velocity` / `fs_main_velocity` 绘制；egui 只画拖动预览的少量 marker 和 hover 描边，不承担全量圆圈。
 
 hover 态：
 
@@ -334,8 +337,8 @@ reserved: u32
 
 - 顶点着色器仍然一个 quad，但几何范围改成“以 marker 中心为左上偏移、覆盖 gate 横线”的矩形：
   - 圆心 `cx = x_offset + tick * ppu`，`cy = panel_h - (vel-1)/126 * panel_h`（沿用 126 级映射）。
-  - quad 左边界 `cx - r`，右边界 `max(cx + gate_px, cx + r)`，上边界 `cy - r`，下边界 `cy + r`，`r = 4px`（按 DPI 缩放）。
-  - 这样短音符的 quad 是 8x8，长音符是一个 8px 高、gate 宽的长条。
+  - quad 左边界 `cx - r`，右边界 `max(cx + gate_px, cx + r)`，上边界 `cy - r`，下边界 `cy + r`；桌面 `r = 2px`、移动端 `r = 6px`（按 DPI 缩放）。
+  - 这样短音符的 quad 是桌面 4x4 / 移动端 12x12，长音符是 4/12px 高、gate 宽的长条。
 - 片元着色器用局部坐标判断：
   - 到圆心的距离 ≤ r → 画圆点（填充 + 1px 描边）。
   - 到水平线段 `(cx, cy) -> (cx + gate_px, cy)` 的距离 ≤ 0.5px → 画横线。
@@ -459,7 +462,7 @@ P0 完成后，用户能感知到的变化：不再是矩形框；缩小时主�
 
 ### P1：移动端同步（与 P0 同属一次功能交付）
 
-7. Rust wgpu 的 velocity shader 由桌面/移动共用，移动端自动获得圆点 + 横线；圆点半径做成参数，桌面 8px、移动端 12px 直径。
+7. Rust wgpu 的 velocity shader 由桌面/移动共用，移动端自动获得圆点 + 横线；圆点半径做成参数，桌面 4px、移动端 12px 直径。
 8. Flutter CPU fallback 的 `AutomationPainter` 改圆点 + 横线，圆圈用移动端尺寸。
 9. 移动端手势：点选 marker、拖动改力度，替换现有笔划；选中状态与 PR 音符共享。
 10. 移动端 `velocity_bars()` 数据补 key（如果选中联动需要）；不需要的话先按轨道着色，key 留到 P2。
@@ -518,7 +521,7 @@ P0 完成后，用户能感知到的变化：不再是矩形框；缩小时主�
 1. “一个圆圈一个横”= 圆点 + 该音符的 gate 横线。
 2. AM 选择等同 PR 音符选择。
 3. Select 工具只做选择，笔划只给 Pencil / Draw Mode。
-4. 移动端同步跟进，移动端圆圈更大（桌面 8px、移动端 12px 直径起步）。
+4. 移动端同步跟进，移动端圆圈更大（桌面 4px、移动端 12px 直径）。
 5. LOD 重做，优先保证缩小时主要音符不被整块吞掉。
 
 剩余小问题（不阻塞 P0，可在实现时按默认值先做）：
