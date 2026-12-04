@@ -61,7 +61,7 @@ pub(crate) fn show_scrollbars(
             .input(|i| i.pointer.press_origin())
             .is_some_and(|p| corner_rect.contains(p));
         let active = press_on && resp.dragged();
-        let base = theme::track_bg();
+        let base = theme::island_bg();
         let fill = if active {
             theme::pressed_color(base)
         } else if resp.hovered() {
@@ -105,13 +105,14 @@ pub(crate) fn show_scrollbars(
             egui::pos2(rect.min.x, content_bottom),
             egui::pos2(content_rect.min.x, rect.max.y),
         );
-        ui.painter().rect_filled(left_strip, 0.0, theme::track_bg());
+        ui.painter()
+            .rect_filled(left_strip, 0.0, theme::island_bg());
         let right_strip = egui::Rect::from_min_max(
             egui::pos2(content_right_x, content_bottom),
             egui::pos2(rect.max.x, sb_y),
         );
         ui.painter()
-            .rect_filled(right_strip, 0.0, theme::track_bg());
+            .rect_filled(right_strip, 0.0, theme::island_bg());
     }
 
     if view.is_vertical() {

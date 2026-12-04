@@ -126,7 +126,7 @@ fn paint_scale_background(
     let tick_end = tick_end.max(tick_start);
 
     // 调内/调外音统一用黑白键条纹（黑键行条纹色、白键行背景色）；根音行用蓝色高亮
-    let bk_color = crate::theme::stripe_bg();
+    let bk_color = crate::theme::island_bg();
     let root_color = crate::theme::selected_bg().gamma_multiply(content_opacity);
     let ppt = view.base.pixels_per_tick;
     let scroll_x = view.base.scroll_x;
@@ -224,7 +224,7 @@ fn paint_black_key_rows(
         return;
     }
 
-    let bk_color = crate::theme::stripe_bg();
+    let bk_color = crate::theme::island_bg();
     for key in key_lo..=key_hi {
         if !yinhe_types::is_black_key(key) {
             continue;
@@ -358,7 +358,7 @@ fn paint_scale_background_v(
     tick_end: f64,
     content_opacity: f32,
 ) {
-    let bk_color = crate::theme::stripe_bg();
+    let bk_color = crate::theme::island_bg();
     let root_color = crate::theme::selected_bg().gamma_multiply(content_opacity);
 
     // 第一个调号事件之前的区间不归这里画，段起点从 first.tick 起算
@@ -452,7 +452,7 @@ fn paint_black_key_rows_v(
         return;
     }
 
-    let bk_color = crate::theme::stripe_bg();
+    let bk_color = crate::theme::island_bg();
     for key in key_lo..=key_hi {
         if !yinhe_types::is_black_key(key) {
             continue;

@@ -86,7 +86,7 @@ pub(crate) fn begin_frame(
             layout.content_top_y + layout.panels_visible_h,
         ),
     );
-    ui.painter().rect_filled(vbar_rect, 0.0, theme::track_bg());
+    ui.painter().rect_filled(vbar_rect, 0.0, theme::island_bg());
     let y_offset = layout.content_top_y - scroll_y;
     let visible_top = layout.content_top_y;
     let visible_bottom = layout.content_top_y + layout.panels_visible_h;

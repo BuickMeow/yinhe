@@ -68,7 +68,7 @@ pub(crate) fn draw_overlays(
     let _ = grid_rect;
 
     // ── Background（app_bg 一层，不透明不叠加；条纹/色块自行叠上）──
-    painter.rect_filled(content_rect, 0.0, crate::theme::app_bg());
+    painter.rect_filled(content_rect, 0.0, crate::theme::island_bg());
 
     // ── Scale background + 八度横线（调号驱动的调内/调外/根音条带）──
     // bg::paint
@@ -265,7 +265,7 @@ pub(crate) fn draw_overlays(
         let frac = f32::from(velocity.clamp(1, 127)) / 127.0;
         // 先用接近行背景的实色盖住原音符，力度下降时才能看出变短，
         // 而不是旧音符的满格填充从下方透出来。
-        painter.rect_filled(rect, 0.0, crate::theme::track_bg().gamma_multiply(0.92));
+        painter.rect_filled(rect, 0.0, crate::theme::island_bg().gamma_multiply(0.92));
         if view.is_vertical() {
             painter.rect_filled(rect, 0.0, color.gamma_multiply(0.25 + 0.55 * frac));
         } else {
@@ -480,13 +480,13 @@ pub(crate) fn draw_overlays(
                 egui::pos2(rect.min.x + view.keyboard_width(), ruler_y1),
             );
             ui.painter()
-                .rect_filled(left_corner, 0.0, crate::theme::track_bg());
+                .rect_filled(left_corner, 0.0, crate::theme::island_bg());
             let corner_rect = egui::Rect::from_min_max(
                 egui::pos2(content_right_x, ruler_y0),
                 egui::pos2(rect.max.x, ruler_y1),
             );
             ui.painter()
-                .rect_filled(corner_rect, 0.0, crate::theme::track_bg());
+                .rect_filled(corner_rect, 0.0, crate::theme::island_bg());
             egui::Rect::from_min_max(
                 egui::pos2(rect.min.x + view.keyboard_width(), ruler_y0),
                 egui::pos2(content_right_x, ruler_y1),
@@ -520,7 +520,7 @@ pub(crate) fn draw_overlays(
             egui::pos2(event_rows_rect.max.x, event_rows_rect.min.y),
             egui::pos2(rect.max.x, event_rows_rect.max.y),
         );
-        painter.rect_filled(row_corner, 0.0, crate::theme::track_bg());
+        painter.rect_filled(row_corner, 0.0, crate::theme::island_bg());
         let clip_h = if clip_mode {
             crate::theme::CLIP_ROW_H.min(event_rows_rect.height())
         } else {

@@ -169,7 +169,7 @@ pub(crate) fn show_panels(
                 ),
             );
             ui.painter()
-                .rect_filled(sb_left_blank, 0.0, crate::theme::track_bg());
+                .rect_filled(sb_left_blank, 0.0, crate::theme::island_bg());
         }
     }
     panels_status_hint
