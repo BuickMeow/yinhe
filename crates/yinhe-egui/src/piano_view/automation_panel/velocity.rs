@@ -501,6 +501,47 @@ mod tests {
         yinhe_editor_core::edit_state::SelRectState::default()
     }
 
+    fn marker(tick: u32, length: u32, velocity: u8, track: u16, key: u8) -> VelocityBarInstance {
+        VelocityBarInstance {
+            tick,
+            length,
+            packed: VelocityBarInstance::pack(track, velocity, key),
+            reserved: 0,
+        }
+    }
+
+    #[test]
+    fn marker_hit_prefers_circle_then_gate_line() {
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let markers = vec![marker(100, 50, 64, 0, 60)];
+        // 126 级映射：vel=64 → y=40。
+        assert!(
+            hit_test_velocity_marker(&markers, egui::pos2(100.0, 40.0), grid, grid, &panel, 1.0)
+                .is_some(),
+            "圆点应命中"
+        );
+        assert!(
+            hit_test_velocity_marker(&markers, egui::pos2(125.0, 40.0), grid, grid, &panel, 1.0)
+                .is_some(),
+            "gate 横线应命中"
+        );
+        assert!(
+            hit_test_velocity_marker(&markers, egui::pos2(100.0, 10.0), grid, grid, &panel, 1.0)
+                .is_none(),
+            "远离 marker 不应命中"
+        );
+        assert!(
+            hit_test_velocity_marker(&markers, egui::pos2(200.0, 40.0), grid, grid, &panel, 1.0)
+                .is_none(),
+            "超出 gate 右端不应命中"
+        );
+    }
+
     #[test]
     fn segment_hits_only_active_track_and_interpolates() {
         let src = MockSource {
