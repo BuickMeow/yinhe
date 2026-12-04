@@ -33,6 +33,9 @@ pub(crate) fn render_panel_content(
     info_content: &Option<InfoContent>,
     panel_index: usize,
     combo_width: f32,
+    selection: Option<&yinhe_core::Selection>,
+    exclude_table: &[[u32; 2]],
+    exclude_mask: u32,
 ) {
     let gw = grid_rect.width() as u32;
     let gh = grid_rect.height() as u32;
@@ -89,12 +92,17 @@ pub(crate) fn render_panel_content(
         track_selected,
         track_colors,
         min_border_width,
+        // 桌面圆点直径 8 逻辑 px：shader 坐标是物理像素，乘 ppp。
+        4.0 * ui.ctx().pixels_per_point(),
         show_anchors,
         yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
         max_val_f,
         panel_ghost,
         revision,
         &highlight_ticks,
+        selection,
+        exclude_table,
+        exclude_mask,
     );
     let content_changed = panel.dirty || gpu_dirty;
     panel.dirty = false;
@@ -163,14 +171,22 @@ pub(crate) fn draw_panel_overlay(
 ) {
     if let Some(preview) = &overlay.velocity_preview {
         let painter = ui.painter();
-        for bar in &preview.bars {
-            // 与 GPU 力度条一致：仅描边、不填充（描边=轨道色，略透明表示预览）。
-            painter.rect_stroke(
-                *bar,
-                0.0,
-                egui::Stroke::new(2.0, preview.color.gamma_multiply(0.85)),
-                egui::StrokeKind::Inside,
-            );
+        for m in &preview.markers {
+            if let Some(end) = m.line_to {
+                painter.line_segment(
+                    [m.center, end],
+                    egui::Stroke::new(1.5, preview.color.gamma_multiply(0.7)),
+                );
+            }
+            painter.circle_filled(m.center, m.radius, preview.color.gamma_multiply(0.9));
+            painter.circle_stroke(m.center, m.radius, egui::Stroke::new(1.0, preview.color));
+            if m.selected {
+                painter.circle_stroke(
+                    m.center,
+                    m.radius + 1.0,
+                    egui::Stroke::new(1.5, crate::theme::contrast_fg()),
+                );
+            }
         }
     }
     if overlay.marquee_rect.is_none() {

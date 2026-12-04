@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 use eframe::egui;
 
+use yinhe_core::Selection;
 use yinhe_types::{AutomationPanelView, NoteSource, VelocityEdit};
+use yinhe_wgpu::VelocityBarInstance;
 
 /// 笔划命中的像素容差（pt）：单击时也会命中 start 在 ±HIT_PX 内的力度条。
 const HIT_PX: f32 = 2.0;
@@ -33,9 +35,18 @@ struct VelocityStroke {
     touched: HashMap<(u8, u32), TouchedBar>,
 }
 
+/// 单个力度 marker 的预览几何（屏幕坐标）。
+pub(crate) struct VelocityMarkerPreview {
+    pub center: egui::Pos2,
+    pub radius: f32,
+    /// gate 横线终点；短音符为 None（只剩圆点）。
+    pub line_to: Option<egui::Pos2>,
+    pub selected: bool,
+}
+
 /// 预览几何（屏幕坐标），由 show_panels 在 wgpu 纹理之后绘制。
 pub(crate) struct VelocityPreview {
-    pub bars: Vec<egui::Rect>,
+    pub markers: Vec<VelocityMarkerPreview>,
     pub color: egui::Color32,
 }
 
@@ -106,21 +117,29 @@ fn build_preview(
     panel_rect: egui::Rect,
     panel: &AutomationPanelView,
     color: egui::Color32,
+    _ppp: f32,
 ) -> VelocityPreview {
     let ppu = panel.base.pixels_per_tick;
     let scroll_x = panel.base.scroll_x;
-    let bars = stroke
+    // egui 坐标是逻辑点；桌面 marker 直径 8pt。
+    let radius = 4.0;
+    let markers = stroke
         .touched
         .values()
         .map(|b| {
             let x = grid_area.min.x + b.start_tick as f32 * ppu - scroll_x;
-            let w = (b.length as f32 * ppu).max(2.0);
+            let gate_w = b.length as f32 * ppu;
             // 126 级映射（与 shader 一致）：vel 2..=127 → 高度 1..=126 单位。
-            let top = panel_rect.min.y + panel.value_to_y((b.new_velocity - 1) as f32, 126.0);
-            egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + w, panel_rect.max.y))
+            let y = panel_rect.min.y + panel.value_to_y((b.new_velocity - 1) as f32, 126.0);
+            VelocityMarkerPreview {
+                center: egui::pos2(x, y),
+                radius,
+                line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
+                selected: false,
+            }
         })
         .collect();
-    VelocityPreview { bars, color }
+    VelocityPreview { markers, color }
 }
 
 /// 拖拽中跟随鼠标显示的 (tick, value, 屏幕位置)。
@@ -225,12 +244,26 @@ pub(crate) fn handle_velocity_interaction(
                     velocity: b.new_velocity,
                 })
                 .collect();
-            preview = Some(build_preview(&s, grid_area, panel_rect, panel, color));
+            preview = Some(build_preview(
+                &s,
+                grid_area,
+                panel_rect,
+                panel,
+                color,
+                ui.ctx().pixels_per_point(),
+            ));
         }
         ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id));
     } else {
         if let Some(s) = &stroke {
-            preview = Some(build_preview(s, grid_area, panel_rect, panel, color));
+            preview = Some(build_preview(
+                s,
+                grid_area,
+                panel_rect,
+                panel,
+                color,
+                ui.ctx().pixels_per_point(),
+            ));
             tooltip = mouse.map(|(p, tick, value)| (tick as u32, value, p));
         }
         match stroke {
@@ -238,6 +271,175 @@ pub(crate) fn handle_velocity_interaction(
                 ui.ctx().data_mut(|d| d.insert_temp(stroke_id, s));
             }
             None => ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id)),
+        }
+    }
+
+    (edits, preview, tooltip)
+}
+
+/// 拖动中的单个力度 marker（P0 只支持单个；多选拖动在 P1 扩展）。
+#[derive(Clone, Copy, Debug)]
+struct MarkerDrag {
+    track: u16,
+    key: u8,
+    start_tick: u32,
+    end_tick: u32,
+    _start_y: f32,
+    start_velocity: u8,
+    current_velocity: u8,
+    moved: bool,
+}
+
+/// 在已构建的可见 marker 上做屏幕空间命中：圆点优先，其次 gate 横线。
+/// 从后往前找（build_velocity_bars 的输出末尾是绘制最上层）。
+fn hit_test_velocity_marker(
+    markers: &[VelocityBarInstance],
+    pos: egui::Pos2,
+    grid_area: egui::Rect,
+    panel_rect: egui::Rect,
+    panel: &AutomationPanelView,
+    _ppp: f32,
+) -> Option<VelocityBarInstance> {
+    let ppu = panel.base.pixels_per_tick;
+    let x_offset = grid_area.min.x - panel.base.scroll_x;
+    // 与 shader 的 8px 直径对应到 egui 逻辑点：半径 4pt，再给 3pt 容差。
+    let circle_slop = 4.0 + 3.0;
+    let circle_slop_sq = circle_slop * circle_slop;
+    let line_slop = 3.0;
+
+    for m in markers.iter().rev() {
+        let cx = x_offset + m.tick as f32 * ppu;
+        let cy = panel_rect.min.y + panel.value_to_y((m.velocity().max(2) - 1) as f32, 126.0);
+        let dx = pos.x - cx;
+        let dy = pos.y - cy;
+        if dx * dx + dy * dy <= circle_slop_sq {
+            return Some(*m);
+        }
+        let gate_px = m.length as f32 * ppu;
+        if dy.abs() <= line_slop && pos.x >= cx && pos.x <= cx + gate_px {
+            return Some(*m);
+        }
+    }
+    None
+}
+
+/// Select 工具在力度区的 marker 交互：点选/拖动单个 marker。
+///
+/// 与 Pencil 的笔划分开：Select 不画笔划，只改选区 + 拖动命中的 marker。
+/// 选择直接写入 PR 的 `Selection`，所以 PR 音符高亮会自动跟随。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_velocity_marker_interaction(
+    ui: &mut egui::Ui,
+    grid_area: egui::Rect,
+    panel_rect: egui::Rect,
+    panel: &mut AutomationPanelView,
+    markers: &[VelocityBarInstance],
+    selected: &mut Selection,
+    track_colors: &[[f32; 4]],
+    panel_index: usize,
+) -> (
+    Vec<VelocityEdit>,
+    Option<VelocityPreview>,
+    Option<VelocityHover>,
+) {
+    let drag_id = ui.scope_id().with("velocity_marker_drag").with(panel_index);
+    let pos = ui.input(|i| i.pointer.hover_pos());
+    let pressed = ui.input(|i| i.pointer.primary_pressed());
+    let down = ui.input(|i| i.pointer.primary_down());
+    let released = ui.input(|i| i.pointer.primary_released());
+    let ppp = ui.ctx().pixels_per_point();
+    let in_grid = pos.is_some_and(|p| grid_area.contains(p));
+
+    let mut drag: Option<MarkerDrag> = ui.ctx().data(|d| d.get_temp(drag_id));
+    let hit = if in_grid && drag.is_none() {
+        pos.and_then(|p| hit_test_velocity_marker(markers, p, grid_area, panel_rect, panel, ppp))
+    } else {
+        None
+    };
+
+    let mut edits = Vec::new();
+    let mut preview = None;
+    let mut tooltip = None;
+
+    if pressed && in_grid {
+        if let Some(m) = hit {
+            let start = m.tick;
+            let end = m.tick.saturating_add(m.length.max(1));
+            // 选中命中的音符；PR 的 Selection 也会随之高亮。
+            selected.clear_rects();
+            selected.add_rect_track(start, end, m.key(), m.key(), m.track(), m.track());
+            let p = pos.unwrap_or(panel_rect.center());
+            drag = Some(MarkerDrag {
+                track: m.track(),
+                key: m.key(),
+                start_tick: start,
+                end_tick: end,
+                _start_y: p.y,
+                start_velocity: m.velocity(),
+                current_velocity: m.velocity(),
+                moved: false,
+            });
+            panel.dirty = true;
+        } else {
+            // 点空白清空选择；不开始拖动。
+            selected.clear_rects();
+            panel.dirty = true;
+        }
+    }
+
+    if let Some(d) = drag.as_mut()
+        && down
+        && let Some(p) = pos
+    {
+        let y = (p.y - panel_rect.min.y).clamp(0.0, panel_rect.height());
+        let v = (panel.y_to_value(y, 126.0) + 1.0).round().clamp(1.0, 127.0) as u8;
+        if v != d.current_velocity {
+            d.current_velocity = v;
+            d.moved = true;
+        }
+    }
+
+    if let Some(d) = drag {
+        let c = track_colors
+            .get(d.track as usize)
+            .copied()
+            .unwrap_or([0.8, 0.8, 0.8, 1.0]);
+        let color = crate::theme::rgba_to_color32((c[0], c[1], c[2], c[3]));
+        let ppu = panel.base.pixels_per_tick;
+        let x = grid_area.min.x + d.start_tick as f32 * ppu - panel.base.scroll_x;
+        let y = panel_rect.min.y + panel.value_to_y((d.current_velocity.max(2) - 1) as f32, 126.0);
+        let gate_w = (d.end_tick - d.start_tick) as f32 * ppu;
+        preview = Some(VelocityPreview {
+            markers: vec![VelocityMarkerPreview {
+                center: egui::pos2(x, y),
+                radius: 4.0,
+                line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
+                selected: true,
+            }],
+            color,
+        });
+        tooltip = pos.map(|p| (d.start_tick, d.current_velocity as f32, p));
+
+        if released {
+            if d.moved && d.current_velocity != d.start_velocity {
+                edits.push(VelocityEdit {
+                    track: d.track,
+                    start_tick: d.start_tick,
+                    key: d.key,
+                    velocity: d.current_velocity,
+                });
+            }
+            drag = None;
+        }
+    }
+
+    if let Some(d) = drag {
+        ui.ctx().data_mut(|map| map.insert_temp(drag_id, d));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else {
+        ui.ctx().data_mut(|map| map.remove::<MarkerDrag>(drag_id));
+        if hit.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
     }
 

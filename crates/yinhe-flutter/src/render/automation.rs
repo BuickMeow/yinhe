@@ -208,12 +208,17 @@ pub fn render_automation_frame(
             &track_selected,
             &track_colors,
             1.0,
+            // 移动端圆点更大：shader 空间是 AM 面板逻辑像素。
+            6.0,
             state.show_anchors,
             yinhe_wgpu::ANCHOR_SCALE_TOUCH,
             if is_velocity { 127.0 } else { value_max },
             ghost,
             revision,
             &state.selected_ticks,
+            None,
+            &[],
+            0,
         );
     }
 

@@ -55,6 +55,9 @@ pub(crate) struct PanelsCfg<'a> {
     pub pianoroll_ppt: f32,
     pub min_border_width: f32,
     pub revision: u64,
+    /// 成员态选中高亮的排除表（与 PR 共用）。
+    pub exclude_table: &'a [[u32; 2]],
+    pub exclude_mask: u32,
     /// 状态栏讲解行格式化位置所需（拍号事件）。
     pub bar_line_data: Option<(u32, u8, u8, &'a [TimeSigEvent])>,
     /// 讲解行选框统计（AM 选框命中时显示）。

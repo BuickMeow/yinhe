@@ -495,6 +495,8 @@ pub fn show(
         feedback,
         &theme,
         selected,
+        &exclude_table,
+        exclude_mask,
     );
 
     let pr_orientation = view.orientation();

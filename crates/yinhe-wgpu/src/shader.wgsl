@@ -74,8 +74,8 @@ struct Uniforms {
     fold_mask: u32,
     fold_thin: f32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
-    fold_pad1: f32,
-    fold_pad2: f32,
+    velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
+    velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
     fold_pad3: f32,
 }
 
@@ -638,12 +638,11 @@ fn vs_main_note_direct(
     return note_geometry(vertex_index, instance.data.x, instance.data.y, instance.data.z);
 }
 
-// ── Velocity bar pipeline vertex shader ───────────────────────────────────
-// Renders velocity bars in the automation panel.
-// CPU stores semantic data (tick, length, track, velocity);
+// ── Velocity marker pipeline vertex shader ────────────────────────────────
+// Renders velocity markers in the automation panel:
+// one circle at (note start, velocity) plus a horizontal gate line.
+// CPU stores semantic data (tick, length, track, velocity, key);
 // GPU computes pixel positions from uniforms.
-// Color is fetched from track_colors storage buffer.
-// Unified border-based mode: fill + border (like notes), border width = min_border_width.
 @vertex
 fn vs_main_velocity(
     @builtin(vertex_index) vertex_index: u32,
@@ -655,37 +654,36 @@ fn vs_main_velocity(
     let length = instance.data.y;
     let packed = instance.data.z;
     let track = packed & 0xFFFFu;
-    let velocity = (packed >> 16u) & 0xFFu;
+    let velocity = (packed >> 16u) & 0x7Fu;
+    // key 预留给选中判定；当前片段只按 track 取色。
+    let key = (packed >> 23u) & 0x1FFu;
 
     let ppu = u.pixels_per_tick;
     let x_offset = u.keyboard_width - u.scroll_x;
 
-    // 右边界直接算（tick+length = 音符右端，与相邻 bar 的左边界同表达式），
-    // 杜绝 1px 缝隙（链式 pixel_x + pixel_w 的取整/舍入误差见 note_geometry）。
-    var pixel_x = x_offset + f32(tick) * ppu;
-    var right = x_offset + f32(tick + length) * ppu;
-    // 视口左边界 = keyboard_width（AM 面板的 combo 列宽 = keyboard_width，
-    // 力度条左端 clamp 到网格区左缘，与右侧在面板右缘被裁对称）。
-    pixel_x = max(pixel_x, u.keyboard_width);
-    var pixel_w = max(right - pixel_x, 2.0);
+    let marker_x = x_offset + f32(tick) * ppu;
+    let gate_px = f32(length) * ppu;
+    let r = max(u.velocity_marker_radius, 2.0);
+    // 左边界留出圆点半径；右边界 = 音符 gate 末端（短音符至少一个圆点宽）。
+    let left = max(marker_x - r, u.keyboard_width);
+    let right = max(marker_x + gate_px, marker_x + r);
+    let pixel_x = left;
+    let pixel_w = max(right - left, r * 2.0);
 
     // Y from velocity: 126 级映射（vel=1 已由构建过滤，不显示）。
     // vel 2..=127 → 高度 1..=126 单位：y = (vel-1)/126 * panel_h。
     let panel_h = u.height;
     let vel_f = f32(max(velocity, 1u) - 1u);
-    let y_top = panel_h - (vel_f - u.value_scroll) * u.value_zoom / 126.0 * panel_h;
-    let y_bottom = panel_h - (0.0 - u.value_scroll) * u.value_zoom / 126.0 * panel_h;
-    var pixel_y = y_top;
-    var pixel_h = max(y_bottom - y_top, 1.0);
-
-    right = pixel_x + pixel_w;
+    let center_y = panel_h - (vel_f - u.value_scroll) * u.value_zoom / 126.0 * panel_h;
+    let pixel_y = center_y - r;
+    let pixel_h = r * 2.0;
 
     // 4 顶点 + 共享 index buffer（与 note 相同：[0,1,2, 1,3,2]）。
     var pos = array<vec2<f32>, 4>(
         vec2<f32>(pixel_x, pixel_y),
-        vec2<f32>(right,   pixel_y),
+        vec2<f32>(pixel_x + pixel_w, pixel_y),
         vec2<f32>(pixel_x, pixel_y + pixel_h),
-        vec2<f32>(right,   pixel_y + pixel_h),
+        vec2<f32>(pixel_x + pixel_w, pixel_y + pixel_h),
     );
 
     var uv = array<vec2<f32>, 4>(
@@ -701,7 +699,8 @@ fn vs_main_velocity(
 
     out.clip_position = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
 
-    // Color: from track_colors storage buffer
+    // Color: from track_colors storage buffer.
+    // color = 描边/横线色；fill_color = 圆点填充色。
     var base_color: vec4<f32>;
     if track < u.track_count {
         base_color = tc[track];
@@ -709,17 +708,30 @@ fn vs_main_velocity(
         base_color = vec4<f32>(0.5, 0.5, 0.5, 1.0);
     }
     base_color = to_target_space(base_color);
-    out.color = base_color;
-    out.fill_color = base_color.rgb; // 力度条不做选中/力度着色
 
-    // Unified border width: fixed 1px, independent of zoom level
-    // so users can scale freely without border thickness changing.
-    out.radius = 0.0;
-    out.border_width = 1.0;
+    // 与 PR 音符同一套选中判定：矩形 + 排除表 + 属性筛选。
+    let selected = in_selection_rects(tick, key, track)
+        && !in_exclude_table(key | (track << 9u), tick)
+        && selection_filter_passes(key, track, velocity, length);
+    var line_color = base_color.rgb * BORDER_DARKEN_FACTOR;
+    var fill_color = base_color.rgb;
+    if selected {
+        let selected_target = select(vec3<f32>(0.0), vec3<f32>(1.0), u.dark_theme != 0u);
+        fill_color = mix(base_color.rgb, selected_target, SELECTED_CONTRAST);
+        line_color = selected_target;
+    }
+    out.color = vec4<f32>(line_color, base_color.a);
+    out.fill_color = fill_color;
+
+    out.radius = r;
+    out.border_width = max(u.velocity_line_width, 1.0);
     out.fill_ratio = 1.0;
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
+
+    // key 目前未参与着色；保留解析以保证 packed 布局变化时不会静默错位。
+    let _key = key;
 
     return out;
 }
@@ -833,34 +845,48 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return composite_border_fill(fill_a, border_a, base_color.a, border_color, in.fill_color);
 }
 
-// Velocity bars: 仅描边、不填充、不加深（描边 = 轨道色本身）。
-// 与音符共用 `VertexOutput`，但力度条刻意去掉内部填充与边框加深，
-// 让重叠的力度条更轻、更易区分。
-//
-// 内外缘都用硬边：内部是 discard（透明），若内缘走 smoothstep 会写出
-// 半透明像素，与网格背景混合后看起来像“第二条更浅的描边”。硬边保证
-// 只有一圈实心描边。
+// Velocity markers: 圆点 + gate 横线。
+// 圆点填充用 `fill_color`，描边/横线用 `color`；两者都可以由顶点着色器
+// 根据选中态替换。横线画在圆点下方，圆点覆盖横线起点。
 @fragment
 fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
-    let base_color = in.color;
     let p = (in.uv - 0.5) * in.half_size * 2.0;
+    let r = max(in.radius, 2.0);
+    let border = max(in.border_width, 1.0);
 
-    let d_outer = max(abs(p.x) - in.half_size.x, abs(p.y) - in.half_size.y);
-    let outer_a = select(0.0, 1.0, d_outer <= 0.5);
+    // 圆心在 quad 左端向右偏移 r；y 始终在 quad 中线。
+    let center = vec2<f32>(-in.half_size.x + r, 0.0);
+    let d = length(p - center);
 
-    // 内部挖空：只保留 `border_width` 宽的描边；过细的条自然退化为实线。
-    let inner_half = max(in.half_size - vec2(in.border_width), vec2(0.0));
-    var border_a = outer_a;
-    if inner_half.x > 0.0 && inner_half.y > 0.0 {
-        let d_inner = max(abs(p.x) - inner_half.x, abs(p.y) - inner_half.y);
-        let inner_a = select(0.0, 1.0, d_inner <= -0.5);
-        border_a = outer_a - inner_a;
+    // 圆点：外圈描边 + 内部填充。
+    let outer = 1.0 - smoothstep(r - 0.5, r + 0.5, d);
+    let inner_r = max(r - border, 0.0);
+    let inner = 1.0 - smoothstep(inner_r - 0.5, inner_r + 0.5, d);
+    let border_a = max(outer - inner, 0.0);
+    let fill_a = inner;
+
+    // gate 横线：从圆心到 quad 右端，y=0。
+    let line_lo = center.x;
+    let line_hi = in.half_size.x;
+    let in_line = select(0.0, 1.0, p.x >= line_lo && p.x <= line_hi);
+    let line_d = abs(p.y);
+    let line_a = (1.0 - smoothstep(0.5, 1.5, line_d)) * in_line * 0.55;
+
+    var rgb = in.color.rgb;
+    var alpha = line_a;
+
+    let circle_a = clamp(fill_a + border_a, 0.0, 1.0);
+    if circle_a > 0.0 {
+        let circle_rgb = (in.fill_color * fill_a + in.color.rgb * border_a)
+            / max(fill_a + border_a, 1e-5);
+        rgb = mix(rgb, circle_rgb, circle_a);
+        alpha = alpha + circle_a * (1.0 - alpha);
     }
 
-    if border_a <= 0.0 {
+    if alpha <= 0.0 {
         discard;
     }
-    return vec4(base_color.rgb, base_color.a * border_a);
+    return vec4(rgb, alpha);
 }
 
 // ── Curve / line pipeline ─────────────────────────────────────────────────

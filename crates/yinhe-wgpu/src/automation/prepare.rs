@@ -139,12 +139,17 @@ pub fn prepare(
     track_selected: &std::collections::HashSet<u16>,
     track_colors: &[[f32; 4]],
     min_border_width: f32,
+    // AM 力度圆点半径（与 shader 的像素空间一致；桌面传 4*ppp，移动端传 6）。
+    velocity_marker_radius: f32,
     show_anchors: bool,
     anchor_scale: f32,
     max_val: f32,
     ghost: Option<AutomationGhost>,
     revision: u64,
     highlight_ticks: &[u32],
+    selection: Option<&yinhe_core::Selection>,
+    exclude_table: &[[u32; 2]],
+    exclude_mask: u32,
 ) -> bool {
     let w = width as f32;
     let h = height as f32;
@@ -155,7 +160,16 @@ pub fn prepare(
     let tc_colors: Vec<[f32; 4]> = track_colors.to_vec();
     let track_count = tc_colors.len() as u32;
 
-    let uniforms = Uniforms {
+    // 选区变化只重画纹理，不重建力度实例层。
+    let selection_hash = selection
+        .map(yinhe_core::Selection::state_hash)
+        .unwrap_or(0);
+    let selection_changed = renderer.velocity_selection_hash() != selection_hash;
+    if selection_changed {
+        renderer.set_velocity_selection_hash(selection_hash);
+    }
+
+    let mut uniforms = Uniforms {
         width: w,
         height: h,
         scroll_x,
@@ -166,15 +180,26 @@ pub fn prepare(
         mode: 0, // pixel mode (automation uses rgba_packed directly)
         min_border_width,
         track_count,       // used by velocity pipeline for tc[track] bounds check
-        sel_rect_count: 0, // unused in pixel mode
+        sel_rect_count: 0, // velocity 选中判定用；普通 lane 忽略
         note_outline: 1,   // unused in pixel mode
         lane_height: 0.0,  // unused in pixel mode
         value_zoom: view.value_zoom,
         value_scroll: view.value_scroll,
         orientation: 0, // automation 面板恒为横向像素模式
+        velocity_marker_radius,
+        velocity_line_width: (velocity_marker_radius * 0.25).max(1.0),
         ..Default::default()
     };
-
+    uniforms.exclude_mask = exclude_mask;
+    if let Some(sel) = selection {
+        uniforms.sel_rect_count = sel.rects.len().min(crate::vertex::MAX_SEL_RECTS) as u32;
+        crate::pianoroll::fill_selection_filter(&mut uniforms, &sel.filter);
+        renderer.upload_selection(&crate::pianoroll::build_selection_uniform(sel));
+    } else {
+        // 没有选择时显式清空，避免 AM renderer 残留上一次的选中矩形。
+        renderer.upload_selection(&bytemuck::Zeroable::zeroed());
+    }
+    renderer.upload_selection_exclude(exclude_table);
     renderer.upload_uniforms(uniforms);
     renderer.upload_track_colors(&tc_colors);
     // Grid 已迁移到 egui（automation 面板不补 grid，共享 pianoroll 顶部 ruler），
@@ -246,7 +271,8 @@ pub fn prepare(
         if let Some(midi) = midi {
             // LOD 摘要（Arc clone，不借用 renderer，闭包内可安全使用）。
             let summary = renderer.velocity_summary();
-            renderer.upload_velocity_layer(layer_base, bars_key, |out| {
+            let mut markers: Option<Vec<crate::vertex::VelocityBarInstance>> = None;
+            let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
                 velocity_bars::build_velocity_bars(
                     out,
                     w,
@@ -256,8 +282,16 @@ pub fn prepare(
                     track_selected,
                     summary.as_deref(),
                 );
-            })
+                // 16B/条；只在层重建时克隆一份给命中测试。
+                markers = Some(out.clone());
+            });
+            // 缓存命中时闭包不执行，保留上一帧的 markers 供命中测试。
+            if let Some(markers) = markers {
+                renderer.set_velocity_markers(markers);
+            }
+            rebuilt
         } else {
+            renderer.set_velocity_markers(Vec::new());
             false
         }
     } else {
@@ -307,7 +341,7 @@ pub fn prepare(
         },
     );
 
-    layer0_rebuilt || ghost_rebuilt
+    layer0_rebuilt || ghost_rebuilt || selection_changed
 }
 
 /// AR 共享纹理中一条可见的自动化 lane。

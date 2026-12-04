@@ -9,15 +9,15 @@ const STACK_RED_ZONE: usize = 32 * 1024;
 /// New stack segment size for stacker.
 const STACK_SIZE: usize = 1024 * 1024;
 
-/// Build velocity bar instances from NoteSource (automation panel, velocity mode).
+/// Build velocity marker instances from NoteSource (automation panel, velocity mode).
 ///
 /// Outputs `VelocityBarInstance` (16B) — semantic data only (tick, length, track,
-/// velocity). All pixel positions and colors are computed on the GPU in
+/// velocity, key). All pixel positions and colors are computed on the GPU in
 /// `vs_main_velocity` from uniforms + track_colors storage buffer.
 ///
-/// 最普通排列：每音符一条 bar，按 (tick ASC, velocity DESC, track ASC) 排序后
-/// 直接绘制（rayon 并行收集顺序不确定，此排序保证逐帧确定性）。同 tick 的
-/// 响音先画（被覆盖）、弱音后画（顶层可见）。
+/// 每个实例画一个圆点 + 一条 gate 横线。按 (tick ASC, velocity DESC, track ASC)
+/// 排序后直接绘制（rayon 并行收集顺序不确定，此排序保证逐帧确定性）。同 tick
+/// 的响音先画（被覆盖）、弱音后画（顶层可见）。
 ///
 /// Uses `stacker::maybe_grow` to prevent stack overflow when processing
 /// many notes at very low zoom levels.
@@ -47,7 +47,7 @@ pub fn build_velocity_bars(
             out.push(VelocityBarInstance {
                 tick: b.start_tick,
                 length: b.end_tick.saturating_sub(b.start_tick),
-                packed: VelocityBarInstance::pack(b.track, b.velocity),
+                packed: VelocityBarInstance::pack(b.track, b.velocity, b.key),
                 reserved: 0,
             });
         }
@@ -83,7 +83,7 @@ pub fn build_velocity_bars(
                     local.push(VelocityBarInstance {
                         tick: note.start_tick,
                         length: note.end_tick - note.start_tick,
-                        packed: VelocityBarInstance::pack(note.track, note.velocity),
+                        packed: VelocityBarInstance::pack(note.track, note.velocity, key),
                         reserved: 0,
                     });
                 }
@@ -335,7 +335,7 @@ mod tests {
         let bar = |track: u16| VelocityBarInstance {
             tick: 0,
             length: 10,
-            packed: VelocityBarInstance::pack(track, 100),
+            packed: VelocityBarInstance::pack(track, 100, 60),
             reserved: 0,
         };
         let mut v = vec![bar(0), bar(1), bar(2)];

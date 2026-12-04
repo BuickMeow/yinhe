@@ -54,6 +54,10 @@ pub struct InstanceRenderer {
     lod_enabled: bool,
     /// AM 力度条 LOD 摘要（CPU 侧，随文档/编辑后台重建）。
     velocity_summary: Option<Arc<crate::automation::VelocitySummary>>,
+    /// 最近一次构建的可见力度 marker（供命中测试，按绘制顺序存放）。
+    velocity_markers: Vec<VelocityBarInstance>,
+    /// 上一次 AM 力度层使用的选择指纹（选区变化时触发重画，不重建实例）。
+    velocity_selection_hash: u64,
     /// 摘要对应的一致性键（revision ^ tv_hash）；与当前键不同则需重建。
     velocity_summary_revision: u64,
     /// 摘要内容世代：`velocity_summary` 的 Arc 实体每次变化 +1。
@@ -163,6 +167,8 @@ impl InstanceRenderer {
                 velocity_summary_revision: 0,
                 velocity_summary_gen: 0,
                 velocity_rebuild: None,
+                velocity_markers: Vec::new(),
+                velocity_selection_hash: 0,
             }
         })
     }
@@ -509,6 +515,25 @@ impl InstanceRenderer {
     /// AM 力度条摘要：按 ppu 缩小时 `prepare_automation` 用它切片生成 bar。
     pub fn velocity_summary(&self) -> Option<Arc<crate::automation::VelocitySummary>> {
         self.velocity_summary.clone()
+    }
+
+    /// 保存最近一帧可见力度 marker（按绘制顺序，末尾最上层），供命中测试。
+    pub fn set_velocity_markers(&mut self, markers: Vec<VelocityBarInstance>) {
+        self.velocity_markers = markers;
+    }
+
+    /// 最近一帧可见力度 marker。
+    pub fn velocity_markers(&self) -> &[VelocityBarInstance] {
+        &self.velocity_markers
+    }
+
+    /// 上一次 AM 力度层使用的选择指纹。
+    pub fn velocity_selection_hash(&self) -> u64 {
+        self.velocity_selection_hash
+    }
+
+    pub fn set_velocity_selection_hash(&mut self, hash: u64) {
+        self.velocity_selection_hash = hash;
     }
 
     /// 摘要内容世代（Arc 实体变化即 +1）。上层把它混入 GPU 层缓存键，

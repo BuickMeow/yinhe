@@ -29,6 +29,8 @@ pub(crate) fn dispatch_edit_interaction(
     right_tab: &mut Option<RightTab>,
     pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     pr_track_selected: &std::collections::HashSet<u16>,
+    selected: &mut yinhe_core::Selection,
+    markers: &[yinhe_wgpu::VelocityBarInstance],
 ) -> PanelInteractionOut {
     let mut out = PanelInteractionOut {
         automation_edits: Vec::new(),
@@ -42,36 +44,58 @@ pub(crate) fn dispatch_edit_interaction(
     let mut tooltip: Option<interaction::HoverTooltip> = None;
     if let Some(ctx) = edit_ctx {
         if panel.show_velocity {
-            // Velocity：铅笔/选框笔划修改力度条（命中 noteon，只作用于 active_track）
-            if matches!(
-                ctx.active_tool,
-                Tool::Pencil | Tool::Select | Tool::SelectVertical
-            ) && let Some(track) = ctx.active_track
-                && let Some(midi_src) = midi
-            {
-                let track_color = track_colors
-                    .get(track as usize)
-                    .copied()
-                    .unwrap_or(yinhe_core::DEFAULT_TRACK_COLOR);
-                let (vel_edits, preview, tip) = velocity::handle_velocity_interaction(
-                    ui,
-                    grid_area,
-                    panel_rect,
-                    panel,
-                    midi_src,
-                    track,
-                    track_color,
-                    panel_index,
-                    pr_sel_rect,
-                    pr_track_selected,
-                );
-                out.velocity_edits = vel_edits;
-                out.preview = preview;
-                tooltip = tip.map(|(tick, value, pos)| interaction::HoverTooltip::Anchor {
-                    tick,
-                    value,
-                    pos,
-                });
+            match ctx.active_tool {
+                // Pencil / Draw Mode：保留笔划，扫过的音符按线段插值改力度。
+                Tool::Pencil => {
+                    if let Some(track) = ctx.active_track
+                        && let Some(midi_src) = midi
+                    {
+                        let track_color = track_colors
+                            .get(track as usize)
+                            .copied()
+                            .unwrap_or(yinhe_core::DEFAULT_TRACK_COLOR);
+                        let (vel_edits, preview, tip) = velocity::handle_velocity_interaction(
+                            ui,
+                            grid_area,
+                            panel_rect,
+                            panel,
+                            midi_src,
+                            track,
+                            track_color,
+                            panel_index,
+                            pr_sel_rect,
+                            pr_track_selected,
+                        );
+                        out.velocity_edits = vel_edits;
+                        out.preview = preview;
+                        tooltip = tip.map(|(tick, value, pos)| interaction::HoverTooltip::Anchor {
+                            tick,
+                            value,
+                            pos,
+                        });
+                    }
+                }
+                // Select / SelectVertical：只选择 + 拖动 marker，不画笔划。
+                Tool::Select | Tool::SelectVertical => {
+                    let (vel_edits, preview, tip) = velocity::handle_velocity_marker_interaction(
+                        ui,
+                        grid_area,
+                        panel_rect,
+                        panel,
+                        markers,
+                        selected,
+                        track_colors,
+                        panel_index,
+                    );
+                    out.velocity_edits = vel_edits;
+                    out.preview = preview;
+                    tooltip = tip.map(|(tick, value, pos)| interaction::HoverTooltip::Anchor {
+                        tick,
+                        value,
+                        pos,
+                    });
+                }
+                _ => {}
             }
         } else if panel.selected_target == AutomationTarget::Tempo {
             // Tempo 不依赖 active_track：无论编辑目标是哪个轨道（甚至没有编辑目标）

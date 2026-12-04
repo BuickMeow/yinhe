@@ -50,6 +50,8 @@ pub(crate) fn show_panels(
     feedback: &mut PianoViewFeedback<'_>,
     theme: &yinhe_theme::GpuTheme,
     selected: &mut yinhe_core::Selection,
+    exclude_table: &[[u32; 2]],
+    exclude_mask: u32,
 ) -> Option<String> {
     let _ = theme;
     let _ = panels_y;
@@ -105,6 +107,8 @@ pub(crate) fn show_panels(
             pianoroll_ppt: view.base.pixels_per_tick,
             min_border_width,
             revision,
+            exclude_table,
+            exclude_mask,
             bar_line_data,
             sel_hint,
             editing_is_conductor: write_track == conductor_idx,

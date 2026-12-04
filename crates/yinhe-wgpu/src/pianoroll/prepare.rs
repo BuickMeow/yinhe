@@ -17,6 +17,51 @@ pub struct PianorollRenderJob {
     pub build_time: std::time::Duration,
 }
 
+/// 把 `Selection` 的矩形转换成 GPU uniform（最多 `MAX_SEL_RECTS` 条）。
+pub fn build_selection_uniform(selected: &yinhe_core::Selection) -> SelectionUniform {
+    let mut sel_uniform = SelectionUniform {
+        rects: [[0; 4]; MAX_SEL_RECTS * 2],
+    };
+    for (i, rect) in selected.rects.iter().enumerate().take(MAX_SEL_RECTS) {
+        let (tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) = *rect;
+        sel_uniform.rects[i * 2] = [tick_start, tick_end, key_lo as u32, key_hi as u32];
+        sel_uniform.rects[i * 2 + 1] = [track_lo as u32, track_hi as u32, 0, 0];
+    }
+    sel_uniform
+}
+
+/// 把 `SelectionFilter` 写进 `Uniforms`（PR 与 AM 力度条共用同一套判定）。
+pub fn fill_selection_filter(uniforms: &mut Uniforms, f: &yinhe_core::SelectionFilter) {
+    uniforms.filter_key = f.key.map_or(0, |(lo, hi)| lo as u32 | ((hi as u32) << 8));
+    uniforms.filter_track = f
+        .track
+        .map_or(0, |(lo, hi)| lo as u32 | ((hi as u32) << 16));
+    uniforms.filter_velocity = f
+        .velocity
+        .map_or(0, |(lo, hi)| lo as u32 | ((hi as u32) << 8));
+    uniforms.filter_gate_lo = f.gate.map_or(0, |(lo, _)| lo);
+    uniforms.filter_gate_hi = f.gate.map_or(0, |(_, hi)| hi);
+    uniforms.filter_flags = {
+        let mut flags = 0u32;
+        if f.key.is_some() {
+            flags |= 1;
+        }
+        if f.track.is_some() {
+            flags |= 2;
+        }
+        if f.velocity.is_some() {
+            flags |= 4;
+        }
+        if f.gate.is_some() {
+            flags |= 8;
+        }
+        if f.invert {
+            flags |= 16;
+        }
+        flags
+    };
+}
+
 /// Build a `PianorollRenderJob` containing uniforms.
 ///
 /// This does the CPU-heavy work (building instances via rayon) without
@@ -50,17 +95,9 @@ pub fn build_render_job(
 
     // Build selection rects uniform
     let sel_rect_count = selected.rects.len().min(MAX_SEL_RECTS) as u32;
-    let f = &selected.filter;
-    let mut sel_uniform = SelectionUniform {
-        rects: [[0; 4]; MAX_SEL_RECTS * 2],
-    };
-    for (i, rect) in selected.rects.iter().enumerate().take(MAX_SEL_RECTS) {
-        let (tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) = *rect;
-        sel_uniform.rects[i * 2] = [tick_start, tick_end, key_lo as u32, key_hi as u32];
-        sel_uniform.rects[i * 2 + 1] = [track_lo as u32, track_hi as u32, 0, 0];
-    }
+    let sel_uniform = build_selection_uniform(selected);
 
-    let uniforms = Uniforms {
+    let mut uniforms = Uniforms {
         width: w,
         height: h,
         scroll_x,
@@ -77,34 +114,6 @@ pub fn build_render_job(
         value_zoom: 0.0,   // PR unused (automation panel only)
         value_scroll: 0.0, // PR unused (automation panel only)
         orientation: u32::from(view.is_vertical()),
-        filter_key: f.key.map_or(0, |(lo, hi)| lo as u32 | ((hi as u32) << 8)),
-        filter_track: f
-            .track
-            .map_or(0, |(lo, hi)| lo as u32 | ((hi as u32) << 16)),
-        filter_velocity: f
-            .velocity
-            .map_or(0, |(lo, hi)| lo as u32 | ((hi as u32) << 8)),
-        filter_gate_lo: f.gate.map_or(0, |(lo, _)| lo),
-        filter_gate_hi: f.gate.map_or(0, |(_, hi)| hi),
-        filter_flags: {
-            let mut flags = 0u32;
-            if f.key.is_some() {
-                flags |= 1;
-            }
-            if f.track.is_some() {
-                flags |= 2;
-            }
-            if f.velocity.is_some() {
-                flags |= 4;
-            }
-            if f.gate.is_some() {
-                flags |= 8;
-            }
-            if f.invert {
-                flags |= 16;
-            }
-            flags
-        },
         // 排除表掩码由调用方（egui）按上传的排除表设置；默认禁用。
         exclude_mask: 0,
         // 力度淡化/选中高对比方向：随当前主题暗亮翻转（GPU 主题全局同步）。
@@ -121,6 +130,7 @@ pub fn build_render_job(
         // ghost 动画偏移由移动端渲染前写入（build_render_job 默认 0）。
         ..Default::default()
     };
+    fill_selection_filter(&mut uniforms, &selected.filter);
 
     // Grid lines 已迁移到 egui（widgets::grid_lines），wgpu 只负责 notes 层。
 

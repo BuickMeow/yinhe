@@ -178,6 +178,11 @@ pub fn show_panels(
             &mut feedback,
         );
 
+        let markers = state
+            .renderers
+            .get(i)
+            .map(|(r, _)| r.velocity_markers())
+            .unwrap_or(&[]);
         let out = dispatch_edit_interaction(
             ui,
             grid_area,
@@ -193,6 +198,8 @@ pub fn show_panels(
             edit.right_tab,
             pr_sel_rect,
             pr_track_selected,
+            edit.selected,
+            markers,
         );
         edits.extend(out.automation_edits);
         velocity_edits.extend(out.velocity_edits);
@@ -252,6 +259,9 @@ pub fn show_panels(
                 edit.info_content,
                 i,
                 lay.combo_width,
+                Some(&*edit.selected),
+                cfg.exclude_table,
+                cfg.exclude_mask,
             );
             render::draw_panel_overlay(
                 ui,
@@ -471,6 +481,7 @@ mod tests {
             let mut right_tab: Option<RightTab> = None;
             let pr_sel = yinhe_editor_core::edit_state::SelRectState::default();
             let pr_tracks = std::collections::HashSet::new();
+            let mut selected = yinhe_core::Selection::default();
             edits = dispatch_edit_interaction(
                 ui,
                 panel_rect(),
@@ -486,6 +497,8 @@ mod tests {
                 &mut right_tab,
                 &pr_sel,
                 &pr_tracks,
+                &mut selected,
+                &[],
             )
             .automation_edits;
         })

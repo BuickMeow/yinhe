@@ -63,8 +63,10 @@ pub struct Uniforms {
     /// 编码见 `yinhe_editor_core::audio_settings::VelocityFillMode::shader_code`。
     pub velocity_fill_mode: u32,
     /// 保持 uniform 结构 16 字节对齐（WGSL 同名字段）。
-    pub fold_pad1: f32,
-    pub fold_pad2: f32,
+    /// AM 力度圆点半径（屏幕物理像素；桌面 4，移动端 6）。
+    pub velocity_marker_radius: f32,
+    /// AM gate 横线宽度（屏幕物理像素）。
+    pub velocity_line_width: f32,
     pub fold_pad3: f32,
 }
 
@@ -74,6 +76,9 @@ impl Default for Uniforms {
         // 测试与旧调用默认 PR 使用标准 128 键。
         u.key_count = 128;
         u.fold_thin = crate::FOLD_THIN;
+        // 桌面默认：圆点直径 8px，gate 线 1px。移动端在 P1 覆盖为更大半径。
+        u.velocity_marker_radius = 4.0;
+        u.velocity_line_width = 1.0;
         u
     }
 }
@@ -207,30 +212,30 @@ impl NoteInstance {
     }
 }
 
-/// Velocity bar instance: 16 bytes = vec4<u32>.
-/// Used by the velocity pipeline (automation panel velocity bars).
+/// Velocity marker instance: 16 bytes = vec4<u32>.
+/// Used by the velocity pipeline (automation panel velocity markers).
 ///
 /// All pixel positions are computed in the GPU vertex shader from uniforms;
-/// the CPU only stores semantic data (tick, length, track, velocity).
+/// the CPU only stores semantic data (tick, length, track, velocity, key).
 ///
 /// Layout:
 ///   d0 = tick      (u32) — start tick position
-///   d1 = length    (u32) — note length in ticks (determines bar width)
-///   d2 = packed: track(u16, bits 0..16) | velocity(u8, bits 16..24) | reserved(u8, bits 24..32)
+///   d1 = length    (u32) — note length in ticks (determines gate line width)
+///   d2 = packed: track(u16, bits 0..16) | velocity(u7, bits 16..23) | key(u9, bits 23..32)
 ///   d3 = reserved  (u32)
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct VelocityBarInstance {
     pub tick: u32,
     pub length: u32,
-    /// track(u16, bits 0..16) | velocity(u8, bits 16..24) | reserved(u8, bits 24..32)
+    /// track(u16, bits 0..16) | velocity(u7, bits 16..23) | key(u9, bits 23..32)
     pub packed: u32,
     pub reserved: u32,
 }
 
 impl VelocityBarInstance {
-    pub fn pack(track: u16, velocity: u8) -> u32 {
-        track as u32 | ((velocity as u32) << 16)
+    pub fn pack(track: u16, velocity: u8, key: u8) -> u32 {
+        track as u32 | (((velocity & 0x7F) as u32) << 16) | ((key as u32) << 23)
     }
 
     #[inline]
@@ -240,7 +245,12 @@ impl VelocityBarInstance {
 
     #[inline]
     pub fn velocity(&self) -> u8 {
-        ((self.packed >> 16) & 0xFF) as u8
+        ((self.packed >> 16) & 0x7F) as u8
+    }
+
+    #[inline]
+    pub fn key(&self) -> u8 {
+        ((self.packed >> 23) & 0x1FF) as u8
     }
 }
 
@@ -436,6 +446,21 @@ mod tests {
         assert_eq!(std::mem::size_of::<VelocityBarInstance>(), 16);
         // 4×f32 (endp) + f32 (thickness) + u32 (rgba) + u32 (shape) = 16+4+4+4 = 28
         assert_eq!(std::mem::size_of::<CurveInstance>(), 28);
+    }
+
+    #[test]
+    fn test_velocity_bar_instance_roundtrip() {
+        for &(track, velocity, key) in &[(0u16, 2u8, 0u8), (1, 64, 60), (u16::MAX, 127, 255)] {
+            let inst = VelocityBarInstance {
+                tick: 123,
+                length: 456,
+                packed: VelocityBarInstance::pack(track, velocity, key),
+                reserved: 0,
+            };
+            assert_eq!(inst.track(), track);
+            assert_eq!(inst.velocity(), velocity);
+            assert_eq!(inst.key(), key);
+        }
     }
 
     #[test]
