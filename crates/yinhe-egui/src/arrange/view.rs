@@ -518,7 +518,7 @@ fn draw_horizontal_scrollbar(
                 .input(|i| i.pointer.press_origin())
                 .is_some_and(|p| corner_rect.contains(p));
             let active = press_on && resp.dragged();
-            let base = crate::theme::track_bg();
+            let base = crate::theme::island_bg();
             let fill = if active {
                 crate::theme::pressed_color(base)
             } else if resp.hovered() {
@@ -527,6 +527,13 @@ fn draw_horizontal_scrollbar(
                 base
             };
             ui.painter().rect_filled(corner_rect, 0.0, fill);
+            // 与滚动的岛面之间留一圈背景色描边，避免抓手看起来是突兀的色块。
+            ui.painter().rect_stroke(
+                corner_rect,
+                0.0,
+                egui::Stroke::new(2.0, crate::theme::workspace_bg()),
+                egui::StrokeKind::Inside,
+            );
             if resp.hovered() || active {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
             }

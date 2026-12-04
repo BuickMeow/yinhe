@@ -46,22 +46,17 @@ impl App {
                     layout.remaining.min.y + layout.arr_h,
                 ),
             );
-            ui.painter().rect_filled(
-                ar_rect,
-                crate::theme::ISLAND_RADIUS,
-                crate::theme::island_bg(),
-            );
+            // 直角铺底：圆角交给内容画完后的四角遮罩，避免直边抗锯齿出现细线。
+            ui.painter()
+                .rect_filled(ar_rect, 0.0, crate::theme::island_bg());
         }
         if has_piano {
             let pr_rect = egui::Rect::from_min_max(
                 egui::pos2(layout.remaining.min.x, layout.bottom_y),
                 layout.remaining.max,
             );
-            ui.painter().rect_filled(
-                pr_rect,
-                crate::theme::ISLAND_RADIUS,
-                crate::theme::island_bg(),
-            );
+            ui.painter()
+                .rect_filled(pr_rect, 0.0, crate::theme::island_bg());
         }
 
         // MIX 无工程：只铺背景（原行为）。
@@ -289,11 +284,8 @@ impl App {
                 egui::pos2(full.min.x, full.min.y),
                 egui::pos2(full.max.x - gap, full.max.y),
             );
-            ui.painter().rect_filled(
-                right_rect,
-                crate::theme::ISLAND_RADIUS,
-                crate::theme::island_bg(),
-            );
+            ui.painter()
+                .rect_filled(right_rect, 0.0, crate::theme::island_bg());
             let profile = self.profile();
             let doc = self
                 .workspace
