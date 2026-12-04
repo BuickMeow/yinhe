@@ -1,8 +1,15 @@
 # AM 力度显示改成 Live 风格：调研、现状与实施方案
 
 > 日期：2026-12-04
-> 范围：PR 下方 AM 面板的 Velocity 模式。不改 PR 音符本身的力度填充（`velocity_fill_mode`），不改 AR 自动化 lane，移动端本次不跟进。
-> 结论先行：把“每个音符一个空心矩形”改成“每个音符一个圆点手柄 + 一条 gate 横线”，交互从“按 tick 窗口扫过”改成“命中 marker 后直接拖动”，并让力度 marker 与 PR 音符共享同一套选择与 hover 状态。
+> 范围：PR 下方 AM 面板的 Velocity 模式，桌面与移动端一起改。不改 PR 音符本身的力度填充（`velocity_fill_mode`），不改 AR 自动化 lane。
+> 结论先行：把“每个音符一个空心矩形”改成“每个音符一个圆点手柄 + 一条 gate 横线”，交互从“按 tick 窗口扫过”改成“命中 marker 后直接拖动”，并让力度 marker 与 PR 音符共享同一套选择与 hover 状态。移动端使用同一套语义，圆圈更大。
+>
+> 2026-12-04 已拍板：
+> - “一个圆圈一个横”= 圆点 + 该音符的 gate 横线。
+> - AM 选择等同 PR 音符选择。
+> - Select 工具只做选择，笔划只留给 Pencil / Draw Mode。
+> - 移动端同步跟进，移动端圆圈比桌面更大。
+> - LOD 需要重做：现有“每块只留一个 gate 最长音符”会让主要音符全员消失。
 
 ## 0. 一句话方案
 
@@ -23,18 +30,14 @@ Ableton Live 12 的 Velocity Editor 在 MIDI Note Editor 下方，几个关键�
 
 截图里 Ableton 的 marker 是一个实心圆点，选中时圆点变成高亮色并出现一个灰色选框。力度区本身没有“每个音符一条 gate 横线”，gate 是在上方音符编辑器里用横条表示的。
 
-所以你说的“一个圆圈一个横”，我理解为两种可能：
+已确认采用“圆圈 + gate 横线”：每个音符画“圆点 + 该音符 gate 长度的横线”。
 
-1. **圆圈 + gate 横线**：圆点是力度手柄，横线是音符长度。这样在 AM 面板里仍然能看出长短音符。部分 DAW 用点/线组合表达类似信息。
-2. **圆圈 + 全宽参考线**：圆点是手柄，横线是当前力度值的水平参考线，只在悬停/拖动时出现。
-
-本方案默认选 1：每个音符画“圆点 + 该音符 gate 长度的横线”。理由：
-
-- AM 面板没有 key 轴，圆点只能表达“力度”和“起点”，无法表达音符长度；加一条 gate 横线可以保留“这个音符多长”的信息。
+- AM 面板没有 key 轴，圆点只能表达“力度”和“起点”，无法表达音符长度；gate 横线补上“这个音符多长”。
 - 圆点固定屏幕尺寸，不会被长音符的矩形框拉得很宽；重叠时也比空心矩形轻。
 - 横线本身就是很好的点击区域，长音符不需要精确点中那个小圆点。
+- 同一 tick 上不同力度的音符会落在不同 y，圆点和横线不会像矩形框那样互相遮挡。
 
-如果你要严格复刻 Ableton（只画圆点，不画横线），把 gate 横线做成一个显示开关即可，不影响下面的数据与交互设计。
+移动端的圆点要比桌面更大，保证手指能点中；桌面建议直径 8px，移动端建议直径 12px（按 `pixels_per_point`/DPR 缩放，具体可在实现时微调）。
 
 ## 2. 成熟 DAW 的共同做法
 
@@ -164,7 +167,7 @@ AutomationPanelView { show_velocity: true }
 
 每个可见音符在力度区画两个元素：
 
-- **圆点**：圆心 `(x(start_tick), y(velocity))`，屏幕空间直径 8px（HiDPI 按 `pixels_per_point` 缩放）。填充轨道色，外圈 1px 深色描边，保证在浅色/深色主题下都能看清。
+- **圆点**：圆心 `(x(start_tick), y(velocity))`，屏幕空间直径桌面 8px、移动端 12px（HiDPI 按 `pixels_per_point` 缩放）。填充轨道色，外圈 1px 深色描边，保证在浅色/深色主题下都能看清。
 - **gate 横线**：从圆点中心到 `x(end_tick)`，1px 粗，轨道色约 55% 不透明度。短音符横线长度为 0，只剩圆点；长音符横线可以延伸出视口，由 GPU 裁剪。
 
 y 映射沿用现有规则：`velocity <= 1` 不显示，vel 2..127 映射到 126 级（`y = (vel - 1) / 126`）。这样保留“vel=1 是静音/画图音符”的现有语义。
@@ -216,7 +219,7 @@ track, key, start_tick, end_tick, velocity, note_id(可选)
 
 ### 4.3 选择
 
-推荐让力度 marker 的选择直接复用 PR 的 `Selection`：
+已确认：力度 marker 的选择直接复用 PR 的 `Selection`。
 
 - 单击 marker：替换选区，只选中这个音符。
 - Shift + 单击 marker：加选/减选。
@@ -241,7 +244,7 @@ track, key, start_tick, end_tick, velocity, note_id(可选)
 
 ### 4.5 画笔 / Draw Mode
 
-现有铅笔笔划是有价值的，不要删，但要和选择拖动分开：
+已确认：Select 工具只做选择，笔划只留给 Pencil / Draw Mode。
 
 - `Pencil` 工具（或明确的 Draw Mode）下，按住拖动才画笔划；扫过的音符按线段插值改力度。
 - `Select` / `SelectVertical` 工具下，拖动是选择/拖动 marker，不画笔划。
@@ -255,12 +258,40 @@ track, key, start_tick, end_tick, velocity, note_id(可选)
 - 双击 marker：恢复默认力度 100（需确认，Ableton 的双击是重置 deviation，不是 velocity）。
 - Alt + 拖动：复制力度曲线/直线约束，暂不做。
 
-### 4.7 边界
+### 4.7 LOD 重做（已确认）
 
-- **LOD**：缩小时只保证“每块一个代表 marker”可交互；不承诺选中块内所有音符。放大到原始路径后恢复逐音符精度。
+现有 `VelocitySummary` 的规则是：每个 tick 块只保留一个代表音符，优先 gate 最长，gate 相同取 velocity 大者，全局不分 key/track。这个规则在缩小时会把“主要音符”整块吞掉：
+
+- 短而响的主旋律会被长而轻的伴奏吞掉。
+- 同一个块里所有不同音高、不同轨道的音符只竞争一个代表。
+- 块越粗，吞得越狠；全曲视图只剩零星长音。
+
+用 `/Users/jieneng/Music/MIDIs/1+2+3.mid`（1227 个 `velocity > 1` 音符）做了一次临时统计：
+
+| 档位 block | 非空块数 | 被吞的 `vel >= 100` 音符 | 代表就是最响音符的块数 |
+|---:|---:|---:|---:|
+| 4096 | 7 | 24 | 0 |
+| 256 | 108 | 22 | 41 |
+| 16 | 729 | 12 | 623 |
+
+连 16 tick 的细档都有 12 个响音符被吞；粗档更严重，而且代表大量不是最响的音符。对 1.64 亿音符、tick 长度约 309 万的工程，1376px 全曲视图的 `ppu` 约 0.000445，按 4px 块宽会选到 block=4096（约 1.8px/块），全曲只有约 755 个代表，平均每块 21 万音符。主要音符几乎必然被吞。
+
+改进方案：
+
+1. **每块保留两个代表**：`gate 最长` + `velocity 最大`，如果两个是同一音符则只输出一个。这样长音保留 gate 信息，短而响的主音符也不会消失。
+2. **AM 单独用更小的块宽阈值**：`SUMMARY_MAX_PX` 从 4px 降到 2px（只对力度摘要生效，不影响 PR/AR）。块数翻倍，点的密度更接近力度区的需求。
+3. **摘要代表补 key**：`VelocityBlock` 增加 key，用于选中判定、命中和 tooltip。
+4. **输出稳定排序**：按 `start_tick` 升序；同 tick 时最长代表在前、最响代表在后，保证逐帧确定性。
+5. P1 如果仍然觉得稀，再考虑按 track 分组（每块每轨保留代表）。这会增加段数和构建复杂度，先不做。
+
+注意：缩小时不可能显示所有音符；目标是“不要整块只剩一个长音”，不是“缩小时也能逐个编辑”。放大到原始路径后恢复逐音符精度。
+
+### 4.8 边界
+
+- **LOD**：缩小时每块最多保留“最长 + 最响”两个代表 marker；不承诺选中块内所有音符。放大到原始路径后恢复逐音符精度。
 - **重叠音符**：同 track / key / start_tick 的重叠音符在 `(key, track, tick)` 身份下无法区分；选中着色和命中都会退化为“同位置一起处理”。这是现有排除表模型的固有限制，见 5.3。
 - **多个 AM 面板同时显示 velocity**：共享同一 `Selection`；每个面板只处理自己可见的时间范围和轨道。是否限制“全局只允许一个 velocity 面板”见“待拍板”。
-- **移动端**：本次不跟进；移动端的 `velocity_bars()` / `velocity_stroke()` 保持现状，接口变更时同步适配编译。
+- **移动端**：同步跟进样式与交互；移动端圆圈更大，触摸命中半径也更大。触摸没有 hover，桌面 hover 联动在移动端用“点选高亮”替代。
 
 ## 5. 技术方案
 
@@ -289,7 +320,7 @@ reserved: u32
 改动点：
 
 - `VelocityBarInstance::pack(track, velocity, key)`，新增 `key()`、`velocity()` 的位域测试。
-- `build_velocity_bars` 在 key 循环里把 key 写进实例；摘要路径的 `VelocityBlock` 增加 key（见 5.5）。
+- `build_velocity_bars` 在 key 循环里把 key 写进实例；摘要路径的 `VelocityBlock` 增加 key，并且每块最多输出“最长 + 最响”两个代表（见 4.7 / 5.5）。
 - `vs_main_velocity` 从 packed 解出 key，供选中判定和 tooltip 使用。
 
 ### 5.2 渲染：圆点 + 横线
@@ -365,7 +396,7 @@ hover 是每帧都可能变化的状态，不能让它触发 bars 层重建。�
 - P1：在 `AutomationPanelView` 或一个新 `VelocityLayer` 结构里保留当前视口的 `Vec<VelocityMarker>`（tick, length, velocity, track, key）。每帧 `dispatch` 之前按当前 `scroll_x / ppu / panel_height` 构建一次；渲染直接复用，不再重新扫描。
 - 构建走两条路：
   - `ppu` 足够大：按 key 并行扫描视口内的音符（沿用 `build_velocity_bars` 的逻辑），保留所有可见音符。
-  - `ppu` 很小：从 `VelocitySummary` 取块，每块一个代表 marker；`VelocityBlock` 增加 key 字段，用于选中判定和 tooltip。
+  - `ppu` 很小：从 `VelocitySummary` 取块，每块最多两个代表 marker（最长 + 最响）；`VelocityBlock` 增加 key 字段，用于选中判定和 tooltip。
 - 命中测试只在鼠标位于 AM 网格时做，遍历当前可见 marker（通常几百到几万），按屏幕距离取最近/最上层。不要每次鼠标移动都全量扫 `NoteSource`。
 - 如果不想把 marker 列表放进 `AutomationPanelView`（它属于 `yinhe-types`，不想依赖 wgpu），可以在 `yinhe-egui` 的 panel 渲染状态里放一份 `VelocityPanelCache`，只服务桌面。移动端不共享。
 
@@ -401,36 +432,46 @@ hover 是每帧都可能变化的状态，不能让它触发 bars 层重建。�
 
 - 桌面 egui + wgpu：本次主战场。
 - `crates/yinhe-flutter/src/render/automation.rs` 调用了 `prepare_automation`；如果签名变化，需要同步适配，至少保证编译通过、行为不变。
-- `crates/yinhe-mobile-core/src/scene/edit.rs` 的 `velocity_bars()` / `velocity_stroke()` 是移动端独立实现；本次不改。等桌面方案稳定后，移动端再决定是否跟进圆点样式。
+- `crates/yinhe-mobile-core/src/scene/edit.rs` 的 `velocity_bars()` / `velocity_stroke()` 是移动端独立实现；P1 要跟进：
+  - GPU 纹理路径共用 wgpu shader，自动获得圆点 + 横线；移动端圆点半径单独设大。
+  - Flutter CPU fallback 在 `flutter/lib/painters/automation_painter.dart` 改同样的圆点 + 横线。
+  - 手势在 `flutter/lib/widgets/automation_panel.dart` 从笔划改成“点选 marker / 拖动改力度”。
+  - `velocity_bars()` 的数据如果要做精确选中，补 key；只做样式/轨道着色可以先不补。
 - `crates/yinhe-mobile-core/src/scene/settings.rs` 的 `velocity_fill_mode` 是 PR 音符力度填充，不是 AM 力度区，别混在一起改。
 
 ## 6. 分阶段实施
 
-### P0：先让“看起来是 Live，点得中”
+### P0：桌面先落地
 
-1. 实例补 key，更新 `VelocityBarInstance`、`build_velocity_bars`、`vs_main_velocity`。
-2. shader 改圆点 + gate 横线；选中态接 `SelectionUniform`。
-3. 新命中测试（圆点 > 横线），Select 工具下单点拖动改力度；Pencil 保留笔划。命中数据先按 tick 窗口从 `NoteSource` 轻量查询，不依赖渲染层。
-4. hover 双向高亮：PR 音符 ↔ AM marker，用 egui overlay。
-5. 删除矩形预览，改成圆点/横线预览。
+1. LOD 重做：每块最多“最长 + 最响”两个代表，AM 专用 `SUMMARY_MAX_PX = 2px`，`VelocityBlock` 补 key；用真实 MIDI 统计覆盖率。
+2. 实例补 key，更新 `VelocityBarInstance`、`build_velocity_bars`、`vs_main_velocity`。
+3. shader 改圆点 + gate 横线；选中态接 `SelectionUniform`。
+4. 新命中测试（圆点 > 横线），Select 工具下单点拖动改力度；Pencil 保留笔划。命中数据先按 tick 窗口从 `NoteSource` 轻量查询，不依赖渲染层。
+5. AM 单击 marker 写入 PR 的 `Selection`，PR 选中后 AM marker 自动变色；删除矩形预览。
+6. hover：先做 AM marker → PR 音符高亮；PR 音符 → AM marker 高亮随后补。
 
-P0 完成后，用户能感知到的变化：不再是矩形框；点哪个 marker 改哪个音符；选中音符时对应 marker 变色；悬停有反馈。
+P0 完成后，用户能感知到的变化：不再是矩形框；缩小时主要音符不再被长音整块吞掉；点哪个 marker 改哪个音符；选中音符时对应 marker 变色。
 
-### P1：批量与精确操作
+### P1：移动端同步（与 P0 同属一次功能交付）
 
-6. 多选 marker、Shift 加选、空白框选映射到 `Selection`。
-7. 多选拖动相对偏移；拖到顶/底后再回来保持相对关系。
-8. tooltip 显示 key/velocity；键盘输入数值；Ctrl/Cmd + 上下箭头 ±10。
-9. LOD 摘要路径的 hover 反查：缩小时悬停代表 block，反查块内原始音符并高亮最上面那个。
-10. 处理多个 velocity 面板、跨轨选择、锁定轨道的边界。
+7. Rust wgpu 的 velocity shader 由桌面/移动共用，移动端自动获得圆点 + 横线；圆点半径做成参数，桌面 8px、移动端 12px 直径。
+8. Flutter CPU fallback 的 `AutomationPainter` 改圆点 + 横线，圆圈用移动端尺寸。
+9. 移动端手势：点选 marker、拖动改力度，替换现有笔划；选中状态与 PR 音符共享。
+10. 移动端 `velocity_bars()` 数据补 key（如果选中联动需要）；不需要的话先按轨道着色，key 留到 P2。
 
-### P2：跟进与增强
+移动端没有 hover，用“点选/拖动时的 marker 高亮”替代桌面 hover。
 
-11. 移动端/Flutter 视情况跟进圆点样式。
-12. 可选：Randomize / Ramp / Velocity Deviation（需要数据模型和 UI，不建议和本次混做）。
-13. 可选：Alt + 垂直拖动音符直接改力度（Ableton 也有，作为 AM 之外的快捷方式）。
+### P2：批量与增强
 
-每一步都应该能独立提交、独立回滚。P0 的第 1-2 步（实例 + shader）可以合成一个 commit；第 3-5 步分开。
+11. 多选 marker、Shift 加选、空白框选映射到 `Selection`。
+12. 多选拖动相对偏移；拖到顶/底后再回来保持相对关系。
+13. tooltip 显示 key/velocity；键盘输入数值；Ctrl/Cmd + 上下箭头 ±10。
+14. LOD 摘要路径的 hover 反查：缩小时悬停代表 block，反查块内原始音符并高亮最上面那个。
+15. 处理多个 velocity 面板、跨轨选择、锁定轨道的边界。
+16. 可选：Randomize / Ramp / Velocity Deviation（需要数据模型和 UI，不建议和本次混做）。
+17. 可选：Alt + 垂直拖动音符直接改力度（Ableton 也有，作为 AM 之外的快捷方式）。
+
+每一步都应该能独立提交、独立回滚。P0 的 1-3 步（LOD + 实例 + shader）可以拆成两个 commit；4-6 步分开。
 
 ## 7. 测试计划
 
@@ -465,18 +506,22 @@ P0 完成后，用户能感知到的变化：不再是矩形框；点哪个 mark
 - 新增一次 release 手工测量：同一视口下“矩形框”与“圆点 + 横线”的帧时间对比；如果长音符 quad 的 overdraw 明显，再拆 pipeline。
 - 注意单项测试 120 秒上限；大 MIDI 用 `#[ignore]`，不要放进默认测试。
 
-## 8. 待你拍板
+## 8. 已拍板与剩余问题
 
-1. **“圆圈一个横”到底是哪一种？**
-   - A：圆点 + 该音符 gate 横线（推荐，保留长度信息）；
-   - B：圆点 + 全宽力度参考线（只在 hover/拖动时显示）；
-   - C：严格 Ableton，只画圆点，不画横线。
-2. **AM 的选择是否等同 PR 音符选择？** 推荐是。这样“选中音符 → 力度条变色”和“点力度条 → 音符选中”是同一套状态，不需要同步代码。
-3. **Select 工具是否彻底保留给选择？** 推荐是，笔划只给 Pencil / Draw Mode。现在 Select 拖动会改力度，这个行为应该去掉。
-4. **AM 空白拖动是否要框选？** 推荐 P1 再做；P0 可以先只支持单点/Shift 多选。
-5. **缩小时是否只画圆点？** 推荐是，避免长 gate 横线在缩小时变成横贯屏幕的线。
-6. **多个 AM 面板同时显示 velocity 是否允许？** 推荐先允许，但编辑只作用于鼠标所在面板；如果觉得混乱，可以限制全局一个 velocity 面板。
-7. **移动端是否现在跟进？** 推荐后续；本次先把桌面交互定稳。
+已拍板：
+
+1. “一个圆圈一个横”= 圆点 + 该音符的 gate 横线。
+2. AM 选择等同 PR 音符选择。
+3. Select 工具只做选择，笔划只给 Pencil / Draw Mode。
+4. 移动端同步跟进，移动端圆圈更大（桌面 8px、移动端 12px 直径起步）。
+5. LOD 重做，优先保证缩小时主要音符不被整块吞掉。
+
+剩余小问题（不阻塞 P0，可在实现时按默认值先做）：
+
+1. 多个 AM 面板同时显示 velocity 是否允许？默认先允许，编辑只作用于鼠标所在面板。
+2. AM 空白拖动是否 P0 就做框选？默认 P1；P0 先支持单点/Shift 多选。
+3. 双击 marker 是否恢复默认力度 100？默认先不做。
+4. 移动端是否 P1 就支持多选拖动？默认先支持单点拖动，多选跟随桌面 P2。
 
 ## 9. 代码索引
 
@@ -496,8 +541,10 @@ P0 完成后，用户能感知到的变化：不再是矩形框；点哪个 mark
 | `crates/yinhe-wgpu/src/shader.wgsl` | velocity/note/curve shader | 改 `vs_main_velocity` / `fs_main_velocity` |
 | `crates/yinhe-wgpu/src/vertex.rs` | `VelocityBarInstance` | 改位域 |
 | `crates/yinhe-wgpu/src/pianoroll/prepare.rs` | PR 的 SelectionUniform 构建 | 抽出可复用逻辑，避免复制 |
-| `crates/yinhe-flutter/src/render/automation.rs` | Flutter AM 渲染 | 签名适配（行为不变） |
-| `crates/yinhe-mobile-core/src/scene/edit.rs` | 移动端力度读写 | 本次不改 |
+| `crates/yinhe-flutter/src/render/automation.rs` | Flutter AM 渲染 | 签名适配；GPU 样式共用 |
+| `flutter/lib/painters/automation_painter.dart` | 移动端 CPU fallback 力度条绘制 | P1 改圆点 + 横线 |
+| `flutter/lib/widgets/automation_panel.dart` | 移动端 AM 手势/笔划 | P1 改点选/拖动 marker |
+| `crates/yinhe-mobile-core/src/scene/edit.rs` | 移动端力度读写 | P1 跟进；必要时补 key |
 
 ## 10. 参考
 
