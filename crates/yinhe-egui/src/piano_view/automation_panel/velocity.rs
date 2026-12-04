@@ -511,6 +511,45 @@ mod tests {
     }
 
     #[test]
+    fn select_press_writes_pr_selection() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let markers = vec![marker(100, 50, 64, 0, 60)];
+        let mut raw = egui::RawInput::default();
+        raw.events
+            .push(egui::Event::PointerMoved(egui::pos2(100.0, 40.0)));
+        raw.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(100.0, 40.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        let mut selected = Selection::default();
+        let mut output = ctx.run_ui(raw, |ui| {
+            let _ = handle_velocity_marker_interaction(
+                ui,
+                grid,
+                grid,
+                &mut panel,
+                &markers,
+                &mut selected,
+                &[[0.8, 0.8, 0.8, 1.0]],
+                0,
+            );
+        });
+        output.textures_delta.clear();
+        assert!(
+            selected.contains(0, 100, 60),
+            "点击力度 marker 应把对应音符写入 PR Selection"
+        );
+    }
+
+    #[test]
     fn marker_hit_prefers_circle_then_gate_line() {
         let mut panel = AutomationPanelView {
             panel_height: 80.0,
