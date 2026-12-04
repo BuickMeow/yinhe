@@ -73,7 +73,7 @@ pub(crate) fn show(
     egui::Panel::top("title_bar")
         .show_separator_line(false)
         .frame(egui::Frame {
-            fill: crate::theme::workspace_bg(),
+            fill: crate::theme::app_bg(),
             inner_margin: egui::Margin::ZERO,
             outer_margin: egui::Margin::ZERO,
             ..Default::default()

@@ -46,7 +46,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
         // 在两帧间跳动（内容区忽高忽低，wgpu 纹理边缘露出一条黑边）。
         .exact_size(crate::theme::TRANSPORT_BAR_H)
         .frame(egui::Frame {
-            fill: crate::theme::workspace_bg(),
+            fill: crate::theme::app_bg(),
             inner_margin: egui::Margin {
                 left: 8,
                 right: 8,

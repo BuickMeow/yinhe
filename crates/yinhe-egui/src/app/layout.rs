@@ -182,14 +182,32 @@ impl App {
     }
 }
 
+/// 岛的四个角是否切圆。相邻岛/栏之间的角落必须保持直角，否则两个
+/// 圆角夹着 gap 会在接缝处向外张开，形成「喇叭口」式的厚暗边。
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::app) struct IslandCorners {
+    pub tl: bool,
+    pub tr: bool,
+    pub br: bool,
+    pub bl: bool,
+}
+
 /// 把岛的四角切成圆角：子控件会铺满矩形背景，纯 `rect_filled(radius)`
 /// 会被子控件盖掉，所以内容画完后用工作区底色补四个「角外」三角形。
-pub(in crate::app) fn paint_island_corners(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+/// 只有外轮廓角才传 true；共享接缝的角传 false，保持缝隙等宽。
+pub(in crate::app) fn paint_island_corners(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    corners: IslandCorners,
+) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 || radius <= 0.0 {
         return;
     }
     let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    let bg = crate::theme::workspace_bg();
+    // “往外放”：角落外侧补岛色而不是 gap 色，岛不会在圆角处缩进去，
+    // gap 也就不会在角落扩成楔形。
+    let bg = crate::theme::island_bg();
     let corner = |corner: egui::Pos2, center: egui::Pos2, start: f32, end: f32| {
         let n = 8;
         let mut prev = center + egui::vec2(start.cos(), start.sin()) * r;
@@ -206,20 +224,28 @@ pub(in crate::app) fn paint_island_corners(painter: &egui::Painter, rect: egui::
     };
     let pi = std::f32::consts::PI;
     let (lo, hi) = (rect.min, rect.max);
-    corner(lo, egui::pos2(lo.x + r, lo.y + r), pi, pi * 1.5); // 左上
-    corner(
-        egui::pos2(hi.x, lo.y),
-        egui::pos2(hi.x - r, lo.y + r),
-        pi * 1.5,
-        pi * 2.0,
-    ); // 右上
-    corner(hi, egui::pos2(hi.x - r, hi.y - r), 0.0, pi * 0.5); // 右下
-    corner(
-        egui::pos2(lo.x, hi.y),
-        egui::pos2(lo.x + r, hi.y - r),
-        pi * 0.5,
-        pi,
-    ); // 左下
+    if corners.tl {
+        corner(lo, egui::pos2(lo.x + r, lo.y + r), pi, pi * 1.5);
+    }
+    if corners.tr {
+        corner(
+            egui::pos2(hi.x, lo.y),
+            egui::pos2(hi.x - r, lo.y + r),
+            pi * 1.5,
+            pi * 2.0,
+        );
+    }
+    if corners.br {
+        corner(hi, egui::pos2(hi.x - r, hi.y - r), 0.0, pi * 0.5);
+    }
+    if corners.bl {
+        corner(
+            egui::pos2(lo.x, hi.y),
+            egui::pos2(lo.x + r, hi.y - r),
+            pi * 0.5,
+            pi,
+        );
+    }
 }
 
 /// 聚焦视图决策（纯函数，便于测试）：

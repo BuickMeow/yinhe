@@ -210,7 +210,10 @@ impl App {
 
         self.follow_mode = follow_mode;
 
-        // 子控件（网格/轨道区）会铺满矩形；内容画完后把四角切成圆角。
+        // 子控件（网格/轨道区）会铺满矩形；内容画完后把外轮廓角切成圆角。
+        // 共享接缝（AR/PR、PR/属性栏、岛/上下栏）的角保持直角，否则两个圆角
+        // 夹着 gap 会在接缝处向外张开成喇叭口。
+        let has_inspector = layout.right_panel_rect.width() > 1.0;
         if layout.arr_h > 0.0 {
             let ar_rect = egui::Rect::from_min_max(
                 layout.remaining.min,
@@ -219,14 +222,34 @@ impl App {
                     layout.remaining.min.y + layout.arr_h,
                 ),
             );
-            super::paint_island_corners(ui.painter(), ar_rect, crate::theme::ISLAND_RADIUS);
+            super::paint_island_corners(
+                ui.painter(),
+                ar_rect,
+                crate::theme::ISLAND_RADIUS,
+                super::IslandCorners {
+                    tl: true,
+                    tr: !has_inspector,
+                    br: !has_piano && !has_inspector,
+                    bl: !has_piano,
+                },
+            );
         }
         if has_piano {
             let pr_rect = egui::Rect::from_min_max(
                 egui::pos2(layout.remaining.min.x, layout.bottom_y),
                 layout.remaining.max,
             );
-            super::paint_island_corners(ui.painter(), pr_rect, crate::theme::ISLAND_RADIUS);
+            super::paint_island_corners(
+                ui.painter(),
+                pr_rect,
+                crate::theme::ISLAND_RADIUS,
+                super::IslandCorners {
+                    tl: layout.arr_h <= 0.0,
+                    tr: !has_inspector,
+                    br: !has_inspector,
+                    bl: true,
+                },
+            );
         }
     }
 
@@ -361,7 +384,16 @@ impl App {
             if let Some(target) = history_jump {
                 self.jump_history_to(target);
             }
-            super::paint_island_corners(ui.painter(), right_rect, crate::theme::ISLAND_RADIUS);
+            super::paint_island_corners(
+                ui.painter(),
+                right_rect,
+                crate::theme::ISLAND_RADIUS,
+                super::IslandCorners {
+                    tr: true,
+                    br: true,
+                    ..Default::default()
+                },
+            );
         }
 
         // Request repaint during playback (or while waiting for audio thread to start)
