@@ -138,7 +138,7 @@ impl App {
             // 岛间隙本身就是拖拽区域：不画分割条控件，鼠标悬停时给 resize 光标。
             // 可视线只有 2px；命中区上下各扩 2px，保证好拖。
             let h_split_resp = ui.interact(
-                h_split_rect.expand2(egui::vec2(0.0, 2.0)),
+                h_split_rect,
                 ui.scope_id().with("__h_split_island__"),
                 egui::Sense::drag(),
             );
@@ -209,48 +209,6 @@ impl App {
         }
 
         self.follow_mode = follow_mode;
-
-        // 子控件（网格/轨道区）会铺满矩形；内容画完后把外轮廓角切成圆角。
-        // 共享接缝（AR/PR、PR/属性栏、岛/上下栏）的角保持直角，否则两个圆角
-        // 夹着 gap 会在接缝处向外张开成喇叭口。
-        let has_inspector = layout.right_panel_rect.width() > 1.0;
-        if layout.arr_h > 0.0 {
-            let ar_rect = egui::Rect::from_min_max(
-                layout.remaining.min,
-                egui::pos2(
-                    layout.remaining.max.x,
-                    layout.remaining.min.y + layout.arr_h,
-                ),
-            );
-            super::paint_island_corners(
-                ui.painter(),
-                ar_rect,
-                crate::theme::ISLAND_RADIUS,
-                super::IslandCorners {
-                    tl: true,
-                    tr: has_inspector,
-                    br: has_piano || has_inspector,
-                    bl: true,
-                },
-            );
-        }
-        if has_piano {
-            let pr_rect = egui::Rect::from_min_max(
-                egui::pos2(layout.remaining.min.x, layout.bottom_y),
-                layout.remaining.max,
-            );
-            super::paint_island_corners(
-                ui.painter(),
-                pr_rect,
-                crate::theme::ISLAND_RADIUS,
-                super::IslandCorners {
-                    tl: true,
-                    tr: true,
-                    br: true,
-                    bl: true,
-                },
-            );
-        }
     }
 
     /// 主视图已浮动为独立窗口时的占位提示（视图让位）。
@@ -282,7 +240,7 @@ impl App {
                 egui::pos2(full.min.x, layout.remaining.max.y),
             );
             let gap_resp = ui.interact(
-                gap_rect.expand2(egui::vec2(2.0, 0.0)),
+                gap_rect,
                 ui.scope_id().with("__right_island_gap__"),
                 egui::Sense::drag(),
             );
@@ -384,17 +342,6 @@ impl App {
             if let Some(target) = history_jump {
                 self.jump_history_to(target);
             }
-            super::paint_island_corners(
-                ui.painter(),
-                right_rect,
-                crate::theme::ISLAND_RADIUS,
-                super::IslandCorners {
-                    tl: true,
-                    tr: true,
-                    br: true,
-                    bl: true,
-                },
-            );
         }
 
         // Request repaint during playback (or while waiting for audio thread to start)
