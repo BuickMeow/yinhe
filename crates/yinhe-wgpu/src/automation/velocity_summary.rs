@@ -1,25 +1,27 @@
-//! AM 力度条的 LOD 摘要：按 tick 块聚合「块内 gate 最长的音符」。
+//! AM 力度条的 LOD 摘要：按 tick 块聚合「块内 gate 最长 + velocity 最大」两个代表。
 //!
 //! 缩小时同一条像素列有海量力度条，逐音符构建（读 + 全局排序 + 去重）会到
 //! 数百 ms/帧（ReptilianDarkRitual 全曲 1.6s/帧、常规滚动视口 434ms/帧）。
-//! 摘要把数据量压到「块数」（与音符数无关）：缩小时直接从摘要切片生成 bar，
-//! 每块一条 = 块内最长音符的真实区间——bar 宽度仍指示音符 gate（长音符是
-//! 长条，短音符是细条），高度/颜色取该音符自身的 velocity/track。
+//! 摘要把数据量压到「块数 × 最多 2 个代表」：缩小时直接从摘要切片生成 bar。
 //!
-//! 档位复用 `pianoroll` 的 `SUMMARY_BLOCK_TICKS` / `SUMMARY_MAX_PX`：
-//! 块宽 ≤ 2px 时启用；最细档 16 tick（更细档段数会趋近音符数，已移除）。
+//! 为什么不是每块只留一个「gate 最长」：短而响的主音符会被长而轻的伴奏吞掉，
+//! 全曲视图下每块只显示一个长音，主要音符会整块消失。保留「最长 + 最响」两个
+//! 代表后，长音的 gate 信息和响音符都还在；两个代表是同一音符时只输出一条。
+//!
+//! 档位复用 `pianoroll` 的 `SUMMARY_BLOCK_TICKS`；AM 使用更小的块宽阈值
+//! （`VELOCITY_SUMMARY_MAX_PX = 2px`），缩小时点的密度更接近力度区需求。
+//! 最细档 16 tick（更细档段数会趋近音符数，已移除）。
 
 use rayon::prelude::*;
 use yinhe_types::{MAX_KEY, NoteSource};
 
-use crate::pianoroll::{SUMMARY_BLOCK_TICKS, select_summary_level};
+use crate::pianoroll::SUMMARY_BLOCK_TICKS;
 
-/// 摘要中的一个块（tick 升序存放）。
-///
-/// 代表音符 = 块内 gate 最长的音符（gate 相同取 velocity 大者）：
-/// 缩小时长音符仍显示为真实长度的长条，短音符为细条——保留「bar 宽度
-/// 指示音符长度」的语义（若只按最大 velocity 取代表，bar 宽度会退化成
-/// 固定块宽，失去长度信息）。
+/// AM 力度摘要的块宽阈值。比 PR 的 4px 更小：力度条是点状 marker，
+/// 4px 一个点太稀；2px 能让缩小时保留更多可见音符。
+pub const VELOCITY_SUMMARY_MAX_PX: f32 = 2.0;
+
+/// 摘要中的一个块（按 tick 升序存放）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VelocityBlock {
     /// 代表音符的起点 tick。
@@ -28,6 +30,8 @@ pub struct VelocityBlock {
     pub end_tick: u32,
     pub velocity: u8,
     pub track: u16,
+    /// 代表音符的 key（256 键扩展音域）。
+    pub key: u8,
 }
 
 /// 力度条摘要：与 `SUMMARY_BLOCK_TICKS` 对齐的每档块列表。
@@ -35,13 +39,65 @@ pub struct VelocitySummary {
     levels: Vec<Vec<VelocityBlock>>,
 }
 
+/// 块内代表音符的临时记录。
+#[derive(Clone, Copy, Default)]
+struct Best {
+    start: u32,
+    end: u32,
+    velocity: u8,
+    track: u16,
+    key: u8,
+    used: bool,
+}
+
+impl Best {
+    fn gate(&self) -> u32 {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// gate 最长优先；gate 相同取 velocity 大者，再取 track 大者。
+    fn better_longest_than(&self, other: &Self) -> bool {
+        if !other.used {
+            return true;
+        }
+        (self.gate(), self.velocity, self.track) > (other.gate(), other.velocity, other.track)
+    }
+
+    /// velocity 最大优先；velocity 相同取 gate 长，再取 track 大者。
+    fn better_loudest_than(&self, other: &Self) -> bool {
+        if !other.used {
+            return true;
+        }
+        (self.velocity, self.gate(), self.track) > (other.velocity, other.gate(), other.track)
+    }
+
+    fn same_note(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.end == other.end
+            && self.velocity == other.velocity
+            && self.track == other.track
+            && self.key == other.key
+    }
+
+    fn to_block(self) -> VelocityBlock {
+        VelocityBlock {
+            start_tick: self.start,
+            end_tick: self.end,
+            velocity: self.velocity,
+            track: self.track,
+            key: self.key,
+        }
+    }
+}
+
 impl VelocitySummary {
     /// 遍历全量音符构建所有档位。过滤规则与 `build_velocity_bars` 一致：
     /// track_visible 与 velocity > 1。
     ///
-    /// 实现：每档一个并行任务，串行扫描 128 个 key 的音符，用普通数组
-    /// 记录每块最大 `(vel << 16) | track`（vel 优先），最后转稀疏列表。
-    /// 8 档并行，总墙钟约为单遍扫描的时间。
+    /// 实现：每档一个并行任务，串行扫描 128 个 key 的音符，用两个普通数组
+    /// 分别记录每块「gate 最长」和「velocity 最大」的代表；最后合并成
+    /// 每块最多 2 条的稀疏列表并按 tick 排序。8 档并行，总墙钟约为单遍
+    /// 扫描的时间。
     pub fn build(midi: &dyn NoteSource, track_visible: &[bool]) -> Self {
         let total_ticks = midi
             .tick_length()
@@ -51,9 +107,8 @@ impl VelocitySummary {
             .par_iter()
             .map(|&block_ticks| {
                 let nblocks = (total_ticks / block_ticks + 1) as usize;
-                // 每块 [start, end, packed]；packed == 0 表示空块。
-                // 维护块内 gate 最长的音符（gate 相同取 packed 大者）。
-                let mut best = vec![[0u32; 3]; nblocks];
+                let mut longest = vec![Best::default(); nblocks];
+                let mut loudest = vec![Best::default(); nblocks];
                 for key in 0u8..=MAX_KEY {
                     for note in midi.key_notes(key).iter() {
                         if note.velocity <= 1 {
@@ -67,40 +122,48 @@ impl VelocitySummary {
                             continue;
                         }
                         let idx = (note.start_tick / block_ticks) as usize;
-                        let packed = (u32::from(note.velocity) << 16) | u32::from(note.track);
-                        let gate = note.end_tick.saturating_sub(note.start_tick);
-                        let cur = &mut best[idx];
-                        let cur_gate = if cur[2] != 0 {
-                            cur[1].saturating_sub(cur[0])
-                        } else {
-                            0
+                        let cand = Best {
+                            start: note.start_tick,
+                            end: note.end_tick,
+                            velocity: note.velocity,
+                            track: note.track,
+                            key,
+                            used: true,
                         };
-                        if cur[2] == 0 || gate > cur_gate || (gate == cur_gate && packed > cur[2]) {
-                            *cur = [note.start_tick, note.end_tick, packed];
+                        if cand.better_longest_than(&longest[idx]) {
+                            longest[idx] = cand;
+                        }
+                        if cand.better_loudest_than(&loudest[idx]) {
+                            loudest[idx] = cand;
                         }
                     }
                 }
                 let mut out = Vec::new();
-                for a in best {
-                    if a[2] != 0 {
-                        out.push(VelocityBlock {
-                            start_tick: a[0],
-                            end_tick: a[1],
-                            velocity: (a[2] >> 16) as u8,
-                            track: a[2] as u16,
-                        });
+                for i in 0..nblocks {
+                    let long = longest[i];
+                    if long.used {
+                        out.push(long.to_block());
+                    }
+                    let loud = loudest[i];
+                    if loud.used && !long.same_note(&loud) {
+                        out.push(loud.to_block());
                     }
                 }
+                out.sort_unstable_by_key(|b| {
+                    (b.start_tick, b.key, b.track, b.velocity, b.end_tick)
+                });
                 out
             })
             .collect();
         Self { levels }
     }
 
-    /// 按 ppu 选档（块宽 ≤ `SUMMARY_MAX_PX` 的最大档；未构建的档返回 None，
-    /// 由调用方向更细档/原始路径回退）。
+    /// 按 ppu 选档（块宽 ≤ `VELOCITY_SUMMARY_MAX_PX` 的最大档；未构建的档
+    /// 返回 None，由调用方向更细档/原始路径回退）。
     pub fn level_for_ppu(&self, ppu: f32) -> Option<usize> {
-        let best = select_summary_level(ppu)?;
+        let best = SUMMARY_BLOCK_TICKS
+            .iter()
+            .position(|&block| block as f32 * ppu <= VELOCITY_SUMMARY_MAX_PX)?;
         (best..self.levels.len()).find(|&level| !self.levels[level].is_empty())
     }
 
@@ -170,8 +233,8 @@ mod tests {
         )
     }
 
-    /// 每块取 gate 最长的音符为代表（gate 相同取 velocity 大者），
-    /// bar 保留代表音符的真实区间（长度指示 gate）。
+    /// 每块保留 gate 最长代表（gate 相同取 velocity 大者）；
+    /// 代表音符的真实区间和 key 都要保留。
     #[test]
     fn blocks_take_longest_note_with_real_gate() {
         let s = build(vec![
@@ -187,29 +250,34 @@ mod tests {
         assert_eq!((blocks[0].start_tick, blocks[0].end_tick), (100, 110));
         assert_eq!(blocks[0].velocity, 90);
         assert_eq!(blocks[0].track, 1);
+        assert_eq!(blocks[0].key, 60);
         // 第二块的代表音符不从块边界开始，而是音符真实起点。
         assert_eq!((blocks[1].start_tick, blocks[1].end_tick), (300, 310));
         assert_eq!(blocks[1].velocity, 70);
+        assert_eq!(blocks[1].key, 60);
         assert!(
             blocks[0].start_tick < blocks[1].start_tick,
             "输出按 tick 升序"
         );
     }
 
-    /// 长音符优先于短强音：bar 用长音符的真实长度（恢复长度指示），
-    /// 高度/颜色取该代表音符自身的值。
+    /// 同一块内“最长”和“最响”不是同一个音符时，两条都保留：
+    /// 长音符提供 gate 信息，短强音不会被吞。
     #[test]
-    fn longest_note_beats_short_loud_note() {
+    fn longest_and_loudest_both_kept() {
         let s = build(vec![
             make_gate(10, 5, 120, 0),  // 短强音
             make_gate(20, 200, 40, 1), // 长弱音
         ]);
         let level = s.level_for_ppu(0.005).expect("摘要档");
         let blocks = s.level(level);
-        assert_eq!(blocks.len(), 1, "同一块只输出一个代表");
-        assert_eq!((blocks[0].start_tick, blocks[0].end_tick), (20, 220));
-        assert_eq!(blocks[0].velocity, 40);
-        assert_eq!(blocks[0].track, 1);
+        assert_eq!(blocks.len(), 2, "最长和最响是不同音符，应输出两条");
+        assert_eq!((blocks[0].start_tick, blocks[0].end_tick), (10, 15));
+        assert_eq!(blocks[0].velocity, 120);
+        assert_eq!(blocks[0].track, 0);
+        assert_eq!((blocks[1].start_tick, blocks[1].end_tick), (20, 220));
+        assert_eq!(blocks[1].velocity, 40);
+        assert_eq!(blocks[1].track, 1);
     }
 
     /// velocity ≤ 1 与隐藏轨道不参与摘要（与渲染过滤一致）→ 无可用档位。
