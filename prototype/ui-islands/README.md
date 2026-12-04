@@ -32,6 +32,19 @@ python3 -m http.server 8080 -d prototype/ui-islands
 - `index.html`：结构。新增区域时先在这里加一个 `.island`。
 - `style.css`：所有颜色、间距、圆角都在顶部变量里；岛的基础样式是 `.island`。
 - `app.js`：折叠状态、主题、滑块、假数据（音符/力度圈）。
+- `MaterialIcons-Regular.woff2`：本地 Material Icons 字体，离线也能显示图标；对应 `egui_material_icons` 的图标体系。
+
+## 原版基线
+
+默认页面按当前 Yinhe 的实际尺寸复刻，不是概念稿：
+
+- 标题栏 32、走带栏 44、PR 工具栏 30、标尺 20、Mode Bar 32；
+- 走带按钮 32、间距 8、圆角 4；
+- PR 工具按钮 28、间距 4；
+- 右侧属性栏 320、键盘列 60、力度区默认 80；
+- 工具是横向一排，不是左侧竖栏；原版没有独立的底部状态岛。
+
+勾选“岛屿化预览”后才会加 4px 间距和 6px 圆角，用同一套结构做对照。
 
 ## 下一步
 

@@ -1,115 +1,92 @@
 const root = document.documentElement;
-const workspace = document.getElementById("workspace");
-const arrangeIsland = document.getElementById("arrangeIsland");
-const editIsland = document.getElementById("editIsland");
-const amPanel = document.getElementById("amPanel");
-const inspector = document.getElementById("inspector");
-const modeHint = document.getElementById("modeHint");
-const selectionReadout = document.getElementById("selectionReadout");
-const amReadout = document.getElementById("amReadout");
+const app = document.getElementById("app");
 
-const state = {
-  theme: "dark",
-  gap: 4,
-  radius: 6,
-  arrangeCollapsed: false,
-  editCollapsed: false,
-  amVisible: true,
-  inspectorVisible: true,
-  mode: "arrange",
-};
+/* ── 键盘：88 键，行高 8.6px ────────────────────────────────────────── */
 
-const modeLabels = {
-  arrange: "工程走带 · 轨道编排",
-  edit: "钢琴卷帘 · 001 Kontakt 7",
-};
-
-/* ── 假数据 ─────────────────────────────────────────────────────────── */
-
-function buildPianoKeys() {
-  const host = document.getElementById("pianoKeys");
-  const names = ["C5", "", "D5", "", "E5", "F5", "", "G5", "", "A5", "", "B5"];
-  names.forEach((name, i) => {
-    const key = document.createElement("div");
-    key.className = "piano-key" + (name === "" ? " black" : "");
-    key.textContent = name || "·";
-    host.appendChild(key);
-  });
+function buildKeyboard() {
+  const host = document.getElementById("keyboard");
+  const blackPcs = new Set([1, 3, 6, 8, 10]);
+  for (let key = 21; key <= 108; key++) {
+    const pc = key % 12;
+    const el = document.createElement("div");
+    el.className = "piano-key" + (blackPcs.has(pc) ? " black" : "");
+    const isC = pc === 0;
+    el.textContent = isC ? `C${Math.floor(key / 12) - 1}` : "";
+    host.appendChild(el);
+  }
 }
 
-const notes = [
-  [4, 18, 3], [9, 32, 2], [14, 44, 5], [21, 27, 4], [28, 50, 3],
-  [34, 36, 2], [40, 22, 4], [47, 40, 3], [53, 30, 5], [59, 47, 2],
-  [66, 25, 4], [72, 38, 3], [78, 53, 2], [84, 33, 4], [90, 41, 3],
-  [6, 62, 2], [18, 68, 4], [31, 58, 3], [45, 72, 2], [57, 64, 5],
-  [70, 70, 3], [82, 60, 2], [93, 66, 3],
-];
+/* ── 音符 ───────────────────────────────────────────────────────────── */
+
+const notes = [];
+// 黑乐谱观感：窄音符密集分布，少量和弦。
+for (let i = 0; i < 180; i++) {
+  const left = (i * 0.61 + (i % 11) * 0.17 + (i % 5) * 0.09) % 99;
+  const top = 4 + ((i * 37 + (i % 13) * 5) % 90);
+  const width = 0.24 + ((i * 7) % 9) * 0.075;
+  notes.push([left, top, width]);
+  if (i % 17 === 0) {
+    notes.push([left, Math.min(94, top + 5), width * 0.8]);
+    notes.push([left, Math.max(3, top - 4), width * 0.9]);
+  }
+}
 
 function buildNotes() {
-  const roll = document.getElementById("roll");
+  const host = document.getElementById("notes");
   notes.forEach(([left, top, width], i) => {
-    const note = document.createElement("div");
-    note.className = "note";
-    note.dataset.index = String(i);
-    note.style.left = `${left}%`;
-    note.style.top = `${top}%`;
-    note.style.width = `${width}%`;
-    note.addEventListener("click", (event) => {
+    const el = document.createElement("div");
+    el.className = "note";
+    el.dataset.index = String(i);
+    el.style.left = `${left}%`;
+    el.style.top = `${top}%`;
+    el.style.width = `${width}%`;
+    el.addEventListener("click", (event) => {
       event.stopPropagation();
       selectNote(i);
     });
-    roll.appendChild(note);
+    host.appendChild(el);
   });
 }
 
-let markers = [];
+/* ── 力度 marker：4px 圆点 + gate 横线 ─────────────────────────────── */
 
-function buildVelocityMarkers() {
-  const host = document.getElementById("amBody");
-  const count = 42;
-  markers = [];
+const markerSets = [];
+
+function buildVelocity(plotId, seed, selectedIndex) {
+  const host = document.getElementById(plotId);
+  const markers = [];
+  const count = 56;
   for (let i = 0; i < count; i++) {
-    const x = 1 + (i * 97) / count;
-    const y = 58 + Math.sin(i * 0.55) * 22 + Math.cos(i * 0.18) * 7;
-    const w = 2.2 + ((i * 7) % 11) * 0.55;
+    const x = 0.8 + (i * 98) / count;
+    const y = 55 + Math.sin(i * 0.5 + seed) * 20 + Math.cos(i * 0.19 + seed) * 7;
+    const w = 1.4 + ((i * 5 + seed) % 9) * 0.35;
     markers.push({ x, y, w, velocity: Math.round(127 - y * 1.05) });
   }
-
-  markers.forEach((marker, i) => {
+  markers.forEach((m, i) => {
     const el = document.createElement("span");
     el.className = "vmarker";
     el.dataset.index = String(i);
-    el.style.setProperty("--x", `${marker.x}%`);
-    el.style.setProperty("--y", `${marker.y}%`);
-    el.style.setProperty("--w", `${marker.w}%`);
-    el.addEventListener("mouseenter", () => {
-      amReadout.textContent = `力度 ${marker.velocity} · 第 ${i + 1} 个`;
-    });
-    el.addEventListener("mouseleave", () => {
-      amReadout.textContent = "悬停查看";
-    });
+    el.dataset.plot = plotId;
+    el.style.setProperty("--x", `${m.x}%`);
+    el.style.setProperty("--y", `${m.y}%`);
+    el.style.setProperty("--w", `${m.w}%`);
     el.addEventListener("click", (event) => {
       event.stopPropagation();
-      selectMarker(i);
+      selectMarker(plotId, i);
     });
     host.appendChild(el);
   });
-
-  // 默认选中一个，演示“选中置顶”。
-  selectMarker(12, false);
+  markerSets.push({ plotId, markers, selected: selectedIndex });
+  selectMarker(plotId, selectedIndex, false);
 }
 
-function selectMarker(index, updateNote = true) {
-  document.querySelectorAll(".vmarker.selected").forEach((el) => {
-    el.classList.remove("selected");
-  });
-  const marker = document.querySelector(`.vmarker[data-index="${index}"]`);
-  if (marker) marker.classList.add("selected");
-  const data = markers[index];
-  if (data) {
-    amReadout.textContent = `力度 ${data.velocity} · 已选中`;
-    selectionReadout.textContent = "1 个力度 marker";
-  }
+function selectMarker(plotId, index, updateNote = true) {
+  const set = markerSets.find((s) => s.plotId === plotId);
+  if (!set) return;
+  set.selected = index;
+  document
+    .querySelectorAll(`.vmarker[data-plot="${plotId}"]`)
+    .forEach((el) => el.classList.toggle("selected", Number(el.dataset.index) === index));
   if (updateNote) {
     const noteIndex = index % notes.length;
     selectNote(noteIndex, false);
@@ -122,143 +99,94 @@ function selectNote(index, updateMarker = true) {
   });
   const note = document.querySelector(`.note[data-index="${index}"]`);
   if (note) note.classList.add("selected");
-  selectionReadout.textContent = `音符 #${index + 1}`;
-  if (updateMarker) {
-    selectMarker(index % markers.length, false);
+  if (updateMarker && markerSets.length > 0) {
+    selectMarker(markerSets[0].plotId, index % markerSets[0].markers.length, false);
   }
 }
 
-/* ── 状态应用 ───────────────────────────────────────────────────────── */
+/* ── 设计参数 ───────────────────────────────────────────────────────── */
+
+const state = {
+  theme: "light",
+  islands: false,
+  gap: 4,
+  radius: 6,
+};
 
 function apply() {
   root.dataset.theme = state.theme;
   root.style.setProperty("--gap", `${state.gap}px`);
   root.style.setProperty("--radius", `${state.radius}px`);
-
-  arrangeIsland.classList.toggle("collapsed", state.arrangeCollapsed);
-  editIsland.classList.toggle("collapsed", state.editCollapsed);
-  amPanel.classList.toggle("collapsed", !state.amVisible);
-  workspace.classList.toggle("no-am", !state.amVisible);
-  workspace.classList.toggle("no-inspector", !state.inspectorVisible);
-
-  document.querySelectorAll(".mode-tab").forEach((tab) => {
-    tab.classList.toggle("active", tab.dataset.mode === state.mode);
-    const key = tab.dataset.mode;
-    tab.classList.toggle(
-      "collapsed",
-      key === "arrange" ? state.arrangeCollapsed : state.editCollapsed,
-    );
-  });
-
-  modeHint.textContent = modeLabels[state.mode] || "";
-
+  app.classList.toggle("islands", state.islands);
   document.getElementById("gapValue").textContent = `${state.gap}px`;
   document.getElementById("radiusValue").textContent = `${state.radius}px`;
 }
 
-function setCollapsed(key, collapsed) {
-  if (key === "arrange") state.arrangeCollapsed = collapsed;
-  if (key === "edit") state.editCollapsed = collapsed;
-  // 至少保留一个展开区域。
-  if (state.arrangeCollapsed && state.editCollapsed) {
-    if (key === "arrange") state.editCollapsed = false;
-    else state.arrangeCollapsed = false;
-  }
-  apply();
-}
-
-function setMode(mode) {
-  state.mode = mode;
-  if (mode === "arrange") state.arrangeCollapsed = false;
-  if (mode === "edit") state.editCollapsed = false;
-  apply();
-}
-
-/* ── 事件 ───────────────────────────────────────────────────────────── */
-
-document.querySelectorAll("[data-collapse]").forEach((button) => {
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    const key = button.dataset.collapse;
-    const collapsed = key === "arrange" ? state.arrangeCollapsed : state.editCollapsed;
-    setCollapsed(key, !collapsed);
-  });
-});
-
-document.querySelectorAll(".mode-tab").forEach((tab) => {
-  tab.addEventListener("click", () => setMode(tab.dataset.mode));
-});
-
-document.getElementById("presetSplit").addEventListener("click", () => {
-  state.arrangeCollapsed = false;
-  state.editCollapsed = false;
-  state.mode = "arrange";
+document.getElementById("themeSelect").addEventListener("change", (e) => {
+  state.theme = e.target.value;
   apply();
 });
 
-document.getElementById("presetArrange").addEventListener("click", () => {
-  state.arrangeCollapsed = false;
-  state.editCollapsed = true;
-  state.mode = "arrange";
+document.getElementById("islandsToggle").addEventListener("change", (e) => {
+  state.islands = e.target.checked;
   apply();
 });
 
-document.getElementById("presetEdit").addEventListener("click", () => {
-  state.arrangeCollapsed = true;
-  state.editCollapsed = false;
-  state.mode = "edit";
+document.getElementById("gapRange").addEventListener("input", (e) => {
+  state.gap = Number(e.target.value);
   apply();
 });
 
-document.getElementById("amHide").addEventListener("click", () => {
-  state.amVisible = !state.amVisible;
+document.getElementById("radiusRange").addEventListener("input", (e) => {
+  state.radius = Number(e.target.value);
   apply();
-});
-
-document.getElementById("themeSelect").addEventListener("change", (event) => {
-  state.theme = event.target.value;
-  apply();
-});
-
-document.getElementById("gapRange").addEventListener("input", (event) => {
-  state.gap = Number(event.target.value);
-  apply();
-});
-
-document.getElementById("radiusRange").addEventListener("input", (event) => {
-  state.radius = Number(event.target.value);
-  apply();
-});
-
-document.getElementById("amToggle").addEventListener("change", (event) => {
-  state.amVisible = event.target.checked;
-  apply();
-});
-
-document.getElementById("inspectorToggle").addEventListener("change", (event) => {
-  state.inspectorVisible = event.target.checked;
-  apply();
-});
-
-document.getElementById("roll").addEventListener("click", () => {
-  document.querySelectorAll(".note.selected").forEach((el) => {
-    el.classList.remove("selected");
-  });
-  selectionReadout.textContent = "未选择";
 });
 
 const designPanel = document.getElementById("designPanel");
 const designOpen = document.getElementById("designOpen");
 document.getElementById("designClose").addEventListener("click", () => {
   designPanel.classList.add("closed");
-  designOpen.classList.add("visible");
+  designOpen.style.display = "block";
 });
 designOpen.addEventListener("click", () => {
   designPanel.classList.remove("closed");
-  designOpen.classList.remove("visible");
+  designOpen.style.display = "none";
 });
 
-buildPianoKeys();
+/* ── 工具栏 / Mode Bar 选中 ─────────────────────────────────────────── */
+
+document.querySelectorAll(".tool").forEach((tool) => {
+  tool.addEventListener("click", () => {
+    document.querySelectorAll(".tool.selected").forEach((el) => {
+      el.classList.remove("selected");
+    });
+    tool.classList.add("selected");
+  });
+});
+
+document.querySelectorAll(".mode").forEach((mode) => {
+  mode.addEventListener("click", () => {
+    document.querySelectorAll(".mode.active").forEach((el) => {
+      el.classList.remove("active");
+    });
+    mode.classList.add("active");
+  });
+});
+
+document.querySelectorAll(".am-close").forEach((close) => {
+  close.addEventListener("click", () => {
+    close.closest(".am").style.display = "none";
+  });
+});
+
+document.getElementById("roll").addEventListener("click", () => {
+  document.querySelectorAll(".note.selected").forEach((el) => {
+    el.classList.remove("selected");
+  });
+});
+
+buildKeyboard();
 buildNotes();
-buildVelocityMarkers();
+buildVelocity("amPlot1", 0.2, 13);
+buildVelocity("amPlot2", 1.4, 9);
 apply();

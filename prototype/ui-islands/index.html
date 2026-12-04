@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,222 +7,171 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div class="app">
-    <header class="transport island">
-      <div class="brand">
-        <span class="brand-mark">Y</span>
-        <span class="brand-name">Yinhe</span>
+  <div class="yinhe" id="app">
+    <!-- 标题栏 32pt -->
+    <header class="titlebar">
+      <div class="traffic">
+        <i class="red"></i><i class="yellow"></i><i class="green"></i>
       </div>
-      <div class="transport-controls">
-        <button class="round-btn" title="回到开头">|&lt;</button>
-        <button class="round-btn" title="上一小节">&lt;</button>
-        <button class="round-btn play" title="播放"><span class="icon-play"></span></button>
-        <button class="round-btn" title="停止"><span class="icon-stop"></span></button>
-        <button class="round-btn record" title="录制"><span class="icon-record"></span></button>
-      </div>
-      <div class="timecode">00:00:00</div>
-      <div class="tempo">
-        <strong>140.00</strong>
-        <span>4/4</span>
+      <div class="doc-title">1+2+3</div>
+      <div class="doc-status">加载完成</div>
+      <div class="app-title">Yinhe</div>
+    </header>
+
+    <!-- 走带栏 44pt，按钮 32pt，间距 8pt -->
+    <header class="transport">
+      <div class="transport-buttons">
+        <button class="tbtn" title="文件"><span class="material-icons">description</span></button>
+        <button class="tbtn" title="编辑"><span class="material-icons">edit</span></button>
+        <button class="tbtn" title="快捷操作"><span class="material-icons">auto_fix_high</span></button>
+        <button class="tbtn" title="查看"><span class="material-icons">visibility</span></button>
+        <button class="tbtn" title="新建"><span class="material-icons">add</span></button>
+        <button class="tbtn" title="播放"><span class="material-icons">play_arrow</span></button>
+        <button class="tbtn" title="播放"><span class="material-icons">play_arrow</span></button>
+        <button class="tbtn" title="停止"><span class="material-icons">stop</span></button>
       </div>
       <div class="transport-right">
-        <span class="chip">44.1 kHz</span>
-        <span class="chip">2.3 ms</span>
+        <div class="readout">
+          <div class="readout-cell"><b>140.00</b><span>4/4</span></div>
+          <div class="readout-cell"><b>1.1.000</b><span>96</span></div>
+          <div class="readout-cell wide"><b>0:00.000</b></div>
+        </div>
+        <div class="ghost-icons">
+          <span class="material-icons">content_copy</span>
+          <span class="material-icons">upload</span>
+          <span class="material-icons">download</span>
+          <span class="material-icons">first_page</span>
+          <span class="material-icons">last_page</span>
+          <span class="material-icons">vertical_split</span>
+          <span class="material-icons">horizontal_split</span>
+          <span class="material-icons">person</span>
+          <span class="material-icons">call_split</span>
+          <span class="material-icons">view_column</span>
+          <span class="material-icons">grid_on</span>
+        </div>
+        <div class="view-toggles">
+          <span class="view-pill"><span class="material-icons">keyboard</span></span>
+          <span class="view-pill active"><span class="material-icons">link</span></span>
+          <span class="view-pill"><span class="material-icons">description</span></span>
+        </div>
       </div>
     </header>
 
-    <div class="mode island" id="modeBar">
-      <div class="mode-tabs">
-        <div class="mode-tab active" data-mode="arrange">
-          <button class="chev" data-collapse="arrange" title="收起 ARRANGE"></button>
-          <span class="mode-name">ARRANGE</span>
+    <!-- 主区：编辑区 1076 + 属性栏 320 -->
+    <div class="main">
+      <div class="editor">
+        <!-- 钢琴卷帘工具栏 30pt，按钮 28pt -->
+        <div class="toolrow">
+          <button class="tool selected" title="选择"><span class="material-icons">highlight_alt</span></button>
+          <button class="tool" title="文本"><span class="material-icons">text_fields</span></button>
+          <button class="tool" title="手型"><span class="material-icons">pan_tool</span></button>
+          <button class="tool" title="铅笔"><span class="material-icons">edit</span></button>
+          <button class="tool" title="剪刀"><span class="material-icons">content_cut</span></button>
+          <button class="tool" title="橡皮"><span class="material-icons">auto_fix_normal</span></button>
+          <button class="tool" title="多边形"><span class="material-icons">change_history</span></button>
+          <button class="tool" title="画笔"><span class="material-icons">brush</span></button>
+          <span class="tool-spacer"></span>
+          <button class="auto">AUTO ▾</button>
+          <button class="key">C Major</button>
+          <span class="keycounts"><b>88</b><b>128</b><b>256</b></span>
         </div>
-        <div class="mode-tab" data-mode="edit">
-          <button class="chev" data-collapse="edit" title="收起 EDIT"></button>
-          <span class="mode-name">EDIT</span>
+
+        <!-- 标尺 20pt，左侧 Events 60pt -->
+        <div class="ruler">
+          <div class="events">Events ▾</div>
+          <div class="ruler-marks">
+            <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span>
+            <span>6</span><span>7</span><span>8</span><span>9</span><span>10</span>
+            <span>11</span><span>12</span><span>13</span>
+          </div>
         </div>
+
+        <!-- 网格：键盘 60pt + 卷帘 -->
+        <div class="grid">
+          <div class="keyboard" id="keyboard"></div>
+          <div class="roll" id="roll">
+            <div class="playhead"></div>
+            <div class="notes" id="notes"></div>
+          </div>
+        </div>
+
+        <!-- 力度区：默认 80pt/个，共两个 -->
+        <section class="am" id="am1">
+          <div class="am-combo">
+            <span class="am-value top">127</span>
+            <span class="am-value mid">64</span>
+            <span class="am-value bottom">0</span>
+            <span class="am-close"><span class="material-icons">close</span></span>
+            <span class="am-name">Velocity</span>
+          </div>
+          <div class="am-plot" id="amPlot1"></div>
+        </section>
+        <section class="am" id="am2">
+          <div class="am-combo">
+            <span class="am-value top">127</span>
+            <span class="am-value mid">64</span>
+            <span class="am-value bottom">0</span>
+            <span class="am-close"><span class="material-icons">close</span></span>
+            <span class="am-name">Velocity</span>
+          </div>
+          <div class="am-plot" id="amPlot2"></div>
+        </section>
       </div>
-      <div class="mode-context">
-        <span class="chip" id="modeHint">工程走带 · 轨道编排</span>
-      </div>
-      <div class="mode-actions">
-        <button class="chip-btn" id="presetSplit">分屏</button>
-        <button class="chip-btn" id="presetArrange">仅 ARRANGE</button>
-        <button class="chip-btn" id="presetEdit">仅 EDIT</button>
-      </div>
+
+      <!-- 右侧属性栏 320pt -->
+      <aside class="inspector">
+        <div class="inspector-tabs">
+          <button class="itab active">音轨属性</button>
+          <button class="itab">批处理</button>
+          <button class="itab">通道属性</button>
+        </div>
+        <div class="inspector-body">
+          <div class="empty-hint">(未选择音轨)</div>
+        </div>
+      </aside>
     </div>
 
-    <main class="workspace" id="workspace">
-      <aside class="tool-rail island" aria-label="工具栏">
-        <button class="tool active" title="选择">选</button>
-        <button class="tool" title="铅笔">笔</button>
-        <button class="tool" title="画笔">刷</button>
-        <button class="tool" title="剪刀">剪</button>
-        <button class="tool" title="橡皮">擦</button>
-        <div class="tool-sep"></div>
-        <button class="tool" title="自动化">AM</button>
-        <button class="tool" title="混音">MX</button>
-      </aside>
-
-      <div class="editor-stack" id="editorStack">
-      <section class="arrange island" id="arrangeIsland">
-        <header class="island-head arrange-head">
-          <button class="chev" data-collapse="arrange" title="收起 ARRANGE"></button>
-          <span class="island-title">ARRANGE</span>
-          <span class="island-sub">主工程 · 3 轨</span>
-          <div class="head-tools">
-            <button class="chip-btn active">走带</button>
-            <button class="chip-btn">事件</button>
-            <button class="chip-btn">网格 1/4</button>
-            <button class="chip-btn">跟随</button>
-          </div>
-          <span class="head-spacer"></span>
-          <span class="zoom">−  100%  +</span>
-        </header>
-        <div class="island-body arrange-body">
-          <div class="arrange-ruler">
-            <span class="ruler-lane">轨</span>
-            <div class="ruler-marks">
-              <span>1</span><span>3</span><span>5</span><span>7</span><span>9</span><span>11</span><span>13</span><span>15</span>
-            </div>
-          </div>
-          <div class="arrange-rows">
-            <div class="track-row">
-              <div class="track-head"><span class="track-led blue"></span>001 Kontakt 7</div>
-              <div class="track-lane">
-                <div class="clip" style="left:1.5%; width:34%">
-                  <span class="clip-wave"></span>
-                  <span class="clip-label">旋律</span>
-                </div>
-              </div>
-            </div>
-            <div class="track-row">
-              <div class="track-head"><span class="track-led red"></span>002 MIDI Out</div>
-              <div class="track-lane">
-                <div class="clip muted" style="left:35.5%; width:22%">
-                  <span class="clip-wave"></span>
-                  <span class="clip-label">和声</span>
-                </div>
-              </div>
-            </div>
-            <div class="track-row">
-              <div class="track-head"><span class="track-led green"></span>003 Audio</div>
-              <div class="track-lane">
-                <div class="clip audio" style="left:57.5%; width:28%">
-                  <span class="clip-wave audio-wave"></span>
-                  <span class="clip-label">人声</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="pr island" id="editIsland">
-        <header class="island-head pr-head">
-          <button class="chev" data-collapse="edit" title="收起 EDIT"></button>
-          <span class="island-title">EDIT</span>
-          <span class="island-sub">钢琴卷帘 · 001 Kontakt 7</span>
-          <div class="head-tools">
-            <button class="chip-btn active">选择</button>
-            <button class="chip-btn">铅笔</button>
-            <button class="chip-btn">画笔</button>
-            <button class="chip-btn">网格 1/16</button>
-            <button class="chip-btn">C Major</button>
-          </div>
-          <span class="head-spacer"></span>
-          <span class="zoom">88 · 128 · 256</span>
-        </header>
-        <div class="island-body pr-body">
-          <div class="pr-grid" id="prGrid">
-            <div class="pr-ruler">
-              <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span>
-            </div>
-            <div class="piano-keys" id="pianoKeys"></div>
-            <div class="roll" id="roll"></div>
-          </div>
-
-          <div class="am island sub" id="amPanel">
-            <header class="am-head">
-              <span class="am-title">力度</span>
-              <span class="am-sub" id="amReadout">悬停查看</span>
-              <span class="am-spacer"></span>
-              <button class="chip-btn" id="amHide">收起</button>
-            </header>
-            <div class="am-body" id="amBody"></div>
-          </div>
-        </div>
-      </section>
-      </div>
-
-      <aside class="inspector island" id="inspector">
-        <header class="island-head inspector-head">
-          <span class="island-title">属性</span>
-          <span class="island-sub">001 Kontakt 7</span>
-        </header>
-        <div class="island-body inspector-body">
-          <div class="section-title">轨道</div>
-          <div class="field"><span>名称</span><b>Kontakt 7</b></div>
-          <div class="field"><span>颜色</span><i class="swatch"></i></div>
-          <div class="field"><span>端口</span><b>1 · A</b></div>
-          <div class="field"><span>通道</span><b>1</b></div>
-          <div class="section-title">图层</div>
-          <div class="layer-row active"><span class="track-led blue"></span>001 Kontakt 7</div>
-          <div class="layer-row"><span class="track-led red"></span>002 MIDI Out</div>
-          <div class="layer-row"><span class="track-led green"></span>003 Audio</div>
-          <div class="section-title">事件</div>
-          <div class="field"><span>选区</span><b id="selectionReadout">未选择</b></div>
-          <div class="field"><span>力度</span><b>—</b></div>
-          <div class="field"><span>Gate</span><b>—</b></div>
-        </div>
-      </aside>
-    </main>
-
-    <footer class="status island">
-      <span class="status-dot"></span>
-      <span>就绪</span>
-      <span class="status-sep"></span>
-      <span>60.0 FPS</span>
-      <span>LOD 16</span>
-      <span>MEM 690.2 MB</span>
-      <span class="status-spacer"></span>
-      <span class="status-hint">点击力度圈查看选择联动 · 拖动岛屿标题栏中的箭头折叠</span>
+    <!-- Mode Bar：32pt，当前版本 -->
+    <footer class="modebar">
+      <button class="mode">ARRANGE</button>
+      <button class="mode active">EDIT</button>
+      <span class="mode-spacer"></span>
+      <span class="stat">62.5 FPS</span>
+      <span class="stat">16 LOD</span>
+      <span class="stat">705.9 MB MEM</span>
+      <span class="stat">0.2% CPU</span>
+      <span class="info"><span class="material-icons">info</span></span>
     </footer>
-
-    <button class="design-launcher" id="designOpen">设计</button>
-    <aside class="design island" id="designPanel">
-      <header class="design-head">
-        <b>设计参数</b>
-        <button class="chip-btn" id="designClose">收起</button>
-      </header>
-      <div class="design-body">
-      <label class="design-row">
-        <span>主题</span>
-        <select id="themeSelect">
-          <option value="dark">暗色</option>
-          <option value="light">亮色</option>
-        </select>
-      </label>
-      <label class="design-row">
-        <span>岛间距 <b id="gapValue">4px</b></span>
-        <input id="gapRange" type="range" min="0" max="12" value="4">
-      </label>
-      <label class="design-row">
-        <span>圆角 <b id="radiusValue">6px</b></span>
-        <input id="radiusRange" type="range" min="0" max="14" value="6">
-      </label>
-      <label class="design-row check">
-        <input id="amToggle" type="checkbox" checked>
-        <span>显示力度区</span>
-      </label>
-      <label class="design-row check">
-        <input id="inspectorToggle" type="checkbox" checked>
-        <span>显示右侧属性栏</span>
-      </label>
-      <div class="design-help">这些参数只是原型预览；最终会落到 Rust 的 layout/theme token。</div>
-      </div>
-    </aside>
   </div>
+
+  <button class="design-launcher" id="designOpen"><span class="material-icons">settings</span> 设计</button>
+  <aside class="design-panel closed" id="designPanel">
+    <header class="design-head">
+      <b>设计参数</b>
+      <button id="designClose">收起</button>
+    </header>
+    <label class="design-row">
+      <span>主题</span>
+      <select id="themeSelect">
+        <option value="light">亮色（原版）</option>
+        <option value="dark">暗色</option>
+      </select>
+    </label>
+    <label class="design-row check">
+      <input id="islandsToggle" type="checkbox">
+      <span>岛屿化预览</span>
+    </label>
+    <label class="design-row">
+      <span>岛间距 <b id="gapValue">4px</b></span>
+      <input id="gapRange" type="range" min="0" max="12" value="4">
+    </label>
+    <label class="design-row">
+      <span>圆角 <b id="radiusValue">6px</b></span>
+      <input id="radiusRange" type="range" min="0" max="14" value="6">
+    </label>
+    <div class="design-help">默认是原版尺寸和亮色主题；勾选“岛屿化预览”才是提案，不会改动上面的基础尺寸。</div>
+  </aside>
+
   <script src="app.js"></script>
 </body>
 </html>

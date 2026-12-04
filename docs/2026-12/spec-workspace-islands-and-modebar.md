@@ -23,6 +23,33 @@
 | `SCROLLBAR_H` / `W` | 24 | 滚动条 |
 | `TOOL_BAR_W` | 44 | 左侧竖排工具栏 |
 
+### 1.1.1 原版基线实测（1400×900 窗口，2x 截图折算为 pt）
+
+| 区域 / 控件 | 实测值 | 依据 |
+|---|---:|---|
+| 标题栏 | 32 | `TITLE_BAR_H`；截图分隔线在 y=64px |
+| 走带栏 | 44 | `TRANSPORT_BAR_H`；含底部 8px inner margin |
+| 走带按钮 | 32×32，间距 8，圆角约 4 | `TRANSPORT_BTN_SIZE`；截图 64px 方块 |
+| PR 工具栏 | 30 | `PR_TOOL_BAR_H` |
+| PR 工具按钮 | 28×28，间距 4 | `PR_TOOL_BTN_SIZE`；截图选中块 56px |
+| 标尺 | 20 | `RULER_H` |
+| 键盘列 | 60 | `PianoRollView::default().left_panel_width` |
+| 右侧属性栏 | 320 | `LayoutSettings::default().right_panel_width` |
+| 力度区 | 默认 80 / 最小 40 / 最大 200 | `automation_panel_view` 常量 |
+| Mode Bar | 32（当前在底部） | `TITLE_BAR_H`；截图 64px |
+| 滚动条 | 24 | `SCROLLBAR_H` / `SCROLLBAR_W` |
+| 主编辑区宽度 | 1400 − 320 = 1080 | 右侧属性栏默认 320 |
+| 标题字号 | 13 | 截图 |
+| 走带读数 | 13 / 12 | 截图 |
+| 标尺字号 | 10 | 截图 |
+| Mode Bar 字号 | 10.5 | `MODE_LABEL_FONT` |
+| 属性栏字号 | 11 | 截图 / `SMALL_FONT` |
+| 工具图标 | 16–18 | `ICON_FONT` / `ICON_BTN_FONT` |
+
+原版没有左侧竖排工具岛：工具是 PR 顶部的横向 30px 行。也没有独立的底部状态岛：FPS/内存/CPU 就在 32px Mode Bar 的右侧。旧 HTML 概念稿把这两点做错了，已按本表重建。
+
+采样色（亮色主题）：`app_bg #f0f0f4`、按钮 `#e4e4e7`、标尺 `#d3d3d6`、网格线 `#e0e0e8`、强调蓝 `#1868d8`、黑键 `#484848`、白键 `#e8e8e8`。
+
 Mode Bar 现在在窗口底部，`mode_bar::show` 用 `egui::Panel::bottom`，内部高度固定为 `TITLE_BAR_H`。它同时承担：
 
 - ARRANGE / EDIT / MIX 模式切换；
