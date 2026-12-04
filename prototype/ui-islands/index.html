@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yinhe 工作区岛屿化原型</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="transport island">
+      <div class="brand">
+        <span class="brand-mark">Y</span>
+        <span class="brand-name">Yinhe</span>
+      </div>
+      <div class="transport-controls">
+        <button class="round-btn" title="回到开头">|&lt;</button>
+        <button class="round-btn" title="上一小节">&lt;</button>
+        <button class="round-btn play" title="播放"><span class="icon-play"></span></button>
+        <button class="round-btn" title="停止"><span class="icon-stop"></span></button>
+        <button class="round-btn record" title="录制"><span class="icon-record"></span></button>
+      </div>
+      <div class="timecode">00:00:00</div>
+      <div class="tempo">
+        <strong>140.00</strong>
+        <span>4/4</span>
+      </div>
+      <div class="transport-right">
+        <span class="chip">44.1 kHz</span>
+        <span class="chip">2.3 ms</span>
+      </div>
+    </header>
+
+    <div class="mode island" id="modeBar">
+      <div class="mode-tabs">
+        <div class="mode-tab active" data-mode="arrange">
+          <button class="chev" data-collapse="arrange" title="收起 ARRANGE"></button>
+          <span class="mode-name">ARRANGE</span>
+        </div>
+        <div class="mode-tab" data-mode="edit">
+          <button class="chev" data-collapse="edit" title="收起 EDIT"></button>
+          <span class="mode-name">EDIT</span>
+        </div>
+      </div>
+      <div class="mode-context">
+        <span class="chip" id="modeHint">工程走带 · 轨道编排</span>
+      </div>
+      <div class="mode-actions">
+        <button class="chip-btn" id="presetSplit">分屏</button>
+        <button class="chip-btn" id="presetArrange">仅 ARRANGE</button>
+        <button class="chip-btn" id="presetEdit">仅 EDIT</button>
+      </div>
+    </div>
+
+    <main class="workspace" id="workspace">
+      <aside class="tool-rail island" aria-label="工具栏">
+        <button class="tool active" title="选择">选</button>
+        <button class="tool" title="铅笔">笔</button>
+        <button class="tool" title="画笔">刷</button>
+        <button class="tool" title="剪刀">剪</button>
+        <button class="tool" title="橡皮">擦</button>
+        <div class="tool-sep"></div>
+        <button class="tool" title="自动化">AM</button>
+        <button class="tool" title="混音">MX</button>
+      </aside>
+
+      <div class="editor-stack" id="editorStack">
+      <section class="arrange island" id="arrangeIsland">
+        <header class="island-head arrange-head">
+          <button class="chev" data-collapse="arrange" title="收起 ARRANGE"></button>
+          <span class="island-title">ARRANGE</span>
+          <span class="island-sub">主工程 · 3 轨</span>
+          <div class="head-tools">
+            <button class="chip-btn active">走带</button>
+            <button class="chip-btn">事件</button>
+            <button class="chip-btn">网格 1/4</button>
+            <button class="chip-btn">跟随</button>
+          </div>
+          <span class="head-spacer"></span>
+          <span class="zoom">−  100%  +</span>
+        </header>
+        <div class="island-body arrange-body">
+          <div class="arrange-ruler">
+            <span class="ruler-lane">轨</span>
+            <div class="ruler-marks">
+              <span>1</span><span>3</span><span>5</span><span>7</span><span>9</span><span>11</span><span>13</span><span>15</span>
+            </div>
+          </div>
+          <div class="arrange-rows">
+            <div class="track-row">
+              <div class="track-head"><span class="track-led blue"></span>001 Kontakt 7</div>
+              <div class="track-lane">
+                <div class="clip" style="left:1.5%; width:34%">
+                  <span class="clip-wave"></span>
+                  <span class="clip-label">旋律</span>
+                </div>
+              </div>
+            </div>
+            <div class="track-row">
+              <div class="track-head"><span class="track-led red"></span>002 MIDI Out</div>
+              <div class="track-lane">
+                <div class="clip muted" style="left:35.5%; width:22%">
+                  <span class="clip-wave"></span>
+                  <span class="clip-label">和声</span>
+                </div>
+              </div>
+            </div>
+            <div class="track-row">
+              <div class="track-head"><span class="track-led green"></span>003 Audio</div>
+              <div class="track-lane">
+                <div class="clip audio" style="left:57.5%; width:28%">
+                  <span class="clip-wave audio-wave"></span>
+                  <span class="clip-label">人声</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pr island" id="editIsland">
+        <header class="island-head pr-head">
+          <button class="chev" data-collapse="edit" title="收起 EDIT"></button>
+          <span class="island-title">EDIT</span>
+          <span class="island-sub">钢琴卷帘 · 001 Kontakt 7</span>
+          <div class="head-tools">
+            <button class="chip-btn active">选择</button>
+            <button class="chip-btn">铅笔</button>
+            <button class="chip-btn">画笔</button>
+            <button class="chip-btn">网格 1/16</button>
+            <button class="chip-btn">C Major</button>
+          </div>
+          <span class="head-spacer"></span>
+          <span class="zoom">88 · 128 · 256</span>
+        </header>
+        <div class="island-body pr-body">
+          <div class="pr-grid" id="prGrid">
+            <div class="pr-ruler">
+              <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span>
+            </div>
+            <div class="piano-keys" id="pianoKeys"></div>
+            <div class="roll" id="roll"></div>
+          </div>
+
+          <div class="am island sub" id="amPanel">
+            <header class="am-head">
+              <span class="am-title">力度</span>
+              <span class="am-sub" id="amReadout">悬停查看</span>
+              <span class="am-spacer"></span>
+              <button class="chip-btn" id="amHide">收起</button>
+            </header>
+            <div class="am-body" id="amBody"></div>
+          </div>
+        </div>
+      </section>
+      </div>
+
+      <aside class="inspector island" id="inspector">
+        <header class="island-head inspector-head">
+          <span class="island-title">属性</span>
+          <span class="island-sub">001 Kontakt 7</span>
+        </header>
+        <div class="island-body inspector-body">
+          <div class="section-title">轨道</div>
+          <div class="field"><span>名称</span><b>Kontakt 7</b></div>
+          <div class="field"><span>颜色</span><i class="swatch"></i></div>
+          <div class="field"><span>端口</span><b>1 · A</b></div>
+          <div class="field"><span>通道</span><b>1</b></div>
+          <div class="section-title">图层</div>
+          <div class="layer-row active"><span class="track-led blue"></span>001 Kontakt 7</div>
+          <div class="layer-row"><span class="track-led red"></span>002 MIDI Out</div>
+          <div class="layer-row"><span class="track-led green"></span>003 Audio</div>
+          <div class="section-title">事件</div>
+          <div class="field"><span>选区</span><b id="selectionReadout">未选择</b></div>
+          <div class="field"><span>力度</span><b>—</b></div>
+          <div class="field"><span>Gate</span><b>—</b></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="status island">
+      <span class="status-dot"></span>
+      <span>就绪</span>
+      <span class="status-sep"></span>
+      <span>60.0 FPS</span>
+      <span>LOD 16</span>
+      <span>MEM 690.2 MB</span>
+      <span class="status-spacer"></span>
+      <span class="status-hint">点击力度圈查看选择联动 · 拖动岛屿标题栏中的箭头折叠</span>
+    </footer>
+
+    <button class="design-launcher" id="designOpen">设计</button>
+    <aside class="design island" id="designPanel">
+      <header class="design-head">
+        <b>设计参数</b>
+        <button class="chip-btn" id="designClose">收起</button>
+      </header>
+      <div class="design-body">
+      <label class="design-row">
+        <span>主题</span>
+        <select id="themeSelect">
+          <option value="dark">暗色</option>
+          <option value="light">亮色</option>
+        </select>
+      </label>
+      <label class="design-row">
+        <span>岛间距 <b id="gapValue">4px</b></span>
+        <input id="gapRange" type="range" min="0" max="12" value="4">
+      </label>
+      <label class="design-row">
+        <span>圆角 <b id="radiusValue">6px</b></span>
+        <input id="radiusRange" type="range" min="0" max="14" value="6">
+      </label>
+      <label class="design-row check">
+        <input id="amToggle" type="checkbox" checked>
+        <span>显示力度区</span>
+      </label>
+      <label class="design-row check">
+        <input id="inspectorToggle" type="checkbox" checked>
+        <span>显示右侧属性栏</span>
+      </label>
+      <div class="design-help">这些参数只是原型预览；最终会落到 Rust 的 layout/theme token。</div>
+      </div>
+    </aside>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
