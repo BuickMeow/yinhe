@@ -126,6 +126,13 @@ class _AutomationPanelState extends State<AutomationPanel>
   final List<(double, double)> _velocityPoints = [];
   final Map<(int, int), (double, double, double, int)> _velocityTouched = {};
 
+  /// 移动端力度 marker 拖动（Select/选框工具；单点）。
+  bool _velocityMarkerActive = false;
+  double _velocityMarkerTick = 0;
+  double _velocityMarkerLen = 0;
+  int _velocityMarkerTrack = -1;
+  double _velocityMarkerVelocity = 100;
+
   /// AM 锚点选择（按 tick）。
   final Set<int> _selectedTicks = {};
 
@@ -459,6 +466,8 @@ class _AutomationPanelState extends State<AutomationPanel>
     _velocityStrokeActive = false;
     _velocityPoints.clear();
     _velocityTouched.clear();
+    _velocityMarkerActive = false;
+    _velocityMarkerTrack = -1;
     _velocityPreview.value = const [];
   }
 
@@ -906,6 +915,103 @@ class _AutomationPanelState extends State<AutomationPanel>
     }
   }
 
+  /// 命中移动端力度 marker：圆点优先，其次 gate 横线。返回
+  /// `(tick, len, velocity01, track)`。
+  (double, double, double, int)? _hitVelocityMarker(Offset p) {
+    if (_laneIdx != null || widget.velocity.isEmpty) {
+      return null;
+    }
+    final s = widget.snap.value;
+    final ppu = s[SnapField.ppu];
+    if (ppu <= 0) {
+      return null;
+    }
+    const radius = 6.0;
+    const slop = 6.0;
+    final circleHit = (radius + slop) * (radius + slop);
+    (double, double, double, int)? best;
+    var bestDist = double.infinity;
+    for (final bar in widget.velocity.reversed) {
+      final (tick, len, vel01, track) = bar;
+      // 当前 FFI 的 velocity_stroke 只改 activeTrack：先只允许命中它。
+      if (track != widget.activeTrack) {
+        continue;
+      }
+      final cx = _xOfTick(tick);
+      final cy = _yOfValue(vel01);
+      final dx = p.dx - cx;
+      final dy = p.dy - cy;
+      final d2 = dx * dx + dy * dy;
+      final gate = len * ppu;
+      final lineHit = dy.abs() <= slop && p.dx >= cx && p.dx <= cx + gate;
+      if (d2 <= circleHit || lineHit) {
+        if (d2 < bestDist) {
+          bestDist = d2;
+          best = bar;
+        }
+      }
+    }
+    return best;
+  }
+
+  bool _startVelocityMarker(Offset p) {
+    if (_laneIdx != null) {
+      return false;
+    }
+    // 铅笔仍画笔划；选框/非铅笔工具走 marker 拖动。
+    if (widget.velocityDrawEnabled && widget.pencilActive) {
+      return false;
+    }
+    final hit = _hitVelocityMarker(p);
+    if (hit == null) {
+      return false;
+    }
+    final (tick, len, _, track) = hit;
+    _velocityMarkerActive = true;
+    _velocityMarkerTick = tick;
+    _velocityMarkerLen = len;
+    _velocityMarkerTrack = track;
+    _velocityMarkerVelocity = _velocityAt(p.dy);
+    _velocityTouched.clear();
+    _velocityPreview.value = [
+      (tick, len, (_velocityMarkerVelocity - 1.0) / 126.0, track),
+    ];
+    _setVelocityStatus((tick, _velocityMarkerVelocity));
+    setState(() {});
+    return true;
+  }
+
+  void _updateVelocityMarker(Offset p) {
+    if (!_velocityMarkerActive) {
+      return;
+    }
+    _velocityMarkerVelocity = _velocityAt(p.dy);
+    _velocityPreview.value = [
+      (
+        _velocityMarkerTick,
+        _velocityMarkerLen,
+        (_velocityMarkerVelocity - 1.0) / 126.0,
+        _velocityMarkerTrack,
+      ),
+    ];
+    _setVelocityStatus((_velocityMarkerTick, _velocityMarkerVelocity));
+    setState(() {});
+  }
+
+  void _finishVelocityMarker() {
+    if (!_velocityMarkerActive) {
+      return;
+    }
+    final tick = _velocityMarkerTick;
+    final velocity = _velocityMarkerVelocity;
+    _velocityMarkerActive = false;
+    _velocityMarkerTrack = -1;
+    _velocityPreview.value = const [];
+    widget.status.value = null;
+    widget.onVelocityCommit([(tick, velocity)]);
+    setState(() {});
+  }
+
   /// 选中集合里若有离网锚点，先把它们吸附到最近网格；第一次拖动不额外位移。
   /// 返回是否进入“等待跨过量化线”的状态。
   bool _snapSelectionToGrid(AutomationLaneData lane) {
@@ -1201,6 +1307,9 @@ class _AutomationPanelState extends State<AutomationPanel>
       return;
     }
     if (_laneIdx == null) {
+      if (_startVelocityMarker(d.localPosition)) {
+        return;
+      }
       _startVelocityStroke(d.localPosition);
       return;
     }
@@ -1256,6 +1365,10 @@ class _AutomationPanelState extends State<AutomationPanel>
   void _handlePanUpdate(DragUpdateDetails d) {
     if (_lineActive) {
       setState(() => _lineCurrentPos = d.localPosition);
+      return;
+    }
+    if (_velocityMarkerActive) {
+      _updateVelocityMarker(d.localPosition);
       return;
     }
     if (_velocityStrokeActive) {
@@ -1344,6 +1457,10 @@ class _AutomationPanelState extends State<AutomationPanel>
   void _handlePanEnd() {
     if (_lineActive) {
       _finishLine();
+      return;
+    }
+    if (_velocityMarkerActive) {
+      _finishVelocityMarker();
       return;
     }
     if (_velocityStrokeActive) {

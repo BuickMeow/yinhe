@@ -91,10 +91,14 @@ class AutomationPainter extends CustomPainter {
 
     final l = lane;
     if (l == null) {
-      // 力度条（与桌面 wgpu 一致）：每音符一条空心描边柱，
-      // 宽度 = gate × ppu（最小 2px），高度 ∝ (velocity-1)/126；按轨道着色。
+      // 力度 marker（与桌面一致）：圆点 + gate 横线；移动端圆点更大。
+      const markerRadius = 6.0;
       if (paintBaseData) {
-        final paint = Paint()
+        final fill = Paint()..style = PaintingStyle.fill;
+        final edge = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0;
+        final line = Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.0;
         // 数据按 tick 升序：二分定位第一个进入视口的条，避免每帧全量扫描。
@@ -119,43 +123,54 @@ class AutomationPainter extends CustomPainter {
           if (rawLeft > size.width + 4) {
             break;
           }
-          final left = rawLeft.clamp(0.0, size.width);
-          var width = rawRight - left;
-          if (width < 2.0) {
-            width = 2.0;
-          }
-          final top = yOf(vel01);
-          var height = size.height - top;
-          if (height < 1.0) {
-            height = 1.0;
-          }
-          paint.color = (track >= 0 && track < trackColors.length)
+          final c = (track >= 0 && track < trackColors.length)
               ? trackColors[track]
               : color;
-          canvas.drawRect(Rect.fromLTWH(left, top, width, height), paint);
+          final top = yOf(vel01);
+          final center = Offset(rawLeft.clamp(markerRadius, size.width), top);
+          line
+            ..color = c.withValues(alpha: 0.55)
+            ..strokeWidth = 1.0;
+          canvas.drawLine(
+            center,
+            Offset(rawRight.clamp(center.dx, size.width), top),
+            line,
+          );
+          fill.color = c;
+          edge.color = c;
+          canvas.drawCircle(center, markerRadius, fill);
+          canvas.drawCircle(center, markerRadius, edge);
         }
       }
-      // 笔划预览：用较粗描边显示松手后将写入的高度，原力度条保留作参照。
-      final previewPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0;
+      // 笔划预览：圆点 + 横线，与原 marker 同形。
       for (final (tick, len, vel01, track) in velocityPreview.value) {
         final left = xOf(tick);
         final right = xOf(tick + len);
         if (right < -4 || left > size.width + 4) {
           continue;
         }
-        final w = (right - left).clamp(2.0, double.infinity).toDouble();
         final top = yOf(vel01);
-        previewPaint.color =
-            ((track >= 0 && track < trackColors.length)
-                    ? trackColors[track]
-                    : color)
-                .withValues(alpha: 0.85);
-        canvas.drawRect(
-          Rect.fromLTWH(left, top, w, size.height - top),
-          previewPaint,
+        final c = ((track >= 0 && track < trackColors.length)
+                ? trackColors[track]
+                : color)
+            .withValues(alpha: 0.85);
+        final center = Offset(left.clamp(markerRadius, size.width), top);
+        final line = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = c;
+        canvas.drawLine(
+          center,
+          Offset(right.clamp(center.dx, size.width), top),
+          line,
         );
+        final fill = Paint()..color = c;
+        final edge = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = Colors.white.withValues(alpha: 0.85);
+        canvas.drawCircle(center, markerRadius + 1.0, fill);
+        canvas.drawCircle(center, markerRadius + 1.0, edge);
       }
       return;
     }
