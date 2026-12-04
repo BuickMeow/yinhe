@@ -4,6 +4,11 @@
 > 范围：PR 下方 AM 面板的 Velocity 模式，桌面与移动端一起改。不改 PR 音符本身的力度填充（`velocity_fill_mode`），不改 AR 自动化 lane。
 > 结论先行：把“每个音符一个空心矩形”改成“每个音符一个圆点手柄 + 一条 gate 横线”，交互从“按 tick 窗口扫过”改成“命中 marker 后直接拖动”，并让力度 marker 与 PR 音符共享同一套选择与 hover 状态。移动端使用同一套语义，圆圈更大。
 >
+> 实现状态（2026-12-05）：
+> - 已落地：LOD 每块保留最长 + 最响两个代表、AM 块宽 2px；桌面圆点 + gate 横线、Select 点选/拖动 marker、AM 与 PR 共享 Selection、AM hover 高亮 PR 音符。
+> - 已落地：移动端 GPU shader 共用圆点 + 横线（12px 圆点）、Flutter CPU fallback 同步绘制、选框工具下单点拖动 marker。
+> - 未完成：PR 音符 hover 反向高亮 AM marker、多选/框选拖动、键盘输入、移动端跨轨精确编辑（需要新 FFI）、移动端 Dart analyze/真机验证。
+>
 > 2026-12-04 已拍板：
 > - “一个圆圈一个横”= 圆点 + 该音符的 gate 横线。
 > - AM 选择等同 PR 音符选择。
