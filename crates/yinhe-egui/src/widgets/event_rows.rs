@@ -60,12 +60,12 @@ pub(crate) fn show(
     }
 
     let painter = ui.painter_at(full_rect);
-    painter.rect_filled(full_rect, 0.0, crate::theme::control_bg());
+    painter.rect_filled(full_rect, 0.0, crate::theme::island_bg());
 
     let content_left = (full_rect.min.x + view.content_left()).min(full_rect.max.x);
     let header_rect =
         egui::Rect::from_min_max(full_rect.min, egui::pos2(content_left, full_rect.max.y));
-    painter.rect_filled(header_rect, 0.0, crate::theme::control_bg());
+    painter.rect_filled(header_rect, 0.0, crate::theme::island_bg());
 
     let mut outcome = EventRowsOutcome {
         marker_edit: None,
@@ -96,14 +96,14 @@ pub(crate) fn show(
             egui::pos2(full_rect.max.x, y1),
         );
 
-        // 与时间标尺（track_bg）区分：事件行内容用 app_bg，行头用 control_bg。
+        // 事件行与标尺同用浅色岛表面，避免在岛内再切出一层深色。
         let content_bg = if row_idx.is_multiple_of(2) {
             crate::theme::app_bg()
         } else {
-            crate::theme::control_bg()
+            crate::theme::island_bg()
         };
         painter.rect_filled(full_row, 0.0, content_bg);
-        painter.rect_filled(header, 0.0, crate::theme::control_bg());
+        painter.rect_filled(header, 0.0, crate::theme::island_bg());
         painter.hline(
             full_row.x_range(),
             y1 - 0.5,

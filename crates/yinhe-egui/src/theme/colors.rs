@@ -80,7 +80,7 @@ theme_getters! {
 /// 工作区底色：比 `app_bg` 略深，用来露出岛之间的 4px 间隙。
 pub fn workspace_bg() -> egui::Color32 {
     let c = app_bg();
-    let d = if dark_mode() { 5 } else { 8 };
+    let d = if dark_mode() { 6 } else { 28 };
     egui::Color32::from_rgb(
         c.r().saturating_sub(d),
         c.g().saturating_sub(d),

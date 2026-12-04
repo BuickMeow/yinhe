@@ -72,7 +72,12 @@ impl App {
     ) -> LayoutInfo {
         let workspace_rect = ui.available_rect_before_wrap();
         // 岛的内缘：四周留 4px 工作区底色，间隙本身就是拖拽区域。
-        let remaining = workspace_rect.shrink(crate::theme::ISLAND_GAP);
+        let gap = crate::theme::ISLAND_GAP;
+        // 顶部/底部与 Transport Bar / Mode Bar 贴齐，不再留 gap；只保留左右分界。
+        let remaining = egui::Rect::from_min_max(
+            egui::pos2(workspace_rect.min.x + gap, workspace_rect.min.y),
+            egui::pos2(workspace_rect.max.x - gap, workspace_rect.max.y),
+        );
 
         let has_doc = self.workspace.active_doc.is_some();
         // 上方主视图：轨道 AR（Arrange）。MIX 的通道 AR 已删除。
@@ -175,6 +180,46 @@ impl App {
             has_piano,
         );
     }
+}
+
+/// 把岛的四角切成圆角：子控件会铺满矩形背景，纯 `rect_filled(radius)`
+/// 会被子控件盖掉，所以内容画完后用工作区底色补四个「角外」三角形。
+pub(in crate::app) fn paint_island_corners(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 || radius <= 0.0 {
+        return;
+    }
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let bg = crate::theme::workspace_bg();
+    let corner = |corner: egui::Pos2, center: egui::Pos2, start: f32, end: f32| {
+        let n = 8;
+        let mut prev = center + egui::vec2(start.cos(), start.sin()) * r;
+        for i in 1..=n {
+            let a = start + (end - start) * i as f32 / n as f32;
+            let p = center + egui::vec2(a.cos(), a.sin()) * r;
+            painter.add(egui::Shape::convex_polygon(
+                vec![corner, prev, p],
+                bg,
+                egui::Stroke::NONE,
+            ));
+            prev = p;
+        }
+    };
+    let pi = std::f32::consts::PI;
+    let (lo, hi) = (rect.min, rect.max);
+    corner(lo, egui::pos2(lo.x + r, lo.y + r), pi, pi * 1.5); // 左上
+    corner(
+        egui::pos2(hi.x, lo.y),
+        egui::pos2(hi.x - r, lo.y + r),
+        pi * 1.5,
+        pi * 2.0,
+    ); // 右上
+    corner(hi, egui::pos2(hi.x - r, hi.y - r), 0.0, pi * 0.5); // 右下
+    corner(
+        egui::pos2(lo.x, hi.y),
+        egui::pos2(lo.x + r, hi.y - r),
+        pi * 0.5,
+        pi,
+    ); // 左下
 }
 
 /// 聚焦视图决策（纯函数，便于测试）：

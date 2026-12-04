@@ -213,6 +213,25 @@ impl App {
         }
 
         self.follow_mode = follow_mode;
+
+        // 子控件（网格/轨道区）会铺满矩形；内容画完后把四角切成圆角。
+        if layout.arr_h > 0.0 {
+            let ar_rect = egui::Rect::from_min_max(
+                layout.remaining.min,
+                egui::pos2(
+                    layout.remaining.max.x,
+                    layout.remaining.min.y + layout.arr_h,
+                ),
+            );
+            super::paint_island_corners(ui.painter(), ar_rect, crate::theme::ISLAND_RADIUS);
+        }
+        if has_piano {
+            let pr_rect = egui::Rect::from_min_max(
+                egui::pos2(layout.remaining.min.x, layout.bottom_y),
+                layout.remaining.max,
+            );
+            super::paint_island_corners(ui.painter(), pr_rect, crate::theme::ISLAND_RADIUS);
+        }
     }
 
     /// 主视图已浮动为独立窗口时的占位提示（视图让位）。
@@ -267,8 +286,8 @@ impl App {
 
             // 属性栏岛：上/下各留 4px，右缘留 4px；左侧的 4px 就是上面拖拽的 gap。
             let right_rect = egui::Rect::from_min_max(
-                egui::pos2(full.min.x, full.min.y + gap),
-                egui::pos2(full.max.x - gap, full.max.y - gap),
+                egui::pos2(full.min.x, full.min.y),
+                egui::pos2(full.max.x - gap, full.max.y),
             );
             ui.painter().rect_filled(
                 right_rect,
@@ -349,6 +368,7 @@ impl App {
             if let Some(target) = history_jump {
                 self.jump_history_to(target);
             }
+            super::paint_island_corners(ui.painter(), right_rect, crate::theme::ISLAND_RADIUS);
         }
 
         // Request repaint during playback (or while waiting for audio thread to start)

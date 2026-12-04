@@ -244,6 +244,7 @@ pub fn show(
     // 面板按钮本帧信息（浮动气泡锚点/触发用；Panel 闭包内收集，闭包外消费）。
     let mut panel_buttons: Vec<PanelButtonInfo> = Vec::new();
     egui::Panel::bottom("bottom_bar")
+        .show_separator_line(false)
         .frame(egui::Frame {
             inner_margin: egui::Margin::symmetric(8, 0),
             fill: crate::theme::app_bg(),

@@ -941,7 +941,7 @@ fn draw_corner_panels(ui: &mut egui::Ui, doc: &mut Document, arr_rect: egui::Rec
         egui::vec2(tp_w, RULER_H),
     );
     ui.painter()
-        .rect_filled(events_corner, 0.0, crate::theme::track_bg());
+        .rect_filled(events_corner, 0.0, crate::theme::island_bg());
     let tpb = doc.data.model.meta.ppq;
     let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
     let ar_quantize = doc.edit.quantize_arrange.resolved_with_time_sig(
