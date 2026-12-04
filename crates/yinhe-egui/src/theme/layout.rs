@@ -12,8 +12,10 @@ pub const SPLIT_GAP: f32 = 2.0;
 pub const SPLIT_HANDLE_W: f32 = 2.0;
 /// 岛之间的间距（AR/PR/属性栏）；这个间隙本身就是拖拽区域，不再放分割条控件。
 pub const ISLAND_GAP: f32 = 2.0;
-/// 岛表面圆角。
-pub const ISLAND_RADIUS: f32 = 2.0;
+/// 岛外轮廓的目标总圆角（含 gap 后的视觉外径）。
+pub const ISLAND_OUTER_RADIUS: f32 = 6.0;
+/// 岛表面自身的圆角；加上 gap 后，外轮廓总半径刚好等于 6px。
+pub const ISLAND_RADIUS: f32 = ISLAND_OUTER_RADIUS - ISLAND_GAP;
 /// 钢琴卷帘内容层（调式色带等）不透明度。固定值，不再暴露为设置项。
 pub const CONTENT_OPACITY: f32 = 0.7;
 
