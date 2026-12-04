@@ -2,7 +2,7 @@
 
 > 日期：2026-11-21
 > 范围：解释 8 档 LOD 在 PR、AR、AM 三个视图里分别如何聚合，尤其是「一系列音符最后留下哪一个」。
-> 结论先行：PR 音符 LOD 不是「选一个代表音符」，而是按 `(key, block)` 输出一个包络矩形；AM 力度条 LOD 才是「选一个代表音符」（gate 最长者）；AM 自动化曲线没有 LOD。
+> 结论先行：PR 音符 LOD 不是「选一个代表音符」，而是按 `(key, block)` 输出一个包络矩形；AM 力度条 LOD 每块保留「gate 最长 + velocity 最大」最多两个代表；AM 自动化曲线没有 LOD。
 > 关联：`docs/2026-11/plan-note-storage-and-hot-paths.md`（M0 实测与优化计划）。
 
 ## 0. 一张表
@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | PR 音符 LOD（桌面 GPU cull / CPU fallback） | `(key, block)`，**跨 track 合并** | `[min_start, max_end)`、最大 velocity、主导 track | 同块内所有具体音符；非主导 track 的颜色 | `yinhe-wgpu/src/pianoroll/summary.rs` |
 | AR 音符 LOD | `(key, block, track)`，**保留 track** | 每 track 的 `[min_start, max_end)`、最大 velocity | 同 track 同块内除 min/max 外的音符；然后再按 ≤1px 间隔合并 | `yinhe-core/src/lod.rs` + `yinhe-wgpu/src/arrangement/instances.rs` |
-| AM 力度条 LOD | 每个 `block`，**全局不分 key** | 一个代表音符的真实 `[start, end)`、velocity、track | 同块内除代表外的所有音符 | `yinhe-wgpu/src/automation/velocity_summary.rs` |
+| AM 力度条 LOD | 每个 `block`，**全局不分 key** | 最多两个代表音符（gate 最长 + velocity 最大）的真实 `[start, end)`、velocity、track、key | 同块内除两个代表外的所有音符 | `yinhe-wgpu/src/automation/velocity_summary.rs` |
 | AM 自动化曲线（CC/PB/RPN/Tempo） | 无 LOD | 视口内全部事件 | 无（只有视口裁剪） | `yinhe-wgpu/src/automation/data_lines.rs` |
 | AR 原始层（未走摘要时） | `(key, track)` 相邻间隔 ≤1px | `[min_start, max_end)`、最大 velocity | 被合并的短音符 | `yinhe-wgpu/src/arrangement/instances.rs` |
 
@@ -138,20 +138,20 @@ AR 不走 PR 的 `build_key_summary`，而是：
 
 `VelocitySummary::build`（`yinhe-wgpu/src/automation/velocity_summary.rs`）：
 
-- 8 档，`block_ticks` 同上；
+- 8 档，`block_ticks` 同上；AM 的块宽阈值是 `VELOCITY_SUMMARY_MAX_PX = 2px`（PR 仍是 4px）；
 - 每个 block **全局**（不分 key）；
 - 过滤 `velocity > 1` 和 `track_visible`；
-- 每个 block 只留一个代表：
-  1. `gate = end_tick - start_tick` 最长者；
-  2. gate 相同，取 velocity 大者；
-  3. 还相同，取 `(velocity << 16) | track` 大者（即 track 大者）。
-- 输出 `VelocityBlock { start_tick, end_tick, velocity, track }`，用的是代表音符的**真实区间**，不是块边界。
+- 每个 block 最多留两个代表：
+  1. gate 最长者（gate 相同取 velocity 大者，再取 track 大者）；
+  2. velocity 最大者（velocity 相同取 gate 长者，再取 track 大者）；
+  3. 两个代表是同一音符时只输出一条。
+- 输出 `VelocityBlock { start_tick, end_tick, velocity, track, key }`，用的是代表音符的**真实区间**，不是块边界。
 
-所以 AM 力度条是「吞掉除最长音符外的所有音符」，而不是包络：
+所以 AM 力度条会吞掉除「最长」和「最响」两个代表外的所有音符，而不是包络：
 
-- 一个短而响的音符会被一个长而轻的音符吞掉；
-- 长音符的 bar 仍然显示真实长度，长度指示 gate 的语义保留；
-- 同块内其他音符完全不可见。
+- 短而响的主音符不会再被长而轻的音符吞掉（它作为最响代表保留）；
+- 长音符仍然显示真实长度，长度指示 gate 的语义保留；
+- 同块内除这两个代表外的其他音符仍然不可见；放大到原始路径后恢复逐音符。
 
 例子（block 256）：
 
@@ -210,7 +210,7 @@ CC / PitchBend / RPN / NRPN / Tempo 的曲线没有摘要层：
 ## 8. 需要你确认的取舍
 
 1. PR 音符 LOD 跨 track 合并，会在缩小视图里丢掉非主导 track 的颜色。你是否接受？如果要求每 track 保留颜色，段数会乘上有音符的 track 数，内存和 draw 量都会上升。
-2. AM 力度条用「gate 最长」而不是「velocity 最大」，这是为了让 bar 宽度仍表示音符长度。如果更希望「最响优先」，规则要改。
+2. AM 力度条同时保留「gate 最长」和「velocity 最大」两个代表，兼顾长度与主音符；如果段数/内存不可接受，再考虑按 track 分组。
 3. AM 自动化曲线目前没有 LOD；如果以后自动化事件达到千万级，需要单独设计。
 
 ## 9. 代码索引
