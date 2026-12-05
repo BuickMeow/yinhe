@@ -35,37 +35,11 @@ impl App {
             .show_pianoroll(self.show_pianoroll_in_arrange)
             && !has_mixer;
 
-        // 岛外底色：比岛面略深。岛与岛之间的深色分隔不靠矩形填缝，
-        // 而是靠每座岛向外 2px 的描边拼成 4px，圆角处描边沿弧走。
+        // 主内容区背景和 Title/Transport/Mode Bar 统一用 workspace_bg。
+        // 岛与岛之间的分隔不靠矩形填缝，而是靠每座岛向外 2px 的描边拼成 4px；
+        // 描边与背景同色，只负责把内容四角裁圆。
         ui.painter()
-            .rect_filled(layout.workspace_rect, 0.0, crate::theme::island_gap_bg());
-        // 最外侧左缘回到工作区深色，和标题/走带/Mode Bar 连成一圈外框；
-        // 岛与岛之间的间隙仍是中间色，圆弧处不会形成厚黑楔形。
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                layout.workspace_rect.min,
-                egui::pos2(
-                    layout.workspace_rect.min.x + crate::theme::ISLAND_GAP,
-                    layout.workspace_rect.max.y,
-                ),
-            ),
-            0.0,
-            crate::theme::workspace_bg(),
-        );
-        // 右栏隐藏时，主内容直达窗口右缘，右缘也补深色外框。
-        if self.right_tab.is_none() {
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(
-                        layout.workspace_rect.max.x - crate::theme::ISLAND_GAP,
-                        layout.workspace_rect.min.y,
-                    ),
-                    layout.workspace_rect.max,
-                ),
-                0.0,
-                crate::theme::workspace_bg(),
-            );
-        }
+            .rect_filled(layout.workspace_rect, 0.0, crate::theme::workspace_bg());
 
         let ar_island = if layout.arr_h > 0.0 {
             egui::Rect::from_min_max(
@@ -297,13 +271,7 @@ impl App {
             // 属性栏岛：右缘留 4px；左侧的 4px 就是上面拖拽的 gap。
             // 和 AR/PR 一样，内容贴边，画完后再沿圆角向外描边。
             ui.painter()
-                .rect_filled(full, 0.0, crate::theme::island_gap_bg());
-            // 最外侧右缘同样回到工作区深色，与上下栏连成外框。
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(egui::pos2(full.max.x - gap, full.min.y), full.max),
-                0.0,
-                crate::theme::workspace_bg(),
-            );
+                .rect_filled(full, 0.0, crate::theme::workspace_bg());
             let right_rect = egui::Rect::from_min_max(
                 egui::pos2(full.min.x, full.min.y),
                 egui::pos2(full.max.x - gap, full.max.y),

@@ -880,11 +880,11 @@ impl eframe::App for App {
 
         // 岛屿化后，主内容区的 gap、未铺满的边缘都必须有不透明底色。
         // 窗口 clear_color 是透明，不能依赖默认背景，否则会直接看到后面的桌面/窗口。
-        // 用岛间隙色兜底：没被岛/底部面板覆盖的地方也和间隙一致，不再露出深色条。
+        // 背景与 Title/Transport/Mode Bar 统一用 workspace_bg。
         ui.painter().rect_filled(
             ui.available_rect_before_wrap(),
             0.0,
-            crate::theme::island_gap_bg(),
+            crate::theme::workspace_bg(),
         );
 
         // ── 右栏布局占位（必须先于 dock）──
