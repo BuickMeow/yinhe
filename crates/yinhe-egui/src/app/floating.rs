@@ -183,17 +183,10 @@ impl App {
                     // 内容区：标题栏之下整块给 PR（左侧工具条 + 卷帘本体），
                     // 与主窗口停靠形态共用同一渲染路径（合成布局）。
                     let rect = float_content_rect(ui);
-                    let layout = crate::app::layout::LayoutInfo {
-                        remaining: rect,
-                        workspace_rect: rect,
-                        arr_h: 0.0,
-                        bottom_y: rect.min.y,
-                        right_panel_rect: egui::Rect::NOTHING,
-                    };
                     let mut follow_mode = self.follow_mode;
                     self.show_pianoroll_split(
                         ui,
-                        &layout,
+                        rect,
                         idx,
                         is_playing,
                         &mut follow_mode,

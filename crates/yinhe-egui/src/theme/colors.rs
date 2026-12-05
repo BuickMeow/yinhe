@@ -89,9 +89,21 @@ pub fn workspace_bg() -> egui::Color32 {
 }
 
 /// 岛表面：和 `app_bg` 同色。岛内部件也统一用它，避免子控件边缘
-/// 露出 1px 更亮的“厚度”。岛与外界只靠 workspace_bg 的间隙区分。
+/// 露出 1px 更亮的“厚度”。
 pub fn island_bg() -> egui::Color32 {
     app_bg()
+}
+
+/// 岛间隙/岛外底色：比岛面略深、比外框明显更浅。
+/// 岛外描边沿圆角走，间隙用这个中间色填充，圆角处不会出现厚黑楔形。
+pub fn island_gap_bg() -> egui::Color32 {
+    let c = app_bg();
+    let d = if dark_mode() { 4 } else { 12 };
+    egui::Color32::from_rgb(
+        c.r().saturating_sub(d),
+        c.g().saturating_sub(d),
+        c.b().saturating_sub(d),
+    )
 }
 
 pub fn marquee_fill_alpha() -> f32 {

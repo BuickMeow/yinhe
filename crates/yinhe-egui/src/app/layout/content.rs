@@ -35,29 +35,60 @@ impl App {
             .show_pianoroll(self.show_pianoroll_in_arrange)
             && !has_mixer;
 
-        // 工作区底色 + 岛表面。标题栏/走带栏/Mode Bar 不参与，只有主内容区。
+        // 岛外底色：比岛面略深。岛与岛之间的深色分隔不靠矩形填缝，
+        // 而是靠每座岛向外 2px 的描边拼成 4px，圆角处描边沿弧走。
         ui.painter()
-            .rect_filled(layout.workspace_rect, 0.0, crate::theme::workspace_bg());
-        if layout.arr_h > 0.0 {
-            let ar_rect = egui::Rect::from_min_max(
+            .rect_filled(layout.workspace_rect, 0.0, crate::theme::island_gap_bg());
+        // 最外侧左缘回到工作区深色，和标题/走带/Mode Bar 连成一圈外框；
+        // 岛与岛之间的间隙仍是中间色，圆弧处不会形成厚黑楔形。
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                layout.workspace_rect.min,
+                egui::pos2(
+                    layout.workspace_rect.min.x + crate::theme::ISLAND_GAP,
+                    layout.workspace_rect.max.y,
+                ),
+            ),
+            0.0,
+            crate::theme::workspace_bg(),
+        );
+        // 右栏隐藏时，主内容直达窗口右缘，右缘也补深色外框。
+        if self.right_tab.is_none() {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(
+                        layout.workspace_rect.max.x - crate::theme::ISLAND_GAP,
+                        layout.workspace_rect.min.y,
+                    ),
+                    layout.workspace_rect.max,
+                ),
+                0.0,
+                crate::theme::workspace_bg(),
+            );
+        }
+
+        let ar_island = if layout.arr_h > 0.0 {
+            egui::Rect::from_min_max(
                 layout.remaining.min,
                 egui::pos2(
                     layout.remaining.max.x,
                     layout.remaining.min.y + layout.arr_h,
                 ),
-            );
-            // 直角铺底：圆角交给内容画完后的四角遮罩，避免直边抗锯齿出现细线。
-            ui.painter()
-                .rect_filled(ar_rect, 0.0, crate::theme::island_bg());
-        }
-        if has_piano {
-            let pr_rect = egui::Rect::from_min_max(
+            )
+        } else {
+            egui::Rect::NOTHING
+        };
+        let has_bottom = has_piano || has_mixer;
+        let bottom_island = if has_bottom {
+            egui::Rect::from_min_max(
                 egui::pos2(layout.remaining.min.x, layout.bottom_y),
                 layout.remaining.max,
-            );
-            ui.painter()
-                .rect_filled(pr_rect, 0.0, crate::theme::island_bg());
-        }
+            )
+        } else {
+            egui::Rect::NOTHING
+        };
+        let ar_content = ar_island;
+        let bottom_content = bottom_island;
 
         // MIX 无工程：只铺背景（原行为）。
         // 主区域绝不能是全透明（clear_color 为全透明，透明模式下会露出桌面）。
@@ -95,18 +126,15 @@ impl App {
         // Arrangement view（工程走带；浮动窗口打开时主窗口让位）
         if self.view_mode.show_transport() {
             if self.float_arrange {
-                Self::paint_float_yielded(
-                    ui,
-                    egui::Rect::from_min_max(
-                        layout.remaining.min,
-                        egui::pos2(
-                            layout.remaining.max.x,
-                            layout.remaining.min.y + layout.arr_h,
-                        ),
-                    ),
-                );
+                Self::paint_float_yielded(ui, ar_content);
             } else {
-                self.show_arrange_view(ui, layout.remaining, layout.arr_h, &mut follow_mode, false);
+                self.show_arrange_view(
+                    ui,
+                    ar_content,
+                    ar_content.height(),
+                    &mut follow_mode,
+                    false,
+                );
             }
         }
 
@@ -117,6 +145,12 @@ impl App {
         if is_mix && !has_piano && !has_mixer {
             ui.painter()
                 .rect_filled(layout.remaining, 0.0, crate::theme::track_bg());
+            ui.painter().rect_stroke(
+                layout.remaining,
+                crate::theme::ISLAND_RADIUS,
+                egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+                egui::StrokeKind::Outside,
+            );
         }
         // 方案 A：音轨结构变化、AR 橡皮擦、AR 拖动、自动化通知、
         // 参数自动化选择窗口等 AR 事件落地，全部在 `show_arrange_view` 内处理
@@ -124,19 +158,14 @@ impl App {
 
         // ── 上方主视图与底部面板（钢琴卷帘/混音台）之间的分割条 ──
         // ARRANGE：AR/PR（arr_split）；MIX：通道 AR/底部面板（mix_height）。
-        if layout.arr_h > 0.0 && (has_piano || has_mixer) {
+        if layout.arr_h > 0.0 && has_bottom {
+            // 内容贴边，所以分隔带就是两座岛之间的 4px gap；
+            // 不能再向上下扩命中区，否则会压到 AR 横向滚动条和 PR 工具栏。
             let h_split_rect = egui::Rect::from_min_max(
-                egui::pos2(
-                    layout.remaining.min.x,
-                    layout.remaining.min.y + layout.arr_h,
-                ),
-                egui::pos2(
-                    layout.remaining.max.x,
-                    layout.remaining.min.y + layout.arr_h + crate::theme::ISLAND_GAP,
-                ),
+                egui::pos2(ar_content.min.x, ar_content.max.y),
+                egui::pos2(ar_content.max.x, bottom_content.min.y),
             );
             // 岛间隙本身就是拖拽区域：不画分割条控件，鼠标悬停时给 resize 光标。
-            // 可视线只有 2px；命中区上下各扩 2px，保证好拖。
             let h_split_resp = ui.interact(
                 h_split_rect,
                 ui.scope_id().with("__h_split_island__"),
@@ -180,17 +209,11 @@ impl App {
         if has_piano {
             if self.view_mode == ViewMode::Edit && self.float_pianoroll {
                 // EDIT 主视图 = 全屏 PR：浮动窗口打开时主窗口让位（GPU 视图单实例）。
-                Self::paint_float_yielded(
-                    ui,
-                    egui::Rect::from_min_max(
-                        egui::pos2(layout.remaining.min.x, layout.bottom_y),
-                        layout.remaining.max,
-                    ),
-                );
+                Self::paint_float_yielded(ui, bottom_content);
             } else {
                 self.show_pianoroll_split(
                     ui,
-                    layout,
+                    bottom_content,
                     idx,
                     is_playing,
                     &mut follow_mode,
@@ -201,11 +224,20 @@ impl App {
 
         // MIX 混音台面板（底部；与钢琴卷帘/设备链三选一，默认打开）。
         if has_mixer {
-            let rect = egui::Rect::from_min_max(
-                egui::pos2(layout.remaining.min.x, layout.bottom_y),
-                layout.remaining.max,
-            );
-            crate::mix::show(self, ui, rect);
+            crate::mix::show(self, ui, bottom_content);
+        }
+
+        // 岛外描边：内容贴边画完后沿圆角向外描 2px。
+        // 相邻两岛的描边正好铺满 4px 间隙，角落沿弧走，不会形成厚楔形。
+        for island in [ar_island, bottom_island] {
+            if island.is_positive() {
+                ui.painter().rect_stroke(
+                    island,
+                    crate::theme::ISLAND_RADIUS,
+                    egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+                    egui::StrokeKind::Outside,
+                );
+            }
         }
 
         self.follow_mode = follow_mode;
@@ -234,7 +266,8 @@ impl App {
         if self.right_tab.is_some() {
             let full = layout.right_panel_rect;
             let gap = crate::theme::ISLAND_GAP;
-            // 岛间间隙：直接拖这条 4px 工作区缝，不再画分割条控件。
+            // 内容贴边，分隔带就是主内容岛与右栏岛之间的 4px gap；
+            // 不能再向两侧扩命中区，否则会压到 PR 垂直滚动条和右栏标签。
             let gap_rect = egui::Rect::from_min_max(
                 egui::pos2(layout.remaining.max.x, layout.remaining.min.y),
                 egui::pos2(full.min.x, layout.remaining.max.y),
@@ -261,13 +294,23 @@ impl App {
                 self.layout_needs_save = true;
             }
 
-            // 属性栏岛：上/下各留 4px，右缘留 4px；左侧的 4px 就是上面拖拽的 gap。
+            // 属性栏岛：右缘留 4px；左侧的 4px 就是上面拖拽的 gap。
+            // 和 AR/PR 一样，内容贴边，画完后再沿圆角向外描边。
+            ui.painter()
+                .rect_filled(full, 0.0, crate::theme::island_gap_bg());
+            // 最外侧右缘同样回到工作区深色，与上下栏连成外框。
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(egui::pos2(full.max.x - gap, full.min.y), full.max),
+                0.0,
+                crate::theme::workspace_bg(),
+            );
             let right_rect = egui::Rect::from_min_max(
                 egui::pos2(full.min.x, full.min.y),
                 egui::pos2(full.max.x - gap, full.max.y),
             );
             ui.painter()
                 .rect_filled(right_rect, 0.0, crate::theme::island_bg());
+            let right_content = right_rect;
             let profile = self.profile();
             let doc = self
                 .workspace
@@ -283,7 +326,7 @@ impl App {
                 synth_config,
             ) = crate::right_panel::show(
                 ui,
-                right_rect,
+                right_content,
                 &mut self.right_panel_width,
                 &mut self.right_tab,
                 &mut self.right_panel_layout,
@@ -294,6 +337,12 @@ impl App {
                 &mut self.event_browser_state,
                 &mut self.info_content,
                 self.automation_drag_ghost,
+            );
+            ui.painter().rect_stroke(
+                right_rect,
+                crate::theme::ISLAND_RADIUS,
+                egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+                egui::StrokeKind::Outside,
             );
             if let Some(ch) = synth_config {
                 self.mix.synth_config_for = Some(ch);

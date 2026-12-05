@@ -191,7 +191,7 @@ impl App {
     pub(in crate::app) fn show_pianoroll_split(
         &mut self,
         ui: &mut egui::Ui,
-        layout: &LayoutInfo,
+        pr_rect: egui::Rect,
         idx: usize,
         is_playing: bool,
         follow_mode: &mut crate::view_interaction::FollowMode,
@@ -200,10 +200,10 @@ impl App {
         // ── 顶部工具栏（仅 PR 带内）──
         // 工具横向常驻在钢琴卷帘顶部，不再占用左侧竖条。
         let tool_rect = egui::Rect::from_min_max(
-            egui::pos2(layout.remaining.min.x, layout.bottom_y),
+            egui::pos2(pr_rect.min.x, pr_rect.min.y),
             egui::pos2(
-                layout.remaining.max.x,
-                (layout.bottom_y + crate::theme::PR_TOOL_BAR_H).min(layout.remaining.max.y),
+                pr_rect.max.x,
+                (pr_rect.min.y + crate::theme::PR_TOOL_BAR_H).min(pr_rect.max.y),
             ),
         );
         // Pianoroll GPU view
@@ -256,10 +256,8 @@ impl App {
                 crate::app::main_loop::ReplaceGuard::new(&mut self.workspace.documents[idx]);
             let doc = guard.as_mut();
             let midi_source: Option<&dyn yinhe_types::NoteSource> = Some(doc.data.model.as_ref());
-            let piano_rect = egui::Rect::from_min_max(
-                egui::pos2(layout.remaining.min.x, tool_rect.max.y),
-                layout.remaining.max,
-            );
+            let piano_rect =
+                egui::Rect::from_min_max(egui::pos2(pr_rect.min.x, tool_rect.max.y), pr_rect.max);
 
             let mut event = None;
             let mut note_drag_delta: Option<(i64, i32, bool)> = None;
