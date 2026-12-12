@@ -142,8 +142,7 @@ class _MarkerLayerState extends State<MarkerLayer> {
         final scrubEnd = widget.onScrubEnd;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapUp: (d) =>
-              rust.jumpToTick(tickAtDisplayX(s, d.localPosition.dx)),
+          onTapUp: (d) => rust.jumpToTick(rust.tickAtX(d.localPosition.dx)),
           onHorizontalDragStart: scrub == null
               ? null
               : (d) => scrub(d.localPosition),

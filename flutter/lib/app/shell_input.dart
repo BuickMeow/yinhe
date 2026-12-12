@@ -800,15 +800,16 @@ mixin _ShellInput on _ShellBase {
     final panel = s[SnapField.leftPanelW];
     final laneH = s[SnapField.laneHeight];
     final scrollY = s[SnapField.scrollY];
-    // AR 内容区：单击定位播放头；双击按 y 找行并进入对应轨道。
+    // AR 内容区：双击按 y 找行并进入对应轨道（单击不动，避免误进）。
     if (laneH > 0 && p.dx >= panel) {
       final idx = ((p.dy + scrollY) / laneH).floor();
-      final onRow = idx >= 0 && idx < rows.length;
+      if (idx < 0 || idx >= rows.length) {
+        return;
+      }
       final now = DateTime.now();
       final last = _arrLastTap;
       final lastPos = _arrLastTapPos;
-      if (onRow &&
-          last != null &&
+      if (last != null &&
           lastPos != null &&
           now.difference(last).inMilliseconds <= 300 &&
           (lastPos - p).distance <= 30) {
@@ -816,23 +817,11 @@ mixin _ShellInput on _ShellBase {
         _arrLastTapPos = null;
         _selectEditTrack(idx);
         _setView(kViewPianoroll);
-        return;
-      }
-      // 只有行内点击参与双击判定；空白区（含最后一行下方）也要能定位播放头。
-      _arrLastTap = onRow ? now : null;
-      _arrLastTapPos = onRow ? p : null;
-      // 单击（不拖动）把播放头跳到对应时间；拖动仍由视口手势处理。
-      // 用屏幕快照换算，播放跟随/惯性动画期间才不会被实时视口带偏。
-      rust.jumpToTick(tickAtDisplayX(s, p.dx));
-      // Rust 的空白点击会把 active_track 聚焦到落点行；Dart 这份也要跟上，
-      // 否则暂停态播放头会画在上一条轨的纵向范围里。
-      if (rows.isNotEmpty) {
-        final focus = idx < 0
-            ? 0
-            : (idx >= rows.length ? rows.length - 1 : idx);
-        if (focus != _activeTrack) {
-          _selectEditTrack(focus);
-        }
+      } else {
+        _arrLastTap = now;
+        _arrLastTapPos = p;
+        // 单击（不拖动）把播放头跳到对应时间；拖动仍由视口手势处理。
+        rust.jumpToTick(rust.tickAtX(p.dx));
       }
       return;
     }

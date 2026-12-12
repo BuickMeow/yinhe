@@ -31,22 +31,3 @@ abstract final class SnapField {
   /// 快照总长度。
   static const length = 15;
 }
-
-/// 用一帧视图快照把画布逻辑 x 换成 tick（不做量化；`jumpToTick` 会按当前
-/// 量化档吸附）。
-///
-/// 点击必须按**用户看到的那一帧**换算：播放跟随、惯性滚动等动画期间，
-/// Rust 实时视口可能已经领先屏幕一帧以上，直接问 Rust 会把点击落到上一次
-/// 的目标位置。
-double tickAtDisplayX(List<double> snap, double x) {
-  if (snap.length <= SnapField.leftPanelW) {
-    return 0.0;
-  }
-  final ppu = snap[SnapField.ppu];
-  if (ppu <= 0) {
-    return 0.0;
-  }
-  final scrollX = snap[SnapField.scrollX];
-  final origin = snap[SnapField.leftPanelW];
-  return ((x - origin + scrollX) / ppu).clamp(0.0, double.infinity);
-}

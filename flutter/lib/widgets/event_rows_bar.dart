@@ -101,7 +101,7 @@ class _EventRowsBarState extends State<EventRowsBar> {
         return;
       }
     }
-    rust.jumpToTick(tickAtDisplayX(widget.snap.value, d.localPosition.dx));
+    rust.jumpToTick(rust.tickAtX(d.localPosition.dx));
   }
 
   String? _kindAt(double y) {
