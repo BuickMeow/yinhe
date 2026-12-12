@@ -824,6 +824,16 @@ mixin _ShellInput on _ShellBase {
       // 单击（不拖动）把播放头跳到对应时间；拖动仍由视口手势处理。
       // 用屏幕快照换算，播放跟随/惯性动画期间才不会被实时视口带偏。
       rust.jumpToTick(tickAtDisplayX(s, p.dx));
+      // Rust 的空白点击会把 active_track 聚焦到落点行；Dart 这份也要跟上，
+      // 否则暂停态播放头会画在上一条轨的纵向范围里。
+      if (rows.isNotEmpty) {
+        final focus = idx < 0
+            ? 0
+            : (idx >= rows.length ? rows.length - 1 : idx);
+        if (focus != _activeTrack) {
+          _selectEditTrack(focus);
+        }
+      }
       return;
     }
     _arrLastTap = null;
