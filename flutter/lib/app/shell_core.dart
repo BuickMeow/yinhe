@@ -490,6 +490,9 @@ mixin _ShellCore on _ShellBase {
   }
 
   Future<void> _init() async {
+    // 事件行偏好只读 FFI，不依赖纹理通道；先恢复，避免 getTextureId 失败时
+    // 停在内置默认值（旧实现默认 METER，看起来像“每次都被重置”）。
+    _loadEventRowPrefs();
     final id = await _channel.invokeMethod<int>('getTextureId');
     final amId = await _channel.invokeMethod<int>('getAutomationTextureId');
     if (!mounted) {
@@ -499,7 +502,6 @@ mixin _ShellCore on _ShellBase {
       _textureId = id;
       _amTextureId = amId;
     });
-    _loadEventRowPrefs();
     _pushTool();
     await _ensureSurface();
     _syncArrPanelWidth();
@@ -681,18 +683,16 @@ mixin _ShellCore on _ShellBase {
     return mask;
   }
 
-  /// 启动时恢复 AR/PR 各自的事件行设置。
+  /// 启动时恢复 AR/PR 各自的事件行设置（在首帧构建前调用，无需 setState）。
   void _loadEventRowPrefs() {
     final ar = _decodeEventRows(rust.eventRowsMask(kViewArrangement));
     final pr = _decodeEventRows(rust.eventRowsMask(kViewPianoroll));
-    setState(() {
-      _eventRowKindsAr
-        ..clear()
-        ..addAll(ar);
-      _eventRowKindsPr
-        ..clear()
-        ..addAll(pr);
-    });
+    _eventRowKindsAr
+      ..clear()
+      ..addAll(ar);
+    _eventRowKindsPr
+      ..clear()
+      ..addAll(pr);
   }
 
   /// 可见事件行（固定顺序；LOOP 跟随循环开关）。
