@@ -695,6 +695,8 @@ fn apply_document(mut doc: Document, min_ticks: f64) {
     let mut pr_view = PianoRollView::default();
     // 初始缩放：每 tick 0.5 像素（直接、可预期；不再按屏宽拟合）。
     pr_view.base.pixels_per_tick = 0.5;
+    // 88/128/256 是跨会话偏好（settings.txt），打开/新建工程时恢复。
+    pr_view.set_key_count(crate::audio::pr_key_count());
 
     let arr_base = TimelineViewBase {
         pixels_per_tick: (1280.0 * 2.0 / content_ticks as f32).clamp(

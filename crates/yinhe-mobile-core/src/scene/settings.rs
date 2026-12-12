@@ -107,7 +107,7 @@ fn write_settings() {
     let a = crate::audio::settings();
     text.push_str(&format!(
         "max_voices={}\nbuffer_size={}\nignore_velocity={}\nallow_overlapping_notes={}\n\
-         show_keyboard_labels={}\nfollow_playhead={}\npause_on_home={}\npause_on_exit={}\nauto_save={}\nexport_audio_metadata={}\nvelocity_fill_mode={}\nevent_rows_ar={}\nevent_rows_pr={}\n",
+         show_keyboard_labels={}\nfollow_playhead={}\npause_on_home={}\npause_on_exit={}\nauto_save={}\nexport_audio_metadata={}\nvelocity_fill_mode={}\nevent_rows_ar={}\nevent_rows_pr={}\npr_key_count={}\n",
         a.max_voices,
         a.buffer_size,
         a.ignore_velocity,
@@ -120,7 +120,8 @@ fn write_settings() {
         if a.export_audio_metadata { 1 } else { 0 },
         a.velocity_fill_mode,
         a.event_rows_ar,
-        a.event_rows_pr
+        a.event_rows_pr,
+        a.pr_key_count
     ));
     if let Err(e) = std::fs::write(format!("{dir}/settings.txt"), text) {
         log::error!("设置写入失败: {e}");
@@ -149,6 +150,7 @@ pub(super) fn load_settings() {
     let mut velocity_fill_mode = defaults.velocity_fill_mode;
     let mut event_rows_ar = defaults.event_rows_ar;
     let mut event_rows_pr = defaults.event_rows_pr;
+    let mut pr_key_count = defaults.pr_key_count;
     let mut soundfonts: Vec<crate::audio::SoundfontEntry> = Vec::new();
     let mut language = String::new();
     let mut theme = String::new();
@@ -206,6 +208,11 @@ pub(super) fn load_settings() {
             event_rows_ar = v.trim().parse().unwrap_or(event_rows_ar) & 0b1_1111;
         } else if let Some(v) = line.strip_prefix("event_rows_pr=") {
             event_rows_pr = v.trim().parse().unwrap_or(event_rows_pr) & 0b1_1111;
+        } else if let Some(v) = line.strip_prefix("pr_key_count=") {
+            let n: u32 = v.trim().parse().unwrap_or(pr_key_count);
+            if matches!(n, 88 | 128 | 256) {
+                pr_key_count = n;
+            }
         }
     }
     if !language.is_empty() {
@@ -229,6 +236,7 @@ pub(super) fn load_settings() {
     crate::audio::set_velocity_fill_mode(velocity_fill_mode);
     crate::audio::set_event_rows_mask(0, event_rows_ar);
     crate::audio::set_event_rows_mask(1, event_rows_pr);
+    crate::audio::set_pr_key_count(pr_key_count);
     crate::soundfont_archive::cleanup();
 }
 

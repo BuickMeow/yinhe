@@ -37,3 +37,29 @@ fn visible_lane_is_zero_based() {
     assert_eq!(visible_lane(&track, 1).map(|v| v.0), Some(1));
     assert!(visible_lane(&track, 2).is_none());
 }
+
+/// 88/128/256 键数必须跨会话保留：写进 settings.txt，重载后恢复。
+///
+/// 回归：移动端打开工程时 `apply_document` 会重建 PR 视口，旧实现把键数
+/// 一起重置成 128，顶栏与实际琴键各说各话。
+#[test]
+fn pr_key_count_survives_settings_reload() {
+    let dir = std::env::temp_dir().join(format!("yinhe-pr-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("创建临时目录");
+    super::set_files_dir(dir.to_string_lossy().into_owned());
+
+    assert_eq!(super::set_pr_key_count(256), 1);
+    assert_eq!(crate::audio::pr_key_count(), 256);
+
+    // 模拟进程重启：内存值回到默认，再从同一目录加载。
+    crate::audio::set_pr_key_count(128);
+    super::load_settings();
+    assert_eq!(crate::audio::pr_key_count(), 256);
+
+    // 非法值直接拒绝，且不破坏已保存的值。
+    assert_eq!(super::set_pr_key_count(100), 0);
+    assert_eq!(crate::audio::pr_key_count(), 256);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

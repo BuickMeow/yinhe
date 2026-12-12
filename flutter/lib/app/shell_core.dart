@@ -210,13 +210,7 @@ mixin _ShellCore on _ShellBase {
       _eventRowsData = eventRows;
       _markers = eventRows.markers;
       _loop.value = _readLoop();
-      final snap = _readSnapshot();
-      if (snap.length > SnapField.keyCount) {
-        final count = snap[SnapField.keyCount].round();
-        if (count == 88 || count == 128 || count == 256) {
-          _keyCount = count;
-        }
-      }
+      _syncKeyCount();
     });
     // PR 专属面板（力度条/自动化条）不参与 AR 绘制。AR 下每次音符编辑
     // 都重扫全曲力度会卡住主线程，这里只在 PR 视图加载；AM 面板收起时
@@ -637,12 +631,25 @@ mixin _ShellCore on _ShellBase {
     setState(() => _loop.value = _readLoop());
   }
 
+  /// 从视图快照同步 PR 音域键数（88/128/256）；无效值保持当前。
+  ///
+  /// Rust 在 AR/PR 两种模式下都返回 PR 视口的真实键数，所以打开工程时
+  /// 无论停在哪个视图都能拿到持久化的值。
+  void _syncKeyCount() {
+    final snap = _readSnapshot();
+    if (snap.length > SnapField.keyCount) {
+      final count = snap[SnapField.keyCount].round();
+      if (count == 88 || count == 128 || count == 256) {
+        _keyCount = count;
+      }
+    }
+  }
+
   /// 选择 PR 音域键数。
   @override
   void _setKeyCount(int count) {
-    if (count == _keyCount) {
-      return;
-    }
+    // 不再拿 `_keyCount` 当“Rust 当前值”比较：它可能因为视图切换而滞后。
+    // 重复选择同一档由 Rust 侧早退，这里只需确认写入成功。
     if (rust.setPrKeyCount(count) == 1) {
       setState(() => _keyCount = count);
     }
@@ -734,7 +741,11 @@ mixin _ShellCore on _ShellBase {
     _syncCanvasSizeForView(mode);
     rust.setViewMode(mode);
     _syncArrPanelWidth();
-    setState(() => _viewMode = mode);
+    setState(() {
+      _viewMode = mode;
+      // 视图切换不影响键数，但快照可能刚被文档加载刷新过，顺手对齐一次。
+      _syncKeyCount();
+    });
     _pushTool();
     _pushQuantize(_quantizeLabel);
     _velocityViewPpu = null;

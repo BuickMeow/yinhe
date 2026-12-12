@@ -557,9 +557,12 @@ pub fn time_grid_json() -> String {
     out
 }
 
-/// 视图快照（Dart 文本浮层用），固定 13 个 f32：
+/// 视图快照（Dart 文本浮层用），固定 15 个 f32：
 /// `[mode, ppu, scroll_x, scroll_y, key_height, left_panel_w, lane_height,
-///   total_ticks, ppq, key0_y, time_sig_num, time_sig_den]`
+///   total_ticks, ppq, key0_y, time_sig_num, time_sig_den, bpm, key_start, key_count]`
+///
+/// `key_start`/`key_count` 始终取自 PR 视口（AR 模式也返回真实值），
+/// 这样顶栏 88/128/256 不会因为文档在 AR 模式加载而读到 0。
 pub fn view_snapshot() -> [f32; 15] {
     let Ok(mut s) = scene().lock() else {
         return [0.0; 15];
@@ -609,8 +612,8 @@ pub fn view_snapshot() -> [f32; 15] {
             f32::from(sig_num),
             f32::from(sig_den),
             bpm,
-            0.0,
-            0.0,
+            f32::from(s.pr_view.layout.start),
+            f32::from(s.pr_view.layout.count),
         ],
     }
 }
@@ -625,6 +628,10 @@ pub fn set_pr_key_count(count: u16) -> i32 {
     };
     s.pr_view.set_key_count(count);
     refresh_snapshot(&mut s);
+    drop(s);
+    // 键数是跨会话偏好：打开工程时由 `apply_document` 重新套用。
+    crate::audio::set_pr_key_count(u32::from(count));
+    crate::scene::save_audio_settings();
     1
 }
 

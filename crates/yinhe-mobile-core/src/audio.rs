@@ -116,6 +116,8 @@ pub struct AudioSettings {
     pub event_rows_ar: u32,
     /// PR 事件行掩码（含义同 `event_rows_ar`）。
     pub event_rows_pr: u32,
+    /// PR 音域键数（88/128/256）：跨会话记住，打开工程时恢复。
+    pub pr_key_count: u32,
 }
 
 /// “自动复音”的平台默认值。
@@ -150,6 +152,7 @@ impl Default for AudioSettings {
             velocity_fill_mode: 0,
             event_rows_ar: DEFAULT_EVENT_ROWS,
             event_rows_pr: DEFAULT_EVENT_ROWS,
+            pr_key_count: 128,
         }
     }
 }
@@ -306,6 +309,7 @@ pub fn set_settings(max_voices: u32, buffer_size: u32, ignore_velocity: u8) {
         let velocity_fill_mode = g.velocity_fill_mode;
         let event_rows_ar = g.event_rows_ar;
         let event_rows_pr = g.event_rows_pr;
+        let pr_key_count = g.pr_key_count;
         *g = AudioSettings {
             max_voices,
             buffer_size,
@@ -320,6 +324,7 @@ pub fn set_settings(max_voices: u32, buffer_size: u32, ignore_velocity: u8) {
             velocity_fill_mode,
             event_rows_ar,
             event_rows_pr,
+            pr_key_count,
         };
     }
     let Some(mut guard) = lock_audio() else {
@@ -358,6 +363,19 @@ pub fn set_velocity_fill_mode(mode: u32) {
 
 pub fn velocity_fill_mode() -> u32 {
     settings().velocity_fill_mode
+}
+
+/// PR 音域键数（88/128/256），跨会话持久化；其他值忽略。
+pub fn set_pr_key_count(count: u32) {
+    if matches!(count, 88 | 128 | 256)
+        && let Ok(mut g) = settings_slot().lock()
+    {
+        g.pr_key_count = count;
+    }
+}
+
+pub fn pr_key_count() -> u16 {
+    settings().pr_key_count as u16
 }
 
 /// 事件行掩码（view: 0=AR，1=PR）。
