@@ -104,14 +104,28 @@ pub fn overlay_json() -> String {
 
 /// 播放光标在当前视图下的 x（逻辑像素；-1 = 无文档）。
 ///
-/// 返回**最近一帧渲染时**算出的位置，而不重新读一次播放时钟：同一帧里
-/// 视口跟随已经按某个 tick 滚动，若这里再取一个更晚的 tick，播放头会
-/// 比画面领先一小段，渲染耗时抖动时表现为单帧左右抽动。
+/// 按**当前**光标与视口实时换算，不读上一帧渲染结果：`renderFrame` 只是把
+/// 渲染请求投递给渲染线程，UI 读返回值时渲染线程往往还没画完。空闲停帧后
+/// 点击定位会因此读到上一次的位置（表现就是“每点一次都跳到上一次”）。
+///
+/// 播放中用引擎采样位置（平滑值），暂停用场景光标——与渲染线程原来取的
+/// tick 完全一致，只是不再依赖它异步完成。
 pub fn playhead_x() -> f32 {
     let Ok(s) = scene().lock() else {
         return -1.0;
     };
-    s.last_playhead_x
+    let Some(model) = s.model.clone() else {
+        return -1.0;
+    };
+    let tick = if crate::audio::is_playing() {
+        crate::audio::playback_tick_for(&model).max(0.0)
+    } else {
+        s.cursor_tick
+    };
+    match s.view_mode {
+        ViewMode::Pianoroll => s.pr_view.tick_to_x(tick),
+        ViewMode::Arrangement => s.arr_view.base.tick_to_x(tick),
+    }
 }
 
 /// 设置播放光标（点击跳转）：吸附到量化网格并 seek 音频。

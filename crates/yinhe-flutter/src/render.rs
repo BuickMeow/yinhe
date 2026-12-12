@@ -420,16 +420,8 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
                 s.arr_view.clamp_scroll(w, h, total_ticks, num_tracks + 1)
             }
         }
-        // 播放头与刚 clamp 完的视口使用同一个 tick，Dart 读取时不再重算。
-        let playhead_tick = playing_tick.unwrap_or(s.cursor_tick);
-        s.last_playhead_x = if s.model.is_some() {
-            match s.view_mode {
-                ViewMode::Pianoroll => s.pr_view.tick_to_x(playhead_tick),
-                ViewMode::Arrangement => s.arr_view.base.tick_to_x(playhead_tick),
-            }
-        } else {
-            -1.0
-        };
+        // 播放头 x 由 UI 侧 `scene::playhead_x()` 按当前光标/视口实时换算，
+        // 不再在这里写到快照里（渲染是异步投递的，UI 读到的会慢一拍）。
         (
             s.view_mode,
             s.model.clone(),

@@ -354,9 +354,6 @@ pub struct RenderScene {
     pub preview: DragPreview,
     /// 非播放态的播放光标位置（点击跳转用，tick）。
     pub cursor_tick: f64,
-    /// 最近一帧渲染时的播放头 x（与同帧视口 scroll 完全一致）。
-    /// UI 直接读它，避免“先滚视口、后按新 tick 再算播放头”造成单帧左右抽动。
-    pub last_playhead_x: f32,
     /// 覆盖层（选框/预览）修订号与内容（画布内容逻辑坐标）。
     pub overlay_rev: u32,
     pub overlay_box: Option<[f32; 4]>,
@@ -436,7 +433,6 @@ impl Default for RenderScene {
             active_track: None,
             preview: DragPreview::default(),
             cursor_tick: 0.0,
-            last_playhead_x: -1.0,
             overlay_rev: 0,
             overlay_box: None,
             overlay_cells: Vec::new(),
