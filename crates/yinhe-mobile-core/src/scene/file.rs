@@ -620,24 +620,24 @@ fn load_project_document(path: &str, token: u64) -> Result<Document, String> {
     Ok(doc)
 }
 
-/// 新建空工程（仅 Conductor，其余音轨由 AR 末尾的加号创建；120BPM、4/4）。
+/// 新建空工程（Conductor + 一条初始音轨；120BPM、4/4）。
 pub fn new_project() -> i32 {
     crate::autosave::clear();
-    let doc = Document::empty_conductor_only();
+    let doc = Document::empty_new_project();
     // 空工程给 4 小节的初始时间轴长度，避免除零缩放。
     apply_document(doc, 1920.0);
     1
 }
 
-/// 没有工程时的工作区占位文档：只保留 Conductor，AR 末尾的加号用于建轨。
+/// 没有工程时的工作区占位文档：Conductor + 一条初始音轨。
 ///
 /// 时间轴按新工程规则预留 64 小节；已有文档时不做任何事。
 pub fn ensure_starter_document() -> i32 {
     if scene().lock().map(|s| s.document.is_some()).unwrap_or(true) {
         return 0;
     }
-    apply_document(Document::empty_conductor_only(), 1920.0);
-    log::info!("空白工作区：已创建 Conductor 占位文档");
+    apply_document(Document::empty_new_project(), 1920.0);
+    log::info!("空白工作区：已创建 Conductor + 1 音轨占位文档");
     1
 }
 

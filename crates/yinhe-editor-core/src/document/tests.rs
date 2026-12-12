@@ -58,14 +58,15 @@ fn track_solo_clears_channel_solos_and_vice_versa() {
 }
 
 #[test]
-fn empty_conductor_only_has_single_master_track() {
-    let doc = Document::empty_conductor_only();
-    assert_eq!(doc.model().tracks.len(), 1);
+fn empty_new_project_has_master_and_one_track() {
+    let doc = Document::empty_new_project();
+    assert_eq!(doc.model().tracks.len(), 2);
     assert_eq!(doc.model().tracks[0].name, "Master");
     assert!(doc.model().tracks[0].kind == yinhe_core::TrackKind::Master);
+    assert_eq!(doc.model().tracks[1].name, "Track 1");
     assert_eq!(doc.edit.track_cache.conductor_idx, Some(0));
-    assert_eq!(doc.edit.track_visible.len(), 1);
-    assert_eq!(doc.edit.track_pianoroll_visible.len(), 1);
+    assert_eq!(doc.edit.track_visible.len(), 2);
+    assert_eq!(doc.edit.track_pianoroll_visible.len(), 2);
     assert_eq!(doc.model().note_count, 0);
 }
 

@@ -14,10 +14,10 @@ impl Document {
     }
 
     /// 空白工作区（桌面/手机「新建工程」与手机启动占位共用）：
-    /// 只保留 Conductor，其余音轨由 AR 的「+」创建。
-    pub fn empty_conductor_only() -> Self {
+    /// Conductor + 一条初始音轨，新手打开就能直接画音符。
+    pub fn empty_new_project() -> Self {
         let mut model = YinModel::new_empty_with_16_tracks();
-        model.tracks.truncate(1);
+        model.tracks.truncate(2);
         Self::from_empty_model(model)
     }
 
