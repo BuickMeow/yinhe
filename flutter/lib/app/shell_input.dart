@@ -800,16 +800,15 @@ mixin _ShellInput on _ShellBase {
     final panel = s[SnapField.leftPanelW];
     final laneH = s[SnapField.laneHeight];
     final scrollY = s[SnapField.scrollY];
-    // AR 内容区：双击按 y 找行并进入对应轨道（单击不动，避免误进）。
+    // AR 内容区：单击定位播放头；双击按 y 找行并进入对应轨道。
     if (laneH > 0 && p.dx >= panel) {
       final idx = ((p.dy + scrollY) / laneH).floor();
-      if (idx < 0 || idx >= rows.length) {
-        return;
-      }
+      final onRow = idx >= 0 && idx < rows.length;
       final now = DateTime.now();
       final last = _arrLastTap;
       final lastPos = _arrLastTapPos;
-      if (last != null &&
+      if (onRow &&
+          last != null &&
           lastPos != null &&
           now.difference(last).inMilliseconds <= 300 &&
           (lastPos - p).distance <= 30) {
@@ -817,12 +816,14 @@ mixin _ShellInput on _ShellBase {
         _arrLastTapPos = null;
         _selectEditTrack(idx);
         _setView(kViewPianoroll);
-      } else {
-        _arrLastTap = now;
-        _arrLastTapPos = p;
-        // 单击（不拖动）把播放头跳到对应时间；拖动仍由视口手势处理。
-        rust.jumpToTick(rust.tickAtX(p.dx));
+        return;
       }
+      // 只有行内点击参与双击判定；空白区（含最后一行下方）也要能定位播放头。
+      _arrLastTap = onRow ? now : null;
+      _arrLastTapPos = onRow ? p : null;
+      // 单击（不拖动）把播放头跳到对应时间；拖动仍由视口手势处理。
+      // 用屏幕快照换算，播放跟随/惯性动画期间才不会被实时视口带偏。
+      rust.jumpToTick(tickAtDisplayX(s, p.dx));
       return;
     }
     _arrLastTap = null;
