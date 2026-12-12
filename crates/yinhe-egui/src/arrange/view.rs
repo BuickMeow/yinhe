@@ -387,6 +387,8 @@ fn draw_event_rows_band(
                 key_sig: &model.conductor.key_sig,
                 chords: &model.conductor.chord,
                 lyrics: &model.conductor.lyrics,
+                tempos: &model.conductor.tempo.events,
+                default_bpm: model.meta.default_bpm,
             },
             &mut doc.edit.arrange_view,
             event_full,

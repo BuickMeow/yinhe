@@ -6,7 +6,8 @@
 use eframe::egui;
 
 use yinhe_types::{
-    ChordEvent, EventRowKind, EventRowsState, KeySigEvent, LyricsEvent, NOTE_NAMES, TimeSigEvent,
+    AutomationEvent, ChordEvent, EventRowKind, EventRowsState, KeySigEvent, LyricsEvent,
+    NOTE_NAMES, TimeSigEvent, time_format::format_bpm_compact,
 };
 
 use crate::widgets::time_ruler::{MarkerEdit, TimeRulerView};
@@ -20,6 +21,10 @@ pub(crate) struct EventRowsData<'a> {
     pub key_sig: &'a [KeySigEvent],
     pub chords: &'a [ChordEvent],
     pub lyrics: &'a [LyricsEvent],
+    /// Tempo lane（`value` = BPM）。
+    pub tempos: &'a [AutomationEvent],
+    /// Conductor 没有 tick 0 的 Tempo 事件时的兜底 BPM。
+    pub default_bpm: f32,
 }
 
 pub(crate) struct EventRowsOutcome {
@@ -133,8 +138,8 @@ pub(crate) fn show(
             let x1 = (content.min.x + view.tick_to_main_px(end_tick as f64))
                 .clamp(content.min.x, content.max.x);
             let band = egui::Rect::from_min_max(
-                egui::pos2(x0, content.min.y + 2.0),
-                egui::pos2(x1.max(x0 + 1.0), content.max.y - 2.0),
+                egui::pos2(x0, content.min.y),
+                egui::pos2(x1.max(x0 + 1.0), content.max.y),
             );
             let accent = crate::theme::accent_active();
             painter.rect_filled(band, 2.0, accent.gamma_multiply(0.18));
@@ -254,6 +259,23 @@ pub(crate) fn show(
                     data.key_sig.iter().map(|e| (e.tick, format_key(e))),
                     crate::theme::text_secondary(),
                 ),
+                EventRowKind::Tempo => {
+                    // Conductor 没有 tick 0 的 Tempo 事件时，用工程默认 BPM 占位，
+                    // 避免新工程打开 TEMPO 行是空的。
+                    let head = (!data.tempos.first().is_some_and(|e| e.tick == 0))
+                        .then(|| (0u32, format_bpm_compact(data.default_bpm)));
+                    paint_text_events(
+                        &painter,
+                        content,
+                        view,
+                        head.into_iter().chain(
+                            data.tempos
+                                .iter()
+                                .map(|e| (e.tick, format_bpm_compact(e.value))),
+                        ),
+                        crate::theme::text_secondary(),
+                    );
+                }
                 EventRowKind::Chord => paint_text_events(
                     &painter,
                     content,

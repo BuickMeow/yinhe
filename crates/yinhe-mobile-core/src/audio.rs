@@ -112,7 +112,8 @@ pub struct AudioSettings {
     pub export_audio_metadata: bool,
     /// PR 音符力度显示方式：0=底部向上，1=从左向右，2=深浅颜色。
     pub velocity_fill_mode: u32,
-    /// AR 事件行掩码：bit0=marker、bit1=meter、bit2=key、bit3=chord、bit4=lyrics。
+    /// AR 事件行掩码：bit0=marker、bit1=meter、bit2=key、bit3=chord（暂不提供入口）、
+    /// bit4=lyrics、bit5=tempo。
     pub event_rows_ar: u32,
     /// PR 事件行掩码（含义同 `event_rows_ar`）。
     pub event_rows_pr: u32,
@@ -133,8 +134,9 @@ fn auto_max_voices() -> usize {
     }
 }
 
-/// 事件行默认只开 METER（bit1）。
-const DEFAULT_EVENT_ROWS: u32 = 1 << 1;
+/// 事件行默认全部关闭（与桌面 `EventRowsState::default` 一致），
+/// 用户开启后按 settings.txt 的选择恢复。
+const DEFAULT_EVENT_ROWS: u32 = 0;
 
 impl Default for AudioSettings {
     fn default() -> Self {
@@ -392,9 +394,9 @@ pub fn event_rows_mask(view: u32) -> u32 {
 pub fn set_event_rows_mask(view: u32, mask: u32) {
     if let Ok(mut g) = settings_slot().lock() {
         if view == 0 {
-            g.event_rows_ar = mask & 0b1_1111;
+            g.event_rows_ar = mask & 0b11_1111;
         } else {
-            g.event_rows_pr = mask & 0b1_1111;
+            g.event_rows_pr = mask & 0b11_1111;
         }
     }
 }

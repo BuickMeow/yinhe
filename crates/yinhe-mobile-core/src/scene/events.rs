@@ -190,6 +190,28 @@ pub fn event_rows_json() -> String {
             )
         }),
     );
+    out.push_str("],\"tempo\":[");
+    // conductor 没有 tick 0 的 Tempo 事件时，用工程默认 BPM 占位，
+    // 避免新工程的 TEMPO 行是空的。
+    let tempo_default = (!conductor.tempo.events.first().is_some_and(|e| e.tick == 0)).then(|| {
+        (
+            0u32,
+            std::borrow::Cow::Owned(yinhe_types::time_format::format_bpm_compact(
+                model.meta.default_bpm,
+            )),
+        )
+    });
+    push_text_events(
+        &mut out,
+        tempo_default
+            .into_iter()
+            .chain(conductor.tempo.events.iter().map(|e| {
+                (
+                    e.tick,
+                    std::borrow::Cow::Owned(yinhe_types::time_format::format_bpm_compact(e.value)),
+                )
+            })),
+    );
     out.push_str("],\"chord\":[");
     push_text_events(
         &mut out,

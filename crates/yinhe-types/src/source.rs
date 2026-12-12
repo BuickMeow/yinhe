@@ -23,6 +23,10 @@ pub trait NoteSource: Sync {
     fn time_sig_default(&self) -> (u8, u8) {
         (4, 2) // default 4/4
     }
+    /// 工程默认 BPM（conductor 无 Tempo 事件时的回退值）。
+    fn default_bpm(&self) -> f32 {
+        120.0
+    }
     /// Time signature change events, sorted by tick.
     fn time_sig_events(&self) -> &[TimeSigEvent] {
         &[]

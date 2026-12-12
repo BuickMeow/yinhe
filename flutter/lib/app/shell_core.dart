@@ -660,8 +660,10 @@ mixin _ShellCore on _ShellBase {
     'marker': 0,
     'meter': 1,
     'key': 2,
+    // bit3 = chord：暂不在顶部快速预览提供，保留位以免旧设置丢含义。
     'chord': 3,
     'lyrics': 4,
+    'tempo': 5,
   };
 
   Set<String> _decodeEventRows(int mask) => {
@@ -703,7 +705,7 @@ mixin _ShellCore on _ShellBase {
     final kinds = mode == kViewPianoroll ? _eventRowKindsPr : _eventRowKindsAr;
     return [
       if (_loop.value.enabled) 'loop',
-      for (final kind in const ['marker', 'meter', 'key', 'chord', 'lyrics'])
+      for (final kind in const ['marker', 'meter', 'key', 'tempo', 'lyrics'])
         if (kinds.contains(kind)) kind,
     ];
   }

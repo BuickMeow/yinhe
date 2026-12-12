@@ -205,9 +205,9 @@ pub(super) fn load_settings() {
         } else if let Some(v) = line.strip_prefix("velocity_fill_mode=") {
             velocity_fill_mode = v.trim().parse().unwrap_or(velocity_fill_mode).min(2);
         } else if let Some(v) = line.strip_prefix("event_rows_ar=") {
-            event_rows_ar = v.trim().parse().unwrap_or(event_rows_ar) & 0b1_1111;
+            event_rows_ar = v.trim().parse().unwrap_or(event_rows_ar) & 0b11_1111;
         } else if let Some(v) = line.strip_prefix("event_rows_pr=") {
-            event_rows_pr = v.trim().parse().unwrap_or(event_rows_pr) & 0b1_1111;
+            event_rows_pr = v.trim().parse().unwrap_or(event_rows_pr) & 0b11_1111;
         } else if let Some(v) = line.strip_prefix("pr_key_count=") {
             let n: u32 = v.trim().parse().unwrap_or(pr_key_count);
             if matches!(n, 88 | 128 | 256) {

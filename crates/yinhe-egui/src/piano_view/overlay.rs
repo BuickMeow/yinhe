@@ -702,6 +702,8 @@ pub(crate) fn draw_overlays(
                     key_sig: &c.key_sig,
                     chords: &c.chord,
                     lyrics: &c.lyrics,
+                    tempos: &c.tempo.events,
+                    default_bpm: midi.map(|m| m.default_bpm()).unwrap_or(120.0),
                 },
                 view,
                 rest,

@@ -38,28 +38,43 @@ fn visible_lane_is_zero_based() {
     assert!(visible_lane(&track, 2).is_none());
 }
 
-/// 88/128/256 键数必须跨会话保留：写进 settings.txt，重载后恢复。
+/// 88/128/256 键数与事件行开关必须跨会话保留：写进 settings.txt，重载后恢复。
 ///
 /// 回归：移动端打开工程时 `apply_document` 会重建 PR 视口，旧实现把键数
-/// 一起重置成 128，顶栏与实际琴键各说各话。
+/// 一起重置成 128；事件行默认写死 METER，用户关掉后重开又冒出来。
 #[test]
-fn pr_key_count_survives_settings_reload() {
+fn user_view_settings_survive_settings_reload() {
     let dir = std::env::temp_dir().join(format!("yinhe-pr-keys-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("创建临时目录");
     super::set_files_dir(dir.to_string_lossy().into_owned());
 
     assert_eq!(super::set_pr_key_count(256), 1);
+    super::set_event_rows_mask(0, 1 << 5); // AR 只开 TEMPO（bit5）
+    super::set_event_rows_mask(1, 0); // PR 全关
     assert_eq!(crate::audio::pr_key_count(), 256);
 
     // 模拟进程重启：内存值回到默认，再从同一目录加载。
     crate::audio::set_pr_key_count(128);
+    crate::audio::set_event_rows_mask(0, 1 << 1);
+    crate::audio::set_event_rows_mask(1, 1 << 1);
     super::load_settings();
     assert_eq!(crate::audio::pr_key_count(), 256);
+    assert_eq!(crate::audio::event_rows_mask(0), 1 << 5);
+    assert_eq!(crate::audio::event_rows_mask(1), 0);
 
     // 非法值直接拒绝，且不破坏已保存的值。
     assert_eq!(super::set_pr_key_count(100), 0);
     assert_eq!(crate::audio::pr_key_count(), 256);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 事件行默认全关：不再强制显示 METER。
+#[test]
+fn default_event_rows_are_empty() {
+    let settings = crate::audio::AudioSettings::default();
+    assert_eq!(settings.event_rows_ar, 0);
+    assert_eq!(settings.event_rows_pr, 0);
+    assert_eq!(yinhe_types::EventRowsState::default().visible_count(), 0);
 }

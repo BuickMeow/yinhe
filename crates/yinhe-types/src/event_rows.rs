@@ -1,4 +1,4 @@
-//! 全局事件行（Loop / Marker / Tempo / Meter / Key / Chord / Lyrics）的视图状态。
+//! 全局事件行（Loop / Marker / Meter / Key / Tempo / Lyrics）的视图状态。
 //!
 //! 行本身不是音轨行：不进 `ArRowLayout`，不参与轨道行号计算，固定显示在
 //! 时间标尺与音轨/钢琴卷帘之间。详见 `docs/2026-11/spec-global-event-rows.md`。
@@ -12,18 +12,22 @@ pub enum EventRowKind {
     Marker,
     Meter,
     Key,
+    /// 速度（BPM）事件。替换原 CHORD 在顶部快速预览中的位置。
+    Tempo,
+    /// 和弦事件。暂不提供顶部快速预览（不在 [`Self::ALL`] 中），
+    /// 事件数据与渲染路径保留，恢复时加回 `ALL` 即可。
     Chord,
     Lyrics,
 }
 
 impl EventRowKind {
-    /// 默认顺序：Loop → Marker → Meter → Key → Chord → Lyrics。
+    /// 默认顺序：Loop → Marker → Meter → Key → Tempo → Lyrics。
     pub const ALL: [Self; 6] = [
         Self::Loop,
         Self::Marker,
         Self::Meter,
         Self::Key,
-        Self::Chord,
+        Self::Tempo,
         Self::Lyrics,
     ];
 
@@ -34,6 +38,7 @@ impl EventRowKind {
             Self::Marker => "MARKER",
             Self::Meter => "METER",
             Self::Key => "KEY",
+            Self::Tempo => "TEMPO",
             Self::Chord => "CHORD",
             Self::Lyrics => "LYRIC",
         }

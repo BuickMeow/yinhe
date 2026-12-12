@@ -56,6 +56,10 @@ impl NoteSource for YinModel {
         self.tempo_map.time_sig_default
     }
 
+    fn default_bpm(&self) -> f32 {
+        self.meta.default_bpm
+    }
+
     fn time_sig_events(&self) -> &[TimeSigEvent] {
         &self.tempo_map.time_sig_events
     }

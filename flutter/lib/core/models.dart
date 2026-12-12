@@ -241,6 +241,7 @@ class EventRowsData {
     this.markers = const [],
     this.meter = const [],
     this.key = const [],
+    this.tempo = const [],
     this.chord = const [],
     this.lyrics = const [],
   });
@@ -248,6 +249,7 @@ class EventRowsData {
   final List<RulerMarker> markers;
   final List<RulerMarker> meter;
   final List<RulerMarker> key;
+  final List<RulerMarker> tempo;
   final List<RulerMarker> chord;
   final List<RulerMarker> lyrics;
 
@@ -262,6 +264,7 @@ class EventRowsData {
     markers: _list(json['markers']),
     meter: _list(json['meter']),
     key: _list(json['key']),
+    tempo: _list(json['tempo']),
     chord: _list(json['chord']),
     lyrics: _list(json['lyrics']),
   );

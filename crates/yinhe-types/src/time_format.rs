@@ -13,6 +13,17 @@ pub fn format_bpm(bpm: f32) -> String {
     format!("{:.2}", bpm)
 }
 
+/// 事件行用的紧凑 BPM 文本：去掉无意义的尾零（120.00 → 120、120.50 → 120.5）。
+pub fn format_bpm_compact(bpm: f32) -> String {
+    let text = format!("{bpm:.2}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Format time signature from numerator / denominator power.
 /// `denominator` is the power of 2 (e.g. 2 means 2^2 = 4).
 pub fn format_time_sig(numerator: u8, denominator_power: u8) -> String {
@@ -282,6 +293,14 @@ mod tests {
     fn test_format_bpm() {
         assert_eq!(format_bpm(120.0), "120.00");
         assert_eq!(format_bpm(140.5), "140.50");
+    }
+
+    #[test]
+    fn test_format_bpm_compact() {
+        assert_eq!(format_bpm_compact(120.0), "120");
+        assert_eq!(format_bpm_compact(140.5), "140.5");
+        assert_eq!(format_bpm_compact(118.25), "118.25");
+        assert_eq!(format_bpm_compact(0.0), "0");
     }
 
     #[test]

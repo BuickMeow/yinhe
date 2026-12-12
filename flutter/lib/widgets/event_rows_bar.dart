@@ -14,7 +14,7 @@ const List<String> kEventRowKinds = [
   'marker',
   'meter',
   'key',
-  'chord',
+  'tempo',
   'lyrics',
 ];
 
@@ -23,6 +23,7 @@ String eventRowLabel(String kind) => switch (kind) {
   'marker' => 'MARKER',
   'meter' => 'METER',
   'key' => 'KEY',
+  'tempo' => 'TEMPO',
   'chord' => 'CHORD',
   _ => 'LYRIC',
 };
@@ -360,7 +361,7 @@ class _EventRowsPainter extends CustomPainter {
           ppu,
           scrollX,
           origin,
-          kind == 'chord' || kind == 'lyrics' ? muted : textColor,
+          kind == 'lyrics' ? muted : textColor,
         );
       }
       canvas.restore();
@@ -371,6 +372,7 @@ class _EventRowsPainter extends CustomPainter {
     'marker' => data.markers,
     'meter' => data.meter,
     'key' => data.key,
+    'tempo' => data.tempo,
     'chord' => data.chord,
     _ => data.lyrics,
   };
@@ -390,7 +392,7 @@ class _EventRowsPainter extends CustomPainter {
     if (x1 <= x0) {
       return;
     }
-    final band = Rect.fromLTRB(x0, clip.top + 2, x1, clip.bottom - 2);
+    final band = Rect.fromLTRB(x0, clip.top, x1, clip.bottom);
     final accent = YinheTheme.accent;
     canvas.drawRRect(
       RRect.fromRectAndRadius(band, const Radius.circular(2)),
