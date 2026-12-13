@@ -32,6 +32,9 @@
   自动旁通并上报一次；音频继续，工程引用保留。CLAP 与 VST3 insert 均已接入。
 - 子进程监督器：`plugin_supervisor::supervise`（超时 kill、崩溃退出码、stdout 回传）
   已用于插件扫描；后续的隔离渲染进程复用同一实现。
+- 隔离插入控制面骨架：`isolated_insert::IsolatedInsertHost`（spawn + 握手预算 +
+  Running/Exited 状态 + 超时/崩溃回收），已用 sh 子进程覆盖正常/超时/崩溃三类测试。
+  尚未接音频块级 IPC 与机架槽位（下一小步）。
 - 设备链缺失状态：`DockInsert.missing/path`，卡片显示「插件缺失」+ 路径 + 重新加载；
   `MixerRack::retry_slot` 只补回原下标，不覆盖工程 InsertRef。
 - 重新定位到新文件：选择器新增 `PickerKind::Relocate`，`relocate_with` 先装载

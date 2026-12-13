@@ -18,6 +18,7 @@ mod file_loader;
 mod fonts;
 #[cfg(test)]
 mod i18n_tests;
+mod isolated_insert;
 mod marker_ops;
 mod mix;
 mod piano_view;
