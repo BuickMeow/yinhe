@@ -207,6 +207,7 @@ pub fn show_panels(
             data.track_locked,
             edit.selected,
             markers,
+            cfg.revision,
         );
         edits.extend(out.automation_edits);
         velocity_edits.extend(out.velocity_edits);
@@ -516,6 +517,7 @@ mod tests {
                 &[],
                 &mut selected,
                 &[],
+                0,
             )
             .automation_edits;
         })

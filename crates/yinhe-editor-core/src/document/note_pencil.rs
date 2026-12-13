@@ -614,6 +614,67 @@ mod tests {
         assert_eq!(velocities(&doc), after);
     }
 
+    /// A07：框选 a、b 后整组相对位移，一次撤销恢复 40/120，重做回到 60/127。
+    #[test]
+    fn set_notes_velocity_by_id_multi_group_single_undo() {
+        let mut doc = make_doc_with_note();
+        doc.add_note(
+            0,
+            NoteEvent {
+                id: 0,
+                start_tick: 300,
+                end_tick: 400,
+                key: 64,
+                velocity: 120,
+            },
+        );
+        doc.set_note_velocity(0, 100, 60, 40)
+            .expect("初始力度改成 40");
+        let a_id = doc.data.model.notes[60][0].id;
+        let b_id = doc.data.model.notes[64][0].id;
+        doc.edit.selected.set_members([a_id, b_id]);
+
+        let velocities = |doc: &Document| {
+            (
+                doc.data.model.notes[60][0].velocity,
+                doc.data.model.notes[64][0].velocity,
+            )
+        };
+        assert_eq!(velocities(&doc), (40, 120));
+
+        let plus20 = [
+            VelocityEdit {
+                track: 0,
+                start_tick: 100,
+                key: 60,
+                velocity: 60,
+            },
+            VelocityEdit {
+                track: 0,
+                start_tick: 300,
+                key: 64,
+                velocity: 127,
+            },
+        ];
+        let before = doc.capture_snapshot();
+        let action = doc
+            .set_notes_velocity_by_id(&[(plus20[0], a_id), (plus20[1], b_id)])
+            .expect("整组应产生一个 undo");
+        match &action {
+            UndoAction::Notes(delta) => {
+                assert_eq!(delta.before.len(), 2, "整组只占一条历史");
+                assert_eq!(delta.after.len(), 2);
+            }
+            _ => panic!("期望 UndoAction::Notes"),
+        }
+        assert_eq!(velocities(&doc), (60, 127));
+        doc.push_undo(action, "力度", before);
+        assert!(doc.undo());
+        assert_eq!(velocities(&doc), (40, 120), "撤销一次恢复整组");
+        assert!(doc.redo());
+        assert_eq!(velocities(&doc), (60, 127), "重做回到整组新值");
+    }
+
     #[test]
     fn set_notes_velocity_skips_missing_and_unchanged() {
         let mut doc = make_doc_with_note();

@@ -284,7 +284,10 @@ pub(crate) fn handle_velocity_interaction(
     (edits, preview, tooltip)
 }
 
-/// 拖动中的单个力度 marker（P0 只支持单个；多选拖动在 P1 扩展）。
+/// 拖动中的力度 marker。
+///
+/// 按下时命中音若属于当前选区，则整组一起改（`group = true`），选区保持不变；
+/// 否则沿用 P0 行为：把选区塌缩成命中音，只改这一个。
 #[derive(Clone, Copy, Debug)]
 struct MarkerDrag {
     id: u32,
@@ -296,13 +299,17 @@ struct MarkerDrag {
     start_velocity: u8,
     current_velocity: u8,
     moved: bool,
+    /// 命中音是否在按下时的选区内：为真时松手按整组提交。
+    group: bool,
+    /// 发起拖动时的文档数据版本；版本变化（切文档、撤销等）即取消。
+    revision: u64,
 }
 
-/// Marker 不携带 id；仅在原位置、原力度、原 gate 唯一对应一个音符时允许编辑。
-fn resolve_marker_note_id(
+/// 命中音：marker 不带 id，只有在原位置、原力度、原 gate 唯一对应一个音符时才可编辑。
+fn resolve_marker_note(
     midi: Option<&dyn NoteSource>,
     marker: VelocityBarInstance,
-) -> Option<u32> {
+) -> Option<yinhe_types::Note> {
     let notes = midi?
         .key_notes(marker.key())
         .range(marker.tick, marker.tick.saturating_add(1));
@@ -312,8 +319,8 @@ fn resolve_marker_note_id(
             && note.end_tick.saturating_sub(note.start_tick) == marker.length
             && note.velocity == marker.velocity()
     });
-    let id = matches.next()?.id;
-    matches.next().is_none().then_some(id)
+    let note = *matches.next()?;
+    matches.next().is_none().then_some(note)
 }
 
 fn velocity_after_drag(
@@ -329,6 +336,96 @@ fn velocity_after_drag(
     (f32::from(drag.start_velocity) + current_value - start_value)
         .round()
         .clamp(1.0, 127.0) as u8
+}
+
+/// 命中音是否属于当前选区（与提交路径共用同一套资格判断）。
+fn marker_in_selection(
+    hit: &yinhe_types::Note,
+    key: u8,
+    selected: &Selection,
+    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
+    pr_track_selected: &std::collections::HashSet<u16>,
+) -> bool {
+    if selected.is_empty() && pr_sel_rect.is_empty() {
+        return false;
+    }
+    VelocitySelection {
+        pr_sel_rect,
+        pr_track_selected,
+        selected,
+    }
+    .accepts(hit, key)
+}
+
+/// 选区覆盖的候选区间（按 key）：成员态/矩形态用 `Selection`，旧式 PR 选框单独展开。
+fn candidate_ranges(
+    selected: &Selection,
+    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
+) -> [Vec<(u32, u32)>; yinhe_types::KEY_COUNT] {
+    if !selected.is_empty() {
+        return selected.merged_tick_ranges_by_key();
+    }
+    let mut by_key: [Vec<(u32, u32)>; yinhe_types::KEY_COUNT] = std::array::from_fn(|_| Vec::new());
+    for &(ts, te, kl, kh) in &pr_sel_rect.rects {
+        let lo = ts.max(0.0) as u32;
+        let hi = te.max(0.0).ceil() as u32;
+        if hi <= lo {
+            continue;
+        }
+        for key in kl..=kh {
+            by_key[key as usize].push((lo, hi));
+        }
+    }
+    by_key
+}
+
+/// 松手时物化整组编辑：按按下时的选区扫描，逐音加同一位移。
+///
+/// 成员判定沿用 `VelocitySelection`，因此未选中的同框音符不会被改；
+/// 筛选边界在修改前按原力度求值，越界后不会在拖动中掉队。
+fn collect_group_edits(
+    midi: &dyn NoteSource,
+    selected: &Selection,
+    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
+    pr_track_selected: &std::collections::HashSet<u16>,
+    delta: i32,
+) -> Vec<(VelocityEdit, u32)> {
+    let selection = VelocitySelection {
+        pr_sel_rect,
+        pr_track_selected,
+        selected,
+    };
+    let ranges = candidate_ranges(selected, pr_sel_rect);
+    let snap = |velocity: u8| (i32::from(velocity) + delta).clamp(1, 127) as u8;
+    let mut edits = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (key, list) in ranges.iter().enumerate() {
+        let key = key as u8;
+        for &(lo, hi) in list {
+            for note in midi.key_notes(key).range(lo, hi) {
+                if note.id == 0 || !seen.insert(note.id) {
+                    continue;
+                }
+                if !selection.accepts(note, key) {
+                    continue;
+                }
+                let velocity = snap(note.velocity);
+                if velocity == note.velocity {
+                    continue;
+                }
+                edits.push((
+                    VelocityEdit {
+                        track: note.track,
+                        start_tick: note.start_tick,
+                        key,
+                        velocity,
+                    },
+                    note.id,
+                ));
+            }
+        }
+    }
+    edits
 }
 
 /// 在已构建的可见 marker 上做屏幕空间命中：圆点优先，其次 gate 横线。
@@ -364,11 +461,12 @@ fn hit_test_velocity_marker(
     None
 }
 
-/// Select 工具在力度区的 marker 交互：点选/拖动单个 marker。
+/// Select 工具在力度区的 marker 交互：点选/拖动 marker。
 ///
 /// 与 Pencil 的笔划分开：Select 不画笔划，只改选区 + 拖动命中的 marker。
+/// 命中音已在选区内时保留整组选区、松手整组相对位移；否则塌缩成命中音。
 /// 选择直接写入 PR 的 `Selection`，所以 PR 音符高亮会自动跟随。
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn handle_velocity_marker_interaction(
     ui: &mut egui::Ui,
     grid_area: egui::Rect,
@@ -380,8 +478,12 @@ pub(crate) fn handle_velocity_marker_interaction(
     selected: &mut Selection,
     track_colors: &[[f32; 4]],
     panel_index: usize,
+    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
+    pr_track_selected: &std::collections::HashSet<u16>,
+    revision: u64,
 ) -> MarkerInteractionOut {
     let drag_id = ui.scope_id().with("velocity_marker_drag").with(panel_index);
+    let restore_id = drag_id.with("restore_selection");
     let pos = ui.input(|i| i.pointer.hover_pos());
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     let down = ui.input(|i| i.pointer.primary_down());
@@ -406,25 +508,46 @@ pub(crate) fn handle_velocity_marker_interaction(
                 .get(m.track() as usize)
                 .copied()
                 .unwrap_or(false)
-                && let Some(id) = resolve_marker_note_id(midi, m)
+                && let Some(hit_note) = resolve_marker_note(midi, m)
             {
-                let start = m.tick;
-                let end = m.tick.saturating_add(m.length.max(1));
-                // 选中精确成员；同一矩形范围内的重叠音符不随之误选。
-                selected.clear_rects();
-                selected.add_rect_track(start, end, m.key(), m.key(), m.track(), m.track());
-                selected.set_members([id]);
+                let group = marker_in_selection(
+                    &hit_note,
+                    m.key(),
+                    selected,
+                    pr_sel_rect,
+                    pr_track_selected,
+                );
+                if !group {
+                    // 取消时恢复旧选区：单击命中未选成员只塌缩选区，不写模型。
+                    if !selected.is_empty() {
+                        let old = selected.clone();
+                        ui.ctx().data_mut(|d| d.insert_temp(restore_id, old));
+                    }
+                    // 选中精确成员；同一矩形范围内的重叠音符不随之误选。
+                    selected.clear_rects();
+                    selected.add_rect_track(
+                        m.tick,
+                        m.tick.saturating_add(m.length.max(1)),
+                        m.key(),
+                        m.key(),
+                        m.track(),
+                        m.track(),
+                    );
+                    selected.set_members([hit_note.id]);
+                }
                 let p = pos.unwrap_or(panel_rect.center());
                 drag = Some(MarkerDrag {
-                    id,
-                    track: m.track(),
+                    id: hit_note.id,
+                    track: hit_note.track,
                     key: m.key(),
-                    start_tick: start,
-                    end_tick: end,
+                    start_tick: hit_note.start_tick,
+                    end_tick: hit_note.end_tick,
                     start_y: p.y,
                     start_velocity: m.velocity(),
                     current_velocity: m.velocity(),
                     moved: false,
+                    group,
+                    revision,
                 });
                 panel.dirty = true;
             }
@@ -433,6 +556,20 @@ pub(crate) fn handle_velocity_marker_interaction(
             selected.clear_rects();
             panel.dirty = true;
         }
+    }
+
+    // 取消：Esc 或文档数据版本变化（切文档、撤销等）。不提交、不写历史。
+    let cancelled = drag
+        .is_some_and(|d| d.revision != revision || ui.input(|i| i.key_pressed(egui::Key::Escape)));
+    if cancelled {
+        drag = None;
+        if let Some(old) = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<Selection>(restore_id))
+        {
+            *selected = old;
+        }
+        panel.dirty = true;
     }
 
     if let Some(d) = drag.as_mut()
@@ -469,17 +606,33 @@ pub(crate) fn handle_velocity_marker_interaction(
 
         if released {
             if d.moved && d.current_velocity != d.start_velocity {
-                edits.push((
-                    VelocityEdit {
-                        track: d.track,
-                        start_tick: d.start_tick,
-                        key: d.key,
-                        velocity: d.current_velocity,
-                    },
-                    d.id,
-                ));
+                let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
+                if d.group
+                    && let Some(midi_src) = midi
+                {
+                    edits = collect_group_edits(
+                        midi_src,
+                        selected,
+                        pr_sel_rect,
+                        pr_track_selected,
+                        delta,
+                    );
+                }
+                // 单音拖动，或整组扫描没命中（成员态缺少扫描范围时）仍改命中音。
+                if edits.is_empty() {
+                    edits.push((
+                        VelocityEdit {
+                            track: d.track,
+                            start_tick: d.start_tick,
+                            key: d.key,
+                            velocity: d.current_velocity,
+                        },
+                        d.id,
+                    ));
+                }
             }
             drag = None;
+            ui.ctx().data_mut(|map| map.remove::<Selection>(restore_id));
         }
     }
 
@@ -514,19 +667,29 @@ mod tests {
     use yinhe_types::NoteBucket;
 
     struct MockSource {
-        notes: NoteBucket,
+        buckets: std::collections::HashMap<u8, NoteBucket>,
+    }
+
+    impl MockSource {
+        fn key60(notes: Vec<Note>) -> Self {
+            Self::new([(60, notes)])
+        }
+
+        fn new(groups: impl IntoIterator<Item = (u8, Vec<Note>)>) -> Self {
+            Self {
+                buckets: groups
+                    .into_iter()
+                    .map(|(key, notes)| (key, NoteBucket::from_sorted(notes)))
+                    .collect(),
+            }
+        }
     }
 
     impl NoteSource for MockSource {
         fn key_notes(&self, key: u8) -> &NoteBucket {
-            // 测试音符都放在 key 60
-            if key == 60 {
-                &self.notes
-            } else {
-                static EMPTY: std::sync::LazyLock<NoteBucket> =
-                    std::sync::LazyLock::new(NoteBucket::default);
-                &EMPTY
-            }
+            static EMPTY: std::sync::LazyLock<NoteBucket> =
+                std::sync::LazyLock::new(NoteBucket::default);
+            self.buckets.get(&key).unwrap_or(&EMPTY)
         }
 
         fn duration(&self) -> f64 {
@@ -567,9 +730,7 @@ mod tests {
         panel.base.pixels_per_tick = 1.0;
         let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
         let markers = vec![marker(100, 50, 64, 0, 60)];
-        let src = MockSource {
-            notes: NoteBucket::from_sorted(vec![note(0, 100, 150, 64)]),
-        };
+        let src = MockSource::key60(vec![note(0, 100, 150, 64)]);
         let mut raw = egui::RawInput::default();
         raw.events
             .push(egui::Event::PointerMoved(egui::pos2(100.0, 40.0)));
@@ -580,6 +741,8 @@ mod tests {
             modifiers: egui::Modifiers::default(),
         });
         let mut selected = Selection::default();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
         let mut output = ctx.run_ui(raw, |ui| {
             let _ = handle_velocity_marker_interaction(
                 ui,
@@ -591,6 +754,9 @@ mod tests {
                 &[],
                 &mut selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
+                0,
+                &pr_sel,
+                &tracks,
                 0,
             );
         });
@@ -635,31 +801,27 @@ mod tests {
 
     #[test]
     fn marker_id_requires_unique_velocity_and_gate_match() {
-        let ambiguous = MockSource {
-            notes: NoteBucket::from_sorted(vec![
-                note(0, 100, 150, 64),
-                Note {
-                    id: 999,
-                    ..note(0, 100, 150, 64)
-                },
-            ]),
-        };
+        let ambiguous = MockSource::key60(vec![
+            note(0, 100, 150, 64),
+            Note {
+                id: 999,
+                ..note(0, 100, 150, 64)
+            },
+        ]);
         assert_eq!(
-            resolve_marker_note_id(Some(&ambiguous), marker(100, 50, 64, 0, 60)),
+            resolve_marker_note(Some(&ambiguous), marker(100, 50, 64, 0, 60)).map(|n| n.id),
             None
         );
 
-        let unique = MockSource {
-            notes: NoteBucket::from_sorted(vec![
-                note(0, 100, 150, 64),
-                Note {
-                    id: 999,
-                    ..note(0, 100, 151, 64)
-                },
-            ]),
-        };
+        let unique = MockSource::key60(vec![
+            note(0, 100, 150, 64),
+            Note {
+                id: 999,
+                ..note(0, 100, 151, 64)
+            },
+        ]);
         assert_eq!(
-            resolve_marker_note_id(Some(&unique), marker(100, 50, 64, 0, 60)),
+            resolve_marker_note(Some(&unique), marker(100, 50, 64, 0, 60)).map(|n| n.id),
             Some(100)
         );
     }
@@ -682,19 +844,19 @@ mod tests {
             start_velocity: 64,
             current_velocity: 64,
             moved: false,
+            group: false,
+            revision: 0,
         };
         assert_eq!(velocity_after_drag(&panel, rect, drag, y), 64);
     }
 
     #[test]
     fn segment_hits_only_active_track_and_interpolates() {
-        let src = MockSource {
-            notes: NoteBucket::from_sorted(vec![
-                note(0, 100, 200, 64),
-                note(1, 300, 400, 64), // 其他音轨：不命中
-                note(0, 500, 600, 64),
-            ]),
-        };
+        let src = MockSource::key60(vec![
+            note(0, 100, 200, 64),
+            note(1, 300, 400, 64), // 其他音轨：不命中
+            note(0, 500, 600, 64),
+        ]);
         let mut touched = HashMap::new();
         // 线段 tick 0 → 1000，value 0 → 100
         let sel = empty_sel();
@@ -719,9 +881,7 @@ mod tests {
 
     #[test]
     fn zero_length_segment_uses_tolerance_and_start_value() {
-        let src = MockSource {
-            notes: NoteBucket::from_sorted(vec![note(0, 100, 200, 64), note(0, 110, 200, 64)]),
-        };
+        let src = MockSource::key60(vec![note(0, 100, 200, 64), note(0, 110, 200, 64)]);
         let mut touched = HashMap::new();
         // 单击 tick 105，容差 ±5：两条都命中，值都取单击值 80
         let sel = empty_sel();
@@ -746,9 +906,7 @@ mod tests {
 
     #[test]
     fn pencil_respects_explicit_selection_members() {
-        let src = MockSource {
-            notes: NoteBucket::from_sorted(vec![note(0, 100, 200, 64), note(0, 110, 200, 64)]),
-        };
+        let src = MockSource::key60(vec![note(0, 100, 200, 64), note(0, 110, 200, 64)]);
         let mut touched = HashMap::new();
         let pr_rect = empty_sel();
         let tracks = std::collections::HashSet::new();
@@ -772,9 +930,7 @@ mod tests {
 
     #[test]
     fn later_segment_overwrites_earlier() {
-        let src = MockSource {
-            notes: NoteBucket::from_sorted(vec![note(0, 100, 200, 64)]),
-        };
+        let src = MockSource::key60(vec![note(0, 100, 200, 64)]);
         let mut touched = HashMap::new();
         let sel = empty_sel();
         let tracks = std::collections::HashSet::new();
@@ -808,9 +964,7 @@ mod tests {
 
     #[test]
     fn velocity_clamped_to_valid_range() {
-        let src = MockSource {
-            notes: NoteBucket::from_sorted(vec![note(0, 0, 100, 64), note(0, 1000, 1100, 64)]),
-        };
+        let src = MockSource::key60(vec![note(0, 0, 100, 64), note(0, 1000, 1100, 64)]);
         let mut touched = HashMap::new();
         let sel = empty_sel();
         let tracks = std::collections::HashSet::new();
@@ -829,5 +983,279 @@ mod tests {
         );
         assert_eq!(touched[&0].new_velocity, 1);
         assert_eq!(touched[&1000].new_velocity, 127);
+    }
+
+    /// 跑一帧 marker 交互，返回本帧提交的编辑。
+    #[allow(clippy::too_many_arguments)]
+    fn marker_frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        panel: &mut AutomationPanelView,
+        markers: &[VelocityBarInstance],
+        src: &dyn NoteSource,
+        selected: &mut Selection,
+        pr_sel: &yinhe_editor_core::edit_state::SelRectState,
+        tracks: &std::collections::HashSet<u16>,
+    ) -> Vec<(VelocityEdit, u32)> {
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut edits = Vec::new();
+        let mut output = ctx.run_ui(raw, |ui| {
+            let (frame_edits, _, _, _) = handle_velocity_marker_interaction(
+                ui,
+                grid,
+                grid,
+                panel,
+                markers,
+                Some(src),
+                &[],
+                selected,
+                &[[0.8, 0.8, 0.8, 1.0]],
+                0,
+                pr_sel,
+                tracks,
+                0,
+            );
+            edits = frame_edits;
+        });
+        output.textures_delta.clear();
+        edits
+    }
+
+    fn pointer_press(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]
+    }
+
+    fn pointer_release(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]
+    }
+
+    /// A07：框选 a、b 后拖 a 的圆点，整组相对位移，未选中的 c 不动。
+    #[test]
+    fn marker_drag_moves_selected_group_only() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 340, 40);
+        let b = note(0, 480, 720, 120);
+        // 同起点的 c 换成不同 id：note() 默认 id=start+track，会与 a 撞号。
+        let c = Note {
+            id: 700,
+            ..note(0, 100, 340, 70)
+        };
+        let src = MockSource::new([(60, vec![a]), (62, vec![c]), (64, vec![b])]);
+        let markers = vec![marker(100, 240, 40, 0, 60), marker(480, 240, 120, 0, 64)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 721, 60, 64, 0, 0);
+        selected.set_members([a.id, b.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.value_to_y(39.0, 126.0);
+        let y1 = panel.value_to_y(59.0, 126.0);
+
+        let press = pointer_press(egui::pos2(100.0, y0));
+        let edits = marker_frame(
+            &ctx,
+            press,
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(edits.is_empty(), "按下当帧不提交");
+        assert!(
+            selected.members_contains(b.id),
+            "命中已选成员时不得清掉其他成员"
+        );
+
+        let moved = vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))];
+        let edits = marker_frame(
+            &ctx,
+            moved,
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(edits.is_empty(), "拖动中不提交");
+
+        let release = pointer_release(egui::pos2(100.0, y1));
+        let edits = marker_frame(
+            &ctx,
+            release,
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let by_id: HashMap<u32, u8> = edits
+            .iter()
+            .map(|(edit, id)| (*id, edit.velocity))
+            .collect();
+        assert_eq!(by_id.get(&a.id), Some(&60), "+20 → 40+20");
+        assert_eq!(by_id.get(&b.id), Some(&127), "整组同位移，120+20 夹到 127");
+        assert!(!by_id.contains_key(&c.id), "同框但未选中的 c 不得被改");
+        assert_eq!(edits.len(), 2, "只提交组内两个目标");
+    }
+
+    /// 力度筛选跨越边界：提交按按下时的原值判定，不因新值越界而掉队。
+    #[test]
+    fn marker_drag_keeps_members_crossing_velocity_filter() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 340, 40);
+        let src = MockSource::new([(60, vec![a])]);
+        let markers = vec![marker(100, 240, 40, 0, 60)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 341, 60, 60, 0, 0);
+        selected.set_members([a.id]);
+        selected.filter.velocity = Some((1, 50));
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.value_to_y(39.0, 126.0);
+        let y1 = panel.value_to_y(59.0, 126.0);
+
+        marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y0)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        marker_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(100.0, y1)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].0.velocity, 60, "40→60 越过筛选上界仍应提交");
+    }
+
+    /// Esc 取消：不提交、不写历史，并恢复按下时被塌缩的旧选区。
+    #[test]
+    fn escape_cancels_marker_drag_and_restores_selection() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 340, 40);
+        let b = note(0, 480, 720, 120);
+        let src = MockSource::new([(60, vec![a]), (64, vec![b])]);
+        let markers = vec![marker(100, 240, 40, 0, 60)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(480, 721, 64, 64, 0, 0);
+        selected.set_members([b.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.value_to_y(39.0, 126.0);
+        let y1 = panel.value_to_y(59.0, 126.0);
+
+        marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y0)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(
+            selected.contains(0, 100, 60),
+            "单击未选成员先把选区塌缩到命中音"
+        );
+        marker_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        marker_frame(
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(100.0, y1)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(edits.is_empty(), "取消后不提交");
+        assert!(
+            selected.members_contains(b.id) && !selected.members_contains(a.id),
+            "取消应恢复按下前的选区"
+        );
     }
 }

@@ -32,6 +32,7 @@ pub(crate) fn dispatch_edit_interaction(
     track_locked: &[bool],
     selected: &mut yinhe_core::Selection,
     markers: &[yinhe_wgpu::VelocityBarInstance],
+    revision: u64,
 ) -> PanelInteractionOut {
     let mut out = PanelInteractionOut {
         automation_edits: Vec::new(),
@@ -92,6 +93,9 @@ pub(crate) fn dispatch_edit_interaction(
                             selected,
                             track_colors,
                             panel_index,
+                            pr_sel_rect,
+                            pr_track_selected,
+                            revision,
                         );
                     out.velocity_edits = vel_edits;
                     out.preview = preview;
