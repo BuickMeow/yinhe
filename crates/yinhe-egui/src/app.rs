@@ -10,6 +10,7 @@ pub(crate) mod automation_actions;
 pub(crate) mod autosave;
 pub(crate) mod clipboard_sync;
 pub(crate) mod dialog_dispatch;
+pub(crate) mod dialog_state;
 pub(crate) mod export_state;
 pub(crate) mod floating;
 mod freeze;
@@ -268,25 +269,8 @@ pub struct App {
     // ── 启动阶段（主窗口隐藏 + 独立启动页；音频/插件就绪后进主界面）──
     pub(crate) startup: startup::StartupState,
 
-    // ── 新建音轨对话框状态（AR「+」按钮触发）──
-    pub(crate) new_track_dialog: crate::dialogs::new_track::NewTrackDialogState,
-    /// 「添加自动化」窗口（自动属于设备：XSynth / 插件）。
-    pub(crate) automation_picker: crate::dialogs::automation_picker::AutomationPickerState,
-    /// 「添加自动化」的待办请求（轨道索引）：快捷键触发时由主循环带 `ui.ctx()`
-    /// 打开选择器——深层动作层拿不到 egui 上下文。
-    pub(crate) pending_automation_picker: Option<usize>,
-
-    // ── 敲击测速对话框状态（播放菜单触发）──
-    pub(crate) tap_tempo_dialog: crate::dialogs::tap_tempo::TapTempoDialogState,
-
-    // ── 选择筛选对话框状态（编辑菜单触发）──
-    pub(crate) filter_dialog: crate::dialogs::filter::FilterDialogState,
-    pub(crate) scale_dialog: crate::dialogs::scale::ScaleDialogState,
-
-    // ── 插入参数窗口（插入菜单触发）──
-    pub(crate) insert_bpm: crate::dialogs::insert_event::InsertBpmState,
-    pub(crate) insert_timesig: crate::dialogs::insert_event::InsertTimeSigState,
-    pub(crate) insert_pc: crate::dialogs::insert_event::InsertPcState,
+    // ── 编辑对话框状态（新建音轨/自动化选择/测速/筛选/音阶/插入事件）──
+    pub(crate) dialogs: dialog_state::DialogState,
 
     // ── macOS platform integrations ──
     pub(crate) menu_bar: crate::platform::MenuBar,
@@ -392,15 +376,7 @@ impl App {
             jobs,
             pending_unsaved: None,
             should_exit: false,
-            new_track_dialog: crate::dialogs::new_track::NewTrackDialogState::default(),
-            automation_picker: crate::dialogs::automation_picker::AutomationPickerState::default(),
-            pending_automation_picker: None,
-            tap_tempo_dialog: crate::dialogs::tap_tempo::TapTempoDialogState::default(),
-            filter_dialog: crate::dialogs::filter::FilterDialogState::default(),
-            scale_dialog: crate::dialogs::scale::ScaleDialogState::default(),
-            insert_bpm: crate::dialogs::insert_event::InsertBpmState::default(),
-            insert_timesig: crate::dialogs::insert_event::InsertTimeSigState::default(),
-            insert_pc: crate::dialogs::insert_event::InsertPcState::default(),
+            dialogs: dialog_state::DialogState::default(),
 
             view_mode: ViewMode::Arrange,
             view_focus: ViewFocus::Arrange,

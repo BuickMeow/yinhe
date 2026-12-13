@@ -500,19 +500,19 @@ impl App {
             v
         });
         if open_req {
-            self.new_track_dialog.open();
+            self.dialogs.new_track.open();
             // 弹窗已存在但失焦时，再次点「+」需显式拉回前台
             crate::chrome::dialog::raise_viewport(
                 ctx,
                 egui::ViewportId::from_hash_of("new_track_dialog"),
             );
         }
-        if !self.new_track_dialog.open {
+        if !self.dialogs.new_track.open {
             return;
         }
         // 没有活动文档时不应被触发（「+」按钮在有文档时才渲染），防御性关闭。
         let Some(doc_idx) = self.workspace.active_doc else {
-            self.new_track_dialog.open = false;
+            self.dialogs.new_track.open = false;
             return;
         };
 
@@ -524,7 +524,7 @@ impl App {
         if let Some(doc) = self.workspace.documents.get_mut(doc_idx) {
             let action = crate::dialogs::new_track::show_viewport(
                 ctx,
-                &mut self.new_track_dialog,
+                &mut self.dialogs.new_track,
                 &doc.data.model.tracks,
                 &plugins,
                 plugins_enabled,
@@ -541,10 +541,10 @@ impl App {
                         created_specs = specs;
                         instrument = picked;
                     }
-                    self.new_track_dialog.open = false;
+                    self.dialogs.new_track.open = false;
                 }
                 crate::dialogs::new_track::NewTrackAction::Cancel => {
-                    self.new_track_dialog.open = false;
+                    self.dialogs.new_track.open = false;
                 }
                 crate::dialogs::new_track::NewTrackAction::None => {}
             }
@@ -568,7 +568,7 @@ impl App {
 
     /// 打开敲击测速对话框（传输栏播放菜单 / macOS 原生菜单共用）。
     pub(in crate::app) fn open_tap_tempo_dialog(&mut self, ctx: &egui::Context) {
-        self.tap_tempo_dialog.open();
+        self.dialogs.tap_tempo.open();
         crate::chrome::dialog::raise_viewport(
             ctx,
             egui::ViewportId::from_hash_of("tap_tempo_dialog"),
@@ -584,7 +584,8 @@ impl App {
         else {
             return;
         };
-        self.automation_picker
+        self.dialogs
+            .automation_picker
             .open(track_idx, title, device_name, entries);
         crate::chrome::dialog::raise_viewport(
             ctx,
@@ -697,18 +698,21 @@ impl App {
 
     /// 「添加自动化」窗口：每帧渲染；点条目添加/移除 AM lane。
     fn show_automation_picker(&mut self, ctx: &egui::Context) {
-        if !self.automation_picker.open {
+        if !self.dialogs.automation_picker.open {
             return;
         }
-        if self.automation_picker.just_opened {
-            self.automation_picker.just_opened = false;
+        if self.dialogs.automation_picker.just_opened {
+            self.dialogs.automation_picker.just_opened = false;
             crate::chrome::dialog::raise_viewport(
                 ctx,
                 egui::ViewportId::from_hash_of("automation_picker"),
             );
         }
         use crate::dialogs::automation_picker::AutomationPickerAction as A;
-        match crate::dialogs::automation_picker::show_viewport(ctx, &mut self.automation_picker) {
+        match crate::dialogs::automation_picker::show_viewport(
+            ctx,
+            &mut self.dialogs.automation_picker,
+        ) {
             A::None => {}
             A::Toggle {
                 track_idx,
@@ -724,27 +728,27 @@ impl App {
                 tracks,
                 target,
             } => self.apply_automation_insert(tick, &tracks, &target),
-            A::Close => self.automation_picker.open = false,
+            A::Close => self.dialogs.automation_picker.open = false,
         }
     }
 
     /// 敲击测速对话框：每帧渲染，用户关闭窗口后清状态。
     fn show_tap_tempo_dialog(&mut self, ctx: &egui::Context) {
-        if !self.tap_tempo_dialog.open {
+        if !self.dialogs.tap_tempo.open {
             return;
         }
-        if crate::dialogs::tap_tempo::show_viewport(ctx, &mut self.tap_tempo_dialog) {
-            self.tap_tempo_dialog.open = false;
+        if crate::dialogs::tap_tempo::show_viewport(ctx, &mut self.dialogs.tap_tempo) {
+            self.dialogs.tap_tempo.open = false;
         }
     }
 
     /// 选择筛选对话框：每帧渲染；应用/清除/取消后同步选择状态。
     fn show_filter_dialog(&mut self, ctx: &egui::Context) {
-        if !self.filter_dialog.open {
+        if !self.dialogs.filter.open {
             return;
         }
-        if self.filter_dialog.just_opened {
-            self.filter_dialog.just_opened = false;
+        if self.dialogs.filter.just_opened {
+            self.dialogs.filter.just_opened = false;
             crate::chrome::dialog::raise_viewport(
                 ctx,
                 egui::ViewportId::from_hash_of("selection_filter_dialog"),
@@ -757,36 +761,36 @@ impl App {
             .map(|d| d.data.model.tracks.len())
             .unwrap_or(0);
         use crate::dialogs::filter::FilterDialogAction as A;
-        match crate::dialogs::filter::show_viewport(ctx, &mut self.filter_dialog, num_tracks) {
+        match crate::dialogs::filter::show_viewport(ctx, &mut self.dialogs.filter, num_tracks) {
             A::None => {}
             A::Apply => self.apply_filter_dialog(),
             A::Confirm => {
                 self.apply_filter_dialog();
-                self.filter_dialog.open = false;
+                self.dialogs.filter.open = false;
             }
             A::Clear => {
                 self.clear_filter();
                 // 弹窗输入状态同步复位（从清空后的 filter 重新初始化）
                 self.open_filter_dialog();
             }
-            A::Cancel => self.filter_dialog.open = false,
+            A::Cancel => self.dialogs.filter.open = false,
         }
     }
 
     /// 「调式（音阶）」系统级对话框：确认后把选择写回 `edit`（覆盖 / 工程事件）。
     fn show_scale_dialog(&mut self, ctx: &egui::Context) {
         use crate::dialogs::scale::ScaleAction;
-        if !self.scale_dialog.open {
+        if !self.dialogs.scale.open {
             return;
         }
-        if self.scale_dialog.just_opened {
-            self.scale_dialog.just_opened = false;
+        if self.dialogs.scale.just_opened {
+            self.dialogs.scale.just_opened = false;
             crate::chrome::dialog::raise_viewport(
                 ctx,
                 egui::ViewportId::from_hash_of(crate::dialogs::scale::VIEWPORT_ID),
             );
         }
-        let action = self.scale_dialog.show_viewport(ctx);
+        let action = self.dialogs.scale.show_viewport(ctx);
         match action {
             ScaleAction::InsertEvent { tick, root, scale } => {
                 self.confirm_insert_key_sig(tick, root, scale);
@@ -809,58 +813,58 @@ impl App {
     /// 插入菜单参数窗口（BPM / 拍号 / 音色）：每帧渲染与落地。
     fn show_insert_dialogs(&mut self, ctx: &egui::Context) {
         use crate::dialogs::insert_event::{InsertBpmAction, InsertPcAction, InsertTimeSigAction};
-        if self.insert_bpm.open {
-            if self.insert_bpm.just_opened {
-                self.insert_bpm.just_opened = false;
+        if self.dialogs.insert_bpm.open {
+            if self.dialogs.insert_bpm.just_opened {
+                self.dialogs.insert_bpm.just_opened = false;
                 crate::chrome::dialog::raise_viewport(
                     ctx,
                     egui::ViewportId::from_hash_of("insert_bpm_dialog"),
                 );
             }
-            match self.insert_bpm.show(ctx) {
+            match self.dialogs.insert_bpm.show(ctx) {
                 InsertBpmAction::Confirm { tick, bpm } => {
-                    self.insert_bpm.open = false;
+                    self.dialogs.insert_bpm.open = false;
                     self.confirm_insert_bpm(tick, bpm);
                 }
-                InsertBpmAction::Cancel => self.insert_bpm.open = false,
+                InsertBpmAction::Cancel => self.dialogs.insert_bpm.open = false,
                 InsertBpmAction::None => {}
             }
         }
-        if self.insert_timesig.open {
-            if self.insert_timesig.just_opened {
-                self.insert_timesig.just_opened = false;
+        if self.dialogs.insert_timesig.open {
+            if self.dialogs.insert_timesig.just_opened {
+                self.dialogs.insert_timesig.just_opened = false;
                 crate::chrome::dialog::raise_viewport(
                     ctx,
                     egui::ViewportId::from_hash_of("insert_timesig_dialog"),
                 );
             }
-            match self.insert_timesig.show(ctx) {
+            match self.dialogs.insert_timesig.show(ctx) {
                 InsertTimeSigAction::Confirm {
                     tick,
                     numerator,
                     denominator,
                 } => {
-                    self.insert_timesig.open = false;
+                    self.dialogs.insert_timesig.open = false;
                     self.confirm_insert_timesig(tick, numerator, denominator);
                 }
-                InsertTimeSigAction::Cancel => self.insert_timesig.open = false,
+                InsertTimeSigAction::Cancel => self.dialogs.insert_timesig.open = false,
                 InsertTimeSigAction::None => {}
             }
         }
-        if self.insert_pc.open {
-            if self.insert_pc.just_opened {
-                self.insert_pc.just_opened = false;
+        if self.dialogs.insert_pc.open {
+            if self.dialogs.insert_pc.just_opened {
+                self.dialogs.insert_pc.just_opened = false;
                 crate::chrome::dialog::raise_viewport(
                     ctx,
                     egui::ViewportId::from_hash_of("insert_pc_dialog"),
                 );
             }
-            match self.insert_pc.show(ctx) {
+            match self.dialogs.insert_pc.show(ctx) {
                 InsertPcAction::Confirm { tick, program } => {
-                    self.insert_pc.open = false;
+                    self.dialogs.insert_pc.open = false;
                     self.confirm_insert_pc(tick, program);
                 }
-                InsertPcAction::Cancel => self.insert_pc.open = false,
+                InsertPcAction::Cancel => self.dialogs.insert_pc.open = false,
                 InsertPcAction::None => {}
             }
         }
@@ -901,7 +905,7 @@ impl App {
 
     /// 「插入音色（PC）」确认：向打开时锁定的轨道批量插入 PC 事件（一次 undo）。
     fn confirm_insert_pc(&mut self, tick: u32, program: u8) {
-        let tracks = std::mem::take(&mut self.insert_pc.tracks);
+        let tracks = std::mem::take(&mut self.dialogs.insert_pc.tracks);
         if tracks.is_empty() {
             return;
         }

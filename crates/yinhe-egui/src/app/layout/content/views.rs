@@ -540,7 +540,7 @@ impl App {
             let cur = crate::widgets::timecode::current_key_sig(doc);
             let override_on = doc.edit.key_sig_override.is_some();
             let use_events = doc.edit.key_sig_use_events;
-            self.scale_dialog.open_at(cur, override_on, use_events);
+            self.dialogs.scale.open_at(cur, override_on, use_events);
         }
 
         // 音符听觉预览（铅笔新建/拖拽、选框拖拽触发）。

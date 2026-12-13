@@ -457,7 +457,7 @@ impl eframe::App for App {
                 doc.edit.pianoroll_view.base.dirty = true;
             }
             // 筛选弹窗绑定当前文档的选区，切换文档时关闭避免作用错对象。
-            self.filter_dialog.open = false;
+            self.dialogs.filter.open = false;
             // 全局 GPU cull buffer 是跨文档共享的，切换后必须清空 + 重置跟踪键，
             // 否则下一个文档首帧可能因 revision/track_visible 巧合相等而跳过
             // upload，渲染出上一个文档的音符（见 close_document 同根修复）。
@@ -597,7 +597,7 @@ impl eframe::App for App {
             self.handle_context_action(action_id);
         }
         // 上下文动作请求了自动化参数选择器：这里才有 `ui.ctx()`。
-        if let Some(track_idx) = self.pending_automation_picker.take() {
+        if let Some(track_idx) = self.dialogs.pending_automation_picker.take() {
             self.open_automation_picker(ui.ctx(), track_idx);
         }
         if let Some(tool) = kb.tool_to_activate {

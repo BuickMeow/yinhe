@@ -108,7 +108,7 @@ impl App {
                 let Some(&sel) = doc.edit.track_selected.iter().min() else {
                     return false;
                 };
-                self.pending_automation_picker = Some(sel as usize);
+                self.dialogs.pending_automation_picker = Some(sel as usize);
                 true
             }
             sc::ACTION_DELETE_AUTOMATION => {

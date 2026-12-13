@@ -232,7 +232,7 @@ impl App {
         let doc = &self.workspace.documents[doc_idx];
         let current = bpm_at_tick(doc, tick);
         let position = position_label(doc, tick);
-        self.insert_bpm.open(tick, current, position);
+        self.dialogs.insert_bpm.open(tick, current, position);
         crate::chrome::dialog::raise_viewport(
             ctx,
             egui::ViewportId::from_hash_of("insert_bpm_dialog"),
@@ -244,7 +244,8 @@ impl App {
         let doc = &self.workspace.documents[doc_idx];
         let (numerator, denominator) = time_sig_at_tick(doc, tick);
         let position = position_label(doc, tick);
-        self.insert_timesig
+        self.dialogs
+            .insert_timesig
             .open(tick, numerator, denominator, position);
         crate::chrome::dialog::raise_viewport(
             ctx,
@@ -261,7 +262,7 @@ impl App {
         }
         let position = position_label(doc, tick);
         let targets = targets_label(doc, &tracks);
-        self.insert_pc.open(tick, position, targets, tracks);
+        self.dialogs.insert_pc.open(tick, position, targets, tracks);
         crate::chrome::dialog::raise_viewport(
             ctx,
             egui::ViewportId::from_hash_of("insert_pc_dialog"),
@@ -272,7 +273,7 @@ impl App {
     fn open_insert_keysig(&mut self, doc_idx: usize, tick: u32, ctx: &egui::Context) {
         let doc = &self.workspace.documents[doc_idx];
         let current = key_sig_at_tick(doc, tick);
-        self.scale_dialog.open_for_insert(tick, current);
+        self.dialogs.scale.open_for_insert(tick, current);
         crate::chrome::dialog::raise_viewport(
             ctx,
             egui::ViewportId::from_hash_of(crate::dialogs::scale::VIEWPORT_ID),
@@ -309,7 +310,8 @@ impl App {
         else {
             return;
         };
-        self.automation_picker
+        self.dialogs
+            .automation_picker
             .open_for_insert(tick, tracks, title, device_name, entries);
         crate::chrome::dialog::raise_viewport(
             ctx,

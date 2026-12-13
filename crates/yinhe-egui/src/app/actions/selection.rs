@@ -37,7 +37,9 @@ impl App {
             return;
         };
         let doc = &self.workspace.documents[idx];
-        self.filter_dialog.open(&doc.edit.selected, &doc.data.model);
+        self.dialogs
+            .filter
+            .open(&doc.edit.selected, &doc.data.model);
     }
 
     /// 应用筛选：写属性边界（选框矩形保持不动）。
@@ -46,7 +48,7 @@ impl App {
             return;
         };
         let doc = &mut self.workspace.documents[idx];
-        doc.edit.selected.filter = self.filter_dialog.build_filter();
+        doc.edit.selected.filter = self.dialogs.filter.build_filter();
         doc.edit.pianoroll_view.base.dirty = true;
         doc.edit.arrange_view.base.dirty = true;
     }
