@@ -84,6 +84,49 @@ fn document_save_and_reopen_roundtrip() {
     );
 }
 
+/// 从 AR 混合框选切到仅音符，检查撤销、重做和重新载入后的音乐内容。
+#[test]
+fn notes_only_delete_survives_history_and_reopen() {
+    let mut doc = make_test_document();
+    let track = doc.data.model.notes[60]
+        .iter()
+        .next()
+        .expect("主旋律")
+        .track;
+    let controls = |doc: &Document| {
+        let lane = &doc.data.model.tracks[track as usize].automation_lanes[0];
+        (
+            lane.target.clone(),
+            lane.events
+                .iter()
+                .map(|ev| (ev.tick, ev.value, ev.shape))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let expected = controls(&doc);
+    assert_eq!(expected.1.len(), 2);
+    doc.edit
+        .selected
+        .add_rect_track(0, 480, 0, yinhe_types::MAX_KEY, track, track);
+    doc.edit.selected.clear_automation_selection();
+    let before = doc.capture_snapshot();
+    let action = doc.delete_selected_with_automation().expect("删除选中音符");
+    doc.push_undo(action, "删除", before);
+    assert!(doc.undo());
+    assert_eq!(doc.data.model.notes[60].len(), 2);
+    assert!(doc.redo());
+    let dir = tempfile::tempdir().expect("临时工程目录");
+    let reopened = save_and_reopen(
+        &mut doc,
+        &dir.path().join("notes-only.yin").to_string_lossy(),
+    )
+    .expect("读回工程");
+    assert_eq!(controls(&reopened), expected);
+    let notes = &reopened.data.model.notes[60];
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes.iter().next().expect("未选中的音符").start_tick, 480);
+}
+
 /// 回归：info panel 改名后保存→重开，名称必须保持（保存读 model.tracks[].name，
 /// 改名必须写入权威源，不能只更新显示缓存）。
 #[test]
@@ -166,7 +209,7 @@ fn real_midi_save_and_reopen_roundtrip() {
             .iter()
             .map(|t| (t.name.clone(), t.port, t.channel))
             .collect();
-        let per_track_before: Vec<u64> = doc.data.model.track_note_count.clone();
+        let per_track_before = doc.data.model.track_note_count.clone();
         let dir = tempfile::tempdir().unwrap();
         let yin_path = dir.path().join(format!("{f}.yin"));
         let yin_str = yin_path.to_string_lossy().to_string();
