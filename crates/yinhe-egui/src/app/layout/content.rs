@@ -371,8 +371,8 @@ impl App {
         // macOS: 播放时阻止 App Nap（防止系统降低定时器精度导致播放卡顿），
         // 仅在播放状态翻转时调用平台 API。
         let playing = is_audio_playing || self.audio_state.pending_playback;
-        if playing != self.app_nap_active {
-            self.app_nap_active = playing;
+        if playing != self.platform.app_nap_active {
+            self.platform.app_nap_active = playing;
             crate::platform::set_app_nap_enabled(playing);
         }
         // macOS: 窗口被完全遮挡时暂停动画重绘省 CPU/电（音频在独立线程继续播）。

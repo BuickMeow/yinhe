@@ -75,21 +75,21 @@ impl eframe::App for App {
                 } if *button == PointerButton::Primary && modifiers.ctrl => {
                     *button = PointerButton::Secondary;
                     modifiers.ctrl = false;
-                    self.ctrl_click_active = true;
+                    self.platform.ctrl_click_active = true;
                 }
                 Event::PointerButton {
                     button,
                     pressed: false,
                     modifiers,
                     ..
-                } if *button == PointerButton::Primary && self.ctrl_click_active => {
+                } if *button == PointerButton::Primary && self.platform.ctrl_click_active => {
                     // 拖拽途中松开 Ctrl 也能正确结束右键拖拽
                     *button = PointerButton::Secondary;
                     modifiers.ctrl = false;
-                    self.ctrl_click_active = false;
+                    self.platform.ctrl_click_active = false;
                 }
                 Event::PointerGone => {
-                    self.ctrl_click_active = false;
+                    self.platform.ctrl_click_active = false;
                 }
                 _ => {}
             }
@@ -152,8 +152,8 @@ impl eframe::App for App {
 
         // ── macOS: update document-edited dot in traffic light ──
         let any_dirty = self.workspace.documents.iter().any(|d| d.is_dirty());
-        if any_dirty != self.last_dirty_state {
-            self.last_dirty_state = any_dirty;
+        if any_dirty != self.platform.last_dirty_state {
+            self.platform.last_dirty_state = any_dirty;
             crate::platform::set_document_edited(frame, any_dirty);
         }
         // macOS：禁用系统标题栏区域的背景拖动（否则拖文档标签会变成系统级拖窗口）
@@ -200,7 +200,7 @@ impl eframe::App for App {
             has_active_doc,
             loop_enabled,
         };
-        for action in self.menu_bar.poll(
+        for action in self.platform.menu_bar.poll(
             &self.audio_settings.keybindings,
             suspend_menu_accels,
             &self.audio_settings.recent_files,
@@ -444,7 +444,7 @@ impl eframe::App for App {
         }
 
         // ── macOS: Finder/桌面双击或"打开方式"传入的文件（Apple Events）──
-        for path in self.menu_bar.poll_open_files() {
+        for path in self.platform.menu_bar.poll_open_files() {
             tracing::info!("Opening file from Finder: {}", path);
             self.file_loader
                 .load_path(path, self.audio_settings.midi_import_encoding);

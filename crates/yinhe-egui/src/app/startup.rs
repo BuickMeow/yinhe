@@ -103,7 +103,7 @@ impl App {
 
         // 启动阶段只处理退出类菜单动作（macOS 原生菜单 Cmd+Q 在此拦截），
         // 其余动作丢弃：主界面尚未就绪，任何文件/编辑动作都无处落地。
-        for action in self.menu_bar.poll(
+        for action in self.platform.menu_bar.poll(
             &self.audio_settings.keybindings,
             false,
             &self.audio_settings.recent_files,
@@ -251,7 +251,7 @@ impl App {
             || self.audio_settings.ui_session.shortcut_recording;
         // 用户是否已做出选择（决定何时进入主界面）。
         let mut chosen = false;
-        for action in self.menu_bar.poll(
+        for action in self.platform.menu_bar.poll(
             &self.audio_settings.keybindings,
             suspend_menu_accels,
             &self.audio_settings.recent_files,

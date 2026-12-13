@@ -22,6 +22,7 @@ pub(crate) mod main_loop;
 pub(crate) mod midi7z;
 pub(crate) mod midi_import;
 pub(crate) mod midi_input;
+pub(crate) mod platform_state;
 pub(crate) mod plugin_automation;
 pub(crate) mod poll;
 pub(crate) mod render_host;
@@ -169,8 +170,6 @@ pub struct App {
     // ── Manual click tracking for title bar tabs ──
     /// Horizontal scroll offset for title bar tabs (pixels).
     pub(crate) tab_scroll_offset: f32,
-    /// macOS：播放中是否已阻止 App Nap（状态变化时才调用平台 API）。
-    pub(crate) app_nap_active: bool,
 
     // ── Cursor tick tracking for cross-view sync ──
     pub(crate) last_cursor_tick: Option<f64>,
@@ -238,14 +237,8 @@ pub struct App {
     // ── 编辑对话框状态（新建音轨/自动化选择/测速/筛选/音阶/插入事件）──
     pub(crate) dialogs: dialog_state::DialogState,
 
-    // ── macOS platform integrations ──
-    pub(crate) menu_bar: crate::platform::MenuBar,
-    /// Tracks the last `is_dirty` state to avoid redundant `setDocumentEdited` calls.
-    pub(crate) last_dirty_state: bool,
-    /// macOS: 正在进行的 Ctrl+左键（已被改写为右键）拖拽。
-    /// 拖拽途中松开 Ctrl 也能正确结束右键拖拽（release 继续改写为 Secondary）。
-    #[cfg(target_os = "macos")]
-    pub(crate) ctrl_click_active: bool,
+    // ── 平台状态（菜单栏/标题栏已编辑标记/Ctrl+左键/App Nap）──
+    pub(crate) platform: platform_state::PlatformHost,
 
     clipboard: clipboard_sync::EditorClipboard,
 
@@ -418,7 +411,7 @@ impl App {
             active_tool: crate::widgets::tools_panel::Tool::Select,
 
             tab_scroll_offset: 0.0,
-            app_nap_active: false,
+            platform: platform_state::PlatformHost::default(),
 
             last_cursor_tick: None,
             piano_last_cursor_tick: None,
@@ -450,11 +443,6 @@ impl App {
             show_about: false,
 
             event_browser_state: crate::right_panel::event_browser::EventBrowserState::default(),
-
-            menu_bar: crate::platform::MenuBar::new(),
-            last_dirty_state: false,
-            #[cfg(target_os = "macos")]
-            ctrl_click_active: false,
 
             clipboard: clipboard_sync::EditorClipboard::new(),
             midi_import: midi_import::MidiImportState::default(),
