@@ -124,3 +124,26 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 | 2026-12-13 / Apple M5 32 GB / `352_BPM81.mid`（648 音符） | `YIN_PERF=1 YIN_PERF_AUTOPLAY=1`，音频就绪后自动开播 20 s | 记录播放中的欠载基线 | 61 fps、`cpu/frame` 0.08–0.09 ms、`ui_total` 1.4–1.8 ms、`gap_global` 39.7 ms、**underruns=0** | 未听感复验；默认输出设备 |
 | 2026-12-13 / Apple M5 32 GB / `start.mid`（164,203,965 音符） | 同上，自动开播 70 s | 同上，真实大型工程播放 | 61 fps、`cpu/frame` 0.08–0.09 ms、`ui_total` 3.3 ms、`gap_global` 31.2 ms、**underruns=0** | 未听感复验；未测循环/连续跳转下的欠载 |
 | 待填 | W2，鼠标 | 待测 | 未测 | 同刻重音、撤销、重开 |
+
+### 2026-12-13 设备回调实测
+
+`play_smoke` 通过 CPAL 的默认设备播放。测试工程为所有活跃 MIDI 通道加载同一份 Studio Grand，主输出线性增益为 0.001。检查音频就绪、非零主电平、播放位置推进和实际回绕。仅给通道 0 加载音色会严重低估开销，本次 tau 试跑的峰值声部由 27 增至 4479。
+
+```sh
+export YINHE_TEST_SFZ="$HOME/Music/Soundfonts/Starry Studio Grand v2.7~/Presets/A_Standard/Studio Grand - Standard (No Hammer).sfz"
+export YINHE_TEST_MIDI="$HOME/Music/MIDIs/tau2.5.9.mid"
+export YINHE_TEST_START_SECS=321.782
+cargo build --release -p yinhe-audio --example play_smoke
+timeout 110 target/release/examples/play_smoke
+YINHE_BENCH_MAX_VOICES=1024 timeout 110 target/release/examples/play_smoke
+```
+
+每行一次，Apple M5、48 kHz、默认设备缓冲。分别连续播放约 2 秒、间隔 500 ms 发送 4 次 Seek、回起点并循环约 4 秒。最后一列包含进入循环时的 Seek。欠载按回调补零的交错立体声样本数除以 96 换算为毫秒，不代表连续一次停顿。两个复音配置均为修改后的版本。
+
+| 工程与复音 | 首块就绪 | 播放欠载 | 跳转欠载 | 循环阶段欠载 |
+|---|---:|---:|---:|---:|
+| tau 628 万，默认 | 23.59 ms | 512 ms | 352 ms | 1013.33 ms |
+| tau 628 万，1024 | 26.00 ms | 0 ms | 192 ms | 53.33 ms |
+| start.mid 1.64 亿，30 秒，默认 | 6.42 ms | 0 ms | 42.67 ms | 0 ms |
+
+以上为跳转预缓冲修复前的基线。start.mid 在 30 秒处只有 41 个峰值声部，4 次跳转均各少 1024 个交错样本。tau 的同类试验则在连续播放时也可能欠载。工程总音符数无法替代局部声部密度。首块就绪是渲染线程的日志时间，未测输入到屏幕首帧，也未测物理输出延迟。
