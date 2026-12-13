@@ -234,30 +234,35 @@ impl App {
                     self.delete_selected_audio_clips();
                 }
                 T::Notes => self.delete_selected_notes(),
+                T::None => {}
             },
             A::Duplicate => match target {
                 T::ArSelection => self.duplicate_ar_selection(),
                 T::AutomationAnchors => self.duplicate_automation_anchors(),
                 T::AudioClips => {}
                 T::Notes => self.duplicate_selected_notes(),
+                T::None => {}
             },
             A::LengthDouble => match target {
                 T::ArSelection => self.stretch_ar_selection(2, 1),
                 T::AutomationAnchors => self.stretch_automation_anchors(2, 1),
                 T::AudioClips => {}
-                T::Notes => self.double_selected_length(),
+                T::Notes => self.scale_selected_length(2, 1),
+                T::None => {}
             },
             A::LengthHalf => match target {
                 T::ArSelection => self.stretch_ar_selection(1, 2),
                 T::AutomationAnchors => self.stretch_automation_anchors(1, 2),
                 T::AudioClips => {}
-                T::Notes => self.half_selected_length(),
+                T::Notes => self.scale_selected_length(1, 2),
+                T::None => {}
             },
             A::FlipHorizontal => match target {
                 T::ArSelection => self.flip_ar_selection_horizontal(),
                 T::AutomationAnchors => self.flip_automation_anchors_horizontal(),
                 T::AudioClips => {}
                 T::Notes => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal),
+                T::None => {}
             },
             A::TransposeUp => self.transpose_selected_notes(12),
             A::TransposeDown => self.transpose_selected_notes(-12),
