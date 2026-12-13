@@ -66,7 +66,7 @@ impl App {
 
         // MIX 无工程：只铺背景（原行为）。
         // 主区域绝不能是全透明（clear_color 为全透明，透明模式下会露出桌面）。
-        if is_mix && self.docs.workspace.active_doc.is_none() {
+        if is_mix && self.docs.workspace_mut().active_doc.is_none() {
             return;
         }
         // EDIT 之外一定有一个主视图（轨道 AR / 通道 AR / 全屏 PR）。
@@ -74,13 +74,14 @@ impl App {
         if !has_view {
             return;
         }
-        let Some(idx) = self.docs.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
             // 有视图控件（AR/PR 模式）但未打开工程：显示欢迎内容而非透明。
             self.show_welcome_content(ui, layout);
             return;
         };
         // 滚动条密度预览：预算内增量重扫脏 key（跟随 track_visible 显隐）。
-        self.docs.workspace.documents[idx].sync_density(yinhe_editor_core::density::SYNC_BUDGET);
+        self.docs.workspace_mut().documents[idx]
+            .sync_density(yinhe_editor_core::density::SYNC_BUDGET);
         // 三视图选框互斥：先于任何渲染执行，保证同一时刻只有一个视图拥有选框。
         self.enforce_sel_rect_exclusivity(idx);
         // 聚焦视图（指针悬停决定；Ctrl+A 等快捷键按它路由）。
@@ -96,7 +97,7 @@ impl App {
         let mut follow_mode = self.follow_mode;
 
         // 讲解行选框统计（存在选框时 Some；PR/AR/AM 互斥，单一来源）
-        let sel_hint = Self::compute_sel_hint(&self.docs.workspace.documents[idx]);
+        let sel_hint = Self::compute_sel_hint(&self.docs.workspace_mut().documents[idx]);
 
         // Arrangement view（工程走带；浮动窗口打开时主窗口让位）
         if self.view_mode.show_transport() {
@@ -285,9 +286,9 @@ impl App {
             let profile = self.profile();
             let doc = self
                 .docs
-                .workspace
+                .workspace_mut()
                 .active_doc
-                .and_then(|idx| self.docs.workspace.documents.get_mut(idx));
+                .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
             let (
                 changed,
                 jump_request,
@@ -327,7 +328,7 @@ impl App {
                 // 音频目标（LC / AP / ---）改变：ChannelLayout 可能新增/删除
                 // LC 通道，必须强制重建引擎；随后全量推混音参数。
                 self.teardown_audio();
-                if let Some(idx) = self.docs.workspace.active_doc {
+                if let Some(idx) = self.docs.workspace_mut().active_doc {
                     self.sync_track_lc_racks(idx);
                     self.push_mixer_state_to_engine(idx);
                 }
@@ -338,7 +339,7 @@ impl App {
                 self.notify_audio_model_changed();
                 // 通道归属/主输出变化在通道集合不变时只走 notify，
                 // 这里补一次混音全量推送，保证引擎输出路由同步。
-                if let Some(idx) = self.docs.workspace.active_doc {
+                if let Some(idx) = self.docs.workspace_mut().active_doc {
                     self.sync_track_lc_racks(idx);
                     self.push_mixer_state_to_engine(idx);
                 }
@@ -346,9 +347,9 @@ impl App {
             if mixer_changed {
                 // 通道属性面板：推子/声像/M/S/主输出等只改混音参数，
                 // 不需要重建音频模型（与混音台 apply_strip 同一 undo 合并路径）。
-                if let Some(idx) = self.docs.workspace.active_doc {
+                if let Some(idx) = self.docs.workspace_mut().active_doc {
                     self.note_mixer_edit(t!("undo.mix_param").as_ref());
-                    self.docs.workspace.documents[idx].mark_mixer_dirty();
+                    self.docs.workspace_mut().documents[idx].mark_mixer_dirty();
                     if !changed {
                         self.push_mixer_state_to_engine(idx);
                     }
@@ -391,7 +392,7 @@ impl App {
     /// 帧末：把当前布局值同步进设置（内存），拖拽结束/切换帧写盘一次。
     /// 拖拽过程中值每帧变化但不置标志，避免拖拽时每帧刷盘。
     pub(in crate::app) fn sync_layout_settings(&mut self) {
-        let l = &mut self.settings.audio.layout;
+        let l = &mut self.settings.audio_mut().layout;
         l.right_panel_width = self.layout.right_panel_width;
         l.arr_split = self.layout.arr_split;
         l.transport_panel_width = self.layout.transport_panel_width;
@@ -430,14 +431,14 @@ impl App {
         };
         l.right_panel_layout = self.layout.right_panel_layout.clone();
         if self.layout_needs_save {
-            self.settings.audio.save();
+            self.settings.audio_mut().save();
             self.layout_needs_save = false;
         }
     }
 
     /// 把设置里的布局应用到 App 字段（切工作区恢复该工作区的布局）。
     pub(in crate::app) fn apply_layout_settings(&mut self) {
-        let l = self.settings.audio.layout.clone();
+        let l = self.settings.audio_mut().layout.clone();
         self.layout.right_panel_width = l.right_panel_width;
         self.layout.arr_split = l.arr_split;
         self.layout.transport_panel_width = l.transport_panel_width;
