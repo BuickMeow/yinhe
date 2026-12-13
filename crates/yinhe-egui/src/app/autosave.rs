@@ -4,9 +4,11 @@
 //! - 只备份脏文档，不改变脏标记与 `file_path`（与"用户保存"语义分离）
 //! - `manifest.json` 记录「文档 ↔ autosave 文件 ↔ 原路径」映射，用于崩溃残留
 //!   检测、启动恢复、以及 GPU 设备丢失后的自动重启恢复
-//! - 正常保存/关闭文档时删除对应备份；正常退出时清空整个目录
+//! - 正常保存/关闭文档时删除对应备份；正常退出时仅清理本进程的备份
 //! - 写盘发生在后台线程（只持有 `SaveSnapshot`），主线程做同步准备与结果回收
 //! - 恢复是顺序的（`FileLoader` 一次只加载一个），加载完成后绑定原路径并删除备份
+
+mod session;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -71,7 +73,7 @@ pub(crate) struct Manifest {
 
 /// autosave 目录（不存在时按需创建）。
 pub(crate) fn autosave_dir() -> PathBuf {
-    yinhe_editor_core::paths::app_config_dir().join("autosave")
+    session::current().dir.clone()
 }
 
 fn manifest_path() -> PathBuf {
@@ -185,6 +187,9 @@ impl AutoSaveState {
 impl App {
     /// 每帧调用：回收后台结果、按间隔触发自动保存、推进恢复流程。
     pub(crate) fn poll_autosave(&mut self) {
+        if self.jobs.autosave.lost_started {
+            return;
+        }
         self.poll_autosave_batch_result();
         self.poll_autosave_trigger();
         self.poll_recovery_start();
@@ -528,7 +533,7 @@ impl App {
                     match std::env::current_exe() {
                         Ok(exe) => {
                             let spawn = std::process::Command::new(exe)
-                                .env(RECOVER_ENV, "1")
+                                .env(RECOVER_ENV, session::current().slot.to_string())
                                 .spawn();
                             match spawn {
                                 Ok(_) => {
