@@ -41,6 +41,14 @@ pub struct FrameSample {
     pub visible_ticks: f64,
 }
 
+/// 播放累计欠载样本数（由 UI 每帧从 AudioHandle 采样写入）。
+static AUDIO_UNDERRUNS: AtomicU64 = AtomicU64::new(0);
+
+/// 记录当前累计欠载样本数（UI 每帧调用；仅在 YIN_PERF=1 时输出）。
+pub fn set_audio_underruns(total: u64) {
+    AUDIO_UNDERRUNS.store(total, Ordering::Relaxed);
+}
+
 pub fn enabled() -> bool {
     static E: OnceLock<bool> = OnceLock::new();
     *E.get_or_init(|| {
@@ -319,13 +327,18 @@ fn flush(a: &mut Aggregator) {
     let force = a.quiet_flushes_in_row >= FORCE_EMIT_EVERY_N_FLUSHES;
 
     if !quiet || force {
+        let underruns = AUDIO_UNDERRUNS.load(Ordering::Relaxed);
         let line = format!(
             "[yin_perf] frames={n} real_fps={real_fps:.1} cpu_fps={cpu_fps:.0} \
              cpu/frame={total:.2}ms ui_total={ui_total_ms:.2}ms arrange={arrange_total_ms:.2}ms piano={piano_total_ms:.2}ms wall={wall_secs:.2}s gap_max={max_gap_ms:.1}ms gap_global={global_max_gap_ms:.1}ms commit_avg={commit_avg_ms:.2}ms commit_max={commit_max_ms:.2}ms commit_n={commit_count} | input={input:.2} \
              prep_static={ps:.2} \
              | paint={pt:.2} misc={mi:.2} \
              | inst_max={max_inst} notes={total_notes} ppt={ppt:.4} \
-             vis_ticks={max_visible_ticks:.0} follow={follow}"
+             vis_ticks={max_visible_ticks:.0} follow={follow} underruns={underruns}"
+        );
+        let line = line.replace(
+            "underruns={}",
+            &format!("underruns={}", AUDIO_UNDERRUNS.load(Ordering::Relaxed)),
         );
         eprintln!("{line}");
         tracing::info!(target: "yin_perf", "{line}");

@@ -78,6 +78,8 @@ pub struct AudioHandle {
     /// 预览 Stop 快速路径标志：渲染线程每轮消费。命令通道满（渲染忙时
     /// `PreviewStop` 命令可能被丢弃）也保证松手即停。
     pub(crate) preview_stop_flag: Arc<AtomicBool>,
+    /// 欠载累计样本数（立体声交错）：播放中 cpal 回调补零的总量。
+    pub(crate) underrun_samples: Arc<AtomicU64>,
     /// 已完成加载的音色库 port 数（worker 每完成一 port +1）。
     pub(crate) sf_loaded: Arc<AtomicUsize>,
     /// 音色库切换进度（当前代次）：loading / done / total。
@@ -102,6 +104,12 @@ pub struct AudioHandle {
 }
 
 impl AudioHandle {
+    /// 播放以来的累计欠载样本数（立体声交错）。>0 且持续增长 = 渲染跟不上。
+    pub fn underrun_samples(&self) -> u64 {
+        self.underrun_samples
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// 发命令给 renderer 线程。
     ///
     /// 可靠命令（传输控制 + 结构性变更，见 [`AudioCommand::is_reliable`]）走独立

@@ -80,6 +80,8 @@ pub(crate) struct RendererStarted {
     reset_generation: Arc<AtomicU64>,
     /// 活跃 voice 数（含 release 尾音）。
     voice_count: Arc<AtomicU64>,
+    /// 欠载累计样本数（cpal 回调补零）。
+    underrun_samples: Arc<AtomicU64>,
     /// 已完成加载的音色库 port 数。
     sf_loaded: Arc<AtomicUsize>,
     /// 音色库切换进度（latest-wins 代次的 loading/done/total）。
@@ -127,6 +129,7 @@ pub(crate) fn init_renderer(
     let sf_loading = Arc::clone(&renderer_state.sf.loading);
     let sf_total = Arc::clone(&renderer_state.sf.total);
     let sf_done = Arc::clone(&renderer_state.sf.done);
+    let underrun_samples = Arc::clone(&renderer_state.underrun_samples);
     let sf_progress = Arc::clone(&renderer_state.sf.progress);
     let audio_ready = Arc::clone(&renderer_state.sf.audio_ready);
     let voice_count = Arc::clone(&renderer_state.playback.voice_count);
@@ -173,6 +176,7 @@ pub(crate) fn init_renderer(
 
     Ok(RendererStarted {
         handle,
+        underrun_samples,
         producer_sample_position,
         loop_wrap_offset,
         reset_generation,
@@ -372,6 +376,7 @@ pub fn spawn_cpal_audio(
     let pending_am_ms: Arc<Mutex<Option<Arc<AmMsMap>>>> = Arc::new(Mutex::new(None));
     let RendererStarted {
         handle: renderer_handle,
+        underrun_samples,
         producer_sample_position,
         loop_wrap_offset,
         reset_generation,
@@ -443,6 +448,7 @@ pub fn spawn_cpal_audio(
             duration_samples,
             stream_error,
             preview_stop_flag,
+            underrun_samples: Arc::clone(&underrun_samples),
             sf_loaded,
             sf_loading,
             sf_total,

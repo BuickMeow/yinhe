@@ -117,11 +117,24 @@ impl eframe::App for App {
             return;
         }
 
-        let _ui_total_start = if yinhe_memtrace::perf_probe::enabled() {
+        let perf_on = yinhe_memtrace::perf_probe::enabled();
+        let _ui_total_start = if perf_on {
             Some(std::time::Instant::now())
         } else {
             None
         };
+        if perf_on && let Some(audio) = self.audio.state.handle.as_ref() {
+            // 欠载累计（cpal 回调补零样本数），随 perf 汇总行输出。
+            yinhe_memtrace::perf_probe::set_audio_underruns(audio.handle.underrun_samples());
+            // 测试用自动开播：YIN_PERF_AUTOPLAY=1 时，音频就绪后播放一次。
+            static AUTOPLAY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            if std::env::var("YIN_PERF_AUTOPLAY").as_deref() == Ok("1")
+                && audio.handle.audio_ready()
+                && AUTOPLAY.set(()).is_ok()
+            {
+                self.handle_playback(true, false, false);
+            }
+        }
 
         // ── 前台工作时间：窗口失焦即暂停 ──
         self.tick_work_time(ui.ctx());
