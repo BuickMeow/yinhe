@@ -975,3 +975,25 @@ fn dense_same_frame_keeps_only_live_candidates_in_key_index() {
     assert!(indices.contains(&0));
     assert_eq!(synth.voices.len(), 4096, "淡出仍交给渲染器");
 }
+
+#[test]
+fn release_and_one_shot_layers_do_not_consume_next_note_off() {
+    let mut synth = two_hat_layers(0);
+    for velocity in [20, 40, 80] {
+        synth.dispatch_event(&priority_note(42, velocity, 0), 0, 0);
+    }
+    synth.voices[0].is_release_trigger = true;
+    synth.voices[1].one_shot = true;
+    synth.dispatch_event(
+        &SynthEvent::NoteOff {
+            sample: 8,
+            channel: 0,
+            key: 42,
+        },
+        8,
+        0,
+    );
+    assert!(!synth.voices[0].released);
+    assert!(!synth.voices[1].released);
+    assert!(synth.voices[2].released);
+}

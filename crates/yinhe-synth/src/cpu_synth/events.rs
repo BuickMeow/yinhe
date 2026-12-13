@@ -360,12 +360,18 @@ impl CpuSynth {
         let damper = self.channels[ch_idx].damper;
         let slot = Self::key_slot(channel, key);
         // 索引表按创建顺序：正向找第一个未释放 = 最老未释放（O(layer)）
-        let idxs = std::mem::take(&mut self.key_indices[slot]);
-        let group = idxs.iter().find_map(|&i| {
+        let idxs = &self.key_indices[slot];
+        let target = idxs.iter().find_map(|&i| {
             let v = &self.voices[i as usize];
-            (!v.finished() && !v.released && !v.held_by_damper).then_some(v.group)
+            (!v.finished()
+                && !v.released
+                && !v.held_by_damper
+                && !v.is_release_trigger
+                && !v.one_shot)
+                .then_some((v.group, v.track, v.velocity))
         });
-        if let Some(group) = group {
+        if let Some((group, track, velocity)) = target {
+            let mut last_reference = false;
             for &i in idxs.iter() {
                 let i = i as usize;
                 let v = &mut self.voices[i];
@@ -378,45 +384,25 @@ impl CpuSynth {
                 // 合批 voice：每个 NoteOff 只消耗一个引用，归 1 才真正释放
                 if v.dup > 1 {
                     v.dup -= 1;
-                } else if damper {
-                    v.held_by_damper = true;
                 } else {
-                    v.signal_release(ENV_RELEASE);
+                    last_reference = true;
+                    if damper {
+                        v.held_by_damper = true;
+                    } else {
+                        v.signal_release(ENV_RELEASE);
+                    }
+                    v.release_spawned = true;
                 }
             }
-            // SFZ `trigger=release`：音符结束才发声（钢琴踏板/键释放噪声）。
-            self.spawn_release_layers(
-                channel,
-                self.track_of(group),
-                key,
-                self.velocity_of(group),
-                frame,
-                block_start_abs,
-            );
+            // 索引留在原位，释放采样追加的索引不能被旧表覆盖。
+            if last_reference {
+                self.spawn_release_layers(channel, track, key, velocity, frame, block_start_abs);
+            }
         }
-        self.key_indices[slot] = idxs;
         PROF_NOTE_OFF_NS.fetch_add(
             t_prof.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-    }
-
-    /// 该组首次 NoteOn 的力度（释放层沿用；找不到返回 0 = 用默认）。
-    fn velocity_of(&self, group: u32) -> u8 {
-        self.voices
-            .iter()
-            .find(|v| v.group == group)
-            .map(|v| v.velocity)
-            .unwrap_or(0)
-    }
-
-    /// 该组首个 voice 的来源音轨（释放层沿用；找不到返回 0）。
-    fn track_of(&self, group: u32) -> u16 {
-        self.voices
-            .iter()
-            .find(|v| v.group == group)
-            .map(|v| v.track)
-            .unwrap_or(0)
     }
 
     /// 创建 `trigger=release` 层（该 (channel, key) 的全部释放 region 各一个 voice）。
