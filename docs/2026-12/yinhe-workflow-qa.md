@@ -147,3 +147,5 @@ YINHE_BENCH_MAX_VOICES=1024 timeout 110 target/release/examples/play_smoke
 | start.mid 1.64 亿，30 秒，默认 | 6.42 ms | 0 ms | 42.67 ms | 0 ms |
 
 以上为跳转预缓冲修复前的基线。start.mid 在 30 秒处只有 41 个峰值声部，4 次跳转均各少 1024 个交错样本。tau 的同类试验则在连续播放时也可能欠载。工程总音符数无法替代局部声部密度。首块就绪是渲染线程的日志时间，未测输入到屏幕首帧，也未测物理输出延迟。
+
+修复 `1f60668b` 后以 `YINHE_TEST_MIDI="$HOME/Music/MIDIs/start.mid"`、`YINHE_TEST_START_SECS=30` 复测默认配置。首块就绪 2.12 ms，前 200 块均有输出，峰值 41 声部，连续播放、4 次跳转和循环均补零 0 个样本，回绕偏移 192044 帧。修复只改变预缓冲判断，不增加物理容量。此结果仅适用于该测点，不能据此推断 tau 密集段的持续渲染能力。
