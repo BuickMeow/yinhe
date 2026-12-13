@@ -1,0 +1,58 @@
+name: 桌面编辑回归
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.*'
+      - '.cargo/**'
+      - '.github/workflows/editor-check.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'crates/**'
+      - 'Cargo.*'
+      - '.cargo/**'
+      - '.github/workflows/editor-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: editor-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: 安装桌面构建依赖
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config
+      - name: 检查编辑模块格式
+        run: cargo fmt -p yinhe-core -p yinhe-editor-core -p yinhe-egui --check
+      - name: 静态检查
+        run: cargo clippy --locked -p yinhe-core -p yinhe-editor-core -p yinhe-egui
+      - name: 单独编译测试，避免把编译时间算入用例时限
+        run: |
+          cargo test --locked -p yinhe-core -p yinhe-editor-core --lib --no-run
+          cargo test --locked -p yinhe-egui --bin yinhe-egui --no-run
+          cargo test --locked -p yinhe-tests --test yin_save_load_repro --no-run
+      - name: 验证编辑、撤销、剪贴板、力度与工程回读
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_tests() {
+            timeout 120s cargo test --locked "$@" | tee "$RUNNER_TEMP/editor-tests.log"
+            grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/editor-tests.log"
+          }
+          run_tests -p yinhe-core --lib
+          run_tests -p yinhe-editor-core --lib
+          run_tests -p yinhe-egui --bin yinhe-egui -- app::actions:: app::clipboard_sync:: piano_view::automation_panel::velocity::
+          run_tests -p yinhe-tests --test yin_save_load_repro -- --skip real_midi_save_and_reopen_roundtrip
