@@ -107,16 +107,18 @@ impl FileLoader {
             .pick_file()
         {
             let path_str = path.to_string_lossy().to_string();
-            self.core.load_path(path_str, encoding);
+            self.load_path(path_str, encoding);
         }
     }
 
     /// 加载指定路径的文件（文件对话框 / Finder 打开方式共用）。
     pub fn load_path(&mut self, path_str: String, encoding: MidiImportEncoding) {
+        yinhe_memtrace::perf_probe::begin_episode("load");
         self.core.load_path(path_str, encoding);
     }
 
     pub fn start_archive(&mut self, path_str: String, password: Option<String>) {
+        yinhe_memtrace::perf_probe::begin_episode("load");
         self.core.start_archive(path_str, password);
     }
 
@@ -125,6 +127,7 @@ impl FileLoader {
         archive: yinhe_archive::Archive,
         entry: yinhe_archive::ArchiveEntry,
     ) {
+        yinhe_memtrace::perf_probe::begin_episode("load");
         self.core.start_load_from_archive(archive, entry);
     }
 

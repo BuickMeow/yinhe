@@ -4717,6 +4717,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 dependencies = [
  "profiling-procmacros",
+ "tracing",
 ]
 
 [[package]]
@@ -7884,6 +7885,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "pinyin",
  "pollster 1.0.1",
+ "profiling",
  "raw-window-handle",
  "rfd",
  "rust-i18n",

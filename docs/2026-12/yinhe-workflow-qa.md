@@ -110,9 +110,18 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 - 小样本检查准确性。再用相同生成规则分别造稀疏长曲、局部音墙、同刻爆发、重叠长音、多轨密集 CC。固定随机种子，在开头、中间、末尾和随机位置重放选择、跳转、拖动、撤销。用小规模朴素遍历作为参照，核对受影响成员。
 - 真实大曲与一亿音符目标独立记录。固定 release、硬件、分辨率、音频缓冲、音源、工程摘要和操作序列。分别测首次与重复操作，记录输入到首帧、提交耗时、主线程最长阻塞、峰值内存、音频欠载和误改数。样本足够再报 p50/p95，少量样本列原值。压力场景要含保存中首次编辑与连续 undo。单项超时就停止并登记，换小样本定位；没有实测不得写“一亿已通过”。
 - 每个候选版保留一行记录。比较同样例同设备的前后数据，先定位恶化原因再定预算。60 Hz 的每帧约 16.7 ms，只是显示参考，不能代替输入至可见反馈的实测。移动另记发热、后台恢复和系统回收。
-- 压测入口：`YIN_PERF_AUTOPLAY=1` 自动开播、`YIN_PERF_JUMP=1` 播放中每 2 s 发 Seek。
+- 压测入口：`YIN_PERF_AUTOPLAY=1` 自动开播、`YIN_PERF_JUMP=1` 播放中每 2 s 发 Seek、`YIN_PERF_EDIT=1` 每 500 ms 走正常 undo 路径注入一个音符（合成编辑，测提交与呈现）、`YIN_PERF_LATENCY=1` 逐次打印延迟样本。
 - 探针能力：`underruns=N` 来自 `AudioHandle::underrun_samples()`（cpal 回调补零样本累计），
   `YIN_PERF_AUTOPLAY=1` 仅在测试时自动开播；输入阶段 `input` 只是 egui 单帧输入耗时。
+- 延迟字段口径（`YIN_PERF=1` 输出）：
+  - `i2c_*`：输入 → 提交。输入基准是 egui 采集事件的帧入口（不是 OS 事件时间），
+    打开工程的事件基准是 `load_path` 调用时刻；提交点是 `push_undo` 或文档入 workspace。
+  - `c2p_*`：提交 → 下一次 present 返回。包含提交所在帧剩余的 UI、tessellation、paint 与
+    `queue.present()`；不包括显示器扫描输出。
+  - `i2p_*`：上面两段之和。`ui2p_*`：`App::ui` 结束 → present 返回，即绘制+呈现调用耗时。
+  - present 时刻来自 `egui-wgpu` 的 `profiling::scope!("present")`，宿主用 tracing 层在 span
+    关闭时记录。这是 present 调用返回，不是 scan-out；没有测物理输出/屏幕点亮。
+- 输入样本不足时先看 `*_n`：`i2c_n=0` 表示这段时间没有提交，不代表延迟为 0。
 - 复盘只看能改变决策的数字。独立完成次数/尝试次数、误改与数据丢失、复发缺陷、发布后才发现的关键缺陷、各平台未测项。没有用户总量就报告独立反馈数，不把工单数当故障率。
 
 | 版本 / 平台 / 工程 | 用例与输入 | 预期与实测差异 | 结果 / 证据 | 未覆盖 / 下一步 |
@@ -125,6 +134,8 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 | 2026-12-13 / Apple M5 32 GB / `352_BPM81.mid`（648 音符） | `YIN_PERF=1 YIN_PERF_AUTOPLAY=1`，音频就绪后自动开播 20 s | 记录播放中的欠载基线 | 61 fps、`cpu/frame` 0.08–0.09 ms、`ui_total` 1.4–1.8 ms、`gap_global` 39.7 ms、**underruns=0** | 未听感复验；默认输出设备 |
 | 2026-12-13 / Apple M5 32 GB / `start.mid`（164,203,965 音符） | 同上，自动开播 70 s | 同上，真实大型工程播放 | 61 fps、`cpu/frame` 0.08–0.09 ms、`ui_total` 3.3 ms、`gap_global` 31.2 ms、**underruns=0** | 未听感复验；未测循环/连续跳转下的欠载 |
 | 2026-12-13 / Apple M5 32 GB / `start.mid`（164,203,965 音符） | `YIN_PERF=1 YIN_PERF_AUTOPLAY=1 YIN_PERF_JUMP=1`，播放中每 2 s 跳转，共 60 s | 验证跳转下的欠载 | 60 fps、`cpu/frame` 0.19–0.20 ms、`ui_total` 6.4–7.4 ms、`gap_max` 23–54 ms、**underruns=1024 样本**（单次欠载日志） | 循环回绕、连续快速跳转未单独测；听感未复验 |
+| 2026-12-13 / Apple M5 32 GB / `352_BPM81.mid`（648 音符） | `YIN_PERF=1`，从 Finder 打开参数加载；两次运行 | 记录真实加载的输入→提交→present | 第 1 次 `i2c=166.94 ms`、`c2p=332.37 ms`、`i2p=499.31 ms`；第 2 次 `i2c=125.43`、`c2p=443.96`、`i2p=569.39 ms`（均 `i2c_n=1`） | `commit_to_present` 含有提交帧之后的音频/文档绑定工作；未拆出具体阶段；present 非 scan-out |
+| 2026-12-13 / Apple M5 32 GB / `352_BPM81.mid`（648 音符） | `YIN_PERF=1 YIN_PERF_EDIT=1`，每 500 ms 合成一次 `add_note_with_undo`，20 s | 记录编辑的提交与呈现 | 每 1.5 s 窗口 `i2c_avg≈0.03 ms`（同一帧内提交）、`c2p_avg=6.2–14.4 ms`、`i2p_avg=6.3–14.4 ms`、`ui2p_avg=0.6–0.9 ms`、`commit_n=4` | 合成输入在 UI 帧内发起，不含 OS 事件队列与等待重绘；未做真实鼠标/键盘输入实测 |
 | 待填 | W2，鼠标 | 待测 | 未测 | 同刻重音、撤销、重开 |
 
 ### 2026-12-13 设备回调实测

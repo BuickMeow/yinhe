@@ -123,6 +123,10 @@ impl eframe::App for App {
         } else {
             None
         };
+        if perf_on {
+            let has_input = ui.ctx().input(|i| !i.raw.events.is_empty());
+            yinhe_memtrace::perf_probe::begin_frame(has_input);
+        }
         if perf_on && let Some(audio) = self.audio.state.handle.as_ref() {
             // 欠载累计（cpal 回调补零样本数），随 perf 汇总行输出。
             yinhe_memtrace::perf_probe::set_audio_underruns(audio.handle.underrun_samples());
@@ -156,6 +160,42 @@ impl eframe::App for App {
 
         // ── 前台工作时间：窗口失焦即暂停 ──
         self.tick_work_time(ui.ctx());
+
+        // 编辑延迟压测：YIN_PERF_EDIT=1 时每 500 ms 注入一次真实编辑
+        // （走 add_note_with_undo 的完整提交路径），用于测「输入→提交→呈现」。
+        // 这是应用内合成输入，不含 OS 事件队列之前的延迟，见探针字段说明。
+        if perf_on && std::env::var("YIN_PERF_EDIT").as_deref() == Ok("1") {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_EDIT: std::sync::Mutex<Option<std::time::Instant>> =
+                std::sync::Mutex::new(None);
+            static EDIT_SEQ: AtomicU64 = AtomicU64::new(0);
+            let due = NEXT_EDIT.lock().ok().is_some_and(|mut next| {
+                if next.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500)) {
+                    *next = Some(std::time::Instant::now());
+                    true
+                } else {
+                    false
+                }
+            });
+            if due
+                && !self.jobs.file_loader.is_loading()
+                && self.docs.workspace_mut().active_doc.is_some()
+            {
+                let seq = EDIT_SEQ.fetch_add(1, Ordering::Relaxed);
+                let start_tick = 100_000 + (seq as u32 % 64) * 1_000;
+                yinhe_memtrace::perf_probe::begin_episode("edit");
+                self.add_note_with_undo(
+                    1,
+                    yinhe_core::NoteEvent {
+                        id: 0,
+                        start_tick,
+                        end_tick: start_tick + 120,
+                        key: 120,
+                        velocity: 100,
+                    },
+                );
+            }
+        }
 
         // ── MIDI 输入（直通试听/录音），每帧消费 ──
         self.poll_midi_input();
@@ -974,6 +1014,7 @@ impl eframe::App for App {
 
         if let Some(t0) = _ui_total_start {
             yinhe_memtrace::perf_probe::record_ui_total(t0.elapsed());
+            yinhe_memtrace::perf_probe::record_ui_end();
         }
     }
 }

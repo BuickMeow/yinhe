@@ -60,6 +60,36 @@ pub fn enabled() -> bool {
     })
 }
 
+/// 输入 → 提交 → 呈现 的单次延迟读数（窗口内聚合）。
+#[derive(Default, Clone, Copy, Debug)]
+struct LatencyStats {
+    /// 输入帧采集 → 编辑/工程提交完成。
+    input_to_commit_sum: Duration,
+    input_to_commit_max: Duration,
+    input_to_commit_n: u32,
+    /// 提交完成 → 下一次 present 返回。
+    commit_to_present_sum: Duration,
+    commit_to_present_max: Duration,
+    commit_to_present_n: u32,
+    /// 输入帧采集 → 下一次 present 返回（= 上面两段之和）。
+    input_to_present_sum: Duration,
+    input_to_present_max: Duration,
+    input_to_present_n: u32,
+    /// `App::ui` 结束 → present 返回（egui 绘制 + wgpu 提交与呈现调用）。
+    ui_end_to_present_sum: Duration,
+    ui_end_to_present_max: Duration,
+    ui_end_to_present_n: u32,
+}
+
+/// 正在等待提交或呈现的延迟事件。
+struct LatencyEpisode {
+    label: &'static str,
+    input_at: Instant,
+    commit_at: Option<Instant>,
+    /// 提交后已过帧数；0 = 提交所在帧。仅用于诊断输出。
+    frames_after_commit: u32,
+}
+
 struct Aggregator {
     samples: Vec<FrameSample>,
     last_flush_at: Option<Instant>,
@@ -94,10 +124,21 @@ struct Aggregator {
     piano_total_count: u32,
     last_emitted_total_ms: f64,
     quiet_flushes_in_row: u32,
+    /// 当前帧开始时刻（`App::ui` 入口）。
+    frame_start: Option<Instant>,
+    /// 当前帧 `App::ui` 结束时刻。
+    ui_end: Option<Instant>,
+    /// 最近一个包含输入事件的帧开始时刻（编辑提交的输入基准）。
+    last_input_frame_start: Option<Instant>,
+    /// 最近一次 wgpu `present()` 返回时刻（由 tracing span 关闭回调写入）。
+    last_present_at: Option<Instant>,
+    /// 正在等待呈现的延迟事件。
+    episode: Option<LatencyEpisode>,
+    latency: LatencyStats,
 }
 
 impl Aggregator {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             samples: Vec::new(),
             last_flush_at: None,
@@ -116,6 +157,12 @@ impl Aggregator {
             piano_total_count: 0,
             last_emitted_total_ms: 0.0,
             quiet_flushes_in_row: 0,
+            frame_start: None,
+            ui_end: None,
+            last_input_frame_start: None,
+            last_present_at: None,
+            episode: None,
+            latency: LatencyStats::default(),
         }
     }
 }
@@ -166,12 +213,163 @@ pub fn record_commit(d: Duration) {
     if !enabled() {
         return;
     }
+    let now = Instant::now();
     if let Ok(mut a) = agg().try_lock() {
         a.commit_sum += d;
         a.commit_count += 1;
         if d > a.commit_max {
             a.commit_max = d;
         }
+        // 编辑提交的输入基准：本帧有输入事件就用本帧采集时刻，
+        // 否则退化为提交时刻（此时 input→commit 不计等待）。
+        // 显式事件（如 load）优先，不被普通编辑抢占。
+        if a.episode.as_ref().is_some_and(|e| e.label != "edit") {
+            return;
+        }
+        if a.episode.is_none() {
+            let input_at = a.last_input_frame_start.unwrap_or(now);
+            a.episode = Some(LatencyEpisode {
+                label: "edit",
+                input_at,
+                commit_at: Some(now),
+                frames_after_commit: 0,
+            });
+            let d = now.saturating_duration_since(input_at);
+            a.latency.input_to_commit_sum += d;
+            a.latency.input_to_commit_max = a.latency.input_to_commit_max.max(d);
+            a.latency.input_to_commit_n += 1;
+        } else if a.episode.as_ref().is_some_and(|e| e.commit_at.is_none()) {
+            let input_at = a.episode.as_ref().map_or(now, |e| e.input_at);
+            if let Some(e) = a.episode.as_mut() {
+                e.commit_at = Some(now);
+            }
+            let d = now.saturating_duration_since(input_at);
+            a.latency.input_to_commit_sum += d;
+            a.latency.input_to_commit_max = a.latency.input_to_commit_max.max(d);
+            a.latency.input_to_commit_n += 1;
+        }
+    }
+}
+
+/// `App::ui` 入口：标记本帧开始，并记录本帧是否带输入事件。
+///
+/// 输入事件本身没有逐事件时间戳（eframe 只在 `prepare_raw_input` 写帧级
+/// `time`），因此这里的基准是「事件被 egui 采集的那一帧的入口时刻」，
+/// 不含 OS/窗口事件队列之前的等待。这个口径会写进输出字段名。
+pub fn begin_frame(has_input_events: bool) {
+    if !enabled() {
+        return;
+    }
+    let now = Instant::now();
+    if let Ok(mut a) = agg().try_lock() {
+        a.frame_start = Some(now);
+        a.ui_end = None;
+        if has_input_events {
+            a.last_input_frame_start = Some(now);
+        }
+        if let Some(e) = a.episode.as_mut()
+            && e.commit_at.is_some()
+        {
+            e.frames_after_commit = e.frames_after_commit.saturating_add(1);
+        }
+    }
+}
+
+/// `App::ui` 结束：记录 UI 构建结束时刻，供 present 回调计算绘制耗时。
+pub fn record_ui_end() {
+    if !enabled() {
+        return;
+    }
+    let now = Instant::now();
+    if let Ok(mut a) = agg().try_lock() {
+        a.ui_end = Some(now);
+    }
+}
+
+/// 开始一次显式延迟事件（如打开工程）。提交点由 [`mark_commit`] 标记。
+pub fn begin_episode(label: &'static str) {
+    if !enabled() {
+        return;
+    }
+    let now = Instant::now();
+    if let Ok(mut a) = agg().try_lock() {
+        a.episode = Some(LatencyEpisode {
+            label,
+            input_at: now,
+            commit_at: None,
+            frames_after_commit: 0,
+        });
+    }
+}
+
+/// 标记当前延迟事件的提交点（模型已进入工程）。
+pub fn mark_commit() {
+    if !enabled() {
+        return;
+    }
+    let now = Instant::now();
+    if let Ok(mut a) = agg().try_lock() {
+        let Some(e) = a.episode.as_mut() else {
+            return;
+        };
+        if e.commit_at.is_some() {
+            return;
+        }
+        e.commit_at = Some(now);
+        let d = now.saturating_duration_since(e.input_at);
+        a.latency.input_to_commit_sum += d;
+        a.latency.input_to_commit_max = a.latency.input_to_commit_max.max(d);
+        a.latency.input_to_commit_n += 1;
+    }
+}
+
+/// wgpu `present()` 返回：由 tracing 的 `present` span 关闭回调调用。
+///
+/// 这不是扫描输出（scan-out）时刻：egui-wgpu 在 `queue.present()` 返回后
+/// 关闭 span，字段名因此用 `present` 而不是 `display`。
+pub fn record_present() {
+    if !enabled() {
+        return;
+    }
+    let now = Instant::now();
+    let Ok(mut a) = agg().try_lock() else {
+        return;
+    };
+    a.last_present_at = Some(now);
+    if let Some(ui_end) = a.ui_end.take() {
+        let d = now.saturating_duration_since(ui_end);
+        a.latency.ui_end_to_present_sum += d;
+        a.latency.ui_end_to_present_max = a.latency.ui_end_to_present_max.max(d);
+        a.latency.ui_end_to_present_n += 1;
+    }
+    let Some(e) = a.episode.take() else {
+        return;
+    };
+    let Some(commit) = e.commit_at else {
+        // 提交还没发生（例如后台仍在解析），保留事件等下一次呈现；
+        // 超过 30 s 视为加载失败/取消，丢弃以免挡住后续编辑样本。
+        if e.input_at.elapsed() < Duration::from_secs(30) {
+            a.episode = Some(e);
+        }
+        return;
+    };
+    let c2p = now.saturating_duration_since(commit);
+    let i2p = now.saturating_duration_since(e.input_at);
+    a.latency.commit_to_present_sum += c2p;
+    a.latency.commit_to_present_max = a.latency.commit_to_present_max.max(c2p);
+    a.latency.commit_to_present_n += 1;
+    a.latency.input_to_present_sum += i2p;
+    a.latency.input_to_present_max = a.latency.input_to_present_max.max(i2p);
+    a.latency.input_to_present_n += 1;
+    if e.label != "edit" || std::env::var("YIN_PERF_LATENCY").as_deref() == Ok("1") {
+        eprintln!(
+            "[yin_perf_latency] op={} input_to_commit={:.2}ms commit_to_present={:.2}ms input_to_present={:.2}ms frames_after_commit={}",
+            e.label,
+            commit.saturating_duration_since(e.input_at).as_secs_f64() * 1000.0,
+            c2p.as_secs_f64() * 1000.0,
+            i2p.as_secs_f64() * 1000.0,
+            e.frames_after_commit,
+        );
     }
 }
 
@@ -284,6 +482,8 @@ fn flush(a: &mut Aggregator) {
     };
     a.piano_total_sum = Duration::ZERO;
     a.piano_total_count = 0;
+    let lat = a.latency;
+    a.latency = LatencyStats::default();
 
     let mut sum_input = Duration::ZERO;
     let mut sum_ps = Duration::ZERO;
@@ -328,13 +528,32 @@ fn flush(a: &mut Aggregator) {
 
     if !quiet || force {
         let underruns = AUDIO_UNDERRUNS.load(Ordering::Relaxed);
+        let avg = |sum: Duration, n: u32| {
+            if n > 0 {
+                sum.as_secs_f64() * 1000.0 / f64::from(n)
+            } else {
+                0.0
+            }
+        };
         let line = format!(
             "[yin_perf] frames={n} real_fps={real_fps:.1} cpu_fps={cpu_fps:.0} \
              cpu/frame={total:.2}ms ui_total={ui_total_ms:.2}ms arrange={arrange_total_ms:.2}ms piano={piano_total_ms:.2}ms wall={wall_secs:.2}s gap_max={max_gap_ms:.1}ms gap_global={global_max_gap_ms:.1}ms commit_avg={commit_avg_ms:.2}ms commit_max={commit_max_ms:.2}ms commit_n={commit_count} | input={input:.2} \
              prep_static={ps:.2} \
              | paint={pt:.2} misc={mi:.2} \
+             | i2c_avg={:.2}ms i2c_max={:.2}ms i2c_n={} c2p_avg={:.2}ms c2p_max={:.2}ms c2p_n={} i2p_avg={:.2}ms i2p_max={:.2}ms i2p_n={} ui2p_avg={:.2}ms ui2p_max={:.2}ms \
              | inst_max={max_inst} notes={total_notes} ppt={ppt:.4} \
-             vis_ticks={max_visible_ticks:.0} follow={follow} underruns={underruns}"
+             vis_ticks={max_visible_ticks:.0} follow={follow} underruns={underruns}",
+            avg(lat.input_to_commit_sum, lat.input_to_commit_n),
+            lat.input_to_commit_max.as_secs_f64() * 1000.0,
+            lat.input_to_commit_n,
+            avg(lat.commit_to_present_sum, lat.commit_to_present_n),
+            lat.commit_to_present_max.as_secs_f64() * 1000.0,
+            lat.commit_to_present_n,
+            avg(lat.input_to_present_sum, lat.input_to_present_n),
+            lat.input_to_present_max.as_secs_f64() * 1000.0,
+            lat.input_to_present_n,
+            avg(lat.ui_end_to_present_sum, lat.ui_end_to_present_n),
+            lat.ui_end_to_present_max.as_secs_f64() * 1000.0,
         );
         let line = line.replace(
             "underruns={}",

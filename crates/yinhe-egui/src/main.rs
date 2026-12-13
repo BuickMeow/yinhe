@@ -21,6 +21,7 @@ mod i18n_tests;
 mod isolated_insert;
 mod marker_ops;
 mod mix;
+mod perf_present;
 mod piano_view;
 mod platform;
 mod plugin_scan;
@@ -84,8 +85,7 @@ fn main() {
             env_filter = env_filter.add_directive(d);
         }
     }
-    tracing_subscriber::fmt().with_env_filter(env_filter).init();
-
+    perf_present::init(env_filter);
     let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]);
 
     // macOS: with_transparent + fullsize_content_view avoids a white flash and

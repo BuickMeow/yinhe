@@ -39,6 +39,9 @@ rfd = { workspace = true }
 #pollster = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
+# egui-wgpu 用 profiling::scope! 包住 present()；启用 tracing 后端后
+# 宿主可在 span 关闭时读到真实的 present 返回时刻（仅 YIN_PERF=1 记录）。
+profiling = { version = "1", features = ["profile-with-tracing"] }
 sysinfo = { workspace = true }
 egui_material_icons = { workspace = true }
 # 主字体按系统 UI 字体 + Medium 字重查询（CJK / emoji 回退由 eframe 的字体 provider 负责）。

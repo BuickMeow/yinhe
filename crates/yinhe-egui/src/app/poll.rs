@@ -55,6 +55,7 @@ impl App {
                         let replace_untitled = self.should_replace_initial_untitled();
                         let insert_idx = self.docs.workspace_mut().documents.len();
                         self.docs.workspace_mut().documents.push(doc);
+                        yinhe_memtrace::perf_probe::mark_commit();
                         self.restore_profile_racks(insert_idx);
                         // 音频就绪前不切换显示：保证"看到音符即可立即播放"，
                         // 避免用户看到 MIDI 就点播放而音频初始化还在跑。
@@ -155,6 +156,7 @@ impl App {
                     let replace_untitled = self.should_replace_initial_untitled();
                     let insert_idx = self.docs.workspace_mut().documents.len();
                     self.docs.workspace_mut().documents.push(doc);
+                    yinhe_memtrace::perf_probe::mark_commit();
                     if let Some(entry) = restore {
                         self.apply_restore_to(insert_idx, &entry);
                     }
