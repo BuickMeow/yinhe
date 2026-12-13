@@ -756,7 +756,7 @@ impl CpuSynth {
             };
             let base = slot * frames * 6;
             let block = &mut self.track_mix[base..base + frames * 6];
-            let send_present = block[2..].iter().any(|v| v.abs() > 1e-7);
+            let send_present = has_effect_send(block);
             let tail = self.fx_tail.get(track).copied().unwrap_or(0);
             if send_present || tail > 0 {
                 if self.fx.len() <= track {
@@ -848,4 +848,13 @@ impl CpuSynth {
             self.fx_tail[track] = self.fx_tail[track].saturating_sub(frames as u32);
         }
     }
+}
+
+/// 每帧依次为干声、合唱、混响的左右声道。
+fn has_effect_send(block: &[f32]) -> bool {
+    block
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .any(|frame| frame[2..].iter().any(|v| v.abs() > 1e-7))
 }

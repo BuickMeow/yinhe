@@ -892,3 +892,23 @@ fn attack_peak_protects_strong_note_under_global_pressure() {
     assert!(synth.voices[0].is_killed());
     assert!(!synth.voices[1].is_killed());
 }
+
+#[test]
+fn dry_track_does_not_start_effect_tail() {
+    let mut synth = two_hat_layers(0);
+    synth.load_events(vec![priority_note(42, 120, 0)]);
+    let mut bufs = buffers(128);
+    synth.render_to_mixer(&mut bufs);
+    assert!(bufs[0].left[1..].iter().any(|v| v.abs() > 1e-7));
+    assert!(synth.fx.iter().all(Option::is_none));
+    assert!(synth.fx_tail.iter().all(|&t| t == 0));
+}
+
+#[test]
+fn sends_are_detected_in_each_stereo_pair_and_frame() {
+    for i in 0..18 {
+        let mut block = [0.0; 18];
+        block[i] = -0.1;
+        assert_eq!(has_effect_send(&block), i % 6 >= 2);
+    }
+}
