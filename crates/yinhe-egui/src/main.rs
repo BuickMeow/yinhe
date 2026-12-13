@@ -46,6 +46,13 @@ fn main() {
     // 子进程扫描模式：不初始化 GUI，扫描单个 bundle 并输出 JSON 后退出。
     // （部分插件要求主线程加载；子进程隔离崩溃与挂起风险。）
     let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).is_some_and(|a| a == "--isolate-effect") {
+        if let Err(error) = isolated_insert::effect::run(&argv[2..]) {
+            eprintln!("隔离效果器失败 {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(pos) = argv.iter().position(|a| a == plugin_scan::SCAN_CHILD_ARG) {
         let format = argv.get(pos + 1).map(String::as_str).unwrap_or("");
         let path = argv.get(pos + 2).map(std::path::PathBuf::from);

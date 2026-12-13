@@ -6,11 +6,10 @@
 //! - 超时/崩溃只影响该 insert（宿主随后标记“隔离不可用”并旁通），
 //!   工程里的 InsertRef 原样保留，音频继续。
 //!
-//! 当前只实现控制面（spawn + 握手 + 状态）；音频块级 IPC（共享内存 ring）
-//! 是下一个独立小步，未在本模块承诺。
-//!
-//! 控制面已由单测覆盖，但生产机架尚未接入，因此暂时允许 dead_code。
+//! 固定块长效果器子进程与旁路检测共用有界管道，尚未启用湿声回混。
 #![allow(dead_code)]
+
+pub(crate) mod effect;
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
