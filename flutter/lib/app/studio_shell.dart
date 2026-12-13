@@ -948,6 +948,16 @@ class _StudioShellState extends _ShellBase
         setState(() => _saving = false);
       }
     } else {
+      // 切后台/被系统中断：进行中的编辑手势必须取消，不能提交半个手势
+      //（PointerCancel 收不到时，仅清触点会让下一帧把残缺落点当成提交）。
+      if (_gestureEditing) {
+        rust.editCancel();
+        _gestureEditing = false;
+        _gestureWasEditing = false;
+        _gestureZoomed = false;
+        _gestureMoved = false;
+        _clearLongPressUi();
+      }
       // 退出应用（切后台）按设置暂停播放。
       if (state == AppLifecycleState.paused &&
           rust.pauseOnExit() == 1 &&
