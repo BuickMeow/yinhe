@@ -809,9 +809,9 @@ impl App {
             if handle.is_playing() {
                 handle.send(yinhe_audio::AudioCommand::Pause);
                 self.audio_state.pending_playback = false;
-                let sample = handle.sample_position();
-                let time = sample as f64 / audio.sample_rate as f64;
-                doc.edit.cursor_tick = Some(doc.data.model.tempo_map.tick_at_time(time));
+                // 暂停位置取当前显示的光标（上一帧插值/钳制结果），不再用引擎
+                // 消费位置回写：音频回调可能落后一帧，回写会让竖线往回跳。
+                doc.edit.cursor_tick.get_or_insert(0.0);
                 doc.edit.playback.stop();
             } else if !handle.audio_ready() {
                 // 音频引擎尚未就绪（音色库/采样/管线准备中）：直接告知用户，
@@ -855,9 +855,8 @@ impl App {
         if pause_return {
             handle.send(yinhe_audio::AudioCommand::Pause);
             self.audio_state.pending_playback = false;
-            let sample = handle.sample_position();
-            let time = sample as f64 / audio.sample_rate as f64;
-            doc.edit.cursor_tick = Some(doc.data.model.tempo_map.tick_at_time(time));
+            // 同 toggle_play：保留显示光标，不用引擎消费位置回写。
+            doc.edit.cursor_tick.get_or_insert(0.0);
             doc.edit.playback.stop();
         }
         if stop_play {
