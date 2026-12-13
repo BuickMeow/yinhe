@@ -155,3 +155,35 @@ fn master_track_maps_to_master_dock_context() {
     let doc = Document::empty();
     assert_eq!(track_context(&doc, 0), Some(DockContext::Master));
 }
+
+/// 缺失插件要在设备链显示为「缺失」并保留原始路径；生成卡片不得改动工程引用。
+#[test]
+fn dock_inserts_surface_missing_state_and_keep_path() {
+    use std::path::PathBuf;
+    use yinhe_mixer::{InsertRef, PluginFormat};
+
+    let refs = vec![
+        InsertRef {
+            plugin_path: PathBuf::from("/plugins/A.clap"),
+            name: "A".into(),
+            plugin_id: "a".into(),
+            format: PluginFormat::Clap,
+            ..Default::default()
+        },
+        InsertRef {
+            plugin_path: PathBuf::from("/plugins/B.vst3"),
+            name: "B".into(),
+            plugin_id: "b".into(),
+            format: PluginFormat::Vst3,
+            ..Default::default()
+        },
+    ];
+    let before = refs.clone();
+    let inserts = build_dock_inserts(&refs, &[true, false]);
+
+    assert!(inserts[0].missing, "无实例的槽位应标记缺失");
+    assert_eq!(inserts[0].path, "/plugins/A.clap", "缺失时保留原始路径");
+    assert_eq!(inserts[0].name, "A");
+    assert!(!inserts[1].missing);
+    assert_eq!(refs, before, "生成卡片视图不得改动工程 InsertRef");
+}

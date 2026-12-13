@@ -72,6 +72,26 @@ const INSTRUMENT_KEY: usize = usize::MAX;
 pub(crate) struct DockInsert {
     name: String,
     bypassed: bool,
+    /// 工程里的原始插件路径（缺失时展示，便于重新定位）。
+    path: String,
+    /// 运行时槽位无实例（加载失败或缺插件）。
+    missing: bool,
+}
+
+/// 从工程 InsertRef 生成设备链卡片数据；`missing` 来自运行时槽位占位状态。
+pub(crate) fn build_dock_inserts(
+    refs: &[yinhe_mixer::InsertRef],
+    missing: &[bool],
+) -> Vec<DockInsert> {
+    refs.iter()
+        .enumerate()
+        .map(|(i, r)| DockInsert {
+            name: r.name.clone(),
+            bypassed: r.bypassed,
+            path: r.plugin_path.to_string_lossy().into_owned(),
+            missing: missing.get(i).copied().unwrap_or(false),
+        })
+        .collect()
 }
 
 /// dock 旋钮的一项参数。
@@ -261,6 +281,8 @@ enum DockAction {
     OpenGui(DockDevice),
     OpenSynthParams(u8),
     RemoveInsert(usize),
+    /// 重新加载缺失插件槽位（不改变工程引用）。
+    RetryInsert(usize),
 }
 
 /// 语境标签（AP / 音频/每轨 LC / Master）。
@@ -321,17 +343,21 @@ fn collect_dock_state(app: &mut App, idx: usize) -> Option<DockState> {
             .and_then(|rack| rack.instruments.first())
             .map(|r| r.name.clone())
     });
+    // 运行时占位状态：槽位存在但没有实例 = 加载失败/缺插件。
+    let missing: Vec<bool> = app
+        .mix_host
+        .mixer_racks
+        .get(idx)
+        .map(|rack| {
+            rack.chain(insert_target)
+                .iter()
+                .map(|slot| slot.instance.is_none())
+                .collect()
+        })
+        .unwrap_or_default();
     let inserts: Vec<DockInsert> =
         crate::mix::insert_refs(&mut app.workspace.documents[idx].mixer, insert_target)
-            .map(|chain| {
-                chain
-                    .iter()
-                    .map(|r| DockInsert {
-                        name: r.name.clone(),
-                        bypassed: r.bypassed,
-                    })
-                    .collect()
-            })
+            .map(|chain| build_dock_inserts(chain, &missing))
             .unwrap_or_default();
     // 语境归属轨（该通道上的轨道）。
     let context_tracks: Vec<usize> = (0..model.tracks.len())
@@ -481,6 +507,7 @@ struct DockDraw {
     open_instrument_picker: Option<u8>,
     open_synth_params: Option<u8>,
     open_picker: bool,
+    retry_insert: Option<usize>,
 }
 
 impl DockDraw {
@@ -511,6 +538,9 @@ impl DockDraw {
         }
         if let Some(slot) = self.remove_insert {
             actions.push(DockAction::RemoveInsert(slot));
+        }
+        if let Some(slot) = self.retry_insert {
+            actions.push(DockAction::RetryInsert(slot));
         }
         actions
     }
@@ -578,6 +608,7 @@ fn draw_effect_chain(
                                 &mut draw.toggle_bypass,
                                 &mut draw.open_gui,
                                 &mut draw.remove_insert,
+                                &mut draw.retry_insert,
                                 collapsed,
                             ) {
                                 draw.selected = Some(DockDevice::Insert(slot));
@@ -634,6 +665,7 @@ fn apply_dock_actions(
                 toggle_dock_bypass(app, idx, state, slot, bypassed);
             }
             DockAction::RemoveInsert(slot) => remove_dock_insert(app, idx, state, slot),
+            DockAction::RetryInsert(slot) => retry_dock_insert(app, idx, state, slot),
             DockAction::OpenGui(device) => open_dock_gui(app, ctx, idx, state, device),
         }
     }
@@ -696,6 +728,35 @@ fn toggle_dock_bypass(app: &mut App, idx: usize, state: &DockState, slot: usize,
 }
 
 /// 移除 insert（持久化引用 + 机架实例回收）。
+/// 重新加载缺失插件槽位：从工程 InsertRef 读回 path/id/state，补回原下标。
+/// 工程引用在失败时保持不变（不覆盖、不删除）。
+fn retry_dock_insert(app: &mut App, idx: usize, state: &DockState, slot: usize) {
+    let Some(reference) =
+        crate::mix::insert_refs(&mut app.workspace.documents[idx].mixer, state.insert_target)
+            .and_then(|chain| chain.get(slot).cloned())
+    else {
+        return;
+    };
+    if idx >= app.mix_host.mixer_racks.len() {
+        return;
+    }
+    let result = app.mix_host.mixer_racks[idx].retry_slot(
+        state.insert_target,
+        slot,
+        reference.format,
+        &reference.plugin_path,
+        &reference.plugin_id,
+        &reference.name,
+        reference.state.as_deref(),
+        reference.bypassed,
+    );
+    if let Err(e) = result {
+        tracing::warn!("[plugin] 重新加载槽位 {slot} 失败: {}", e.0);
+        app.mix_host.mixer_racks[idx].last_error = Some(e.0);
+    }
+    app.push_mixer_state_to_engine(idx);
+}
+
 fn remove_dock_insert(app: &mut App, idx: usize, state: &DockState, slot: usize) {
     if let Some(chain) =
         crate::mix::insert_refs(&mut app.workspace.documents[idx].mixer, state.insert_target)

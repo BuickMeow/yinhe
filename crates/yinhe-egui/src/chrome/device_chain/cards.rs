@@ -115,6 +115,7 @@ pub(super) fn effect_card(
     toggle_bypass: &mut Option<(usize, bool)>,
     open_gui: &mut Option<DockDevice>,
     remove_insert: &mut Option<usize>,
+    retry_insert: &mut Option<usize>,
     collapsed: &mut std::collections::HashSet<usize>,
 ) -> bool {
     let is_selected = selected == Some(DockDevice::Insert(slot));
@@ -191,11 +192,16 @@ pub(super) fn effect_card(
                 *toggle_bypass = Some((slot, !ins.bypassed));
             }
 
+            let name_color = if ins.missing {
+                crate::theme::warning_gold()
+            } else {
+                crate::theme::text_primary()
+            };
             let name_resp = ui.add(
                 egui::Label::new(
                     egui::RichText::new(&ins.name)
                         .size(crate::theme::SMALL_FONT + 2.0)
-                        .color(crate::theme::text_primary()),
+                        .color(name_color),
                 )
                 .sense(egui::Sense::click()),
             );
@@ -204,28 +210,39 @@ pub(super) fn effect_card(
                 clicked = true;
             }
 
-            if icon_button(
-                ui,
-                egui_material_icons::icons::ICON_TUNE,
-                13.0,
-                crate::theme::text_secondary(),
-                t!("dock.open_params"),
-            )
-            .clicked()
-            {
-                *open_params = Some(DockDevice::Insert(slot));
-            }
+            if ins.missing {
+                // 缺失插件：只提供重新加载入口，参数/GUI 不可用。
+                if ui
+                    .small_button(t!("mix.insert_relocate"))
+                    .on_hover_text(&ins.path)
+                    .clicked()
+                {
+                    *retry_insert = Some(slot);
+                }
+            } else {
+                if icon_button(
+                    ui,
+                    egui_material_icons::icons::ICON_TUNE,
+                    13.0,
+                    crate::theme::text_secondary(),
+                    t!("dock.open_params"),
+                )
+                .clicked()
+                {
+                    *open_params = Some(DockDevice::Insert(slot));
+                }
 
-            if icon_button(
-                ui,
-                egui_material_icons::icons::ICON_HOME_STORAGE,
-                13.0,
-                crate::theme::text_secondary(),
-                t!("mix.toggle_gui"),
-            )
-            .clicked()
-            {
-                *open_gui = Some(DockDevice::Insert(slot));
+                if icon_button(
+                    ui,
+                    egui_material_icons::icons::ICON_HOME_STORAGE,
+                    13.0,
+                    crate::theme::text_secondary(),
+                    t!("mix.toggle_gui"),
+                )
+                .clicked()
+                {
+                    *open_gui = Some(DockDevice::Insert(slot));
+                }
             }
 
             if icon_button(
@@ -249,16 +266,33 @@ pub(super) fn effect_card(
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
     child.set_clip_rect(rect);
-    // ── 内容：参数面板入口 + 提示 ──
-    if crate::widgets::flat::flat_button(&mut child, t!("dock.open_params")).clicked() {
-        *open_params = Some(DockDevice::Insert(slot));
+    if ins.missing {
+        // ── 缺失状态：原始路径 + 重新加载（工程引用不被覆盖）──
+        child.label(
+            egui::RichText::new(t!("mix.insert_missing"))
+                .size(crate::theme::SMALL_FONT)
+                .color(crate::theme::warning_gold()),
+        );
+        child.label(
+            egui::RichText::new(&ins.path)
+                .size(crate::theme::SMALL_FONT)
+                .color(crate::theme::text_muted()),
+        );
+        if crate::widgets::flat::flat_button(&mut child, t!("mix.insert_relocate")).clicked() {
+            *retry_insert = Some(slot);
+        }
+    } else {
+        // ── 内容：参数面板入口 + 提示 ──
+        if crate::widgets::flat::flat_button(&mut child, t!("dock.open_params")).clicked() {
+            *open_params = Some(DockDevice::Insert(slot));
+        }
+        child.add_space(4.0);
+        child.label(
+            egui::RichText::new(t!("dock.plugin_hint"))
+                .size(crate::theme::SMALL_FONT)
+                .color(crate::theme::text_muted()),
+        );
     }
-    child.add_space(4.0);
-    child.label(
-        egui::RichText::new(t!("dock.plugin_hint"))
-            .size(crate::theme::SMALL_FONT)
-            .color(crate::theme::text_muted()),
-    );
 
     clicked
 }

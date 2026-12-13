@@ -184,6 +184,62 @@ impl MixerRack {
         }
     }
 
+    /// 重试加载一个「加载失败占位」槽位（MIX/设备链的重新加载入口）。
+    ///
+    /// 不改变槽位顺序，也不改工程里的 InsertRef：只把实例补回原下标。
+    /// 失败时槽位保持占位并更新 `last_error`。
+    #[allow(clippy::too_many_arguments)] // 与 load_plugin 同一组参数
+    pub fn retry_slot(
+        &mut self,
+        target: impl Into<InsertTarget>,
+        slot: usize,
+        format: PluginFormat,
+        plugin_path: &Path,
+        plugin_id: &str,
+        name: &str,
+        state: Option<&[u8]>,
+        bypassed: bool,
+    ) -> Result<(), PluginLoadError> {
+        let target = target.into();
+        if self.chain_mut(target).get(slot).is_none() {
+            return Err(PluginLoadError("插件槽位不存在".into()));
+        }
+        let entry = PluginEntry {
+            format,
+            path: plugin_path.to_path_buf(),
+            id: plugin_id.to_string(),
+            name: name.to_string(),
+            vendor: String::new(),
+            is_instrument: false,
+            is_effect: false,
+            error: None,
+        };
+        let result = (|| {
+            let mut instance = PluginInstance::load(&entry).map_err(PluginLoadError)?;
+            if let Some(bytes) = state {
+                instance
+                    .load_state(bytes)
+                    .map_err(|e| PluginLoadError(format!("恢复插件状态失败: {e}")))?;
+            }
+            Ok::<_, PluginLoadError>(instance)
+        })();
+        match result {
+            Ok(instance) => {
+                let rt = &mut self.chain_mut(target)[slot];
+                rt.instance = Some(instance);
+                rt.sent = false;
+                rt.activate_failed = false;
+                rt.bypass.store(bypassed, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                self.chain_mut(target)[slot].instance = None;
+                self.last_error = Some(e.0.clone());
+                Err(e)
+            }
+        }
+    }
+
     /// 激活槽位并发送 InsertAdd。
     fn activate_slot(
         &mut self,
@@ -719,5 +775,51 @@ pub(crate) fn sync_chain<'a>(
         if let Some(bytes) = instance.save_state() {
             insert_ref.state = Some(bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 加载失败留下占位槽位；重试仍失败时槽位数量与顺序不变，错误可展示。
+    #[test]
+    fn failed_load_and_retry_keep_slot_placeholder() {
+        let mut rack = MixerRack::default();
+        let target = InsertTarget::Master;
+        let bad = Path::new("/nonexistent/yinhe-test-plugin.clap");
+
+        assert!(
+            rack.load_plugin(
+                target,
+                PluginFormat::Clap,
+                bad,
+                "missing-id",
+                "Missing Plugin",
+                None,
+                false,
+            )
+            .is_err(),
+            "不存在的插件应加载失败"
+        );
+        assert_eq!(rack.chain(target).len(), 1, "失败也要保留槽位占位");
+        assert!(rack.chain(target)[0].instance.is_none());
+
+        assert!(
+            rack.retry_slot(
+                target,
+                0,
+                PluginFormat::Clap,
+                bad,
+                "missing-id",
+                "Missing Plugin",
+                None,
+                false,
+            )
+            .is_err()
+        );
+        assert_eq!(rack.chain(target).len(), 1, "重试失败不得增删槽位");
+        assert!(rack.chain(target)[0].instance.is_none());
+        assert!(rack.last_error.is_some(), "错误应留给 MIX 状态行展示");
     }
 }
