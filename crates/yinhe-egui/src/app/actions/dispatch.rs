@@ -223,55 +223,42 @@ impl App {
         &mut self,
         action: crate::widgets::selection_actions::SelectionAction,
     ) {
+        use super::target::EditTarget as T;
         use crate::widgets::selection_actions::SelectionAction as A;
-        let route_to_automation = self.has_selected_automation_anchors();
-        let ar_auto = self.has_selected_ar_automation();
+        let target = self.selection_edit_target();
         match action {
-            A::Delete => {
-                if ar_auto {
-                    self.delete_ar_selection();
-                } else if route_to_automation {
-                    self.delete_automation_anchors();
-                } else {
-                    self.delete_selected_notes();
+            A::Delete => match target {
+                T::ArSelection => self.delete_ar_selection(),
+                T::AutomationAnchors => self.delete_automation_anchors(),
+                T::AudioClips => {
+                    self.delete_selected_audio_clips();
                 }
-            }
-            A::Duplicate => {
-                if ar_auto {
-                    self.duplicate_ar_selection();
-                } else if route_to_automation {
-                    self.duplicate_automation_anchors();
-                } else {
-                    self.duplicate_selected_notes();
-                }
-            }
-            A::LengthDouble => {
-                if ar_auto {
-                    self.stretch_ar_selection(2, 1);
-                } else if route_to_automation {
-                    self.stretch_automation_anchors(2, 1);
-                } else {
-                    self.double_selected_length();
-                }
-            }
-            A::LengthHalf => {
-                if ar_auto {
-                    self.stretch_ar_selection(1, 2);
-                } else if route_to_automation {
-                    self.stretch_automation_anchors(1, 2);
-                } else {
-                    self.half_selected_length();
-                }
-            }
-            A::FlipHorizontal => {
-                if ar_auto {
-                    self.flip_ar_selection_horizontal();
-                } else if route_to_automation {
-                    self.flip_automation_anchors_horizontal();
-                } else {
-                    self.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal);
-                }
-            }
+                T::Notes => self.delete_selected_notes(),
+            },
+            A::Duplicate => match target {
+                T::ArSelection => self.duplicate_ar_selection(),
+                T::AutomationAnchors => self.duplicate_automation_anchors(),
+                T::AudioClips => {}
+                T::Notes => self.duplicate_selected_notes(),
+            },
+            A::LengthDouble => match target {
+                T::ArSelection => self.stretch_ar_selection(2, 1),
+                T::AutomationAnchors => self.stretch_automation_anchors(2, 1),
+                T::AudioClips => {}
+                T::Notes => self.double_selected_length(),
+            },
+            A::LengthHalf => match target {
+                T::ArSelection => self.stretch_ar_selection(1, 2),
+                T::AutomationAnchors => self.stretch_automation_anchors(1, 2),
+                T::AudioClips => {}
+                T::Notes => self.half_selected_length(),
+            },
+            A::FlipHorizontal => match target {
+                T::ArSelection => self.flip_ar_selection_horizontal(),
+                T::AutomationAnchors => self.flip_automation_anchors_horizontal(),
+                T::AudioClips => {}
+                T::Notes => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal),
+            },
             A::TransposeUp => self.transpose_selected_notes(12),
             A::TransposeDown => self.transpose_selected_notes(-12),
             A::FlipVertical => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical),

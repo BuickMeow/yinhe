@@ -14,6 +14,7 @@ mod note_edit;
 mod profile;
 mod save;
 mod selection;
+mod target;
 mod timecode;
 mod timeline_menu;
 

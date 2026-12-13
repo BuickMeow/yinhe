@@ -7,10 +7,6 @@ use crate::app::App;
 impl App {
     /// Delete all selected notes from the active document.
     pub(crate) fn delete_selected_notes(&mut self) {
-        // AR 音频选择优先：有选中的音频片段时删除片段（与音符选择互斥使用）。
-        if self.delete_selected_audio_clips() {
-            return;
-        }
         let is_arrange = self.view_focus == crate::app::ViewFocus::Arrange;
         self.with_undo(t!("undo.delete_notes").as_ref(), |doc| {
             if is_arrange {
@@ -58,13 +54,13 @@ impl App {
                 actions.push(action);
             }
         }
-        if actions.is_empty() {
-            return false;
-        }
         self.workspace.documents[idx]
             .edit
             .selected_audio_clips
             .clear();
+        if actions.is_empty() {
+            return false;
+        }
         let action = yinhe_editor_core::history::UndoAction::Composite(actions);
         self.workspace.documents[idx].push_undo(action, t!("undo.edit_audio").as_ref(), before);
         self.notify_audio_model_changed();
