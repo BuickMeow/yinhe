@@ -64,6 +64,13 @@ struct Aggregator {
     /// blocked between two render passes (e.g. waiting on vsync, audio
     /// callback contention, GPU present).
     max_gap_ms: f64,
+    /// 整个进程运行期间的最大帧间隔（不随窗口重置）：用于回答
+    /// “主线程最长阻塞了多久”，窗口值会漏掉加载/打开工程这类一次性卡顿。
+    global_max_gap_ms: f64,
+    /// 编辑提交（history push）耗时：窗口内 sum/max/count。
+    commit_sum: Duration,
+    commit_max: Duration,
+    commit_count: u32,
     /// Sum of ui() total durations recorded via [`record_ui_total`].
     /// Captures everything inside `App::ui` (arrangement, automation
     /// panel, menus, status bar, background tasks) — not just the
@@ -89,6 +96,10 @@ impl Aggregator {
             window_started_at: None,
             last_sample_at: None,
             max_gap_ms: 0.0,
+            global_max_gap_ms: 0.0,
+            commit_sum: Duration::ZERO,
+            commit_max: Duration::ZERO,
+            commit_count: 0,
             ui_total_sum: Duration::ZERO,
             ui_total_count: 0,
             arrange_total_sum: Duration::ZERO,
@@ -140,6 +151,22 @@ pub fn record_piano_total(d: Duration) {
     }
 }
 
+/// Record one edit commit (`Document::push_undo` / history push) duration.
+///
+/// 与帧统计同窗口聚合；窗口重置时清零，flush 行输出 avg/max/count。
+pub fn record_commit(d: Duration) {
+    if !enabled() {
+        return;
+    }
+    if let Ok(mut a) = agg().try_lock() {
+        a.commit_sum += d;
+        a.commit_count += 1;
+        if d > a.commit_max {
+            a.commit_max = d;
+        }
+    }
+}
+
 /// Submit a per-frame sample. Cheap: amortised O(1), holds Mutex briefly.
 pub fn submit(sample: FrameSample) {
     if !enabled() {
@@ -168,6 +195,9 @@ pub fn submit(sample: FrameSample) {
         let gap_ms = now.duration_since(prev).as_secs_f64() * 1000.0;
         if gap_ms > a.max_gap_ms {
             a.max_gap_ms = gap_ms;
+        }
+        if gap_ms > a.global_max_gap_ms {
+            a.global_max_gap_ms = gap_ms;
         }
     }
     a.last_sample_at = Some(now);
@@ -212,8 +242,19 @@ fn flush(a: &mut Aggregator) {
         .unwrap_or(Duration::ZERO);
     a.window_started_at = None;
     let max_gap_ms = a.max_gap_ms;
+    let global_max_gap_ms = a.global_max_gap_ms;
     a.max_gap_ms = 0.0;
     a.last_sample_at = None;
+    let commit_avg_ms = if a.commit_count > 0 {
+        a.commit_sum.as_secs_f64() * 1000.0 / f64::from(a.commit_count)
+    } else {
+        0.0
+    };
+    let commit_max_ms = a.commit_max.as_secs_f64() * 1000.0;
+    let commit_count = a.commit_count;
+    a.commit_sum = Duration::ZERO;
+    a.commit_max = Duration::ZERO;
+    a.commit_count = 0;
     let ui_total_ms = if a.ui_total_count > 0 {
         a.ui_total_sum.as_secs_f64() * 1000.0 / a.ui_total_count as f64
     } else {
@@ -280,7 +321,7 @@ fn flush(a: &mut Aggregator) {
     if !quiet || force {
         let line = format!(
             "[yin_perf] frames={n} real_fps={real_fps:.1} cpu_fps={cpu_fps:.0} \
-             cpu/frame={total:.2}ms ui_total={ui_total_ms:.2}ms arrange={arrange_total_ms:.2}ms piano={piano_total_ms:.2}ms wall={wall_secs:.2}s gap_max={max_gap_ms:.1}ms | input={input:.2} \
+             cpu/frame={total:.2}ms ui_total={ui_total_ms:.2}ms arrange={arrange_total_ms:.2}ms piano={piano_total_ms:.2}ms wall={wall_secs:.2}s gap_max={max_gap_ms:.1}ms gap_global={global_max_gap_ms:.1}ms commit_avg={commit_avg_ms:.2}ms commit_max={commit_max_ms:.2}ms commit_n={commit_count} | input={input:.2} \
              prep_static={ps:.2} \
              | paint={pt:.2} misc={mi:.2} \
              | inst_max={max_inst} notes={total_notes} ppt={ppt:.4} \

@@ -37,12 +37,19 @@ impl Document {
     }
 
     /// 用编辑**前**快照 push 一个 undo entry。
+    ///
+    /// `YIN_PERF=1` 时顺带记录一次编辑提交耗时（history push + 快照入栈），
+    /// 供性能探针输出 commit_avg/max；关闭时只多一次静态环境检查。
     pub fn push_undo(&mut self, action: UndoAction, label: &str, before: EditSnapshot) {
+        let started = yinhe_memtrace::perf_probe::enabled().then(std::time::Instant::now);
         self.history.push(UndoEntry {
             action,
             label: label.to_string(),
             snapshot: before,
         });
+        if let Some(t) = started {
+            yinhe_memtrace::perf_probe::record_commit(t.elapsed());
+        }
     }
 
     /// 把快照恢复到 edit 状态（undo/redo 共用）。
