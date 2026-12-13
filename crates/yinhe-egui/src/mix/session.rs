@@ -1,3 +1,5 @@
+use rust_i18n::t;
+
 use super::*;
 use yinhe_editor_core::profile::Cap;
 
@@ -266,6 +268,7 @@ impl App {
             audio,
             mix_host,
             settings,
+            platform,
             ..
         } = self;
         let audio_settings = &mut settings.audio;
@@ -313,6 +316,15 @@ impl App {
         }
         if audio_settings.profile.has(Cap::PluginInstrument) {
             irack.ensure_all_sent(&audio.handle, audio.sample_rate);
+        }
+        // 运行期插件超时：只旁通，不杀引擎、不动工程引用。
+        let timeouts = rack.poll_plugin_timeouts();
+        if timeouts > 0 {
+            platform.notifications.push(
+                crate::widgets::toast::ToastKind::Warning,
+                t!("toast.plugin_timeout_title").to_string(),
+                t!("toast.plugin_timeout", n = timeouts).to_string(),
+            );
         }
     }
 }

@@ -17,6 +17,7 @@ mod engine_render;
 mod engine_state;
 pub mod export;
 pub mod freeze;
+pub mod insert_timeout;
 mod instrument;
 mod prepare_model;
 mod preview_engine;

@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use yinhe_audio::insert_timeout::{INSERT_TIMEOUT_BUDGET, InsertWatchdog};
 use yinhe_audio::{AudioCommand, AudioHandle, BuiltinInsert, ClapInsert, InsertTarget};
 use yinhe_clap::{ClapProcessor, HostInfo};
 use yinhe_mixer::{InsertProcessor, MixerParams, PluginFormat};
@@ -53,6 +54,8 @@ pub(crate) struct SlotRuntime {
     pub gui_window: Option<super::gui_window::PluginGuiWindow>,
     /// 已发 InsertRemove，等待处理器退回后 drop 实例。
     pub pending_remove: bool,
+    /// 运行期超时熔断（渲染线程写标志，宿主轮询后旁通）。
+    pub watchdog: Option<Arc<InsertWatchdog>>,
 }
 
 /// 一个文档的混音台插件机架。
@@ -177,6 +180,7 @@ impl MixerRack {
             #[cfg(target_os = "macos")]
             gui_window: None,
             pending_remove: false,
+            watchdog: Some(InsertWatchdog::new(INSERT_TIMEOUT_BUDGET)),
         });
         match error {
             Some(e) => Err(e),
@@ -287,6 +291,30 @@ impl MixerRack {
         }
     }
 
+    /// 轮询运行期插件超时：取到超时的槽位自动旁通（音频继续），返回本次数量。
+    ///
+    /// 不动工程引用：InsertRef 仍在 MixerParams 里，用户可移除槽位或重装插件。
+    pub fn poll_plugin_timeouts(&mut self) -> usize {
+        let mut tripped = 0usize;
+        for rt in self
+            .slots
+            .values_mut()
+            .flatten()
+            .chain(self.master.iter_mut())
+        {
+            if let Some(watchdog) = &rt.watchdog
+                && watchdog.take_tripped()
+                && !rt.bypass.swap(true, Ordering::Relaxed)
+            {
+                tripped += 1;
+            }
+        }
+        if tripped > 0 {
+            self.last_error = Some("插件处理超时，已自动旁通".into());
+        }
+        tripped
+    }
+
     /// 激活槽位并发送 InsertAdd。
     fn activate_slot(
         &mut self,
@@ -305,7 +333,16 @@ impl MixerRack {
                 let p = inst
                     .activate(sample_rate as f64, ACTIVATE_MAX_FRAMES)
                     .map_err(|e| PluginLoadError(format!("激活插件失败: {e}")))?;
-                Box::new(ClapInsert::new(p, Arc::clone(&rt.bypass), rt.owner))
+                let watchdog = rt
+                    .watchdog
+                    .clone()
+                    .unwrap_or_else(|| InsertWatchdog::new(INSERT_TIMEOUT_BUDGET));
+                Box::new(ClapInsert::new(
+                    p,
+                    Arc::clone(&rt.bypass),
+                    rt.owner,
+                    watchdog,
+                ))
             }
             PluginInstance::Vst3 { instance, .. } => {
                 let p = instance
@@ -898,5 +935,28 @@ mod tests {
         assert_eq!(rack.chain(target).len(), 1);
         assert!(rack.chain(target)[0].instance.is_none());
         assert!(rack.last_error.is_some());
+    }
+
+    /// 运行期超时：轮询到后自动旁通、只上报一次；槽位与工程引用都不删。
+    #[test]
+    fn plugin_timeout_bypasses_slot_without_removing_it() {
+        let mut rack = MixerRack::default();
+        let target = InsertTarget::Master;
+        let bad = Path::new("/nonexistent/yinhe-test-plugin3.clap");
+        assert!(
+            rack.load_plugin(target, PluginFormat::Clap, bad, "x", "X", None, false)
+                .is_err()
+        );
+        let slot = &rack.chain(target)[0];
+        let watchdog = slot.watchdog.as_ref().expect("槽位应带超时熔断");
+        watchdog.measure(std::time::Duration::from_millis(500));
+
+        assert_eq!(rack.poll_plugin_timeouts(), 1, "首次轮询应旁通一个槽位");
+        let slot = &rack.chain(target)[0];
+        assert!(slot.bypass.load(Ordering::Relaxed), "超时槽位应被旁通");
+        assert!(rack.last_error.is_some(), "错误留给状态行展示");
+        assert_eq!(rack.chain(target).len(), 1, "槽位保留（工程引用不动）");
+
+        assert_eq!(rack.poll_plugin_timeouts(), 0, "一次性上报，不刷屏");
     }
 }

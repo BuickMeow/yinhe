@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use yinhe_clap::ClapProcessor;
 use yinhe_mixer::InsertProcessor;
@@ -19,14 +20,22 @@ pub struct ClapInsert {
     bypass: Arc<AtomicBool>,
     /// 机架槽位 id（回收匹配用）。
     owner: u64,
+    /// 运行期超时熔断标志（渲染线程标记，宿主轮询后旁通）。
+    watchdog: Arc<crate::insert_timeout::InsertWatchdog>,
 }
 
 impl ClapInsert {
-    pub fn new(processor: ClapProcessor, bypass: Arc<AtomicBool>, owner: u64) -> Self {
+    pub fn new(
+        processor: ClapProcessor,
+        bypass: Arc<AtomicBool>,
+        owner: u64,
+        watchdog: Arc<crate::insert_timeout::InsertWatchdog>,
+    ) -> Self {
         Self {
             processor,
             bypass,
             owner,
+            watchdog,
         }
     }
 
@@ -47,7 +56,10 @@ impl InsertProcessor for ClapInsert {
         }
         // 效果器处理失败（插件回调返回错误）：静默旁通这一块，
         // 比 panic 杀渲染线程（丢未保存工程）好——记日志留给诊断。
-        if let Err(e) = self.processor.process_effect(left, right, &[], None) {
+        let started = Instant::now();
+        let result = self.processor.process_effect(left, right, &[], None);
+        self.watchdog.measure(started.elapsed());
+        if let Err(e) = result {
             tracing::warn!(target: "clap-insert", "insert 处理失败，本块旁通: {e}");
         }
     }
