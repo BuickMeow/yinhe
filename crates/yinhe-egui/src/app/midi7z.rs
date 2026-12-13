@@ -88,7 +88,7 @@ impl App {
             "7z"
         };
         let Some(path) =
-            crate::file_dialog::dialog(&self.settings.audio_mut(), FileDialogKind::ExportArchive)
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportArchive)
                 .add_filter(filter_name, &[format.extension()])
                 .set_file_name(&default_name)
                 .save_file()

@@ -57,7 +57,7 @@ impl App {
     /// 文件菜单入口：选文件并开始后台解析。
     pub(crate) fn import_midi_dialog(&mut self, _ctx: &egui::Context) {
         let Some(path) =
-            crate::file_dialog::dialog(&self.settings.audio_mut(), FileDialogKind::ImportMidi)
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ImportMidi)
                 .add_filter("MIDI", &["mid", "midi"])
                 .pick_file()
         else {

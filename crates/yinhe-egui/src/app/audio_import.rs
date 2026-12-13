@@ -28,7 +28,7 @@ impl App {
             return;
         }
         let files =
-            crate::file_dialog::dialog(&self.settings.audio_mut(), FileDialogKind::ImportAudio)
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ImportAudio)
                 .add_filter(t!("file_dialog.audio").as_ref(), AUDIO_EXTENSIONS)
                 .pick_files();
         let Some(files) = files else {
