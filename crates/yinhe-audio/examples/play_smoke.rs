@@ -5,6 +5,8 @@
 //! `sample_position` 不会推进、`is_playing` 保持 false。
 //!
 //! 用法：
+//! 设 YINHE_TEST_MIDI 指定真实工程，YINHE_TEST_START_SECS 指定峰值段起点。
+//! 同时设置起点时，执行连续跳转和一秒循环，分别报告实际设备欠载。
 //! ```sh
 //! cargo run --release -p yinhe-audio --example play_smoke
 //! YINHE_TEST_SFZ=/path/to.sfz cargo run ...   # 指定音色库（否则内置静音）
@@ -73,8 +75,21 @@ fn demo_model() -> Arc<YinModel> {
 }
 
 fn main() {
-    let model = demo_model();
+    let model = match std::env::var("YINHE_TEST_MIDI") {
+        Ok(path) => Arc::new(yinhe_midi::parse_path(&path).expect("解析测试 MIDI")),
+        Err(_) => demo_model(),
+    };
     let layout = yinhe_audio::channels_for_model(&model);
+    let mut params = yinhe_mixer::MixerParams::default();
+    let mut channels = Vec::new();
+    for channel in 0..=u8::MAX {
+        if layout.is_active(channel as usize) {
+            channels.push(channel);
+            params.ensure_ap(channel);
+        }
+    }
+    // 仅降低测试工程的主输出，避免黑乐谱峰值过响。
+    params.master.strip.gain = 0.001;
     let handle = spawn_cpal_audio(
         48_000,
         layout,
@@ -87,13 +102,95 @@ fn main() {
     handle.handle.send(AudioCommand::LoadModel {
         model: Arc::clone(&model),
     });
+    handle.handle.send(AudioCommand::SetMixerParams {
+        params: Box::new(params),
+    });
     if let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") {
         handle.handle.send(AudioCommand::SetSoundFonts {
-            configs: Box::new(vec![(0u8, vec![sfz.to_string_lossy().into_owned()])]),
+            configs: Box::new(
+                channels
+                    .into_iter()
+                    .map(|ch| (ch, vec![sfz.to_string_lossy().into_owned()]))
+                    .collect(),
+            ),
         });
     }
     // 等模型/音色库加载（首次音色库解析在 worker 里可达 4s；音频线程只查缓存）
     std::thread::sleep(std::time::Duration::from_secs(5));
+
+    if let Ok(seconds) = std::env::var("YINHE_TEST_START_SECS") {
+        let start: f64 = seconds.parse().expect("起点应为秒数");
+        assert!(start.is_finite() && start >= 0.);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let audio = &handle.handle;
+        let needs_sf = std::env::var_os("YINHE_TEST_SFZ").is_some();
+        while !audio.audio_ready() || (needs_sf && audio.sf_loaded_count() == 0) {
+            assert!(std::time::Instant::now() < deadline, "音频未就绪");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let start_tick = model.tempo_map.tick_at_time(start).round() as u32;
+        let end_tick = model.tempo_map.tick_at_time(start + 1.).round() as u32;
+        assert!(end_tick > start_tick);
+        let sr = u64::from(handle.sample_rate);
+        let from_sample =
+            (model.tempo_map.tick_to_seconds(u64::from(start_tick)) * sr as f64).round() as u64;
+        if let Ok(cap) = std::env::var("YINHE_BENCH_MAX_VOICES") {
+            let max = cap.parse::<usize>().expect("复音数必须是正整数");
+            assert!(max > 0);
+            audio.send(AudioCommand::SetMaxVoices { max: Some(max) });
+            println!("max_voices={max}");
+        }
+        let before = audio.underrun_samples();
+        audio.send(AudioCommand::Play { from_sample });
+        let mut peak = 0.0f32;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let (l, r) = audio.master_meter_read();
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        println!("master_peak={peak}");
+        assert!(!needs_sf || peak > 0.0, "指定音色库后主输出持续静音");
+        let played = audio.underrun_samples();
+        println!(
+            "sr={sr} ready={} start={start_tick} end={end_tick} play_underrun={}",
+            audio.audio_ready(),
+            played.saturating_sub(before)
+        );
+        assert!(
+            audio.is_playing() && audio.sample_position() > from_sample,
+            "起播未推进"
+        );
+        for step in [1, 0, 1, 0] {
+            audio.send(AudioCommand::Seek {
+                sample: from_sample + step * sr / 2,
+            });
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            println!(
+                "seek={step} pos={} underrun={}",
+                audio.sample_position(),
+                audio.underrun_samples()
+            );
+        }
+        let jumped = audio.underrun_samples();
+        audio.send(AudioCommand::SetLoop {
+            enabled: true,
+            start_tick,
+            end_tick,
+        });
+        audio.send(AudioCommand::Seek {
+            sample: from_sample,
+        });
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let wraps = audio.loop_wrap_offset();
+        println!(
+            "seek_underrun={} loop_underrun={} wrap_offset={wraps}",
+            jumped.saturating_sub(played),
+            audio.underrun_samples().saturating_sub(jumped)
+        );
+        audio.send(AudioCommand::StopTransport);
+        assert!(wraps > 0, "没有发生回绕");
+        return;
+    }
 
     println!("-- Play --");
     handle.handle.send(AudioCommand::Play { from_sample: 0 });
