@@ -18,6 +18,7 @@ mod lod;
 mod model;
 mod model_stats;
 mod model_transform;
+mod note_hit;
 mod note_write;
 mod selection;
 mod selection_highlight;
@@ -35,6 +36,7 @@ pub use model::{
 };
 pub use model_stats::{NoteLoader, RescaleProgress};
 pub use model_transform::remove_notes_by_id_range;
+pub use note_hit::best_note_hit;
 pub use selection::{Selection, SelectionFilter};
 pub use selection_highlight::{
     build_exclude_table_gpu, build_selection_exclude_set, exclude_hash, exclude_key,

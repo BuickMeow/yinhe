@@ -2414,3 +2414,67 @@ fn riff_mode_vertical_drag_still_tiles() {
     assert_eq!(out.riff_repeat, Some((0, -2)), "Riff 纵向平铺必须保留");
     assert!(out.warp.is_none(), "Riff 模式不得触发时间渐变");
 }
+
+/// 命中查询与移动端共用 yinhe-core 的 tick 窗口：长音、作用域、锁定轨。
+#[test]
+fn hit_test_note_uses_shared_window_and_scope() {
+    let view = test_view();
+    // key 90 上的长音：起点 0，按下点在 800 tick。
+    let midi = make_midi(vec![(90, 0, 1000, 0, 100)]);
+    let visible = vec![true];
+    let locked = vec![false];
+    let selected = std::collections::HashSet::new();
+    let y = view.key_to_cross_px(90) + 5.0;
+
+    let (mode, track, start, end, key) = super::hit_test_note(
+        Some(&midi),
+        &view,
+        egui::pos2(800.0, y),
+        &visible,
+        &selected,
+        &locked,
+    )
+    .expect("长音起点早于按下点也应命中");
+    assert_eq!((track, start, end, key), (0, 0, 1000, 90));
+    assert!(matches!(mode, crate::piano_view::pencil::HitMode::Move));
+
+    // 超出音符右端（pad = 0）不命中。
+    assert!(
+        super::hit_test_note(
+            Some(&midi),
+            &view,
+            egui::pos2(1200.0, y),
+            &visible,
+            &selected,
+            &locked,
+        )
+        .is_none()
+    );
+
+    // 轨道作用域：只选其他轨时不命中。
+    let other: std::collections::HashSet<u16> = [1].into_iter().collect();
+    assert!(
+        super::hit_test_note(
+            Some(&midi),
+            &view,
+            egui::pos2(800.0, y),
+            &visible,
+            &other,
+            &locked,
+        )
+        .is_none()
+    );
+
+    // 锁定轨不命中。
+    assert!(
+        super::hit_test_note(
+            Some(&midi),
+            &view,
+            egui::pos2(800.0, y),
+            &visible,
+            &selected,
+            &[true],
+        )
+        .is_none()
+    );
+}

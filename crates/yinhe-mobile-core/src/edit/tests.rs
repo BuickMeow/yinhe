@@ -186,3 +186,55 @@ fn note_move_snaps_start_to_absolute_grid() {
     let start = note_move_start_abs(&s, QuantizePreset::Absolute(2), &d, x_of(6.0));
     assert_eq!(start, 6);
 }
+
+/// 命中查询与桌面共用 yinhe-core 的 tick 窗口：长音、右端外扩、轨道作用域。
+#[test]
+fn hit_note_uses_shared_window_and_scope() {
+    use std::sync::Arc;
+    use yinhe_core::{NoteEvent, TrackData};
+
+    let mut doc = yinhe_editor_core::Document::empty();
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        // 移动端 track 0 是 Conductor，音符放在 track 1。
+        model.tracks = vec![
+            Arc::new(TrackData::new(0, 0)),
+            Arc::new(TrackData::new(0, 1)),
+            Arc::new(TrackData::new(0, 2)),
+        ];
+        model.load_track_notes(vec![
+            Vec::new(),
+            vec![NoteEvent {
+                id: 0,
+                start_tick: 0,
+                end_tick: 1000,
+                key: 60,
+                velocity: 100,
+            }],
+            Vec::new(),
+        ]);
+        model.rebuild();
+    }
+    let scene = RenderScene {
+        num_tracks: 3,
+        document: Some(doc),
+        display_track: Some(1),
+        active_track: Some(1),
+        ..Default::default()
+    };
+    let geom = PrGeom::new(&scene.pr_view);
+    let y = geom.key_to_y(60) + geom.kh * 0.5;
+
+    // 起点远早于按下点：长音仍应命中。
+    let hit = hit_note(&scene, &geom, geom.tick_to_x(800.0), y).expect("长音应命中");
+    assert_eq!((hit.0, hit.1, hit.2, hit.3), (1, 0, 1000, 60));
+
+    // 超出右端 + NOTE_HIT_PAD：不命中。
+    assert!(hit_note(&scene, &geom, geom.tick_to_x(1200.0), y).is_none());
+
+    // 作用域外（写入轨切到空的 track 2）：不命中。
+    let mut other = scene;
+    other.display_track = Some(2);
+    other.active_track = Some(2);
+    assert!(hit_note(&other, &geom, geom.tick_to_x(800.0), y).is_none());
+}

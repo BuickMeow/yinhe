@@ -3,9 +3,7 @@ use eframe::egui;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::TimeSigEvent;
 
-use crate::selection::drag::{
-    main_cross_x_y, main_px_to_tick_dir, orient_rect, tick_to_main_px_dir,
-};
+use crate::selection::drag::{main_cross_x_y, main_px_to_tick_dir, tick_to_main_px_dir};
 
 /// 双击写音符：write_track 有效且点击位置无音符时创建新音符，长度优先取该轨 gate 记忆。
 #[allow(clippy::too_many_arguments)]
@@ -64,41 +62,44 @@ pub(crate) fn hit_test_note(
     const EDGE_THRESHOLD_PX: f32 = 6.0;
     let (main_px, cross_px) = main_cross_x_y(view, (local.x, local.y));
     let (midi, key) = (midi?, view.cross_px_to_key(cross_px));
-    let raw_tick = main_px_to_tick_dir(view, main_px);
-    let notes = midi.key_notes_in_range(key, raw_tick as u32, (raw_tick + 1.0) as u32);
-    for note in notes {
-        let in_scope = (track_selected.is_empty() || track_selected.contains(&note.track))
-            && track_visible
-                .get(note.track as usize)
-                .copied()
-                .unwrap_or(true)
-            && !track_locked
-                .get(note.track as usize)
-                .copied()
-                .unwrap_or(false);
-        if !in_scope {
-            continue;
-        }
-        let a = tick_to_main_px_dir(view, note.start_tick as f64);
-        let b = tick_to_main_px_dir(view, note.end_tick as f64);
-        let c = view.key_to_cross_px(key);
-        let row_h = view.layout.row_units(u16::from(key)) * view.key_height;
-        let note_rect = orient_rect(view, a, b, c, c + row_h);
-        if !note_rect.contains(local) {
-            continue;
-        }
-        let dist_start = (main_px - a).abs();
-        let dist_end = (main_px - b).abs();
-        let mode = if dist_start <= EDGE_THRESHOLD_PX {
-            crate::piano_view::pencil::HitMode::ResizeLeft
-        } else if dist_end <= EDGE_THRESHOLD_PX {
-            crate::piano_view::pencil::HitMode::ResizeRight
-        } else {
-            crate::piano_view::pencil::HitMode::Move
-        };
-        return Some((mode, note.track, note.start_tick, note.end_tick, key));
-    }
-    None
+    let raw_tick = main_px_to_tick_dir(view, main_px).max(0.0) as u32;
+    // 纵向行判定与轨道作用域留在端上；tick 窗口与「最近的候选」由 core 统一。
+    let row_top = view.key_to_cross_px(key);
+    let row_h = view.layout.row_units(u16::from(key)) * view.key_height;
+    let in_row = cross_px >= row_top && cross_px <= row_top + row_h;
+    let (note, _) = yinhe_core::best_note_hit(
+        midi,
+        key,
+        raw_tick,
+        0,
+        |note| {
+            let in_scope = (track_selected.is_empty() || track_selected.contains(&note.track))
+                && track_visible
+                    .get(note.track as usize)
+                    .copied()
+                    .unwrap_or(true)
+                && !track_locked
+                    .get(note.track as usize)
+                    .copied()
+                    .unwrap_or(false);
+            in_scope && in_row
+        },
+        |tick| tick_to_main_px_dir(view, f64::from(tick)),
+        main_px,
+        0.0,
+    )?;
+    let a = tick_to_main_px_dir(view, note.start_tick as f64);
+    let b = tick_to_main_px_dir(view, note.end_tick as f64);
+    let dist_start = (main_px - a).abs();
+    let dist_end = (main_px - b).abs();
+    let mode = if dist_start <= EDGE_THRESHOLD_PX {
+        crate::piano_view::pencil::HitMode::ResizeLeft
+    } else if dist_end <= EDGE_THRESHOLD_PX {
+        crate::piano_view::pencil::HitMode::ResizeRight
+    } else {
+        crate::piano_view::pencil::HitMode::Move
+    };
+    Some((mode, note.track, note.start_tick, note.end_tick, key))
 }
 
 /// 选择工具的早期快速删除检测（右键 + 双击）：命中音符时返回待删除项。
