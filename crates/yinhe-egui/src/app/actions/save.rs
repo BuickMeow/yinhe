@@ -106,6 +106,7 @@ impl App {
 
         self.jobs.save_rx = Some(rx);
         self.jobs.save_progress_rx = Some(progress_rx);
+        self.jobs.save_started_at = Some(std::time::SystemTime::now());
     }
 
     pub(crate) fn save_as_dialog(&mut self) {

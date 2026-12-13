@@ -44,6 +44,18 @@ fn default_true() -> bool {
     true
 }
 
+/// 保存成功后应清理的备份：同一文档，且写盘时间不晚于保存发起时刻。
+///
+/// 保存期间新产生的备份可能包含保存快照之后的编辑，必须保留。
+fn backup_superseded_by_save(entry: &AutoSaveEntry, doc_id: u64, cutoff_secs: u64) -> bool {
+    entry.doc_id == doc_id && entry.saved_at <= cutoff_secs
+}
+
+/// 后台批次返回的条目是否仍属于打开着的文档。
+fn entry_belongs_to_open_doc(entry: &AutoSaveEntry, open_doc_ids: &[u64]) -> bool {
+    open_doc_ids.contains(&entry.doc_id)
+}
+
 /// autosave 目录的 manifest。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Manifest {
@@ -199,6 +211,19 @@ impl App {
         self.jobs.autosave.rx = None;
         self.jobs.autosave.in_flight = false;
         self.jobs.autosave.last_run = Some(Instant::now());
+        // 只保留仍在打开着的文档的备份：后台批次返回前用户可能已经保存并关闭
+        // 该文档，迟到的旧条目不能再写回 manifest（否则下次启动会恢复已关闭的工程）。
+        let open: Vec<u64> = self.workspace.documents.iter().map(|d| d.doc_id).collect();
+        let new_entries: Vec<AutoSaveEntry> = new_entries
+            .into_iter()
+            .filter(|e| {
+                let keep = entry_belongs_to_open_doc(e, &open);
+                if !keep {
+                    delete_entry_file(e);
+                }
+                keep
+            })
+            .collect();
         // 同一文档的旧备份文件（路径可能因 doc_id 复用而不同）先删再合并
         for e in &new_entries {
             let stale: Vec<AutoSaveEntry> = self
@@ -307,7 +332,7 @@ impl App {
         }
     }
 
-    /// 删除某文档的自动保存备份（用户正常保存成功/关闭文档时调用）。
+    /// 删除某文档的自动保存备份（用户关闭文档时调用）。
     pub(crate) fn discard_autosave_for(&mut self, doc_id: u64) {
         let Some(pos) = self
             .jobs
@@ -321,6 +346,28 @@ impl App {
         };
         let entry = self.jobs.autosave.manifest.entries.remove(pos);
         delete_entry_file(&entry);
+        save_manifest(&self.jobs.autosave.manifest);
+    }
+
+    /// 保存成功后清理该文档的旧备份。
+    ///
+    /// 只删除写盘时间不晚于本次保存发起时刻的备份：保存期间产生的新备份
+    /// 可能包含更新的编辑（保存快照之后的修改），必须保留到下次保存或退出。
+    pub(crate) fn discard_autosave_saved_before(&mut self, doc_id: u64, cutoff_secs: u64) {
+        let mut removed = Vec::new();
+        self.jobs.autosave.manifest.entries.retain(|e| {
+            let discard = backup_superseded_by_save(e, doc_id, cutoff_secs);
+            if discard {
+                removed.push(e.clone());
+            }
+            !discard
+        });
+        if removed.is_empty() {
+            return;
+        }
+        for e in &removed {
+            delete_entry_file(e);
+        }
         save_manifest(&self.jobs.autosave.manifest);
     }
 
@@ -418,9 +465,11 @@ impl App {
         self.jobs.autosave.pending_restore.remove(path)
     }
 
-    /// 把恢复条目作用到**已登记**（push 之后）的恢复文档：绑定原路径/名称、
-    /// 保持未保存状态、删除备份并继续恢复队列。
+    /// 恢复条目作用到已登记文档后：保留备份文件与 manifest 记录，
+    /// 直到用户显式另存成功（保存成功后由 `discard_autosave_saved_before` 清理）。
+    /// 记录改挂到恢复后的新 doc_id，方便保存时按 id 命中。
     pub(crate) fn apply_restore_to(&mut self, idx: usize, entry: &AutoSaveEntry) {
+        let mut new_doc_id = entry.doc_id;
         if let Some(doc) = self.workspace.documents.get_mut(idx) {
             if let Some(orig) = &entry.original {
                 doc.file_path = Some(orig.clone());
@@ -428,14 +477,27 @@ impl App {
             }
             // 恢复内容来自备份而非原文件：保持"未保存"状态提醒用户落盘。
             doc.mark_loaded();
+            new_doc_id = doc.doc_id;
         }
-        delete_entry_file(entry);
-        self.jobs
-            .autosave
-            .manifest
-            .entries
-            .retain(|e| e.doc_id != entry.doc_id);
-        self.jobs.autosave.manifest.auto_recover = false;
+        if entry.backup {
+            for e in &mut self.jobs.autosave.manifest.entries {
+                if e.doc_id == entry.doc_id && e.file == entry.file {
+                    e.doc_id = new_doc_id;
+                }
+            }
+        } else {
+            // 直接重开原文件的记录：磁盘上的原件才是权威，不保留备份条目。
+            self.jobs
+                .autosave
+                .manifest
+                .entries
+                .retain(|e| e.doc_id != entry.doc_id || e.file != entry.file);
+        }
+        if self.jobs.autosave.restore_queue.is_empty()
+            && self.jobs.autosave.pending_restore.is_empty()
+        {
+            self.jobs.autosave.manifest.auto_recover = false;
+        }
         save_manifest(&self.jobs.autosave.manifest);
         self.pump_restore_queue();
     }
@@ -567,4 +629,40 @@ fn save_jobs(jobs: Vec<AutoSaveJob>) -> (Vec<AutoSaveEntry>, bool) {
 
 struct LostContext {
     reopen: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AutoSaveEntry, backup_superseded_by_save, entry_belongs_to_open_doc};
+
+    fn entry(doc_id: u64, saved_at: u64) -> AutoSaveEntry {
+        AutoSaveEntry {
+            doc_id,
+            file: format!("/tmp/doc_{doc_id}.yin"),
+            original: None,
+            name: "x".into(),
+            saved_at,
+            backup: true,
+        }
+    }
+
+    /// 保存只清理「本文档、且不比保存快照更新」的备份。
+    #[test]
+    fn only_backups_older_than_save_are_discarded() {
+        // 保存发起于 100s；90s 的旧备份可删，101s 的新备份必须保留。
+        assert!(backup_superseded_by_save(&entry(1, 90), 1, 100));
+        assert!(backup_superseded_by_save(&entry(1, 100), 1, 100));
+        assert!(!backup_superseded_by_save(&entry(1, 101), 1, 100));
+        // 其他文档的备份不受影响。
+        assert!(!backup_superseded_by_save(&entry(2, 90), 1, 100));
+    }
+
+    /// 迟到的自动保存批次不能给已关闭文档复活备份记录。
+    #[test]
+    fn stale_batch_entries_for_closed_docs_are_dropped() {
+        let open = [3, 5];
+        assert!(entry_belongs_to_open_doc(&entry(3, 1), &open));
+        assert!(entry_belongs_to_open_doc(&entry(5, 1), &open));
+        assert!(!entry_belongs_to_open_doc(&entry(4, 1), &open));
+    }
 }

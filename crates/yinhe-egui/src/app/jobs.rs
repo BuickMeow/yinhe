@@ -30,6 +30,8 @@ pub(crate) struct JobCenter {
     pub save_progress_rx: Option<mpsc::Receiver<yinhe_yin::YinProgress>>,
     /// 保存暂停标志：线程在进度回调处等待。
     pub save_pause: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 本次保存发起时刻：用于判断自动保存备份是否比保存快照更新。
+    pub save_started_at: Option<std::time::SystemTime>,
 
     // ── 多阶段加载进度（文件 / 音频 / 插件共用）──
     pub load_progress: SharedProgress,
@@ -57,6 +59,7 @@ impl JobCenter {
             save_progress: Default::default(),
             save_progress_rx: None,
             save_pause: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            save_started_at: None,
             load_progress: yinhe_editor_core::progress::new_shared(),
             autosave: AutoSaveState::new(),
             export: ExportState::new(),

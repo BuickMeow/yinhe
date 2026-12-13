@@ -196,6 +196,13 @@ impl App {
                 Ok((doc_id, marker, mixer_revision, path, result)) => {
                     self.jobs.save_rx = None;
                     self.jobs.save_progress_rx = None;
+                    let save_started_secs = self
+                        .jobs
+                        .save_started_at
+                        .take()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(u64::MAX);
                     if let Ok(mut s) = self.jobs.save_progress.lock() {
                         *s = None;
                     }
@@ -217,7 +224,7 @@ impl App {
                                 }
                                 doc.mark_saved_at(marker, mixer_revision);
                                 let name = doc.file_name.clone();
-                                self.discard_autosave_for(doc_id);
+                                self.discard_autosave_saved_before(doc_id, save_started_secs);
                                 name
                             } else {
                                 String::new()
@@ -270,6 +277,7 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.jobs.save_rx = None;
                     self.jobs.save_progress_rx = None;
+                    self.jobs.save_started_at = None;
                     if let Ok(mut s) = self.jobs.save_progress.lock() {
                         *s = None;
                     }
