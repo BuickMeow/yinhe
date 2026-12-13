@@ -41,8 +41,8 @@ impl App {
                     self.new_midi_clip_at(track, tick);
                 }
                 TimelineMenuAction::Deselect => {
-                    if let Some(idx) = self.docs.workspace.active_doc {
-                        let doc = &mut self.docs.workspace.documents[idx];
+                    if let Some(idx) = self.docs.workspace_mut().active_doc {
+                        let doc = &mut self.docs.workspace_mut().documents[idx];
                         doc.edit.selected.clear();
                         doc.edit.selected.clear_rects();
                         doc.edit.arr_sel_rect.clear();
@@ -62,17 +62,17 @@ impl App {
     }
 
     fn set_menu_cursor_tick(&mut self, tick: f64) {
-        if let Some(idx) = self.docs.workspace.active_doc {
-            self.docs.workspace.documents[idx].edit.cursor_tick = Some(tick.max(0.0));
+        if let Some(idx) = self.docs.workspace_mut().active_doc {
+            self.docs.workspace_mut().documents[idx].edit.cursor_tick = Some(tick.max(0.0));
         }
     }
 
     /// 在右键落点新建 1 小节空 MIDI Clip（与 AR 双击空白一致）。
     fn new_midi_clip_at(&mut self, track: u16, tick: f64) {
-        let Some(idx) = self.docs.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
-        let doc = &mut self.docs.workspace.documents[idx];
+        let doc = &mut self.docs.workspace_mut().documents[idx];
         if !doc
             .data
             .model

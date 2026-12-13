@@ -25,7 +25,7 @@ impl App {
         idx: usize,
         sync_plugin_state: bool,
     ) -> SaveSnapshot {
-        let doc = &mut self.docs.workspace.documents[idx];
+        let doc = &mut self.docs.workspace_mut().documents[idx];
         doc.sync_overrides_to_model();
         doc.data.sync_project_file();
         doc.data.sync_mapping_file();
@@ -37,14 +37,14 @@ impl App {
         if sync_plugin_state {
             // 混音台插件：保存前把实例的 CLAP state 写回 InsertRef（旁通标志同步）。
             if let Some(rack) = self.mix_host.mixer_racks.get_mut(idx) {
-                rack.sync_states_to(&mut self.docs.workspace.documents[idx].mixer);
+                rack.sync_states_to(&mut self.docs.workspace_mut().documents[idx].mixer);
             }
             // 乐器插件：同样把实例 state 写回 mixer.racks[channel].instruments。
             if let Some(irack) = self.mix_host.instrument_racks.get_mut(idx) {
-                irack.sync_states_to(&mut self.docs.workspace.documents[idx].mixer);
+                irack.sync_states_to(&mut self.docs.workspace_mut().documents[idx].mixer);
             }
         }
-        let doc = &self.docs.workspace.documents[idx];
+        let doc = &self.docs.workspace_mut().documents[idx];
         SaveSnapshot {
             model: doc.data.model.clone(),
             project_file: doc.data.project_file.clone(),
@@ -66,7 +66,7 @@ impl App {
         // 发起时的状态标记：保存期间的新编辑不应被误标为已保存
         let (doc_id, saved_marker, saved_mixer_revision) = self
             .docs
-            .workspace
+            .workspace_mut()
             .documents
             .get(idx)
             .map(|d| (d.doc_id, d.undo_marker(), d.mixer_revision))
@@ -111,7 +111,7 @@ impl App {
     }
 
     pub(crate) fn save_as_dialog(&mut self) {
-        if let Some(idx) = self.docs.workspace.active_doc {
+        if let Some(idx) = self.docs.workspace_mut().active_doc {
             self.save_as_dialog_for(idx);
         }
     }
@@ -120,13 +120,13 @@ impl App {
     /// 路径/文件名在**保存成功后**才写入（见 poll 的保存完成处理）。
     /// 返回是否已发起保存（`false` = 用户取消了文件对话框）。
     pub(crate) fn save_as_dialog_for(&mut self, idx: usize) -> bool {
-        let default_name = if let Some(doc) = self.docs.workspace.documents.get(idx) {
+        let default_name = if let Some(doc) = self.docs.workspace_mut().documents.get(idx) {
             format!("{}.yin", doc.file_name)
         } else {
             t!("file_dialog.untitled").to_string()
         };
         if let Some(path) =
-            crate::file_dialog::dialog(&self.settings.audio, FileDialogKind::SaveProject)
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::SaveProject)
                 .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
                 .set_file_name(&default_name)
                 .save_file()
@@ -147,40 +147,48 @@ impl App {
         if self.jobs.is_midi_exporting() {
             return;
         }
-        let default_name = if let Some(idx) = self.docs.workspace.active_doc {
-            format!("{}.mid", self.docs.workspace.documents[idx].file_name)
+        let default_name = if let Some(idx) = self.docs.workspace_mut().active_doc {
+            format!("{}.mid", self.docs.workspace_mut().documents[idx].file_name)
         } else {
             t!("file_dialog.export_mid").to_string()
         };
         if let Some(path) =
-            crate::file_dialog::dialog(&self.settings.audio, FileDialogKind::ExportMidi)
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportMidi)
                 .add_filter("MIDI", &["mid", "midi"])
                 .set_file_name(&default_name)
                 .save_file()
         {
-            let Some(idx) = self.docs.workspace.active_doc else {
+            let Some(idx) = self.docs.workspace_mut().active_doc else {
                 return;
             };
             let path_str = path.to_string_lossy().to_string();
             let (model, opts) = {
-                let doc = &self.docs.workspace.documents[idx];
+                let doc = &self.docs.workspace_mut().documents[idx];
                 (
                     std::sync::Arc::clone(&doc.data.model),
                     yinhe_midi::MidiExportOptions {
-                        encoding: self.settings.audio.file_tasks.midi_export_encoding,
-                        rpn_full: self.settings.audio.file_tasks.midi_export_rpn_full,
+                        encoding: self.settings.audio_mut().file_tasks.midi_export_encoding,
+                        rpn_full: self.settings.audio_mut().file_tasks.midi_export_rpn_full,
                         curve_interpolate: self
                             .settings
-                            .audio
+                            .audio_mut()
                             .file_tasks
                             .midi_export_curve_interpolate,
-                        curve_density: self.settings.audio.file_tasks.midi_export_curve_density,
+                        curve_density: self
+                            .settings
+                            .audio_mut()
+                            .file_tasks
+                            .midi_export_curve_density,
                         strip_empty_tracks: self
                             .settings
-                            .audio
+                            .audio_mut()
                             .file_tasks
                             .midi_export_strip_empty_tracks,
-                        dedup_overlaps: self.settings.audio.file_tasks.midi_export_dedup_overlaps,
+                        dedup_overlaps: self
+                            .settings
+                            .audio_mut()
+                            .file_tasks
+                            .midi_export_dedup_overlaps,
                         midi_only_automation: self.midi_only_automation(),
                     },
                 )
@@ -229,7 +237,7 @@ impl App {
     /// 导出只写 `track.automation_lanes`。宁可提前说明，也不让用户在 AR 里
     /// 编辑后以为已经导出。
     pub(crate) fn warn_midi_mix_automation_losses(&mut self, idx: usize) {
-        let Some(doc) = self.docs.workspace.documents.get(idx) else {
+        let Some(doc) = self.docs.workspace_mut().documents.get(idx) else {
             return;
         };
         let lanes = doc.mixer.automation_lane_count();
@@ -244,7 +252,7 @@ impl App {
     }
 
     pub(super) fn export_audio_dialog(&mut self, ctx: &egui::Context) {
-        if self.docs.workspace.active_doc.is_none() {
+        if self.docs.workspace_mut().active_doc.is_none() {
             return;
         }
 
@@ -266,23 +274,25 @@ impl App {
     /// 含插件链的导出在渲染线程内复用**实时引擎**（insert/乐器/PDC 全量参与）；
     /// GPU 合成器模式仍走独立 GPU 导出线程（不经混音台，不含插件链）。
     pub(crate) fn start_export(&mut self) {
-        let idx = match self.docs.workspace.active_doc {
+        let idx = match self.docs.workspace_mut().active_doc {
             Some(idx) => idx,
             None => return,
         };
 
         // 真实计时起点：点击「开始导出」按钮的瞬间（包含后续文件对话框等待）。
         let button_time = std::time::Instant::now();
-        let default_name = format!("{}.wav", self.docs.workspace.documents[idx].file_name);
-        let path =
-            match crate::file_dialog::dialog(&self.settings.audio, FileDialogKind::ExportAudio)
-                .add_filter("WAV", &["wav"])
-                .set_file_name(&default_name)
-                .save_file()
-            {
-                Some(p) => p,
-                None => return,
-            };
+        let default_name = format!("{}.wav", self.docs.workspace_mut().documents[idx].file_name);
+        let path = match crate::file_dialog::dialog(
+            self.settings.audio_mut(),
+            FileDialogKind::ExportAudio,
+        )
+        .add_filter("WAV", &["wav"])
+        .set_file_name(&default_name)
+        .save_file()
+        {
+            Some(p) => p,
+            None => return,
+        };
         let mut path_str = path.to_string_lossy().to_string();
         if !path_str.ends_with(".wav") {
             path_str.push_str(".wav");
@@ -291,16 +301,16 @@ impl App {
         let sr = if self.jobs.export.sample_rate > 0 {
             self.jobs.export.sample_rate
         } else {
-            self.settings.audio.sample_rate
+            self.settings.audio_mut().sample_rate
         };
         // 导出复用实时引擎（含插件链与 PDC），采样率必须与当前设备一致：
         // 插件实例按设备采样率激活，无法在不重载插件的情况下换采样率。
-        if sr != self.settings.audio.sample_rate {
+        if sr != self.settings.audio_mut().sample_rate {
             self.platform.notifications.error(
                 t!("toast.export_sample_rate_mismatch"),
                 t!(
                     "toast.export_sample_rate_mismatch_desc",
-                    sr = self.settings.audio.sample_rate
+                    sr = self.settings.audio_mut().sample_rate
                 ),
             );
             return;
@@ -319,11 +329,11 @@ impl App {
         self.jobs.export.last_output_path = Some(path_str.clone());
         // 音频完成后写 WAV LIST/INFO；元数据取发起导出时的快照。
         self.jobs.export.tags = if self.jobs.export.write_metadata {
-            self.docs.workspace.active_doc.map(|i| {
+            self.docs.workspace_mut().active_doc.map(|i| {
                 (
                     path_str.clone(),
                     yinhe_core::SongInfo::from_meta(
-                        &self.docs.workspace.documents[i].data.model.meta,
+                        &self.docs.workspace_mut().documents[i].data.model.meta,
                     ),
                 )
             })
@@ -341,10 +351,10 @@ impl App {
         // 含插件链的导出：交给渲染线程复用实时引擎。
         if let Some(h) = &self.audio.state.handle {
             // 导出结束后恢复用户设置的层数（导出设置只影响本次导出）。
-            let restore_layer_count = if self.settings.audio.xsynth_layers == 0 {
+            let restore_layer_count = if self.settings.audio_mut().xsynth_layers == 0 {
                 None
             } else {
-                Some(self.settings.audio.xsynth_layers as usize)
+                Some(self.settings.audio_mut().xsynth_layers as usize)
             };
             h.handle.send(yinhe_audio::AudioCommand::ExportStart {
                 path: std::path::PathBuf::from(&path_str),

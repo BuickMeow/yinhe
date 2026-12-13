@@ -46,14 +46,14 @@ impl App {
         }
 
         // Check for unsaved changes
-        if let Some(idx) = self.docs.workspace.active_doc
-            && self.docs.workspace.documents[idx].is_dirty()
+        if let Some(idx) = self.docs.workspace_mut().active_doc
+            && self.docs.workspace_mut().documents[idx].is_dirty()
         {
             let pending = match action {
                 transport_bar::FileAction::NewProject => PendingFileAction::NewProject,
-                transport_bar::FileAction::CloseDocument => {
-                    PendingFileAction::CloseDocument(self.docs.workspace.documents[idx].doc_id)
-                }
+                transport_bar::FileAction::CloseDocument => PendingFileAction::CloseDocument(
+                    self.docs.workspace_mut().documents[idx].doc_id,
+                ),
                 transport_bar::FileAction::Exit => PendingFileAction::Exit,
                 _ => unreachable!(), // filtered above
             };
@@ -83,7 +83,7 @@ impl App {
         self.show_welcome_page = false;
         self.jobs.file_loader.load_path(
             path.to_string(),
-            self.settings.audio.file_tasks.midi_import_encoding,
+            self.settings.audio_mut().file_tasks.midi_import_encoding,
         );
     }
 
@@ -93,8 +93,8 @@ impl App {
         if std::path::Path::new(path).exists() {
             return false;
         }
-        self.settings.audio.remove_recent_file(path);
-        self.settings.audio.save();
+        self.settings.audio_mut().remove_recent_file(path);
+        self.settings.audio_mut().save();
         let name = std::path::Path::new(path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -141,8 +141,8 @@ impl App {
                 // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
                 self.show_welcome_page = false;
                 self.jobs.file_loader.pick_file(
-                    self.settings.audio.file_tasks.midi_import_encoding,
-                    &self.settings.audio,
+                    self.settings.audio_mut().file_tasks.midi_import_encoding,
+                    self.settings.audio_mut(),
                 );
             }
             transport_bar::FileAction::ImportAudio => {
@@ -159,8 +159,8 @@ impl App {
                 self.import_midi_dialog(ctx);
             }
             transport_bar::FileAction::Save => {
-                if let Some(idx) = self.docs.workspace.active_doc {
-                    let path = self.docs.workspace.documents[idx].file_path.clone();
+                if let Some(idx) = self.docs.workspace_mut().active_doc {
+                    let path = self.docs.workspace_mut().documents[idx].file_path.clone();
                     if let Some(path) = path {
                         self.save_project_async(idx, path);
                     } else {
@@ -172,7 +172,7 @@ impl App {
                 self.save_as_dialog();
             }
             transport_bar::FileAction::CloseDocument => {
-                if let Some(idx) = self.docs.workspace.active_doc {
+                if let Some(idx) = self.docs.workspace_mut().active_doc {
                     self.close_document(idx);
                 }
             }
@@ -189,7 +189,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             transport_bar::FileAction::Settings => {
-                self.settings.audio.ui_session.show_settings = true;
+                self.settings.audio_mut().ui_session.show_settings = true;
                 crate::chrome::dialog::raise_viewport(
                     ctx,
                     egui::ViewportId::from_hash_of("settings_dialog"),
@@ -220,7 +220,7 @@ impl App {
                 self.new_project();
             }
             PendingFileAction::CloseDocument(doc_id) => {
-                if let Some(idx) = self.docs.workspace.index_of_doc(doc_id) {
+                if let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) {
                     self.close_document(idx);
                 }
             }
@@ -249,7 +249,7 @@ impl App {
         match pending {
             PendingFileAction::NewProject => self.new_project(),
             PendingFileAction::CloseDocument(doc_id) => {
-                if let Some(idx) = self.docs.workspace.index_of_doc(doc_id) {
+                if let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) {
                     self.close_document(idx);
                 }
             }
@@ -266,14 +266,14 @@ impl App {
         }
         let Some(idx) = self
             .docs
-            .workspace
+            .workspace_mut()
             .documents
             .iter()
             .position(|d| d.is_dirty())
         else {
             return ExitSaveStep::Done;
         };
-        match self.docs.workspace.documents[idx].file_path.clone() {
+        match self.docs.workspace_mut().documents[idx].file_path.clone() {
             Some(path) => {
                 self.save_project_async(idx, path);
                 ExitSaveStep::Started

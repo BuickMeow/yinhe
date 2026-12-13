@@ -9,6 +9,14 @@ pub(crate) struct DocsHost {
 }
 
 impl DocsHost {
+    pub fn workspace(&self) -> &yinhe_editor_core::workspace::Workspace {
+        &self.workspace
+    }
+
+    pub fn workspace_mut(&mut self) -> &mut yinhe_editor_core::workspace::Workspace {
+        &mut self.workspace
+    }
+
     pub fn new(workspace: yinhe_editor_core::workspace::Workspace) -> Self {
         Self { workspace }
     }
@@ -19,6 +27,14 @@ pub(crate) struct SettingsHost {
 }
 
 impl SettingsHost {
+    pub fn audio(&self) -> &crate::audio_settings::AudioSettings {
+        &self.audio
+    }
+
+    pub fn audio_mut(&mut self) -> &mut crate::audio_settings::AudioSettings {
+        &mut self.audio
+    }
+
     pub fn new(audio: crate::audio_settings::AudioSettings) -> Self {
         Self { audio }
     }

@@ -23,11 +23,11 @@ impl App {
     where
         F: FnOnce(&mut Document) -> Option<(yinhe_editor_core::history::UndoAction, T)>,
     {
-        let idx = self.docs.workspace.active_doc?;
-        let before = self.docs.workspace.documents[idx].capture_snapshot();
-        let (action, extra) = f(&mut self.docs.workspace.documents[idx])?;
+        let idx = self.docs.workspace_mut().active_doc?;
+        let before = self.docs.workspace_mut().documents[idx].capture_snapshot();
+        let (action, extra) = f(&mut self.docs.workspace_mut().documents[idx])?;
         let notes_only = is_notes_only_action(&action);
-        let doc = &mut self.docs.workspace.documents[idx];
+        let doc = &mut self.docs.workspace_mut().documents[idx];
         doc.push_undo(action, label, before);
         doc.data.bump_revision();
         doc.edit.pianoroll_view.base.dirty = true;
@@ -45,27 +45,27 @@ impl App {
     ///
     /// undo / redo / 点击历史行跳转共用，避免三份重复的收尾逻辑漂移。
     fn apply_history_change(&mut self, change: impl FnOnce(&mut Document) -> bool) -> bool {
-        let Some(idx) = self.docs.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
             return false;
         };
         // 混音台参数被替换时需整体推回引擎（其余 undo 不受影响）。
-        let before_mixer = self.docs.workspace.documents[idx].mixer.clone();
+        let before_mixer = self.docs.workspace_mut().documents[idx].mixer.clone();
         let changed = {
-            let doc: &mut Document = &mut self.docs.workspace.documents[idx];
+            let doc: &mut Document = &mut self.docs.workspace_mut().documents[idx];
             change(doc)
         };
         if changed {
-            let doc = &mut self.docs.workspace.documents[idx];
+            let doc = &mut self.docs.workspace_mut().documents[idx];
             doc.data.bump_revision();
             doc.edit.pianoroll_view.base.dirty = true;
             self.notify_audio_model_changed();
             // M/S undo/redo 只改了 track_overrides，不会触发音符重载；
             // 这里统一重发 skip mask，保证静音/独奏立即回到音频引擎。
-            let skip = self.docs.workspace.documents[idx].compute_skip_mask();
+            let skip = self.docs.workspace_mut().documents[idx].compute_skip_mask();
             if let Some(audio) = &self.audio.state.handle {
                 audio.handle.set_skip_tracks(skip);
             }
-            if self.docs.workspace.documents[idx].mixer != before_mixer {
+            if self.docs.workspace_mut().documents[idx].mixer != before_mixer {
                 self.push_mixer_state_to_engine(idx);
             }
         }
