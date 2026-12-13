@@ -59,6 +59,8 @@ pub(crate) struct SlotRuntime {
     /// 隔离宿主不可用（超时/崩溃）：旁通并保留槽位与工程引用，只上报一次。
     pub isolated_unavailable: bool,
     /// 隔离音频宿主（旁路接入阶段：只收发，不混回总线）。
+    probe_entry: Option<(PluginEntry, usize)>,
+    probe: Option<crate::isolated_insert::probe::Probe>,
     pub isolated: Option<crate::isolated_insert::block_ipc::BlockTransport>,
     /// 最多一个未确认块，后续发送不能覆盖超时起点。
     isolated_pending: Option<(u64, usize, std::time::Instant)>,
@@ -72,6 +74,18 @@ fn check_isolated(
     budget: std::time::Duration,
     marked: &mut Vec<(InsertTarget, usize)>,
 ) {
+    if rt.isolated.is_none()
+        && let Some(result) = rt.probe.as_ref().and_then(|p| p.ready())
+    {
+        match result {
+            Ok(t) => rt.isolated = Some(t),
+            Err(e) => {
+                tracing::warn!("旁路检测启动失败 {e}");
+                rt.probe = None;
+                return;
+            }
+        }
+    }
     let Some(t) = rt.isolated.as_mut() else {
         return;
     };
@@ -97,6 +111,13 @@ fn check_isolated(
     let stalled = rt
         .isolated_pending
         .is_some_and(|(_, _, at)| at.elapsed() > budget);
+    if !crashed
+        && !stalled
+        && rt.isolated_pending.is_none()
+        && let Some(probe) = &rt.probe
+    {
+        rt.isolated_pending = probe.pump(t);
+    }
     if crashed || stalled {
         marked.push((target.into(), slot));
     }
@@ -226,6 +247,15 @@ impl MixerRack {
             pending_remove: false,
             watchdog: Some(InsertWatchdog::new(INSERT_TIMEOUT_BUDGET)),
             isolated_unavailable: false,
+            probe_entry: std::env::var("YIN_ISOLATE_PROBE_FRAMES")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| {
+                    (1..=ACTIVATE_MAX_FRAMES as usize).contains(n)
+                        && format != PluginFormat::Builtin
+                })
+                .map(|n| (entry, n)),
+            probe: None,
             isolated: None,
             isolated_pending: None,
         });
@@ -339,7 +369,7 @@ impl MixerRack {
     }
 
     /// 给槽位挂上隔离音频宿主（旁路阶段只验证收发）。
-    #[allow(dead_code)] // 渲染线程接入前仅测试使用
+    #[cfg(test)]
     pub fn attach_isolated(
         &mut self,
         target: impl Into<InsertTarget>,
@@ -358,8 +388,8 @@ impl MixerRack {
         true
     }
 
-    /// 旁路发送一块给隔离宿主（渲染线程暂未调用；先用于验证链路）。
-    #[allow(dead_code)] // 渲染线程接入前仅测试使用
+    /// 测试直接注入一块，不需要启动音频设备。
+    #[cfg(test)]
     pub fn send_isolated_block(
         &mut self,
         target: impl Into<InsertTarget>,
@@ -422,6 +452,7 @@ impl MixerRack {
             return false;
         }
         rt.isolated_unavailable = true;
+        rt.probe = None;
         rt.isolated_pending = None;
         // 管理线程负责结束挂死的宿主，避免它在旁通后继续占用资源。
         rt.isolated = None;
@@ -506,6 +537,18 @@ impl MixerRack {
                     Arc::clone(queue),
                 ))
             }
+        };
+        let processor = if let Some((entry, frames)) = &rt.probe_entry
+            && !rt.isolated_unavailable
+        {
+            let (tap, probe) =
+                crate::isolated_insert::probe::wrap(processor, entry, sample_rate, *frames);
+            rt.probe = Some(probe);
+            rt.isolated = None;
+            rt.isolated_pending = None;
+            tap
+        } else {
+            processor
         };
         handle.send(AudioCommand::InsertAdd {
             target,

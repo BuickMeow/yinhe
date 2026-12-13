@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod effect;
+pub(crate) mod probe;
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
