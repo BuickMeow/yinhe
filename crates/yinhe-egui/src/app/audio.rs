@@ -199,7 +199,7 @@ impl App {
 
         // 引擎重建需要时间（spawn + 音色库/key map 加载，可能数秒）：建等待 toast。
         // 文件加载流程已有自己的 toast（同一 SharedProgress），避免重复建卡。
-        if !self.file_loader.is_loading() {
+        if !self.jobs.file_loader.is_loading() {
             self.audio_state.engine_toast = Some(std::time::Instant::now());
             self.notifications.ensure_progress(
                 ENGINE_PROGRESS_ID,

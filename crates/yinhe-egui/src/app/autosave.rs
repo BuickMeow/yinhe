@@ -441,7 +441,7 @@ impl App {
 
     /// 队列推进：空闲时加载下一个恢复文件。
     fn pump_restore_queue(&mut self) {
-        if self.file_loader.is_loading() {
+        if self.jobs.file_loader.is_loading() {
             return;
         }
         let Some(entry) = self.jobs.autosave.restore_queue.pop_front() else {
@@ -454,7 +454,8 @@ impl App {
             .autosave
             .pending_restore
             .insert(entry.file.clone(), entry.clone());
-        self.file_loader
+        self.jobs
+            .file_loader
             .load_path(entry.file.clone(), self.audio_settings.midi_import_encoding);
     }
 
@@ -524,7 +525,7 @@ impl App {
                             match spawn {
                                 Ok(_) => {
                                     tracing::info!("[autosave] GPU 设备丢失：已启动恢复进程");
-                                    self.should_exit = true;
+                                    self.jobs.should_exit = true;
                                 }
                                 Err(e) => {
                                     tracing::error!("[autosave] 恢复进程启动失败: {e}");
@@ -550,7 +551,7 @@ impl App {
             }
         }
         if self.jobs.autosave.lost_failed && crate::dialogs::gpu_device_lost::show_viewport(ctx) {
-            self.should_exit = true;
+            self.jobs.should_exit = true;
         }
     }
 

@@ -14,7 +14,7 @@ impl App {
         self.poll_audio_recording();
 
         // Poll async file loading
-        match self.file_loader.poll_loading() {
+        match self.jobs.file_loader.poll_loading() {
             LoadResult::ModelLoaded {
                 path,
                 archive_path,
@@ -68,7 +68,11 @@ impl App {
                             .and_then(|n| n.to_str())
                             .unwrap_or(&path);
                         // 完成卡 detail 覆盖为加载耗时
-                        let detail = self.file_loader.load_elapsed().map(format_load_duration);
+                        let detail = self
+                            .jobs
+                            .file_loader
+                            .load_elapsed()
+                            .map(format_load_duration);
                         self.audio_state.pending_doc_activate =
                             Some(crate::app::audio_state::PendingDocActivate {
                                 idx: insert_idx,
@@ -156,7 +160,11 @@ impl App {
                         self.audio_settings.save();
                     }
                     // 完成卡 detail 覆盖为加载耗时
-                    let detail = self.file_loader.load_elapsed().map(format_load_duration);
+                    let detail = self
+                        .jobs
+                        .file_loader
+                        .load_elapsed()
+                        .map(format_load_duration);
                     self.audio_state.pending_doc_activate =
                         Some(crate::app::audio_state::PendingDocActivate {
                             idx: insert_idx,
@@ -248,6 +256,7 @@ impl App {
                             // 只推进与本次保存文档对应的动作：保存 A 期间用户关闭
                             // B 时，不能拿 A 的结果去关闭未保存的 B。
                             let pending_matches = self
+                                .jobs
                                 .pending_unsaved
                                 .as_ref()
                                 .is_some_and(|p| p.follows_saved_doc(doc_id));

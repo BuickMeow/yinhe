@@ -60,14 +60,14 @@ pub(crate) struct Midi7zState {
 impl App {
     /// 文件菜单入口：先选 7z / zip，再选保存路径。
     pub(crate) fn export_midi_archive_dialog(&mut self) {
-        if self.midi7z.job.is_some() || self.midi7z.choose {
+        if self.jobs.midi7z.job.is_some() || self.jobs.midi7z.choose {
             return;
         }
         if self.workspace.active_doc.is_none() {
             return;
         }
-        self.midi7z.format = MidiArchiveFormat::SevenZ;
-        self.midi7z.choose = true;
+        self.jobs.midi7z.format = MidiArchiveFormat::SevenZ;
+        self.jobs.midi7z.choose = true;
     }
 
     fn start_midi_archive_export(&mut self, format: MidiArchiveFormat) {
@@ -138,7 +138,7 @@ impl App {
             return;
         }
         self.warn_midi_mix_automation_losses(idx);
-        self.midi7z.job = Some(Job {
+        self.jobs.midi7z.job = Some(Job {
             path,
             rx,
             progress,
@@ -148,7 +148,7 @@ impl App {
     }
 
     pub(crate) fn poll_midi7z(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.midi7z.job.take() else {
+        let Some(job) = self.jobs.midi7z.job.take() else {
             return;
         };
         let id = crate::widgets::toast::ARCHIVE_PROGRESS_ID;
@@ -225,7 +225,7 @@ impl App {
             }
         }
         if keep {
-            self.midi7z.job = Some(job);
+            self.jobs.midi7z.job = Some(job);
         }
     }
 
@@ -233,11 +233,11 @@ impl App {
         use std::cell::Cell;
         use std::rc::Rc;
 
-        if self.midi7z.choose {
+        if self.jobs.midi7z.choose {
             let viewport_id = egui::ViewportId::from_hash_of("midi7z_choose");
             crate::chrome::dialog::raise_on_open(ctx, viewport_id);
             let title = t!("midi7z.choose_title").to_string();
-            let format = Rc::new(Cell::new(self.midi7z.format));
+            let format = Rc::new(Cell::new(self.jobs.midi7z.format));
             let chosen = Rc::new(Cell::new(None::<MidiArchiveFormat>));
             let cancelled = Rc::new(Cell::new(false));
             let open = Rc::new(Cell::new(true));
@@ -322,12 +322,12 @@ impl App {
             if !open.get() {
                 cancelled.set(true);
             }
-            self.midi7z.format = format.get();
+            self.jobs.midi7z.format = format.get();
             if let Some(f) = chosen.get() {
-                self.midi7z.choose = false;
+                self.jobs.midi7z.choose = false;
                 self.start_midi_archive_export(f);
             } else if cancelled.get() {
-                self.midi7z.choose = false;
+                self.jobs.midi7z.choose = false;
             }
         }
     }

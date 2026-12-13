@@ -34,7 +34,6 @@ pub(crate) mod view_state;
 
 use crate::chrome::mode_bar::ViewMode;
 use crate::dialogs::system_monitor::SystemMonitor;
-use crate::file_loader::FileLoader;
 use crate::render_context::RenderContext;
 use yinhe_editor_core::document::Document;
 
@@ -88,19 +87,9 @@ pub struct App {
     pub(crate) transport_panel_width: f32,
     /// 前台工作时间累加器（秒的小数部分）。
     pub(crate) work_time_accum: f32,
-    pub(crate) file_loader: FileLoader,
-    /// 异步任务运行时状态（保存 / 加载 / 导出 / 重采样 / 自动保存）。
+    /// 异步任务运行时状态（保存 / 加载 / 导出 / 重采样 / 自动保存 /
+    /// 导入 MIDI / 归档导出 / 未保存确认）。
     pub(crate) jobs: jobs::JobCenter,
-    /// 导入 MIDI：解析 / 确认框 / 合并三段状态。
-    pub(crate) midi_import: midi_import::MidiImportState,
-    /// 导出压缩 MIDI（.7z）的后台任务。
-    pub(crate) midi7z: midi7z::Midi7zState,
-
-    // ── Unsaved changes confirmation ──
-    /// A file action deferred until the user chooses save/discard/cancel.
-    pub(crate) pending_unsaved: Option<PendingFileAction>,
-    /// Set to true when the user chose to exit without saving.
-    pub(crate) should_exit: bool,
 
     // ── View mode ──
     pub(crate) view_mode: ViewMode,
@@ -355,10 +344,7 @@ impl App {
             transport_panel_width: audio_settings.layout.transport_panel_width,
             work_time_accum: 0.0,
             startup: startup::StartupState::new(),
-            file_loader: FileLoader::new(jobs.load_progress.clone()),
             jobs,
-            pending_unsaved: None,
-            should_exit: false,
             dialogs: dialog_state::DialogState::default(),
 
             view_mode: ViewMode::Arrange,
@@ -409,8 +395,6 @@ impl App {
             event_browser_state: crate::right_panel::event_browser::EventBrowserState::default(),
 
             clipboard: clipboard_sync::EditorClipboard::new(),
-            midi_import: midi_import::MidiImportState::default(),
-            midi7z: midi7z::Midi7zState::default(),
             notifications: crate::widgets::toast::Notifications::new(),
         };
 
@@ -436,7 +420,8 @@ impl App {
         if let Some(path) = cli_file
             && let Some(s) = path.to_str()
         {
-            app.file_loader
+            app.jobs
+                .file_loader
                 .load_path(s.to_string(), app.audio_settings.midi_import_encoding);
         }
 

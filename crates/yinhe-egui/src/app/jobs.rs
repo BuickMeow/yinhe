@@ -20,6 +20,19 @@ pub(crate) type SaveResultRx = mpsc::Receiver<(u64, Option<u64>, u64, String, Re
 
 /// 所有异步任务的运行时状态。
 pub(crate) struct JobCenter {
+    // ── 文件加载 / 导入 / 归档导出 ──
+    pub file_loader: crate::file_loader::FileLoader,
+    /// 导入 MIDI：解析 / 确认框 / 合并三段状态。
+    pub midi_import: crate::app::midi_import::MidiImportState,
+    /// 导出压缩 MIDI（.7z）的后台任务。
+    pub midi7z: crate::app::midi7z::Midi7zState,
+
+    // ── 未保存确认 ──
+    /// 等待用户选择保存/丢弃/取消的文件动作。
+    pub pending_unsaved: Option<crate::app::PendingFileAction>,
+    /// 用户选择「不保存直接退出」。
+    pub should_exit: bool,
+
     // ── 异步保存 ──
     /// 异步保存结果：`Some` 表示保存进行中。
     pub save_rx: Option<SaveResultRx>,
@@ -54,13 +67,19 @@ pub(crate) struct JobCenter {
 
 impl JobCenter {
     pub fn new() -> Self {
+        let load_progress = yinhe_editor_core::progress::new_shared();
         Self {
+            file_loader: crate::file_loader::FileLoader::new(load_progress.clone()),
+            midi_import: Default::default(),
+            midi7z: Default::default(),
+            pending_unsaved: None,
+            should_exit: false,
             save_rx: None,
             save_progress: Default::default(),
             save_progress_rx: None,
             save_pause: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             save_started_at: None,
-            load_progress: yinhe_editor_core::progress::new_shared(),
+            load_progress,
             autosave: AutoSaveState::new(),
             export: ExportState::new(),
             freeze: crate::app::export_state::FreezeState::new(),

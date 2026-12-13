@@ -131,13 +131,13 @@ impl eframe::App for App {
 
         // ── Close interception ──
         let close_requested = ui.ctx().input(|i| i.viewport().close_requested());
-        if close_requested && !self.should_exit {
+        if close_requested && !self.jobs.should_exit {
             let any_dirty = self.workspace.documents.iter().any(|d| d.is_dirty());
             if any_dirty {
                 // Cancel the close and show the unsaved dialog instead
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.pending_unsaved = Some(PendingFileAction::Exit);
+                self.jobs.pending_unsaved = Some(PendingFileAction::Exit);
                 // 让 Dock 栏图标跳动，提示用户注意
                 crate::platform::request_user_attention();
                 // 把 unsaved 弹窗拉到主窗口前台（取消/切换其他工程后再次触发时
@@ -446,7 +446,8 @@ impl eframe::App for App {
         // ── macOS: Finder/桌面双击或"打开方式"传入的文件（Apple Events）──
         for path in self.platform.menu_bar.poll_open_files() {
             tracing::info!("Opening file from Finder: {}", path);
-            self.file_loader
+            self.jobs
+                .file_loader
                 .load_path(path, self.audio_settings.midi_import_encoding);
         }
 
@@ -515,7 +516,7 @@ impl eframe::App for App {
                     .get(idx)
                     .is_some_and(|d| d.is_dirty())
                 {
-                    self.pending_unsaved = Some(PendingFileAction::CloseDocument(
+                    self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(
                         self.workspace.documents[idx].doc_id,
                     ));
                     // 把 unsaved 弹窗拉到主窗口前台（用户点击 tab 关闭按钮是主动
@@ -612,8 +613,8 @@ impl eframe::App for App {
         // ── Handle deferred exit ──
         // 不重置 should_exit：保持 true 直到窗口真正关闭，
         // 这样下一帧 close_requested 为 true 时，
-        // 守卫 !self.should_exit 为 false，不会重新拦截并弹窗。
-        if self.should_exit {
+        // 守卫 !self.jobs.should_exit 为 false，不会重新拦截并弹窗。
+        if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
@@ -653,7 +654,7 @@ impl eframe::App for App {
         let transport_response = transport_bar::show(
             ui,
             &mut transport_bar::TransportContext {
-                file_loader: &mut self.file_loader,
+                file_loader: &mut self.jobs.file_loader,
                 doc: active_doc,
                 follow_mode: &mut self.follow_mode,
                 settings: &mut self.audio_settings,

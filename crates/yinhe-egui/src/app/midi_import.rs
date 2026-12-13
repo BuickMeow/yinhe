@@ -62,7 +62,7 @@ impl App {
         else {
             return;
         };
-        if self.midi_import.parse.is_some() || self.midi_import.apply.is_some() {
+        if self.jobs.midi_import.parse.is_some() || self.jobs.midi_import.apply.is_some() {
             return;
         }
         let path_str = path.display().to_string();
@@ -87,7 +87,7 @@ impl App {
             self.show_error(t!("midi_import.failed"), t!("midi_import.thread_failed"));
             return;
         }
-        self.midi_import.parse = Some(ParseJob {
+        self.jobs.midi_import.parse = Some(ParseJob {
             path: path_str,
             rx,
             progress,
@@ -96,26 +96,26 @@ impl App {
 
     /// 每帧轮询解析/合并结果。
     pub(crate) fn poll_midi_import(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &self.midi_import.parse {
+        if let Some(job) = &self.jobs.midi_import.parse {
             match job.rx.try_recv() {
                 Ok(Ok(model)) => {
                     let summary = MidiImportSummary::from_model(&model);
                     let include = vec![true; summary.tracks.len()];
-                    self.midi_import.pending = Some(PendingImport {
+                    self.jobs.midi_import.pending = Some(PendingImport {
                         path: job.path.clone(),
                         model,
                         summary,
                         include,
                         allocate_free: false,
                     });
-                    self.midi_import.parse = None;
+                    self.jobs.midi_import.parse = None;
                 }
                 Ok(Err(e)) => {
-                    self.midi_import.parse = None;
+                    self.jobs.midi_import.parse = None;
                     self.show_error(t!("midi_import.failed"), e);
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.midi_import.parse = None;
+                    self.jobs.midi_import.parse = None;
                     self.show_error(t!("midi_import.failed"), t!("midi_import.thread_failed"));
                 }
                 Err(TryRecvError::Empty) => {
@@ -124,7 +124,7 @@ impl App {
             }
         }
 
-        if let Some(job) = self.midi_import.apply.take() {
+        if let Some(job) = self.jobs.midi_import.apply.take() {
             let mut keep = true;
             match job.rx.try_recv() {
                 Ok((model, Some(merged))) => {
@@ -172,14 +172,14 @@ impl App {
                 }
             }
             if keep {
-                self.midi_import.apply = Some(job);
+                self.jobs.midi_import.apply = Some(job);
             }
         }
     }
 
     /// 解析中 / 确认框 / 合并中的模态 UI。
     pub(crate) fn show_midi_import_ui(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &self.midi_import.parse {
+        if let Some(job) = &self.jobs.midi_import.parse {
             let f = frac(&job.progress);
             egui::Modal::new(egui::Id::unique("midi_import_parsing")).show(ctx, |ui| {
                 ui.set_width(360.0);
@@ -194,8 +194,9 @@ impl App {
             return;
         }
 
-        if self.midi_import.apply.is_some() {
+        if self.jobs.midi_import.apply.is_some() {
             let f = self
+                .jobs
                 .midi_import
                 .apply
                 .as_ref()
@@ -213,7 +214,7 @@ impl App {
             return;
         }
 
-        let Some(pending) = self.midi_import.pending.as_mut() else {
+        let Some(pending) = self.jobs.midi_import.pending.as_mut() else {
             return;
         };
         let mut action = None;
@@ -298,13 +299,13 @@ impl App {
         }
         match action {
             Some(true) => self.start_midi_import_apply(),
-            Some(false) => self.midi_import.pending = None,
+            Some(false) => self.jobs.midi_import.pending = None,
             None => {}
         }
     }
 
     fn start_midi_import_apply(&mut self) {
-        let Some(pending) = self.midi_import.pending.take() else {
+        let Some(pending) = self.jobs.midi_import.pending.take() else {
             return;
         };
         let Some(idx) = self.workspace.active_doc else {
@@ -339,7 +340,7 @@ impl App {
             self.show_error(t!("midi_import.failed"), t!("midi_import.thread_failed"));
             return;
         }
-        self.midi_import.apply = Some(ApplyJob {
+        self.jobs.midi_import.apply = Some(ApplyJob {
             doc_idx: idx,
             rx,
             progress,

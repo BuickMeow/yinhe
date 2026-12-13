@@ -57,7 +57,7 @@ impl App {
                 transport_bar::FileAction::Exit => PendingFileAction::Exit,
                 _ => unreachable!(), // filtered above
             };
-            self.pending_unsaved = Some(pending);
+            self.jobs.pending_unsaved = Some(pending);
             // 用户通过菜单/快捷键主动触发需要决策的操作，立刻把 unsaved 弹窗
             // 拉到主窗口前台（防止之前取消后弹窗被遮挡在主窗口后方）
             crate::chrome::dialog::raise_viewport(
@@ -81,7 +81,8 @@ impl App {
         }
         // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
         self.show_welcome_page = false;
-        self.file_loader
+        self.jobs
+            .file_loader
             .load_path(path.to_string(), self.audio_settings.midi_import_encoding);
     }
 
@@ -138,7 +139,7 @@ impl App {
             transport_bar::FileAction::Open => {
                 // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
                 self.show_welcome_page = false;
-                self.file_loader.pick_file(
+                self.jobs.file_loader.pick_file(
                     self.audio_settings.midi_import_encoding,
                     &self.audio_settings,
                 );
@@ -210,7 +211,7 @@ impl App {
 
     /// Execute the deferred pending action (called after save completes or on discard).
     pub(crate) fn execute_pending_file_action(&mut self, _ctx: &egui::Context) {
-        let Some(pending) = self.pending_unsaved.take() else {
+        let Some(pending) = self.jobs.pending_unsaved.take() else {
             return;
         };
         match pending {
@@ -228,10 +229,10 @@ impl App {
                 // 进入这里推进队列。
                 match self.save_next_dirty_for_exit() {
                     ExitSaveStep::Started => {
-                        self.pending_unsaved = Some(PendingFileAction::Exit);
+                        self.jobs.pending_unsaved = Some(PendingFileAction::Exit);
                     }
                     ExitSaveStep::Done => {
-                        self.should_exit = true;
+                        self.jobs.should_exit = true;
                     }
                     ExitSaveStep::Cancelled => {}
                 }
@@ -241,7 +242,7 @@ impl App {
 
     /// 用户明确选择“不保存”：直接执行目标动作，不做任何保存。
     pub(crate) fn discard_pending_file_action(&mut self) {
-        let Some(pending) = self.pending_unsaved.take() else {
+        let Some(pending) = self.jobs.pending_unsaved.take() else {
             return;
         };
         match pending {
@@ -251,7 +252,7 @@ impl App {
                     self.close_document(idx);
                 }
             }
-            PendingFileAction::Exit => self.should_exit = true,
+            PendingFileAction::Exit => self.jobs.should_exit = true,
         }
     }
 

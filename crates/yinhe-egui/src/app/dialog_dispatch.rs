@@ -119,7 +119,7 @@ impl App {
                         self.audio_settings.ui_session.available_devices.clone();
                 }
                 AudioDeviceSwitchAction::Exit => {
-                    self.should_exit = true;
+                    self.jobs.should_exit = true;
                 }
             }
         }
@@ -228,23 +228,23 @@ impl App {
                 .get_cancel_flag(crate::widgets::toast::LOADING_PROGRESS_ID)
                 && flag.load(std::sync::atomic::Ordering::Relaxed)
             {
-                self.file_loader.cancel_loading();
+                self.jobs.file_loader.cancel_loading();
                 self.notifications
                     .dismiss(crate::widgets::toast::LOADING_PROGRESS_ID);
             }
-        } else if self.file_loader.is_loading() {
+        } else if self.jobs.file_loader.is_loading() {
             // 检测 toast 侧取消（用户点 stop 按钮置位 cancel flag；X 只收起不取消）
             if let Some(flag) = self
                 .notifications
                 .get_cancel_flag(crate::widgets::toast::LOADING_PROGRESS_ID)
                 && flag.load(std::sync::atomic::Ordering::Relaxed)
             {
-                self.file_loader.cancel_loading();
+                self.jobs.file_loader.cancel_loading();
                 self.notifications
                     .dismiss(crate::widgets::toast::LOADING_PROGRESS_ID);
-            } else if self.file_loader.progress_visible() {
+            } else if self.jobs.file_loader.progress_visible() {
                 // 卡片只建一次，进度文案渲染时 pull，不再每帧拷贝
-                let src = std::sync::Arc::new(self.file_loader.toast_source());
+                let src = std::sync::Arc::new(self.jobs.file_loader.toast_source());
                 self.notifications.ensure_progress(
                     crate::widgets::toast::LOADING_PROGRESS_ID,
                     crate::widgets::toast::ToastKind::Info,
@@ -274,21 +274,23 @@ impl App {
         // ── Archive picker ──
         let picker_action = crate::dialogs::archive_picker::show_viewport(
             &ctx,
-            &mut self.file_loader.archive_picker,
+            &mut self.jobs.file_loader.archive_picker,
         );
         use crate::dialogs::archive_picker::ArchivePickerAction;
         let picker_handled = !matches!(picker_action, ArchivePickerAction::None);
         match picker_action {
             ArchivePickerAction::LoadFile { archive, entry } => {
-                self.file_loader.start_load_from_archive(archive, entry);
-                self.file_loader.archive_picker = None;
+                self.jobs
+                    .file_loader
+                    .start_load_from_archive(archive, entry);
+                self.jobs.file_loader.archive_picker = None;
             }
             ArchivePickerAction::Cancel => {
-                self.file_loader.archive_picker = None;
+                self.jobs.file_loader.archive_picker = None;
             }
             ArchivePickerAction::Error(ref msg) => {
                 self.show_error(t!("toast.open_failed"), msg);
-                self.file_loader.archive_picker = None;
+                self.jobs.file_loader.archive_picker = None;
             }
             ArchivePickerAction::None => {}
         }
@@ -299,18 +301,21 @@ impl App {
         // ── Archive password prompt ──
         let pwd_action = crate::dialogs::archive_picker::show_password_prompt_viewport(
             &ctx,
-            &mut self.file_loader.password_prompt,
+            &mut self.jobs.file_loader.password_prompt,
         );
         use crate::dialogs::archive_picker::PasswordPromptAction;
         let pwd_handled = !matches!(pwd_action, PasswordPromptAction::None);
         match pwd_action {
             PasswordPromptAction::Confirm { path, password } => {
-                yinhe_editor_core::progress::set_visible(self.file_loader.load_progress(), true);
-                self.file_loader.start_archive(path, Some(password));
-                self.file_loader.password_prompt = None;
+                yinhe_editor_core::progress::set_visible(
+                    self.jobs.file_loader.load_progress(),
+                    true,
+                );
+                self.jobs.file_loader.start_archive(path, Some(password));
+                self.jobs.file_loader.password_prompt = None;
             }
             PasswordPromptAction::Cancel => {
-                self.file_loader.password_prompt = None;
+                self.jobs.file_loader.password_prompt = None;
             }
             PasswordPromptAction::None => {}
         }
@@ -452,14 +457,14 @@ impl App {
         // ── Unsaved changes confirmation ──
         let action = crate::dialogs::unsaved::show_viewport(
             &ctx,
-            &self.pending_unsaved,
+            &self.jobs.pending_unsaved,
             self.jobs.is_saving(),
         );
         match action {
             crate::dialogs::unsaved::Action::Save => {
                 // 保存**确认弹窗的目标文档**（关非 active 标签页时此前会保存
                 // 错文档并把目标直接关掉）；无目标信息时回退 active。
-                let idx = match &self.pending_unsaved {
+                let idx = match &self.jobs.pending_unsaved {
                     Some(crate::app::PendingFileAction::CloseDocument(id)) => {
                         self.workspace.index_of_doc(*id)
                     }
@@ -483,7 +488,7 @@ impl App {
                 self.discard_pending_file_action();
             }
             crate::dialogs::unsaved::Action::Cancel => {
-                self.pending_unsaved = None;
+                self.jobs.pending_unsaved = None;
             }
             crate::dialogs::unsaved::Action::None => {}
         }

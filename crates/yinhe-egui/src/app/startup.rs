@@ -73,9 +73,9 @@ impl App {
     pub(crate) fn startup_ui(&mut self, ui: &mut egui::Ui) {
         // 启动页请求退出（关闭/Cmd+Q）：走正常退出路径，不再显示启动页。
         if self.startup.shared.exit_requested.load(Ordering::Relaxed) {
-            self.should_exit = true;
+            self.jobs.should_exit = true;
         }
-        if self.should_exit {
+        if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -115,10 +115,10 @@ impl App {
             },
         ) {
             if matches!(action, crate::platform::MenuAction::Exit) {
-                self.should_exit = true;
+                self.jobs.should_exit = true;
             }
         }
-        if self.should_exit {
+        if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -132,14 +132,14 @@ impl App {
         // 无工程（启动欢迎页路径）不等音频：音频按文档创建，无文档时不会 spawn，
         // 等待音频就绪会永远卡在启动页。有工程/正在加载时才等音频。
         let no_project = self.workspace.documents.is_empty()
-            && !self.file_loader.is_loading()
+            && !self.jobs.file_loader.is_loading()
             && self.audio_state.pending_doc_activate.is_none();
         let audio_ready = no_project || audio_ready;
 
         if startup_ready(
             audio_ready,
             audio_failed,
-            self.file_loader.is_loading(),
+            self.jobs.file_loader.is_loading(),
             self.audio_state.pending_doc_activate.is_some(),
         ) {
             self.startup.pending = false;
@@ -223,7 +223,7 @@ impl App {
     /// 与启动页同一原则：只驱动必要后台流程（音频 / 文件加载 / 插件扫描），
     /// 反馈（加载 toast 等）统一由主界面承担。
     pub(crate) fn welcome_ui(&mut self, ui: &mut egui::Ui) {
-        if self.should_exit {
+        if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -264,7 +264,7 @@ impl App {
         ) {
             use crate::platform::MenuAction;
             match action {
-                MenuAction::Exit => self.should_exit = true,
+                MenuAction::Exit => self.jobs.should_exit = true,
                 MenuAction::NewProject => {
                     self.handle_file_action(
                         crate::chrome::transport_bar::FileAction::NewProject,
@@ -277,7 +277,7 @@ impl App {
                         crate::chrome::transport_bar::FileAction::Open,
                         ui.ctx(),
                     );
-                    chosen = self.file_loader.is_loading();
+                    chosen = self.jobs.file_loader.is_loading();
                 }
                 MenuAction::Settings => self.handle_file_action(
                     crate::chrome::transport_bar::FileAction::Settings,
@@ -287,7 +287,7 @@ impl App {
                     .handle_file_action(crate::chrome::transport_bar::FileAction::About, ui.ctx()),
                 MenuAction::OpenRecent(path) => {
                     self.open_recent_file(&path);
-                    chosen = self.file_loader.is_loading();
+                    chosen = self.jobs.file_loader.is_loading();
                 }
                 // 其余动作无处落地（无文档），丢弃。
                 _ => {}
@@ -303,7 +303,7 @@ impl App {
         );
         if closed {
             // 无工程则退出（启动向导语义：关闭欢迎窗口 = 放弃启动）。
-            self.should_exit = true;
+            self.jobs.should_exit = true;
         }
         if let Some(action) = action {
             if matches!(action, crate::welcome::WelcomeAction::NewProject) {
@@ -311,7 +311,7 @@ impl App {
             }
             self.handle_welcome_action(action, ui.ctx());
             // 打开/最近：文件已开始加载才算选择成功（文件选择器取消则留在欢迎窗口）。
-            chosen |= self.file_loader.is_loading();
+            chosen |= self.jobs.file_loader.is_loading();
         }
 
         // 设置窗口：欢迎页「设置」按钮打开的窗口也在此渲染
@@ -330,7 +330,7 @@ impl App {
         // 关于窗口（菜单「关于 Yinhe」打开的窗口也在此渲染）。
         crate::dialogs::about::show_viewport(ui.ctx(), &mut self.show_about);
 
-        if self.should_exit {
+        if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
