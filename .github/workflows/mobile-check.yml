@@ -1,0 +1,66 @@
+name: 移动端回归
+
+on:
+  pull_request:
+    paths:
+      - 'crates/yinhe-mobile-core/**'
+      - 'crates/yinhe-flutter/**'
+      - 'flutter/**'
+      - 'Cargo.*'
+      - '.github/workflows/mobile-check.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'crates/yinhe-mobile-core/**'
+      - 'crates/yinhe-flutter/**'
+      - 'flutter/**'
+      - 'Cargo.*'
+      - '.github/workflows/mobile-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装构建依赖
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config
+      - name: 编译移动端核心
+        run: cargo test --locked -p yinhe-mobile-core --lib --no-run
+      - name: 移动端核心用例（单项 120s 上限）
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 120s cargo test --locked -p yinhe-mobile-core --lib | tee "$RUNNER_TEMP/mobile-core.log"
+          # 同桌面工作流：过滤后 0 个用例也算失败，避免空过。
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/mobile-core.log"
+
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: 依赖
+        working-directory: flutter
+        run: flutter pub get
+      - name: 静态检查
+        working-directory: flutter
+        run: flutter analyze
+      - name: 手势与交互测试
+        working-directory: flutter
+        run: flutter test

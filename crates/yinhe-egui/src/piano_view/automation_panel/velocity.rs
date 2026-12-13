@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use yinhe_core::Selection;
-use yinhe_editor_core::document::note_pencil::VelocitySelection;
+use yinhe_editor_core::document::note_pencil::{VelocitySelection, collect_velocity_targets};
 use yinhe_types::{AutomationPanelView, NoteSource, VelocityEdit};
 use yinhe_wgpu::VelocityBarInstance;
 
@@ -76,34 +76,18 @@ fn collect_segment(
     touched: &mut HashMap<u32, TouchedBar>,
     selection: VelocitySelection<'_>,
 ) {
-    let ((t0, v0), (t1, v1)) = seg;
-    let lo = (t0.min(t1) - hit_ticks).max(0.0);
-    let hi = t0.max(t1) + hit_ticks;
-    for key in 0u8..128 {
-        // u32 边界保守外扩（floor/ceil），range 是 [lo, hi) 右开，hi+1 保持闭区间语义。
-        let lo_u = lo.floor() as u32;
-        let hi_u = hi.ceil() as u32;
-        for note in midi.key_notes(key).range(lo_u, hi_u.saturating_add(1)) {
-            if note.track != track || !selection.accepts(note, key) {
-                continue;
-            }
-            let t = if (t1 - t0).abs() < f64::EPSILON {
-                0.0
-            } else {
-                ((note.start_tick as f64 - t0) / (t1 - t0)) as f32
-            };
-            let new_velocity = (v0 + (v1 - v0) * t).round().clamp(1.0, 127.0) as u8;
-            touched.insert(
-                note.id,
-                TouchedBar {
-                    id: note.id,
-                    key,
-                    start_tick: note.start_tick,
-                    length: note.end_tick - note.start_tick,
-                    new_velocity,
-                },
-            );
-        }
+    // 与移动端共用同一份「线段 → 目标音符」实现，避免两端判定分叉。
+    for target in collect_velocity_targets(midi, track, seg, hit_ticks, selection) {
+        touched.insert(
+            target.id,
+            TouchedBar {
+                id: target.id,
+                key: target.key,
+                start_tick: target.start_tick,
+                length: target.length,
+                new_velocity: target.velocity,
+            },
+        );
     }
 }
 

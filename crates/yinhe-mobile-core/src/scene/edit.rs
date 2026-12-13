@@ -669,74 +669,52 @@ pub fn velocity_stroke(points: &[(f64, f32)]) -> i32 {
 
     let ppu = s.pr_view.base.pixels_per_tick.max(0.001);
     let hit_ticks = (2.0 / ppu) as f64;
-    let model = &doc.data.model;
-    let sel_rects = doc.edit.sel_rect.effective_rects();
-    if !sel_rects.is_empty()
-        && !doc.edit.track_selected.is_empty()
-        && !doc.edit.track_selected.contains(&track)
-    {
-        return 0;
-    }
-    let has_sel = !sel_rects.is_empty();
-
-    // (key, start_tick) → 新力度；同一力度条被笔划反复经过时以后经过的值为准。
-    let mut touched: std::collections::HashMap<(u8, u32), u8> = std::collections::HashMap::new();
-    let mut apply_segment = |a: (f64, f32), b: (f64, f32)| {
-        let lo = a.0.min(b.0) - hit_ticks;
-        let hi = a.0.max(b.0) + hit_ticks;
-        let lo_u = lo.max(0.0).floor() as u32;
-        let hi_u = hi.max(0.0).ceil() as u32;
-        for key in 0..=yinhe_types::MAX_KEY {
-            for note in model.key_notes_in_range(key, lo_u, hi_u.saturating_add(1)) {
-                if note.track != track || note.start_tick < lo_u || note.start_tick > hi_u {
-                    continue;
-                }
-                if has_sel {
-                    let st = f64::from(note.start_tick);
-                    let inside = sel_rects
-                        .iter()
-                        .any(|&(ts, te, kl, kh)| st >= ts && st < te && key >= kl && key <= kh);
-                    if !inside {
-                        continue;
-                    }
-                }
-                let denom = b.0 - a.0;
-                let f = if denom.abs() < f64::EPSILON {
-                    0.0
-                } else {
-                    ((f64::from(note.start_tick) - a.0) / denom) as f32
-                };
-                let velocity = (a.1 + (b.1 - a.1) * f).round().clamp(1.0, 127.0) as u8;
-                touched.insert((key, note.start_tick), velocity);
-            }
+    // 与桌面共用同一套资格判定：成员位图 + 矩形 + 属性筛选 + 轨道范围。
+    let selection = yinhe_editor_core::document::note_pencil::VelocitySelection {
+        pr_sel_rect: &doc.edit.sel_rect,
+        pr_track_selected: &doc.edit.track_selected,
+        selected: &doc.edit.selected,
+    };
+    // id → 目标：同一音符被反复经过时以后经过的值为准；
+    // 同键同起点的重叠音符各自保留身份，不再合并成一条。
+    let mut touched: std::collections::HashMap<u32, yinhe_types::VelocityEdit> =
+        std::collections::HashMap::new();
+    let mut absorb = |a: (f64, f32), b: (f64, f32)| {
+        for target in yinhe_editor_core::document::note_pencil::collect_velocity_targets(
+            doc.data.model.as_ref(),
+            track,
+            (a, b),
+            hit_ticks,
+            selection,
+        ) {
+            touched.insert(
+                target.id,
+                yinhe_types::VelocityEdit {
+                    track,
+                    start_tick: target.start_tick,
+                    key: target.key,
+                    velocity: target.velocity,
+                },
+            );
         }
     };
-
     if points.len() == 1 {
-        apply_segment(points[0], points[0]);
+        absorb(points[0], points[0]);
     } else {
         for pair in points.windows(2) {
-            apply_segment(pair[0], pair[1]);
+            absorb(pair[0], pair[1]);
         }
     }
     if touched.is_empty() {
         return 0;
     }
-
-    let edits: Vec<yinhe_types::VelocityEdit> = touched
-        .into_iter()
-        .map(|((key, start_tick), velocity)| yinhe_types::VelocityEdit {
-            track,
-            start_tick,
-            key,
-            velocity,
-        })
-        .collect();
+    let edits: Vec<(yinhe_types::VelocityEdit, u32)> =
+        touched.into_iter().map(|(id, edit)| (edit, id)).collect();
     let Some(doc) = s.document.as_mut() else {
         return 0;
     };
     let before = doc.capture_snapshot();
-    let Some(action) = doc.set_notes_velocity(&edits) else {
+    let Some(action) = doc.set_notes_velocity_by_id(&edits) else {
         return 0;
     };
     doc.push_undo(action, "力度绘制", before);

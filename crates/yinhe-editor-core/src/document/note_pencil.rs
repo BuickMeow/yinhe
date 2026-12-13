@@ -39,6 +39,62 @@ impl VelocitySelection<'_> {
     }
 }
 
+/// 线段扫过的一个力度目标（按音符 id 精确身份）。
+#[derive(Clone, Copy, Debug)]
+pub struct VelocityTarget {
+    pub id: u32,
+    pub key: u8,
+    pub start_tick: u32,
+    /// `end_tick - start_tick`，供预览画 gate 横线。
+    pub length: u32,
+    pub velocity: u8,
+}
+
+/// 线段 `(t0,v0) → (t1,v1)` 扫过的力度目标。
+///
+/// 桌面 automation 面板与移动端力度笔划共用这一份实现：
+/// - 只认 `track`；
+/// - 资格由 [`VelocitySelection`] 判定（成员/矩形/筛选/锁轨前的轨道范围）；
+/// - 键用 note id，同键同起点的重叠音符不会被合并成一条；
+/// - 每帧都从原值计算插值，clamp 到 1..=127。
+///
+/// 复杂度 O(命中数)：按 start_tick 二分定位窗口，与 1 亿音符场景兼容。
+pub fn collect_velocity_targets(
+    midi: &dyn yinhe_types::NoteSource,
+    track: u16,
+    seg: ((f64, f32), (f64, f32)),
+    hit_ticks: f64,
+    selection: VelocitySelection<'_>,
+) -> Vec<VelocityTarget> {
+    let ((t0, v0), (t1, v1)) = seg;
+    let lo = (t0.min(t1) - hit_ticks).max(0.0);
+    let hi = t0.max(t1) + hit_ticks;
+    let lo_u = lo.floor() as u32;
+    let hi_u = hi.ceil() as u32;
+    let mut out = Vec::new();
+    for key in 0..=yinhe_types::MAX_KEY {
+        for note in midi.key_notes(key).range(lo_u, hi_u.saturating_add(1)) {
+            if note.track != track || !selection.accepts(note, key) {
+                continue;
+            }
+            let t = if (t1 - t0).abs() < f64::EPSILON {
+                0.0
+            } else {
+                ((note.start_tick as f64 - t0) / (t1 - t0)) as f32
+            };
+            let velocity = (v0 + (v1 - v0) * t).round().clamp(1.0, 127.0) as u8;
+            out.push(VelocityTarget {
+                id: note.id,
+                key,
+                start_tick: note.start_tick,
+                length: note.end_tick - note.start_tick,
+                velocity,
+            });
+        }
+    }
+    out
+}
+
 impl Document {
     /// Apply a pencil-tool drag operation (move or resize a single note).
     ///
@@ -673,6 +729,42 @@ mod tests {
         assert_eq!(velocities(&doc), (40, 120), "撤销一次恢复整组");
         assert!(doc.redo());
         assert_eq!(velocities(&doc), (60, 127), "重做回到整组新值");
+    }
+
+    /// 笔划目标按 note id 认身份：同键同起点的两条音不会合并，且只命中被选中的那条。
+    #[test]
+    fn collect_velocity_targets_keeps_duplicate_position_identity() {
+        let mut doc = make_doc_with_note();
+        doc.add_note(
+            0,
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 250,
+                key: 60,
+                velocity: 70,
+            },
+        );
+        let notes = &doc.data.model.notes[60];
+        let target_id = notes.iter().find(|n| n.velocity == 70).unwrap().id;
+        let other_id = notes.iter().find(|n| n.velocity == 100).unwrap().id;
+        doc.edit.selected.set_members([target_id]);
+        let selection = VelocitySelection {
+            pr_sel_rect: &doc.edit.sel_rect,
+            pr_track_selected: &doc.edit.track_selected,
+            selected: &doc.edit.selected,
+        };
+        let targets = collect_velocity_targets(
+            doc.data.model.as_ref(),
+            0,
+            ((90.0, 80.0), (110.0, 80.0)),
+            5.0,
+            selection,
+        );
+        assert_eq!(targets.len(), 1, "只改被选中的成员");
+        assert_eq!(targets[0].id, target_id);
+        assert_ne!(targets[0].id, other_id);
+        assert_eq!(targets[0].velocity, 80);
     }
 
     #[test]
