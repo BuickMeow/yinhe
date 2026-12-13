@@ -123,15 +123,18 @@ impl CpuSynth {
                     .rev()
                     .take(scan)
                     .find(|&&i| {
-                        self.voices[i as usize].matches_batch(
-                            &info.sample_data,
-                            info.offset,
-                            info.speed_mult * gate_speed_scale,
-                            speed,
-                            vel,
-                            end_sample,
-                            frame,
-                        )
+                        // 跨轨合批会把第二轨的声音送到第一轨的混音链。
+                        let voice = &self.voices[i as usize];
+                        voice.track == track
+                            && voice.matches_batch(
+                                &info.sample_data,
+                                info.offset,
+                                info.speed_mult * gate_speed_scale,
+                                speed,
+                                vel,
+                                end_sample,
+                                frame,
+                            )
                     })
                     .copied();
                 if let Some(i) = hit {

@@ -912,3 +912,26 @@ fn sends_are_detected_in_each_stereo_pair_and_frame() {
         assert_eq!(has_effect_send(&block), i % 6 >= 2);
     }
 }
+
+#[test]
+fn unison_tracks_keep_separate_outputs_while_same_track_batches() {
+    let mut synth = two_hat_layers(0);
+    synth.set_track_output_dense(vec![0, 1]);
+    for track in [0, 1, 0] {
+        synth.send_event(SynthEvent::NoteOn {
+            track,
+            sample: 0,
+            channel: 0,
+            key: 42,
+            velocity: 100,
+            end_sample: 9600,
+        });
+    }
+    let mut bufs = buffers(128);
+    synth.render_to_mixer(&mut bufs);
+    assert_eq!(synth.voices.len(), 2);
+    assert_eq!(synth.voices[0].dup, 2);
+    for buf in &bufs[..2] {
+        assert!(buf.left.iter().any(|s| s.abs() > 1e-7));
+    }
+}
