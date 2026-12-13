@@ -645,6 +645,10 @@ impl CpuVoice {
         now.saturating_sub(self.anchor_abs)
     }
 
+    pub(super) fn pending_at(&self, frame: u32) -> bool {
+        !self.started && self.start_offset == frame
+    }
+
     /// 完全重复合批判定（黑乐谱重复 NoteOn 常态）：同采样/播放倍率/力度/
     /// 结束时刻/起始帧且尚未渲染、未释放、未淡出时命中（线性系统里 N 个
     /// 同相位同参数 voice 之和 = 单个 × N，无损）。

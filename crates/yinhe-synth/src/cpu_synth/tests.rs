@@ -840,3 +840,55 @@ fn fading_voice_does_not_evict_survivor_in_next_short_block() {
         assert!(!synth.voices[1].is_killed());
     }
 }
+
+fn priority_note(key: u8, velocity: u8, sample: u64) -> SynthEvent {
+    SynthEvent::NoteOn {
+        track: 0,
+        sample,
+        channel: 0,
+        key,
+        velocity,
+        end_sample: 9600,
+    }
+}
+
+#[test]
+fn same_frame_layer_priority_is_independent_of_order() {
+    for velocities in [[120, 8], [8, 120]] {
+        let mut synth = two_hat_layers(0);
+        synth.set_layer_count(Some(1));
+        synth.load_events(
+            velocities
+                .into_iter()
+                .map(|v| priority_note(42, v, 0))
+                .collect(),
+        );
+        synth.render_to_mixer(&mut buffers(128));
+        assert_eq!(synth.voices.len(), 1);
+        assert_eq!(synth.voices[0].velocity, 120);
+    }
+}
+
+#[test]
+fn later_retrigger_can_replace_stronger_note() {
+    let mut synth = two_hat_layers(0);
+    synth.set_layer_count(Some(1));
+    synth.load_events(vec![priority_note(42, 120, 0), priority_note(42, 8, 32)]);
+    synth.render_to_mixer(&mut buffers(128));
+    assert_eq!(synth.voices.len(), 1);
+    assert_eq!(synth.voices[0].velocity, 8);
+}
+
+#[test]
+fn attack_peak_protects_strong_note_under_global_pressure() {
+    let mut synth = two_hat_layers(0);
+    synth.load_events(vec![priority_note(42, 8, 0), priority_note(46, 120, 0)]);
+    synth.render_to_mixer(&mut buffers(128));
+    synth.voices[0].env_stage = 4;
+    synth.voices[0].envelope = 1.0;
+    synth.voices[1].env_stage = 1;
+    synth.voices[1].envelope = 0.001;
+    synth.evict_excess(1);
+    assert!(synth.voices[0].is_killed());
+    assert!(!synth.voices[1].is_killed());
+}

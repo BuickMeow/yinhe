@@ -174,11 +174,11 @@ impl CpuSynth {
             spawned += 1;
         }
 
-        // per-key layer 上限：超限时按 xsynth 语义杀最弱的整组（跳过刚加入的组）。
+        // per-key layer 上限：超限时按 xsynth 语义杀最弱的整组（同帧按力度竞争，跨帧保留重奏）。
         if spawned > 0
             && let Some(max) = self.max_layers
         {
-            self.enforce_key_layers(slot, max, group);
+            self.enforce_key_layers(slot, max, group, frame);
         }
 
         PROF_NOTE_ON_NS.fetch_add(
@@ -280,14 +280,9 @@ impl CpuSynth {
         }
     }
 
-    /// 该 key 活跃 voice 超过 `max` 时，反复杀 velocity 最低的**组**    /// （xsynth `pop_quietest_voice_group` 语义；`keep_group` = 刚加入的组不参与）。
-    /// 经 `key_indices` 只扫该 key 的 voice（O(layer)，非 O(V)）。
-    ///
-    /// 候选**不排除已 release 的组**：xsynth 的 `pop_quietest_voice_group`
-    /// 只排除 killed，releasing 的 voice 同样在 `buffer` 里参与淘汰——且它们
-    /// 创建最早，velocity 并列时优先被杀。release 尾巴被截掉听感无害，这是
-    /// xsynth「几乎不丢音」的关键；只杀在响 voice 会造成明显丢音。
-    fn enforce_key_layers(&mut self, slot: usize, max: usize, keep_group: u32) {
+    /// 同帧没有先后优先权，避免文件内最后一个弱音挤掉强音。
+    /// 不同帧保留新起音，单个多层音色超过上限时仍保留完整组。
+    fn enforce_key_layers(&mut self, slot: usize, max: usize, keep_group: u32, frame: u32) {
         loop {
             // 先 O(layer) 数活跃数；未超限直接返回（多数 note_on 不分配、不扫候选）
             let active = self.key_indices[slot]
@@ -304,6 +299,7 @@ impl CpuSynth {
             // 同组 voice 在索引表里连续（NoteOn 循环 push）：按组聚合选最弱组。
             // 排序与旧单 voice 语义一致：release 中的组优先 → 力度低 → 最早。
             let mut best: Option<(u8, u8, usize, u32)> = None;
+            let mut incoming = None;
             let mut i = 0;
             while i < idxs.len() {
                 let group = self.voices[idxs[i] as usize].group;
@@ -320,16 +316,22 @@ impl CpuSynth {
                     }
                     i += 1;
                 }
-                if any_alive
-                    && group != keep_group
+                if any_alive && group == keep_group {
+                    incoming = Some((u8::from(!all_released), vel, first, group));
+                } else if any_alive
                     && best.is_none_or(|b| (u8::from(!all_released), vel, first, group) < b)
                 {
                     best = Some((u8::from(!all_released), vel, first, group));
                 }
             }
-            let Some((_, _, _, victim_group)) = best else {
+            let Some(candidate) = best else {
                 self.key_indices[slot] = idxs;
                 return;
+            };
+            let victim_group = if self.voices[candidate.2].pending_at(frame) {
+                incoming.map_or(candidate, |new| new.min(candidate)).3
+            } else {
+                candidate.3
             };
             let mut killed = 0u64;
             for &i in idxs.iter() {
@@ -350,7 +352,7 @@ impl CpuSynth {
 
     /// 全局 voice 超限淘汰（块末调用）：按**组**淘汰（同一次 NoteOn 的多层
     /// 整组消失，避免鼓只剩左声道这类音色突变）。优先 release 中的组，
-    /// 其次 envelope 更低、力度更小、触发更早的组。块末统一 retain 回收。
+    /// 再按组中最强层的力度与包络乘积排序，平局先淘汰弱音、旧音。
     pub(super) fn evict_excess(&mut self, excess: usize) {
         if excess == 0 {
             return;
@@ -363,17 +365,23 @@ impl CpuSynth {
             let range = start..start + group.len();
             start = range.end;
             let mut held = false;
-            let mut envelope = f32::INFINITY;
+            let mut strength = 0.0f32;
             let mut velocity = u8::MAX;
             let mut count = 0;
             for v in group.iter().filter(|v| !v.is_killed()) {
                 held |= !v.released;
-                envelope = envelope.min(v.envelope);
+                // delay / attack 阶段尚未达到峰值，不能把慢起音当静音。
+                let level = if v.env_stage <= 1 {
+                    v.env_level
+                } else {
+                    v.envelope
+                };
+                strength = strength.max(level * f32::from(v.velocity));
                 velocity = velocity.min(v.velocity);
                 count += 1;
             }
             if count != 0 {
-                groups.push((held, envelope, velocity, range, count));
+                groups.push((held, strength, velocity, range, count));
             }
         }
         groups.sort_unstable_by(|a, b| {
