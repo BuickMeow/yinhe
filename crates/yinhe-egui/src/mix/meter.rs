@@ -38,9 +38,15 @@ pub(crate) fn update_master_meter(app: &mut App, dt: f32) -> ((f32, f32), (f32, 
 pub(crate) fn update_track_meters(app: &mut App, dt: f32) {
     let n = app
         .docs
-        .workspace
+        .workspace_mut()
         .active_doc
-        .map(|idx| app.docs.workspace.documents[idx].data.model.tracks.len())
+        .map(|idx| {
+            app.docs.workspace_mut().documents[idx]
+                .data
+                .model
+                .tracks
+                .len()
+        })
         .unwrap_or(0);
     if app.mix_host.ui.smoothed_tracks.len() != n {
         app.mix_host.ui.smoothed_tracks = vec![MeterState::default(); n];

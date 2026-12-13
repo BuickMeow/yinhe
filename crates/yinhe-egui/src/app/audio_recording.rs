@@ -62,7 +62,7 @@ impl App {
 
         // 输入设备：设置里指定，否则系统默认。
         let host = cpal::default_host();
-        let device = match &self.settings.audio.input_device_name {
+        let device = match &self.settings.audio_mut().input_device_name {
             Some(name) => host.input_devices().ok().and_then(|mut it| {
                 it.find(|d| {
                     d.description()
@@ -101,7 +101,7 @@ impl App {
         let input_channels = config.channels() as usize;
 
         let samples: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
-        let monitor_enabled = Arc::new(AtomicBool::new(self.settings.audio.record_monitor));
+        let monitor_enabled = Arc::new(AtomicBool::new(self.settings.audio_mut().record_monitor));
         let stream = match build_input_stream(
             &device,
             &config,
@@ -127,17 +127,17 @@ impl App {
         let cursor_tick = self.last_cursor_tick.unwrap_or(0.0).max(0.0);
         let cursor_secs = self
             .docs
-            .workspace
+            .workspace_mut()
             .active_doc
             .map(|idx| {
-                self.docs.workspace.documents[idx]
+                self.docs.workspace_mut().documents[idx]
                     .data
                     .model
                     .tempo_map
                     .tick_to_seconds(cursor_tick as u64)
             })
             .unwrap_or(0.0);
-        let offset = (self.settings.audio.record_offset_ms as f64 / 1000.0).max(0.0);
+        let offset = (self.settings.audio_mut().record_offset_ms as f64 / 1000.0).max(0.0);
         let start_secs = (cursor_secs - offset).max(0.0);
 
         self.audio.recorder = Some(AudioRecording {
@@ -185,7 +185,7 @@ impl App {
             .handle
             .as_ref()
             .map(|a| a.sample_rate)
-            .unwrap_or(self.settings.audio.sample_rate);
+            .unwrap_or(self.settings.audio_mut().sample_rate);
         let (mut left, mut right) = if rec.input_sample_rate == engine_sr {
             (left, right)
         } else {

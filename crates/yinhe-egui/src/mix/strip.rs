@@ -66,7 +66,7 @@ pub(crate) fn focus_send_info(
     target_channel: ChannelId,
 ) -> controls::FocusSend {
     focus_send_for(
-        &app.docs.workspace.documents[idx].mixer,
+        &app.docs.workspace().documents[idx].mixer,
         app.mix_host.ui.send_source,
         target_channel,
     )
@@ -108,7 +108,9 @@ pub(crate) fn node_strip(
     height: f32,
     actions: &mut Vec<MixAction>,
 ) -> egui::Rect {
-    let params = app.docs.workspace.documents[idx].mixer.node_strip(node);
+    let params = app.docs.workspace_mut().documents[idx]
+        .mixer
+        .node_strip(node);
     let send = focus_send_info(app, idx, node);
     let selected = strip_selected(app, idx, node);
     let (rect, card) = strip_frame(
@@ -145,7 +147,7 @@ pub(crate) fn channel_strip(
     actions: &mut Vec<MixAction>,
 ) {
     let node = ChannelId::Ap(ApChannelId::new(ApGroupId(u16::from(channel)), 0));
-    let title = crate::mix::channel_title(&app.docs.workspace.documents[idx].mixer, channel);
+    let title = crate::mix::channel_title(&app.docs.workspace_mut().documents[idx].mixer, channel);
     let rect = node_strip(
         app, ui, idx, node, color, &title, node, level, hold, height, actions,
     );
@@ -214,7 +216,7 @@ pub(crate) fn track_lc_strip(
     actions: &mut Vec<MixAction>,
 ) {
     // 每轨 LC 与音轨一一对应：标题直接写轨号（037），和音轨面板对齐。
-    let track_num = app.docs.workspace.documents[idx]
+    let track_num = app.docs.workspace_mut().documents[idx]
         .edit
         .track_cache
         .info
@@ -222,7 +224,7 @@ pub(crate) fn track_lc_strip(
         .map(|ti| ti.index)
         .unwrap_or(track);
     let title = format!("{track_num:03}");
-    let color = app.docs.workspace.documents[idx]
+    let color = app.docs.workspace_mut().documents[idx]
         .edit
         .track_cache
         .colors
@@ -254,7 +256,7 @@ pub(crate) fn master_strip(
     height: f32,
     actions: &mut Vec<MixAction>,
 ) {
-    let params = app.docs.workspace.documents[idx].mixer.master.strip;
+    let params = app.docs.workspace_mut().documents[idx].mixer.master.strip;
     let title = "Master".to_string();
     let send = focus_send_info(app, idx, ChannelId::Master);
 
@@ -324,11 +326,11 @@ pub(crate) fn header_double_click_opens_master_dock(
         true,
     );
     app.layout_needs_save = true;
-    let conductor = app.docs.workspace.documents[idx]
+    let conductor = app.docs.workspace_mut().documents[idx]
         .edit
         .track_cache
         .conductor_idx;
-    let doc = &mut app.docs.workspace.documents[idx];
+    let doc = &mut app.docs.workspace_mut().documents[idx];
     doc.edit.track_selected.clear();
     if let Some(ci) = conductor {
         doc.edit.track_selected.insert(ci);
@@ -340,7 +342,7 @@ pub(crate) fn header_double_click_opens_master_dock(
 
 /// 该混音通道是否被选中（同一套 `doc.edit.track_selected`，与 AR 行一致）。
 pub(crate) fn strip_selected(app: &App, idx: usize, ch: ChannelId) -> bool {
-    strip_selected_doc(&app.docs.workspace.documents[idx], ch)
+    strip_selected_doc(&app.docs.workspace().documents[idx], ch)
 }
 
 /// 纯函数版本（测试用）。
@@ -356,7 +358,7 @@ pub(crate) fn strip_selected_doc(
 /// 点击通道条时把该通道对应的轨道设为选中（让通道条亮起，同时保持
 /// 右栏「音轨属性」与 PR 当前轨一致）。
 pub(crate) fn select_channel_tracks(app: &mut App, idx: usize, ch: ChannelId) {
-    let anchor = app.docs.workspace.documents[idx].select_channel_tracks(ch);
+    let anchor = app.docs.workspace_mut().documents[idx].select_channel_tracks(ch);
     app.track_selection_anchor = anchor;
 }
 
@@ -409,7 +411,7 @@ pub(crate) fn header_double_click_opens_dock(
         true,
     );
     app.layout_needs_save = true;
-    let selected_track = app.docs.workspace.documents[idx]
+    let selected_track = app.docs.workspace_mut().documents[idx]
         .edit
         .track_selected
         .iter()
@@ -443,7 +445,7 @@ pub(crate) fn open_dock_context(
         true,
     );
     app.layout_needs_save = true;
-    let selected_track = app.docs.workspace.documents[idx]
+    let selected_track = app.docs.workspace_mut().documents[idx]
         .edit
         .track_selected
         .iter()
@@ -486,18 +488,18 @@ pub(crate) fn header_context_menu(
                 actions.push(action)
             });
         }
-        let mixed_lc = app.docs.workspace.documents[idx]
+        let mixed_lc = app.docs.workspace_mut().documents[idx]
             .mixer
             .channel_sends
             .iter()
             .any(|send| send.target == ch);
         if !mixed_lc && ch != ChannelId::Master {
             let node = ch;
-            let frozen = app.docs.workspace.documents[idx]
+            let frozen = app.docs.workspace_mut().documents[idx]
                 .mixer
                 .node(node)
                 .is_some_and(|node| node.freeze.is_some());
-            let stale = app.docs.workspace.documents[idx].freeze_is_stale(node);
+            let stale = app.docs.workspace_mut().documents[idx].freeze_is_stale(node);
             ui.separator();
             if frozen {
                 crate::widgets::menu::action(ui, t!("mix.unfreeze").to_string(), "", |_| {
@@ -537,12 +539,12 @@ pub(crate) fn pan_automation(ch: ChannelId) -> Option<MixAction> {
 
 pub(crate) fn reset_gain_action(app: &App, idx: usize, ch: ChannelId) -> MixAction {
     if ch == ChannelId::Master {
-        let pan = app.docs.workspace.documents[idx].mixer.master.strip.pan;
+        let pan = app.docs.workspace().documents[idx].mixer.master.strip.pan;
         return MixAction::SetMaster {
             params: MasterParams { gain: 1.0, pan },
         };
     }
-    let mixer = &app.docs.workspace.documents[idx].mixer;
+    let mixer = &app.docs.workspace().documents[idx].mixer;
     let mut params = mixer.node_strip(ch);
     params.gain = 1.0;
     MixAction::SetNodeStrip { node: ch, params }
@@ -550,7 +552,7 @@ pub(crate) fn reset_gain_action(app: &App, idx: usize, ch: ChannelId) -> MixActi
 
 pub(crate) fn reset_pan_action(app: &App, idx: usize, ch: ChannelId) -> Option<MixAction> {
     if ch == ChannelId::Master {
-        let mut params = app.docs.workspace.documents[idx].mixer.master.strip;
+        let mut params = app.docs.workspace().documents[idx].mixer.master.strip;
         params.pan = 0.0;
         return Some(MixAction::SetMaster {
             params: MasterParams {
@@ -560,7 +562,7 @@ pub(crate) fn reset_pan_action(app: &App, idx: usize, ch: ChannelId) -> Option<M
         });
     }
     Some({
-        let mut params = app.docs.workspace.documents[idx].mixer.node_strip(ch);
+        let mut params = app.docs.workspace().documents[idx].mixer.node_strip(ch);
         params.pan = 0.0;
         MixAction::SetNodeStrip { node: ch, params }
     })

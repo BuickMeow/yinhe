@@ -33,8 +33,8 @@ impl App {
                 .error(t!("toast.freeze_failed"), t!("toast.audio_unavailable"));
             return;
         };
-        let revision = self.docs.workspace.documents[idx].data.revision;
-        let doc_id = self.docs.workspace.documents[idx].doc_id;
+        let revision = self.docs.workspace_mut().documents[idx].data.revision;
+        let doc_id = self.docs.workspace_mut().documents[idx].doc_id;
         let node = channel;
         {
             self.jobs.freeze.node = Some(node);
@@ -120,7 +120,7 @@ impl App {
         let Some(node) = node else {
             return;
         };
-        let Some(idx) = self.docs.workspace.index_of_doc(doc_id) else {
+        let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
             // 冻结期间工程被关闭：结果没有归属，丢弃而不是写给当前活跃工程。
             self.platform.notifications.finish_progress(
                 crate::widgets::toast::FREEZE_PROGRESS_ID,
@@ -132,7 +132,7 @@ impl App {
             return;
         };
         {
-            let doc = &self.docs.workspace.documents[idx];
+            let doc = &self.docs.workspace_mut().documents[idx];
             if doc.data.revision != start_revision {
                 self.platform.notifications.finish_progress(
                     crate::widgets::toast::FREEZE_PROGRESS_ID,
@@ -170,7 +170,7 @@ impl App {
         });
         let duration_seconds = frames as f64 / result.sample_rate.max(1) as f64;
         {
-            let doc = &mut self.docs.workspace.documents[idx];
+            let doc = &mut self.docs.workspace_mut().documents[idx];
             doc.add_audio_source(yinhe_core::AudioSource {
                 uuid: uuid.clone(),
                 name: format!("freeze-{}.wav", uuid),

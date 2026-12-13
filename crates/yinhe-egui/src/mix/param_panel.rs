@@ -115,7 +115,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut panel) = app.mix_host.ui.param_panel.take() else {
         return;
     };
-    let Some(idx) = app.docs.workspace.active_doc else {
+    let Some(idx) = app.docs.workspace_mut().active_doc else {
         app.mix_host.ui.param_panel = None;
         return;
     };
@@ -129,7 +129,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     };
     let am_lanes: std::collections::HashSet<(u64, u32)> = match am_target {
         Some(ParamLaneTarget::Instrument { uid, .. }) => {
-            let doc = &app.docs.workspace.documents[idx];
+            let doc = &app.docs.workspace_mut().documents[idx];
             doc.data
                 .model
                 .tracks
@@ -152,7 +152,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     };
     let insert_lanes: std::collections::HashSet<(usize, u32)> = match am_target {
         Some(ParamLaneTarget::Insert { target, slot }) => {
-            let doc = &app.docs.workspace.documents[idx];
+            let doc = &app.docs.workspace_mut().documents[idx];
             doc.mixer
                 .node(target)
                 .map(|node| {
@@ -321,7 +321,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     }
     if panel.wrote_params {
         // 参数变化写进插件 state，保存工程时随 InsertRef.state 持久化 → 标脏。
-        app.docs.workspace.documents[idx].mixer_mut();
+        app.docs.workspace_mut().documents[idx].mixer_mut();
         panel.wrote_params = false;
     }
     if close {

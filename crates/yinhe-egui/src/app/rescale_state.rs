@@ -124,10 +124,10 @@ impl App {
         // 取出请求后立即清除，避免下帧重复启动。
         ctx.data_mut(|d| d.remove::<RescaleRequest>(egui::Id::unique(RESCALE_REQUEST_ID)));
 
-        let Some(doc_idx) = self.docs.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
-        let Some(doc) = self.docs.workspace.documents.get(doc_idx) else {
+        let Some(doc) = self.docs.workspace_mut().documents.get(doc_idx) else {
             return;
         };
         let doc_id = doc.doc_id;
@@ -180,8 +180,8 @@ impl App {
                 self.jobs.rescale.rx = None;
                 let pending = self.jobs.rescale.pending.take();
                 if let Some((old_ppq, _new_ppq, _id, doc_id)) = pending
-                    && let Some(doc_idx) = self.docs.workspace.index_of_doc(doc_id)
-                    && let Some(doc) = self.docs.workspace.documents.get_mut(doc_idx)
+                    && let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(doc_id)
+                    && let Some(doc) = self.docs.workspace_mut().documents.get_mut(doc_idx)
                 {
                     let model = std::sync::Arc::make_mut(&mut doc.data.model);
                     model.meta.ppq = old_ppq;
@@ -209,8 +209,8 @@ impl App {
         match result {
             Ok(new_model) => {
                 let mut applied = false;
-                if let Some(doc_idx) = self.docs.workspace.index_of_doc(doc_id)
-                    && let Some(doc) = self.docs.workspace.documents.get_mut(doc_idx)
+                if let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(doc_id)
+                    && let Some(doc) = self.docs.workspace_mut().documents.get_mut(doc_idx)
                 {
                     // 用新 model 替换 doc.data.model。
                     doc.data.model = std::sync::Arc::new(new_model);
@@ -221,7 +221,7 @@ impl App {
                     doc.rescale_edit_ticks(old_ppq, new_ppq);
                     // 推 undo（带 rescale 标志）。
                     commit_ppq(doc, dragvalue_id, new_ppq, true); // rescale
-                    if self.docs.workspace.active_doc == Some(doc_idx) {
+                    if self.docs.workspace_mut().active_doc == Some(doc_idx) {
                         self.invalidate_cull_state();
                     }
                     applied = true;
@@ -241,8 +241,8 @@ impl App {
             }
             Err(msg) => {
                 // 用户取消或子线程报错：还原 meta.ppq = old_ppq。
-                if let Some(doc_idx) = self.docs.workspace.index_of_doc(doc_id)
-                    && let Some(doc) = self.docs.workspace.documents.get_mut(doc_idx)
+                if let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(doc_id)
+                    && let Some(doc) = self.docs.workspace_mut().documents.get_mut(doc_idx)
                 {
                     let model = std::sync::Arc::make_mut(&mut doc.data.model);
                     model.meta.ppq = old_ppq;

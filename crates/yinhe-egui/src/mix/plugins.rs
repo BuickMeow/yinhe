@@ -5,7 +5,7 @@ use super::*;
 /// 从 MIX 视图的 `show` 里拆出（三视图通用：底部设备栏在 AR/EDIT 下也能打开
 /// 选择器与参数面板），由 main_loop 的 overlay 阶段统一调用。
 pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
-    let Some(idx) = app.docs.workspace.active_doc else {
+    let Some(idx) = app.docs.workspace_mut().active_doc else {
         return;
     };
     // 黑乐谱工作区：插件选择器/参数面板不可达；内置音源参数仍可打开。
@@ -72,7 +72,7 @@ pub(crate) fn assign_instrument_plugin(
 ) {
     let uid;
     {
-        let doc = &mut app.docs.workspace.documents[idx];
+        let doc = &mut app.docs.workspace_mut().documents[idx];
         let m = doc.mixer_mut();
         m.ensure_len();
         uid = m.alloc_instrument_uid();
@@ -89,7 +89,7 @@ pub(crate) fn assign_instrument_plugin(
             });
     }
     if idx < app.mix_host.instrument_racks.len() {
-        let hosts = app.docs.workspace.documents[idx].instrument_hosts(channel);
+        let hosts = app.docs.workspace_mut().documents[idx].instrument_hosts(channel);
         let rack = &mut app.mix_host.instrument_racks[idx];
         for lc in &hosts {
             if let Err(e) = rack.add(
@@ -106,7 +106,7 @@ pub(crate) fn assign_instrument_plugin(
             }
         }
     }
-    app.docs.workspace.documents[idx].data.bump_revision();
+    app.docs.workspace_mut().documents[idx].data.bump_revision();
     app.push_mixer_state_to_engine(idx);
 }
 

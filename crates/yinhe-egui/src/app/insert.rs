@@ -139,10 +139,10 @@ impl App {
     /// 插入菜单动作落地（transport bar 插入菜单 / macOS 原生菜单共用）。
     pub(crate) fn handle_insert_action(&mut self, action: InsertAction, ctx: &egui::Context) {
         use InsertAction as A;
-        let Some(doc_idx) = self.docs.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
-        let tick = cursor_tick(&self.docs.workspace.documents[doc_idx]);
+        let tick = cursor_tick(&self.docs.workspace_mut().documents[doc_idx]);
         match action {
             A::Track => self.insert_track_after_selection(),
             A::Marker => self.insert_marker_at_cursor(),
@@ -159,11 +159,11 @@ impl App {
     /// 「插入音轨」：在选中最后一条轨之后插入（无选中 = 最末），并选中新轨。
     /// 音轨结构变化 → teardown，下帧按新模型重建引擎（同新建音轨对话框）。
     fn insert_track_after_selection(&mut self) {
-        let Some(doc_idx) = self.docs.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
-        let after = insert_track_after(&self.docs.workspace.documents[doc_idx]);
-        let doc = &mut self.docs.workspace.documents[doc_idx];
+        let after = insert_track_after(&self.docs.workspace_mut().documents[doc_idx]);
+        let doc = &mut self.docs.workspace_mut().documents[doc_idx];
         let before = doc.capture_snapshot();
         let created = if let Some(action) = doc.add_track(after) {
             doc.push_undo(action, t!("undo.add_track").as_ref(), before);
@@ -179,7 +179,7 @@ impl App {
     /// 歌词 / 和弦直插：自动分流（选中普通轨 → 轨内批量；
     /// 无选中 / 仅 Conductor → 全局版）。
     fn insert_text_event(&mut self, doc_idx: usize, tick: u32, lyrics: bool) {
-        let doc = &mut self.docs.workspace.documents[doc_idx];
+        let doc = &mut self.docs.workspace_mut().documents[doc_idx];
         let targets = selected_normal_tracks(doc);
         if targets.is_empty() {
             // 全局版（无普通轨或仅选中 Conductor）。
@@ -229,7 +229,7 @@ impl App {
 
     /// 打开「插入 BPM」窗口。
     fn open_insert_bpm(&mut self, doc_idx: usize, tick: u32, ctx: &egui::Context) {
-        let doc = &self.docs.workspace.documents[doc_idx];
+        let doc = &self.docs.workspace_mut().documents[doc_idx];
         let current = bpm_at_tick(doc, tick);
         let position = position_label(doc, tick);
         self.dialogs.insert_bpm.open(tick, current, position);
@@ -241,7 +241,7 @@ impl App {
 
     /// 打开「插入拍号」窗口。
     fn open_insert_timesig(&mut self, doc_idx: usize, tick: u32, ctx: &egui::Context) {
-        let doc = &self.docs.workspace.documents[doc_idx];
+        let doc = &self.docs.workspace_mut().documents[doc_idx];
         let (numerator, denominator) = time_sig_at_tick(doc, tick);
         let position = position_label(doc, tick);
         self.dialogs
@@ -255,7 +255,7 @@ impl App {
 
     /// 打开「插入音色（PC）」窗口（目标轨在打开时锁定）。
     fn open_insert_pc(&mut self, doc_idx: usize, tick: u32, ctx: &egui::Context) {
-        let doc = &self.docs.workspace.documents[doc_idx];
+        let doc = &self.docs.workspace_mut().documents[doc_idx];
         let tracks = insert_target_tracks(doc);
         if tracks.is_empty() {
             return;
@@ -271,7 +271,7 @@ impl App {
 
     /// 打开「插入调号 / 调式」窗口（复用调式对话框的插入模式）。
     fn open_insert_keysig(&mut self, doc_idx: usize, tick: u32, ctx: &egui::Context) {
-        let doc = &self.docs.workspace.documents[doc_idx];
+        let doc = &self.docs.workspace_mut().documents[doc_idx];
         let current = key_sig_at_tick(doc, tick);
         self.dialogs.scale.open_for_insert(tick, current);
         crate::chrome::dialog::raise_viewport(
@@ -287,10 +287,10 @@ impl App {
         root: u8,
         scale: yinhe_types::ScaleType,
     ) {
-        let Some(doc_idx) = self.docs.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
-        let doc = &mut self.docs.workspace.documents[doc_idx];
+        let doc = &mut self.docs.workspace_mut().documents[doc_idx];
         doc.event_list_edit_with_undo(EventListTarget::KeySig, "undo.insert_keysig_event", |d| {
             d.insert_key_sig_event(tick, root, scale)
         });
@@ -300,7 +300,7 @@ impl App {
     /// 条目以第一条选中普通轨的设备为上下文）。
     fn open_insert_automation(&mut self, doc_idx: usize, tick: u32, ctx: &egui::Context) {
         let tracks = {
-            let doc = &self.docs.workspace.documents[doc_idx];
+            let doc = &self.docs.workspace_mut().documents[doc_idx];
             insert_target_tracks(doc)
         };
         let Some(&first) = tracks.first() else {
@@ -328,11 +328,11 @@ impl App {
         tracks: &[u16],
         target: &yinhe_types::AutomationTarget,
     ) {
-        let Some(doc_idx) = self.docs.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
         let is_param = matches!(target, yinhe_types::AutomationTarget::Param { .. });
-        let doc = &mut self.docs.workspace.documents[doc_idx];
+        let doc = &mut self.docs.workspace_mut().documents[doc_idx];
         let before = doc.capture_snapshot();
         let mut actions = Vec::new();
         for &track in tracks {

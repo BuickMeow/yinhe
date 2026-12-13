@@ -79,7 +79,7 @@ impl App {
             egui::pos2(workspace_rect.max.x - gap, workspace_rect.max.y),
         );
 
-        let has_doc = self.docs.workspace.active_doc.is_some();
+        let has_doc = self.docs.workspace_mut().active_doc.is_some();
         // 上方主视图：轨道 AR（Arrange）。MIX 的通道 AR 已删除。
         let has_arr = has_doc && self.view_mode.show_transport();
         // 底部混音台面板（ARRANGE/MIX 都可；与 PR/dock 三选一）。
@@ -144,7 +144,7 @@ impl App {
     /// 维护聚焦视图：记录最近一次鼠标按下（"最近点过哪里"）所在的视图；
     /// 焦点视图不可见时切到可见的那个。Ctrl+A 等快捷键按 `view_focus` 路由。
     pub(in crate::app) fn update_view_focus(&mut self, ui: &egui::Ui, layout: &LayoutInfo) {
-        let has_doc = self.docs.workspace.active_doc.is_some();
+        let has_doc = self.docs.workspace_mut().active_doc.is_some();
         let has_arr = has_doc && self.view_mode.show_transport();
         let has_piano = has_doc
             && self

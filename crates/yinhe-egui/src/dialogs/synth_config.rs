@@ -25,20 +25,20 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
     let Some(channel) = app.mix_host.ui.synth_config_for else {
         return false;
     };
-    let Some(idx) = app.docs.workspace.active_doc else {
+    let Some(idx) = app.docs.workspace_mut().active_doc else {
         return false;
     };
 
     // 快照出本帧要编辑的数据（闭包内不借用 app）。
-    let overrides = app.docs.workspace.documents[idx]
+    let overrides = app.docs.workspace_mut().documents[idx]
         .edit
         .project_sf
         .overrides
         .clone();
-    let global_entries = app.settings.audio.global_sf_config.entries.clone();
+    let global_entries = app.settings.audio_mut().global_sf_config.entries.clone();
     let soundfont_dir = app
         .settings
-        .audio
+        .audio_mut()
         .dialog_dir(FileDialogKind::SoundFont)
         .map(str::to_owned);
     let label = crate::mix::channel_label(channel);
@@ -227,7 +227,10 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
     if changed {
         // 变更写回工程（保存快照再写入 .yin）。
         let overrides = overrides_out.borrow();
-        app.docs.workspace.documents[idx].edit.project_sf.overrides = overrides.clone();
+        app.docs.workspace_mut().documents[idx]
+            .edit
+            .project_sf
+            .overrides = overrides.clone();
     }
     if !*open_rc.borrow() {
         app.mix_host.ui.synth_config_for = None;

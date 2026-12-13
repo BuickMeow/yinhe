@@ -293,7 +293,7 @@ fn picker_list(
     app.mix_host.ui.picker_fav_only = next_fav;
     ui.separator();
     let filter = app.mix_host.ui.picker_filter.to_lowercase();
-    let favorites = app.settings.audio.favorite_plugins.clone();
+    let favorites = app.settings.audio_mut().favorite_plugins.clone();
     let fav_only = app.mix_host.ui.picker_fav_only;
     let tab = app.mix_host.ui.picker_tab;
     let mut clicked: Option<String> = None;
@@ -429,7 +429,7 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
             };
             let is_fav = app
                 .settings
-                .audio
+                .audio_mut()
                 .favorite_plugins
                 .iter()
                 .any(|f| f == &p.id);
@@ -461,11 +461,14 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
                     .on_hover_text(t!("hint.mix.picker_favorite"));
                     if resp.clicked() {
                         if is_fav {
-                            app.settings.audio.favorite_plugins.retain(|f| f != &p.id);
+                            app.settings
+                                .audio_mut()
+                                .favorite_plugins
+                                .retain(|f| f != &p.id);
                         } else {
-                            app.settings.audio.favorite_plugins.push(p.id.clone());
+                            app.settings.audio_mut().favorite_plugins.push(p.id.clone());
                         }
-                        app.settings.audio.save();
+                        app.settings.audio_mut().save();
                     }
                 });
             });

@@ -583,7 +583,7 @@ impl eframe::App for App {
         // ── Keyboard shortcuts ──
         // 先把快捷键显示文本发布到 egui 临时数据：右键菜单/Popup 按需查，
         // 避免把 App 一路透传到深层菜单调用点。设置页改键位后自动跟上。
-        crate::shortcuts::publish_shortcut_text(ui.ctx(), &self.settings.audio_mut().keybindings);
+        crate::shortcuts::publish_shortcut_text(ui.ctx(), &self.settings.audio().keybindings);
         let kb = self.handle_keyboard_shortcuts(ui);
         // 编辑动作用与顶栏菜单 / macOS 原生菜单同一条分发路径。
         // 自动化锚点 / AR 选择的路由在 `handle_edit_action` 内部处理。

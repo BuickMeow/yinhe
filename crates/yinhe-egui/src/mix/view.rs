@@ -2,14 +2,14 @@ use super::*;
 
 /// MIX 模式主入口（layout.rs 在 Mix 模式且已打开工程时调用）。
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
-    let Some(idx) = app.docs.workspace.active_doc else {
+    let Some(idx) = app.docs.workspace_mut().active_doc else {
         return;
     };
     crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.mix"));
 
     // 本帧的只读数据快照（Arc 克隆便宜；layout 与引擎同源，dense 映射一致）。
-    let model = app.docs.workspace.documents[idx].data.model.clone();
-    app.mix_host.ui.channel_display = app.docs.workspace.documents[idx]
+    let model = app.docs.workspace().documents[idx].data.model.clone();
+    app.mix_host.ui.channel_display = app.docs.workspace().documents[idx]
         .mixer
         .channel_display_map();
     let layout = ChannelLayout::from_model(&model);
@@ -21,7 +21,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     // 源失效（删轨/切文档）时回退到首条；Master 是合法源（表示不可发送）。
     let mut available: Vec<ChannelId> = active
         .iter()
-        .filter_map(|&ch| app.docs.workspace.documents[idx].mixer.ap_channel_id(ch))
+        .filter_map(|&ch| app.docs.workspace().documents[idx].mixer.ap_channel_id(ch))
         .collect();
     available.extend(
         layout
@@ -33,7 +33,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         layout
             .audio_channels()
             .iter()
-            .filter_map(|&ach| app.docs.workspace.documents[idx].mixer.audio_node(ach))
+            .filter_map(|&ach| app.docs.workspace().documents[idx].mixer.audio_node(ach))
             .map(|node| node.id),
     );
     if !app
@@ -102,7 +102,7 @@ pub(crate) fn channel_strip_colors(
     model: &yinhe_core::YinModel,
     active: &[u8],
 ) -> Vec<egui::Color32> {
-    let edit = &app.docs.workspace.documents[idx].edit;
+    let edit = &app.docs.workspace().documents[idx].edit;
     let track_colors = &edit.track_cache.colors;
     let conductor_idx = edit.track_cache.conductor_idx;
     active
@@ -235,7 +235,7 @@ fn draw_audio_strips(
         } else {
             ((0.0, 0.0), (0.0, 0.0))
         };
-        let Some(node) = app.docs.workspace.documents[idx]
+        let Some(node) = app.docs.workspace().documents[idx]
             .mixer
             .audio_node(ach)
             .map(|n| n.id)

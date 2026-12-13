@@ -239,7 +239,7 @@ impl App {
         // 后台线程执行 spawn（设备枚举/线程池创建/建流全不在 UI 线程）。
         // 结果（+**发起时的设置快照**）经 mpsc 回传，UI 每帧 poll_audio_spawn
         // 收取；快照与当前设置不一致时丢弃（在飞期间用户改了设置）。
-        let spawn_key = crate::app::audio_state::EngineSpawnKey::of(self.settings.audio());
+        let spawn_key = crate::app::audio_state::EngineSpawnKey::of(self.settings.audio_mut());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("audio-spawn".into())
@@ -297,7 +297,9 @@ impl App {
                 // 在飞期间设置已变（改插值/采样率/后端/设备等）：丢弃该结果，
                 // 下一帧 rebuild_audio_if_needed 会按新设置重新 spawn。否则旧
                 // 设置的引擎会被安装并被误记为最新（新设置永不生效）。
-                if spawn_key != crate::app::audio_state::EngineSpawnKey::of(self.settings.audio()) {
+                if spawn_key
+                    != crate::app::audio_state::EngineSpawnKey::of(self.settings.audio_mut())
+                {
                     drop(audio);
                     yinhe_memtrace::purge_free_pages();
                     return;
@@ -413,7 +415,7 @@ impl App {
         let Some(engine_key) = self.audio.state.engine_key.as_ref() else {
             return false;
         };
-        if *engine_key != crate::app::audio_state::EngineSpawnKey::of(self.settings.audio()) {
+        if *engine_key != crate::app::audio_state::EngineSpawnKey::of(self.settings.audio_mut()) {
             return false;
         }
         let Some(layout) = self.audio.state.last_channel_layout.as_ref() else {
@@ -533,7 +535,7 @@ impl App {
             && self
                 .audio
                 .state
-                .engine_spawn_key_stale(self.settings.audio())
+                .engine_spawn_key_stale(self.settings.audio_mut())
         {
             self.teardown_audio();
             return;

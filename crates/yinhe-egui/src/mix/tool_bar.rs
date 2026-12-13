@@ -59,7 +59,7 @@ pub(crate) fn show(app: &App, ui: &mut egui::Ui, rect: egui::Rect, actions: &mut
         // 该错误唯一的展示位（悬停工具栏空白处可见）。
         if let Some(err) = app
             .docs
-            .workspace
+            .workspace()
             .active_doc
             .and_then(|idx| app.mix_host.mixer_racks.get(idx))
             .and_then(|r| r.last_error.as_ref())

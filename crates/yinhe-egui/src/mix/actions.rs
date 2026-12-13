@@ -96,7 +96,7 @@ pub(crate) fn apply_action(app: &mut App, _ctx: &egui::Context, idx: usize, acti
             pre_fader,
         } => {
             app.note_mixer_edit(t!("undo.mix_send").as_ref());
-            if app.docs.workspace.documents[idx]
+            if app.docs.workspace_mut().documents[idx]
                 .mixer_mut()
                 .set_channel_send(source, target, amount, pre_fader)
             {
@@ -127,7 +127,7 @@ pub(crate) fn apply_add_insert(
     target: InsertTarget,
     plugin: PluginEntry,
 ) {
-    if let Some(refs) = insert_refs(app.docs.workspace.documents[idx].mixer_mut(), target) {
+    if let Some(refs) = insert_refs(app.docs.workspace_mut().documents[idx].mixer_mut(), target) {
         refs.push(yinhe_mixer::InsertRef {
             uid: 0,
             plugin_path: plugin.path.clone(),
@@ -138,7 +138,7 @@ pub(crate) fn apply_add_insert(
             state: None,
         });
     }
-    app.docs.workspace.documents[idx].data.bump_revision();
+    app.docs.workspace_mut().documents[idx].data.bump_revision();
     let rack = app.mixer_rack_mut(idx);
     if let Err(e) = rack.load_plugin(
         target,
@@ -240,12 +240,13 @@ pub(crate) fn apply_relocate_insert(
     slot: usize,
     plugin: PluginEntry,
 ) {
-    let Some(reference) = insert_refs(app.docs.workspace.documents[idx].mixer_mut(), target)
+    let Some(reference) = insert_refs(app.docs.workspace_mut().documents[idx].mixer_mut(), target)
         .and_then(|chain| chain.get(slot).cloned())
     else {
         return;
     };
-    let Some(chain) = insert_refs(app.docs.workspace.documents[idx].mixer_mut(), target) else {
+    let Some(chain) = insert_refs(app.docs.workspace_mut().documents[idx].mixer_mut(), target)
+    else {
         return;
     };
     let has_rack = idx < app.mix_host.mixer_racks.len();
@@ -274,7 +275,7 @@ pub(crate) fn apply_relocate_insert(
             return; // 引用不动
         }
     }
-    app.docs.workspace.documents[idx].data.bump_revision();
+    app.docs.workspace_mut().documents[idx].data.bump_revision();
     app.push_mixer_state_to_engine(idx);
     app.mix_host.ui.relocate_picker_for = None;
 }
@@ -287,11 +288,12 @@ pub(crate) fn apply_auto_relocate_insert(
     slot: usize,
 ) {
     let scanned = app.mix_host.ui.scanned.clone().unwrap_or_default();
-    let bypassed = insert_refs(app.docs.workspace.documents[idx].mixer_mut(), target)
+    let bypassed = insert_refs(app.docs.workspace_mut().documents[idx].mixer_mut(), target)
         .and_then(|chain| chain.get(slot))
         .map(|reference| reference.bypassed)
         .unwrap_or(false);
-    let Some(chain) = insert_refs(app.docs.workspace.documents[idx].mixer_mut(), target) else {
+    let Some(chain) = insert_refs(app.docs.workspace_mut().documents[idx].mixer_mut(), target)
+    else {
         return;
     };
     let has_rack = idx < app.mix_host.mixer_racks.len();
@@ -313,7 +315,7 @@ pub(crate) fn apply_auto_relocate_insert(
     });
     match result {
         Ok(true) => {
-            app.docs.workspace.documents[idx].data.bump_revision();
+            app.docs.workspace_mut().documents[idx].data.bump_revision();
             app.push_mixer_state_to_engine(idx);
         }
         Ok(false) => {
@@ -332,7 +334,7 @@ pub(crate) fn apply_auto_relocate_insert(
 
 /// 解除节点冻结并推引擎。
 pub(crate) fn apply_unfreeze(app: &mut App, idx: usize, node: yinhe_types::ChannelId) {
-    let doc = &mut app.docs.workspace.documents[idx];
+    let doc = &mut app.docs.workspace_mut().documents[idx];
     let before = doc.capture_snapshot();
     if let Some(action) = doc.set_node_freeze(node, None) {
         doc.push_undo(action, t!("undo.freeze_lc").as_ref(), before);
@@ -347,7 +349,7 @@ pub(crate) fn apply_mixer_automation_lane(
     channel: ChannelId,
     pan: bool,
 ) {
-    let doc = &mut app.docs.workspace.documents[idx];
+    let doc = &mut app.docs.workspace_mut().documents[idx];
     let node_id = channel;
     let (target, value) = if pan {
         let pan = doc.mixer.node_strip(channel).pan;
@@ -371,10 +373,10 @@ pub(crate) fn apply_mixer_automation_lane(
 
 /// 清空某通道的乐器链（持久化 + 机架实例）。
 pub(crate) fn apply_clear_instruments(app: &mut App, idx: usize, channel: u8) {
-    app.docs.workspace.documents[idx].mixer_mut().racks[channel as usize]
+    app.docs.workspace_mut().documents[idx].mixer_mut().racks[channel as usize]
         .instruments
         .clear();
-    app.docs.workspace.documents[idx].data.bump_revision();
+    app.docs.workspace_mut().documents[idx].data.bump_revision();
     if idx < app.mix_host.instrument_racks.len() {
         let handle = app.audio.state.handle.as_ref().map(|a| &a.handle);
         let rack = &mut app.mix_host.instrument_racks[idx];
