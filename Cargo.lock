@@ -7870,6 +7870,7 @@ dependencies = [
  "chrono",
  "clipboard-win",
  "cpal",
+ "crossbeam-channel",
  "deunicode",
  "eframe",
  "egui",

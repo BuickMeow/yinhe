@@ -6,11 +6,13 @@
 //! - 超时/崩溃只影响该 insert（宿主随后标记“隔离不可用”并旁通），
 //!   工程里的 InsertRef 原样保留，音频继续。
 //!
-//! 固定块长效果器子进程与旁路检测共用有界管道，尚未启用湿声回混。
+//! 固定块长效果器子进程与旁路检测共用有界管道；真湿声回混见
+//! [`wet`]（可选、默认关闭）。
 #![allow(dead_code)]
 
 pub(crate) mod effect;
 pub(crate) mod probe;
+pub(crate) mod wet;
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -291,6 +293,25 @@ pub mod block_ipc {
     /// 单帧上限：宿主按此校验，防御坏帧造成巨量分配。
     pub const MAX_FRAMES: u32 = 65_536;
 
+    /// 控制帧的序号标记（音频帧序号从 0 递增，不会到这里）。
+    pub const CONTROL_SEQ: u64 = u64::MAX;
+    /// 控制帧负载上限（保存的状态可能较大，仍然要防坏帧）。
+    pub const MAX_CONTROL_BYTES: usize = 64 * 1024 * 1024;
+    /// 参数事件：`id:u32 LE | value:f64 LE`。
+    pub const CTRL_PARAM: u32 = 1;
+    /// 重置插件内部状态。
+    pub const CTRL_RESET: u32 = 2;
+    /// 请求子进程把当前状态写回。
+    pub const CTRL_SAVE_STATE: u32 = 3;
+    /// 状态回传（子进程 → 宿主）。
+    pub const CTRL_STATE: u32 = 4;
+
+    /// 管道上的一帧：音频块或控制消息。
+    pub enum Packet {
+        Audio(BlockFrame),
+        Control { kind: u32, payload: Vec<u8> },
+    }
+
     #[derive(Debug)]
     pub enum BlockError {
         Timeout,
@@ -329,14 +350,48 @@ pub mod block_ipc {
         w.flush()
     }
 
-    pub(crate) fn read_frame(r: &mut impl Read) -> Result<BlockFrame, BlockError> {
+    /// 写一个控制帧：`seq=CONTROL_SEQ | kind | 负载长度 | 负载字节`。
+    pub(crate) fn write_control(
+        w: &mut impl Write,
+        kind: u32,
+        payload: &[u8],
+    ) -> std::io::Result<()> {
+        let len = u32::try_from(payload.len())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "控制负载过大"))?;
+        w.write_all(&CONTROL_SEQ.to_le_bytes())?;
+        w.write_all(&kind.to_le_bytes())?;
+        w.write_all(&len.to_le_bytes())?;
+        w.write_all(payload)?;
+        w.flush()
+    }
+
+    /// 读一帧（音频或控制）。控制负载只在 IO/管理线程分配。
+    pub(crate) fn read_packet(r: &mut impl Read) -> Result<Packet, BlockError> {
         let mut head = [0u8; 16];
         r.read_exact(&mut head).map_err(|_| BlockError::Closed)?;
         let (seq, tail) = head.split_at(8);
-        let (ch, frames) = tail.split_at(4);
+        let (kind, frames) = tail.split_at(4);
         let seq = u64::from_le_bytes(seq.try_into().map_err(|_| BlockError::Closed)?);
-        let ch = u32::from_le_bytes(ch.try_into().map_err(|_| BlockError::Closed)?);
+        let kind = u32::from_le_bytes(kind.try_into().map_err(|_| BlockError::Closed)?);
         let frames = u32::from_le_bytes(frames.try_into().map_err(|_| BlockError::Closed)?);
+        if seq == CONTROL_SEQ {
+            let len = frames as usize;
+            if len > MAX_CONTROL_BYTES {
+                return Err(BlockError::BadFrame(format!("控制负载过大 {len}")));
+            }
+            let mut payload = vec![0u8; len];
+            r.read_exact(&mut payload).map_err(|_| BlockError::Closed)?;
+            return Ok(Packet::Control { kind, payload });
+        }
+        let (left, right) = read_audio_body(r, kind, frames)?;
+        Ok(Packet::Audio(BlockFrame { seq, left, right }))
+    }
+
+    fn read_audio_body(
+        r: &mut impl Read,
+        ch: u32,
+        frames: u32,
+    ) -> Result<(Vec<f32>, Vec<f32>), BlockError> {
         if ch != 2 || frames > MAX_FRAMES {
             return Err(BlockError::BadFrame(format!("ch={ch} frames={frames}")));
         }
@@ -349,7 +404,14 @@ pub mod block_ipc {
             r.read_exact(&mut buf).map_err(|_| BlockError::Closed)?;
             right[i] = f32::from_le_bytes(buf);
         }
-        Ok(BlockFrame { seq, left, right })
+        Ok((left, right))
+    }
+
+    pub(crate) fn read_frame(r: &mut impl Read) -> Result<BlockFrame, BlockError> {
+        match read_packet(r)? {
+            Packet::Audio(frame) => Ok(frame),
+            Packet::Control { .. } => Err(BlockError::BadFrame("期望音频帧，收到控制帧".into())),
+        }
     }
 
     impl BlockTransport {
@@ -618,6 +680,25 @@ pub mod block_ipc {
                 Err(BlockError::Timeout)
             ));
             assert!(start.elapsed() < Duration::from_secs(1));
+        }
+
+        #[test]
+        fn control_frames_roundtrip_and_audio_reader_rejects_them() {
+            let mut buf = Vec::new();
+            write_control(&mut buf, CTRL_PARAM, &[1, 2, 3]).unwrap();
+            let mut cursor = std::io::Cursor::new(buf.clone());
+            match read_packet(&mut cursor).unwrap() {
+                Packet::Control { kind, payload } => {
+                    assert_eq!(kind, CTRL_PARAM);
+                    assert_eq!(payload, vec![1, 2, 3]);
+                }
+                Packet::Audio(_) => panic!("应为控制帧"),
+            }
+            let mut cursor = std::io::Cursor::new(buf);
+            assert!(matches!(
+                read_frame(&mut cursor),
+                Err(BlockError::BadFrame(_))
+            ));
         }
 
         #[test]

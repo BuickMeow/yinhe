@@ -28,6 +28,8 @@ yinhe-meter = { path = "../yinhe-meter" }
 yinhe-vst3 = { path = "../yinhe-vst3" }
 yinhe-clap = { path = "../yinhe-clap" }
 cpal = { workspace = true }
+# 隔离湿声：RT 线程只做 try_send/try_recv（有界数组队列，稳态不分配、不等待）。
+crossbeam-channel = "0.5"
 serde = { workspace = true }
 serde_json = { workspace = true }
 eframe = { workspace = true }

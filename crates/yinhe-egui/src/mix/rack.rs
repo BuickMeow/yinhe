@@ -33,6 +33,14 @@ use super::plugin_instance::{PluginEntry, PluginInstance};
 /// （曾用 512：GPU 模式 4096 的块只有前 512 帧被处理）。
 pub(crate) const ACTIVATE_MAX_FRAMES: u32 = yinhe_audio::MAX_ENGINE_BLOCK_FRAMES as u32;
 
+/// 读取隔离块长环境变量；超出激活上限的值忽略（默认关闭）。
+fn isolate_frames(var: &str) -> Option<usize> {
+    std::env::var(var)
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| (1..=ACTIVATE_MAX_FRAMES as usize).contains(n))
+}
+
 /// 单个 insert 槽位的运行时状态。
 pub(crate) struct SlotRuntime {
     /// 机架内全局唯一 id（处理器回收匹配用）。
@@ -64,6 +72,9 @@ pub(crate) struct SlotRuntime {
     pub isolated: Option<crate::isolated_insert::block_ipc::BlockTransport>,
     /// 最多一个未确认块，后续发送不能覆盖超时起点。
     isolated_pending: Option<(u64, usize, std::time::Instant)>,
+    /// 可选的真实进程隔离湿声（替换本进程处理；默认关闭）。
+    wet_entry: Option<(PluginEntry, usize)>,
+    wet: Option<crate::isolated_insert::wet::WetHandle>,
 }
 
 /// 检查单个槽位的隔离宿主；不可用时把 `(target, slot)` 收集起来。
@@ -123,6 +134,40 @@ fn check_isolated(
     }
 }
 
+/// 检查单个槽位的隔离湿声宿主：搬运 UI 参数；失败时收集旁通原因。
+fn check_wet(
+    rt: &mut SlotRuntime,
+    target: impl Into<InsertTarget> + Copy,
+    slot: usize,
+    failed: &mut Vec<(InsertTarget, usize, String)>,
+    scratch: &mut Vec<(u32, f64)>,
+) {
+    let Some(host) = rt.wet.as_mut() else {
+        return;
+    };
+    // 处理器已从引擎退回（拆引擎/两阶段重启）：宿主退出是预期行为，
+    // 不能当成故障把槽位旁通掉。
+    if !rt.sent {
+        return;
+    }
+    match host.poll() {
+        Ok(()) => {
+            if !host.ready() || !host.can_forward() {
+                // 未就绪或控制队列已满：参数先留在 UI 队列里，下次再搬。
+                return;
+            }
+            if let Some(instance) = rt.instance.as_mut() {
+                instance.param_queue().take_into(scratch);
+            }
+            for &(id, value) in scratch.iter() {
+                host.forward_param(id, value);
+            }
+            scratch.clear();
+        }
+        Err(reason) => failed.push((target.into(), slot, reason)),
+    }
+}
+
 /// 一个文档的混音台插件机架。
 pub(crate) struct MixerRack {
     /// 通道 → 槽位实例（稀疏；Master 单独存）。
@@ -133,6 +178,8 @@ pub(crate) struct MixerRack {
     next_owner: u64,
     /// 最近一次加载/激活失败信息（MIX 界面状态行展示）。
     pub last_error: Option<String>,
+    /// 隔离湿声：UI 参数队列搬运的复用缓冲（管理线程，不在音频线程分配）。
+    param_scratch: Vec<(u32, f64)>,
 }
 
 impl Default for MixerRack {
@@ -143,6 +190,7 @@ impl Default for MixerRack {
             orphan: Vec::new(),
             next_owner: 1,
             last_error: None,
+            param_scratch: Vec::new(),
         }
     }
 }
@@ -235,6 +283,18 @@ impl MixerRack {
             self.last_error = Some(e.0.clone());
         }
         let target = target.into();
+        let external = format != PluginFormat::Builtin;
+        // 湿声优先：同一槽位只允许一种隔离路径。两者都默认关闭。
+        let wet_entry = isolate_frames("YIN_ISOLATE_WET_FRAMES")
+            .filter(|_| external)
+            .map(|n| (entry.clone(), n));
+        let probe_entry = if wet_entry.is_some() {
+            None
+        } else {
+            isolate_frames("YIN_ISOLATE_PROBE_FRAMES")
+                .filter(|_| external)
+                .map(|n| (entry, n))
+        };
         self.chain_mut(target).push(SlotRuntime {
             owner,
             instance,
@@ -247,17 +307,12 @@ impl MixerRack {
             pending_remove: false,
             watchdog: Some(InsertWatchdog::new(INSERT_TIMEOUT_BUDGET)),
             isolated_unavailable: false,
-            probe_entry: std::env::var("YIN_ISOLATE_PROBE_FRAMES")
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-                .filter(|n| {
-                    (1..=ACTIVATE_MAX_FRAMES as usize).contains(n)
-                        && format != PluginFormat::Builtin
-                })
-                .map(|n| (entry, n)),
+            probe_entry,
             probe: None,
             isolated: None,
             isolated_pending: None,
+            wet_entry,
+            wet: None,
         });
         match error {
             Some(e) => Err(e),
@@ -307,9 +362,22 @@ impl MixerRack {
         match result {
             Ok(instance) => {
                 let rt = &mut self.chain_mut(target)[slot];
+                let wet_frames = rt.wet_entry.as_ref().map(|(_, frames)| *frames);
+                let probe_frames = rt.probe_entry.as_ref().map(|(_, frames)| *frames);
+                if let Some(frames) = wet_frames {
+                    rt.wet_entry = Some((entry.clone(), frames));
+                }
+                if let Some(frames) = probe_frames {
+                    rt.probe_entry = Some((entry.clone(), frames));
+                }
                 rt.instance = Some(instance);
                 rt.sent = false;
                 rt.activate_failed = false;
+                rt.isolated_unavailable = false;
+                rt.probe = None;
+                rt.isolated = None;
+                rt.isolated_pending = None;
+                rt.wet = None;
                 rt.bypass.store(bypassed, Ordering::Relaxed);
                 Ok(())
             }
@@ -355,9 +423,22 @@ impl MixerRack {
         match PluginInstance::load(&entry).map_err(PluginLoadError) {
             Ok(instance) => {
                 let rt = &mut self.chain_mut(target)[slot];
+                let wet_frames = rt.wet_entry.as_ref().map(|(_, frames)| *frames);
+                let probe_frames = rt.probe_entry.as_ref().map(|(_, frames)| *frames);
+                if let Some(frames) = wet_frames {
+                    rt.wet_entry = Some((entry.clone(), frames));
+                }
+                if let Some(frames) = probe_frames {
+                    rt.probe_entry = Some((entry.clone(), frames));
+                }
                 rt.instance = Some(instance);
                 rt.sent = false;
                 rt.activate_failed = false;
+                rt.isolated_unavailable = false;
+                rt.probe = None;
+                rt.isolated = None;
+                rt.isolated_pending = None;
+                rt.wet = None;
                 rt.bypass.store(bypassed, Ordering::Relaxed);
                 Ok(())
             }
@@ -417,18 +498,28 @@ impl MixerRack {
     /// 返回本次新标记的槽位数（调用方据此只弹一次通知）。
     pub fn poll_isolated(&mut self, budget: std::time::Duration) -> usize {
         let mut marked = Vec::new();
+        let mut failed = Vec::new();
+        let mut scratch = std::mem::take(&mut self.param_scratch);
         for (channel, chain) in self.slots.iter_mut() {
             for (slot, rt) in chain.iter_mut().enumerate() {
                 check_isolated(rt, *channel, slot, budget, &mut marked);
+                check_wet(rt, *channel, slot, &mut failed, &mut scratch);
             }
         }
         for (slot, rt) in self.master.iter_mut().enumerate() {
             check_isolated(rt, InsertTarget::Master, slot, budget, &mut marked);
+            check_wet(rt, InsertTarget::Master, slot, &mut failed, &mut scratch);
         }
+        self.param_scratch = scratch;
         let mut count = 0usize;
         for (target, slot) in marked {
             if self.mark_isolated_unavailable(target, slot, "隔离宿主超时或崩溃，已旁通".into())
             {
+                count += 1;
+            }
+        }
+        for (target, slot, reason) in failed {
+            if self.mark_isolated_unavailable(target, slot, reason) {
                 count += 1;
             }
         }
@@ -456,6 +547,7 @@ impl MixerRack {
         rt.isolated_pending = None;
         // 管理线程负责结束挂死的宿主，避免它在旁通后继续占用资源。
         rt.isolated = None;
+        rt.wet = None;
         rt.bypass.store(true, Ordering::Relaxed);
         self.last_error = Some(reason);
         true
@@ -538,7 +630,31 @@ impl MixerRack {
                 ))
             }
         };
-        let processor = if let Some((entry, frames)) = &rt.probe_entry
+        let mut wet_active = false;
+        let processor = if let Some((entry, frames)) = &rt.wet_entry
+            && !rt.isolated_unavailable
+        {
+            // 工程状态在子进程激活前恢复；本进程镜像不再处理音频。
+            let state = rt
+                .instance
+                .as_mut()
+                .and_then(|instance| instance.save_state());
+            let (tap, wet_host) = crate::isolated_insert::wet::wrap(
+                processor,
+                entry,
+                sample_rate,
+                *frames,
+                state,
+                Arc::clone(&rt.bypass),
+            );
+            rt.wet = Some(wet_host);
+            rt.probe = None;
+            rt.isolated = None;
+            rt.isolated_pending = None;
+            wet_active = true;
+            tracing::info!("隔离湿声已启用: {target:?} 槽位 {slot}，{frames} 帧");
+            tap
+        } else if let Some((entry, frames)) = &rt.probe_entry
             && !rt.isolated_unavailable
         {
             let (tap, probe) =
@@ -556,6 +672,10 @@ impl MixerRack {
             processor,
         });
         rt.sent = true;
+        if wet_active {
+            // 湿声多出两块延迟：让引擎重算 PDC。
+            handle.send(AudioCommand::RefreshLatency);
+        }
         Ok(())
     }
 
@@ -909,6 +1029,8 @@ impl MixerRack {
                         );
                     }
                     rt.sent = false;
+                    rt.wet = None;
+                    rt.probe = None;
                 }
                 if self.chain(target)[slot].pending_remove {
                     self.chain_mut(target).remove(slot);
@@ -1041,6 +1163,25 @@ pub(crate) fn sync_chain<'a>(
     for insert_ref in refs {
         let Some(rt) = slots.next() else { break };
         insert_ref.bypassed = rt.bypass.load(Ordering::Relaxed);
+        // 隔离湿声：子进程才是真正处理音频的实例，保存时向它要状态；
+        // 拿不到就保留旧 state，不用本进程的过期镜像覆盖工程。
+        if rt.wet_entry.is_some() && rt.wet.is_none() {
+            // 曾配置隔离但宿主未就绪/已降级：本进程镜像不可信，保留旧 state。
+            continue;
+        }
+        if let Some(host) = rt.wet.as_mut() {
+            if let Some(bytes) = host.save_state() {
+                if bytes.is_empty() {
+                    insert_ref.state = None;
+                } else {
+                    if let Some(instance) = rt.instance.as_mut() {
+                        let _ = instance.load_state(&bytes);
+                    }
+                    insert_ref.state = Some(bytes);
+                }
+            }
+            continue;
+        }
         // 加载失败的占位槽位无实例：保留工程里的旧 state。
         let Some(instance) = rt.instance.as_mut() else {
             continue;
@@ -1232,6 +1373,50 @@ mod tests {
         assert_eq!(rack.poll_isolated(std::time::Duration::from_secs(5)), 1);
         assert!(rack.chain(target)[0].isolated_unavailable);
         assert!(rack.chain(target)[0].bypass.load(Ordering::Relaxed));
+    }
+
+    /// 隔离湿声配置后若宿主未就绪/已降级，保存工程不得用本进程过期镜像覆盖旧 state。
+    #[test]
+    fn wet_state_keeps_old_bytes_when_host_missing() {
+        let (mut rack, target) = isolated_slot();
+        rack.chain_mut(target)[0].wet_entry = Some((
+            PluginEntry {
+                format: PluginFormat::Clap,
+                path: Path::new("/nonexistent/yinhe-isolated.clap").to_path_buf(),
+                id: "x".into(),
+                name: "X".into(),
+                vendor: String::new(),
+                is_instrument: false,
+                is_effect: true,
+                error: None,
+            },
+            512,
+        ));
+        let old = vec![7u8, 7, 7];
+        let mut insert_ref = yinhe_mixer::InsertRef {
+            uid: 0,
+            plugin_path: Path::new("/nonexistent/yinhe-isolated.clap").to_path_buf(),
+            plugin_id: "x".into(),
+            name: "X".into(),
+            format: PluginFormat::Clap,
+            bypassed: false,
+            state: Some(old.clone()),
+        };
+        sync_chain(
+            rack.chain_mut(target).iter_mut(),
+            std::iter::once(&mut insert_ref),
+        );
+        assert_eq!(insert_ref.state, Some(old), "镜像不可信时保留旧状态");
+    }
+
+    /// 隔离默认关闭：没有环境变量时不挂任何隔离路径。
+    #[test]
+    fn isolation_is_off_by_default() {
+        let (rack, target) = isolated_slot();
+        let slot = &rack.chain(target)[0];
+        assert!(slot.wet_entry.is_none());
+        assert!(slot.probe_entry.is_none());
+        assert!(slot.wet.is_none());
     }
 
     /// 隔离不可用：首次标记才返回 true，旁通且槽位保留；重复标记不重复上报。
