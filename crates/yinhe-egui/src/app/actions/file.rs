@@ -210,8 +210,8 @@ impl App {
         }
     }
 
-    /// Execute the deferred pending action (called after save completes or on discard).
-    pub(crate) fn execute_pending_file_action(&mut self, _ctx: &egui::Context) {
+    /// 保存完成后推进延迟动作。用户明确放弃修改走 discard_pending_file_action。
+    pub(crate) fn execute_pending_file_action(&mut self) {
         let Some(pending) = self.jobs.pending_unsaved.take() else {
             return;
         };

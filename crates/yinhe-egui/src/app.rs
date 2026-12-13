@@ -52,11 +52,11 @@ pub(crate) enum PendingFileAction {
 impl PendingFileAction {
     /// 保存完成时是否应推进这个延迟动作。
     ///
-    /// 关闭请求必须对应刚刚保存的文档；新建/退出与具体文档无关。
+    /// 关闭请求必须对应刚刚保存且没有新编辑的文档；新建/退出与具体文档无关。
     /// 保存 A 期间用户请求关闭 B 时返回 false，等 B 自己的保存/确认流程。
-    pub(crate) fn follows_saved_doc(&self, doc_id: u64) -> bool {
+    pub(crate) fn follows_saved_doc(&self, doc_id: u64, saved_clean: bool) -> bool {
         match self {
-            Self::CloseDocument(id) => *id == doc_id,
+            Self::CloseDocument(id) => *id == doc_id && saved_clean,
             Self::NewProject | Self::Exit => true,
         }
     }
@@ -675,16 +675,23 @@ impl App {
 mod pending_action_tests {
     use super::PendingFileAction;
 
+    #[test]
+    fn edits_during_save_keep_close_confirmation_pending() {
+        assert!(!PendingFileAction::CloseDocument(7).follows_saved_doc(7, false));
+        // 退出队列会重新扫描脏文档。
+        assert!(PendingFileAction::Exit.follows_saved_doc(7, false));
+    }
+
     /// 保存完成只推进「同一个文档」的关闭请求。
     #[test]
     fn close_request_follows_its_own_document() {
         let p = PendingFileAction::CloseDocument(7);
-        assert!(p.follows_saved_doc(7), "刚保存的就是目标文档");
+        assert!(p.follows_saved_doc(7, true), "刚保存的就是目标文档");
         assert!(
-            !p.follows_saved_doc(9),
+            !p.follows_saved_doc(9, true),
             "保存另一个文档不能顺手关掉未保存的目标页"
         );
-        assert!(PendingFileAction::Exit.follows_saved_doc(9));
-        assert!(PendingFileAction::NewProject.follows_saved_doc(9));
+        assert!(PendingFileAction::Exit.follows_saved_doc(9, true));
+        assert!(PendingFileAction::NewProject.follows_saved_doc(9, true));
     }
 }

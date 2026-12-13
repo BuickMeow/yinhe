@@ -230,23 +230,28 @@ impl App {
                             // （保存期间的新编辑保持 dirty，不会丢）。
                             // 文档已关闭时不改任何页：文件已经写到磁盘，但不能再
                             // 按旧下标把「已保存」标到另一页上。
-                            let saved_name =
-                                if let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) {
-                                    let doc = &mut self.docs.workspace_mut().documents[idx];
-                                    doc.file_path = Some(path.clone());
-                                    if let Some(stem) = std::path::Path::new(&path)
-                                        .file_stem()
-                                        .and_then(|n| n.to_str())
-                                    {
-                                        doc.file_name = stem.to_string();
-                                    }
-                                    doc.mark_saved_at(marker, mixer_revision);
-                                    let name = doc.file_name.clone();
+                            let (saved_name, saved_clean) = if let Some(idx) =
+                                self.docs.workspace_mut().index_of_doc(doc_id)
+                            {
+                                let doc = &mut self.docs.workspace_mut().documents[idx];
+                                doc.file_path = Some(path.clone());
+                                if let Some(stem) = std::path::Path::new(&path)
+                                    .file_stem()
+                                    .and_then(|n| n.to_str())
+                                {
+                                    doc.file_name = stem.to_string();
+                                }
+                                doc.mark_saved_at(marker, mixer_revision);
+                                let name = doc.file_name.clone();
+                                let clean = !doc.is_dirty();
+                                // 保存期间仍有编辑时保留恢复副本，包括同秒生成的备份。
+                                if clean {
                                     self.discard_autosave_saved_before(doc_id, save_started_secs);
-                                    name
-                                } else {
-                                    String::new()
-                                };
+                                }
+                                (name, clean)
+                            } else {
+                                (String::new(), false)
+                            };
                             if self.settings.audio_mut().push_recent_file(&path) {
                                 self.settings.audio_mut().save();
                             }
@@ -269,10 +274,9 @@ impl App {
                                 .jobs
                                 .pending_unsaved
                                 .as_ref()
-                                .is_some_and(|p| p.follows_saved_doc(doc_id));
+                                .is_some_and(|p| p.follows_saved_doc(doc_id, saved_clean));
                             if pending_matches {
-                                let ctx = egui::Context::default();
-                                self.execute_pending_file_action(&ctx);
+                                self.execute_pending_file_action();
                             }
                         }
                         Err(e) => {
