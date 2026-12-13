@@ -287,48 +287,42 @@ impl CpuSynth {
     /// 不同帧保留新起音，单个多层音色超过上限时仍保留完整组。
     fn enforce_key_layers(&mut self, slot: usize, max: usize, keep_group: u32, frame: u32) {
         loop {
-            // 先 O(layer) 数活跃数；未超限直接返回（多数 note_on 不分配、不扫候选）
-            let active = self.key_indices[slot]
-                .iter()
-                .filter(|&&i| {
-                    let v = &self.voices[i as usize];
-                    !v.finished() && !v.is_killed()
-                })
-                .count();
-            if active <= max {
+            // 淡出保留在 voices 渲染，不再参与合批、选弱和 NoteOff。
+            // 同帧密集重奏时，索引规模受活跃层数约束。
+            let idxs = &mut self.key_indices[slot];
+            if idxs.len() <= max {
                 return;
             }
-            let idxs = std::mem::take(&mut self.key_indices[slot]);
+            idxs.retain(|&i| {
+                let v = &self.voices[i as usize];
+                !v.finished() && !v.is_killed()
+            });
+            if idxs.len() <= max {
+                return;
+            }
             // 同组 voice 在索引表里连续（NoteOn 循环 push）：按组聚合选最弱组。
             // 排序与旧单 voice 语义一致：release 中的组优先 → 力度低 → 最早。
             let mut best: Option<(u8, u8, usize, u32)> = None;
             let mut incoming = None;
             let mut i = 0;
             while i < idxs.len() {
-                let group = self.voices[idxs[i] as usize].group;
-                let (mut any_alive, mut all_released, mut vel, mut first) =
-                    (false, true, u8::MAX, usize::MAX);
+                let first = idxs[i] as usize;
+                let group = self.voices[first].group;
+                let (mut all_released, mut vel) = (true, u8::MAX);
                 while i < idxs.len() && self.voices[idxs[i] as usize].group == group {
-                    let vi = idxs[i] as usize;
-                    let v = &self.voices[vi];
-                    if !v.finished() && !v.is_killed() {
-                        any_alive = true;
-                        all_released &= v.released;
-                        vel = vel.min(v.velocity);
-                        first = first.min(vi);
-                    }
+                    let v = &self.voices[idxs[i] as usize];
+                    all_released &= v.released;
+                    vel = vel.min(v.velocity);
                     i += 1;
                 }
-                if any_alive && group == keep_group {
-                    incoming = Some((u8::from(!all_released), vel, first, group));
-                } else if any_alive
-                    && best.is_none_or(|b| (u8::from(!all_released), vel, first, group) < b)
-                {
-                    best = Some((u8::from(!all_released), vel, first, group));
+                let rank = (u8::from(!all_released), vel, first, group);
+                if group == keep_group {
+                    incoming = Some(rank);
+                } else if best.is_none_or(|b| rank < b) {
+                    best = Some(rank);
                 }
             }
             let Some(candidate) = best else {
-                self.key_indices[slot] = idxs;
                 return;
             };
             let victim_group = if self.voices[candidate.2].pending_at(frame) {
@@ -339,13 +333,12 @@ impl CpuSynth {
             let mut killed = 0u64;
             for &i in idxs.iter() {
                 let v = &mut self.voices[i as usize];
-                if v.group == victim_group && !v.finished() && !v.is_killed() {
+                if v.group == victim_group {
                     // 1ms 淡出（硬切会产生 click，用户实测）。
                     v.signal_kill(self.sample_rate);
                     killed += 1;
                 }
             }
-            self.key_indices[slot] = idxs;
             if killed == 0 {
                 return;
             }

@@ -620,7 +620,9 @@ impl CpuSynth {
                 self.key_indices[Self::key_slot(v.channel, v.key)].clear();
             }
             for (i, v) in self.voices.iter().enumerate() {
-                self.key_indices[Self::key_slot(v.channel, v.key)].push(i as u32);
+                if !v.is_killed() {
+                    self.key_indices[Self::key_slot(v.channel, v.key)].push(i as u32);
+                }
             }
         }
         PROF_REBUILD_NS.fetch_add(

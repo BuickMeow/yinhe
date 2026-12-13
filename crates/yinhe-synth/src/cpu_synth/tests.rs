@@ -948,3 +948,30 @@ fn reclaim_clears_empty_keys_and_reindexes_survivors() {
     assert_eq!(synth.key_indices[CpuSynth::key_slot(0, 46)], [0]);
     assert_eq!(synth.voices[0].key, 46);
 }
+
+#[test]
+fn dense_same_frame_keeps_only_live_candidates_in_key_index() {
+    let mut synth = two_hat_layers(0);
+    synth.set_layer_count(Some(4));
+    let start = std::time::Instant::now();
+    for i in 0..4096 {
+        let note = SynthEvent::NoteOn {
+            track: 0,
+            channel: 0,
+            key: 42,
+            sample: 0,
+            velocity: if i == 0 { 127 } else { 8 },
+            end_sample: 9600 + i,
+        };
+        synth.dispatch_event(&note, 0, 0);
+    }
+    let indices = &synth.key_indices[CpuSynth::key_slot(0, 42)];
+    eprintln!(
+        "4096 同键派发 {:?}，索引数 {}",
+        start.elapsed(),
+        indices.len()
+    );
+    assert_eq!(indices.len(), 4);
+    assert!(indices.contains(&0));
+    assert_eq!(synth.voices.len(), 4096, "淡出仍交给渲染器");
+}
