@@ -193,7 +193,7 @@ impl App {
         // Poll async save completion
         if let Some(rx) = self.jobs.save_rx.take() {
             match rx.try_recv() {
-                Ok((idx, marker, mixer_revision, path, result)) => {
+                Ok((doc_id, marker, mixer_revision, path, result)) => {
                     self.jobs.save_rx = None;
                     self.jobs.save_progress_rx = None;
                     if let Ok(mut s) = self.jobs.save_progress.lock() {
@@ -202,24 +202,26 @@ impl App {
                     match result {
                         Ok(()) => {
                             // 成功：写入路径/文件名 + 按**发起时版本**标记已保存
-                            // （保存期间的新编辑保持 dirty，不会丢）
-                            let (doc_id, saved_name) =
-                                if let Some(doc) = self.workspace.documents.get_mut(idx) {
-                                    doc.file_path = Some(path.clone());
-                                    if let Some(stem) = std::path::Path::new(&path)
-                                        .file_stem()
-                                        .and_then(|n| n.to_str())
-                                    {
-                                        doc.file_name = stem.to_string();
-                                    }
-                                    doc.mark_saved_at(marker, mixer_revision);
-                                    (doc.doc_id, doc.file_name.clone())
-                                } else {
-                                    (0, String::new())
-                                };
-                            if doc_id != 0 {
+                            // （保存期间的新编辑保持 dirty，不会丢）。
+                            // 文档已关闭时不改任何页：文件已经写到磁盘，但不能再
+                            // 按旧下标把「已保存」标到另一页上。
+                            let saved_name = if let Some(idx) = self.workspace.index_of_doc(doc_id)
+                            {
+                                let doc = &mut self.workspace.documents[idx];
+                                doc.file_path = Some(path.clone());
+                                if let Some(stem) = std::path::Path::new(&path)
+                                    .file_stem()
+                                    .and_then(|n| n.to_str())
+                                {
+                                    doc.file_name = stem.to_string();
+                                }
+                                doc.mark_saved_at(marker, mixer_revision);
+                                let name = doc.file_name.clone();
                                 self.discard_autosave_for(doc_id);
-                            }
+                                name
+                            } else {
+                                String::new()
+                            };
                             if self.audio_settings.push_recent_file(&path) {
                                 self.audio_settings.save();
                             }
@@ -235,8 +237,14 @@ impl App {
                                 String::new(),
                                 None,
                             );
-                            // 保存成功才执行延迟动作（关闭/退出等）
-                            if self.pending_unsaved.is_some() {
+                            // 保存成功才执行延迟动作（关闭/退出等）。
+                            // 只推进与本次保存文档对应的动作：保存 A 期间用户关闭
+                            // B 时，不能拿 A 的结果去关闭未保存的 B。
+                            let pending_matches = self
+                                .pending_unsaved
+                                .as_ref()
+                                .is_some_and(|p| p.follows_saved_doc(doc_id));
+                            if pending_matches {
                                 let ctx = egui::Context::default();
                                 self.execute_pending_file_action(&ctx);
                             }

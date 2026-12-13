@@ -51,7 +51,9 @@ impl App {
         {
             let pending = match action {
                 transport_bar::FileAction::NewProject => PendingFileAction::NewProject,
-                transport_bar::FileAction::CloseDocument => PendingFileAction::CloseDocument(idx),
+                transport_bar::FileAction::CloseDocument => {
+                    PendingFileAction::CloseDocument(self.workspace.documents[idx].doc_id)
+                }
                 transport_bar::FileAction::Exit => PendingFileAction::Exit,
                 _ => unreachable!(), // filtered above
             };
@@ -215,8 +217,10 @@ impl App {
             PendingFileAction::NewProject => {
                 self.new_project();
             }
-            PendingFileAction::CloseDocument(idx) => {
-                self.close_document(idx);
+            PendingFileAction::CloseDocument(doc_id) => {
+                if let Some(idx) = self.workspace.index_of_doc(doc_id) {
+                    self.close_document(idx);
+                }
             }
             PendingFileAction::Exit => {
                 // 退出 = 保存所有脏文档，而不是只保存当前活动文档（此前其余
@@ -242,7 +246,11 @@ impl App {
         };
         match pending {
             PendingFileAction::NewProject => self.new_project(),
-            PendingFileAction::CloseDocument(idx) => self.close_document(idx),
+            PendingFileAction::CloseDocument(doc_id) => {
+                if let Some(idx) = self.workspace.index_of_doc(doc_id) {
+                    self.close_document(idx);
+                }
+            }
             PendingFileAction::Exit => self.should_exit = true,
         }
     }

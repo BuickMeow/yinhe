@@ -535,7 +535,9 @@ impl eframe::App for App {
                     .get(idx)
                     .is_some_and(|d| d.is_dirty())
                 {
-                    self.pending_unsaved = Some(PendingFileAction::CloseDocument(idx));
+                    self.pending_unsaved = Some(PendingFileAction::CloseDocument(
+                        self.workspace.documents[idx].doc_id,
+                    ));
                     // 把 unsaved 弹窗拉到主窗口前台（用户点击 tab 关闭按钮是主动
                     // 操作，应该立刻看到弹窗）
                     crate::chrome::dialog::raise_viewport(

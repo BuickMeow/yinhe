@@ -37,8 +37,22 @@ use yinhe_editor_core::document::Document;
 #[derive(Clone, Debug)]
 pub(crate) enum PendingFileAction {
     NewProject,
-    CloseDocument(usize),
+    /// 关闭指定文档：存 `doc_id` 而不是下标，保存期间关闭别的页不会错位。
+    CloseDocument(u64),
     Exit,
+}
+
+impl PendingFileAction {
+    /// 保存完成时是否应推进这个延迟动作。
+    ///
+    /// 关闭请求必须对应刚刚保存的文档；新建/退出与具体文档无关。
+    /// 保存 A 期间用户请求关闭 B 时返回 false，等 B 自己的保存/确认流程。
+    pub(crate) fn follows_saved_doc(&self, doc_id: u64) -> bool {
+        match self {
+            Self::CloseDocument(id) => *id == doc_id,
+            Self::NewProject | Self::Exit => true,
+        }
+    }
 }
 
 /// 当前聚焦的编辑视图：鼠标悬停在哪个视图，快捷键（如 Ctrl+A）就作用于哪个。
@@ -807,5 +821,23 @@ impl App {
                 t!("title_bar.detach_spawn_failed", e = e),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod pending_action_tests {
+    use super::PendingFileAction;
+
+    /// 保存完成只推进「同一个文档」的关闭请求。
+    #[test]
+    fn close_request_follows_its_own_document() {
+        let p = PendingFileAction::CloseDocument(7);
+        assert!(p.follows_saved_doc(7), "刚保存的就是目标文档");
+        assert!(
+            !p.follows_saved_doc(9),
+            "保存另一个文档不能顺手关掉未保存的目标页"
+        );
+        assert!(PendingFileAction::Exit.follows_saved_doc(9));
+        assert!(PendingFileAction::NewProject.follows_saved_doc(9));
     }
 }

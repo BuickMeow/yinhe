@@ -459,12 +459,12 @@ impl App {
                 // 保存**确认弹窗的目标文档**（关非 active 标签页时此前会保存
                 // 错文档并把目标直接关掉）；无目标信息时回退 active。
                 let idx = match &self.pending_unsaved {
-                    Some(crate::app::PendingFileAction::CloseDocument(i)) => *i,
-                    _ => match self.workspace.active_doc {
-                        Some(i) => i,
-                        None => return,
-                    },
+                    Some(crate::app::PendingFileAction::CloseDocument(id)) => {
+                        self.workspace.index_of_doc(*id)
+                    }
+                    _ => self.workspace.active_doc,
                 };
+                let Some(idx) = idx else { return };
                 if let Some(path) = self
                     .workspace
                     .documents

@@ -64,12 +64,12 @@ impl App {
         let snap = self.take_save_snapshot(idx, true);
         let path_for_thread = path.clone();
         // 发起时的状态标记：保存期间的新编辑不应被误标为已保存
-        let (saved_marker, saved_mixer_revision) = self
+        let (doc_id, saved_marker, saved_mixer_revision) = self
             .workspace
             .documents
             .get(idx)
-            .map(|d| (d.undo_marker(), d.mixer_revision))
-            .unwrap_or((None, 0));
+            .map(|d| (d.doc_id, d.undo_marker(), d.mixer_revision))
+            .unwrap_or((0, None, 0));
 
         let (tx, rx) = mpsc::channel();
         let (progress_tx, progress_rx) = mpsc::channel();
@@ -93,10 +93,10 @@ impl App {
             if let Err(e) = &result {
                 tracing::error!("Failed to save project: {}", e);
             }
-            // 回传 (目标文档, 版本快照, 路径, 结果)：失败不得标记已保存/
+            // 回传 (目标文档 doc_id, 版本快照, 路径, 结果)：失败不得标记已保存/
             // 不得改路径/不得执行延迟动作（此前失败被当成功，可能丢数据）。
             let _ = tx.send((
-                idx,
+                doc_id,
                 saved_marker,
                 saved_mixer_revision,
                 path_for_thread,
