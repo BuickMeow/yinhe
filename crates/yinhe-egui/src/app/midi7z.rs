@@ -98,12 +98,15 @@ impl App {
         let path = path.with_extension(format.extension());
         let model = Arc::clone(&self.workspace.documents[idx].data.model);
         let opts = MidiExportOptions {
-            encoding: self.audio_settings.midi_export_encoding,
-            rpn_full: self.audio_settings.midi_export_rpn_full,
-            curve_interpolate: self.audio_settings.midi_export_curve_interpolate,
-            curve_density: self.audio_settings.midi_export_curve_density,
-            strip_empty_tracks: self.audio_settings.midi_export_strip_empty_tracks,
-            dedup_overlaps: self.audio_settings.midi_export_dedup_overlaps,
+            encoding: self.audio_settings.file_tasks.midi_export_encoding,
+            rpn_full: self.audio_settings.file_tasks.midi_export_rpn_full,
+            curve_interpolate: self.audio_settings.file_tasks.midi_export_curve_interpolate,
+            curve_density: self.audio_settings.file_tasks.midi_export_curve_density,
+            strip_empty_tracks: self
+                .audio_settings
+                .file_tasks
+                .midi_export_strip_empty_tracks,
+            dedup_overlaps: self.audio_settings.file_tasks.midi_export_dedup_overlaps,
             midi_only_automation: self.midi_only_automation(),
         };
         let progress = Arc::new(Mutex::new(0.0));
@@ -152,8 +155,8 @@ impl App {
             return;
         };
         let id = crate::widgets::toast::ARCHIVE_PROGRESS_ID;
-        if !self.notifications.is_dismissed(id) {
-            self.notifications.ensure_progress(
+        if !self.platform.notifications.is_dismissed(id) {
+            self.platform.notifications.ensure_progress(
                 id,
                 crate::widgets::toast::ToastKind::Info,
                 Arc::new(ArchiveToastSource {
@@ -173,7 +176,7 @@ impl App {
         let mut keep = false;
         match job.rx.try_recv() {
             Ok(Ok(())) => {
-                let done = self.notifications.finish_progress(
+                let done = self.platform.notifications.finish_progress(
                     id,
                     crate::widgets::toast::ProgressOutcome::Completed,
                     t!("midi7z.done").to_string(),
@@ -181,7 +184,7 @@ impl App {
                     None,
                 );
                 if done != 0 {
-                    self.notifications.set_action_with_icon(
+                    self.platform.notifications.set_action_with_icon(
                         done,
                         t!("dialog.export.open_folder").to_string(),
                         crate::widgets::toast::model::ToastActionKind::RevealInFolder(
@@ -193,7 +196,7 @@ impl App {
             }
             Ok(Err(e)) => {
                 if job.cancel.load(Ordering::Relaxed) {
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         id,
                         crate::widgets::toast::ProgressOutcome::Aborted,
                         t!("toast.export_aborted").to_string(),
@@ -201,7 +204,7 @@ impl App {
                         None,
                     );
                 } else {
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         id,
                         crate::widgets::toast::ProgressOutcome::Failed,
                         t!("midi7z.failed").to_string(),
@@ -211,7 +214,7 @@ impl App {
                 }
             }
             Err(TryRecvError::Disconnected) => {
-                self.notifications.finish_progress(
+                self.platform.notifications.finish_progress(
                     id,
                     crate::widgets::toast::ProgressOutcome::Failed,
                     t!("midi7z.failed").to_string(),

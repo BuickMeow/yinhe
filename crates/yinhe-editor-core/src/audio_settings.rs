@@ -125,6 +125,56 @@ fn default_clip_enabled() -> bool {
     false
 }
 
+/// 后台任务（自动保存 / MIDI 导入 / MIDI 导出）真正需要的配置。
+///
+/// 从 AudioSettings 拆出：autosave、poll、midi_import、midi7z 等任务不应
+/// 反向依赖整个设置结构。`#[serde(flatten)]` 保证磁盘 JSON 仍是平铺字段，
+/// 旧配置文件可直接读取。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileTaskConfig {
+    /// 允许与已有音符重叠。
+    pub allow_overlapping_notes: bool,
+    /// 重叠被阻止时的行为（跳过 / 截断 / 覆盖）。
+    pub overlap_blocked_behavior: OverlapBlockedBehavior,
+    /// MIDI 导入时文本事件的编码。
+    pub midi_import_encoding: MidiImportEncoding,
+    /// MIDI 导出时文本事件的编码。
+    pub midi_export_encoding: MidiImportEncoding,
+    /// 导出时写完整 RPN。
+    pub midi_export_rpn_full: bool,
+    /// 曲线插值密度（tick）。
+    pub midi_export_curve_density: u32,
+    /// 导出时按曲线插值补 CC。
+    pub midi_export_curve_interpolate: bool,
+    /// 导出时丢弃空轨。
+    pub midi_export_strip_empty_tracks: bool,
+    /// 导出时去重重叠音符。
+    pub midi_export_dedup_overlaps: bool,
+    /// 自动保存开关（定时备份到 autosave/）。
+    pub auto_save_enabled: bool,
+    /// 自动保存间隔（秒）。
+    pub auto_save_interval_secs: u64,
+}
+
+impl Default for FileTaskConfig {
+    fn default() -> Self {
+        Self {
+            allow_overlapping_notes: true,
+            overlap_blocked_behavior: OverlapBlockedBehavior::default(),
+            midi_import_encoding: MidiImportEncoding::Utf8,
+            midi_export_encoding: MidiImportEncoding::Utf8,
+            midi_export_rpn_full: true,
+            midi_export_curve_density: 1,
+            midi_export_curve_interpolate: false,
+            midi_export_strip_empty_tracks: true,
+            midi_export_dedup_overlaps: false,
+            auto_save_enabled: default_auto_save_enabled(),
+            auto_save_interval_secs: default_auto_save_interval_secs(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
@@ -155,20 +205,14 @@ pub struct AudioSettings {
     pub note_outline: bool,
     /// PR 音符力度显示方式：底部向上填充 / 从左向右填充 / 深浅颜色。
     pub velocity_fill_mode: VelocityFillMode,
-    pub allow_overlapping_notes: bool,
-    pub overlap_blocked_behavior: OverlapBlockedBehavior,
+    /// 文件/任务侧配置（自动保存、MIDI 导入导出、重叠策略）。
+    #[serde(flatten)]
+    pub file_tasks: FileTaskConfig,
     pub quick_delete_mode: QuickDeleteMode,
     /// 总开关：关闭后隐藏 AR Clip 块并禁用 Clip 编辑/进入 CLIP。
     #[serde(default = "default_clip_enabled")]
     pub clip_enabled: bool,
     pub min_border_width: f32,
-    pub midi_import_encoding: MidiImportEncoding,
-    pub midi_export_encoding: MidiImportEncoding,
-    pub midi_export_rpn_full: bool,
-    pub midi_export_curve_density: u32,
-    pub midi_export_curve_interpolate: bool,
-    pub midi_export_strip_empty_tracks: bool,
-    pub midi_export_dedup_overlaps: bool,
     /// 采样插值方式（默认最近邻，与 xsynth 默认一致；见 [`Interpolation`]）。
     #[serde(default)]
     pub interpolation: Interpolation,
@@ -191,12 +235,6 @@ pub struct AudioSettings {
     /// PR 其他轨道去色：仅选中轨保留彩色（不影响 AR）。
     #[serde(default)]
     pub gray_other_tracks: bool,
-    /// 自动保存：定时把脏文档备份到配置目录的 autosave/（不覆盖原文件）
-    #[serde(default = "default_auto_save_enabled")]
-    pub auto_save_enabled: bool,
-    /// 自动保存间隔（秒）。
-    #[serde(default = "default_auto_save_interval_secs")]
-    pub auto_save_interval_secs: u64,
     /// 工作区配置档（全局，不写进工程）。
     #[serde(default)]
     pub profile: Profile,
@@ -265,18 +303,10 @@ impl Default for AudioSettings {
             max_voices: 0,
             buffer_size: 0,
             min_border_width: 0.0,
-            midi_import_encoding: MidiImportEncoding::Utf8,
-            midi_export_encoding: MidiImportEncoding::Utf8,
-            midi_export_rpn_full: true,
-            midi_export_curve_density: 1,
-            midi_export_curve_interpolate: false,
-            midi_export_strip_empty_tracks: true,
-            midi_export_dedup_overlaps: false,
             automation_event_density: 1,
             note_outline: true,
             velocity_fill_mode: VelocityFillMode::BottomUp,
-            allow_overlapping_notes: true,
-            overlap_blocked_behavior: OverlapBlockedBehavior::default(),
+            file_tasks: FileTaskConfig::default(),
             quick_delete_mode: QuickDeleteMode::default(),
             clip_enabled: default_clip_enabled(),
             interpolation: Interpolation::default(),
@@ -291,8 +321,6 @@ impl Default for AudioSettings {
             font_scale: 1.0,
             lod_enabled: true,
             gray_other_tracks: false,
-            auto_save_enabled: default_auto_save_enabled(),
-            auto_save_interval_secs: default_auto_save_interval_secs(),
             layout: LayoutSettings::default(),
             profile: Profile::Daw,
             daw_layout: None,
@@ -413,5 +441,88 @@ mod tests {
             .remove("dialog_dirs");
         let old: AudioSettings = serde_json::from_value(v).expect("old save loads");
         assert!(old.dialog_dirs.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod file_task_config_tests {
+    use super::*;
+
+    /// 磁盘 JSON 仍是平铺字段：拆子结构不能改变配置文件格式。
+    #[test]
+    fn flat_json_keys_survive_split() {
+        let s = AudioSettings::default();
+        let v = serde_json::to_value(&s).expect("serialize");
+        let obj = v.as_object().expect("object");
+        for key in [
+            "auto_save_enabled",
+            "auto_save_interval_secs",
+            "midi_import_encoding",
+            "midi_export_encoding",
+            "midi_export_rpn_full",
+            "midi_export_curve_density",
+            "midi_export_curve_interpolate",
+            "midi_export_strip_empty_tracks",
+            "midi_export_dedup_overlaps",
+            "allow_overlapping_notes",
+            "overlap_blocked_behavior",
+        ] {
+            assert!(obj.contains_key(key), "顶层字段 {key} 不应被嵌套改名");
+        }
+        assert!(
+            !obj.contains_key("file_tasks"),
+            "子结构必须 flatten，不能写出嵌套对象"
+        );
+    }
+
+    /// 读写往返：改了任务配置后，序列化再解析必须原样回来。
+    #[test]
+    fn file_task_config_roundtrip() {
+        let mut s = AudioSettings::default();
+        s.file_tasks.auto_save_enabled = true;
+        s.file_tasks.auto_save_interval_secs = 123;
+        s.file_tasks.midi_import_encoding = MidiImportEncoding::Gbk;
+        s.file_tasks.midi_export_dedup_overlaps = true;
+        s.file_tasks.allow_overlapping_notes = false;
+
+        let json = serde_json::to_string(&s).expect("serialize");
+        let back: AudioSettings = serde_json::from_str(&json).expect("deserialize");
+        assert!(back.file_tasks.auto_save_enabled);
+        assert_eq!(back.file_tasks.auto_save_interval_secs, 123);
+        assert_eq!(
+            back.file_tasks.midi_import_encoding,
+            MidiImportEncoding::Gbk
+        );
+        assert!(back.file_tasks.midi_export_dedup_overlaps);
+        assert!(!back.file_tasks.allow_overlapping_notes);
+    }
+
+    /// 旧配置缺这些字段：按默认值加载（不报错）。
+    #[test]
+    fn old_saves_default_file_task_config() {
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize default");
+        let obj = v.as_object_mut().expect("object");
+        for key in [
+            "auto_save_enabled",
+            "auto_save_interval_secs",
+            "midi_import_encoding",
+            "midi_export_rpn_full",
+            "allow_overlapping_notes",
+        ] {
+            obj.remove(key);
+        }
+        let s: AudioSettings = serde_json::from_value(v).expect("old save loads");
+        let d = FileTaskConfig::default();
+        assert_eq!(s.file_tasks.auto_save_enabled, d.auto_save_enabled);
+        assert_eq!(
+            s.file_tasks.auto_save_interval_secs,
+            d.auto_save_interval_secs
+        );
+        assert_eq!(s.file_tasks.midi_import_encoding, d.midi_import_encoding);
+        assert_eq!(s.file_tasks.midi_export_rpn_full, d.midi_export_rpn_full);
+        assert_eq!(
+            s.file_tasks.allow_overlapping_notes,
+            d.allow_overlapping_notes
+        );
     }
 }

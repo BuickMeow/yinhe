@@ -42,9 +42,9 @@ impl App {
                         doc.mark_loaded(); // Loaded from file, not a fresh empty doc
                         // 重叠开关是全局设置：打开工程沿用当前持久化值。
                         doc.edit.allow_overlapping_notes =
-                            self.audio_settings.allow_overlapping_notes;
+                            self.audio_settings.file_tasks.allow_overlapping_notes;
                         doc.edit.overlap_blocked_behavior =
-                            self.audio_settings.overlap_blocked_behavior;
+                            self.audio_settings.file_tasks.overlap_blocked_behavior;
                         // 仅首次启动的 Untitled（未修改且无 file_path）被替换，
                         // 避免另开一个空标签页；替换与否记在 pending 里由
                         // 激活时执行（见 poll_pending_doc_activate）。
@@ -82,7 +82,7 @@ impl App {
                             });
                     }
                     Err(msg) => {
-                        self.notifications.finish_progress(
+                        self.platform.notifications.finish_progress(
                             crate::widgets::toast::LOADING_PROGRESS_ID,
                             crate::widgets::toast::ProgressOutcome::Failed,
                             t!("toast.open_failed").to_string(),
@@ -129,8 +129,10 @@ impl App {
                         d.file_path = Some(path.clone());
                     }
                     d.mark_loaded(); // Loaded from file, not a fresh empty doc
-                    d.edit.allow_overlapping_notes = self.audio_settings.allow_overlapping_notes;
-                    d.edit.overlap_blocked_behavior = self.audio_settings.overlap_blocked_behavior;
+                    d.edit.allow_overlapping_notes =
+                        self.audio_settings.file_tasks.allow_overlapping_notes;
+                    d.edit.overlap_blocked_behavior =
+                        self.audio_settings.file_tasks.overlap_blocked_behavior;
                     d.apply_sf_overrides(&sf.overrides);
                     d.sync_sf_overrides_to_project_file();
 
@@ -174,7 +176,7 @@ impl App {
                         });
                 } else {
                     let msg = t!("file_dialog.open_failed", name = file_name).to_string();
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         crate::widgets::toast::LOADING_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
                         t!("toast.open_failed").to_string(),
@@ -184,7 +186,7 @@ impl App {
                 }
             }
             LoadResult::ArchiveError(msg) => {
-                self.notifications.finish_progress(
+                self.platform.notifications.finish_progress(
                     crate::widgets::toast::LOADING_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Failed,
                     t!("toast.open_failed").to_string(),
@@ -245,7 +247,7 @@ impl App {
                                 .and_then(|n| n.to_str())
                                 .unwrap_or(&saved_name)
                                 .to_string();
-                            self.notifications.finish_progress(
+                            self.platform.notifications.finish_progress(
                                 crate::widgets::toast::SAVE_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Completed,
                                 t!("toast.saved_to", name = saved_file).to_string(),
@@ -269,7 +271,7 @@ impl App {
                             // 失败：不标记已保存、不改路径、不执行延迟动作，
                             // 保留确认弹窗让用户重试/取消（此前失败被当成功，
                             // 可能出现「假保存后退出」丢数据）。
-                            self.notifications.finish_progress(
+                            self.platform.notifications.finish_progress(
                                 crate::widgets::toast::SAVE_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Failed,
                                 t!("toast.save_failed").to_string(),
@@ -290,7 +292,7 @@ impl App {
                     if let Ok(mut s) = self.jobs.save_progress.lock() {
                         *s = None;
                     }
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         crate::widgets::toast::SAVE_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
                         t!("toast.save_failed").to_string(),
@@ -327,7 +329,7 @@ impl App {
                         .unwrap_or_else(|| path.clone());
                     match result {
                         Ok(()) => {
-                            let id = self.notifications.finish_progress(
+                            let id = self.platform.notifications.finish_progress(
                                 crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Completed,
                                 t!("toast.midi_export_done").to_string(),
@@ -335,7 +337,7 @@ impl App {
                                 None,
                             );
                             if !path.is_empty() {
-                                self.notifications.set_action_with_icon(
+                                self.platform.notifications.set_action_with_icon(
                                     id,
                                     t!("dialog.export.open_folder").to_string(),
                                     crate::widgets::toast::model::ToastActionKind::RevealInFolder(
@@ -347,7 +349,7 @@ impl App {
                         }
                         Err(e) => {
                             tracing::error!("Failed to export MIDI: {e}");
-                            self.notifications.finish_progress(
+                            self.platform.notifications.finish_progress(
                                 crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Failed,
                                 t!("toast.midi_export_failed").to_string(),
@@ -361,7 +363,7 @@ impl App {
                 Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                     self.jobs.midi_export.running = false;
                     self.jobs.midi_export.rx = None;
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
                         t!("toast.midi_export_failed").to_string(),
@@ -410,7 +412,7 @@ impl App {
                         .export
                         .pause
                         .store(false, std::sync::atomic::Ordering::Relaxed);
-                    let aborted = self.notifications.finish_progress(
+                    let aborted = self.platform.notifications.finish_progress(
                         crate::widgets::toast::EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Aborted,
                         t!("toast.export_aborted").to_string(),
@@ -418,7 +420,7 @@ impl App {
                         None,
                     );
                     if let Some(p) = out_path {
-                        self.notifications.set_action_with_icon(
+                        self.platform.notifications.set_action_with_icon(
                             aborted,
                             t!("dialog.export.open_folder").to_string(),
                             crate::widgets::toast::model::ToastActionKind::RevealInFolder(
@@ -428,7 +430,7 @@ impl App {
                         );
                     }
                 } else if let Some(e) = error {
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         crate::widgets::toast::EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
                         t!("toast.export_failed").to_string(),
@@ -444,7 +446,7 @@ impl App {
                     {
                         tracing::warn!("写入 WAV 元数据失败: {e}");
                     }
-                    let acted = self.notifications.finish_progress(
+                    let acted = self.platform.notifications.finish_progress(
                         crate::widgets::toast::EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Completed,
                         t!("toast.export_done").to_string(),
@@ -452,7 +454,7 @@ impl App {
                         None,
                     );
                     if let Some(p) = out_path {
-                        self.notifications.set_action_with_icon(
+                        self.platform.notifications.set_action_with_icon(
                             acted,
                             t!("dialog.export.open_folder").to_string(),
                             crate::widgets::toast::model::ToastActionKind::RevealInFolder(
@@ -523,7 +525,7 @@ impl App {
         // 检测不到：主动清 cull，避免旧文档空 buffer 状态让新工程首帧走错。
         self.invalidate_cull_state();
         // 完成 toast 延迟到这里：真正可播放时才宣布"加载完成"。
-        self.notifications.finish_progress(
+        self.platform.notifications.finish_progress(
             crate::widgets::toast::LOADING_PROGRESS_ID,
             crate::widgets::toast::ProgressOutcome::Completed,
             t!("toast.load_done").to_string(),

@@ -187,7 +187,7 @@ impl App {
                     model.meta.ppq = old_ppq;
                 }
                 let msg = t!("toast.rescale_crashed").to_string();
-                self.notifications.finish_progress(
+                self.platform.notifications.finish_progress(
                     crate::widgets::toast::RESCALE_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Failed,
                     t!("toast.rescale_failed").to_string(),
@@ -231,7 +231,7 @@ impl App {
                 if applied {
                     self.notify_audio_model_changed();
                 }
-                self.notifications.finish_progress(
+                self.platform.notifications.finish_progress(
                     crate::widgets::toast::RESCALE_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Completed,
                     t!("toast.rescale_done").to_string(),
@@ -248,10 +248,11 @@ impl App {
                     model.meta.ppq = old_ppq;
                 }
                 if msg == "已取消" {
-                    self.notifications
+                    self.platform
+                        .notifications
                         .dismiss(crate::widgets::toast::RESCALE_PROGRESS_ID);
                 } else {
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         crate::widgets::toast::RESCALE_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
                         t!("toast.rescale_failed").to_string(),

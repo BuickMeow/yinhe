@@ -315,9 +315,9 @@ pub fn show_panels(
         // 有选中锚点时只改选中，否则改整条 lane。
         // 面板寻址只认 (active_track, target)：lane 增删后索引会漂移，
         // 不能沿用上一帧缓存的 lane_index。
-        let lane_pos = if panel.show_velocity {
-            None
-        } else if panel.selected_target == yinhe_types::AutomationTarget::Tempo {
+        let lane_pos = if panel.show_velocity
+            || panel.selected_target == yinhe_types::AutomationTarget::Tempo
+        {
             None
         } else {
             yinhe_types::AutomationLane::index_by_target(

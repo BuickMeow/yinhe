@@ -202,7 +202,7 @@ impl App {
         // 文件加载流程已有自己的 toast（同一 SharedProgress），避免重复建卡。
         if !self.jobs.file_loader.is_loading() {
             self.audio.state.engine_toast = Some(std::time::Instant::now());
-            self.notifications.ensure_progress(
+            self.platform.notifications.ensure_progress(
                 ENGINE_PROGRESS_ID,
                 ToastKind::Info,
                 std::sync::Arc::new(crate::file_loader::LoadToastSource {
@@ -382,7 +382,7 @@ impl App {
                 self.audio.state.device_switch_error = Some(e.clone());
                 progress::set_visible(&self.jobs.load_progress, false);
                 if self.audio.state.engine_toast.take().is_some() {
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         ENGINE_PROGRESS_ID,
                         ProgressOutcome::Failed,
                         t!("toast.engine_failed").to_string(),
@@ -702,7 +702,7 @@ impl App {
             self.audio.state.sf_pending = false;
             progress::set_visible(&self.jobs.load_progress, false);
             if self.audio.state.engine_toast.take().is_some() {
-                self.notifications.finish_progress(
+                self.platform.notifications.finish_progress(
                     ENGINE_PROGRESS_ID,
                     ProgressOutcome::Failed,
                     t!("toast.engine_failed").to_string(),
@@ -735,7 +735,7 @@ impl App {
             progress::set_stage(&self.jobs.load_progress, 2, progress::StageStatus::Done);
             progress::set_visible(&self.jobs.load_progress, false);
             if let Some(t0) = self.audio.state.engine_toast.take() {
-                self.notifications.finish_progress(
+                self.platform.notifications.finish_progress(
                     ENGINE_PROGRESS_ID,
                     ProgressOutcome::Completed,
                     t!("toast.engine_ready").to_string(),
@@ -825,7 +825,8 @@ impl App {
                 // 音频引擎尚未就绪（音色库/采样/管线准备中）：直接告知用户，
                 // 不发送会排队等待的 Play 命令（否则 UI 只能转圈等确认，
                 // 1s 后才报"未被音频线程确认"）。
-                self.notifications
+                self.platform
+                    .notifications
                     .error(t!("toast.audio_not_ready").to_string(), String::new());
             } else {
                 let mut tick = doc.edit.cursor_tick.unwrap_or(0.0);

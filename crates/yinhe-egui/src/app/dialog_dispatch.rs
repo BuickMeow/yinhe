@@ -171,8 +171,8 @@ impl App {
         }
 
         // ── Settings dialog ──
-        let prev_allow = self.audio_settings.allow_overlapping_notes;
-        let prev_behavior = self.audio_settings.overlap_blocked_behavior;
+        let prev_allow = self.audio_settings.file_tasks.allow_overlapping_notes;
+        let prev_behavior = self.audio_settings.file_tasks.overlap_blocked_behavior;
         // show_viewport 的返回值语义是「设置窗口已关闭」（dialogs/settings.rs
         // 末尾 `!settings.show_settings`）。关闭时必须让设置落地：spawn 输入
         // （采样率/缓冲/设备/后端/插值）与引擎创建快照比对，不一致则 teardown
@@ -191,12 +191,14 @@ impl App {
             // 设置窗口开着时改音色库：即时应用（切换即生效，不必等关窗）。
             self.sync_soundfonts_online();
         }
-        if self.audio_settings.allow_overlapping_notes != prev_allow
-            || self.audio_settings.overlap_blocked_behavior != prev_behavior
+        if self.audio_settings.file_tasks.allow_overlapping_notes != prev_allow
+            || self.audio_settings.file_tasks.overlap_blocked_behavior != prev_behavior
         {
             for doc in &mut self.workspace.documents {
-                doc.edit.allow_overlapping_notes = self.audio_settings.allow_overlapping_notes;
-                doc.edit.overlap_blocked_behavior = self.audio_settings.overlap_blocked_behavior;
+                doc.edit.allow_overlapping_notes =
+                    self.audio_settings.file_tasks.allow_overlapping_notes;
+                doc.edit.overlap_blocked_behavior =
+                    self.audio_settings.file_tasks.overlap_blocked_behavior;
             }
         }
 
@@ -221,33 +223,38 @@ impl App {
         // 保留 archive_picker/password 仍为 dialog，仅文件加载阶段用 toast
         // 若 toast 正在离开（用户点了 X/取消），不再 upsert，避免复活
         if self
+            .platform
             .notifications
             .is_dismissed(crate::widgets::toast::LOADING_PROGRESS_ID)
         {
             // 检测取消：toast 的 stop 按钮置位 cancel flag 则真正取消加载
             if let Some(flag) = self
+                .platform
                 .notifications
                 .get_cancel_flag(crate::widgets::toast::LOADING_PROGRESS_ID)
                 && flag.load(std::sync::atomic::Ordering::Relaxed)
             {
                 self.jobs.file_loader.cancel_loading();
-                self.notifications
+                self.platform
+                    .notifications
                     .dismiss(crate::widgets::toast::LOADING_PROGRESS_ID);
             }
         } else if self.jobs.file_loader.is_loading() {
             // 检测 toast 侧取消（用户点 stop 按钮置位 cancel flag；X 只收起不取消）
             if let Some(flag) = self
+                .platform
                 .notifications
                 .get_cancel_flag(crate::widgets::toast::LOADING_PROGRESS_ID)
                 && flag.load(std::sync::atomic::Ordering::Relaxed)
             {
                 self.jobs.file_loader.cancel_loading();
-                self.notifications
+                self.platform
+                    .notifications
                     .dismiss(crate::widgets::toast::LOADING_PROGRESS_ID);
             } else if self.jobs.file_loader.progress_visible() {
                 // 卡片只建一次，进度文案渲染时 pull，不再每帧拷贝
                 let src = std::sync::Arc::new(self.jobs.file_loader.toast_source());
-                self.notifications.ensure_progress(
+                self.platform.notifications.ensure_progress(
                     crate::widgets::toast::LOADING_PROGRESS_ID,
                     crate::widgets::toast::ToastKind::Info,
                     src,
@@ -258,6 +265,7 @@ impl App {
         // ── 保存进度 toast（替代 save_overlay viewport）──
         // “准备中…”由 source 在状态缺失时自行返回，卡片只建一次，进度渲染时 pull
         if self
+            .platform
             .notifications
             .is_dismissed(crate::widgets::toast::SAVE_PROGRESS_ID)
         {
@@ -266,7 +274,7 @@ impl App {
                 state: self.jobs.save_progress.clone(),
                 pause: self.jobs.save_pause.clone(),
             });
-            self.notifications.ensure_progress(
+            self.platform.notifications.ensure_progress(
                 crate::widgets::toast::SAVE_PROGRESS_ID,
                 crate::widgets::toast::ToastKind::Info,
                 src,
@@ -327,6 +335,7 @@ impl App {
 
         // ── MIDI export progress toast（后台线程，与音频播放互不影响）──
         if self
+            .platform
             .notifications
             .is_dismissed(crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID)
         {
@@ -336,7 +345,7 @@ impl App {
                 live: std::sync::Arc::clone(&self.jobs.midi_export.live),
                 pause: self.jobs.midi_export.pause.clone(),
             });
-            self.notifications.ensure_progress(
+            self.platform.notifications.ensure_progress(
                 crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                 crate::widgets::toast::ToastKind::Info,
                 src,
@@ -345,6 +354,7 @@ impl App {
 
         // ── Export progress toast（替代 export_progress viewport）──
         if self
+            .platform
             .notifications
             .is_dismissed(crate::widgets::toast::EXPORT_PROGRESS_ID)
         {
@@ -353,6 +363,7 @@ impl App {
         } else if self.jobs.is_exporting() {
             // 若 toast 侧点了取消，已置位则不再建卡，直接让线程退出
             let cancelled = self
+                .platform
                 .notifications
                 .get_cancel_flag(crate::widgets::toast::EXPORT_PROGRESS_ID)
                 .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
@@ -362,7 +373,7 @@ impl App {
                     cancel: self.jobs.export.cancel.clone(),
                     pause: self.jobs.export.pause.clone(),
                 });
-                self.notifications.ensure_progress(
+                self.platform.notifications.ensure_progress(
                     crate::widgets::toast::EXPORT_PROGRESS_ID,
                     crate::widgets::toast::ToastKind::Info,
                     src,
@@ -372,11 +383,13 @@ impl App {
 
         // ── LC 冻结进度 toast ──
         if self
+            .platform
             .notifications
             .is_dismissed(crate::widgets::toast::FREEZE_PROGRESS_ID)
         {
         } else if self.jobs.is_freezing() {
             let cancelled = self
+                .platform
                 .notifications
                 .get_cancel_flag(crate::widgets::toast::FREEZE_PROGRESS_ID)
                 .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
@@ -385,7 +398,7 @@ impl App {
                     progress: self.jobs.freeze.progress.clone(),
                     cancel: self.jobs.freeze.cancel.clone(),
                 });
-                self.notifications.ensure_progress(
+                self.platform.notifications.ensure_progress(
                     crate::widgets::toast::FREEZE_PROGRESS_ID,
                     crate::widgets::toast::ToastKind::Info,
                     src,
@@ -395,11 +408,13 @@ impl App {
 
         // ── PPQ rescale progress toast（替代 rescale_overlay viewport）──
         if self
+            .platform
             .notifications
             .is_dismissed(crate::widgets::toast::RESCALE_PROGRESS_ID)
         {
         } else if self.jobs.is_rescaling() {
             let cancelled = self
+                .platform
                 .notifications
                 .get_cancel_flag(crate::widgets::toast::RESCALE_PROGRESS_ID)
                 .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
@@ -409,7 +424,7 @@ impl App {
                     cancel: self.jobs.rescale.cancel.clone(),
                     pause: self.jobs.rescale.pause.clone(),
                 });
-                self.notifications.ensure_progress(
+                self.platform.notifications.ensure_progress(
                     crate::widgets::toast::RESCALE_PROGRESS_ID,
                     crate::widgets::toast::ToastKind::Info,
                     src,

@@ -449,7 +449,7 @@ impl eframe::App for App {
             tracing::info!("Opening file from Finder: {}", path);
             self.jobs
                 .file_loader
-                .load_path(path, self.audio_settings.midi_import_encoding);
+                .load_path(path, self.audio_settings.file_tasks.midi_import_encoding);
         }
 
         // ── Detect document switch → invalidate GPU caches ──
@@ -507,7 +507,7 @@ impl eframe::App for App {
             &mut self.layout.tab_scroll_offset,
             &self.audio_settings.recent_files,
             &self.audio_settings.recent_file_times,
-            &mut self.notifications,
+            &mut self.platform.notifications,
         );
         match title_bar_action {
             Some(title_bar::TitleBarAction::CloseDocument(idx)) => {
@@ -793,7 +793,7 @@ impl eframe::App for App {
         }
 
         // ── MIDI encoding change ──
-        let new_enc = self.audio_settings.midi_import_encoding;
+        let new_enc = self.audio_settings.file_tasks.midi_import_encoding;
         if new_enc != self.last_midi_encoding {
             self.last_midi_encoding = new_enc;
             if self.workspace.active_doc.is_some() {
@@ -906,10 +906,10 @@ impl eframe::App for App {
         self.show_unsaved_dialog(ui);
 
         // ── 阻塞式错误窗口（队列逐条确认；取消/中止不属于错误）──
-        if let Some(err) = self.notifications.front_error().cloned()
+        if let Some(err) = self.platform.notifications.front_error().cloned()
             && crate::dialogs::error_modal::show(ui.ctx(), &err)
         {
-            self.notifications.pop_error();
+            self.platform.notifications.pop_error();
         }
 
         // ── 帧末提交统一悬停提示（写入值快照给下一帧 mode bar 渲染）──

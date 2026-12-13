@@ -222,7 +222,8 @@ impl App {
             match event {
                 ClipboardSyncEvent::Exported => {}
                 ClipboardSyncEvent::ExportFailed(err) => {
-                    self.notifications
+                    self.platform
+                        .notifications
                         .error(t!("toast.clipboard_sync_failed"), err);
                 }
             }

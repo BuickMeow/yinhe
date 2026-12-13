@@ -16,17 +16,20 @@ impl App {
     /// 发起一条 LC 的冻结。只有 MIDI / 音频 / 每轨 LC 可以冻结。
     pub(crate) fn start_lc_freeze(&mut self, idx: usize, channel: ChannelId) {
         if self.jobs.is_exporting() || self.jobs.is_freezing() {
-            self.notifications
+            self.platform
+                .notifications
                 .error(t!("toast.freeze_failed"), t!("toast.freeze_busy"));
             return;
         }
         if channel == ChannelId::Master {
-            self.notifications
+            self.platform
+                .notifications
                 .error(t!("toast.freeze_failed"), t!("toast.freeze_not_lc"));
             return;
         }
         let Some(audio) = self.audio.state.handle.as_ref() else {
-            self.notifications
+            self.platform
+                .notifications
                 .error(t!("toast.freeze_failed"), t!("toast.audio_unavailable"));
             return;
         };
@@ -95,7 +98,7 @@ impl App {
                     t!("toast.freeze_failed").to_string(),
                 )
             };
-            self.notifications.finish_progress(
+            self.platform.notifications.finish_progress(
                 crate::widgets::toast::FREEZE_PROGRESS_ID,
                 outcome,
                 title,
@@ -105,7 +108,7 @@ impl App {
             return;
         }
         let Some(result) = result else {
-            self.notifications.finish_progress(
+            self.platform.notifications.finish_progress(
                 crate::widgets::toast::FREEZE_PROGRESS_ID,
                 crate::widgets::toast::ProgressOutcome::Failed,
                 t!("toast.freeze_failed").to_string(),
@@ -119,7 +122,7 @@ impl App {
         };
         let Some(idx) = self.workspace.index_of_doc(doc_id) else {
             // 冻结期间工程被关闭：结果没有归属，丢弃而不是写给当前活跃工程。
-            self.notifications.finish_progress(
+            self.platform.notifications.finish_progress(
                 crate::widgets::toast::FREEZE_PROGRESS_ID,
                 crate::widgets::toast::ProgressOutcome::Aborted,
                 t!("toast.freeze_aborted").to_string(),
@@ -131,7 +134,7 @@ impl App {
         {
             let doc = &self.workspace.documents[idx];
             if doc.data.revision != start_revision {
-                self.notifications.finish_progress(
+                self.platform.notifications.finish_progress(
                     crate::widgets::toast::FREEZE_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Aborted,
                     t!("toast.freeze_aborted").to_string(),
@@ -146,7 +149,7 @@ impl App {
             match yinhe_audio::encode_wav_bytes(&result.left, &result.right, result.sample_rate) {
                 Ok(bytes) => bytes,
                 Err(e) => {
-                    self.notifications.finish_progress(
+                    self.platform.notifications.finish_progress(
                         crate::widgets::toast::FREEZE_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
                         t!("toast.freeze_failed").to_string(),
@@ -195,7 +198,7 @@ impl App {
         }
         self.audio.library.insert_decoded(uuid.clone(), decoded);
         self.push_mixer_state_to_engine(idx);
-        self.notifications.finish_progress(
+        self.platform.notifications.finish_progress(
             crate::widgets::toast::FREEZE_PROGRESS_ID,
             crate::widgets::toast::ProgressOutcome::Completed,
             t!("toast.freeze_done").to_string(),

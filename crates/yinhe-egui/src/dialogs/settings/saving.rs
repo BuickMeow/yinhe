@@ -14,15 +14,17 @@ pub fn show_saving_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
         t!("settings.auto_save").as_ref(),
         t!("settings.auto_save_desc").as_ref(),
         |ui| {
-            if crate::widgets::switch::switch(ui, &mut settings.auto_save_enabled).changed() {
+            if crate::widgets::switch::switch(ui, &mut settings.file_tasks.auto_save_enabled)
+                .changed()
+            {
                 changed = true;
             }
         },
     );
 
     let intervals: [u64; 5] = [60, 300, 600, 900, 1800];
-    let current = settings.auto_save_interval_secs;
-    let enabled = settings.auto_save_enabled;
+    let current = settings.file_tasks.auto_save_interval_secs;
+    let enabled = settings.file_tasks.auto_save_enabled;
     let current_label = t!("settings.auto_save.interval_minutes", n = current / 60).to_string();
     setting_row_plain(ui, t!("settings.auto_save_interval").as_ref(), |ui| {
         ui.add_enabled_ui(enabled, |ui| {
@@ -37,7 +39,7 @@ pub fn show_saving_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
                         if crate::widgets::combo::combo_item(ui, current == secs, label.as_ref())
                             .clicked()
                         {
-                            settings.auto_save_interval_secs = secs;
+                            settings.file_tasks.auto_save_interval_secs = secs;
                             changed = true;
                         }
                     }

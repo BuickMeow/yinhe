@@ -148,7 +148,7 @@ impl App {
         } else {
             shown
         };
-        self.notifications.push(
+        self.platform.notifications.push(
             crate::widgets::toast::ToastKind::Warning,
             t!("toast.plugin_missing_title").to_string(),
             t!("toast.plugin_missing", plugins = list).to_string(),

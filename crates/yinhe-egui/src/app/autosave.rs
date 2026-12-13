@@ -249,13 +249,13 @@ impl App {
     }
 
     fn poll_autosave_trigger(&mut self) {
-        if self.jobs.autosave.in_flight || !self.audio_settings.auto_save_enabled {
+        if self.jobs.autosave.in_flight || !self.audio_settings.file_tasks.auto_save_enabled {
             return;
         }
         if !self
             .jobs
             .autosave
-            .interval_due(self.audio_settings.auto_save_interval_secs)
+            .interval_due(self.audio_settings.file_tasks.auto_save_interval_secs)
         {
             return;
         }
@@ -454,9 +454,10 @@ impl App {
             .autosave
             .pending_restore
             .insert(entry.file.clone(), entry.clone());
-        self.jobs
-            .file_loader
-            .load_path(entry.file.clone(), self.audio_settings.midi_import_encoding);
+        self.jobs.file_loader.load_path(
+            entry.file.clone(),
+            self.audio_settings.file_tasks.midi_import_encoding,
+        );
     }
 
     /// 取回待恢复条目（仅从队列移除，**不改任何文档**）。恢复文档在加载

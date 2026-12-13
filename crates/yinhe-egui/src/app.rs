@@ -82,7 +82,6 @@ pub struct App {
     pub(crate) mix_host: mix_host::MixHost,
 
     // ── Shared state ──
-    pub(crate) transport_panel_width: f32,
     /// 前台工作时间累加器（秒的小数部分）。
     pub(crate) work_time_accum: f32,
     /// 异步任务运行时状态（保存 / 加载 / 导出 / 重采样 / 自动保存 /
@@ -171,9 +170,6 @@ pub struct App {
     pub(crate) platform: platform_state::PlatformHost,
 
     clipboard: clipboard_sync::EditorClipboard,
-
-    // ── 通知中心（Toast + 历史）──
-    pub(crate) notifications: crate::widgets::toast::Notifications,
 }
 
 impl App {
@@ -181,7 +177,7 @@ impl App {
     /// `title` 按场景给（打开失败/文件不存在/…），`message` 为具体错误描述，
     /// 两者都应为已翻译文案。
     pub(crate) fn show_error(&mut self, title: impl Into<String>, message: impl Into<String>) {
-        self.notifications.report_error(title, message);
+        self.platform.notifications.report_error(title, message);
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -318,7 +314,6 @@ impl App {
             workspace: yinhe_editor_core::workspace::Workspace::empty(),
             mix_host: mix_host::MixHost::default(),
 
-            transport_panel_width: audio_settings.layout.transport_panel_width,
             work_time_accum: 0.0,
             startup: startup::StartupState::new(),
             jobs,
@@ -364,7 +359,6 @@ impl App {
             event_browser_state: crate::right_panel::event_browser::EventBrowserState::default(),
 
             clipboard: clipboard_sync::EditorClipboard::new(),
-            notifications: crate::widgets::toast::Notifications::new(),
         };
 
         // Spawn the independent render thread for pianoroll GPU rendering.
@@ -389,9 +383,10 @@ impl App {
         if let Some(path) = cli_file
             && let Some(s) = path.to_str()
         {
-            app.jobs
-                .file_loader
-                .load_path(s.to_string(), app.audio_settings.midi_import_encoding);
+            app.jobs.file_loader.load_path(
+                s.to_string(),
+                app.audio_settings.file_tasks.midi_import_encoding,
+            );
         }
 
         app.clamp_profile_ui(&cc.egui_ctx);
@@ -455,9 +450,9 @@ impl App {
         let idx = self.workspace.documents.len() - 1;
         // 重叠开关是全局设置：新文档沿用当前持久化值。
         self.workspace.documents[idx].edit.allow_overlapping_notes =
-            self.audio_settings.allow_overlapping_notes;
+            self.audio_settings.file_tasks.allow_overlapping_notes;
         self.workspace.documents[idx].edit.overlap_blocked_behavior =
-            self.audio_settings.overlap_blocked_behavior;
+            self.audio_settings.file_tasks.overlap_blocked_behavior;
         self.mix_host
             .mixer_racks
             .push(crate::mix::MixerRack::default());

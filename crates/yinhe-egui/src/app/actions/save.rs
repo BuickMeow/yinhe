@@ -166,12 +166,18 @@ impl App {
                 (
                     std::sync::Arc::clone(&doc.data.model),
                     yinhe_midi::MidiExportOptions {
-                        encoding: self.audio_settings.midi_export_encoding,
-                        rpn_full: self.audio_settings.midi_export_rpn_full,
-                        curve_interpolate: self.audio_settings.midi_export_curve_interpolate,
-                        curve_density: self.audio_settings.midi_export_curve_density,
-                        strip_empty_tracks: self.audio_settings.midi_export_strip_empty_tracks,
-                        dedup_overlaps: self.audio_settings.midi_export_dedup_overlaps,
+                        encoding: self.audio_settings.file_tasks.midi_export_encoding,
+                        rpn_full: self.audio_settings.file_tasks.midi_export_rpn_full,
+                        curve_interpolate: self
+                            .audio_settings
+                            .file_tasks
+                            .midi_export_curve_interpolate,
+                        curve_density: self.audio_settings.file_tasks.midi_export_curve_density,
+                        strip_empty_tracks: self
+                            .audio_settings
+                            .file_tasks
+                            .midi_export_strip_empty_tracks,
+                        dedup_overlaps: self.audio_settings.file_tasks.midi_export_dedup_overlaps,
                         midi_only_automation: self.midi_only_automation(),
                     },
                 )
@@ -206,7 +212,7 @@ impl App {
             if let Err(e) = spawned {
                 self.jobs.midi_export.running = false;
                 self.jobs.midi_export.rx = None;
-                self.notifications.error(
+                self.platform.notifications.error(
                     t!("toast.midi_export_failed"),
                     t!("toast.export_thread_start_failed", e = e),
                 );
@@ -227,7 +233,7 @@ impl App {
         if lanes == 0 {
             return;
         }
-        self.notifications.push(
+        self.platform.notifications.push(
             crate::widgets::toast::ToastKind::Warning,
             t!("toast.midi_export_lossy_title").to_string(),
             t!("toast.midi_export_lossy", n = lanes).to_string(),
@@ -287,7 +293,7 @@ impl App {
         // 导出复用实时引擎（含插件链与 PDC），采样率必须与当前设备一致：
         // 插件实例按设备采样率激活，无法在不重载插件的情况下换采样率。
         if sr != self.audio_settings.sample_rate {
-            self.notifications.error(
+            self.platform.notifications.error(
                 t!("toast.export_sample_rate_mismatch"),
                 t!(
                     "toast.export_sample_rate_mismatch_desc",

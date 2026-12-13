@@ -23,7 +23,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             if crate::widgets::combo::combo_select_auto(
                 ui,
                 "midi_import_encoding",
-                &mut settings.midi_import_encoding,
+                &mut settings.file_tasks.midi_import_encoding,
                 &enc_opt,
             ) {
                 changed = true;
@@ -44,7 +44,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             if crate::widgets::combo::combo_select_auto(
                 ui,
                 "midi_export_encoding",
-                &mut settings.midi_export_encoding,
+                &mut settings.file_tasks.midi_export_encoding,
                 &enc_opt,
             ) {
                 changed = true;
@@ -57,21 +57,24 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
         t!("settings.midi_export.curve_interpolate").as_ref(),
         t!("settings.midi_export.curve_interpolate_desc").as_ref(),
         |ui| {
-            if crate::widgets::switch::switch(ui, &mut settings.midi_export_curve_interpolate)
-                .changed()
+            if crate::widgets::switch::switch(
+                ui,
+                &mut settings.file_tasks.midi_export_curve_interpolate,
+            )
+            .changed()
             {
                 changed = true;
             }
         },
     );
 
-    if settings.midi_export_curve_interpolate {
+    if settings.file_tasks.midi_export_curve_interpolate {
         setting_row(
             ui,
             t!("settings.midi_export.curve_density").as_ref(),
             t!("settings.midi_export.curve_density_desc").as_ref(),
             |ui| {
-                let mut density = settings.midi_export_curve_density as i32;
+                let mut density = settings.file_tasks.midi_export_curve_density as i32;
                 if crate::widgets::stepper::stepper(&mut density)
                     .range(1..=480)
                     .step(1.0)
@@ -80,7 +83,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
                     .show(ui)
                     .changed()
                 {
-                    settings.midi_export_curve_density = density.max(1) as u32;
+                    settings.file_tasks.midi_export_curve_density = density.max(1) as u32;
                     changed = true;
                 }
             },
@@ -92,7 +95,9 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
         t!("settings.midi_export.rpn_full").as_ref(),
         t!("settings.midi_export.rpn_full_desc").as_ref(),
         |ui| {
-            if crate::widgets::switch::switch(ui, &mut settings.midi_export_rpn_full).changed() {
+            if crate::widgets::switch::switch(ui, &mut settings.file_tasks.midi_export_rpn_full)
+                .changed()
+            {
                 changed = true;
             }
         },
@@ -103,8 +108,11 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
         t!("settings.midi_export.strip_empty").as_ref(),
         t!("settings.midi_export.strip_empty_desc").as_ref(),
         |ui| {
-            if crate::widgets::switch::switch(ui, &mut settings.midi_export_strip_empty_tracks)
-                .changed()
+            if crate::widgets::switch::switch(
+                ui,
+                &mut settings.file_tasks.midi_export_strip_empty_tracks,
+            )
+            .changed()
             {
                 changed = true;
             }
@@ -116,8 +124,11 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
         t!("settings.midi_export.dedup_overlaps").as_ref(),
         t!("settings.midi_export.dedup_overlaps_desc").as_ref(),
         |ui| {
-            if crate::widgets::switch::switch(ui, &mut settings.midi_export_dedup_overlaps)
-                .changed()
+            if crate::widgets::switch::switch(
+                ui,
+                &mut settings.file_tasks.midi_export_dedup_overlaps,
+            )
+            .changed()
             {
                 changed = true;
             }

@@ -81,9 +81,10 @@ impl App {
         }
         // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
         self.show_welcome_page = false;
-        self.jobs
-            .file_loader
-            .load_path(path.to_string(), self.audio_settings.midi_import_encoding);
+        self.jobs.file_loader.load_path(
+            path.to_string(),
+            self.audio_settings.file_tasks.midi_import_encoding,
+        );
     }
 
     /// 最近文件已被移动/删除：移除记录、保存并报错，返回 true（调用方直接返回）。
@@ -140,13 +141,13 @@ impl App {
                 // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
                 self.show_welcome_page = false;
                 self.jobs.file_loader.pick_file(
-                    self.audio_settings.midi_import_encoding,
+                    self.audio_settings.file_tasks.midi_import_encoding,
                     &self.audio_settings,
                 );
             }
             transport_bar::FileAction::ImportAudio => {
                 if !self.cap(Cap::AudioTrack) {
-                    self.notifications.error(
+                    self.platform.notifications.error(
                         t!("toast.workspace_audio_disabled").to_string(),
                         String::new(),
                     );

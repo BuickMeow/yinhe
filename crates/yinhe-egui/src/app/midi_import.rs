@@ -67,7 +67,7 @@ impl App {
             return;
         }
         let path_str = path.display().to_string();
-        let encoding = self.audio_settings.midi_import_encoding;
+        let encoding = self.audio_settings.file_tasks.midi_import_encoding;
         let progress = Arc::new(AtomicU32::new(0));
         let (tx, rx) = mpsc::channel();
         let worker_path = path_str.clone();
@@ -157,7 +157,7 @@ impl App {
                         }
                         self.notify_audio_model_changed();
                     }
-                    self.notifications.success(
+                    self.platform.notifications.success(
                         t!("midi_import.done"),
                         t!(
                             "midi_import.done_detail",

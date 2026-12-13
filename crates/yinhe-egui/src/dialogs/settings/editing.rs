@@ -15,7 +15,7 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
         t!("settings.editing.allow_overlap").as_ref(),
         t!("settings.editing.allow_overlap_desc").as_ref(),
         |ui| {
-            if crate::widgets::switch::switch(ui, &mut settings.allow_overlapping_notes)
+            if crate::widgets::switch::switch(ui, &mut settings.file_tasks.allow_overlapping_notes)
                 .on_hover_text(t!("settings.editing.allow_overlap_hint").as_ref())
                 .changed()
             {
@@ -24,7 +24,7 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
         },
     );
 
-    if !settings.allow_overlapping_notes {
+    if !settings.file_tasks.allow_overlapping_notes {
         setting_row(
             ui,
             t!("settings.editing.blocked_behavior").as_ref(),
@@ -47,7 +47,7 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
                 if crate::widgets::combo::combo_select_auto(
                     ui,
                     "blocked_behavior",
-                    &mut settings.overlap_blocked_behavior,
+                    &mut settings.file_tasks.overlap_blocked_behavior,
                     &blocked_opt,
                 ) {
                     changed = true;
