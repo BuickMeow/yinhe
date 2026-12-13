@@ -60,8 +60,8 @@ pub(crate) struct SlotRuntime {
     pub isolated_unavailable: bool,
     /// 隔离音频宿主（旁路接入阶段：只收发，不混回总线）。
     pub isolated: Option<crate::isolated_insert::block_ipc::BlockTransport>,
-    /// 最近一次成功发送音频块的时刻（判定隔离宿主超时）。
-    pub isolated_sent_at: Option<std::time::Instant>,
+    /// 最多一个未确认块，后续发送不能覆盖超时起点。
+    isolated_pending: Option<(u64, usize, std::time::Instant)>,
 }
 
 /// 检查单个槽位的隔离宿主；不可用时把 `(target, slot)` 收集起来。
@@ -79,8 +79,12 @@ fn check_isolated(
         return;
     }
     match t.try_recv() {
-        Some(Ok(_)) => {
-            rt.isolated_sent_at = None;
+        Some(Ok(frame)) => {
+            if !rt.isolated_pending.take().is_some_and(|(seq, len, _)| {
+                frame.seq == seq && frame.left.len() == len && frame.right.len() == len
+            }) {
+                marked.push((target.into(), slot));
+            }
             return;
         }
         Some(Err(_)) => {
@@ -90,7 +94,9 @@ fn check_isolated(
         None => {}
     }
     let crashed = t.exited();
-    let stalled = rt.isolated_sent_at.is_some_and(|at| at.elapsed() > budget);
+    let stalled = rt
+        .isolated_pending
+        .is_some_and(|(_, _, at)| at.elapsed() > budget);
     if crashed || stalled {
         marked.push((target.into(), slot));
     }
@@ -221,7 +227,7 @@ impl MixerRack {
             watchdog: Some(InsertWatchdog::new(INSERT_TIMEOUT_BUDGET)),
             isolated_unavailable: false,
             isolated: None,
-            isolated_sent_at: None,
+            isolated_pending: None,
         });
         match error {
             Some(e) => Err(e),
@@ -347,7 +353,7 @@ impl MixerRack {
             old.shutdown();
         }
         rt.isolated = Some(transport);
-        rt.isolated_sent_at = None;
+        rt.isolated_pending = None;
         rt.isolated_unavailable = false;
         true
     }
@@ -365,11 +371,14 @@ impl MixerRack {
         let Some(rt) = self.chain_mut(target).get_mut(slot) else {
             return;
         };
+        if rt.isolated_unavailable || rt.isolated_pending.is_some() {
+            return;
+        }
         let Some(t) = rt.isolated.as_mut() else {
             return;
         };
         if t.send(seq, left, right).is_ok() {
-            rt.isolated_sent_at = Some(std::time::Instant::now());
+            rt.isolated_pending = Some((seq, left.len(), std::time::Instant::now()));
         }
     }
 
@@ -413,6 +422,9 @@ impl MixerRack {
             return false;
         }
         rt.isolated_unavailable = true;
+        rt.isolated_pending = None;
+        // 管理线程负责结束挂死的宿主，避免它在旁通后继续占用资源。
+        rt.isolated = None;
         rt.bypass.store(true, Ordering::Relaxed);
         self.last_error = Some(reason);
         true
@@ -1142,12 +1154,14 @@ mod tests {
         rack.send_isolated_block(target, 0, 0, &[0.5], &[0.5]);
         // 等回块被后台线程读到。
         for _ in 0..50 {
-            if rack.poll_isolated(std::time::Duration::from_secs(1)) == 0 {
+            assert_eq!(rack.poll_isolated(std::time::Duration::from_secs(1)), 0);
+            if rack.chain(target)[0].isolated_pending.is_none() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(rack.poll_isolated(std::time::Duration::from_secs(1)), 0);
+        assert!(rack.chain(target)[0].isolated_pending.is_none());
         assert!(!rack.chain(target)[0].isolated_unavailable);
         assert!(!rack.chain(target)[0].bypass.load(Ordering::Relaxed));
     }
@@ -1159,6 +1173,7 @@ mod tests {
         assert!(rack.attach_isolated(target, 0, t));
         rack.send_isolated_block(target, 0, 0, &[0.0; 8], &[0.0; 8]);
         std::thread::sleep(std::time::Duration::from_millis(150));
+        rack.send_isolated_block(target, 0, 1, &[0.0; 8], &[0.0; 8]);
         assert_eq!(rack.poll_isolated(std::time::Duration::from_millis(100)), 1);
         assert!(rack.chain(target)[0].isolated_unavailable);
         assert!(rack.chain(target)[0].bypass.load(Ordering::Relaxed));
