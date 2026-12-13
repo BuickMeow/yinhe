@@ -814,3 +814,29 @@ fn cc121_reset_keeps_sfz_cc_defaults() {
     assert_eq!(synth.channels[0].cc[14], 127, "SFZ set_cc14 必须保留");
     assert_eq!(synth.channels[0].cc[7], 0, "非 SFZ 控制器按 CC121 重置");
 }
+
+#[test]
+fn fading_voice_does_not_evict_survivor_in_next_short_block() {
+    let mut synth = two_hat_layers(0);
+    synth.set_max_voices(1);
+    synth.load_events(
+        [42, 46]
+            .into_iter()
+            .map(|key| SynthEvent::NoteOn {
+                track: 0,
+                sample: 0,
+                channel: 0,
+                key,
+                velocity: if key == 42 { 20 } else { 120 },
+                end_sample: 9600,
+            })
+            .collect(),
+    );
+    let mut bufs = buffers(8);
+    for _ in 0..2 {
+        synth.render_to_mixer(&mut bufs);
+        assert_eq!(synth.voices.len(), 2);
+        assert!(synth.voices[0].is_killed());
+        assert!(!synth.voices[1].is_killed());
+    }
+}

@@ -355,54 +355,43 @@ impl CpuSynth {
         if excess == 0 {
             return;
         }
-        // 先按组聚合（voice 由 note_on 循环 push，同组相邻；合批 voice 沿用旧组）。
-        // 元组：(组号, 未 release, 组内最小 envelope, 力度, 组首索引)
-        let mut groups: Vec<(u32, u8, f32, u8, usize)> = Vec::new();
-        for (i, v) in self.voices.iter().enumerate() {
-            if v.finished() || v.is_killed() {
-                continue;
+        // 起音和释放采样均连续追加，合批不移动 voice，retain 保序。
+        // 直接保存连续区间，避免按组号重排和对每个 voice 二分查找。
+        let mut groups = Vec::new();
+        let mut start = 0;
+        for group in self.voices.chunk_by(|a, b| a.group == b.group) {
+            let range = start..start + group.len();
+            start = range.end;
+            let mut held = false;
+            let mut envelope = f32::INFINITY;
+            let mut velocity = u8::MAX;
+            let mut count = 0;
+            for v in group.iter().filter(|v| !v.is_killed()) {
+                held |= !v.released;
+                envelope = envelope.min(v.envelope);
+                velocity = velocity.min(v.velocity);
+                count += 1;
             }
-            groups.push((v.group, u8::from(!v.released), v.envelope, v.velocity, i));
-        }
-        groups.sort_unstable_by_key(|g| g.0);
-        // 聚合后：(组号, 未 release, 最小 envelope, 力度, 首索引, voice 数)
-        let mut agg: Vec<(u32, u8, f32, u8, usize, usize)> = Vec::new();
-        for g in groups {
-            if let Some(last) = agg.last_mut()
-                && last.0 == g.0
-            {
-                last.1 = last.1.max(g.1);
-                last.2 = last.2.min(g.2);
-                last.3 = last.3.min(g.3);
-                last.4 = last.4.min(g.4);
-                last.5 += 1;
-            } else {
-                agg.push((g.0, g.1, g.2, g.3, g.4, 1));
+            if count != 0 {
+                groups.push((held, envelope, velocity, range, count));
             }
         }
-        agg.sort_unstable_by(|a, b| {
-            a.1.cmp(&b.1)
-                .then(a.2.total_cmp(&b.2))
-                .then(a.3.cmp(&b.3))
-                .then(a.4.cmp(&b.4))
+        groups.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+                .then(a.3.start.cmp(&b.3.start))
         });
-        // 选最弱的组，直到覆盖 excess 个 voice（整组淘汰可能多杀几层）。
-        let mut victims: Vec<u32> = Vec::new();
-        let mut killed = 0usize;
-        for &(group, _, _, _, _, count) in agg.iter() {
-            if killed >= excess {
-                break;
+        let mut remaining = excess;
+        for (_, _, _, range, count) in groups {
+            for v in &mut self.voices[range] {
+                if !v.is_killed() {
+                    v.signal_kill(self.sample_rate);
+                }
             }
-            victims.push(group);
-            killed += count;
-        }
-        if victims.is_empty() {
-            return;
-        }
-        victims.sort_unstable();
-        for v in self.voices.iter_mut() {
-            if !v.finished() && !v.is_killed() && victims.binary_search(&v.group).is_ok() {
-                v.signal_kill(self.sample_rate);
+            remaining = remaining.saturating_sub(count);
+            if remaining == 0 {
+                break;
             }
         }
     }

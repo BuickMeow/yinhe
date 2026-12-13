@@ -578,6 +578,7 @@ impl CpuSynth {
         let voice_end = sample_start + frames as u64;
         let sample_rate = self.sample_rate;
         let lifetime = &mut self.voice_lifetime;
+        let mut active = 0usize;
         self.voices.retain(|v| {
             if v.finished() {
                 lifetime.record(v.lifetime_frames(voice_end), sample_rate, v.killed);
@@ -587,14 +588,16 @@ impl CpuSynth {
                 }
                 false
             } else {
+                // 已进入淡出的声部仍要渲染，但不能在下一段重复扣减预算。
+                active += usize::from(!v.is_killed());
                 true
             }
         });
         for (mask, bits) in self.channel_mask.iter_mut().zip(died) {
             *mask |= bits;
         }
-        // 全局 voice 上限：块末摊销淘汰（O(V) 一次/块，不在 note_on 热路径）。
-        let excess = self.voices.len().saturating_sub(self.max_voices);
+        // 全局 voice 上限：块末摊销淘汰（只在超限时对活跃组排序）。
+        let excess = active.saturating_sub(self.max_voices);
         if excess > 0 {
             self.evict_excess(excess);
         }
