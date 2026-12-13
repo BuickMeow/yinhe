@@ -120,6 +120,23 @@ impl IsolatedInsertHost {
     }
 }
 
+/// 把一次块 IPC 结果映射为降级判定：`None` = 健康；`Some(reason)` = 隔离不可用。
+///
+/// 机架据此调用 `mark_isolated_unavailable`：超时/崩溃只旁通该槽位，
+/// 工程 InsertRef 不变。
+pub fn verdict_for_block(
+    result: &Result<block_ipc::BlockFrame, block_ipc::BlockError>,
+) -> Option<&'static str> {
+    use block_ipc::BlockError;
+    match result {
+        Ok(_) => None,
+        Err(BlockError::Timeout) => Some("隔离宿主处理超时"),
+        Err(BlockError::Closed) => Some("隔离宿主异常退出"),
+        Err(BlockError::BadFrame(_)) => Some("隔离宿主返回坏帧"),
+        Err(BlockError::Io(_)) => Some("隔离宿主管道错误"),
+    }
+}
+
 /// 等待宿主完成握手的预算（插件加载可能较慢，留足时间）。
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 便于调用方判断“启动到现在是否超预算”。
@@ -169,6 +186,25 @@ mod tests {
         };
         assert!(err.contains("超时"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(3), "超时要及时回收");
+    }
+
+    /// 正常/超时/崩溃三类块 IPC 结果映射到「健康 / 隔离不可用」。
+    #[test]
+    fn block_verdicts_cover_normal_timeout_and_crash() {
+        let ok: Result<block_ipc::BlockFrame, block_ipc::BlockError> = Ok(block_ipc::BlockFrame {
+            seq: 0,
+            left: vec![0.0],
+            right: vec![0.0],
+        });
+        assert!(verdict_for_block(&ok).is_none());
+
+        let timeout: Result<block_ipc::BlockFrame, block_ipc::BlockError> =
+            Err(block_ipc::BlockError::Timeout);
+        assert_eq!(verdict_for_block(&timeout), Some("隔离宿主处理超时"));
+
+        let crash: Result<block_ipc::BlockFrame, block_ipc::BlockError> =
+            Err(block_ipc::BlockError::Closed);
+        assert_eq!(verdict_for_block(&crash), Some("隔离宿主异常退出"));
     }
 
     #[test]

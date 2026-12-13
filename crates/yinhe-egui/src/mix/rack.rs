@@ -56,6 +56,8 @@ pub(crate) struct SlotRuntime {
     pub pending_remove: bool,
     /// 运行期超时熔断（渲染线程写标志，宿主轮询后旁通）。
     pub watchdog: Option<Arc<InsertWatchdog>>,
+    /// 隔离宿主不可用（超时/崩溃）：旁通并保留槽位与工程引用，只上报一次。
+    pub isolated_unavailable: bool,
 }
 
 /// 一个文档的混音台插件机架。
@@ -181,6 +183,7 @@ impl MixerRack {
             gui_window: None,
             pending_remove: false,
             watchdog: Some(InsertWatchdog::new(INSERT_TIMEOUT_BUDGET)),
+            isolated_unavailable: false,
         });
         match error {
             Some(e) => Err(e),
@@ -291,28 +294,53 @@ impl MixerRack {
         }
     }
 
+    /// 标记槽位「隔离不可用」：旁通、记录原因，槽位与工程 InsertRef 都不动。
+    ///
+    /// 返回 true 表示本次首次标记（调用方据此只弹一次通知）；重复标记返回 false。
+    pub fn mark_isolated_unavailable(
+        &mut self,
+        target: impl Into<InsertTarget>,
+        slot: usize,
+        reason: String,
+    ) -> bool {
+        let target = target.into();
+        let Some(rt) = self.chain_mut(target).get_mut(slot) else {
+            return false;
+        };
+        if rt.isolated_unavailable {
+            return false;
+        }
+        rt.isolated_unavailable = true;
+        rt.bypass.store(true, Ordering::Relaxed);
+        self.last_error = Some(reason);
+        true
+    }
+
     /// 轮询运行期插件超时：取到超时的槽位自动旁通（音频继续），返回本次数量。
     ///
     /// 不动工程引用：InsertRef 仍在 MixerParams 里，用户可移除槽位或重装插件。
     pub fn poll_plugin_timeouts(&mut self) -> usize {
-        let mut tripped = 0usize;
-        for rt in self
-            .slots
-            .values_mut()
-            .flatten()
-            .chain(self.master.iter_mut())
-        {
-            if let Some(watchdog) = &rt.watchdog
-                && watchdog.take_tripped()
-                && !rt.bypass.swap(true, Ordering::Relaxed)
-            {
-                tripped += 1;
+        let mut tripped = Vec::new();
+        for (channel, chain) in self.slots.iter_mut() {
+            for (slot, rt) in chain.iter_mut().enumerate() {
+                if rt.watchdog.as_ref().is_some_and(|w| w.take_tripped()) {
+                    tripped.push((*channel, slot));
+                }
             }
         }
-        if tripped > 0 {
-            self.last_error = Some("插件处理超时，已自动旁通".into());
+        for (slot, rt) in self.master.iter_mut().enumerate() {
+            if rt.watchdog.as_ref().is_some_and(|w| w.take_tripped()) {
+                tripped.push((InsertTarget::Master, slot));
+            }
         }
-        tripped
+        let mut marked = 0usize;
+        for (target, slot) in tripped {
+            if self.mark_isolated_unavailable(target, slot, "插件处理超时，已自动旁通".into())
+            {
+                marked += 1;
+            }
+        }
+        marked
     }
 
     /// 激活槽位并发送 InsertAdd。
@@ -985,5 +1013,30 @@ mod tests {
         assert!(rack.chain(target)[0].bypass.load(Ordering::Relaxed));
         assert_eq!(rack.chain(target).len(), 1, "槽位保留");
         assert_eq!(rack.poll_plugin_timeouts(), 0);
+    }
+
+    /// 隔离不可用：首次标记才返回 true，旁通且槽位保留；重复标记不重复上报。
+    #[test]
+    fn isolated_unavailable_marks_once_and_keeps_slot() {
+        let mut rack = MixerRack::default();
+        let target = InsertTarget::Master;
+        let bad = Path::new("/nonexistent/yinhe-isolate-slot.clap");
+        assert!(
+            rack.load_plugin(target, PluginFormat::Clap, bad, "x", "X", None, false)
+                .is_err()
+        );
+        assert!(!rack.chain(target)[0].isolated_unavailable);
+
+        assert!(rack.mark_isolated_unavailable(target, 0, "隔离宿主超时".into()));
+        let slot = &rack.chain(target)[0];
+        assert!(slot.isolated_unavailable);
+        assert!(slot.bypass.load(Ordering::Relaxed), "仅旁通，不移除");
+        assert_eq!(rack.chain(target).len(), 1, "槽位与工程引用保留");
+        assert!(rack.last_error.is_some());
+
+        assert!(
+            !rack.mark_isolated_unavailable(target, 0, "再次".into()),
+            "重复标记不重复上报"
+        );
     }
 }

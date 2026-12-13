@@ -268,12 +268,40 @@ pub(crate) fn handle_velocity_interaction(
     (edits, preview, tooltip)
 }
 
+// 只记录选区描述，成员位图用已有版本号，避免按音符数复制。
+#[derive(Debug)]
+struct MarkerSelection {
+    hash: u64,
+    rects: Vec<(f64, f64, u8, u8)>,
+    tracks: std::collections::HashSet<u16>,
+    empty_rect: bool,
+}
+
+impl MarkerSelection {
+    fn capture(selection: VelocitySelection<'_>) -> Self {
+        Self {
+            hash: selection.selected.state_hash(),
+            rects: selection.pr_sel_rect.rects.clone(),
+            tracks: selection.pr_track_selected.clone(),
+            empty_rect: selection.pr_sel_rect.is_empty(),
+        }
+    }
+
+    fn matches(&self, selection: VelocitySelection<'_>) -> bool {
+        self.hash == selection.selected.state_hash()
+            && self.empty_rect == selection.pr_sel_rect.is_empty()
+            && self.rects == selection.pr_sel_rect.rects
+            && self.tracks == *selection.pr_track_selected
+    }
+}
+
 /// 拖动中的力度 marker。
 ///
 /// 按下时命中音若属于当前选区，则整组一起改（`group = true`），选区保持不变；
 /// 否则沿用 P0 行为：把选区塌缩成命中音，只改这一个。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct MarkerDrag {
+    selection: std::sync::Arc<MarkerSelection>,
     id: u32,
     track: u16,
     key: u8,
@@ -310,7 +338,7 @@ fn resolve_marker_note(
 fn velocity_after_drag(
     panel: &AutomationPanelView,
     panel_rect: egui::Rect,
-    drag: MarkerDrag,
+    drag: &MarkerDrag,
     y: f32,
 ) -> u8 {
     let start_y = (drag.start_y - panel_rect.min.y).clamp(0.0, panel_rect.height());
@@ -476,6 +504,12 @@ pub(crate) fn handle_velocity_marker_interaction(
     let in_grid = pos.is_some_and(|p| grid_area.contains(p));
 
     let mut drag: Option<MarkerDrag> = ui.ctx().data(|d| d.get_temp(drag_id));
+    // 错过松手事件后，下一次按下必须重新命中。
+    if drag.is_some() && (pressed || (!down && !released)) {
+        drag = None;
+        ui.ctx().data_mut(|map| map.remove::<Selection>(restore_id));
+        panel.dirty = true;
+    }
     let hit = if in_grid && drag.is_none() {
         pos.and_then(|p| hit_test_velocity_marker(markers, p, grid_area, panel_rect, panel, ppp))
     } else {
@@ -521,6 +555,11 @@ pub(crate) fn handle_velocity_marker_interaction(
                 }
                 let p = pos.unwrap_or(panel_rect.center());
                 drag = Some(MarkerDrag {
+                    selection: std::sync::Arc::new(MarkerSelection::capture(VelocitySelection {
+                        selected,
+                        pr_sel_rect,
+                        pr_track_selected,
+                    })),
                     id: hit_note.id,
                     track: hit_note.track,
                     key: m.key(),
@@ -542,32 +581,40 @@ pub(crate) fn handle_velocity_marker_interaction(
         }
     }
 
-    // 取消：Esc 或文档数据版本变化（切文档、撤销等）。不提交、不写历史。
-    let cancelled = drag
-        .is_some_and(|d| d.revision != revision || ui.input(|i| i.key_pressed(egui::Key::Escape)));
-    if cancelled {
-        drag = None;
-        if let Some(old) = ui
-            .ctx()
-            .data_mut(|d| d.remove_temp::<Selection>(restore_id))
-        {
-            *selected = old;
+    // 仅在结束手势时核对选区。版本或选区已变时不能恢复旧选区覆盖新状态。
+    if let Some(d) = &drag {
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let stale = d.revision != revision
+            || ((released || escape)
+                && !d.selection.matches(VelocitySelection {
+                    selected,
+                    pr_sel_rect,
+                    pr_track_selected,
+                }));
+        if stale || escape {
+            drag = None;
+            let old = ui
+                .ctx()
+                .data_mut(|map| map.remove_temp::<Selection>(restore_id));
+            if !stale && let Some(old) = old {
+                *selected = old;
+            }
+            panel.dirty = true;
         }
-        panel.dirty = true;
     }
 
     if let Some(d) = drag.as_mut()
         && down
         && let Some(p) = pos
     {
-        let v = velocity_after_drag(panel, panel_rect, *d, p.y);
+        let v = velocity_after_drag(panel, panel_rect, d, p.y);
         if v != d.current_velocity {
             d.current_velocity = v;
             d.moved = true;
         }
     }
 
-    if let Some(d) = drag {
+    if let Some(d) = &drag {
         let c = track_colors
             .get(d.track as usize)
             .copied()
@@ -620,6 +667,7 @@ pub(crate) fn handle_velocity_marker_interaction(
         }
     }
 
+    let dragging = drag.is_some();
     if let Some(d) = drag {
         ui.ctx().data_mut(|map| map.insert_temp(drag_id, d));
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -630,7 +678,7 @@ pub(crate) fn handle_velocity_marker_interaction(
         }
     }
 
-    let hover_note = if drag.is_none() {
+    let hover_note = if !dragging {
         hit.map(|m| VelocityHoverNote {
             track: m.track(),
             key: m.key(),
@@ -811,6 +859,41 @@ mod tests {
     }
 
     #[test]
+    fn marker_drag_cancels_when_members_change_before_release() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let src = MockSource::key60(vec![note(0, 100, 340, 40), note(0, 480, 720, 80)]);
+        let markers = [marker(100, 240, 40, 0, 60)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 721, 60, 60, 0, 0);
+        selected.set_members([100]);
+        let start = egui::pos2(100.0, panel.value_to_y(39.0, 126.0));
+        let end = egui::pos2(100.0, panel.value_to_y(59.0, 126.0));
+        let mut frame = |events, selection: &mut Selection| {
+            marker_frame(
+                &ctx,
+                events,
+                &mut panel,
+                &markers,
+                &src,
+                selection,
+                &empty_sel(),
+                &Default::default(),
+            )
+        };
+        frame(pointer_press(start), &mut selected);
+        frame(vec![egui::Event::PointerMoved(end)], &mut selected);
+        selected.set_members([480]);
+        assert!(frame(pointer_release(end), &mut selected).is_empty());
+        assert!(selected.members_contains(480));
+        assert!(!selected.members_contains(100));
+    }
+
+    #[test]
     fn marker_click_without_vertical_drag_keeps_original_velocity() {
         let panel = AutomationPanelView {
             panel_height: 80.0,
@@ -819,6 +902,11 @@ mod tests {
         let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
         let y = panel.value_to_y(63.0, 126.0);
         let drag = MarkerDrag {
+            selection: std::sync::Arc::new(MarkerSelection::capture(VelocitySelection {
+                selected: &Selection::default(),
+                pr_sel_rect: &empty_sel(),
+                pr_track_selected: &Default::default(),
+            })),
             id: 1,
             track: 0,
             key: 60,
@@ -831,7 +919,7 @@ mod tests {
             group: false,
             revision: 0,
         };
-        assert_eq!(velocity_after_drag(&panel, rect, drag, y), 64);
+        assert_eq!(velocity_after_drag(&panel, rect, &drag, y), 64);
     }
 
     #[test]

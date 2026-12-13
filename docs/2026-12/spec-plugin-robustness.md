@@ -34,7 +34,9 @@
   已用于插件扫描；后续的隔离渲染进程复用同一实现。
 - 隔离插入控制面骨架：`isolated_insert::IsolatedInsertHost`（spawn + 握手预算 +
   Running/Exited 状态 + 超时/崩溃回收），已用 sh 子进程覆盖正常/超时/崩溃三类测试。
-  尚未接音频块级 IPC 与机架槽位（下一小步）。
+  块级 IPC（管道帧）与机架降级状态已就绪：`verdict_for_block` 把正常/超时/崩溃
+  映射为「健康 / 隔离不可用」，`MixerRack::mark_isolated_unavailable` 首次标记时
+  旁通并上报一次，槽位与 InsertRef 保留。真实插件子进程与共享内存版仍未接。
 - 设备链缺失状态：`DockInsert.missing/path`，卡片显示「插件缺失」+ 路径 + 重新加载；
   `MixerRack::retry_slot` 只补回原下标，不覆盖工程 InsertRef。
 - 重新定位到新文件：选择器新增 `PickerKind::Relocate`，`relocate_with` 先装载
