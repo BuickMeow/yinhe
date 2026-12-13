@@ -132,7 +132,7 @@ impl eframe::App for App {
         // ── Close interception ──
         let close_requested = ui.ctx().input(|i| i.viewport().close_requested());
         if close_requested && !self.jobs.should_exit {
-            let any_dirty = self.workspace.documents.iter().any(|d| d.is_dirty());
+            let any_dirty = self.docs.workspace.documents.iter().any(|d| d.is_dirty());
             if any_dirty {
                 // Cancel the close and show the unsaved dialog instead
                 ui.ctx()
@@ -151,7 +151,7 @@ impl eframe::App for App {
         }
 
         // ── macOS: update document-edited dot in traffic light ──
-        let any_dirty = self.workspace.documents.iter().any(|d| d.is_dirty());
+        let any_dirty = self.docs.workspace.documents.iter().any(|d| d.is_dirty());
         if any_dirty != self.platform.last_dirty_state {
             self.platform.last_dirty_state = any_dirty;
             crate::platform::set_document_edited(frame, any_dirty);
@@ -168,8 +168,8 @@ impl eframe::App for App {
         // 只有文本输入框聚焦时才暂停菜单加速键；任意控件焦点都暂停会让
         // Tab/读屏用户一旦聚焦按钮就失去 Cmd+S/Cmd+Z 等系统快捷键。
         let text_edit_focused = ui.ctx().text_edit_focused();
-        let suspend_menu_accels = self.audio_settings.ui_session.show_settings
-            || self.audio_settings.ui_session.shortcut_recording
+        let suspend_menu_accels = self.settings.audio.ui_session.show_settings
+            || self.settings.audio.ui_session.shortcut_recording
             || text_edit_focused;
         // 播放菜单触发的播放/暂停/停止（与键盘、transport bar 合并处理）
         let mut menu_toggle_play = false;
@@ -181,9 +181,10 @@ impl eframe::App for App {
         let mut menu_loop_selection = false;
         // 视图菜单（macOS 原生）同步：卷帘方向、自动化面板显隐、有无活动文档。
         let (pr_vertical, show_automation_panels, loop_enabled) = self
+            .docs
             .workspace
             .active_doc
-            .and_then(|idx| self.workspace.documents.get(idx))
+            .and_then(|idx| self.docs.workspace.documents.get(idx))
             .map(|d| {
                 (
                     d.edit.pianoroll_view.is_vertical(),
@@ -192,18 +193,18 @@ impl eframe::App for App {
                 )
             })
             .unwrap_or((false, false, false));
-        let has_active_doc = self.workspace.active_doc.is_some();
+        let has_active_doc = self.docs.workspace.active_doc.is_some();
         let view_menu_state = crate::platform::ViewMenuState {
-            profile: self.audio_settings.profile,
+            profile: self.settings.audio.profile,
             pr_vertical,
             show_automation_panels,
             has_active_doc,
             loop_enabled,
         };
         for action in self.platform.menu_bar.poll(
-            &self.audio_settings.keybindings,
+            &self.settings.audio.keybindings,
             suspend_menu_accels,
-            &self.audio_settings.recent_files,
+            &self.settings.audio.recent_files,
             self.follow_mode,
             self.active_tool,
             view_menu_state,
@@ -425,7 +426,7 @@ impl eframe::App for App {
                     continue;
                 }
                 MenuAction::Settings => {
-                    self.audio_settings.ui_session.show_settings = true;
+                    self.settings.audio.ui_session.show_settings = true;
                     crate::chrome::dialog::raise_viewport(
                         ui.ctx(),
                         egui::ViewportId::from_hash_of("settings_dialog"),
@@ -449,12 +450,12 @@ impl eframe::App for App {
             tracing::info!("Opening file from Finder: {}", path);
             self.jobs
                 .file_loader
-                .load_path(path, self.audio_settings.file_tasks.midi_import_encoding);
+                .load_path(path, self.settings.audio.file_tasks.midi_import_encoding);
         }
 
         // ── Detect document switch → invalidate GPU caches ──
-        if self.workspace.active_doc != self.workspace.prev_active_doc {
-            if let Some(doc) = self.workspace.active_doc_mut() {
+        if self.docs.workspace.active_doc != self.docs.workspace.prev_active_doc {
+            if let Some(doc) = self.docs.workspace.active_doc_mut() {
                 doc.edit.arrange_view.base.dirty = true;
                 doc.edit.pianoroll_view.base.dirty = true;
             }
@@ -464,19 +465,19 @@ impl eframe::App for App {
             // 否则下一个文档首帧可能因 revision/track_visible 巧合相等而跳过
             // upload，渲染出上一个文档的音符（见 close_document 同根修复）。
             self.invalidate_cull_state();
-            self.workspace.prev_active_doc = self.workspace.active_doc;
+            self.docs.workspace.prev_active_doc = self.docs.workspace.active_doc;
             // 三视图选框互斥：切换文档后把 prev 计数对齐到新文档当前状态，
             // 避免把"已有选框"误判为"新创建的选框"而清除其他视图。
             // 选框本身都存于 doc.edit，切文档后状态自然随文档走。
-            self.prev_sel = match self.workspace.active_doc {
-                Some(i) => {
-                    crate::app::view_state::PrevSelection::capture(&self.workspace.documents[i])
-                }
+            self.prev_sel = match self.docs.workspace.active_doc {
+                Some(i) => crate::app::view_state::PrevSelection::capture(
+                    &self.docs.workspace.documents[i],
+                ),
                 None => Default::default(),
             };
             // 切到某文档时，若该文档在其它工作区被加载过而机架为空，
             // 从工程配置补齐（只补当前文档，避免切换时批量实例化插件）。
-            if let Some(i) = self.workspace.active_doc {
+            if let Some(i) = self.docs.workspace.active_doc {
                 self.ensure_active_profile_racks(i);
             }
         }
@@ -485,7 +486,7 @@ impl eframe::App for App {
         let cur_conductor = crate::theme::conductor_color_f32();
         if cur_conductor != self.last_conductor_color {
             self.last_conductor_color = cur_conductor;
-            for doc in &mut self.workspace.documents {
+            for doc in &mut self.docs.workspace.documents {
                 doc.sync_track_caches_with_conductor_color(cur_conductor);
                 for p in &mut doc.edit.controller_panels {
                     p.dirty = true;
@@ -502,23 +503,24 @@ impl eframe::App for App {
         // ── Custom title bar ──
         let title_bar_action = title_bar::show(
             ui,
-            &self.workspace.documents,
-            &mut self.workspace.active_doc,
+            &self.docs.workspace.documents,
+            &mut self.docs.workspace.active_doc,
             &mut self.layout.tab_scroll_offset,
-            &self.audio_settings.recent_files,
-            &self.audio_settings.recent_file_times,
+            &self.settings.audio.recent_files,
+            &self.settings.audio.recent_file_times,
             &mut self.platform.notifications,
         );
         match title_bar_action {
             Some(title_bar::TitleBarAction::CloseDocument(idx)) => {
                 if self
+                    .docs
                     .workspace
                     .documents
                     .get(idx)
                     .is_some_and(|d| d.is_dirty())
                 {
                     self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(
-                        self.workspace.documents[idx].doc_id,
+                        self.docs.workspace.documents[idx].doc_id,
                     ));
                     // 把 unsaved 弹窗拉到主窗口前台（用户点击 tab 关闭按钮是主动
                     // 操作，应该立刻看到弹窗）
@@ -538,8 +540,8 @@ impl eframe::App for App {
                 self.open_recent_file(&path);
             }
             Some(title_bar::TitleBarAction::RemoveRecent(path)) => {
-                self.audio_settings.remove_recent_file(&path);
-                self.audio_settings.save();
+                self.settings.audio.remove_recent_file(&path);
+                self.settings.audio.save();
             }
             Some(title_bar::TitleBarAction::OpenRecentInNewWindow(path)) => {
                 self.open_recent_in_new_window(&path);
@@ -555,20 +557,20 @@ impl eframe::App for App {
         }
 
         // ── Defensive: ensure active_doc is always in bounds ──
-        if let Some(idx) = self.workspace.active_doc
-            && idx >= self.workspace.documents.len()
+        if let Some(idx) = self.docs.workspace.active_doc
+            && idx >= self.docs.workspace.documents.len()
         {
-            self.workspace.active_doc = if self.workspace.documents.is_empty() {
+            self.docs.workspace.active_doc = if self.docs.workspace.documents.is_empty() {
                 None
             } else {
-                Some(self.workspace.documents.len() - 1)
+                Some(self.docs.workspace.documents.len() - 1)
             };
         }
 
         // ── Keyboard shortcuts ──
         // 先把快捷键显示文本发布到 egui 临时数据：右键菜单/Popup 按需查，
         // 避免把 App 一路透传到深层菜单调用点。设置页改键位后自动跟上。
-        crate::shortcuts::publish_shortcut_text(ui.ctx(), &self.audio_settings.keybindings);
+        crate::shortcuts::publish_shortcut_text(ui.ctx(), &self.settings.audio.keybindings);
         let kb = self.handle_keyboard_shortcuts(ui);
         // 编辑动作用与顶栏菜单 / macOS 原生菜单同一条分发路径。
         // 自动化锚点 / AR 选择的路由在 `handle_edit_action` 内部处理。
@@ -642,9 +644,10 @@ impl eframe::App for App {
         let master_meter = crate::mix::update_master_meter(self, meter_dt);
         crate::mix::update_track_meters(self, meter_dt);
         let active_doc = self
+            .docs
             .workspace
             .active_doc
-            .and_then(|idx| self.workspace.documents.get(idx));
+            .and_then(|idx| self.docs.workspace.documents.get(idx));
         // 选择动作按钮可用性：PR 框选 / AR 框选 / 通道 AR 框选 / 自动化锚点选中。
         let selection_available = active_doc.is_some_and(|d| {
             !d.edit.sel_rect.effective_rects().is_empty()
@@ -658,7 +661,7 @@ impl eframe::App for App {
                 file_loader: &mut self.jobs.file_loader,
                 doc: active_doc,
                 follow_mode: &mut self.follow_mode,
-                settings: &mut self.audio_settings,
+                settings: &mut self.settings.audio,
                 is_recording: self.audio.midi_recording.is_some() || self.audio.recorder.is_some(),
                 step_input: self.audio.step_input,
                 orientation_vertical: active_doc
@@ -793,10 +796,10 @@ impl eframe::App for App {
         }
 
         // ── MIDI encoding change ──
-        let new_enc = self.audio_settings.file_tasks.midi_import_encoding;
+        let new_enc = self.settings.audio.file_tasks.midi_import_encoding;
         if new_enc != self.last_midi_encoding {
             self.last_midi_encoding = new_enc;
-            if self.workspace.active_doc.is_some() {
+            if self.docs.workspace.active_doc.is_some() {
                 self.with_undo(t!("undo.recode_track_names").as_ref(), |doc| {
                     doc.recode_track_names(new_enc);
                     None::<yinhe_editor_core::history::UndoAction>
@@ -838,33 +841,33 @@ impl eframe::App for App {
         );
         // PR/dock/mixer 显示切换 → 布局设置写盘（帧末 sync_layout_settings 统一落盘）
         if self.layout.show_pianoroll_in_arrange
-            != self.audio_settings.layout.show_pianoroll_in_arrange
+            != self.settings.audio.layout.show_pianoroll_in_arrange
         {
             self.layout_needs_save = true;
         }
-        if self.layout.show_bottom_dock != self.audio_settings.layout.show_bottom_dock {
+        if self.layout.show_bottom_dock != self.settings.audio.layout.show_bottom_dock {
             self.layout_needs_save = true;
         }
-        if self.layout.show_mixer_panel != self.audio_settings.layout.show_mixer_panel {
+        if self.layout.show_mixer_panel != self.settings.audio.layout.show_mixer_panel {
             self.layout_needs_save = true;
         }
-        if self.layout.show_meter_panel != self.audio_settings.layout.show_meter_panel {
+        if self.layout.show_meter_panel != self.settings.audio.layout.show_meter_panel {
             self.layout_needs_save = true;
         }
         // 浮动形态切换（气泡泊出/收回、窗口关闭）→ 同样需要写盘。
-        if self.layout.float_pianoroll != self.audio_settings.layout.float_pianoroll.floating {
+        if self.layout.float_pianoroll != self.settings.audio.layout.float_pianoroll.floating {
             self.layout_needs_save = true;
         }
-        if self.layout.float_bottom_dock != self.audio_settings.layout.float_bottom_dock.floating {
+        if self.layout.float_bottom_dock != self.settings.audio.layout.float_bottom_dock.floating {
             self.layout_needs_save = true;
         }
-        if self.layout.float_mixer != self.audio_settings.layout.float_mixer.floating {
+        if self.layout.float_mixer != self.settings.audio.layout.float_mixer.floating {
             self.layout_needs_save = true;
         }
-        if self.layout.float_meter != self.audio_settings.layout.float_meter.floating {
+        if self.layout.float_meter != self.settings.audio.layout.float_meter.floating {
             self.layout_needs_save = true;
         }
-        if self.layout.float_arrange != self.audio_settings.layout.float_arrange.floating {
+        if self.layout.float_arrange != self.settings.audio.layout.float_arrange.floating {
             self.layout_needs_save = true;
         }
 
@@ -932,7 +935,7 @@ impl App {
     /// 累计当前工程的前台工作时间；不触发模型 revision/渲染。
     fn tick_work_time(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.raw.focused);
-        if !focused || self.workspace.active_doc.is_none() {
+        if !focused || self.docs.workspace.active_doc.is_none() {
             self.work_time_accum = 0.0;
             return;
         }
@@ -944,8 +947,8 @@ impl App {
         if self.work_time_accum >= 1.0 {
             let secs = self.work_time_accum.floor() as u64;
             self.work_time_accum -= secs as f32;
-            if let Some(idx) = self.workspace.active_doc {
-                let doc = &mut self.workspace.documents[idx];
+            if let Some(idx) = self.docs.workspace.active_doc {
+                let doc = &mut self.docs.workspace.documents[idx];
                 doc.data.work_time_secs = doc.data.work_time_secs.saturating_add(secs);
             }
         }

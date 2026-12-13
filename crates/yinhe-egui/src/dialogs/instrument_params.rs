@@ -50,7 +50,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut panel) = app.mix_host.ui.synth_params_panel.take() else {
         return;
     };
-    let Some(idx) = app.workspace.active_doc else {
+    let Some(idx) = app.docs.workspace.active_doc else {
         return;
     };
 
@@ -85,7 +85,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                             bottom: 12,
                         })
                         .show(ui, |ui| {
-                            let Some(doc) = app.workspace.documents.get_mut(idx) else {
+                            let Some(doc) = app.docs.workspace.documents.get_mut(idx) else {
                                 return;
                             };
                             if panel.channel as usize >= 256 {

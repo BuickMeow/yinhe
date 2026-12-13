@@ -82,7 +82,7 @@ impl App {
         if !self.layout.float_arrange {
             return;
         }
-        if self.workspace.active_doc.is_none() {
+        if self.docs.workspace.active_doc.is_none() {
             self.layout.float_arrange = false;
             crate::chrome::dialog::close_viewport(ctx, arrange_id());
             return;
@@ -139,7 +139,7 @@ impl App {
         if !self.layout.float_pianoroll {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             self.layout.float_pianoroll = false;
             crate::chrome::dialog::close_viewport(ctx, pianoroll_id());
             return;
@@ -160,7 +160,7 @@ impl App {
             .as_ref()
             .map(|a| a.handle.is_playing())
             .unwrap_or(false);
-        let sel_hint = Self::compute_sel_hint(&self.workspace.documents[idx]);
+        let sel_hint = Self::compute_sel_hint(&self.docs.workspace.documents[idx]);
 
         let mut close = false;
         let mut cur_rect: Option<egui::Rect> = None;
@@ -214,7 +214,7 @@ impl App {
         if !self.layout.float_bottom_dock {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             self.layout.float_bottom_dock = false;
             crate::chrome::dialog::close_viewport(ctx, dock_id());
             return;
@@ -269,7 +269,7 @@ impl App {
         if !self.layout.float_mixer {
             return;
         }
-        if self.workspace.active_doc.is_none() {
+        if self.docs.workspace.active_doc.is_none() {
             self.layout.float_mixer = false;
             crate::chrome::dialog::close_viewport(ctx, mixer_id());
             return;

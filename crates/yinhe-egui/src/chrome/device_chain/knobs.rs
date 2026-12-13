@@ -98,7 +98,7 @@ pub(super) fn apply_knob_action(
     match action {
         KnobAction::DragStart(target) => {
             // 这里只记录会话（松手才可能落 lane）。
-            let doc = &mut app.workspace.documents[idx];
+            let doc = &mut app.docs.workspace.documents[idx];
             if let Some(drag) = begin_knob_drag(doc, track_tis, target, tick) {
                 app.knob_drag = Some(drag);
             }
@@ -121,7 +121,7 @@ pub(super) fn apply_knob_action(
                 return;
             };
             // 用松手时的最终值写一条事件（拖动过程不写模型，避免每帧重 flatten）。
-            let doc = &mut app.workspace.documents[idx];
+            let doc = &mut app.docs.workspace.documents[idx];
             finish_knob_drag(doc, drag);
             app.notify_audio_model_changed();
         }

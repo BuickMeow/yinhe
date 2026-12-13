@@ -155,13 +155,13 @@ impl App {
     /// 此时 copy/cut/duplicate/delete/变速/水平翻转作用于锚点而非音符。
     /// 覆盖 PR 底部面板与 AR 自动化 lane。
     pub(crate) fn has_selected_automation_anchors(&self) -> bool {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return false;
         };
         if !matches!(self.active_tool, Tool::Select | Tool::SelectVertical) {
             return false;
         }
-        let edit = &self.workspace.documents[idx].edit;
+        let edit = &self.docs.workspace.documents[idx].edit;
         edit.controller_panels
             .iter()
             .any(|p| !p.show_velocity && !p.anchor_sel_rects.is_empty())
@@ -176,10 +176,10 @@ impl App {
     /// 与音符剪贴板同构：只存「选择范围 + 轨道/Conductor 结构共享快照」，
     /// 复制 O(1)，源之后被改/删不影响粘贴内容。
     pub(crate) fn copy_automation_anchors(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
 
         let mut selections: Vec<AutomationSelection> = doc
             .edit
@@ -233,13 +233,13 @@ impl App {
         mode: PasteMode,
         cursor_tick: f64,
     ) -> Option<u32> {
-        let idx = self.workspace.active_doc?;
+        let idx = self.docs.workspace.active_doc?;
         // 物化复制内容（快照按选择范围查询 / 跨实例数据直接使用）。
         let clips = clipboard.collect();
         if clips.is_empty() {
             return None;
         }
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         let vertical = self.active_tool == Tool::SelectVertical;
 
@@ -328,10 +328,10 @@ impl App {
     /// 重复选中锚点（Cmd+D）。
     /// 副本偏移 = 选区跨度；单锚点时用量化间隔作为最小偏移。
     pub(crate) fn duplicate_automation_anchors(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         let ctxs = Self::collect_anchor_ctxs(doc);
         if ctxs.is_empty() {
@@ -416,10 +416,10 @@ impl App {
 
     /// 删除选中锚点（PR 底部面板 + AR lane）。
     pub(crate) fn delete_automation_anchors(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         let ctxs = Self::collect_anchor_ctxs(doc);
         if ctxs.is_empty() {
@@ -465,10 +465,10 @@ impl App {
         if num == 0 || den == 0 {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         let ctxs = Self::collect_anchor_ctxs(doc);
         if ctxs.is_empty() {
@@ -546,10 +546,10 @@ impl App {
 
     /// 水平翻转：选中锚点在选区跨度 `[t0, t1]` 内做时间镜像（tick 镜像、value 不变）。
     pub(crate) fn flip_automation_anchors_horizontal(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         let ctxs = Self::collect_anchor_ctxs(doc);
         if ctxs.is_empty() {
@@ -623,13 +623,13 @@ impl App {
     /// AR 主框选把区域内音符与自动化事件一起物化进共享 `selected`，
     /// 与 PR 底部面板 / AM lane 的 `anchor_sel_rects` 是两套不同的选区表示。
     pub(crate) fn has_selected_ar_automation(&self) -> bool {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return false;
         };
         if !matches!(self.active_tool, Tool::Select | Tool::SelectVertical) {
             return false;
         }
-        self.workspace.documents[idx]
+        self.docs.workspace.documents[idx]
             .edit
             .selected
             .automation_member_count()
@@ -638,10 +638,10 @@ impl App {
 
     /// AR 框选删除：删除选中自动化事件（并删除选中的音符）。
     pub(crate) fn delete_ar_selection(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         let action = doc.delete_selected_with_automation();
         doc.edit.arr_sel_rect.clear();
@@ -662,10 +662,10 @@ impl App {
 
     /// AR 框选重复：副本偏移 = 选区跨度（单 tick 跨度时用量化间隔）。
     pub(crate) fn duplicate_ar_selection(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.duplicate_selected_with_automation() {
             doc.edit.pianoroll_view.base.dirty = true;
@@ -685,10 +685,10 @@ impl App {
         if num == 0 || den == 0 {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.scale_selected_span_with_automation(num, den) {
             doc.edit.pianoroll_view.base.dirty = true;
@@ -704,10 +704,10 @@ impl App {
 
     /// AR 框选水平翻转：选中自动化事件在选区跨度内做时间镜像（并翻转选中音符）。
     pub(crate) fn flip_ar_selection_horizontal(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) =
             doc.flip_selected_with_automation(yinhe_editor_core::FlipAxis::Horizontal)

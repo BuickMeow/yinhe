@@ -15,12 +15,12 @@ impl App {
     /// 返回是否真的执行了（`false` = 当前上下文不适用，例如没选中轨道）。
     pub(crate) fn handle_context_action(&mut self, action_id: &str) -> bool {
         use yinhe_editor_core::shortcuts as sc;
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return false;
         };
         match action_id {
             sc::ACTION_TRACK_ADD_BELOW | sc::ACTION_TRACK_ADD_ABOVE => {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 // 「下方」= 当前选中轨之后；「上方」= 之前。
                 let after = doc.edit.track_selected.iter().min().copied();
                 let last = doc.data.model.tracks.len().saturating_sub(1);
@@ -37,7 +37,7 @@ impl App {
                 true
             }
             sc::ACTION_TRACK_MOVE_UP | sc::ACTION_TRACK_MOVE_DOWN => {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 let Some(&sel) = doc.edit.track_selected.iter().min() else {
                     return false;
                 };
@@ -63,7 +63,7 @@ impl App {
                 true
             }
             sc::ACTION_TRACK_GROUP => {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 if doc.edit.track_selected.is_empty() {
                     return false;
                 }
@@ -82,7 +82,7 @@ impl App {
                 true
             }
             sc::ACTION_TRACK_DELETE => {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 let Some(&sel) = doc.edit.track_selected.iter().min() else {
                     return false;
                 };
@@ -94,7 +94,7 @@ impl App {
                 true
             }
             sc::ACTION_TRACK_PROPERTIES => {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 if doc.edit.track_selected.is_empty() {
                     return false;
                 }
@@ -104,7 +104,7 @@ impl App {
             }
             sc::ACTION_ADD_AUTOMATION => {
                 // 需要用户挑参数：记下请求，由主循环（有 `ui.ctx()`）打开选择器。
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 let Some(&sel) = doc.edit.track_selected.iter().min() else {
                     return false;
                 };
@@ -112,7 +112,7 @@ impl App {
                 true
             }
             sc::ACTION_DELETE_AUTOMATION => {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 let Some(&sel) = doc.edit.track_selected.iter().min() else {
                     return false;
                 };
@@ -138,7 +138,7 @@ impl App {
                 true
             }
             sc::ACTION_DELETE_MARKER => {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 let Some(tick) = doc.edit.cursor_tick.map(|t| t.max(0.0) as u32) else {
                     return false;
                 };
@@ -278,10 +278,10 @@ impl App {
 
     /// 在光标 tick 处插入一个标签（MIDI marker），默认名 = `小节.拍.tick`。
     pub(crate) fn insert_marker_at_cursor(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let tick = doc.edit.cursor_tick.unwrap_or(0.0).max(0.0) as u32;
         let text = {
             let model = &doc.data.model;
@@ -303,10 +303,10 @@ impl App {
     /// 开启且无面板时补一个默认面板（与工具栏底部按钮的显隐逻辑一致）。
     /// 纵向瀑布流不提供 AM 视图，忽略请求。
     pub(crate) fn set_automation_panels(&mut self, show: bool) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         if doc.edit.pianoroll_view.is_vertical() {
             return;
         }
@@ -321,7 +321,7 @@ impl App {
     /// 钢琴卷帘方向落地（PR 工具栏 / 视图菜单共用）：只切换当前文档视口。
     /// 新文档始终以横向为默认，不再跨会话沿用上次方向。
     pub(crate) fn set_pr_orientation(&mut self, orientation: yinhe_types::Orientation) {
-        if let Some(doc) = self.workspace.active_doc_mut() {
+        if let Some(doc) = self.docs.workspace.active_doc_mut() {
             doc.edit.pianoroll_view.set_orientation(orientation);
         }
     }

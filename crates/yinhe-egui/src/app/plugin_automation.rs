@@ -33,7 +33,7 @@ pub(crate) struct PluginParamDrag {
 impl App {
     /// 每帧处理插件 GUI 的改参队列（归一化值）与编辑状态。
     pub(crate) fn poll_plugin_param_automation(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         let (changes, editing) = {
@@ -46,7 +46,7 @@ impl App {
             )
         };
         let tick = {
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             doc.edit.cursor_tick.unwrap_or(0.0).max(0.0) as u32
         };
         let mut any_change = false;
@@ -57,7 +57,7 @@ impl App {
             };
             // 首个变化：捕获快照（一次拖动 = 一条 undo）。
             if self.audio.plugin_param_drag.is_none() {
-                let doc = &self.workspace.documents[idx];
+                let doc = &self.docs.workspace.documents[idx];
                 self.audio.plugin_param_drag = Some(PluginParamDrag {
                     doc_id: doc.doc_id,
                     writes: Vec::new(),
@@ -71,7 +71,7 @@ impl App {
                     .any(|w| w.track_idx == track_idx && w.target == target)
             });
             if !already {
-                let doc = &self.workspace.documents[idx];
+                let doc = &self.docs.workspace.documents[idx];
                 let before = crate::right_panel::automation_undo::snapshot_lane_events(
                     doc, track_idx, lane_idx, &target,
                 );
@@ -87,7 +87,7 @@ impl App {
             // 写入光标位置（同 tick 覆盖）。
             let value = value.clamp(0.0, 1.0) as f32;
             {
-                let doc = &mut self.workspace.documents[idx];
+                let doc = &mut self.docs.workspace.documents[idx];
                 let has_event = doc.data.model.tracks[track_idx as usize].automation_lanes
                     [lane_idx]
                     .events
@@ -125,9 +125,9 @@ impl App {
         if !any_change
             && editing.is_empty()
             && let Some(drag) = self.audio.plugin_param_drag.take()
-            && let Some(doc_idx) = self.workspace.index_of_doc(drag.doc_id)
+            && let Some(doc_idx) = self.docs.workspace.index_of_doc(drag.doc_id)
         {
-            let doc = &mut self.workspace.documents[doc_idx];
+            let doc = &mut self.docs.workspace.documents[doc_idx];
             for w in drag.writes {
                 let after = crate::right_panel::automation_undo::snapshot_lane_events(
                     doc,
@@ -159,7 +159,7 @@ impl App {
         add: bool,
     ) -> bool {
         let (snapshot, action, exists_after) = {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             if track_idx >= doc.data.model.tracks.len() {
                 return false;
             }
@@ -185,7 +185,7 @@ impl App {
         };
         // 添加后自动展开该轨的自动化面板（移除时保持现状）。
         {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             if let Some(e) = doc.edit.arr_am_expanded.get_mut(track_idx) {
                 *e = true;
             }
@@ -196,7 +196,7 @@ impl App {
             } else {
                 t!("undo.delete_automation_lane")
             };
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             doc.push_undo(action, label.as_ref(), snapshot);
             self.notify_audio_model_changed();
         }
@@ -219,7 +219,7 @@ impl App {
             name: name.to_string(),
         };
         let Some(track_idx) = ({
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             doc.data
                 .model
                 .tracks
@@ -229,7 +229,7 @@ impl App {
             return;
         };
         let (snapshot, action) = {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             let exists = doc.data.model.tracks[track_idx]
                 .automation_lanes
                 .iter()
@@ -244,13 +244,13 @@ impl App {
         };
         // 创建后自动展开该轨的自动化面板（已存在则只展开）。
         {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             if let Some(e) = doc.edit.arr_am_expanded.get_mut(track_idx) {
                 *e = true;
             }
         }
         if let (Some(snapshot), Some((_, action))) = (snapshot, action) {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             doc.push_undo(action, t!("undo.create_automation").as_ref(), snapshot);
             self.notify_audio_model_changed();
         }
@@ -275,22 +275,22 @@ impl App {
             id: param_id,
             name: name.to_string(),
         };
-        let exists = self.workspace.documents[idx]
+        let exists = self.docs.workspace.documents[idx]
             .mixer
             .node(node)
             .is_some_and(|node| node.automation.iter().any(|l| l.target == lane_target));
         if exists {
             return;
         }
-        let snapshot = self.workspace.documents[idx].capture_snapshot();
-        let Some(action) = self.workspace.documents[idx].add_mixer_automation_lane(
+        let snapshot = self.docs.workspace.documents[idx].capture_snapshot();
+        let Some(action) = self.docs.workspace.documents[idx].add_mixer_automation_lane(
             node,
             lane_target,
             value.clamp(0.0, 1.0),
         ) else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         doc.push_undo(action, t!("undo.create_automation").as_ref(), snapshot);
         doc.mark_mixer_dirty();
         // 展开对应轨道（Master 没有轨道）。
@@ -312,7 +312,7 @@ impl App {
         uid: u64,
         param_id: u32,
     ) -> Option<(u16, usize, AutomationTarget)> {
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         for (ti, track) in doc.data.model.tracks.iter().enumerate() {
             if let Some(li) = track.automation_lanes.iter().position(|l| {
                 matches!(

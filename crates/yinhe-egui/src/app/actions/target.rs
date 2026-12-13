@@ -15,10 +15,10 @@ pub(super) enum EditTarget {
 
 impl App {
     pub(super) fn selection_edit_target(&self) -> EditTarget {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return EditTarget::None;
         };
-        let edit = &self.workspace.documents[idx].edit;
+        let edit = &self.docs.workspace.documents[idx].edit;
         resolve_edit_target(edit, self.has_selected_automation_anchors())
     }
 }

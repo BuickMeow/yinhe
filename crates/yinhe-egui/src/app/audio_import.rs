@@ -24,10 +24,10 @@ const AUDIO_EXTENSIONS: &[&str] = &[
 impl App {
     /// 菜单/快捷键入口：弹出文件对话框，选择音频文件并导入。
     pub(crate) fn import_audio_dialog(&mut self) {
-        if self.workspace.active_doc.is_none() {
+        if self.docs.workspace.active_doc.is_none() {
             return;
         }
-        let files = crate::file_dialog::dialog(&self.audio_settings, FileDialogKind::ImportAudio)
+        let files = crate::file_dialog::dialog(&self.settings.audio, FileDialogKind::ImportAudio)
             .add_filter(t!("file_dialog.audio").as_ref(), AUDIO_EXTENSIONS)
             .pick_files();
         let Some(files) = files else {
@@ -40,7 +40,7 @@ impl App {
     /// 导入给定音频文件到目标音频轨（选中音频轨 → 首个音频轨 → 新建）。
     /// 多个文件在光标起点依次排开。
     pub(crate) fn import_audio_files(&mut self, paths: &[PathBuf]) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         if paths.is_empty() {
@@ -89,17 +89,17 @@ impl App {
         loaded: &[(String, Arc<Vec<u8>>, f64)],
         start_seconds_override: Option<f64>,
     ) {
-        let Some(idx) = idx.or(self.workspace.active_doc) else {
+        let Some(idx) = idx.or(self.docs.workspace.active_doc) else {
             return;
         };
         if loaded.is_empty() {
             return;
         }
-        let before = self.workspace.documents[idx].capture_snapshot();
+        let before = self.docs.workspace.documents[idx].capture_snapshot();
 
         // 目标轨道：选中集合里的音频轨优先（取最靠前的），否则首个音频轨。
         let target_track = {
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             let model = &doc.data.model;
             let selected_audio = doc
                 .edit
@@ -123,7 +123,7 @@ impl App {
             None => {
                 // 无音频轨：新建一条（自动音频通道）。
                 let Some(start) = channel_alloc::auto_audio_channel_start(
-                    &self.workspace.documents[idx].data.model.tracks,
+                    &self.docs.workspace.documents[idx].data.model.tracks,
                 ) else {
                     self.show_error(
                         t!("dialog.new_track.audio_full"),
@@ -137,16 +137,16 @@ impl App {
                     channel: 0,
                     audio_channel: Some(start),
                 }];
-                if let Some(action) = self.workspace.documents[idx].add_tracks_batch(&specs) {
+                if let Some(action) = self.docs.workspace.documents[idx].add_tracks_batch(&specs) {
                     actions.push(action);
                 }
-                self.workspace.documents[idx].data.model.tracks.len() - 1
+                self.docs.workspace.documents[idx].data.model.tracks.len() - 1
             }
         };
 
         // 起点：显式覆盖优先（录音），否则光标位置（tick → 秒；音频用绝对时间）。
         let mut start_seconds = start_seconds_override.unwrap_or_else(|| {
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             doc.edit
                 .cursor_tick
                 .map(|tick| {
@@ -166,8 +166,8 @@ impl App {
                 data: Arc::clone(data),
                 duration_seconds: *duration,
             };
-            self.workspace.documents[idx].add_audio_source(source);
-            if let Some(action) = self.workspace.documents[idx].add_audio_clip(
+            self.docs.workspace.documents[idx].add_audio_source(source);
+            if let Some(action) = self.docs.workspace.documents[idx].add_audio_clip(
                 track_idx,
                 &uuid,
                 start_seconds,
@@ -185,14 +185,21 @@ impl App {
         }
         // 统一合成一个 undo（新建轨 + 全部片段一次撤销）。
         let action = UndoAction::Composite(actions);
-        self.workspace.documents[idx].push_undo(action, t!("undo.import_audio").as_ref(), before);
+        self.docs.workspace.documents[idx].push_undo(
+            action,
+            t!("undo.import_audio").as_ref(),
+            before,
+        );
         // 目标轨选中（便于后续继续导入/编辑）。
-        self.workspace.documents[idx].edit.track_selected.clear();
-        self.workspace.documents[idx]
+        self.docs.workspace.documents[idx]
+            .edit
+            .track_selected
+            .clear();
+        self.docs.workspace.documents[idx]
             .edit
             .track_selected
             .insert(track_idx as u16);
-        self.workspace.documents[idx].data.bump_revision();
+        self.docs.workspace.documents[idx].data.bump_revision();
 
         // 引擎：新建音频轨会翻转 ChannelLayout → teardown 重建；
         // 已有轨导入则走 reload，更新 duration（音频末尾）与片段数据。

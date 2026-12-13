@@ -15,6 +15,7 @@ pub(crate) mod dialog_state;
 pub(crate) mod export_state;
 pub(crate) mod floating;
 mod freeze;
+pub(crate) mod hosts;
 pub(crate) mod insert;
 pub(crate) mod jobs;
 pub(crate) mod layout;
@@ -74,8 +75,8 @@ pub struct App {
     /// 面板显隐/尺寸/右栏/浮动窗口矩形（可持久化到 LayoutSettings）。
     pub(crate) layout: layout_state::LayoutHost,
 
-    // ── Multi-document state（已抽离至 yinhe-editor-core::workspace） ──
-    pub(crate) workspace: yinhe_editor_core::workspace::Workspace,
+    // ── 文档栈（多文档、选区、历史、保存版本）──
+    pub(crate) docs: hosts::DocsHost,
 
     // ── MIX 混音台 ──
     /// MIX 界面 UI + 每文档机架（与 workspace.documents 平行）。
@@ -132,8 +133,8 @@ pub struct App {
     // ── 音频引擎 / 素材 / 录音 / MIDI 输入 ──
     pub(crate) audio: audio_host::AudioHost,
 
-    // ── Settings ──
-    pub(crate) audio_settings: crate::audio_settings::AudioSettings,
+    // ── 全局设置 ──
+    pub(crate) settings: hosts::SettingsHost,
     /// 布局拖拽结束帧置位，帧末统一写盘（拖拽中不写，避免每帧刷盘）。
     pub(crate) layout_needs_save: bool,
     /// Tracks the last applied MIDI encoding to detect changes.
@@ -311,7 +312,7 @@ impl App {
             },
 
             // 启动不预置空白工程：无文档状态由欢迎页承接（用户显式新建才创建）。
-            workspace: yinhe_editor_core::workspace::Workspace::empty(),
+            docs: hosts::DocsHost::new(yinhe_editor_core::workspace::Workspace::empty()),
             mix_host: mix_host::MixHost::default(),
 
             work_time_accum: 0.0,
@@ -343,7 +344,7 @@ impl App {
 
             audio: audio_host::AudioHost::default(),
 
-            audio_settings,
+            settings: hosts::SettingsHost::new(audio_settings),
             layout_needs_save: false,
             last_midi_encoding: yinhe_midi::MidiImportEncoding::Utf8,
             last_automation_density,
@@ -385,7 +386,7 @@ impl App {
         {
             app.jobs.file_loader.load_path(
                 s.to_string(),
-                app.audio_settings.file_tasks.midi_import_encoding,
+                app.settings.audio.file_tasks.midi_import_encoding,
             );
         }
 
@@ -414,11 +415,11 @@ impl App {
     }
 
     pub(crate) fn close_document(&mut self, index: usize) {
-        if index >= self.workspace.documents.len() {
+        if index >= self.docs.workspace.documents.len() {
             return;
         }
         // 关闭的文档不再需要崩溃备份
-        let doc_id = self.workspace.documents[index].doc_id;
+        let doc_id = self.docs.workspace.documents[index].doc_id;
         self.discard_autosave_for(doc_id);
         // 移除 + 索引修正 + teardown/purge/invalidate 全在 take_document 内
         // （与拖出新窗口共用，见 take_document 文档）。
@@ -435,7 +436,7 @@ impl App {
     /// 判断打开 MIDI/.yin 时是否应替换当前标签页而非另开一个。
     /// 已下沉至 `yinhe-editor-core::workspace`，此处薄壳代理保持调用方不变。
     pub(crate) fn should_replace_initial_untitled(&self) -> bool {
-        self.workspace.should_replace_initial_untitled()
+        self.docs.workspace.should_replace_initial_untitled()
     }
 
     /// 新建空白工程（Conductor + 一条初始音轨）并切换为活跃标签页。
@@ -446,20 +447,22 @@ impl App {
         self.show_welcome_page = false;
         let mut doc = Document::empty_new_project();
         doc.sync_track_caches_with_conductor_color(crate::theme::conductor_color_f32());
-        self.workspace.documents.push(doc);
-        let idx = self.workspace.documents.len() - 1;
+        self.docs.workspace.documents.push(doc);
+        let idx = self.docs.workspace.documents.len() - 1;
         // 重叠开关是全局设置：新文档沿用当前持久化值。
-        self.workspace.documents[idx].edit.allow_overlapping_notes =
-            self.audio_settings.file_tasks.allow_overlapping_notes;
-        self.workspace.documents[idx].edit.overlap_blocked_behavior =
-            self.audio_settings.file_tasks.overlap_blocked_behavior;
+        self.docs.workspace.documents[idx]
+            .edit
+            .allow_overlapping_notes = self.settings.audio.file_tasks.allow_overlapping_notes;
+        self.docs.workspace.documents[idx]
+            .edit
+            .overlap_blocked_behavior = self.settings.audio.file_tasks.overlap_blocked_behavior;
         self.mix_host
             .mixer_racks
             .push(crate::mix::MixerRack::default());
         self.mix_host
             .instrument_racks
             .push(crate::mix::InstrumentRack::default());
-        self.workspace.active_doc = Some(idx);
+        self.docs.workspace.active_doc = Some(idx);
         self.teardown_audio();
     }
 
@@ -470,11 +473,11 @@ impl App {
         &mut self,
         index: usize,
     ) -> (Document, crate::mix::MixerRack, crate::mix::InstrumentRack) {
-        let was_active = self.workspace.active_doc == Some(index);
+        let was_active = self.docs.workspace.active_doc == Some(index);
         if self.audio.state.active_doc == Some(index) {
             self.teardown_audio();
         }
-        let doc = self.workspace.documents.remove(index);
+        let doc = self.docs.workspace.documents.remove(index);
         let mixer_rack = if index < self.mix_host.mixer_racks.len() {
             self.mix_host.mixer_racks.remove(index)
         } else {
@@ -488,14 +491,14 @@ impl App {
         if index < self.gpu.controller.len() {
             self.gpu.controller.remove(index);
         }
-        if let Some(active) = self.workspace.active_doc {
+        if let Some(active) = self.docs.workspace.active_doc {
             if index < active {
-                self.workspace.active_doc = Some(active - 1);
+                self.docs.workspace.active_doc = Some(active - 1);
             } else if index == active {
-                self.workspace.active_doc = if self.workspace.documents.is_empty() {
+                self.docs.workspace.active_doc = if self.docs.workspace.documents.is_empty() {
                     None
                 } else {
-                    Some(active.min(self.workspace.documents.len() - 1))
+                    Some(active.min(self.docs.workspace.documents.len() - 1))
                 };
             }
         }
@@ -509,7 +512,7 @@ impl App {
             self.layout.float_panel = None;
             self.invalidate_cull_state();
             // 强制下一帧走完整文档切换流程（prev 选框计数对齐、view dirty 标记）
-            self.workspace.prev_active_doc = None;
+            self.docs.workspace.prev_active_doc = None;
         }
         yinhe_memtrace::purge_free_pages();
         (doc, mixer_rack, instrument_rack)
@@ -519,25 +522,25 @@ impl App {
     /// 采用“临时 .yin + 新进程打开”方案，多窗口完全隔离，崩溃互不影响；
     /// 新进程把 temp 路径识别为未保存工程（见 poll.rs），Cmd+S 会弹另存为。
     pub(crate) fn detach_tab_to_new_window(&mut self, idx: usize) {
-        if idx >= self.workspace.documents.len() {
+        if idx >= self.docs.workspace.documents.len() {
             return;
         }
-        let orig_active = self.workspace.active_doc;
+        let orig_active = self.docs.workspace.active_doc;
         let orig_audio = self.audio.state.active_doc;
         let (mut doc, mut mixer_rack, mut instr_rack) = self.take_document(idx);
 
         // 失败回滚：插回原位并还原索引（take 只改了这几个字段）
         macro_rules! rollback {
             () => {{
-                let at = idx.min(self.workspace.documents.len());
-                self.workspace.documents.insert(at, doc);
+                let at = idx.min(self.docs.workspace.documents.len());
+                self.docs.workspace.documents.insert(at, doc);
                 self.mix_host
                     .mixer_racks
                     .insert(at.min(self.mix_host.mixer_racks.len()), mixer_rack);
                 self.mix_host
                     .instrument_racks
                     .insert(at.min(self.mix_host.instrument_racks.len()), instr_rack);
-                self.workspace.active_doc = orig_active;
+                self.docs.workspace.active_doc = orig_active;
                 self.audio.state.active_doc = orig_audio;
             }};
         }

@@ -24,32 +24,32 @@ impl App {
 
     /// 删除 AR 选中的音频片段；返回是否执行了删除。
     pub(crate) fn delete_selected_audio_clips(&mut self) -> bool {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return false;
         };
-        if self.workspace.documents[idx]
+        if self.docs.workspace.documents[idx]
             .edit
             .selected_audio_clips
             .is_empty()
         {
             return false;
         }
-        let ids: Vec<(u16, u32)> = self.workspace.documents[idx]
+        let ids: Vec<(u16, u32)> = self.docs.workspace.documents[idx]
             .edit
             .selected_audio_clips
             .iter()
             .copied()
             .collect();
-        let before = self.workspace.documents[idx].capture_snapshot();
+        let before = self.docs.workspace.documents[idx].capture_snapshot();
         let mut actions = Vec::new();
         for (track, id) in ids {
             if let Some(action) =
-                self.workspace.documents[idx].delete_audio_clips(track as usize, &[id])
+                self.docs.workspace.documents[idx].delete_audio_clips(track as usize, &[id])
             {
                 actions.push(action);
             }
         }
-        self.workspace.documents[idx]
+        self.docs.workspace.documents[idx]
             .edit
             .selected_audio_clips
             .clear();
@@ -57,7 +57,11 @@ impl App {
             return false;
         }
         let action = yinhe_editor_core::history::UndoAction::Composite(actions);
-        self.workspace.documents[idx].push_undo(action, t!("undo.edit_audio").as_ref(), before);
+        self.docs.workspace.documents[idx].push_undo(
+            action,
+            t!("undo.edit_audio").as_ref(),
+            before,
+        );
         self.notify_audio_model_changed();
         true
     }
@@ -148,10 +152,10 @@ impl App {
         if notes.is_empty() {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let velocity = self.workspace.documents[idx]
+        let velocity = self.docs.workspace.documents[idx]
             .edit
             .default_velocity(track_idx);
         for n in &mut notes {
@@ -165,8 +169,8 @@ impl App {
     /// 钢笔工具确认：沿曲线逐行生成音符，然后清空路径（一个 undo entry）。
     pub(crate) fn line_tool_confirm(&mut self) {
         self.with_undo(t!("undo.add_note").as_ref(), |doc| doc.generate_pen_notes());
-        if let Some(idx) = self.workspace.active_doc {
-            let doc = &mut self.workspace.documents[idx];
+        if let Some(idx) = self.docs.workspace.active_doc {
+            let doc = &mut self.docs.workspace.documents[idx];
             doc.edit.pen_path = None;
             doc.edit.pianoroll_view.base.dirty = true;
         }
@@ -177,8 +181,8 @@ impl App {
         self.with_undo(t!("undo.scissors_split").as_ref(), |doc| {
             doc.split_scissors_line()
         });
-        if let Some(idx) = self.workspace.active_doc {
-            let doc = &mut self.workspace.documents[idx];
+        if let Some(idx) = self.docs.workspace.active_doc {
+            let doc = &mut self.docs.workspace.documents[idx];
             doc.edit.scissors_line = None;
             doc.edit.pianoroll_view.base.dirty = true;
         }
@@ -200,8 +204,8 @@ impl App {
             })
             .is_some();
         // 只有真的切到音符才清空选框与选区。
-        if changed && let Some(idx) = self.workspace.active_doc {
-            let doc = &mut self.workspace.documents[idx];
+        if changed && let Some(idx) = self.docs.workspace.active_doc {
+            let doc = &mut self.docs.workspace.documents[idx];
             doc.edit.sel_rect.clear();
             doc.edit.arr_sel_rect.clear();
             doc.edit.selected.clear();

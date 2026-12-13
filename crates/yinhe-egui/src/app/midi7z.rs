@@ -63,7 +63,7 @@ impl App {
         if self.jobs.midi7z.job.is_some() || self.jobs.midi7z.choose {
             return;
         }
-        if self.workspace.active_doc.is_none() {
+        if self.docs.workspace.active_doc.is_none() {
             return;
         }
         self.jobs.midi7z.format = MidiArchiveFormat::SevenZ;
@@ -71,11 +71,11 @@ impl App {
     }
 
     fn start_midi_archive_export(&mut self, format: MidiArchiveFormat) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         let default_name = {
-            let name = &self.workspace.documents[idx].file_name;
+            let name = &self.docs.workspace.documents[idx].file_name;
             let stem = std::path::Path::new(name)
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -88,7 +88,7 @@ impl App {
             "7z"
         };
         let Some(path) =
-            crate::file_dialog::dialog(&self.audio_settings, FileDialogKind::ExportArchive)
+            crate::file_dialog::dialog(&self.settings.audio, FileDialogKind::ExportArchive)
                 .add_filter(filter_name, &[format.extension()])
                 .set_file_name(&default_name)
                 .save_file()
@@ -96,17 +96,18 @@ impl App {
             return;
         };
         let path = path.with_extension(format.extension());
-        let model = Arc::clone(&self.workspace.documents[idx].data.model);
+        let model = Arc::clone(&self.docs.workspace.documents[idx].data.model);
         let opts = MidiExportOptions {
-            encoding: self.audio_settings.file_tasks.midi_export_encoding,
-            rpn_full: self.audio_settings.file_tasks.midi_export_rpn_full,
-            curve_interpolate: self.audio_settings.file_tasks.midi_export_curve_interpolate,
-            curve_density: self.audio_settings.file_tasks.midi_export_curve_density,
+            encoding: self.settings.audio.file_tasks.midi_export_encoding,
+            rpn_full: self.settings.audio.file_tasks.midi_export_rpn_full,
+            curve_interpolate: self.settings.audio.file_tasks.midi_export_curve_interpolate,
+            curve_density: self.settings.audio.file_tasks.midi_export_curve_density,
             strip_empty_tracks: self
-                .audio_settings
+                .settings
+                .audio
                 .file_tasks
                 .midi_export_strip_empty_tracks,
-            dedup_overlaps: self.audio_settings.file_tasks.midi_export_dedup_overlaps,
+            dedup_overlaps: self.settings.audio.file_tasks.midi_export_dedup_overlaps,
             midi_only_automation: self.midi_only_automation(),
         };
         let progress = Arc::new(Mutex::new(0.0));

@@ -21,7 +21,7 @@ impl App {
         if self.audio.state.pending_doc_activate.is_some() {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         if self.audio.state.handle.is_none() {
@@ -30,12 +30,12 @@ impl App {
         if self.channel_layout_flipped_for_doc(idx) {
             self.teardown_audio();
         } else {
-            if self.workspace.documents[idx].has_stale_freezes() {
+            if self.docs.workspace.documents[idx].has_stale_freezes() {
                 self.push_mixer_state_to_engine(idx);
             }
             if let Some(audio) = &self.audio.state.handle {
                 // AM lane M/S 试听状态独立于模型，由 `set_am_ms` 动态掩码维护。
-                audio.reload_notes(self.workspace.documents[idx].data.model.clone());
+                audio.reload_notes(self.docs.workspace.documents[idx].data.model.clone());
             }
         }
     }
@@ -52,7 +52,7 @@ impl App {
         if self.audio.state.pending_doc_activate.is_some() {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         if self.audio.state.handle.is_none() {
@@ -61,11 +61,11 @@ impl App {
         if self.channel_layout_flipped_for_doc(idx) {
             self.teardown_audio();
         } else {
-            if self.workspace.documents[idx].has_stale_freezes() {
+            if self.docs.workspace.documents[idx].has_stale_freezes() {
                 self.push_mixer_state_to_engine(idx);
             }
             if let Some(audio) = &self.audio.state.handle {
-                audio.update_notes(self.workspace.documents[idx].data.model.clone());
+                audio.update_notes(self.docs.workspace.documents[idx].data.model.clone());
             }
         }
     }
@@ -86,7 +86,7 @@ impl App {
         if self.audio.state.active_doc != Some(idx) {
             return true; // 绑定的 doc 不一致，必须重建
         }
-        let model = &self.workspace.documents[idx].data.model;
+        let model = &self.docs.workspace.documents[idx].data.model;
         !layout.covers_model(model)
     }
 
@@ -99,7 +99,7 @@ impl App {
         doc: &yinhe_editor_core::document::Document,
     ) -> Vec<(u8, Vec<String>)> {
         let layout = yinhe_audio::channels_for_model(&doc.data.model);
-        let global = &self.audio_settings.global_sf_config;
+        let global = &self.settings.audio.global_sf_config;
         let project = &doc.edit.project_sf;
 
         let global_paths: Vec<String> = global
@@ -154,7 +154,7 @@ impl App {
             .pending_doc_activate
             .as_ref()
             .map(|p| p.idx)
-            .or(self.workspace.active_doc);
+            .or(self.docs.workspace.active_doc);
         let idx = match target {
             Some(idx) => idx,
             None => return,
@@ -222,24 +222,24 @@ impl App {
         // 旧引擎的模型引用/cc_events 已释放：归还空闲页，切文档后 RSS 不累积。
         yinhe_memtrace::purge_free_pages();
 
-        let doc = &self.workspace.documents[idx];
-        let sr = self.audio_settings.sample_rate;
+        let doc = &self.docs.workspace.documents[idx];
+        let sr = self.settings.audio.sample_rate;
         let layout = yinhe_audio::channels_for_model(&doc.data.model);
         // spawn_cpal_audio 消费 layout，提前克隆一份作为快照，
         // 供后续 notify_notes_changed / notify_audio_model_changed 做 flip 检测。
         let layout_snapshot = layout.clone();
-        let buffer_size = if self.audio_settings.buffer_size == 0 {
+        let buffer_size = if self.settings.audio.buffer_size == 0 {
             yinhe_audio::BufferSize::Default
         } else {
-            yinhe_audio::BufferSize::Fixed(self.audio_settings.buffer_size)
+            yinhe_audio::BufferSize::Fixed(self.settings.audio.buffer_size)
         };
-        let device_name = self.audio_settings.output_device_name.clone();
-        let interpolation = self.audio_settings.interpolation;
+        let device_name = self.settings.audio.output_device_name.clone();
+        let interpolation = self.settings.audio.interpolation;
 
         // 后台线程执行 spawn（设备枚举/线程池创建/建流全不在 UI 线程）。
         // 结果（+**发起时的设置快照**）经 mpsc 回传，UI 每帧 poll_audio_spawn
         // 收取；快照与当前设置不一致时丢弃（在飞期间用户改了设置）。
-        let spawn_key = crate::app::audio_state::EngineSpawnKey::of(&self.audio_settings);
+        let spawn_key = crate::app::audio_state::EngineSpawnKey::of(&self.settings.audio);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("audio-spawn".into())
@@ -297,7 +297,7 @@ impl App {
                 // 在飞期间设置已变（改插值/采样率/后端/设备等）：丢弃该结果，
                 // 下一帧 rebuild_audio_if_needed 会按新设置重新 spawn。否则旧
                 // 设置的引擎会被安装并被误记为最新（新设置永不生效）。
-                if spawn_key != crate::app::audio_state::EngineSpawnKey::of(&self.audio_settings) {
+                if spawn_key != crate::app::audio_state::EngineSpawnKey::of(&self.settings.audio) {
                     drop(audio);
                     yinhe_memtrace::purge_free_pages();
                     return;
@@ -310,7 +310,7 @@ impl App {
                     .pending_doc_activate
                     .as_ref()
                     .map(|p| p.idx)
-                    .or(self.workspace.active_doc);
+                    .or(self.docs.workspace.active_doc);
                 let Some(idx) = target else {
                     drop(audio);
                     return;
@@ -325,7 +325,7 @@ impl App {
 
                 progress::set_stage(&self.jobs.load_progress, 1, progress::StageStatus::Done);
 
-                let doc = &self.workspace.documents[idx];
+                let doc = &self.docs.workspace.documents[idx];
                 // 音色库完成计数基准（事件驱动进度：每完成一 port +1）
                 let port_configs = self.resolve_sf_config(doc);
                 self.audio.state.sf_total = port_configs.len();
@@ -334,16 +334,16 @@ impl App {
                 // `send_initial_audio_state` 发出。
                 self.audio.state.sf_loaded_base = 0;
                 self.audio.state.applied_ignore_velocity =
-                    Some(self.audio_settings.ignore_velocity);
+                    Some(self.settings.audio.ignore_velocity);
 
                 // 音频素材：按实际采样率重新解码（若未解码过），并把已有 PCM
                 // 重推给新引擎（引擎重建后 audio_sources 为空）。
                 {
-                    let model = self.workspace.documents[idx].data.model.clone();
+                    let model = self.docs.workspace.documents[idx].data.model.clone();
                     let sr = audio.sample_rate;
                     self.audio.library.ensure_decoded(&model, sr);
                 }
-                let doc = &self.workspace.documents[idx];
+                let doc = &self.docs.workspace.documents[idx];
                 self.send_initial_audio_state(&audio, doc, &port_configs);
 
                 // 设备切换：按新引擎采样率恢复播放位置（秒 → sample），关对话框
@@ -413,7 +413,7 @@ impl App {
         let Some(engine_key) = self.audio.state.engine_key.as_ref() else {
             return false;
         };
-        if *engine_key != crate::app::audio_state::EngineSpawnKey::of(&self.audio_settings) {
+        if *engine_key != crate::app::audio_state::EngineSpawnKey::of(&self.settings.audio) {
             return false;
         }
         let Some(layout) = self.audio.state.last_channel_layout.as_ref() else {
@@ -422,11 +422,11 @@ impl App {
         let Some(old_idx) = self.audio.state.active_doc else {
             return false;
         };
-        let model = self.workspace.documents[idx].data.model.clone();
+        let model = self.docs.workspace.documents[idx].data.model.clone();
         if !layout.covers_model(&model) {
             return false;
         }
-        let port_configs = self.resolve_sf_config(&self.workspace.documents[idx]);
+        let port_configs = self.resolve_sf_config(&self.docs.workspace.documents[idx]);
         // 音色库差异**不作为换流理由**：活引擎支持逐通道在线替换
         // （SetSoundFonts，worker 解析走缓存），保留 cpal 流/渲染线程/采样
         // 上传，不再为音色库差异 teardown + 重建整个引擎。
@@ -437,7 +437,7 @@ impl App {
 
         // 过户：把新文档状态推给现有引擎（`send_initial_audio_state` 的增量
         // 版本——音色库已覆盖，跳过 SetSoundFonts/SetLayerCount）。
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         let Some(audio) = self.audio.state.handle.as_ref() else {
             return false;
         };
@@ -455,7 +455,7 @@ impl App {
             .send(yinhe_audio::AudioCommand::SetMixerParams {
                 params: Box::new(yinhe_editor_core::engine_mixer_params(
                     &doc.mixer,
-                    self.audio_settings.profile,
+                    self.settings.audio.profile,
                 )),
             });
         audio.handle.set_skip_tracks(doc.compute_skip_mask());
@@ -515,14 +515,14 @@ impl App {
     pub(crate) fn apply_settings_on_close(&mut self) {
         // 力度阈值：只在真正变化时发送（重扫 1 亿音符的代价不能重复付）。
         if let Some(audio) = self.audio.state.handle.as_ref()
-            && self.audio.state.applied_ignore_velocity != Some(self.audio_settings.ignore_velocity)
+            && self.audio.state.applied_ignore_velocity != Some(self.settings.audio.ignore_velocity)
         {
             audio
                 .handle
                 .send(yinhe_audio::AudioCommand::SetIgnoreVelocity {
-                    threshold: self.audio_settings.ignore_velocity,
+                    threshold: self.settings.audio.ignore_velocity,
                 });
-            self.audio.state.applied_ignore_velocity = Some(self.audio_settings.ignore_velocity);
+            self.audio.state.applied_ignore_velocity = Some(self.settings.audio.ignore_velocity);
         }
 
         // spawn 输入变化：拆掉重建（下一帧 `rebuild_audio_if_needed` 按新设置
@@ -531,7 +531,7 @@ impl App {
             && self
                 .audio
                 .state
-                .engine_spawn_key_stale(&self.audio_settings)
+                .engine_spawn_key_stale(&self.settings.audio)
         {
             self.teardown_audio();
             return;
@@ -543,12 +543,13 @@ impl App {
     /// 全局音色库设置变化：在活引擎上在线替换（不 teardown、不中断播放）。
     /// 文档切换路径 `try_adopt_engine` 已用同一命令做在线替换。
     pub(crate) fn sync_soundfonts_online(&mut self) {
-        let (Some(audio), Some(idx)) =
-            (self.audio.state.handle.as_ref(), self.workspace.active_doc)
-        else {
+        let (Some(audio), Some(idx)) = (
+            self.audio.state.handle.as_ref(),
+            self.docs.workspace.active_doc,
+        ) else {
             return;
         };
-        let configs = self.resolve_sf_config(&self.workspace.documents[idx]);
+        let configs = self.resolve_sf_config(&self.docs.workspace.documents[idx]);
         // 现引擎音色库与目标完全一致 → 无需重载（任何差异都要重载，见 sf_configs_cover）。
         if sf_configs_cover(&self.audio.state.engine_sf_configs, &configs) {
             return;
@@ -586,14 +587,14 @@ impl App {
         audio
             .handle
             .send(yinhe_audio::AudioCommand::SetAutomationDensity {
-                density: self.audio_settings.automation_event_density,
+                density: self.settings.audio.automation_event_density,
             });
 
         // 力度忽略阈值同样要在 LoadModel 前应用（首次 prepare 即生效）
         audio
             .handle
             .send(yinhe_audio::AudioCommand::SetIgnoreVelocity {
-                threshold: self.audio_settings.ignore_velocity,
+                threshold: self.settings.audio.ignore_velocity,
             });
 
         // 自动化过滤必须先于 LoadModel 到达（worker 首次 prepare 即生效）。
@@ -608,20 +609,20 @@ impl App {
         });
 
         // Apply XSynth layer count
-        let layers = if self.audio_settings.xsynth_layers == 0 {
+        let layers = if self.settings.audio.xsynth_layers == 0 {
             None
         } else {
-            Some(self.audio_settings.xsynth_layers as usize)
+            Some(self.settings.audio.xsynth_layers as usize)
         };
         audio
             .handle
             .send(yinhe_audio::AudioCommand::SetLayerCount { count: layers });
 
         // 最大复音数（0 = 自动/系统推荐）
-        let max = if self.audio_settings.max_voices == 0 {
+        let max = if self.settings.audio.max_voices == 0 {
             None
         } else {
-            Some(self.audio_settings.max_voices as usize)
+            Some(self.settings.audio.max_voices as usize)
         };
         audio
             .handle
@@ -665,7 +666,7 @@ impl App {
         if self.audio.state.pending_doc_activate.is_some() {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         let sample_rate = self
@@ -674,8 +675,8 @@ impl App {
             .handle
             .as_ref()
             .map(|a| a.sample_rate)
-            .unwrap_or(self.audio_settings.sample_rate);
-        let model = self.workspace.documents[idx].data.model.clone();
+            .unwrap_or(self.settings.audio.sample_rate);
+        let model = self.docs.workspace.documents[idx].data.model.clone();
         self.audio.library.ensure_decoded(&model, sample_rate);
         let arrived = self.audio.library.poll();
         if arrived.is_empty() {
@@ -765,8 +766,8 @@ impl App {
     /// spawn 失败：保留 `device_switch_pending`，把错误塞进 `device_switch_error`，
     /// 对话框保持打开让用户重选。
     pub(crate) fn switch_audio_device(&mut self, device_name: String) {
-        self.audio_settings.output_device_name = Some(device_name);
-        self.audio_settings.save();
+        self.settings.audio.output_device_name = Some(device_name);
+        self.settings.audio.save();
         self.respawn_audio();
     }
 
@@ -805,12 +806,12 @@ impl App {
         pause_return: bool,
         stop_play: bool,
     ) {
-        let (idx, audio) = match (self.workspace.active_doc, &self.audio.state.handle) {
+        let (idx, audio) = match (self.docs.workspace.active_doc, &self.audio.state.handle) {
             (Some(idx), Some(audio)) => (idx, audio),
             _ => return,
         };
 
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let handle = &audio.handle;
 
         if toggle_play {
@@ -883,7 +884,7 @@ impl App {
     /// using the last known anchor + elapsed wall-clock time.
     /// Call this every frame during playback for smooth cursor motion.
     pub(crate) fn interpolate_playback_cursor(&mut self) {
-        let (idx, audio) = match (self.workspace.active_doc, &self.audio.state.handle) {
+        let (idx, audio) = match (self.docs.workspace.active_doc, &self.audio.state.handle) {
             (Some(idx), Some(audio)) => (idx, audio),
             _ => return,
         };
@@ -904,7 +905,7 @@ impl App {
                     // 且走带图标与实际音频状态永久不一致。
                     self.audio.state.pending_playback = false;
                     self.audio.state.pending_playback_since = None;
-                    if let Some(doc) = self.workspace.documents.get_mut(idx) {
+                    if let Some(doc) = self.docs.workspace.documents.get_mut(idx) {
                         doc.edit.playback.stop();
                     }
                 }
@@ -924,7 +925,7 @@ impl App {
         }
 
         let sr = audio.sample_rate as f64;
-        let doc = match self.workspace.documents.get_mut(idx) {
+        let doc = match self.docs.workspace.documents.get_mut(idx) {
             Some(doc) => doc,
             None => return,
         };
@@ -1040,12 +1041,13 @@ impl App {
         if reqs.is_empty() {
             return;
         }
-        let (Some(idx), Some(audio)) =
-            (self.workspace.active_doc, self.audio.state.handle.as_ref())
-        else {
+        let (Some(idx), Some(audio)) = (
+            self.docs.workspace.active_doc,
+            self.audio.state.handle.as_ref(),
+        ) else {
             return;
         };
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         let model = &doc.data.model;
         let mut notes: Vec<yinhe_audio::PreviewNoteParams> = Vec::new();
         // 该 MIDI 通道挂载了可用插件实例 → 插件预览（音色与播放一致）；
@@ -1064,7 +1066,7 @@ impl App {
                         .unwrap_or_else(|| doc.edit.default_velocity(p.track));
                     // 忽略力度 ≤ 设置阈值的音符（黑乐谱隐藏音符），与播放筛除一致。
                     // 统一在此过滤：所有预览产生点（PR 点击/拖动/铅笔/MIDI 直通）共用。
-                    if !self.audio_settings.is_velocity_audible(velocity) {
+                    if !self.settings.audio.is_velocity_audible(velocity) {
                         continue;
                     }
                     let plugin_channel = rack
@@ -1128,15 +1130,16 @@ impl App {
 
     /// MIDI 直通单键 NoteOff：只停该键的预览音（xsynth + 乐器插件通道），和弦保持。
     pub(crate) fn stop_preview_key(&self, key: u8) {
-        let (Some(idx), Some(audio)) =
-            (self.workspace.active_doc, self.audio.state.handle.as_ref())
-        else {
+        let (Some(idx), Some(audio)) = (
+            self.docs.workspace.active_doc,
+            self.audio.state.handle.as_ref(),
+        ) else {
             return;
         };
         audio
             .handle
             .send(yinhe_audio::AudioCommand::PreviewStopKey { key });
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         let Some(track) = doc
             .data
             .model
@@ -1213,7 +1216,7 @@ impl App {
                 tracing::info!("[audio] 后台 teardown（join + 回收）={:?}", t.elapsed());
             });
             let return_doc = bound_doc
-                .or(self.workspace.active_doc)
+                .or(self.docs.workspace.active_doc)
                 .unwrap_or(usize::MAX);
             self.audio.state.pending_teardown_returns = Some((rx, return_doc));
         }
@@ -1231,8 +1234,8 @@ impl App {
         self.audio.state.pending_playback_since = None;
         self.audio.state.playback_anchor = None;
         self.audio.state.last_playback_tick = None;
-        if let Some(idx) = bound_doc.or(self.workspace.active_doc)
-            && let Some(doc) = self.workspace.documents.get_mut(idx)
+        if let Some(idx) = bound_doc.or(self.docs.workspace.active_doc)
+            && let Some(doc) = self.docs.workspace.documents.get_mut(idx)
         {
             doc.edit.playback.stop();
         }

@@ -19,9 +19,9 @@ impl App {
     /// [`App::commit_pending_mixer_undo`] 合并提交。
     pub(crate) fn note_mixer_edit(&mut self, label: &str) {
         if self.mixer_undo_pending.is_none()
-            && let Some(idx) = self.workspace.active_doc
+            && let Some(idx) = self.docs.workspace.active_doc
         {
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             self.mixer_undo_pending =
                 Some((doc.doc_id, Box::new(doc.mixer.clone()), label.to_string()));
         }
@@ -37,10 +37,10 @@ impl App {
             self.mixer_undo_pending = Some((doc_id, before, label));
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         // 拖动期间用户切换过文档（极少数场景）：暂存与当前文档不符则丢弃。
         if doc.doc_id != doc_id {
             return;
@@ -68,7 +68,7 @@ impl App {
         let audibility = params.audibility();
         let mut skip = None;
         {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             if doc.mixer.node_strip(node).audibility() != audibility {
                 // 单按钮三态：Channel solo 会清空 Track solo，需要同步 skip mask。
                 doc.set_channel_audibility(node, audibility);
@@ -87,7 +87,7 @@ impl App {
     }
 
     pub(crate) fn apply_master(&mut self, idx: usize, params: MasterParams) {
-        let master = &mut self.workspace.documents[idx].mixer_mut().master.strip;
+        let master = &mut self.docs.workspace.documents[idx].mixer_mut().master.strip;
         master.gain = params.gain;
         master.pan = params.pan;
         if let Some(audio) = &self.audio.state.handle {
@@ -103,7 +103,7 @@ impl App {
     /// 返回加载失败的插件名（工程要保留原引用，不能静默丢掉）。
     pub(crate) fn restore_mixer_rack(&mut self, idx: usize) -> Vec<String> {
         self.migrate_builtin_inserts(idx);
-        let mixer = self.workspace.documents[idx].mixer.clone();
+        let mixer = self.docs.workspace.documents[idx].mixer.clone();
         let mut rack = MixerRack::default();
         let mut failed = Vec::new();
         for node in mixer.nodes() {
@@ -153,7 +153,7 @@ impl App {
     /// 通道处理已内置到音源的通道处理段（yinhe-audio `ChannelDspChain`），
     /// 保留会双重处理 CC7/10/11/71/74；确有移除时标脏以便保存清理结果。
     fn migrate_builtin_inserts(&mut self, idx: usize) {
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         if strip_builtin_inserts(&mut doc.mixer) {
             doc.mark_mixer_dirty();
         }
@@ -163,10 +163,10 @@ impl App {
     /// 与 restore_mixer_rack 同理——只加载不激活，引擎重建后由
     /// push_mixer_state_to_engine → ensure_all_sent 统一激活补发。
     pub(crate) fn restore_instrument_rack(&mut self, idx: usize) -> Vec<String> {
-        let mixer = self.workspace.documents[idx].mixer.clone();
+        let mixer = self.docs.workspace.documents[idx].mixer.clone();
         let mut rack = InstrumentRack::default();
         let mut failed = Vec::new();
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         for (ch, rack_params) in mixer.racks.iter().enumerate() {
             let hosts = doc.instrument_hosts(ch as u8);
             for r in &rack_params.instruments {
@@ -200,7 +200,7 @@ impl App {
 
     /// 同步每轨 LC 的机架链：删除已失效的，补齐新增的。
     pub(crate) fn sync_track_lc_racks(&mut self, idx: usize) {
-        let Some(doc) = self.workspace.documents.get(idx) else {
+        let Some(doc) = self.docs.workspace.documents.get(idx) else {
             return;
         };
         let mixer = doc.mixer.clone();
@@ -220,11 +220,13 @@ impl App {
     pub(crate) fn push_mixer_state_to_engine(&mut self, idx: usize) {
         let Self {
             audio,
-            workspace,
+            docs,
             mix_host,
-            audio_settings,
+            settings,
             ..
         } = self;
+        let workspace = &mut docs.workspace;
+        let audio_settings = &mut settings.audio;
         let mixer_racks = &mut mix_host.mixer_racks;
         let instrument_racks = &mut mix_host.instrument_racks;
         let Some(audio) = audio.state.handle.as_ref() else {
@@ -263,9 +265,10 @@ impl App {
         let Self {
             audio,
             mix_host,
-            audio_settings,
+            settings,
             ..
         } = self;
+        let audio_settings = &mut settings.audio;
         let mixer_racks = &mut mix_host.mixer_racks;
         let instrument_racks = &mut mix_host.instrument_racks;
         let active_doc = audio.state.active_doc;

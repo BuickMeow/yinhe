@@ -30,10 +30,10 @@ impl App {
     /// Copy selected notes to the clipboard as an O(1) model snapshot.
     /// Empty selection leaves the clipboard untouched (成熟软件惯例：空复制不覆盖).
     pub(crate) fn copy_selection(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        if let Some(snapshot) = note_snapshot(&self.workspace.documents[idx]) {
+        if let Some(snapshot) = note_snapshot(&self.docs.workspace.documents[idx]) {
             self.clipboard.publish(snapshot);
         }
     }
@@ -61,7 +61,7 @@ impl App {
     ) {
         use yinhe_editor_core::clipboard::PasteMode;
 
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
 
@@ -71,7 +71,7 @@ impl App {
             return;
         }
 
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         let doc_id = doc.doc_id;
         let cursor = doc.edit.cursor_tick.unwrap_or(0.0);
         let chained = mode == PasteMode::AtCursor;
@@ -83,7 +83,10 @@ impl App {
         let advance = match self.clipboard.snapshot().as_ref() {
             ClipboardContent::Empty => None,
             ClipboardContent::Notes(cb) => {
-                let track_selected = self.workspace.documents[idx].edit.track_selected.clone();
+                let track_selected = self.docs.workspace.documents[idx]
+                    .edit
+                    .track_selected
+                    .clone();
                 self.with_undo_result(t!("undo.paste").as_ref(), |doc| {
                     doc.paste_notes(cb, effective_cursor, &track_selected, mode)
                 })
@@ -113,7 +116,7 @@ impl App {
                 return false;
             }
         };
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         let Some(track) = doc.edit.write_track() else {
             return false;
         };
@@ -138,10 +141,10 @@ impl App {
         if span > 0 {
             return span;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return 1;
         };
-        let doc = &self.workspace.documents[idx];
+        let doc = &self.docs.workspace.documents[idx];
         let ppq = doc.data.model.meta.ppq;
         let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
         doc.edit

@@ -107,13 +107,13 @@ impl App {
         // 启动阶段只处理退出类菜单动作（macOS 原生菜单 Cmd+Q 在此拦截），
         // 其余动作丢弃：主界面尚未就绪，任何文件/编辑动作都无处落地。
         for action in self.platform.menu_bar.poll(
-            &self.audio_settings.keybindings,
+            &self.settings.audio.keybindings,
             false,
-            &self.audio_settings.recent_files,
+            &self.settings.audio.recent_files,
             self.follow_mode,
             self.active_tool,
             crate::platform::ViewMenuState {
-                profile: self.audio_settings.profile,
+                profile: self.settings.audio.profile,
                 ..Default::default()
             },
         ) {
@@ -135,7 +135,7 @@ impl App {
         let audio_failed = self.audio.state.spawn_error.is_some();
         // 无工程（启动欢迎页路径）不等音频：音频按文档创建，无文档时不会 spawn，
         // 等待音频就绪会永远卡在启动页。有工程/正在加载时才等音频。
-        let no_project = self.workspace.documents.is_empty()
+        let no_project = self.docs.workspace.documents.is_empty()
             && !self.jobs.file_loader.is_loading()
             && self.audio.state.pending_doc_activate.is_none();
         let audio_ready = no_project || audio_ready;
@@ -218,7 +218,7 @@ impl App {
     ///
     /// 启动不再预置空白工程（`Workspace::empty`），所以只需判断文档为空。
     fn welcome_needed(&self) -> bool {
-        self.workspace.documents.is_empty() && self.jobs.autosave.recovery.is_none()
+        self.docs.workspace.documents.is_empty() && self.jobs.autosave.recovery.is_none()
     }
 
     /// 欢迎窗口阶段每帧：主窗口保持隐藏、独立欢迎窗口显示；
@@ -254,18 +254,18 @@ impl App {
 
         // macOS 原生菜单：与主界面同一套入口（新建/打开/设置/最近/退出）；
         // 设置窗口打开或快捷键录制时暂停加速键（与主循环一致）。
-        let suspend_menu_accels = self.audio_settings.ui_session.show_settings
-            || self.audio_settings.ui_session.shortcut_recording;
+        let suspend_menu_accels = self.settings.audio.ui_session.show_settings
+            || self.settings.audio.ui_session.shortcut_recording;
         // 用户是否已做出选择（决定何时进入主界面）。
         let mut chosen = false;
         for action in self.platform.menu_bar.poll(
-            &self.audio_settings.keybindings,
+            &self.settings.audio.keybindings,
             suspend_menu_accels,
-            &self.audio_settings.recent_files,
+            &self.settings.audio.recent_files,
             self.follow_mode,
             self.active_tool,
             crate::platform::ViewMenuState {
-                profile: self.audio_settings.profile,
+                profile: self.settings.audio.profile,
                 ..Default::default()
             },
         ) {
@@ -304,9 +304,9 @@ impl App {
         // 独立欢迎窗口（同一帧返回动作）。
         let (closed, action) = crate::welcome::show_window(
             ui.ctx(),
-            &self.audio_settings.recent_files,
-            &self.audio_settings.recent_file_times,
-            self.audio_settings.profile,
+            &self.settings.audio.recent_files,
+            &self.settings.audio.recent_file_times,
+            self.settings.audio.profile,
         );
         if closed {
             // 无工程则退出（启动向导语义：关闭欢迎窗口 = 放弃启动）。
@@ -325,7 +325,7 @@ impl App {
         // （与主循环 dialog_dispatch 的同逻辑：关闭时让设置落地）。
         let (settings_closed, settings_changed) = crate::dialogs::settings::show_viewport(
             ui.ctx(),
-            &mut self.audio_settings,
+            &mut self.settings.audio,
             &self.audio.state.handle,
         );
         if settings_closed {

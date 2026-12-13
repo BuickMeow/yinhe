@@ -57,7 +57,7 @@ impl App {
     /// 文件菜单入口：选文件并开始后台解析。
     pub(crate) fn import_midi_dialog(&mut self, _ctx: &egui::Context) {
         let Some(path) =
-            crate::file_dialog::dialog(&self.audio_settings, FileDialogKind::ImportMidi)
+            crate::file_dialog::dialog(&self.settings.audio, FileDialogKind::ImportMidi)
                 .add_filter("MIDI", &["mid", "midi"])
                 .pick_file()
         else {
@@ -67,7 +67,7 @@ impl App {
             return;
         }
         let path_str = path.display().to_string();
-        let encoding = self.audio_settings.file_tasks.midi_import_encoding;
+        let encoding = self.settings.audio.file_tasks.midi_import_encoding;
         let progress = Arc::new(AtomicU32::new(0));
         let (tx, rx) = mpsc::channel();
         let worker_path = path_str.clone();
@@ -129,22 +129,22 @@ impl App {
             let mut keep = true;
             match job.rx.try_recv() {
                 Ok((model, Some(merged))) => {
-                    let Some(doc_idx) = self.workspace.index_of_doc(job.doc_id) else {
+                    let Some(doc_idx) = self.docs.workspace.index_of_doc(job.doc_id) else {
                         // 导入期间工程被关闭：结果没有归属，不能装进别的页。
                         self.show_error(t!("midi_import.failed"), t!("midi_import.doc_closed"));
                         return;
                     };
                     let Some(outcome) =
-                        self.workspace.documents.get_mut(doc_idx).map(|doc| {
+                        self.docs.workspace.documents.get_mut(doc_idx).map(|doc| {
                             doc.install_imported_model(model, merged, job.before.clone())
                         })
                     else {
                         self.show_error(t!("midi_import.failed"), t!("midi_import.doc_closed"));
                         return;
                     };
-                    if self.workspace.active_doc == Some(doc_idx) {
+                    if self.docs.workspace.active_doc == Some(doc_idx) {
                         self.view_mode = ViewMode::Arrange;
-                        if let Some(doc) = self.workspace.documents.get_mut(doc_idx) {
+                        if let Some(doc) = self.docs.workspace.documents.get_mut(doc_idx) {
                             let ppt = doc.edit.arrange_view.base.pixels_per_tick.max(0.001);
                             doc.edit.arrange_view.base.scroll_x =
                                 (outcome.start_tick as f32 * ppt - 160.0).max(0.0);
@@ -314,12 +314,12 @@ impl App {
         let Some(pending) = self.jobs.midi_import.pending.take() else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             self.show_error(t!("midi_import.failed"), t!("midi_import.no_doc"));
             return;
         };
-        let before = self.workspace.documents[idx].capture_snapshot();
-        let model = Arc::clone(&self.workspace.documents[idx].data.model);
+        let before = self.docs.workspace.documents[idx].capture_snapshot();
+        let model = Arc::clone(&self.docs.workspace.documents[idx].data.model);
         let opts = MidiImportOptions {
             include: pending.include,
             channel_mode: if pending.allocate_free {
@@ -347,7 +347,7 @@ impl App {
             return;
         }
         self.jobs.midi_import.apply = Some(ApplyJob {
-            doc_id: self.workspace.documents[idx].doc_id,
+            doc_id: self.docs.workspace.documents[idx].doc_id,
             rx,
             progress,
             before,

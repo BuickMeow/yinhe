@@ -17,12 +17,12 @@ use crate::chrome::mode_bar::ViewMode;
 impl App {
     /// 当前工作区。
     pub(crate) fn profile(&self) -> Profile {
-        self.audio_settings.profile
+        self.settings.audio.profile
     }
 
     /// 当前工作区是否开放某个能力。
     pub(crate) fn cap(&self, cap: Cap) -> bool {
-        self.audio_settings.profile.has(cap)
+        self.settings.audio.profile.has(cap)
     }
 
     /// 黑乐谱工作区：自动化只保留纯 MIDI target。
@@ -63,18 +63,18 @@ impl App {
         self.close_all_plugin_gui();
 
         // 每个工作区独立布局：先快照旧布局，再载入目标工作区布局。
-        let old_profile = self.audio_settings.profile;
+        let old_profile = self.settings.audio.profile;
         self.sync_layout_settings();
-        let old_layout = self.audio_settings.layout.clone();
+        let old_layout = self.settings.audio.layout.clone();
         match old_profile {
-            Profile::Daw => self.audio_settings.daw_layout = Some(old_layout.clone()),
-            Profile::BlackMidi => self.audio_settings.black_midi_layout = Some(old_layout.clone()),
+            Profile::Daw => self.settings.audio.daw_layout = Some(old_layout.clone()),
+            Profile::BlackMidi => self.settings.audio.black_midi_layout = Some(old_layout.clone()),
         }
         let next_layout = match profile {
-            Profile::Daw => self.audio_settings.daw_layout.clone(),
-            Profile::BlackMidi => self.audio_settings.black_midi_layout.clone(),
+            Profile::Daw => self.settings.audio.daw_layout.clone(),
+            Profile::BlackMidi => self.settings.audio.black_midi_layout.clone(),
         };
-        self.audio_settings.layout = next_layout.unwrap_or_else(|| {
+        self.settings.audio.layout = next_layout.unwrap_or_else(|| {
             let mut layout = old_layout;
             if profile == Profile::BlackMidi {
                 layout.show_mixer_panel = false;
@@ -96,8 +96,8 @@ impl App {
         self.apply_layout_settings();
 
         // 先切 profile：restore/cap 都按新工作区判断。
-        self.audio_settings.profile = profile;
-        self.audio_settings.save();
+        self.settings.audio.profile = profile;
+        self.settings.audio.save();
         self.clamp_profile_ui(ctx);
         let midi_only = self.midi_only_automation();
         if let Some(audio) = self.audio.state.handle.as_ref() {
@@ -106,7 +106,7 @@ impl App {
                 .send(yinhe_audio::AudioCommand::SetMidiOnlyAutomation { midi_only });
         }
 
-        if let Some(idx) = self.workspace.active_doc {
+        if let Some(idx) = self.docs.workspace.active_doc {
             // 黑乐谱下加载过的文档机架为空；切回 DAW 时在这里补实例。
             self.ensure_active_profile_racks(idx);
             // 发中性化/原始混音参数；DAW 下 ensure_all_sent 重新激活实例。
@@ -163,7 +163,13 @@ impl App {
         if !self.cap(Cap::PluginEffect) && !self.cap(Cap::PluginInstrument) {
             return;
         }
-        let Some(has_config) = self.workspace.documents.get(idx).map(doc_has_plugin_config) else {
+        let Some(has_config) = self
+            .docs
+            .workspace
+            .documents
+            .get(idx)
+            .map(doc_has_plugin_config)
+        else {
             return;
         };
         if !has_config {
@@ -191,11 +197,8 @@ impl App {
 
     /// 把所有文档的插件实例状态写回 `doc.mixer`（不标脏）。
     pub(crate) fn sync_all_plugin_states(&mut self) {
-        let Self {
-            workspace,
-            mix_host,
-            ..
-        } = self;
+        let Self { docs, mix_host, .. } = self;
+        let workspace = &mut docs.workspace;
         for idx in 0..workspace.documents.len() {
             let mixer = &mut workspace.documents[idx].mixer;
             if let Some(rack) = mix_host.mixer_racks.get_mut(idx) {
@@ -261,7 +264,7 @@ impl App {
         }
         // 黑乐谱：PR 自动化面板不能停留在 DAW 专属 target 上。
         if !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument) {
-            for doc in &mut self.workspace.documents {
+            for doc in &mut self.docs.workspace.documents {
                 for panel in &mut doc.edit.controller_panels {
                     if !panel.selected_target.is_midi_native() {
                         panel.selected_target = yinhe_types::AutomationTarget::CC { controller: 7 };

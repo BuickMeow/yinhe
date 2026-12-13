@@ -15,7 +15,7 @@ impl App {
         follow_mode: &mut crate::view_interaction::FollowMode,
         floating: bool,
     ) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         let is_playing = self
@@ -25,7 +25,7 @@ impl App {
             .as_ref()
             .map(|a| a.handle.is_playing())
             .unwrap_or(false);
-        let sel_hint = Self::compute_sel_hint(&self.workspace.documents[idx]);
+        let sel_hint = Self::compute_sel_hint(&self.docs.workspace.documents[idx]);
         let mut request_pianoroll = false;
         let mut arr_drag_delta: Option<crate::arrange::ArrDragDelta> = None;
         let mut arr_eraser_rect: Option<crate::arrange::ArrSelRect> = None;
@@ -35,7 +35,7 @@ impl App {
         // 方案 A：音轨结构变化（add/remove track）→ drop 旧引擎。
         // ChannelLayout 在引擎创建时冻结，旧引擎无法 dispatch 新增通道。
         // 必须在 guard 被释放后调用 —— teardown_audio 借用 &mut self，
-        // 与 ReplaceGuard 借用的 &mut self.workspace.documents[idx] 冲突。
+        // 与 ReplaceGuard 借用的 &mut self.docs.workspace.documents[idx] 冲突。
         let mut needs_audio_rebuild = false;
         // AR 自动化 lane 增删/编辑 → notify_audio_model_changed（不重建引擎）。
         let mut needs_audio_notify = false;
@@ -48,16 +48,16 @@ impl App {
         let audio_edit_enabled = self.cap(Cap::AudioTrack);
         {
             let mut guard =
-                crate::app::main_loop::ReplaceGuard::new(&mut self.workspace.documents[idx]);
+                crate::app::main_loop::ReplaceGuard::new(&mut self.docs.workspace.documents[idx]);
             // 走带视图始终使用普通选框工具：工具选择只作用于钢琴卷帘。
             let arrange_tool = crate::widgets::tools_panel::Tool::Select;
             let cfg = crate::arrange::ArrangeViewCfg {
                 is_playing,
                 follow_mode,
                 active_tool: &arrange_tool,
-                min_border_width: self.audio_settings.min_border_width,
+                min_border_width: self.settings.audio.min_border_width,
                 revision: guard.as_ref().data.revision,
-                clip_enabled: self.audio_settings.clip_enabled,
+                clip_enabled: self.settings.audio.clip_enabled,
                 midi_only_automation,
                 audio_edit_enabled,
             };
@@ -134,7 +134,7 @@ impl App {
                 true,
             );
             self.layout_needs_save = true;
-            let selected_track = self.workspace.documents[idx]
+            let selected_track = self.docs.workspace.documents[idx]
                 .edit
                 .track_selected
                 .iter()
@@ -155,8 +155,8 @@ impl App {
                 track_lo as u16,
                 track_hi as u16,
             );
-            if let Some(idx) = self.workspace.active_doc {
-                self.workspace.documents[idx].edit.selected = sel;
+            if let Some(idx) = self.docs.workspace.active_doc {
+                self.docs.workspace.documents[idx].edit.selected = sel;
                 self.with_undo(t!("undo.eraser_arrange").as_ref(), |doc| {
                     doc.delete_selected()
                 });
@@ -178,10 +178,10 @@ impl App {
         // 主区域铺底（clear_color 为全透明）+ 欢迎内容。
         ui.painter().rect_filled(area, 0.0, crate::theme::app_bg());
         let action = {
-            let recent = &self.audio_settings.recent_files;
-            let times = &self.audio_settings.recent_file_times;
+            let recent = &self.settings.audio.recent_files;
+            let times = &self.settings.audio.recent_file_times;
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                crate::welcome::welcome_content(ui, recent, times, self.audio_settings.profile)
+                crate::welcome::welcome_content(ui, recent, times, self.settings.audio.profile)
             })
             .inner
         };
@@ -224,7 +224,7 @@ impl App {
         // 和弦指示器 / AUTO 量化的解析结果：都依赖文档只读状态，
         // 在拿到可变 guard 之前算好，避免和后面的 `ReplaceGuard` 借用冲突。
         let (chord, quantize_auto_resolved) = {
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             let chord = crate::app::layout::chord::chord_indicator_text(
                 &self.audio.midi_thru_keys,
                 is_playing,
@@ -257,7 +257,7 @@ impl App {
             preview_reqs,
         ) = {
             let mut guard =
-                crate::app::main_loop::ReplaceGuard::new(&mut self.workspace.documents[idx]);
+                crate::app::main_loop::ReplaceGuard::new(&mut self.docs.workspace.documents[idx]);
             let doc = guard.as_mut();
             let midi_source: Option<&dyn yinhe_types::NoteSource> = Some(doc.data.model.as_ref());
             let piano_rect =
@@ -293,7 +293,7 @@ impl App {
                 fold_mask,
                 &scale_label,
                 &mut doc.edit.pr_clip_mode,
-                self.audio_settings.clip_enabled,
+                self.settings.audio.clip_enabled,
                 chord.as_deref(),
                 &mut doc.edit.quantize_pianoroll,
                 quantize_auto_resolved,
@@ -332,7 +332,7 @@ impl App {
                 // 这样只有当前 Clip 所在轨可编辑，其他轨点击/框选直接被忽略。
                 let clip_mode = doc.edit.pr_clip_mode;
                 // PR 其他轨道去色：普通模式保留用户勾选轨；CLIP 模式只保留当前轨。
-                let gray_others = self.audio_settings.gray_other_tracks || clip_mode;
+                let gray_others = self.settings.audio.gray_other_tracks || clip_mode;
                 let pr_colors = if gray_others {
                     let keep: Vec<bool> = (0..doc.edit.track_cache.colors.len())
                         .map(|i| {
@@ -502,12 +502,12 @@ impl App {
                     follow_mode,
                     &self.active_tool,
                     auto_ctx,
-                    self.audio_settings.min_border_width,
+                    self.settings.audio.min_border_width,
                     crate::theme::CONTENT_OPACITY,
-                    self.audio_settings.note_outline,
-                    self.audio_settings.velocity_fill_mode.shader_code(),
-                    self.audio_settings.use_gpu_cull,
-                    self.audio_settings.lod_enabled,
+                    self.settings.audio.note_outline,
+                    self.settings.audio.velocity_fill_mode.shader_code(),
+                    self.settings.audio.use_gpu_cull,
+                    self.settings.audio.lod_enabled,
                     &doc.data.model.conductor.tempo,
                     &mut doc.edit.sel_rect,
                     &mut doc.edit.pen_path,
@@ -519,7 +519,7 @@ impl App {
                     doc.data.note_revisions(),
                     &mut feedback,
                     sel_hint,
-                    self.audio_settings.quick_delete_mode,
+                    self.settings.audio.quick_delete_mode,
                     default_gate,
                 );
                 if let Some(t0) = _piano_total_start {
@@ -540,7 +540,7 @@ impl App {
         };
 
         if open_scale_dialog {
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             let cur = crate::widgets::timecode::current_key_sig(doc);
             let override_on = doc.edit.key_sig_override.is_some();
             let use_events = doc.edit.key_sig_use_events;
@@ -561,8 +561,8 @@ impl App {
                     start_tick,
                     end_tick,
                 } => {
-                    if let Some(idx) = self.workspace.active_doc {
-                        let doc = &mut self.workspace.documents[idx];
+                    if let Some(idx) = self.docs.workspace.active_doc {
+                        let doc = &mut self.docs.workspace.documents[idx];
                         let before = doc.capture_snapshot();
                         if let Some(action) = doc.resize_clip(track, clip_id, start_tick, end_tick)
                         {
@@ -578,13 +578,14 @@ impl App {
                     key_lo,
                     key_hi,
                 } => {
-                    if let Some(idx) = self.workspace.active_doc {
-                        self.workspace.documents[idx].select_key_range_pr(track, key_lo, key_hi);
+                    if let Some(idx) = self.docs.workspace.active_doc {
+                        self.docs.workspace.documents[idx]
+                            .select_key_range_pr(track, key_lo, key_hi);
                     }
                 }
                 PianoViewEvent::ClearKeySelection => {
-                    if let Some(idx) = self.workspace.active_doc {
-                        let doc = &mut self.workspace.documents[idx];
+                    if let Some(idx) = self.docs.workspace.active_doc {
+                        let doc = &mut self.docs.workspace.documents[idx];
                         doc.edit.selected.clear();
                         doc.edit.sel_rect.clear();
                     }
@@ -592,8 +593,10 @@ impl App {
                 PianoViewEvent::AddNote { track, note } => {
                     // 新音符默认力度 = 该音轨最近一次 velocity 修改值（无记录 100）。
                     let mut note = note;
-                    if let Some(idx) = self.workspace.active_doc {
-                        note.velocity = self.workspace.documents[idx].edit.default_velocity(track);
+                    if let Some(idx) = self.docs.workspace.active_doc {
+                        note.velocity = self.docs.workspace.documents[idx]
+                            .edit
+                            .default_velocity(track);
                     }
                     self.add_note_with_undo(track, note);
                 }
@@ -605,12 +608,12 @@ impl App {
                     track_lo,
                     track_hi,
                 } => {
-                    let Some(idx) = self.workspace.active_doc else {
+                    let Some(idx) = self.docs.workspace.active_doc else {
                         return;
                     };
                     let mut sel = yinhe_core::Selection::default();
                     sel.add_rect_track(t_start, t_end, key_lo, key_hi, track_lo, track_hi);
-                    self.workspace.documents[idx].edit.selected = sel;
+                    self.docs.workspace.documents[idx].edit.selected = sel;
                     self.with_undo(t!("undo.eraser_delete").as_ref(), |doc| {
                         doc.delete_selected()
                     });
@@ -620,13 +623,13 @@ impl App {
                     start_tick,
                     key,
                 } => {
-                    let Some(idx) = self.workspace.active_doc else {
+                    let Some(idx) = self.docs.workspace.active_doc else {
                         return;
                     };
                     // 快速删除：按 (track, start_tick, key) 定位单个音符
                     // 可见性/选中过滤必须与命中端 hit_test_note（用 pr_visible：
                     // 主音轨强制可见）一致，否则主音轨被隐藏时「命中却删不掉」。
-                    let edit = &self.workspace.documents[idx].edit;
+                    let edit = &self.docs.workspace.documents[idx].edit;
                     let visible = edit
                         .track_pianoroll_visible
                         .get(track as usize)
@@ -650,9 +653,9 @@ impl App {
                     self.add_notes_with_undo(track, notes);
                 }
                 PianoViewEvent::MarkerEdit(edit) => {
-                    if let Some(idx) = self.workspace.active_doc {
+                    if let Some(idx) = self.docs.workspace.active_doc {
                         crate::marker_ops::apply_marker_edit(
-                            &mut self.workspace.documents[idx],
+                            &mut self.docs.workspace.documents[idx],
                             edit,
                         );
                     }

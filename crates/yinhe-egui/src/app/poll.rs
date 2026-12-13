@@ -21,9 +21,10 @@ impl App {
                 model,
             } => {
                 let (quantize_arrange, quantize_pianoroll) = self
+                    .docs
                     .workspace
                     .active_doc
-                    .and_then(|idx| self.workspace.documents.get(idx))
+                    .and_then(|idx| self.docs.workspace.documents.get(idx))
                     .map(|doc| (doc.edit.quantize_arrange, doc.edit.quantize_pianoroll))
                     .unwrap_or((QuantizePreset::Auto, QuantizePreset::Auto));
                 match Document::from_model(
@@ -42,15 +43,15 @@ impl App {
                         doc.mark_loaded(); // Loaded from file, not a fresh empty doc
                         // 重叠开关是全局设置：打开工程沿用当前持久化值。
                         doc.edit.allow_overlapping_notes =
-                            self.audio_settings.file_tasks.allow_overlapping_notes;
+                            self.settings.audio.file_tasks.allow_overlapping_notes;
                         doc.edit.overlap_blocked_behavior =
-                            self.audio_settings.file_tasks.overlap_blocked_behavior;
+                            self.settings.audio.file_tasks.overlap_blocked_behavior;
                         // 仅首次启动的 Untitled（未修改且无 file_path）被替换，
                         // 避免另开一个空标签页；替换与否记在 pending 里由
                         // 激活时执行（见 poll_pending_doc_activate）。
                         let replace_untitled = self.should_replace_initial_untitled();
-                        let insert_idx = self.workspace.documents.len();
-                        self.workspace.documents.push(doc);
+                        let insert_idx = self.docs.workspace.documents.len();
+                        self.docs.workspace.documents.push(doc);
                         self.restore_profile_racks(insert_idx);
                         // 音频就绪前不切换显示：保证"看到音符即可立即播放"，
                         // 避免用户看到 MIDI 就点播放而音频初始化还在跑。
@@ -60,8 +61,8 @@ impl App {
                         // 打开成功 → 记录到「最近修改的文件」
                         // 压缩包内文件记录外层压缩包路径，避免内部 entry 名（相对路径）导致「找不到文件」
                         let recent = archive_path.as_deref().unwrap_or(&path);
-                        if self.audio_settings.push_recent_file(recent) {
-                            self.audio_settings.save();
+                        if self.settings.audio.push_recent_file(recent) {
+                            self.settings.audio.save();
                         }
                         let fname = std::path::Path::new(&path)
                             .file_name()
@@ -102,9 +103,10 @@ impl App {
                 cover,
             } => {
                 let (quantize_arrange, quantize_pianoroll) = self
+                    .docs
                     .workspace
                     .active_doc
-                    .and_then(|idx| self.workspace.documents.get(idx))
+                    .and_then(|idx| self.docs.workspace.documents.get(idx))
                     .map(|doc| (doc.edit.quantize_arrange, doc.edit.quantize_pianoroll))
                     .unwrap_or((QuantizePreset::Auto, QuantizePreset::Auto));
                 let mut project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
@@ -130,9 +132,9 @@ impl App {
                     }
                     d.mark_loaded(); // Loaded from file, not a fresh empty doc
                     d.edit.allow_overlapping_notes =
-                        self.audio_settings.file_tasks.allow_overlapping_notes;
+                        self.settings.audio.file_tasks.allow_overlapping_notes;
                     d.edit.overlap_blocked_behavior =
-                        self.audio_settings.file_tasks.overlap_blocked_behavior;
+                        self.settings.audio.file_tasks.overlap_blocked_behavior;
                     d.apply_sf_overrides(&sf.overrides);
                     d.sync_sf_overrides_to_project_file();
 
@@ -145,8 +147,8 @@ impl App {
                     let is_restored = restore.is_some();
                     // 同 ModelLoaded：先登记文档，音频就绪后再激活显示。
                     let replace_untitled = self.should_replace_initial_untitled();
-                    let insert_idx = self.workspace.documents.len();
-                    self.workspace.documents.push(doc);
+                    let insert_idx = self.docs.workspace.documents.len();
+                    self.docs.workspace.documents.push(doc);
                     if let Some(entry) = restore {
                         self.apply_restore_to(insert_idx, &entry);
                     }
@@ -157,9 +159,9 @@ impl App {
                     // 拖出 temp 不进「最近打开」（路径在 /tmp 下，重开无意义）
                     if !is_restored
                         && !is_detached_temp_path(&path)
-                        && self.audio_settings.push_recent_file(&path)
+                        && self.settings.audio.push_recent_file(&path)
                     {
-                        self.audio_settings.save();
+                        self.settings.audio.save();
                     }
                     // 完成卡 detail 覆盖为加载耗时
                     let detail = self
@@ -222,25 +224,25 @@ impl App {
                             // （保存期间的新编辑保持 dirty，不会丢）。
                             // 文档已关闭时不改任何页：文件已经写到磁盘，但不能再
                             // 按旧下标把「已保存」标到另一页上。
-                            let saved_name = if let Some(idx) = self.workspace.index_of_doc(doc_id)
-                            {
-                                let doc = &mut self.workspace.documents[idx];
-                                doc.file_path = Some(path.clone());
-                                if let Some(stem) = std::path::Path::new(&path)
-                                    .file_stem()
-                                    .and_then(|n| n.to_str())
-                                {
-                                    doc.file_name = stem.to_string();
-                                }
-                                doc.mark_saved_at(marker, mixer_revision);
-                                let name = doc.file_name.clone();
-                                self.discard_autosave_saved_before(doc_id, save_started_secs);
-                                name
-                            } else {
-                                String::new()
-                            };
-                            if self.audio_settings.push_recent_file(&path) {
-                                self.audio_settings.save();
+                            let saved_name =
+                                if let Some(idx) = self.docs.workspace.index_of_doc(doc_id) {
+                                    let doc = &mut self.docs.workspace.documents[idx];
+                                    doc.file_path = Some(path.clone());
+                                    if let Some(stem) = std::path::Path::new(&path)
+                                        .file_stem()
+                                        .and_then(|n| n.to_str())
+                                    {
+                                        doc.file_name = stem.to_string();
+                                    }
+                                    doc.mark_saved_at(marker, mixer_revision);
+                                    let name = doc.file_name.clone();
+                                    self.discard_autosave_saved_before(doc_id, save_started_secs);
+                                    name
+                                } else {
+                                    String::new()
+                                };
+                            if self.settings.audio.push_recent_file(&path) {
+                                self.settings.audio.save();
                             }
                             let saved_file = std::path::Path::new(&path)
                                 .file_name()
@@ -473,7 +475,7 @@ impl App {
 
     /// Sync `automation_event_density` to the audio engine when it changes.
     pub(in crate::app) fn sync_automation_density(&mut self) {
-        let density = self.audio_settings.automation_event_density;
+        let density = self.settings.audio.automation_event_density;
         if density != self.last_automation_density {
             self.last_automation_density = density;
             if let Some(audio) = &self.audio.state.handle {
@@ -506,7 +508,7 @@ impl App {
 
         if pending.replace_untitled && pending.idx > 0 {
             // 替换初始 Untitled：删除 index 0，新文档前移一位。
-            self.workspace.documents.remove(0);
+            self.docs.workspace.documents.remove(0);
             if !self.mix_host.mixer_racks.is_empty() {
                 self.mix_host.mixer_racks.remove(0);
             }
@@ -514,12 +516,12 @@ impl App {
                 self.mix_host.instrument_racks.remove(0);
             }
             let new_idx = pending.idx - 1;
-            self.workspace.active_doc = Some(new_idx);
+            self.docs.workspace.active_doc = Some(new_idx);
             // 音频已绑定同一文档（rebuild_audio_if_needed 用的 pending idx），
             // 索引前移后同步，避免误判"文档切换"触发重建。
             self.audio.state.active_doc = Some(new_idx);
         } else {
-            self.workspace.active_doc = Some(pending.idx);
+            self.docs.workspace.active_doc = Some(pending.idx);
         }
         // 替换路径下 active_doc 数值可能不变（0→0），main_loop 的 switch
         // 检测不到：主动清 cull，避免旧文档空 buffer 状态让新工程首帧走错。

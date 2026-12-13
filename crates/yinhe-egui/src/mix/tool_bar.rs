@@ -58,6 +58,7 @@ pub(crate) fn show(app: &App, ui: &mut egui::Ui, rect: egui::Rect, actions: &mut
         // 机架错误（插件加载/激活失败）优先于常规说明：删除顶部条后此处是
         // 该错误唯一的展示位（悬停工具栏空白处可见）。
         if let Some(err) = app
+            .docs
             .workspace
             .active_doc
             .and_then(|idx| app.mix_host.mixer_racks.get(idx))

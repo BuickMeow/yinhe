@@ -48,7 +48,7 @@ impl App {
             .unwrap_or(false);
         // 用户选择的是"系统默认/自动"设备（None）：设备变更时直接重连到新的默认
         // 设备，不弹切换对话框。
-        let using_default_device = self.audio_settings.output_device_name.is_none();
+        let using_default_device = self.settings.audio.output_device_name.is_none();
         if audio_dead && !self.audio.state.device_switch_pending {
             if using_default_device {
                 self.respawn_audio();
@@ -87,7 +87,7 @@ impl App {
                     }
                 }
                 self.audio.state.last_known_devices = devices.clone();
-                self.audio_settings.ui_session.available_devices = devices;
+                self.settings.audio.ui_session.available_devices = devices;
                 self.audio.state.last_device_poll = Some(now);
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             } else {
@@ -99,7 +99,7 @@ impl App {
             use crate::dialogs::audio_device_switch::AudioDeviceSwitchAction;
             match crate::dialogs::audio_device_switch::show_viewport(
                 &ctx,
-                &self.audio_settings.ui_session.available_devices,
+                &self.settings.audio.ui_session.available_devices,
                 self.audio.state.device_switch_error.as_deref(),
                 !self.audio.state.device_switch_required,
             ) {
@@ -110,7 +110,7 @@ impl App {
                 AudioDeviceSwitchAction::Refresh => {
                     let devices = yinhe_audio::list_output_devices();
                     self.audio.state.last_known_devices = devices.clone();
-                    self.audio_settings.ui_session.available_devices = devices;
+                    self.settings.audio.ui_session.available_devices = devices;
                 }
                 AudioDeviceSwitchAction::KeepCurrent => {
                     // 用户选择保持当前设备：关闭对话框，更新 last_known_devices
@@ -118,7 +118,7 @@ impl App {
                     self.audio.state.device_switch_pending = false;
                     self.audio.state.device_switch_error = None;
                     self.audio.state.last_known_devices =
-                        self.audio_settings.ui_session.available_devices.clone();
+                        self.settings.audio.ui_session.available_devices.clone();
                 }
                 AudioDeviceSwitchAction::Exit => {
                     self.jobs.should_exit = true;
@@ -158,9 +158,9 @@ impl App {
         if self.show_welcome_page {
             let (closed, action) = crate::welcome::show_window(
                 &ctx,
-                &self.audio_settings.recent_files,
-                &self.audio_settings.recent_file_times,
-                self.audio_settings.profile,
+                &self.settings.audio.recent_files,
+                &self.settings.audio.recent_file_times,
+                self.settings.audio.profile,
             );
             if closed {
                 self.show_welcome_page = false;
@@ -171,8 +171,8 @@ impl App {
         }
 
         // ── Settings dialog ──
-        let prev_allow = self.audio_settings.file_tasks.allow_overlapping_notes;
-        let prev_behavior = self.audio_settings.file_tasks.overlap_blocked_behavior;
+        let prev_allow = self.settings.audio.file_tasks.allow_overlapping_notes;
+        let prev_behavior = self.settings.audio.file_tasks.overlap_blocked_behavior;
         // show_viewport 的返回值语义是「设置窗口已关闭」（dialogs/settings.rs
         // 末尾 `!settings.show_settings`）。关闭时必须让设置落地：spawn 输入
         // （采样率/缓冲/设备/后端/插值）与引擎创建快照比对，不一致则 teardown
@@ -182,7 +182,7 @@ impl App {
         // 「改设置必须重启 App」根因）。
         let (settings_closed, settings_changed) = crate::dialogs::settings::show_viewport(
             &ctx,
-            &mut self.audio_settings,
+            &mut self.settings.audio,
             &self.audio.state.handle,
         );
         if settings_closed {
@@ -191,14 +191,14 @@ impl App {
             // 设置窗口开着时改音色库：即时应用（切换即生效，不必等关窗）。
             self.sync_soundfonts_online();
         }
-        if self.audio_settings.file_tasks.allow_overlapping_notes != prev_allow
-            || self.audio_settings.file_tasks.overlap_blocked_behavior != prev_behavior
+        if self.settings.audio.file_tasks.allow_overlapping_notes != prev_allow
+            || self.settings.audio.file_tasks.overlap_blocked_behavior != prev_behavior
         {
-            for doc in &mut self.workspace.documents {
+            for doc in &mut self.docs.workspace.documents {
                 doc.edit.allow_overlapping_notes =
-                    self.audio_settings.file_tasks.allow_overlapping_notes;
+                    self.settings.audio.file_tasks.allow_overlapping_notes;
                 doc.edit.overlap_blocked_behavior =
-                    self.audio_settings.file_tasks.overlap_blocked_behavior;
+                    self.settings.audio.file_tasks.overlap_blocked_behavior;
             }
         }
 
@@ -457,7 +457,7 @@ impl App {
         if crate::dialogs::export::show_settings_viewport(
             &ctx,
             &mut self.jobs.export.show_bit_depth,
-            self.audio_settings.sample_rate,
+            self.settings.audio.sample_rate,
             &mut self.jobs.export.bit_depth,
             &mut self.jobs.export.layer_count,
             &mut self.jobs.export.sample_rate,
@@ -483,12 +483,13 @@ impl App {
                 // 错文档并把目标直接关掉）；无目标信息时回退 active。
                 let idx = match &self.jobs.pending_unsaved {
                     Some(crate::app::PendingFileAction::CloseDocument(id)) => {
-                        self.workspace.index_of_doc(*id)
+                        self.docs.workspace.index_of_doc(*id)
                     }
-                    _ => self.workspace.active_doc,
+                    _ => self.docs.workspace.active_doc,
                 };
                 let Some(idx) = idx else { return };
                 if let Some(path) = self
+                    .docs
                     .workspace
                     .documents
                     .get(idx)
@@ -534,7 +535,7 @@ impl App {
             return;
         }
         // 没有活动文档时不应被触发（「+」按钮在有文档时才渲染），防御性关闭。
-        let Some(doc_idx) = self.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace.active_doc else {
             self.dialogs.new_track.open = false;
             return;
         };
@@ -544,7 +545,7 @@ impl App {
         let mut created = false;
         let mut created_specs: Vec<yinhe_editor_core::NewTrackSpec> = Vec::new();
         let mut instrument = None;
-        if let Some(doc) = self.workspace.documents.get_mut(doc_idx) {
+        if let Some(doc) = self.docs.workspace.documents.get_mut(doc_idx) {
             let action = crate::dialogs::new_track::show_viewport(
                 ctx,
                 &mut self.dialogs.new_track,
@@ -628,11 +629,11 @@ impl App {
         u8,
     )> {
         use crate::dialogs::automation_picker::AutomationEntry;
-        let idx = self.workspace.active_doc?;
+        let idx = self.docs.workspace.active_doc?;
         // 黑乐谱工作区：只允许纯 MIDI target，忽略工程里可能残留的插件乐器。
         let midi_only = !self.cap(Cap::PluginInstrument) && !self.cap(Cap::MixerAutomation);
         let (title, device_name, mut entries, channel) = {
-            let doc = &self.workspace.documents[idx];
+            let doc = &self.docs.workspace.documents[idx];
             let track = doc.data.model.tracks.get(track_idx)?;
             let track_name = track.name.clone();
             let ch = track.global_channel();
@@ -743,7 +744,7 @@ impl App {
                 target,
                 add,
             } => {
-                if let Some(idx) = self.workspace.active_doc {
+                if let Some(idx) = self.docs.workspace.active_doc {
                     let _ = self.apply_automation_toggle(idx, track_idx, &target, add);
                 }
             }
@@ -779,9 +780,10 @@ impl App {
             );
         }
         let num_tracks = self
+            .docs
             .workspace
             .active_doc
-            .and_then(|i| self.workspace.documents.get(i))
+            .and_then(|i| self.docs.workspace.documents.get(i))
             .map(|d| d.data.model.tracks.len())
             .unwrap_or(0);
         use crate::dialogs::filter::FilterDialogAction as A;
@@ -823,10 +825,10 @@ impl App {
                 r#override,
                 use_events,
             } => {
-                let Some(idx) = self.workspace.active_doc else {
+                let Some(idx) = self.docs.workspace.active_doc else {
                     return;
                 };
-                let edit = &mut self.workspace.documents[idx].edit;
+                let edit = &mut self.docs.workspace.documents[idx].edit;
                 edit.key_sig_override = r#override;
                 edit.key_sig_use_events = use_events;
             }
@@ -896,10 +898,10 @@ impl App {
 
     /// 「插入 BPM」确认：在 tick 处插入 tempo 事件（进 undo）。
     fn confirm_insert_bpm(&mut self, tick: u32, bpm: f64) {
-        let Some(doc_idx) = self.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[doc_idx];
+        let doc = &mut self.docs.workspace.documents[doc_idx];
         let before = doc.capture_snapshot();
         let event = yinhe_types::AutomationEvent {
             id: 0,
@@ -916,10 +918,10 @@ impl App {
 
     /// 「插入拍号」确认：在 tick 处插入拍号事件（进 undo）。
     fn confirm_insert_timesig(&mut self, tick: u32, numerator: u8, denominator: u8) {
-        let Some(doc_idx) = self.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[doc_idx];
+        let doc = &mut self.docs.workspace.documents[doc_idx];
         doc.event_list_edit_with_undo(
             yinhe_editor_core::history::EventListTarget::TimeSig,
             "undo.insert_timesig_event",
@@ -933,10 +935,10 @@ impl App {
         if tracks.is_empty() {
             return;
         }
-        let Some(doc_idx) = self.workspace.active_doc else {
+        let Some(doc_idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[doc_idx];
+        let doc = &mut self.docs.workspace.documents[doc_idx];
         doc.track_events_batch_with_undo(
             &tracks,
             "undo.insert_pc_event",
@@ -957,15 +959,16 @@ impl App {
         let Some(panel) = self.layout.float_panel else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         // 快照封面对话框目录，避免与后面的 doc 可变借用冲突。
         let cover_dir = self
-            .audio_settings
+            .settings
+            .audio
             .dialog_dir(yinhe_editor_core::audio_settings::FileDialogKind::CoverImage)
             .map(str::to_owned);
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let audio = self.audio.state.handle.as_ref();
         let mut open = true;
         let _ = audio;

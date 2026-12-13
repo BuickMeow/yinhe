@@ -51,19 +51,20 @@ impl App {
     /// 播放菜单/走带栏/快捷键：切换循环开关。
     pub(crate) fn toggle_loop(&mut self) {
         let enabled = self
+            .docs
             .workspace
             .active_doc
-            .and_then(|idx| self.workspace.documents.get(idx))
+            .and_then(|idx| self.docs.workspace.documents.get(idx))
             .is_some_and(|d| d.edit.playback.loop_enabled());
         self.set_loop_enabled(!enabled);
     }
 
     /// 直接设置循环开关。开启时若区间无效，以光标所在小节生成四小节默认区间。
     pub(crate) fn set_loop_enabled(&mut self, enabled: bool) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let Some(doc) = self.workspace.documents.get_mut(idx) else {
+        let Some(doc) = self.docs.workspace.documents.get_mut(idx) else {
             return;
         };
         if enabled {
@@ -79,10 +80,10 @@ impl App {
 
     /// 播放菜单「循环选区」：把循环区间设为当前框选范围并开启。
     pub(crate) fn loop_to_selection(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let Some(doc) = self.workspace.documents.get_mut(idx) else {
+        let Some(doc) = self.docs.workspace.documents.get_mut(idx) else {
             return;
         };
         let Some((s, e)) = Self::selection_tick_range(doc) else {
@@ -96,13 +97,13 @@ impl App {
 
     /// 每帧把当前文档的 loop 状态推给音频引擎（只在变化时发送）。
     pub(crate) fn sync_loop_to_engine(&mut self) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         let Some(audio) = self.audio.state.handle.as_ref() else {
             return;
         };
-        let Some(doc) = self.workspace.documents.get(idx) else {
+        let Some(doc) = self.docs.workspace.documents.get(idx) else {
             return;
         };
         let enabled = doc.edit.playback.loop_enabled();

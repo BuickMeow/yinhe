@@ -37,9 +37,10 @@ pub(crate) fn update_master_meter(app: &mut App, dt: f32) -> ((f32, f32), (f32, 
 /// 读数来自引擎（仅播放时非零），结果存入 [`MixUiState::track_display`]。
 pub(crate) fn update_track_meters(app: &mut App, dt: f32) {
     let n = app
+        .docs
         .workspace
         .active_doc
-        .map(|idx| app.workspace.documents[idx].data.model.tracks.len())
+        .map(|idx| app.docs.workspace.documents[idx].data.model.tracks.len())
         .unwrap_or(0);
     if app.mix_host.ui.smoothed_tracks.len() != n {
         app.mix_host.ui.smoothed_tracks = vec![MeterState::default(); n];

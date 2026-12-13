@@ -142,7 +142,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if !app.layout.show_bottom_dock {
         return;
     }
-    let Some(idx) = app.workspace.active_doc else {
+    let Some(idx) = app.docs.workspace.active_doc else {
         return;
     };
 
@@ -317,15 +317,15 @@ fn collect_dock_state(app: &mut App, idx: usize) -> Option<DockState> {
     let context = sync_dock_context(app, idx)?;
 
     // ── 收集链数据（后续 UI 不再借 workspace）──
-    let model = app.workspace.documents[idx].data.model.clone();
+    let model = app.docs.workspace.documents[idx].data.model.clone();
     // 语境 → 相关通道（MIDI / 音频两套命名空间各一条链）。
     let midi_channel = match context {
         ChannelId::Ap(ap) => Some(ap.group.0 as u8),
-        ChannelId::Lc(lc) => match app.workspace.documents[idx]
+        ChannelId::Lc(lc) => match app.docs.workspace.documents[idx]
             .mixer
             .source_of(ChannelId::Lc(lc))
         {
-            Some(yinhe_types::ChannelSource::Track(t)) => app.workspace.documents[idx]
+            Some(yinhe_types::ChannelSource::Track(t)) => app.docs.workspace.documents[idx]
                 .data
                 .model
                 .tracks
@@ -338,7 +338,7 @@ fn collect_dock_state(app: &mut App, idx: usize) -> Option<DockState> {
     let insert_target: yinhe_audio::InsertTarget = context;
     // 该 MIDI 通道挂载的插件乐器名（None = 默认内置 XSynth）。
     let instrument_plugin: Option<String> = midi_channel.and_then(|ch| {
-        app.workspace.documents[idx]
+        app.docs.workspace.documents[idx]
             .mixer
             .racks
             .get(ch as usize)
@@ -358,12 +358,12 @@ fn collect_dock_state(app: &mut App, idx: usize) -> Option<DockState> {
         })
         .unwrap_or_default();
     let inserts: Vec<DockInsert> =
-        crate::mix::insert_refs(&mut app.workspace.documents[idx].mixer, insert_target)
+        crate::mix::insert_refs(&mut app.docs.workspace.documents[idx].mixer, insert_target)
             .map(|chain| build_dock_inserts(chain, &missing))
             .unwrap_or_default();
     // 语境归属轨（该通道上的轨道）。
     let context_tracks: Vec<usize> = (0..model.tracks.len())
-        .filter(|&ti| app.workspace.documents[idx].track_channel_id(ti) == Some(context))
+        .filter(|&ti| app.docs.workspace.documents[idx].track_channel_id(ti) == Some(context))
         .collect();
     // lane 归属轨：该通道的所有轨（导入的自动化挂在独立 "CC xx" 轨上，
     // 不能用"第一条轨"定位）。
@@ -376,7 +376,7 @@ fn collect_dock_state(app: &mut App, idx: usize) -> Option<DockState> {
     };
     let inst_powered = !powered_tracks.is_empty()
         && !powered_tracks.iter().all(|&ti| {
-            app.workspace.documents[idx]
+            app.docs.workspace.documents[idx]
                 .edit
                 .track_overrides
                 .get(ti)
@@ -386,12 +386,12 @@ fn collect_dock_state(app: &mut App, idx: usize) -> Option<DockState> {
 
     // 编辑光标位置（旋钮写入位置）与各自动化 target 的当前值。
     let tick = {
-        let doc = &app.workspace.documents[idx];
+        let doc = &app.docs.workspace.documents[idx];
         doc.edit.cursor_tick.unwrap_or(0.0).max(0.0) as u32
     };
     // 显示值取值位置：播放中跟随播放头（自动化实时驱动旋钮），停止时跟随
     // 编辑光标。写入位置（`tick`）始终是编辑光标，避免拖动旋钮写到播放头处。
-    let display_tick = app.workspace.documents[idx]
+    let display_tick = app.docs.workspace.documents[idx]
         .edit
         .playback
         .current_tick(&model)
@@ -426,15 +426,15 @@ fn collect_dock_state(app: &mut App, idx: usize) -> Option<DockState> {
 /// 选中轨变化时同步 dock 语境；返回当前语境。
 fn sync_dock_context(app: &mut App, idx: usize) -> Option<DockContext> {
     let selected_track = {
-        let doc = &app.workspace.documents[idx];
+        let doc = &app.docs.workspace.documents[idx];
         doc.edit.track_selected.iter().min().copied()
     };
     if selected_track != app.dock_track {
         // 切换选中轨：dock 跟随该轨所在通道（音频轨→音频通道，乐器轨→乐器通道），
         // 并重置设备选中。
         app.dock_track = selected_track;
-        if let Some(context) =
-            selected_track.and_then(|ti| track_context(&app.workspace.documents[idx], ti as usize))
+        if let Some(context) = selected_track
+            .and_then(|ti| track_context(&app.docs.workspace.documents[idx], ti as usize))
         {
             app.dock_context = Some(context);
             app.dock_selected = None;
@@ -715,7 +715,7 @@ fn open_dock_params(
 
 /// 旁通 = 该通道所有轨道 mute（AR 读 track_overrides，自动同步）。
 fn toggle_dock_instrument(app: &mut App, idx: usize, state: &DockState, muted: bool) {
-    let doc = &mut app.workspace.documents[idx];
+    let doc = &mut app.docs.workspace.documents[idx];
     for &ti in &state.powered_tracks {
         if let Some(ov) = doc.edit.track_overrides.get_mut(ti) {
             ov.muted = muted;
@@ -727,9 +727,11 @@ fn toggle_dock_instrument(app: &mut App, idx: usize, state: &DockState, muted: b
 
 /// 切换 insert 旁通（持久化 + 机架实例）。
 fn toggle_dock_bypass(app: &mut App, idx: usize, state: &DockState, slot: usize, bypassed: bool) {
-    if let Some(r) =
-        crate::mix::insert_refs(&mut app.workspace.documents[idx].mixer, state.insert_target)
-            .and_then(|chain| chain.get_mut(slot))
+    if let Some(r) = crate::mix::insert_refs(
+        &mut app.docs.workspace.documents[idx].mixer,
+        state.insert_target,
+    )
+    .and_then(|chain| chain.get_mut(slot))
     {
         r.bypassed = bypassed;
     }
@@ -742,10 +744,11 @@ fn toggle_dock_bypass(app: &mut App, idx: usize, state: &DockState, slot: usize,
 /// 重新加载缺失插件槽位：从工程 InsertRef 读回 path/id/state，补回原下标。
 /// 工程引用在失败时保持不变（不覆盖、不删除）。
 fn retry_dock_insert(app: &mut App, idx: usize, state: &DockState, slot: usize) {
-    let Some(reference) =
-        crate::mix::insert_refs(&mut app.workspace.documents[idx].mixer, state.insert_target)
-            .and_then(|chain| chain.get(slot).cloned())
-    else {
+    let Some(reference) = crate::mix::insert_refs(
+        &mut app.docs.workspace.documents[idx].mixer,
+        state.insert_target,
+    )
+    .and_then(|chain| chain.get(slot).cloned()) else {
         return;
     };
     if idx >= app.mix_host.mixer_racks.len() {
@@ -769,13 +772,14 @@ fn retry_dock_insert(app: &mut App, idx: usize, state: &DockState, slot: usize) 
 }
 
 fn remove_dock_insert(app: &mut App, idx: usize, state: &DockState, slot: usize) {
-    if let Some(chain) =
-        crate::mix::insert_refs(&mut app.workspace.documents[idx].mixer, state.insert_target)
-        && slot < chain.len()
+    if let Some(chain) = crate::mix::insert_refs(
+        &mut app.docs.workspace.documents[idx].mixer,
+        state.insert_target,
+    ) && slot < chain.len()
     {
         chain.remove(slot);
     }
-    app.workspace.documents[idx].data.bump_revision();
+    app.docs.workspace.documents[idx].data.bump_revision();
     let handle = app.audio.state.handle.as_ref().map(|a| &a.handle);
     if idx < app.mix_host.mixer_racks.len() {
         app.mix_host.mixer_racks[idx].remove_slot(state.insert_target, slot, handle);
@@ -849,7 +853,7 @@ fn open_param_panel(
                 .get_mut(idx)
                 .and_then(|rack| rack.instance_mut(ch, 0))?;
             let title = instance.name().to_string();
-            let uid = app.workspace.documents[idx]
+            let uid = app.docs.workspace.documents[idx]
                 .mixer
                 .racks
                 .get(ch as usize)

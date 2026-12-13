@@ -13,7 +13,7 @@ impl App {
         events: Vec<crate::widgets::timecode::TimecodeEvent>,
     ) {
         use crate::widgets::timecode::TimecodeEvent;
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
         for ev in events {
@@ -25,11 +25,11 @@ impl App {
                 } => self.apply_timecode_time_sig(idx, numerator, denominator_power),
                 TimecodeEvent::Ppq { value, id } => self.apply_timecode_ppq(ctx, idx, value, id),
                 TimecodeEvent::CursorTick(t) => {
-                    self.workspace.documents[idx].edit.cursor_tick = Some(t.max(0.0));
+                    self.docs.workspace.documents[idx].edit.cursor_tick = Some(t.max(0.0));
                 }
                 TimecodeEvent::Quantize(preset) => {
                     let is_pr = self.view_focus == crate::app::ViewFocus::Pianoroll;
-                    let edit = &mut self.workspace.documents[idx].edit;
+                    let edit = &mut self.docs.workspace.documents[idx].edit;
                     if is_pr {
                         edit.quantize_pianoroll = preset;
                     } else {
@@ -43,7 +43,7 @@ impl App {
     /// BPM 直接输入（单/相同 tempo 事件 → 改；多个不同 → 光标处插入），进 undo。
     fn apply_timecode_bpm(&mut self, idx: usize, bpm: f64) {
         let changed = {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             let at_tick = doc.edit.cursor_tick.unwrap_or(0.0).max(0.0) as u32;
             let before = doc.data.model.conductor.tempo.events.clone();
             let snapshot = doc.capture_snapshot();
@@ -75,7 +75,7 @@ impl App {
         use yinhe_editor_core::history::{
             EventListDelta, EventListItem, EventListTarget, UndoAction,
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let at_tick = doc.edit.cursor_tick.unwrap_or(0.0).max(0.0) as u32;
         let before = doc.data.model.conductor.time_sig.clone();
         let snapshot = doc.capture_snapshot();
@@ -99,7 +99,7 @@ impl App {
         use yinhe_editor_core::history::{begin_edit, commit_ppq};
         let mut ppq_changed = false;
         {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             let old = doc.data.model.meta.ppq;
             if old == value {
                 return;

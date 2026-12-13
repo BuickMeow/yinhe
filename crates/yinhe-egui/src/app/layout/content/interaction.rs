@@ -12,7 +12,7 @@ impl App {
     /// 清除时同步从共享 `Selection` 中精确移除对应视图的矩形，避免误伤其他视图的选区。
     /// `selected` 被三个视图共享，不能整体 clear()。
     pub(super) fn enforce_sel_rect_exclusivity(&mut self, idx: usize) {
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         // 清除前先采集各视图选框快照（含 f64→整数转换），供精确移除共享 Selection 中的矩形。
         let arr_rects: Vec<(u32, u32, u16, u16)> = doc
@@ -105,10 +105,10 @@ impl App {
     /// 把 automation 面板 velocity 笔划产生的编辑应用到 Document（一笔 = 一个 undo entry）。
     /// 若存在 PR 选框，仅允许修改选框内且在选定轨道内的音符力度。
     pub(super) fn handle_velocity_edits(&mut self, edits: &[(yinhe_types::VelocityEdit, u32)]) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.set_notes_velocity_by_id(edits) {
             doc.edit.pianoroll_view.base.dirty = true;
@@ -123,10 +123,10 @@ impl App {
         &mut self,
         edits: Vec<crate::piano_view::automation_panel::AutomationEdit>,
     ) {
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         let before = doc.capture_snapshot();
         let actions = doc.apply_automation_edits(edits);
@@ -157,25 +157,29 @@ impl App {
         // 2. 选中目标音轨（音符/CC/PB/PC 事件需要）。
         // Conductor 跳过（不作为写入目标）；Tempo 编辑不依赖选中。
         if let Some((track, _key)) = req.note
-            && let Some(idx) = self.workspace.active_doc
-            && self.workspace.documents[idx].edit.track_cache.conductor_idx != Some(track)
+            && let Some(idx) = self.docs.workspace.active_doc
+            && self.docs.workspace.documents[idx]
+                .edit
+                .track_cache
+                .conductor_idx
+                != Some(track)
         {
-            let sel = &mut self.workspace.documents[idx].edit.track_selected;
+            let sel = &mut self.docs.workspace.documents[idx].edit.track_selected;
             sel.clear();
             sel.insert(track);
         }
 
         // 3. 设置 cursor_tick
-        if let Some(idx) = self.workspace.active_doc {
-            self.workspace.documents[idx].edit.cursor_tick = Some(req.tick as f64);
+        if let Some(idx) = self.docs.workspace.active_doc {
+            self.docs.workspace.documents[idx].edit.cursor_tick = Some(req.tick as f64);
         }
 
         // 4. 滚动到中心（参考 follow.rs Page 模式公式）
         // remaining 已由 Panel 扣掉右栏/dock，此处不能再减右栏宽（原双重扣减）。
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let view = &mut self.workspace.documents[idx].edit.pianoroll_view;
+        let view = &mut self.docs.workspace.documents[idx].edit.pianoroll_view;
         let viewport_w = layout.remaining.width();
         let content_w = viewport_w - view.base.left_panel_width;
         let target_x = req.tick as f32 * view.base.pixels_per_tick;
@@ -185,10 +189,10 @@ impl App {
 
     pub(super) fn handle_note_drag(&mut self, note_drag_delta: Option<(i64, i32, bool)>) {
         if let Some((delta_ticks, delta_keys, alt)) = note_drag_delta {
-            let Some(idx) = self.workspace.active_doc else {
+            let Some(idx) = self.docs.workspace.active_doc else {
                 return;
             };
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             let mut before = doc.capture_snapshot();
             // 组件在松手帧已把可视选框移到新位置，快照必须用拖动前的位置，
             // 否则 undo 后音符回到旧位置、选框却留在新位置。
@@ -223,10 +227,10 @@ impl App {
         note_resize_delta: Option<(crate::piano_view::ResizeSide, i64)>,
     ) {
         if let Some((side, dt)) = note_resize_delta {
-            let Some(idx) = self.workspace.active_doc else {
+            let Some(idx) = self.docs.workspace.active_doc else {
                 return;
             };
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.docs.workspace.documents[idx];
             let ppq = doc.data.model.meta.ppq;
             let (num, den_pow) = doc.data.model.tempo_map.time_sig_default;
             let q = doc.edit.quantize_pianoroll.resolved_with_time_sig(
@@ -255,10 +259,10 @@ impl App {
         let Some(new_span) = new_span else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.rescale_selection_span(new_span) {
             doc.edit.pianoroll_view.base.dirty = true;
@@ -272,10 +276,10 @@ impl App {
         let Some((t0, t1, bend)) = warp else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.warp_selected_time(t0, t1, bend) {
             doc.edit.pianoroll_view.base.dirty = true;
@@ -289,10 +293,10 @@ impl App {
         let Some(delta) = delta.filter(|&d| d != 0) else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.adjust_selected_velocity(delta) {
             doc.push_undo(action, t!("undo.edit_velocity").as_ref(), before);
@@ -305,10 +309,10 @@ impl App {
         let Some((extent, extent_y)) = steps else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         if extent == 0 && extent_y == 0 {
             doc.edit.sel_rect.clear_preview_rects();
             return;
@@ -350,10 +354,10 @@ impl App {
         drag: Option<crate::piano_view::PencilNoteDrag>,
     ) {
         let Some(drag) = drag else { return };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.pencil_drag_note(&drag) {
             doc.edit.pianoroll_view.base.dirty = true;
@@ -373,10 +377,10 @@ impl App {
         if delta_ticks == 0 && delta_tracks == 0 {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
 
         let mut before = doc.capture_snapshot();
         // AR 交互在松手帧已把选框移到目标位置；按 delta 反推拖动前的位置，
@@ -416,10 +420,10 @@ impl App {
         let Some(new_span) = new_span else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let before = doc.capture_snapshot();
         if let Some(action) = doc.rescale_selection_span_with_automation(new_span) {
             doc.edit.arrange_view.base.dirty = true;
@@ -436,10 +440,10 @@ impl App {
         if extent == 0 && extent_y == 0 {
             return;
         }
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.docs.workspace.active_doc else {
             return;
         };
-        let doc = &mut self.workspace.documents[idx];
+        let doc = &mut self.docs.workspace.documents[idx];
         let Some(&(t0, t1, r0, r1)) = doc.edit.arr_sel_rect.first() else {
             return;
         };
