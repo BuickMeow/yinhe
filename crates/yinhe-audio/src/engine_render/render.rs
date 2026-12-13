@@ -196,44 +196,30 @@ impl AudioEngine {
         // 混音自动化按本段起始 tick 求值（与 MIDI 事件分段同粒度）。
         self.apply_mixer_automation(self.playback.current_tick);
 
-        // CPU 路径：xsynth 逐段分发+渲染。事件比较全在 tick 域
-        // （dispatch 基准 = current_tick，块边界 = sample→tick 反查），
-        // 只有"渲染段边界"才转一次 sample（每块事件数量级）。
-        let mut rendered_until_sample = block_start_sample;
-        let mut rendered_until_tick = self.playback.current_tick;
-        let mut offset_frames = offset;
-
-        while rendered_until_tick < block_end_tick {
-            // 单次 dispatch + find_next：候选是下一个未处理事件的 tick
-            //（严格 > rendered_until_tick，循环必然推进）。
-            let next_tick = self
-                .dispatch_and_find_next(rendered_until_tick, block_end_tick)
-                .unwrap_or(block_end_tick)
-                .min(block_end_tick);
-            // 块末边界直接对齐 block_end_sample；否则 tick→sample 得段边界。
-            // 极快 tempo 下多个 tick 可能映射同一 sample（零长段）：
-            // 不渲染、只推进 tick 继续 dispatch，事件不丢不重。
-            let next_sample = if next_tick >= block_end_tick {
-                block_end_sample
-            } else {
-                self.tick_to_sample(next_tick)
+        // sample_to_tick 向下取整。派发区间必须包含最后一个实际采样点，
+        // 否则块尾不足一 tick 的事件会推迟到下一块，短块甚至完全不派发。
+        let end_exclusive = self.sample_to_tick(block_end_sample - 1).saturating_add(1);
+        let mut sample = block_start_sample;
+        let mut tick = self.playback.current_tick;
+        while sample < block_end_sample {
+            self.playback.segment_start_sample = sample;
+            let next = self.dispatch_and_find_next(tick, end_exclusive);
+            let next_sample = match next {
+                Some(t) if t < end_exclusive => {
+                    self.tick_to_sample(t).clamp(sample, block_end_sample)
+                }
+                _ => block_end_sample,
             };
-            let segment_frames = (next_sample - rendered_until_sample) as usize;
-            if segment_frames > 0 {
-                self.playback.segment_start_sample = rendered_until_sample;
-                self.render_cpu_segment(offset_frames, segment_frames);
-                rendered_until_sample = next_sample;
-                offset_frames += segment_frames;
+            // 多个 tick 可映射到同一采样点。只推进事件游标，不渲染空段。
+            if next_sample > sample {
+                self.render_cpu_segment(
+                    offset + (sample - block_start_sample) as usize,
+                    (next_sample - sample) as usize,
+                );
+                sample = next_sample;
             }
-            rendered_until_tick = next_tick;
-        }
-
-        // 补齐剩余帧（浮点/块对齐：tick_to_sample(block_end_tick) 可能略小于
-        // block_end_sample，剩余段无事件）。
-        let remaining = block_end_sample - rendered_until_sample;
-        if remaining > 0 {
-            self.playback.segment_start_sample = rendered_until_sample;
-            self.render_cpu_segment(offset_frames, remaining as usize);
+            let Some(next_tick) = next else { break };
+            tick = next_tick;
         }
 
         // 乐器插件：把本 span 累积的事件喂给各自实例，输出写进对应乐器 dense 通道。

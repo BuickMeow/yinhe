@@ -648,3 +648,24 @@ fn track_meter_reads_post_fader_channel_meter() {
         levels[0].1
     );
 }
+
+#[test]
+fn dispatch_includes_last_partial_tick_but_excludes_next_block() {
+    let model = make_model_with_notes(vec![(60, 10, 40, 100, 0), (61, 11, 40, 100, 0)]);
+    let mut engine = AudioEngine::new(48000, crate::spawn::channels_for_model(&model));
+    engine.handle_command(AudioCommand::LoadModel {
+        model: Arc::new(model),
+    });
+    engine.handle_command(AudioCommand::Play { from_sample: 0 });
+    assert_eq!(engine.tick_to_sample(10), 500);
+    engine.render(&mut vec![0.0; 500 * 2]);
+    assert_eq!(engine.playback.active_notes.len(), 0);
+    engine.render(&mut [0.0; 2]);
+    assert_eq!(engine.playback.active_notes.len(), 1);
+    assert_eq!(engine.playback.segment_start_sample, 500);
+    engine.render(&mut [0.0; 49 * 2]);
+    assert_eq!(engine.playback.active_notes.len(), 1);
+    engine.render(&mut [0.0; 2]);
+    assert_eq!(engine.playback.active_notes.len(), 2);
+    assert_eq!(engine.playback.segment_start_sample, 550);
+}
