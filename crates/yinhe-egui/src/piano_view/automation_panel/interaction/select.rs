@@ -61,6 +61,7 @@ pub(crate) fn handle_select(
                     } else {
                         Some((anchor_value, anchor_value))
                     },
+                    include_tick_end: true,
                 };
                 let final_rect = match ctx.panel.anchor_sel_rects.last().copied() {
                     Some(existing) => union_anchor_sel_rect(existing, point_rect),
@@ -77,6 +78,7 @@ pub(crate) fn handle_select(
                         } else {
                             Some((anchor_value, anchor_value))
                         },
+                        include_tick_end: true,
                     };
                     ctx.sel_op = Some(SelOp::Set(SelRectOp::Set(point_rect)));
                 }
@@ -204,6 +206,7 @@ pub(crate) fn handle_select(
                             tick_start: tick_from_x(min_x),
                             tick_end: tick_from_x(max_x),
                             value_range: None,
+                            include_tick_end: false,
                         };
                         if ctx.cmd || ctx.shift {
                             ctx.sel_op = Some(SelOp::Set(SelRectOp::Append(new_rect)));
@@ -299,6 +302,7 @@ pub(crate) fn handle_select(
                                             (vmax + d_value).clamp(0.0, ctx.value_cap),
                                         )
                                     }),
+                                    include_tick_end: sel_rect.include_tick_end,
                                 })
                                 .collect();
                             ctx.sel_op = Some(SelOp::Set(if alt {

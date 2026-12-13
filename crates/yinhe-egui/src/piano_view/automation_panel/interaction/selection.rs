@@ -26,6 +26,7 @@ pub(crate) fn union_anchor_sel_rect(a: AnchorSelRect, b: AnchorSelRect) -> Ancho
         tick_start: ts,
         tick_end: te,
         value_range,
+        include_tick_end: a.include_tick_end || b.include_tick_end,
     }
 }
 

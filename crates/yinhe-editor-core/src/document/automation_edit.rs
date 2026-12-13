@@ -1256,6 +1256,7 @@ mod tests {
                         tick_start: 0.0,
                         tick_end: 250.0,
                         value_range: Some((0.0, 1.0)),
+                        include_tick_end: false,
                     }],
                     ..Default::default()
                 }],
@@ -1480,6 +1481,47 @@ mod tests {
         model.next_automation_id = 10;
     }
 
+    /// AM 框选与音符一致（半开）：marquee 不选右端锚点；单击的零宽选框选它。
+    ///
+    /// PR 自动化面板与 AR 展开 lane 共用 `materialize_anchor_pending`，
+    /// 因此这一条同时覆盖两个入口。
+    #[test]
+    fn anchor_rect_is_half_open_unless_point_selected() {
+        let mut doc = make_doc_with_anchor(); // 锚点 @100、@200
+        assign_lane_ids(&mut doc);
+        let lane = doc.data.model.tracks[0].automation_lanes[0].clone();
+
+        let mut marquee = AutomationPanelView {
+            show_velocity: false,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            ..Default::default()
+        };
+        // 拖拽框选 [100, 200)：右端点 200 属于下一段。
+        marquee.anchor_sel_rects = vec![AnchorSelRect {
+            tick_start: 100.0,
+            tick_end: 200.0,
+            value_range: None,
+            include_tick_end: false,
+        }];
+        marquee.materialize_anchor_pending(&lane);
+        assert_eq!(marquee.anchor_member_count(), Some(1), "只选左端锚点");
+
+        // 单击锚点产生的零宽选框：显式含右端，选中该 tick。
+        let mut point = AutomationPanelView {
+            show_velocity: false,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            ..Default::default()
+        };
+        point.anchor_sel_rects = vec![AnchorSelRect {
+            tick_start: 200.0,
+            tick_end: 200.0,
+            value_range: None,
+            include_tick_end: true,
+        }];
+        point.materialize_anchor_pending(&lane);
+        assert_eq!(point.anchor_member_count(), Some(1), "点选选中该锚点");
+    }
+
     /// 回归：锚点成员态下选框平移到落点后再拖动，不会吸收落点处的锚点。
     /// （修复前逐次按选框几何重收集，落点路人锚点会被一起搬走。）
     #[test]
@@ -1492,6 +1534,7 @@ mod tests {
             tick_start: 100.0,
             tick_end: 150.0,
             value_range: None,
+            include_tick_end: false,
         }];
         let lane = &doc.data.model.tracks[0].automation_lanes[0];
         doc.edit.controller_panels[0].materialize_anchor_pending(lane);

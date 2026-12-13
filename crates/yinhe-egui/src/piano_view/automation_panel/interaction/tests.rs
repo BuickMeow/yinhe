@@ -222,8 +222,26 @@ fn select_tool_marquee_is_vertical() {
             assert_eq!(r.tick_start, 100.0);
             assert_eq!(r.tick_end, 300.0);
             assert!(r.value_range.is_none());
+            assert!(!r.include_tick_end, "拖拽框选与音符一致：半开区间");
         }
         other => panic!("期望 Set(Set(vertical rect))，实际 {other:?}"),
+    }
+}
+
+/// 单击锚点：零宽框选必须记录「含右端」，否则一个锚点都选不中。
+#[test]
+fn select_tool_point_click_marks_include_tick_end() {
+    let ctx = egui::Context::default();
+    let panel = tempo_panel();
+    let lane = tempo_lane(vec![(120, 120.0)]);
+    let pos = egui::pos2(120.0, 0.0);
+    let (_, _, sel_op, _) = run_frame_full(&ctx, press_event(pos), &panel, &lane, Tool::Select);
+    match sel_op {
+        Some(SelOp::Set(SelRectOp::Set(r))) => {
+            assert_eq!((r.tick_start, r.tick_end), (120.0, 120.0));
+            assert!(r.include_tick_end, "单击锚点的零宽选框必须含右端");
+        }
+        other => panic!("期望 Set(Set(point rect))，实际 {other:?}"),
     }
 }
 

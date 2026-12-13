@@ -54,6 +54,7 @@ mod tests {
                 tick_start: 0.0,
                 tick_end: 240.0,
                 value_range: None,
+                include_tick_end: true,
             }],
             ..Default::default()
         });

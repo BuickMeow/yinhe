@@ -258,6 +258,7 @@ mod tests {
             tick_start,
             tick_end,
             value_range: None,
+            include_tick_end: false,
         }
     }
 

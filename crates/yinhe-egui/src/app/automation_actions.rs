@@ -55,6 +55,7 @@ fn sel_rect_from_anchors(anchors: &[(u32, f32)], vertical: bool) -> Option<Ancho
         tick_start,
         tick_end,
         value_range,
+        include_tick_end: true,
     })
 }
 

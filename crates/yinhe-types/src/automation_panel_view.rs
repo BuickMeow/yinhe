@@ -17,12 +17,18 @@ pub const MAX_PANEL_HEIGHT: f32 = 200.0;
 /// 存储音乐坐标而非屏幕坐标，这样滚动/缩放后选框位置仍然正确。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AnchorSelRect {
-    /// 选框的 tick 范围
+    /// 选框的 tick 范围（默认半开 `[start, end)`，与音符选框一致）
     pub tick_start: f64,
     pub tick_end: f64,
     /// 选框的 value 范围。
     /// `None` = 垂直全选（y 范围用整个面板高度，SelectVertical 工具）
     pub value_range: Option<(f32, f32)>,
+    /// 是否包含 tick 右端点。
+    ///
+    /// 拖拽框选的语义与音符一致（半开，右端点不选）；单击锚点产生的零宽
+    /// 选框必须包含该 tick，否则一个锚点都选不中。零宽选框即使未标记也按
+    /// 含右端处理，兼容旧内存快照。
+    pub include_tick_end: bool,
 }
 
 impl AnchorSelRect {
@@ -30,7 +36,12 @@ impl AnchorSelRect {
     pub fn contains(&self, tick: u32, value: f32) -> bool {
         let ts = self.tick_start.min(self.tick_end);
         let te = self.tick_start.max(self.tick_end);
-        let tick_in = (tick as f64) >= ts && (tick as f64) <= te;
+        let t = f64::from(tick);
+        let tick_in = if self.include_tick_end || te <= ts {
+            t >= ts && t <= te
+        } else {
+            t >= ts && t < te
+        };
         let value_in = match self.value_range {
             None => true,
             Some((vmin, vmax)) => value >= vmin && value <= vmax,
@@ -195,7 +206,8 @@ impl AutomationPanelView {
             self.anchor_sel_rects[self.materialized_anchor_rects..].to_vec();
         let bits = self.anchor_members.get_or_insert_with(NoteBitset::default);
         for rect in pending {
-            // 先按 tick 范围二分缩小扫描窗口（选框是闭区间，右端 +1 变半开）。
+            // 先按 tick 范围二分缩小扫描窗口；选框默认半开 [start, end)，
+            // 右端 +1 让扫描窗口成为超集，最终由 `rect.contains` 精确判定。
             let ts = rect.tick_start.min(rect.tick_end).max(0.0);
             let te = rect.tick_start.max(rect.tick_end).max(0.0);
             let lo = ts as u32;
@@ -313,5 +325,39 @@ mod tests {
         assert_eq!(DEFAULT_PANEL_HEIGHT, 80.0);
         assert_eq!(MIN_PANEL_HEIGHT, 40.0);
         assert_eq!(MAX_PANEL_HEIGHT, 200.0);
+    }
+}
+
+#[cfg(test)]
+mod anchor_rect_tests {
+    use super::AnchorSelRect;
+
+    fn rect(start: f64, end: f64) -> AnchorSelRect {
+        AnchorSelRect {
+            tick_start: start,
+            tick_end: end,
+            value_range: None,
+            include_tick_end: false,
+        }
+    }
+
+    /// 拖拽框选与音符一致：右端点不选。
+    #[test]
+    fn marquee_is_half_open() {
+        let r = rect(100.0, 200.0);
+        assert!(r.contains(100, 0.0));
+        assert!(r.contains(199, 0.0));
+        assert!(!r.contains(200, 0.0), "右端点属于下一段");
+    }
+
+    /// 单击锚点的零宽选框仍要选中该 tick，显式标记与零宽兜底两条路径。
+    #[test]
+    fn point_rect_includes_its_tick() {
+        let mut r = rect(150.0, 150.0);
+        assert!(r.contains(150, 0.0), "零宽选框按含右端处理");
+        r.tick_end = 200.0;
+        assert!(!r.contains(200, 0.0));
+        r.include_tick_end = true;
+        assert!(r.contains(200, 0.0), "显式含右端");
     }
 }
