@@ -29,6 +29,7 @@ pub(crate) fn dispatch_edit_interaction(
     right_tab: &mut Option<RightTab>,
     pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     pr_track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
     selected: &mut yinhe_core::Selection,
     markers: &[yinhe_wgpu::VelocityBarInstance],
 ) -> PanelInteractionOut {
@@ -66,6 +67,7 @@ pub(crate) fn dispatch_edit_interaction(
                             panel_index,
                             pr_sel_rect,
                             pr_track_selected,
+                            selected,
                         );
                         out.velocity_edits = vel_edits;
                         out.preview = preview;
@@ -85,6 +87,8 @@ pub(crate) fn dispatch_edit_interaction(
                             panel_rect,
                             panel,
                             markers,
+                            midi,
+                            track_locked,
                             selected,
                             track_colors,
                             panel_index,

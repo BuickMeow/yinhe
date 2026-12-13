@@ -33,6 +33,7 @@ pub(crate) fn show_panels(
     auto_ctx: Option<&mut AutomationPanelsCtx<'_>>,
     midi: Option<&dyn yinhe_types::NoteSource>,
     track_visible: &[bool],
+    track_locked: &[bool],
     track_colors: &[[f32; 4]],
     tempo_lane: &AutomationLane,
     sel_rect: &SelRectState,
@@ -61,6 +62,7 @@ pub(crate) fn show_panels(
         let combo_w = kb_w * crate::theme::AUTO_PANEL_COMBO_WIDTH_RATIO;
         let active_track = write_track
             .filter(|&t| track_visible.get(t as usize).copied().unwrap_or(false))
+            .filter(|&t| !track_locked.get(t as usize).copied().unwrap_or(false))
             .filter(|&t| Some(t) != conductor_idx);
         let edit_ctx = if matches!(
             *active_tool,
@@ -88,6 +90,7 @@ pub(crate) fn show_panels(
             tempo_lane,
             midi,
             track_visible,
+            track_locked,
             track_colors,
             write_channel,
         };

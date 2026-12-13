@@ -214,7 +214,7 @@ impl App {
 
         let mut auto_edit_events: Vec<crate::piano_view::automation_panel::AutomationEdit> =
             Vec::new();
-        let mut velocity_edits: Vec<yinhe_types::VelocityEdit> = Vec::new();
+        let mut velocity_edits: Vec<(yinhe_types::VelocityEdit, u32)> = Vec::new();
 
         let mut open_scale_dialog = false;
         // 和弦指示器 / AUTO 量化的解析结果：都依赖文档只读状态，

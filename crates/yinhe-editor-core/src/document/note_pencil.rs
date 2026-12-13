@@ -196,8 +196,6 @@ impl Document {
     pub fn set_notes_velocity(&mut self, edits: &[VelocityEdit]) -> Option<UndoAction> {
         // 先定位目标音符并记录原值（只读，按 start_tick 二分）。
         let mut targets: Vec<(u8, u32, u16, u32, u8)> = Vec::new(); // (key, start, track, id, new_vel)
-        // 实际命中的 (track, start_tick, new_vel)：用于记录"最近修改力度"。
-        let mut remembered: Vec<(u16, u32, u8)> = Vec::new();
         {
             let model = &self.data.model;
             for e in edits {
@@ -208,10 +206,43 @@ impl Document {
                     && n.velocity != e.velocity
                 {
                     targets.push((e.key, e.start_tick, e.track, n.id, e.velocity));
-                    remembered.push((e.track, e.start_tick, e.velocity));
                 }
             }
         }
+        self.apply_velocity_targets(targets)
+    }
+
+    /// 按音符全局 ID 批量修改 velocity，供 marker 等需要区分同位置音符的桌面交互使用。
+    ///
+    /// 每项为 `(VelocityEdit, note_id)`。位置和轨道仍需匹配，避免过期 ID 被误用于
+    /// 已移动或替换的音符。ID 未命中、位置不匹配或力度未变的项会跳过。
+    pub fn set_notes_velocity_by_id(
+        &mut self,
+        edits: &[(VelocityEdit, u32)],
+    ) -> Option<UndoAction> {
+        let mut targets = Vec::with_capacity(edits.len());
+        {
+            let model = &self.data.model;
+            for (edit, id) in edits {
+                let note = model.notes[edit.key as usize]
+                    .range(edit.start_tick, edit.start_tick.saturating_add(1))
+                    .find(|n| {
+                        n.id == *id && n.track == edit.track && n.start_tick == edit.start_tick
+                    });
+                if let Some(note) = note
+                    && note.velocity != edit.velocity
+                {
+                    targets.push((edit.key, edit.start_tick, edit.track, *id, edit.velocity));
+                }
+            }
+        }
+        self.apply_velocity_targets(targets)
+    }
+
+    fn apply_velocity_targets(
+        &mut self,
+        targets: Vec<(u8, u32, u16, u32, u8)>,
+    ) -> Option<UndoAction> {
         if targets.is_empty() {
             return None;
         }
@@ -233,8 +264,9 @@ impl Document {
         }
         self.data.bump_revision();
         // 记录"最近修改力度"：新音符默认力度跟随最近一次修改（同轨取时间最晚的音符）。
-        for (track, start_tick, velocity) in remembered {
-            self.edit.remember_velocity(track, start_tick, velocity);
+        for (note, _) in &after {
+            self.edit
+                .remember_velocity(note.track, note.start_tick, note.velocity);
         }
         Some(UndoAction::Notes(NoteDelta { before, after }))
     }
@@ -475,6 +507,52 @@ mod tests {
             UndoAction::Notes(delta) => {
                 assert_eq!(delta.before.len(), 2, "一笔批量修改合并为一个 undo entry");
                 assert_eq!(delta.after.len(), 2);
+            }
+            _ => panic!("期望 UndoAction::Notes"),
+        }
+    }
+
+    #[test]
+    fn set_notes_velocity_by_id_targets_duplicate_position_exactly() {
+        let mut doc = make_doc_with_note();
+        doc.add_note(
+            0,
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 250,
+                key: 60,
+                velocity: 70,
+            },
+        );
+        let notes = &doc.data.model.notes[60];
+        assert_eq!(notes.len(), 2);
+        let target_id = notes.iter().find(|n| n.velocity == 70).unwrap().id;
+        let other_id = notes.iter().find(|n| n.velocity == 100).unwrap().id;
+        let edit = VelocityEdit {
+            track: 0,
+            start_tick: 100,
+            key: 60,
+            velocity: 80,
+        };
+        let action = doc
+            .set_notes_velocity_by_id(&[(edit, target_id)])
+            .expect("目标音符应产生 undo");
+        let updated = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.id == target_id)
+            .unwrap();
+        let unchanged = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.id == other_id)
+            .unwrap();
+        assert_eq!(updated.velocity, 80);
+        assert_eq!(unchanged.velocity, 100);
+        match action {
+            UndoAction::Notes(delta) => {
+                assert_eq!(delta.before.len(), 1);
+                assert_eq!(delta.before[0].0.id, target_id);
+                assert_eq!(delta.after[0].0.id, target_id);
             }
             _ => panic!("期望 UndoAction::Notes"),
         }

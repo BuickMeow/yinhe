@@ -119,39 +119,54 @@ impl App {
 
     /// 把 automation 面板 velocity 笔划产生的编辑应用到 Document（一笔 = 一个 undo entry）。
     /// 若存在 PR 选框，仅允许修改选框内且在选定轨道内的音符力度。
-    pub(super) fn handle_velocity_edits(&mut self, edits: &[yinhe_types::VelocityEdit]) {
+    pub(super) fn handle_velocity_edits(&mut self, edits: &[(yinhe_types::VelocityEdit, u32)]) {
         let Some(idx) = self.workspace.active_doc else {
             return;
         };
-        // 选框过滤：存在选框时仅保留落在选框且轨道选中的音符
-        let filtered: Vec<yinhe_types::VelocityEdit> = {
+        // 提交前重新确认 ID、锁轨和当前 PR 选中成员；AM 手势跨帧期间状态可能变化。
+        let filtered: Vec<(yinhe_types::VelocityEdit, u32)> = {
             let doc = &self.workspace.documents[idx];
-            if doc.edit.sel_rect.is_empty() {
-                edits.to_vec()
-            } else {
-                edits
-                    .iter()
-                    .copied()
-                    .filter(|e| {
-                        if !doc.edit.track_selected.is_empty()
-                            && !doc.edit.track_selected.contains(&e.track)
-                        {
-                            return false;
-                        }
-                        doc.edit.sel_rect.rects.iter().any(|&(ts, te, kl, kh)| {
+            edits
+                .iter()
+                .copied()
+                .filter(|(e, id)| {
+                    if doc
+                        .edit
+                        .track_locked
+                        .get(e.track as usize)
+                        .copied()
+                        .unwrap_or(false)
+                        || (!doc.edit.track_selected.is_empty()
+                            && !doc.edit.track_selected.contains(&e.track))
+                    {
+                        return false;
+                    }
+                    let Some(note) = doc.data.model.notes[e.key as usize]
+                        .range(e.start_tick, e.start_tick.saturating_add(1))
+                        .find(|n| {
+                            n.id == *id && n.track == e.track && n.start_tick == e.start_tick
+                        })
+                    else {
+                        return false;
+                    };
+                    if !doc.edit.selected.is_empty() && !doc.edit.selected.accepts_note(note, e.key)
+                    {
+                        return false;
+                    }
+                    doc.edit.sel_rect.is_empty()
+                        || doc.edit.sel_rect.rects.iter().any(|&(ts, te, kl, kh)| {
                             let st = e.start_tick as f64;
                             st >= ts && st < te && e.key >= kl && e.key <= kh
                         })
-                    })
-                    .collect()
-            }
+                })
+                .collect()
         };
         if filtered.is_empty() {
             return;
         }
         let doc = &mut self.workspace.documents[idx];
         let before = doc.capture_snapshot();
-        if let Some(action) = doc.set_notes_velocity(&filtered) {
+        if let Some(action) = doc.set_notes_velocity_by_id(&filtered) {
             doc.edit.pianoroll_view.base.dirty = true;
             doc.push_undo(action, t!("undo.edit_velocity").as_ref(), before);
             // 纯音符 velocity 修改：只换模型引用，不重建 CC，不 chase

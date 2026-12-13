@@ -16,14 +16,29 @@ use super::types::VelocityHoverNote;
 
 /// 笔划命中的像素容差（pt）：单击时也会命中 start 在 ±HIT_PX 内的力度条。
 const HIT_PX: f32 = 2.0;
+type VelocityEdits = Vec<(VelocityEdit, u32)>;
+type MarkerInteractionOut = (
+    VelocityEdits,
+    Option<VelocityPreview>,
+    Option<VelocityHover>,
+    Option<VelocityHoverNote>,
+);
 
 /// 笔划中被触及的力度条（预览 + 提交用）。
 #[derive(Clone, Copy, Debug)]
 struct TouchedBar {
+    id: u32,
     key: u8,
     start_tick: u32,
     length: u32,
     new_velocity: u8,
+}
+
+#[derive(Clone, Copy)]
+struct VelocitySelection<'a> {
+    pr_sel_rect: &'a yinhe_editor_core::edit_state::SelRectState,
+    pr_track_selected: &'a std::collections::HashSet<u16>,
+    selected: &'a Selection,
 }
 
 /// 笔划状态：存在 egui data 中，跨帧保持。
@@ -34,7 +49,7 @@ struct VelocityStroke {
     /// 上一个采样点 (tick, value)，与当前鼠标位置构成线段。
     last: (f64, f32),
     /// 已触及的力度条：同一条反复经过时后经过的值覆盖前值。
-    touched: HashMap<(u8, u32), TouchedBar>,
+    touched: HashMap<u32, TouchedBar>,
 }
 
 /// 单个力度 marker 的预览几何（屏幕坐标）。
@@ -64,9 +79,8 @@ fn collect_segment(
     track: u16,
     seg: ((f64, f32), (f64, f32)),
     hit_ticks: f64,
-    touched: &mut HashMap<(u8, u32), TouchedBar>,
-    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
-    pr_track_selected: &std::collections::HashSet<u16>,
+    touched: &mut HashMap<u32, TouchedBar>,
+    selection: VelocitySelection<'_>,
 ) {
     let ((t0, v0), (t1, v1)) = seg;
     let lo = (t0.min(t1) - hit_ticks).max(0.0);
@@ -80,17 +94,22 @@ fn collect_segment(
                 continue;
             }
             // 选框过滤：存在选框时仅允许选框内且在选定轨道内的音符
-            if !pr_sel_rect.is_empty() {
-                if !pr_track_selected.is_empty() && !pr_track_selected.contains(&note.track) {
+            if !selection.pr_sel_rect.is_empty() {
+                if !selection.pr_track_selected.is_empty()
+                    && !selection.pr_track_selected.contains(&note.track)
+                {
                     continue;
                 }
-                let in_sel = pr_sel_rect.rects.iter().any(|&(ts, te, kl, kh)| {
+                let in_sel = selection.pr_sel_rect.rects.iter().any(|&(ts, te, kl, kh)| {
                     let st = note.start_tick as f64;
                     st >= ts && st < te && key >= kl && key <= kh
                 });
                 if !in_sel {
                     continue;
                 }
+            }
+            if !selection.selected.is_empty() && !selection.selected.accepts_note(note, key) {
+                continue;
             }
             let t = if (t1 - t0).abs() < f64::EPSILON {
                 0.0
@@ -99,8 +118,9 @@ fn collect_segment(
             };
             let new_velocity = (v0 + (v1 - v0) * t).round().clamp(1.0, 127.0) as u8;
             touched.insert(
-                (key, note.start_tick),
+                note.id,
                 TouchedBar {
+                    id: note.id,
                     key,
                     start_tick: note.start_tick,
                     length: note.end_tick - note.start_tick,
@@ -165,8 +185,9 @@ pub(crate) fn handle_velocity_interaction(
     panel_index: usize,
     pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     pr_track_selected: &std::collections::HashSet<u16>,
+    selected: &Selection,
 ) -> (
-    Vec<VelocityEdit>,
+    Vec<(VelocityEdit, u32)>,
     Option<VelocityPreview>,
     Option<VelocityHover>,
 ) {
@@ -190,6 +211,11 @@ pub(crate) fn handle_velocity_interaction(
 
     let mut stroke: Option<VelocityStroke> = ui.ctx().data(|d| d.get_temp(stroke_id));
     let hit_ticks = (HIT_PX / ppu) as f64;
+    let selection = VelocitySelection {
+        pr_sel_rect,
+        pr_track_selected,
+        selected,
+    };
 
     if pressed && in_grid {
         if let Some((_, tick, value)) = mouse {
@@ -201,8 +227,7 @@ pub(crate) fn handle_velocity_interaction(
                 ((tick, value), (tick, value)),
                 hit_ticks,
                 &mut touched,
-                pr_sel_rect,
-                pr_track_selected,
+                selection,
             );
             stroke = Some(VelocityStroke {
                 track,
@@ -218,8 +243,7 @@ pub(crate) fn handle_velocity_interaction(
             (last, (tick, value)),
             hit_ticks,
             &mut s.touched,
-            pr_sel_rect,
-            pr_track_selected,
+            selection,
         );
         s.last = (tick, value);
     }
@@ -239,11 +263,16 @@ pub(crate) fn handle_velocity_interaction(
             edits = s
                 .touched
                 .values()
-                .map(|b| VelocityEdit {
-                    track: s.track,
-                    start_tick: b.start_tick,
-                    key: b.key,
-                    velocity: b.new_velocity,
+                .map(|b| {
+                    (
+                        VelocityEdit {
+                            track: s.track,
+                            start_tick: b.start_tick,
+                            key: b.key,
+                            velocity: b.new_velocity,
+                        },
+                        b.id,
+                    )
                 })
                 .collect();
             preview = Some(build_preview(
@@ -282,14 +311,48 @@ pub(crate) fn handle_velocity_interaction(
 /// 拖动中的单个力度 marker（P0 只支持单个；多选拖动在 P1 扩展）。
 #[derive(Clone, Copy, Debug)]
 struct MarkerDrag {
+    id: u32,
     track: u16,
     key: u8,
     start_tick: u32,
     end_tick: u32,
-    _start_y: f32,
+    start_y: f32,
     start_velocity: u8,
     current_velocity: u8,
     moved: bool,
+}
+
+/// Marker 不携带 id；仅在原位置、原力度、原 gate 唯一对应一个音符时允许编辑。
+fn resolve_marker_note_id(
+    midi: Option<&dyn NoteSource>,
+    marker: VelocityBarInstance,
+) -> Option<u32> {
+    let notes = midi?
+        .key_notes(marker.key())
+        .range(marker.tick, marker.tick.saturating_add(1));
+    let mut matches = notes.filter(|note| {
+        note.track == marker.track()
+            && note.start_tick == marker.tick
+            && note.end_tick.saturating_sub(note.start_tick) == marker.length
+            && note.velocity == marker.velocity()
+    });
+    let id = matches.next()?.id;
+    matches.next().is_none().then_some(id)
+}
+
+fn velocity_after_drag(
+    panel: &AutomationPanelView,
+    panel_rect: egui::Rect,
+    drag: MarkerDrag,
+    y: f32,
+) -> u8 {
+    let start_y = (drag.start_y - panel_rect.min.y).clamp(0.0, panel_rect.height());
+    let current_y = (y - panel_rect.min.y).clamp(0.0, panel_rect.height());
+    let start_value = panel.y_to_value(start_y, 126.0);
+    let current_value = panel.y_to_value(current_y, 126.0);
+    (f32::from(drag.start_velocity) + current_value - start_value)
+        .round()
+        .clamp(1.0, 127.0) as u8
 }
 
 /// 在已构建的可见 marker 上做屏幕空间命中：圆点优先，其次 gate 横线。
@@ -336,15 +399,12 @@ pub(crate) fn handle_velocity_marker_interaction(
     panel_rect: egui::Rect,
     panel: &mut AutomationPanelView,
     markers: &[VelocityBarInstance],
+    midi: Option<&dyn NoteSource>,
+    track_locked: &[bool],
     selected: &mut Selection,
     track_colors: &[[f32; 4]],
     panel_index: usize,
-) -> (
-    Vec<VelocityEdit>,
-    Option<VelocityPreview>,
-    Option<VelocityHover>,
-    Option<VelocityHoverNote>,
-) {
+) -> MarkerInteractionOut {
     let drag_id = ui.scope_id().with("velocity_marker_drag").with(panel_index);
     let pos = ui.input(|i| i.pointer.hover_pos());
     let pressed = ui.input(|i| i.pointer.primary_pressed());
@@ -366,23 +426,32 @@ pub(crate) fn handle_velocity_marker_interaction(
 
     if pressed && in_grid {
         if let Some(m) = hit {
-            let start = m.tick;
-            let end = m.tick.saturating_add(m.length.max(1));
-            // 选中命中的音符；PR 的 Selection 也会随之高亮。
-            selected.clear_rects();
-            selected.add_rect_track(start, end, m.key(), m.key(), m.track(), m.track());
-            let p = pos.unwrap_or(panel_rect.center());
-            drag = Some(MarkerDrag {
-                track: m.track(),
-                key: m.key(),
-                start_tick: start,
-                end_tick: end,
-                _start_y: p.y,
-                start_velocity: m.velocity(),
-                current_velocity: m.velocity(),
-                moved: false,
-            });
-            panel.dirty = true;
+            if !track_locked
+                .get(m.track() as usize)
+                .copied()
+                .unwrap_or(false)
+                && let Some(id) = resolve_marker_note_id(midi, m)
+            {
+                let start = m.tick;
+                let end = m.tick.saturating_add(m.length.max(1));
+                // 选中精确成员；同一矩形范围内的重叠音符不随之误选。
+                selected.clear_rects();
+                selected.add_rect_track(start, end, m.key(), m.key(), m.track(), m.track());
+                selected.set_members([id]);
+                let p = pos.unwrap_or(panel_rect.center());
+                drag = Some(MarkerDrag {
+                    id,
+                    track: m.track(),
+                    key: m.key(),
+                    start_tick: start,
+                    end_tick: end,
+                    start_y: p.y,
+                    start_velocity: m.velocity(),
+                    current_velocity: m.velocity(),
+                    moved: false,
+                });
+                panel.dirty = true;
+            }
         } else {
             // 点空白清空选择；不开始拖动。
             selected.clear_rects();
@@ -394,8 +463,7 @@ pub(crate) fn handle_velocity_marker_interaction(
         && down
         && let Some(p) = pos
     {
-        let y = (p.y - panel_rect.min.y).clamp(0.0, panel_rect.height());
-        let v = (panel.y_to_value(y, 126.0) + 1.0).round().clamp(1.0, 127.0) as u8;
+        let v = velocity_after_drag(panel, panel_rect, *d, p.y);
         if v != d.current_velocity {
             d.current_velocity = v;
             d.moved = true;
@@ -425,12 +493,15 @@ pub(crate) fn handle_velocity_marker_interaction(
 
         if released {
             if d.moved && d.current_velocity != d.start_velocity {
-                edits.push(VelocityEdit {
-                    track: d.track,
-                    start_tick: d.start_tick,
-                    key: d.key,
-                    velocity: d.current_velocity,
-                });
+                edits.push((
+                    VelocityEdit {
+                        track: d.track,
+                        start_tick: d.start_tick,
+                        key: d.key,
+                        velocity: d.current_velocity,
+                    },
+                    d.id,
+                ));
             }
             drag = None;
         }
@@ -489,7 +560,7 @@ mod tests {
 
     fn note(track: u16, start: u32, end: u32, velocity: u8) -> Note {
         Note {
-            id: 0,
+            id: start.saturating_add(u32::from(track)),
             start_tick: start,
             end_tick: end,
             velocity,
@@ -520,6 +591,9 @@ mod tests {
         panel.base.pixels_per_tick = 1.0;
         let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
         let markers = vec![marker(100, 50, 64, 0, 60)];
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(vec![note(0, 100, 150, 64)]),
+        };
         let mut raw = egui::RawInput::default();
         raw.events
             .push(egui::Event::PointerMoved(egui::pos2(100.0, 40.0)));
@@ -537,6 +611,8 @@ mod tests {
                 grid,
                 &mut panel,
                 &markers,
+                Some(&src),
+                &[],
                 &mut selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
                 0,
@@ -582,6 +658,59 @@ mod tests {
     }
 
     #[test]
+    fn marker_id_requires_unique_velocity_and_gate_match() {
+        let ambiguous = MockSource {
+            notes: NoteBucket::from_sorted(vec![
+                note(0, 100, 150, 64),
+                Note {
+                    id: 999,
+                    ..note(0, 100, 150, 64)
+                },
+            ]),
+        };
+        assert_eq!(
+            resolve_marker_note_id(Some(&ambiguous), marker(100, 50, 64, 0, 60)),
+            None
+        );
+
+        let unique = MockSource {
+            notes: NoteBucket::from_sorted(vec![
+                note(0, 100, 150, 64),
+                Note {
+                    id: 999,
+                    ..note(0, 100, 151, 64)
+                },
+            ]),
+        };
+        assert_eq!(
+            resolve_marker_note_id(Some(&unique), marker(100, 50, 64, 0, 60)),
+            Some(100)
+        );
+    }
+
+    #[test]
+    fn marker_click_without_vertical_drag_keeps_original_velocity() {
+        let panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let y = panel.value_to_y(63.0, 126.0);
+        let drag = MarkerDrag {
+            id: 1,
+            track: 0,
+            key: 60,
+            start_tick: 100,
+            end_tick: 150,
+            start_y: y,
+            start_velocity: 64,
+            current_velocity: 64,
+            moved: false,
+        };
+        assert_eq!(velocity_after_drag(&panel, rect, drag, y), 64);
+    }
+
+    #[test]
     fn segment_hits_only_active_track_and_interpolates() {
         let src = MockSource {
             notes: NoteBucket::from_sorted(vec![
@@ -594,18 +723,22 @@ mod tests {
         // 线段 tick 0 → 1000，value 0 → 100
         let sel = empty_sel();
         let tracks = std::collections::HashSet::new();
+        let selected = Selection::default();
         collect_segment(
             &src,
             0,
             ((0.0, 0.0), (1000.0, 100.0)),
             0.0,
             &mut touched,
-            &sel,
-            &tracks,
+            VelocitySelection {
+                pr_sel_rect: &sel,
+                pr_track_selected: &tracks,
+                selected: &selected,
+            },
         );
         assert_eq!(touched.len(), 2);
-        assert_eq!(touched[&(60, 100)].new_velocity, 10);
-        assert_eq!(touched[&(60, 500)].new_velocity, 50);
+        assert_eq!(touched[&100].new_velocity, 10);
+        assert_eq!(touched[&500].new_velocity, 50);
     }
 
     #[test]
@@ -617,18 +750,48 @@ mod tests {
         // 单击 tick 105，容差 ±5：两条都命中，值都取单击值 80
         let sel = empty_sel();
         let tracks = std::collections::HashSet::new();
+        let selected = Selection::default();
         collect_segment(
             &src,
             0,
             ((105.0, 80.0), (105.0, 80.0)),
             5.0,
             &mut touched,
-            &sel,
-            &tracks,
+            VelocitySelection {
+                pr_sel_rect: &sel,
+                pr_track_selected: &tracks,
+                selected: &selected,
+            },
         );
         assert_eq!(touched.len(), 2);
-        assert_eq!(touched[&(60, 100)].new_velocity, 80);
-        assert_eq!(touched[&(60, 110)].new_velocity, 80);
+        assert_eq!(touched[&100].new_velocity, 80);
+        assert_eq!(touched[&110].new_velocity, 80);
+    }
+
+    #[test]
+    fn pencil_respects_explicit_selection_members() {
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(vec![note(0, 100, 200, 64), note(0, 110, 200, 64)]),
+        };
+        let mut touched = HashMap::new();
+        let pr_rect = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 201, 60, 60, 0, 0);
+        selected.set_members([100]);
+        collect_segment(
+            &src,
+            0,
+            ((90.0, 80.0), (120.0, 80.0)),
+            0.0,
+            &mut touched,
+            VelocitySelection {
+                pr_sel_rect: &pr_rect,
+                pr_track_selected: &tracks,
+                selected: &selected,
+            },
+        );
+        assert_eq!(touched.keys().copied().collect::<Vec<_>>(), vec![100]);
     }
 
     #[test]
@@ -639,14 +802,18 @@ mod tests {
         let mut touched = HashMap::new();
         let sel = empty_sel();
         let tracks = std::collections::HashSet::new();
+        let selected = Selection::default();
         collect_segment(
             &src,
             0,
             ((0.0, 30.0), (200.0, 30.0)),
             0.0,
             &mut touched,
-            &sel,
-            &tracks,
+            VelocitySelection {
+                pr_sel_rect: &sel,
+                pr_track_selected: &tracks,
+                selected: &selected,
+            },
         );
         collect_segment(
             &src,
@@ -654,14 +821,13 @@ mod tests {
             ((200.0, 90.0), (0.0, 90.0)),
             0.0,
             &mut touched,
-            &sel,
-            &tracks,
+            VelocitySelection {
+                pr_sel_rect: &sel,
+                pr_track_selected: &tracks,
+                selected: &selected,
+            },
         );
-        assert_eq!(
-            touched[&(60, 100)].new_velocity,
-            90,
-            "回扫时后经过的值应覆盖前值"
-        );
+        assert_eq!(touched[&100].new_velocity, 90, "回扫时后经过的值应覆盖前值");
     }
 
     #[test]
@@ -672,16 +838,20 @@ mod tests {
         let mut touched = HashMap::new();
         let sel = empty_sel();
         let tracks = std::collections::HashSet::new();
+        let selected = Selection::default();
         collect_segment(
             &src,
             0,
             ((0.0, -50.0), (1000.0, 500.0)),
             0.0,
             &mut touched,
-            &sel,
-            &tracks,
+            VelocitySelection {
+                pr_sel_rect: &sel,
+                pr_track_selected: &tracks,
+                selected: &selected,
+            },
         );
-        assert_eq!(touched[&(60, 0)].new_velocity, 1);
-        assert_eq!(touched[&(60, 1000)].new_velocity, 127);
+        assert_eq!(touched[&0].new_velocity, 1);
+        assert_eq!(touched[&1000].new_velocity, 127);
     }
 }

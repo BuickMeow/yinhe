@@ -204,6 +204,7 @@ pub fn show_panels(
             edit.right_tab,
             pr_sel_rect,
             pr_track_selected,
+            data.track_locked,
             edit.selected,
             markers,
         );
@@ -512,6 +513,7 @@ mod tests {
                 &mut right_tab,
                 &pr_sel,
                 &pr_tracks,
+                &[],
                 &mut selected,
                 &[],
             )

@@ -74,6 +74,7 @@ pub(crate) struct PanelsData<'a> {
     pub tempo_lane: &'a AutomationLane,
     pub midi: Option<&'a dyn NoteSource>,
     pub track_visible: &'a [bool],
+    pub track_locked: &'a [bool],
     pub track_colors: &'a [[f32; 4]],
     /// 当前编辑目标轨的设备通道（生成设备参数目标用；Conductor/无轨时为 None）。
     pub write_channel: Option<u8>,
@@ -90,7 +91,7 @@ pub(crate) struct PanelsEdit<'a> {
 pub(crate) type PanelsOutput = (
     f32,
     Vec<AutomationEdit>,
-    Vec<VelocityEdit>,
+    Vec<(VelocityEdit, u32)>,
     PanelPianorollFeedback,
     Option<(u32, f32)>,
 );
@@ -141,7 +142,7 @@ pub(crate) struct PanelOverlayData {
 /// 单个面板的编辑交互输出。
 pub(crate) struct PanelInteractionOut {
     pub(crate) automation_edits: Vec<AutomationEdit>,
-    pub(crate) velocity_edits: Vec<VelocityEdit>,
+    pub(crate) velocity_edits: Vec<(VelocityEdit, u32)>,
     /// wgpu Layer 3 的 lane ghost（仅 lane 编辑）
     pub(crate) ghost: Option<AutomationGhost>,
     /// velocity 笔划预览（仅 velocity 模式）

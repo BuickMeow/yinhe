@@ -478,6 +478,7 @@ pub fn show(
         auto_ctx.as_mut(),
         midi,
         track_visible,
+        track_locked,
         track_colors,
         tempo_lane,
         sel_rect,
