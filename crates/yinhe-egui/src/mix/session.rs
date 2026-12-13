@@ -321,7 +321,9 @@ impl App {
             irack.ensure_all_sent(&audio.handle, audio.sample_rate);
         }
         // 运行期插件超时：只旁通，不杀引擎、不动工程引用。
-        let timeouts = rack.poll_plugin_timeouts();
+        // 隔离宿主：超时/崩溃只旁通，槽位与工程引用保留。
+        let isolated = rack.poll_isolated(std::time::Duration::from_millis(100));
+        let timeouts = rack.poll_plugin_timeouts() + isolated;
         if timeouts > 0 {
             platform.notifications.push(
                 crate::widgets::toast::ToastKind::Warning,

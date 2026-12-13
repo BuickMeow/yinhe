@@ -58,6 +58,42 @@ pub(crate) struct SlotRuntime {
     pub watchdog: Option<Arc<InsertWatchdog>>,
     /// 隔离宿主不可用（超时/崩溃）：旁通并保留槽位与工程引用，只上报一次。
     pub isolated_unavailable: bool,
+    /// 隔离音频宿主（旁路接入阶段：只收发，不混回总线）。
+    pub isolated: Option<crate::isolated_insert::block_ipc::BlockTransport>,
+    /// 最近一次成功发送音频块的时刻（判定隔离宿主超时）。
+    pub isolated_sent_at: Option<std::time::Instant>,
+}
+
+/// 检查单个槽位的隔离宿主；不可用时把 `(target, slot)` 收集起来。
+fn check_isolated(
+    rt: &mut SlotRuntime,
+    target: impl Into<InsertTarget> + Copy,
+    slot: usize,
+    budget: std::time::Duration,
+    marked: &mut Vec<(InsertTarget, usize)>,
+) {
+    let Some(t) = rt.isolated.as_mut() else {
+        return;
+    };
+    if rt.isolated_unavailable {
+        return;
+    }
+    match t.try_recv() {
+        Some(Ok(_)) => {
+            rt.isolated_sent_at = None;
+            return;
+        }
+        Some(Err(_)) => {
+            marked.push((target.into(), slot));
+            return;
+        }
+        None => {}
+    }
+    let crashed = t.exited();
+    let stalled = rt.isolated_sent_at.is_some_and(|at| at.elapsed() > budget);
+    if crashed || stalled {
+        marked.push((target.into(), slot));
+    }
 }
 
 /// 一个文档的混音台插件机架。
@@ -184,6 +220,8 @@ impl MixerRack {
             pending_remove: false,
             watchdog: Some(InsertWatchdog::new(INSERT_TIMEOUT_BUDGET)),
             isolated_unavailable: false,
+            isolated: None,
+            isolated_sent_at: None,
         });
         match error {
             Some(e) => Err(e),
@@ -292,6 +330,70 @@ impl MixerRack {
                 Err(e)
             }
         }
+    }
+
+    /// 给槽位挂上隔离音频宿主（旁路阶段只验证收发）。
+    #[allow(dead_code)] // 渲染线程接入前仅测试使用
+    pub fn attach_isolated(
+        &mut self,
+        target: impl Into<InsertTarget>,
+        slot: usize,
+        transport: crate::isolated_insert::block_ipc::BlockTransport,
+    ) -> bool {
+        let Some(rt) = self.chain_mut(target).get_mut(slot) else {
+            return false;
+        };
+        if let Some(old) = rt.isolated.take() {
+            old.shutdown();
+        }
+        rt.isolated = Some(transport);
+        rt.isolated_sent_at = None;
+        rt.isolated_unavailable = false;
+        true
+    }
+
+    /// 旁路发送一块给隔离宿主（渲染线程暂未调用；先用于验证链路）。
+    #[allow(dead_code)] // 渲染线程接入前仅测试使用
+    pub fn send_isolated_block(
+        &mut self,
+        target: impl Into<InsertTarget>,
+        slot: usize,
+        seq: u64,
+        left: &[f32],
+        right: &[f32],
+    ) {
+        let Some(rt) = self.chain_mut(target).get_mut(slot) else {
+            return;
+        };
+        let Some(t) = rt.isolated.as_mut() else {
+            return;
+        };
+        if t.send(seq, left, right).is_ok() {
+            rt.isolated_sent_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// 轮询隔离宿主：收到帧即健康；崩溃（进程退出）或超预算未回块 → 标记不可用。
+    ///
+    /// 返回本次新标记的槽位数（调用方据此只弹一次通知）。
+    pub fn poll_isolated(&mut self, budget: std::time::Duration) -> usize {
+        let mut marked = Vec::new();
+        for (channel, chain) in self.slots.iter_mut() {
+            for (slot, rt) in chain.iter_mut().enumerate() {
+                check_isolated(rt, *channel, slot, budget, &mut marked);
+            }
+        }
+        for (slot, rt) in self.master.iter_mut().enumerate() {
+            check_isolated(rt, InsertTarget::Master, slot, budget, &mut marked);
+        }
+        let mut count = 0usize;
+        for (target, slot) in marked {
+            if self.mark_isolated_unavailable(target, slot, "隔离宿主超时或崩溃，已旁通".into())
+            {
+                count += 1;
+            }
+        }
+        count
     }
 
     /// 标记槽位「隔离不可用」：旁通、记录原因，槽位与工程 InsertRef 都不动。
@@ -1013,6 +1115,65 @@ mod tests {
         assert!(rack.chain(target)[0].bypass.load(Ordering::Relaxed));
         assert_eq!(rack.chain(target).len(), 1, "槽位保留");
         assert_eq!(rack.poll_plugin_timeouts(), 0);
+    }
+
+    fn sh(body: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg("-c").arg(body);
+        c
+    }
+
+    fn isolated_slot() -> (MixerRack, InsertTarget) {
+        let mut rack = MixerRack::default();
+        let target = InsertTarget::Master;
+        let bad = Path::new("/nonexistent/yinhe-isolated.clap");
+        assert!(
+            rack.load_plugin(target, PluginFormat::Clap, bad, "x", "X", None, false)
+                .is_err()
+        );
+        (rack, target)
+    }
+
+    #[test]
+    fn isolated_host_healthy_keeps_slot() {
+        let (mut rack, target) = isolated_slot();
+        let t = crate::isolated_insert::block_ipc::BlockTransport::spawn(sh("exec cat")).unwrap();
+        assert!(rack.attach_isolated(target, 0, t));
+        rack.send_isolated_block(target, 0, 0, &[0.5], &[0.5]);
+        // 等回块被后台线程读到。
+        for _ in 0..50 {
+            if rack.poll_isolated(std::time::Duration::from_secs(1)) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(rack.poll_isolated(std::time::Duration::from_secs(1)), 0);
+        assert!(!rack.chain(target)[0].isolated_unavailable);
+        assert!(!rack.chain(target)[0].bypass.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn isolated_host_timeout_marks_and_bypasses() {
+        let (mut rack, target) = isolated_slot();
+        let t = crate::isolated_insert::block_ipc::BlockTransport::spawn(sh("sleep 30")).unwrap();
+        assert!(rack.attach_isolated(target, 0, t));
+        rack.send_isolated_block(target, 0, 0, &[0.0; 8], &[0.0; 8]);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(rack.poll_isolated(std::time::Duration::from_millis(100)), 1);
+        assert!(rack.chain(target)[0].isolated_unavailable);
+        assert!(rack.chain(target)[0].bypass.load(Ordering::Relaxed));
+        assert_eq!(rack.chain(target).len(), 1, "槽位保留");
+    }
+
+    #[test]
+    fn isolated_host_crash_marks_and_bypasses() {
+        let (mut rack, target) = isolated_slot();
+        let t = crate::isolated_insert::block_ipc::BlockTransport::spawn(sh("exit 3")).unwrap();
+        assert!(rack.attach_isolated(target, 0, t));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(rack.poll_isolated(std::time::Duration::from_secs(5)), 1);
+        assert!(rack.chain(target)[0].isolated_unavailable);
+        assert!(rack.chain(target)[0].bypass.load(Ordering::Relaxed));
     }
 
     /// 隔离不可用：首次标记才返回 true，旁通且槽位保留；重复标记不重复上报。
