@@ -22,3 +22,7 @@ harness = false
 [[bench]]
 name = "note_hotpath_bench"
 harness = false
+
+[[bench]]
+name = "model_1e8_bench"
+harness = false

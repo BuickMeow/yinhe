@@ -114,4 +114,5 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 
 | 版本 / 平台 / 工程 | 用例与输入 | 预期与实测差异 | 结果 / 证据 | 未覆盖 / 下一步 |
 |---|---|---|---|---|
+| 2026-12-13 / macOS / 合成 2000 万（16 轨） | `cargo bench -p yinhe-core --bench model_1e8_bench` | 无数值目标，先记录基线 | 生成 0.79 s、load_track_notes 1.12 s、rebuild 0.32 s、全选物化 52 ms、成员判定扫描 0.54 s、单点改力度+rebuild 2.2 ms | 未测 1 亿、UI 首帧、音频欠载；峰值内存未采集 |
 | 待填 | W2，鼠标 | 待测 | 未测 | 同刻重音、撤销、重开 |
