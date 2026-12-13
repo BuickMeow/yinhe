@@ -216,6 +216,20 @@ impl Default for MixerParams {
 mod repair;
 
 impl MixerParams {
+    /// 混音自动化 lane 总数（含 Master）。
+    ///
+    /// 这些 lane 描述的是 MIX 层的推子/声像等参数，不是 MIDI 事件；
+    /// MIDI 导出只写 `track.automation_lanes`，所以导出前要用这个数量
+    /// 明确告知用户哪些内容没有写进 MIDI（见 AR 里可编辑却会丢失的隐患）。
+    pub fn automation_lane_count(&self) -> usize {
+        self.master.automation.len()
+            + self
+                .nodes
+                .iter()
+                .map(|node| node.automation.len())
+                .sum::<usize>()
+    }
+
     /// 反序列化后调用：按依赖顺序修复老工程缺失/不一致的混音表。
     ///
     /// 顺序不能调换：

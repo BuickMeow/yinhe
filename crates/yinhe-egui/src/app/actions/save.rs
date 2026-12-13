@@ -210,8 +210,28 @@ impl App {
                     t!("toast.midi_export_failed"),
                     t!("toast.export_thread_start_failed", e = e),
                 );
+            } else {
+                self.warn_midi_mix_automation_losses(idx);
             }
         }
+    }
+
+    /// MIDI 导出前提示：混音自动化（MIX 层推子/声像/发送）不是 MIDI 事件，
+    /// 导出只写 `track.automation_lanes`。宁可提前说明，也不让用户在 AR 里
+    /// 编辑后以为已经导出。
+    pub(crate) fn warn_midi_mix_automation_losses(&mut self, idx: usize) {
+        let Some(doc) = self.workspace.documents.get(idx) else {
+            return;
+        };
+        let lanes = doc.mixer.automation_lane_count();
+        if lanes == 0 {
+            return;
+        }
+        self.notifications.push(
+            crate::widgets::toast::ToastKind::Warning,
+            t!("toast.midi_export_lossy_title").to_string(),
+            t!("toast.midi_export_lossy", n = lanes).to_string(),
+        );
     }
 
     pub(super) fn export_audio_dialog(&mut self, ctx: &egui::Context) {

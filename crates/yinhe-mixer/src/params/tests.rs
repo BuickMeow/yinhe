@@ -258,3 +258,30 @@ fn track_lcs_allocate_from_high_namespace_and_are_independent() {
     assert!(p.track_node(a).is_none());
     assert!(p.track_node(b).is_some());
 }
+
+/// MIDI 导出前的丢失统计：默认无自动化，加入 lane 后按节点 + Master 计数。
+#[test]
+fn automation_lane_count_covers_nodes_and_master() {
+    let mut p = MixerParams::default();
+    p.ensure_len();
+    assert_eq!(p.automation_lane_count(), 0);
+
+    let a = p.ensure_lc_node(ChannelSource::Audio(0));
+    let node = p.nodes.iter_mut().find(|n| n.id == ChannelId::Lc(a));
+    let node = node.expect("audio lc node");
+    node.automation.push(yinhe_types::AutomationLane {
+        target: yinhe_types::AutomationTarget::MixerGain {
+            channel: ChannelId::Master,
+        },
+        track: 0,
+        events: Vec::new(),
+    });
+    p.master.automation.push(yinhe_types::AutomationLane {
+        target: yinhe_types::AutomationTarget::MixerGain {
+            channel: ChannelId::Master,
+        },
+        track: 0,
+        events: Vec::new(),
+    });
+    assert_eq!(p.automation_lane_count(), 2);
+}

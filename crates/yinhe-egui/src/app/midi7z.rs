@@ -137,6 +137,7 @@ impl App {
             self.show_error(t!("midi7z.failed"), t!("midi7z.thread_failed"));
             return;
         }
+        self.warn_midi_mix_automation_losses(idx);
         self.midi7z.job = Some(Job {
             path,
             rx,
