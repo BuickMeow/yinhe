@@ -64,8 +64,6 @@ pub struct AutomationPanelView {
     pub selected_target: AutomationTarget,
     /// When true, render velocity bars from note data instead of automation lanes.
     pub show_velocity: bool,
-    /// Cached index into `MidiFile.automation_lanes` for fast lookup.
-    pub lane_index: usize,
     /// Whether the panel content needs to be rebuilt.
     pub dirty: bool,
     /// 垂直缩放系数。1.0 = 满量程（0~max_val）映射到面板高度。
@@ -108,7 +106,6 @@ impl Default for AutomationPanelView {
             panel_height: DEFAULT_PANEL_HEIGHT,
             selected_target: AutomationTarget::CC { controller: 7 },
             show_velocity: true,
-            lane_index: 0,
             dirty: true,
             value_zoom: 1.0,
             value_scroll: 0.0,
@@ -261,7 +258,6 @@ mod tests {
         let view = AutomationPanelView::default();
         assert_eq!(view.panel_height, DEFAULT_PANEL_HEIGHT);
         assert!(view.show_velocity);
-        assert_eq!(view.lane_index, 0);
         assert!(view.dirty);
         assert_eq!(view.base.pixels_per_tick, 0.15);
         assert_eq!(view.base.scroll_x, 0.0);

@@ -961,14 +961,13 @@ impl Document {
             .edit
             .main_track()
             .filter(|&t| Some(t) != self.edit.track_cache.conductor_idx)?;
-        let lane_idx = self
+        let lanes = &self
             .data
             .model
             .tracks
             .get(track_idx as usize)?
-            .automation_lanes
-            .iter()
-            .position(|l| l.target == *target)?;
+            .automation_lanes;
+        let lane_idx = yinhe_types::AutomationLane::index_by_target(lanes, target)?;
         Some((track_idx, lane_idx))
     }
 
@@ -996,25 +995,8 @@ impl Document {
         }
         let factor = new_span as f64 / span as f64;
 
-        // 定位 lane（与 apply_anchor_field_edit 同规则）
-        let (track_idx, lane_idx) = if matches!(target, AutomationTarget::Tempo) {
-            (0u16, 0usize)
-        } else {
-            // 主音轨在 PR 强制可见（layout pr_visible），不要求 track_visible 勾选。
-            let track_idx = self
-                .edit
-                .main_track()
-                .filter(|&t| Some(t) != self.edit.track_cache.conductor_idx)?;
-            let lane_idx = self
-                .data
-                .model
-                .tracks
-                .get(track_idx as usize)?
-                .automation_lanes
-                .iter()
-                .position(|l| l.target == target)?;
-            (track_idx, lane_idx)
-        };
+        // 定位 lane：与 apply_anchor_field_edit 共用同一份 (track, target) 解析。
+        let (track_idx, lane_idx) = self.locate_anchor_lane(&target)?;
 
         let events = if matches!(target, AutomationTarget::Tempo) {
             &self.data.model.conductor.tempo.events
@@ -1479,6 +1461,74 @@ mod tests {
             e.id = i as u32 + 1;
         }
         model.next_automation_id = 10;
+    }
+
+    /// lane 增删后下标会漂移：编辑仍按 (track, target) 命中同一条 lane，
+    /// 不能沿用请求里过期的 lane_idx。
+    #[test]
+    fn lane_editing_survives_index_shift() {
+        let mut doc = make_doc_with_anchor(); // [CC7 @idx0]
+        assign_lane_ids(&mut doc);
+        let cc7 = AutomationTarget::CC { controller: 7 };
+        let cc74 = AutomationTarget::CC { controller: 74 };
+        let (idx74, _) = doc
+            .add_automation_lane(0, cc74.clone())
+            .expect("新增 CC74 lane");
+        assert_eq!(idx74, 1);
+        doc.add_automation_event(
+            0,
+            cc74.clone(),
+            AutomationEvent {
+                id: 0,
+                tick: 300,
+                value: 0.5,
+                shape: SegmentShape::Step,
+            },
+        )
+        .expect("写入 CC74 锚点");
+
+        // 删除 CC7（下标 0）后再加回末尾：CC74 从 1 漂到 0，CC7 落到 1。
+        doc.remove_automation_lane(0, 0).expect("删除 CC7");
+        doc.add_automation_lane(0, cc7.clone())
+            .expect("重新加入 CC7");
+        let lanes = &doc.data.model.tracks[0].automation_lanes;
+        assert_eq!(
+            yinhe_types::AutomationLane::index_by_target(lanes, &cc74),
+            Some(0)
+        );
+        assert_eq!(
+            yinhe_types::AutomationLane::index_by_target(lanes, &cc7),
+            Some(1)
+        );
+
+        // 请求携带过期 lane_idx=1：core 必须按 target 落到 CC74（现在在 0）。
+        let curved = SegmentShape::Curve {
+            x1: 0.1,
+            y1: 0.0,
+            x2: 0.0,
+            y2: 0.0,
+        };
+        let before = doc.capture_snapshot();
+        let actions = doc.apply_automation_edits(vec![AutomationEdit::SetShape {
+            track_idx: 0,
+            lane_idx: 1,
+            target: cc74.clone(),
+            tick: 300,
+            shape: curved,
+        }]);
+        assert_eq!(actions.len(), 1, "编辑应命中 CC74");
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.target, cc74, "过期下标不得改到 CC7");
+        assert_eq!(lane.events[0].shape, curved);
+
+        // undo/redo 也按 target 恢复，不按过期下标。
+        doc.push_undo(actions.into_iter().next().unwrap(), "shape", before);
+        assert!(doc.undo());
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events[0].shape, SegmentShape::Step, "撤销恢复原形状");
+        assert!(doc.redo());
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events[0].shape, curved, "重做回到新形状");
     }
 
     /// AM 框选与音符一致（半开）：marquee 不选右端锚点；单击的零宽选框选它。

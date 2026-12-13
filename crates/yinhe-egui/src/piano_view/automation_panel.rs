@@ -313,14 +313,24 @@ pub fn show_panels(
         );
         // combo 列第二个按钮：锚点插值形状（Step / 线性 / 缓动预设）。
         // 有选中锚点时只改选中，否则改整条 lane。
+        // 面板寻址只认 (active_track, target)：lane 增删后索引会漂移，
+        // 不能沿用上一帧缓存的 lane_index。
+        let lane_pos = if panel.show_velocity {
+            None
+        } else if panel.selected_target == yinhe_types::AutomationTarget::Tempo {
+            None
+        } else {
+            yinhe_types::AutomationLane::index_by_target(
+                data.automation_lanes,
+                &panel.selected_target,
+            )
+        };
         let lane = if panel.show_velocity {
             None
         } else if panel.selected_target == yinhe_types::AutomationTarget::Tempo {
             Some(data.tempo_lane)
         } else {
-            data.automation_lanes
-                .iter()
-                .find(|l| l.target == panel.selected_target)
+            lane_pos.and_then(|i| data.automation_lanes.get(i))
         };
         if let Some(shape_edits) = widgets::show_target_combo(
             ui,
@@ -337,22 +347,18 @@ pub fn show_panels(
             } else {
                 edit_ctx.and_then(|c| c.active_track).unwrap_or(0)
             };
-            let lane_idx = if is_tempo {
-                0
-            } else {
-                data.automation_lanes
-                    .iter()
-                    .position(|l| l.target == panel.selected_target)
-                    .unwrap_or(panel.lane_index)
-            };
-            for (tick, shape) in shape_edits {
-                edits.push(AutomationEdit::SetShape {
-                    track_idx,
-                    lane_idx,
-                    target: panel.selected_target.clone(),
-                    tick,
-                    shape,
-                });
+            let lane_idx = if is_tempo { Some(0) } else { lane_pos };
+            // 找不到 lane（刚被删除）时不再写编辑，避免落到过期下标。
+            if let Some(lane_idx) = lane_idx {
+                for (tick, shape) in shape_edits {
+                    edits.push(AutomationEdit::SetShape {
+                        track_idx,
+                        lane_idx,
+                        target: panel.selected_target.clone(),
+                        tick,
+                        shape,
+                    });
+                }
             }
         }
 

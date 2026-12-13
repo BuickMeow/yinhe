@@ -951,6 +951,15 @@ pub struct AutomationLane {
 }
 
 impl AutomationLane {
+    /// 按 `(track 内的) target` 定位 lane 下标。
+    ///
+    /// AM 面板/AR lane 的唯一寻址方式是 `(track, AutomationTarget)`；
+    /// 保存的 `lane_index` 只是某一帧的缓存，lane 增删后会漂移。所有寻址
+    /// 都应走这里，而不是沿用旧的索引。
+    pub fn index_by_target(lanes: &[AutomationLane], target: &AutomationTarget) -> Option<usize> {
+        lanes.iter().position(|l| l.target == *target)
+    }
+
     /// Returns a slice of events whose `tick` falls in `[start_tick, end_tick)`.
     ///
     /// Uses binary search since `events` is sorted by tick.
