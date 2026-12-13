@@ -200,7 +200,7 @@ impl App {
     /// 把所有文档的插件实例状态写回 `doc.mixer`（不标脏）。
     pub(crate) fn sync_all_plugin_states(&mut self) {
         let Self { docs, mix_host, .. } = self;
-        let workspace = &mut docs.workspace;
+        let workspace = docs.workspace_mut();
         for idx in 0..workspace.documents.len() {
             let mixer = &mut workspace.documents[idx].mixer;
             if let Some(rack) = mix_host.mixer_racks.get_mut(idx) {

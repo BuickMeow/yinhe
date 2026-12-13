@@ -230,8 +230,8 @@ impl App {
             settings,
             ..
         } = self;
-        let workspace = &mut docs.workspace;
-        let audio_settings = &mut settings.audio;
+        let workspace = docs.workspace_mut();
+        let audio_settings = settings.audio_mut();
         let mixer_racks = &mut mix_host.mixer_racks;
         let instrument_racks = &mut mix_host.instrument_racks;
         let Some(audio) = audio.state.handle.as_ref() else {
@@ -274,7 +274,7 @@ impl App {
             platform,
             ..
         } = self;
-        let audio_settings = &mut settings.audio;
+        let audio_settings = settings.audio_mut();
         let mixer_racks = &mut mix_host.mixer_racks;
         let instrument_racks = &mut mix_host.instrument_racks;
         let active_doc = audio.state.active_doc;

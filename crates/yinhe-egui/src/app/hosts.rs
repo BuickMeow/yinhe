@@ -5,7 +5,7 @@
 //! 新增的文档/设置相关状态优先放进对应宿主，而不是继续堆到 App 上。
 
 pub(crate) struct DocsHost {
-    pub(crate) workspace: yinhe_editor_core::workspace::Workspace,
+    workspace: yinhe_editor_core::workspace::Workspace,
 }
 
 impl DocsHost {
@@ -23,7 +23,7 @@ impl DocsHost {
 }
 
 pub(crate) struct SettingsHost {
-    pub(crate) audio: crate::audio_settings::AudioSettings,
+    audio: crate::audio_settings::AudioSettings,
 }
 
 impl SettingsHost {
@@ -51,9 +51,12 @@ mod tests {
         let mut ws = Workspace::empty();
         ws.new_project();
         let doc_id = ws.documents[0].doc_id;
-        let host = DocsHost::new(ws);
-        assert_eq!(host.workspace.documents.len(), 1);
-        assert_eq!(host.workspace.index_of_doc(doc_id), Some(0));
+        let mut host = DocsHost::new(ws);
+        assert_eq!(host.workspace().documents.len(), 1);
+        assert_eq!(host.workspace().index_of_doc(doc_id), Some(0));
+        // 写入也走访问器：字段私有后仍能新建文档。
+        host.workspace_mut().new_project();
+        assert_eq!(host.workspace().documents.len(), 2);
     }
 
     /// SettingsHost 原样持有全局设置（读写不经过 App 的其他字段）。
@@ -61,7 +64,9 @@ mod tests {
     fn settings_host_keeps_audio_settings() {
         let mut audio = crate::audio_settings::AudioSettings::default();
         audio.file_tasks.auto_save_interval_secs = 77;
-        let host = SettingsHost::new(audio);
-        assert_eq!(host.audio.file_tasks.auto_save_interval_secs, 77);
+        let mut host = SettingsHost::new(audio);
+        assert_eq!(host.audio().file_tasks.auto_save_interval_secs, 77);
+        host.audio_mut().file_tasks.auto_save_interval_secs = 88;
+        assert_eq!(host.audio().file_tasks.auto_save_interval_secs, 88);
     }
 }
