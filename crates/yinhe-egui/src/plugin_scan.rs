@@ -69,40 +69,75 @@ pub(crate) enum ScanProgress {
     Finished { errors: usize },
 }
 
-/// 扫描缓存：每个 bundle 的文件指纹（mtime/size）+ 上次扫描的条目。
+/// 缓存格式版本。条目结构或扫描语义变化时递增：
+/// 旧版本缓存整体失效并重扫一次，而不是把旧字段当新数据用。
+pub(crate) const SCAN_CACHE_VERSION: u32 = 2;
+
+/// 扫描缓存：每个 bundle 的目录指纹（mtime 毫秒 + 目录大小）+ 上次扫描的条目。
 /// 指纹未变的 bundle 启动时直接复用（"加载过一次就不再重复加载"），
 /// 只对新增/更新的 bundle 起子进程。
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct ScanCache {
+    /// 0 = 旧版本文件（没有版本字段），一律视为失效。
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
     pub bundles: Vec<CachedBundle>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedBundle {
     pub path: String,
-    pub mtime_secs: u64,
+    /// bundle 目录（.clap / .vst3）的 mtime，毫秒。
+    #[serde(default)]
+    pub mtime_ms: u64,
+    /// bundle 目录的 `len()`（目录项变化时随之变化）。
     pub size: u64,
     pub entries: Vec<PluginEntry>,
 }
 
-/// bundle 指纹（mtime 秒 + 文件大小）；读元数据失败返回 None（视为需重扫）。
+impl ScanCache {
+    /// 版本一致才允许复用条目。没有版本字段的旧文件返回 false。
+    pub fn is_compatible(&self) -> bool {
+        self.version == SCAN_CACHE_VERSION
+    }
+
+    /// 查找指纹完全一致的缓存条目；缓存版本不符时一律未命中。
+    pub fn hit(&self, path: &str, fingerprint: (u64, u64)) -> Option<&CachedBundle> {
+        if !self.is_compatible() {
+            return None;
+        }
+        self.bundles
+            .iter()
+            .find(|b| b.path == path && b.mtime_ms == fingerprint.0 && b.size == fingerprint.1)
+    }
+}
+
+/// bundle 指纹（目录 mtime 毫秒 + 目录大小）；读元数据失败返回 None（视为需重扫）。
+///
+/// 用毫秒而不是秒：同一秒内更新插件时秒级 mtime 不变，会误判为未更新。
 fn bundle_fingerprint(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
-    let mtime = meta
+    let mtime_ms = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    Some((mtime, meta.len()))
+    Some((mtime_ms, meta.len()))
 }
 
 fn load_scan_cache() -> ScanCache {
     let path = yinhe_editor_core::paths::plugin_scan_cache_file();
-    std::fs::read_to_string(&path)
+    let cache: ScanCache = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !cache.is_compatible() {
+        tracing::info!("插件扫描缓存版本过期（{}），本次重扫", cache.version);
+        return ScanCache::default();
+    }
+    cache
 }
 
 fn save_scan_cache(cache: &ScanCache) {
@@ -222,10 +257,10 @@ pub(crate) fn spawn_scan_worker() -> Option<Receiver<ScanProgress>> {
                         } else {
                             // 只缓存成功扫描：失败的 bundle 每次重试（插件修复后
                             // 能自愈），不固化失败结果。
-                            if let Some((mtime, size)) = bundle_fingerprint(job.path()) {
+                            if let Some((mtime_ms, size)) = bundle_fingerprint(job.path()) {
                                 let bundle = CachedBundle {
                                     path: job.path().to_string_lossy().into_owned(),
-                                    mtime_secs: mtime,
+                                    mtime_ms,
                                     size,
                                     entries: entries.clone(),
                                 };
@@ -245,6 +280,7 @@ pub(crate) fn spawn_scan_worker() -> Option<Receiver<ScanProgress>> {
             {
                 let all = scanned_bundles.lock().unwrap_or_else(|e| e.into_inner());
                 save_scan_cache(&ScanCache {
+                    version: SCAN_CACHE_VERSION,
                     bundles: all.clone(),
                 });
             }
@@ -277,12 +313,8 @@ fn collect_jobs(cache: &ScanCache) -> (Vec<ScanJob>, Vec<PluginEntry>, Vec<Cache
     let mut reused_bundles: Vec<CachedBundle> = Vec::new();
     for (format, path) in all {
         let path_str = path.to_string_lossy().into_owned();
-        let hit = bundle_fingerprint(&path).and_then(|(mtime, size)| {
-            cache
-                .bundles
-                .iter()
-                .find(|b| b.path == path_str && b.mtime_secs == mtime && b.size == size)
-        });
+        let hit =
+            bundle_fingerprint(&path).and_then(|fingerprint| cache.hit(&path_str, fingerprint));
         match hit {
             Some(b) => {
                 reused_entries.extend(b.entries.iter().cloned());
@@ -425,4 +457,94 @@ fn parse_scan_output(bytes: &[u8]) -> Result<(Vec<PluginEntry>, usize), String> 
     .map_err(|e| format!("解析插件列表失败: {e}"))?;
     let errors = value.get("errors").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     Ok((plugins, errors))
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn entry(name: &str) -> PluginEntry {
+        PluginEntry {
+            format: PluginFormat::Clap,
+            path: PathBuf::from("/p/x.clap"),
+            id: name.to_string(),
+            name: name.to_string(),
+            vendor: String::new(),
+            is_instrument: true,
+            is_effect: false,
+            error: None,
+        }
+    }
+
+    fn bundle(path: &str, mtime_ms: u64, size: u64) -> CachedBundle {
+        CachedBundle {
+            path: path.to_string(),
+            mtime_ms,
+            size,
+            entries: vec![entry("x")],
+        }
+    }
+
+    fn cache(version: u32, bundles: Vec<CachedBundle>) -> ScanCache {
+        ScanCache { version, bundles }
+    }
+
+    /// 命中要求版本、目录 mtime、目录大小三者都一致。
+    #[test]
+    fn cache_hit_requires_version_and_directory_fingerprint() {
+        let c = cache(SCAN_CACHE_VERSION, vec![bundle("/p/x.clap", 1000, 42)]);
+        assert!(c.hit("/p/x.clap", (1000, 42)).is_some());
+        assert!(c.hit("/p/x.clap", (1001, 42)).is_none(), "目录 mtime 变化");
+        assert!(c.hit("/p/x.clap", (1000, 43)).is_none(), "目录大小变化");
+        assert!(c.hit("/other.clap", (1000, 42)).is_none());
+    }
+
+    /// 版本不一致（含没有 version 字段的旧文件）时全部条目失效。
+    #[test]
+    fn stale_cache_version_invalidates_entries() {
+        let stale = cache(SCAN_CACHE_VERSION - 1, vec![bundle("/p/x.clap", 1000, 42)]);
+        assert!(!stale.is_compatible());
+        assert!(stale.hit("/p/x.clap", (1000, 42)).is_none());
+
+        let old: ScanCache = serde_json::from_str(r#"{"bundles":[]}"#).expect("旧缓存文件可解析");
+        assert_eq!(old.version, 0);
+        assert!(!old.is_compatible(), "缺 version 视为旧版本");
+
+        let json = serde_json::to_value(cache(SCAN_CACHE_VERSION, Vec::new())).expect("序列化");
+        assert_eq!(
+            json.get("version").and_then(|v| v.as_u64()),
+            Some(u64::from(SCAN_CACHE_VERSION))
+        );
+    }
+
+    /// 指纹读的是 bundle 目录本身：mtime 毫秒可读、连续读取稳定、缺失路径返回 None。
+    #[test]
+    fn bundle_fingerprint_reads_directory_metadata() {
+        let unique = format!(
+            "yinhe-scan-cache-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir(&dir).expect("建临时目录");
+        let bundle_dir = dir.join("x.clap");
+        std::fs::create_dir(&bundle_dir).expect("建 bundle 目录");
+
+        let first = bundle_fingerprint(&bundle_dir).expect("目录指纹");
+        let second = bundle_fingerprint(&bundle_dir).expect("目录指纹");
+        assert_eq!(first, second, "同一目录连续读取应稳定");
+        assert!(first.0 > 0, "mtime 毫秒应可读");
+
+        // 目录项变化会改变目录大小或 mtime，至少有一项不同。
+        std::fs::write(bundle_dir.join("plugin.bin"), vec![0u8; 4096]).expect("写文件");
+        let after = bundle_fingerprint(&bundle_dir).expect("目录指纹");
+        assert_ne!(first, after, "bundle 内容变化后指纹必须变化");
+
+        assert!(bundle_fingerprint(&dir.join("missing.clap")).is_none());
+
+        std::fs::remove_dir_all(&dir).expect("清理临时目录");
+    }
 }
