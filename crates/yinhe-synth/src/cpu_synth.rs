@@ -584,6 +584,8 @@ impl CpuSynth {
         let mut active = 0usize;
         self.voices.retain(|v| {
             if v.finished() {
+                // 最后一个声部也可能在这里消失，重建时已找不到这个键。
+                self.key_indices[Self::key_slot(v.channel, v.key)].clear();
                 lifetime.record(v.lifetime_frames(voice_end), sample_rate, v.killed);
                 let c = v.channel as usize;
                 if c < MAX_CHANNELS {
@@ -599,7 +601,7 @@ impl CpuSynth {
         for (mask, bits) in self.channel_mask.iter_mut().zip(died) {
             *mask |= bits;
         }
-        // 全局 voice 上限：块末摊销淘汰（只在超限时对活跃组排序）。
+        // 全局 voice 上限：块末摊销淘汰（只在超限时对活跃组分区）。
         let excess = active.saturating_sub(self.max_voices);
         if excess > 0 {
             self.evict_excess(excess);
@@ -613,8 +615,9 @@ impl CpuSynth {
         // 实际移除了 voice（保序搬移使旧位置失效）才需要；无结束 voice 的
         // 段跳过整轮 O(V) 清空+重填。
         if self.voices.len() != before {
-            for v in self.key_indices.iter_mut() {
-                v.clear();
+            // 只清仍有声部的键，避免每个短段都写 MAX_CHANNELS × 128 个 Vec。
+            for v in &self.voices {
+                self.key_indices[Self::key_slot(v.channel, v.key)].clear();
             }
             for (i, v) in self.voices.iter().enumerate() {
                 self.key_indices[Self::key_slot(v.channel, v.key)].push(i as u32);

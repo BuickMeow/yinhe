@@ -935,3 +935,16 @@ fn unison_tracks_keep_separate_outputs_while_same_track_batches() {
         assert!(buf.left.iter().any(|s| s.abs() > 1e-7));
     }
 }
+
+#[test]
+fn reclaim_clears_empty_keys_and_reindexes_survivors() {
+    let mut synth = two_hat_layers(0);
+    synth.load_events(vec![priority_note(42, 120, 0), priority_note(46, 80, 0)]);
+    let mut bufs = buffers(128);
+    synth.render_to_mixer(&mut bufs);
+    synth.voices[0].signal_kill(48000);
+    synth.render_to_mixer(&mut bufs);
+    assert!(synth.key_indices[CpuSynth::key_slot(0, 42)].is_empty());
+    assert_eq!(synth.key_indices[CpuSynth::key_slot(0, 46)], [0]);
+    assert_eq!(synth.voices[0].key, 46);
+}
