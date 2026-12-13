@@ -100,33 +100,45 @@ impl App {
     /// 工程加载后：按 MixerParams 的 InsertRef 重建机架。
     /// 实例只加载不激活——引擎此时尚未重建，spawn 完成后由
     /// `push_mixer_state_to_engine` → `ensure_all_sent` 统一激活补发。
-    pub(crate) fn restore_mixer_rack(&mut self, idx: usize) {
+    /// 返回加载失败的插件名（工程要保留原引用，不能静默丢掉）。
+    pub(crate) fn restore_mixer_rack(&mut self, idx: usize) -> Vec<String> {
         self.migrate_builtin_inserts(idx);
         let mixer = self.workspace.documents[idx].mixer.clone();
         let mut rack = MixerRack::default();
+        let mut failed = Vec::new();
         for node in mixer.nodes() {
             for r in &node.inserts {
-                let _ = rack.load_plugin(
-                    node.id,
+                if rack
+                    .load_plugin(
+                        node.id,
+                        r.format,
+                        &r.plugin_path,
+                        &r.plugin_id,
+                        &r.name,
+                        r.state.as_deref(),
+                        r.bypassed,
+                    )
+                    .is_err()
+                {
+                    failed.push(r.name.clone());
+                }
+            }
+        }
+        for r in &mixer.master.inserts {
+            if rack
+                .load_plugin(
+                    InsertTarget::Master,
                     r.format,
                     &r.plugin_path,
                     &r.plugin_id,
                     &r.name,
                     r.state.as_deref(),
                     r.bypassed,
-                );
+                )
+                .is_err()
+            {
+                failed.push(r.name.clone());
             }
-        }
-        for r in &mixer.master.inserts {
-            let _ = rack.load_plugin(
-                InsertTarget::Master,
-                r.format,
-                &r.plugin_path,
-                &r.plugin_id,
-                &r.name,
-                r.state.as_deref(),
-                r.bypassed,
-            );
         }
         if idx >= self.mix_host.mixer_racks.len() {
             self.mix_host
@@ -134,6 +146,7 @@ impl App {
                 .resize_with(idx + 1, MixerRack::default);
         }
         self.mix_host.mixer_racks[idx] = rack;
+        failed
     }
 
     /// 迁移：移除旧工程残留的内置效果器（ChannelGain/Pan/Filter）insert。
@@ -149,24 +162,30 @@ impl App {
     /// 工程加载后：按 MixerParams.instruments 重建乐器机架。
     /// 与 restore_mixer_rack 同理——只加载不激活，引擎重建后由
     /// push_mixer_state_to_engine → ensure_all_sent 统一激活补发。
-    pub(crate) fn restore_instrument_rack(&mut self, idx: usize) {
+    pub(crate) fn restore_instrument_rack(&mut self, idx: usize) -> Vec<String> {
         let mixer = self.workspace.documents[idx].mixer.clone();
         let mut rack = InstrumentRack::default();
+        let mut failed = Vec::new();
         let doc = &self.workspace.documents[idx];
         for (ch, rack_params) in mixer.racks.iter().enumerate() {
             let hosts = doc.instrument_hosts(ch as u8);
             for r in &rack_params.instruments {
                 for lc in &hosts {
-                    let _ = rack.add(
-                        ch as u8,
-                        *lc,
-                        r.uid,
-                        r.format,
-                        &r.plugin_path,
-                        &r.plugin_id,
-                        &r.name,
-                        r.state.as_deref(),
-                    );
+                    if rack
+                        .add(
+                            ch as u8,
+                            *lc,
+                            r.uid,
+                            r.format,
+                            &r.plugin_path,
+                            &r.plugin_id,
+                            &r.name,
+                            r.state.as_deref(),
+                        )
+                        .is_err()
+                    {
+                        failed.push(r.name.clone());
+                    }
                 }
             }
         }
@@ -176,6 +195,7 @@ impl App {
                 .resize_with(idx + 1, InstrumentRack::default);
         }
         self.mix_host.instrument_racks[idx] = rack;
+        failed
     }
 
     /// 同步每轨 LC 的机架链：删除已失效的，补齐新增的。

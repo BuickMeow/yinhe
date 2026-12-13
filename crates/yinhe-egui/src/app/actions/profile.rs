@@ -8,6 +8,7 @@
 //! 插件参数（自动保存跳过插件 state 同步，不能靠存盘兜底）。
 
 use eframe::egui;
+use rust_i18n::t;
 use yinhe_editor_core::profile::{Cap, Profile};
 
 use crate::app::App;
@@ -115,12 +116,43 @@ impl App {
 
     /// 按当前工作区从工程配置重建某文档的插件机架。
     pub(crate) fn restore_profile_racks(&mut self, idx: usize) {
+        let mut failed = Vec::new();
         if self.cap(Cap::PluginEffect) {
-            self.restore_mixer_rack(idx);
+            failed.extend(self.restore_mixer_rack(idx));
         }
         if self.cap(Cap::PluginInstrument) {
-            self.restore_instrument_rack(idx);
+            failed.extend(self.restore_instrument_rack(idx));
         }
+        self.report_missing_plugins(&failed);
+    }
+
+    /// 缺失插件只报告，不用默认值覆盖工程里的原引用：用户装回插件后
+    /// 重新打开工程即可恢复。名称按去重后的数量给出。
+    pub(crate) fn report_missing_plugins(&mut self, failed: &[String]) {
+        if failed.is_empty() {
+            return;
+        }
+        let mut unique: Vec<&str> = failed.iter().map(String::as_str).collect();
+        unique.sort_unstable();
+        unique.dedup();
+        let shown = unique
+            .iter()
+            .take(3)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = unique.len().saturating_sub(3);
+        tracing::warn!("[plugin] 加载失败 {} 个：{shown}", unique.len());
+        let list = if more > 0 {
+            format!("{shown} 等 {} 个", unique.len())
+        } else {
+            shown
+        };
+        self.notifications.push(
+            crate::widgets::toast::ToastKind::Warning,
+            t!("toast.plugin_missing_title").to_string(),
+            t!("toast.plugin_missing", plugins = list).to_string(),
+        );
     }
 
     /// 切到某文档时补齐插件机架。
@@ -144,7 +176,7 @@ impl App {
                 .get(idx)
                 .is_none_or(|rack| rack.is_plugin_free())
         {
-            self.restore_mixer_rack(idx);
+            let _ = self.restore_mixer_rack(idx);
         }
         if self.cap(Cap::PluginInstrument)
             && self
@@ -153,7 +185,7 @@ impl App {
                 .get(idx)
                 .is_none_or(|rack| rack.is_plugin_free())
         {
-            self.restore_instrument_rack(idx);
+            let _ = self.restore_instrument_rack(idx);
         }
     }
 
