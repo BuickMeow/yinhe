@@ -401,23 +401,23 @@ impl App {
         l.mix_height_auto = self.mix_height_auto;
         l.float_pianoroll = yinhe_editor_core::audio_settings::FloatPanelState {
             floating: self.float_pianoroll,
-            rect: self.float_pianoroll_rect.map(floating::rect_to_arr),
+            rect: self.float_rects.pianoroll.map(floating::rect_to_arr),
         };
         l.float_bottom_dock = yinhe_editor_core::audio_settings::FloatPanelState {
             floating: self.float_bottom_dock,
-            rect: self.float_bottom_dock_rect.map(floating::rect_to_arr),
+            rect: self.float_rects.bottom_dock.map(floating::rect_to_arr),
         };
         l.float_mixer = yinhe_editor_core::audio_settings::FloatPanelState {
             floating: self.float_mixer,
-            rect: self.float_mixer_rect.map(floating::rect_to_arr),
+            rect: self.float_rects.mixer.map(floating::rect_to_arr),
         };
         l.float_arrange = yinhe_editor_core::audio_settings::FloatPanelState {
             floating: self.float_arrange,
-            rect: self.float_arrange_rect.map(floating::rect_to_arr),
+            rect: self.float_rects.arrange.map(floating::rect_to_arr),
         };
         l.float_meter = yinhe_editor_core::audio_settings::FloatPanelState {
             floating: self.float_meter,
-            rect: self.float_meter_rect.map(floating::rect_to_arr),
+            rect: self.float_rects.meter.map(floating::rect_to_arr),
         };
         l.right_panel_layout = self.right_panel_layout.clone();
         if self.layout_needs_save {
@@ -446,11 +446,11 @@ impl App {
         self.float_mixer = l.float_mixer.floating;
         self.float_arrange = l.float_arrange.floating;
         self.float_meter = l.float_meter.floating;
-        self.float_pianoroll_rect = l.float_pianoroll.rect.map(floating::arr_to_rect);
-        self.float_bottom_dock_rect = l.float_bottom_dock.rect.map(floating::arr_to_rect);
-        self.float_mixer_rect = l.float_mixer.rect.map(floating::arr_to_rect);
-        self.float_arrange_rect = l.float_arrange.rect.map(floating::arr_to_rect);
-        self.float_meter_rect = l.float_meter.rect.map(floating::arr_to_rect);
+        self.float_rects.pianoroll = l.float_pianoroll.rect.map(floating::arr_to_rect);
+        self.float_rects.bottom_dock = l.float_bottom_dock.rect.map(floating::arr_to_rect);
+        self.float_rects.mixer = l.float_mixer.rect.map(floating::arr_to_rect);
+        self.float_rects.arrange = l.float_arrange.rect.map(floating::arr_to_rect);
+        self.float_rects.meter = l.float_meter.rect.map(floating::arr_to_rect);
         self.right_panel_layout = l.right_panel_layout;
     }
 }

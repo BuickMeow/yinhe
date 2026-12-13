@@ -466,32 +466,12 @@ impl eframe::App for App {
             // 三视图选框互斥：切换文档后把 prev 计数对齐到新文档当前状态，
             // 避免把"已有选框"误判为"新创建的选框"而清除其他视图。
             // 选框本身都存于 doc.edit，切文档后状态自然随文档走。
-            match self.workspace.active_doc {
+            self.prev_sel = match self.workspace.active_doc {
                 Some(i) => {
-                    let edit = &self.workspace.documents[i].edit;
-                    self.prev_arr_count = edit.arr_sel_rect.len();
-                    self.prev_pr_count = edit.sel_rect.rects.len();
-                    self.prev_chan_ar_count = edit.chan_ar_sel.len();
-                    self.prev_am_count = edit
-                        .controller_panels
-                        .iter()
-                        .map(|p| p.anchor_sel_rects.len())
-                        .sum::<usize>()
-                        + edit
-                            .arr_am_views
-                            .values()
-                            .map(|v| v.anchor_sel_rects.len())
-                            .sum::<usize>();
-                    self.prev_selected_nonempty = !edit.selected.is_empty();
+                    crate::app::view_state::PrevSelection::capture(&self.workspace.documents[i])
                 }
-                None => {
-                    self.prev_arr_count = 0;
-                    self.prev_pr_count = 0;
-                    self.prev_chan_ar_count = 0;
-                    self.prev_am_count = 0;
-                    self.prev_selected_nonempty = false;
-                }
-            }
+                None => Default::default(),
+            };
             // 切到某文档时，若该文档在其它工作区被加载过而机架为空，
             // 从工程配置补齐（只补当前文档，避免切换时批量实例化插件）。
             if let Some(i) = self.workspace.active_doc {

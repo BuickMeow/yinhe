@@ -45,13 +45,13 @@ impl App {
                 .map(|v| v.anchor_sel_rects.len())
                 .sum::<usize>();
 
-        let arr_gained = arr_count > self.prev_arr_count;
-        let pr_gained = pr_count > self.prev_pr_count;
-        let am_gained = am_count > self.prev_am_count;
+        let arr_gained = arr_count > self.prev_sel.arr;
+        let pr_gained = pr_count > self.prev_sel.pr;
+        let am_gained = am_count > self.prev_sel.am;
         let chan_ar_count = doc.edit.chan_ar_sel.len();
-        let chan_ar_gained = chan_ar_count > self.prev_chan_ar_count;
+        let chan_ar_gained = chan_ar_count > self.prev_sel.chan_ar;
         // AR/PR/通道 AR 在 press 开始新框选/空白点击时会清空 selected。
-        let selection_cleared = doc.edit.selected.is_empty() && self.prev_selected_nonempty;
+        let selection_cleared = doc.edit.selected.is_empty() && self.prev_sel.nonempty;
 
         // 新选框只可能来自一个视图（单鼠标交互），各清除条件互不重叠。
         // 例外：Ctrl+A 的 `select_all_ar` 会同时填充 AR 与通道 AR 两套框
@@ -99,22 +99,7 @@ impl App {
         }
 
         // 以清除后的状态更新 prev，供下一帧比较。
-        self.prev_arr_count = doc.edit.arr_sel_rect.len();
-        self.prev_pr_count = doc.edit.sel_rect.rects.len();
-        self.prev_chan_ar_count = doc.edit.chan_ar_sel.len();
-        self.prev_am_count = doc
-            .edit
-            .controller_panels
-            .iter()
-            .map(|p| p.anchor_sel_rects.len())
-            .sum::<usize>()
-            + doc
-                .edit
-                .arr_am_views
-                .values()
-                .map(|v| v.anchor_sel_rects.len())
-                .sum::<usize>();
-        self.prev_selected_nonempty = !doc.edit.selected.is_empty();
+        self.prev_sel = crate::app::view_state::PrevSelection::capture(doc);
     }
 
     /// 把 automation 面板 velocity 笔划产生的编辑应用到 Document（一笔 = 一个 undo entry）。

@@ -92,7 +92,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_arrange_rect,
+            self.float_rects.arrange,
             egui::vec2(1280.0, 720.0),
         );
 
@@ -129,7 +129,7 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_arrange_rect,
+            &mut self.float_rects.arrange,
             &mut self.layout_needs_save,
         );
     }
@@ -149,7 +149,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_pianoroll_rect,
+            self.float_rects.pianoroll,
             egui::vec2(960.0, 520.0),
         );
 
@@ -203,7 +203,7 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_pianoroll_rect,
+            &mut self.float_rects.pianoroll,
             &mut self.layout_needs_save,
         );
     }
@@ -223,7 +223,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_bottom_dock_rect,
+            self.float_rects.bottom_dock,
             egui::vec2(1100.0, 320.0),
         );
 
@@ -258,7 +258,7 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_bottom_dock_rect,
+            &mut self.float_rects.bottom_dock,
             &mut self.layout_needs_save,
         );
     }
@@ -278,7 +278,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_mixer_rect,
+            self.float_rects.mixer,
             egui::vec2(1100.0, 520.0),
         );
 
@@ -313,7 +313,7 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_mixer_rect,
+            &mut self.float_rects.mixer,
             &mut self.layout_needs_save,
         );
     }
@@ -328,7 +328,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_meter_rect,
+            self.float_rects.meter,
             egui::vec2(1100.0, 260.0),
         );
         let mut close = false;
@@ -362,7 +362,7 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_meter_rect,
+            &mut self.float_rects.meter,
             &mut self.layout_needs_save,
         );
     }

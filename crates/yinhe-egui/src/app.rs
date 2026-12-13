@@ -27,6 +27,7 @@ pub(crate) mod poll;
 pub(crate) mod rescale_state;
 pub(crate) mod splash;
 pub(crate) mod startup;
+pub(crate) mod view_state;
 
 use crate::chrome::mode_bar::ViewMode;
 use crate::dialogs::system_monitor::SystemMonitor;
@@ -170,11 +171,7 @@ pub struct App {
     /// 工程走带主视图浮动（ARRANGE）。
     pub(crate) float_arrange: bool,
     /// 浮动窗口最近稳定矩形（窗口移动停稳一帧后写入，持久化到 LayoutSettings）。
-    pub(crate) float_pianoroll_rect: Option<egui::Rect>,
-    pub(crate) float_bottom_dock_rect: Option<egui::Rect>,
-    pub(crate) float_mixer_rect: Option<egui::Rect>,
-    pub(crate) float_meter_rect: Option<egui::Rect>,
-    pub(crate) float_arrange_rect: Option<egui::Rect>,
+    pub(crate) float_rects: view_state::FloatRects,
     /// 混音台编辑的 undo 暂存：首次变更记录 (文档 id, 起点快照, 标签)，
     /// 指针空闲后合并提交为一条 undo（一次拖动/一组连续操作 = 一条撤销）。
     pub(crate) mixer_undo_pending: Option<(u64, Box<yinhe_mixer::MixerParams>, String)>,
@@ -204,15 +201,8 @@ pub struct App {
     pub(crate) piano_last_cursor_tick: Option<f64>,
 
     // ── PR/AR/AM 三视图选框互斥 ──
-    // 记录上一帧各视图的选框数量与共享选区状态，用于检测"新增选框/选区被清空"，
-    // 从而在创建新选框时清除其他视图的选框（见 layout.rs enforce_sel_rect_exclusivity）。
-    // 选框本身都存于 doc.edit（sel_rect / arr_sel_rect / anchor_sel_rects）。
-    pub(crate) prev_arr_count: usize,
-    pub(crate) prev_pr_count: usize,
-    pub(crate) prev_am_count: usize,
-    /// 通道 AR（MIX 主区域）选框数量（互斥检测用）。
-    pub(crate) prev_chan_ar_count: usize,
-    pub(crate) prev_selected_nonempty: bool,
+    // 只保留上一帧的计数快照；统计算法见 `view_state::PrevSelection::capture`。
+    pub(crate) prev_sel: view_state::PrevSelection,
 
     // ── Cursor-follow mode (shared across arrangement & piano roll) ──
     pub(crate) follow_mode: crate::view_interaction::FollowMode,
@@ -402,31 +392,33 @@ impl App {
             float_mixer: audio_settings.layout.float_mixer.floating,
             float_meter: audio_settings.layout.float_meter.floating,
             float_arrange: audio_settings.layout.float_arrange.floating,
-            float_pianoroll_rect: audio_settings
-                .layout
-                .float_pianoroll
-                .rect
-                .map(floating::arr_to_rect),
-            float_bottom_dock_rect: audio_settings
-                .layout
-                .float_bottom_dock
-                .rect
-                .map(floating::arr_to_rect),
-            float_mixer_rect: audio_settings
-                .layout
-                .float_mixer
-                .rect
-                .map(floating::arr_to_rect),
-            float_meter_rect: audio_settings
-                .layout
-                .float_meter
-                .rect
-                .map(floating::arr_to_rect),
-            float_arrange_rect: audio_settings
-                .layout
-                .float_arrange
-                .rect
-                .map(floating::arr_to_rect),
+            float_rects: view_state::FloatRects {
+                pianoroll: audio_settings
+                    .layout
+                    .float_pianoroll
+                    .rect
+                    .map(floating::arr_to_rect),
+                bottom_dock: audio_settings
+                    .layout
+                    .float_bottom_dock
+                    .rect
+                    .map(floating::arr_to_rect),
+                mixer: audio_settings
+                    .layout
+                    .float_mixer
+                    .rect
+                    .map(floating::arr_to_rect),
+                meter: audio_settings
+                    .layout
+                    .float_meter
+                    .rect
+                    .map(floating::arr_to_rect),
+                arrange: audio_settings
+                    .layout
+                    .float_arrange
+                    .rect
+                    .map(floating::arr_to_rect),
+            },
             mixer_undo_pending: None,
             dock_selected: None,
             dock_context: None,
@@ -449,11 +441,7 @@ impl App {
 
             last_cursor_tick: None,
             piano_last_cursor_tick: None,
-            prev_arr_count: 0,
-            prev_pr_count: 0,
-            prev_am_count: 0,
-            prev_chan_ar_count: 0,
-            prev_selected_nonempty: false,
+            prev_sel: Default::default(),
 
             follow_mode: crate::view_interaction::FollowMode::Page,
 
