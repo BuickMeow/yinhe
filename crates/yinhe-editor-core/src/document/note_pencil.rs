@@ -32,10 +32,7 @@ impl VelocitySelection<'_> {
         if !self.pr_track_selected.is_empty() && !self.pr_track_selected.contains(&note.track) {
             return false;
         }
-        self.pr_sel_rect.rects.iter().any(|&(ts, te, kl, kh)| {
-            let tick = f64::from(note.start_tick);
-            tick >= ts && tick < te && key >= kl && key <= kh
-        })
+        self.pr_sel_rect.contains(note.start_tick, key)
     }
 }
 

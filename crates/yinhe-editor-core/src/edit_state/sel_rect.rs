@@ -55,6 +55,17 @@ impl SelRectState {
         }
     }
 
+    /// 已提交选框是否覆盖 `(tick, key)`：tick 半开区间 `[start, end)`。
+    ///
+    /// 只看 `rects`（不含拖拽预览）；PR/AM 的成员判定与力度笔划共用这一份，
+    /// 避免各处手写 f64 区间比较导致边界不一致。
+    pub fn contains(&self, tick: u32, key: u8) -> bool {
+        let t = f64::from(tick);
+        self.rects
+            .iter()
+            .any(|&(ts, te, kl, kh)| t >= ts && t < te && key >= kl && key <= kh)
+    }
+
     /// 有效选框：预览 > 拖拽/缩放 origins+delta > 已提交 rects。
     pub fn effective_rects(&self) -> Vec<(f64, f64, u8, u8)> {
         if let Some(preview) = &self.preview_rects {
@@ -200,6 +211,17 @@ mod tests {
 
         state.clear_preview_rects();
         assert_eq!(state.effective_rects(), vec![(100.0, 200.0, 60, 72)]);
+    }
+
+    #[test]
+    fn contains_uses_half_open_tick_range() {
+        let mut state = SelRectState::default();
+        state.push_rect((100.0, 200.0, 60, 72), false);
+        assert!(state.contains(100, 60), "左端点包含");
+        assert!(state.contains(199, 72), "右端点前一个 tick 包含");
+        assert!(!state.contains(200, 60), "右端点本身不包含");
+        assert!(!state.contains(100, 59), "key 下界外");
+        assert!(!state.contains(100, 73), "key 上界外");
     }
 
     #[test]

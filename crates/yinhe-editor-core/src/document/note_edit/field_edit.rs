@@ -70,16 +70,7 @@ impl Document {
             }
             let bucket = Arc::make_mut(&mut model.notes[key]);
             let touched = bucket.update_matching(
-                |n| {
-                    selection.rects.iter().any(|&(ts, te, kl, kh, tl, th)| {
-                        n.start_tick >= ts
-                            && n.start_tick < te
-                            && k >= kl
-                            && k <= kh
-                            && n.track >= tl
-                            && n.track <= th
-                    }) && selection.accepts_note(n, k)
-                },
+                |n| selection.accepts_in_rects(n, k),
                 |n| {
                     let new = match field {
                         NoteField::Velocity => {

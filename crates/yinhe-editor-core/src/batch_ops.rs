@@ -188,14 +188,7 @@ pub(crate) fn compute_dest_overlap(
     };
     let mut overlap = false;
     for_each_selected(model, dest_sel, |n, k| {
-        let in_original = originals.rects.iter().any(|&(ts, te, kl, kh, tl, th)| {
-            n.start_tick >= ts
-                && n.start_tick < te
-                && k >= kl
-                && k <= kh
-                && n.track >= tl
-                && n.track <= th
-        }) && originals.accepts_note(n, k);
+        let in_original = originals.accepts_in_rects(n, k);
         if !in_original {
             overlap = true;
         }

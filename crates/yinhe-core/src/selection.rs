@@ -438,6 +438,16 @@ impl Selection {
         }
         hit && self.filter.accepts_note(note, key)
     }
+
+    /// 矩形式扫描资格：起点命中任一扫描矩形，且通过成员/筛选判定。
+    ///
+    /// 与 [`Selection::accepts_note`] 的区别：成员态下仍要求音符落在某个
+    /// 扫描矩形内（物化成员理应位于矩形内；越界成员不参与按矩形遍历的
+    /// 批量字段编辑）。批量操作按矩形扫描时统一用这个判定，替代各处手写
+    /// 的 `rects.iter().any(...) && accepts_note(...)`。
+    pub fn accepts_in_rects(&self, note: &Note, key: u8) -> bool {
+        self.contains(note.track, note.start_tick, key) && self.accepts_note(note, key)
+    }
     /// 是否设置了任何筛选边界。
     pub fn has_filter(&self) -> bool {
         !self.filter.is_empty()
@@ -937,5 +947,26 @@ mod tests {
         let same = sel.dest_overlap_selection(0, 0, 0, i32::MAX);
         assert_eq!(same.rects, sel.rects);
         assert!(!same.has_explicit_members());
+    }
+
+    /// 矩形式扫描资格：成员也要落在扫描矩形内；筛选照常生效。
+    #[test]
+    fn accepts_in_rects_requires_member_inside_scan_range() {
+        let mut sel = Selection::default();
+        sel.add_rect(100, 200, 60, 60);
+        let inside = note_id(1, 150, 190, 100, 0);
+        let outside = note_id(2, 500, 540, 100, 0);
+        sel.set_members([inside.id, outside.id]);
+
+        assert!(sel.accepts_in_rects(&inside, 60));
+        // 成员态下 accepts_note 认位图，但批量扫描仍要求落在矩形内。
+        assert!(sel.accepts_note(&outside, 60));
+        assert!(!sel.accepts_in_rects(&outside, 60));
+
+        // 属性筛选叠加：力度边界外的音符不参与。
+        sel.filter.velocity = Some((80, 127));
+        let quiet = note_id(3, 150, 190, 10, 0);
+        sel.set_members([quiet.id]);
+        assert!(!sel.accepts_in_rects(&quiet, 60));
     }
 }
