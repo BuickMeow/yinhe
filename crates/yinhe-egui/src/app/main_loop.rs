@@ -128,6 +128,24 @@ impl eframe::App for App {
             yinhe_memtrace::perf_probe::set_audio_underruns(audio.handle.underrun_samples());
             // 测试用自动开播：YIN_PERF_AUTOPLAY=1 时，音频就绪后播放一次。
             static AUTOPLAY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            // 跳转压测：YIN_PERF_JUMP=1 时每 2 s 发一次 Seek（验证跳转下的欠载）。
+            if std::env::var("YIN_PERF_JUMP").as_deref() == Ok("1") && audio.handle.is_playing() {
+                static NEXT_JUMP: std::sync::Mutex<Option<std::time::Instant>> =
+                    std::sync::Mutex::new(None);
+                static JUMP_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                if let Ok(mut next) = NEXT_JUMP.lock() {
+                    let due = next.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+                    if due {
+                        *next = Some(std::time::Instant::now());
+                        let seq = JUMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let sample = (seq % 3 + 1) * 10 * u64::from(audio.sample_rate);
+                        audio
+                            .handle
+                            .send(yinhe_audio::AudioCommand::Seek { sample });
+                    }
+                }
+            }
             if std::env::var("YIN_PERF_AUTOPLAY").as_deref() == Ok("1")
                 && audio.handle.audio_ready()
                 && AUTOPLAY.set(()).is_ok()

@@ -110,6 +110,7 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 - 小样本检查准确性。再用相同生成规则分别造稀疏长曲、局部音墙、同刻爆发、重叠长音、多轨密集 CC。固定随机种子，在开头、中间、末尾和随机位置重放选择、跳转、拖动、撤销。用小规模朴素遍历作为参照，核对受影响成员。
 - 真实大曲与一亿音符目标独立记录。固定 release、硬件、分辨率、音频缓冲、音源、工程摘要和操作序列。分别测首次与重复操作，记录输入到首帧、提交耗时、主线程最长阻塞、峰值内存、音频欠载和误改数。样本足够再报 p50/p95，少量样本列原值。压力场景要含保存中首次编辑与连续 undo。单项超时就停止并登记，换小样本定位；没有实测不得写“一亿已通过”。
 - 每个候选版保留一行记录。比较同样例同设备的前后数据，先定位恶化原因再定预算。60 Hz 的每帧约 16.7 ms，只是显示参考，不能代替输入至可见反馈的实测。移动另记发热、后台恢复和系统回收。
+- 压测入口：`YIN_PERF_AUTOPLAY=1` 自动开播、`YIN_PERF_JUMP=1` 播放中每 2 s 发 Seek。
 - 探针能力：`underruns=N` 来自 `AudioHandle::underrun_samples()`（cpal 回调补零样本累计），
   `YIN_PERF_AUTOPLAY=1` 仅在测试时自动开播；输入阶段 `input` 只是 egui 单帧输入耗时。
 - 复盘只看能改变决策的数字。独立完成次数/尝试次数、误改与数据丢失、复发缺陷、发布后才发现的关键缺陷、各平台未测项。没有用户总量就报告独立反馈数，不把工单数当故障率。
@@ -123,6 +124,7 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 | 2026-12-13 / Apple M5 32 GB / `start.mid`（真实 164,203,965 音符，1.31 GB） | `YIN_PERF=1` 跑 release `.app`，加载后空闲 55 s；另用 `/usr/bin/time -l` 测峰值 | 无数值目标，记录真实大型工程基线 | 启动/首次加载最长阻塞 **1016 ms**（`gap_global`）；空闲稳态 2 帧/秒（按需重绘）、`cpu/frame` 0.08–0.17 ms、`ui_total` 13–15 ms；峰值 RSS **4.09 GiB**；欠载计数 0（未播放） | 播放/欠载、输入到可见首帧、保存中编辑未测；欠载仅每秒日志、暂无查询接口 |
 | 2026-12-13 / Apple M5 32 GB / `352_BPM81.mid`（648 音符） | `YIN_PERF=1 YIN_PERF_AUTOPLAY=1`，音频就绪后自动开播 20 s | 记录播放中的欠载基线 | 61 fps、`cpu/frame` 0.08–0.09 ms、`ui_total` 1.4–1.8 ms、`gap_global` 39.7 ms、**underruns=0** | 未听感复验；默认输出设备 |
 | 2026-12-13 / Apple M5 32 GB / `start.mid`（164,203,965 音符） | 同上，自动开播 70 s | 同上，真实大型工程播放 | 61 fps、`cpu/frame` 0.08–0.09 ms、`ui_total` 3.3 ms、`gap_global` 31.2 ms、**underruns=0** | 未听感复验；未测循环/连续跳转下的欠载 |
+| 2026-12-13 / Apple M5 32 GB / `start.mid`（164,203,965 音符） | `YIN_PERF=1 YIN_PERF_AUTOPLAY=1 YIN_PERF_JUMP=1`，播放中每 2 s 跳转，共 60 s | 验证跳转下的欠载 | 60 fps、`cpu/frame` 0.19–0.20 ms、`ui_total` 6.4–7.4 ms、`gap_max` 23–54 ms、**underruns=1024 样本**（单次欠载日志） | 循环回绕、连续快速跳转未单独测；听感未复验 |
 | 待填 | W2，鼠标 | 待测 | 未测 | 同刻重音、撤销、重开 |
 
 ### 2026-12-13 设备回调实测
