@@ -26,6 +26,12 @@ pub(crate) enum MixAction {
         target: InsertTarget,
         plugin: PluginEntry,
     },
+    /// 缺失插件重新定位：把新插件写回原槽位（保留顺序与旁通）。
+    RelocateInsert {
+        target: InsertTarget,
+        slot: usize,
+        plugin: PluginEntry,
+    },
     /// C 的任意通道发送（dB 旋钮）。
     SetChannelSend {
         source: ChannelId,
@@ -78,6 +84,11 @@ pub(crate) fn apply_action(app: &mut App, _ctx: &egui::Context, idx: usize, acti
         MixAction::AddInsert { target, plugin } => {
             apply_add_insert(app, idx, target, plugin);
         }
+        MixAction::RelocateInsert {
+            target,
+            slot,
+            plugin,
+        } => apply_relocate_insert(app, idx, target, slot, plugin),
         MixAction::SetChannelSend {
             source,
             target,
@@ -146,6 +157,88 @@ pub(crate) fn apply_add_insert(
     app.mix_host.ui.picker_for = None;
 }
 
+/// 把工程里第 `slot` 条 InsertRef 指向新插件。
+///
+/// 策略：path/id/name/format 跟随新插件；`state` 清空（旧插件的状态字节
+/// 与新插件不兼容）；`uid` 与 `bypassed` 保留。返回是否实际写入。
+pub(crate) fn relocate_insert_ref(
+    chain: &mut [yinhe_mixer::InsertRef],
+    slot: usize,
+    plugin: &PluginEntry,
+) -> bool {
+    let Some(reference) = chain.get_mut(slot) else {
+        return false;
+    };
+    reference.plugin_path = plugin.path.clone();
+    reference.plugin_id = plugin.id.clone();
+    reference.name = plugin.name.clone();
+    reference.format = plugin.format;
+    reference.state = None;
+    true
+}
+
+/// 重新定位的提交顺序：先加载，成功才改引用。
+///
+/// 抽成泛型是为了可测试：测试用闭包模拟加载成功/失败，验证
+/// 「成功 → 引用更新」「失败 → 引用一字不改」。
+pub(crate) fn relocate_with<E>(
+    chain: &mut [yinhe_mixer::InsertRef],
+    slot: usize,
+    plugin: &PluginEntry,
+    load: impl FnOnce() -> Result<(), E>,
+) -> Result<bool, E> {
+    load()?;
+    Ok(relocate_insert_ref(chain, slot, plugin))
+}
+
+/// 重新定位缺失槽位：先尝试把新插件装进原槽位，成功后才改工程引用；
+/// 失败时引用保持原样（只更新 last_error）。
+pub(crate) fn apply_relocate_insert(
+    app: &mut App,
+    idx: usize,
+    target: InsertTarget,
+    slot: usize,
+    plugin: PluginEntry,
+) {
+    let Some(reference) = insert_refs(app.workspace.documents[idx].mixer_mut(), target)
+        .and_then(|chain| chain.get(slot).cloned())
+    else {
+        return;
+    };
+    let Some(chain) = insert_refs(app.workspace.documents[idx].mixer_mut(), target) else {
+        return;
+    };
+    let has_rack = idx < app.mix_host.mixer_racks.len();
+    let result = relocate_with(chain, slot, &plugin, || {
+        if has_rack {
+            app.mix_host.mixer_racks[idx].relocate_slot(
+                target,
+                slot,
+                plugin.format,
+                &plugin.path,
+                &plugin.id,
+                &plugin.name,
+                reference.bypassed,
+            )
+        } else {
+            Ok(())
+        }
+    });
+    match result {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            if has_rack {
+                app.mix_host.mixer_racks[idx].last_error = Some(e.0);
+            }
+            return; // 引用不动
+        }
+    }
+    app.workspace.documents[idx].data.bump_revision();
+    app.push_mixer_state_to_engine(idx);
+    app.mix_host.ui.relocate_picker_for = None;
+}
+
 /// 解除节点冻结并推引擎。
 pub(crate) fn apply_unfreeze(app: &mut App, idx: usize, node: yinhe_types::ChannelId) {
     let doc = &mut app.workspace.documents[idx];
@@ -200,4 +293,75 @@ pub(crate) fn apply_clear_instruments(app: &mut App, idx: usize, channel: u8) {
     }
     app.notify_audio_model_changed();
     app.push_mixer_state_to_engine(idx);
+}
+
+#[cfg(test)]
+mod relocate_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use yinhe_mixer::PluginFormat;
+
+    fn plugin(name: &str, format: PluginFormat, path: &str) -> PluginEntry {
+        PluginEntry {
+            format,
+            path: PathBuf::from(path),
+            id: format!("{name}-id"),
+            name: name.to_string(),
+            vendor: String::new(),
+            is_instrument: false,
+            is_effect: true,
+            error: None,
+        }
+    }
+
+    fn original() -> yinhe_mixer::InsertRef {
+        yinhe_mixer::InsertRef {
+            uid: 7,
+            plugin_path: PathBuf::from("/plugins/Old.clap"),
+            plugin_id: "old-id".into(),
+            name: "Old".into(),
+            format: PluginFormat::Clap,
+            bypassed: true,
+            state: Some(vec![1, 2, 3]),
+        }
+    }
+
+    /// 加载成功：引用改成新插件的 path/id/name/format；state 清空、旁通与 uid 保留。
+    #[test]
+    fn successful_relocate_updates_reference() {
+        let mut refs = vec![original()];
+        let new = plugin("New", PluginFormat::Vst3, "/plugins/New.vst3");
+        let updated =
+            relocate_with(&mut refs, 0, &new, || Ok::<(), String>(())).expect("模拟加载成功");
+        assert!(updated);
+        assert_eq!(refs[0].plugin_path, PathBuf::from("/plugins/New.vst3"));
+        assert_eq!(refs[0].plugin_id, "New-id");
+        assert_eq!(refs[0].name, "New");
+        assert_eq!(refs[0].format, PluginFormat::Vst3);
+        assert_eq!(refs[0].state, None, "新插件不继承旧状态字节");
+        assert!(refs[0].bypassed, "旁通保留");
+        assert_eq!(refs[0].uid, 7, "uid 保留（乐器自动化寻址依赖它）");
+    }
+
+    /// 加载失败：引用一字不改，错误向上返回。
+    #[test]
+    fn failed_relocate_leaves_reference_untouched() {
+        let mut refs = vec![original()];
+        let before = refs.clone();
+        let new = plugin("New", PluginFormat::Vst3, "/plugins/New.vst3");
+        let err = relocate_with(&mut refs, 0, &new, || Err::<(), String>("boom".into()))
+            .expect_err("模拟加载失败");
+        assert_eq!(err, "boom");
+        assert_eq!(refs, before, "失败时 InsertRef 必须保持原样");
+    }
+
+    /// 槽位越界：不写入任何引用。
+    #[test]
+    fn out_of_range_slot_is_noop() {
+        let mut refs = vec![original()];
+        let before = refs.clone();
+        let new = plugin("New", PluginFormat::Vst3, "/plugins/New.vst3");
+        assert!(!relocate_with(&mut refs, 9, &new, || Ok::<(), String>(())).unwrap());
+        assert_eq!(refs, before);
+    }
 }

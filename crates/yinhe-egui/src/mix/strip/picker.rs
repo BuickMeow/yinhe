@@ -77,6 +77,8 @@ enum PickerKind {
     Effect { target: InsertTarget },
     /// 乐器：选中插件挂到 MIDI 通道；内置 XSynth 项 = 清除插件挂载。
     Instrument { channel: u8 },
+    /// 重新定位：把选中插件写回 `target` 的指定槽位（保留槽位顺序）。
+    Relocate { target: InsertTarget, slot: usize },
 }
 
 impl PickerKind {
@@ -88,7 +90,7 @@ impl PickerKind {
     /// 语境是否允许加载该插件（效果器语境不接受乐器插件）。
     fn can_pick(self, plugin: &PluginEntry) -> bool {
         match self {
-            Self::Effect { .. } => plugin.is_effect,
+            Self::Effect { .. } | Self::Relocate { .. } => plugin.is_effect,
             Self::Instrument { .. } => true,
         }
     }
@@ -102,6 +104,13 @@ impl PickerKind {
                 target,
                 plugin: plugin.clone(),
             }),
+            Self::Relocate { target, slot } if plugin.is_effect => {
+                actions.push(MixAction::RelocateInsert {
+                    target,
+                    slot,
+                    plugin: plugin.clone(),
+                })
+            }
             Self::Instrument { channel } if plugin.is_instrument => {
                 actions.push(MixAction::AssignInstrument {
                     channel,
@@ -130,6 +139,7 @@ impl PickerKind {
     fn clear_open(self, app: &mut App) {
         app.mix_host.ui.picker_for = None;
         app.mix_host.ui.instrument_picker_for = None;
+        app.mix_host.ui.relocate_picker_for = None;
     }
 }
 
@@ -623,6 +633,17 @@ pub(crate) fn plugin_picker(
 
 /// 统一插件选择器（独立 OS 窗口）：乐器语境（MIDI 通道挂载）。
 /// 初始分类为乐器；选择效果器则加到该通道 insert 链；选择 XSynth 清空插件挂载。
+/// 重新定位：为缺失插件槽位选择新文件。
+pub(crate) fn relocate_picker(
+    app: &mut App,
+    ctx: &egui::Context,
+    target: InsertTarget,
+    slot: usize,
+    actions: &mut Vec<MixAction>,
+) {
+    picker_window(app, ctx, PickerKind::Relocate { target, slot }, actions);
+}
+
 pub(crate) fn instrument_picker(
     app: &mut App,
     ctx: &egui::Context,

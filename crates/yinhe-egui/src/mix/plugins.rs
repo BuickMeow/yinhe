@@ -14,6 +14,7 @@ pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
     {
         app.mix_host.ui.picker_for = None;
         app.mix_host.ui.instrument_picker_for = None;
+        app.mix_host.ui.relocate_picker_for = None;
         app.mix_host.ui.param_panel = None;
         crate::dialogs::instrument_params::show(app, ctx);
         return;
@@ -24,6 +25,9 @@ pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
     }
     if let Some(ch) = app.mix_host.ui.instrument_picker_for {
         strip::instrument_picker(app, ctx, ch, &mut actions);
+    }
+    if let Some((target, slot)) = app.mix_host.ui.relocate_picker_for {
+        strip::relocate_picker(app, ctx, target, slot, &mut actions);
     }
     for action in actions {
         actions::apply_action(app, ctx, idx, action);

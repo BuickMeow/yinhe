@@ -283,6 +283,8 @@ enum DockAction {
     RemoveInsert(usize),
     /// 重新加载缺失插件槽位（不改变工程引用）。
     RetryInsert(usize),
+    /// 为缺失槽位改选新插件文件（写回 InsertRef）。
+    OpenRelocatePicker(usize),
 }
 
 /// 语境标签（AP / 音频/每轨 LC / Master）。
@@ -508,6 +510,7 @@ struct DockDraw {
     open_synth_params: Option<u8>,
     open_picker: bool,
     retry_insert: Option<usize>,
+    relocate_insert: Option<usize>,
 }
 
 impl DockDraw {
@@ -541,6 +544,9 @@ impl DockDraw {
         }
         if let Some(slot) = self.retry_insert {
             actions.push(DockAction::RetryInsert(slot));
+        }
+        if let Some(slot) = self.relocate_insert {
+            actions.push(DockAction::OpenRelocatePicker(slot));
         }
         actions
     }
@@ -609,6 +615,7 @@ fn draw_effect_chain(
                                 &mut draw.open_gui,
                                 &mut draw.remove_insert,
                                 &mut draw.retry_insert,
+                                &mut draw.relocate_insert,
                                 collapsed,
                             ) {
                                 draw.selected = Some(DockDevice::Insert(slot));
@@ -666,6 +673,10 @@ fn apply_dock_actions(
             }
             DockAction::RemoveInsert(slot) => remove_dock_insert(app, idx, state, slot),
             DockAction::RetryInsert(slot) => retry_dock_insert(app, idx, state, slot),
+            DockAction::OpenRelocatePicker(slot) => {
+                app.mix_host.ui.relocate_picker_for = Some((state.insert_target, slot));
+                crate::chrome::dialog::raise_viewport(ctx, crate::mix::picker_viewport_id());
+            }
             DockAction::OpenGui(device) => open_dock_gui(app, ctx, idx, state, device),
         }
     }

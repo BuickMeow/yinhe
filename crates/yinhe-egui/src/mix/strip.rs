@@ -29,7 +29,9 @@ mod picker;
 mod tests;
 
 pub(crate) use controls::auto_panel_height;
-pub(crate) use picker::{PickerTab, instrument_picker, picker_viewport_id, plugin_picker};
+pub(crate) use picker::{
+    PickerTab, instrument_picker, picker_viewport_id, plugin_picker, relocate_picker,
+};
 
 /// 通道条宽度（px）。
 pub(crate) const STRIP_WIDTH: f32 = 88.0;

@@ -240,6 +240,53 @@ impl MixerRack {
         }
     }
 
+    /// 重新定位：把新插件加载进指定槽位（只允许替换占位槽）。
+    ///
+    /// 已有实例的槽位拒绝替换（实例可能正被渲染线程使用），要先移除再加。
+    #[allow(clippy::too_many_arguments)] // 与 load_plugin 同一组参数
+    pub fn relocate_slot(
+        &mut self,
+        target: impl Into<InsertTarget>,
+        slot: usize,
+        format: PluginFormat,
+        plugin_path: &Path,
+        plugin_id: &str,
+        name: &str,
+        bypassed: bool,
+    ) -> Result<(), PluginLoadError> {
+        let target = target.into();
+        let Some(rt) = self.chain_mut(target).get(slot) else {
+            return Err(PluginLoadError("插件槽位不存在".into()));
+        };
+        if rt.instance.is_some() {
+            return Err(PluginLoadError("该槽位已有实例：请先移除再重新添加".into()));
+        }
+        let entry = PluginEntry {
+            format,
+            path: plugin_path.to_path_buf(),
+            id: plugin_id.to_string(),
+            name: name.to_string(),
+            vendor: String::new(),
+            is_instrument: false,
+            is_effect: false,
+            error: None,
+        };
+        match PluginInstance::load(&entry).map_err(PluginLoadError) {
+            Ok(instance) => {
+                let rt = &mut self.chain_mut(target)[slot];
+                rt.instance = Some(instance);
+                rt.sent = false;
+                rt.activate_failed = false;
+                rt.bypass.store(bypassed, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                self.last_error = Some(e.0.clone());
+                Err(e)
+            }
+        }
+    }
+
     /// 激活槽位并发送 InsertAdd。
     fn activate_slot(
         &mut self,
@@ -821,5 +868,35 @@ mod tests {
         assert_eq!(rack.chain(target).len(), 1, "重试失败不得增删槽位");
         assert!(rack.chain(target)[0].instance.is_none());
         assert!(rack.last_error.is_some(), "错误应留给 MIX 状态行展示");
+    }
+
+    /// 重新定位只允许替换占位槽：越界/已有实例都拒绝；失败不改槽位状态。
+    #[test]
+    fn relocate_slot_requires_placeholder() {
+        let mut rack = MixerRack::default();
+        let target = InsertTarget::Master;
+        let bad = Path::new("/nonexistent/yinhe-test-plugin2.clap");
+
+        // 越界
+        assert!(
+            rack.relocate_slot(target, 0, PluginFormat::Clap, bad, "x", "X", false)
+                .is_err()
+        );
+
+        // 建一个失败占位槽
+        assert!(
+            rack.load_plugin(target, PluginFormat::Clap, bad, "x", "X", None, true)
+                .is_err()
+        );
+        assert_eq!(rack.chain(target).len(), 1);
+
+        // 占位槽 + 新文件仍加载失败：槽位数量不变，实例仍为空，错误被记录
+        assert!(
+            rack.relocate_slot(target, 0, PluginFormat::Vst3, bad, "y", "Y", false)
+                .is_err()
+        );
+        assert_eq!(rack.chain(target).len(), 1);
+        assert!(rack.chain(target)[0].instance.is_none());
+        assert!(rack.last_error.is_some());
     }
 }

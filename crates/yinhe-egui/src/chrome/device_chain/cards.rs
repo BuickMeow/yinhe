@@ -116,6 +116,7 @@ pub(super) fn effect_card(
     open_gui: &mut Option<DockDevice>,
     remove_insert: &mut Option<usize>,
     retry_insert: &mut Option<usize>,
+    relocate_insert: &mut Option<usize>,
     collapsed: &mut std::collections::HashSet<usize>,
 ) -> bool {
     let is_selected = selected == Some(DockDevice::Insert(slot));
@@ -280,6 +281,9 @@ pub(super) fn effect_card(
         );
         if crate::widgets::flat::flat_button(&mut child, t!("mix.insert_relocate")).clicked() {
             *retry_insert = Some(slot);
+        }
+        if crate::widgets::flat::flat_button(&mut child, t!("mix.insert_relocate_pick")).clicked() {
+            *relocate_insert = Some(slot);
         }
     } else {
         // ── 内容：参数面板入口 + 提示 ──
