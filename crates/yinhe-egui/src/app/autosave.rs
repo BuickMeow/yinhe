@@ -215,7 +215,7 @@ impl App {
         // 该文档，迟到的旧条目不能再写回 manifest（否则下次启动会恢复已关闭的工程）。
         let open: Vec<u64> = self
             .docs
-            .workspace
+            .workspace_mut()
             .documents
             .iter()
             .map(|d| d.doc_id)
@@ -255,13 +255,13 @@ impl App {
     }
 
     fn poll_autosave_trigger(&mut self) {
-        if self.jobs.autosave.in_flight || !self.settings.audio.file_tasks.auto_save_enabled {
+        if self.jobs.autosave.in_flight || !self.settings.audio_mut().file_tasks.auto_save_enabled {
             return;
         }
         if !self
             .jobs
             .autosave
-            .interval_due(self.settings.audio.file_tasks.auto_save_interval_secs)
+            .interval_due(self.settings.audio_mut().file_tasks.auto_save_interval_secs)
         {
             return;
         }
@@ -276,7 +276,7 @@ impl App {
         }
         let dirty: Vec<usize> = self
             .docs
-            .workspace
+            .workspace_mut()
             .documents
             .iter()
             .enumerate()
@@ -296,7 +296,7 @@ impl App {
     /// 为一个文档构造后台保存任务。
     fn autosave_job(&mut self, idx: usize) -> AutoSaveJob {
         let snapshot = self.take_save_snapshot(idx, false);
-        let doc = &self.docs.workspace.documents[idx];
+        let doc = &self.docs.workspace_mut().documents[idx];
         let path = autosave_dir().join(format!("doc_{}.yin", doc.doc_id));
         AutoSaveJob {
             doc_id: doc.doc_id,
@@ -463,7 +463,7 @@ impl App {
             .insert(entry.file.clone(), entry.clone());
         self.jobs.file_loader.load_path(
             entry.file.clone(),
-            self.settings.audio.file_tasks.midi_import_encoding,
+            self.settings.audio_mut().file_tasks.midi_import_encoding,
         );
     }
 
@@ -479,7 +479,7 @@ impl App {
     /// 记录改挂到恢复后的新 doc_id，方便保存时按 id 命中。
     pub(crate) fn apply_restore_to(&mut self, idx: usize, entry: &AutoSaveEntry) {
         let mut new_doc_id = entry.doc_id;
-        if let Some(doc) = self.docs.workspace.documents.get_mut(idx) {
+        if let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx) {
             if let Some(orig) = &entry.original {
                 doc.file_path = Some(orig.clone());
                 doc.file_name = entry.name.clone();
@@ -567,8 +567,8 @@ impl App {
     fn begin_lost_recovery(&mut self) {
         let mut jobs = Vec::new();
         let mut reopen = Vec::new();
-        for idx in 0..self.docs.workspace.documents.len() {
-            let doc = &self.docs.workspace.documents[idx];
+        for idx in 0..self.docs.workspace_mut().documents.len() {
+            let doc = &self.docs.workspace_mut().documents[idx];
             if doc.is_dirty() {
                 jobs.push(idx);
             } else if let Some(p) = &doc.file_path {
