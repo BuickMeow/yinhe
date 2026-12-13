@@ -37,6 +37,12 @@ mod welcome;
 mod widgets;
 
 fn main() {
+    // 隔离宿主入口：子进程只跑插件块循环，不初始化 GUI。
+    if std::env::args().any(|a| a == "--isolate-identity") {
+        isolated_insert::run_identity_host();
+        return;
+    }
+
     // 子进程扫描模式：不初始化 GUI，扫描单个 bundle 并输出 JSON 后退出。
     // （部分插件要求主线程加载；子进程隔离崩溃与挂起风险。）
     let argv: Vec<String> = std::env::args().collect();

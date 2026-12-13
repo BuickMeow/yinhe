@@ -120,6 +120,45 @@ impl IsolatedInsertHost {
     }
 }
 
+/// 假插件处理循环：读入块、原样写回（identity）。
+///
+/// 用于验证「隔离宿主入口 + 块 IPC + 渲染侧非阻塞读取」整条链路，
+/// 真实插件子进程只需把本函数替换为插件 process。
+pub fn identity_loop(mut input: impl std::io::Read, mut output: impl std::io::Write) {
+    loop {
+        match block_ipc::read_frame(&mut input) {
+            Ok(frame) => {
+                if block_ipc::write_frame(&mut output, frame.seq, &frame.left, &frame.right)
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            // EOF 或坏帧：宿主管道结束，正常退出循环。
+            Err(_) => return,
+        }
+    }
+}
+
+/// 就绪标记（stderr）：应用二进制的隔离宿主入口输出。
+pub const READY_MARKER: &str = "YIN_ISOLATE_READY";
+
+/// 应用二进制的隔离宿主入口（当前为 identity 假插件）。
+pub fn run_identity_host() {
+    eprintln!("{READY_MARKER}");
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    identity_loop(stdin.lock(), stdout.lock());
+}
+
+/// 启动本应用二进制的 identity 隔离宿主（验证整条链路用）。
+pub fn spawn_identity_host() -> Result<block_ipc::BlockTransport, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位自身可执行文件: {e}"))?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--isolate-identity");
+    block_ipc::BlockTransport::spawn_with_ready(cmd, HANDSHAKE_TIMEOUT, READY_MARKER)
+}
+
 /// 把一次块 IPC 结果映射为降级判定：`None` = 健康；`Some(reason)` = 隔离不可用。
 ///
 /// 机架据此调用 `mark_isolated_unavailable`：超时/崩溃只旁通该槽位，
@@ -205,6 +244,24 @@ mod tests {
         let crash: Result<block_ipc::BlockFrame, block_ipc::BlockError> =
             Err(block_ipc::BlockError::Closed);
         assert_eq!(verdict_for_block(&crash), Some("隔离宿主异常退出"));
+    }
+
+    #[test]
+    fn identity_loop_echoes_frames_until_eof() {
+        let mut input = Vec::new();
+        block_ipc::write_frame(&mut input, 1, &[0.5, -0.5], &[1.0, 2.0]).unwrap();
+        block_ipc::write_frame(&mut input, 2, &[0.0], &[0.0]).unwrap();
+        let mut output = Vec::new();
+        identity_loop(std::io::Cursor::new(input), &mut output);
+        let mut cursor = std::io::Cursor::new(output);
+        for seq in [1u64, 2] {
+            let f = block_ipc::read_frame(&mut cursor).expect("echo frame");
+            assert_eq!(f.seq, seq);
+        }
+        assert!(
+            block_ipc::read_frame(&mut cursor).is_err(),
+            "EOF 后循环应结束"
+        );
     }
 
     #[test]
