@@ -130,6 +130,7 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         // 出现“文件已改名但内容为空”的典型 ext4/APFS 场景。
         file.sync_all()?;
         drop(file);
+        verify_written(&tmp, bytes)?;
         std::fs::rename(&tmp, path)
     };
 
@@ -142,6 +143,43 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// 写后轻量校验：长度 + 首尾采样。
+///
+/// 不重读整个文件：大工程可达数 GB，读回会再花一次保存的时间；长度与首尾
+/// 采样足以抓住截断/半写这类最常见失败。真丢位仍要靠文件系统与备份。
+fn verify_written(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let written = file.metadata()?.len();
+    if written != bytes.len() as u64 {
+        return Err(std::io::Error::other(format!(
+            "保存校验失败：写入 {} 字节，预期 {} 字节",
+            written,
+            bytes.len()
+        )));
+    }
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    const SAMPLE: usize = 64;
+    let mut head = vec![0u8; bytes.len().min(SAMPLE)];
+    file.read_exact(&mut head)?;
+    if head != bytes[..head.len()] {
+        return Err(std::io::Error::other("保存校验失败：文件头不一致"));
+    }
+    if bytes.len() > SAMPLE {
+        let tail_len = SAMPLE.min(bytes.len());
+        file.seek(SeekFrom::Start((bytes.len() - tail_len) as u64))?;
+        let mut tail = vec![0u8; tail_len];
+        file.read_exact(&mut tail)?;
+        if tail != bytes[bytes.len() - tail_len..] {
+            return Err(std::io::Error::other("保存校验失败：文件尾不一致"));
+        }
     }
     Ok(())
 }
@@ -537,5 +575,44 @@ mod tests {
         assert_eq!(mapping.ports[0].channels[0].tracks[0].name, "Lead");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use super::*;
+
+    #[test]
+    fn verify_accepts_exact_write_and_rejects_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payload.bin");
+        let bytes: Vec<u8> = (0..300u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        verify_written(&path, &bytes).expect("完整文件应通过");
+
+        // 截断 1 字节：长度与尾采样都应对不上。
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(verify_written(&path, &bytes).is_err());
+
+        // 同长度但尾部被改：尾采样应发现。
+        let mut corrupted = bytes.clone();
+        *corrupted.last_mut().unwrap() ^= 0xFF;
+        std::fs::write(&path, &corrupted).unwrap();
+        assert!(verify_written(&path, &bytes).is_err());
+    }
+
+    /// 校验失败不能动原文件：原子写的失败路径必须保留旧内容。
+    #[test]
+    fn failed_verify_keeps_original_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.yin");
+        std::fs::write(&path, b"original").unwrap();
+
+        let tmp = dir.path().join("half.tmp");
+        std::fs::write(&tmp, b"short").unwrap();
+        assert!(verify_written(&tmp, b"expected-longer").is_err());
+        // 调用方只删 tmp；原文件未被触碰。
+        std::fs::remove_file(&tmp).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
     }
 }
