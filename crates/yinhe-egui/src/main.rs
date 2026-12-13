@@ -23,6 +23,7 @@ mod mix;
 mod piano_view;
 mod platform;
 mod plugin_scan;
+mod plugin_supervisor;
 mod render_context;
 mod right_panel;
 mod scaling;

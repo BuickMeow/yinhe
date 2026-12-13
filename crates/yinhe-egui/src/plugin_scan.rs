@@ -347,7 +347,7 @@ fn run_scan_job(job: &ScanJob) -> (Vec<PluginEntry>, usize) {
     };
     // spawn + 轮询（带超时）：插件挂死时 kill，绝不让扫描永久卡住。
     // stdout 用独立线程读取，避免插件大量噪声输出塞满管道导致死锁。
-    let mut child = match std::process::Command::new(exe)
+    let child = match std::process::Command::new(exe)
         .arg(SCAN_CHILD_ARG)
         .arg(job.format_arg())
         .arg(job.path())
@@ -368,69 +368,49 @@ fn run_scan_job(job: &ScanJob) -> (Vec<PluginEntry>, usize) {
             );
         }
     };
-    let mut stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(s) = stdout.as_mut() {
-            use std::io::Read;
-            let _ = s.read_to_end(&mut buf);
+    // 监督器：超时 kill、崩溃识别、stdout 读完；结果回传退出码。
+    let supervised = crate::plugin_supervisor::supervise(child, SCAN_JOB_TIMEOUT);
+    match &supervised.result {
+        crate::plugin_supervisor::SupervisedResult::WaitFailed(e) => {
+            return (
+                vec![PluginEntry::failed(
+                    job.format(),
+                    job.path(),
+                    format!("等待扫描子进程失败: {e}"),
+                )],
+                1,
+            );
         }
-        buf
-    });
-    let deadline = std::time::Instant::now() + SCAN_JOB_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return (
-                    vec![PluginEntry::failed(
-                        job.format(),
-                        job.path(),
-                        format!("等待扫描子进程失败: {e}"),
-                    )],
-                    1,
-                );
-            }
+        crate::plugin_supervisor::SupervisedResult::TimedOut => {
+            return (
+                vec![PluginEntry::failed(
+                    job.format(),
+                    job.path(),
+                    format!("扫描超时（>{:?}，插件可能挂死）", SCAN_JOB_TIMEOUT),
+                )],
+                1,
+            );
         }
-    };
-    let bytes = reader.join().unwrap_or_default();
-    let Some(status) = status else {
-        return (
-            vec![PluginEntry::failed(
-                job.format(),
-                job.path(),
-                format!("扫描超时（>{:?}，插件可能挂死）", SCAN_JOB_TIMEOUT),
-            )],
-            1,
-        );
-    };
-    if !status.success() {
-        return (
-            vec![PluginEntry::failed(
-                job.format(),
-                job.path(),
-                format!(
-                    "扫描子进程异常退出（{status}{}），插件可能已崩溃",
-                    if status.code().is_none() {
-                        " / 信号终止"
-                    } else {
-                        ""
-                    }
-                ),
-            )],
-            1,
-        );
+        crate::plugin_supervisor::SupervisedResult::Exited(status) if !status.success() => {
+            return (
+                vec![PluginEntry::failed(
+                    job.format(),
+                    job.path(),
+                    format!(
+                        "扫描子进程异常退出（{status}{}），插件可能已崩溃",
+                        if status.code().is_none() {
+                            " / 信号终止"
+                        } else {
+                            ""
+                        }
+                    ),
+                )],
+                1,
+            );
+        }
+        crate::plugin_supervisor::SupervisedResult::Exited(_) => {}
     }
+    let bytes = supervised.stdout;
     match parse_scan_output(&bytes) {
         Ok(result) => result,
         Err(e) => (vec![PluginEntry::failed(job.format(), job.path(), e)], 1),
