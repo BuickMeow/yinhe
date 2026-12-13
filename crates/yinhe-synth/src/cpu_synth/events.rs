@@ -1,6 +1,6 @@
-//! 事件派发与 voice 生命周期：note_on/off、控制事件、layer/全局淘汰。
+//! 事件派发与 voice 生命周期：note_on/off、控制事件、同键层数限制。
 //!
-//! 拆自 cpu_synth.rs（文件过长）。`dispatch_event`/`evict_excess`/
+//! 拆自 cpu_synth.rs（文件过长）。`dispatch_event`/
 //! `process_control_channel` 被主文件（渲染与 chase 路径）调用，标
 //! `pub(super)`；其余仅本模块内使用。
 
@@ -350,60 +350,6 @@ impl CpuSynth {
                 return;
             }
             crate::cpu_synth::LAYER_KILLS.fetch_add(killed, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
-    /// 全局 voice 超限淘汰（块末调用）：按**组**淘汰（同一次 NoteOn 的多层
-    /// 整组消失，避免鼓只剩左声道这类音色突变）。优先 release 中的组，
-    /// 再按组中最强层的力度与包络乘积排序，平局先淘汰弱音、旧音。
-    pub(super) fn evict_excess(&mut self, excess: usize) {
-        if excess == 0 {
-            return;
-        }
-        // 起音和释放采样均连续追加，合批不移动 voice，retain 保序。
-        // 直接保存连续区间，避免按组号重排和对每个 voice 二分查找。
-        let mut groups = Vec::new();
-        let mut start = 0;
-        for group in self.voices.chunk_by(|a, b| a.group == b.group) {
-            let range = start..start + group.len();
-            start = range.end;
-            let mut held = false;
-            let mut strength = 0.0f32;
-            let mut velocity = u8::MAX;
-            let mut count = 0;
-            for v in group.iter().filter(|v| !v.is_killed()) {
-                held |= !v.released;
-                // delay / attack 阶段尚未达到峰值，不能把慢起音当静音。
-                let level = if v.env_stage <= 1 {
-                    v.env_level
-                } else {
-                    v.envelope
-                };
-                strength = strength.max(level * f32::from(v.velocity));
-                velocity = velocity.min(v.velocity);
-                count += 1;
-            }
-            if count != 0 {
-                groups.push((held, strength, velocity, range, count));
-            }
-        }
-        groups.sort_unstable_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(a.1.total_cmp(&b.1))
-                .then(a.2.cmp(&b.2))
-                .then(a.3.start.cmp(&b.3.start))
-        });
-        let mut remaining = excess;
-        for (_, _, _, range, count) in groups {
-            for v in &mut self.voices[range] {
-                if !v.is_killed() {
-                    v.signal_kill(self.sample_rate);
-                }
-            }
-            remaining = remaining.saturating_sub(count);
-            if remaining == 0 {
-                break;
-            }
         }
     }
 

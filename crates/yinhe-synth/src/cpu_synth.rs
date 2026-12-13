@@ -109,6 +109,7 @@ fn render_thread_count() -> usize {
 }
 
 mod events;
+mod eviction;
 #[cfg(test)]
 mod tests;
 
@@ -132,6 +133,7 @@ pub struct CpuSynth {
     /// 最近一次 seek 的 event_cursor（chase_skip 的区间起点）。
     chase_base: usize,
     max_voices: usize,
+    eviction_scratch: Vec<eviction::Group>,
     /// 每 key 同时活跃 voice 上限（`SetLayerCount`；None = 不限制）。
     /// xsynth 默认 4；超限时按 xsynth 语义杀该 key **velocity 最低**的 voice。
     max_layers: Option<usize>,
@@ -194,6 +196,7 @@ impl CpuSynth {
             sample_position: 0,
             chase_base: 0,
             max_voices: DEFAULT_MAX_VOICES,
+            eviction_scratch: Vec::new(),
             max_layers: Some(DEFAULT_MAX_LAYERS),
             peak_voices: 0,
             damper_flags: [false; MAX_CHANNELS],
