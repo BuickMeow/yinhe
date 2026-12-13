@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use yinhe_core::Selection;
+use yinhe_editor_core::document::note_pencil::VelocitySelection;
 use yinhe_types::{AutomationPanelView, NoteSource, VelocityEdit};
 use yinhe_wgpu::VelocityBarInstance;
 
@@ -32,13 +33,6 @@ struct TouchedBar {
     start_tick: u32,
     length: u32,
     new_velocity: u8,
-}
-
-#[derive(Clone, Copy)]
-struct VelocitySelection<'a> {
-    pr_sel_rect: &'a yinhe_editor_core::edit_state::SelRectState,
-    pr_track_selected: &'a std::collections::HashSet<u16>,
-    selected: &'a Selection,
 }
 
 /// 笔划状态：存在 egui data 中，跨帧保持。
@@ -90,25 +84,7 @@ fn collect_segment(
         let lo_u = lo.floor() as u32;
         let hi_u = hi.ceil() as u32;
         for note in midi.key_notes(key).range(lo_u, hi_u.saturating_add(1)) {
-            if note.track != track {
-                continue;
-            }
-            // 选框过滤：存在选框时仅允许选框内且在选定轨道内的音符
-            if !selection.pr_sel_rect.is_empty() {
-                if !selection.pr_track_selected.is_empty()
-                    && !selection.pr_track_selected.contains(&note.track)
-                {
-                    continue;
-                }
-                let in_sel = selection.pr_sel_rect.rects.iter().any(|&(ts, te, kl, kh)| {
-                    let st = note.start_tick as f64;
-                    st >= ts && st < te && key >= kl && key <= kh
-                });
-                if !in_sel {
-                    continue;
-                }
-            }
-            if !selection.selected.is_empty() && !selection.selected.accepts_note(note, key) {
+            if note.track != track || !selection.accepts(note, key) {
                 continue;
             }
             let t = if (t1 - t0).abs() < f64::EPSILON {

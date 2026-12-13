@@ -13,6 +13,32 @@ use crate::history::{NoteDelta, UndoAction};
 
 use super::Document;
 
+/// AM 预览和松手时共用同一套音符资格判断。只借用已有选区，避免物化音符。
+#[derive(Clone, Copy)]
+pub struct VelocitySelection<'a> {
+    pub pr_sel_rect: &'a crate::SelRectState,
+    pub pr_track_selected: &'a std::collections::HashSet<u16>,
+    pub selected: &'a yinhe_core::Selection,
+}
+
+impl VelocitySelection<'_> {
+    pub fn accepts(&self, note: &yinhe_types::Note, key: u8) -> bool {
+        if !self.selected.is_empty() && !self.selected.accepts_note(note, key) {
+            return false;
+        }
+        if self.pr_sel_rect.is_empty() {
+            return true;
+        }
+        if !self.pr_track_selected.is_empty() && !self.pr_track_selected.contains(&note.track) {
+            return false;
+        }
+        self.pr_sel_rect.rects.iter().any(|&(ts, te, kl, kh)| {
+            let tick = f64::from(note.start_tick);
+            tick >= ts && tick < te && key >= kl && key <= kh
+        })
+    }
+}
+
 impl Document {
     /// Apply a pencil-tool drag operation (move or resize a single note).
     ///
@@ -194,65 +220,71 @@ impl Document {
     /// 与 [`set_note_velocity`] 同一实现：未命中的 (track, start_tick, key)
     /// 和 velocity 未变化的条目会被跳过；全部被跳过时返回 `None`。
     pub fn set_notes_velocity(&mut self, edits: &[VelocityEdit]) -> Option<UndoAction> {
-        // 先定位目标音符并记录原值（只读，按 start_tick 二分）。
-        let mut targets: Vec<(u8, u32, u16, u32, u8)> = Vec::new(); // (key, start, track, id, new_vel)
-        {
-            let model = &self.data.model;
-            for e in edits {
-                let note = model.notes[e.key as usize]
-                    .range(e.start_tick, e.start_tick.saturating_add(1))
-                    .find(|n| n.track == e.track);
-                if let Some(n) = note
-                    && n.velocity != e.velocity
-                {
-                    targets.push((e.key, e.start_tick, e.track, n.id, e.velocity));
-                }
-            }
-        }
-        self.apply_velocity_targets(targets)
+        self.apply_velocity_edits(edits.iter().map(|e| (*e, None)))
     }
 
-    /// 按音符全局 ID 批量修改 velocity，供 marker 等需要区分同位置音符的桌面交互使用。
-    ///
-    /// 每项为 `(VelocityEdit, note_id)`。位置和轨道仍需匹配，避免过期 ID 被误用于
-    /// 已移动或替换的音符。ID 未命中、位置不匹配或力度未变的项会跳过。
+    /// 桌面 AM 松手时重新校验音符身份、锁轨和当前选区，过期目标不得改写同位置的其他音符。
     pub fn set_notes_velocity_by_id(
         &mut self,
         edits: &[(VelocityEdit, u32)],
     ) -> Option<UndoAction> {
-        let mut targets = Vec::with_capacity(edits.len());
-        {
-            let model = &self.data.model;
-            for (edit, id) in edits {
-                let note = model.notes[edit.key as usize]
-                    .range(edit.start_tick, edit.start_tick.saturating_add(1))
-                    .find(|n| {
-                        n.id == *id && n.track == edit.track && n.start_tick == edit.start_tick
-                    });
-                if let Some(note) = note
-                    && note.velocity != edit.velocity
-                {
-                    targets.push((edit.key, edit.start_tick, edit.track, *id, edit.velocity));
-                }
-            }
-        }
-        self.apply_velocity_targets(targets)
+        self.apply_velocity_edits(edits.iter().map(|&(e, id)| (e, Some(id))))
     }
 
-    fn apply_velocity_targets(
+    fn apply_velocity_edits(
         &mut self,
-        targets: Vec<(u8, u32, u16, u32, u8)>,
+        edits: impl Iterator<Item = (VelocityEdit, Option<u32>)>,
     ) -> Option<UndoAction> {
+        let selection = VelocitySelection {
+            pr_sel_rect: &self.edit.sel_rect,
+            pr_track_selected: &self.edit.track_selected,
+            selected: &self.edit.selected,
+        };
+        // 只定位一次。事件浏览器等按位置编辑的入口沿用原来的首条匹配语义。
+        let mut targets = Vec::new();
+        for (edit, id) in edits {
+            let Some(note) = self.data.model.notes[edit.key as usize]
+                .range(edit.start_tick, edit.start_tick.saturating_add(1))
+                .find(|n| n.track == edit.track && id.is_none_or(|id| id == n.id))
+            else {
+                continue;
+            };
+            if note.velocity == edit.velocity {
+                continue;
+            }
+            if id.is_some()
+                && (note.id == 0
+                    || self
+                        .edit
+                        .track_locked
+                        .get(edit.track as usize)
+                        .copied()
+                        .unwrap_or(false)
+                    || !selection.accepts(note, edit.key))
+            {
+                continue;
+            }
+            targets.push((edit, note.id));
+        }
         if targets.is_empty() {
             return None;
         }
         let model = Arc::make_mut(&mut self.data.model);
         let mut before = Vec::with_capacity(targets.len());
         let mut after = Vec::with_capacity(targets.len());
-        for (key, start_tick, track, id, new_vel) in targets {
+        for (
+            VelocityEdit {
+                key,
+                start_tick,
+                track,
+                velocity,
+            },
+            id,
+        ) in targets
+        {
             // 收集阶段与修改阶段之间无并发修改，目标必然存在（防御跳过，不 panic）。
             let Some((old, updated)) =
-                model.update_note_at(key, start_tick, track, id, |n| n.velocity = new_vel)
+                model.update_note_at(key, start_tick, track, id, |n| n.velocity = velocity)
             else {
                 continue;
             };
@@ -535,6 +567,13 @@ mod tests {
             key: 60,
             velocity: 80,
         };
+        doc.edit.selected.set_members([target_id]);
+        let before = doc.capture_snapshot();
+        doc.edit.track_locked = vec![true];
+        assert!(doc.set_notes_velocity_by_id(&[(edit, target_id)]).is_none());
+        doc.edit.track_locked[0] = false;
+        assert!(doc.set_notes_velocity_by_id(&[(edit, other_id)]).is_none());
+        assert!(doc.set_notes_velocity_by_id(&[(edit, u32::MAX)]).is_none());
         let action = doc
             .set_notes_velocity_by_id(&[(edit, target_id)])
             .expect("目标音符应产生 undo");
@@ -548,7 +587,7 @@ mod tests {
             .unwrap();
         assert_eq!(updated.velocity, 80);
         assert_eq!(unchanged.velocity, 100);
-        match action {
+        match &action {
             UndoAction::Notes(delta) => {
                 assert_eq!(delta.before.len(), 1);
                 assert_eq!(delta.before[0].0.id, target_id);
@@ -556,6 +595,23 @@ mod tests {
             }
             _ => panic!("期望 UndoAction::Notes"),
         }
+        doc.push_undo(action, "力度", before);
+        let velocities = |doc: &Document| {
+            let mut values: Vec<_> = doc.data.model.notes[60]
+                .iter()
+                .map(|n| (n.id, n.velocity))
+                .collect();
+            values.sort_unstable();
+            values
+        };
+        let after = velocities(&doc);
+        assert!(doc.undo());
+        let restored = velocities(&doc);
+        assert_eq!(restored.len(), 2);
+        assert!(restored.contains(&(target_id, 70)));
+        assert!(restored.contains(&(other_id, 100)));
+        assert!(doc.redo());
+        assert_eq!(velocities(&doc), after);
     }
 
     #[test]
