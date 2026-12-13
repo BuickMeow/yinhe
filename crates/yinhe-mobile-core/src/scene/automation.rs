@@ -77,9 +77,21 @@ pub fn set_automation_panel(
         return;
     };
     let visible = visible && w >= 1.0 && h >= 1.0;
+    // 可视下标 → target 只在这里解析一次；之后所有操作都按 target 寻址。
+    let target = s
+        .document
+        .as_ref()
+        .and_then(|d| d.data.model.tracks.get(active_track))
+        .and_then(|t| {
+            if t.kind == yinhe_core::TrackKind::Master {
+                Some(yinhe_types::automation::AutomationTarget::Tempo)
+            } else {
+                lane.and_then(|i| visible_lane(t, i).map(|(_, target)| target))
+            }
+        });
     let p = &mut s.automation_panel;
     // 切轨/切 lane 才清空 AM 选区；尺寸变化（旋转/键盘）保留选中。
-    let lane_changed = p.active_track != active_track || p.lane != lane;
+    let lane_changed = p.active_track != active_track || p.target != target;
     let selected = if lane_changed {
         Vec::new()
     } else {
@@ -89,7 +101,7 @@ pub fn set_automation_panel(
         && p.w == w
         && p.h == h
         && p.active_track == active_track
-        && p.lane == lane
+        && p.target == target
         && p.show_anchors == show_anchors
     {
         return;
@@ -99,7 +111,7 @@ pub fn set_automation_panel(
         w,
         h,
         active_track,
-        lane,
+        target,
         show_anchors,
         ghost: Vec::new(),
         selected_ticks: selected,
@@ -126,8 +138,7 @@ fn panel_automation_target(
     if track.kind == yinhe_core::TrackKind::Master {
         return Some(AutomationTarget::Tempo);
     }
-    let lane_index = panel.lane?;
-    visible_lane(track, lane_index).map(|(_, target)| target)
+    panel.target.clone()
 }
 
 /// 复制当前 AM lane 选中的锚点到应用内剪贴板。成功 1。
@@ -159,7 +170,9 @@ pub fn automation_copy() -> i32 {
                 .collect()
         } else {
             let track = &doc.data.model.tracks[panel.active_track];
-            let Some((raw_idx, _)) = panel.lane.and_then(|i| visible_lane(track, i)) else {
+            let Some(raw_idx) = panel.target.as_ref().and_then(|target| {
+                yinhe_types::AutomationLane::index_by_target(&track.automation_lanes, target)
+            }) else {
                 return 0;
             };
             track.automation_lanes[raw_idx]
@@ -210,7 +223,9 @@ pub fn automation_shape_json() -> String {
         let Some(track) = doc.data.model.tracks.get(panel.active_track) else {
             return "{}".into();
         };
-        let Some((raw_idx, _)) = panel.lane.and_then(|i| visible_lane(track, i)) else {
+        let Some(raw_idx) = panel.target.as_ref().and_then(|target| {
+            yinhe_types::AutomationLane::index_by_target(&track.automation_lanes, target)
+        }) else {
             return "{}".into();
         };
         &track.automation_lanes[raw_idx].events
@@ -283,7 +298,9 @@ pub fn automation_apply_shape(index: i32) -> i32 {
                 let Some(track) = doc.data.model.tracks.get(panel.active_track) else {
                     return false;
                 };
-                let Some((raw_idx, _)) = panel.lane.and_then(|i| visible_lane(track, i)) else {
+                let Some(raw_idx) = panel.target.as_ref().and_then(|target| {
+                    yinhe_types::AutomationLane::index_by_target(&track.automation_lanes, target)
+                }) else {
                     return false;
                 };
                 (panel.active_track as u16, raw_idx)
@@ -423,7 +440,7 @@ pub fn automation_batch_edit(value_expr: &str, tick_expr: &str) -> i32 {
         }
         s.automation_panel.clone()
     };
-    let Some(lane_index) = panel.lane else {
+    let Some(target) = panel.target.clone() else {
         return 0;
     };
     if panel.selected_ticks.is_empty() {
@@ -441,13 +458,9 @@ pub fn automation_batch_edit(value_expr: &str, tick_expr: &str) -> i32 {
                 return false;
             }
             let track = panel.active_track;
-            let Some((raw_idx, target)) = doc
-                .data
-                .model
-                .tracks
-                .get(track)
-                .and_then(|t| visible_lane(t, lane_index))
-            else {
+            let Some(raw_idx) = doc.data.model.tracks.get(track).and_then(|t| {
+                yinhe_types::AutomationLane::index_by_target(&t.automation_lanes, &target)
+            }) else {
                 return false;
             };
             let display_max = f64::from(target.display_max().unwrap_or(1.0));
@@ -516,7 +529,7 @@ pub(super) fn automation_selection_action(
     action: i32,
 ) -> bool {
     use yinhe_types::automation::AutomationEdit;
-    let Some(lane_index) = panel.lane else {
+    let Some(target) = panel.target.clone() else {
         return false;
     };
     let ticks = &panel.selected_ticks;
@@ -524,12 +537,10 @@ pub(super) fn automation_selection_action(
         return false;
     }
     let track_idx = panel.active_track;
-    let Some((raw_idx, target)) = doc
-        .data
-        .model
-        .tracks
-        .get(track_idx)
-        .and_then(|t| visible_lane(t, lane_index))
+    let Some(raw_idx) =
+        doc.data.model.tracks.get(track_idx).and_then(|t| {
+            yinhe_types::AutomationLane::index_by_target(&t.automation_lanes, &target)
+        })
     else {
         return false;
     };
@@ -877,7 +888,13 @@ pub fn delete_automation_anchors(track: usize, lane_index: usize, ticks: &[u32])
         return 0;
     };
     panel.active_track = track;
-    panel.lane = Some(lane_index);
+    panel.target = doc.data.model.tracks.get(track).and_then(|t| {
+        if t.kind == yinhe_core::TrackKind::Master {
+            Some(yinhe_types::automation::AutomationTarget::Tempo)
+        } else {
+            visible_lane(t, lane_index).map(|(_, target)| target)
+        }
+    });
     panel.selected_ticks = ticks.to_vec();
     panel.selected_ticks.sort_unstable();
     panel.selected_ticks.dedup();
@@ -979,4 +996,43 @@ pub(super) fn visible_lane(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod target_addressing_tests {
+    use super::*;
+    use yinhe_core::TrackData;
+    use yinhe_types::AutomationTarget;
+
+    fn lane(target: AutomationTarget) -> yinhe_types::AutomationLane {
+        yinhe_types::AutomationLane {
+            target,
+            track: 0,
+            events: Vec::new(),
+        }
+    }
+
+    /// 面板存 target 而不是可视下标：删掉前面的 lane 后，旧下标会漂移，target 仍命中。
+    #[test]
+    fn panel_target_survives_lane_removal() {
+        let cc7 = AutomationTarget::CC { controller: 7 };
+        let cc74 = AutomationTarget::CC { controller: 74 };
+        let mut track = TrackData::new(0, 0);
+        track.automation_lanes.push(lane(cc7));
+        track.automation_lanes.push(lane(cc74.clone()));
+
+        // 面板以可视下标 1 打开 → 解析成 CC74 存进面板。
+        let stored = visible_lane(&track, 1).map(|(_, target)| target).unwrap();
+        assert_eq!(stored, cc74);
+
+        // 删除第一条 lane：同一个可视下标 1 已越界（若存下标就丢了选区）。
+        track.automation_lanes.remove(0);
+        assert!(visible_lane(&track, 1).is_none(), "可视下标发生漂移");
+
+        // 按 target 寻址仍命中 CC74（现在是第 0 条）。
+        assert_eq!(
+            yinhe_types::AutomationLane::index_by_target(&track.automation_lanes, &stored),
+            Some(0)
+        );
+    }
 }

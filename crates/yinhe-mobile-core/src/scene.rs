@@ -292,8 +292,9 @@ pub struct AutomationPanelState {
     pub w: f32,
     pub h: f32,
     pub active_track: usize,
-    /// `None` = Velocity；`Some(i)` = 当前轨第 i 条可绘制自动化 lane。
-    pub lane: Option<usize>,
+    /// `None` = Velocity；`Some(target)` = 当前轨的哪条自动化 lane。
+    /// 存 target 而不是可视下标：lane 增删后下标会漂移到别的 lane。
+    pub target: Option<AutomationTarget>,
     /// 铅笔工具下才在 wgpu 画锚点。
     pub show_anchors: bool,
     /// 拖动预览：old tick -> new tick/value（wgpu ghost 层）。
@@ -309,7 +310,7 @@ impl Default for AutomationPanelState {
             w: 0.0,
             h: 0.0,
             active_track: 0,
-            lane: None,
+            target: None,
             show_anchors: false,
             ghost: Vec::new(),
             selected_ticks: Vec::new(),

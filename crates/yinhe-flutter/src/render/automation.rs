@@ -99,7 +99,7 @@ pub fn render_automation_frame(
     };
     let (state, model, visible, track_colors, track_selected, revision, pr_view) = snapshot;
 
-    let is_velocity = state.lane.is_none();
+    let is_velocity = state.target.is_none();
     let is_conductor = model
         .tracks
         .get(state.active_track)
@@ -111,19 +111,16 @@ pub fn render_automation_frame(
         None
     };
     let lane = if is_conductor {
-        if state.lane == Some(0) {
+        if matches!(state.target, Some(yinhe_types::AutomationTarget::Tempo)) {
             tempo_lane.as_ref()
         } else {
             None
         }
     } else {
-        state.lane.and_then(|idx| {
+        state.target.as_ref().and_then(|target| {
             model.tracks.get(state.active_track).and_then(|track| {
-                track
-                    .automation_lanes
-                    .iter()
-                    .filter(|l| crate::scene::lane_kind(&l.target).is_some())
-                    .nth(idx)
+                yinhe_types::AutomationLane::index_by_target(&track.automation_lanes, target)
+                    .and_then(|idx| track.automation_lanes.get(idx))
             })
         })
     };
