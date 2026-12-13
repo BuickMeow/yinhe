@@ -451,7 +451,12 @@ impl AudioRenderer {
         } else {
             TARGET_BUFFER_FRAMES * STEREO_CHANNELS
         };
-        if self.ring.len() >= target_samples {
+        // 只统计清空边界之后尚未消费的音频：seek 后旧音频仍物理占着 ring，
+        // 但它会在 cpal 回调 ack 时被 `discard_before` 丢弃，不能当作预缓冲。
+        // 若按物理 len 判断，旧音频会占满目标让渲染器停产，ack 清掉后正好
+        // 缺一块（每次跳转开头缺音频）。free_space 仍按物理占用判断。
+        let clear_marker = self.state.playback.clear_ring_write.load(Ordering::Acquire);
+        if self.ring.unconsumed_after(clear_marker) >= target_samples {
             return false;
         }
 

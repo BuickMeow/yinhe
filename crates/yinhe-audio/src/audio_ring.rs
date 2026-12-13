@@ -83,6 +83,23 @@ impl AudioRingProducer {
         self.capacity().saturating_sub(self.len())
     }
 
+    /// 清空边界 `marker` 之后推入、且尚未被消费者读取的音频样本数。
+    ///
+    /// seek/reload 用 `write_position()` 作为清空边界：边界之前的是旧音频，
+    /// cpal 回调 ack 时会用 `discard_before` 丢弃。预缓冲目标只能按边界之后
+    /// 尚未消费的音频计算，否则 seek 后旧音频仍计入 `len()`，渲染器误以为
+    /// 缓冲已满而停产，等 ack 清掉旧音频后就缺一块（每次跳转开头缺音频）。
+    ///
+    /// 返回 `write - marker` 与未消费数 `write - read` 的较小值：消费者越过
+    /// 边界后（`read > marker`）缓冲区里剩下的全是新音频，此时以未消费数为准。
+    /// 只读取 `read`/`write`，绝不推进消费者指针。
+    #[inline]
+    pub(crate) fn unconsumed_after(&self, marker: usize) -> usize {
+        let read = self.inner.read.load(Ordering::Acquire);
+        let write = self.inner.write.load(Ordering::Relaxed);
+        write.wrapping_sub(marker).min(write.wrapping_sub(read))
+    }
+
     pub(crate) fn push_slice(&mut self, input: &[f32]) -> usize {
         let read = self.inner.read.load(Ordering::Acquire);
         let write = self.inner.write.load(Ordering::Relaxed);
@@ -241,5 +258,77 @@ mod tests {
 
         assert_eq!(consumer.pop_into(&mut out), 3);
         assert_eq!(&out, &[5.0, 6.0, 7.0]);
+    }
+
+    /// 清空之前：marker=0，预缓冲计数等价于物理未消费数量。
+    #[test]
+    fn unconsumed_after_without_clear_counts_buffered() {
+        let (mut producer, _consumer) = AudioRing::new(8).split();
+        assert_eq!(producer.push_slice(&[1.0, 2.0, 3.0]), 3);
+        assert_eq!(producer.unconsumed_after(0), 3);
+    }
+
+    /// 清空之后：旧音频仍物理占用 ring，但不能计入预缓冲；free_space 不受影响。
+    #[test]
+    fn unconsumed_after_ignores_stale_audio_before_marker() {
+        let (mut producer, _consumer) = AudioRing::new(8).split();
+        assert_eq!(producer.push_slice(&[1.0, 2.0, 3.0]), 3); // 旧音频
+        let marker = producer.write_position(); // 清空边界 = 3
+        assert_eq!(producer.push_slice(&[4.0, 5.0]), 2); // 边界后推入的新音频
+
+        assert_eq!(producer.len(), 5);
+        // 只有边界之后的 2 个样本属于新播放位置。
+        assert_eq!(producer.unconsumed_after(marker), 2);
+        // free_space 必须仍按物理占用（8 - 5）。
+        assert_eq!(producer.free_space(), 3);
+    }
+
+    /// 部分消费越过边界后，剩余未消费样本全部是新音频。
+    #[test]
+    fn unconsumed_after_handles_partial_consumption_across_marker() {
+        let (mut producer, mut consumer) = AudioRing::new(8).split();
+        assert_eq!(producer.push_slice(&[1.0, 2.0, 3.0, 4.0]), 4); // 旧音频
+        let marker = producer.write_position(); // = 4
+        assert_eq!(producer.push_slice(&[5.0, 6.0, 7.0]), 3); // 新音频，write=7
+
+        // 消费者读掉 5 个（含越过边界的 1 个新样本）：read=5 > marker=4。
+        let mut out = [0.0; 5];
+        assert_eq!(consumer.pop_into(&mut out), 5);
+        assert_eq!(&out, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+
+        // 边界后共 3 个新样本，已消费 1 个，剩余 2 个。
+        assert_eq!(producer.len(), 2);
+        assert_eq!(producer.unconsumed_after(marker), 2);
+
+        let mut rest = [0.0; 2];
+        assert_eq!(consumer.pop_into(&mut rest), 2);
+        assert_eq!(&rest, &[6.0, 7.0]);
+        assert_eq!(producer.unconsumed_after(marker), 0);
+    }
+
+    /// 连续重定位（ack 之前再次 seek）：每个边界只统计自己之后的音频。
+    #[test]
+    fn unconsumed_after_tracks_latest_marker_across_relocations() {
+        let (mut producer, mut consumer) = AudioRing::new(8).split();
+        assert_eq!(producer.push_slice(&[1.0, 2.0, 3.0]), 3);
+        let first = producer.write_position(); // = 3
+        assert_eq!(producer.push_slice(&[4.0, 5.0]), 2); // 第一次清空后推入，write=5
+        assert_eq!(producer.unconsumed_after(first), 2);
+
+        // 第二次重定位发生在 ack 之前：再次记录边界。
+        let second = producer.write_position(); // = 5
+        assert_eq!(producer.push_slice(&[6.0, 7.0]), 2); // write=7
+
+        // 旧边界仍包含第一次 seek 后的音频；最新边界只算最后一次之后的。
+        assert_eq!(producer.unconsumed_after(first), 4);
+        assert_eq!(producer.unconsumed_after(second), 2);
+
+        // ack 最新边界：丢弃 second 之前的内容，保留最新音频。
+        consumer.discard_before(second);
+        assert_eq!(producer.unconsumed_after(second), 2);
+        let mut out = [0.0; 2];
+        assert_eq!(consumer.pop_into(&mut out), 2);
+        assert_eq!(&out, &[6.0, 7.0]);
+        assert_eq!(producer.unconsumed_after(second), 0);
     }
 }
