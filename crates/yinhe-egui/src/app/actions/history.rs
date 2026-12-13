@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::history::UndoAction;
 
 impl App {
     /// Run an edit closure, recording an undo entry from the returned action
@@ -25,16 +26,18 @@ impl App {
         let idx = self.workspace.active_doc?;
         let before = self.workspace.documents[idx].capture_snapshot();
         let (action, extra) = f(&mut self.workspace.documents[idx])?;
+        let notes_only = is_notes_only_action(&action);
         let doc = &mut self.workspace.documents[idx];
         doc.push_undo(action, label, before);
         doc.data.bump_revision();
         doc.edit.pianoroll_view.base.dirty = true;
         doc.edit.arrange_view.base.dirty = true;
-        // 所有 with_undo 调用方目前都是纯音符操作（delete/duplicate/transpose/
-        // paste/add_note/eraser/recode_track_names），不触碰 automation lanes，
-        // 所以用便宜的 UpdateNotes 路径（不重建 CC，不 chase）。
-        // 如果未来有自动化编辑走 with_undo，需要改用 notify_audio_model_changed。
-        self.notify_notes_changed();
+        // 按实际 undo action 判断；AR 音符操作可能把自动化 delta 合并进 Composite。
+        if notes_only {
+            self.notify_notes_changed();
+        } else {
+            self.notify_audio_model_changed();
+        }
         Some(extra)
     }
 
@@ -82,5 +85,87 @@ impl App {
     /// 点击历史行：跳到指定撤销栈长度，future 保留（新编辑才会覆盖）。
     pub(crate) fn jump_history_to(&mut self, target_past_len: usize) {
         self.apply_history_change(|doc| doc.jump_history_to(target_past_len));
+    }
+}
+
+/// 仅当 action 树中的每个叶子都只改音符时，才可跳过 automation 重建和 chase。
+fn is_notes_only_action(action: &UndoAction) -> bool {
+    match action {
+        UndoAction::Notes(_)
+        | UndoAction::MoveNotes { .. }
+        | UndoAction::ArrangeMoveNotes { .. }
+        | UndoAction::ResizeNotes { .. }
+        | UndoAction::FlipNotes { .. } => true,
+        UndoAction::Composite(actions) => {
+            !actions.is_empty() && actions.iter().all(is_notes_only_action)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_notes_only_action;
+    use yinhe_editor_core::history::{AutomationDelta, UndoAction};
+
+    #[test]
+    fn notes_only_sync_accepts_note_actions_and_note_composites() {
+        assert!(is_notes_only_action(&UndoAction::Composite(vec![
+            UndoAction::MoveNotes {
+                selection: Default::default(),
+                delta_ticks: 1,
+                delta_keys: 0,
+            },
+            UndoAction::Composite(vec![UndoAction::ResizeNotes {
+                selection: Default::default(),
+                side: yinhe_editor_core::ResizeSide::Right,
+                delta_ticks: 1,
+            }]),
+        ])));
+    }
+
+    #[test]
+    fn notes_only_sync_rejects_automation_and_mixed_composites() {
+        let automation = UndoAction::Automation(AutomationDelta {
+            track_idx: 0,
+            lane_idx: 0,
+            target: yinhe_types::AutomationTarget::Tempo,
+            before: Vec::new(),
+            after: Vec::new(),
+        });
+        assert!(!is_notes_only_action(&automation));
+        assert!(!is_notes_only_action(&UndoAction::Composite(vec![
+            UndoAction::Notes(yinhe_editor_core::history::NoteDelta {
+                before: Vec::new(),
+                after: Vec::new(),
+            }),
+            automation,
+        ])));
+        assert!(!is_notes_only_action(&UndoAction::Composite(Vec::new())));
+    }
+
+    #[test]
+    fn arrange_delete_with_cc_uses_full_sync_classification() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        let track_idx = doc.data.model.notes[60]
+            .iter()
+            .next()
+            .expect("测试文档应有音符")
+            .track;
+        doc.edit
+            .selected
+            .add_rect_track(0, 480, 60, 60, track_idx, track_idx);
+
+        let action = doc
+            .delete_selected_with_automation()
+            .expect("选区内音符和 CC 应生成 action");
+        let UndoAction::Composite(actions) = &action else {
+            panic!("音符与 CC 应合并为复合 action");
+        };
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            UndoAction::Automation(_) | UndoAction::AutomationLane { .. }
+        )));
+        assert!(!is_notes_only_action(&action));
     }
 }
