@@ -2,7 +2,7 @@
 
 use rust_i18n::t;
 
-use crate::app::{App, PasteChain};
+use crate::app::App;
 use yinhe_editor_core::{
     ClipboardContent, NotesClipboard, document::Document, history::UndoAction,
 };
@@ -34,21 +34,15 @@ impl App {
             return;
         };
         if let Some(snapshot) = note_snapshot(&self.workspace.documents[idx]) {
-            self.publish_notes(snapshot);
+            self.clipboard.publish(snapshot);
         }
     }
 
     pub(crate) fn cut_selection(&mut self) {
         // 没有实际删除（空框、全部被过滤等）时保留原剪贴板和粘贴位置。
         if let Some(snapshot) = self.with_undo_result(t!("undo.delete_notes").as_ref(), cut_notes) {
-            self.publish_notes(snapshot);
+            self.clipboard.publish(snapshot);
         }
-    }
-
-    fn publish_notes(&mut self, snapshot: ClipboardContent) {
-        self.clipboard = snapshot;
-        self.paste_chain = None;
-        self.export_clipboard_to_system();
     }
 
     /// Paste the clipboard at cursor position, dispatching on clipboard content
@@ -73,54 +67,40 @@ impl App {
 
         // 系统剪贴板是剪贴板内容的唯一真相：外部内容使内部剪贴板失效；
         // 其他实例的引用则从临时文件加载。已是最新内容时零开销。
-        if !self.clipboard_sync.resolve_paste(&mut self.clipboard)
-            && !self.load_domino_clipboard(idx)
-        {
+        if !self.clipboard.resolve_paste() && !self.load_domino_clipboard(idx) {
             return;
         }
 
-        let clipboard = self.clipboard.clone();
+        let doc = &self.workspace.documents[idx];
+        let doc_id = doc.doc_id;
+        let cursor = doc.edit.cursor_tick.unwrap_or(0.0);
         let chained = mode == PasteMode::AtCursor;
-        let cursor_tick = self.workspace.documents[idx]
-            .edit
-            .cursor_tick
-            .unwrap_or(0.0);
-
-        match clipboard {
-            yinhe_editor_core::ClipboardContent::Empty => {}
-            yinhe_editor_core::ClipboardContent::Notes(cb) => {
-                let chain_offset = if chained {
-                    self.paste_chain_offset(cursor_tick)
-                } else {
-                    0
-                };
-                let effective_cursor = cursor_tick + chain_offset as f64;
+        let effective_cursor = if chained {
+            cursor + f64::from(self.clipboard.offset(doc_id, cursor))
+        } else {
+            cursor
+        };
+        let advance = match self.clipboard.snapshot().as_ref() {
+            ClipboardContent::Empty => None,
+            ClipboardContent::Notes(cb) => {
                 let track_selected = self.workspace.documents[idx].edit.track_selected.clone();
-                let span = self.with_undo_result(t!("undo.paste").as_ref(), |doc| {
-                    doc.paste_notes(&cb, effective_cursor, &track_selected, mode)
-                });
-                if let Some(span) = span
-                    && chained
-                {
-                    self.advance_paste_chain(cursor_tick, span.max(1));
-                }
+                self.with_undo_result(t!("undo.paste").as_ref(), |doc| {
+                    doc.paste_notes(cb, effective_cursor, &track_selected, mode)
+                })
             }
-            yinhe_editor_core::ClipboardContent::Automation(cb) => {
-                let span = self.paste_automation_clipboard(&cb, mode);
-                if let Some(span) = span
-                    && chained
-                {
-                    let advance = self.automation_paste_advance(span);
-                    self.advance_paste_chain(cursor_tick, advance);
-                }
-            }
+            ClipboardContent::Automation(cb) => self
+                .paste_automation_clipboard(cb, mode, effective_cursor)
+                .map(|span| self.automation_paste_advance(span)),
+        };
+        if chained && let Some(span) = advance {
+            self.clipboard.advance(doc_id, cursor, span);
         }
     }
 
     /// 系统剪贴板里是 Domino `MidiPortalSequence` 时，解码成 yinhe 音符剪贴板。
     /// 返回 false = 没有 Domino 数据或解析失败（调用方按普通外部剪贴板处理）。
     fn load_domino_clipboard(&mut self, idx: usize) -> bool {
-        let Some(raw) = self.clipboard_sync.domino_payload() else {
+        let Some(raw) = self.clipboard.domino_payload() else {
             return false;
         };
         let clip = match yinhe_editor_core::domino_clipboard::decode_domino_clipboard(&raw) {
@@ -139,12 +119,9 @@ impl App {
         let ppq = doc.data.model.meta.ppq;
         let note_count: usize = clip.tracks.iter().map(Vec::len).sum();
         let track_count = doc.data.model.tracks.len();
-        self.clipboard = yinhe_editor_core::ClipboardContent::Notes(
+        self.clipboard.replace(ClipboardContent::Notes(
             yinhe_editor_core::domino_clipboard::to_notes_clipboard(&clip, ppq, track, track_count),
-        );
-        // Domino 数据是相对复制起点的 tick；粘贴时按 yinhe 惯例对齐到光标；
-        // 不要接上一次连续粘贴链的偏移，否则第二次粘贴会莫名向后跳。
-        self.paste_chain = None;
+        ));
         tracing::info!(
             "已从 Domino 剪贴板载入 {} 个音符 / {} 轨（{} PPQ → {} PPQ）",
             note_count,
@@ -153,30 +130,6 @@ impl App {
             ppq
         );
         true
-    }
-
-    /// 连续粘贴链的当前偏移（光标未动时非零）。
-    fn paste_chain_offset(&self, cursor_tick: f64) -> u32 {
-        match self.paste_chain {
-            Some(chain) if chain.cursor_tick == cursor_tick => chain.offset,
-            _ => 0,
-        }
-    }
-
-    /// 记录本次粘贴的内容跨度，下一次同光标粘贴将自动递增。
-    fn advance_paste_chain(&mut self, cursor_tick: f64, advance: u32) {
-        let advance = advance.max(1);
-        match &mut self.paste_chain {
-            Some(chain) if chain.cursor_tick == cursor_tick => {
-                chain.offset = chain.offset.saturating_add(advance);
-            }
-            _ => {
-                self.paste_chain = Some(PasteChain {
-                    cursor_tick,
-                    offset: advance,
-                });
-            }
-        }
     }
 
     /// 自动化连续粘贴的递进量：多锚点用内容跨度；单锚点跨度 0 时用量化间隔。

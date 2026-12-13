@@ -206,14 +206,14 @@ impl App {
             return;
         }
 
-        self.clipboard =
-            yinhe_editor_core::ClipboardContent::Automation(AutomationClipboard::from_snapshot(
-                doc.data.model.tracks.clone(),
-                doc.data.model.conductor.clone(),
-                selections,
+        self.clipboard
+            .publish(yinhe_editor_core::ClipboardContent::Automation(
+                AutomationClipboard::from_snapshot(
+                    doc.data.model.tracks.clone(),
+                    doc.data.model.conductor.clone(),
+                    selections,
+                ),
             ));
-        self.paste_chain = None;
-        self.export_clipboard_to_system();
     }
 
     /// 剪切选中锚点：复制到剪贴板后删除。
@@ -230,6 +230,7 @@ impl App {
         &mut self,
         clipboard: &AutomationClipboard,
         mode: PasteMode,
+        cursor_tick: f64,
     ) -> Option<u32> {
         let idx = self.workspace.active_doc?;
         // 物化复制内容（快照按选择范围查询 / 跨实例数据直接使用）。
@@ -239,7 +240,6 @@ impl App {
         }
         let doc = &mut self.workspace.documents[idx];
 
-        let cursor_tick = doc.edit.cursor_tick.unwrap_or(0.0);
         let vertical = self.active_tool == Tool::SelectVertical;
 
         let mut edits = Vec::new();

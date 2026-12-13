@@ -41,13 +41,6 @@ pub(crate) enum PendingFileAction {
     Exit,
 }
 
-/// 连续粘贴链状态：记录上次粘贴的光标位置与累计递进量。
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PasteChain {
-    cursor_tick: f64,
-    offset: u32,
-}
-
 /// 当前聚焦的编辑视图：鼠标悬停在哪个视图，快捷键（如 Ctrl+A）就作用于哪个。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewFocus {
@@ -290,14 +283,7 @@ pub struct App {
     #[cfg(target_os = "macos")]
     pub(crate) ctrl_click_active: bool,
 
-    // ── Clipboard ──
-    /// 应用级剪贴板。音符侧持有复制时刻的 `Arc<YinModel>` 快照（O(1)、
-    /// 结构共享），自动化侧持有锚点事件，最后一次复制决定内容类型。
-    pub(crate) clipboard: yinhe_editor_core::ClipboardContent,
-    /// 连续粘贴链：同一光标位置连续粘贴时自动按内容跨度向后递增。
-    pub(crate) paste_chain: Option<PasteChain>,
-    /// 系统剪贴板桥（跨实例剪贴板）。
-    pub(crate) clipboard_sync: clipboard_sync::ClipboardSync,
+    clipboard: clipboard_sync::EditorClipboard,
 
     // ── 通知中心（Toast + 历史）──
     pub(crate) notifications: crate::widgets::toast::Notifications,
@@ -511,9 +497,7 @@ impl App {
             #[cfg(target_os = "macos")]
             ctrl_click_active: false,
 
-            clipboard: yinhe_editor_core::ClipboardContent::default(),
-            paste_chain: None,
-            clipboard_sync: clipboard_sync::ClipboardSync::new(),
+            clipboard: clipboard_sync::EditorClipboard::new(),
             midi_import: midi_import::MidiImportState::default(),
             midi7z: midi7z::Midi7zState::default(),
             notifications: crate::widgets::toast::Notifications::new(),
