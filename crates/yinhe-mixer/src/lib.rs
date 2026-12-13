@@ -13,6 +13,7 @@
 //! insert 效果通过 [`graph::InsertProcessor`] trait 由上层（yinhe-audio）适配接入。
 
 mod graph;
+pub mod insert_timeout;
 mod meter;
 mod node;
 mod param_queue;

@@ -6,6 +6,7 @@
 
 use std::ptr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
@@ -321,11 +322,19 @@ impl yinhe_mixer::InstrumentProcessor for Vst3Processor {
 /// 渲染线程独占调用，回收时 move 回管理线程 stop()/销毁。
 pub struct Vst3Insert {
     processor: Vst3Processor,
+    /// 运行期超时熔断（渲染线程标记，宿主轮询后旁通）。
+    watchdog: Arc<yinhe_mixer::insert_timeout::InsertWatchdog>,
 }
 
 impl Vst3Insert {
-    pub fn new(processor: Vst3Processor) -> Self {
-        Self { processor }
+    pub fn new(
+        processor: Vst3Processor,
+        watchdog: Arc<yinhe_mixer::insert_timeout::InsertWatchdog>,
+    ) -> Self {
+        Self {
+            processor,
+            watchdog,
+        }
     }
 
     /// 拆回处理器（回收路径：交还实例/管理线程）。
@@ -340,10 +349,12 @@ impl yinhe_mixer::InsertProcessor for Vst3Insert {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        if let Err(e) = self
+        let started = Instant::now();
+        let result = self
             .processor
-            .process_block(&[], 0, Some((&*left, &*right)))
-        {
+            .process_block(&[], 0, Some((&*left, &*right)));
+        self.watchdog.measure(started.elapsed());
+        if let Err(e) = result {
             tracing::warn!(target: "vst3-insert", "insert 处理失败，本块旁通: {e}");
             return;
         }

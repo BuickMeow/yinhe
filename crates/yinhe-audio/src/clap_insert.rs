@@ -21,7 +21,7 @@ pub struct ClapInsert {
     /// 机架槽位 id（回收匹配用）。
     owner: u64,
     /// 运行期超时熔断标志（渲染线程标记，宿主轮询后旁通）。
-    watchdog: Arc<crate::insert_timeout::InsertWatchdog>,
+    watchdog: Arc<yinhe_mixer::insert_timeout::InsertWatchdog>,
 }
 
 impl ClapInsert {
@@ -29,7 +29,7 @@ impl ClapInsert {
         processor: ClapProcessor,
         bypass: Arc<AtomicBool>,
         owner: u64,
-        watchdog: Arc<crate::insert_timeout::InsertWatchdog>,
+        watchdog: Arc<yinhe_mixer::insert_timeout::InsertWatchdog>,
     ) -> Self {
         Self {
             processor,

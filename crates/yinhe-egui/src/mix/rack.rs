@@ -18,9 +18,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use yinhe_audio::insert_timeout::{INSERT_TIMEOUT_BUDGET, InsertWatchdog};
 use yinhe_audio::{AudioCommand, AudioHandle, BuiltinInsert, ClapInsert, InsertTarget};
 use yinhe_clap::{ClapProcessor, HostInfo};
+use yinhe_mixer::insert_timeout::{INSERT_TIMEOUT_BUDGET, InsertWatchdog};
 use yinhe_mixer::{InsertProcessor, MixerParams, PluginFormat};
 use yinhe_types::ChannelId;
 use yinhe_vst3::Vst3Insert;
@@ -324,6 +324,15 @@ impl MixerRack {
         sample_rate: u32,
     ) -> Result<(), PluginLoadError> {
         let target = target.into();
+        // 先取槽位共享句柄，再单独拿实例，避免同时借用 self。
+        let (owner, bypass, watchdog) = {
+            let rt = &mut self.chain_mut(target)[slot];
+            let watchdog = rt
+                .watchdog
+                .clone()
+                .unwrap_or_else(|| InsertWatchdog::new(INSERT_TIMEOUT_BUDGET));
+            (rt.owner, Arc::clone(&rt.bypass), watchdog)
+        };
         let rt = &mut self.chain_mut(target)[slot];
         let Some(instance) = rt.instance.as_mut() else {
             return Ok(()); // 加载失败占位槽位：跳过激活
@@ -333,29 +342,25 @@ impl MixerRack {
                 let p = inst
                     .activate(sample_rate as f64, ACTIVATE_MAX_FRAMES)
                     .map_err(|e| PluginLoadError(format!("激活插件失败: {e}")))?;
-                let watchdog = rt
-                    .watchdog
-                    .clone()
-                    .unwrap_or_else(|| InsertWatchdog::new(INSERT_TIMEOUT_BUDGET));
                 Box::new(ClapInsert::new(
                     p,
-                    Arc::clone(&rt.bypass),
-                    rt.owner,
-                    watchdog,
+                    Arc::clone(&bypass),
+                    owner,
+                    Arc::clone(&watchdog),
                 ))
             }
             PluginInstance::Vst3 { instance, .. } => {
                 let p = instance
                     .activate_audio(sample_rate as f64, ACTIVATE_MAX_FRAMES)
                     .map_err(|e| PluginLoadError(format!("激活 VST3 插件失败: {e}")))?;
-                Box::new(Vst3Insert::new(p))
+                Box::new(Vst3Insert::new(p, Arc::clone(&watchdog)))
             }
             PluginInstance::Builtin { kind, queue } => {
                 let p = kind.build(sample_rate);
                 Box::new(BuiltinInsert::new(
                     p,
-                    Arc::clone(&rt.bypass),
-                    rt.owner,
+                    Arc::clone(&bypass),
+                    owner,
                     Arc::clone(queue),
                 ))
             }
@@ -958,5 +963,27 @@ mod tests {
         assert_eq!(rack.chain(target).len(), 1, "槽位保留（工程引用不动）");
 
         assert_eq!(rack.poll_plugin_timeouts(), 0, "一次性上报，不刷屏");
+    }
+
+    /// VST3 槽位同样接入超时熔断：旁通、只上报一次、槽位保留。
+    #[test]
+    fn vst3_slot_timeout_is_also_bypassed() {
+        let mut rack = MixerRack::default();
+        let target = InsertTarget::Master;
+        let bad = Path::new("/nonexistent/yinhe-test-plugin4.vst3");
+        assert!(
+            rack.load_plugin(target, PluginFormat::Vst3, bad, "x", "X", None, false)
+                .is_err()
+        );
+        rack.chain(target)[0]
+            .watchdog
+            .as_ref()
+            .expect("VST3 槽位应带超时熔断")
+            .measure(std::time::Duration::from_millis(500));
+
+        assert_eq!(rack.poll_plugin_timeouts(), 1);
+        assert!(rack.chain(target)[0].bypass.load(Ordering::Relaxed));
+        assert_eq!(rack.chain(target).len(), 1, "槽位保留");
+        assert_eq!(rack.poll_plugin_timeouts(), 0);
     }
 }
