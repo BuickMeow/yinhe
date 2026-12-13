@@ -2,6 +2,7 @@ use rust_i18n::t;
 
 pub(crate) mod actions;
 pub(crate) mod audio;
+pub(crate) mod audio_host;
 pub(crate) mod audio_import;
 pub(crate) mod audio_library;
 pub(crate) mod audio_recording;
@@ -132,29 +133,11 @@ pub struct App {
     // ── Cursor-follow mode (shared across arrangement & piano roll) ──
     pub(crate) follow_mode: crate::view_interaction::FollowMode,
 
-    // ── Audio engine ──
-    pub(crate) audio_state: audio_state::AudioState,
-    /// 音频素材库（后台解码 + 峰值；引擎重建后重推素材）。
-    pub(crate) audio_library: audio_library::AudioLibrary,
-    /// 进行中的音频录音（None = 未录音）。
-    pub(crate) audio_recording: Option<audio_recording::AudioRecording>,
-    /// 进行中的插件参数 GUI 录制拖动（None = 不在拖动；一次拖动一条 undo）。
-    pub(crate) plugin_param_drag: Option<plugin_automation::PluginParamDrag>,
+    // ── 音频引擎 / 素材 / 录音 / MIDI 输入 ──
+    pub(crate) audio: audio_host::AudioHost,
 
     // ── Settings ──
     pub(crate) audio_settings: crate::audio_settings::AudioSettings,
-
-    // ── MIDI 输入 ──
-    /// 当前打开的 MIDI 输入流（设置里选中设备且直通开启时存活）。
-    pub(crate) midi_input: Option<yinhe_midi_io::MidiInputStream>,
-    /// 当前连接的设备名（检测设备切换/重连）。
-    pub(crate) midi_connected_device: Option<String>,
-    /// 直通模式按住的键 → 力度（NoteOff 后重发仍按住的键用）。
-    pub(crate) midi_thru_keys: std::collections::HashMap<u8, u8>,
-    /// MIDI 录音状态（None = 未录音）。
-    pub(crate) recording: Option<crate::app::midi_input::RecordingState>,
-    /// 步进输入模式：每按一键在光标处写入一个默认长度音符并前进一步。
-    pub(crate) step_input: bool,
     /// 布局拖拽结束帧置位，帧末统一写盘（拖拽中不写，避免每帧刷盘）。
     pub(crate) layout_needs_save: bool,
     /// Tracks the last applied MIDI encoding to detect changes.
@@ -369,17 +352,9 @@ impl App {
 
             follow_mode: crate::view_interaction::FollowMode::Page,
 
-            audio_state: audio_state::AudioState::new(),
-            audio_library: audio_library::AudioLibrary::new(),
-            audio_recording: None,
-            plugin_param_drag: None,
+            audio: audio_host::AudioHost::default(),
 
             audio_settings,
-            midi_input: None,
-            midi_connected_device: None,
-            midi_thru_keys: std::collections::HashMap::new(),
-            recording: None,
-            step_input: false,
             layout_needs_save: false,
             last_midi_encoding: yinhe_midi::MidiImportEncoding::Utf8,
             last_automation_density,
@@ -504,7 +479,7 @@ impl App {
         index: usize,
     ) -> (Document, crate::mix::MixerRack, crate::mix::InstrumentRack) {
         let was_active = self.workspace.active_doc == Some(index);
-        if self.audio_state.active_doc == Some(index) {
+        if self.audio.state.active_doc == Some(index) {
             self.teardown_audio();
         }
         let doc = self.workspace.documents.remove(index);
@@ -532,10 +507,10 @@ impl App {
                 };
             }
         }
-        if let Some(audio_idx) = self.audio_state.active_doc
+        if let Some(audio_idx) = self.audio.state.active_doc
             && audio_idx > index
         {
-            self.audio_state.active_doc = Some(audio_idx - 1);
+            self.audio.state.active_doc = Some(audio_idx - 1);
         }
         if was_active {
             // 活跃工程移除后浮动面板内容失效，一并关闭
@@ -556,7 +531,7 @@ impl App {
             return;
         }
         let orig_active = self.workspace.active_doc;
-        let orig_audio = self.audio_state.active_doc;
+        let orig_audio = self.audio.state.active_doc;
         let (mut doc, mut mixer_rack, mut instr_rack) = self.take_document(idx);
 
         // 失败回滚：插回原位并还原索引（take 只改了这几个字段）
@@ -569,7 +544,7 @@ impl App {
                 self.instrument_racks
                     .insert(at.min(self.instrument_racks.len()), instr_rack);
                 self.workspace.active_doc = orig_active;
-                self.audio_state.active_doc = orig_audio;
+                self.audio.state.active_doc = orig_audio;
             }};
         }
 

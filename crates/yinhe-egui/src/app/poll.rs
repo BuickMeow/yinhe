@@ -73,7 +73,7 @@ impl App {
                             .file_loader
                             .load_elapsed()
                             .map(format_load_duration);
-                        self.audio_state.pending_doc_activate =
+                        self.audio.state.pending_doc_activate =
                             Some(crate::app::audio_state::PendingDocActivate {
                                 idx: insert_idx,
                                 replace_untitled,
@@ -165,7 +165,7 @@ impl App {
                         .file_loader
                         .load_elapsed()
                         .map(format_load_duration);
-                    self.audio_state.pending_doc_activate =
+                    self.audio.state.pending_doc_activate =
                         Some(crate::app::audio_state::PendingDocActivate {
                             idx: insert_idx,
                             replace_untitled,
@@ -474,7 +474,7 @@ impl App {
         let density = self.audio_settings.automation_event_density;
         if density != self.last_automation_density {
             self.last_automation_density = density;
-            if let Some(audio) = &self.audio_state.handle {
+            if let Some(audio) = &self.audio.state.handle {
                 audio
                     .handle
                     .send(yinhe_audio::AudioCommand::SetAutomationDensity { density });
@@ -487,17 +487,18 @@ impl App {
     /// 音频初始化（GpuSynth/采样上传/管线预热）完成前，音符不显示、完成
     /// 提示不弹——保证用户看到音符时点播放能立即响应。
     pub(crate) fn poll_pending_doc_activate(&mut self) {
-        let Some(pending) = self.audio_state.pending_doc_activate.take() else {
+        let Some(pending) = self.audio.state.pending_doc_activate.take() else {
             return;
         };
         let ready = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .is_some_and(|a| a.handle.audio_ready());
         if !ready {
             // 未就绪：放回，下一帧再看（进度条仍在"初始化音频"）。
-            self.audio_state.pending_doc_activate = Some(pending);
+            self.audio.state.pending_doc_activate = Some(pending);
             return;
         }
 
@@ -514,7 +515,7 @@ impl App {
             self.workspace.active_doc = Some(new_idx);
             // 音频已绑定同一文档（rebuild_audio_if_needed 用的 pending idx），
             // 索引前移后同步，避免误判"文档切换"触发重建。
-            self.audio_state.active_doc = Some(new_idx);
+            self.audio.state.active_doc = Some(new_idx);
         } else {
             self.workspace.active_doc = Some(pending.idx);
         }

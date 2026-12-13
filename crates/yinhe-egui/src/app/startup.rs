@@ -124,23 +124,24 @@ impl App {
         }
 
         let audio_ready = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .is_some_and(|a| a.handle.audio_ready());
-        let audio_failed = self.audio_state.spawn_error.is_some();
+        let audio_failed = self.audio.state.spawn_error.is_some();
         // 无工程（启动欢迎页路径）不等音频：音频按文档创建，无文档时不会 spawn，
         // 等待音频就绪会永远卡在启动页。有工程/正在加载时才等音频。
         let no_project = self.workspace.documents.is_empty()
             && !self.jobs.file_loader.is_loading()
-            && self.audio_state.pending_doc_activate.is_none();
+            && self.audio.state.pending_doc_activate.is_none();
         let audio_ready = no_project || audio_ready;
 
         if startup_ready(
             audio_ready,
             audio_failed,
             self.jobs.file_loader.is_loading(),
-            self.audio_state.pending_doc_activate.is_some(),
+            self.audio.state.pending_doc_activate.is_some(),
         ) {
             self.startup.pending = false;
             // 无工程可打开（无命令行文件 / 无待恢复残留）→ 先显示独立欢迎窗口，
@@ -319,7 +320,7 @@ impl App {
         let (settings_closed, settings_changed) = crate::dialogs::settings::show_viewport(
             ui.ctx(),
             &mut self.audio_settings,
-            &self.audio_state.handle,
+            &self.audio.state.handle,
         );
         if settings_closed {
             self.apply_settings_on_close();

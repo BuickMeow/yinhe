@@ -46,7 +46,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     let dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
     // 引擎重建后通道数变化 → 重置滑动峰值。
     let channel_count = app
-        .audio_state
+        .audio
+        .state
         .handle
         .as_ref()
         .map(|a| a.handle.mixer_channel_count())
@@ -173,7 +174,7 @@ pub(crate) fn draw_channel_strips(
                     let dense = layout.dense_for(ch as usize);
                     let (level, hold) = if dense != u32::MAX {
                         smoothed_peak(
-                            app.audio_state.handle.as_ref(),
+                            app.audio.state.handle.as_ref(),
                             &mut app.mix.smoothed,
                             dense as usize,
                             dt,
@@ -223,7 +224,7 @@ fn draw_audio_strips(
         let dense = layout.audio_dense_for(ach);
         let (level, hold) = if dense != u32::MAX {
             smoothed_peak(
-                app.audio_state.handle.as_ref(),
+                app.audio.state.handle.as_ref(),
                 &mut app.mix.smoothed,
                 dense as usize,
                 dt,
@@ -262,7 +263,7 @@ fn draw_track_lc_strips(
         let dense = layout.track_lc_dense(track as usize);
         let (level, hold) = if dense != u32::MAX {
             smoothed_peak(
-                app.audio_state.handle.as_ref(),
+                app.audio.state.handle.as_ref(),
                 &mut app.mix.smoothed,
                 dense as usize,
                 dt,
@@ -315,7 +316,8 @@ pub(crate) fn request_meter_repaint(app: &App, ui: &egui::Ui) {
         l > 0.001 || r > 0.001
     };
     let playing = app
-        .audio_state
+        .audio
+        .state
         .handle
         .as_ref()
         .is_some_and(|a| a.handle.is_playing());

@@ -99,7 +99,7 @@ impl App {
         let Some(idx) = self.workspace.active_doc else {
             return;
         };
-        let Some(audio) = self.audio_state.handle.as_ref() else {
+        let Some(audio) = self.audio.state.handle.as_ref() else {
             return;
         };
         let Some(doc) = self.workspace.documents.get(idx) else {
@@ -108,7 +108,7 @@ impl App {
         let enabled = doc.edit.playback.loop_enabled();
         let (start, end) = doc.edit.playback.loop_range();
         let state = (enabled, start, end);
-        if self.audio_state.loop_sent == Some(state) {
+        if self.audio.state.loop_sent == Some(state) {
             return;
         }
         audio.handle.send(yinhe_audio::AudioCommand::SetLoop {
@@ -116,6 +116,6 @@ impl App {
             start_tick: start,
             end_tick: end,
         });
-        self.audio_state.loop_sent = Some(state);
+        self.audio.state.loop_sent = Some(state);
     }
 }

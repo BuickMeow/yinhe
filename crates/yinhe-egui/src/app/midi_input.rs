@@ -51,29 +51,29 @@ impl App {
     fn sync_midi_connection(&mut self) {
         let device = self.audio_settings.midi_input_device.clone();
         if device.is_none() {
-            if self.midi_input.take().is_some() {
-                self.midi_thru_keys.clear();
-                self.midi_connected_device = None;
+            if self.audio.midi_input.take().is_some() {
+                self.audio.midi_thru_keys.clear();
+                self.audio.midi_connected_device = None;
             }
             return;
         }
         let Some(name) = device else {
             return;
         };
-        if self.midi_connected_device.as_deref() != Some(name.as_str()) {
-            self.midi_input = MidiInputStream::open(&name).ok();
-            self.midi_connected_device = if self.midi_input.is_some() {
+        if self.audio.midi_connected_device.as_deref() != Some(name.as_str()) {
+            self.audio.midi_input = MidiInputStream::open(&name).ok();
+            self.audio.midi_connected_device = if self.audio.midi_input.is_some() {
                 Some(name)
             } else {
                 None // 打开失败（设备刚拔出），下帧重试
             };
-            self.midi_thru_keys.clear();
+            self.audio.midi_thru_keys.clear();
         }
     }
 
     /// 开始 MIDI 录音：记录起点（光标 tick + tempo map 时间），清空 pending。
     pub(crate) fn start_recording(&mut self) {
-        if self.recording.is_some() {
+        if self.audio.midi_recording.is_some() {
             return;
         }
         let Some(idx) = self.workspace.active_doc else {
@@ -83,7 +83,7 @@ impl App {
         let tempo_map = &self.workspace.documents[idx].data.model.tempo_map;
         let start_secs = tempo_map.tick_to_seconds(start_tick as u64);
         let before_snapshot = self.workspace.documents[idx].capture_snapshot();
-        self.recording = Some(RecordingState {
+        self.audio.midi_recording = Some(RecordingState {
             started_at: Instant::now(),
             start_secs,
             pending: HashMap::new(),
@@ -94,7 +94,7 @@ impl App {
 
     /// 停止 MIDI 录音：闭合残留音符、合并 undo、刷新视图。
     pub(crate) fn stop_recording(&mut self) {
-        let Some(state) = self.recording.take() else {
+        let Some(state) = self.audio.midi_recording.take() else {
             return;
         };
         let Some(idx) = self.workspace.active_doc else {
@@ -136,7 +136,7 @@ impl App {
 
     /// 消费连接缓冲中的 MIDI 消息：录音写入 + 直通发声。
     fn consume_midi_events(&mut self) {
-        let Some(stream) = &self.midi_input else {
+        let Some(stream) = &self.audio.midi_input else {
             return;
         };
         let raw = stream.drain();
@@ -153,14 +153,14 @@ impl App {
             match ev {
                 MidiEvent::NoteOn { key, velocity, .. } => {
                     // 写入路径：录音优先（实时），否则步进输入（逐键写入）
-                    if self.recording.is_some() {
+                    if self.audio.midi_recording.is_some() {
                         self.handle_recording_note_on(key, velocity);
-                    } else if self.step_input {
+                    } else if self.audio.step_input {
                         self.handle_step_input_note_on(key, velocity);
                     }
                     // 直通发声
                     if let std::collections::hash_map::Entry::Vacant(e) =
-                        self.midi_thru_keys.entry(key)
+                        self.audio.midi_thru_keys.entry(key)
                     {
                         e.insert(velocity);
                         previews.push(PreviewReq::Note(NotePreview {
@@ -173,10 +173,10 @@ impl App {
                     }
                 }
                 MidiEvent::NoteOff { key, .. } => {
-                    if self.recording.is_some() {
+                    if self.audio.midi_recording.is_some() {
                         self.handle_recording_note_off(key);
                     }
-                    if self.midi_thru_keys.remove(&key).is_some() {
+                    if self.audio.midi_thru_keys.remove(&key).is_some() {
                         released.push(key);
                     }
                 }
@@ -194,9 +194,10 @@ impl App {
 
     /// 录音 NoteOn：向当前轨写入 gate=1 占位音符，记录 id 待闭合。
     fn handle_recording_note_on(&mut self, key: u8, velocity: u8) {
-        if self.recording.is_none()
+        if self.audio.midi_recording.is_none()
             || self
-                .recording
+                .audio
+                .midi_recording
                 .as_ref()
                 .is_some_and(|r| r.pending.contains_key(&key))
         {
@@ -225,7 +226,7 @@ impl App {
             }
             _ => return,
         };
-        let Some(state) = &mut self.recording else {
+        let Some(state) = &mut self.audio.midi_recording else {
             return;
         };
         state.pending.insert(
@@ -252,13 +253,13 @@ impl App {
         };
         // 先算闭合时刻（借用 recording 只读），再取出 pending（可变借用），避免冲突
         let end_secs = {
-            let Some(state) = &self.recording else {
+            let Some(state) = &self.audio.midi_recording else {
                 return;
             };
             state.start_secs + state.started_at.elapsed().as_secs_f64()
         };
         let Some(p) = ({
-            let Some(state) = &mut self.recording else {
+            let Some(state) = &mut self.audio.midi_recording else {
                 return;
             };
             state.pending.remove(&key)
@@ -274,7 +275,7 @@ impl App {
             end_tick,
         );
         if let Some(a) = action
-            && let Some(state) = &mut self.recording
+            && let Some(state) = &mut self.audio.midi_recording
         {
             state.undo_actions.push(a);
         }
@@ -312,7 +313,7 @@ impl App {
 
     /// 录音中当前 tick：录音起点 + 墙钟流逝，经 tempo map 换算（变速正确）。
     fn recording_current_tick(&self, doc_idx: usize) -> u32 {
-        let Some(state) = &self.recording else {
+        let Some(state) = &self.audio.midi_recording else {
             return 0;
         };
         let secs = state.start_secs + state.started_at.elapsed().as_secs_f64();

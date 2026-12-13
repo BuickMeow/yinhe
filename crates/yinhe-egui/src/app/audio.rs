@@ -18,13 +18,13 @@ impl App {
     pub(crate) fn notify_audio_model_changed(&mut self) {
         // 待激活文档加载中：音频已绑定新文档，编辑的是界面上的旧文档——
         // 不做翻转检测（否则会误 teardown 正在重建的新引擎）。
-        if self.audio_state.pending_doc_activate.is_some() {
+        if self.audio.state.pending_doc_activate.is_some() {
             return;
         }
         let Some(idx) = self.workspace.active_doc else {
             return;
         };
-        if self.audio_state.handle.is_none() {
+        if self.audio.state.handle.is_none() {
             return;
         }
         if self.channel_layout_flipped_for_doc(idx) {
@@ -33,7 +33,7 @@ impl App {
             if self.workspace.documents[idx].has_stale_freezes() {
                 self.push_mixer_state_to_engine(idx);
             }
-            if let Some(audio) = &self.audio_state.handle {
+            if let Some(audio) = &self.audio.state.handle {
                 // AM lane M/S 试听状态独立于模型，由 `set_am_ms` 动态掩码维护。
                 audio.reload_notes(self.workspace.documents[idx].data.model.clone());
             }
@@ -49,13 +49,13 @@ impl App {
     /// 并下一帧重建——同 `notify_audio_model_changed`。
     pub(crate) fn notify_notes_changed(&mut self) {
         // 同 notify_audio_model_changed：待激活加载中不做增量/翻转处理。
-        if self.audio_state.pending_doc_activate.is_some() {
+        if self.audio.state.pending_doc_activate.is_some() {
             return;
         }
         let Some(idx) = self.workspace.active_doc else {
             return;
         };
-        if self.audio_state.handle.is_none() {
+        if self.audio.state.handle.is_none() {
             return;
         }
         if self.channel_layout_flipped_for_doc(idx) {
@@ -64,7 +64,7 @@ impl App {
             if self.workspace.documents[idx].has_stale_freezes() {
                 self.push_mixer_state_to_engine(idx);
             }
-            if let Some(audio) = &self.audio_state.handle {
+            if let Some(audio) = &self.audio.state.handle {
                 audio.update_notes(self.workspace.documents[idx].data.model.clone());
             }
         }
@@ -80,10 +80,10 @@ impl App {
     /// 若引擎绑定的 doc 与 idx 不一致（tab 切换后的 1 帧延迟），也返回 true
     /// ——必须 teardown 重建（或由 `try_adopt_engine` 先过户）以绑定到新 doc。
     fn channel_layout_flipped_for_doc(&self, idx: usize) -> bool {
-        let Some(layout) = &self.audio_state.last_channel_layout else {
+        let Some(layout) = &self.audio.state.last_channel_layout else {
             return true; // 引擎未 spawn 过，让 rebuild 处理
         };
-        if self.audio_state.active_doc != Some(idx) {
+        if self.audio.state.active_doc != Some(idx) {
             return true; // 绑定的 doc 不一致，必须重建
         }
         let model = &self.workspace.documents[idx].data.model;
@@ -149,7 +149,8 @@ impl App {
         // 有新文档待激活（加载完成等音频就绪）：音频按"待激活文档"重建，
         // 而不是当前仍显示着的旧文档。
         let target = self
-            .audio_state
+            .audio
+            .state
             .pending_doc_activate
             .as_ref()
             .map(|p| p.idx)
@@ -160,27 +161,27 @@ impl App {
         };
 
         // 文档切换时清失败：仅切到与失败归属不同文档时才清，同文档保持不重试避免 30Hz 刷屏
-        if let Some(err_doc) = self.audio_state.spawn_error_doc
+        if let Some(err_doc) = self.audio.state.spawn_error_doc
             && err_doc != idx
         {
-            self.audio_state.spawn_error = None;
-            self.audio_state.spawn_error_doc = None;
+            self.audio.state.spawn_error = None;
+            self.audio.state.spawn_error_doc = None;
         }
 
         // spawn 失败后不重试，等用户操作（切设备/改设置/切文档）再重试
-        if self.audio_state.spawn_error.is_some() {
+        if self.audio.state.spawn_error.is_some() {
             return;
         }
 
         let needs_rebuild =
-            self.audio_state.active_doc != Some(idx) || self.audio_state.handle.is_none();
+            self.audio.state.active_doc != Some(idx) || self.audio.state.handle.is_none();
         if !needs_rebuild {
             return;
         }
 
         // spawn 进行中：等结果（不在飞 spawn 上叠过户）。
         // 结果到达后若目标 doc 已变，下一帧再按过户/重建处理。
-        if self.audio_state.spawn_rx.is_some() {
+        if self.audio.state.spawn_rx.is_some() {
             return;
         }
 
@@ -200,7 +201,7 @@ impl App {
         // 引擎重建需要时间（spawn + 音色库/key map 加载，可能数秒）：建等待 toast。
         // 文件加载流程已有自己的 toast（同一 SharedProgress），避免重复建卡。
         if !self.jobs.file_loader.is_loading() {
-            self.audio_state.engine_toast = Some(std::time::Instant::now());
+            self.audio.state.engine_toast = Some(std::time::Instant::now());
             self.notifications.ensure_progress(
                 ENGINE_PROGRESS_ID,
                 ToastKind::Info,
@@ -260,30 +261,30 @@ impl App {
             })
             .expect("spawn audio thread");
 
-        self.audio_state.spawn_for_doc = Some(idx);
-        self.audio_state.spawn_rx = Some(rx);
+        self.audio.state.spawn_for_doc = Some(idx);
+        self.audio.state.spawn_rx = Some(rx);
         // spawn_restore_secs 由 switch_audio_device 设置，这里不覆盖
         // layout_snapshot 在 spawn 完成后由 poll_audio_spawn 设置
-        self.audio_state.pending_layout = Some(layout_snapshot);
+        self.audio.state.pending_layout = Some(layout_snapshot);
     }
 
     /// 每帧收取后台 spawn 结果：成功 → 注入初始状态（stage 1 Done）；
     /// 失败 → 记录错误。结果对应的 doc 已不是活动文档时丢弃（下一帧重新 spawn）。
     pub(crate) fn poll_audio_spawn(&mut self) {
-        let Some(rx) = self.audio_state.spawn_rx.take() else {
+        let Some(rx) = self.audio.state.spawn_rx.take() else {
             return;
         };
-        let spawn_for = self.audio_state.spawn_for_doc.take();
-        let restore = self.audio_state.spawn_restore_secs.take();
-        let pending_layout = self.audio_state.pending_layout.take();
+        let spawn_for = self.audio.state.spawn_for_doc.take();
+        let restore = self.audio.state.spawn_restore_secs.take();
+        let pending_layout = self.audio.state.pending_layout.take();
         let result = match rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 // 还在跑：放回状态，下帧再查
-                self.audio_state.spawn_rx = Some(rx);
-                self.audio_state.spawn_for_doc = spawn_for;
-                self.audio_state.spawn_restore_secs = restore;
-                self.audio_state.pending_layout = pending_layout;
+                self.audio.state.spawn_rx = Some(rx);
+                self.audio.state.spawn_for_doc = spawn_for;
+                self.audio.state.spawn_restore_secs = restore;
+                self.audio.state.pending_layout = pending_layout;
                 return;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -304,7 +305,8 @@ impl App {
                 // 目标文档：与 rebuild_audio_if_needed 一致——有待激活文档时
                 // 用它（加载完成但音频就绪前不切 active_doc），否则用当前文档。
                 let target = self
-                    .audio_state
+                    .audio
+                    .state
                     .pending_doc_activate
                     .as_ref()
                     .map(|p| p.idx)
@@ -326,12 +328,12 @@ impl App {
                 let doc = &self.workspace.documents[idx];
                 // 音色库完成计数基准（事件驱动进度：每完成一 port +1）
                 let port_configs = self.resolve_sf_config(doc);
-                self.audio_state.sf_total = port_configs.len();
-                self.audio_state.sf_pending = true;
+                self.audio.state.sf_total = port_configs.len();
+                self.audio.state.sf_pending = true;
                 // 新引擎的 sf_loaded 从 0 起算；力度阈值已由
                 // `send_initial_audio_state` 发出。
-                self.audio_state.sf_loaded_base = 0;
-                self.audio_state.applied_ignore_velocity =
+                self.audio.state.sf_loaded_base = 0;
+                self.audio.state.applied_ignore_velocity =
                     Some(self.audio_settings.ignore_velocity);
 
                 // 音频素材：按实际采样率重新解码（若未解码过），并把已有 PCM
@@ -339,7 +341,7 @@ impl App {
                 {
                     let model = self.workspace.documents[idx].data.model.clone();
                     let sr = audio.sample_rate;
-                    self.audio_library.ensure_decoded(&model, sr);
+                    self.audio.library.ensure_decoded(&model, sr);
                 }
                 let doc = &self.workspace.documents[idx];
                 self.send_initial_audio_state(&audio, doc, &port_configs);
@@ -350,21 +352,21 @@ impl App {
                     audio
                         .handle
                         .send(yinhe_audio::AudioCommand::Seek { sample });
-                    self.audio_state.device_switch_pending = false;
-                    self.audio_state.device_switch_error = None;
+                    self.audio.state.device_switch_pending = false;
+                    self.audio.state.device_switch_error = None;
                 }
 
-                self.audio_state.handle = Some(audio);
-                self.audio_state.loop_sent = None;
-                self.audio_state.active_doc = Some(idx);
-                self.audio_state.last_channel_layout = pending_layout;
+                self.audio.state.handle = Some(audio);
+                self.audio.state.loop_sent = None;
+                self.audio.state.active_doc = Some(idx);
+                self.audio.state.last_channel_layout = pending_layout;
                 // 记录引擎创建快照：跨文档复用（try_adopt_engine）的判定依据。
                 // 用发起时快照（已校验与当前设置一致），而非完成时刻的再读取。
-                self.audio_state.engine_key = Some(spawn_key);
-                self.audio_state.engine_sf_configs = port_configs.clone();
+                self.audio.state.engine_key = Some(spawn_key);
+                self.audio.state.engine_sf_configs = port_configs.clone();
                 // 成功后清失败状态，避免同文档下次 rebuild 被误拦
-                self.audio_state.spawn_error = None;
-                self.audio_state.spawn_error_doc = None;
+                self.audio.state.spawn_error = None;
+                self.audio.state.spawn_error_doc = None;
 
                 // 混音台：全量参数 + 各 insert 处理器激活补发（引擎是全新 spawn，
                 // 机架里所有槽位此时都是未发送状态）。
@@ -375,11 +377,11 @@ impl App {
             }
             Err(e) => {
                 tracing::error!("Failed to create audio: {}", e);
-                self.audio_state.spawn_error = Some(e.clone());
-                self.audio_state.spawn_error_doc = spawn_for;
-                self.audio_state.device_switch_error = Some(e.clone());
+                self.audio.state.spawn_error = Some(e.clone());
+                self.audio.state.spawn_error_doc = spawn_for;
+                self.audio.state.device_switch_error = Some(e.clone());
                 progress::set_visible(&self.jobs.load_progress, false);
-                if self.audio_state.engine_toast.take().is_some() {
+                if self.audio.state.engine_toast.take().is_some() {
                     self.notifications.finish_progress(
                         ENGINE_PROGRESS_ID,
                         ProgressOutcome::Failed,
@@ -405,19 +407,19 @@ impl App {
     ///
     /// 任一条件不满足返回 false，调用方继续走 teardown + spawn 老路。
     fn try_adopt_engine(&mut self, idx: usize) -> bool {
-        if self.audio_state.handle.is_none() {
+        if self.audio.state.handle.is_none() {
             return false;
         }
-        let Some(engine_key) = self.audio_state.engine_key.as_ref() else {
+        let Some(engine_key) = self.audio.state.engine_key.as_ref() else {
             return false;
         };
         if *engine_key != crate::app::audio_state::EngineSpawnKey::of(&self.audio_settings) {
             return false;
         }
-        let Some(layout) = self.audio_state.last_channel_layout.as_ref() else {
+        let Some(layout) = self.audio.state.last_channel_layout.as_ref() else {
             return false;
         };
-        let Some(old_idx) = self.audio_state.active_doc else {
+        let Some(old_idx) = self.audio.state.active_doc else {
             return false;
         };
         let model = self.workspace.documents[idx].data.model.clone();
@@ -428,7 +430,7 @@ impl App {
         // 音色库差异**不作为换流理由**：活引擎支持逐通道在线替换
         // （SetSoundFonts，worker 解析走缓存），保留 cpal 流/渲染线程/采样
         // 上传，不再为音色库差异 teardown + 重建整个引擎。
-        let sf_covered = sf_configs_cover(&self.audio_state.engine_sf_configs, &port_configs);
+        let sf_covered = sf_configs_cover(&self.audio.state.engine_sf_configs, &port_configs);
         if !self.racks_plugin_free(old_idx) || !self.racks_plugin_free(idx) {
             return false;
         }
@@ -436,7 +438,7 @@ impl App {
         // 过户：把新文档状态推给现有引擎（`send_initial_audio_state` 的增量
         // 版本——音色库已覆盖，跳过 SetSoundFonts/SetLayerCount）。
         let doc = &self.workspace.documents[idx];
-        let Some(audio) = self.audio_state.handle.as_ref() else {
+        let Some(audio) = self.audio.state.handle.as_ref() else {
             return false;
         };
         audio.handle.send(yinhe_audio::AudioCommand::Stop);
@@ -458,9 +460,9 @@ impl App {
             });
         audio.handle.set_skip_tracks(doc.compute_skip_mask());
         audio.set_am_ms(std::sync::Arc::new(doc.edit.arr_am_ms.clone()));
-        self.audio_library.push_all_to_engine(&audio.handle);
+        self.audio.library.push_all_to_engine(&audio.handle);
         let sample_rate = audio.sample_rate;
-        self.audio_library.ensure_decoded(&model, sample_rate);
+        self.audio.library.ensure_decoded(&model, sample_rate);
         if !sf_covered {
             // 在线替换音色库（进度由 worker 的 LoadedSoundFont 事件驱动）
             audio.handle.send(yinhe_audio::AudioCommand::SetSoundFonts {
@@ -468,25 +470,25 @@ impl App {
             });
         }
 
-        self.audio_state.active_doc = Some(idx);
-        self.audio_state.playback_anchor = None;
-        self.audio_state.pending_playback = false;
+        self.audio.state.active_doc = Some(idx);
+        self.audio.state.playback_anchor = None;
+        self.audio.state.pending_playback = false;
         progress::set_stage(&self.jobs.load_progress, 1, progress::StageStatus::Done);
         if sf_covered {
             // 引擎与音色库都已就绪：不进入"等音色库加载"的进度卡阶段。
-            self.audio_state.sf_total = 0;
-            self.audio_state.sf_pending = false;
+            self.audio.state.sf_total = 0;
+            self.audio.state.sf_pending = false;
             progress::set_stage(&self.jobs.load_progress, 2, progress::StageStatus::Done);
         } else {
-            self.audio_state.engine_sf_configs = port_configs;
-            self.audio_state.sf_total = self.audio_state.engine_sf_configs.len();
-            self.audio_state.sf_pending = true;
+            self.audio.state.engine_sf_configs = port_configs;
+            self.audio.state.sf_total = self.audio.state.engine_sf_configs.len();
+            self.audio.state.sf_pending = true;
             progress::set_stage(&self.jobs.load_progress, 2, progress::StageStatus::Active);
             progress::set_stage_progress(
                 &self.jobs.load_progress,
                 2,
                 0.0,
-                format!("0/{}", self.audio_state.sf_total),
+                format!("0/{}", self.audio.state.sf_total),
             );
         }
         true
@@ -510,22 +512,23 @@ impl App {
     /// - 全局音色库：活引擎上在线替换（`SetSoundFonts`），不重建、不断播。
     pub(crate) fn apply_settings_on_close(&mut self) {
         // 力度阈值：只在真正变化时发送（重扫 1 亿音符的代价不能重复付）。
-        if let Some(audio) = self.audio_state.handle.as_ref()
-            && self.audio_state.applied_ignore_velocity != Some(self.audio_settings.ignore_velocity)
+        if let Some(audio) = self.audio.state.handle.as_ref()
+            && self.audio.state.applied_ignore_velocity != Some(self.audio_settings.ignore_velocity)
         {
             audio
                 .handle
                 .send(yinhe_audio::AudioCommand::SetIgnoreVelocity {
                     threshold: self.audio_settings.ignore_velocity,
                 });
-            self.audio_state.applied_ignore_velocity = Some(self.audio_settings.ignore_velocity);
+            self.audio.state.applied_ignore_velocity = Some(self.audio_settings.ignore_velocity);
         }
 
         // spawn 输入变化：拆掉重建（下一帧 `rebuild_audio_if_needed` 按新设置
         // 重新 spawn 并注入初始状态）。
-        if self.audio_state.handle.is_some()
+        if self.audio.state.handle.is_some()
             && self
-                .audio_state
+                .audio
+                .state
                 .engine_spawn_key_stale(&self.audio_settings)
         {
             self.teardown_audio();
@@ -539,23 +542,23 @@ impl App {
     /// 文档切换路径 `try_adopt_engine` 已用同一命令做在线替换。
     pub(crate) fn sync_soundfonts_online(&mut self) {
         let (Some(audio), Some(idx)) =
-            (self.audio_state.handle.as_ref(), self.workspace.active_doc)
+            (self.audio.state.handle.as_ref(), self.workspace.active_doc)
         else {
             return;
         };
         let configs = self.resolve_sf_config(&self.workspace.documents[idx]);
         // 现引擎音色库与目标完全一致 → 无需重载（任何差异都要重载，见 sf_configs_cover）。
-        if sf_configs_cover(&self.audio_state.engine_sf_configs, &configs) {
+        if sf_configs_cover(&self.audio.state.engine_sf_configs, &configs) {
             return;
         }
         audio.handle.send(yinhe_audio::AudioCommand::SetSoundFonts {
             configs: Box::new(configs.clone()),
         });
-        self.audio_state.engine_sf_configs = configs.clone();
-        self.audio_state.sf_total = configs.len();
+        self.audio.state.engine_sf_configs = configs.clone();
+        self.audio.state.sf_total = configs.len();
         // 进度按"本轮起点之后的完成数"计（sf_loaded 是引擎生命周期累计值）。
-        self.audio_state.sf_loaded_base = audio.handle.sf_loaded_count();
-        self.audio_state.sf_pending = true;
+        self.audio.state.sf_loaded_base = audio.handle.sf_loaded_count();
+        self.audio.state.sf_pending = true;
         progress::set_stage(&self.jobs.load_progress, 2, progress::StageStatus::Active);
         progress::set_stage_progress(
             &self.jobs.load_progress,
@@ -647,7 +650,7 @@ impl App {
         audio.set_am_ms(std::sync::Arc::new(doc.edit.arr_am_ms.clone()));
 
         // 音频素材：把素材库中已解码的 PCM 全部重推给新引擎。
-        self.audio_library.push_all_to_engine(&audio.handle);
+        self.audio.library.push_all_to_engine(&audio.handle);
     }
 
     /// 每帧轮询音频素材解码：确保当前工程素材已提交解码；新结果推给引擎。
@@ -657,27 +660,29 @@ impl App {
     pub(crate) fn poll_audio_library(&mut self) {
         // 待激活加载中：素材解码/推送针对新文档（spawn 时统一处理），
         // 跳过旧文档的增量，避免把旧素材推给已绑定新文档的引擎。
-        if self.audio_state.pending_doc_activate.is_some() {
+        if self.audio.state.pending_doc_activate.is_some() {
             return;
         }
         let Some(idx) = self.workspace.active_doc else {
             return;
         };
         let sample_rate = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.sample_rate)
             .unwrap_or(self.audio_settings.sample_rate);
         let model = self.workspace.documents[idx].data.model.clone();
-        self.audio_library.ensure_decoded(&model, sample_rate);
-        let arrived = self.audio_library.poll();
+        self.audio.library.ensure_decoded(&model, sample_rate);
+        let arrived = self.audio.library.poll();
         if arrived.is_empty() {
             return;
         }
-        if let Some(audio) = &self.audio_state.handle {
+        if let Some(audio) = &self.audio.state.handle {
             for (uuid, decoded) in arrived {
-                self.audio_library
+                self.audio
+                    .library
                     .push_to_engine(&audio.handle, uuid, decoded);
             }
         }
@@ -687,14 +692,14 @@ impl App {
     /// "加载音色库"stage 的真实进度，全部完成才标 Done 并隐藏进度条。
     /// 无音色库配置（total = 0）时立即完成。
     pub(crate) fn poll_audio_progress(&mut self) {
-        if !self.audio_state.sf_pending {
+        if !self.audio.state.sf_pending {
             return;
         }
-        let Some(audio) = &self.audio_state.handle else {
+        let Some(audio) = &self.audio.state.handle else {
             // handle 已丢（如 spawn 失败/重建中）：放弃本轮等待
-            self.audio_state.sf_pending = false;
+            self.audio.state.sf_pending = false;
             progress::set_visible(&self.jobs.load_progress, false);
-            if self.audio_state.engine_toast.take().is_some() {
+            if self.audio.state.engine_toast.take().is_some() {
                 self.notifications.finish_progress(
                     ENGINE_PROGRESS_ID,
                     ProgressOutcome::Failed,
@@ -705,11 +710,11 @@ impl App {
             }
             return;
         };
-        let total = self.audio_state.sf_total;
+        let total = self.audio.state.sf_total;
         let loaded = audio
             .handle
             .sf_loaded_count()
-            .saturating_sub(self.audio_state.sf_loaded_base);
+            .saturating_sub(self.audio.state.sf_loaded_base);
         if total == 0 || loaded >= total {
             // 音色库已加载完，但音频可能还在做 GpuSynth 初始化/采样上传/管线
             // 预热（约数百 ms）：等 audio_ready 再宣布"加载完成"，保证用户
@@ -724,10 +729,10 @@ impl App {
                 progress::set_visible(&self.jobs.load_progress, true);
                 return;
             }
-            self.audio_state.sf_pending = false;
+            self.audio.state.sf_pending = false;
             progress::set_stage(&self.jobs.load_progress, 2, progress::StageStatus::Done);
             progress::set_visible(&self.jobs.load_progress, false);
-            if let Some(t0) = self.audio_state.engine_toast.take() {
+            if let Some(t0) = self.audio.state.engine_toast.take() {
                 self.notifications.finish_progress(
                     ENGINE_PROGRESS_ID,
                     ProgressOutcome::Completed,
@@ -770,16 +775,17 @@ impl App {
     /// 默认设备，不弹设备切换对话框。
     pub(crate) fn respawn_audio(&mut self) {
         // 清除之前的 spawn 失败状态，允许重试
-        self.audio_state.spawn_error = None;
-        self.audio_state.spawn_error_doc = None;
+        self.audio.state.spawn_error = None;
+        self.audio.state.spawn_error_doc = None;
         let saved_secs = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|h| h.handle.sample_position() as f64 / h.sample_rate as f64)
             .unwrap_or(0.0);
         // 记录恢复位置（秒）：spawn 完成后按新采样率换算并发送 Seek。
-        self.audio_state.spawn_restore_secs = Some(saved_secs);
+        self.audio.state.spawn_restore_secs = Some(saved_secs);
 
         // drop 旧 handle（teardown 会 join 渲染线程并把退回的 insert 处理器
         // 交还机架 deactivate），强制 rebuild
@@ -797,7 +803,7 @@ impl App {
         pause_return: bool,
         stop_play: bool,
     ) {
-        let (idx, audio) = match (self.workspace.active_doc, &self.audio_state.handle) {
+        let (idx, audio) = match (self.workspace.active_doc, &self.audio.state.handle) {
             (Some(idx), Some(audio)) => (idx, audio),
             _ => return,
         };
@@ -808,7 +814,7 @@ impl App {
         if toggle_play {
             if handle.is_playing() {
                 handle.send(yinhe_audio::AudioCommand::Pause);
-                self.audio_state.pending_playback = false;
+                self.audio.state.pending_playback = false;
                 // 暂停位置取当前显示的光标（上一帧插值/钳制结果），不再用引擎
                 // 消费位置回写：音频回调可能落后一帧，回写会让竖线往回跳。
                 doc.edit.cursor_tick.get_or_insert(0.0);
@@ -847,21 +853,21 @@ impl App {
                         from_sample: cursor_sample,
                     });
                 }
-                self.audio_state.pending_playback = true;
-                self.audio_state.pending_playback_since = Some(std::time::Instant::now());
+                self.audio.state.pending_playback = true;
+                self.audio.state.pending_playback_since = Some(std::time::Instant::now());
                 doc.edit.playback.toggle_play(tick, &doc.data.model);
             }
         }
         if pause_return {
             handle.send(yinhe_audio::AudioCommand::Pause);
-            self.audio_state.pending_playback = false;
+            self.audio.state.pending_playback = false;
             // 同 toggle_play：保留显示光标，不用引擎消费位置回写。
             doc.edit.cursor_tick.get_or_insert(0.0);
             doc.edit.playback.stop();
         }
         if stop_play {
             handle.send(yinhe_audio::AudioCommand::StopTransport);
-            self.audio_state.pending_playback = false;
+            self.audio.state.pending_playback = false;
             doc.edit.cursor_tick = Some(0.0);
             doc.edit.playback.stop();
         }
@@ -874,27 +880,27 @@ impl App {
     /// using the last known anchor + elapsed wall-clock time.
     /// Call this every frame during playback for smooth cursor motion.
     pub(crate) fn interpolate_playback_cursor(&mut self) {
-        let (idx, audio) = match (self.workspace.active_doc, &self.audio_state.handle) {
+        let (idx, audio) = match (self.workspace.active_doc, &self.audio.state.handle) {
             (Some(idx), Some(audio)) => (idx, audio),
             _ => return,
         };
         let handle = &audio.handle;
         if !handle.is_playing() {
-            self.audio_state.playback_anchor = None;
-            self.audio_state.last_playback_tick = None;
+            self.audio.state.playback_anchor = None;
+            self.audio.state.last_playback_tick = None;
             // Clear pending flag once the audio thread has caught up
-            if self.audio_state.pending_playback {
+            if self.audio.state.pending_playback {
                 // Audio thread hasn't processed the Play command yet.
                 // Keep the flag set so request_repaint() keeps firing.
                 // 诊断：1s 仍未确认 → 命令可能被通道丢弃（只报一次）。
-                if let Some(t) = self.audio_state.pending_playback_since
+                if let Some(t) = self.audio.state.pending_playback_since
                     && t.elapsed() > std::time::Duration::from_secs(1)
                 {
                     tracing::warn!("[play] Play 命令 1s 未被音频线程确认（可能已被命令通道丢弃）");
                     // 放弃等待：否则 content 会永久每帧 request_repaint（空转耗电），
                     // 且走带图标与实际音频状态永久不一致。
-                    self.audio_state.pending_playback = false;
-                    self.audio_state.pending_playback_since = None;
+                    self.audio.state.pending_playback = false;
+                    self.audio.state.pending_playback_since = None;
                     if let Some(doc) = self.workspace.documents.get_mut(idx) {
                         doc.edit.playback.stop();
                     }
@@ -904,8 +910,8 @@ impl App {
             return;
         }
         // Audio is confirmed playing — clear the pending flag.
-        self.audio_state.pending_playback = false;
-        if let Some(t) = self.audio_state.pending_playback_since.take() {
+        self.audio.state.pending_playback = false;
+        if let Some(t) = self.audio.state.pending_playback_since.take() {
             tracing::info!(
                 "[play] UI 等待音频确认={:?} producer={} consumer={}",
                 t.elapsed(),
@@ -923,8 +929,8 @@ impl App {
         // 播放中用户改了播放头（点击标尺、输入时间码、点事件行）：向引擎发
         // Seek；否则下一帧插值会立刻把光标覆盖回原位置，操作看起来无效。
         // 录音推进光标是程序行为，不触发 seek。
-        if self.recording.is_none()
-            && let Some(last) = self.audio_state.last_playback_tick
+        if self.audio.midi_recording.is_none()
+            && let Some(last) = self.audio.state.last_playback_tick
             && let Some(user_tick) = doc.edit.cursor_tick
             && (user_tick - last).abs() > 1e-6
         {
@@ -935,8 +941,8 @@ impl App {
                 .tick_to_seconds(user_tick.max(0.0) as u64)
                 * sr) as u64;
             handle.send(yinhe_audio::AudioCommand::Seek { sample });
-            self.audio_state.playback_anchor = None;
-            self.audio_state.last_playback_tick = Some(user_tick);
+            self.audio.state.playback_anchor = None;
+            self.audio.state.last_playback_tick = Some(user_tick);
             return;
         }
 
@@ -949,7 +955,7 @@ impl App {
         // since the audio callback last advanced the position.  Resetting the
         // anchor every frame would collapse `elapsed` to a single frame and
         // kill the interpolation (cursor would step once per callback).
-        let interpolated_sample = match self.audio_state.playback_anchor {
+        let interpolated_sample = match self.audio.state.playback_anchor {
             Some((anchor_sample, anchor_time)) if engine_sample == anchor_sample => {
                 // Atomic unchanged — extrapolate from the anchor.
                 let elapsed = now.saturating_duration_since(anchor_time);
@@ -957,7 +963,7 @@ impl App {
             }
             _ => {
                 // Atomic advanced (or first frame) — re-anchor to it.
-                self.audio_state.playback_anchor = Some((engine_sample, now));
+                self.audio.state.playback_anchor = Some((engine_sample, now));
                 engine_sample as f64
             }
         };
@@ -1002,13 +1008,13 @@ impl App {
             if handle.voice_count() == 0 {
                 handle.send(yinhe_audio::AudioCommand::Pause);
                 doc.edit.playback.stop();
-                self.audio_state.playback_anchor = None;
+                self.audio.state.playback_anchor = None;
             }
         } else {
             doc.edit.cursor_tick = Some(tick.max(0.0));
         }
         // 记录本帧写出的播放头，供下一帧区分“用户改的位置”与“播放推进”。
-        self.audio_state.last_playback_tick = doc.edit.cursor_tick;
+        self.audio.state.last_playback_tick = doc.edit.cursor_tick;
     }
 
     /// 发送音符听觉预览请求（铅笔新建/拖拽、选框拖拽产生）。
@@ -1032,7 +1038,7 @@ impl App {
             return;
         }
         let (Some(idx), Some(audio)) =
-            (self.workspace.active_doc, self.audio_state.handle.as_ref())
+            (self.workspace.active_doc, self.audio.state.handle.as_ref())
         else {
             return;
         };
@@ -1120,7 +1126,7 @@ impl App {
     /// MIDI 直通单键 NoteOff：只停该键的预览音（xsynth + 乐器插件通道），和弦保持。
     pub(crate) fn stop_preview_key(&self, key: u8) {
         let (Some(idx), Some(audio)) =
-            (self.workspace.active_doc, self.audio_state.handle.as_ref())
+            (self.workspace.active_doc, self.audio.state.handle.as_ref())
         else {
             return;
         };
@@ -1165,17 +1171,19 @@ impl App {
     pub(crate) fn teardown_audio(&mut self) {
         // 先克隆接收端再 drop 句柄（关机退回的处理器经它取回）。
         let insert_return_rx = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.clone_insert_return_rx());
         let instrument_return_rx = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.clone_instrument_return_rx());
-        let bound_doc = self.audio_state.active_doc;
-        if let Some(a) = self.audio_state.handle.take() {
+        let bound_doc = self.audio.state.active_doc;
+        if let Some(a) = self.audio.state.handle.take() {
             // 同步暂停输出流（立即静音）：drop 在后台线程做（join 渲染线程
             // 可能数百 ms），期间旧流仍会播完 ring 残余；新引擎可能已在
             // 另一线程 build+play → 双流重叠的设备二次配置"滋"。
@@ -1203,22 +1211,22 @@ impl App {
             let return_doc = bound_doc
                 .or(self.workspace.active_doc)
                 .unwrap_or(usize::MAX);
-            self.audio_state.pending_teardown_returns = Some((rx, return_doc));
+            self.audio.state.pending_teardown_returns = Some((rx, return_doc));
         }
-        self.audio_state.active_doc = None;
-        self.audio_state.last_channel_layout = None;
-        self.audio_state.engine_key = None;
-        self.audio_state.engine_sf_configs.clear();
-        self.audio_state.sf_loaded_base = 0;
-        self.audio_state.applied_ignore_velocity = None;
-        self.audio_state.spawn_error = None;
-        self.audio_state.spawn_error_doc = None;
+        self.audio.state.active_doc = None;
+        self.audio.state.last_channel_layout = None;
+        self.audio.state.engine_key = None;
+        self.audio.state.engine_sf_configs.clear();
+        self.audio.state.sf_loaded_base = 0;
+        self.audio.state.applied_ignore_velocity = None;
+        self.audio.state.spawn_error = None;
+        self.audio.state.spawn_error_doc = None;
         // 引擎已销毁：复位播放等待态与走带状态，避免 pending_playback 永久为
         // true 导致每帧重绘空转、图标停在播放中。
-        self.audio_state.pending_playback = false;
-        self.audio_state.pending_playback_since = None;
-        self.audio_state.playback_anchor = None;
-        self.audio_state.last_playback_tick = None;
+        self.audio.state.pending_playback = false;
+        self.audio.state.pending_playback_since = None;
+        self.audio.state.playback_anchor = None;
+        self.audio.state.last_playback_tick = None;
         if let Some(idx) = bound_doc.or(self.workspace.active_doc)
             && let Some(doc) = self.workspace.documents.get_mut(idx)
         {
@@ -1229,7 +1237,7 @@ impl App {
     /// 每帧收取后台 teardown 回传的 insert / instrument 处理器，交回机架
     /// deactivate（CLAP deactivate 必须在 UI/管理线程做）。
     pub(crate) fn poll_teardown_returns(&mut self, _ctx: &egui::Context) {
-        let Some((rx, idx)) = self.audio_state.pending_teardown_returns.as_ref() else {
+        let Some((rx, idx)) = self.audio.state.pending_teardown_returns.as_ref() else {
             return;
         };
         let idx = *idx;
@@ -1238,7 +1246,7 @@ impl App {
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => (Vec::new(), Vec::new()),
         };
-        self.audio_state.pending_teardown_returns = None;
+        self.audio.state.pending_teardown_returns = None;
         if !inserts.is_empty() && idx < self.mixer_racks.len() {
             self.mixer_racks[idx].on_returns(inserts);
         }

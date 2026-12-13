@@ -328,7 +328,7 @@ impl App {
         }
 
         // 含插件链的导出：交给渲染线程复用实时引擎。
-        if let Some(h) = &self.audio_state.handle {
+        if let Some(h) = &self.audio.state.handle {
             // 导出结束后恢复用户设置的层数（导出设置只影响本次导出）。
             let restore_layer_count = if self.audio_settings.xsynth_layers == 0 {
                 None

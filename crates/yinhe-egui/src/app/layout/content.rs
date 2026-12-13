@@ -87,7 +87,8 @@ impl App {
         self.update_view_focus(ui, layout);
 
         let is_playing = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.is_playing())
@@ -303,7 +304,7 @@ impl App {
                 self.view_mode == crate::chrome::mode_bar::ViewMode::Mix,
                 profile,
                 doc,
-                self.audio_state.handle.as_ref(),
+                self.audio.state.handle.as_ref(),
                 &mut self.event_browser_state,
                 &mut self.layout.info_content,
                 self.automation_drag_ghost,
@@ -365,14 +366,15 @@ impl App {
 
         // Request repaint during playback (or while waiting for audio thread to start)
         let is_audio_playing = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.is_playing())
             .unwrap_or(false);
         // macOS: 播放时阻止 App Nap（防止系统降低定时器精度导致播放卡顿），
         // 仅在播放状态翻转时调用平台 API。
-        let playing = is_audio_playing || self.audio_state.pending_playback;
+        let playing = is_audio_playing || self.audio.state.pending_playback;
         if playing != self.platform.app_nap_active {
             self.platform.app_nap_active = playing;
             crate::platform::set_app_nap_enabled(playing);

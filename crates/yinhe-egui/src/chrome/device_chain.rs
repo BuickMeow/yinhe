@@ -678,7 +678,7 @@ fn toggle_dock_instrument(app: &mut App, idx: usize, state: &DockState, muted: b
             ov.muted = muted;
         }
     }
-    let audio = app.audio_state.handle.as_ref();
+    let audio = app.audio.state.handle.as_ref();
     crate::right_panel::info_panel::send_skip_tracks(doc, audio);
 }
 
@@ -704,7 +704,7 @@ fn remove_dock_insert(app: &mut App, idx: usize, state: &DockState, slot: usize)
         chain.remove(slot);
     }
     app.workspace.documents[idx].data.bump_revision();
-    let handle = app.audio_state.handle.as_ref().map(|a| &a.handle);
+    let handle = app.audio.state.handle.as_ref().map(|a| &a.handle);
     if idx < app.mixer_racks.len() {
         app.mixer_racks[idx].remove_slot(state.insert_target, slot, handle);
     }

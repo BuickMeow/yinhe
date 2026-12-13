@@ -54,15 +54,15 @@ impl App {
                 continue;
             };
             // 首个变化：捕获快照（一次拖动 = 一条 undo）。
-            if self.plugin_param_drag.is_none() {
+            if self.audio.plugin_param_drag.is_none() {
                 let doc = &self.workspace.documents[idx];
-                self.plugin_param_drag = Some(PluginParamDrag {
+                self.audio.plugin_param_drag = Some(PluginParamDrag {
                     writes: Vec::new(),
                     snapshot: doc.capture_snapshot(),
                 });
             }
             // 本拖动首次写该 lane：先记录写入前事件（undo 用）。
-            let already = self.plugin_param_drag.as_ref().is_some_and(|d| {
+            let already = self.audio.plugin_param_drag.as_ref().is_some_and(|d| {
                 d.writes
                     .iter()
                     .any(|w| w.track_idx == track_idx && w.target == target)
@@ -72,7 +72,7 @@ impl App {
                 let before = crate::right_panel::automation_undo::snapshot_lane_events(
                     doc, track_idx, lane_idx, &target,
                 );
-                if let Some(drag) = self.plugin_param_drag.as_mut() {
+                if let Some(drag) = self.audio.plugin_param_drag.as_mut() {
                     drag.writes.push(PluginParamWrite {
                         track_idx,
                         lane_idx,
@@ -121,7 +121,7 @@ impl App {
         // 鼠标停顿时插件可能不再发 performEdit，但 editing 仍为 true → 不提前提交。
         if !any_change
             && editing.is_empty()
-            && let Some(drag) = self.plugin_param_drag.take()
+            && let Some(drag) = self.audio.plugin_param_drag.take()
         {
             let doc = &mut self.workspace.documents[idx];
             for w in drag.writes {

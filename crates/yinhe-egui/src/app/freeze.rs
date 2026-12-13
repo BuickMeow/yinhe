@@ -25,7 +25,7 @@ impl App {
                 .error(t!("toast.freeze_failed"), t!("toast.freeze_not_lc"));
             return;
         }
-        let Some(audio) = self.audio_state.handle.as_ref() else {
+        let Some(audio) = self.audio.state.handle.as_ref() else {
             self.notifications
                 .error(t!("toast.freeze_failed"), t!("toast.audio_unavailable"));
             return;
@@ -188,11 +188,12 @@ impl App {
                 doc.push_undo(action, t!("undo.freeze_lc").as_ref(), before);
             }
         }
-        if let Some(audio) = self.audio_state.handle.as_ref() {
-            self.audio_library
+        if let Some(audio) = self.audio.state.handle.as_ref() {
+            self.audio
+                .library
                 .push_to_engine(&audio.handle, uuid.clone(), Arc::clone(&decoded));
         }
-        self.audio_library.insert_decoded(uuid.clone(), decoded);
+        self.audio.library.insert_decoded(uuid.clone(), decoded);
         self.push_mixer_state_to_engine(idx);
         self.notifications.finish_progress(
             crate::widgets::toast::FREEZE_PROGRESS_ID,

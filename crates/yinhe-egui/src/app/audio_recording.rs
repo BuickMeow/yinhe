@@ -47,10 +47,10 @@ impl App {
     /// 开始音频录音（由 REC 按钮与 `start_recording` 同时触发）。
     /// 失败时弹错误通知并保持未录音状态。
     pub(crate) fn start_audio_recording(&mut self) {
-        if self.audio_recording.is_some() {
+        if self.audio.recorder.is_some() {
             return;
         }
-        let Some(audio) = self.audio_state.handle.as_ref() else {
+        let Some(audio) = self.audio.state.handle.as_ref() else {
             self.show_error(
                 t!("toast.record_failed").to_string(),
                 t!("record.no_engine").to_string(),
@@ -139,7 +139,7 @@ impl App {
         let offset = (self.audio_settings.record_offset_ms as f64 / 1000.0).max(0.0);
         let start_secs = (cursor_secs - offset).max(0.0);
 
-        self.audio_recording = Some(AudioRecording {
+        self.audio.recorder = Some(AudioRecording {
             _stream: stream,
             samples,
             input_channels,
@@ -151,7 +151,7 @@ impl App {
 
     /// 停止音频录音：重采样 + 编码 WAV + 插入片段（与导入共用落地路径）。
     pub(crate) fn stop_audio_recording(&mut self) {
-        let Some(rec) = self.audio_recording.take() else {
+        let Some(rec) = self.audio.recorder.take() else {
             return;
         };
         let raw = rec
@@ -179,7 +179,8 @@ impl App {
         }
         // 重采样到引擎采样率。
         let engine_sr = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.sample_rate)
@@ -229,10 +230,12 @@ impl App {
         });
         let uuid = uuid::Uuid::new_v4().to_string();
         let name = t!("record.clip_name").to_string();
-        self.audio_library
+        self.audio
+            .library
             .insert_decoded(uuid.clone(), Arc::clone(&decoded));
-        if let Some(audio) = &self.audio_state.handle {
-            self.audio_library
+        if let Some(audio) = &self.audio.state.handle {
+            self.audio
+                .library
                 .push_to_engine(&audio.handle, uuid.clone(), decoded);
         }
 
@@ -243,7 +246,7 @@ impl App {
 
     /// 每帧轮询：录音中但引擎已消失（设备切换/关闭工程）→ 停止录音。
     pub(crate) fn poll_audio_recording(&mut self) {
-        if self.audio_recording.is_some() && self.audio_state.handle.is_none() {
+        if self.audio.recorder.is_some() && self.audio.state.handle.is_none() {
             self.stop_audio_recording();
         }
     }

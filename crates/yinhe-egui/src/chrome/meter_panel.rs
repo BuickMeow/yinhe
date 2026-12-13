@@ -179,7 +179,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 /// 在给定矩形内渲染模块条；底部停靠与浮动窗口共用。
 pub(crate) fn show_content(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) -> bool {
     let dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
-    let handle = app.audio_state.handle.as_ref();
+    let handle = app.audio.state.handle.as_ref();
     app.layout.meter_panel.update_from_audio(handle, dt);
 
     let mut changed = false;

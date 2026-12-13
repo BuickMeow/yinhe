@@ -21,10 +21,10 @@ impl App {
         // 这里检测到后弹出设备切换对话框（必须切换，不显示"保持当前"按钮），
         // 让用户选一个可用设备。spawn_error 会在用户选设备走 switch_audio_device
         // 时清除，或在切换文档/改设置时清除。
-        if self.audio_state.spawn_error.is_some() && !self.audio_state.device_switch_pending {
-            self.audio_state.device_switch_pending = true;
-            self.audio_state.device_switch_required = true;
-            self.audio_state.device_switch_error = self.audio_state.spawn_error.clone();
+        if self.audio.state.spawn_error.is_some() && !self.audio.state.device_switch_pending {
+            self.audio.state.device_switch_pending = true;
+            self.audio.state.device_switch_required = true;
+            self.audio.state.device_switch_error = self.audio.state.spawn_error.clone();
         }
 
         // ── 音频设备切换检测 ──
@@ -40,7 +40,8 @@ impl App {
         // 只有用 `DefaultOutput` 模式才会有 `DefaultOutputMonitor`，但那会自动 reroute，
         // 不符合"弹对话框手动选"的期望。所以这里自己轮询设备列表。
         let audio_dead = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|h| h.handle.stream_error())
@@ -48,58 +49,59 @@ impl App {
         // 用户选择的是"系统默认/自动"设备（None）：设备变更时直接重连到新的默认
         // 设备，不弹切换对话框。
         let using_default_device = self.audio_settings.output_device_name.is_none();
-        if audio_dead && !self.audio_state.device_switch_pending {
+        if audio_dead && !self.audio.state.device_switch_pending {
             if using_default_device {
                 self.respawn_audio();
             } else {
                 // 场景 1：流已死，必须切换
-                self.audio_state.device_switch_pending = true;
-                self.audio_state.device_switch_required = true;
-                self.audio_state.device_switch_error = None;
+                self.audio.state.device_switch_pending = true;
+                self.audio.state.device_switch_required = true;
+                self.audio.state.device_switch_error = None;
             }
-        } else if !self.audio_state.device_switch_pending {
+        } else if !self.audio.state.device_switch_pending {
             // 场景 2：轮询设备列表变更（每秒一次，避免每帧调 cpal 枚举）
             let now = std::time::Instant::now();
             let should_poll = self
-                .audio_state
+                .audio
+                .state
                 .last_device_poll
                 .map(|t| now.duration_since(t) >= std::time::Duration::from_secs(1))
                 .unwrap_or(true);
             if should_poll {
                 let devices = yinhe_audio::list_output_devices();
                 // 首次轮询只记录，不触发（last_known_devices 为空表示还没初始化）
-                if !self.audio_state.last_known_devices.is_empty()
-                    && devices != self.audio_state.last_known_devices
+                if !self.audio.state.last_known_devices.is_empty()
+                    && devices != self.audio.state.last_known_devices
                 {
                     if using_default_device {
                         // 跟随系统默认：静默重连到新的默认设备
                         self.respawn_audio();
                     } else {
                         // 检测到设备变更 —— 暂停播放
-                        if let Some(audio) = &self.audio_state.handle {
+                        if let Some(audio) = &self.audio.state.handle {
                             audio.handle.send(yinhe_audio::AudioCommand::Pause);
                         }
-                        self.audio_state.device_switch_pending = true;
-                        self.audio_state.device_switch_required = false;
-                        self.audio_state.device_switch_error = None;
+                        self.audio.state.device_switch_pending = true;
+                        self.audio.state.device_switch_required = false;
+                        self.audio.state.device_switch_error = None;
                     }
                 }
-                self.audio_state.last_known_devices = devices.clone();
+                self.audio.state.last_known_devices = devices.clone();
                 self.audio_settings.ui_session.available_devices = devices;
-                self.audio_state.last_device_poll = Some(now);
+                self.audio.state.last_device_poll = Some(now);
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
 
-        if self.audio_state.device_switch_pending {
+        if self.audio.state.device_switch_pending {
             use crate::dialogs::audio_device_switch::AudioDeviceSwitchAction;
             match crate::dialogs::audio_device_switch::show_viewport(
                 &ctx,
                 &self.audio_settings.ui_session.available_devices,
-                self.audio_state.device_switch_error.as_deref(),
-                !self.audio_state.device_switch_required,
+                self.audio.state.device_switch_error.as_deref(),
+                !self.audio.state.device_switch_required,
             ) {
                 AudioDeviceSwitchAction::None => {}
                 AudioDeviceSwitchAction::Switch(name) => {
@@ -107,15 +109,15 @@ impl App {
                 }
                 AudioDeviceSwitchAction::Refresh => {
                     let devices = yinhe_audio::list_output_devices();
-                    self.audio_state.last_known_devices = devices.clone();
+                    self.audio.state.last_known_devices = devices.clone();
                     self.audio_settings.ui_session.available_devices = devices;
                 }
                 AudioDeviceSwitchAction::KeepCurrent => {
                     // 用户选择保持当前设备：关闭对话框，更新 last_known_devices
                     // 避免下帧轮询又触发
-                    self.audio_state.device_switch_pending = false;
-                    self.audio_state.device_switch_error = None;
-                    self.audio_state.last_known_devices =
+                    self.audio.state.device_switch_pending = false;
+                    self.audio.state.device_switch_error = None;
+                    self.audio.state.last_known_devices =
                         self.audio_settings.ui_session.available_devices.clone();
                 }
                 AudioDeviceSwitchAction::Exit => {
@@ -181,7 +183,7 @@ impl App {
         let (settings_closed, settings_changed) = crate::dialogs::settings::show_viewport(
             &ctx,
             &mut self.audio_settings,
-            &self.audio_state.handle,
+            &self.audio.state.handle,
         );
         if settings_closed {
             self.apply_settings_on_close();
@@ -948,7 +950,7 @@ impl App {
             .dialog_dir(yinhe_editor_core::audio_settings::FileDialogKind::CoverImage)
             .map(str::to_owned);
         let doc = &mut self.workspace.documents[idx];
-        let audio = self.audio_state.handle.as_ref();
+        let audio = self.audio.state.handle.as_ref();
         let mut open = true;
         let _ = audio;
 

@@ -38,18 +38,18 @@ impl App {
             return;
         }
         // 加载中/待激活切换会与 bring-up 抢机架，等音频就绪再说。
-        if self.jobs.file_loader.is_loading() || self.audio_state.pending_doc_activate.is_some() {
+        if self.jobs.file_loader.is_loading() || self.audio.state.pending_doc_activate.is_some() {
             return;
         }
         self.sync_all_plugin_states();
         {
             let Self {
-                audio_state,
+                audio,
                 mixer_racks,
                 instrument_racks,
                 ..
             } = self;
-            if let Some(audio) = audio_state.handle.as_ref() {
+            if let Some(audio) = audio.state.handle.as_ref() {
                 audio.handle.send(yinhe_audio::AudioCommand::Stop);
                 // 收回处理器但保留实例：不拆引擎，音色库/采样/管线不重载。
                 for rack in mixer_racks.iter_mut() {
@@ -100,7 +100,7 @@ impl App {
         self.audio_settings.save();
         self.clamp_profile_ui(ctx);
         let midi_only = self.midi_only_automation();
-        if let Some(audio) = self.audio_state.handle.as_ref() {
+        if let Some(audio) = self.audio.state.handle.as_ref() {
             audio
                 .handle
                 .send(yinhe_audio::AudioCommand::SetMidiOnlyAutomation { midi_only });

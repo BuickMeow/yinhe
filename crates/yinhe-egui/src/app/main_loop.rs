@@ -362,7 +362,8 @@ impl eframe::App for App {
                 }
                 MenuAction::TogglePlay => {
                     let is_playing = self
-                        .audio_state
+                        .audio
+                        .state
                         .handle
                         .as_ref()
                         .map(|a| a.handle.is_playing())
@@ -658,8 +659,8 @@ impl eframe::App for App {
                 doc: active_doc,
                 follow_mode: &mut self.follow_mode,
                 settings: &mut self.audio_settings,
-                is_recording: self.recording.is_some() || self.audio_recording.is_some(),
-                step_input: self.step_input,
+                is_recording: self.audio.midi_recording.is_some() || self.audio.recorder.is_some(),
+                step_input: self.audio.step_input,
                 orientation_vertical: active_doc
                     .is_some_and(|d| d.edit.pianoroll_view.is_vertical()),
                 master_meter,
@@ -700,7 +701,7 @@ impl eframe::App for App {
 
         // ── 步进输入模式切换 ──
         if transport_response.step_toggle || menu_step {
-            self.step_input = !self.step_input;
+            self.audio.step_input = !self.audio.step_input;
         }
 
         // ── 敲击测速弹窗（播放菜单）──
@@ -731,7 +732,7 @@ impl eframe::App for App {
 
         // ── MIDI/音频录音切换（REC 按钮 / macOS 播放菜单）──
         if transport_response.record_toggle || menu_record {
-            if self.recording.is_some() || self.audio_recording.is_some() {
+            if self.audio.midi_recording.is_some() || self.audio.recorder.is_some() {
                 self.stop_recording();
                 self.stop_audio_recording();
             } else {
@@ -739,7 +740,8 @@ impl eframe::App for App {
                 self.start_audio_recording();
                 // 录音与播放对齐：未播放则从光标开始播放。
                 let playing = self
-                    .audio_state
+                    .audio
+                    .state
                     .handle
                     .as_ref()
                     .is_some_and(|a| a.handle.is_playing());
@@ -751,10 +753,10 @@ impl eframe::App for App {
 
         // 停止播放时同步结束录音，避免音频缓冲无限增长。
         if transport_response.stop_play || kb.stop_play || menu_stop {
-            if self.recording.is_some() {
+            if self.audio.midi_recording.is_some() {
                 self.stop_recording();
             }
-            if self.audio_recording.is_some() {
+            if self.audio.recorder.is_some() {
                 self.stop_audio_recording();
             }
         }

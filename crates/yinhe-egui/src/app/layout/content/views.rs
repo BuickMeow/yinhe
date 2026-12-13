@@ -19,7 +19,8 @@ impl App {
             return;
         };
         let is_playing = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.is_playing())
@@ -81,8 +82,8 @@ impl App {
                 render_ctx,
                 cfg,
                 &mut self.last_cursor_tick,
-                self.audio_state.handle.as_ref(),
-                &self.audio_library,
+                self.audio.state.handle.as_ref(),
+                &self.audio.library,
                 &mut request_pianoroll,
                 &mut self.track_selection_anchor,
                 &mut arr_drag_delta,
@@ -225,7 +226,7 @@ impl App {
         let (chord, quantize_auto_resolved) = {
             let doc = &self.workspace.documents[idx];
             let chord = crate::app::layout::chord::chord_indicator_text(
-                &self.midi_thru_keys,
+                &self.audio.midi_thru_keys,
                 is_playing,
                 doc.edit.cursor_tick,
                 Some(&*doc.data.model),

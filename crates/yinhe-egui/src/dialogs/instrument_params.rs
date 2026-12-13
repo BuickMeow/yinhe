@@ -96,7 +96,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                                 let model = std::sync::Arc::make_mut(&mut doc.data.model);
                                 *model.synth_params_mut(panel.channel as usize) = params;
                                 doc.mark_mixer_dirty();
-                                if let Some(audio) = app.audio_state.handle.as_ref() {
+                                if let Some(audio) = app.audio.state.handle.as_ref() {
                                     audio
                                         .handle
                                         .send(yinhe_audio::AudioCommand::SetSynthParams {

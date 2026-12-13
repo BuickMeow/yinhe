@@ -67,7 +67,8 @@ impl App {
         let any_widget_focused = ui.ctx().egui_wants_keyboard_input();
 
         let is_playing_any = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.is_playing())

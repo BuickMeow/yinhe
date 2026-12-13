@@ -192,7 +192,7 @@ pub(crate) fn apply_clear_instruments(app: &mut App, idx: usize, channel: u8) {
         .clear();
     app.workspace.documents[idx].data.bump_revision();
     if idx < app.instrument_racks.len() {
-        let handle = app.audio_state.handle.as_ref().map(|a| &a.handle);
+        let handle = app.audio.state.handle.as_ref().map(|a| &a.handle);
         let rack = &mut app.instrument_racks[idx];
         while rack.slot_count(channel) > 0 {
             rack.remove(channel, 0, handle);

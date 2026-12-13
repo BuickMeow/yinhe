@@ -154,7 +154,8 @@ impl App {
         );
 
         let is_playing = self
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.is_playing())

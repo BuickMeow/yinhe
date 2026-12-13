@@ -21,7 +21,8 @@ pub(crate) fn smoothed_peak(
 /// [`MixUiState::master_display`]，供混音台 master 条与走带栏时间码表复用。
 pub(crate) fn update_master_meter(app: &mut App, dt: f32) -> ((f32, f32), (f32, f32)) {
     let raw = app
-        .audio_state
+        .audio
+        .state
         .handle
         .as_ref()
         .map(|a| a.handle.master_meter_read())
@@ -46,7 +47,8 @@ pub(crate) fn update_track_meters(app: &mut App, dt: f32) {
     app.mix.track_display.clear();
     for i in 0..n {
         let raw = app
-            .audio_state
+            .audio
+            .state
             .handle
             .as_ref()
             .map(|a| a.handle.track_meter_read(i))

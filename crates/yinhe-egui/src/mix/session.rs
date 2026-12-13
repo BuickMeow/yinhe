@@ -74,7 +74,7 @@ impl App {
             }
             doc.mixer_mut().set_node_strip(node, params);
         }
-        if let Some(audio) = &self.audio_state.handle {
+        if let Some(audio) = &self.audio.state.handle {
             audio
                 .handle
                 .send(yinhe_audio::AudioCommand::SetNodeStrip { node, params });
@@ -88,7 +88,7 @@ impl App {
         let master = &mut self.workspace.documents[idx].mixer_mut().master.strip;
         master.gain = params.gain;
         master.pan = params.pan;
-        if let Some(audio) = &self.audio_state.handle {
+        if let Some(audio) = &self.audio.state.handle {
             audio
                 .handle
                 .send(yinhe_audio::AudioCommand::SetMasterParams { params });
@@ -179,7 +179,7 @@ impl App {
             return;
         };
         let mixer = doc.mixer.clone();
-        let handle = self.audio_state.handle.as_ref().map(|a| &a.handle);
+        let handle = self.audio.state.handle.as_ref().map(|a| &a.handle);
         if idx < self.mixer_racks.len() {
             let valid_nodes: std::collections::HashSet<yinhe_types::ChannelId> = mixer
                 .nodes()
@@ -194,14 +194,14 @@ impl App {
     /// 引擎 spawn 完成后：全量同步混音台（参数 + 各 insert 处理器补发 + 乐器安装）。
     pub(crate) fn push_mixer_state_to_engine(&mut self, idx: usize) {
         let Self {
-            audio_state,
+            audio,
             workspace,
             mixer_racks,
             instrument_racks,
             audio_settings,
             ..
         } = self;
-        let Some(audio) = audio_state.handle.as_ref() else {
+        let Some(audio) = audio.state.handle.as_ref() else {
             return;
         };
         // 失效冻结保留在工程里（UI 可显示/重新冻结），但推给引擎的副本剔除，
@@ -235,18 +235,19 @@ impl App {
     /// sent=false 的槽位）。
     pub(crate) fn poll_mixer_plugins(&mut self) {
         let Self {
-            audio_state,
+            audio,
             mixer_racks,
             instrument_racks,
             audio_settings,
             ..
         } = self;
-        let Some(audio) = audio_state.handle.as_ref() else {
+        let active_doc = audio.state.active_doc;
+        let Some(audio) = audio.state.handle.as_ref() else {
             return;
         };
         let returned = audio.handle.drain_insert_returns();
         let instrument_returned = audio.handle.drain_instrument_returns();
-        let Some(idx) = audio_state.active_doc else {
+        let Some(idx) = active_doc else {
             if !returned.is_empty() {
                 tracing::warn!(
                     "引擎退回 {} 个 insert 处理器，但无绑定文档可回收",
