@@ -1050,8 +1050,19 @@ mod tests {
             "切轨后旧轨道数据必须立即被 mask 过滤（而不是逐 key 隐去）: {px1:?}"
         );
 
-        // 推进几帧，让后台重建进入 Uploading 并上传部分 track 1 数据。
-        for _ in 0..4 {
+        // 只在真正进入分帧上传后计帧。紧凑循环可能先于后台线程连跑四次，
+        // 此时旧轨已被遮住，新轨还没有数据，无法检验中途切回。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let waiting_for_build = |rebuild: &Option<CullRebuild>| {
+            if matches!(rebuild, Some(CullRebuild::Building { .. })) {
+                assert!(std::time::Instant::now() < deadline, "切轨后台重建超时");
+                std::thread::yield_now();
+                return true;
+            }
+            false
+        };
+        let mut uploaded_frames = 0;
+        while uploaded_frames < 4 {
             upload(GpuUploadState {
                 pianoroll: &mut renderer,
                 midi: Some(model.as_ref() as &dyn NoteSource),
@@ -1071,6 +1082,10 @@ mod tests {
                 last_hidden_keys: &mut last_hidden_keys,
                 rebuild: &mut rebuild,
             });
+            assert!(rebuild.is_some(), "应在分帧上传中途切回原轨");
+            if !waiting_for_build(&rebuild) {
+                uploaded_frames += 1;
+            }
         }
         let mid = render_pixel_count(
             &mut renderer,
@@ -1167,8 +1182,10 @@ mod tests {
                 last_hidden_keys: &mut last_hidden_keys,
                 rebuild: &mut rebuild,
             });
-            guard += 1;
-            assert!(guard < 100, "后台重建未在 100 帧内完成");
+            if !waiting_for_build(&rebuild) {
+                guard += 1;
+                assert!(guard < 100, "分帧上传未在 100 帧内完成");
+            }
         }
         // 重建完成后：track 0 数据全部上传 → 显示恢复。
         let px2 = render_pixel_count(
