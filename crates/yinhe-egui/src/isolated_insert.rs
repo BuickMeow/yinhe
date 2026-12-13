@@ -254,7 +254,7 @@ pub mod block_ipc {
         rx: mpsc::Receiver<Result<BlockFrame, BlockError>>,
     }
 
-    fn write_frame(
+    pub(crate) fn write_frame(
         w: &mut impl Write,
         seq: u64,
         left: &[f32],
@@ -271,7 +271,7 @@ pub mod block_ipc {
         w.flush()
     }
 
-    fn read_frame(r: &mut impl Read) -> Result<BlockFrame, BlockError> {
+    pub(crate) fn read_frame(r: &mut impl Read) -> Result<BlockFrame, BlockError> {
         let mut head = [0u8; 16];
         r.read_exact(&mut head).map_err(|_| BlockError::Closed)?;
         let seq = u64::from_le_bytes(head[0..8].try_into().unwrap());
@@ -314,6 +314,65 @@ pub mod block_ipc {
                 }
             });
             Ok(Self { child, stdin, rx })
+        }
+
+        /// 启动子进程并等待 stderr 上的就绪标记（握手不再占用音频管道）。
+        ///
+        /// 标记必须在预算内出现；否则 kill + wait 并返回错误。
+        pub fn spawn_with_ready(
+            mut cmd: Command,
+            timeout: Duration,
+            marker: &'static str,
+        ) -> Result<Self, String> {
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("启动隔离宿主失败: {e}"))?;
+            let stdin = child.stdin.take().ok_or("缺少 stdin")?;
+            let mut stdout = child.stdout.take().ok_or("缺少 stdout")?;
+            let stderr = child.stderr.take().ok_or("缺少 stderr")?;
+            let (ready_tx, ready_rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(stderr).lines() {
+                    let Ok(line) = line else { break };
+                    if line.contains(marker) {
+                        let _ = ready_tx.send(true);
+                        return;
+                    }
+                }
+                let _ = ready_tx.send(false);
+            });
+            match ready_rx.recv_timeout(timeout) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let status = child.wait().ok();
+                    return Err(format!("隔离宿主在就绪前退出（{status:?}）"));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("隔离宿主就绪握手超时（>{timeout:?}）"));
+                }
+            }
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                loop {
+                    let frame = read_frame(&mut stdout);
+                    let is_err = frame.is_err();
+                    if tx.send(frame).is_err() || is_err {
+                        return;
+                    }
+                }
+            });
+            Ok(Self { child, stdin, rx })
+        }
+
+        /// 非阻塞取一块：None = 暂时没有结果（渲染线程不得等待）。
+        pub fn try_recv(&self) -> Option<Result<BlockFrame, BlockError>> {
+            self.rx.try_recv().ok()
         }
 
         /// 发送一块（宿主块率调用）。
@@ -375,6 +434,51 @@ pub mod block_ipc {
                 assert_eq!(f.right, right);
             }
             t.shutdown();
+        }
+
+        fn ready_sh(body: &str) -> Command {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(body);
+            c
+        }
+
+        #[test]
+        fn ready_marker_on_stderr_then_echo_blocks() {
+            let mut t = BlockTransport::spawn_with_ready(
+                ready_sh("echo YIN_READY >&2; exec cat"),
+                Duration::from_secs(2),
+                "YIN_READY",
+            )
+            .expect("应就绪");
+            t.send(7, &[0.25, -0.25], &[1.0, 2.0]).expect("send");
+            let f = t.recv(Duration::from_secs(2)).expect("recv");
+            assert_eq!(f.seq, 7);
+            assert_eq!(f.left, vec![0.25, -0.25]);
+            t.shutdown();
+        }
+
+        #[test]
+        fn ready_timeout_kills_child() {
+            let err = BlockTransport::spawn_with_ready(
+                ready_sh("sleep 30"),
+                Duration::from_millis(150),
+                "YIN_READY",
+            )
+            .map(|t| t.shutdown())
+            .expect_err("应超时");
+            assert!(err.contains("超时"), "{err}");
+        }
+
+        #[test]
+        fn exit_before_ready_is_reported() {
+            let err = BlockTransport::spawn_with_ready(
+                ready_sh("exit 4"),
+                Duration::from_secs(2),
+                "YIN_READY",
+            )
+            .map(|t| t.shutdown())
+            .expect_err("应失败");
+            assert!(err.contains("就绪前退出"), "{err}");
         }
 
         #[test]
