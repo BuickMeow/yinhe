@@ -183,3 +183,188 @@ mod tests {
         assert!(err.contains("握手前结束"), "{err}");
     }
 }
+
+/// 块级 IPC 传输：长度前缀帧（seq + 通道数 + 采样数 + 左右声道）。
+///
+/// 最小切片先用子进程 stdin/stdout 管道验证「帧协议 + 顺序 + 超时」，
+/// 后续可替换为共享内存实现，接口不变。每帧：
+/// `seq:u64 | ch:u32(=2) | frames:u32 | left[f32; frames] | right[f32; frames]`
+pub mod block_ipc {
+    use std::io::{Read, Write};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 单帧上限：宿主按此校验，防御坏帧造成巨量分配。
+    pub const MAX_FRAMES: u32 = 65_536;
+
+    #[derive(Debug)]
+    pub enum BlockError {
+        Timeout,
+        Closed,
+        BadFrame(String),
+        Io(String),
+    }
+
+    pub struct BlockFrame {
+        pub seq: u64,
+        pub left: Vec<f32>,
+        pub right: Vec<f32>,
+    }
+
+    pub struct BlockTransport {
+        child: Child,
+        stdin: std::process::ChildStdin,
+        rx: mpsc::Receiver<Result<BlockFrame, BlockError>>,
+    }
+
+    fn write_frame(
+        w: &mut impl Write,
+        seq: u64,
+        left: &[f32],
+        right: &[f32],
+    ) -> std::io::Result<()> {
+        let frames = left.len().min(right.len()) as u32;
+        w.write_all(&seq.to_le_bytes())?;
+        w.write_all(&2u32.to_le_bytes())?;
+        w.write_all(&frames.to_le_bytes())?;
+        for i in 0..frames as usize {
+            w.write_all(&left[i].to_le_bytes())?;
+            w.write_all(&right[i].to_le_bytes())?;
+        }
+        w.flush()
+    }
+
+    fn read_frame(r: &mut impl Read) -> Result<BlockFrame, BlockError> {
+        let mut head = [0u8; 16];
+        r.read_exact(&mut head).map_err(|_| BlockError::Closed)?;
+        let seq = u64::from_le_bytes(head[0..8].try_into().unwrap());
+        let ch = u32::from_le_bytes(head[8..12].try_into().unwrap());
+        let frames = u32::from_le_bytes(head[12..16].try_into().unwrap());
+        if ch != 2 || frames > MAX_FRAMES {
+            return Err(BlockError::BadFrame(format!("ch={ch} frames={frames}")));
+        }
+        let mut left = vec![0f32; frames as usize];
+        let mut right = vec![0f32; frames as usize];
+        let mut buf = [0u8; 4];
+        for i in 0..frames as usize {
+            r.read_exact(&mut buf).map_err(|_| BlockError::Closed)?;
+            left[i] = f32::from_le_bytes(buf);
+            r.read_exact(&mut buf).map_err(|_| BlockError::Closed)?;
+            right[i] = f32::from_le_bytes(buf);
+        }
+        Ok(BlockFrame { seq, left, right })
+    }
+
+    impl BlockTransport {
+        /// 启动子进程（stdin/stdout 管道），后台线程解析返回帧。
+        pub fn spawn(mut cmd: Command) -> Result<Self, String> {
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("启动块 IPC 子进程失败: {e}"))?;
+            let stdin = child.stdin.take().ok_or("缺少 stdin")?;
+            let mut stdout = child.stdout.take().ok_or("缺少 stdout")?;
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                loop {
+                    let frame = read_frame(&mut stdout);
+                    let is_err = frame.is_err();
+                    if tx.send(frame).is_err() || is_err {
+                        return;
+                    }
+                }
+            });
+            Ok(Self { child, stdin, rx })
+        }
+
+        /// 发送一块（宿主块率调用）。
+        pub fn send(&mut self, seq: u64, left: &[f32], right: &[f32]) -> Result<(), BlockError> {
+            write_frame(&mut self.stdin, seq, left, right)
+                .map_err(|e| BlockError::Io(e.to_string()))
+        }
+
+        /// 在预算内取回一块；超时用于判定宿主卡死。
+        pub fn recv(&self, timeout: Duration) -> Result<BlockFrame, BlockError> {
+            match self.rx.recv_timeout(timeout) {
+                Ok(frame) => frame,
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(BlockError::Timeout),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(BlockError::Closed),
+            }
+        }
+
+        /// 子进程是否已退出。
+        pub fn exited(&mut self) -> bool {
+            matches!(self.child.try_wait(), Ok(Some(_)))
+        }
+
+        pub fn shutdown(mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// 判断一次收发是否超过预算（调用方用于标记隔离不可用）。
+    pub fn over_budget(started: Instant, budget: Duration) -> bool {
+        started.elapsed() > budget
+    }
+
+    #[cfg(unix)]
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn cat() -> Command {
+            Command::new("/bin/cat")
+        }
+
+        fn sh(body: &str) -> Command {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(body);
+            c
+        }
+
+        #[test]
+        fn identity_child_echoes_blocks_in_order() {
+            let mut t = BlockTransport::spawn(cat()).expect("spawn cat");
+            for seq in 0..3u64 {
+                let left = vec![seq as f32 + 0.5, 1.0];
+                let right = vec![-1.0, 2.0];
+                t.send(seq, &left, &right).expect("send");
+                let f = t.recv(Duration::from_secs(2)).expect("recv");
+                assert_eq!(f.seq, seq);
+                assert_eq!(f.left, left);
+                assert_eq!(f.right, right);
+            }
+            t.shutdown();
+        }
+
+        #[test]
+        fn silent_child_times_out() {
+            let mut t = BlockTransport::spawn(sh("sleep 30")).expect("spawn sleep");
+            t.send(0, &[0.0; 8], &[0.0; 8]).expect("send");
+            let started = Instant::now();
+            match t.recv(Duration::from_millis(150)) {
+                Err(BlockError::Timeout) => {}
+                _ => panic!("应超时"),
+            }
+            assert!(
+                !over_budget(started, Duration::from_secs(3)),
+                "超时要及时返回"
+            );
+            t.shutdown();
+        }
+
+        #[test]
+        fn crashing_child_reports_closed() {
+            let mut t = BlockTransport::spawn(sh("exit 3")).expect("spawn exit");
+            match t.recv(Duration::from_secs(2)) {
+                Err(BlockError::Closed) => {}
+                _ => panic!("应报告关闭"),
+            }
+            assert!(t.exited());
+        }
+    }
+}
