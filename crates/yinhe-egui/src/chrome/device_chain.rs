@@ -285,6 +285,8 @@ enum DockAction {
     RetryInsert(usize),
     /// 为缺失槽位改选新插件文件（写回 InsertRef）。
     OpenRelocatePicker(usize),
+    /// 按插件 id 在扫描结果里自动找回。
+    AutoRelocateInsert(usize),
 }
 
 /// 语境标签（AP / 音频/每轨 LC / Master）。
@@ -511,6 +513,7 @@ struct DockDraw {
     open_picker: bool,
     retry_insert: Option<usize>,
     relocate_insert: Option<usize>,
+    auto_relocate_insert: Option<usize>,
 }
 
 impl DockDraw {
@@ -547,6 +550,9 @@ impl DockDraw {
         }
         if let Some(slot) = self.relocate_insert {
             actions.push(DockAction::OpenRelocatePicker(slot));
+        }
+        if let Some(slot) = self.auto_relocate_insert {
+            actions.push(DockAction::AutoRelocateInsert(slot));
         }
         actions
     }
@@ -616,6 +622,7 @@ fn draw_effect_chain(
                                 &mut draw.remove_insert,
                                 &mut draw.retry_insert,
                                 &mut draw.relocate_insert,
+                                &mut draw.auto_relocate_insert,
                                 collapsed,
                             ) {
                                 draw.selected = Some(DockDevice::Insert(slot));
@@ -676,6 +683,9 @@ fn apply_dock_actions(
             DockAction::OpenRelocatePicker(slot) => {
                 app.mix_host.ui.relocate_picker_for = Some((state.insert_target, slot));
                 crate::chrome::dialog::raise_viewport(ctx, crate::mix::picker_viewport_id());
+            }
+            DockAction::AutoRelocateInsert(slot) => {
+                crate::mix::apply_auto_relocate_insert(app, idx, state.insert_target, slot);
             }
             DockAction::OpenGui(device) => open_dock_gui(app, ctx, idx, state, device),
         }

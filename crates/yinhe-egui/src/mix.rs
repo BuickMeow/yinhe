@@ -39,7 +39,7 @@ use crate::app::App;
 use crate::widgets::meter::{db_to_gain, gain_to_db};
 
 /// 源通道总数（16 port × 16 通道）。
-pub(crate) use actions::MixAction;
+pub(crate) use actions::{MixAction, apply_auto_relocate_insert};
 pub(crate) use instrument_rack::InstrumentRack;
 pub(crate) use labels::{
     audio_label, channel_id_label, channel_label, channel_title, lc_label, midi_label,

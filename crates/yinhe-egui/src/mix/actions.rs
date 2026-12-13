@@ -177,6 +177,46 @@ pub(crate) fn relocate_insert_ref(
     true
 }
 
+/// 在扫描结果里按插件 id 找回旧插件（路径可能因重装/换目录变化）。
+///
+/// 只接受扫描成功的条目（`error.is_none()`）；同 id 多条时优先同格式。
+pub(crate) fn find_relocation_target<'a>(
+    reference: &yinhe_mixer::InsertRef,
+    scanned: &'a [PluginEntry],
+) -> Option<&'a PluginEntry> {
+    let mut fallback: Option<&PluginEntry> = None;
+    for plugin in scanned {
+        if plugin.error.is_some() || plugin.id != reference.plugin_id {
+            continue;
+        }
+        if plugin.format == reference.format {
+            return Some(plugin);
+        }
+        if fallback.is_none() {
+            fallback = Some(plugin);
+        }
+    }
+    fallback
+}
+
+/// 按 id 自动找回的完整提交：找不到返回 Ok(false)（引用不动），
+/// 找到但加载失败返回 Err（引用不动），成功才写引用。
+pub(crate) fn auto_relocate_with<E>(
+    chain: &mut [yinhe_mixer::InsertRef],
+    slot: usize,
+    scanned: &[PluginEntry],
+    load: impl FnOnce(&PluginEntry) -> Result<(), E>,
+) -> Result<bool, E> {
+    let Some(reference) = chain.get(slot) else {
+        return Ok(false);
+    };
+    let Some(plugin) = find_relocation_target(reference, scanned) else {
+        return Ok(false);
+    };
+    load(plugin)?;
+    Ok(relocate_insert_ref(chain, slot, plugin))
+}
+
 /// 重新定位的提交顺序：先加载，成功才改引用。
 ///
 /// 抽成泛型是为了可测试：测试用闭包模拟加载成功/失败，验证
@@ -237,6 +277,57 @@ pub(crate) fn apply_relocate_insert(
     app.docs.workspace.documents[idx].data.bump_revision();
     app.push_mixer_state_to_engine(idx);
     app.mix_host.ui.relocate_picker_for = None;
+}
+
+/// 按插件 id 自动找回缺失槽位：找不到/加载失败都不改引用。
+pub(crate) fn apply_auto_relocate_insert(
+    app: &mut App,
+    idx: usize,
+    target: InsertTarget,
+    slot: usize,
+) {
+    let scanned = app.mix_host.ui.scanned.clone().unwrap_or_default();
+    let bypassed = insert_refs(app.docs.workspace.documents[idx].mixer_mut(), target)
+        .and_then(|chain| chain.get(slot))
+        .map(|reference| reference.bypassed)
+        .unwrap_or(false);
+    let Some(chain) = insert_refs(app.docs.workspace.documents[idx].mixer_mut(), target) else {
+        return;
+    };
+    let has_rack = idx < app.mix_host.mixer_racks.len();
+    let result = auto_relocate_with(chain, slot, &scanned, |plugin| {
+        if has_rack {
+            app.mix_host.mixer_racks[idx].relocate_slot(
+                target,
+                slot,
+                plugin.format,
+                &plugin.path,
+                &plugin.id,
+                &plugin.name,
+                // 旁通状态沿用工程引用（写入引用时也保留它）。
+                bypassed,
+            )
+        } else {
+            Ok(())
+        }
+    });
+    match result {
+        Ok(true) => {
+            app.docs.workspace.documents[idx].data.bump_revision();
+            app.push_mixer_state_to_engine(idx);
+        }
+        Ok(false) => {
+            if idx < app.mix_host.mixer_racks.len() {
+                app.mix_host.mixer_racks[idx].last_error =
+                    Some("扫描结果中找不到该插件（按 id 匹配）".into());
+            }
+        }
+        Err(e) => {
+            if idx < app.mix_host.mixer_racks.len() {
+                app.mix_host.mixer_racks[idx].last_error = Some(e.0);
+            }
+        }
+    }
 }
 
 /// 解除节点冻结并推引擎。
@@ -353,6 +444,80 @@ mod relocate_tests {
             .expect_err("模拟加载失败");
         assert_eq!(err, "boom");
         assert_eq!(refs, before, "失败时 InsertRef 必须保持原样");
+    }
+
+    fn scanned(id: &str, format: PluginFormat, path: &str, error: Option<&str>) -> PluginEntry {
+        PluginEntry {
+            format,
+            path: PathBuf::from(path),
+            id: id.to_string(),
+            name: format!("scanned-{id}"),
+            vendor: String::new(),
+            is_instrument: false,
+            is_effect: true,
+            error: error.map(str::to_string),
+        }
+    }
+
+    /// 按 id 找回：跳过扫描失败条目；同 id 多条时优先同格式。
+    #[test]
+    fn find_relocation_target_matches_id_and_prefers_same_format() {
+        let reference = original(); // id = old-id, format = Clap
+        let list = vec![
+            scanned(
+                "old-id",
+                PluginFormat::Clap,
+                "/bad.clap",
+                Some("load failed"),
+            ),
+            scanned("old-id", PluginFormat::Vst3, "/new.vst3", None),
+            scanned("old-id", PluginFormat::Clap, "/new.clap", None),
+            scanned("other", PluginFormat::Clap, "/other.clap", None),
+        ];
+        let found = find_relocation_target(&reference, &list).expect("应找回同 id 插件");
+        assert_eq!(found.path, PathBuf::from("/new.clap"), "优先同格式");
+        assert!(found.error.is_none());
+
+        let unrelated = [scanned("other", PluginFormat::Clap, "/other.clap", None)];
+        let none = find_relocation_target(&reference, &unrelated);
+        assert!(none.is_none());
+    }
+
+    /// 自动找回成功 → 引用更新；加载失败/未找回 → 引用一字不改。
+    #[test]
+    fn auto_relocate_updates_only_on_success() {
+        let new = scanned("old-id", PluginFormat::Vst3, "/relocated.vst3", None);
+        let list = vec![new];
+
+        // 成功
+        let mut refs = vec![original()];
+        assert!(
+            auto_relocate_with(&mut refs, 0, &list, |p| {
+                assert_eq!(p.path, PathBuf::from("/relocated.vst3"));
+                Ok::<(), String>(())
+            })
+            .unwrap()
+        );
+        assert_eq!(refs[0].plugin_path, PathBuf::from("/relocated.vst3"));
+        assert_eq!(refs[0].format, PluginFormat::Vst3);
+        assert_eq!(refs[0].state, None, "状态字节清空");
+        assert!(refs[0].bypassed, "旁通保留");
+        assert_eq!(refs[0].uid, 7, "uid 保留");
+
+        // 加载失败
+        let mut refs = vec![original()];
+        let before = refs.clone();
+        assert!(
+            auto_relocate_with(&mut refs, 0, &list, |_| Err::<(), String>("boom".into())).is_err()
+        );
+        assert_eq!(refs, before, "加载失败时引用不变");
+
+        // 未找回
+        let mut refs = vec![original()];
+        let before = refs.clone();
+        let unrelated = vec![scanned("other", PluginFormat::Clap, "/o.clap", None)];
+        assert!(!auto_relocate_with(&mut refs, 0, &unrelated, |_| Ok::<(), String>(())).unwrap());
+        assert_eq!(refs, before, "未找回时引用不变");
     }
 
     /// 槽位越界：不写入任何引用。
