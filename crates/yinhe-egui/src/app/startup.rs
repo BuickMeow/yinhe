@@ -96,7 +96,10 @@ impl App {
         self.poll_pending_doc_activate();
 
         // 插件扫描：首次启动立刻发起；完成判定见 startup_ready。
-        if self.cap(Cap::PluginScan) && self.mix.scanned.is_none() && !self.mix.scan_in_progress {
+        if self.cap(Cap::PluginScan)
+            && self.mix_host.ui.scanned.is_none()
+            && !self.mix_host.ui.scan_in_progress
+        {
             crate::mix::start_plugin_scan(self);
         }
         crate::mix::poll_plugin_scan(self);
@@ -204,7 +207,7 @@ impl App {
         if let Some(text) = active_stage {
             return text;
         }
-        if self.mix.scan_in_progress {
+        if self.mix_host.ui.scan_in_progress {
             return rust_i18n::t!("mix.scanning").to_string();
         }
         rust_i18n::t!("startup.preparing").to_string()
@@ -241,7 +244,10 @@ impl App {
         self.poll_audio_progress();
         self.poll_teardown_returns(ui.ctx());
         self.poll_pending_doc_activate();
-        if self.cap(Cap::PluginScan) && self.mix.scanned.is_none() && !self.mix.scan_in_progress {
+        if self.cap(Cap::PluginScan)
+            && self.mix_host.ui.scanned.is_none()
+            && !self.mix_host.ui.scan_in_progress
+        {
             crate::mix::start_plugin_scan(self);
         }
         crate::mix::poll_plugin_scan(self);

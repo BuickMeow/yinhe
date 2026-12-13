@@ -608,7 +608,7 @@ fn apply_dock_actions(
         match action {
             DockAction::SetSelected(selected) => app.dock_selected = selected,
             DockAction::OpenInsertPicker => {
-                app.mix.picker_for = Some(state.insert_target);
+                app.mix_host.ui.picker_for = Some(state.insert_target);
                 crate::chrome::dialog::raise_viewport(ctx, crate::mix::picker_viewport_id());
             }
             DockAction::Knob(action) => {
@@ -618,11 +618,11 @@ fn apply_dock_actions(
                 open_dock_params(app, ctx, idx, state, device);
             }
             DockAction::OpenInstrumentPicker(ch) => {
-                app.mix.instrument_picker_for = Some(ch);
+                app.mix_host.ui.instrument_picker_for = Some(ch);
                 crate::chrome::dialog::raise_viewport(ctx, crate::mix::picker_viewport_id());
             }
             DockAction::OpenSynthParams(ch) => {
-                app.mix.synth_params_panel =
+                app.mix_host.ui.synth_params_panel =
                     Some(crate::dialogs::instrument_params::InstrumentParamsPanel::new(ch));
                 crate::chrome::dialog::raise_viewport(
                     ctx,
@@ -649,7 +649,7 @@ fn open_dock_params(
 ) {
     match open_param_panel(app, idx, device, state.insert_target, state.midi_channel) {
         Some(panel) => {
-            app.mix.param_panel = Some(panel);
+            app.mix_host.ui.param_panel = Some(panel);
             crate::chrome::dialog::raise_viewport(ctx, crate::mix::param_panel::viewport_id());
         }
         None => {
@@ -657,7 +657,7 @@ fn open_dock_params(
             let msg = t!("dock.plugin_unavailable").to_string();
             match device {
                 DockDevice::Instrument => {
-                    if let Some(rack) = app.instrument_racks.get_mut(idx) {
+                    if let Some(rack) = app.mix_host.instrument_racks.get_mut(idx) {
                         rack.last_error = Some(msg);
                     }
                 }
@@ -690,7 +690,7 @@ fn toggle_dock_bypass(app: &mut App, idx: usize, state: &DockState, slot: usize,
     {
         r.bypassed = bypassed;
     }
-    if let Some(rack) = app.mixer_racks.get_mut(idx) {
+    if let Some(rack) = app.mix_host.mixer_racks.get_mut(idx) {
         rack.set_bypass(state.insert_target, slot, bypassed);
     }
 }
@@ -705,8 +705,8 @@ fn remove_dock_insert(app: &mut App, idx: usize, state: &DockState, slot: usize)
     }
     app.workspace.documents[idx].data.bump_revision();
     let handle = app.audio.state.handle.as_ref().map(|a| &a.handle);
-    if idx < app.mixer_racks.len() {
-        app.mixer_racks[idx].remove_slot(state.insert_target, slot, handle);
+    if idx < app.mix_host.mixer_racks.len() {
+        app.mix_host.mixer_racks[idx].remove_slot(state.insert_target, slot, handle);
     }
     app.dock_selected = None;
 }
@@ -738,17 +738,18 @@ fn open_dock_gui(
             };
             if state.instrument_plugin.is_some() {
                 let result = app
+                    .mix_host
                     .instrument_racks
                     .get_mut(idx)
                     .map(|rack| rack.toggle_gui(ch, 0));
                 if let Some(Err(e)) = result
-                    && let Some(rack) = app.instrument_racks.get_mut(idx)
+                    && let Some(rack) = app.mix_host.instrument_racks.get_mut(idx)
                 {
                     rack.last_error = Some(e.0);
                 }
             } else {
                 // 内置 XSynth 的"界面"就是音色库配置窗口。
-                app.mix.synth_config_for = Some(ch);
+                app.mix_host.ui.synth_config_for = Some(ch);
                 crate::chrome::dialog::raise_viewport(
                     ctx,
                     crate::dialogs::synth_config::viewport_id(ch),
@@ -771,6 +772,7 @@ fn open_param_panel(
         DockDevice::Instrument => {
             let ch = midi_channel?;
             let instance = app
+                .mix_host
                 .instrument_racks
                 .get_mut(idx)
                 .and_then(|rack| rack.instance_mut(ch, 0))?;
@@ -794,6 +796,7 @@ fn open_param_panel(
         }
         DockDevice::Insert(slot) => {
             let instance = app
+                .mix_host
                 .mixer_racks
                 .get_mut(idx)
                 .and_then(|rack| rack.instance_mut(insert_target, slot))?;

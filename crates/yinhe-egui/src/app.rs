@@ -24,6 +24,7 @@ pub(crate) mod main_loop;
 pub(crate) mod midi7z;
 pub(crate) mod midi_import;
 pub(crate) mod midi_input;
+pub(crate) mod mix_host;
 pub(crate) mod platform_state;
 pub(crate) mod plugin_automation;
 pub(crate) mod poll;
@@ -77,12 +78,8 @@ pub struct App {
     pub(crate) workspace: yinhe_editor_core::workspace::Workspace,
 
     // ── MIX 混音台 ──
-    /// MIX 界面 UI 状态（扫描结果/选择器/电平衰减，全局一份）。
-    pub(crate) mix: crate::mix::MixUiState,
-    /// 每文档的 CLAP insert 插件机架，与 `documents` 平行（同索引同生命周期）。
-    pub(crate) mixer_racks: Vec<crate::mix::MixerRack>,
-    /// 每文档的 CLAP 乐器机架（乐器通道 → 实例），与 `documents` 平行。
-    pub(crate) instrument_racks: Vec<crate::mix::InstrumentRack>,
+    /// MIX 界面 UI + 每文档机架（与 workspace.documents 平行）。
+    pub(crate) mix_host: mix_host::MixHost,
 
     // ── Shared state ──
     pub(crate) transport_panel_width: f32,
@@ -319,10 +316,7 @@ impl App {
 
             // 启动不预置空白工程：无文档状态由欢迎页承接（用户显式新建才创建）。
             workspace: yinhe_editor_core::workspace::Workspace::empty(),
-            mix: crate::mix::MixUiState::default(),
-            // 与 workspace.documents 平行，初始同样为空（新建/打开时同步 push）。
-            mixer_racks: Vec::new(),
-            instrument_racks: Vec::new(),
+            mix_host: mix_host::MixHost::default(),
 
             transport_panel_width: audio_settings.layout.transport_panel_width,
             work_time_accum: 0.0,
@@ -464,8 +458,11 @@ impl App {
             self.audio_settings.allow_overlapping_notes;
         self.workspace.documents[idx].edit.overlap_blocked_behavior =
             self.audio_settings.overlap_blocked_behavior;
-        self.mixer_racks.push(crate::mix::MixerRack::default());
-        self.instrument_racks
+        self.mix_host
+            .mixer_racks
+            .push(crate::mix::MixerRack::default());
+        self.mix_host
+            .instrument_racks
             .push(crate::mix::InstrumentRack::default());
         self.workspace.active_doc = Some(idx);
         self.teardown_audio();
@@ -483,13 +480,13 @@ impl App {
             self.teardown_audio();
         }
         let doc = self.workspace.documents.remove(index);
-        let mixer_rack = if index < self.mixer_racks.len() {
-            self.mixer_racks.remove(index)
+        let mixer_rack = if index < self.mix_host.mixer_racks.len() {
+            self.mix_host.mixer_racks.remove(index)
         } else {
             crate::mix::MixerRack::default()
         };
-        let instrument_rack = if index < self.instrument_racks.len() {
-            self.instrument_racks.remove(index)
+        let instrument_rack = if index < self.mix_host.instrument_racks.len() {
+            self.mix_host.instrument_racks.remove(index)
         } else {
             crate::mix::InstrumentRack::default()
         };
@@ -539,10 +536,12 @@ impl App {
             () => {{
                 let at = idx.min(self.workspace.documents.len());
                 self.workspace.documents.insert(at, doc);
-                self.mixer_racks
-                    .insert(at.min(self.mixer_racks.len()), mixer_rack);
-                self.instrument_racks
-                    .insert(at.min(self.instrument_racks.len()), instr_rack);
+                self.mix_host
+                    .mixer_racks
+                    .insert(at.min(self.mix_host.mixer_racks.len()), mixer_rack);
+                self.mix_host
+                    .instrument_racks
+                    .insert(at.min(self.mix_host.instrument_racks.len()), instr_rack);
                 self.workspace.active_doc = orig_active;
                 self.audio.state.active_doc = orig_audio;
             }};

@@ -27,10 +27,10 @@ pub(crate) fn update_master_meter(app: &mut App, dt: f32) -> ((f32, f32), (f32, 
         .as_ref()
         .map(|a| a.handle.master_meter_read())
         .unwrap_or((0.0, 0.0));
-    let s = &mut app.mix.smoothed_master;
+    let s = &mut app.mix_host.ui.smoothed_master;
     s.update(raw, dt);
-    app.mix.master_display = (s.level(), s.hold());
-    app.mix.master_display
+    app.mix_host.ui.master_display = (s.level(), s.hold());
+    app.mix_host.ui.master_display
 }
 
 /// 更新每轨电平表弹道（每帧一次，main_loop 在走带栏/编排视图之前调用）。
@@ -41,10 +41,10 @@ pub(crate) fn update_track_meters(app: &mut App, dt: f32) {
         .active_doc
         .map(|idx| app.workspace.documents[idx].data.model.tracks.len())
         .unwrap_or(0);
-    if app.mix.smoothed_tracks.len() != n {
-        app.mix.smoothed_tracks = vec![MeterState::default(); n];
+    if app.mix_host.ui.smoothed_tracks.len() != n {
+        app.mix_host.ui.smoothed_tracks = vec![MeterState::default(); n];
     }
-    app.mix.track_display.clear();
+    app.mix_host.ui.track_display.clear();
     for i in 0..n {
         let raw = app
             .audio
@@ -53,9 +53,9 @@ pub(crate) fn update_track_meters(app: &mut App, dt: f32) {
             .as_ref()
             .map(|a| a.handle.track_meter_read(i))
             .unwrap_or((0.0, 0.0));
-        let s = &mut app.mix.smoothed_tracks[i];
+        let s = &mut app.mix_host.ui.smoothed_tracks[i];
         s.update(raw, dt);
-        app.mix.track_display.push((s.level(), s.hold()));
+        app.mix_host.ui.track_display.push((s.level(), s.hold()));
     }
 }
 

@@ -22,7 +22,7 @@ pub(crate) fn viewport_id(channel: u8) -> egui::ViewportId {
 
 /// 显示 Yinhe 配置窗口；返回 true = 配置有变更（调用方需重载音频）。
 pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
-    let Some(channel) = app.mix.synth_config_for else {
+    let Some(channel) = app.mix_host.ui.synth_config_for else {
         return false;
     };
     let Some(idx) = app.workspace.active_doc else {
@@ -229,7 +229,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
         app.workspace.documents[idx].edit.project_sf.overrides = overrides.clone();
     }
     if !*open_rc.borrow() {
-        app.mix.synth_config_for = None;
+        app.mix_host.ui.synth_config_for = None;
     }
     changed
 }

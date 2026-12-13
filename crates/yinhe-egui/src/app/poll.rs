@@ -505,11 +505,11 @@ impl App {
         if pending.replace_untitled && pending.idx > 0 {
             // 替换初始 Untitled：删除 index 0，新文档前移一位。
             self.workspace.documents.remove(0);
-            if !self.mixer_racks.is_empty() {
-                self.mixer_racks.remove(0);
+            if !self.mix_host.mixer_racks.is_empty() {
+                self.mix_host.mixer_racks.remove(0);
             }
-            if !self.instrument_racks.is_empty() {
-                self.instrument_racks.remove(0);
+            if !self.mix_host.instrument_racks.is_empty() {
+                self.mix_host.instrument_racks.remove(0);
             }
             let new_idx = pending.idx - 1;
             self.workspace.active_doc = Some(new_idx);

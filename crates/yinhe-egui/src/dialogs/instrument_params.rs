@@ -47,7 +47,7 @@ fn value_text(info: &yinhe_types::SynthParamInfo, value: f32) -> String {
 
 /// 每帧渲染窗口（未打开时无操作）。
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
-    let Some(mut panel) = app.mix.synth_params_panel.take() else {
+    let Some(mut panel) = app.mix_host.ui.synth_params_panel.take() else {
         return;
     };
     let Some(idx) = app.workspace.active_doc else {
@@ -113,7 +113,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         },
     );
     if !close {
-        app.mix.synth_params_panel = Some(panel);
+        app.mix_host.ui.synth_params_panel = Some(panel);
     }
 }
 

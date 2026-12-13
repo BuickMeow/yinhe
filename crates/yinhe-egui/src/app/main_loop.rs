@@ -805,7 +805,10 @@ impl eframe::App for App {
         }
 
         // ── 插件扫描（后台线程；首次启动、每帧轮询结果）──
-        if self.cap(Cap::PluginScan) && self.mix.scanned.is_none() && !self.mix.scan_in_progress {
+        if self.cap(Cap::PluginScan)
+            && self.mix_host.ui.scanned.is_none()
+            && !self.mix_host.ui.scan_in_progress
+        {
             crate::mix::start_plugin_scan(self);
         }
         if self.cap(Cap::PluginScan) {

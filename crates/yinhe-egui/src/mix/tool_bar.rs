@@ -33,16 +33,16 @@ pub(crate) fn show(app: &App, ui: &mut egui::Ui, rect: egui::Rect, actions: &mut
                 "scan_plugins",
                 ICON_TRAVEL_EXPLORE,
                 btn_size,
-                app.mix.scan_in_progress,
+                app.mix_host.ui.scan_in_progress,
             );
             if resp.clicked() {
                 actions.push(MixAction::RescanPlugins);
             }
             if resp.hovered() {
                 hovered_hint = Some(scan_hint(
-                    app.mix.scan_in_progress,
-                    app.mix.scanned.as_deref(),
-                    app.mix.scan_errors,
+                    app.mix_host.ui.scan_in_progress,
+                    app.mix_host.ui.scanned.as_deref(),
+                    app.mix_host.ui.scan_errors,
                 ));
             }
         });
@@ -60,7 +60,7 @@ pub(crate) fn show(app: &App, ui: &mut egui::Ui, rect: egui::Rect, actions: &mut
         if let Some(err) = app
             .workspace
             .active_doc
-            .and_then(|idx| app.mixer_racks.get(idx))
+            .and_then(|idx| app.mix_host.mixer_racks.get(idx))
             .and_then(|r| r.last_error.as_ref())
         {
             crate::widgets::hint::set(ctx, t!("hint.mix.rack_error", error = err.clone()));

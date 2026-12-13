@@ -36,11 +36,11 @@ impl App {
         // 手工保存仍然同步，保证插件状态落盘。
         if sync_plugin_state {
             // 混音台插件：保存前把实例的 CLAP state 写回 InsertRef（旁通标志同步）。
-            if let Some(rack) = self.mixer_racks.get_mut(idx) {
+            if let Some(rack) = self.mix_host.mixer_racks.get_mut(idx) {
                 rack.sync_states_to(&mut self.workspace.documents[idx].mixer);
             }
             // 乐器插件：同样把实例 state 写回 mixer.racks[channel].instruments。
-            if let Some(irack) = self.instrument_racks.get_mut(idx) {
+            if let Some(irack) = self.mix_host.instrument_racks.get_mut(idx) {
                 irack.sync_states_to(&mut self.workspace.documents[idx].mixer);
             }
         }

@@ -112,11 +112,11 @@ impl ParamPanel {
 
 /// 每帧渲染参数面板（MIX 模式；面板未打开时无操作）。
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
-    let Some(mut panel) = app.mix.param_panel.take() else {
+    let Some(mut panel) = app.mix_host.ui.param_panel.take() else {
         return;
     };
     let Some(idx) = app.workspace.active_doc else {
-        app.mix.param_panel = None;
+        app.mix_host.ui.param_panel = None;
         return;
     };
 
@@ -204,10 +204,12 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                         .show(ui, |ui| {
                             let instance: Option<&mut PluginInstance> = match panel.target {
                                 ParamTarget::Insert { target, slot } => app
+                                    .mix_host
                                     .mixer_racks
                                     .get_mut(idx)
                                     .and_then(|rack| rack.instance_mut(target, slot)),
                                 ParamTarget::Instrument { channel, index, .. } => app
+                                    .mix_host
                                     .instrument_racks
                                     .get_mut(idx)
                                     .and_then(|rack| rack.instance_mut(channel, index)),
@@ -326,7 +328,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         crate::chrome::dialog::mark_viewport_closed(ctx, id);
         // 不放回 panel：窗口关闭。
     } else {
-        app.mix.param_panel = Some(panel);
+        app.mix_host.ui.param_panel = Some(panel);
     }
 }
 

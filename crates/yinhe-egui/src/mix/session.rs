@@ -4,10 +4,12 @@ use yinhe_editor_core::profile::Cap;
 impl App {
     /// 活跃文档的机架（不存在则补默认——机架与 documents 平行，正常路径必然同长）。
     pub(crate) fn mixer_rack_mut(&mut self, idx: usize) -> &mut MixerRack {
-        if idx >= self.mixer_racks.len() {
-            self.mixer_racks.resize_with(idx + 1, MixerRack::default);
+        if idx >= self.mix_host.mixer_racks.len() {
+            self.mix_host
+                .mixer_racks
+                .resize_with(idx + 1, MixerRack::default);
         }
-        &mut self.mixer_racks[idx]
+        &mut self.mix_host.mixer_racks[idx]
     }
 
     /// 记录混音台编辑的 undo 起点（若尚无暂存）。
@@ -126,10 +128,12 @@ impl App {
                 r.bypassed,
             );
         }
-        if idx >= self.mixer_racks.len() {
-            self.mixer_racks.resize_with(idx + 1, MixerRack::default);
+        if idx >= self.mix_host.mixer_racks.len() {
+            self.mix_host
+                .mixer_racks
+                .resize_with(idx + 1, MixerRack::default);
         }
-        self.mixer_racks[idx] = rack;
+        self.mix_host.mixer_racks[idx] = rack;
     }
 
     /// 迁移：移除旧工程残留的内置效果器（ChannelGain/Pan/Filter）insert。
@@ -166,11 +170,12 @@ impl App {
                 }
             }
         }
-        if idx >= self.instrument_racks.len() {
-            self.instrument_racks
+        if idx >= self.mix_host.instrument_racks.len() {
+            self.mix_host
+                .instrument_racks
                 .resize_with(idx + 1, InstrumentRack::default);
         }
-        self.instrument_racks[idx] = rack;
+        self.mix_host.instrument_racks[idx] = rack;
     }
 
     /// 同步每轨 LC 的机架链：删除已失效的，补齐新增的。
@@ -180,14 +185,14 @@ impl App {
         };
         let mixer = doc.mixer.clone();
         let handle = self.audio.state.handle.as_ref().map(|a| &a.handle);
-        if idx < self.mixer_racks.len() {
+        if idx < self.mix_host.mixer_racks.len() {
             let valid_nodes: std::collections::HashSet<yinhe_types::ChannelId> = mixer
                 .nodes()
                 .map(|node| node.id)
                 .chain(std::iter::once(yinhe_types::ChannelId::Master))
                 .collect();
-            self.mixer_racks[idx].retain_channels(&valid_nodes, handle);
-            self.mixer_racks[idx].ensure_track_lc_chains(&mixer);
+            self.mix_host.mixer_racks[idx].retain_channels(&valid_nodes, handle);
+            self.mix_host.mixer_racks[idx].ensure_track_lc_chains(&mixer);
         }
     }
 
@@ -196,11 +201,12 @@ impl App {
         let Self {
             audio,
             workspace,
-            mixer_racks,
-            instrument_racks,
+            mix_host,
             audio_settings,
             ..
         } = self;
+        let mixer_racks = &mut mix_host.mixer_racks;
+        let instrument_racks = &mut mix_host.instrument_racks;
         let Some(audio) = audio.state.handle.as_ref() else {
             return;
         };
@@ -236,11 +242,12 @@ impl App {
     pub(crate) fn poll_mixer_plugins(&mut self) {
         let Self {
             audio,
-            mixer_racks,
-            instrument_racks,
+            mix_host,
             audio_settings,
             ..
         } = self;
+        let mixer_racks = &mut mix_host.mixer_racks;
+        let instrument_racks = &mut mix_host.instrument_racks;
         let active_doc = audio.state.active_doc;
         let Some(audio) = audio.state.handle.as_ref() else {
             return;

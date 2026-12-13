@@ -12,17 +12,17 @@ pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
     if !app.cap(yinhe_editor_core::profile::Cap::PluginInstrument)
         && !app.cap(yinhe_editor_core::profile::Cap::PluginEffect)
     {
-        app.mix.picker_for = None;
-        app.mix.instrument_picker_for = None;
-        app.mix.param_panel = None;
+        app.mix_host.ui.picker_for = None;
+        app.mix_host.ui.instrument_picker_for = None;
+        app.mix_host.ui.param_panel = None;
         crate::dialogs::instrument_params::show(app, ctx);
         return;
     }
     let mut actions: Vec<MixAction> = Vec::new();
-    if let Some(target) = app.mix.picker_for {
+    if let Some(target) = app.mix_host.ui.picker_for {
         strip::plugin_picker(app, ctx, target, &mut actions);
     }
-    if let Some(ch) = app.mix.instrument_picker_for {
+    if let Some(ch) = app.mix_host.ui.instrument_picker_for {
         strip::instrument_picker(app, ctx, ch, &mut actions);
     }
     for action in actions {
@@ -84,9 +84,9 @@ pub(crate) fn assign_instrument_plugin(
                 state: None,
             });
     }
-    if idx < app.instrument_racks.len() {
+    if idx < app.mix_host.instrument_racks.len() {
         let hosts = app.workspace.documents[idx].instrument_hosts(channel);
-        let rack = &mut app.instrument_racks[idx];
+        let rack = &mut app.mix_host.instrument_racks[idx];
         for lc in &hosts {
             if let Err(e) = rack.add(
                 channel,
@@ -108,47 +108,47 @@ pub(crate) fn assign_instrument_plugin(
 
 /// 启动插件扫描子进程（不阻塞 UI）；已有扫描进行中则忽略。
 pub(crate) fn start_plugin_scan(app: &mut App) {
-    if app.mix.scan_in_progress {
+    if app.mix_host.ui.scan_in_progress {
         return;
     }
     match crate::plugin_scan::spawn_scan_worker() {
         Some(rx) => {
-            app.mix.scan_rx = Some(rx);
-            app.mix.scan_in_progress = true;
-            app.mix.scanned = None;
-            app.mix.scan_errors = 0;
+            app.mix_host.ui.scan_rx = Some(rx);
+            app.mix_host.ui.scan_in_progress = true;
+            app.mix_host.ui.scanned = None;
+            app.mix_host.ui.scan_errors = 0;
         }
         None => {
             // worker 起不来也标记"扫描完成（空结果）"，否则每帧重试。
             tracing::warn!("启动插件扫描子进程失败");
-            app.mix.scanned = Some(Vec::new());
+            app.mix_host.ui.scanned = Some(Vec::new());
         }
     }
 }
 
 /// 每帧轮询扫描子进程结果。
 pub(crate) fn poll_plugin_scan(app: &mut App) {
-    let Some(rx) = &app.mix.scan_rx else {
+    let Some(rx) = &app.mix_host.ui.scan_rx else {
         return;
     };
     match rx.try_recv() {
         Ok(ScanProgress::Batch(entries)) => {
-            let scanned = app.mix.scanned.get_or_insert_with(Vec::new);
+            let scanned = app.mix_host.ui.scanned.get_or_insert_with(Vec::new);
             scanned.extend(entries);
             scanned.sort_by(|a, b| a.name.cmp(&b.name));
         }
         Ok(ScanProgress::Finished { errors }) => {
-            app.mix.scan_errors = errors;
-            app.mix.scan_rx = None;
-            app.mix.scan_in_progress = false;
+            app.mix_host.ui.scan_errors = errors;
+            app.mix_host.ui.scan_rx = None;
+            app.mix_host.ui.scan_in_progress = false;
             // 零结果（无插件目录/全部未产出条目）也要落 Some，
             // 否则"scanned.is_none() 才扫描"的条件会每帧重扫。
-            app.mix.scanned.get_or_insert_with(Vec::new);
+            app.mix_host.ui.scanned.get_or_insert_with(Vec::new);
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            app.mix.scan_rx = None;
-            app.mix.scan_in_progress = false;
+            app.mix_host.ui.scan_rx = None;
+            app.mix_host.ui.scan_in_progress = false;
         }
     }
 }

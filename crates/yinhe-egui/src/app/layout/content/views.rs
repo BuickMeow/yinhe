@@ -96,7 +96,7 @@ impl App {
                 &mut needs_audio_notify,
                 sel_hint.as_ref(),
                 &mut automation_picker_req,
-                &self.mix.track_display,
+                &self.mix_host.ui.track_display,
                 &mut dock_req,
                 &mut menu_actions,
             );

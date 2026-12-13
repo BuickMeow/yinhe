@@ -35,7 +35,7 @@ impl App {
             return;
         };
         let (changes, editing) = {
-            let Some(rack) = self.instrument_racks.get_mut(idx) else {
+            let Some(rack) = self.mix_host.instrument_racks.get_mut(idx) else {
                 return;
             };
             (

@@ -9,7 +9,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
 
     // 本帧的只读数据快照（Arc 克隆便宜；layout 与引擎同源，dense 映射一致）。
     let model = app.workspace.documents[idx].data.model.clone();
-    app.mix.channel_display = app.workspace.documents[idx].mixer.channel_display_map();
+    app.mix_host.ui.channel_display = app.workspace.documents[idx].mixer.channel_display_map();
     let layout = ChannelLayout::from_model(&model);
     let active: Vec<u8> = (0..SOURCE_CHANNELS)
         .filter(|&c| layout.is_ap_active(c))
@@ -35,11 +35,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
             .map(|node| node.id),
     );
     if !app
-        .mix
+        .mix_host
+        .ui
         .send_source
         .is_some_and(|source| source == ChannelId::Master || available.contains(&source))
     {
-        app.mix.send_source = available.first().copied();
+        app.mix_host.ui.send_source = available.first().copied();
     }
     let colors = channel_strip_colors(app, idx, &model, &active);
 
@@ -52,8 +53,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         .as_ref()
         .map(|a| a.handle.mixer_channel_count())
         .unwrap_or(0);
-    if app.mix.smoothed.len() != channel_count {
-        app.mix.smoothed = vec![MeterState::default(); channel_count];
+    if app.mix_host.ui.smoothed.len() != channel_count {
+        app.mix_host.ui.smoothed = vec![MeterState::default(); channel_count];
     }
 
     let mut actions: Vec<MixAction> = Vec::new();
@@ -175,7 +176,7 @@ pub(crate) fn draw_channel_strips(
                     let (level, hold) = if dense != u32::MAX {
                         smoothed_peak(
                             app.audio.state.handle.as_ref(),
-                            &mut app.mix.smoothed,
+                            &mut app.mix_host.ui.smoothed,
                             dense as usize,
                             dt,
                         )
@@ -225,7 +226,7 @@ fn draw_audio_strips(
         let (level, hold) = if dense != u32::MAX {
             smoothed_peak(
                 app.audio.state.handle.as_ref(),
-                &mut app.mix.smoothed,
+                &mut app.mix_host.ui.smoothed,
                 dense as usize,
                 dt,
             )
@@ -239,7 +240,13 @@ fn draw_audio_strips(
         else {
             continue;
         };
-        let display = app.mix.channel_display.get(&node).copied().unwrap_or(0);
+        let display = app
+            .mix_host
+            .ui
+            .channel_display
+            .get(&node)
+            .copied()
+            .unwrap_or(0);
         strip::audio_strip(app, ui, idx, node, display, level, hold, strip_h, actions);
     }
 }
@@ -264,7 +271,7 @@ fn draw_track_lc_strips(
         let (level, hold) = if dense != u32::MAX {
             smoothed_peak(
                 app.audio.state.handle.as_ref(),
-                &mut app.mix.smoothed,
+                &mut app.mix_host.ui.smoothed,
                 dense as usize,
                 dt,
             )
@@ -292,7 +299,7 @@ pub(crate) fn draw_master_strip(
     idx: usize,
     actions: &mut Vec<MixAction>,
 ) {
-    let (master_level, master_hold) = app.mix.master_display;
+    let (master_level, master_hold) = app.mix_host.ui.master_display;
     let rect = ui.max_rect();
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     strip::master_strip(
@@ -308,11 +315,11 @@ pub(crate) fn draw_master_strip(
 
 /// 电平表动画：播放中或衰减未归零时保持约 30fps 重绘。
 pub(crate) fn request_meter_repaint(app: &App, ui: &egui::Ui) {
-    let any_level = app.mix.smoothed.iter().any(|s| {
+    let any_level = app.mix_host.ui.smoothed.iter().any(|s| {
         let (l, r) = s.level();
         l > 0.001 || r > 0.001
     }) || {
-        let (l, r) = app.mix.smoothed_master.level();
+        let (l, r) = app.mix_host.ui.smoothed_master.level();
         l > 0.001 || r > 0.001
     };
     let playing = app

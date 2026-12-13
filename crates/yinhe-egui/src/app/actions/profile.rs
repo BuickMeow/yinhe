@@ -44,11 +44,10 @@ impl App {
         self.sync_all_plugin_states();
         {
             let Self {
-                audio,
-                mixer_racks,
-                instrument_racks,
-                ..
+                audio, mix_host, ..
             } = self;
+            let (mixer_racks, instrument_racks) =
+                (&mut mix_host.mixer_racks, &mut mix_host.instrument_racks);
             if let Some(audio) = audio.state.handle.as_ref() {
                 audio.handle.send(yinhe_audio::AudioCommand::Stop);
                 // 收回处理器但保留实例：不拆引擎，音色库/采样/管线不重载。
@@ -140,6 +139,7 @@ impl App {
         }
         if self.cap(Cap::PluginEffect)
             && self
+                .mix_host
                 .mixer_racks
                 .get(idx)
                 .is_none_or(|rack| rack.is_plugin_free())
@@ -148,6 +148,7 @@ impl App {
         }
         if self.cap(Cap::PluginInstrument)
             && self
+                .mix_host
                 .instrument_racks
                 .get(idx)
                 .is_none_or(|rack| rack.is_plugin_free())
@@ -160,16 +161,15 @@ impl App {
     pub(crate) fn sync_all_plugin_states(&mut self) {
         let Self {
             workspace,
-            mixer_racks,
-            instrument_racks,
+            mix_host,
             ..
         } = self;
         for idx in 0..workspace.documents.len() {
             let mixer = &mut workspace.documents[idx].mixer;
-            if let Some(rack) = mixer_racks.get_mut(idx) {
+            if let Some(rack) = mix_host.mixer_racks.get_mut(idx) {
                 rack.sync_states_to(mixer);
             }
-            if let Some(rack) = instrument_racks.get_mut(idx) {
+            if let Some(rack) = mix_host.instrument_racks.get_mut(idx) {
                 rack.sync_states_to(mixer);
             }
         }
@@ -177,10 +177,10 @@ impl App {
 
     /// 关闭所有插件原生窗口。
     pub(crate) fn close_all_plugin_gui(&mut self) {
-        for rack in &mut self.mixer_racks {
+        for rack in &mut self.mix_host.mixer_racks {
             rack.close_all_gui();
         }
-        for rack in &mut self.instrument_racks {
+        for rack in &mut self.mix_host.instrument_racks {
             rack.close_all_gui();
         }
     }
@@ -218,14 +218,14 @@ impl App {
             }
         }
         if !self.cap(Cap::PluginInstrument) {
-            self.mix.instrument_picker_for = None;
+            self.mix_host.ui.instrument_picker_for = None;
         }
         if !self.cap(Cap::PluginEffect) {
-            self.mix.picker_for = None;
-            self.mix.param_panel = None;
+            self.mix_host.ui.picker_for = None;
+            self.mix_host.ui.param_panel = None;
         }
         if !self.cap(Cap::MixerSend) {
-            self.mix.send_source = None;
+            self.mix_host.ui.send_source = None;
         }
         // 黑乐谱：PR 自动化面板不能停留在 DAW 专属 target 上。
         if !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument) {

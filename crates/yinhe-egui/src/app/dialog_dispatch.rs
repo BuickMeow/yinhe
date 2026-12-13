@@ -524,7 +524,7 @@ impl App {
             return;
         };
 
-        let plugins = self.mix.scanned.clone().unwrap_or_default();
+        let plugins = self.mix_host.ui.scanned.clone().unwrap_or_default();
         let plugins_enabled = self.cap(Cap::PluginInstrument);
         let mut created = false;
         let mut created_specs: Vec<yinhe_editor_core::NewTrackSpec> = Vec::new();
@@ -657,6 +657,7 @@ impl App {
                 let mut entries: Vec<AutomationEntry> = Vec::new();
                 for (uid, name) in &instruments {
                     let params = self
+                        .mix_host
                         .instrument_racks
                         .get_mut(idx)
                         .and_then(|rack| rack.instance_mut_by_uid(*uid))

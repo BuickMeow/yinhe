@@ -496,10 +496,12 @@ impl App {
 
     /// 文档 idx 的两个机架是否都没有插件实例（引擎侧无本机架插件残留）。
     fn racks_plugin_free(&self, idx: usize) -> bool {
-        self.mixer_racks
+        self.mix_host
+            .mixer_racks
             .get(idx)
             .is_none_or(|r| r.is_engine_clean())
             && self
+                .mix_host
                 .instrument_racks
                 .get(idx)
                 .is_none_or(|r| r.is_engine_clean())
@@ -1048,7 +1050,7 @@ impl App {
         // 该 MIDI 通道挂载了可用插件实例 → 插件预览（音色与播放一致）；
         // 否则 XSynth 预览。
         let mut plugin_notes: Vec<(u8, Vec<yinhe_audio::InstrumentPreviewNote>)> = Vec::new();
-        let rack = self.instrument_racks.get(idx);
+        let rack = self.mix_host.instrument_racks.get(idx);
         let mut stop = false;
         for req in reqs {
             match req {
@@ -1147,6 +1149,7 @@ impl App {
         }
         let ch = track.global_channel();
         if self
+            .mix_host
             .instrument_racks
             .get(idx)
             .is_some_and(|r| r.has_instance(ch))
@@ -1247,11 +1250,11 @@ impl App {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => (Vec::new(), Vec::new()),
         };
         self.audio.state.pending_teardown_returns = None;
-        if !inserts.is_empty() && idx < self.mixer_racks.len() {
-            self.mixer_racks[idx].on_returns(inserts);
+        if !inserts.is_empty() && idx < self.mix_host.mixer_racks.len() {
+            self.mix_host.mixer_racks[idx].on_returns(inserts);
         }
-        if !instruments.is_empty() && idx < self.instrument_racks.len() {
-            self.instrument_racks[idx].on_returns(instruments);
+        if !instruments.is_empty() && idx < self.mix_host.instrument_racks.len() {
+            self.mix_host.instrument_racks[idx].on_returns(instruments);
         }
     }
 }

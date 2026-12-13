@@ -65,7 +65,7 @@ pub(crate) fn focus_send_info(
 ) -> controls::FocusSend {
     focus_send_for(
         &app.workspace.documents[idx].mixer,
-        app.mix.send_source,
+        app.mix_host.ui.send_source,
         target_channel,
     )
 }
@@ -360,7 +360,7 @@ pub(crate) fn select_channel_tracks(app: &mut App, idx: usize, ch: ChannelId) {
 pub(crate) fn select_channel(app: &mut App, idx: usize, ch: ChannelId) {
     select_channel_tracks(app, idx, ch);
     focus_channel_info(app, ch);
-    app.mix.send_source = Some(ch);
+    app.mix_host.ui.send_source = Some(ch);
 }
 
 /// 色带双击：打开底部设备链（dock）并选中该通道（通道条 / 音频条共用）。

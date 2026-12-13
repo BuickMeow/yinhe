@@ -102,7 +102,7 @@ pub(crate) fn apply_action(app: &mut App, _ctx: &egui::Context, idx: usize, acti
         }
         MixAction::AssignInstrument { channel, plugin } => {
             assign_instrument_plugin(app, idx, channel, &plugin);
-            app.mix.instrument_picker_for = None;
+            app.mix_host.ui.instrument_picker_for = None;
         }
         MixAction::ClearInstruments { channel } => apply_clear_instruments(app, idx, channel),
         MixAction::RescanPlugins => start_plugin_scan(app),
@@ -143,7 +143,7 @@ pub(crate) fn apply_add_insert(
         rack.last_error = Some(e.0);
     }
     app.push_mixer_state_to_engine(idx);
-    app.mix.picker_for = None;
+    app.mix_host.ui.picker_for = None;
 }
 
 /// 解除节点冻结并推引擎。
@@ -191,9 +191,9 @@ pub(crate) fn apply_clear_instruments(app: &mut App, idx: usize, channel: u8) {
         .instruments
         .clear();
     app.workspace.documents[idx].data.bump_revision();
-    if idx < app.instrument_racks.len() {
+    if idx < app.mix_host.instrument_racks.len() {
         let handle = app.audio.state.handle.as_ref().map(|a| &a.handle);
-        let rack = &mut app.instrument_racks[idx];
+        let rack = &mut app.mix_host.instrument_racks[idx];
         while rack.slot_count(channel) > 0 {
             rack.remove(channel, 0, handle);
         }

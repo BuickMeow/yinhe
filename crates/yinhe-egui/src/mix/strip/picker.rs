@@ -128,14 +128,14 @@ impl PickerKind {
 
     /// 窗口关闭后清理打开标记（两个入口共用同一窗口）。
     fn clear_open(self, app: &mut App) {
-        app.mix.picker_for = None;
-        app.mix.instrument_picker_for = None;
+        app.mix_host.ui.picker_for = None;
+        app.mix_host.ui.instrument_picker_for = None;
     }
 }
 
 /// 加载当前选中项（双击 / 「好」共用）：插件按语境分派，XSynth 清空乐器链。
 fn pick_selected(app: &App, kind: PickerKind, actions: &mut Vec<MixAction>) {
-    let Some(sel) = app.mix.picker_selected.clone() else {
+    let Some(sel) = app.mix_host.ui.picker_selected.clone() else {
         return;
     };
     if sel == XS_SELECTED_ID {
@@ -143,7 +143,8 @@ fn pick_selected(app: &App, kind: PickerKind, actions: &mut Vec<MixAction>) {
         return;
     }
     if let Some(p) = app
-        .mix
+        .mix_host
+        .ui
         .scanned
         .as_ref()
         .and_then(|list| list.iter().find(|p| p.id == sel))
@@ -168,7 +169,7 @@ fn picker_tab_bar(app: &mut App, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
             ui.add_space(6.0);
             for tab in PickerTab::ALL {
-                let selected = app.mix.picker_tab == tab;
+                let selected = app.mix_host.ui.picker_tab == tab;
                 let color = if selected {
                     crate::theme::accent_active()
                 } else {
@@ -190,8 +191,8 @@ fn picker_tab_bar(app: &mut App, ui: &mut egui::Ui) {
                     })
                     .inner;
                 if resp.clicked() {
-                    app.mix.picker_tab = tab;
-                    app.mix.picker_selected = None;
+                    app.mix_host.ui.picker_tab = tab;
+                    app.mix_host.ui.picker_selected = None;
                 }
                 // 独立窗口内用鼠标旁 tooltip（模式栏讲解不覆盖子窗口）。
                 resp.on_hover_text(tab.label());
@@ -229,8 +230,8 @@ fn picker_list(
     // 列宽由外部 three_columns 分配，这里直接使用当前 cell。
     // 搜索行：自绘输入框 + 星标筛选开关（点亮 = 只看收藏）。
     let star_w = 26.0;
-    let mut filter = app.mix.picker_filter.clone();
-    let fav_only = app.mix.picker_fav_only;
+    let mut filter = app.mix_host.ui.picker_filter.clone();
+    let fav_only = app.mix_host.ui.picker_fav_only;
     let mut next_fav = fav_only;
     let search_h = crate::widgets::control::h(ui.ctx());
     crate::widgets::grid::fixed_columns(
@@ -278,13 +279,13 @@ fn picker_list(
             });
         },
     );
-    app.mix.picker_filter = filter;
-    app.mix.picker_fav_only = next_fav;
+    app.mix_host.ui.picker_filter = filter;
+    app.mix_host.ui.picker_fav_only = next_fav;
     ui.separator();
-    let filter = app.mix.picker_filter.to_lowercase();
+    let filter = app.mix_host.ui.picker_filter.to_lowercase();
     let favorites = app.audio_settings.favorite_plugins.clone();
-    let fav_only = app.mix.picker_fav_only;
-    let tab = app.mix.picker_tab;
+    let fav_only = app.mix_host.ui.picker_fav_only;
+    let tab = app.mix_host.ui.picker_tab;
     let mut clicked: Option<String> = None;
     let mut activated: Option<String> = None;
     egui::ScrollArea::vertical()
@@ -297,7 +298,7 @@ fn picker_list(
             if tab.shows_xsynth() && !fav_only && (filter.is_empty() || "xsynth".contains(&filter))
             {
                 any = true;
-                let selected = app.mix.picker_selected.as_deref() == Some(XS_SELECTED_ID);
+                let selected = app.mix_host.ui.picker_selected.as_deref() == Some(XS_SELECTED_ID);
                 let resp = plugin_row(
                     ui,
                     egui_material_icons::icons::ICON_PIANO,
@@ -314,7 +315,7 @@ fn picker_list(
                     activated = Some(XS_SELECTED_ID.to_string());
                 }
             }
-            if let Some(plugins) = app.mix.scanned.as_ref() {
+            if let Some(plugins) = app.mix_host.ui.scanned.as_ref() {
                 // 过滤（分类 + 星标筛选 + 搜索）后**按厂家分组**，
                 // 组内按名称排序；组头仅在厂家非空时绘制。
                 let mut list: Vec<&PluginEntry> = plugins
@@ -332,7 +333,8 @@ fn picker_list(
                     }
                     any = true;
                     let enabled = p.error.is_none() && kind.can_pick(p);
-                    let selected = app.mix.picker_selected.as_deref() == Some(p.id.as_str());
+                    let selected =
+                        app.mix_host.ui.picker_selected.as_deref() == Some(p.id.as_str());
                     let resp = plugin_row(
                         ui,
                         plugin_kind_icon(p),
@@ -367,10 +369,10 @@ fn picker_list(
             }
         });
     if let Some(sel) = clicked {
-        app.mix.picker_selected = Some(sel);
+        app.mix_host.ui.picker_selected = Some(sel);
     }
     if let Some(sel) = activated {
-        app.mix.picker_selected = Some(sel);
+        app.mix_host.ui.picker_selected = Some(sel);
         pick_selected(app, kind, actions);
         *close = true;
     }
@@ -384,7 +386,7 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
         egui::Layout::top_down(egui::Align::LEFT),
         |ui| {
             ui.add_space(4.0);
-            let Some(sel) = app.mix.picker_selected.clone() else {
+            let Some(sel) = app.mix_host.ui.picker_selected.clone() else {
                 ui.label(
                     egui::RichText::new(t!("mix.picker_info_empty").to_string())
                         .size(crate::theme::SMALL_FONT)
@@ -406,7 +408,8 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
                 return;
             }
             let Some(p) = app
-                .mix
+                .mix_host
+                .ui
                 .scanned
                 .as_ref()
                 .and_then(|l| l.iter().find(|p| p.id == sel))
@@ -558,7 +561,7 @@ fn picker_window(
                                                             let cancel_text =
                                                                 t!("mix.picker_cancel");
                                                             let ok_enabled = app
-                                                                .mix
+                                                                .mix_host.ui
                                                                 .picker_selected
                                                                 .is_some();
                                                             if let Some(idx) =
