@@ -43,16 +43,34 @@ jobs:
         run: |
           cargo test --locked -p yinhe-core -p yinhe-editor-core --lib --no-run
           cargo test --locked -p yinhe-egui --bin yinhe-egui --no-run
+          cargo test --locked -p yinhe-mobile-core --lib --no-run
           cargo test --locked -p yinhe-tests --test yin_save_load_repro --no-run
+          cargo test --locked -p yinhe-tests --test document_edit --no-run
       - name: 验证编辑、撤销、剪贴板、力度与工程回读
         shell: bash
         run: |
           set -euo pipefail
+          # 一次只跑一个测试二进制，逐份检查通过数：
+          # 多个 -p 混跑时「任一二进制通过」曾让过滤后 0 个用例的 crate 也判绿。
           run_tests() {
-            timeout 120s cargo test --locked "$@" | tee "$RUNNER_TEMP/editor-tests.log"
-            grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/editor-tests.log"
+            local target="$1"
+            shift
+            local log="$RUNNER_TEMP/editor-tests-${target}.log"
+            timeout 120s cargo test --locked "$@" | tee "$log"
+            local results
+            results=$(grep -Ec 'test result: ok\. [1-9][0-9]* passed' "$log")
+            if [ "$results" -ne 1 ]; then
+              echo "::error::${target} 未产生唯一的通过结果（实际 ${results} 条）"
+              return 1
+            fi
           }
-          run_tests -p yinhe-core --lib
-          run_tests -p yinhe-editor-core --lib
-          run_tests -p yinhe-egui --bin yinhe-egui -- app::actions:: app::clipboard_sync:: piano_view::automation_panel::velocity::
-          run_tests -p yinhe-tests --test yin_save_load_repro -- --skip real_midi_save_and_reopen_roundtrip
+          run_tests core -p yinhe-core --lib
+          run_tests editor-core -p yinhe-editor-core --lib
+          run_tests egui -p yinhe-egui --bin yinhe-egui -- app::actions:: app::clipboard_sync:: piano_view::automation_panel::velocity:: piano_view::drag::tests::
+          run_tests mobile-core -p yinhe-mobile-core --lib
+          run_tests document-edit -p yinhe-tests --test document_edit
+          run_tests save-reopen -p yinhe-tests --test yin_save_load_repro
+          if grep -q 'MISSING MIDI SAMPLE' "$RUNNER_TEMP/editor-tests-save-reopen.log"; then
+            echo "::warning::真实 MIDI 样本缺失，real_midi_save_and_reopen_roundtrip 未执行"
+            grep 'MISSING MIDI SAMPLE' "$RUNNER_TEMP/editor-tests-save-reopen.log"
+          fi

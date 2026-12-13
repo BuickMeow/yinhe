@@ -175,10 +175,13 @@ fn real_midi_save_and_reopen_roundtrip() {
         "A Tale Of Sea Dragons BMver (Future D Concert Only).mid",
         "5K 5,555,555 notes by The Atom Bomb.mid",
     ];
+    let mut missing = Vec::new();
     for f in files {
         let midi_path = format!("{midi_dir}/{f}");
         if !std::path::Path::new(&midi_path).exists() {
-            eprintln!("跳过不存在的文件: {midi_path}");
+            // 统一标记：CI 据此单列「未测」，而不是把缺失样本当成通过。
+            eprintln!("MISSING MIDI SAMPLE: {midi_path}");
+            missing.push(midi_path);
             continue;
         }
         let data = std::fs::read(&midi_path).unwrap();
@@ -235,5 +238,8 @@ fn real_midi_save_and_reopen_roundtrip() {
             "{f}: 音符归属（每轨音符数）在保存→重开后不一致"
         );
         eprintln!("{f}: {note_count} notes 保存→重开 OK");
+    }
+    if missing.len() == files.len() {
+        eprintln!("MISSING MIDI SAMPLE: 真实 MIDI 目录整体缺失，本用例未覆盖任何大工程");
     }
 }
