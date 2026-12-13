@@ -114,5 +114,6 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 
 | 版本 / 平台 / 工程 | 用例与输入 | 预期与实测差异 | 结果 / 证据 | 未覆盖 / 下一步 |
 |---|---|---|---|---|
-| 2026-12-13 / macOS / 合成 2000 万（16 轨） | `cargo bench -p yinhe-core --bench model_1e8_bench` | 无数值目标，先记录基线 | 生成 0.79 s、load_track_notes 1.12 s、rebuild 0.32 s、全选物化 52 ms、成员判定扫描 0.54 s、单点改力度+rebuild 2.2 ms | 未测 1 亿、UI 首帧、音频欠载；峰值内存未采集 |
+| 2026-12-13 / Apple M5 32 GB / 合成 2000 万（16 轨） | `cargo bench -p yinhe-core --bench model_1e8_bench` | 无数值目标，先记录基线 | 生成 0.79 s、load_track_notes 1.12 s、rebuild 0.32 s、全选物化 52 ms、成员判定扫描 0.54 s、单点改力度+rebuild 2.2 ms | UI 首帧、音频欠载未测 |
+| 2026-12-13 / Apple M5 32 GB / 合成 1 亿（16 轨） | `YIN_BENCH_NOTES=100000000` 直跑同一 bench，`/usr/bin/time -l` 取峰值 | 无数值目标，记录首份 1 亿基线 | 生成 3.68 s、load_track_notes 5.39 s、rebuild 1.45 s、全选物化 193 ms、成员判定扫描 2.43 s、单点改力度+rebuild 9.8 ms；总耗时 23.3 s；峰值 RSS 2.35 GiB（macOS peak footprint 3.73 GB） | UI 首帧、音频欠载、真实 1 亿工程、保存中首次编辑未测 |
 | 待填 | W2，鼠标 | 待测 | 未测 | 同刻重音、撤销、重开 |
