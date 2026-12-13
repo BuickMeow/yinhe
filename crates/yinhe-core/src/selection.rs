@@ -170,8 +170,9 @@ impl Selection {
 
     /// 清除自动化锚点选择（“仅选择音符”用），不影响音符选区与筛选器。
     pub fn clear_automation_selection(&mut self) {
-        self.automation_members = None;
-        self.materialized_automation_rects = 0;
+        // None 表示按框内的 tick 和轨道匹配，仍会命中 CC。明确记录空集，
+        // 并把现有矩形标为已处理，后续追加框选时只采样新增矩形。
+        self.set_automation_members([]);
     }
 
     /// 成员位图是否包含该 id（矩形态恒 false）。

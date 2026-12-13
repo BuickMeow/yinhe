@@ -345,6 +345,40 @@ mod tests {
     }
 
     #[test]
+    fn notes_only_delete_preserves_cc_through_undo_redo() {
+        let mut doc = make_doc();
+        add_note(&mut doc, 0, 480, 60);
+        add_cc_lane(&mut doc, &[0, 240]);
+        doc.edit
+            .selected
+            .add_rect_track(0, 480, 0, yinhe_types::MAX_KEY, 1, 1);
+        let model = Arc::make_mut(&mut doc.data.model);
+        let lane = &mut Arc::make_mut(&mut model.tracks[1]).automation_lanes[0];
+        for (idx, ev) in lane.events.iter_mut().enumerate() {
+            ev.id = idx as u32 + 1;
+        }
+        doc.edit
+            .selected
+            .materialize_automation_pending(&model.tracks);
+        assert_eq!(doc.edit.selected.automation_member_count(), Some(2));
+        doc.edit.selected.clear_automation_selection();
+        doc.edit
+            .selected
+            .materialize_automation_pending(&doc.data.model.tracks);
+        let before = doc.capture_snapshot();
+        let action = doc.delete_selected_with_automation().expect("应删除音符");
+        assert_eq!(cc_ticks(&doc), [0, 240]);
+        assert!(doc.data.model.notes[60].is_empty());
+        doc.push_undo(action, "仅删音符", before);
+        assert!(doc.undo());
+        assert_eq!(doc.data.model.notes[60].len(), 1);
+        assert_eq!(cc_ticks(&doc), [0, 240]);
+        assert!(doc.redo());
+        assert!(doc.data.model.notes[60].is_empty());
+        assert_eq!(cc_ticks(&doc), [0, 240]);
+    }
+
+    #[test]
     fn scale_span_scales_note_and_automation_ticks() {
         let mut doc = make_doc();
         add_note(&mut doc, 0, 480, 60);
