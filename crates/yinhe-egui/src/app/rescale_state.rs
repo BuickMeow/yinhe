@@ -46,8 +46,9 @@ pub(crate) struct RescaleState {
     /// 暂停标志：子线程在 bucket 开始前等待。
     pub pause: Arc<std::sync::atomic::AtomicBool>,
     /// rescale 完成后 commit undo 所需的上下文：
-    /// `(old_ppq, new_ppq, dragvalue_id, doc_idx)`
-    pub pending: Option<(u32, u32, u64, usize)>,
+    /// `(old_ppq, new_ppq, dragvalue_id, doc_id)`。用文档 id 而不是下标，
+    /// 完成期间关闭/重排文档不会把新 model 写进另一页。
+    pub pending: Option<(u32, u32, u64, u64)>,
 }
 
 impl RescaleState {
@@ -129,6 +130,7 @@ impl App {
         let Some(doc) = self.workspace.documents.get(doc_idx) else {
             return;
         };
+        let doc_id = doc.doc_id;
 
         // clone model（Arc clone，廉价；子线程内部 Arc::make_mut 才深拷贝）。
         let model = (*doc.data.model).clone();
@@ -160,7 +162,7 @@ impl App {
         });
 
         self.jobs.rescale.rx = Some(rx);
-        self.jobs.rescale.pending = Some((req.old_ppq, req.new_ppq, req.dragvalue_id, doc_idx));
+        self.jobs.rescale.pending = Some((req.old_ppq, req.new_ppq, req.dragvalue_id, doc_id));
     }
 
     /// 检测异步 rescale 是否完成，若完成则把新 model 写回 doc 并 commit undo。
@@ -177,7 +179,8 @@ impl App {
                 // 子线程 panic 或异常退出：清理状态，还原 meta.ppq。
                 self.jobs.rescale.rx = None;
                 let pending = self.jobs.rescale.pending.take();
-                if let Some((old_ppq, _new_ppq, _id, doc_idx)) = pending
+                if let Some((old_ppq, _new_ppq, _id, doc_id)) = pending
+                    && let Some(doc_idx) = self.workspace.index_of_doc(doc_id)
                     && let Some(doc) = self.workspace.documents.get_mut(doc_idx)
                 {
                     let model = std::sync::Arc::make_mut(&mut doc.data.model);
@@ -196,7 +199,7 @@ impl App {
         };
         // 收到结果：清理 rx。
         self.jobs.rescale.rx = None;
-        let (old_ppq, new_ppq, dragvalue_id, doc_idx) = self
+        let (old_ppq, new_ppq, dragvalue_id, doc_id) = self
             .jobs
             .rescale
             .pending
@@ -206,7 +209,9 @@ impl App {
         match result {
             Ok(new_model) => {
                 let mut applied = false;
-                if let Some(doc) = self.workspace.documents.get_mut(doc_idx) {
+                if let Some(doc_idx) = self.workspace.index_of_doc(doc_id)
+                    && let Some(doc) = self.workspace.documents.get_mut(doc_idx)
+                {
                     // 用新 model 替换 doc.data.model。
                     doc.data.model = std::sync::Arc::new(new_model);
                     doc.data.bump_revision();
@@ -236,7 +241,9 @@ impl App {
             }
             Err(msg) => {
                 // 用户取消或子线程报错：还原 meta.ppq = old_ppq。
-                if let Some(doc) = self.workspace.documents.get_mut(doc_idx) {
+                if let Some(doc_idx) = self.workspace.index_of_doc(doc_id)
+                    && let Some(doc) = self.workspace.documents.get_mut(doc_idx)
+                {
                     let model = std::sync::Arc::make_mut(&mut doc.data.model);
                     model.meta.ppq = old_ppq;
                 }

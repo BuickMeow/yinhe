@@ -35,7 +35,8 @@ struct PendingImport {
 }
 
 struct ApplyJob {
-    doc_idx: usize,
+    /// 发起导入的文档 id：完成时按 id 找回，工程已关闭则丢弃结果。
+    doc_id: u64,
     rx: mpsc::Receiver<(YinModel, Option<MidiImportMerged>)>,
     progress: Arc<AtomicU32>,
     before: EditSnapshot,
@@ -128,17 +129,22 @@ impl App {
             let mut keep = true;
             match job.rx.try_recv() {
                 Ok((model, Some(merged))) => {
-                    let outcome =
-                        self.workspace.documents.get_mut(job.doc_idx).map(|doc| {
-                            doc.install_imported_model(model, merged, job.before.clone())
-                        });
-                    let Some(outcome) = outcome else {
+                    let Some(doc_idx) = self.workspace.index_of_doc(job.doc_id) else {
+                        // 导入期间工程被关闭：结果没有归属，不能装进别的页。
                         self.show_error(t!("midi_import.failed"), t!("midi_import.doc_closed"));
                         return;
                     };
-                    if self.workspace.active_doc == Some(job.doc_idx) {
+                    let Some(outcome) =
+                        self.workspace.documents.get_mut(doc_idx).map(|doc| {
+                            doc.install_imported_model(model, merged, job.before.clone())
+                        })
+                    else {
+                        self.show_error(t!("midi_import.failed"), t!("midi_import.doc_closed"));
+                        return;
+                    };
+                    if self.workspace.active_doc == Some(doc_idx) {
                         self.view_mode = ViewMode::Arrange;
-                        if let Some(doc) = self.workspace.documents.get_mut(job.doc_idx) {
+                        if let Some(doc) = self.workspace.documents.get_mut(doc_idx) {
                             let ppt = doc.edit.arrange_view.base.pixels_per_tick.max(0.001);
                             doc.edit.arrange_view.base.scroll_x =
                                 (outcome.start_tick as f32 * ppt - 160.0).max(0.0);
@@ -341,7 +347,7 @@ impl App {
             return;
         }
         self.jobs.midi_import.apply = Some(ApplyJob {
-            doc_idx: idx,
+            doc_id: self.workspace.documents[idx].doc_id,
             rx,
             progress,
             before,

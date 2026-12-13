@@ -23,6 +23,8 @@ struct PluginParamWrite {
 
 /// 一次插件参数 GUI 拖动会话（undo 合并边界）。
 pub(crate) struct PluginParamDrag {
+    /// 发起拖动的文档 id：提交时按 id 找回，切页/关闭后不写入别的工程。
+    doc_id: u64,
     writes: Vec<PluginParamWrite>,
     /// 编辑前捕获的界面快照。
     snapshot: yinhe_editor_core::history::EditSnapshot,
@@ -57,6 +59,7 @@ impl App {
             if self.audio.plugin_param_drag.is_none() {
                 let doc = &self.workspace.documents[idx];
                 self.audio.plugin_param_drag = Some(PluginParamDrag {
+                    doc_id: doc.doc_id,
                     writes: Vec::new(),
                     snapshot: doc.capture_snapshot(),
                 });
@@ -122,8 +125,9 @@ impl App {
         if !any_change
             && editing.is_empty()
             && let Some(drag) = self.audio.plugin_param_drag.take()
+            && let Some(doc_idx) = self.workspace.index_of_doc(drag.doc_id)
         {
-            let doc = &mut self.workspace.documents[idx];
+            let doc = &mut self.workspace.documents[doc_idx];
             for w in drag.writes {
                 let after = crate::right_panel::automation_undo::snapshot_lane_events(
                     doc,
