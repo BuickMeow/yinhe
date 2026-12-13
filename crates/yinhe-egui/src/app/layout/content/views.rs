@@ -61,9 +61,12 @@ impl App {
                 audio_edit_enabled,
             };
             let (renderer, render_ctx) = if floating {
-                (&mut self.float_arr_renderer, &mut self.float_arr_render_ctx)
+                (
+                    &mut self.gpu.float_arr_renderer,
+                    &mut self.gpu.float_arr_ctx,
+                )
             } else {
-                (&mut self.arr_renderer, &mut self.arr_render_ctx)
+                (&mut self.gpu.arr_renderer, &mut self.gpu.arr_ctx)
             };
             arrange::show(
                 ui,
@@ -207,9 +210,9 @@ impl App {
             ),
         );
         // Pianoroll GPU view
-        let auto_wgpu_state = self.render_ctx.wgpu_state().clone();
-        while self.controller_renderers.len() <= idx {
-            self.controller_renderers.push(Vec::new());
+        let auto_wgpu_state = self.gpu.pr_ctx.wgpu_state().clone();
+        while self.gpu.controller.len() <= idx {
+            self.gpu.controller.push(Vec::new());
         }
 
         let mut auto_edit_events: Vec<crate::piano_view::automation_panel::AutomationEdit> =
@@ -436,7 +439,7 @@ impl App {
                 });
                 let auto_ctx = Some(piano_view::AutomationPanelsCtx {
                     panels: &mut doc.edit.controller_panels,
-                    renderers: &mut self.controller_renderers[idx],
+                    renderers: &mut self.gpu.controller[idx],
                     lanes: &automation_lanes,
                     render_lanes: &automation_render_lanes,
                     show: &mut doc.edit.show_controller_panels,
@@ -467,20 +470,20 @@ impl App {
                 event = piano_view::show(
                     ui,
                     ui.available_size(),
-                    &mut self.pianoroll,
-                    &mut self.pr_note_cache,
-                    &mut self.render_ctx,
-                    self.render_thread.as_ref(),
+                    &mut self.gpu.pr_renderer,
+                    &mut self.gpu.pr_cache,
+                    &mut self.gpu.pr_ctx,
+                    self.gpu.render_thread.as_ref(),
                     &mut doc.edit.pianoroll_view,
                     &mut doc.edit.event_rows_pr,
                     &mut doc.edit.playback,
                     doc.edit.pr_clip_mode,
-                    &mut self.last_cull_revision,
-                    &mut self.last_cull_revision_only,
-                    &mut self.last_hidden_hash,
-                    &mut self.last_tv_hash,
-                    &mut self.last_hidden_keys,
-                    &mut self.cull_rebuild,
+                    &mut self.gpu.last_cull_revision,
+                    &mut self.gpu.last_cull_revision_only,
+                    &mut self.gpu.last_hidden_hash,
+                    &mut self.gpu.last_tv_hash,
+                    &mut self.gpu.last_hidden_keys,
+                    &mut self.gpu.cull_rebuild,
                     midi_source,
                     Some(&doc.data.model),
                     &mut doc.edit.selected,

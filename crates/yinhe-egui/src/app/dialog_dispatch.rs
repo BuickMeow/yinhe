@@ -201,10 +201,11 @@ impl App {
         // ── Memory breakdown ──
         #[cfg(target_os = "macos")]
         let metal_size = self
-            .render_ctx
+            .gpu
+            .pr_ctx
             .metal_allocated_size()
             .unwrap_or(0)
-            .saturating_add(self.arr_render_ctx.metal_allocated_size().unwrap_or(0));
+            .saturating_add(self.gpu.arr_ctx.metal_allocated_size().unwrap_or(0));
         #[cfg(not(target_os = "macos"))]
         let metal_size = 0u64;
         crate::dialogs::memory_breakdown::show_viewport(

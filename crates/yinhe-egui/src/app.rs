@@ -24,6 +24,7 @@ pub(crate) mod midi_import;
 pub(crate) mod midi_input;
 pub(crate) mod plugin_automation;
 pub(crate) mod poll;
+pub(crate) mod render_host;
 pub(crate) mod rescale_state;
 pub(crate) mod splash;
 pub(crate) mod startup;
@@ -65,34 +66,9 @@ pub(crate) enum ViewFocus {
 }
 
 pub struct App {
-    // ── Pianoroll (shared GPU resources；视口状态在 Document.edit 内，每文档独立) ──
-    pub(crate) render_ctx: RenderContext,
-    pub(crate) pianoroll: yinhe_wgpu::InstanceRenderer,
-    /// PR 可见窗口 + key 分桶缓存（与 Flutter 共用 NoteLayerCache）。
-    pub(crate) pr_note_cache: yinhe_wgpu::NoteLayerCache,
-    pub(crate) render_thread: Option<yinhe_wgpu::RenderThreadHandle>,
-    pub(crate) last_cull_revision: u64, // revision ^ hidden_hash
-    pub(crate) last_cull_revision_only: u64, // last revision (for incremental detection)
-    pub(crate) last_hidden_hash: u64,   // last hidden_hash (for incremental detection)
-    pub(crate) last_tv_hash: u64,       // last track_visible hash (track_mask 变化检测)
-    /// 上次上传时 hidden_notes 的 key 位图（hidden 增量重建的受影响 key 判定）。
-    pub(crate) last_hidden_keys: crate::piano_view::gpu_upload::HiddenKeyMask,
-    /// Track 显隐后台重建状态机（见 gpu_upload::CullRebuild）。
-    pub(crate) cull_rebuild: Option<crate::piano_view::gpu_upload::CullRebuild>,
-
-    // ── Arrangement (shared GPU resources) ──
-    pub(crate) arr_render_ctx: RenderContext,
-    pub(crate) arr_renderer: yinhe_wgpu::InstanceRenderer,
-    /// 浮动工程走带窗口的独立渲染上下文/渲染器。
-    ///
-    /// AR 与通道 AR 共享主实例（预览纹理单张，同帧只允许渲染一个 AR 系视图）；
-    /// 浮动窗口必须独立，否则与主窗口视图互相覆盖纹理。
-    pub(crate) float_arr_render_ctx: RenderContext,
-    pub(crate) float_arr_renderer: yinhe_wgpu::InstanceRenderer,
+    // ── 各视图共享 GPU 资源（PR/AR/浮动 AR/自动化面板 + cull 跟踪）──
+    pub(crate) gpu: render_host::RenderHost,
     pub(crate) arr_split: f32,
-
-    // ── Automation panel GPU resources (per-document, per-panel) ──
-    pub(crate) controller_renderers: Vec<Vec<(yinhe_wgpu::InstanceRenderer, RenderContext)>>,
 
     // ── Multi-document state（已抽离至 yinhe-editor-core::workspace） ──
     pub(crate) workspace: yinhe_editor_core::workspace::Workspace,
@@ -333,24 +309,29 @@ impl App {
             yinhe_wgpu::InstanceRenderer::new(device.clone(), queue.clone(), format);
 
         let mut app = Self {
-            render_ctx,
-            pianoroll: yinhe_wgpu::InstanceRenderer::new(device.clone(), queue.clone(), format),
-            pr_note_cache: yinhe_wgpu::NoteLayerCache::new(2),
-            render_thread: None,
-            last_cull_revision: 0,
-            last_cull_revision_only: 0,
-            last_hidden_hash: 0,
-            last_tv_hash: 0,
-            last_hidden_keys: [0; yinhe_types::KEY_COUNT / 64],
-            cull_rebuild: None,
+            gpu: render_host::RenderHost {
+                pr_ctx: render_ctx,
+                pr_renderer: yinhe_wgpu::InstanceRenderer::new(
+                    device.clone(),
+                    queue.clone(),
+                    format,
+                ),
+                pr_cache: yinhe_wgpu::NoteLayerCache::new(2),
+                render_thread: None,
+                last_cull_revision: 0,
+                last_cull_revision_only: 0,
+                last_hidden_hash: 0,
+                last_tv_hash: 0,
+                last_hidden_keys: [0; yinhe_types::KEY_COUNT / 64],
+                cull_rebuild: None,
 
-            arr_render_ctx,
-            arr_renderer: yinhe_wgpu::InstanceRenderer::new(device, queue, format),
-            float_arr_render_ctx,
-            float_arr_renderer,
+                arr_ctx: arr_render_ctx,
+                arr_renderer: yinhe_wgpu::InstanceRenderer::new(device, queue, format),
+                float_arr_ctx: float_arr_render_ctx,
+                float_arr_renderer,
+                controller: Vec::new(),
+            },
             arr_split: audio_settings.layout.arr_split,
-
-            controller_renderers: Vec::new(),
 
             // 启动不预置空白工程：无文档状态由欢迎页承接（用户显式新建才创建）。
             workspace: yinhe_editor_core::workspace::Workspace::empty(),
@@ -483,14 +464,14 @@ impl App {
 
         // Spawn the independent render thread for pianoroll GPU rendering.
         {
-            let device = app.render_ctx.device().clone();
-            let queue = app.render_ctx.queue().clone();
-            let format = app.render_ctx.target_format();
-            let view = app.render_ctx.preview_view().clone();
+            let device = app.gpu.pr_ctx.device().clone();
+            let queue = app.gpu.pr_ctx.queue().clone();
+            let format = app.gpu.pr_ctx.target_format();
+            let view = app.gpu.pr_ctx.preview_view().clone();
             let handle = yinhe_wgpu::RenderThreadHandle::spawn(
                 device, queue, format, view, default_w, default_h,
             );
-            app.render_thread = Some(handle);
+            app.gpu.render_thread = Some(handle);
         }
 
         // 命令行传入的文件路径（Windows 文件关联双击、各平台终端启动）。
@@ -547,19 +528,7 @@ impl App {
     /// 让下一次渲染走 full-upload 路径。在文档切换 / 关闭 / 替换时调用，
     /// 防止前一个文档的音符数据残留到下一个文档的首帧。
     pub(crate) fn invalidate_cull_state(&mut self) {
-        self.pianoroll.clear_cull();
-        self.arr_renderer.clear_cull();
-        // 浮动工程走带窗口的独立渲染器同样清空（否则残留旧文档音符）。
-        self.float_arr_renderer.clear_cull();
-        // 丢弃进行中的后台重建（旧文档数据不得上传到新文档；
-        // 后台线程 send 失败自动退出）。
-        self.pr_note_cache = yinhe_wgpu::NoteLayerCache::new(2);
-        self.cull_rebuild = None;
-        self.last_cull_revision = 0;
-        self.last_cull_revision_only = 0;
-        self.last_hidden_hash = 0;
-        self.last_tv_hash = 0;
-        self.last_hidden_keys = [0; yinhe_types::KEY_COUNT / 64];
+        self.gpu.invalidate_cull_state();
     }
 
     /// 判断打开 MIDI/.yin 时是否应替换当前标签页而非另开一个。
@@ -612,8 +581,8 @@ impl App {
         } else {
             crate::mix::InstrumentRack::default()
         };
-        if index < self.controller_renderers.len() {
-            self.controller_renderers.remove(index);
+        if index < self.gpu.controller.len() {
+            self.gpu.controller.remove(index);
         }
         if let Some(active) = self.workspace.active_doc {
             if index < active {

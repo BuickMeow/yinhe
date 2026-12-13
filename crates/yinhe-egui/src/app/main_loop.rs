@@ -827,7 +827,7 @@ impl eframe::App for App {
             self.sys_monitor.cpu_usage,
             mem_mb,
             self.fps,
-            self.pianoroll.lod_block(),
+            self.gpu.pr_renderer.lod_block(),
             &mut self.show_mem_breakdown,
         );
         // PR/dock/mixer 显示切换 → 布局设置写盘（帧末 sync_layout_settings 统一落盘）
