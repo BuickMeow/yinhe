@@ -281,7 +281,7 @@ mod tests {
 ///
 /// 最小切片先用子进程 stdin/stdout 管道验证「帧协议 + 顺序 + 超时」，
 /// 后续可替换为共享内存实现，接口不变。每帧：
-/// `seq:u64 | ch:u32(=2) | frames:u32 | left[f32; frames] | right[f32; frames]`
+/// `seq:u64 | ch:u32(=2) | frames:u32 | (left:f32, right:f32) × frames`
 pub mod block_ipc {
     use std::io::{Read, Write};
     use std::process::{Child, Command, Stdio};
@@ -307,7 +307,8 @@ pub mod block_ipc {
 
     pub struct BlockTransport {
         child: Child,
-        stdin: std::process::ChildStdin,
+        tx: mpsc::SyncSender<BlockFrame>,
+        free: mpsc::Receiver<BlockFrame>,
         rx: mpsc::Receiver<Result<BlockFrame, BlockError>>,
     }
 
@@ -331,9 +332,11 @@ pub mod block_ipc {
     pub(crate) fn read_frame(r: &mut impl Read) -> Result<BlockFrame, BlockError> {
         let mut head = [0u8; 16];
         r.read_exact(&mut head).map_err(|_| BlockError::Closed)?;
-        let seq = u64::from_le_bytes(head[0..8].try_into().unwrap());
-        let ch = u32::from_le_bytes(head[8..12].try_into().unwrap());
-        let frames = u32::from_le_bytes(head[12..16].try_into().unwrap());
+        let (seq, tail) = head.split_at(8);
+        let (ch, frames) = tail.split_at(4);
+        let seq = u64::from_le_bytes(seq.try_into().map_err(|_| BlockError::Closed)?);
+        let ch = u32::from_le_bytes(ch.try_into().map_err(|_| BlockError::Closed)?);
+        let frames = u32::from_le_bytes(frames.try_into().map_err(|_| BlockError::Closed)?);
         if ch != 2 || frames > MAX_FRAMES {
             return Err(BlockError::BadFrame(format!("ch={ch} frames={frames}")));
         }
@@ -359,18 +362,8 @@ pub mod block_ipc {
                 .spawn()
                 .map_err(|e| format!("启动块 IPC 子进程失败: {e}"))?;
             let stdin = child.stdin.take().ok_or("缺少 stdin")?;
-            let mut stdout = child.stdout.take().ok_or("缺少 stdout")?;
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                loop {
-                    let frame = read_frame(&mut stdout);
-                    let is_err = frame.is_err();
-                    if tx.send(frame).is_err() || is_err {
-                        return;
-                    }
-                }
-            });
-            Ok(Self { child, stdin, rx })
+            let stdout = child.stdout.take().ok_or("缺少 stdout")?;
+            Self::connect(child, stdin, stdout)
         }
 
         /// 启动子进程并等待 stderr 上的就绪标记（握手不再占用音频管道）。
@@ -388,7 +381,7 @@ pub mod block_ipc {
                 .spawn()
                 .map_err(|e| format!("启动隔离宿主失败: {e}"))?;
             let stdin = child.stdin.take().ok_or("缺少 stdin")?;
-            let mut stdout = child.stdout.take().ok_or("缺少 stdout")?;
+            let stdout = child.stdout.take().ok_or("缺少 stdout")?;
             let stderr = child.stderr.take().ok_or("缺少 stderr")?;
             let (ready_tx, ready_rx) = mpsc::channel();
             std::thread::spawn(move || {
@@ -405,6 +398,7 @@ pub mod block_ipc {
             match ready_rx.recv_timeout(timeout) {
                 Ok(true) => {}
                 Ok(false) => {
+                    let _ = child.kill();
                     let status = child.wait().ok();
                     return Err(format!("隔离宿主在就绪前退出（{status:?}）"));
                 }
@@ -414,17 +408,55 @@ pub mod block_ipc {
                     return Err(format!("隔离宿主就绪握手超时（>{timeout:?}）"));
                 }
             }
-            let (tx, rx) = mpsc::channel();
+            Self::connect(child, stdin, stdout)
+        }
+
+        // 子进程不读 stdin 时只阻塞写线程。发送者借用唯一预分配块，
+        // 队列满时立即返回，响应也有界，避免异常宿主持续输出耗尽内存。
+        fn connect(
+            child: Child,
+            stdin: std::process::ChildStdin,
+            stdout: std::process::ChildStdout,
+        ) -> Result<Self, String> {
+            let (tx, requests) = mpsc::sync_channel::<BlockFrame>(1);
+            let (recycle, free) = mpsc::sync_channel(1);
+            recycle
+                .send(BlockFrame {
+                    seq: 0,
+                    left: Vec::with_capacity(MAX_FRAMES as usize),
+                    right: Vec::with_capacity(MAX_FRAMES as usize),
+                })
+                .map_err(|_| "隔离宿主发送缓冲初始化失败")?;
+            let (results, rx) = mpsc::sync_channel(1);
+            let errors = results.clone();
             std::thread::spawn(move || {
-                loop {
-                    let frame = read_frame(&mut stdout);
-                    let is_err = frame.is_err();
-                    if tx.send(frame).is_err() || is_err {
-                        return;
+                let mut writer = std::io::BufWriter::new(stdin);
+                for frame in requests {
+                    if let Err(e) = write_frame(&mut writer, frame.seq, &frame.left, &frame.right) {
+                        let _ = errors.send(Err(BlockError::Io(e.to_string())));
+                        break;
+                    }
+                    if recycle.send(frame).is_err() {
+                        break;
                     }
                 }
             });
-            Ok(Self { child, stdin, rx })
+            std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(stdout);
+                loop {
+                    let frame = read_frame(&mut reader);
+                    let failed = frame.is_err();
+                    if results.send(frame).is_err() || failed {
+                        break;
+                    }
+                }
+            });
+            Ok(Self {
+                child,
+                tx,
+                free,
+                rx,
+            })
         }
 
         /// 非阻塞取一块：None = 暂时没有结果（渲染线程不得等待）。
@@ -434,8 +466,19 @@ pub mod block_ipc {
 
         /// 发送一块（宿主块率调用）。
         pub fn send(&mut self, seq: u64, left: &[f32], right: &[f32]) -> Result<(), BlockError> {
-            write_frame(&mut self.stdin, seq, left, right)
-                .map_err(|e| BlockError::Io(e.to_string()))
+            if left.len() != right.len() || left.len() > MAX_FRAMES as usize {
+                return Err(BlockError::BadFrame("左右声道长度不匹配或块过大".into()));
+            }
+            let mut frame = self.free.try_recv().map_err(|e| match e {
+                mpsc::TryRecvError::Empty => BlockError::Timeout,
+                mpsc::TryRecvError::Disconnected => BlockError::Closed,
+            })?;
+            frame.seq = seq;
+            frame.left.clear();
+            frame.right.clear();
+            frame.left.extend_from_slice(left);
+            frame.right.extend_from_slice(right);
+            self.tx.try_send(frame).map_err(|_| BlockError::Closed)
         }
 
         /// 在预算内取回一块；超时用于判定宿主卡死。
@@ -452,7 +495,13 @@ pub mod block_ipc {
             matches!(self.child.try_wait(), Ok(Some(_)))
         }
 
-        pub fn shutdown(mut self) {
+        pub fn shutdown(self) {
+            drop(self);
+        }
+    }
+
+    impl Drop for BlockTransport {
+        fn drop(&mut self) {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -552,6 +601,23 @@ pub mod block_ipc {
                 "超时要及时返回"
             );
             t.shutdown();
+        }
+
+        #[test]
+        fn stalled_reader_cannot_block_sender() {
+            let mut t = BlockTransport::spawn(sh("exec sleep 5")).expect("spawn");
+            let samples = vec![0.25; MAX_FRAMES as usize];
+            assert!(matches!(
+                t.send(0, &samples, &[]),
+                Err(BlockError::BadFrame(_))
+            ));
+            let start = Instant::now();
+            t.send(1, &samples, &samples).expect("first block");
+            assert!(matches!(
+                t.send(2, &samples, &samples),
+                Err(BlockError::Timeout)
+            ));
+            assert!(start.elapsed() < Duration::from_secs(1));
         }
 
         #[test]
