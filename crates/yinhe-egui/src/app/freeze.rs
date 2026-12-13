@@ -31,9 +31,11 @@ impl App {
             return;
         };
         let revision = self.workspace.documents[idx].data.revision;
+        let doc_id = self.workspace.documents[idx].doc_id;
         let node = channel;
         {
             self.jobs.freeze.node = Some(node);
+            self.jobs.freeze.doc_id = doc_id;
             self.jobs.freeze.revision = revision;
             self.jobs
                 .freeze
@@ -74,6 +76,7 @@ impl App {
         };
         self.jobs.freeze.running = false;
         let node = self.jobs.freeze.node.take();
+        let doc_id = self.jobs.freeze.doc_id;
         let start_revision = self.jobs.freeze.revision;
         let cancelled = self
             .jobs
@@ -114,7 +117,15 @@ impl App {
         let Some(node) = node else {
             return;
         };
-        let Some(idx) = self.workspace.active_doc else {
+        let Some(idx) = self.workspace.index_of_doc(doc_id) else {
+            // 冻结期间工程被关闭：结果没有归属，丢弃而不是写给当前活跃工程。
+            self.notifications.finish_progress(
+                crate::widgets::toast::FREEZE_PROGRESS_ID,
+                crate::widgets::toast::ProgressOutcome::Aborted,
+                t!("toast.freeze_aborted").to_string(),
+                t!("toast.freeze_doc_closed").to_string(),
+                None,
+            );
             return;
         };
         {

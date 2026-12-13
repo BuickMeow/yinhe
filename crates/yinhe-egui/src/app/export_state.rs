@@ -101,6 +101,8 @@ pub(crate) struct FreezeState {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     /// 发起冻结的节点（完成时写回）。
     pub node: Option<yinhe_types::ChannelId>,
+    /// 发起冻结的文档 id：完成时按 id 找回，工程已关闭则丢弃结果。
+    pub doc_id: u64,
     /// 发起时的工程 revision（期间有编辑则丢弃本次冻结）。
     pub revision: u64,
 }
@@ -112,6 +114,7 @@ impl FreezeState {
             progress: FreezeProgress::new(),
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             node: None,
+            doc_id: 0,
             revision: 0,
         }
     }

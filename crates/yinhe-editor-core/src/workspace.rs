@@ -115,6 +115,41 @@ impl Workspace {
     pub fn active_doc_ref(&self) -> Option<&Document> {
         self.active_doc.and_then(|i| self.documents.get(i))
     }
+
+    /// 按会话内 `doc_id` 找回下标。
+    ///
+    /// 后台任务（保存/冻结/导入/重采样）完成时不能再用发起时的 `usize`：
+    /// 期间可能关闭或重排文档，索引会指向另一页。`doc_id` 在会话内唯一且
+    /// 不随索引变化，找不到表示工程已关闭。
+    pub fn index_of_doc(&self, doc_id: u64) -> Option<usize> {
+        self.documents.iter().position(|d| d.doc_id == doc_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_of_doc_survives_close_and_reorder() {
+        let mut ws = Workspace::new();
+        let second = ws.new_project();
+        let first_id = ws.documents[0].doc_id;
+        let second_id = ws.documents[second].doc_id;
+        assert_eq!(ws.index_of_doc(first_id), Some(0));
+        assert_eq!(ws.index_of_doc(second_id), Some(1));
+
+        // 关闭前面的文档：索引前移，按 id 仍能找回。
+        ws.close_document(0).expect("关闭第一页");
+        assert_eq!(ws.index_of_doc(second_id), Some(0));
+        // 已关闭的文档不再命中，调用方必须丢弃结果。
+        assert_eq!(ws.index_of_doc(first_id), None);
+
+        // 重排后同理。
+        ws.new_project();
+        ws.reorder_tab(1, 0);
+        assert_eq!(ws.index_of_doc(second_id), Some(1));
+    }
 }
 
 // ── 轻量排序辅助（原 widgets::reorder，下沉至此避免 egui 依赖） ──
