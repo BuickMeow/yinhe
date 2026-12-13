@@ -674,7 +674,7 @@ impl eframe::App for App {
                 file_loader: &mut self.jobs.file_loader,
                 doc: active_doc,
                 follow_mode: &mut self.follow_mode,
-                settings: &mut self.settings.audio_mut(),
+                settings: self.settings.audio_mut(),
                 is_recording: self.audio.midi_recording.is_some() || self.audio.recorder.is_some(),
                 step_input: self.audio.step_input,
                 orientation_vertical: active_doc
