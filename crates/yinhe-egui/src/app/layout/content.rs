@@ -28,11 +28,11 @@ impl App {
         use crate::chrome::mode_bar::ViewMode;
         let is_mix = self.view_mode == ViewMode::Mix && self.cap(Cap::MixerView);
         let has_mixer = self.cap(Cap::MixerView)
-            && self.show_mixer_panel
+            && self.layout.show_mixer_panel
             && matches!(self.view_mode, ViewMode::Arrange | ViewMode::Mix);
         let has_piano = self
             .view_mode
-            .show_pianoroll(self.show_pianoroll_in_arrange)
+            .show_pianoroll(self.layout.show_pianoroll_in_arrange)
             && !has_mixer;
 
         // 主内容区背景和 Title/Transport/Mode Bar 统一用 workspace_bg。
@@ -99,7 +99,7 @@ impl App {
 
         // Arrangement view（工程走带；浮动窗口打开时主窗口让位）
         if self.view_mode.show_transport() {
-            if self.float_arrange {
+            if self.layout.float_arrange {
                 Self::paint_float_yielded(ui, ar_content);
             } else {
                 self.show_arrange_view(
@@ -154,24 +154,25 @@ impl App {
                 let delta = h_split_resp.drag_delta().y;
                 if has_mixer {
                     // 底部混音台高度（px）：向上拖（delta < 0）变高；拖拽后转为手动高度。
-                    self.mix_height_auto = false;
+                    self.layout.mix_height_auto = false;
                     let max_h = (total_y - crate::theme::MIN_ARR_HEIGHT - crate::theme::ISLAND_GAP)
                         .max(crate::theme::MIN_ARR_HEIGHT);
-                    self.mix_height = (total_y - (layout.arr_h + delta) - crate::theme::ISLAND_GAP)
-                        .clamp(crate::theme::MIN_ARR_HEIGHT, max_h);
+                    self.layout.mix_height =
+                        (total_y - (layout.arr_h + delta) - crate::theme::ISLAND_GAP)
+                            .clamp(crate::theme::MIN_ARR_HEIGHT, max_h);
                 } else {
                     let ratio = ((layout.arr_h + delta) / total_y)
                         .clamp(crate::theme::SPLIT_CLAMP_MIN, crate::theme::SPLIT_CLAMP_MAX);
-                    self.arr_split = ratio;
+                    self.layout.arr_split = ratio;
                 }
             }
             if h_split_resp.double_clicked() {
                 // 双击岛间隙 → 还原默认分割
                 if has_mixer {
                     // 混音台恢复「随通道数自动高度」。
-                    self.mix_height_auto = true;
+                    self.layout.mix_height_auto = true;
                 } else {
-                    self.arr_split = LayoutSettings::default().arr_split;
+                    self.layout.arr_split = LayoutSettings::default().arr_split;
                 }
             }
             if h_split_resp.drag_stopped() || h_split_resp.double_clicked() {
@@ -181,7 +182,7 @@ impl App {
 
         // Pianoroll area（MIX 下与混音台/设备链三选一显示）。
         if has_piano {
-            if self.view_mode == ViewMode::Edit && self.float_pianoroll {
+            if self.view_mode == ViewMode::Edit && self.layout.float_pianoroll {
                 // EDIT 主视图 = 全屏 PR：浮动窗口打开时主窗口让位（GPU 视图单实例）。
                 Self::paint_float_yielded(ui, bottom_content);
             } else {
@@ -237,7 +238,7 @@ impl App {
         layout: &LayoutInfo,
     ) {
         // Right panel（rect 来自 Panel::right 占位：整条，dock 不截断）
-        if self.right_tab.is_some() {
+        if self.layout.right_tab.is_some() {
             let full = layout.right_panel_rect;
             let gap = crate::theme::ISLAND_GAP;
             // 内容贴边，分隔带就是主内容岛与右栏岛之间的 4px gap；
@@ -258,12 +259,13 @@ impl App {
             if gap_resp.dragged() {
                 let max_w = (ui.ctx().viewport_rect().width() - 60.0)
                     .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
-                self.right_panel_width = (self.right_panel_width - gap_resp.drag_delta().x)
+                self.layout.right_panel_width = (self.layout.right_panel_width
+                    - gap_resp.drag_delta().x)
                     .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
             }
             if gap_resp.drag_stopped() || gap_resp.double_clicked() {
                 if gap_resp.double_clicked() {
-                    self.right_panel_width = LayoutSettings::default().right_panel_width;
+                    self.layout.right_panel_width = LayoutSettings::default().right_panel_width;
                 }
                 self.layout_needs_save = true;
             }
@@ -295,15 +297,15 @@ impl App {
             ) = crate::right_panel::show(
                 ui,
                 right_content,
-                &mut self.right_panel_width,
-                &mut self.right_tab,
-                &mut self.right_panel_layout,
+                &mut self.layout.right_panel_width,
+                &mut self.layout.right_tab,
+                &mut self.layout.right_panel_layout,
                 self.view_mode == crate::chrome::mode_bar::ViewMode::Mix,
                 profile,
                 doc,
                 self.audio_state.handle.as_ref(),
                 &mut self.event_browser_state,
-                &mut self.info_content,
+                &mut self.layout.info_content,
                 self.automation_drag_ghost,
             );
             ui.painter().rect_stroke(
@@ -387,39 +389,43 @@ impl App {
     /// 拖拽过程中值每帧变化但不置标志，避免拖拽时每帧刷盘。
     pub(in crate::app) fn sync_layout_settings(&mut self) {
         let l = &mut self.audio_settings.layout;
-        l.right_panel_width = self.right_panel_width;
-        l.arr_split = self.arr_split;
-        l.transport_panel_width = self.transport_panel_width;
-        l.show_pianoroll_in_arrange = self.show_pianoroll_in_arrange;
-        l.show_bottom_dock = self.show_bottom_dock;
-        l.bottom_dock_height = self.bottom_dock_height;
-        l.show_mixer_panel = self.show_mixer_panel;
-        l.mix_height = self.mix_height;
-        l.show_meter_panel = self.show_meter_panel;
-        l.meter_height = self.meter_height;
-        l.meter_modules = self.meter_panel.layout().to_vec();
-        l.mix_height_auto = self.mix_height_auto;
+        l.right_panel_width = self.layout.right_panel_width;
+        l.arr_split = self.layout.arr_split;
+        l.transport_panel_width = self.layout.transport_panel_width;
+        l.show_pianoroll_in_arrange = self.layout.show_pianoroll_in_arrange;
+        l.show_bottom_dock = self.layout.show_bottom_dock;
+        l.bottom_dock_height = self.layout.bottom_dock_height;
+        l.show_mixer_panel = self.layout.show_mixer_panel;
+        l.mix_height = self.layout.mix_height;
+        l.show_meter_panel = self.layout.show_meter_panel;
+        l.meter_height = self.layout.meter_height;
+        l.meter_modules = self.layout.meter_panel.layout().to_vec();
+        l.mix_height_auto = self.layout.mix_height_auto;
         l.float_pianoroll = yinhe_editor_core::audio_settings::FloatPanelState {
-            floating: self.float_pianoroll,
-            rect: self.float_rects.pianoroll.map(floating::rect_to_arr),
+            floating: self.layout.float_pianoroll,
+            rect: self.layout.float_rects.pianoroll.map(floating::rect_to_arr),
         };
         l.float_bottom_dock = yinhe_editor_core::audio_settings::FloatPanelState {
-            floating: self.float_bottom_dock,
-            rect: self.float_rects.bottom_dock.map(floating::rect_to_arr),
+            floating: self.layout.float_bottom_dock,
+            rect: self
+                .layout
+                .float_rects
+                .bottom_dock
+                .map(floating::rect_to_arr),
         };
         l.float_mixer = yinhe_editor_core::audio_settings::FloatPanelState {
-            floating: self.float_mixer,
-            rect: self.float_rects.mixer.map(floating::rect_to_arr),
+            floating: self.layout.float_mixer,
+            rect: self.layout.float_rects.mixer.map(floating::rect_to_arr),
         };
         l.float_arrange = yinhe_editor_core::audio_settings::FloatPanelState {
-            floating: self.float_arrange,
-            rect: self.float_rects.arrange.map(floating::rect_to_arr),
+            floating: self.layout.float_arrange,
+            rect: self.layout.float_rects.arrange.map(floating::rect_to_arr),
         };
         l.float_meter = yinhe_editor_core::audio_settings::FloatPanelState {
-            floating: self.float_meter,
-            rect: self.float_rects.meter.map(floating::rect_to_arr),
+            floating: self.layout.float_meter,
+            rect: self.layout.float_rects.meter.map(floating::rect_to_arr),
         };
-        l.right_panel_layout = self.right_panel_layout.clone();
+        l.right_panel_layout = self.layout.right_panel_layout.clone();
         if self.layout_needs_save {
             self.audio_settings.save();
             self.layout_needs_save = false;
@@ -429,28 +435,28 @@ impl App {
     /// 把设置里的布局应用到 App 字段（切工作区恢复该工作区的布局）。
     pub(in crate::app) fn apply_layout_settings(&mut self) {
         let l = self.audio_settings.layout.clone();
-        self.right_panel_width = l.right_panel_width;
-        self.arr_split = l.arr_split;
-        self.transport_panel_width = l.transport_panel_width;
-        self.show_pianoroll_in_arrange = l.show_pianoroll_in_arrange;
-        self.show_bottom_dock = l.show_bottom_dock;
-        self.bottom_dock_height = l.bottom_dock_height;
-        self.show_mixer_panel = l.show_mixer_panel;
-        self.mix_height = l.mix_height;
-        self.show_meter_panel = l.show_meter_panel;
-        self.meter_height = l.meter_height;
-        self.mix_height_auto = l.mix_height_auto;
-        self.meter_panel.load_layout(&l.meter_modules);
-        self.float_pianoroll = l.float_pianoroll.floating;
-        self.float_bottom_dock = l.float_bottom_dock.floating;
-        self.float_mixer = l.float_mixer.floating;
-        self.float_arrange = l.float_arrange.floating;
-        self.float_meter = l.float_meter.floating;
-        self.float_rects.pianoroll = l.float_pianoroll.rect.map(floating::arr_to_rect);
-        self.float_rects.bottom_dock = l.float_bottom_dock.rect.map(floating::arr_to_rect);
-        self.float_rects.mixer = l.float_mixer.rect.map(floating::arr_to_rect);
-        self.float_rects.arrange = l.float_arrange.rect.map(floating::arr_to_rect);
-        self.float_rects.meter = l.float_meter.rect.map(floating::arr_to_rect);
-        self.right_panel_layout = l.right_panel_layout;
+        self.layout.right_panel_width = l.right_panel_width;
+        self.layout.arr_split = l.arr_split;
+        self.layout.transport_panel_width = l.transport_panel_width;
+        self.layout.show_pianoroll_in_arrange = l.show_pianoroll_in_arrange;
+        self.layout.show_bottom_dock = l.show_bottom_dock;
+        self.layout.bottom_dock_height = l.bottom_dock_height;
+        self.layout.show_mixer_panel = l.show_mixer_panel;
+        self.layout.mix_height = l.mix_height;
+        self.layout.show_meter_panel = l.show_meter_panel;
+        self.layout.meter_height = l.meter_height;
+        self.layout.mix_height_auto = l.mix_height_auto;
+        self.layout.meter_panel.load_layout(&l.meter_modules);
+        self.layout.float_pianoroll = l.float_pianoroll.floating;
+        self.layout.float_bottom_dock = l.float_bottom_dock.floating;
+        self.layout.float_mixer = l.float_mixer.floating;
+        self.layout.float_arrange = l.float_arrange.floating;
+        self.layout.float_meter = l.float_meter.floating;
+        self.layout.float_rects.pianoroll = l.float_pianoroll.rect.map(floating::arr_to_rect);
+        self.layout.float_rects.bottom_dock = l.float_bottom_dock.rect.map(floating::arr_to_rect);
+        self.layout.float_rects.mixer = l.float_mixer.rect.map(floating::arr_to_rect);
+        self.layout.float_rects.arrange = l.float_arrange.rect.map(floating::arr_to_rect);
+        self.layout.float_rects.meter = l.float_meter.rect.map(floating::arr_to_rect);
+        self.layout.right_panel_layout = l.right_panel_layout;
     }
 }

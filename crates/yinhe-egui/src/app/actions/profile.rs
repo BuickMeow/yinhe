@@ -192,28 +192,28 @@ impl App {
                 self.view_mode = ViewMode::Arrange;
             }
             if matches!(
-                self.info_content,
+                self.layout.info_content,
                 Some(crate::right_panel::InfoContent::Channel(
                     yinhe_types::ChannelId::Master
                 ))
             ) {
-                self.info_content = None;
+                self.layout.info_content = None;
             }
-            self.show_mixer_panel = false;
-            self.show_bottom_dock = false;
-            if self.float_mixer {
-                self.float_mixer = false;
+            self.layout.show_mixer_panel = false;
+            self.layout.show_bottom_dock = false;
+            if self.layout.float_mixer {
+                self.layout.float_mixer = false;
                 crate::chrome::dialog::close_viewport(ctx, crate::app::floating::mixer_id());
             }
-            if self.float_bottom_dock {
-                self.float_bottom_dock = false;
+            if self.layout.float_bottom_dock {
+                self.layout.float_bottom_dock = false;
                 crate::chrome::dialog::close_viewport(ctx, crate::app::floating::dock_id());
             }
         }
         if !self.cap(Cap::MeterPanel) {
-            self.show_meter_panel = false;
-            if self.float_meter {
-                self.float_meter = false;
+            self.layout.show_meter_panel = false;
+            if self.layout.float_meter {
+                self.layout.float_meter = false;
                 crate::chrome::dialog::close_viewport(ctx, crate::app::floating::meter_id());
             }
         }

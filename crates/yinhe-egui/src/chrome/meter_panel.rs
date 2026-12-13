@@ -124,11 +124,11 @@ impl MeterPanelState {
 
 /// 底部停靠入口：Panel::bottom + 可拖高度。必须在 compute_layout 之前调用。
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    if !app.show_meter_panel {
+    if !app.layout.show_meter_panel {
         return;
     }
     let max_h = (ui.available_height() - 160.0).max(MIN_PANEL_H);
-    let h = app.meter_height.clamp(MIN_PANEL_H, max_h);
+    let h = app.layout.meter_height.clamp(MIN_PANEL_H, max_h);
     let mut layout_changed = false;
     egui::Panel::bottom("bottom_meter")
         .exact_size(h)
@@ -148,11 +148,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             let handle =
                 crate::widgets::split_handle::horizontal(ui, "__meter_split__", handle_rect);
             if handle.dragged() {
-                app.meter_height =
-                    (app.meter_height - handle.drag_delta().y).clamp(MIN_PANEL_H, max_h);
+                app.layout.meter_height =
+                    (app.layout.meter_height - handle.drag_delta().y).clamp(MIN_PANEL_H, max_h);
             }
             if handle.double_clicked() {
-                app.meter_height = DEFAULT_PANEL_H;
+                app.layout.meter_height = DEFAULT_PANEL_H;
             }
             if handle.drag_stopped() || handle.double_clicked() {
                 app.layout_needs_save = true;
@@ -180,11 +180,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 pub(crate) fn show_content(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) -> bool {
     let dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
     let handle = app.audio_state.handle.as_ref();
-    app.meter_panel.update_from_audio(handle, dt);
+    app.layout.meter_panel.update_from_audio(handle, dt);
 
     let mut changed = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        changed |= app.meter_panel.show_strip(ui, rect);
+        changed |= app.layout.meter_panel.show_strip(ui, rect);
     });
     if changed {
         app.layout_needs_save = true;

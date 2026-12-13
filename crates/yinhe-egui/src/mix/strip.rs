@@ -315,10 +315,10 @@ pub(crate) fn header_double_click_opens_master_dock(
         return;
     }
     crate::chrome::mode_bar::set_dock_visible(
-        &mut app.show_pianoroll_in_arrange,
-        &mut app.show_bottom_dock,
-        &mut app.show_mixer_panel,
-        &mut app.show_meter_panel,
+        &mut app.layout.show_pianoroll_in_arrange,
+        &mut app.layout.show_bottom_dock,
+        &mut app.layout.show_mixer_panel,
+        &mut app.layout.show_meter_panel,
         true,
     );
     app.layout_needs_save = true;
@@ -397,10 +397,10 @@ pub(crate) fn header_double_click_opens_dock(
     }
     // 展开设备链（与钢琴卷帘/混音台互斥），并选中该通道。
     crate::chrome::mode_bar::set_dock_visible(
-        &mut app.show_pianoroll_in_arrange,
-        &mut app.show_bottom_dock,
-        &mut app.show_mixer_panel,
-        &mut app.show_meter_panel,
+        &mut app.layout.show_pianoroll_in_arrange,
+        &mut app.layout.show_bottom_dock,
+        &mut app.layout.show_mixer_panel,
+        &mut app.layout.show_meter_panel,
         true,
     );
     app.layout_needs_save = true;
@@ -417,9 +417,10 @@ pub(crate) fn header_double_click_opens_dock(
 
 /// 把右侧栏切到该通道的属性面板。
 pub(crate) fn focus_channel_info(app: &mut App, ch: ChannelId) {
-    app.info_content = Some(crate::right_panel::InfoContent::Channel(ch));
-    app.right_tab = Some(crate::right_panel::RightTab::Info);
-    app.right_panel_layout
+    app.layout.info_content = Some(crate::right_panel::InfoContent::Channel(ch));
+    app.layout.right_tab = Some(crate::right_panel::RightTab::Info);
+    app.layout
+        .right_panel_layout
         .focus_tab(yinhe_editor_core::right_panel_layout::PanelKind::Channel);
 }
 
@@ -430,10 +431,10 @@ pub(crate) fn open_dock_context(
     context: crate::chrome::device_chain::DockContext,
 ) {
     crate::chrome::mode_bar::set_dock_visible(
-        &mut app.show_pianoroll_in_arrange,
-        &mut app.show_bottom_dock,
-        &mut app.show_mixer_panel,
-        &mut app.show_meter_panel,
+        &mut app.layout.show_pianoroll_in_arrange,
+        &mut app.layout.show_bottom_dock,
+        &mut app.layout.show_mixer_panel,
+        &mut app.layout.show_meter_panel,
         true,
     );
     app.layout_needs_save = true;

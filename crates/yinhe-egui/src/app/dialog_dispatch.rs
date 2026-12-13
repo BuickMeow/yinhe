@@ -931,7 +931,7 @@ impl App {
         if crate::dialogs::synth_config::show_viewport(self, ctx) {
             self.teardown_audio();
         }
-        let Some(panel) = self.float_panel else {
+        let Some(panel) = self.layout.float_panel else {
             return;
         };
         let Some(idx) = self.workspace.active_doc else {
@@ -960,7 +960,7 @@ impl App {
         }
 
         if !open {
-            self.float_panel = None;
+            self.layout.float_panel = None;
         }
     }
 }

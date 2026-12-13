@@ -74,7 +74,7 @@ impl App {
                 crate::arrange::ArrangeLayout {
                     remaining,
                     arr_h,
-                    transport_panel_width: &mut self.transport_panel_width,
+                    transport_panel_width: &mut self.layout.transport_panel_width,
                     drag_ended: &mut self.layout_needs_save,
                 },
                 renderer,
@@ -89,8 +89,8 @@ impl App {
                 &mut arr_eraser_rect,
                 &mut arr_scale_span,
                 &mut arr_riff_steps,
-                &mut self.info_content,
-                &mut self.right_tab,
+                &mut self.layout.info_content,
+                &mut self.layout.right_tab,
                 &mut needs_audio_rebuild,
                 &mut needs_audio_notify,
                 sel_hint.as_ref(),
@@ -104,10 +104,10 @@ impl App {
         self.apply_timeline_menu_actions(ui.ctx(), menu_actions);
         if request_pianoroll {
             crate::chrome::mode_bar::set_pianoroll_visible(
-                &mut self.show_pianoroll_in_arrange,
-                &mut self.show_bottom_dock,
-                &mut self.show_mixer_panel,
-                &mut self.show_meter_panel,
+                &mut self.layout.show_pianoroll_in_arrange,
+                &mut self.layout.show_bottom_dock,
+                &mut self.layout.show_mixer_panel,
+                &mut self.layout.show_meter_panel,
                 true,
             );
         }
@@ -126,10 +126,10 @@ impl App {
         // 双击 Master 行：展开底部设备链并切换语境。
         if let Some(context) = dock_req {
             crate::chrome::mode_bar::set_dock_visible(
-                &mut self.show_pianoroll_in_arrange,
-                &mut self.show_bottom_dock,
-                &mut self.show_mixer_panel,
-                &mut self.show_meter_panel,
+                &mut self.layout.show_pianoroll_in_arrange,
+                &mut self.layout.show_bottom_dock,
+                &mut self.layout.show_mixer_panel,
+                &mut self.layout.show_meter_panel,
                 true,
             );
             self.layout_needs_save = true;
@@ -447,8 +447,8 @@ impl App {
                 });
                 let mut feedback = piano_view::PianoViewFeedback {
                     auto_edit_events: &mut auto_edit_events,
-                    info_content: &mut self.info_content,
-                    right_tab: &mut self.right_tab,
+                    info_content: &mut self.layout.info_content,
+                    right_tab: &mut self.layout.right_tab,
                     automation_drag_ghost: &mut self.automation_drag_ghost,
                     note_drag_delta: &mut note_drag_delta,
                     pencil_note_drag: &mut pencil_note_drag,

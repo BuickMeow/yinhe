@@ -79,11 +79,11 @@ impl App {
 
     /// 浮动工程走带窗口。
     fn show_float_arrange(&mut self, ctx: &egui::Context) {
-        if !self.float_arrange {
+        if !self.layout.float_arrange {
             return;
         }
         if self.workspace.active_doc.is_none() {
-            self.float_arrange = false;
+            self.layout.float_arrange = false;
             crate::chrome::dialog::close_viewport(ctx, arrange_id());
             return;
         }
@@ -92,7 +92,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_rects.arrange,
+            self.layout.float_rects.arrange,
             egui::vec2(1280.0, 720.0),
         );
 
@@ -121,7 +121,7 @@ impl App {
                     self.follow_mode = follow_mode;
                 });
             if close {
-                self.float_arrange = false;
+                self.layout.float_arrange = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
         });
@@ -129,18 +129,18 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_rects.arrange,
+            &mut self.layout.float_rects.arrange,
             &mut self.layout_needs_save,
         );
     }
 
     /// 浮动钢琴卷帘窗口。
     fn show_float_pianoroll(&mut self, ctx: &egui::Context) {
-        if !self.float_pianoroll {
+        if !self.layout.float_pianoroll {
             return;
         }
         let Some(idx) = self.workspace.active_doc else {
-            self.float_pianoroll = false;
+            self.layout.float_pianoroll = false;
             crate::chrome::dialog::close_viewport(ctx, pianoroll_id());
             return;
         };
@@ -149,7 +149,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_rects.pianoroll,
+            self.layout.float_rects.pianoroll,
             egui::vec2(960.0, 520.0),
         );
 
@@ -195,7 +195,7 @@ impl App {
                     self.follow_mode = follow_mode;
                 });
             if close {
-                self.float_pianoroll = false;
+                self.layout.float_pianoroll = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
         });
@@ -203,18 +203,18 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_rects.pianoroll,
+            &mut self.layout.float_rects.pianoroll,
             &mut self.layout_needs_save,
         );
     }
 
     /// 浮动设备链窗口。
     fn show_float_dock(&mut self, ctx: &egui::Context) {
-        if !self.float_bottom_dock {
+        if !self.layout.float_bottom_dock {
             return;
         }
         let Some(idx) = self.workspace.active_doc else {
-            self.float_bottom_dock = false;
+            self.layout.float_bottom_dock = false;
             crate::chrome::dialog::close_viewport(ctx, dock_id());
             return;
         };
@@ -223,7 +223,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_rects.bottom_dock,
+            self.layout.float_rects.bottom_dock,
             egui::vec2(1100.0, 320.0),
         );
 
@@ -250,7 +250,7 @@ impl App {
                     crate::chrome::device_chain::show_floating(self, idx, ui, rect);
                 });
             if close {
-                self.float_bottom_dock = false;
+                self.layout.float_bottom_dock = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
         });
@@ -258,18 +258,18 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_rects.bottom_dock,
+            &mut self.layout.float_rects.bottom_dock,
             &mut self.layout_needs_save,
         );
     }
 
     /// 浮动混音台窗口。
     fn show_float_mixer(&mut self, ctx: &egui::Context) {
-        if !self.float_mixer {
+        if !self.layout.float_mixer {
             return;
         }
         if self.workspace.active_doc.is_none() {
-            self.float_mixer = false;
+            self.layout.float_mixer = false;
             crate::chrome::dialog::close_viewport(ctx, mixer_id());
             return;
         }
@@ -278,7 +278,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_rects.mixer,
+            self.layout.float_rects.mixer,
             egui::vec2(1100.0, 520.0),
         );
 
@@ -305,7 +305,7 @@ impl App {
                     crate::mix::show(self, ui, rect);
                 });
             if close {
-                self.float_mixer = false;
+                self.layout.float_mixer = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
         });
@@ -313,14 +313,14 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_rects.mixer,
+            &mut self.layout.float_rects.mixer,
             &mut self.layout_needs_save,
         );
     }
 
     /// 浮动主输出表窗口。
     fn show_float_meter(&mut self, ctx: &egui::Context) {
-        if !self.float_meter {
+        if !self.layout.float_meter {
             return;
         }
         let id = meter_id();
@@ -328,7 +328,7 @@ impl App {
         let builder = float_window_builder(
             ctx,
             &title,
-            self.float_rects.meter,
+            self.layout.float_rects.meter,
             egui::vec2(1100.0, 260.0),
         );
         let mut close = false;
@@ -354,7 +354,7 @@ impl App {
                     crate::chrome::meter_panel::show_content(self, ui, rect);
                 });
             if close {
-                self.float_meter = false;
+                self.layout.float_meter = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
         });
@@ -362,7 +362,7 @@ impl App {
             ctx,
             id,
             cur_rect,
-            &mut self.float_rects.meter,
+            &mut self.layout.float_rects.meter,
             &mut self.layout_needs_save,
         );
     }

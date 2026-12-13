@@ -119,7 +119,7 @@ const DOCK_PAD_X: f32 = 8.0;
 
 /// 每帧绘制设备链（mode_bar 之后、compute_layout 之前调用）。
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    if !app.show_bottom_dock {
+    if !app.layout.show_bottom_dock {
         return;
     }
     let Some(idx) = app.workspace.active_doc else {
@@ -127,7 +127,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     };
 
     let max_h = (ui.available_height() - 160.0).max(200.0);
-    let h = app.bottom_dock_height.clamp(DOCK_MIN_H, max_h);
+    let h = app.layout.bottom_dock_height.clamp(DOCK_MIN_H, max_h);
 
     // 顶部 2px 用项目统一的 `split_handle::horizontal`（同右栏/PR 样式与交互），
     // 不用 egui Panel 原生 resizable 分隔线——它的颜色取自全局 Visuals，
@@ -151,8 +151,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 crate::widgets::split_handle::horizontal(ui, "__dock_split__", handle_rect);
             if handle.dragged() {
                 // 分割线向上拖 → dock 变高（drag_delta().y 为负）。
-                app.bottom_dock_height =
-                    (app.bottom_dock_height - handle.drag_delta().y).clamp(DOCK_MIN_H, max_h);
+                app.layout.bottom_dock_height = (app.layout.bottom_dock_height
+                    - handle.drag_delta().y)
+                    .clamp(DOCK_MIN_H, max_h);
             }
             // 拖动结束：持久化高度（帧末统一落盘）。
             if handle.drag_stopped() {

@@ -17,6 +17,7 @@ mod freeze;
 pub(crate) mod insert;
 pub(crate) mod jobs;
 pub(crate) mod layout;
+pub(crate) mod layout_state;
 pub(crate) mod loop_actions;
 pub(crate) mod main_loop;
 pub(crate) mod midi7z;
@@ -69,7 +70,8 @@ pub(crate) enum ViewFocus {
 pub struct App {
     // ── 各视图共享 GPU 资源（PR/AR/浮动 AR/自动化面板 + cull 跟踪）──
     pub(crate) gpu: render_host::RenderHost,
-    pub(crate) arr_split: f32,
+    /// 面板显隐/尺寸/右栏/浮动窗口矩形（可持久化到 LayoutSettings）。
+    pub(crate) layout: layout_state::LayoutHost,
 
     // ── Multi-document state（已抽离至 yinhe-editor-core::workspace） ──
     pub(crate) workspace: yinhe_editor_core::workspace::Workspace,
@@ -106,49 +108,12 @@ pub struct App {
     /// 由 `update_view_focus` 每帧根据指针位置与视图可见性维护。
     pub(crate) view_focus: ViewFocus,
 
-    // ── Right panel ──
-    pub(crate) right_panel_width: f32,
-    pub(crate) right_tab: Option<crate::right_panel::RightTab>,
-    /// 右栏多栏选项卡布局（跨会话持久化到 LayoutSettings）。
-    pub(crate) right_panel_layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
-    pub(crate) info_content: Option<crate::right_panel::InfoContent>,
-    // 浮动属性面板（独立视口子窗口）。与侧栏 Info 内容互斥切换，见 set_float_panel。
-    pub(crate) float_panel: Option<crate::right_panel::FloatPanel>,
     /// 拖拽锚点时的 ghost 值（tick, value），供信息面板实时显示
     pub(crate) automation_drag_ghost: Option<(u32, f32)>,
 
     // ── Tool palette ──
     pub(crate) active_tool: crate::widgets::tools_panel::Tool,
-    pub(crate) show_pianoroll_in_arrange: bool,
 
-    // ── 三视图通用底部设备栏 ──
-    /// 是否展开（mode_bar 的 dock 按钮切换，持久化到 LayoutSettings）。
-    pub(crate) show_bottom_dock: bool,
-    /// dock 高度（px，拖拽调整后持久化）。
-    pub(crate) bottom_dock_height: f32,
-    /// MIX 底部是否显示混音台面板（钢琴卷帘/设备链/混音台三选一之一，持久化）。
-    pub(crate) show_mixer_panel: bool,
-    /// MIX 底部混音台面板高度（px，拖拽调整后持久化；自动模式下由通道数决定）。
-    pub(crate) mix_height: f32,
-    /// 混音台高度自动随通道数扩展；用户拖拽分割条后转为手动。
-    pub(crate) mix_height_auto: bool,
-    // ── 三视图通用主输出表 ──
-    /// 是否展开（mode_bar 的主输出表按钮切换，持久化）。
-    pub(crate) show_meter_panel: bool,
-    /// 主输出表高度（px，拖拽调整后持久化）。
-    pub(crate) meter_height: f32,
-    /// 主输出表运行时状态（模块顺序来自 LayoutSettings）。
-    pub(crate) meter_panel: crate::chrome::meter_panel::MeterPanelState,
-    // ── 浮动面板窗口（泊出为独立 OS 窗口）──
-    /// 浮动形态开关；与对应 `show_*` 停靠开关互斥（泊出时 `show_*` 置 false）。
-    pub(crate) float_pianoroll: bool,
-    pub(crate) float_bottom_dock: bool,
-    pub(crate) float_mixer: bool,
-    pub(crate) float_meter: bool,
-    /// 工程走带主视图浮动（ARRANGE）。
-    pub(crate) float_arrange: bool,
-    /// 浮动窗口最近稳定矩形（窗口移动停稳一帧后写入，持久化到 LayoutSettings）。
-    pub(crate) float_rects: view_state::FloatRects,
     /// 混音台编辑的 undo 暂存：首次变更记录 (文档 id, 起点快照, 标签)，
     /// 指针空闲后合并提交为一条 undo（一次拖动/一组连续操作 = 一条撤销）。
     pub(crate) mixer_undo_pending: Option<(u64, Box<yinhe_mixer::MixerParams>, String)>,
@@ -166,10 +131,6 @@ pub struct App {
     /// Anchor for shift-click range selection in the track panel.
     /// Set on every non-shift click; consumed on shift-click.
     pub(crate) track_selection_anchor: Option<u16>,
-
-    // ── Manual click tracking for title bar tabs ──
-    /// Horizontal scroll offset for title bar tabs (pixels).
-    pub(crate) tab_scroll_offset: f32,
 
     // ── Cursor tick tracking for cross-view sync ──
     pub(crate) last_cursor_tick: Option<f64>,
@@ -324,7 +285,65 @@ impl App {
                 float_arr_renderer,
                 controller: Vec::new(),
             },
-            arr_split: audio_settings.layout.arr_split,
+            layout: layout_state::LayoutHost {
+                transport_panel_width: audio_settings.layout.transport_panel_width,
+                arr_split: audio_settings.layout.arr_split,
+                right_panel_width: audio_settings.layout.right_panel_width,
+                right_tab: Some(crate::right_panel::RightTab::Info),
+                right_panel_layout: audio_settings.layout.right_panel_layout.clone(),
+                info_content: None,
+                float_panel: None,
+                show_pianoroll_in_arrange: audio_settings.layout.show_pianoroll_in_arrange,
+                show_bottom_dock: audio_settings.layout.show_bottom_dock,
+                bottom_dock_height: audio_settings.layout.bottom_dock_height,
+                show_mixer_panel: audio_settings.layout.show_mixer_panel,
+                mix_height: audio_settings.layout.mix_height,
+                mix_height_auto: audio_settings.layout.mix_height_auto,
+                show_meter_panel: audio_settings.layout.show_meter_panel
+                    && !audio_settings.layout.show_bottom_dock
+                    && !audio_settings.layout.show_mixer_panel
+                    && !audio_settings.layout.show_pianoroll_in_arrange
+                    && !audio_settings.layout.float_meter.floating,
+                meter_height: audio_settings.layout.meter_height,
+                meter_panel: {
+                    let mut meter = crate::chrome::meter_panel::MeterPanelState::default();
+                    meter.load_layout(&audio_settings.layout.meter_modules);
+                    meter
+                },
+                float_pianoroll: audio_settings.layout.float_pianoroll.floating,
+                float_bottom_dock: audio_settings.layout.float_bottom_dock.floating,
+                float_mixer: audio_settings.layout.float_mixer.floating,
+                float_meter: audio_settings.layout.float_meter.floating,
+                float_arrange: audio_settings.layout.float_arrange.floating,
+                tab_scroll_offset: 0.0,
+                float_rects: view_state::FloatRects {
+                    pianoroll: audio_settings
+                        .layout
+                        .float_pianoroll
+                        .rect
+                        .map(floating::arr_to_rect),
+                    bottom_dock: audio_settings
+                        .layout
+                        .float_bottom_dock
+                        .rect
+                        .map(floating::arr_to_rect),
+                    mixer: audio_settings
+                        .layout
+                        .float_mixer
+                        .rect
+                        .map(floating::arr_to_rect),
+                    meter: audio_settings
+                        .layout
+                        .float_meter
+                        .rect
+                        .map(floating::arr_to_rect),
+                    arrange: audio_settings
+                        .layout
+                        .float_arrange
+                        .rect
+                        .map(floating::arr_to_rect),
+                },
+            },
 
             // 启动不预置空白工程：无文档状态由欢迎页承接（用户显式新建才创建）。
             workspace: yinhe_editor_core::workspace::Workspace::empty(),
@@ -344,55 +363,6 @@ impl App {
 
             view_mode: ViewMode::Arrange,
             view_focus: ViewFocus::Arrange,
-            show_pianoroll_in_arrange: audio_settings.layout.show_pianoroll_in_arrange,
-            show_bottom_dock: audio_settings.layout.show_bottom_dock,
-            bottom_dock_height: audio_settings.layout.bottom_dock_height,
-            show_mixer_panel: audio_settings.layout.show_mixer_panel,
-            mix_height: audio_settings.layout.mix_height,
-            mix_height_auto: audio_settings.layout.mix_height_auto,
-            show_meter_panel: audio_settings.layout.show_meter_panel
-                && !audio_settings.layout.show_bottom_dock
-                && !audio_settings.layout.show_mixer_panel
-                && !audio_settings.layout.show_pianoroll_in_arrange
-                && !audio_settings.layout.float_meter.floating,
-            meter_height: audio_settings.layout.meter_height,
-            meter_panel: {
-                let mut meter = crate::chrome::meter_panel::MeterPanelState::default();
-                meter.load_layout(&audio_settings.layout.meter_modules);
-                meter
-            },
-            float_pianoroll: audio_settings.layout.float_pianoroll.floating,
-            float_bottom_dock: audio_settings.layout.float_bottom_dock.floating,
-            float_mixer: audio_settings.layout.float_mixer.floating,
-            float_meter: audio_settings.layout.float_meter.floating,
-            float_arrange: audio_settings.layout.float_arrange.floating,
-            float_rects: view_state::FloatRects {
-                pianoroll: audio_settings
-                    .layout
-                    .float_pianoroll
-                    .rect
-                    .map(floating::arr_to_rect),
-                bottom_dock: audio_settings
-                    .layout
-                    .float_bottom_dock
-                    .rect
-                    .map(floating::arr_to_rect),
-                mixer: audio_settings
-                    .layout
-                    .float_mixer
-                    .rect
-                    .map(floating::arr_to_rect),
-                meter: audio_settings
-                    .layout
-                    .float_meter
-                    .rect
-                    .map(floating::arr_to_rect),
-                arrange: audio_settings
-                    .layout
-                    .float_arrange
-                    .rect
-                    .map(floating::arr_to_rect),
-            },
             mixer_undo_pending: None,
             dock_selected: None,
             dock_context: None,
@@ -401,16 +371,10 @@ impl App {
             dock_param_search: String::new(),
             track_selection_anchor: None,
 
-            right_panel_width: audio_settings.layout.right_panel_width,
-            right_tab: Some(crate::right_panel::RightTab::Info),
-            right_panel_layout: audio_settings.layout.right_panel_layout.clone(),
-            info_content: None,
-            float_panel: None,
             automation_drag_ghost: None,
 
             active_tool: crate::widgets::tools_panel::Tool::Select,
 
-            tab_scroll_offset: 0.0,
             platform: platform_state::PlatformHost::default(),
 
             last_cursor_tick: None,
@@ -497,7 +461,7 @@ impl App {
             let id = egui::ViewportId::from_hash_of("project_settings_dialog");
             crate::chrome::dialog::raise_viewport(ctx, id);
         }
-        self.float_panel = panel;
+        self.layout.float_panel = panel;
     }
 
     pub(crate) fn close_document(&mut self, index: usize) {
@@ -590,7 +554,7 @@ impl App {
         }
         if was_active {
             // 活跃工程移除后浮动面板内容失效，一并关闭
-            self.float_panel = None;
+            self.layout.float_panel = None;
             self.invalidate_cull_state();
             // 强制下一帧走完整文档切换流程（prev 选框计数对齐、view dirty 标记）
             self.workspace.prev_active_doc = None;

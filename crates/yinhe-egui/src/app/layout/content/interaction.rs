@@ -146,10 +146,10 @@ impl App {
         layout: &LayoutInfo,
     ) {
         // 1. 切到 piano roll 视图（如果当前不在；浮动 PR 窗口打开时无需切换）
-        if !self.float_pianoroll
+        if !self.layout.float_pianoroll
             && !self
                 .view_mode
-                .show_pianoroll(self.show_pianoroll_in_arrange)
+                .show_pianoroll(self.layout.show_pianoroll_in_arrange)
         {
             self.view_mode = crate::chrome::mode_bar::ViewMode::Edit;
         }

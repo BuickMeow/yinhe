@@ -41,14 +41,14 @@ impl App {
     /// 宽度 clamp 的唯一来源：布局（`right_panel_placeholder`）与右栏拖拽共用，
     /// 避免两处 clamp 基准不一致（Dock/主内容依赖这里扣出的宽度）。
     pub(in crate::app) fn right_panel_total_width(&mut self, avail_w: f32) -> f32 {
-        if self.right_tab.is_none() {
+        if self.layout.right_tab.is_none() {
             return 0.0;
         }
         let gap = crate::theme::ISLAND_GAP;
         let max_w = (avail_w - 60.0).max(crate::theme::RIGHT_PANEL_MIN_WIDTH + gap);
-        let pw =
-            (self.right_panel_width + gap).clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH + gap, max_w);
-        self.right_panel_width = (pw - gap).max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+        let pw = (self.layout.right_panel_width + gap)
+            .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH + gap, max_w);
+        self.layout.right_panel_width = (pw - gap).max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
         pw
     }
 
@@ -56,7 +56,7 @@ impl App {
     /// `Panel::right` 占满右侧整条，之后 show 的底栏只能占左区，主内容也在左区；
     /// 内容仍由 `right_panel::show` 按返回的同一 rect 手绘（拖拽/持久化不变）。
     pub(in crate::app) fn right_panel_placeholder(&mut self, ui: &mut egui::Ui) -> egui::Rect {
-        if self.right_tab.is_none() {
+        if self.layout.right_tab.is_none() {
             return egui::Rect::NOTHING;
         }
         let total_w = self.right_panel_total_width(ui.available_width());
@@ -85,7 +85,7 @@ impl App {
         // 底部混音台面板（ARRANGE/MIX 都可；与 PR/dock 三选一）。
         let has_mixer = has_doc
             && self.cap(Cap::MixerView)
-            && self.show_mixer_panel
+            && self.layout.show_mixer_panel
             && matches!(
                 self.view_mode,
                 crate::chrome::mode_bar::ViewMode::Arrange | crate::chrome::mode_bar::ViewMode::Mix
@@ -93,7 +93,7 @@ impl App {
         // MIX 下混音台优先：ARRANGE 遗留的 PR 开关不应与混音台同时占同一块底部区域。
         let has_piano = self
             .view_mode
-            .show_pianoroll(self.show_pianoroll_in_arrange)
+            .show_pianoroll(self.layout.show_pianoroll_in_arrange)
             && has_doc
             && !has_mixer;
         let has_bottom = has_piano || has_mixer;
@@ -103,17 +103,20 @@ impl App {
             if has_bottom {
                 if has_mixer {
                     // 混音台：高度默认随通道数自动扩展（可拖拽转为手动）。
-                    if self.mix_height_auto {
-                        self.mix_height = crate::mix::auto_panel_height();
+                    if self.layout.mix_height_auto {
+                        self.layout.mix_height = crate::mix::auto_panel_height();
                     }
                     let max_h = (total.y - crate::theme::MIN_ARR_HEIGHT - crate::theme::ISLAND_GAP)
                         .max(crate::theme::MIN_ARR_HEIGHT);
-                    self.mix_height = self.mix_height.clamp(crate::theme::MIN_ARR_HEIGHT, max_h);
-                    (total.y - self.mix_height - crate::theme::ISLAND_GAP)
+                    self.layout.mix_height = self
+                        .layout
+                        .mix_height
+                        .clamp(crate::theme::MIN_ARR_HEIGHT, max_h);
+                    (total.y - self.layout.mix_height - crate::theme::ISLAND_GAP)
                         .max(crate::theme::MIN_ARR_HEIGHT)
                 } else {
                     // 其余底部面板（钢琴卷帘等）：与 ARRANGE 视图一致，用分割比例。
-                    (total.y * self.arr_split).max(crate::theme::MIN_ARR_HEIGHT)
+                    (total.y * self.layout.arr_split).max(crate::theme::MIN_ARR_HEIGHT)
                 }
             } else {
                 total.y
@@ -146,7 +149,7 @@ impl App {
         let has_piano = has_doc
             && self
                 .view_mode
-                .show_pianoroll(self.show_pianoroll_in_arrange);
+                .show_pianoroll(self.layout.show_pianoroll_in_arrange);
         let arr_rect = egui::Rect::from_min_max(
             layout.remaining.min,
             egui::pos2(

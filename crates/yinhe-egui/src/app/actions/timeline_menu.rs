@@ -32,8 +32,9 @@ impl App {
                     self.handle_insert_action(action, ctx);
                 }
                 TimelineMenuAction::Batch => {
-                    self.right_tab = Some(crate::right_panel::RightTab::Info);
-                    self.right_panel_layout
+                    self.layout.right_tab = Some(crate::right_panel::RightTab::Info);
+                    self.layout
+                        .right_panel_layout
                         .focus_tab(yinhe_editor_core::right_panel_layout::PanelKind::Batch);
                 }
                 TimelineMenuAction::NewMidiClip { track, tick } => {

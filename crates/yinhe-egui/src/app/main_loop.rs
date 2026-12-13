@@ -502,7 +502,7 @@ impl eframe::App for App {
             ui,
             &self.workspace.documents,
             &mut self.workspace.active_doc,
-            &mut self.tab_scroll_offset,
+            &mut self.layout.tab_scroll_offset,
             &self.audio_settings.recent_files,
             &self.audio_settings.recent_file_times,
             &mut self.notifications,
@@ -665,7 +665,7 @@ impl eframe::App for App {
                 selection_available,
                 pianoroll_active: self
                     .view_mode
-                    .show_pianoroll(self.show_pianoroll_in_arrange),
+                    .show_pianoroll(self.layout.show_pianoroll_in_arrange),
             },
         );
 
@@ -814,16 +814,16 @@ impl eframe::App for App {
             ui,
             self.profile(),
             &mut self.view_mode,
-            &mut self.show_pianoroll_in_arrange,
-            &mut self.show_bottom_dock,
-            &mut self.show_mixer_panel,
-            &mut self.show_meter_panel,
-            &mut self.float_pianoroll,
-            &mut self.float_bottom_dock,
-            &mut self.float_mixer,
-            &mut self.float_meter,
-            &mut self.float_arrange,
-            &mut self.right_tab,
+            &mut self.layout.show_pianoroll_in_arrange,
+            &mut self.layout.show_bottom_dock,
+            &mut self.layout.show_mixer_panel,
+            &mut self.layout.show_meter_panel,
+            &mut self.layout.float_pianoroll,
+            &mut self.layout.float_bottom_dock,
+            &mut self.layout.float_mixer,
+            &mut self.layout.float_meter,
+            &mut self.layout.float_arrange,
+            &mut self.layout.right_tab,
             self.sys_monitor.cpu_usage,
             mem_mb,
             self.fps,
@@ -831,32 +831,34 @@ impl eframe::App for App {
             &mut self.show_mem_breakdown,
         );
         // PR/dock/mixer 显示切换 → 布局设置写盘（帧末 sync_layout_settings 统一落盘）
-        if self.show_pianoroll_in_arrange != self.audio_settings.layout.show_pianoroll_in_arrange {
+        if self.layout.show_pianoroll_in_arrange
+            != self.audio_settings.layout.show_pianoroll_in_arrange
+        {
             self.layout_needs_save = true;
         }
-        if self.show_bottom_dock != self.audio_settings.layout.show_bottom_dock {
+        if self.layout.show_bottom_dock != self.audio_settings.layout.show_bottom_dock {
             self.layout_needs_save = true;
         }
-        if self.show_mixer_panel != self.audio_settings.layout.show_mixer_panel {
+        if self.layout.show_mixer_panel != self.audio_settings.layout.show_mixer_panel {
             self.layout_needs_save = true;
         }
-        if self.show_meter_panel != self.audio_settings.layout.show_meter_panel {
+        if self.layout.show_meter_panel != self.audio_settings.layout.show_meter_panel {
             self.layout_needs_save = true;
         }
         // 浮动形态切换（气泡泊出/收回、窗口关闭）→ 同样需要写盘。
-        if self.float_pianoroll != self.audio_settings.layout.float_pianoroll.floating {
+        if self.layout.float_pianoroll != self.audio_settings.layout.float_pianoroll.floating {
             self.layout_needs_save = true;
         }
-        if self.float_bottom_dock != self.audio_settings.layout.float_bottom_dock.floating {
+        if self.layout.float_bottom_dock != self.audio_settings.layout.float_bottom_dock.floating {
             self.layout_needs_save = true;
         }
-        if self.float_mixer != self.audio_settings.layout.float_mixer.floating {
+        if self.layout.float_mixer != self.audio_settings.layout.float_mixer.floating {
             self.layout_needs_save = true;
         }
-        if self.float_meter != self.audio_settings.layout.float_meter.floating {
+        if self.layout.float_meter != self.audio_settings.layout.float_meter.floating {
             self.layout_needs_save = true;
         }
-        if self.float_arrange != self.audio_settings.layout.float_arrange.floating {
+        if self.layout.float_arrange != self.audio_settings.layout.float_arrange.floating {
             self.layout_needs_save = true;
         }
 
