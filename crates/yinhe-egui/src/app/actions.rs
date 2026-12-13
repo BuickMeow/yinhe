@@ -56,8 +56,8 @@ impl App {
         // 在任意控件（按钮/Tab/表格 cell）有焦点时都为 true，会让 Tab 用户
         // 一旦聚焦就失去全部全局快捷键。
         if ui.ctx().text_edit_focused()
-            || self.settings.audio.ui_session.show_settings
-            || self.settings.audio.ui_session.shortcut_recording
+            || self.settings.audio().ui_session.show_settings
+            || self.settings.audio().ui_session.shortcut_recording
         {
             return actions;
         }
@@ -87,7 +87,7 @@ impl App {
             })
         });
 
-        let kb = &self.settings.audio.keybindings;
+        let kb = &self.settings.audio().keybindings;
         // 一个动作可绑定多个快捷键，任一匹配即触发。
         // macOS：第一个快捷键若带修饰键（⌘/⇧/⌥），由原生菜单加速键在系统层面
         // 处理（AppKit 拦截，egui 收不到那个键），这里跳过它避免双触发；
