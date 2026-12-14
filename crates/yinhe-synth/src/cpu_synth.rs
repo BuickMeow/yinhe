@@ -481,6 +481,11 @@ impl CpuSynth {
         }
     }
 
+    /// 存在 SFZ 演奏法切换时，宿主必须保持起音流完整，避免遗漏切换键。
+    pub fn has_keyswitches(&self) -> bool {
+        self.sw_ranges.iter().any(|ranges| !ranges.is_empty())
+    }
+
     /// 投递一个事件（追加到事件队列）。`sample` 必须单调不减
     /// （引擎的 dispatch 按 tick/sample 顺序投递）；事件在渲染到其 sample
     /// 所在段起点时生效（与 GPU 的段边界语义一致）。

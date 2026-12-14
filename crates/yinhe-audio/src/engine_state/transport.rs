@@ -134,9 +134,6 @@ impl AudioEngine {
         let is_seek = matches!(mode, RelocateMode::Seek);
         let is_loop = matches!(mode, RelocateMode::Loop);
         let is_stop = matches!(mode, RelocateMode::Stop);
-        // seek/stop/循环回绕会重建 voice 并让首批块冷启动：保留当前复音
-        // 预算，只让控制器跳过观察期，避免每次跳转都先冲高再被砍下来。
-        self.synth.voice_budget.on_discontinuity();
         if is_seek || is_stop {
             // 用户 seek / Stop：消费位置被重新对齐到逻辑位置，偏移归零。
             self.playback.loop_wrap_offset = 0;

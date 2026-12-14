@@ -7,6 +7,7 @@ use yinhe_mixer::PluginEvent;
 
 use crate::audio_model::ActiveNote;
 use crate::engine::AudioEngine;
+use crate::onsets::Onset;
 
 /// 把一个通道事件路由到当前 CPU 后端（字段级展开，避免 `&mut self` 与
 /// dispatch 循环持有的 `cc_events`/模型音符不可变借用冲突）：
@@ -201,6 +202,11 @@ impl AudioEngine {
         let Some(model) = self.playback.yin_model.clone() else {
             return false;
         };
+        let limit = self.synth.voice_budget.onset_limit().filter(|_| {
+            !self.export.export_mode
+                && self.export.freeze_capture.is_none()
+                && !self.synth.cpu_synth.has_keyswitches()
+        });
         for key in 0..yinhe_types::KEY_COUNT {
             let bucket = &model.notes[key];
             let mut cursor = self.playback.note_cursor[key];
@@ -291,30 +297,13 @@ impl AudioEngine {
                                 }));
                             }
                         } else {
-                            // yinhe CPU：直接投递带精确 `end_sample` 的 NoteOn（该音符
-                            // 自身的 end_tick），voice 到期自释 + damper 快照，无需
-                            // NoteOff；xsynth 回退路径才走 `route_cpu_event!`。
-                            let sample = self.playback.segment_start_sample;
-                            let end_sample = self.tick_to_sample(end_tick);
-                            let vel = note.velocity;
-                            self.synth
-                                .cpu_synth
-                                .send_event(yinhe_synth::SynthEvent::NoteOn {
-                                    track: track as u16,
-                                    sample,
-                                    channel: dense as u8,
-                                    key: key as u8,
-                                    velocity: vel,
-                                    end_sample,
-                                });
-                            self.playback.active_notes.push(Reverse(ActiveNote {
-                                key: key as u8,
-                                dense,
-                                clap_channel: 0,
-                                is_instrument: false,
-                                end_tick,
-                                track: track as u16,
-                            }));
+                            let note =
+                                Onset::new(note.velocity, end_tick, key as u8, dense, track as u16);
+                            if let Some(limit) = limit {
+                                self.synth.onsets.push(note, limit);
+                            } else {
+                                self.start_cpu_note(note);
+                            }
                         }
                     }
                 }
@@ -323,7 +312,37 @@ impl AudioEngine {
             self.playback.note_cursor[key] = cursor;
         }
 
+        if let Some(limit) = limit {
+            let mut batch = std::mem::take(&mut self.synth.onsets);
+            for note in batch.take_batch(limit) {
+                self.start_cpu_note(note);
+            }
+            self.synth.onsets = batch;
+        }
         true
+    }
+
+    fn start_cpu_note(&mut self, note: Onset) {
+        let sample = self.playback.segment_start_sample;
+        let end_sample = self.tick_to_sample(note.end_tick);
+        self.synth
+            .cpu_synth
+            .send_event(yinhe_synth::SynthEvent::NoteOn {
+                track: note.track,
+                sample,
+                channel: note.dense as u8,
+                key: note.key,
+                velocity: note.velocity,
+                end_sample,
+            });
+        self.playback.active_notes.push(Reverse(ActiveNote {
+            key: note.key,
+            dense: note.dense,
+            clap_channel: 0,
+            is_instrument: false,
+            end_tick: note.end_tick,
+            track: note.track,
+        }));
     }
 
     /// NoteOff 派发（min-heap 逐个 pop）+ 下一个 NoteOff 边界。

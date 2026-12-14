@@ -1064,3 +1064,34 @@ fn low_level_cc_routes_to_channel_dsp() {
         "CC7 应由内置音源通道处理段消费"
     );
 }
+
+#[test]
+fn realtime_burst_protects_accent_without_filtering_sparse_or_exported_notes() {
+    use std::time::Duration;
+    let mut notes: Vec<_> = (0..100).map(|key| (key, 0, 100, 2, 0)).collect();
+    notes.push((120, 0, 100, 127, 0));
+    notes.push((80, 120, 240, 2, 0));
+    let model = Arc::new(make_model_with_notes(notes));
+    for offline in [false, true] {
+        let mut engine = AudioEngine::new(48000, ChannelLayout::from_mask(vec![true; 16]));
+        engine.load_model(&model);
+        engine.playback.playing = true;
+        engine.adapt_voice_budget(
+            Duration::from_millis(80),
+            Duration::from_millis(10),
+            0.,
+            1000,
+        );
+        engine.export.export_mode = offline;
+        engine.dispatch_and_find_next(0, 300);
+        assert_eq!(
+            engine.playback.active_notes.len(),
+            if offline { 101 } else { 64 }
+        );
+        assert!(engine.playback.active_notes.iter().any(|n| n.0.key == 120));
+        engine.dispatch_and_find_next(100, 300);
+        engine.dispatch_and_find_next(120, 300);
+        assert_eq!(engine.playback.active_notes.len(), 1);
+        assert_eq!(engine.synth.ignore_velocity, 1);
+    }
+}

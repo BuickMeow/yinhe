@@ -7,78 +7,40 @@
 //! 试听预览使用独立合成器，也不受影响。
 //!
 //! 收缩时只把预算降到当前活跃 voice 数以下，避免稀疏段落里"没声可限却把
-//! 上限压低"；真正淘汰哪些 voice 仍由 CpuSynth 的优先级规则决定（先释音、
-//! 再弱音、关键音/持续音最后），本模块不改变该语义。
+//! 上限压低"。新起音按 onsets 模块筛选，存量声部由 CpuSynth 按组淘汰。
 
 use std::time::Duration;
 
 /// 自适应预算的下限（用户上限更低时以用户值为准）。
 const MIN_VOICES: usize = 64;
-/// 实时块的目标占用：留出约 35% 的调度余量。
-const SAFE_LOAD: f32 = 0.65;
-/// 缓冲余量对负载压力的权重：ring 越薄，等价负载越高。
-const BUFFER_WEIGHT: f32 = 0.35;
-/// 压力超过该值才考虑收缩（与恢复阈值之间留滞回）。
-const ATTACK_PRESSURE: f32 = 0.95;
-/// 压力低于该值并持续一段时间才恢复。
-const RECOVER_PRESSURE: f32 = 0.55;
-/// 收缩前需要连续确认的块数（约 20ms），避免单块调度抖动误杀。
-const ATTACK_CONFIRM_BLOCKS: u32 = 2;
-/// seek / 循环回绕后的静默观察块数（约 85ms）：冷启动块不计入反馈。
-const SETTLE_BLOCKS: u32 = 8;
-/// 恢复前需要连续低负载的块数（约 0.25s）。
-const RECOVER_CONFIRM_BLOCKS: u32 = 24;
-/// 恢复速率：每块补 `(用户上限 - 当前预算) / 48`，指数式平滑回升。
-const RECOVER_DIVISOR: f32 = 48.0;
-/// 单块最多砍掉当前预算的一半，避免一次抖动把声音全部掐掉。
-const ATTACK_MAX_RATIO: f32 = 0.5;
+/// 满缓冲时也为混音和系统调度保留两成时间，空缓冲时额外留出追赶时间。
+const TARGET_LOAD: f64 = 0.8;
 
-/// 实时复音预算控制器（渲染线程独占，无锁、无分配）。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AdaptiveVoiceBudget {
     user_max: usize,
     budget: usize,
-    settle_blocks: u32,
-    overload_blocks: u32,
-    recover_blocks: u32,
 }
 
 impl AdaptiveVoiceBudget {
+    pub(crate) fn onset_limit(&self) -> Option<usize> {
+        (self.budget < self.user_max).then_some(self.budget)
+    }
+
     pub(crate) fn new(user_max: usize) -> Self {
         Self {
             user_max,
             budget: user_max,
-            settle_blocks: 0,
-            overload_blocks: 0,
-            recover_blocks: 0,
         }
     }
 
-    /// 用户改了上限：预算跟随回到新上限，清掉反馈状态。
     pub(crate) fn reset(&mut self, user_max: usize) {
-        self.user_max = user_max;
-        self.budget = user_max;
-        self.settle_blocks = 0;
-        self.overload_blocks = 0;
-        self.recover_blocks = 0;
+        *self = Self::new(user_max);
     }
 
-    /// seek / stop / 循环回绕：保留当前预算，只跳过冷启动后的若干块。
-    ///
-    /// 不能把预算重置回用户上限，否则每次 seek 都会先冲高再被冷启动块砍
-    /// 下来，表现为反复限声和音量/声部抖动。
-    pub(crate) fn on_discontinuity(&mut self) {
-        self.settle_blocks = SETTLE_BLOCKS;
-        self.overload_blocks = 0;
-        self.recover_blocks = 0;
-    }
-
-    /// 用上一块的实时数据更新预算，返回本块应下发给 CpuSynth 的上限。
-    ///
-    /// - `block_elapsed`：该块实际处理耗时（含混音/限幅）；
-    /// - `block_duration`：该块对应的音频时长（帧数 / 采样率）；
-    /// - `buffer_headroom`：渲染前 ring 中还剩多少预缓冲（0..1）；
-    /// - `active_voices`：本块结束时的活跃 voice 数。
+    /// 直接按本块实测成本推算下块可承受的声部数。跳转和回绕保留上次
+    /// 预算，不跳过首批块，避免短循环永远无法反馈。淡出尾音也占用 CPU，
+    /// 但不能把它们当成可再次淘汰的余量。
     pub(crate) fn update(
         &mut self,
         block_elapsed: Duration,
@@ -86,48 +48,24 @@ impl AdaptiveVoiceBudget {
         buffer_headroom: f32,
         active_voices: usize,
     ) -> usize {
-        let block_seconds = block_duration.as_secs_f64();
-        if block_seconds <= 0.0 {
+        let seconds = block_duration.as_secs_f64();
+        if seconds == 0.0 {
             return self.budget;
         }
-        if self.settle_blocks > 0 {
-            self.settle_blocks -= 1;
-            return self.budget;
-        }
-
-        let headroom = buffer_headroom.clamp(0.0, 1.0);
-        let load = (block_elapsed.as_secs_f64() / block_seconds) as f32;
-        // 负载压力：块耗时占比，叠加缓冲余量不足的惩罚。
-        let pressure = load * (1.0 + BUFFER_WEIGHT * (1.0 - headroom));
+        let headroom = f64::from(buffer_headroom.clamp(0., 1.));
+        let load = block_elapsed.as_secs_f64() / seconds;
+        let target = TARGET_LOAD * (1. + headroom) * 0.5;
         let floor = MIN_VOICES.min(self.user_max);
-
-        if pressure > ATTACK_PRESSURE {
-            self.overload_blocks = self.overload_blocks.saturating_add(1);
-            self.recover_blocks = 0;
-            if self.overload_blocks >= ATTACK_CONFIRM_BLOCKS {
-                // 目标预算按当前活跃 voice 数和压力反推；低于声音实际占用才
-                // 有意义（预算不绑定时降它不会减少任何 voice 的渲染成本）。
-                let target = (active_voices as f32 * (SAFE_LOAD / pressure)).floor() as usize;
-                let target = target.clamp(floor, self.budget);
-                if target < active_voices && target < self.budget {
-                    let max_step = ((self.budget as f32 * ATTACK_MAX_RATIO).ceil() as usize)
-                        .max(1)
-                        .min(self.budget);
-                    self.budget = self.budget.saturating_sub(max_step).max(target);
-                }
-            }
-        } else if pressure < RECOVER_PRESSURE {
-            self.overload_blocks = 0;
-            self.recover_blocks = self.recover_blocks.saturating_add(1);
-            if self.recover_blocks >= RECOVER_CONFIRM_BLOCKS && self.budget < self.user_max {
-                let deficit = self.user_max - self.budget;
-                let step = ((deficit as f32 / RECOVER_DIVISOR).ceil() as usize).max(1);
-                self.budget = (self.budget + step).min(self.user_max);
+        if load > target {
+            let usable = self.budget.min(active_voices);
+            if usable > floor {
+                self.budget = ((usable as f64 * target / load) as usize).max(floor);
             }
         } else {
-            // 滞回区：既不砍也不恢复，避免在阈值附近来回震荡。
-            self.overload_blocks = 0;
-            self.recover_blocks = 0;
+            // 按真实秒数和剩余算力恢复，缓冲为空时优先补音频。
+            let spare = headroom * (1. - load / target);
+            let step = ((self.user_max - self.budget) as f64 * seconds * spare).ceil() as usize;
+            self.budget = self.budget.saturating_add(step).min(self.user_max);
         }
         self.budget
     }
@@ -180,7 +118,7 @@ mod tests {
     #[test]
     fn low_buffer_headroom_adds_pressure() {
         let mut ctl = AdaptiveVoiceBudget::new(1024);
-        // 块耗时只有 0.7，但 ring 几乎见底 → 压力超过阈值，仍要收缩。
+        // 块耗时占 72%，ring 几乎见底，需留出追赶时间。
         let mut budget = 1024;
         for _ in 0..4 {
             budget = update(&mut ctl, 7.2, 0.05, budget);
@@ -197,27 +135,13 @@ mod tests {
     }
 
     #[test]
-    fn seek_preserves_budget_and_ignores_cold_blocks() {
-        let mut ctl = AdaptiveVoiceBudget::new(1024);
-        let mut budget = 1024;
-        for _ in 0..8 {
-            budget = update(&mut ctl, 30.0, 0.8, budget);
-        }
-        assert!(budget < 1024);
-        let reduced = budget;
-
-        // seek：预算保持，冷启动的几块（甚至极慢）不参与反馈。
-        ctl.on_discontinuity();
-        for _ in 0..SETTLE_BLOCKS {
-            assert_eq!(
-                update(&mut ctl, 80.0, 0.0, reduced),
-                reduced,
-                "冷启动块不能改变预算"
-            );
-        }
-        // 观察期结束后仍会正常收缩。
-        let after = update(&mut ctl, 30.0, 0.8, reduced);
-        assert!(after <= reduced);
+    fn first_overloaded_block_reacts_even_with_fading_tails() {
+        let mut ctl = AdaptiveVoiceBudget::new(14336);
+        let first = update(&mut ctl, 40., 0., 4000);
+        assert_eq!(first, 400);
+        assert_eq!(update(&mut ctl, 40., 0., 3000), MIN_VOICES);
+        ctl.reset(14336);
+        assert_eq!(ctl.onset_limit(), None);
     }
 
     #[test]
@@ -249,14 +173,10 @@ mod tests {
     }
 
     #[test]
-    fn hysteresis_prevents_flapping() {
+    fn stable_target_does_not_oscillate() {
         let mut ctl = AdaptiveVoiceBudget::new(512);
-        let mut budget = 512;
-        // 压力在 0.55..0.95 的滞回区：既不砍也不恢复。
         for _ in 0..100 {
-            let next = update(&mut ctl, 8.0, 0.9, budget);
-            assert_eq!(next, 512);
-            budget = next;
+            assert_eq!(update(&mut ctl, 8., 1., 512), 512);
         }
     }
 

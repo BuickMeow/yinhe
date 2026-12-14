@@ -36,6 +36,8 @@ pub(crate) struct SynthState {
     pub(crate) ignore_velocity: u8,
     /// 最大复音数（用户设置的上限）。
     pub(crate) max_voices: usize,
+    /// 实时过载时复用的同批起音工作区。
+    pub(crate) onsets: crate::onsets::Onsets,
     /// 实时负载反馈控制的复音预算（只在用户上限以下收缩）。
     pub(crate) voice_budget: crate::voice_budget::AdaptiveVoiceBudget,
     /// 音符试听预览合成器（独立实例，不经主引擎 voice）。
@@ -252,6 +254,7 @@ impl AudioEngine {
                     interpolation: Interpolation::Linear,
                     ignore_velocity: 1,
                     max_voices: crate::DEFAULT_MAX_VOICES,
+                    onsets: Default::default(),
                     voice_budget: crate::voice_budget::AdaptiveVoiceBudget::new(
                         crate::DEFAULT_MAX_VOICES,
                     ),
