@@ -242,6 +242,20 @@ fn paint_black_key_rows(
     }
 }
 
+/// 最高键的外缘（横向 = 顶边 y；纵向 = 右边缘 x），相对内容区左上角。
+///
+/// 八度线只画在每个 C 的 B/C 界线上；最后一键（如 128 键时的 G9）之后没有 C，
+/// 需要额外收一条线，否则画布最上方/最右方是敞口的。
+pub(super) fn top_key_edge(view: &PianoRollView) -> f32 {
+    let top = view.layout.end() as u8;
+    if view.is_vertical() {
+        let row_w = (view.layout.row_units(top as u16) * view.key_height).max(1.0);
+        view.key_to_cross_px(top) + row_w
+    } else {
+        view.key_to_y(top)
+    }
+}
+
 /// 绘制八度横线（每个 C 位置一条细线）（横向）。
 fn paint_octave_lines(
     painter: &egui::Painter,
@@ -268,6 +282,17 @@ fn paint_octave_lines(
             [
                 egui::pos2(content_left, screen_y),
                 egui::pos2(content_rect.max.x, screen_y),
+            ],
+            egui::Stroke::new(1.0, octave_line),
+        );
+    }
+    // 最高键的外缘也收一条线（128 键时 = G9 顶部），代表最后一个键。
+    let top_y = content_rect.min.y + top_key_edge(view);
+    if top_y >= content_rect.min.y && top_y <= content_rect.max.y {
+        painter.line_segment(
+            [
+                egui::pos2(content_left, top_y),
+                egui::pos2(content_rect.max.x, top_y),
             ],
             egui::Stroke::new(1.0, octave_line),
         );
@@ -493,5 +518,43 @@ fn paint_octave_lines_v(painter: &egui::Painter, content_rect: egui::Rect, view:
             ],
             egui::Stroke::new(1.0, octave_line),
         );
+    }
+    // 最高键的外缘也收一条线（纵向时是最右键的右缘），代表最后一个键。
+    let top_x = content_rect.min.x + top_key_edge(view);
+    if top_x >= content_rect.min.x && top_x <= content_rect.max.x {
+        painter.line_segment(
+            [
+                egui::pos2(top_x, content_rect.min.y),
+                egui::pos2(top_x, content_rect.max.y),
+            ],
+            egui::Stroke::new(1.0, octave_line),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_types::Orientation;
+
+    /// 最高键的外缘：128 键滚到顶时是 G9 顶边（横向 = 内容区 y=0），纵向是最右键的右缘。
+    #[test]
+    fn top_key_edge_closes_last_key() {
+        let mut view = PianoRollView {
+            key_height: 10.0,
+            ..Default::default()
+        };
+        view.base.scroll_x = 0.0;
+        view.base.scroll_y = 0.0;
+        view.orientation = Orientation::Horizontal;
+        // 128 行 × 10px 正好铺满：最高键 G9 的顶边在 0。
+        assert_eq!(top_key_edge(&view), 0.0);
+        // 往下滚 30px 后顶边跟着上移（超出内容区，不画）。
+        view.base.scroll_y = 30.0;
+        assert_eq!(top_key_edge(&view), -30.0);
+        // 纵向：最右键（127）的右缘 = 128 行总宽。
+        view.orientation = Orientation::Vertical;
+        view.base.scroll_y = 0.0;
+        assert_eq!(top_key_edge(&view), 1280.0);
     }
 }

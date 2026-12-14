@@ -295,6 +295,15 @@ fn paint_horizontal(
             crate::theme::text_disabled(),
         );
     }
+    // 最后一键的外缘补一条线（128 键时 = G9 顶部），与内容区八度线一致。
+    let top_y = keyboard_rect.min.y + super::bg::top_key_edge(view);
+    if top_y >= keyboard_rect.min.y && top_y <= keyboard_rect.max.y {
+        painter.hline(
+            egui::Rangef::new(gutter.min.x, gutter.max.x),
+            top_y,
+            egui::Stroke::new(1.0, line_color),
+        );
+    }
 
     paint_key_faces(
         painter,
@@ -361,6 +370,11 @@ fn paint_vertical(
             )
             .with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, egui::Align2::CENTER_CENTER),
         );
+    }
+    // 最后一键的外缘补一条线（纵向 = 最右键的右缘），与内容区八度线一致。
+    let top_x = keyboard_rect.min.x + super::bg::top_key_edge(view);
+    if top_x >= keyboard_rect.min.x && top_x <= keyboard_rect.max.x {
+        painter.vline(top_x, gutter.y_range(), egui::Stroke::new(1.0, line_color));
     }
 
     paint_key_faces(
