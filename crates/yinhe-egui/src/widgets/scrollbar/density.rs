@@ -215,9 +215,7 @@ pub(super) fn fill_density_pixels(
                 // 轨道带按像素行等比切分（每轨至少占一行）；轨道数多于像素行时
                 // 一行聚合多轨，取计数最大的那条（它的颜色代表这一行）。
                 let t_lo = r * n_tracks / px_rows;
-                let t_hi = (((r + 1) * n_tracks) / px_rows)
-                    .max(t_lo + 1)
-                    .min(n_tracks);
+                let t_hi = (((r + 1) * n_tracks) / px_rows).max(t_lo + 1).min(n_tracks);
                 let mut best = 0.0f64;
                 let mut best_t = usize::MAX;
                 for (t, &c) in track_counts.iter().enumerate().take(t_hi).skip(t_lo) {
