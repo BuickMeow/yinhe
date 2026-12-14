@@ -61,15 +61,7 @@ pub(crate) fn show_scrollbars(
             .input(|i| i.pointer.press_origin())
             .is_some_and(|p| corner_rect.contains(p));
         let active = press_on && resp.dragged();
-        let base = theme::island_bg();
-        let fill = if active {
-            theme::pressed_color(base)
-        } else if resp.hovered() {
-            theme::hover_color(base)
-        } else {
-            base
-        };
-        ui.painter().rect_filled(corner_rect, 0.0, fill);
+        crate::widgets::corner_grip::paint(ui.painter(), corner_rect, active, resp.hovered());
         if active {
             // 拖动夹角缩放时隐藏系统指针（同各滚动条）。
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
