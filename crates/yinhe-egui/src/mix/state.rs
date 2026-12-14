@@ -65,6 +65,9 @@ pub(crate) struct MixUiState {
 pub(crate) const SOURCE_CHANNELS: usize = yinhe_mixer::CHANNEL_COUNT;
 pub(crate) const METER_DB_PER_SEC: f32 = 20.0;
 pub(crate) const METER_HOLD_SECS: f32 = 1.0;
+/// 电平表"已归零"门限（dB）：`db_to_gain(-60)` 是弹道衰减的下限，留 0.5dB
+/// 余量避免浮点误差把静音误判成"还在动"（那会让重绘永不停）。
+const METER_SILENT_DB: f32 = -59.5;
 
 impl MeterState {
     pub(crate) fn update(&mut self, raw: (f32, f32), dt: f32) {
@@ -99,5 +102,57 @@ impl MeterState {
 
     pub(crate) fn hold(&self) -> (f32, f32) {
         (self.hold[0], self.hold[1])
+    }
+
+    /// 是否还需要逐帧刷新：当前电平**或峰值保持线**仍高于静音门限。
+    ///
+    /// 保持线比电平晚归位（先停 [`METER_HOLD_SECS`]，再按 dB 速度回落），
+    /// 只按电平判定会在两条短横还悬在半空时停掉重绘，让它们冻在那里。
+    pub(crate) fn animating(&self) -> bool {
+        self.level
+            .iter()
+            .chain(self.hold.iter())
+            .any(|&g| gain_to_db(g) > METER_SILENT_DB)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 一帧步长（≈30fps，与 [`request_meter_repaint`] 的重绘间隔一致）。
+    const DT: f32 = 0.033;
+
+    /// 电平归零后峰值保持线还在半空 → 仍须刷新；两者都归位才停。
+    #[test]
+    fn animating_covers_peak_hold_tail() {
+        let mut s = MeterState::default();
+        s.update((1.0, 1.0), DT);
+        assert!(s.animating(), "满电平当然要刷新");
+
+        // 约 3.1s 后电平已落到弹道下限（-60dB），保持线还在回落途中。
+        for _ in 0..95 {
+            s.update((0.0, 0.0), DT);
+        }
+        let (l, r) = s.level();
+        assert!(
+            gain_to_db(l) <= METER_SILENT_DB && gain_to_db(r) <= METER_SILENT_DB,
+            "电平应已归零"
+        );
+        assert!(s.animating(), "保持线未归位 → 仍需刷新");
+
+        // 再跑 4s：保持线也落到底，重绘可以停。
+        for _ in 0..120 {
+            s.update((0.0, 0.0), DT);
+        }
+        assert!(!s.animating(), "全部归位后不应再请求重绘");
+    }
+
+    /// 静音门限必须高于弹道下限：否则浮点误差会让"已归零"永远为假，
+    /// 重绘永不停（电平表把 UI 拖成常亮 30fps）。
+    #[test]
+    fn silent_threshold_sits_above_ballistic_floor() {
+        let floor = gain_to_db(db_to_gain(-60.0));
+        assert!(floor < METER_SILENT_DB, "floor={floor}");
     }
 }

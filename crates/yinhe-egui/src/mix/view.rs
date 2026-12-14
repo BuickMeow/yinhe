@@ -314,21 +314,21 @@ pub(crate) fn draw_master_strip(
 }
 
 /// 电平表动画：播放中或衰减未归零时保持约 30fps 重绘。
+///
+/// "未归零"必须同时看**峰值保持线**：它比电平晚一秒才回落，只按电平判定
+/// 会让两条短横停在半空（egui 是按需重绘，没有重绘就没有下一帧衰减）。
 pub(crate) fn request_meter_repaint(app: &App, ui: &egui::Ui) {
-    let any_level = app.mix_host.ui.smoothed.iter().any(|s| {
-        let (l, r) = s.level();
-        l > 0.001 || r > 0.001
-    }) || {
-        let (l, r) = app.mix_host.ui.smoothed_master.level();
-        l > 0.001 || r > 0.001
-    };
+    let ui_state = &app.mix_host.ui;
+    let animating = ui_state.smoothed.iter().any(|s| s.animating())
+        || ui_state.smoothed_tracks.iter().any(|s| s.animating())
+        || ui_state.smoothed_master.animating();
     let playing = app
         .audio
         .state
         .handle
         .as_ref()
         .is_some_and(|a| a.handle.is_playing());
-    if playing || any_level {
+    if playing || animating {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
     }
