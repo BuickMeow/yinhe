@@ -296,6 +296,7 @@ impl App {
                 &mut doc.edit.pr_clip_mode,
                 self.settings.audio_mut().clip_enabled,
                 chord.as_deref(),
+                is_playing,
                 &mut doc.edit.quantize_pianoroll,
                 quantize_auto_resolved,
                 doc.data.model.meta.ppq,

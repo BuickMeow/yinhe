@@ -42,6 +42,7 @@ pub fn show(
     clip_mode: &mut bool,
     clip_enabled: bool,
     chord: Option<&str>,
+    playing: bool,
     quantize_raw: &mut QuantizePreset,
     quantize_auto_resolved: QuantizePreset,
     ppq: u32,
@@ -64,8 +65,14 @@ pub fn show(
         // 右侧常驻开关（键数 / 方向 / CLIP·SONG / Scale / 调式名 / AUTO / 和弦）
         // 按实际字形宽度预留，
         // 避免窄窗口下工具按钮与右侧分组重叠。
+        // 分配固定槽位，休止和转位变化时左侧工具不会反复进出折叠菜单。
+        let chord_w = if playing || chord.is_some() {
+            segment_label_width(ui, "G#m(maj7)/A#", crate::theme::BODY_FONT, 0.0)
+        } else {
+            0.0
+        };
         let right_reserve =
-            right_group_width(ui, scale_label, clip_enabled, chord, spacing_x, pad_x);
+            right_group_width(ui, scale_label, clip_enabled, chord_w, spacing_x, pad_x);
         let avail = (rect.width() - pad_x * 2.0 - right_reserve).max(0.0);
         let fit = (((avail + spacing_x) / slot).floor() as usize).max(1);
         let n_visible = if fit >= ALL_TOOLS.len() {
@@ -207,18 +214,19 @@ pub fn show(
                 }
 
                 // 和弦指示器：右起最后一个（最靠中间，只读文本）。
-                // 用无边框按钮而不是 Label：Label 在 right_to_left 布局里
-                // 会从剩余区左缘向右排，压到 AUTO 按钮上。
-                if let Some(chord) = chord {
-                    let resp = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(chord)
-                                .size(crate::theme::BODY_FONT)
-                                .color(crate::theme::text_primary()),
-                        )
-                        .frame(false),
-                    );
-                    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.chord_indicator"));
+                if chord_w > 0.0 {
+                    let (slot, resp) =
+                        ui.allocate_exact_size(egui::vec2(chord_w, h), egui::Sense::hover());
+                    if let Some(text) = chord {
+                        ui.painter().text(
+                            slot.right_center(),
+                            egui::Align2::RIGHT_CENTER,
+                            text,
+                            egui::FontId::proportional(crate::theme::BODY_FONT),
+                            crate::theme::text_primary(),
+                        );
+                        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.chord_indicator"));
+                    }
                 }
             });
         });
@@ -367,7 +375,7 @@ fn right_group_width(
     ui: &egui::Ui,
     scale_label: &str,
     clip_enabled: bool,
-    chord: Option<&str>,
+    chord_w: f32,
     spacing_x: f32,
     pad_x: f32,
 ) -> f32 {
@@ -386,12 +394,9 @@ fn right_group_width(
     let scale_w = segmented_labels_width(ui, &["Scale"], SCALE_SEG_FONT, SCALE_SEG_MIN_W);
     let label_w = segment_label_width(ui, scale_label, SCALE_SEG_FONT, SCALE_LABEL_MIN_W);
     let quantize_w = crate::widgets::quantize_button::TOOL_W;
-    let chord_w = chord
-        .map(|text| segment_label_width(ui, text, crate::theme::BODY_FONT, 0.0))
-        .unwrap_or(0.0);
     // 组内间隔数 = 项数 - 1，额外留一格作为工具区与右侧分组之间的保底间距。
     let mut items = 3.0 + if clip_enabled { 1.0 } else { 0.0 } + 1.0;
-    if chord.is_some() {
+    if chord_w > 0.0 {
         items += 1.0;
     }
     key_w
@@ -619,7 +624,11 @@ fn icon_button_at(
 mod tests {
     use super::*;
 
-    fn text_rects(ctx: &egui::Context, width: f32) -> Vec<(String, egui::Rect)> {
+    fn text_rects(
+        ctx: &egui::Context,
+        width: f32,
+        chord: Option<&str>,
+    ) -> Vec<(String, egui::Rect)> {
         let rect = egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),
             egui::vec2(width, crate::theme::PR_TOOL_BAR_H),
@@ -638,7 +647,8 @@ mod tests {
                     "C Major",
                     &mut clip_mode,
                     true,
-                    Some("Cmaj7"),
+                    chord,
+                    true,
                     &mut QuantizePreset::Auto,
                     QuantizePreset::Auto,
                     480,
@@ -666,7 +676,14 @@ mod tests {
         ctx.run_ui(Default::default(), |_| {})
             .drop_without_applying_deltas();
         for width in [1600.0, 1400.0, 1200.0, 1000.0, 900.0] {
-            let rects = text_rects(&ctx, width);
+            let rects = text_rects(&ctx, width, Some("Cmaj7"));
+            let mut expected = rects.clone();
+            expected.retain(|(text, _)| text != "Cmaj7");
+            for chord in [None, Some("C"), Some("G#m(maj7)/A#")] {
+                let mut actual = text_rects(&ctx, width, chord);
+                actual.retain(|(text, _)| Some(text.as_str()) != chord);
+                assert_eq!(actual, expected, "和弦变化不应改变工具位置与数量");
+            }
 
             let find = |needle: &str| {
                 rects
