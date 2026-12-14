@@ -169,7 +169,7 @@ fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
 }
 
 /// 回归测试：transport bar 上的选择动作组不得压到时间码
-/// （尤其第 4 列电平表）。组外框只负责视觉分组，不能改变原有排列约束。
+/// （尤其行末的电平表）。组外框只负责视觉分组，不能改变原有排列约束。
 #[test]
 fn selection_buttons_do_not_overlap_timecode() {
     let doc = yinhe_test_helpers::make_test_document();
@@ -177,24 +177,20 @@ fn selection_buttons_do_not_overlap_timecode() {
     h.step();
     h.step();
 
-    let mut tc_right: Option<f32> = None;
+    // 时间码右缘 = 行末电平表的右缘（时间码已无背景块）。
+    let tc_right = h
+        .get_by_label(t!("hint.timecode.master_meter").as_ref())
+        .rect()
+        .max
+        .x;
     let mut delete_x: Option<f32> = None;
     for cs in &h.output().shapes {
-        match &cs.shape {
-            egui::Shape::Rect(r)
-                if (r.rect.width() - crate::widgets::timecode::TIMECODE_WIDTH).abs() < 0.5 =>
-            {
-                tc_right = Some(r.rect.max.x);
-            }
-            egui::Shape::Text(t)
-                if t.galley.text() == egui_material_icons::icons::ICON_DELETE.codepoint =>
-            {
-                delete_x = Some(t.pos.x);
-            }
-            _ => {}
+        if let egui::Shape::Text(t) = &cs.shape
+            && t.galley.text() == egui_material_icons::icons::ICON_DELETE.codepoint
+        {
+            delete_x = Some(t.pos.x);
         }
     }
-    let tc_right = tc_right.expect("应绘制时间码背景");
     let delete_x = delete_x.expect("应绘制删除按钮");
     assert!(
         delete_x >= tc_right,
@@ -401,30 +397,67 @@ fn transport_icon_buttons_are_square() {
     }
 }
 
-/// 回归测试：时间码输入框高度必须贴合半行高，不能继承 transport bar 的
-/// `interact_size.y=32`，否则 0.37 下会溢出时间码块并撑高整条走带栏。
+/// 回归测试：时间码必须是单行——五个字段同一行、互不重叠，且不画灰底块。
+/// 旧实现是双行三列 + 圆角灰底 + 列分隔线。
 #[test]
-fn timecode_inputs_do_not_overflow_rows() {
+fn timecode_fields_stay_in_single_row_without_background() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_transport_harness(Some(&doc));
     h.step();
     h.step();
 
-    let bpm = h.get_by_label(t!("hint.timecode.bpm").as_ref()).rect();
-    let timesig = h.get_by_label(t!("hint.timecode.timesig").as_ref()).rect();
-    let position = h.get_by_label(t!("hint.timecode.position").as_ref()).rect();
-
-    for (name, rect) in [("BPM", bpm), ("拍号", timesig), ("位置", position)] {
+    let fields = [
+        (
+            "BPM",
+            h.get_by_label(t!("hint.timecode.bpm").as_ref()).rect(),
+        ),
+        (
+            "拍号",
+            h.get_by_label(t!("hint.timecode.timesig").as_ref()).rect(),
+        ),
+        (
+            "PPQ",
+            h.get_by_label(t!("hint.timecode.ppq").as_ref()).rect(),
+        ),
+        (
+            "位置",
+            h.get_by_label(t!("hint.timecode.position").as_ref()).rect(),
+        ),
+        (
+            "秒数",
+            h.get_by_label(t!("hint.timecode.seconds").as_ref()).rect(),
+        ),
+    ];
+    for (name, rect) in &fields {
         assert!(
             rect.height() <= 20.5,
-            "{name} 输入框高度 {}，应贴合半行高 18",
+            "{name} 输入框高度 {}，应贴合单行高 20",
             rect.height()
         );
     }
-    assert!(
-        bpm.bottom() <= timesig.top() + 0.5,
-        "BPM 与拍号输入框重叠：{bpm:?} / {timesig:?}"
-    );
+    for pair in fields.windows(2) {
+        let (prev_name, prev) = &pair[0];
+        let (name, rect) = &pair[1];
+        assert!(
+            (prev.min.y - rect.min.y).abs() <= 0.5,
+            "{prev_name} 与 {name} 不在同一行：{prev:?} / {rect:?}"
+        );
+        assert!(
+            prev.max.x <= rect.min.x,
+            "{prev_name} 与 {name} 水平重叠：{prev:?} / {rect:?}"
+        );
+    }
+
+    // 灰底块已去掉：不应再有 track_bg 填充、宽度等于时间码宽的矩形。
+    let tc_w = crate::widgets::timecode::TIMECODE_WIDTH;
+    let has_block = h.output().shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(r)
+                if (r.rect.width() - tc_w).abs() < 0.5 && r.fill == crate::theme::track_bg()
+        )
+    });
+    assert!(!has_block, "时间码不应再绘制灰底块");
 }
 
 /// 回归测试：双击 transport bar 真空白区域应发送最大化命令。

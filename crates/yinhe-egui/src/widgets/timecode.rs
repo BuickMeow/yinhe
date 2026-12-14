@@ -1,13 +1,12 @@
-//! 传输栏时间码（四列，居中）：BPM/拍号+PPQ | 位置/时间 | 量化/调式 | 总输出电平表。
+//! 时间码（单行）：BPM | 拍号 | PPQ | 位置 | 秒数 | 总输出电平表。
+//!
+//! 无背景、无分隔线，字段之间只靠间距区分。
 //!
 //! 每个字段点击即可 inline 编辑（无框输入，回车/失焦提交）：
 //! - BPM：单/相同 tempo 事件 → 直接改；多个不同 → 在光标位置插入新事件；
 //! - 拍号：接受 `4/4`、`4.4`、`4。4`，修改逻辑同 BPM；
 //! - PPQ：直接输入（走既有 rescale 确认流程）；
 //! - 位置（`1.4.000`）与秒数（`0:01.500`）：输入后移动光标，接受 `。` 代替 `.`；
-//! - 量化：点击弹出量化 popup（作用于聚焦视图）；
-//! - 调式：点击弹出两列下拉（左根音 × 右音阶），只覆盖显示，
-//!   可分别关闭「覆盖」与「工程事件」（覆盖 > 工程事件）。
 //!
 //! 本模块不持有/修改文档状态，只产生 [TimecodeEvent]，由 main_loop 应用。
 
@@ -19,19 +18,28 @@ use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::ScaleType;
 use yinhe_types::time_format;
 
-/// 时间码控件宽度（三列：BPM/拍号+PPQ、位置/时间、电平表）。
-pub const TIMECODE_WIDTH: f32 = 194.0;
+/// 时间码控件宽度（单行：BPM / 拍号 / PPQ / 位置 / 秒数 + 电平表）。
+pub const TIMECODE_WIDTH: f32 = FIELD_WIDTHS[0]
+    + FIELD_WIDTHS[1]
+    + FIELD_WIDTHS[2]
+    + FIELD_WIDTHS[3]
+    + FIELD_WIDTHS[4]
+    + FIELD_GAP * 5.0
+    + METER_WIDTH;
 
 /// 时间码灰块与相邻控件的保底间距（左右两侧；见 `show_timecode_display` 占位
 /// 与 `chrome::transport_bar` 灰块后的 add_space）。
 pub const MIN_SIDE_GAP: f32 = 24.0;
 
-/// 三列宽度（内容宽，灰底外框与内容同宽）。调式列已迁到 PR 工具栏。
-const COL_WIDTHS: [f32; 3] = [78.0, 92.0, 24.0];
-/// 控件高度（上下两行各 18）。
-const RECT_H: f32 = 36.0;
+/// 单行字段宽度：BPM / 拍号 / PPQ / 位置 / 秒数。
+/// 位置留足 7 位小节号（u32 tick 在 480 PPQ 4/4 下约 223 万小节）。
+const FIELD_WIDTHS: [f32; 5] = [56.0, 40.0, 44.0, 96.0, 84.0];
+/// 字段之间的间距（没有背景与分隔线，靠间距区分）。
+const FIELD_GAP: f32 = 10.0;
+/// 总输出电平表宽度。
+const METER_WIDTH: f32 = 16.0;
 /// 单行高度。
-const ROW_H: f32 = RECT_H * 0.5;
+const ROW_H: f32 = 20.0;
 
 /// 时间码编辑事件（由 main_loop 应用）。
 #[allow(dead_code)]
@@ -54,7 +62,7 @@ pub enum TimecodeEvent {
 /// 时间码输入数据。
 pub struct TimecodeData<'a> {
     pub doc: &'a Document,
-    /// 总输出电平显示值 `((level L,R), (hold L,R))`（第四栏竖表）。
+    /// 总输出电平显示值 `((level L,R), (hold L,R))`（行末竖表）。
     pub master_meter: ((f32, f32), (f32, f32)),
 }
 
@@ -114,7 +122,7 @@ fn text_edit<'a>(id: egui::Id, buf: &'a mut String, width: f32, height: f32) -> 
         .desired_width(width)
 }
 
-/// 传输栏时间码显示（四列居中）。返回控件矩形与编辑事件。
+/// 单行时间码显示。返回控件矩形与编辑事件。
 pub fn show_timecode_display(
     ui: &mut egui::Ui,
     data: TimecodeData<'_>,
@@ -139,43 +147,26 @@ pub fn show_timecode_display(
     let ts_str = time_format::format_time_sig(num, den_power);
     let ppq_str = ppq.to_string();
 
-    // 居中占位（与旧两列实现一致：时间码把本栏分成左右两半）。
-    // 保底 `MIN_SIDE_GAP`：窗口窄/左侧控件多时，灰块与左邻之间也留出间距。
+    // 居中占位（时间码把本栏分成左右两半）。
+    // 保底 `MIN_SIDE_GAP`：窗口窄/左侧控件多时，时间码与左邻之间也留出间距。
     let bar_cx = ui.max_rect().center().x;
     let cursor_x = ui.cursor().min.x;
     let rect_l = bar_cx - TIMECODE_WIDTH * 0.5;
     let pad = (rect_l - cursor_x).max(MIN_SIDE_GAP);
     ui.add_space(pad);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(TIMECODE_WIDTH, RECT_H), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(TIMECODE_WIDTH, ROW_H), egui::Sense::hover());
 
-    // 时间码内部输入框按半行高布局；父级 transport bar 的 interact_size.y=32
-    // 不能让 TextEdit 继承，否则每个输入框会被撑到 32 高并溢出时间码块。
+    // 输入框按单行高布局；父级 transport bar 的 interact_size.y=32
+    // 不能让 TextEdit 继承，否则每个输入框会被撑到 32 高。
     let prev_interact_y = ui.spacing().interact_size.y;
     ui.spacing_mut().interact_size.y = ROW_H;
 
-    // 背景（外框与内容同宽：内容紧贴外框边缘）+ 列分隔线。
-    ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(8), crate::theme::track_bg());
-    let grid = egui::Stroke::new(1.0, crate::theme::line_fg());
-    let mut col_x = rect.min.x;
-    for (i, width) in COL_WIDTHS.iter().enumerate() {
-        if i > 0 {
-            ui.painter().line_segment(
-                [egui::pos2(col_x, rect.min.y), egui::pos2(col_x, rect.max.y)],
-                grid,
-            );
-        }
-        col_x += *width;
-    }
-
-    // 单元格矩形：列 × 行（0 = 上，1 = 下）。
-    let cell = |col: usize, row: usize| -> egui::Rect {
-        let x0 = rect.min.x + COL_WIDTHS[..col].iter().sum::<f32>();
-        let y0 = rect.min.y + row as f32 * (RECT_H * 0.5);
+    // 字段矩形：从左到右依次排开，字段之间留 `FIELD_GAP`（无背景、无分隔线）。
+    let cell = |idx: usize| -> egui::Rect {
+        let x0 = rect.min.x + FIELD_WIDTHS[..idx].iter().sum::<f32>() + FIELD_GAP * idx as f32;
         egui::Rect::from_min_size(
-            egui::pos2(x0, y0),
-            egui::vec2(COL_WIDTHS[col], RECT_H * 0.5),
+            egui::pos2(x0, rect.min.y),
+            egui::vec2(FIELD_WIDTHS[idx], ROW_H),
         )
     };
 
@@ -201,12 +192,12 @@ pub fn show_timecode_display(
         bufs.time = time_str;
     }
 
-    // ── BPM（列 0 上）──
+    // ── BPM（字段 0）──
     let bpm_id = ui.scope_id().with("tc_bpm");
     let resp = ui
         .put(
-            cell(0, 0),
-            text_edit(bpm_id, &mut bufs.bpm, COL_WIDTHS[0] - 8.0, ROW_H),
+            cell(0),
+            text_edit(bpm_id, &mut bufs.bpm, FIELD_WIDTHS[0], ROW_H),
         )
         .accessible_name(t!("hint.timecode.bpm"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.bpm"));
@@ -219,19 +210,12 @@ pub fn show_timecode_display(
         events.push(TimecodeEvent::Bpm(v));
     }
 
-    // ── 拍号（列 0 下左）+ PPQ（列 0 下右）──
-    let sig_cell = cell(0, 1);
-    let sig_w = sig_cell.width() * 0.5;
-    let sig_rect = egui::Rect::from_min_size(sig_cell.min, egui::vec2(sig_w, sig_cell.height()));
-    let ppq_rect = egui::Rect::from_min_size(
-        egui::pos2(sig_cell.min.x + sig_w, sig_cell.min.y),
-        egui::vec2(sig_cell.width() - sig_w, sig_cell.height()),
-    );
+    // ── 拍号（字段 1）──
     let sig_id = ui.scope_id().with("tc_time_sig");
     let resp = ui
         .put(
-            sig_rect,
-            text_edit(sig_id, &mut bufs.time_sig, sig_w - 4.0, ROW_H),
+            cell(1),
+            text_edit(sig_id, &mut bufs.time_sig, FIELD_WIDTHS[1], ROW_H),
         )
         .accessible_name(t!("hint.timecode.timesig"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.timesig"));
@@ -244,11 +228,13 @@ pub fn show_timecode_display(
             denominator_power,
         });
     }
+
+    // ── PPQ（字段 2）──
     let ppq_id = ui.scope_id().with("tc_ppq");
     let resp = ui
         .put(
-            ppq_rect,
-            text_edit(ppq_id, &mut bufs.ppq, ppq_rect.width() - 4.0, ROW_H),
+            cell(2),
+            text_edit(ppq_id, &mut bufs.ppq, FIELD_WIDTHS[2], ROW_H),
         )
         .accessible_name(t!("hint.timecode.ppq"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.ppq"));
@@ -263,12 +249,12 @@ pub fn show_timecode_display(
         });
     }
 
-    // ── 位置（列 1 上）──
+    // ── 位置（字段 3）──
     let pos_id = ui.scope_id().with("tc_pos");
     let resp = ui
         .put(
-            cell(1, 0),
-            text_edit(pos_id, &mut bufs.pos, COL_WIDTHS[1] - 8.0, ROW_H),
+            cell(3),
+            text_edit(pos_id, &mut bufs.pos, FIELD_WIDTHS[3], ROW_H),
         )
         .accessible_name(t!("hint.timecode.position"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.position"));
@@ -293,12 +279,12 @@ pub fn show_timecode_display(
         }
     }
 
-    // ── 秒数（列 1 下）──
+    // ── 秒数（字段 4）──
     let time_id = ui.scope_id().with("tc_time");
     let resp = ui
         .put(
-            cell(1, 1),
-            text_edit(time_id, &mut bufs.time, COL_WIDTHS[1] - 8.0, ROW_H),
+            cell(4),
+            text_edit(time_id, &mut bufs.time, FIELD_WIDTHS[4], ROW_H),
         )
         .accessible_name(t!("hint.timecode.seconds"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.seconds"));
@@ -310,15 +296,11 @@ pub fn show_timecode_display(
         events.push(TimecodeEvent::CursorTick(t));
     }
 
-    // ── 量化（列 2 上）：入口已迁至传输栏时间码左侧的量化按钮 ──
-
-    // ── 总输出电平表（列 2，跨两行；无刻度）──
+    // ── 总输出电平表（行末；无刻度）──
     {
-        let top = cell(2, 0);
-        let bottom = cell(2, 1);
-        let meter_rect = egui::Rect::from_min_max(
-            egui::pos2(top.min.x + 4.0, rect.min.y + 4.0),
-            egui::pos2(bottom.max.x - 4.0, rect.max.y - 4.0),
+        let meter_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.max.x - METER_WIDTH, rect.min.y),
+            egui::vec2(METER_WIDTH, ROW_H),
         );
         crate::widgets::meter::compact_meter(
             ui.painter(),
