@@ -1,10 +1,11 @@
 //! 自绘电平表。
 //!
 //! - [`level_meter`]：混音台通道条用，向上 L/R 双条 + dB 数字刻度；
-//! - [`compact_meter`]：走带栏时间码第四栏、音轨面板每轨用，向上 L/R 双条，
-//!   无数字刻度。
+//! - [`compact_meter`]：音轨面板每轨用，向上 L/R 双条，无数字刻度；
+//! - [`compact_meter_horizontal`]：底部播放栏时间码用，L/R 两条上下排列、
+//!   从左向右填充，无数字刻度。
 //!
-//! 两者共用同一套增益映射/着色（[`gain_frac`] / [`meter_color`]）。
+//! 三者共用同一套增益映射/着色（[`gain_frac`] / [`meter_color`]）。
 
 use eframe::egui;
 
@@ -143,7 +144,7 @@ pub(crate) fn paint_level_meter(
     }
 }
 
-/// 无刻度的窄版电平表（走带栏时间码用）：L/R 双条铺满给定矩形，带峰值保持线。
+/// 无刻度的窄版电平表（音轨面板每轨用）：L/R 双条铺满给定矩形，带峰值保持线。
 pub(crate) fn compact_meter(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -177,6 +178,48 @@ pub(crate) fn compact_meter(
         painter.hline(
             egui::Rangef::new(x0, x0 + bar_w),
             y,
+            egui::Stroke::new(1.0, meter_color(h)),
+        );
+    }
+}
+
+/// 横向窄版电平表（底部播放栏时间码用）：L/R 两条上下排列，从左向右填充，
+/// 带峰值保持线。
+pub(crate) fn compact_meter_horizontal(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    level: (f32, f32),
+    hold: (f32, f32),
+) {
+    painter.rect_filled(rect, 0.0, crate::theme::track_bg());
+    let bar_h = (rect.height() - METER_GAP) * 0.5;
+    let bar_y = |i: usize| rect.min.y + i as f32 * (bar_h + METER_GAP);
+    for (i, &p) in [level.0, level.1].iter().enumerate() {
+        let frac = gain_frac(p);
+        if frac > 0.0 {
+            let w = rect.width() * frac;
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x, bar_y(i)),
+                    egui::pos2(rect.min.x + w, bar_y(i) + bar_h),
+                ),
+                0.0,
+                meter_color(p),
+            );
+        }
+    }
+    for (i, (&l, &h)) in [level.0, level.1]
+        .iter()
+        .zip([hold.0, hold.1].iter())
+        .enumerate()
+    {
+        if h <= l + 1e-4 {
+            continue;
+        }
+        let x = rect.min.x + rect.width() * gain_frac(h);
+        painter.vline(
+            x,
+            egui::Rangef::new(bar_y(i), bar_y(i) + bar_h),
             egui::Stroke::new(1.0, meter_color(h)),
         );
     }

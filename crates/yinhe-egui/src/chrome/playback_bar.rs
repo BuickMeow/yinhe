@@ -1,7 +1,8 @@
-//! 底部常驻播放控制栏：mode bar 上方、岛外，占满整宽。
+//! 底部常驻播放控制栏：mode bar 上方、岛外，占满整宽，与走带栏同高。
 //!
-//! 从左到右：播放/暂停、停止、循环、录音 ｜ 写入自动化 ｜ 单行时间码 ｜
-//! 「暂停回到起点」开关、跟随档位（点一下循环切四档）。
+//! 从左到右四座岛（与主工作区各岛同色同圆角）：
+//! 走带动作（播放/暂停、停止、循环、录音）｜ 写入自动化 ｜ 单行时间码 ｜
+//! 播放行为开关（「暂停回到起点」、跟随档位）。
 //!
 //! 本栏只读上下文、只产生动作（[`PlaybackBarResponse`]），落地全部在
 //! `main_loop`：与顶部走带栏 / 快捷键 / macOS 原生菜单的动作合并后统一处理。
@@ -14,14 +15,14 @@ use yinhe_editor_core::document::Document;
 
 use crate::audio_settings::AudioSettings;
 use crate::view_interaction::{FollowMode, FollowModeExt};
-use crate::widgets::timecode::{TimecodeData, TimecodeEvent, show_timecode_display};
+use crate::widgets::timecode::{
+    TimecodeData, TimecodeEvent, show_timecode_display, timecode_width,
+};
 
-/// 图标按钮边长。
-const BTN_SIZE: f32 = 28.0;
 /// 按钮之间的间距。
 const BTN_GAP: f32 = 2.0;
-/// 控件组之间的间距。
-const GROUP_GAP: f32 = 12.0;
+/// 岛的左右内边距。
+const ISLAND_PAD_X: f32 = 4.0;
 
 /// 播放栏的只读输入。
 pub struct PlaybackBarContext<'a> {
@@ -59,6 +60,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
     let has_active = ctx.doc.is_some();
     let loop_enabled = ctx.doc.is_some_and(|d| d.edit.playback.loop_enabled());
     let text_color = crate::theme::mode_bar_text();
+    let gap = crate::theme::ISLAND_GAP;
 
     let panel = egui::Panel::bottom("playback_bar")
         .show_separator_line(false)
@@ -74,134 +76,164 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                 egui::vec2(ui.available_width(), crate::theme::PLAYBACK_BAR_H),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = BTN_GAP;
-                    ui.add_space(2.0);
+                    // 间距全部显式给（按钮间 / 岛间 / 居中留白），不用 item_spacing。
+                    ui.spacing_mut().item_spacing.x = 0.0;
 
-                    // ── 走带动作（无工程时不可用）──
+                    // 整组岛水平居中：先量总宽（时间码宽度随文本变化），再补左侧留白。
+                    let tc_width = ctx.doc.map(|doc| timecode_width(ui, doc));
+                    let w_transport = buttons_island_width(4);
+                    let w_automation = buttons_island_width(1);
+                    let w_switches = buttons_island_width(2);
+                    let mut total = w_transport + w_automation + w_switches;
+                    let mut islands = 3;
+                    if let Some(w) = tc_width {
+                        total += w + ISLAND_PAD_X * 2.0;
+                        islands += 1;
+                    }
+                    total += gap * (islands - 1) as f32;
+                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+
+                    // ── 岛：走带动作（无工程时不可用）──
                     ui.add_enabled_ui(has_active, |ui| {
-                        let icon = if ctx.is_playing {
-                            ICON_PAUSE
-                        } else {
-                            ICON_PLAY_ARROW
-                        };
-                        let r = icon_button(
-                            ui,
-                            icon,
-                            text_color,
-                            ctx.is_playing,
-                            t!("shortcuts.play_toggle").as_ref(),
-                            t!("shortcuts.play_toggle"),
-                        );
-                        if r.clicked() {
-                            if ctx.is_playing {
-                                resp.pause = true;
+                        island(ui, w_transport, |ui| {
+                            ui.add_space(ISLAND_PAD_X);
+                            let icon = if ctx.is_playing {
+                                ICON_PAUSE
                             } else {
-                                resp.toggle_play = true;
+                                ICON_PLAY_ARROW
+                            };
+                            let r = icon_button(
+                                ui,
+                                icon,
+                                text_color,
+                                ctx.is_playing,
+                                t!("shortcuts.play_toggle").as_ref(),
+                                t!("shortcuts.play_toggle"),
+                            );
+                            if r.clicked() {
+                                if ctx.is_playing {
+                                    resp.pause = true;
+                                } else {
+                                    resp.toggle_play = true;
+                                }
                             }
-                        }
 
-                        let r = icon_button(
-                            ui,
-                            ICON_STOP,
-                            text_color,
-                            false,
-                            t!("shortcuts.stop").as_ref(),
-                            t!("shortcuts.stop"),
-                        );
-                        if r.clicked() {
-                            resp.stop_play = true;
-                        }
+                            ui.add_space(BTN_GAP);
+                            let r = icon_button(
+                                ui,
+                                ICON_STOP,
+                                text_color,
+                                false,
+                                t!("shortcuts.stop").as_ref(),
+                                t!("shortcuts.stop"),
+                            );
+                            if r.clicked() {
+                                resp.stop_play = true;
+                            }
 
-                        let r = icon_button(
-                            ui,
-                            ICON_REPEAT,
-                            text_color,
-                            loop_enabled,
-                            t!("menu.loop").as_ref(),
-                            t!("menu.loop"),
-                        );
-                        if r.clicked() {
-                            resp.set_loop = Some(!loop_enabled);
-                        }
+                            ui.add_space(BTN_GAP);
+                            let r = icon_button(
+                                ui,
+                                ICON_REPEAT,
+                                text_color,
+                                loop_enabled,
+                                t!("menu.loop").as_ref(),
+                                t!("menu.loop"),
+                            );
+                            if r.clicked() {
+                                resp.set_loop = Some(!loop_enabled);
+                            }
 
-                        // 录音：录音中整颗图标转危险色（不占用 active 的强调色）。
-                        let rec_color = if ctx.is_recording {
-                            crate::theme::danger()
-                        } else {
-                            text_color
-                        };
-                        let r = icon_button(
-                            ui,
-                            ICON_FIBER_MANUAL_RECORD,
-                            rec_color,
-                            false,
-                            t!("menu.record").as_ref(),
-                            t!("menu.record"),
-                        );
-                        if r.clicked() {
-                            resp.record = true;
-                        }
+                            ui.add_space(BTN_GAP);
+                            // 录音：录音中整颗图标转危险色（不占用 active 的强调色）。
+                            let rec_color = if ctx.is_recording {
+                                crate::theme::danger()
+                            } else {
+                                text_color
+                            };
+                            let r = icon_button(
+                                ui,
+                                ICON_FIBER_MANUAL_RECORD,
+                                rec_color,
+                                false,
+                                t!("menu.record").as_ref(),
+                                t!("menu.record"),
+                            );
+                            if r.clicked() {
+                                resp.record = true;
+                            }
+                        });
                     });
 
-                    ui.add_space(GROUP_GAP);
+                    ui.add_space(gap);
 
-                    // ── 写入自动化开关 ──
+                    // ── 岛：写入自动化开关 ──
                     ui.add_enabled_ui(has_active, |ui| {
-                        let enabled = ctx.settings.automation_write;
-                        let r = icon_button(
-                            ui,
-                            ICON_EDIT_NOTE,
-                            text_color,
-                            enabled,
-                            t!("menu.automation_write").as_ref(),
-                            t!("menu.automation_write"),
-                        );
-                        if r.clicked() {
-                            resp.set_automation_write = Some(!enabled);
-                        }
+                        island(ui, w_automation, |ui| {
+                            ui.add_space(ISLAND_PAD_X);
+                            let enabled = ctx.settings.automation_write;
+                            let r = icon_button(
+                                ui,
+                                ICON_EDIT_NOTE,
+                                text_color,
+                                enabled,
+                                t!("menu.automation_write").as_ref(),
+                                t!("menu.automation_write"),
+                            );
+                            if r.clicked() {
+                                resp.set_automation_write = Some(!enabled);
+                            }
+                        });
                     });
 
-                    // ── 单行时间码 ──
-                    if let Some(doc) = ctx.doc {
-                        ui.add_space(GROUP_GAP);
-                        let (_, events) = show_timecode_display(
+                    // ── 岛：单行时间码（含横向电平表）──
+                    if let (Some(doc), Some(w)) = (ctx.doc, tc_width) {
+                        ui.add_space(gap);
+                        island(ui, w + ISLAND_PAD_X * 2.0, |ui| {
+                            ui.add_space(ISLAND_PAD_X);
+                            let (_, events) = show_timecode_display(
+                                ui,
+                                TimecodeData {
+                                    doc,
+                                    master_meter: ctx.master_meter,
+                                },
+                            );
+                            resp.timecode_events.extend(events);
+                        });
+                    }
+
+                    ui.add_space(gap);
+
+                    // ── 岛：播放行为开关（与工程无关，始终可用）──
+                    island(ui, w_switches, |ui| {
+                        ui.add_space(ISLAND_PAD_X);
+                        let return_to_start = ctx.settings.pause_return_to_start;
+                        let r = icon_button(
                             ui,
-                            TimecodeData {
-                                doc,
-                                master_meter: ctx.master_meter,
-                            },
+                            ICON_REPLAY,
+                            text_color,
+                            return_to_start,
+                            t!("hint.playback.pause_return_to_start").as_ref(),
+                            t!("hint.playback.pause_return_to_start"),
                         );
-                        resp.timecode_events.extend(events);
-                    }
+                        if r.clicked() {
+                            resp.set_pause_return_to_start = Some(!return_to_start);
+                        }
 
-                    ui.add_space(GROUP_GAP);
-
-                    // ── 播放行为开关（与工程无关，始终可用）──
-                    let return_to_start = ctx.settings.pause_return_to_start;
-                    let r = icon_button(
-                        ui,
-                        ICON_REPLAY,
-                        text_color,
-                        return_to_start,
-                        t!("hint.playback.pause_return_to_start").as_ref(),
-                        t!("hint.playback.pause_return_to_start"),
-                    );
-                    if r.clicked() {
-                        resp.set_pause_return_to_start = Some(!return_to_start);
-                    }
-
-                    let mode = ctx.follow_mode;
-                    let r = icon_button(
-                        ui,
-                        mode.icon(),
-                        text_color,
-                        mode != FollowMode::None,
-                        t!(mode.label_key()).as_ref(),
-                        format!("{}：{}", t!("hint.playback.follow"), t!(mode.label_key())),
-                    );
-                    if r.clicked() {
-                        resp.set_follow_mode = Some(mode.next());
-                    }
+                        ui.add_space(BTN_GAP);
+                        let mode = ctx.follow_mode;
+                        let r = icon_button(
+                            ui,
+                            mode.icon(),
+                            text_color,
+                            mode != FollowMode::None,
+                            t!(mode.label_key()).as_ref(),
+                            format!("{}：{}", t!("hint.playback.follow"), t!(mode.label_key())),
+                        );
+                        if r.clicked() {
+                            resp.set_follow_mode = Some(mode.next());
+                        }
+                    });
                 },
             );
         });
@@ -214,6 +246,30 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
     resp
 }
 
+/// 放 `n` 个图标按钮的岛宽。
+fn buttons_island_width(n: usize) -> f32 {
+    n as f32 * crate::theme::TRANSPORT_BTN_SIZE + (n - 1) as f32 * BTN_GAP + ISLAND_PAD_X * 2.0
+}
+
+/// 播放栏里的一座岛：与主工作区各岛同色同圆角，内容在岛内垂直居中。
+/// `width` 由调用方先量好（按钮岛是固定值，时间码岛随文本变化）。
+fn island<R>(ui: &mut egui::Ui, width: f32, add_contents: impl FnOnce(&mut egui::Ui) -> R) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, crate::theme::PLAYBACK_ISLAND_H),
+        egui::Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, crate::theme::ISLAND_RADIUS, crate::theme::island_bg());
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        add_contents,
+    );
+    // scope 结束会把游标留在内容右缘（吃掉岛右侧内边距），补回岛宽。
+    ui.add_space((rect.max.x - ui.cursor().min.x).max(0.0));
+}
+
 /// 固定边长的图标按钮：无背景，四态配色与 `hover_button` 一致。
 fn icon_button(
     ui: &mut egui::Ui,
@@ -223,12 +279,13 @@ fn icon_button(
     accessible_name: &str,
     hint: impl Into<String>,
 ) -> egui::Response {
-    let font = egui::FontId::new(crate::theme::ICON_BTN_FONT, icon.font_family());
+    let size = crate::theme::TRANSPORT_BTN_SIZE;
+    let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
     let resp = crate::widgets::hover::hover_button_sized(
         ui,
         icon.codepoint,
         font,
-        egui::vec2(BTN_SIZE, BTN_SIZE),
+        egui::vec2(size, size),
         inactive_color,
         is_active,
         accessible_name,
@@ -260,7 +317,7 @@ mod tests {
         let mut first_frame = true;
         Harness::builder()
             .allow_missing_glyphs()
-            .with_size(egui::vec2(1200.0, 60.0))
+            .with_size(egui::vec2(1200.0, 80.0))
             .build_ui_state(
                 move |ui, state| {
                     // 第一帧只注册 material-icons 字体（add_font 下一 pass 才生效）。
@@ -443,10 +500,11 @@ mod tests {
             .iter()
             .map(|l| h.get_by_label(l.as_str()).rect())
             .collect();
+        let btn = crate::theme::TRANSPORT_BTN_SIZE;
         for (label, rect) in labels.iter().zip(&rects) {
             assert!(
-                (rect.width() - BTN_SIZE).abs() < 0.01 && (rect.height() - BTN_SIZE).abs() < 0.01,
-                "{label} 按钮不是 {BTN_SIZE}×{BTN_SIZE}: {rect:?}"
+                (rect.width() - btn).abs() < 0.01 && (rect.height() - btn).abs() < 0.01,
+                "{label} 按钮不是 {btn}×{btn}: {rect:?}"
             );
         }
         for pair in rects.windows(2) {
@@ -465,7 +523,7 @@ mod tests {
         }
     }
 
-    /// 回归：时间码必须是单行——五个字段同一行、互不重叠，且不画灰底块。
+    /// 回归：时间码必须是单行——五个字段同一行、互不重叠、间距紧凑，且不画灰底块。
     #[test]
     fn timecode_fields_stay_in_single_row_without_background() {
         let doc = yinhe_test_helpers::make_test_document();
@@ -497,11 +555,12 @@ mod tests {
         ];
         for (name, rect) in &fields {
             assert!(
-                rect.height() <= 20.5,
-                "{name} 输入框高度 {}，应贴合单行高 20",
+                rect.height() <= 24.5,
+                "{name} 输入框高度 {}，应贴合单行高 24",
                 rect.height()
             );
         }
+        // 字段宽度随文本自适应：相邻字段之间只剩固定间距（timecode::FIELD_GAP）。
         for pair in fields.windows(2) {
             let (prev_name, prev) = &pair[0];
             let (name, rect) = &pair[1];
@@ -509,22 +568,70 @@ mod tests {
                 (prev.min.y - rect.min.y).abs() <= 0.5,
                 "{prev_name} 与 {name} 不在同一行：{prev:?} / {rect:?}"
             );
+            let gap = rect.min.x - prev.max.x;
             assert!(
-                prev.max.x <= rect.min.x,
-                "{prev_name} 与 {name} 水平重叠：{prev:?} / {rect:?}"
+                (gap - 6.0).abs() <= 0.5,
+                "{prev_name} 与 {name} 间距 {gap}，应只剩字段间距 6"
             );
         }
 
-        // 灰底块已去掉：不应再有 track_bg 填充、宽度等于时间码宽的矩形。
-        let tc_w = crate::widgets::timecode::TIMECODE_WIDTH;
-        let has_block = h.output().shapes.iter().any(|cs| {
+        // 灰底块已去掉：除了行末 64px 的横向电平表，不应再有 track_bg 填充的矩形。
+        let wide_block = h.output().shapes.iter().any(|cs| {
             matches!(
                 &cs.shape,
-                egui::Shape::Rect(r)
-                    if (r.rect.width() - tc_w).abs() < 0.5 && r.fill == crate::theme::track_bg()
+                egui::Shape::Rect(r) if r.rect.width() > 100.0 && r.fill == crate::theme::track_bg()
             )
         });
-        assert!(!has_block, "时间码不应再绘制灰底块");
+        assert!(!wide_block, "时间码不应再绘制灰底块");
+        let meter = h
+            .get_by_label(t!("hint.timecode.master_meter").as_ref())
+            .rect();
+        assert!(meter.width() > meter.height(), "电平表应为横向：{meter:?}");
+        let seconds_gap = meter.min.x - fields[4].1.max.x;
+        assert!(
+            (seconds_gap - 6.0).abs() <= 0.5,
+            "电平表与秒数字段间距 {seconds_gap}，应与字段间距一致（6）"
+        );
+    }
+
+    /// 四座岛（走带 / 写入自动化 / 时间码 / 开关）：同色、等高、岛间 4px、整组水平居中。
+    #[test]
+    fn islands_are_centered_and_gapped() {
+        let doc = yinhe_test_helpers::make_test_document();
+        let mut h = make_bar_harness(Some(&doc), false, FollowMode::None);
+        h.step();
+        h.step();
+
+        let mut islands: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == crate::theme::island_bg() => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        islands.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        assert_eq!(islands.len(), 4, "应有 4 座岛：{islands:?}");
+        for rect in &islands {
+            assert!(
+                (rect.height() - crate::theme::PLAYBACK_ISLAND_H).abs() < 0.01,
+                "岛高应统一：{rect:?}"
+            );
+        }
+        for pair in islands.windows(2) {
+            let gap = pair[1].min.x - pair[0].max.x;
+            assert!(
+                (gap - crate::theme::ISLAND_GAP).abs() < 0.01,
+                "岛间距应统一为 {}：实际 {gap}",
+                crate::theme::ISLAND_GAP
+            );
+        }
+        let center = (islands[0].min.x + islands[3].max.x) * 0.5;
+        assert!(
+            (center - 600.0).abs() < 1.0,
+            "整组岛应水平居中于 1200 宽的栏：center={center}"
+        );
     }
 
     /// 回归：播放栏必须在 mode bar 上方（egui 的 bottom Panel 先画的贴最底）。

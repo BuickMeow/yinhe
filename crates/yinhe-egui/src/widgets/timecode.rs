@@ -1,6 +1,6 @@
-//! 时间码（单行）：BPM | 拍号 | PPQ | 位置 | 秒数 | 总输出电平表。
+//! 时间码（单行）：BPM | 拍号 | PPQ | 位置 | 秒数 | 总输出电平表（横向）。
 //!
-//! 无背景、无分隔线，字段之间只靠间距区分。
+//! 无背景、无分隔线；字段宽度随文本内容自适应（只有数字位数变化时相邻字段才挪动）。
 //!
 //! 每个字段点击即可 inline 编辑（无框输入，回车/失焦提交）：
 //! - BPM：单/相同 tempo 事件 → 直接改；多个不同 → 在光标位置插入新事件；
@@ -18,24 +18,16 @@ use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::ScaleType;
 use yinhe_types::time_format;
 
-/// 时间码控件宽度（单行：BPM / 拍号 / PPQ / 位置 / 秒数 + 电平表）。
-pub const TIMECODE_WIDTH: f32 = FIELD_WIDTHS[0]
-    + FIELD_WIDTHS[1]
-    + FIELD_WIDTHS[2]
-    + FIELD_WIDTHS[3]
-    + FIELD_WIDTHS[4]
-    + FIELD_GAP * 5.0
-    + METER_WIDTH;
-
-/// 单行字段宽度：BPM / 拍号 / PPQ / 位置 / 秒数。
-/// 位置留足 7 位小节号（u32 tick 在 480 PPQ 4/4 下约 223 万小节）。
-const FIELD_WIDTHS: [f32; 5] = [56.0, 40.0, 44.0, 96.0, 88.0];
+/// 字段左右内边距（文本宽度之外的部分）。
+const FIELD_PAD: f32 = 3.0;
 /// 字段之间的间距（没有背景与分隔线，靠间距区分）。
-const FIELD_GAP: f32 = 10.0;
-/// 总输出电平表宽度。
-const METER_WIDTH: f32 = 16.0;
+const FIELD_GAP: f32 = 6.0;
+/// 横向总输出电平表宽度。
+const METER_WIDTH: f32 = 64.0;
+/// 横向总输出电平表高度（L/R 两条上下排列）。
+const METER_HEIGHT: f32 = 12.0;
 /// 单行高度。
-const ROW_H: f32 = 20.0;
+const ROW_H: f32 = 24.0;
 
 /// 时间码编辑事件（由 main_loop 应用）。
 #[allow(dead_code)]
@@ -58,7 +50,7 @@ pub enum TimecodeEvent {
 /// 时间码输入数据。
 pub struct TimecodeData<'a> {
     pub doc: &'a Document,
-    /// 总输出电平显示值 `((level L,R), (hold L,R))`（行末竖表）。
+    /// 总输出电平显示值 `((level L,R), (hold L,R))`（行末横表）。
     pub master_meter: ((f32, f32), (f32, f32)),
 }
 
@@ -70,6 +62,16 @@ struct Buffers {
     ppq: String,
     pos: String,
     time: String,
+}
+
+/// 字段 id 根：全局固定（不随所在 `Ui` 的 scope 变化），这样量宽与绘制
+/// 读到的是同一份编辑缓冲。
+fn tc_id(salt: &str) -> egui::Id {
+    egui::Id::unique("timecode").with(salt)
+}
+
+fn timecode_font() -> egui::FontId {
+    egui::FontId::proportional(crate::theme::TIMECODE_FONT)
 }
 
 /// 当前显示调式：覆盖优先于工程事件；两者都关 = None。
@@ -87,6 +89,68 @@ pub(crate) fn current_key_sig(doc: &Document) -> Option<(u8, ScaleType)> {
         .map(|i| (events[i].root, events[i].scale))
         // 工程无调号事件 / 光标在首个事件前：MIDI 默认 C 大调
         .or(Some((0, ScaleType::Major)))
+}
+
+/// 五个字段当前显示的文本：编辑中的字段保留用户输入，其余刷新为当前值。
+fn current_buffers(ui: &egui::Ui, doc: &Document) -> Buffers {
+    let tick = doc.edit.cursor_tick.unwrap_or(0.0);
+    let model = &doc.data.model;
+    let ppq = model.meta.ppq;
+    let seconds = model.tempo_map.tick_to_seconds(tick as u64);
+    let (num, den_power) = model.tempo_map.time_sig_at_tick(tick as u32);
+    let (def_num, def_den) = model.tempo_map.time_sig_default;
+
+    let mut bufs: Buffers = ui
+        .data_mut(|d| d.get_temp(tc_id("buffers")))
+        .unwrap_or_default();
+    let focused = |salt: &str| ui.memory(|m| m.has_focus(tc_id(salt)));
+    if !focused("tc_bpm") {
+        bufs.bpm = time_format::format_bpm(model.tempo_map.bpm_at_time(seconds));
+    }
+    if !focused("tc_time_sig") {
+        bufs.time_sig = time_format::format_time_sig(num, den_power);
+    }
+    if !focused("tc_ppq") {
+        bufs.ppq = ppq.to_string();
+    }
+    if !focused("tc_pos") {
+        bufs.pos = time_format::format_tick_bar_beat_with_time_sig(
+            tick,
+            ppq,
+            &model.tempo_map.time_sig_events,
+            def_num,
+            def_den,
+        );
+    }
+    if !focused("tc_time") {
+        bufs.time = time_format::format_time(seconds);
+    }
+    bufs
+}
+
+/// 五个字段的宽度 = 文本宽度 + 两侧内边距。
+fn field_widths(ui: &egui::Ui, bufs: &Buffers) -> [f32; 5] {
+    let font = timecode_font();
+    let width = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            + FIELD_PAD * 2.0
+    };
+    [
+        width(&bufs.bpm),
+        width(&bufs.time_sig),
+        width(&bufs.ppq),
+        width(&bufs.pos),
+        width(&bufs.time),
+    ]
+}
+
+/// 时间码行宽（随文本内容变化）。调用方用它把整行居中。
+pub fn timecode_width(ui: &egui::Ui, doc: &Document) -> f32 {
+    let widths = field_widths(ui, &current_buffers(ui, doc));
+    widths.iter().sum::<f32>() + FIELD_GAP * 5.0 + METER_WIDTH
 }
 
 /// 聚焦时全选文本：点击字段后直接输入即可覆盖原值（否则是追加，解析必失败）。
@@ -110,7 +174,7 @@ fn text_edit<'a>(id: egui::Id, buf: &'a mut String, width: f32, height: f32) -> 
     egui::TextEdit::singleline(buf)
         .id(id)
         .frame(egui::Frame::NONE)
-        .font(egui::FontId::proportional(crate::theme::TIMECODE_FONT))
+        .font(timecode_font())
         .text_color(crate::theme::accent_active())
         .align(egui::Align2::CENTER_CENTER)
         .margin(egui::Margin::symmetric(2, 0))
@@ -124,70 +188,33 @@ pub fn show_timecode_display(
     data: TimecodeData<'_>,
 ) -> (egui::Rect, Vec<TimecodeEvent>) {
     let doc = data.doc;
-    let tick = doc.edit.cursor_tick.unwrap_or(0.0);
     let model = &doc.data.model;
     let ppq = model.meta.ppq;
-    let seconds = model.tempo_map.tick_to_seconds(tick as u64);
-    let bpm = model.tempo_map.bpm_at_time(seconds);
-    let (num, den_power) = model.tempo_map.time_sig_at_tick(tick as u32);
     let (def_num, def_den) = model.tempo_map.time_sig_default;
-    let pos_str = time_format::format_tick_bar_beat_with_time_sig(
-        tick,
-        ppq,
-        &model.tempo_map.time_sig_events,
-        def_num,
-        def_den,
-    );
-    let time_str = time_format::format_time(seconds);
-    let bpm_str = time_format::format_bpm(bpm);
-    let ts_str = time_format::format_time_sig(num, den_power);
-    let ppq_str = ppq.to_string();
 
-    // 输入框按单行高布局；父级栏的 interact_size.y（走带栏 32）不能让 TextEdit
-    // 继承，否则每个输入框会被撑到 32 高。
+    let mut bufs = current_buffers(ui, doc);
+    let widths = field_widths(ui, &bufs);
+    let total = widths.iter().sum::<f32>() + FIELD_GAP * 5.0 + METER_WIDTH;
+
+    // 输入框按单行高布局；父级栏的 interact_size.y 不能让 TextEdit 继承，
+    // 否则每个输入框会被撑高。
     let prev_interact_y = ui.spacing().interact_size.y;
     ui.spacing_mut().interact_size.y = ROW_H;
 
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(TIMECODE_WIDTH, ROW_H), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::hover());
 
-    // 字段矩形：从左到右依次排开，字段之间留 `FIELD_GAP`（无背景、无分隔线）。
+    // 字段矩形：从左到右依次排开，宽度 = 文本宽 + 两侧内边距。
     let cell = |idx: usize| -> egui::Rect {
-        let x0 = rect.min.x + FIELD_WIDTHS[..idx].iter().sum::<f32>() + FIELD_GAP * idx as f32;
-        egui::Rect::from_min_size(
-            egui::pos2(x0, rect.min.y),
-            egui::vec2(FIELD_WIDTHS[idx], ROW_H),
-        )
+        let x0 = rect.min.x + widths[..idx].iter().sum::<f32>() + FIELD_GAP * idx as f32;
+        egui::Rect::from_min_size(egui::pos2(x0, rect.min.y), egui::vec2(widths[idx], ROW_H))
     };
 
-    let buf_id = ui.scope_id().with("timecode_buffers");
-    let mut bufs: Buffers = ui.data_mut(|d| d.get_temp(buf_id)).unwrap_or_default();
     let mut events: Vec<TimecodeEvent> = Vec::new();
 
-    // 非编辑态刷新缓冲为当前值（编辑中保留用户输入）
-    let focused = |ui: &egui::Ui, salt: &str| ui.memory(|m| m.has_focus(ui.scope_id().with(salt)));
-    if !focused(ui, "tc_bpm") {
-        bufs.bpm = bpm_str;
-    }
-    if !focused(ui, "tc_time_sig") {
-        bufs.time_sig = ts_str;
-    }
-    if !focused(ui, "tc_ppq") {
-        bufs.ppq = ppq_str;
-    }
-    if !focused(ui, "tc_pos") {
-        bufs.pos = pos_str;
-    }
-    if !focused(ui, "tc_time") {
-        bufs.time = time_str;
-    }
-
     // ── BPM（字段 0）──
-    let bpm_id = ui.scope_id().with("tc_bpm");
+    let bpm_id = tc_id("tc_bpm");
     let resp = ui
-        .put(
-            cell(0),
-            text_edit(bpm_id, &mut bufs.bpm, FIELD_WIDTHS[0], ROW_H),
-        )
+        .put(cell(0), text_edit(bpm_id, &mut bufs.bpm, widths[0], ROW_H))
         .accessible_name(t!("hint.timecode.bpm"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.bpm"));
     select_all_on_focus(ui, &resp, bpm_id, &bufs.bpm);
@@ -200,11 +227,11 @@ pub fn show_timecode_display(
     }
 
     // ── 拍号（字段 1）──
-    let sig_id = ui.scope_id().with("tc_time_sig");
+    let sig_id = tc_id("tc_time_sig");
     let resp = ui
         .put(
             cell(1),
-            text_edit(sig_id, &mut bufs.time_sig, FIELD_WIDTHS[1], ROW_H),
+            text_edit(sig_id, &mut bufs.time_sig, widths[1], ROW_H),
         )
         .accessible_name(t!("hint.timecode.timesig"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.timesig"));
@@ -219,12 +246,9 @@ pub fn show_timecode_display(
     }
 
     // ── PPQ（字段 2）──
-    let ppq_id = ui.scope_id().with("tc_ppq");
+    let ppq_id = tc_id("tc_ppq");
     let resp = ui
-        .put(
-            cell(2),
-            text_edit(ppq_id, &mut bufs.ppq, FIELD_WIDTHS[2], ROW_H),
-        )
+        .put(cell(2), text_edit(ppq_id, &mut bufs.ppq, widths[2], ROW_H))
         .accessible_name(t!("hint.timecode.ppq"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.ppq"));
     select_all_on_focus(ui, &resp, ppq_id, &bufs.ppq);
@@ -239,12 +263,9 @@ pub fn show_timecode_display(
     }
 
     // ── 位置（字段 3）──
-    let pos_id = ui.scope_id().with("tc_pos");
+    let pos_id = tc_id("tc_pos");
     let resp = ui
-        .put(
-            cell(3),
-            text_edit(pos_id, &mut bufs.pos, FIELD_WIDTHS[3], ROW_H),
-        )
+        .put(cell(3), text_edit(pos_id, &mut bufs.pos, widths[3], ROW_H))
         .accessible_name(t!("hint.timecode.position"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.position"));
     select_all_on_focus(ui, &resp, pos_id, &bufs.pos);
@@ -269,11 +290,11 @@ pub fn show_timecode_display(
     }
 
     // ── 秒数（字段 4）──
-    let time_id = ui.scope_id().with("tc_time");
+    let time_id = tc_id("tc_time");
     let resp = ui
         .put(
             cell(4),
-            text_edit(time_id, &mut bufs.time, FIELD_WIDTHS[4], ROW_H),
+            text_edit(time_id, &mut bufs.time, widths[4], ROW_H),
         )
         .accessible_name(t!("hint.timecode.seconds"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.seconds"));
@@ -285,23 +306,19 @@ pub fn show_timecode_display(
         events.push(TimecodeEvent::CursorTick(t));
     }
 
-    // ── 总输出电平表（行末；无刻度）──
+    // ── 总输出电平表（行末横表；无刻度）──
     {
-        let meter_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.max.x - METER_WIDTH, rect.min.y),
-            egui::vec2(METER_WIDTH, ROW_H),
+        let meter_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.max.x - METER_WIDTH * 0.5, rect.center().y),
+            egui::vec2(METER_WIDTH, METER_HEIGHT),
         );
-        crate::widgets::meter::compact_meter(
+        crate::widgets::meter::compact_meter_horizontal(
             ui.painter(),
             meter_rect,
             data.master_meter.0,
             data.master_meter.1,
         );
-        let resp = ui.interact(
-            meter_rect,
-            ui.scope_id().with("tc_master_meter"),
-            egui::Sense::hover(),
-        );
+        let resp = ui.interact(meter_rect, tc_id("tc_master_meter"), egui::Sense::hover());
         resp.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(
                 egui::Role::Meter,
@@ -316,7 +333,7 @@ pub fn show_timecode_display(
     }
 
     ui.spacing_mut().interact_size.y = prev_interact_y;
-    ui.data_mut(|d| d.insert_temp(buf_id, bufs));
+    ui.data_mut(|d| d.insert_temp(tc_id("buffers"), bufs));
     (rect, events)
 }
 
@@ -398,5 +415,65 @@ mod tests {
         // 0.5s 落在剪切平台上 → 直接跳到 960，而不是停在 480。
         assert_eq!(seconds_to_tick(&tm, 0.5), 960.0);
         assert_eq!(seconds_to_tick(&tm, 1.0), 1200.0);
+    }
+
+    /// 字段宽度随文本内容自适应：数字位数变多时字段跟着变宽。
+    #[test]
+    fn field_widths_follow_text_length() {
+        let ctx = egui::Context::default();
+        let (mut short, mut long) = ([0.0f32; 5], [0.0f32; 5]);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            short = field_widths(
+                ui,
+                &Buffers {
+                    bpm: "120.00".into(),
+                    time_sig: "4/4".into(),
+                    ppq: "480".into(),
+                    pos: "1.1.000".into(),
+                    time: "0:00.000".into(),
+                },
+            );
+            long = field_widths(
+                ui,
+                &Buffers {
+                    bpm: "120.00".into(),
+                    time_sig: "4/4".into(),
+                    ppq: "480".into(),
+                    pos: "2236962.1.000".into(),
+                    time: "0:00.000".into(),
+                },
+            );
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(short[..3], long[..3], "未变化的字段宽度应一致");
+        assert!(long[3] > short[3] + 20.0, "位置字段应随位数变宽");
+    }
+
+    /// 量宽与绘制必须一致：播放栏靠 `timecode_width` 把整行居中。
+    #[test]
+    fn timecode_width_matches_drawn_rect() {
+        let ctx = egui::Context::default();
+        let doc = yinhe_test_helpers::make_test_document();
+        let (mut measured, mut drawn) = (0.0f32, egui::Rect::NOTHING);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            measured = timecode_width(ui, &doc);
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            drawn = show_timecode_display(
+                ui,
+                TimecodeData {
+                    doc: &doc,
+                    master_meter: ((0.0, 0.0), (0.0, 0.0)),
+                },
+            )
+            .0;
+        })
+        .drop_without_applying_deltas();
+        assert!(
+            (measured - drawn.width()).abs() < 0.01,
+            "量宽 {measured} 与绘制宽度 {} 不一致",
+            drawn.width()
+        );
     }
 }
