@@ -36,6 +36,7 @@ pub(super) fn draw_density_image(
     scale: f64,
     d: &NoteDensityView<'_>,
     track_colors: &[[f32; 4]],
+    overview: bool,
 ) {
     // HiDPI：纹理尺寸按**物理像素**建。egui 的 painter.image 会把纹理铺到
     // 逻辑尺寸 rect 上；若纹理仍按逻辑像素建，2x 屏会直接把图放大 2 倍变糊。
@@ -82,6 +83,7 @@ pub(super) fn draw_density_image(
             scale_px,
             d,
             track_colors,
+            overview,
         );
         let image = egui::ColorImage::new([w, h], pixels);
         // 已有纹理就地更新（避免反复创建/销毁 GPU 纹理），否则新建。
@@ -142,6 +144,7 @@ pub(super) fn fill_density_pixels(
     scale: f64,
     d: &NoteDensityView<'_>,
     track_colors: &[[f32; 4]],
+    overview: bool,
 ) {
     let n = d.n_buckets;
     if n == 0
@@ -176,6 +179,40 @@ pub(super) fn fill_density_pixels(
             let (bs, be) = (i as f64 * bucket, (i + 1) as f64 * bucket);
             ((t1.min(be) - t0.max(bs)) / unit).clamp(0.0, 1.0)
         }));
+        if overview {
+            // AR 走带柱：把 key 维度聚合成一维 tick 概览，整列填成满高 clip 块。
+            // 主导轨取该列内计数最大的 (key, 桶)，颜色与 AR 画布轨色一致。
+            let mut count = 0.0f64;
+            let mut best_cell = 0u32;
+            let mut best_track = NO_TRACK;
+            for k in 0..d.n_keys {
+                let base = k * n;
+                for (wi, &weight) in weights.iter().enumerate() {
+                    let c = d.rows[base + b0 + wi];
+                    count += c as f64 * weight;
+                    if c > best_cell {
+                        best_cell = c;
+                        best_track = d.dominant[base + b0 + wi];
+                    }
+                }
+            }
+            if count <= 0.0 {
+                continue;
+            }
+            let color = track_color(best_track, track_colors).unwrap_or(fallback);
+            let a = (count as f32).ln_1p() / max_ln;
+            let alpha = (0.30 + 0.55 * a).min(0.9);
+            let px = color.gamma_multiply(alpha);
+            for r in 0..px_rows {
+                let idx = if vertical {
+                    (h - 1 - col) * w + r
+                } else {
+                    (px_rows - 1 - r) * w + col
+                };
+                out[idx] = px;
+            }
+            continue;
+        }
         for r in 0..px_rows {
             let k0 = r * d.n_keys / px_rows;
             let k1 = ((r + 1) * d.n_keys / px_rows).min(d.n_keys);

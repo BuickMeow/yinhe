@@ -98,6 +98,7 @@ impl App {
                 sel_hint.as_ref(),
                 &mut automation_picker_req,
                 &self.mix_host.ui.track_display,
+                &self.mix_host.ui.master_display,
                 &mut dock_req,
                 &mut menu_actions,
             );
@@ -478,6 +479,7 @@ impl App {
                 let density_preview = crate::widgets::scrollbar::DensityPreview {
                     density: doc.density_pr.view(),
                     track_colors: &pr_colors,
+                    overview: false,
                 };
                 event = piano_view::show(
                     ui,

@@ -299,9 +299,8 @@ pub(super) fn draw_track_row(
     show_details: bool,
     track_overrides: &mut [yinhe_editor_core::document::TrackOverride],
     track_meters: &[crate::widgets::meter::StereoMeter],
-    tempo_lane: &yinhe_types::AutomationLane,
-    cursor_tick: Option<f64>,
-    color32: egui::Color32,
+    // Conductor 行显示的主输出电平表（每帧 master_display）。
+    master_meter: &crate::widgets::meter::StereoMeter,
     no_drag_rects: &mut Vec<egui::Rect>,
     any_track_solo: bool,
 ) -> (bool, Vec<super::types::TrackAction>) {
@@ -460,14 +459,14 @@ pub(super) fn draw_track_row(
                 }
             }
         } else if is_conductor {
-            // Conductor 行：Tempo 自动化表（贴右缘；光标处 BPM 按动态上限归一化）。
+            // Conductor 行：主输出电平表（贴右缘，与普通轨同一套 compact_meter）。
+            // 以前这里误用 Tempo 自动化表（lane_cursor_value），看起来像电平表但显示的是 BPM。
             let (meter_rect, _) = meter_and_dot_rects(row_rect);
-            crate::widgets::meter::automation_meter(
+            crate::widgets::meter::compact_meter(
                 painter,
                 meter_rect,
-                crate::arrange::am_lanes::lane_cursor_value(tempo_lane, cursor_tick),
-                tempo_lane.target.bar_baseline(),
-                color32,
+                master_meter.0,
+                master_meter.1,
             );
         }
     } else {

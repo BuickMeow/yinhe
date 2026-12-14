@@ -34,6 +34,8 @@ pub fn show(
     automation_picker_req: &mut Option<usize>,
     // 每轨电平表显示值 `((L,R), (holdL,holdR))`（仅播放时非零；索引 = 音轨）。
     track_meters: &[crate::widgets::meter::StereoMeter],
+    // 主输出电平表（Conductor 行显示）。
+    master_meter: &crate::widgets::meter::StereoMeter,
     // 双击 Master 行：请求打开设备链（调用方落地）。
     dock_req: &mut Option<crate::chrome::device_chain::DockContext>,
     // 音乐区右键菜单动作（调用方 `App` 落地）。
@@ -184,6 +186,7 @@ pub fn show(
         &track_mixer_lanes,
         cfg.midi_only_automation,
         track_meters,
+        master_meter,
         request_pianoroll,
         info_content,
         selection_anchor,
@@ -551,6 +554,7 @@ fn draw_horizontal_scrollbar(
         let preview = crate::widgets::scrollbar::DensityPreview {
             density: doc.density.view(),
             track_colors: &doc.edit.track_cache.colors,
+            overview: true,
         };
         let sb_drag_dy = crate::widgets::scrollbar::show(
             ui,
@@ -678,6 +682,7 @@ fn draw_track_panel(
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
     midi_only: bool,
     track_meters: &[crate::widgets::meter::StereoMeter],
+    master_meter: &crate::widgets::meter::StereoMeter,
     request_pianoroll: &mut bool,
     info_content: &mut Option<crate::right_panel::InfoContent>,
     selection_anchor: &mut Option<u16>,
@@ -753,9 +758,9 @@ fn draw_track_panel(
                 &mut doc.edit.arr_am_selected,
                 &mut doc.edit.arr_am_ms,
                 track_meters,
+                master_meter,
                 track_mixer_lanes,
                 doc.edit.cursor_tick,
-                &doc.data.model.conductor.tempo,
                 midi_only,
             )
         })

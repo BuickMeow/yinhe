@@ -5,7 +5,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use yinhe_core::{TrackInfo, TrackKind};
-use yinhe_types::{ArRow, ArRowLayout, AutomationLane, AutomationTarget};
+use yinhe_types::{ArRow, ArRowLayout, AutomationTarget};
 
 use yinhe_editor_core::document::TrackOverride;
 
@@ -73,12 +73,12 @@ pub(crate) fn show(
     am_ms: &mut std::collections::HashMap<(u16, AutomationTarget), yinhe_types::AmMsState>,
     // 每轨电平表显示值 `((L,R), (holdL,holdR))`（索引 = 音轨；仅播放时非零）。
     track_meters: &[crate::widgets::meter::StereoMeter],
+    // Conductor 行显示的主输出电平表（每帧 master_display）。
+    master_meter: &crate::widgets::meter::StereoMeter,
     // 每轨 LC / 音频 LC 节点的 automation。
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
     // 编辑/播放光标 tick（自动化表显示光标处的 lane 值）。
     cursor_tick: Option<f64>,
-    // Conductor 的 Tempo lane（Conductor 行自动化表）。
-    tempo_lane: &AutomationLane,
     // 黑乐谱工作区：只显示纯 MIDI target。
     midi_only: bool,
 ) -> (bool, bool, Vec<TrackAction>) {
@@ -296,9 +296,7 @@ pub(crate) fn show(
             show_details,
             track_overrides,
             track_meters,
-            tempo_lane,
-            cursor_tick,
-            color32,
+            master_meter,
             &mut no_drag_rects,
             any_track_solo,
         );

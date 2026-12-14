@@ -16,6 +16,9 @@ const PPT_MAX: f32 = yinhe_types::PIXELS_PER_TICK_MAX;
 pub(crate) struct DensityPreview<'a> {
     pub density: NoteDensityView<'a>,
     pub track_colors: &'a [[f32; 4]],
+    /// true = AR 走带柱（一维 tick 概览：把 key 维度聚合成满高的 clip 块）；
+    /// false = PR 钢琴卷帘缩略图（key×tick 分布）。
+    pub overview: bool,
 }
 
 /// Paint a scrollbar into the given rect along the **主轴方向**（时间轴）。
@@ -122,6 +125,7 @@ pub(crate) fn show(
             scale,
             &p.density,
             p.track_colors,
+            p.overview,
         );
     }
 

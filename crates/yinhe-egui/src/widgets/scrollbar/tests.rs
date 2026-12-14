@@ -91,6 +91,7 @@ fn bench_density_draw() {
             let preview = DensityPreview {
                 density: view,
                 track_colors: &colors,
+                overview: false,
             };
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 show(
@@ -151,6 +152,7 @@ fn density_texture_invalidation_matrix() {
         let preview = DensityPreview {
             density: view,
             track_colors: colors,
+            overview: false,
         };
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(rect_w, 24.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -236,6 +238,7 @@ fn density_preview_has_no_periodic_gaps() {
         cols as f64 / total_ticks as f64,
         &view,
         &colors,
+        false,
     );
     let blank: Vec<usize> = pixels
         .iter()
@@ -286,6 +289,7 @@ fn density_preview_renders_without_panic() {
     let preview = DensityPreview {
         density: view,
         track_colors: &colors,
+        overview: false,
     };
     ctx.run_ui(egui::RawInput::default(), |ui| {
         show(
@@ -303,6 +307,71 @@ fn density_preview_renders_without_panic() {
     })
     .textures_delta
     .clear();
+}
+
+/// AR 走带柱（overview）：把 key 维度聚合——有音符的列整列满高填充（clip 块），
+/// 无音符列整列透明；与 PianoRoll 模式（按 key 行分布）形成区别。
+#[test]
+fn overview_fills_columns_full_height() {
+    let n_buckets = 10;
+    let n_keys = 4;
+    let px_rows = 6;
+    // 桶 0..3 的每个 key 都计数（有音符），其余桶为空。
+    let mut rows = vec![0u32; n_keys * n_buckets];
+    let mut dominant = vec![NO_TRACK; n_keys * n_buckets];
+    for k in 0..n_keys {
+        for b in 0..3 {
+            rows[k * n_buckets + b] = 5;
+            dominant[k * n_buckets + b] = 0;
+        }
+    }
+    let view = NoteDensityView {
+        rows: &rows,
+        dominant: &dominant,
+        n_keys,
+        n_buckets,
+        bucket_ticks: 100,
+        max_count: 5,
+        version: 1,
+    };
+    let colors = vec![[1.0, 0.0, 0.0, 1.0]];
+    let w = 10; // 每列覆盖 1 桶（scale = 0.01 → 每列 100 tick）
+    let h = 6;
+    let mut pixels = vec![egui::Color32::TRANSPARENT; w * h];
+    fill_density_pixels(
+        &mut pixels,
+        w,
+        h,
+        false,
+        w as f32,
+        px_rows,
+        0.01,
+        &view,
+        &colors,
+        true, // overview
+    );
+    // 列 0..3（桶 0..3 有音符）：整列所有行都填充（满高 clip 块）。
+    for col in 0..3 {
+        for r in 0..px_rows {
+            let idx = (px_rows - 1 - r) * w + col;
+            assert_ne!(
+                pixels[idx],
+                egui::Color32::TRANSPARENT,
+                "有音符列 {col} 的第 {r} 行应满高填充"
+            );
+        }
+    }
+    // 列 5..10（桶 5..10 无音符）：整列透明。
+    for col in 5..10 {
+        for r in 0..px_rows {
+            let idx = (px_rows - 1 - r) * w + col;
+            assert_eq!(
+                pixels[idx],
+                egui::Color32::TRANSPARENT,
+                "无音符列 {col} 应保持透明"
+            );
+        }
+    }
 }
 
 /// 跑一帧值空间滚动条（show_vertical_value），无返回值。
