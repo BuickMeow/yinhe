@@ -1,5 +1,5 @@
 //! 时间码（两行）：上排读数 BPM | 拍号 | PPQ | 位置 | 秒数 + 行末总输出电平表（横向），
-//! 下排是各字段的小字标签（BPM / TIME SIG / PPQ / BAR.BEAT.TICK / MM:SS.mmm）。
+//! 下排是各字段的小字标签（TEMPO / TIME SIG / PPQ / MEA.BEAT.TICK / MM:SS.mmm）。
 //!
 //! 无背景、无分隔线。每个字段占固定槽位，槽宽只按工程的静态上限预留（BPM/拍号/PPQ
 //! 取固定上限，位置按 PPQ 与拍号算出拍内 tick 的最大位数，秒数按工程时长），与光标
@@ -40,7 +40,7 @@ const ROW_H: f32 = VALUE_H + LABEL_H;
 /// 标签小字字号（用按钮灰 `mode_bar_text()`，比读数小）。
 const LABEL_FONT: f32 = 10.0;
 /// 五个字段的小字标签（行业通用记号，不随语言翻译；与读数一一对应）。
-const FIELD_LABELS: [&str; 5] = ["BPM", "TIME SIG", "PPQ", "BAR.BEAT.TICK", "MM:SS.mmm"];
+const FIELD_LABELS: [&str; 5] = ["TEMPO", "TIME SIG", "PPQ", "MEA.BEAT.TICK", "MM:SS.mmm"];
 
 /// 时间码编辑事件（由 main_loop 应用）。
 #[allow(dead_code)]
@@ -115,6 +115,15 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
         )
         .size()
         .x
+}
+
+/// 电平表下方的实时 dB 读数：线性峰值 → dB，保留一位小数；静音显示 `-∞`。
+fn format_meter_db(peak: f32) -> String {
+    if peak <= 0.0001 {
+        "-∞".to_string()
+    } else {
+        format!("{:.1}", crate::widgets::meter::gain_to_db(peak))
+    }
 }
 
 /// 五个字段的当前值（格式化文本）：BPM / 拍号 / PPQ / 位置 / 秒数。
@@ -200,11 +209,24 @@ fn reference_values(doc: &Document) -> [String; 5] {
     ]
 }
 
-/// 五个字段的槽位宽度 = 参考文本宽度 + 两侧内边距。
+/// 五个字段的槽位宽度 = max(读数参考文本, 下排静态标签) + 两侧内边距。
 /// 只依赖工程静态属性——播放中光标移动、读数跨位数都不改变槽宽，岛宽因此固定不动。
+/// 标签（如 MEA.BEAT.TICK）是静态文本，纳入宽度保证它居中后不压到相邻字段。
 fn slot_widths(ui: &egui::Ui, doc: &Document) -> [f32; 5] {
     let refs = reference_values(doc);
-    std::array::from_fn(|i| text_width(ui, &refs[i]) + FIELD_PAD * 2.0)
+    let label_font = egui::FontId::proportional(LABEL_FONT);
+    std::array::from_fn(|i| {
+        let label_w = ui
+            .painter()
+            .layout_no_wrap(
+                FIELD_LABELS[i].to_string(),
+                label_font.clone(),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        text_width(ui, &refs[i]).max(label_w) + FIELD_PAD * 2.0
+    })
 }
 
 /// 五个字段当前显示的文本：编辑中的字段保留用户输入，其余刷新为当前值。
@@ -460,6 +482,19 @@ pub fn show_timecode_display(
         );
     }
 
+    // 电平表正下方：实时峰值 dB（L/R 取较大者）。painter.text 不占布局，
+    // 岛宽仍只由槽宽决定——dB 位数变化不会推动任何按钮。
+    {
+        let (l, r) = data.master_meter.0;
+        ui.painter().text(
+            egui::pos2(rect.max.x - METER_WIDTH * 0.5, label_rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            format_meter_db(l.max(r)),
+            label_font.clone(),
+            label_color,
+        );
+    }
+
     ui.spacing_mut().interact_size.y = prev_interact_y;
     ui.data_mut(|d| d.insert_temp(tc_id("buffers"), bufs));
     (rect, events)
@@ -500,8 +535,19 @@ fn seconds_to_tick(tempo_map: &yinhe_core::TempoMap, seconds: f64) -> f64 {
 mod tests {
     use super::*;
 
+    /// dB 读数：静音显示 -∞，否则线性峰值 → dB 保留一位小数。
+    #[test]
+    fn meter_db_text_formats_peak() {
+        assert_eq!(format_meter_db(0.0), "-∞");
+        assert_eq!(format_meter_db(0.0001), "-∞"); // 边界仍算静音
+        // 线性 1.0 = 0 dB；0.5 ≈ -6.0 dB；2.0 ≈ +6.0 dB（过载）
+        assert_eq!(format_meter_db(1.0), "0.0");
+        assert_eq!(format_meter_db(0.5), "-6.0");
+        assert_eq!(format_meter_db(2.0), "6.0");
+    }
+
     /// 下排小字标签必须放得进各自槽位（居中后不压到相邻字段）。
-    /// 标签字号 10 比读数 16 小，但 BAR.BEAT.TICK / MM:SS.mmm 较长，需实测。
+    /// 标签字号 10 比读数 16 小，但 MEA.BEAT.TICK / MM:SS.mmm 较长，需实测。
     #[test]
     fn field_labels_fit_their_slots() {
         let ctx = egui::Context::default();

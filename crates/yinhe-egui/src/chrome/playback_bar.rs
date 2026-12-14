@@ -603,7 +603,7 @@ mod tests {
         h.step();
         h.step();
 
-        let labels = ["BPM", "TIME SIG", "PPQ", "BAR.BEAT.TICK", "MM:SS.mmm"];
+        let labels = ["TEMPO", "TIME SIG", "PPQ", "MEA.BEAT.TICK", "MM:SS.mmm"];
         let gray = crate::theme::mode_bar_text();
         // 读数行底部：用 BPM 输入框下缘作参照，标签应整体在其下方。
         let value_bottom = h
