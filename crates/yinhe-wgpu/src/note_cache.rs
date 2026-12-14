@@ -150,6 +150,12 @@ impl NoteLayerCache {
         &self.flat
     }
 
+    /// 在 update 返回 true 后把本批实例移交渲染线程。
+    /// 分键数据保留，下一次重建前 instances() 为空。
+    pub fn take_instances(&mut self) -> Vec<NoteInstance> {
+        std::mem::take(&mut self.flat)
+    }
+
     /// 上传缓存键。相同键表示 GPU 上的层内容无需重传。
     pub fn cache_key(&self) -> u64 {
         self.cache_key
@@ -264,10 +270,12 @@ impl NoteLayerCache {
         let layout_changed = self.last_window != Some(window) || self.last_summary != summary_block;
         if rebuilt || layout_changed {
             self.flat.clear();
-            for key in window.key_lo..=window.key_hi {
-                if let Some(bucket) = &self.buckets[key as usize] {
-                    self.flat.extend_from_slice(&bucket.instances);
-                }
+            let buckets = (window.key_lo..=window.key_hi)
+                .filter_map(|key| self.buckets[key as usize].as_ref());
+            self.flat
+                .reserve_exact(buckets.clone().map(|b| b.instances.len()).sum());
+            for bucket in buckets {
+                self.flat.extend_from_slice(&bucket.instances);
             }
             self.last_window = Some(window);
             self.last_summary = summary_block;
@@ -409,6 +417,11 @@ mod tests {
         ));
         assert_eq!(cache.instances().len(), 4, "窗口内应包含 4 个音符");
         let key = cache.cache_key();
+        let ptr = cache.instances().as_ptr();
+        let batch = cache.take_instances();
+        assert_eq!(batch.as_ptr(), ptr);
+        assert_eq!(batch.len(), 4);
+        assert!(cache.instances().is_empty());
 
         view.base.scroll_x = 200.0;
         assert!(

@@ -191,7 +191,7 @@ pub(crate) fn upload_and_prepare(
                 source_tag,
             });
             if changed {
-                notes_instances.extend_from_slice(note_cache.instances());
+                notes_instances = note_cache.take_instances();
             }
             note_cache.cache_key()
         } else {

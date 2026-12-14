@@ -132,14 +132,13 @@ impl RenderThreadHandle {
                     renderer.ensure_layers(total_layers);
 
                     // Upload note layers (cache_key=0 means force)
-                    for (layer_idx, nl) in job.note_layers.iter().enumerate() {
+                    for (layer_idx, nl) in job.note_layers.into_iter().enumerate() {
                         let cache_key = nl.cache_key;
-                        let instances = &nl.instances;
                         renderer.upload_note_layer(
                             layer_idx,
                             if nl.force { 0 } else { cache_key },
                             |out| {
-                                out.extend_from_slice(instances);
+                                *out = nl.instances;
                             },
                         );
                     }
