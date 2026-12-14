@@ -11,14 +11,15 @@ use egui_material_icons::icons::{
 };
 use rust_i18n::t;
 
+use crate::widgets::segmented::{
+    segment_label_width, segmented, segmented_icons, segmented_icons_width, segmented_labels_width,
+};
 use crate::widgets::tools_panel::{ALL_TOOLS, Tool};
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{AutomationPanelView, Orientation, PianoRollView};
 
 /// 右侧分段开关的字体与最小段宽。
 /// 这些量同时用于绘制与宽度预留，避免两处数字漂移导致按钮溢出右缘。
-const KEY_SEG_MIN_W: f32 = 30.0;
-const KEY_SEG_FONT: f32 = 12.0;
 const ORIENT_SEG_MIN_W: f32 = 26.0;
 const ORIENT_ICON_FONT: f32 = 14.0;
 const SCOPE_SEG_MIN_W: f32 = 42.0;
@@ -29,7 +30,7 @@ const SCALE_LABEL_MIN_W: f32 = 60.0;
 
 /// 顶部横向工具栏（由 PR 布局扣出的整条顶部带）。
 ///
-/// 右侧常驻两项视图开关：调式折叠（FOLD）与键数（88/128/256）。
+/// 右侧常驻视图开关：方向、CLIP/SONG、调式折叠（Scale）与调式名。
 /// `fold_mask` = 当前调号对应的 12 位音级掩码；`None` = 无调式信息（折叠禁用）。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn show(
@@ -103,28 +104,10 @@ pub fn show(
                         });
                     });
             }
-            // ── 右侧视图开关：键数 / Scale / 调式选择 ──
+            // ── 右侧视图开关：方向 / Scale / 调式选择 ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(pad_x);
                 let h = 22.0;
-                // [88|128|256]：分段开关（带背景，中缝为直角）。
-                let counts = [88u16, 128, 256];
-                let active = counts
-                    .iter()
-                    .position(|&c| c == view.layout.count)
-                    .unwrap_or(1);
-                if let Some(i) = segmented(
-                    ui,
-                    &["88", "128", "256"],
-                    Some(active),
-                    KEY_SEG_MIN_W,
-                    h,
-                    KEY_SEG_FONT,
-                    "pr_key_seg",
-                ) {
-                    view.set_key_count(counts[i]);
-                }
-
                 // [→|↓]：卷帘方向双联按钮（Material Icons，双段并列）。
                 let orient_active = usize::from(view.is_vertical());
                 if let Some(i) = segmented_icons(
@@ -368,7 +351,7 @@ fn tool_more_button(ui: &mut egui::Ui, btn_size: egui::Vec2) -> egui::Response {
     .inner
 }
 
-/// 右侧整组（键数 / 方向 / CLIP·SONG / Scale / 调式名 / AUTO / 和弦）占用的宽度。
+/// 右侧整组（方向 / CLIP·SONG / Scale / 调式名 / AUTO / 和弦）占用的宽度。
 ///
 /// 与绘制共用同一套实测宽度，工具区据此计算还能放几个按钮，避免两组重叠。
 fn right_group_width(
@@ -379,7 +362,6 @@ fn right_group_width(
     spacing_x: f32,
     pad_x: f32,
 ) -> f32 {
-    let key_w = segmented_labels_width(ui, &["88", "128", "256"], KEY_SEG_FONT, KEY_SEG_MIN_W);
     let orient_w = segmented_icons_width(
         ui,
         &[ICON_KEYBOARD_ARROW_RIGHT, ICON_KEYBOARD_ARROW_DOWN],
@@ -395,12 +377,11 @@ fn right_group_width(
     let label_w = segment_label_width(ui, scale_label, SCALE_SEG_FONT, SCALE_LABEL_MIN_W);
     let quantize_w = crate::widgets::quantize_button::TOOL_W;
     // 组内间隔数 = 项数 - 1，额外留一格作为工具区与右侧分组之间的保底间距。
-    let mut items = 3.0 + if clip_enabled { 1.0 } else { 0.0 } + 1.0;
+    let mut items = 2.0 + if clip_enabled { 1.0 } else { 0.0 } + 1.0;
     if chord_w > 0.0 {
         items += 1.0;
     }
-    key_w
-        + orient_w
+    orient_w
         + scope_w
         + scale_w
         + label_w
@@ -408,183 +389,6 @@ fn right_group_width(
         + chord_w
         + spacing_x * (items + 1.0)
         + pad_x
-}
-
-/// 实测一段文字所需宽度（含按钮内边距，向上取整并留 1px 余量）。
-fn segment_label_width(ui: &egui::Ui, label: &str, font_size: f32, min_w: f32) -> f32 {
-    let text_w = ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            label.to_owned(),
-            egui::FontId::proportional(font_size),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
-    });
-    (text_w + ui.spacing().button_padding.x * 2.0)
-        .max(min_w)
-        .ceil()
-        + 1.0
-}
-
-/// 实测一个 Material 图标段所需宽度（口径同 [`segment_label_width`]）。
-fn segment_icon_width(
-    ui: &egui::Ui,
-    icon: egui_material_icons::MaterialIcon,
-    font_size: f32,
-    min_w: f32,
-) -> f32 {
-    let text_w = ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            icon.codepoint.to_string(),
-            egui::FontId::new(font_size, icon.font_family()),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
-    });
-    (text_w + ui.spacing().button_padding.x * 2.0)
-        .max(min_w)
-        .ceil()
-        + 1.0
-}
-
-fn segmented_labels_width(ui: &egui::Ui, labels: &[&str], font_size: f32, min_w: f32) -> f32 {
-    labels
-        .iter()
-        .map(|label| segment_label_width(ui, label, font_size, min_w))
-        .sum()
-}
-
-fn segmented_icons_width(
-    ui: &egui::Ui,
-    icons: &[egui_material_icons::MaterialIcon],
-    font_size: f32,
-    min_w: f32,
-) -> f32 {
-    icons
-        .iter()
-        .map(|&icon| segment_icon_width(ui, icon, font_size, min_w))
-        .sum()
-}
-
-/// 分段开关：整组带背景，选中段填 selected_bg；段间竖线为直角，不随圆角弯曲。
-///
-/// 每段宽度按实际字形测量后再分配：字体度量偏大时把整组撑到右缘外，
-/// 曾被裁掉最后一个字（如「256」）。
-///
-/// `labels` 从左到右排列；返回被点击的段下标。
-#[allow(clippy::too_many_arguments)]
-fn segmented(
-    ui: &mut egui::Ui,
-    labels: &[&str],
-    active: Option<usize>,
-    seg_w: f32,
-    h: f32,
-    font_size: f32,
-    id_salt: &str,
-) -> Option<usize> {
-    let segments: Vec<(egui::WidgetText, f32)> = labels
-        .iter()
-        .enumerate()
-        .map(|(i, label)| {
-            let color = if Some(i) == active {
-                crate::theme::accent_active()
-            } else {
-                crate::theme::text_primary()
-            };
-            (
-                egui::RichText::new(*label)
-                    .size(font_size)
-                    .color(color)
-                    .into(),
-                segment_label_width(ui, label, font_size, seg_w),
-            )
-        })
-        .collect();
-    segmented_widgets(ui, &segments, active, h, id_salt, &[])
-}
-
-/// 双联图标分段开关（Material Icons，用于横向/纵向切换）。
-///
-/// 宽度分配与 [`segmented`] 一致：先实测图标宽度，再按实测总宽分配，
-/// 保证整组不会越过工具栏右缘。
-#[allow(clippy::too_many_arguments)]
-fn segmented_icons(
-    ui: &mut egui::Ui,
-    icons: &[egui_material_icons::MaterialIcon],
-    active: Option<usize>,
-    seg_w: f32,
-    h: f32,
-    font_size: f32,
-    id_salt: &str,
-) -> Option<usize> {
-    let segments: Vec<(egui::WidgetText, f32)> = icons
-        .iter()
-        .enumerate()
-        .map(|(i, &icon)| {
-            let color = if Some(i) == active {
-                crate::theme::accent_active()
-            } else {
-                crate::theme::text_primary()
-            };
-            (
-                icon.rich_text().size(font_size).color(color).into(),
-                segment_icon_width(ui, icon, font_size, seg_w),
-            )
-        })
-        .collect();
-    let hints = [
-        t!("menu.orientation.horizontal").to_string(),
-        t!("menu.orientation.vertical").to_string(),
-    ];
-    segmented_widgets(ui, &segments, active, h, id_salt, &hints)
-}
-
-/// 分段开关的公共绘制：`segments` = (每段内容, 实测段宽)，`hints` 为逐段悬停提示。
-fn segmented_widgets(
-    ui: &mut egui::Ui,
-    segments: &[(egui::WidgetText, f32)],
-    active: Option<usize>,
-    h: f32,
-    id_salt: &str,
-    hints: &[String],
-) -> Option<usize> {
-    let mut clicked = None;
-    ui.push_id(id_salt, |ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let width: f32 = segments.iter().map(|(_, w)| *w).sum();
-        ui.allocate_ui_with_layout(
-            egui::vec2(width, h),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                for (i, (text, w)) in segments.iter().enumerate() {
-                    let radius = egui::CornerRadius {
-                        nw: if i == 0 { 3 } else { 0 },
-                        sw: if i == 0 { 3 } else { 0 },
-                        ne: if i + 1 == segments.len() { 3 } else { 0 },
-                        se: if i + 1 == segments.len() { 3 } else { 0 },
-                    };
-                    let resp = ui.add(
-                        egui::Button::new(text.clone())
-                            .selected(Some(i) == active)
-                            .min_size(egui::vec2(*w, h))
-                            .corner_radius(radius),
-                    );
-                    if resp.hovered() {
-                        let resp = resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if let Some(hint) = hints.get(i) {
-                            resp.on_hover_text(hint);
-                        }
-                    }
-                    if resp.clicked() {
-                        clicked = Some(i);
-                    }
-                }
-            },
-        );
-    });
-    clicked
 }
 
 /// 固定中心点的图标按钮：与工具按钮同款选中底 + 强调色图标。
@@ -692,22 +496,7 @@ mod tests {
                     .map(|(_, r)| *r)
                     .unwrap_or_else(|| panic!("缺少文字 {needle}: {rects:?}"))
             };
-            let a = find("88");
-            let b = find("128");
-            let c = find("256");
             let scale = find("C Major");
-            assert!(
-                a.max.x <= b.min.x + 0.5,
-                "88/128 重叠 (width={width}): {a:?} {b:?}"
-            );
-            assert!(
-                b.max.x <= c.min.x + 0.5,
-                "128/256 重叠 (width={width}): {b:?} {c:?}"
-            );
-            assert!(
-                scale.max.x <= a.min.x + 0.5,
-                "Scale 与键数分段重叠 (width={width}): {scale:?} {a:?}"
-            );
             // 右起顺序：和弦（最靠中间）→ AUTO → 调式名。
             let auto = find("AUTO ▾");
             let chord = find("Cmaj7");
@@ -719,7 +508,7 @@ mod tests {
                 auto.max.x <= scale.min.x + 0.5,
                 "AUTO 应在调式名左侧 (width={width}): {auto:?} {scale:?}"
             );
-            for r in [a, b, c, scale, auto, chord] {
+            for r in [scale, auto, chord] {
                 assert!(
                     r.min.x >= 0.0 && r.max.x <= width,
                     "文字超出工具栏 (width={width}): {r:?}"

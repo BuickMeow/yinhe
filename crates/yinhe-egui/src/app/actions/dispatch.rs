@@ -325,4 +325,11 @@ impl App {
             doc.edit.pianoroll_view.set_orientation(orientation);
         }
     }
+
+    /// 切换 PR 键数（88/128/256）。
+    pub(crate) fn set_pr_key_count(&mut self, count: u16) {
+        if let Some(doc) = self.docs.workspace_mut().active_doc_mut() {
+            doc.edit.pianoroll_view.set_key_count(count);
+        }
+    }
 }

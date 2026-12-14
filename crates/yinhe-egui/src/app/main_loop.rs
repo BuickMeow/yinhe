@@ -854,6 +854,9 @@ impl eframe::App for App {
         if let Some((switch, float)) = playback_response.float_request {
             self.apply_float_request(ui.ctx(), switch, float);
         }
+        if let Some(count) = playback_response.set_key_count {
+            self.set_pr_key_count(count);
+        }
         if playback_response.toggle_right_info {
             self.layout.right_tab =
                 if self.layout.right_tab == Some(crate::right_panel::RightTab::Info) {

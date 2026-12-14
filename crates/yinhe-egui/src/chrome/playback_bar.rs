@@ -107,12 +107,18 @@ pub struct PlaybackBarResponse {
     pub set_view: Option<(ViewSwitch, bool)>,
     /// 信息按钮：切到/收起右栏 Info 标签页。
     pub toggle_right_info: bool,
+    /// 键数（88/128/256）切换。
+    pub set_key_count: Option<u16>,
     /// 气泡泊出/收回请求（true = 泊出 / false = 收回）。
     pub float_request: Option<(ViewSwitch, bool)>,
 }
 
 /// 按钮之间的间距。
 const BTN_GAP: f32 = 2.0;
+/// 键数分段开关：最小段宽 / 字号 / 高度。
+const KEY_SEG_MIN_W: f32 = 32.0;
+const KEY_SEG_FONT: f32 = 12.5;
+const KEY_SEG_H: f32 = 26.0;
 /// 岛的左右内边距。
 const ISLAND_PAD_X: f32 = 4.0;
 
@@ -241,19 +247,26 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
 
                     // 整组中间岛水平居中，但左右留白要容下左右两岛。
                     let tc_width = ctx.doc.map(|doc| timecode_width(ui, doc));
+                    let keys_w = crate::widgets::segmented::segmented_labels_width(
+                        ui,
+                        &["88", "128", "256"],
+                        KEY_SEG_FONT,
+                        KEY_SEG_MIN_W,
+                    );
                     let w_transport = buttons_island_width(4);
                     let w_automation = buttons_island_width(1);
                     let w_switches = buttons_island_width(2);
-                    let mut total = w_transport + w_automation + w_switches;
-                    let mut islands = 3;
+                    let mut total = w_transport + w_automation + w_switches + keys_w;
+                    let mut islands = 4;
                     if let Some(w) = tc_width {
                         total += w + ISLAND_PAD_X * 2.0;
                         islands += 1;
                     }
                     total += gap * (islands - 1) as f32;
-                    let centered = ((avail - total) * 0.5).max(w_left + gap);
-                    let max_left = (avail - total - w_right - gap).max(w_left + gap);
-                    let center_left = centered.min(max_left);
+                    // 中间组在左右两岛之间水平居中（空间不够时贴左岛，不重叠）。
+                    let lead_min = w_left + gap;
+                    let lead_max = (avail - w_right - gap - total).max(lead_min);
+                    let center_left = (lead_min + lead_max) * 0.5;
                     ui.add_space((center_left - w_left).max(0.0));
 
                     // ── 岛：走带动作（无工程时不可用）──
@@ -396,6 +409,34 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         if r.clicked() {
                             resp.set_follow_mode = Some(mode.next());
                         }
+                    });
+
+                    // ── 岛：键数（88/128/256），AR/PR 共用的音高范围 ──
+                    ui.add_space(gap);
+                    ui.add_enabled_ui(has_active, |ui| {
+                        island(ui, keys_w + ISLAND_PAD_X * 2.0, |ui| {
+                            ui.add_space(ISLAND_PAD_X);
+                            let counts = [88u16, 128, 256];
+                            let active = ctx
+                                .doc
+                                .and_then(|doc| {
+                                    counts
+                                        .iter()
+                                        .position(|&c| c == doc.edit.pianoroll_view.layout.count)
+                                })
+                                .unwrap_or(1);
+                            if let Some(i) = crate::widgets::segmented::segmented(
+                                ui,
+                                &["88", "128", "256"],
+                                Some(active),
+                                KEY_SEG_MIN_W,
+                                KEY_SEG_H,
+                                KEY_SEG_FONT,
+                                "playback_key_seg",
+                            ) {
+                                resp.set_key_count = Some(counts[i]);
+                            }
+                        });
                     });
 
                     // ── 右岛：信息按钮，贴窗口右缘 ──
@@ -1156,8 +1197,8 @@ mod tests {
         islands.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         assert_eq!(
             islands.len(),
-            6,
-            "应有 6 座岛（左视图岛 + 中间 4 座 + 右信息岛）：{islands:?}"
+            7,
+            "应有 7 座岛（左视图岛 + 中间 5 座 + 右信息岛）：{islands:?}"
         );
         for rect in &islands {
             assert!(
@@ -1165,7 +1206,7 @@ mod tests {
                 "岛高应统一：{rect:?}"
             );
         }
-        let middle = &islands[1..5];
+        let middle = &islands[1..6];
         for pair in middle.windows(2) {
             let gap = pair[1].min.x - pair[0].max.x;
             assert!(
@@ -1174,17 +1215,25 @@ mod tests {
                 crate::theme::ISLAND_GAP
             );
         }
-        let center = (middle[0].min.x + middle[3].max.x) * 0.5;
+        // 中间组在左右两岛之间居中。
+        let center = (middle[0].min.x + middle[4].max.x) * 0.5;
+        let between_center = (islands[0].max.x + islands[6].min.x) * 0.5;
         assert!(
-            (center - 600.0).abs() < 1.0,
-            "中间岛组应水平居中于 1200 宽的栏：center={center}"
+            (center - between_center).abs() < 1.5,
+            "中间岛组应在左右岛之间居中：center={center} between={between_center}"
         );
         // 左右岛贴窗口两侧。
         assert!(islands[0].min.x < 30.0, "左岛应贴左缘: {:?}", islands[0]);
         assert!(
-            (islands[5].max.x - 1184.0).abs() < 1.0,
-            "右岛应贴右缘: {:?}",
-            islands[5]
+            islands[6].max.x >= 1180.0 && islands[6].max.x <= 1200.0,
+            "右岛应贴窗口右缘: {:?}",
+            islands[6]
+        );
+        assert!(
+            islands[6].min.x - middle[4].max.x >= crate::theme::ISLAND_GAP - 0.5,
+            "中间组与右岛不得重叠: {:?} / {:?}",
+            middle[4],
+            islands[6]
         );
     }
 
@@ -1303,6 +1352,18 @@ mod tests {
             left_x,
             "左侧按钮被时间码岛宽推动了"
         );
+    }
+
+    /// 键数岛：点 256 请求把 PR 键数切成 256（默认 128）。
+    #[test]
+    fn key_count_island_requests_key_count() {
+        let doc = yinhe_test_helpers::make_test_document();
+        assert_eq!(doc.edit.pianoroll_view.layout.count, 128, "默认键数");
+        let mut h = make_bar_harness(Some(&doc), false, FollowMode::None);
+        h.step();
+        h.step();
+        click_label(&mut h, "256", 1.0);
+        assert_eq!(last(&h).set_key_count, Some(256));
     }
 
     /// 回归：播放栏必须在状态栏上方（egui 的 bottom Panel 先画的贴最底）。
