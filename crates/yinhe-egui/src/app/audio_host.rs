@@ -21,6 +21,9 @@ pub(crate) struct AudioHost {
     pub midi_connected_device: Option<String>,
     /// 直通模式按住的键 → 力度（NoteOff 后重发仍按住的键用）。
     pub midi_thru_keys: std::collections::HashMap<u8, u8>,
+    /// 播放和弦指示器，切换文档或主轨时丢弃旧读数。
+    pub chord_readout: yinhe_editor_core::chord::ChordReadout,
+    pub chord_source: Option<(u64, Option<u16>)>,
     /// MIDI 录音状态（None = 未录音）。
     pub midi_recording: Option<crate::app::midi_input::RecordingState>,
     /// 步进输入：每按一键在光标处写入一个默认长度音符并前进一步。
@@ -37,6 +40,8 @@ impl Default for AudioHost {
             midi_input: None,
             midi_connected_device: None,
             midi_thru_keys: std::collections::HashMap::new(),
+            chord_readout: Default::default(),
+            chord_source: None,
             midi_recording: None,
             step_input: false,
         }

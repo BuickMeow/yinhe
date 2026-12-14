@@ -225,16 +225,34 @@ impl App {
         // 在拿到可变 guard 之前算好，避免和后面的 `ReplaceGuard` 借用冲突。
         let (chord, quantize_auto_resolved) = {
             let doc = &self.docs.workspace_mut().documents[idx];
-            let chord = crate::app::layout::chord::chord_indicator_text(
-                &self.audio.midi_thru_keys,
-                is_playing,
-                doc.edit.cursor_tick,
-                Some(&*doc.data.model),
-                doc.edit.main_track(),
-                &doc.edit.pr_visible(),
-                &doc.edit.track_overrides,
-                doc.edit.track_cache.conductor_idx,
-            );
+            let source = (doc.doc_id, doc.edit.main_track());
+            let analyze = || {
+                crate::app::layout::chord::chord_indicator_text(
+                    &self.audio.midi_thru_keys,
+                    is_playing,
+                    doc.edit.cursor_tick,
+                    Some(&*doc.data.model),
+                    doc.edit.main_track(),
+                    &doc.edit.pr_visible(),
+                    &doc.edit.track_overrides,
+                    doc.edit.track_cache.conductor_idx,
+                )
+            };
+            let chord = if is_playing
+                && self.audio.midi_thru_keys.is_empty()
+                && let Some(tick) = doc.edit.cursor_tick
+            {
+                if self.audio.chord_source != Some(source) {
+                    self.audio.chord_readout.reset();
+                    self.audio.chord_source = Some(source);
+                }
+                let seconds = doc.data.model.tempo_map.tick_to_seconds(tick as u64);
+                self.audio.chord_readout.sample(seconds, analyze)
+            } else {
+                self.audio.chord_source = None;
+                self.audio.chord_readout.reset();
+                analyze()
+            };
             let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
             let quantize = yinhe_editor_core::quantize::auto_preset_with_time_sig(
                 doc.edit.pianoroll_view.base.pixels_per_tick,
