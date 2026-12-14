@@ -555,8 +555,8 @@ mod tests {
         ];
         for (name, rect) in &fields {
             assert!(
-                rect.height() <= 24.5,
-                "{name} 输入框高度 {}，应贴合单行高 24",
+                rect.height() <= 26.5,
+                "{name} 输入框高度 {}，应贴合单行高 26",
                 rect.height()
             );
         }
@@ -631,6 +631,79 @@ mod tests {
         assert!(
             (center - 600.0).abs() < 1.0,
             "整组岛应水平居中于 1200 宽的栏：center={center}"
+        );
+    }
+
+    /// 回归：播放中时间码不能抖——光标在工程内走动（小节号 1 位 → 3 位、分钟 1 位 → 2 位），
+    /// 时间码岛宽与各字段位置都不变。
+    #[test]
+    fn timecode_island_does_not_jitter_while_playing() {
+        #[derive(Default)]
+        struct Sweep {
+            tick: f64,
+        }
+        let mut doc = yinhe_test_helpers::make_test_document();
+        std::sync::Arc::make_mut(&mut doc.data.model).tick_length = 1_000_000;
+        let settings = AudioSettings::default();
+        let mut first_frame = true;
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1200.0, 80.0))
+            .build_ui_state(
+                move |ui, state: &mut Sweep| {
+                    if first_frame {
+                        first_frame = false;
+                        ui.ctx().add_font(egui_material_icons::font_insert());
+                        return;
+                    }
+                    doc.edit.cursor_tick = Some(state.tick);
+                    show(
+                        ui,
+                        &PlaybackBarContext {
+                            doc: Some(&doc),
+                            is_playing: true,
+                            is_recording: false,
+                            follow_mode: FollowMode::None,
+                            settings: &settings,
+                            master_meter: ((0.0, 0.0), (0.0, 0.0)),
+                        },
+                    );
+                },
+                Sweep::default(),
+            );
+        h.step();
+        h.step();
+
+        let mut island_w = Vec::new();
+        let mut bpm_x = Vec::new();
+        for tick in [0.0, 1_919.0, 19_200.0, 192_000.0, 999_999.0] {
+            h.state_mut().tick = tick;
+            h.step();
+            let widest = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(r) if r.fill == crate::theme::island_bg() => Some(r.rect),
+                    _ => None,
+                })
+                .max_by(|a, b| a.width().total_cmp(&b.width()))
+                .expect("应绘制时间码岛");
+            island_w.push(widest.width());
+            bpm_x.push(
+                h.get_by_label(t!("hint.timecode.bpm").as_ref())
+                    .rect()
+                    .min
+                    .x,
+            );
+        }
+        assert!(
+            island_w.windows(2).all(|w| w[0] == w[1]),
+            "时间码岛宽在播放中变了：{island_w:?}"
+        );
+        assert!(
+            bpm_x.windows(2).all(|w| w[0] == w[1]),
+            "时间码字段位置在播放中变了：{bpm_x:?}"
         );
     }
 

@@ -51,8 +51,8 @@ pub const PR_TOOL_BAR_H: f32 = 30.0;
 pub const PR_TOOL_BTN_SIZE: f32 = 28.0;
 /// PR 顶部工具栏图标字号：比原来的 18 略小。
 pub const PR_TOOL_BTN_FONT: f32 = 16.0;
-/// 时间码字号（底部播放栏；比走带栏读数略大）。
-pub const TIMECODE_FONT: f32 = 14.0;
+/// 时间码字号（底部播放栏；比走带栏读数大一号）。
+pub const TIMECODE_FONT: f32 = 16.0;
 
 /// 传输栏固定高度：按钮 32 / 时间码 36 + 底部 8px 边距。
 pub const TRANSPORT_BAR_H: f32 = 44.0;
