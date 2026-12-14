@@ -253,11 +253,17 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         KEY_SEG_FONT,
                         KEY_SEG_MIN_W,
                     );
-                    let w_transport = buttons_island_width(4);
-                    let w_automation = buttons_island_width(1);
+                    // 录音 / 写入自动化是 DAW 工作区独占（黑乐谱不提供）。
+                    let recording = ctx.profile.has(Cap::Recording);
+                    let w_transport = buttons_island_width(if recording { 4 } else { 3 });
+                    let w_automation = if recording {
+                        buttons_island_width(1)
+                    } else {
+                        0.0
+                    };
                     let w_switches = buttons_island_width(2);
                     let mut total = w_transport + w_automation + w_switches + keys_w;
-                    let mut islands = 4;
+                    let mut islands = if recording { 4 } else { 3 };
                     if let Some(w) = tc_width {
                         total += w + ISLAND_PAD_X * 2.0;
                         islands += 1;
@@ -320,47 +326,50 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                                 resp.set_loop = Some(!loop_enabled);
                             }
 
-                            ui.add_space(BTN_GAP);
-                            // 录音：录音中整颗图标转危险色（不占用 active 的强调色）。
-                            let rec_color = if ctx.is_recording {
-                                crate::theme::danger()
-                            } else {
-                                text_color
-                            };
-                            let r = icon_button(
-                                ui,
-                                ICON_FIBER_MANUAL_RECORD,
-                                rec_color,
-                                false,
-                                t!("menu.record").as_ref(),
-                                t!("menu.record"),
-                            );
-                            if r.clicked() {
-                                resp.record = true;
+                            if recording {
+                                ui.add_space(BTN_GAP);
+                                // 录音：录音中整颗图标转危险色（不占用 active 的强调色）。
+                                let rec_color = if ctx.is_recording {
+                                    crate::theme::danger()
+                                } else {
+                                    text_color
+                                };
+                                let r = icon_button(
+                                    ui,
+                                    ICON_FIBER_MANUAL_RECORD,
+                                    rec_color,
+                                    false,
+                                    t!("menu.record").as_ref(),
+                                    t!("menu.record"),
+                                );
+                                if r.clicked() {
+                                    resp.record = true;
+                                }
                             }
                         });
                     });
 
-                    ui.add_space(gap);
-
-                    // ── 岛：写入自动化开关 ──
-                    ui.add_enabled_ui(has_active, |ui| {
-                        island(ui, w_automation, |ui| {
-                            ui.add_space(ISLAND_PAD_X);
-                            let enabled = ctx.settings.automation_write;
-                            let r = icon_button(
-                                ui,
-                                ICON_EDIT_NOTE,
-                                text_color,
-                                enabled,
-                                t!("menu.automation_write").as_ref(),
-                                t!("menu.automation_write"),
-                            );
-                            if r.clicked() {
-                                resp.set_automation_write = Some(!enabled);
-                            }
+                    // ── 岛：写入自动化开关（DAW 工作区独有）──
+                    if recording {
+                        ui.add_space(gap);
+                        ui.add_enabled_ui(has_active, |ui| {
+                            island(ui, w_automation, |ui| {
+                                ui.add_space(ISLAND_PAD_X);
+                                let enabled = ctx.settings.automation_write;
+                                let r = icon_button(
+                                    ui,
+                                    ICON_EDIT_NOTE,
+                                    text_color,
+                                    enabled,
+                                    t!("menu.automation_write").as_ref(),
+                                    t!("menu.automation_write"),
+                                );
+                                if r.clicked() {
+                                    resp.set_automation_write = Some(!enabled);
+                                }
+                            });
                         });
-                    });
+                    }
 
                     // ── 岛：单行时间码（含横向电平表）──
                     if let (Some(doc), Some(w)) = (ctx.doc, tc_width) {
@@ -802,6 +811,15 @@ mod tests {
         is_playing: bool,
         follow_mode: FollowMode,
     ) -> Harness<'a, BarState> {
+        make_bar_harness_with(doc, is_playing, follow_mode, Profile::Daw)
+    }
+
+    fn make_bar_harness_with<'a>(
+        doc: Option<&'a Document>,
+        is_playing: bool,
+        follow_mode: FollowMode,
+        profile: Profile,
+    ) -> Harness<'a, BarState> {
         let settings = AudioSettings::default();
         let view = PlaybackViewState {
             show_arrange: true,
@@ -829,7 +847,7 @@ mod tests {
                             settings: &settings,
                             master_meter: ((0.0, 0.0), (0.0, 0.0)),
                             view: &view,
-                            profile: Profile::Daw,
+                            profile,
                             right_tab: None,
                         },
                     ));
@@ -1352,6 +1370,22 @@ mod tests {
             left_x,
             "左侧按钮被时间码岛宽推动了"
         );
+    }
+
+    /// 黑乐谱工作区不显示录音 / 写入自动化（DAW 独占），DAW 显示。
+    #[test]
+    fn recording_buttons_follow_profile_cap() {
+        let doc = yinhe_test_helpers::make_test_document();
+        for (profile, expect) in [(Profile::Daw, true), (Profile::BlackMidi, false)] {
+            let mut h = make_bar_harness_with(Some(&doc), false, FollowMode::None, profile);
+            h.step();
+            h.step();
+            for key in ["menu.record", "menu.automation_write"] {
+                let label = t!(key).to_string();
+                let found = h.query_by_label(label.as_str()).is_some();
+                assert_eq!(found, expect, "{profile:?} 的 {key} 可见性不对");
+            }
+        }
     }
 
     /// 键数岛：点 256 请求把 PR 键数切成 256（默认 128）。

@@ -132,8 +132,10 @@ pub fn show_play_menu(
         .doc
         .map(|d| d.edit.playback.loop_enabled())
         .unwrap_or(false);
+    // 录音 / 写入自动化是 DAW 工作区独占（黑乐谱不提供）。
+    let show_recording = ctx.settings.profile.has(Cap::Recording);
     let settings = &mut ctx.settings;
-    let play_items = [
+    let play_items_all = [
         PlayMenuAction::PlayPause {
             playing: is_playing,
         },
@@ -153,6 +155,10 @@ pub fn show_play_menu(
         },
         PlayMenuAction::LoopSelection,
     ];
+    let play_items: Vec<PlayMenuAction> = play_items_all
+        .into_iter()
+        .filter(|a| show_recording || !a.recording_only())
+        .collect();
     let groups = [MenuGroup::titled("menu.play.group.control", &play_items)];
     let mut pending = None;
     let mut pinned = [

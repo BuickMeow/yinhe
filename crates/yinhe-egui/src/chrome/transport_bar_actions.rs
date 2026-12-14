@@ -386,6 +386,16 @@ pub enum PlayMenuAction {
     LoopSelection,
 }
 
+impl PlayMenuAction {
+    /// 只在 DAW 工作区提供的动作（录音 / 写入自动化）。
+    pub fn recording_only(self) -> bool {
+        matches!(
+            self,
+            PlayMenuAction::Record { .. } | PlayMenuAction::AutomationWrite { .. }
+        )
+    }
+}
+
 impl PopupRow for PlayMenuAction {
     fn pinned_index(self) -> usize {
         match self {

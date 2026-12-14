@@ -62,8 +62,10 @@ pub enum Cap {
     PluginScan,
     /// 插件原生窗口。
     PluginGui,
-    /// 新建/导入/编辑音频轨、录音。
+    /// 新建/导入/编辑音频轨。
     AudioTrack,
+    /// 录音（MIDI/音频）与「写入自动化」模式。黑乐谱工作区不提供。
+    Recording,
     /// 冻结 LC、bounce。
     Freeze,
     /// MIX 视图、混音台、设备链、主输出表。
@@ -87,7 +89,7 @@ pub enum Cap {
 }
 
 impl Cap {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::MidiEdit,
         Self::SoundFont,
         Self::MidiAutomation,
@@ -98,6 +100,7 @@ impl Cap {
         Self::PluginScan,
         Self::PluginGui,
         Self::AudioTrack,
+        Self::Recording,
         Self::Freeze,
         Self::MixerView,
         Self::MixerStrip,
@@ -125,6 +128,7 @@ impl Cap {
             | Self::PluginScan
             | Self::PluginGui
             | Self::AudioTrack
+            | Self::Recording
             | Self::Freeze
             | Self::MixerView
             | Self::MixerStrip

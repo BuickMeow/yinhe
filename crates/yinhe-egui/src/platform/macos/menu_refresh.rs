@@ -68,6 +68,9 @@ pub(super) fn refresh_view_checks(
                 if *key == "file.import_audio" {
                     item.set_enabled(view.profile.has(Cap::AudioTrack));
                 }
+                if *key == "menu.record" {
+                    item.set_enabled(view.profile.has(Cap::Recording));
+                }
             }
             for (m, _, item) in &native.follow_checks {
                 item.set_checked(*m == mode);

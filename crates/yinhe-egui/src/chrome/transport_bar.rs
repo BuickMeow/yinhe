@@ -2,6 +2,8 @@ use eframe::egui;
 use egui_material_icons::icons::*;
 use rust_i18n::t;
 
+use yinhe_editor_core::profile::Cap;
+
 use crate::widgets::action_menu::pinned_action_buttons;
 
 use super::insert_actions::{InsertAction, show_insert_menu};
@@ -193,7 +195,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
                     .doc
                     .map(|d| d.edit.playback.loop_enabled())
                     .unwrap_or(false);
-                let play_btn_actions: [PlayMenuAction; 8] = [
+                // 录音 / 写入自动化是 DAW 工作区独占（黑乐谱不提供）。
+                let show_recording = ctx.settings.profile.has(Cap::Recording);
+                let play_btn_actions_all: [PlayMenuAction; 8] = [
                     PlayMenuAction::PlayPause {
                         playing: is_playing,
                     },
@@ -213,7 +217,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
                     },
                     PlayMenuAction::LoopSelection,
                 ];
-                let play_btn_pins = [
+                let play_btn_pins_all = [
                     ctx.settings.pinned_play_pause,
                     ctx.settings.pinned_stop,
                     ctx.settings.pinned_record,
@@ -223,6 +227,11 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
                     ctx.settings.pinned_loop,
                     ctx.settings.pinned_loop_selection,
                 ];
+                let (play_btn_actions, play_btn_pins): (Vec<_>, Vec<_>) = play_btn_actions_all
+                    .into_iter()
+                    .zip(play_btn_pins_all)
+                    .filter(|(a, _)| show_recording || !a.recording_only())
+                    .collect();
                 let mut pending_play: Option<PlayMenuAction> = None;
                 pinned_action_buttons(
                     ui,
