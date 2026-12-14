@@ -49,7 +49,7 @@ impl CpuSynth {
         block_start_abs: u64,
     ) {
         self.register_track(track, channel);
-        let t_prof = std::time::Instant::now();
+        let t_prof = prof_start();
         let Some(ch_idx) = dense_channel(channel as usize) else {
             return;
         };
@@ -61,16 +61,13 @@ impl CpuSynth {
         let ch = self.channels[ch_idx];
         let maps = Arc::clone(&self.port_key_maps[ch_idx]);
         let entries = maps.as_slice();
-        let t_sel = std::time::Instant::now();
+        let t_sel = prof_start();
         let Some(sel) =
             sf_parser::select_layers_multi(entries, ch.bank, ch.bank_lsb, ch.program, key, vel)
         else {
             return;
         };
-        PROF_ON_SELECT_NS.fetch_add(
-            t_sel.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        prof_add(&PROF_ON_SELECT_NS, t_sel);
         // 轮次计数（round-robin）：每 key 每次 note_on +1，先取后加。
         let slot = Self::key_slot(channel, key);
         let seq_counter = self.seq_counters[slot];
@@ -142,7 +139,7 @@ impl CpuSynth {
                     continue;
                 }
             }
-            let t_new = std::time::Instant::now();
+            let t_new = prof_start();
             let mut voice = CpuVoice::new(
                 info,
                 channel,
@@ -167,10 +164,7 @@ impl CpuSynth {
                 voice.off_group = extra.group;
                 voice.apply_lfo(extra);
             }
-            PROF_ON_NEW_NS.fetch_add(
-                t_new.elapsed().as_nanos() as u64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
+            prof_add(&PROF_ON_NEW_NS, t_new);
             let new_index = self.voices.len();
             self.voices.push(voice);
             self.key_indices[slot].push(new_index as u32);
@@ -184,10 +178,7 @@ impl CpuSynth {
             self.enforce_key_layers(slot, max, group, frame);
         }
 
-        PROF_NOTE_ON_NS.fetch_add(
-            t_prof.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        prof_add(&PROF_NOTE_ON_NS, t_prof);
     }
 
     /// SFZ `off_by`：新音触发时掐掉同组的旧音（鼓组/断音互斥）。
@@ -353,7 +344,7 @@ impl CpuSynth {
     /// `one_shot` 层（SFZ `loop_mode=one_shot`）忽略 NoteOff：踏板/琴键噪声要
     /// 播到采样末尾，否则会被硬切。
     fn note_off(&mut self, channel: u8, key: u8, frame: u32, block_start_abs: u64) {
-        let t_prof = std::time::Instant::now();
+        let t_prof = prof_start();
         let Some(ch_idx) = dense_channel(channel as usize) else {
             return;
         };
@@ -399,10 +390,7 @@ impl CpuSynth {
                 self.spawn_release_layers(channel, track, key, velocity, frame, block_start_abs);
             }
         }
-        PROF_NOTE_OFF_NS.fetch_add(
-            t_prof.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        prof_add(&PROF_NOTE_OFF_NS, t_prof);
     }
 
     /// 创建 `trigger=release` 层（该 (channel, key) 的全部释放 region 各一个 voice）。

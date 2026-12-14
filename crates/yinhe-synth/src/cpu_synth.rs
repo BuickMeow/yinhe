@@ -28,12 +28,60 @@ use crate::events::{ControlEvent, SynthEvent};
 use crate::sf_parser::{self, KeyMapEntry};
 use crate::{DEFAULT_MAX_LAYERS, DEFAULT_MAX_VOICES};
 
-/// 成本分解开关（0=全功能；1=无滤波；2=无采样；3=只遍历）。
+/// 性能画像开关：低 2 位为成本分解模式（0=全功能；1=无滤波；2=无采样；
+/// 3=只遍历），高位 `PROF_TIMING_BIT` 控制逐音符/分段详细计时。
 ///
-/// 供性能画像定位渲染成本构成；生产恒为 0，每块读一次（开销可忽略）。
-/// 所有模式共享同一控制流骨架，差值即各阶段的成本占比。
+/// 生产恒为 0：不创建 `Instant`、不写诊断原子，逐音符热路径只多一次
+/// relaxed 读。基准/诊断显式置位 `PROF_TIMING_BIT`（见 `set_prof_timing`）。
+/// 所有分解模式共享同一控制流骨架，差值即各阶段的成本占比。
 pub static CPU_PROFILE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 详细计时使能位（`CPU_PROFILE_MODE` 的最高位）。
+pub const PROF_TIMING_BIT: u8 = 0x80;
+/// 成本分解模式位（低 2 位），与计时位互不影响。
+const PROF_MODE_MASK: u8 = 0x03;
+
+/// 是否启用逐音符/分段详细计时。
+#[inline]
+pub fn prof_timing_enabled() -> bool {
+    CPU_PROFILE_MODE.load(std::sync::atomic::Ordering::Relaxed) & PROF_TIMING_BIT != 0
+}
+
+/// 显式开启/关闭详细计时；不影响成本分解模式，也不改变渲染结果。
+pub fn set_prof_timing(enabled: bool) {
+    use std::sync::atomic::Ordering;
+    if enabled {
+        CPU_PROFILE_MODE.fetch_or(PROF_TIMING_BIT, Ordering::Relaxed);
+    } else {
+        CPU_PROFILE_MODE.fetch_and(!PROF_TIMING_BIT, Ordering::Relaxed);
+    }
+}
+
+/// 当前成本分解模式（去掉计时位）。
+#[inline]
+pub fn prof_mode() -> u8 {
+    CPU_PROFILE_MODE.load(std::sync::atomic::Ordering::Relaxed) & PROF_MODE_MASK
+}
+
+/// 计时起点：生产路径返回 `None`，避免每次 `Instant::now`。
+#[inline]
+pub(crate) fn prof_start() -> Option<std::time::Instant> {
+    prof_timing_enabled().then(std::time::Instant::now)
+}
+
+/// 累加诊断耗时（`start` 为 `None` 时无操作）。
+#[inline]
+pub(crate) fn prof_add(slot: &std::sync::atomic::AtomicU64, start: Option<std::time::Instant>) {
+    if let Some(t) = start {
+        slot.fetch_add(
+            t.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+
 /// 内部耗时累计（ns）：note_on / note_off / 渲染分片循环（诊断用，测试读取）。
+/// 仅当 `prof_timing_enabled()` 为真时写入，默认恒为 0。
 pub static PROF_NOTE_ON_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_NOTE_OFF_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_RENDER_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -508,7 +556,7 @@ impl CpuSynth {
         offset: usize,
         frames: usize,
     ) {
-        let t_prof = std::time::Instant::now();
+        let t_prof = prof_start();
         if frames == 0 || buffers.is_empty() {
             return;
         }
@@ -569,16 +617,13 @@ impl CpuSynth {
         }
 
         // 段末：time 推进 + 清理结束 voice
-        let t_end = std::time::Instant::now();
-        let t_adv = std::time::Instant::now();
+        let t_end = prof_start();
+        let t_adv = prof_start();
         for v in self.voices.iter_mut() {
             v.advance_block(frames as u32);
         }
-        PROF_ADVANCE_NS.fetch_add(
-            t_adv.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        let t_ret = std::time::Instant::now();
+        prof_add(&PROF_ADVANCE_NS, t_adv);
+        let t_ret = prof_start();
         let before = self.voices.len();
         // 块内结束的 voice 本块仍写出了音频（release 尾音/整颗短音符），
         // 必须先标记通道再移除，否则混音台的空闲通道跳班会丢掉这块。
@@ -616,11 +661,8 @@ impl CpuSynth {
         if excess > 0 {
             self.evict_excess(excess);
         }
-        PROF_RETAIN_NS.fetch_add(
-            t_ret.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        let t_reb = std::time::Instant::now();
+        prof_add(&PROF_RETAIN_NS, t_ret);
+        let t_reb = prof_start();
         // 重建 per-key 索引表（O(V) 一次/段；保留 Vec 容量）。仅当 retain
         // 实际移除了 voice（保序搬移使旧位置失效）才需要；无结束 voice 的
         // 段跳过整轮 O(V) 清空+重填。
@@ -635,21 +677,11 @@ impl CpuSynth {
                 }
             }
         }
-        PROF_REBUILD_NS.fetch_add(
-            t_reb.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        prof_add(&PROF_REBUILD_NS, t_reb);
         self.peak_voices = self.peak_voices.max(alive);
         self.sample_position = sample_start + frames as u64;
-        PROF_BLOCK_END_NS.fetch_add(
-            t_end.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-
-        PROF_RENDER_NS.fetch_add(
-            t_prof.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        prof_add(&PROF_BLOCK_END_NS, t_end);
+        prof_add(&PROF_RENDER_NS, t_prof);
         // 已消费事件周期性压缩（长播放不积累；chase_base 同步平移）。
         if self.event_cursor > 4096 {
             self.events.drain(..self.event_cursor);
@@ -704,11 +736,11 @@ impl CpuSynth {
 
         let damper_flags = self.damper_flags;
         let track_slot = &self.track_slot;
-        let profile_mode = CPU_PROFILE_MODE.load(std::sync::atomic::Ordering::Relaxed);
+        let profile_mode = prof_mode();
         // 非规格化数抑制：MXCSR 是 per-thread，rayon worker 在闭包内各自设置
         // （幂等；黑乐谱长尾衰减到 -100dB 后 x86 denormal 会拖慢 10~100 倍）。
         crate::denormals::enable_flush_denormals();
-        let t_par = std::time::Instant::now();
+        let t_par = prof_start();
         let run = |voices: &mut [CpuVoice], scratch: &mut [f32]| {
             voices
                 .par_chunks_mut(chunk)
@@ -739,13 +771,10 @@ impl CpuSynth {
             Some(pool) => pool.install(|| run(&mut self.voices, &mut self.par_scratch)),
             None => run(&mut self.voices, &mut self.par_scratch),
         }
-        PROF_PAR_NS.fetch_add(
-            t_par.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        prof_add(&PROF_PAR_NS, t_par);
 
         // 归约：分片 scratch → 每轨（slot）合计。
-        let t_red = std::time::Instant::now();
+        let t_red = prof_start();
         self.track_mix.clear();
         self.track_mix.resize(stride, 0.0);
         for b in 0..n_chunks {
@@ -814,10 +843,7 @@ impl CpuSynth {
             }
         }
         self.process_fx_tails(buffers, out_offset, frames);
-        PROF_REDUCE_NS.fetch_add(
-            t_red.elapsed().as_nanos() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        prof_add(&PROF_REDUCE_NS, t_red);
     }
 
     /// 没有 voice 的轨道：继续跑效果尾音（发送停止后 4 秒）。

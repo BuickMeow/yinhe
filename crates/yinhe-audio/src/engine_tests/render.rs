@@ -329,9 +329,14 @@ fn prof_blackmidi_cost_breakdown() {
         cs.load_dense_soundfonts_many(&denses, &[std::path::PathBuf::from(sfz)])
             .expect("cpu sf");
         cs_engine.synth.cpu_synth = cs;
+        // 分解读数依赖 PROF_* 计时，显式开启计时位（不改渲染模式）。
+        yinhe_synth::cpu_synth::set_prof_timing(true);
         for (name, mode) in [("全功能", 0u8), ("无滤波", 1), ("无采样", 2), ("仅包络", 3)]
         {
-            yinhe_synth::cpu_synth::CPU_PROFILE_MODE.store(mode, Ordering::Relaxed);
+            yinhe_synth::cpu_synth::CPU_PROFILE_MODE.store(
+                mode | yinhe_synth::cpu_synth::PROF_TIMING_BIT,
+                Ordering::Relaxed,
+            );
             use std::sync::atomic::AtomicU64;
             let base = |a: &AtomicU64| a.load(Ordering::Relaxed);
             let b_on = base(&yinhe_synth::cpu_synth::PROF_NOTE_ON_NS);
@@ -375,6 +380,7 @@ fn prof_blackmidi_cost_breakdown() {
                 100.0 * d_reb as f64 / d_end.max(1) as f64,
             );
         }
+        yinhe_synth::cpu_synth::set_prof_timing(false);
         yinhe_synth::cpu_synth::CPU_PROFILE_MODE.store(0, Ordering::Relaxed);
     }
 }

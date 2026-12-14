@@ -31,6 +31,66 @@ fn note_on_without_soundfont_is_silent() {
     assert!(bufs.iter().all(|b| b.left.iter().all(|&v| v == 0.0)));
 }
 
+/// 详细计时默认关闭：生产渲染不创建 Instant、不写 PROF_*；显式开启后
+/// 计数增长，且音频输出逐样本一致（诊断不影响声音）。
+#[test]
+fn prof_timing_is_opt_in_and_does_not_change_audio() {
+    use std::sync::atomic::Ordering;
+
+    fn run() -> (CpuSynth, Vec<ChannelBuffers>) {
+        let mut synth = two_hat_layers(0);
+        synth.send_event(SynthEvent::NoteOn {
+            track: 0,
+            sample: 0,
+            channel: 0,
+            key: 42,
+            velocity: 100,
+            end_sample: 400,
+        });
+        synth.send_event(SynthEvent::NoteOff {
+            sample: 128,
+            channel: 0,
+            key: 42,
+        });
+        let mut bufs = buffers(512);
+        synth.render_to_mixer(&mut bufs);
+        (synth, bufs)
+    }
+
+    let snapshot = || {
+        (
+            PROF_NOTE_ON_NS.load(Ordering::Relaxed),
+            PROF_NOTE_OFF_NS.load(Ordering::Relaxed),
+            PROF_RENDER_NS.load(Ordering::Relaxed),
+            PROF_ON_SELECT_NS.load(Ordering::Relaxed),
+            PROF_ON_NEW_NS.load(Ordering::Relaxed),
+        )
+    };
+
+    set_prof_timing(false);
+    assert!(!prof_timing_enabled(), "生产默认必须关闭详细计时");
+    let base = snapshot();
+    let (_off_synth, off_bufs) = run();
+    assert_eq!(snapshot(), base, "关闭时生产路径不得写诊断计数");
+
+    set_prof_timing(true);
+    assert!(prof_timing_enabled());
+    assert_eq!(prof_mode(), 0, "计时位不得污染成本分解模式");
+    let on_base = snapshot();
+    let (_on_synth, on_bufs) = run();
+    let on = snapshot();
+    assert!(on.0 > on_base.0, "开启后应累计 note_on 耗时");
+    assert!(on.1 > on_base.1, "开启后应累计 note_off 耗时");
+    assert!(on.2 > on_base.2, "开启后应累计渲染耗时");
+    assert!(on.3 > on_base.3 || on.4 > on_base.4);
+    set_prof_timing(false);
+
+    for (a, b) in off_bufs.iter().zip(on_bufs.iter()) {
+        assert_eq!(a.left, b.left, "计时开关不得改变左声道输出");
+        assert_eq!(a.right, b.right, "计时开关不得改变右声道输出");
+    }
+}
+
 /// 立体声采样起始 offset 以**帧**为单位：索引必须乘 2 转成交错下标。
 /// 旧实现把 offset 当成交错下标，offset 为奇数时会把右声道当左声道读，
 /// 表现为某个乐器只剩一边。

@@ -9,6 +9,8 @@
 //! - `YINHE_BENCH_SFZ`：音色库路径（默认 Starry Studio Grand）
 //! - `YINHE_BENCH_SECS`：每个场景渲染秒数（默认 1）
 //! - `YINHE_BENCH_ROUNDS`：重复轮数（默认 3，取最快一轮）
+//! - `YINHE_BENCH_PROF_TIMING`：设为 `0` 关闭详细计时（默认开启，用于
+//!   对比诊断开销；生产默认关闭）
 //!
 //! 输出一行一个场景，CSV：
 //! `scenario,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum,note_on_pct,par_of_render_pct,block_end_pct`
@@ -24,7 +26,9 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use yinhe_mixer::ChannelBuffers;
-use yinhe_synth::cpu_synth::{PROF_BLOCK_END_NS, PROF_NOTE_ON_NS, PROF_PAR_NS, PROF_RENDER_NS};
+use yinhe_synth::cpu_synth::{
+    PROF_BLOCK_END_NS, PROF_NOTE_ON_NS, PROF_PAR_NS, PROF_RENDER_NS, set_prof_timing,
+};
 use yinhe_synth::{CpuSynth, SynthEvent};
 
 const SR: u32 = 48_000;
@@ -234,6 +238,8 @@ fn bench_voice_kernel() {
     }
     let secs = env_f64("YINHE_BENCH_SECS", 1.0);
     let rounds = env_f64("YINHE_BENCH_ROUNDS", 3.0) as usize;
+    // 基准默认显式开启详细计时；`YINHE_BENCH_PROF_TIMING=0` 可量化其开销。
+    set_prof_timing(std::env::var("YINHE_BENCH_PROF_TIMING").as_deref() != Ok("0"));
     println!(
         "scenario,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,checksum,note_on_pct,par_of_render_pct,block_end_pct"
     );

@@ -34,6 +34,7 @@ use yinhe_core::YinModel;
 use yinhe_synth::CpuSynth;
 use yinhe_synth::cpu_synth::{
     PROF_BLOCK_END_NS, PROF_NOTE_ON_NS, PROF_PAR_NS, PROF_RENDER_NS, VoiceLifetimeStats,
+    set_prof_timing,
 };
 use yinhe_types::KEY_COUNT;
 
@@ -511,6 +512,8 @@ fn bench_export_matrix() {
         std::env::var("YINHE_BENCH_FIXTURES").unwrap_or_else(|_| "synth,tau,cyber".into());
     let secs = env_f64("YINHE_BENCH_SECS", 1.0);
     let rounds = env_f64("YINHE_BENCH_ROUNDS", 3.0) as usize;
+    // 基准读取 PROF_* 诊断计数，需显式开启详细计时（生产默认关闭）。
+    set_prof_timing(true);
     println!(
         "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum,note_on_pct,par_of_render_pct,block_end_pct"
     );
