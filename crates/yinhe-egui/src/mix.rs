@@ -23,7 +23,7 @@ mod session;
 mod state;
 mod strip;
 mod tool_bar;
-mod view;
+pub(crate) mod view;
 
 use eframe::egui;
 use rust_i18n::t;

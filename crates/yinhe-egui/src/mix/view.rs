@@ -91,8 +91,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
     for action in actions {
         actions::apply_action(app, ui.ctx(), idx, action);
     }
-
-    request_meter_repaint(app, ui);
 }
 
 /// 每个通道条的色带颜色：取该通道首个使用轨的颜色（Conductor 不参与）。

@@ -387,6 +387,11 @@ impl App {
         if playing && !occluded {
             ui.ctx().request_repaint();
         }
+        // 暂停后电平表仍按弹道衰减：只要还有残留电平就约 30fps 重绘（归零即停）。
+        // 否则只剩 500ms 兜底唤醒，底部时间码表与 MIX 表在停止后几乎不动。
+        if !occluded {
+            crate::mix::view::request_meter_repaint(self, ui);
+        }
     }
 
     /// 帧末：把当前布局值同步进设置（内存），拖拽结束/切换帧写盘一次。
