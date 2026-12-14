@@ -1,5 +1,8 @@
 // ── Rendering constants ───────────────────────────────────────────────────
 const BORDER_DARKEN_FACTOR: f32 = 0.4;
+// 力度几何填充的「未填充区」亮度：比边框（BORDER_DARKEN_FACTOR）亮一档，
+// 否则未填充区和边框同色，看不出边框在哪。
+const UNFILLED_FACTOR: f32 = 0.55;
 const MAX_SEL_RECTS: u32 = 32u;
 // 填充色的力度淡化上限：力度 0 → 向背景方向混合 50%，力度 127 → 原色。
 // 方向随主题翻转（暗色向黑、亮色向白），保留色相。仅用于纵向 PR（横向 PR
@@ -746,24 +749,26 @@ fn sd_rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
     return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - r;
 }
 
-// Border + fill alpha compositing — 音符全不透明（轨道色 alpha=1 时）
+// Border + 未填充 + fill 三层 alpha 合成 — 音符全不透明（轨道色 alpha=1 时）
 // 相邻音符共享边界 right==next.left 时，若外缘用 smoothstep 0.5 会与透明 clear
 // 混合出 0.25 漏底细线；此处用硬边 select 保证内侧 alpha=1。
+// `unfilled_a` 是内区里没被力度填到的部分；没有未填充概念时传 0。
 fn composite_border_fill(
     fill_a: f32,
+    unfilled_a: f32,
     border_a: f32,
     base_alpha: f32,
     border_color: vec3<f32>,
+    unfilled_color: vec3<f32>,
     fill_color: vec3<f32>,
 ) -> vec4<f32> {
-    let total_a = fill_a + border_a;
+    let total_a = fill_a + unfilled_a + border_a;
     if total_a <= 0.0 {
         discard;
     }
-    var rgb = border_color;
-    if fill_a > 0.0 {
-        rgb = (fill_color * fill_a + border_color * border_a) / total_a;
-    }
+    let rgb = (
+        fill_color * fill_a + unfilled_color * unfilled_a + border_color * border_a
+    ) / total_a;
     return vec4(rgb, base_alpha * total_a);
 }
 
@@ -795,6 +800,8 @@ fn note_fill_alpha(
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let base_color = in.color;
+    // 几何填充模式（横向 PR + 力度高度/宽度）：未填充体也是一块可见面积。
+    let geometry_fill = u.mode == 1u && u.orientation == 0u && u.velocity_fill_mode != 2u;
     // 边框色：有描边时向黑加深；无描边（border_width==0，如 AR）时直接用填充色，
     // 否则抗锯齿边缘仍会混入暗化色（BORDER_DARKEN_FACTOR=0.4），窄音符整体偏暗。
     var border_color = select(
@@ -802,10 +809,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         base_color.rgb * BORDER_DARKEN_FACTOR,
         in.border_width > 0.0,
     );
-    // 几何填充模式：未填充体也是一块可见面积，不能沿用“无描边就用填充色”
-    // 的退化，否则关闭 note_outline 后力度高度会完全看不见。
-    if u.mode == 1u && u.orientation == 0u && u.velocity_fill_mode != 2u {
-        border_color = base_color.rgb * BORDER_DARKEN_FACTOR;
+    // 几何填充模式：未填充体不能沿用“无描边就用填充色”的退化，
+    // 否则关闭 note_outline 后力度高度会完全看不见。
+    // 边框环：有描边时保持 0.4；无描边时与未填充体同色，不出现暗边。
+    if geometry_fill {
+        border_color = base_color.rgb
+            * select(UNFILLED_FACTOR, BORDER_DARKEN_FACTOR, in.border_width > 0.0);
+    }
+    // 未填充色：有描边或几何填充时比边框亮一档（UNFILLED_FACTOR），未填充区和边框
+    // 才分得开；无描边（AR 等）沿用 border_color（= 填充色），观感不变。
+    var unfilled_color = border_color;
+    if in.border_width > 0.0 || geometry_fill {
+        unfilled_color = base_color.rgb * UNFILLED_FACTOR;
     }
 
     let p = (in.uv - 0.5) * in.half_size * 2.0;
@@ -817,16 +832,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         let inner_half = max(in.half_size - vec2(in.border_width), vec2(0.0));
         var fill_a: f32 = 0.0;
+        var unfilled_a: f32 = 0.0;
         var border_a: f32 = outer_a;
 
         if inner_half.x > 0.0 && inner_half.y > 0.0 {
             let d_inner = max(abs(p.x) - inner_half.x, abs(p.y) - inner_half.y);
             let inner_a = 1.0 - smoothstep(-0.5, 0.5, d_inner);
             fill_a = note_fill_alpha(inner_a, inner_half, p, in.fill_ratio, u.velocity_fill_mode);
-            border_a = outer_a - fill_a;
+            // 内区拆三份：已填充 / 未填充 / 真正的边框环。
+            unfilled_a = max(inner_a - fill_a, 0.0);
+            border_a = max(outer_a - inner_a, 0.0);
         }
 
-        return composite_border_fill(fill_a, border_a, base_color.a, border_color, in.fill_color);
+        return composite_border_fill(
+            fill_a,
+            unfilled_a,
+            border_a,
+            base_color.a,
+            border_color,
+            unfilled_color,
+            in.fill_color,
+        );
     }
 
     // Slow path: SDF rounded rectangle — 同上
@@ -837,16 +863,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let inner_r = max(in.radius - in.border_width, 0.0);
 
     var fill_a: f32 = 0.0;
+    var unfilled_a: f32 = 0.0;
     var border_a: f32 = outer_a;
 
     if inner_half.x > 0.0 && inner_half.y > 0.0 {
         let d_inner = sd_rounded_box(p, inner_half, inner_r);
         let inner_a = 1.0 - smoothstep(-0.5, 0.5, d_inner);
         fill_a = note_fill_alpha(inner_a, inner_half, p, in.fill_ratio, u.velocity_fill_mode);
-        border_a = outer_a - fill_a;
+        // 圆角实例的 fill_ratio 恒为 1（见 vs_main / note_geometry），unfilled_a 恒为 0。
+        unfilled_a = max(inner_a - fill_a, 0.0);
+        border_a = max(outer_a - inner_a, 0.0);
     }
 
-    return composite_border_fill(fill_a, border_a, base_color.a, border_color, in.fill_color);
+    return composite_border_fill(
+        fill_a,
+        unfilled_a,
+        border_a,
+        base_color.a,
+        border_color,
+        unfilled_color,
+        in.fill_color,
+    );
 }
 
 // Velocity markers: 圆点 + gate 横线。
