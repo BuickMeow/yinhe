@@ -177,7 +177,15 @@ impl App {
     pub(super) fn show_welcome_content(&mut self, ui: &mut egui::Ui, layout: &LayoutInfo) {
         let area = layout.remaining;
         // 主区域铺底（clear_color 为全透明）+ 欢迎内容。
-        ui.painter().rect_filled(area, 0.0, crate::theme::app_bg());
+        ui.painter()
+            .rect_filled(area, 0.0, crate::theme::island_bg());
+        // 无工程占位也是一座岛：沿圆角向外描 workspace_bg，与主界面 AR/PR 岛一致。
+        ui.painter().rect_stroke(
+            area,
+            crate::theme::ISLAND_RADIUS,
+            egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+            egui::StrokeKind::Outside,
+        );
         let action = {
             let recent = &self.settings.audio().recent_files;
             let times = &self.settings.audio().recent_file_times;
