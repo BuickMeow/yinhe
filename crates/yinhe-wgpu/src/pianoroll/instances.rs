@@ -122,28 +122,29 @@ fn sort_by_end_desc(insts: &mut [NoteInstance]) {
 /// 是选中高亮位（`NoteInstance::SELECTED_BIT`），高亮实例的 raw 值大于一切
 /// 未高亮的，因此只需按该位稳定分区一次（未高亮在前），两组各自由输入保证
 /// 的真实 tick 升序（`NoteSource::key_notes_in_range` 契约）。
-fn partition_by_selected_bit(insts: &mut Vec<NoteInstance>) {
+fn partition_by_selected_bit(insts: &mut [NoteInstance]) {
     if !insts.windows(2).any(|w| w[0].start_tick > w[1].start_tick) {
         return;
     }
-    let mut plain = Vec::with_capacity(insts.len());
     let mut marked = Vec::new();
-    for &n in insts.iter() {
+    let mut write = 0;
+    for read in 0..insts.len() {
+        let n = insts[read];
         if n.is_selected() {
             marked.push(n);
         } else {
-            plain.push(n);
+            insts[write] = n;
+            write += 1;
         }
     }
-    plain.append(&mut marked);
-    *insts = plain;
+    insts[write..].copy_from_slice(&marked);
 }
 
 /// 「已按 raw start 升序」的实例组：只排同起点段，段间顺序不动。
 ///
 /// 密集段里绝大多数音符起点各不相同（每段 1 个元素），整段退化为一次线性
 /// 扫描，不再付 O(n log n) 的整体比较排序（亿级音符下每帧几十 ms）。
-fn sort_z_runs(insts: &mut Vec<NoteInstance>) {
+fn sort_z_runs(insts: &mut [NoteInstance]) {
     partition_by_selected_bit(insts);
     let mut i = 0;
     while i < insts.len() {
@@ -167,16 +168,14 @@ fn sort_z_runs(insts: &mut Vec<NoteInstance>) {
 /// 不用于 GPU cull 上传缓冲（那里必须严格按 `start_tick` 有序）。
 ///
 /// 实现：一次稳定分区（未选中/选中）+ 选中组按轨道分桶，每个桶内部只排
-/// 同起点段。与原来的整体比较排序结果逐元素相同，但复杂度从 O(n log n)
-/// 降到 O(n)（轨道成员位用位图查询，避免逐元素 HashSet 探测）。
+/// 同起点段。未选中部分直接在原切片内压紧，
+/// 仅为置顶轨道另存实例。同起点组内仍需比较排序。
 fn sort_key_z_order_selected(
     insts: &mut [NoteInstance],
     track_selected: &std::collections::HashSet<u16>,
 ) {
     if track_selected.is_empty() {
-        let mut v = insts.to_vec();
-        sort_z_runs(&mut v);
-        insts.copy_from_slice(&v);
+        sort_z_runs(insts);
         return;
     }
     let mut mask = [0u64; crate::vertex::MAX_TRACKS / 64];
@@ -190,10 +189,11 @@ fn sort_key_z_order_selected(
         let t = track_of(n) as usize;
         t < crate::vertex::MAX_TRACKS && mask[t / 64] & (1u64 << (t % 64)) != 0
     };
-    let mut plain = Vec::with_capacity(insts.len());
+    let mut write = 0;
     let mut buckets: Vec<(u16, Vec<NoteInstance>)> = Vec::new();
     let mut slot: std::collections::HashMap<u16, usize> = std::collections::HashMap::new();
-    for &n in insts.iter() {
+    for read in 0..insts.len() {
+        let n = insts[read];
         if is_sel(&n) {
             let track = track_of(&n);
             let idx = *slot.entry(track).or_insert_with(|| {
@@ -202,19 +202,18 @@ fn sort_key_z_order_selected(
             });
             buckets[idx].1.push(n);
         } else {
-            plain.push(n);
+            insts[write] = n;
+            write += 1;
         }
     }
-    sort_z_runs(&mut plain);
+    sort_z_runs(&mut insts[..write]);
     buckets.sort_unstable_by_key(|b| std::cmp::Reverse(b.0));
-    for (_, bucket) in &mut buckets {
-        sort_z_runs(bucket);
+    for (_, mut bucket) in buckets {
+        sort_z_runs(&mut bucket);
+        insts[write..write + bucket.len()].copy_from_slice(&bucket);
+        write += bucket.len();
     }
-    for (_, bucket) in buckets {
-        plain.extend_from_slice(&bucket);
-    }
-    debug_assert_eq!(plain.len(), insts.len());
-    insts.copy_from_slice(&plain);
+    debug_assert_eq!(write, insts.len());
 }
 
 /// 同一 key 内的绘制顺序（z-order），完整全序（逐字段定优先级）：
@@ -227,9 +226,7 @@ fn sort_key_z_order_selected(
 /// `key` 在单 key 桶内恒定，无需参与；选中位不参与。
 /// 输入已按真实 tick 升序，故只需排同起点段（见 [`sort_z_runs`]）。
 fn sort_key_z_order(insts: &mut [NoteInstance]) {
-    let mut v = insts.to_vec();
-    sort_z_runs(&mut v);
-    insts.copy_from_slice(&v);
+    sort_z_runs(insts);
 }
 
 /// 统计某 key 的可见实例数（不构造实例，供全量构建预分配）。
@@ -810,184 +807,6 @@ mod tests {
         assert_eq!(out[0].velocity(), 127, "ghost 力度位仍为原色基准");
     }
 
-    /// 合成密集段基准：单个 key 在视口窗口内的实例构建成本（不加载真实大文件）。
-    ///
-    /// `cargo test -p yinhe-wgpu --release bench_dense_key_build -- --ignored --nocapture`
-    /// 环境变量 `YIN_BENCH_NOTES` 可调窗口内音符数（默认 200 万）。
-    #[test]
-    #[ignore]
-    fn bench_dense_key_build() {
-        let n = std::env::var("YIN_BENCH_NOTES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2_000_000usize);
-        // 密集黑乐谱形态：同一 key、每 8 个音符共享一个起点（和弦），
-        // start 严格递增 → 与 NoteSource 的「按 start_tick 升序」约定一致。
-        let raw: Vec<(u8, u32, u32, u16, u8)> = (0..n)
-            .map(|i| {
-                let start = (i / 8) as u32;
-                (60u8, start, start + 1 + (i % 8) as u32, (i % 8) as u16, 100)
-            })
-            .collect();
-        let midi = make_midi(raw);
-        let visible = vec![true; 8];
-        let hidden = std::collections::HashSet::new();
-        let selected_tracks = std::collections::HashSet::new();
-
-        // 预热一次（分配器/页错误），随后测 3 次取最小值。
-        // 两条路径都测：选中集合空（`sort_key_z_order`）与桌面实际传入的
-        // 「主音轨置顶」（`sort_key_z_order_selected`）。
-        let selected_one: std::collections::HashSet<u16> = [0u16].into_iter().collect();
-        for (label, tracks) in [("plain", &selected_tracks), ("selected-top", &selected_one)] {
-            let mut best = f64::MAX;
-            for _ in 0..3 {
-                let t = std::time::Instant::now();
-                let out = build_key_notes_in_range(
-                    &midi,
-                    60,
-                    0,
-                    u32::MAX,
-                    &hidden,
-                    &visible,
-                    None,
-                    Some(tracks),
-                );
-                let dt = t.elapsed().as_secs_f64() * 1000.0;
-                assert_eq!(out.len(), n);
-                best = best.min(dt);
-            }
-            println!(
-                "[bench] dense key build [{label}]: n={n} best={best:.2}ms ({:.2} ns/note)",
-                best * 1e6 / n as f64
-            );
-        }
-    }
-
-    /// 对照基准：旧「整体比较排序」vs 新「同起点段排序」，同一份合成数据。
-    ///
-    /// `cargo test -p yinhe-wgpu --release bench_dense_key_build -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn bench_dense_z_order_legacy_vs_new() {
-        let n = std::env::var("YIN_BENCH_NOTES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2_000_000usize);
-        // 与 bench_dense_key_build 同形态：每 8 个音符共享起点，start 升序。
-        let base: Vec<NoteInstance> = (0..n)
-            .map(|i| {
-                let start = (i / 8) as u32;
-                NoteInstance {
-                    start_tick: start,
-                    end_tick: start + 1 + (i % 8) as u32,
-                    packed: NoteInstance::pack(60, (i % 8) as u16, 100),
-                }
-            })
-            .collect();
-        let selected: std::collections::HashSet<u16> = [0u16].into_iter().collect();
-
-        /// 旧实现：整体四元组比较排序（含选中置顶）。
-        fn legacy(insts: &mut [NoteInstance], track_selected: &std::collections::HashSet<u16>) {
-            insts.sort_unstable_by(|a, b| {
-                let sa = track_selected.contains(&track_of(a));
-                let sb = track_selected.contains(&track_of(b));
-                sa.cmp(&sb)
-                    .then_with(|| {
-                        if sa {
-                            track_of(b).cmp(&track_of(a))
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    })
-                    .then(a.start_tick.cmp(&b.start_tick))
-                    .then(b.end_tick.cmp(&a.end_tick))
-                    .then(a.velocity().cmp(&b.velocity()))
-                    .then(track_of(a).cmp(&track_of(b)))
-            });
-        }
-
-        let measure = |f: &dyn Fn(&mut [NoteInstance])| {
-            let mut best = f64::MAX;
-            for _ in 0..3 {
-                let mut data = base.clone();
-                let t = std::time::Instant::now();
-                f(&mut data);
-                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
-            }
-            best
-        };
-        let old_ms = measure(&|d| legacy(d, &selected));
-        let new_ms = measure(&|d| sort_key_z_order_selected(d, &selected));
-        println!("[bench] z-order n={n}: legacy={old_ms:.2}ms new={new_ms:.2}ms");
-
-        // 结果必须逐元素一致（同一全序）。
-        let mut a = base.clone();
-        let mut b = base.clone();
-        legacy(&mut a, &selected);
-        sort_key_z_order_selected(&mut b, &selected);
-        assert_eq!(a, b, "新排序结果必须与旧的整体排序逐元素一致");
-    }
-
-    /// 回归：新「同起点段排序」必须与旧的「整体比较排序」逐元素一致。
-    ///
-    /// 覆盖三件容易出错的事：选中高亮位（bit31 在 start_tick 里）、选中轨道
-    /// 置顶（轨道降序）、同起点多音符的确定顺序。旧实现整体比较排序很慢
-    /// （2M 音符 ~500ms），这里用小数据保住语义。
-    #[test]
-    fn z_order_runs_match_full_sort() {
-        fn legacy(insts: &mut [NoteInstance], ts: &std::collections::HashSet<u16>) {
-            insts.sort_unstable_by(|a, b| {
-                let sa = ts.contains(&track_of(a));
-                let sb = ts.contains(&track_of(b));
-                sa.cmp(&sb)
-                    .then_with(|| {
-                        if sa {
-                            track_of(b).cmp(&track_of(a))
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    })
-                    .then(a.start_tick.cmp(&b.start_tick))
-                    .then(b.end_tick.cmp(&a.end_tick))
-                    .then(a.velocity().cmp(&b.velocity()))
-                    .then(track_of(a).cmp(&track_of(b)))
-            });
-        }
-        // 起点升序（NoteSource 契约），同起点多音符 + 部分音符带选中高亮位。
-        let mut base = Vec::new();
-        for start in 0u32..40 {
-            for j in 0u32..4 {
-                let track = (j % 3) as u16;
-                let mut inst = NoteInstance {
-                    start_tick: start * 10,
-                    end_tick: start * 10 + 1 + j * 3,
-                    packed: NoteInstance::pack(60, track, (100 - j * 4) as u8),
-                };
-                inst.set_selected(start % 5 == 0 && j % 2 == 0);
-                base.push(inst);
-            }
-        }
-        for ts in [
-            std::collections::HashSet::new(),
-            [0u16].into_iter().collect::<std::collections::HashSet<_>>(),
-            [0u16, 2].into_iter().collect(),
-        ] {
-            let mut want = base.clone();
-            let mut got = base.clone();
-            legacy(&mut want, &ts);
-            sort_key_z_order_selected(&mut got, &ts);
-            assert_eq!(
-                got, want,
-                "选中轨道集合 {ts:?} 下的 z-order 必须与旧实现一致"
-            );
-            let mut want_plain = base.clone();
-            let mut got_plain = base.clone();
-            legacy(&mut want_plain, &std::collections::HashSet::new());
-            sort_key_z_order(&mut got_plain);
-            assert_eq!(got_plain, want_plain, "无选中轨道时的 z-order 必须一致");
-        }
-    }
-
     /// 选中位：传入 Selection 后，成员音符实例带 SELECTED_BIT，力度不被污染。
     #[test]
     fn test_build_notes_marks_selected_members() {
@@ -1080,3 +899,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod order_tests;
