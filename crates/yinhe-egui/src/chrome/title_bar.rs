@@ -556,9 +556,8 @@ mod tests {
         notifications: Notifications,
     }
 
-    /// macOS left_padding=80、标签宽度动态（短名 "test.mid" 取最小宽度 120）
-    /// → 首个标签 rect [80..200]×[4..28]；窗口取够高，保证标题栏下方的 popup
-    /// 落在视口内可被点击。
+    /// 标签宽度按工程名实测（不再有最小宽度），测试里通过语义节点取标签中心，
+    /// 不写死坐标；窗口取够高，保证标题栏下方的 popup 落在视口内可被点击。
     fn make_harness<'a>(documents: &'a [Document], recent: &'a [String]) -> Harness<'a, TbState> {
         let mut first_frame = true;
         Harness::builder()
@@ -593,6 +592,13 @@ mod tests {
                 },
                 TbState::default(),
             )
+    }
+
+    /// 当前文档标签的中心（标签宽度按工程名实测，不能写死坐标）。
+    fn tab_center(h: &mut Harness<'_, TbState>) -> egui::Pos2 {
+        h.step();
+        h.step();
+        h.get_by_role(egui::Role::Tab).rect().center()
     }
 
     fn event_at(h: &mut Harness<'_, TbState>, time: f64, event: egui::Event) {
@@ -651,7 +657,7 @@ mod tests {
     fn drag_on_tab_does_not_start_window_drag() {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let mut h = make_harness(&docs, &[]);
-        let start = egui::pos2(140.0, 16.0); // 第一个标签中心
+        let start = tab_center(&mut h);
         press_at(&mut h, start, 2.0);
         for i in 1..=5 {
             event_at(
@@ -702,7 +708,7 @@ mod tests {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let mut h = make_harness(&docs, &[]);
         h.state_mut().active_doc = Some(0);
-        let start = egui::pos2(140.0, 16.0);
+        let start = tab_center(&mut h);
         click_at(&mut h, start, 2.0);
         assert!(popup_open(&h), "单击标签应打开 popup");
         assert_eq!(h.state().active_doc, Some(0), "标签点击不直接切换文档");
@@ -715,7 +721,7 @@ mod tests {
     fn escape_closes_popup() {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let mut h = make_harness(&docs, &[]);
-        let start = egui::pos2(140.0, 16.0);
+        let start = tab_center(&mut h);
         click_at(&mut h, start, 2.0);
         assert!(popup_open(&h));
         event_at(
@@ -742,7 +748,8 @@ mod tests {
         let docs = vec![d0, d1];
         let mut h = make_harness(&docs, &[]);
         h.state_mut().active_doc = Some(0);
-        click_at(&mut h, egui::pos2(140.0, 16.0), 2.0);
+        let start = tab_center(&mut h);
+        click_at(&mut h, start, 2.0);
         h.run();
         h.get_by_label_contains("beta.mid").click();
         h.run();
@@ -756,7 +763,8 @@ mod tests {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let recent = vec!["/tmp/song.mid".to_string()];
         let mut h = make_harness(&docs, &recent);
-        click_at(&mut h, egui::pos2(140.0, 16.0), 2.0);
+        let start = tab_center(&mut h);
+        click_at(&mut h, start, 2.0);
         h.run();
         h.get_by_label_contains("song.mid").click();
         h.run();
@@ -769,7 +777,8 @@ mod tests {
     fn click_open_file_button_emits_action() {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let mut h = make_harness(&docs, &[]);
-        click_at(&mut h, egui::pos2(140.0, 16.0), 2.0);
+        let start = tab_center(&mut h);
+        click_at(&mut h, start, 2.0);
         h.run();
         let label = t!("title_bar.open_file").to_string();
         h.get_by_label_contains(&label).click();
@@ -784,7 +793,8 @@ mod tests {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let recent = vec!["/tmp/song.mid".to_string()];
         let mut h = make_harness(&docs, &recent);
-        click_at(&mut h, egui::pos2(140.0, 16.0), 2.0);
+        let start = tab_center(&mut h);
+        click_at(&mut h, start, 2.0);
         h.run();
         h.get_by_label_contains("song.mid").hover();
         h.run();
@@ -801,7 +811,8 @@ mod tests {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let recent = vec!["/tmp/song.mid".to_string()];
         let mut h = make_harness(&docs, &recent);
-        click_at(&mut h, egui::pos2(140.0, 16.0), 2.0);
+        let start = tab_center(&mut h);
+        click_at(&mut h, start, 2.0);
         h.run();
         h.get_by_label_contains("song.mid").hover();
         h.run();

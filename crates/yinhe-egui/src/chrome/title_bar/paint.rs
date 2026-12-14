@@ -17,8 +17,6 @@ pub(super) struct BarMetrics {
     pub tab_gap: f32,
 }
 
-/// 标签最小宽度（短名不至于太窄，保证点击目标）。
-const MIN_TAB_W: f32 = 120.0;
 /// 标签最大宽度（超长工程名截断，悬停跑马灯展示）。
 const MAX_TAB_W: f32 = 400.0;
 /// 标签文字左右内边距。
@@ -59,8 +57,8 @@ impl BarMetrics {
     }
 }
 
-/// 每个文档的标签宽度：按工程名实测（未保存圆点占位 + 左右内边距），
-/// clamp 到 `[MIN_TAB_W, MAX_TAB_W]`——动态长度，最长 400。
+/// 每个文档的标签宽度：完全按工程名实测（未保存圆点占位 + 左右内边距），
+/// 只在超长时截到 `MAX_TAB_W`（最长 400）。
 pub(super) fn tab_widths(painter: &egui::Painter, documents: &[Document]) -> Vec<f32> {
     let font = egui::FontId::proportional(crate::theme::BODY_FONT);
     documents
@@ -71,7 +69,7 @@ pub(super) fn tab_widths(painter: &egui::Painter, documents: &[Document]) -> Vec
                 .size()
                 .x;
             let dot_w = if doc.is_dirty() { DIRTY_DOT_W } else { 0.0 };
-            (text_w + dot_w + TAB_PADDING * 2.0).clamp(MIN_TAB_W, MAX_TAB_W)
+            (text_w + dot_w + TAB_PADDING * 2.0).min(MAX_TAB_W)
         })
         .collect()
 }
@@ -329,7 +327,9 @@ pub(super) fn paint_drag_overlay(
     if drag.detached {
         let Some(cur) = pointer_pos else { return };
         // Detach 幽灵标签跟随指针（宽度取被拖标签的动态宽度）
-        let ghost_w = tab_rects.get(drag.from).map_or(MIN_TAB_W, |r| r.width());
+        let ghost_w = tab_rects
+            .get(drag.from)
+            .map_or(TAB_PADDING * 2.0, |r| r.width());
         let ghost_rect = egui::Rect::from_center_size(cur, egui::vec2(ghost_w, m.tab_h));
         painter.rect_filled(
             ghost_rect,
