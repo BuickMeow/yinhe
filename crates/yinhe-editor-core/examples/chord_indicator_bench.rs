@@ -1,20 +1,20 @@
 //! 和弦指示器基线探针：按播放时间采样 `chord::indicator_text`，统计标签稳定性。
 //!
-//! 只读复用生产函数，不改生产代码。默认扫描 `/Users/jieneng/Music/MIDIs`，
+//! 默认走播放读数，--raw 仅测原始识别。只读复用生产函数，不改生产代码。默认扫描 `/Users/jieneng/Music/MIDIs`，
 //! 按文件体积分层选样、按内容去重，逐曲输出 TSV。
 //!
 //! ```text
 //! cargo run --release -p yinhe-editor-core --example chord_indicator_bench
 //! cargo run --release -p yinhe-editor-core --example chord_indicator_bench -- \
-//!     --dir /Users/jieneng/Music/MIDIs --out /tmp/yhchord-before.tsv
+//!     --dir /Users/jieneng/Music/MIDIs --out /tmp/yhchord.tsv
 //! ```
 //!
 //! 指标口径（同一首歌内，相邻采样点间隔相同）：
-//! - `single`：指示器返回 None 且全曲只有 1 个发声音符（近似区分单音，不含轨道可见/静音过滤）
-//! - `blank`：指示器返回 None 且全曲 0 个发声音符（空白）
+//! - `single`：指示器返回 None 且当前只有 1 个发声键（近似区分单音，不含轨道可见/静音过滤）
+//! - `blank`：指示器返回 None 且当前 0 个发声键（空白）
 //! - `unrecog`：返回 None，但同时发声 ≥2（识别不出，如跨度 > 2 八度或音级 > 7）
 //! - `change`：相邻采样标签不同（含进入/离开 None）
-//! - `aba`：A-B-A 短跳变，B 只占一个采样点（标签来回跳动）
+//! - `aba`：A-B-A 短跳变（包括空标签），B 只占一个采样点（标签来回跳动）
 //! - `blank_flicker`：A-None-A，中间单个采样点空白闪断
 
 use std::collections::HashMap;
@@ -28,10 +28,10 @@ use yinhe_types::NoteSource;
 
 /// 单首曲目的分层选样目标（按文件体积分层）。
 const LAYER_TARGETS: [(u64, u64, usize, &str); 4] = [
-    (0, 100 * 1024, 12, "small"),
-    (100 * 1024, 1024 * 1024, 10, "medium"),
-    (1024 * 1024, 10 * 1024 * 1024, 5, "large"),
-    (10 * 1024 * 1024, 50 * 1024 * 1024, 3, "huge"),
+    (0, 100 * 1024, 36, "small"),
+    (100 * 1024, 1024 * 1024, 28, "medium"),
+    (1024 * 1024, 10 * 1024 * 1024, 12, "large"),
+    (10 * 1024 * 1024, 50 * 1024 * 1024, 6, "huge"),
 ];
 
 struct Args {
@@ -41,17 +41,19 @@ struct Args {
     step_secs: f64,
     budget_secs: f64,
     max_mb: u64,
+    raw: bool,
 }
 
 impl Default for Args {
     fn default() -> Self {
         Self {
             dir: PathBuf::from("/Users/jieneng/Music/MIDIs"),
-            out: PathBuf::from("/tmp/yhchord-before.tsv"),
+            out: PathBuf::from("/tmp/yhchord.tsv"),
             max_samples: 600,
             step_secs: 0.05,
-            budget_secs: 240.0,
+            budget_secs: 100.0,
             max_mb: 50,
+            raw: false,
         }
     }
 }
@@ -62,6 +64,7 @@ fn parse_args() -> Args {
     while let Some(flag) = it.next() {
         let mut value = || it.next();
         match flag.as_str() {
+            "--raw" => args.raw = true,
             "--dir" => {
                 if let Some(v) = value() {
                     args.dir = PathBuf::from(v);
@@ -94,7 +97,7 @@ fn parse_args() -> Args {
             }
             "--help" | "-h" => {
                 println!(
-                    "chord_indicator_bench [--dir DIR] [--out TSV] [--max-samples N] \
+                    "chord_indicator_bench [--raw] [--dir DIR] [--out TSV] [--max-samples N] \
                      [--step SECS] [--budget-secs SECS] [--max-mb MB]"
                 );
                 std::process::exit(0);
@@ -184,6 +187,8 @@ struct SongMetrics {
     changes: usize,
     aba: usize,
     blank_flicker: usize,
+    returns_100ms: usize,
+    blanks_100ms: usize,
     load_ms: f64,
     indicator_us: f64,
 }
@@ -235,8 +240,7 @@ fn bench_song(path: &Path, bytes: u64, layer: &'static str, args: &Args) -> Opti
         return None;
     }
     let duration_s = model.tempo_map.tick_to_seconds(model.tick_length);
-    // 太短的工程片段（如单手练习 mid）样本量不足，统计噪声大，直接跳过。
-    if !(duration_s.is_finite() && duration_s >= 5.0) {
+    if !(duration_s.is_finite() && duration_s > 0.5) {
         return None;
     }
 
@@ -249,15 +253,19 @@ fn bench_song(path: &Path, bytes: u64, layer: &'static str, args: &Args) -> Opti
         };
         n
     ];
-    let conductor = if n > 0 { Some(0u16) } else { None };
-    let main_track = if n > 1 { Some(1u16) } else { conductor };
+    let conductor = model.has_conductor_track().then_some(0u16);
+    let main_track = Some(u16::from(conductor.is_some()));
     let thru_keys = HashMap::new();
 
     // 按播放时间均匀采样，受 max_samples 与 step 双重限制。
     let by_step = (duration_s / args.step_secs).ceil() as usize;
     let samples = by_step.min(args.max_samples).max(1);
 
-    let mut labels: Vec<Option<String>> = Vec::with_capacity(samples);
+    let mut actual = 0;
+    let mut returns_100ms = 0;
+    let mut blanks_100ms = 0;
+    let mut preceding: Option<Option<String>> = None;
+    let mut run_start = 0;
     let mut single = 0;
     let mut blank = 0;
     let mut unrecog = 0;
@@ -270,24 +278,48 @@ fn bench_song(path: &Path, bytes: u64, layer: &'static str, args: &Args) -> Opti
     let mut prev_label: Option<Option<String>> = None;
     let mut prev2_label: Option<Option<String>> = None;
 
+    let mut readout = yinhe_editor_core::chord::ChordReadout::default();
     for i in 0..samples {
-        let time = duration_s * (i as f64 + 0.5) / samples as f64;
+        // 分段采样保持固定时间间隔。不同段之间不比较标签。
+        let bands = if by_step > samples { 3.min(samples) } else { 1 };
+        let stride = samples.div_ceil(bands);
+        let band = i / stride;
+        if i % stride == 0 {
+            preceding = None;
+            readout.reset();
+            prev_label = None;
+            prev2_label = None;
+        }
+        let center = duration_s * (band as f64 + 0.5) / bands as f64;
+        let offset = (i % stride) as f64 + 0.5 - stride as f64 * 0.5;
+        let time = (center + offset * args.step_secs).max(0.);
         let tick = model.tempo_map.tick_at_time(time);
         let tick = tick.max(0.0) as u32;
         if in_skip_range(&model, tick) {
+            preceding = None;
+            readout.reset();
+            prev_label = None;
+            prev2_label = None;
             continue;
         }
         let t = Instant::now();
-        let label = indicator_text(
-            &thru_keys,
-            true,
-            Some(tick as f64),
-            Some(&model),
-            main_track,
-            &pr_visible,
-            &overrides,
-            conductor,
-        );
+        let label = || {
+            indicator_text(
+                &thru_keys,
+                true,
+                Some(tick as f64),
+                Some(&model),
+                main_track,
+                &pr_visible,
+                &overrides,
+                conductor,
+            )
+        };
+        let label = if args.raw {
+            label()
+        } else {
+            readout.sample(model.tempo_map.tick_to_seconds(tick as u64), label)
+        };
         indicator_ns += t.elapsed().as_nanos();
 
         match &label {
@@ -306,6 +338,15 @@ fn bench_song(path: &Path, bytes: u64, layer: &'static str, args: &Args) -> Opti
             && prev.as_ref() != label.as_ref()
         {
             changes += 1;
+            // 统计 A → B → A（B 持续不超过 100ms），包括空白与多帧短跳。
+            if preceding.as_ref() == Some(&label)
+                && (i - run_start) as f64 * args.step_secs <= 0.100_001
+            {
+                returns_100ms += 1;
+                blanks_100ms += usize::from(prev.is_none());
+            }
+            preceding = Some(prev.clone());
+            run_start = i;
         }
         if let (Some(a), Some(b)) = (&prev2_label, &prev_label)
             && a.as_ref() != b.as_ref()
@@ -318,11 +359,10 @@ fn bench_song(path: &Path, bytes: u64, layer: &'static str, args: &Args) -> Opti
             }
         }
         prev2_label = prev_label;
-        prev_label = Some(label.clone());
-        labels.push(label);
+        prev_label = Some(label);
+        actual += 1;
     }
 
-    let actual = labels.len();
     Some(SongMetrics {
         path: path.display().to_string(),
         bytes,
@@ -338,6 +378,8 @@ fn bench_song(path: &Path, bytes: u64, layer: &'static str, args: &Args) -> Opti
         changes,
         aba,
         blank_flicker,
+        returns_100ms,
+        blanks_100ms,
         load_ms,
         indicator_us: indicator_ns as f64 / 1000.0,
     })
@@ -410,7 +452,7 @@ fn main() {
                     got += 1;
                 }
                 None => eprintln!(
-                    "[chord-bench] 跳过 {}（解析失败/空曲目/时长短于 5s）",
+                    "[chord-bench] 跳过 {}（解析失败/空曲目/时长不超过 0.5s）",
                     path.display()
                 ),
             }
@@ -423,11 +465,11 @@ fn main() {
     let mut out = String::from(
         "file\tlayer\tbytes\tnotes\ttracks\tduration_s\tsamples\tsingle\tsingle_ratio\t\
          blank\tblank_ratio\tunrecog\tlabeled\tlabel_ratio\tchanges\tchange_ratio\taba\t\
-         aba_ratio\tblank_flicker\tload_ms\tindicator_ms\tus_per_sample\n",
+         aba_ratio\tblank_flicker\tload_ms\tindicator_ms\tus_per_sample\treturns_100ms\tblanks_100ms\n",
     );
     for r in &rows {
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.4}\t{}\t{:.4}\t{}\t{}\t{:.4}\t{}\t{:.4}\t{}\t{:.4}\t{}\t{:.1}\t{:.2}\t{:.1}\n",
+            "{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.4}\t{}\t{:.4}\t{}\t{}\t{:.4}\t{}\t{:.4}\t{}\t{:.4}\t{}\t{:.1}\t{:.2}\t{:.1}\t{}\t{}\n",
             r.path,
             r.layer,
             r.bytes,
@@ -453,7 +495,7 @@ fn main() {
                 0.0
             } else {
                 r.indicator_us / r.samples as f64
-            }
+            }, r.returns_100ms,r.blanks_100ms
         ));
     }
     if let Err(e) = std::fs::write(&args.out, out) {
