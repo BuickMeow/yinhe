@@ -154,6 +154,9 @@ menu.length_half: "길이 절반"
 menu.grid_split: "그리드 자르기"
 menu.orientation.horizontal: "가로 피아노 롤"
 menu.orientation.vertical: "세로 폭포수"
+menu.square_lock.enable: "정사각형 비율 잠금"
+menu.square_lock.base: "기준 음표값"
+menu.square_lock.ticks: "기준 tick 수"
 menu.automation_panels: "자동화 패널"
 
 # ── macOS 앱 메뉴 ──
@@ -1204,6 +1207,7 @@ hint.arrange.hscroll: "가로 스크롤바 · 드래그로 팬, 세로 드래그
 hint.arrange.vscroll: "세로 스크롤바 · 드래그로 팬, 가로 드래그/휠로 확대"
 hint.arrange.corner_zoom: "드래그하여 가로·세로 확대/축소 (더블클릭: 전체 맞춤)"
 hint.pr.keyboard_zoom: "휠로 음높이 축 확대/축소"
+hint.pr.square_lock: "정사각형 비율 잠금: 기준 음표값을 정사각형으로 표시"
 hint.pr.auto_toggle: "자동화 패널 표시/숨기기"
 hint.pr.auto_add: "자동화 패널 추가"
 hint.pr.auto_remove: "자동화 패널 제거"

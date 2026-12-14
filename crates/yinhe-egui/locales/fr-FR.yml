@@ -134,6 +134,9 @@ menu.length_half: "Diviser la durée par deux"
 menu.grid_split: "Découpe à la grille"
 menu.orientation.horizontal: "Piano roll horizontal"
 menu.orientation.vertical: "Cascade verticale"
+menu.square_lock.enable: "Verrouiller le ratio carré"
+menu.square_lock.base: "Valeur de base"
+menu.square_lock.ticks: "Ticks de base"
 menu.automation_panels: "Panneaux d'automatisation"
 
 # ── macOS app menu ──
@@ -1173,6 +1176,7 @@ hint.arrange.hscroll: "Barre de défilement horizontale · glisser pour défiler
 hint.arrange.vscroll: "Barre de défilement verticale · glisser pour défiler, glisser horizontalement/molette pour zoomer"
 hint.arrange.corner_zoom: "Glisser pour zoomer les deux axes (double-clic : ajuster)"
 hint.pr.keyboard_zoom: "Molette pour zoomer l'axe des hauteurs"
+hint.pr.square_lock: "Verrouiller le ratio carré : afficher la valeur de base en carré"
 hint.pr.auto_toggle: "Afficher/masquer le panneau d'automatisation"
 hint.pr.auto_add: "Ajouter un panneau d'automatisation"
 hint.pr.auto_remove: "Retirer un panneau d'automatisation"

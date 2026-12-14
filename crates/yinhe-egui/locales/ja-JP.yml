@@ -154,6 +154,9 @@ menu.length_half: "長さ半分"
 menu.grid_split: "グリッドカット"
 menu.orientation.horizontal: "横向きピアノロール"
 menu.orientation.vertical: "縦向き瀑布"
+menu.square_lock.enable: "正方形比率ロック"
+menu.square_lock.base: "基準音価"
+menu.square_lock.ticks: "基準 tick 数"
 menu.automation_panels: "オートメーションパネル"
 
 # ── macOSアプリメニュー ──
@@ -1205,6 +1208,7 @@ hint.arrange.hscroll: "横スクロールバー · ドラッグでパン、縦�
 hint.arrange.vscroll: "縦スクロールバー · ドラッグでパン、横ドラッグ/ホイールでズーム"
 hint.arrange.corner_zoom: "ドラッグで縦横ズーム（ダブルクリックで全体表示）"
 hint.pr.keyboard_zoom: "ホイールで音高軸をズーム"
+hint.pr.square_lock: "正方形比率ロック：基準音価を正方形で表示"
 hint.pr.auto_toggle: "オートメーションパネルの表示/非表示"
 hint.pr.auto_add: "オートメーションパネルを追加"
 hint.pr.auto_remove: "オートメーションパネルを削除"

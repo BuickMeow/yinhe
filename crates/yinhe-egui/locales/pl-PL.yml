@@ -134,6 +134,9 @@ menu.length_half: "Skróć długość o połowę"
 menu.grid_split: "Podział siatką"
 menu.orientation.horizontal: "Poziomy piano roll"
 menu.orientation.vertical: "Pionowy waterfall"
+menu.square_lock.enable: "Blokada proporcji kwadratowej"
+menu.square_lock.base: "Wartość bazowa"
+menu.square_lock.ticks: "Ticki bazowe"
 menu.automation_panels: "Panele automatyzacji"
 
 # ── macOS app menu ──
@@ -1178,6 +1181,7 @@ hint.arrange.hscroll: "Poziomy pasek przewijania · przeciągnij, aby przesuną�
 hint.arrange.vscroll: "Pionowy pasek przewijania · przeciągnij, aby przesunąć, poziome przeciąganie/kółko, aby skalować"
 hint.arrange.corner_zoom: "Przeciągnij, aby powiększyć oba wymiary (dwuklik: dopasuj)"
 hint.pr.keyboard_zoom: "Kółko, aby skalować oś wysokości"
+hint.pr.square_lock: "Blokada proporcji kwadratowej: wartość bazowa rysowana jako kwadrat"
 hint.pr.auto_toggle: "Pokaż/ukryj panel automatyzacji"
 hint.pr.auto_add: "Dodaj panel automatyzacji"
 hint.pr.auto_remove: "Usuń panel automatyzacji"

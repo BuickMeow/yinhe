@@ -9,6 +9,7 @@ use yinhe_editor_core::quantize::QuantizePreset;
 pub use yinhe_types::PencilNoteDrag;
 
 mod anchor_line;
+mod aspect;
 pub mod automation_panel;
 mod bg;
 mod brush;
@@ -104,6 +105,10 @@ pub fn show(
     sel_hint: Option<&crate::app::layout::SelHintInfo>,
     quick_delete_mode: QuickDeleteMode,
     default_gate: Option<u32>,
+    // 方形比例锁定的基准时值（tick）；None = 关闭。
+    square_lock_ticks: Option<u32>,
+    // 方形锁定上一帧的 (pixels_per_tick, key_height)（调用方按文档保存）。
+    square_prev: &mut Option<(f32, f32)>,
 ) -> Option<PianoViewEvent> {
     // Sense::hover() — no drag ownership. All drag is handled by dedicated
     // ui.interact calls below, each inside its own push_id scope.
@@ -183,6 +188,8 @@ pub fn show(
     let _ = content_h;
     let _ruler_band_y = rect.min.y;
     // CLIP 模式：缩放/滚动限制在 Active Clip 的左右边界内。
+    // ppu 下限同时留给方形锁定收口（否则锁定会把它拉回 Clip 外再被夹回来，来回跳）。
+    let mut ppu_min = yinhe_types::PIXELS_PER_TICK_MIN;
     if clip_mode
         && !view.is_vertical()
         && let Some(row) = clip_row.as_ref()
@@ -190,6 +197,7 @@ pub fn show(
         let viewport_w = (w as f32 - kb_w).max(1.0);
         let clip_len = (row.clip.end_tick.saturating_sub(row.clip.start_tick)).max(1) as f32;
         let min_ppu = viewport_w / clip_len;
+        ppu_min = ppu_min.max(min_ppu);
         if view.base.pixels_per_tick < min_ppu {
             view.base.pixels_per_tick = min_ppu;
         }
@@ -300,6 +308,14 @@ pub fn show(
         ppq,
     );
     view.clamp_scroll(w as f32, h as f32, total_ticks);
+
+    // ── 方形比例锁定：在 clamp_scroll 之后、GPU 上传之前收口 ──
+    // 只在两个缩放值上做文章（shader 里音符宽 = 时值 tick × ppu，行高 =
+    // key_height × 行单位数），GPU uniform / 实例数据 / cull 全都不动。
+    match square_lock_ticks {
+        Some(ticks) => aspect::apply_square_lock(view, square_prev, ticks, ppu_min),
+        None => *square_prev = None,
+    }
 
     // ── Dirty detection ──
     // cursor_tick no longer affects rendering at all — the cursor is drawn

@@ -134,6 +134,9 @@ menu.length_half: "Reduzir a duração pela metade"
 menu.grid_split: "Divisão pela grade"
 menu.orientation.horizontal: "Piano roll horizontal"
 menu.orientation.vertical: "Cascata vertical"
+menu.square_lock.enable: "Travar proporção quadrada"
+menu.square_lock.base: "Valor base"
+menu.square_lock.ticks: "Ticks base"
 menu.automation_panels: "Painéis de automação"
 
 # ── macOS app menu ──
@@ -1177,6 +1180,7 @@ hint.arrange.hscroll: "Barra de rolagem horizontal · arraste para panoramizar, 
 hint.arrange.vscroll: "Barra de rolagem vertical · arraste para panoramizar, arraste na horizontal/roda para ampliar"
 hint.arrange.corner_zoom: "Arraste para ampliar os dois eixos (duplo clique: ajustar)"
 hint.pr.keyboard_zoom: "Roda para ampliar o eixo das alturas"
+hint.pr.square_lock: "Travar proporção quadrada: desenhar o valor base como um quadrado"
 hint.pr.auto_toggle: "Mostrar/ocultar o painel de automação"
 hint.pr.auto_add: "Adicionar um painel de automação"
 hint.pr.auto_remove: "Remover um painel de automação"

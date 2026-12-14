@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::GlobalSfConfig;
 use crate::profile::Profile;
+use crate::quantize::QuantizePreset;
 use crate::shortcuts::Keybindings;
 use yinhe_midi::MidiImportEncoding;
 
@@ -125,6 +126,11 @@ fn default_clip_enabled() -> bool {
     false
 }
 
+/// 方形锁定的基准时值默认值：1/16 分音符。
+fn default_square_note_base() -> QuantizePreset {
+    QuantizePreset::Fraction(1, 16)
+}
+
 /// 后台任务（自动保存 / MIDI 导入 / MIDI 导出）真正需要的配置。
 ///
 /// 从 AudioSettings 拆出：autosave、poll、midi_import、midi7z 等任务不应
@@ -235,6 +241,12 @@ pub struct AudioSettings {
     /// PR 其他轨道去色：仅选中轨保留彩色（不影响 AR）。
     #[serde(default)]
     pub gray_other_tracks: bool,
+    /// PR「方形比例锁定」：选定分音符 / tick 的时值显示为正方形（宽 = 行高）。
+    #[serde(default)]
+    pub square_note_lock: bool,
+    /// 方形锁定的基准时值（Fraction = 几分音符；Absolute = tick 数）。
+    #[serde(default = "default_square_note_base")]
+    pub square_note_base: QuantizePreset,
     /// 工作区配置档（全局，不写进工程）。
     #[serde(default)]
     pub profile: Profile,
@@ -325,6 +337,8 @@ impl Default for AudioSettings {
             font_scale: 1.0,
             lod_enabled: true,
             gray_other_tracks: false,
+            square_note_lock: false,
+            square_note_base: default_square_note_base(),
             layout: LayoutSettings::default(),
             profile: Profile::Daw,
             daw_layout: None,
@@ -413,6 +427,38 @@ mod tests {
             .remove("pause_return_to_start");
         let s: AudioSettings = serde_json::from_value(v).expect("old save without flag loads");
         assert!(!s.pause_return_to_start);
+    }
+
+    #[test]
+    fn square_note_lock_defaults_off_for_old_saves() {
+        // 旧存档缺这两个字段：锁定默认关闭，基准时值默认 1/16。
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize default");
+        let obj = v.as_object_mut().expect("settings serializes to object");
+        obj.remove("square_note_lock");
+        obj.remove("square_note_base");
+        let s: AudioSettings = serde_json::from_value(v).expect("old save without flag loads");
+        assert!(!s.square_note_lock);
+        assert_eq!(s.square_note_base, QuantizePreset::Fraction(1, 16));
+    }
+
+    /// 基准时值来回读写：Fraction / Absolute 都要原样回来（设置落盘用）。
+    #[test]
+    fn square_note_base_roundtrips() {
+        for base in [
+            QuantizePreset::Fraction(1, 16),
+            QuantizePreset::Fraction(1, 8),
+            QuantizePreset::Absolute(120),
+        ] {
+            let s = AudioSettings {
+                square_note_lock: true,
+                square_note_base: base,
+                ..AudioSettings::default()
+            };
+            let json = serde_json::to_string(&s).expect("serialize");
+            let back: AudioSettings = serde_json::from_str(&json).expect("deserialize");
+            assert!(back.square_note_lock);
+            assert_eq!(back.square_note_base, base);
+        }
     }
 
     #[test]

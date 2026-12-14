@@ -134,6 +134,9 @@ menu.length_half: "Zkrátit délku na polovinu"
 menu.grid_split: "Rozdělení mřížkou"
 menu.orientation.horizontal: "Vodorovný piano roll"
 menu.orientation.vertical: "Svislý vodopád"
+menu.square_lock.enable: "Uzamčení čtvercového poměru"
+menu.square_lock.base: "Základní hodnota"
+menu.square_lock.ticks: "Základní ticky"
 menu.automation_panels: "Panely automatizace"
 
 # ── macOS app menu ──
@@ -1178,6 +1181,7 @@ hint.arrange.hscroll: "Vodorovný posuvník · tažením posouváte, svislým ta
 hint.arrange.vscroll: "Svislý posuvník · tažením posouváte, vodorovným tažením/kolečkem přibližujete"
 hint.arrange.corner_zoom: "Tažením přiblížíte obě osy (dvojklik: přizpůsobit)"
 hint.pr.keyboard_zoom: "Kolečkem přiblížíte osu výšky tónu"
+hint.pr.square_lock: "Uzamčení čtvercového poměru: základní hodnota se kreslí jako čtverec"
 hint.pr.auto_toggle: "Zobrazit/skrýt panel automatizace"
 hint.pr.auto_add: "Přidat panel automatizace"
 hint.pr.auto_remove: "Odebrat panel automatizace"

@@ -134,6 +134,9 @@ menu.length_half: "Länge halbieren"
 menu.grid_split: "Rasterschnitt"
 menu.orientation.horizontal: "Horizontale Klavierrolle"
 menu.orientation.vertical: "Vertikaler Wasserfall"
+menu.square_lock.enable: "Quadratisches Seitenverhältnis sperren"
+menu.square_lock.base: "Basiswert"
+menu.square_lock.ticks: "Basis-Ticks"
 menu.automation_panels: "Automatisierungsbereiche"
 
 # ── macOS app menu ──
@@ -1173,6 +1176,7 @@ hint.arrange.hscroll: "Horizontale Bildlaufleiste · ziehen zum Schwenken, verti
 hint.arrange.vscroll: "Vertikale Bildlaufleiste · ziehen zum Schwenken, horizontal ziehen/Mausrad zum Zoomen"
 hint.arrange.corner_zoom: "Ziehen zum Zoomen beider Achsen (Doppelklick: einpassen)"
 hint.pr.keyboard_zoom: "Mausrad zum Zoomen der Tonhöhenachse"
+hint.pr.square_lock: "Quadratisches Seitenverhältnis sperren: Basisnotenwert quadratisch darstellen"
 hint.pr.auto_toggle: "Automatisierungsbereich ein-/ausblenden"
 hint.pr.auto_add: "Automatisierungsbereich hinzufügen"
 hint.pr.auto_remove: "Automatisierungsbereich entfernen"

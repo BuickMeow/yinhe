@@ -7,7 +7,10 @@
 ///
 /// 另有两个特殊档位：`Auto`（自适应，随缩放自动变细/变粗，使用前必须
 /// 经 [`QuantizePreset::resolved`] 解析）与 `Off`（关闭吸附）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// serde 表示用于设置持久化（如 PR 方形锁定的基准时值），变体名保持稳定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum QuantizePreset {
     /// Note fraction: `num / den` of a whole note.
     /// Tick interval = PPQ × 4 × num / den.

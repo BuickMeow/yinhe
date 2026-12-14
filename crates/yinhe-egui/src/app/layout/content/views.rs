@@ -304,6 +304,7 @@ impl App {
                     )
                 })
                 .unwrap_or_else(|| "--".to_string());
+            let clip_enabled = self.settings.audio().clip_enabled;
             if crate::chrome::tool_bar::show(
                 ui,
                 tool_rect,
@@ -312,12 +313,13 @@ impl App {
                 fold_mask,
                 &scale_label,
                 &mut doc.edit.pr_clip_mode,
-                self.settings.audio_mut().clip_enabled,
+                clip_enabled,
                 chord.as_deref(),
                 is_playing,
                 &mut doc.edit.quantize_pianoroll,
                 quantize_auto_resolved,
                 doc.data.model.meta.ppq,
+                self.settings.audio_mut(),
             ) {
                 open_scale_dialog = true;
             }
@@ -489,6 +491,17 @@ impl App {
                     track_colors: &pr_colors,
                     overview: false,
                 };
+                // 方形比例锁定：把基准时值折算成本帧的 tick 数（关闭/无效时 None）。
+                let square_lock_ticks = {
+                    let audio = self.settings.audio();
+                    let ticks = audio.square_note_base.tick_interval(tpb);
+                    (audio.square_note_lock && ticks > 0).then_some(ticks)
+                };
+                // 上一帧两轴缩放按文档保存：切换文档时重置基准，不跨文档套用。
+                if self.piano_square_doc != Some(doc.doc_id) {
+                    self.piano_square_prev = None;
+                    self.piano_square_doc = Some(doc.doc_id);
+                }
                 event = piano_view::show(
                     ui,
                     ui.available_size(),
@@ -542,6 +555,8 @@ impl App {
                     sel_hint,
                     self.settings.audio_mut().quick_delete_mode,
                     default_gate,
+                    square_lock_ticks,
+                    &mut self.piano_square_prev,
                 );
                 if let Some(t0) = _piano_total_start {
                     yinhe_memtrace::perf_probe::record_piano_total(t0.elapsed());

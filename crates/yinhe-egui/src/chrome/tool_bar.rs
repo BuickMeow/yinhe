@@ -11,6 +11,7 @@ use egui_material_icons::icons::{
 };
 use rust_i18n::t;
 
+use crate::audio_settings::AudioSettings;
 use crate::widgets::segmented::{
     segment_label_width, segmented, segmented_icons, segmented_icons_width, segmented_labels_width,
 };
@@ -47,6 +48,7 @@ pub fn show(
     quantize_raw: &mut QuantizePreset,
     quantize_auto_resolved: QuantizePreset,
     ppq: u32,
+    settings: &mut AudioSettings,
 ) -> bool {
     let mut open_scale_dialog = false;
     let btn_size = egui::vec2(
@@ -63,7 +65,7 @@ pub fn show(
         let pad_x = 6.0;
         let spacing_x = 2.0;
         let slot = btn_size.x + spacing_x;
-        // 右侧常驻开关（键数 / 方向 / CLIP·SONG / Scale / 调式名 / AUTO / 和弦）
+        // 右侧常驻开关（方向 / CLIP·SONG / Scale / 调式名 / 方形锁定 / AUTO / 和弦）
         // 按实际字形宽度预留，
         // 避免窄窗口下工具按钮与右侧分组重叠。
         // 分配固定槽位，休止和转位变化时左侧工具不会反复进出折叠菜单。
@@ -184,6 +186,9 @@ pub fn show(
                 {
                     open_scale_dialog = true;
                 }
+
+                // 方形比例锁定：调式名与 AUTO 之间的图标按钮，点击打开基准时值弹窗。
+                crate::widgets::square_lock::show_toolbar(ui, settings, ppq);
 
                 // AUTO 量化：右起倒数第二个（调式名右侧、和弦左侧）。
                 if let Some(q) = crate::widgets::quantize_button::show_toolbar(
@@ -351,7 +356,7 @@ fn tool_more_button(ui: &mut egui::Ui, btn_size: egui::Vec2) -> egui::Response {
     .inner
 }
 
-/// 右侧整组（方向 / CLIP·SONG / Scale / 调式名 / AUTO / 和弦）占用的宽度。
+/// 右侧整组（方向 / CLIP·SONG / Scale / 调式名 / 方形锁定 / AUTO / 和弦）占用的宽度。
 ///
 /// 与绘制共用同一套实测宽度，工具区据此计算还能放几个按钮，避免两组重叠。
 fn right_group_width(
@@ -376,8 +381,10 @@ fn right_group_width(
     let scale_w = segmented_labels_width(ui, &["Scale"], SCALE_SEG_FONT, SCALE_SEG_MIN_W);
     let label_w = segment_label_width(ui, scale_label, SCALE_SEG_FONT, SCALE_LABEL_MIN_W);
     let quantize_w = crate::widgets::quantize_button::TOOL_W;
+    let square_w = crate::widgets::square_lock::BTN_W;
     // 组内间隔数 = 项数 - 1，额外留一格作为工具区与右侧分组之间的保底间距。
     let mut items = 2.0 + if clip_enabled { 1.0 } else { 0.0 } + 1.0;
+    items += 1.0;
     if chord_w > 0.0 {
         items += 1.0;
     }
@@ -385,6 +392,7 @@ fn right_group_width(
         + scope_w
         + scale_w
         + label_w
+        + square_w
         + quantize_w
         + chord_w
         + spacing_x * (items + 1.0)
@@ -440,6 +448,7 @@ mod tests {
         let mut view = PianoRollView::default();
         let mut tool = Tool::Select;
         let mut clip_mode = false;
+        let mut settings = crate::audio_settings::AudioSettings::default();
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 show(
@@ -456,6 +465,7 @@ mod tests {
                     &mut QuantizePreset::Auto,
                     QuantizePreset::Auto,
                     480,
+                    &mut settings,
                 );
             });
         });
