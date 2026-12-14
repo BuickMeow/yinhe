@@ -57,6 +57,33 @@ pub fn plan_window(view: &PianoRollView, width: f32, height: f32) -> NoteWindow 
     }
 }
 
+/// 以游标位置估算候选起音数，避免为预取先遍历音符。编辑后的非满块可能
+/// 高估跨度，只会压缩预取，不会收窄可见范围。两侧分别按一屏起音量预取，稀疏时给每键留一个起音的余量。
+fn fit_prefetch(midi: &dyn NoteSource, mut window: NoteWindow, lo: u32, hi: u32) -> NoteWindow {
+    let rank = |tick| {
+        (window.key_lo..=window.key_hi)
+            .map(|key| {
+                let c = midi.key_notes(key).cursor_at(tick);
+                u64::from(c.chunk) * yinhe_types::BUCKET_CHUNK_CAP as u64 + u64::from(c.idx)
+            })
+            .sum::<u64>()
+    };
+    let left = rank(lo);
+    let right = rank(hi);
+    let allowance = (right - left).max(u64::from(window.key_hi.saturating_sub(window.key_lo)) + 1);
+    let mut start = window.tick_start.min(lo);
+    let mut end = window.tick_end.max(hi);
+    while left - rank(start) > allowance {
+        start += (lo - start).div_ceil(2);
+    }
+    while rank(end) - right > allowance {
+        end -= (end - hi).div_ceil(2);
+    }
+    window.tick_start = start;
+    window.tick_end = end;
+    window
+}
+
 /// 一次缓存更新所需的输入。
 pub struct NoteCacheParams<'a> {
     pub midi: &'a dyn NoteSource,
@@ -96,6 +123,7 @@ pub struct NoteLayerCache {
     flat: Vec<NoteInstance>,
     /// 上传缓存键：只随窗口/依赖/可见 key 的 revision 变化，不随滚动像素变化。
     cache_key: u64,
+    last_plan: Option<NoteWindow>,
     last_window: Option<NoteWindow>,
     last_summary: Option<u32>,
     source_tag: u64,
@@ -109,6 +137,7 @@ impl NoteLayerCache {
             buckets: std::array::from_fn(|_| None),
             flat: Vec::new(),
             cache_key: 0,
+            last_plan: None,
             last_window: None,
             last_summary: None,
             source_tag: 0,
@@ -140,13 +169,30 @@ impl NoteLayerCache {
             self.cache_key = 0;
             self.source_tag = p.source_tag;
         }
-        let window = plan_window(p.view, p.width, p.height);
+        let plan = plan_window(p.view, p.width, p.height);
         let summary_level = if p.lod_enabled {
             select_summary_level(p.view.base.pixels_per_tick)
         } else {
             None
         };
         let summary_block = summary_level.map(|i| SUMMARY_BLOCK_TICKS[i]);
+        let window = if summary_block.is_none() {
+            let (lo, hi) = p
+                .view
+                .visible_main_range(p.view.main_axis_len(p.width, p.height));
+            let (lo, hi) = (lo as u32, hi.ceil() as u32);
+            self.last_window
+                .filter(|w| {
+                    self.last_plan == Some(plan)
+                        && self.last_summary.is_none()
+                        && w.tick_start <= lo
+                        && w.tick_end >= hi
+                })
+                .unwrap_or_else(|| fit_prefetch(p.midi, plan, lo, hi.max(lo)))
+        } else {
+            plan
+        };
+        self.last_plan = Some(plan);
         let tv_hash = crate::hash_bools(p.track_visible);
         let hidden_hash = p.hidden_hash;
         // 摘要层不带选中位，也不做选中轨道排序；selection/track_selected
@@ -498,5 +544,88 @@ mod tests {
         let notes =
             build_key_notes_in_range(&model, 5, 0, 2000, &hidden, &visible, None, Some(&selected));
         assert_eq!(notes.len(), 3);
+    }
+
+    #[test]
+    fn prefetch_avoids_offscreen_bursts_but_includes_crossing_notes() {
+        let mut notes = vec![(5, 5, 1800, 0, 70), (5, 1200, 1300, 0, 2)];
+        for tick in [900, 2100] {
+            notes.extend(std::iter::repeat_n((5, tick, tick + 10, 0, 3), 1000));
+        }
+        let model = make_midi(notes);
+        let base = NoteWindow {
+            tick_start: 0,
+            tick_end: 3000,
+            key_lo: 5,
+            key_hi: 5,
+        };
+        let fitted = fit_prefetch(&model, base, 1000, 2000);
+        assert!(fitted.tick_start > 910 && fitted.tick_start <= 1000);
+        assert!((2000..=2100).contains(&fitted.tick_end));
+        let out = build_key_notes_in_range(
+            &model,
+            5,
+            fitted.tick_start,
+            fitted.tick_end,
+            &HashSet::new(),
+            &[true],
+            None,
+            None,
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].start_tick(), 5);
+    }
+
+    #[test]
+    #[ignore = "YIN_BENCH_MIDI 指定真实 MIDI，YIN_BENCH_STARTS 指定视口左沿秒数"]
+    fn bench_real_prefetch() {
+        let path = std::env::var("YIN_BENCH_MIDI").expect("YIN_BENCH_MIDI");
+        let midi = yinhe_midi::parse_path(&path).expect("MIDI");
+        let visible = vec![true; midi.tracks.len()];
+        let tracks = HashSet::from([0u16]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.625;
+        view.base.scroll_y = 0.;
+        for start in std::env::var("YIN_BENCH_STARTS")
+            .expect("YIN_BENCH_STARTS")
+            .split(',')
+        {
+            view.base.scroll_x = midi.tempo_map.tick_at_time(start.parse().expect("秒数")) as f32
+                * view.base.pixels_per_tick;
+            let base = plan_window(&view, 1440., 2560.);
+            let (lo, hi) = view.visible_main_range(view.main_axis_len(1440., 2560.));
+            let build = |fit: bool| {
+                let t = std::time::Instant::now();
+                let w = if fit {
+                    fit_prefetch(&midi, base, lo as u32, hi.ceil() as u32)
+                } else {
+                    base
+                };
+                let mut total = 0;
+                let mut seen = 0;
+                for key in w.key_lo..=w.key_hi {
+                    let notes = build_key_notes_in_range(
+                        &midi,
+                        key,
+                        w.tick_start,
+                        w.tick_end,
+                        &HashSet::new(),
+                        &visible,
+                        None,
+                        Some(&tracks),
+                    );
+                    total += notes.len();
+                    seen += notes
+                        .iter()
+                        .filter(|n| n.start_tick() < hi.ceil() as u32 && n.end_tick >= lo as u32)
+                        .count();
+                }
+                (total, seen, t.elapsed().as_secs_f64() * 1000.)
+            };
+            let old = build(false);
+            let new = build(true);
+            assert_eq!(old.1, new.1);
+            println!("{start}s (实例,可见,构建ms) {old:?} → {new:?}");
+        }
     }
 }
