@@ -98,22 +98,6 @@ impl LayoutHost {
 }
 
 impl App {
-    /// 当前开关状态（泊出的面板也显示为激活，避免图标与窗口状态不一致）。
-    ///
-    /// 播放栏目前直接用只读快照 `PlaybackViewState`，这里保留给其它入口。
-    #[allow(dead_code)]
-    pub(crate) fn view_switch_on(&self, s: ViewSwitch) -> bool {
-        match s {
-            ViewSwitch::Arrange => self.layout.show_arrange || self.layout.float_arrange,
-            ViewSwitch::Pianoroll => {
-                self.layout.show_pianoroll_in_arrange || self.layout.float_pianoroll
-            }
-            ViewSwitch::Mixer => self.layout.show_mixer_panel || self.layout.float_mixer,
-            ViewSwitch::Dock => self.layout.show_bottom_dock || self.layout.float_bottom_dock,
-            ViewSwitch::Meter => self.layout.show_meter_panel || self.layout.float_meter,
-        }
-    }
-
     /// 设置开关。Arrange/Pianoroll/Mixer 是视图：关掉最后一个时忽略；
     /// Dock/Meter 是辅助面板，随便关。返回是否真的改了。
     pub(crate) fn set_view_switch(&mut self, s: ViewSwitch, on: bool) -> bool {

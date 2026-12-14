@@ -48,7 +48,8 @@ pub(in crate::app) struct IslandHeights {
 /// 按视图组合分配高度（纯函数，便于单测）。
 ///
 /// `mixer` 是已经决定（自动或用户拖拽）的混音台高度，仍会在这里 clamp；
-/// 顺序：先定混音台，再定钢琴卷帘，AR 吃剩余空间。
+/// 顺序：先定混音台，再按 `arr_split`（AR 高度比例，沿用旧配置语义）定 AR，
+/// 钢琴卷帘吃剩余空间。
 pub(in crate::app) fn stack_heights(
     total_h: f32,
     has_arr: bool,
@@ -76,23 +77,23 @@ pub(in crate::app) fn stack_heights(
         0.0
     };
 
-    // 2. 钢琴卷帘：有 AR 时按分割比例，并保证 AR 至少 MIN_ARR_HEIGHT；
-    //    没有 AR 时吃满剩余空间。
+    // 2. AR：`arr_split` 是 AR 的高度比例（与旧配置一致：0.3 = AR 占 30%）。
+    //    有钢琴卷帘时给它留出最小高度；没有钢琴卷帘时 AR 吃剩余空间。
     let after_mixer = (panel_space - mixer_h).max(0.0);
-    let piano_h = if has_piano {
-        if has_arr {
-            let cap = (after_mixer - min).max(0.0);
-            (total_h * arr_split).clamp(0.0, cap)
+    let arr_h = if has_arr {
+        if has_piano {
+            let cap = (after_mixer - min).max(min);
+            (total_h * arr_split).clamp(min, cap)
         } else {
-            after_mixer
+            after_mixer.max(min)
         }
     } else {
         0.0
     };
 
-    // 3. AR：总高减去底部已占用与 gap。
-    let arr_h = if has_arr {
-        (total_h - mixer_h - piano_h - bottom_gap - arr_gap).max(0.0)
+    // 3. 钢琴卷帘吃剩余空间（没有 AR 时含 AR 那份）。
+    let piano_h = if has_piano {
+        (panel_space - mixer_h - arr_h).max(0.0)
     } else {
         0.0
     };
@@ -364,9 +365,11 @@ mod tests {
     }
 
     /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。
+    /// `arr_split` 仍是 AR 的高度比例（0.3 → AR 占 30%）。
     #[test]
     fn three_views_stack_without_overlap() {
         let h = stack_heights(600.0, true, true, true, 0.3, 200.0);
+        assert!((h.arr - 180.0).abs() < 0.01, "AR 应占 30%: {h:?}");
         assert!(h.arr >= crate::theme::MIN_ARR_HEIGHT, "AR 太矮: {h:?}");
         assert!(h.piano > 0.0, "钢琴卷帘应可见: {h:?}");
         assert!(h.mixer > 0.0, "混音台应可见: {h:?}");

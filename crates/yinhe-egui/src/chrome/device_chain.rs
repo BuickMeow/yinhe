@@ -137,7 +137,7 @@ const DOCK_MIN_H: f32 = 120.0;
 /// dock 内容水平内边距（等价旧 frame `inner_margin(8, 4)` 的横向值）。
 const DOCK_PAD_X: f32 = 8.0;
 
-/// 每帧绘制设备链（mode_bar 之后、compute_layout 之前调用）。
+/// 每帧绘制设备链（状态栏/播放栏之后、compute_layout 之前调用）。
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if !app.layout.show_bottom_dock {
         return;

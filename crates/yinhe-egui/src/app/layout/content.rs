@@ -113,8 +113,8 @@ impl App {
                 let total_y = layout.remaining.size().y;
                 let delta = h_split_resp.drag_delta().y;
                 if has_piano {
-                    // arr_split 是钢琴卷帘的高度比例：向下拖（delta > 0）AR 变高、PR 变矮。
-                    let ratio = ((layout.piano_rect.height() - delta) / total_y)
+                    // arr_split 是 AR 的高度比例：向下拖（delta > 0）AR 变高、PR 变矮。
+                    let ratio = ((layout.arr_rect.height() + delta) / total_y)
                         .clamp(crate::theme::SPLIT_CLAMP_MIN, crate::theme::SPLIT_CLAMP_MAX);
                     self.layout.arr_split = ratio;
                 } else {
