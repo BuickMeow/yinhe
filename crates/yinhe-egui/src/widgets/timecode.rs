@@ -1,8 +1,10 @@
 //! 时间码（单行）：BPM | 拍号 | PPQ | 位置 | 秒数 | 总输出电平表（横向）。
 //!
-//! 无背景、无分隔线。每个字段占固定槽位：槽宽按「播放中可能出现的最长文本」预留
-//! （静态字段取上限，位置/秒数取工程末尾），数字逐字排在等宽格子里——比例字体里
-//! 1 比 0 窄不少，不这样排的话读数走动时整行会左右抖。字体仍是比例字体。
+//! 无背景、无分隔线。每个字段占固定槽位，槽宽只按工程的静态上限预留（BPM/拍号/PPQ
+//! 取固定上限，位置按 PPQ 与拍号算出拍内 tick 的最大位数，秒数按工程时长），与光标
+//! 位置无关：播放中读数变化不会改变槽宽，岛宽固定，不会推动相邻按钮。只有编辑改动
+//! 工程属性（PPQ/拍号/长度）后槽宽才更新。字用比例字体正常绘制，位数相同时字宽差异
+//! 带来的槽内轻微跳动是可接受的。
 //!
 //! 每个字段点击即可 inline 编辑（无框输入，回车/失焦提交）：
 //! - BPM：单/相同 tempo 事件 → 直接改；多个不同 → 在光标位置插入新事件；
@@ -93,61 +95,17 @@ pub(crate) fn current_key_sig(doc: &Document) -> Option<(u8, ScaleType)> {
         .or(Some((0, ScaleType::Major)))
 }
 
-/// 单个字符的排版结果。
-fn char_galley(ui: &egui::Ui, c: char, color: egui::Color32) -> std::sync::Arc<egui::Galley> {
+/// 文本宽度（普通比例字体）。槽宽按参考上限文本量一次，当前读数只做绘制、
+/// 不参与定宽，因此位数变化不会改槽宽。
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter()
-        .layout_no_wrap(c.to_string(), timecode_font(), color)
-}
-
-/// 逐字排版用的格子宽度：数字取 0-9 里最宽的（比例字体里 1 明显比 0 窄），
-/// 分隔符用自身宽度。每帧量一次。
-struct Cells {
-    digit: f32,
-    dot: f32,
-    colon: f32,
-    slash: f32,
-}
-
-impl Cells {
-    fn measure(ui: &egui::Ui) -> Self {
-        let w = |c: char| char_galley(ui, c, egui::Color32::PLACEHOLDER).size().x;
-        Self {
-            digit: ('0'..='9').map(w).fold(0.0, f32::max),
-            dot: w('.'),
-            colon: w(':'),
-            slash: w('/'),
-        }
-    }
-
-    fn of(&self, c: char) -> f32 {
-        match c {
-            '.' => self.dot,
-            ':' => self.colon,
-            '/' => self.slash,
-            // 数字，以及编辑态才可能出现的其它字符（按数字格排）。
-            _ => self.digit,
-        }
-    }
-
-    /// 文本按格子排版后的宽度：只取决于字符种类与个数，与具体是哪个数字无关。
-    fn text_width(&self, text: &str) -> f32 {
-        text.chars().map(|c| self.of(c)).sum()
-    }
-}
-
-/// 逐字按格子宽度绘制，在 `rect` 内水平、垂直居中。
-fn paint_tabular(ui: &egui::Ui, cells: &Cells, rect: egui::Rect, text: &str, color: egui::Color32) {
-    let mut x = rect.center().x - cells.text_width(text) * 0.5;
-    for c in text.chars() {
-        let w = cells.of(c);
-        let galley = char_galley(ui, c, color);
-        let pos = egui::pos2(
-            x + (w - galley.size().x) * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter().galley(pos, galley, color);
-        x += w;
-    }
+        .layout_no_wrap(
+            text.to_string(),
+            timecode_font(),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
 }
 
 /// 五个字段的当前值（格式化文本）：BPM / 拍号 / PPQ / 位置 / 秒数。
@@ -173,16 +131,27 @@ fn formatted_values(doc: &Document) -> [String; 5] {
     ]
 }
 
-/// 槽位参考文本：播放中可能出现的最长文本。
-/// 静态字段取上限（BPM 1000.00 / 拍号 64/64 / PPQ 65535）；位置与秒数取工程末尾
-/// （读数不会超过它），拍号位数按工程里最大的分子算——播放中槽宽因此不变。
+/// 拍内 tick 段的最大位数。ticks_per_beat = measure_ticks(ppq,num,den)/num = ppq*4/2^den，
+/// 分母为 1（denominator_power=0）时最大 = ppq*4，故 tick_in_beat ∈ [0, ppq*4)。
+/// 按 ppq*4-1 的位数预留即可覆盖所有拍号段，与光标、拍号事件的具体分布都无关。
+/// PPQ 上限 65535 → 262139（6 位）；普通 480 → 1919（4 位）。至少保留 3 位。
+fn tick_cell_digits(ppq: u32) -> usize {
+    let max_tick = (ppq as u64).saturating_mul(4).saturating_sub(1);
+    max_tick.to_string().len().max(3)
+}
+
+/// 槽位参考文本：全部取自工程静态属性，不含当前光标读数，播放中恒定不变。
+/// - BPM 1000.00 / 拍号 64/64 / PPQ 65535：固定上限。
+/// - 位置 `小节.拍.tick`：小节按工程长度、拍按工程最大分子、拍内 tick 按 PPQ 上限
+///   （见 [`tick_cell_digits`]）预留——后两者在播放中会跨位数，必须按上限留够。
+/// - 秒数 `分:秒.毫秒`：按工程时长的分钟位数预留。
+///
+/// 每位都用 '9' 占满，保证同位数里最宽；播放中读数再怎么变都不会超出槽宽。
 fn reference_values(doc: &Document) -> [String; 5] {
     let model = &doc.data.model;
     let ppq = model.meta.ppq;
     let (def_num, def_den) = model.tempo_map.time_sig_default;
-    let end_tick = (model.tick_length as f64)
-        .max(doc.edit.cursor_tick.unwrap_or(0.0))
-        .max(0.0);
+    let end_tick = (model.tick_length as f64).max(0.0);
     let max_num = model
         .tempo_map
         .time_sig_events
@@ -191,7 +160,8 @@ fn reference_values(doc: &Document) -> [String; 5] {
         .max()
         .unwrap_or(0)
         .max(def_num);
-    // `小节.拍.tick`：拍号位换成最宽的位数（1 位 9 / 2 位 99）。
+
+    // 小节号位数取工程末尾（播放中小节号不超过它）。
     let end_pos = time_format::format_tick_bar_beat_with_time_sig(
         end_tick,
         ppq,
@@ -199,31 +169,33 @@ fn reference_values(doc: &Document) -> [String; 5] {
         def_num,
         def_den,
     );
-    let mut parts = end_pos.split('.');
-    let bar = parts.next().unwrap_or("1");
-    let _beat = parts.next();
-    let tick = parts.next().unwrap_or("000");
-    let pos = if max_num >= 10 {
-        format!("{bar}.99.{tick}")
-    } else {
-        format!("{bar}.9.{tick}")
-    };
+    let bar_digits = end_pos.split('.').next().unwrap_or("1").len();
+    let beat_digits = max_num.to_string().len();
+    let tick_digits = tick_cell_digits(ppq);
+    let pos = format!(
+        "{}.{}.{}",
+        "9".repeat(bar_digits),
+        "9".repeat(beat_digits),
+        "9".repeat(tick_digits),
+    );
+
+    let end_sec = time_format::format_time(model.tempo_map.tick_to_seconds(end_tick as u64));
+    let min_digits = end_sec.split(':').next().unwrap_or("0").len();
+    let sec = format!("{}:00.000", "9".repeat(min_digits));
     [
         "1000.00".to_string(),
         "64/64".to_string(),
         "65535".to_string(),
         pos,
-        time_format::format_time(model.tempo_map.tick_to_seconds(end_tick as u64)),
+        sec,
     ]
 }
 
-/// 五个字段的槽位宽度 = max(参考文本, 当前值) 的格子宽度 + 两侧内边距。
-/// 参考文本在播放中不变；当前值只在跳到工程外等少数情况下比它长。
-fn slot_widths(cells: &Cells, doc: &Document, values: &[String; 5]) -> [f32; 5] {
+/// 五个字段的槽位宽度 = 参考文本宽度 + 两侧内边距。
+/// 只依赖工程静态属性——播放中光标移动、读数跨位数都不改变槽宽，岛宽因此固定不动。
+fn slot_widths(ui: &egui::Ui, doc: &Document) -> [f32; 5] {
     let refs = reference_values(doc);
-    std::array::from_fn(|i| {
-        cells.text_width(&refs[i]).max(cells.text_width(&values[i])) + FIELD_PAD * 2.0
-    })
+    std::array::from_fn(|i| text_width(ui, &refs[i]) + FIELD_PAD * 2.0)
 }
 
 /// 五个字段当前显示的文本：编辑中的字段保留用户输入，其余刷新为当前值。
@@ -252,8 +224,7 @@ fn current_buffers(ui: &egui::Ui, values: &[String; 5]) -> Buffers {
 
 /// 时间码行宽（槽位固定，播放中不变）。调用方用它把整行居中。
 pub fn timecode_width(ui: &egui::Ui, doc: &Document) -> f32 {
-    let cells = Cells::measure(ui);
-    let widths = slot_widths(&cells, doc, &formatted_values(doc));
+    let widths = slot_widths(ui, doc);
     widths.iter().sum::<f32>() + FIELD_GAP * 5.0 + METER_WIDTH
 }
 
@@ -274,7 +245,7 @@ fn select_all_on_focus(ui: &egui::Ui, resp: &egui::Response, id: egui::Id, text:
 }
 
 /// 无框单行输入（时间码字段共用样式，文字在格内垂直居中）。
-/// 非编辑态文字画成透明：可见文字由 [`paint_tabular`] 逐字按格子绘制。
+/// 非编辑态也由 TextEdit 正常绘制（比例字体），只是不接受键盘输入焦点时颜色照常显示。
 fn text_edit<'a>(
     id: egui::Id,
     buf: &'a mut String,
@@ -304,8 +275,7 @@ pub fn show_timecode_display(
     let (def_num, def_den) = model.tempo_map.time_sig_default;
 
     let values = formatted_values(doc);
-    let cells = Cells::measure(ui);
-    let widths = slot_widths(&cells, doc, &values);
+    let widths = slot_widths(ui, doc);
     let total = widths.iter().sum::<f32>() + FIELD_GAP * 5.0 + METER_WIDTH;
     let mut bufs = current_buffers(ui, &values);
     let accent = crate::theme::accent_active();
@@ -327,26 +297,12 @@ pub fn show_timecode_display(
 
     // ── BPM（字段 0）──
     let bpm_id = tc_id("tc_bpm");
-    let bpm_focused = ui.memory(|m| m.has_focus(bpm_id));
     let resp = ui
         .put(
             cell(0),
-            text_edit(
-                bpm_id,
-                &mut bufs.bpm,
-                widths[0],
-                ROW_H,
-                if bpm_focused {
-                    accent
-                } else {
-                    egui::Color32::TRANSPARENT
-                },
-            ),
+            text_edit(bpm_id, &mut bufs.bpm, widths[0], ROW_H, accent),
         )
         .accessible_name(t!("hint.timecode.bpm"));
-    if !bpm_focused {
-        paint_tabular(ui, &cells, cell(0), &bufs.bpm, accent);
-    }
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.bpm"));
     select_all_on_focus(ui, &resp, bpm_id, &bufs.bpm);
     if resp.lost_focus()
@@ -359,26 +315,12 @@ pub fn show_timecode_display(
 
     // ── 拍号（字段 1）──
     let sig_id = tc_id("tc_time_sig");
-    let sig_focused = ui.memory(|m| m.has_focus(sig_id));
     let resp = ui
         .put(
             cell(1),
-            text_edit(
-                sig_id,
-                &mut bufs.time_sig,
-                widths[1],
-                ROW_H,
-                if sig_focused {
-                    accent
-                } else {
-                    egui::Color32::TRANSPARENT
-                },
-            ),
+            text_edit(sig_id, &mut bufs.time_sig, widths[1], ROW_H, accent),
         )
         .accessible_name(t!("hint.timecode.timesig"));
-    if !sig_focused {
-        paint_tabular(ui, &cells, cell(1), &bufs.time_sig, accent);
-    }
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.timesig"));
     select_all_on_focus(ui, &resp, sig_id, &bufs.time_sig);
     if resp.lost_focus()
@@ -392,26 +334,12 @@ pub fn show_timecode_display(
 
     // ── PPQ（字段 2）──
     let ppq_id = tc_id("tc_ppq");
-    let ppq_focused = ui.memory(|m| m.has_focus(ppq_id));
     let resp = ui
         .put(
             cell(2),
-            text_edit(
-                ppq_id,
-                &mut bufs.ppq,
-                widths[2],
-                ROW_H,
-                if ppq_focused {
-                    accent
-                } else {
-                    egui::Color32::TRANSPARENT
-                },
-            ),
+            text_edit(ppq_id, &mut bufs.ppq, widths[2], ROW_H, accent),
         )
         .accessible_name(t!("hint.timecode.ppq"));
-    if !ppq_focused {
-        paint_tabular(ui, &cells, cell(2), &bufs.ppq, accent);
-    }
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.ppq"));
     select_all_on_focus(ui, &resp, ppq_id, &bufs.ppq);
     if resp.lost_focus()
@@ -426,26 +354,12 @@ pub fn show_timecode_display(
 
     // ── 位置（字段 3）──
     let pos_id = tc_id("tc_pos");
-    let pos_focused = ui.memory(|m| m.has_focus(pos_id));
     let resp = ui
         .put(
             cell(3),
-            text_edit(
-                pos_id,
-                &mut bufs.pos,
-                widths[3],
-                ROW_H,
-                if pos_focused {
-                    accent
-                } else {
-                    egui::Color32::TRANSPARENT
-                },
-            ),
+            text_edit(pos_id, &mut bufs.pos, widths[3], ROW_H, accent),
         )
         .accessible_name(t!("hint.timecode.position"));
-    if !pos_focused {
-        paint_tabular(ui, &cells, cell(3), &bufs.pos, accent);
-    }
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.position"));
     select_all_on_focus(ui, &resp, pos_id, &bufs.pos);
     if resp.lost_focus() {
@@ -470,26 +384,12 @@ pub fn show_timecode_display(
 
     // ── 秒数（字段 4）──
     let time_id = tc_id("tc_time");
-    let time_focused = ui.memory(|m| m.has_focus(time_id));
     let resp = ui
         .put(
             cell(4),
-            text_edit(
-                time_id,
-                &mut bufs.time,
-                widths[4],
-                ROW_H,
-                if time_focused {
-                    accent
-                } else {
-                    egui::Color32::TRANSPARENT
-                },
-            ),
+            text_edit(time_id, &mut bufs.time, widths[4], ROW_H, accent),
         )
         .accessible_name(t!("hint.timecode.seconds"));
-    if !time_focused {
-        paint_tabular(ui, &cells, cell(4), &bufs.time, accent);
-    }
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.seconds"));
     select_all_on_focus(ui, &resp, time_id, &bufs.time);
     if resp.lost_focus()
@@ -610,41 +510,82 @@ mod tests {
         assert_eq!(seconds_to_tick(&tm, 1.0), 1200.0);
     }
 
-    /// 逐字格子：位数相同、数字不同的文本宽度必须相等（读数走动不抖）。
+    /// 拍内 tick 段位数按 PPQ 上限预留：分母=1 的拍号段里拍长 = ppq*4，
+    /// tick 可达 4 位（480/960）甚至 6 位（65535）。这正是 `200.1.1920` 与
+    /// `200.1.960` 差一位导致岛抖动的根因，必须按上限留够。
     #[test]
-    fn tabular_width_ignores_which_digit_it_is() {
-        let ctx = egui::Context::default();
-        let mut pairs = [(0.0f32, 0.0f32); 5];
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            let cells = Cells::measure(ui);
-            pairs = [
-                ("0:00.000", "1:11.111"),
-                ("1.1.000", "8.4.987"),
-                ("120.00", "987.65"),
-                ("4/4", "9/8"),
-                ("480", "111"),
-            ]
-            .map(|(a, b)| (cells.text_width(a), cells.text_width(b)));
-        })
-        .drop_without_applying_deltas();
-        for (a, b) in pairs {
-            assert_eq!(a, b, "同位数的文本格子宽度应相等");
-        }
+    fn tick_cell_digits_covers_worst_case_time_signature() {
+        assert_eq!(tick_cell_digits(480), 4); // 1919
+        assert_eq!(tick_cell_digits(960), 4); // 3839
+        assert_eq!(tick_cell_digits(65535), 6); // 262139
+        assert_eq!(tick_cell_digits(1), 3); // 最小仍保留 3 位
     }
 
-    /// 槽位宽度在工程范围内不随光标变化：小节号从 1 位走到 3 位、分钟从 1 位走到 2 位，
-    /// 槽宽都不变（按工程末尾预留）。
+    /// 回归：位置参考串的 tick 段按 PPQ 上限占满位数，不取工程末尾的实际读数。
+    /// 用户举例：工程末尾落在 3 位 tick，但播放经过分母=2 的段时 tick 到 4 位。
+    #[test]
+    fn reference_position_tick_slot_uses_ppq_upper_bound() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        // 分母=1（denominator_power=0）：拍长 = ppq*4 = 1920，tick 可到 1919（4 位）。
+        {
+            let model = std::sync::Arc::make_mut(&mut doc.data.model);
+            std::sync::Arc::make_mut(&mut model.conductor)
+                .time_sig
+                .clear();
+            model.meta.ppq = 480;
+            model.meta.default_time_sig = (4, 0);
+            model.tick_length = 1920;
+            model.rebuild_tempo_map();
+        }
+        let refs = reference_values(&doc);
+        let pos = &refs[3];
+        let tick_part = pos.rsplit('.').next().unwrap();
+        assert_eq!(tick_part.len(), 4, "tick 槽应按 ppq*4-1 预留 4 位：{pos}");
+        assert!(
+            tick_part.chars().all(|c| c == '9'),
+            "槽位应以 9 占满：{pos}"
+        );
+
+        // PPQ 抬高到 65535：tick 槽扩到 6 位，放得下 262139。
+        {
+            let model = std::sync::Arc::make_mut(&mut doc.data.model);
+            model.meta.ppq = 65535;
+            model.rebuild_tempo_map();
+        }
+        let refs = reference_values(&doc);
+        let pos = &refs[3];
+        let tick_part = pos.rsplit('.').next().unwrap();
+        assert_eq!(tick_part.len(), 6, "PPQ 65535 时 tick 槽应预留 6 位：{pos}");
+    }
+
+    /// 回归：槽宽只由工程静态属性决定，光标移动、读数跨位数都不改变槽宽。
+    /// 这里让工程含分母=1 的拍号段，使播放中 tick 真的从 3 位跨到 4 位。
     #[test]
     fn slot_widths_stay_fixed_while_cursor_moves_inside_project() {
         let ctx = egui::Context::default();
         let mut doc = yinhe_test_helpers::make_test_document();
-        std::sync::Arc::make_mut(&mut doc.data.model).tick_length = 1_000_000;
+        {
+            let model = std::sync::Arc::make_mut(&mut doc.data.model);
+            std::sync::Arc::make_mut(&mut model.conductor)
+                .time_sig
+                .clear();
+            model.tick_length = 1_000_000;
+            model.meta.default_time_sig = (4, 0); // 拍长 = ppq*4，tick 可到 4 位
+            model.rebuild_tempo_map();
+        }
         let mut widths = Vec::new();
-        for tick in [0.0, 1_919.0, 19_200.0, 192_000.0, 999_999.0] {
+        let mut tick_texts = Vec::new();
+        for tick in [0.0, 959.0, 960.0, 1_919.0, 19_200.0, 192_000.0, 999_999.0] {
             doc.edit.cursor_tick = Some(tick);
+            tick_texts.push(
+                formatted_values(&doc)[3]
+                    .rsplit('.')
+                    .next()
+                    .unwrap()
+                    .to_string(),
+            );
             ctx.run_ui(egui::RawInput::default(), |ui| {
-                let cells = Cells::measure(ui);
-                widths.push(slot_widths(&cells, &doc, &formatted_values(&doc)));
+                widths.push(slot_widths(ui, &doc));
             })
             .drop_without_applying_deltas();
         }
@@ -652,18 +593,10 @@ mod tests {
         for (i, w) in widths.iter().enumerate() {
             assert_eq!(w, first, "第 {i} 个光标位置的槽宽变了：{w:?} vs {first:?}");
         }
-        // 位置/秒数确实跨了位数（否则这条测试什么也没证明）。
-        doc.edit.cursor_tick = Some(0.0);
-        let start = formatted_values(&doc);
-        doc.edit.cursor_tick = Some(999_999.0);
-        let end = formatted_values(&doc);
+        // tick 读数确实跨了 3→4 位（否则这条测试什么也没证明）。
         assert!(
-            end[3].len() > start[3].len(),
-            "位置应跨位数：{start:?} → {end:?}"
-        );
-        assert!(
-            end[4].len() > start[4].len(),
-            "秒数应跨位数：{start:?} → {end:?}"
+            tick_texts.iter().any(|t| t.len() == 3) && tick_texts.iter().any(|t| t.len() == 4),
+            "tick 读数应跨 3→4 位：{tick_texts:?}"
         );
     }
 

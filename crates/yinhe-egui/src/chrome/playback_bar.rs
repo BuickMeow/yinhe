@@ -634,8 +634,8 @@ mod tests {
         );
     }
 
-    /// 回归：播放中时间码不能抖——光标在工程内走动（小节号 1 位 → 3 位、分钟 1 位 → 2 位），
-    /// 时间码岛宽与各字段位置都不变。
+    /// 回归：播放中时间码不能抖——光标走动时拍内 tick 从 3 位跨到 4 位（分母=1 的拍号段，
+    /// 即 `200.1.960` → `200.1.1920` 的场景），时间码岛宽、字段位置与两侧按钮都不动。
     #[test]
     fn timecode_island_does_not_jitter_while_playing() {
         #[derive(Default)]
@@ -643,7 +643,15 @@ mod tests {
             tick: f64,
         }
         let mut doc = yinhe_test_helpers::make_test_document();
-        std::sync::Arc::make_mut(&mut doc.data.model).tick_length = 1_000_000;
+        {
+            let model = std::sync::Arc::make_mut(&mut doc.data.model);
+            std::sync::Arc::make_mut(&mut model.conductor)
+                .time_sig
+                .clear();
+            model.tick_length = 1_000_000;
+            model.meta.default_time_sig = (4, 0); // 拍长 = ppq*4，tick 可到 4 位
+            model.rebuild_tempo_map();
+        }
         let settings = AudioSettings::default();
         let mut first_frame = true;
         let mut h = Harness::builder()
@@ -676,7 +684,8 @@ mod tests {
 
         let mut island_w = Vec::new();
         let mut bpm_x = Vec::new();
-        for tick in [0.0, 1_919.0, 19_200.0, 192_000.0, 999_999.0] {
+        // 分母=1 时拍长 1920：959 是 3 位 tick，960/1919 是 4 位——位数真实切换。
+        for tick in [0.0, 959.0, 960.0, 1_919.0, 19_200.0, 192_000.0, 999_999.0] {
             h.state_mut().tick = tick;
             h.step();
             let widest = h
@@ -704,6 +713,35 @@ mod tests {
         assert!(
             bpm_x.windows(2).all(|w| w[0] == w[1]),
             "时间码字段位置在播放中变了：{bpm_x:?}"
+        );
+        // 左右岛的按钮都不能被岛宽推动（整组居中时岛宽变化会让两侧岛反向移动）。
+        let right_x = h
+            .get_by_label(t!("hint.playback.pause_return_to_start").as_ref())
+            .rect()
+            .min
+            .x;
+        let left_x = h
+            .get_by_label(t!("shortcuts.play_toggle").as_ref())
+            .rect()
+            .min
+            .x;
+        h.state_mut().tick = 1_919.0; // 4 位 tick
+        h.step();
+        assert_eq!(
+            h.get_by_label(t!("hint.playback.pause_return_to_start").as_ref())
+                .rect()
+                .min
+                .x,
+            right_x,
+            "右侧按钮被时间码岛宽推动了"
+        );
+        assert_eq!(
+            h.get_by_label(t!("shortcuts.play_toggle").as_ref())
+                .rect()
+                .min
+                .x,
+            left_x,
+            "左侧按钮被时间码岛宽推动了"
         );
     }
 
