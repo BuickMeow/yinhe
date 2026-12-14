@@ -20,10 +20,10 @@ yinhe-clap = { path = "../yinhe-clap" }
 yinhe-mixer = { path = "../yinhe-mixer" }
 yinhe-dsp = { path = "../yinhe-dsp" }
 yinhe-memtrace = { path = "../yinhe-memtrace" }
+yinhe-midi = { path = "../yinhe-midi" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-yinhe-midi = { path = "../yinhe-midi" }
 yinhe-editor-core = { path = "../yinhe-editor-core" }
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]

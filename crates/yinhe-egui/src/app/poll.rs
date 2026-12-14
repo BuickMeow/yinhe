@@ -452,10 +452,12 @@ impl App {
                         None,
                     );
                 } else {
+                    let tag_encoding = self.settings.audio().file_tasks.midi_export_encoding;
                     if let Some((path, info)) = self.jobs.export.tags.take()
                         && let Err(e) = yinhe_audio::export::write_wav_info_tags(
                             std::path::Path::new(&path),
                             &info,
+                            tag_encoding,
                         )
                     {
                         tracing::warn!("写入 WAV 元数据失败: {e}");

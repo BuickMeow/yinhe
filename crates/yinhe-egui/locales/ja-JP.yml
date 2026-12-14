@@ -929,7 +929,7 @@ shortcuts.unknown: "不明な操作"
 # MIDI エクスポート設定
 settings.midi_export.heading: "MIDIエクスポート"
 settings.midi_export.encoding: "エクスポート時のテキストエンコーディング"
-settings.midi_export.encoding_desc: "MIDI エクスポート時にトラック名/マーカーのテキストに使用する文字コード。インポート側と一致させる必要があります"
+settings.midi_export.encoding_desc: "MIDI のトラック名/マーカーと WAV の曲情報タグの文字コード。Windows エクスプローラーはシステムのコードページで WAV タグを読むため、日本語環境では Shift-JIS を選択してください。"
 settings.midi_export.curve_interpolate: "曲線補間エクスポート"
 settings.midi_export.curve_interpolate_desc: "オンにすると tick 密度に応じてリニア/曲線オートメーションを密な CC イベントに展開し、オフではアンカーのみエクスポート"
 settings.midi_export.curve_density: "曲線サンプリング密度"

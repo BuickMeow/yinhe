@@ -928,7 +928,7 @@ shortcuts.unknown: "알 수 없는 동작"
 # ── MIDI 내보내기 ──
 settings.midi_export.heading: "MIDI 내보내기"
 settings.midi_export.encoding: "내보내기 텍스트 인코딩"
-settings.midi_export.encoding_desc: "MIDI 내보내기 시 트랙 이름/마커의 텍스트 인코딩으로, 가져오는 쪽과 일치해야 합니다"
+settings.midi_export.encoding_desc: "MIDI 트랙 이름/마커와 WAV 곡 정보 태그의 텍스트 인코딩. Windows 탐색기는 시스템 코드 페이지로 WAV 태그를 읽으므로 한국어 환경에서는 EUC-KR을 선택하세요."
 settings.midi_export.curve_interpolate: "곡선 보간 내보내기"
 settings.midi_export.curve_interpolate_desc: "켜면 tick 밀도에 따라 선형/곡선 자동화를 촘촘한 CC 이벤트로 펼치고, 끄면 앵커만 내보냅니다"
 settings.midi_export.curve_density: "곡선 샘플링 밀도"

@@ -272,7 +272,11 @@ pub fn export_progress_json() -> String {
     };
     if state == 2
         && let Some((path, info)) = session.tags.take()
-        && let Err(e) = yinhe_audio::export::write_wav_info_tags(&path, &info)
+        && let Err(e) = yinhe_audio::export::write_wav_info_tags(
+            &path,
+            &info,
+            yinhe_midi::MidiImportEncoding::Utf8,
+        )
     {
         log::warn!("写入 WAV 元数据失败: {e}");
     }

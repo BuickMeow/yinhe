@@ -517,9 +517,17 @@ mod job_tests {
 /// Write RIFF `LIST/INFO` metadata chunks into an existing WAV file.
 ///
 /// WAV has no standard cover-art chunk; cover art is intentionally skipped here
-/// (FLAC/MP3 will carry it). Empty fields are omitted. Non-ASCII text is
-/// written as UTF-8, which most modern players accept.
-pub fn write_wav_info_tags(path: &Path, info: &yinhe_core::SongInfo) -> Result<(), String> {
+/// (FLAC/MP3 will carry it). Empty fields are omitted.
+///
+/// `encoding` 决定标签文本的字节编码。RIFF 规定 INFO 文本用「系统代码页」，
+/// Windows 资源管理器按 ANSI 读：UTF-8 的中文标签在中文 Windows 上会显示成乱码
+/// （含全角标点或 U+FFFD 时正好是「锟斤拷」），所以中文环境要传 GBK。
+/// 目标编码里表示不了的字符会被 `encoding_rs` 写成 `&#NNNN;`。
+pub fn write_wav_info_tags(
+    path: &Path,
+    info: &yinhe_core::SongInfo,
+    encoding: yinhe_midi::MidiImportEncoding,
+) -> Result<(), String> {
     use std::io::{Read, Seek, SeekFrom, Write};
 
     let mut file = std::fs::OpenOptions::new()
@@ -539,10 +547,10 @@ pub fn write_wav_info_tags(path: &Path, info: &yinhe_core::SongInfo) -> Result<(
         if text.is_empty() {
             return;
         }
-        let bytes = text.as_bytes();
+        let bytes = encoding.encode(text);
         subs.extend_from_slice(id);
         subs.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        subs.extend_from_slice(bytes);
+        subs.extend_from_slice(&bytes);
         if bytes.len() % 2 == 1 {
             subs.push(0);
         }
@@ -644,13 +652,69 @@ mod tag_tests {
             track_no: 3,
             ..Default::default()
         };
-        write_wav_info_tags(&path, &info).expect("tags");
+        write_wav_info_tags(&path, &info, yinhe_midi::MidiImportEncoding::Utf8).expect("tags");
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.windows(4).any(|w| w == b"LIST"));
         assert!(bytes.windows(4).any(|w| w == b"INAM"));
         assert!(bytes.windows(4).any(|w| w == b"Song"));
         let reader = hound::WavReader::open(&path).expect("仍可读回 WAV");
         assert_eq!(reader.len(), 32);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 标签文本按传入编码写：GBK 的中文标签在中文 Windows 上能被资源管理器正确读出，
+    /// UTF-8 则是 macOS / Linux 播放器的预期。
+    #[test]
+    fn wav_info_tags_use_selected_encoding() {
+        let dir = std::env::temp_dir().join(format!(
+            "yinhe-wav-tags-enc-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_wav = |name: &str| {
+            let path = dir.join(name);
+            let spec = hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut w = hound::WavWriter::create(&path, spec).unwrap();
+            for _ in 0..16 {
+                w.write_sample(0i16).unwrap();
+                w.write_sample(0i16).unwrap();
+            }
+            w.finalize().unwrap();
+            path
+        };
+        let info = yinhe_core::SongInfo {
+            name: "中文歌曲".into(),
+            ..Default::default()
+        };
+        let utf8 = "中文歌曲".as_bytes();
+        let gbk = yinhe_midi::MidiImportEncoding::Gbk.encode("中文歌曲");
+        assert_ne!(utf8, gbk.as_slice(), "GBK 与 UTF-8 字节应不同");
+
+        let gbk_path = make_wav("gbk.wav");
+        write_wav_info_tags(&gbk_path, &info, yinhe_midi::MidiImportEncoding::Gbk).expect("gbk");
+        let bytes = std::fs::read(&gbk_path).unwrap();
+        assert!(bytes.windows(gbk.len()).any(|w| w == gbk.as_slice()));
+        assert!(!bytes.windows(utf8.len()).any(|w| w == utf8));
+
+        let utf8_path = make_wav("utf8.wav");
+        write_wav_info_tags(&utf8_path, &info, yinhe_midi::MidiImportEncoding::Utf8).expect("utf8");
+        let bytes = std::fs::read(&utf8_path).unwrap();
+        assert!(bytes.windows(utf8.len()).any(|w| w == utf8));
+        assert_eq!(
+            hound::WavReader::open(&utf8_path)
+                .expect("仍可读回 WAV")
+                .len(),
+            32
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
