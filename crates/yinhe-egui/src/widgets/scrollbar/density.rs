@@ -133,6 +133,10 @@ pub(super) fn draw_density_image(
 ///
 /// 每格取格子内计数最大的 `(key, 桶)` 的主导轨色（与 AR 画布轨色一致），
 /// 计数经 ln 压缩映射到 alpha；0 计数留透明。
+///
+/// `overview = true` 时换一套轴：纵轴是**轨道**（track 0 在上），每轨一条带，
+/// 带内按该轨计数着色——AR 走带柱要的是"哪条轨在什么时候有内容"，而不是
+/// 音高分布。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(super) fn fill_density_pixels(
     out: &mut [egui::Color32],
@@ -164,6 +168,9 @@ pub(super) fn fill_density_pixels(
     let cols = if vertical { h } else { w }; // 主轴像素数
     // 每列覆盖的桶区间与重叠权重（复用缓冲）。
     let mut weights: Vec<f64> = Vec::new();
+    // AR 走带柱的"每列 × 每轨"计数（复用缓冲）。
+    let mut track_counts: Vec<f64> = Vec::new();
+    let n_tracks = track_colors.len();
     for col in 0..cols {
         let t0 = col as f64 * inv_scale;
         let t1 = (col + 1) as f64 * inv_scale;
@@ -180,34 +187,57 @@ pub(super) fn fill_density_pixels(
             ((t1.min(be) - t0.max(bs)) / unit).clamp(0.0, 1.0)
         }));
         if overview {
-            // AR 走带柱：把 key 维度聚合成一维 tick 概览，整列填成满高 clip 块。
-            // 主导轨取该列内计数最大的 (key, 桶)，颜色与 AR 画布轨色一致。
-            let mut count = 0.0f64;
-            let mut best_cell = 0u32;
-            let mut best_track = NO_TRACK;
+            // AR 走带柱：二维——横轴时间、纵轴轨道（track 0 在最上、末轨在最下，
+            // 与 AR 画布轨道自上而下的排列一致）。
+            //
+            // 每个 (key, 桶) 格的计数归到该格的主导轨：同一 key 上多条轨重叠时
+            // 只记主导轨（与 AR 画布该处显示的颜色一致），不同 key 各归各的轨，
+            // 因此不同轨的声部仍会点亮各自的带。
+            if n_tracks == 0 {
+                continue;
+            }
+            track_counts.clear();
+            track_counts.resize(n_tracks, 0.0);
             for k in 0..d.n_keys {
                 let base = k * n;
                 for (wi, &weight) in weights.iter().enumerate() {
                     let c = d.rows[base + b0 + wi];
-                    count += c as f64 * weight;
-                    if c > best_cell {
-                        best_cell = c;
-                        best_track = d.dominant[base + b0 + wi];
+                    if c == 0 {
+                        continue;
+                    }
+                    // NO_TRACK 落在切片外 → 该格不计入任何轨。
+                    if let Some(slot) = track_counts.get_mut(d.dominant[base + b0 + wi] as usize) {
+                        *slot += c as f64 * weight;
                     }
                 }
             }
-            if count <= 0.0 {
-                continue;
-            }
-            let color = track_color(best_track, track_colors).unwrap_or(fallback);
-            let a = (count as f32).ln_1p() / max_ln;
-            let alpha = (0.30 + 0.55 * a).min(0.9);
-            let px = color.gamma_multiply(alpha);
             for r in 0..px_rows {
+                // 轨道带按像素行等比切分（每轨至少占一行）；轨道数多于像素行时
+                // 一行聚合多轨，取计数最大的那条（它的颜色代表这一行）。
+                let t_lo = r * n_tracks / px_rows;
+                let t_hi = (((r + 1) * n_tracks) / px_rows)
+                    .max(t_lo + 1)
+                    .min(n_tracks);
+                let mut best = 0.0f64;
+                let mut best_t = usize::MAX;
+                for (t, &c) in track_counts.iter().enumerate().take(t_hi).skip(t_lo) {
+                    if c > best {
+                        best = c;
+                        best_t = t;
+                    }
+                }
+                if best_t == usize::MAX {
+                    continue;
+                }
+                let color = track_color(best_t as u32, track_colors).unwrap_or(fallback);
+                let a = (best as f32).ln_1p() / max_ln;
+                let alpha = (0.30 + 0.55 * a).min(0.9);
+                let px = color.gamma_multiply(alpha);
+                // r = 0 是最上面的轨道带，不再翻转（与 key 轴"低音在下"相反）。
                 let idx = if vertical {
                     (h - 1 - col) * w + r
                 } else {
-                    (px_rows - 1 - r) * w + col
+                    r * w + col
                 };
                 out[idx] = px;
             }

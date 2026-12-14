@@ -309,21 +309,22 @@ fn density_preview_renders_without_panic() {
     .clear();
 }
 
-/// AR 走带柱（overview）：把 key 维度聚合——有音符的列整列满高填充（clip 块），
-/// 无音符列整列透明；与 PianoRoll 模式（按 key 行分布）形成区别。
+/// AR 走带柱（overview）：纵轴是轨道——每轨一条横带（track 0 在最上），
+/// 有音符的列在对应轨的带上着色，无音符的轨带保持透明。
 #[test]
-fn overview_fills_columns_full_height() {
+fn overview_bands_follow_tracks() {
     let n_buckets = 10;
     let n_keys = 4;
-    let px_rows = 6;
-    // 桶 0..3 的每个 key 都计数（有音符），其余桶为空。
+    let px_rows = 6; // 3 条轨 → 每条带 2 行
+    // key 0 上的音符属 track 0（红），key 1 上的音符属 track 2（蓝），
+    // track 1（绿）全程无音符。桶 0..3 有内容，其余为空。
     let mut rows = vec![0u32; n_keys * n_buckets];
     let mut dominant = vec![NO_TRACK; n_keys * n_buckets];
-    for k in 0..n_keys {
-        for b in 0..3 {
-            rows[k * n_buckets + b] = 5;
-            dominant[k * n_buckets + b] = 0;
-        }
+    for b in 0..3 {
+        rows[b] = 5;
+        dominant[b] = 0;
+        rows[n_buckets + b] = 5;
+        dominant[n_buckets + b] = 2;
     }
     let view = NoteDensityView {
         rows: &rows,
@@ -334,7 +335,11 @@ fn overview_fills_columns_full_height() {
         max_count: 5,
         version: 1,
     };
-    let colors = vec![[1.0, 0.0, 0.0, 1.0]];
+    let colors = vec![
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+    ];
     let w = 10; // 每列覆盖 1 桶（scale = 0.01 → 每列 100 tick）
     let h = 6;
     let mut pixels = vec![egui::Color32::TRANSPARENT; w * h];
@@ -350,23 +355,36 @@ fn overview_fills_columns_full_height() {
         &colors,
         true, // overview
     );
-    // 列 0..3（桶 0..3 有音符）：整列所有行都填充（满高 clip 块）。
+    // 有音符的列：track 0 的带（第 0、1 行）用红色，track 2 的带（第 4、5 行）
+    // 用蓝色；中间 track 1 的带（第 2、3 行）无音符 → 透明。
     for col in 0..3 {
-        for r in 0..px_rows {
-            let idx = (px_rows - 1 - r) * w + col;
-            assert_ne!(
-                pixels[idx],
+        for r in [0, 1] {
+            let px = pixels[r * w + col];
+            assert!(
+                px.r() > 0 && px.g() == 0 && px.b() == 0,
+                "列 {col} 行 {r} 应是轨 0 的红带：{px:?}"
+            );
+        }
+        for r in [2, 3] {
+            assert_eq!(
+                pixels[r * w + col],
                 egui::Color32::TRANSPARENT,
-                "有音符列 {col} 的第 {r} 行应满高填充"
+                "列 {col} 行 {r} 无音符的轨带应透明"
+            );
+        }
+        for r in [4, 5] {
+            let px = pixels[r * w + col];
+            assert!(
+                px.b() > 0 && px.r() == 0 && px.g() == 0,
+                "列 {col} 行 {r} 应是轨 2 的蓝带：{px:?}"
             );
         }
     }
-    // 列 5..10（桶 5..10 无音符）：整列透明。
+    // 无音符的列：所有轨带全透明。
     for col in 5..10 {
         for r in 0..px_rows {
-            let idx = (px_rows - 1 - r) * w + col;
             assert_eq!(
-                pixels[idx],
+                pixels[r * w + col],
                 egui::Color32::TRANSPARENT,
                 "无音符列 {col} 应保持透明"
             );

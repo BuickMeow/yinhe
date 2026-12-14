@@ -16,8 +16,8 @@ const PPT_MAX: f32 = yinhe_types::PIXELS_PER_TICK_MAX;
 pub(crate) struct DensityPreview<'a> {
     pub density: NoteDensityView<'a>,
     pub track_colors: &'a [[f32; 4]],
-    /// true = AR 走带柱（一维 tick 概览：把 key 维度聚合成满高的 clip 块）；
-    /// false = PR 钢琴卷帘缩略图（key×tick 分布）。
+    /// true = AR 走带柱（二维：横轴时间、纵轴轨道——每轨一条带，按轨色显示
+    /// 该轨的音符分布）；false = PR 钢琴卷帘缩略图（key×tick 分布）。
     pub overview: bool,
 }
 
