@@ -891,6 +891,8 @@ impl App {
             handle.send(yinhe_audio::AudioCommand::StopTransport);
             self.audio.state.pending_playback = false;
             doc.edit.cursor_tick = Some(0.0);
+            // 停止 = 回开头：AR/PR 视角一并归位（否则光标在 0 但视图还停在原处）。
+            doc.edit.reset_views_to_start();
             self.audio.state.play_start_tick = None;
             self.audio.state.pending_return_tick = None;
             doc.edit.playback.stop();

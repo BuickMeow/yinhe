@@ -242,6 +242,15 @@ impl EditState {
                 .find(|&i| Some(i) != self.track_cache.conductor_idx)
         })
     }
+
+    /// 停止（回开头）时把 AR 与 PR 的水平视角重置到工程开头。
+    /// PR 用 `main_scroll()` 兼容纵向布局；两处都置 dirty 触发重绘。
+    pub fn reset_views_to_start(&mut self) {
+        self.arrange_view.base.scroll_x = 0.0;
+        self.arrange_view.base.dirty = true;
+        *self.pianoroll_view.main_scroll() = 0.0;
+        self.pianoroll_view.base.dirty = true;
+    }
 }
 
 #[cfg(test)]
@@ -335,5 +344,22 @@ mod tests {
         a.edit.arrange_view.base.scroll_y = 42.0;
         assert_eq!(a.edit.pianoroll_view.base.scroll_y, 0.0);
         assert_eq!(b.edit.arrange_view.base.scroll_y, 0.0);
+    }
+
+    /// 停止回开头：AR/PR 水平视角归零，且置 dirty 触发重绘。
+    #[test]
+    fn reset_views_to_start_zeros_horizontal_scroll() {
+        let mut edit = EditState::default();
+        edit.arrange_view.base.scroll_x = 1234.0;
+        edit.pianoroll_view.base.scroll_x = 5678.0;
+        edit.arrange_view.base.dirty = false;
+        edit.pianoroll_view.base.dirty = false;
+
+        edit.reset_views_to_start();
+
+        assert_eq!(edit.arrange_view.base.scroll_x, 0.0);
+        assert_eq!(edit.pianoroll_view.base.scroll_x, 0.0);
+        assert!(edit.arrange_view.base.dirty);
+        assert!(edit.pianoroll_view.base.dirty);
     }
 }
