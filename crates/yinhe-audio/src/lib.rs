@@ -22,6 +22,7 @@ mod prepare_model;
 mod preview_engine;
 pub mod spawn;
 mod synth_events;
+mod voice_budget;
 
 // 音源 crate re-export
 pub use yinhe_synth as synth;

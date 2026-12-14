@@ -37,6 +37,8 @@ impl AudioRenderer {
         self.engine.handle_command(AudioCommand::Stop);
         self.clear_buffered_audio(0);
         self.engine.set_layer_count(layer_count);
+        // 离线导出不受实时预算影响：预算恢复为用户上限。
+        self.engine.reset_voice_budget();
         self.request_chase(0);
         let main_duration = self.engine.duration_samples();
         if !self.engine.model_loaded() || main_duration == 0 {

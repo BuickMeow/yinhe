@@ -456,7 +456,8 @@ impl AudioRenderer {
         // 若按物理 len 判断，旧音频会占满目标让渲染器停产，ack 清掉后正好
         // 缺一块（每次跳转开头缺音频）。free_space 仍按物理占用判断。
         let clear_marker = self.state.playback.clear_ring_write.load(Ordering::Acquire);
-        if self.ring.unconsumed_after(clear_marker) >= target_samples {
+        let buffered = self.ring.unconsumed_after(clear_marker);
+        if buffered >= target_samples {
             return false;
         }
 
@@ -465,6 +466,10 @@ impl AudioRenderer {
             return false;
         }
 
+        // 实时播放块的整体耗时（含混音/限幅）用于复音预算反馈。预览/尾音
+        // 不参与，导出/冻结走独立离线路径。
+        let adapting = self.engine.playing() && !previewing;
+        let t_block = Instant::now();
         if self.engine.playing() {
             let t_render = Instant::now();
             self.engine.render(&mut self.scratch);
@@ -506,6 +511,21 @@ impl AudioRenderer {
                 self.scratch[o + 1] *= g;
             }
             self.fade_in_frames -= n;
+        }
+
+        // 实时负载反馈：块耗时相对块时长 + ring 预缓冲余量 → 复音预算。
+        // 快速收缩、持续低负载后平滑恢复；用户上限与合成器淘汰优先级不变。
+        if adapting {
+            let frames = self.scratch.len() / STEREO_CHANNELS;
+            let block_duration =
+                Duration::from_secs_f64(frames as f64 / self.engine.sample_rate as f64);
+            let headroom = buffered as f32 / (TARGET_BUFFER_FRAMES * STEREO_CHANNELS) as f32;
+            self.engine.adapt_voice_budget(
+                t_block.elapsed(),
+                block_duration,
+                headroom,
+                self.engine.voice_count() as usize,
+            );
         }
 
         if self.play_probe > 0 {

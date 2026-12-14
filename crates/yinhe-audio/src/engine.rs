@@ -34,8 +34,10 @@ pub(crate) struct SynthState {
     pub(crate) interpolation: Interpolation,
     /// 忽略力度 ≤ 该值的音符（0 = 不忽略）。
     pub(crate) ignore_velocity: u8,
-    /// 最大复音数。
+    /// 最大复音数（用户设置的上限）。
     pub(crate) max_voices: usize,
+    /// 实时负载反馈控制的复音预算（只在用户上限以下收缩）。
+    pub(crate) voice_budget: crate::voice_budget::AdaptiveVoiceBudget,
     /// 音符试听预览合成器（独立实例，不经主引擎 voice）。
     pub(crate) preview: Option<crate::preview_engine::PreviewEngine>,
 }
@@ -250,6 +252,9 @@ impl AudioEngine {
                     interpolation: Interpolation::Linear,
                     ignore_velocity: 1,
                     max_voices: crate::DEFAULT_MAX_VOICES,
+                    voice_budget: crate::voice_budget::AdaptiveVoiceBudget::new(
+                        crate::DEFAULT_MAX_VOICES,
+                    ),
                     preview: None,
                 },
                 export: ExportState {
@@ -451,6 +456,33 @@ impl AudioEngine {
 
     pub(crate) fn set_max_voices(&mut self, max: Option<usize>) {
         self.synth.max_voices = max.unwrap_or(crate::DEFAULT_MAX_VOICES);
+        self.synth.cpu_synth.set_max_voices(self.synth.max_voices);
+        // 用户显式改上限：清掉自适应状态，预算回到新上限。
+        self.synth.voice_budget.reset(self.synth.max_voices);
+    }
+
+    /// 实时负载反馈：按上一块的耗时/缓冲余量调整复音预算。
+    ///
+    /// 只在实时播放路径调用；导出/冻结/预览不经过这里。
+    pub(crate) fn adapt_voice_budget(
+        &mut self,
+        block_elapsed: std::time::Duration,
+        block_duration: std::time::Duration,
+        buffer_headroom: f32,
+        active_voices: usize,
+    ) {
+        let budget = self.synth.voice_budget.update(
+            block_elapsed,
+            block_duration,
+            buffer_headroom,
+            active_voices,
+        );
+        self.synth.cpu_synth.set_max_voices(budget);
+    }
+
+    /// 退出实时自适应（导出/冻结开始）：预算恢复为用户上限。
+    pub(crate) fn reset_voice_budget(&mut self) {
+        self.synth.voice_budget.reset(self.synth.max_voices);
         self.synth.cpu_synth.set_max_voices(self.synth.max_voices);
     }
 

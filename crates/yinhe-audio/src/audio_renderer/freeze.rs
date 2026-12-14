@@ -47,6 +47,8 @@ impl AudioRenderer {
         self.clear_buffered_audio(0);
         self.request_chase(0);
         self.engine.begin_freeze_capture(dense as usize);
+        // 冻结是离线渲染，不受实时复音预算收缩影响。
+        self.engine.reset_voice_budget();
         self.engine
             .handle_command(AudioCommand::Play { from_sample: 0 });
         self.engine.export.export_mode = true;
