@@ -97,3 +97,52 @@ YINHE_BENCH_FIXTURES="/Users/jieneng/Music/MIDIs/ReptilianDarkRitual.mid" \
   YINHE_BENCH_ROUNDS=1 \
   cargo test --release -p yinhe-audio bench_export_matrix -- --ignored --nocapture
 ```
+
+## 2026-12-14 实时设备与钢琴卷帘复测
+
+基线为 `92f304ba`，复测使用 `f0425f05` 的音频代码。macOS release，CPAL 48 kHz 双声道，Studio Grand - Standard (No Hammer)，沿用默认力度过滤和复音设置。离线导出的倍率无法直接代表设备欠载。下表为回调缺失的双声道样本数除以 96，单位毫秒。基线各一次，Reptilian 改后各两次，结果不同时列范围。
+
+| 文件与起点 | 起播约 2 秒 | 四次跳转合计 | 设循环后 4 秒（含首次跳转） |
+| --- | ---: | ---: | ---: |
+| Reptilian 209 秒 | 853 → 0 | 715 → 43 | 1493 → 0–11 |
+| Reptilian 220 秒 | 1387 → 0 | 672 → 43 | 2752 → 21 |
+| tau2.5.9 321.782 秒 | 0 → 0 | 64 → 32 | 0 → 11 |
+
+Reptilian 的两处回绕偏移均达 192000 帧，主输出非零。tau 的循环窗口多缺一块，不能把这轮结果推广到所有工程。单独启动音频示例，没有并行运行桌面界面。中间版本在并发编译时曾显著变慢，仍要测长时间播放与整机竞争。主电平并不能证明旋律完整。
+
+### 实时取舍
+
+- 设备播放按耗时与剩余缓冲反馈复音预算，跳转保留已学到的预算。满缓冲时目标占用 80%，空缓冲时 40%。预算最低为 64 或用户更低的上限。
+- 预算收缩时，在音色查找之前限制同批 CPU 起音。优先保留力度高的音符，再比较结束时间，平局按原顺序。选完按输入序派发。没有提高固定忽略力度。极限时弱音、同音重复叠加、轮替采样和短音细节仍会变化。这个规则不能识别旋律声部。
+- 插件乐器、存在 SFZ 演奏法切换键的音源配置绕过同批筛选。离线导出和冻结使用用户复音上限。跨点重启仍单独处理。重点听测高音区弱旋律、同音连续触键、踏板释放及多个轨道同拍进入。
+- 跨界查询按每块的最大结束时间跳过无关块，块内排除过期音符。209 秒和 220 秒首次定位耗时分别为 2.50 和 4.78 毫秒，跨点数为 34 和 171。
+
+### 屏外负载
+
+默认关闭 GPU 裁剪时，CPU 按键构建窗口。旧预取按时间跨度对齐，在屏外密集处准备远超可见数量的实例。现在用每键游标估算起音量，分别收缩左右预取。窗口仍覆盖可见区，跨界长音保留。已切换为同起点分组排序，在同一构建里仅对比预取规划，时间包含规划和实例构建，不含 UI 合成、上传或屏幕呈现。测试视口跨度 2304 tick，全部键可见。
+
+| 左沿秒数 | 可见数 | 准备实例数 | 单次耗时 ms |
+| --- | ---: | ---: | ---: |
+| 209 | 1049780 | 5034029 → 2165852 | 77.86 → 30.36 |
+| 217.6 | 75 | 681148 → 95 | 8.81 → 1.73 |
+| 219 | 655628 | 3725060 → 1031100 | 56.46 → 13.83 |
+| 220 | 3045788 | 3698393 → 3698393 | 56.39 → 56.60 |
+
+独立 Metal 离屏测试在 220 秒仍约 44–49 ms，不能承诺密集段 60 FPS。下一步应分开测 UI 构建、实例复制、上传和片元重叠。渲染线程合并待处理帧时需继承同键未上传的实例，防止滚动帧覆盖唯一一份数据。
+
+### 复测命令
+
+```sh
+export YINHE_TEST_MIDI="$HOME/Music/MIDIs/ReptilianDarkRitual.mid"
+export YINHE_TEST_SFZ="$HOME/Music/Soundfonts/Starry Studio Grand v2.7~/Presets/A_Standard/Studio Grand - Standard (No Hammer).sfz"
+cargo build --release -p yinhe-audio --example play_smoke
+for start in 209 220; do
+    YINHE_TEST_START_SECS="$start" timeout 65 target/release/examples/play_smoke
+done
+export YIN_BENCH_MIDI="$YINHE_TEST_MIDI"
+export YIN_BENCH_STARTS=10,209,210,211.8,212,215,216.9,217,217.6,218,219,220
+export YIN_BENCH_TICKS=2304 YIN_BENCH_FRAMES=12
+cargo test --release -p yinhe-wgpu --lib --no-run
+timeout 115 cargo test --release -p yinhe-wgpu --lib bench_real_prefetch -- --ignored --nocapture
+timeout 115 cargo test --release -p yinhe-wgpu --lib bench_real_midi -- --ignored --nocapture
+```
