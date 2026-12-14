@@ -153,9 +153,9 @@ pub(crate) struct CullState {
     /// 桌面走 GPU 间接绘制（零回读），Android Adreno 驱动间接失效走回读
     use_indirect: bool,
 
-    /// 上次写入 selected mask 的集合 hash：集合未变则跳过 8KB 写入，
+    /// 上次写入 selected mask 的集合：集合未变则跳过 8KB 写入，
     /// 避免每帧把 `notes_dirty` 置真而让 cull skip 优化失效。
-    last_track_selected_hash: u64,
+    selected_tracks: std::collections::HashSet<u16>,
 }
 
 impl CullState {
@@ -362,7 +362,7 @@ impl CullState {
             summary_levels,
             notes_dirty: false,
             use_indirect,
-            last_track_selected_hash: 0,
+            selected_tracks: Default::default(),
         }
     }
 
@@ -391,7 +391,7 @@ impl CullState {
     }
 
     /// Update the per-track selection bitmask (selected tracks drawn on top).
-    /// Cheap no-op when the selection set is unchanged (dedup by set hash),
+    /// Cheap no-op when the selection set is unchanged,
     /// so callers may invoke it every frame without defeating the cull skip
     /// optimization. Marks `notes_dirty` on change so the next `dispatch_cull`
     /// re-partitions the visible output.
@@ -400,14 +400,11 @@ impl CullState {
         queue: &Queue,
         track_selected: &std::collections::HashSet<u16>,
     ) {
-        // 序无关 hash（HashSet 迭代顺序不定）：sum of mixed track ids。
-        let hash = track_selected.iter().fold(0u64, |acc, &t| {
-            acc.wrapping_add((t as u64).wrapping_mul(0x9e3779b97f4a7c15))
-        });
-        if hash == self.last_track_selected_hash {
+        // 轨道编号求和无法区分空集与 {0}，也不能区分 {1,2} 与 {3}。
+        if &self.selected_tracks == track_selected {
             return;
         }
-        self.last_track_selected_hash = hash;
+        self.selected_tracks.clone_from(track_selected);
         let mut words = vec![0u32; crate::vertex::MAX_TRACKS / 32];
         for &t in track_selected {
             let t = t as usize;
@@ -1041,7 +1038,10 @@ impl CullState {
             // [chunk_total, chunk_total + chunk_count) = 选中（后画，置顶）。
             let chunk_total = self.per_key_chunk_total(key) as u64;
             pass.multi_draw_indexed_indirect(args_buf, 0, chunk_count);
-            pass.multi_draw_indexed_indirect(args_buf, chunk_total * 20, chunk_count);
+            // Metal 会逐条处理间接命令，即使 instance_count 为零。
+            if !self.selected_tracks.is_empty() {
+                pass.multi_draw_indexed_indirect(args_buf, chunk_total * 20, chunk_count);
+            }
         }
     }
 
@@ -1243,7 +1243,10 @@ impl CullState {
             // chunk_total * 20（与 cull.wgsl 的 wg + chunk_total 一致）。
             let chunk_total = summary.per_key_chunks[key as usize] as u64;
             pass.multi_draw_indexed_indirect(args_buf, 0, chunk_count);
-            pass.multi_draw_indexed_indirect(args_buf, chunk_total * 20, chunk_count);
+            // Metal 会逐条处理间接命令，即使 instance_count 为零。
+            if !self.selected_tracks.is_empty() {
+                pass.multi_draw_indexed_indirect(args_buf, chunk_total * 20, chunk_count);
+            }
         }
     }
 }

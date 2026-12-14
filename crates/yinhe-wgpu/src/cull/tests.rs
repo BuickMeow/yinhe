@@ -296,6 +296,15 @@ fn cull_output_order_is_deterministic() {
 /// （args B，first_instance = chunk*256 + n0）。宿主先画 A 再画 B → 全局置顶。
 #[test]
 fn cull_selected_tracks_partition_and_draw_order() {
+    check_track_partition(1);
+}
+
+#[test]
+fn cull_track_zero_is_distinct_from_empty_selection() {
+    check_track_partition(0);
+}
+
+fn check_track_partition(selected: u16) {
     let Some((device, queue)) = headless_device() else {
         return;
     };
@@ -316,7 +325,7 @@ fn cull_selected_tracks_partition_and_draw_order() {
         .collect();
     cull.upload_one_key(&device, &queue, &uniform_buffer, 0, &notes)
         .unwrap();
-    let sel: std::collections::HashSet<u16> = [1u16].into_iter().collect();
+    let sel: std::collections::HashSet<u16> = [selected].into_iter().collect();
     cull.upload_track_selected(&queue, &sel);
 
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -357,16 +366,12 @@ fn cull_selected_tracks_partition_and_draw_order() {
     let vis: Vec<u32> = bytemuck::cast_slice(&read(vis_buf, 20 * 4)).to_vec();
     let args: Vec<u32> = bytemuck::cast_slice(&read(args_buf, 40)).to_vec();
 
-    assert_eq!(
-        &vis[..10],
-        &(0..10).collect::<Vec<u32>>()[..],
-        "未选中(track 0)在前段，保持输入序"
-    );
-    assert_eq!(
-        &vis[10..20],
-        &(10..20).collect::<Vec<u32>>()[..],
-        "选中(track 1)在后段"
-    );
+    let split = u32::from(selected) * 10;
+    let expected: Vec<_> = (0..20)
+        .filter(|i| i / 10 != u32::from(selected))
+        .chain(split..split + 10)
+        .collect();
+    assert_eq!(vis, expected, "未选中在前，选中在后，组内保持输入序");
     // args A（未选中）：instance_count=10, first_instance=0。
     assert_eq!((args[1], args[4]), (10, 0), "未选中组 args");
     // args B（选中）：instance_count=10, first_instance=n0=10。
