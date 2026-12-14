@@ -9,6 +9,8 @@
 //! - `YINHE_BENCH_FIXTURES`：逗号分隔，默认 `synth,tau,cyber`；可选 `bw`
 //! - `YINHE_BENCH_SECS`：每个变体渲染秒数（默认 1）
 //! - `YINHE_BENCH_ROUNDS`：重复轮数（默认 3，取最快一轮）
+//! - `YINHE_BENCH_DEADLINES=1`：只跑 render，逐轮报告块时限，关闭详细诊断计时
+//! - `YINHE_BENCH_DEADLINES=adaptive`：同上，模拟满缓冲开始的实时预算反馈
 //! - `YINHE_BENCH_SFZ`：音色库路径
 //! - `YINHE_BENCH_START_SECS`：强制所有素材从同一秒开始
 //! - `YINHE_BENCH_IGNORE_VEL`：忽略力度 ≤N 的音符
@@ -78,7 +80,7 @@ fn note_count(model: &YinModel) -> usize {
     (0..KEY_COUNT).map(|k| model.notes[k].len()).sum()
 }
 
-/// 峰值拍前一拍作为固定起点（与 `prof_blackmidi_cost_breakdown` 同口径）。
+/// 峰值拍前两拍作为固定起点（与 `prof_blackmidi_cost_breakdown` 同口径）。
 pub(super) fn peak_start_sample(model: &Arc<YinModel>, sr: u32) -> u64 {
     let ppq = model.meta.ppq.max(1);
     let mut per_beat: HashMap<u32, usize> = HashMap::new();
@@ -230,6 +232,9 @@ struct Stats {
     blocks: usize,
     p50_ms: f64,
     p95_ms: f64,
+    p99_ms: f64,
+    misses: usize,
+    streak: usize,
     max_ms: f64,
     x_realtime: f64,
     ns_per_voice_sample: f64,
@@ -333,6 +338,7 @@ fn run_round(
     variant: Variant,
     blocks: usize,
     wav_path: &Path,
+    adaptive: bool,
 ) -> Result<Stats, ExportError> {
     let layout = crate::spawn::channels_for_model(&fixture.model);
     let mut engine = build_engine(fixture, &layout);
@@ -343,6 +349,8 @@ fn run_round(
         }
     };
     let mut buf = vec![0.0f32; FRAMES * 2];
+    let capacity = crate::audio_renderer::TARGET_BUFFER_FRAMES as f64;
+    let mut buffered = capacity;
     let mut durs = Vec::with_capacity(blocks);
     let mut peak_voices = 0u64;
     let mut voice_samples = 0u64;
@@ -362,8 +370,6 @@ fn run_round(
         match variant {
             Variant::Render => {
                 engine.render(&mut buf);
-                peak = buf.iter().fold(peak, |m, s| m.max(s.abs()));
-                checksum = hash_f32(checksum, &buf);
             }
             Variant::Export => {
                 if let Some(job) = job.as_mut() {
@@ -377,7 +383,23 @@ fn run_round(
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        durs.push(t.elapsed().as_secs_f64() * 1000.0);
+        let elapsed = t.elapsed();
+        durs.push(elapsed.as_secs_f64() * 1000.);
+        if adaptive {
+            // 仅模拟引擎耗时与连续消费，不模拟回调抖动、限幅器或系统调度。
+            engine.adapt_voice_budget(
+                elapsed,
+                Duration::from_secs_f64(FRAMES as f64 / SR as f64),
+                (buffered / capacity) as f32,
+                engine.voice_count() as usize,
+            );
+            buffered = ((buffered - elapsed.as_secs_f64() * SR as f64).max(0.) + FRAMES as f64)
+                .min(capacity);
+        }
+        if variant == Variant::Render {
+            peak = buf.iter().fold(peak, |m, s| m.max(s.abs()));
+            checksum = hash_f32(checksum, &buf);
+        }
     }
     let elapsed = start.elapsed().as_secs_f64();
     let total_ns = elapsed * 1e9;
@@ -396,6 +418,7 @@ fn run_round(
         checksum = ck;
         peak = pk;
     }
+    let (misses, streak) = deadline_counts(&durs, 1000.0 * FRAMES as f64 / SR as f64);
     durs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p50 = durs[durs.len() / 2];
     let p95 = durs[(durs.len() as f64 * 0.95) as usize % durs.len()];
@@ -405,6 +428,9 @@ fn run_round(
         blocks,
         p50_ms: p50,
         p95_ms: p95,
+        p99_ms: durs[(99 * durs.len()).div_ceil(100) - 1],
+        misses,
+        streak,
         max_ms: max,
         x_realtime: (blocks * FRAMES) as f64 / SR as f64 / elapsed.max(1e-9),
         ns_per_voice_sample: elapsed * 1e9 / voice_samples.max(1) as f64,
@@ -417,6 +443,26 @@ fn run_round(
     })
 }
 
+fn deadline_counts(durs: &[f64], budget: f64) -> (usize, usize) {
+    let (mut total, mut streak, mut longest) = (0, 0, 0);
+    for &d in durs {
+        if d > budget {
+            total += 1;
+            streak += 1;
+            longest = longest.max(streak);
+        } else {
+            streak = 0;
+        }
+    }
+    (total, longest)
+}
+
+#[test]
+fn deadline_streak_uses_playback_order() {
+    assert_eq!(deadline_counts(&[11., 12., 10., 13., 9., 14.], 10.), (4, 2));
+    assert_eq!(deadline_counts(&[], 10.), (0, 0));
+}
+
 fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
     let blocks = (secs * SR as f64 / FRAMES as f64).ceil() as usize;
     let dump = std::env::var_os("YINHE_BENCH_DUMP").map(PathBuf::from);
@@ -424,7 +470,7 @@ fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
     let wav_path = dir.path().join("round.wav");
     let mut best: Option<Stats> = None;
     for _ in 0..rounds.max(1) {
-        match run_round(fixture, variant, blocks, &wav_path) {
+        match run_round(fixture, variant, blocks, &wav_path, false) {
             Ok(stats) => {
                 if best
                     .as_ref()
@@ -513,10 +559,19 @@ fn bench_export_matrix() {
     let secs = env_f64("YINHE_BENCH_SECS", 1.0);
     let rounds = env_f64("YINHE_BENCH_ROUNDS", 3.0) as usize;
     // 基准读取 PROF_* 诊断计数，需显式开启详细计时（生产默认关闭）。
-    set_prof_timing(true);
-    println!(
-        "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum,note_on_pct,par_of_render_pct,block_end_pct"
-    );
+    let mode = std::env::var("YINHE_BENCH_DEADLINES");
+    let adaptive = mode.as_deref() == Ok("adaptive");
+    let deadlines = adaptive || mode.as_deref() == Ok("1");
+    set_prof_timing(!deadlines);
+    if deadlines {
+        println!(
+            "fixture,round,blocks,p50_ms,p95_ms,p99_ms,max_ms,misses,longest_streak,peak,checksum"
+        );
+    } else {
+        println!(
+            "fixture,variant,notes,start_s,peak_voices,blocks,p50_ms,p95_ms,max_ms,x_realtime,ns_per_voice_sample,peak,checksum,note_on_pct,par_of_render_pct,block_end_pct"
+        );
+    }
     for name in fixtures.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let Some(fixture) = load_fixture(name, SR) else {
             continue;
@@ -529,6 +584,27 @@ fn bench_export_matrix() {
             fixture.start_sample as f64 / SR as f64,
             fixture.parse_ms,
         );
+        if deadlines {
+            let blocks = (secs * SR as f64 / FRAMES as f64).ceil() as usize;
+            assert!(blocks > 0);
+            for round in 1..=rounds.max(1) {
+                let s = run_round(&fixture, Variant::Render, blocks, Path::new(""), adaptive)
+                    .expect("渲染失败");
+                println!(
+                    "{},{round},{blocks},{:.3},{:.3},{:.3},{:.3},{},{},{:.4},{:016x}",
+                    fixture.name,
+                    s.p50_ms,
+                    s.p95_ms,
+                    s.p99_ms,
+                    s.max_ms,
+                    s.misses,
+                    s.streak,
+                    s.peak,
+                    s.checksum
+                );
+            }
+            continue;
+        }
         for variant in [Variant::Render, Variant::Export, Variant::ExportSleep] {
             run_variant(&fixture, variant, secs, rounds);
         }

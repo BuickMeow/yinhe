@@ -30,7 +30,7 @@ const RENDER_CHUNK_FRAMES: usize = 512;
 
 // 引擎任何路径的块长都不得超过 MAX_ENGINE_BLOCK_FRAMES（插件激活值依据）。
 const _: () = assert!(RENDER_CHUNK_FRAMES <= crate::engine::MAX_ENGINE_BLOCK_FRAMES);
-const TARGET_BUFFER_FRAMES: usize = 4096;
+pub(crate) const TARGET_BUFFER_FRAMES: usize = 4096;
 /// 预览激活时的 ring 目标（帧数）：降低输出延迟（≈10ms @48k）。
 /// 安卓：MIUI 等 ROM 对后台线程调度抖动大（线程 sleep 实际延迟可达 10ms+），
 /// 10ms 缓冲极易欠载 → 声音卡顿。放大到 4096 帧（≈85ms）换取稳定性，
