@@ -352,6 +352,13 @@ impl InstanceRenderer {
         }
     }
 
+    pub(crate) fn upload_owned_notes(&mut self, index: usize, key: u64, notes: Vec<NoteInstance>) {
+        self.ensure_layer(index, LayerKind::Note);
+        if let AnyLayer::Note(slot) = &mut self.layers[index] {
+            slot.upload_owned(&self.device, &self.queue, key, notes);
+        }
+    }
+
     impl_upload_layer!(upload_note_layer, Note, Note, NoteInstance);
     impl_upload_layer!(upload_decor_layer, Decor, Decor, DrawInstance);
     impl_upload_layer!(upload_curve_layer, Curve, Curve, CurveInstance);

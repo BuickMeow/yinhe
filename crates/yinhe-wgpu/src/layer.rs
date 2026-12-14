@@ -83,7 +83,7 @@ impl<T: Pod> LayerSlot<T> {
         build(&mut self.scratch);
         self.cache_key = cache_key;
         self.count = self.scratch.len();
-        self.flush(device, queue);
+        self.flush(device, queue, &[]);
         true
     }
 
@@ -97,7 +97,7 @@ impl<T: Pod> LayerSlot<T> {
         self.scratch.clear();
         build(&mut self.scratch);
         self.count = self.scratch.len();
-        self.flush(device, queue);
+        self.flush(device, queue, &[]);
         // 强制上传后把 cache_key 归零（0 = 强制语义的值）。否则先前缓存的
         // 键会被保留，后续一次「正常键」上传若与该旧键相同会被误判为命中而
         // 跳过，导致该层停留在 force 时的内容（如拖拽 ghost 结束后不清空）。
@@ -121,7 +121,18 @@ impl<T: Pod> LayerSlot<T> {
         }
     }
 
-    fn flush(&mut self, device: &Device, queue: &Queue) {
+    // 桌面线程移交完整数组，旧 scratch 正好对应上一次提交的 GPU 内容。
+    pub(crate) fn upload_owned(&mut self, device: &Device, queue: &Queue, key: u64, data: Vec<T>) {
+        if key != 0 && key == self.cache_key {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.scratch, data);
+        self.cache_key = key;
+        self.count = self.scratch.len();
+        self.flush(device, queue, if key == 0 { &[] } else { &previous });
+    }
+
+    fn flush(&mut self, device: &Device, queue: &Queue, previous: &[T]) {
         if self.count == 0 {
             return;
         }
@@ -130,7 +141,20 @@ impl<T: Pod> LayerSlot<T> {
         for (i, chunk_instances) in self.scratch[..self.count].chunks(MAX_PER_CHUNK).enumerate() {
             let chunk = &mut self.chunks[i];
             chunk.ensure_capacity(device, chunk_instances.len(), instance_size);
-            queue.write_buffer(&chunk.buffer, 0, bytemuck::cast_slice(chunk_instances));
+            // 只在布局未变时比较，此时每块容量必然足够，未替换 GPU buffer。
+            let bytes = bytemuck::cast_slice(chunk_instances);
+            let range = if previous.len() == self.count {
+                let base = i * MAX_PER_CHUNK;
+                dirty_bytes(
+                    bytemuck::cast_slice(&previous[base..base + chunk_instances.len()]),
+                    bytes,
+                )
+            } else {
+                0..bytes.len()
+            };
+            if !range.is_empty() {
+                queue.write_buffer(&chunk.buffer, range.start as u64, &bytes[range]);
+            }
         }
     }
 
@@ -247,4 +271,26 @@ impl AnyLayer {
             AnyLayer::CurveOverlay(l) => l.draw(pass, vertex_slot, None),
         }
     }
+}
+
+#[cfg(test)]
+#[path = "layer_probe.rs"]
+mod probe;
+
+// 比较整块，保留单次写入。块长同时对齐 12 字节音符和 wgpu 的 4 字节写入。
+fn dirty_bytes(old: &[u8], new: &[u8]) -> std::ops::Range<usize> {
+    const BLOCK: usize = 3072;
+    debug_assert_eq!(old.len(), new.len());
+    let mut start = 0;
+    while start + BLOCK <= new.len() && old[start..start + BLOCK] == new[start..start + BLOCK] {
+        start += BLOCK;
+    }
+    let mut end = new.len();
+    while end - start >= BLOCK && old[end - BLOCK..end] == new[end - BLOCK..end] {
+        end -= BLOCK;
+    }
+    if end - start < BLOCK && old[start..end] == new[start..end] {
+        return 0..0;
+    }
+    start..end
 }
