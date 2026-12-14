@@ -6,6 +6,16 @@ fn config_path() -> PathBuf {
     crate::paths::app_config_file()
 }
 
+/// 布局迁移：旧配置没有 `show_arrange`（视图改成独立开关之前保存的）时，
+/// `show_mixer_panel = true` 只是旧 MIX 模式的默认值（ARRANGE 下不生效），
+/// 不是用户显式打开的混音台；升级后两者都会生效，这里按「未打开」处理，
+/// 保持升级前后的默认布局一致。
+fn migrate_legacy_view_switches(json: &str, s: &mut AudioSettings) {
+    if !json.contains("\"show_arrange\"") {
+        s.layout.show_mixer_panel = false;
+    }
+}
+
 /// 当前 Unix 时间（秒）；时钟异常时返回 0。
 fn now_unix_secs() -> i64 {
     std::time::SystemTime::now()
@@ -54,6 +64,7 @@ impl AudioSettings {
                         }
                         s.theme_base.danger = yinhe_theme::base::FIXED_DANGER;
                         s.theme_base.warning = yinhe_theme::base::FIXED_WARNING;
+                        migrate_legacy_view_switches(&json, &mut s);
                         return s;
                     }
                     Err(e) => {
@@ -121,6 +132,7 @@ impl AudioSettings {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::migrate_legacy_view_switches;
 
     #[test]
     fn recent_files_dedup_cap_and_remove() {
@@ -139,6 +151,28 @@ mod tests {
         assert!(!s.push_recent_file("/tmp/5.yin"));
         s.remove_recent_file("/tmp/5.yin");
         assert!(!s.recent_files.iter().any(|p| p == "/tmp/5.yin"));
+    }
+
+    /// 旧配置（没有 show_arrange 字段）的 show_mixer_panel 不算显式打开；
+    /// 新配置（有该字段）原样保留。
+    #[test]
+    fn legacy_view_switch_migration() {
+        let mut legacy = AudioSettings::default();
+        legacy.layout.show_mixer_panel = true;
+        let legacy_json = serde_json::to_string(&legacy)
+            .unwrap()
+            .replace("\"show_arrange\"", "\"show_arrange_removed\"");
+        migrate_legacy_view_switches(&legacy_json, &mut legacy);
+        assert!(
+            !legacy.layout.show_mixer_panel,
+            "旧配置的混音台不算显式打开"
+        );
+
+        let mut current = AudioSettings::default();
+        current.layout.show_mixer_panel = true;
+        let current_json = serde_json::to_string(&current).unwrap();
+        migrate_legacy_view_switches(&current_json, &mut current);
+        assert!(current.layout.show_mixer_panel, "新配置应原样保留");
     }
 
     #[test]
