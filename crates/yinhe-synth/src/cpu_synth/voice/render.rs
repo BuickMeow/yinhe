@@ -197,6 +197,10 @@ impl CpuVoice {
     ) {
         let gain = self.base_gain * self.dup as f32 * self.lfo_gain;
         let (chorus_send, reverb_send) = self.sf2_send_levels();
+        // 发送量为 0 时（SFZ 恒 0、多数 SF2 region 也是 0）不写合唱/混响 4 路：
+        // 目标 scratch 每段开头已清零，累加 0 是空操作。省掉每帧 4 次读改写
+        // 与 4 次乘法，scratch 写带宽降到 1/3。
+        let sends_on = chorus_send != 0.0 || reverb_send != 0.0;
         // 循环不变量提出：self 是 &mut 且循环内有 advance_env 调用，
         // LLVM 无法证明这些字段不被改，逐帧字段 load 全部省掉。
         let max_idx = self.sample_length.saturating_sub(1);
@@ -334,10 +338,12 @@ impl CpuVoice {
                     let or = s_r * pan_r;
                     out[oi] += ol;
                     out[oi + 1] += or;
-                    out[oi + 2] += ol * chorus_send;
-                    out[oi + 3] += or * chorus_send;
-                    out[oi + 4] += ol * reverb_send;
-                    out[oi + 5] += or * reverb_send;
+                    if sends_on {
+                        out[oi + 2] += ol * chorus_send;
+                        out[oi + 3] += or * chorus_send;
+                        out[oi + 4] += ol * reverb_send;
+                        out[oi + 5] += or * reverb_send;
+                    }
                 } else if end_when_over {
                     finished = true;
                     break;
@@ -469,10 +475,12 @@ impl CpuVoice {
                 let or = s_r * pan_r;
                 out[oi] += ol;
                 out[oi + 1] += or;
-                out[oi + 2] += ol * chorus_send;
-                out[oi + 3] += or * chorus_send;
-                out[oi + 4] += ol * reverb_send;
-                out[oi + 5] += or * reverb_send;
+                if sends_on {
+                    out[oi + 2] += ol * chorus_send;
+                    out[oi + 3] += or * chorus_send;
+                    out[oi + 4] += ol * reverb_send;
+                    out[oi + 5] += or * reverb_send;
+                }
             } else if !loop_cont {
                 // 采样播完（NoLoop/OneShot/LoopSustain release 后）：结束 voice
                 self.env_stage = ENV_FINISHED;

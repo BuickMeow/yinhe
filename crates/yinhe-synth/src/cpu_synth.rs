@@ -582,6 +582,10 @@ impl CpuSynth {
         let sample_rate = self.sample_rate;
         let lifetime = &mut self.voice_lifetime;
         let mut active = 0usize;
+        // 存活数（含淡出中的 killed）在同一遍扫里统计，替代块末再一次
+        // O(V) 的 `voice_count()`（voice 结构体约 400B，14336 声部时每块
+        // 多扫 5.7MB 冷数据）。
+        let mut alive = 0usize;
         self.voices.retain(|v| {
             if v.finished() {
                 // 最后一个声部也可能在这里消失，重建时已找不到这个键。
@@ -595,6 +599,7 @@ impl CpuSynth {
             } else {
                 // 已进入淡出的声部仍要渲染，但不能在下一段重复扣减预算。
                 active += usize::from(!v.is_killed());
+                alive += 1;
                 true
             }
         });
@@ -629,7 +634,7 @@ impl CpuSynth {
             t_reb.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        self.peak_voices = self.peak_voices.max(self.voice_count());
+        self.peak_voices = self.peak_voices.max(alive);
         self.sample_position = sample_start + frames as u64;
         PROF_BLOCK_END_NS.fetch_add(
             t_end.elapsed().as_nanos() as u64,
