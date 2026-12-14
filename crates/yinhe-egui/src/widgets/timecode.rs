@@ -1,4 +1,5 @@
-//! 时间码（单行）：BPM | 拍号 | PPQ | 位置 | 秒数 | 总输出电平表（横向）。
+//! 时间码（两行）：上排读数 BPM | 拍号 | PPQ | 位置 | 秒数 + 行末总输出电平表（横向），
+//! 下排是各字段的小字标签（BPM / TIME SIG / PPQ / BAR.BEAT.TICK / MM:SS.mmm）。
 //!
 //! 无背景、无分隔线。每个字段占固定槽位，槽宽只按工程的静态上限预留（BPM/拍号/PPQ
 //! 取固定上限，位置按 PPQ 与拍号算出拍内 tick 的最大位数，秒数按工程时长），与光标
@@ -30,8 +31,16 @@ const FIELD_GAP: f32 = 6.0;
 const METER_WIDTH: f32 = 72.0;
 /// 横向总输出电平表高度（L/R 两条上下排列）。
 const METER_HEIGHT: f32 = 14.0;
-/// 单行高度。
-const ROW_H: f32 = 26.0;
+/// 上排读数行高度（数值 TextEdit 所在）。
+const VALUE_H: f32 = 20.0;
+/// 下排标签行高度（字段小字标签所在）。
+const LABEL_H: f32 = 12.0;
+/// 时间码行总高度 = 读数行 + 标签行。
+const ROW_H: f32 = VALUE_H + LABEL_H;
+/// 标签小字字号（用按钮灰 `mode_bar_text()`，比读数小）。
+const LABEL_FONT: f32 = 10.0;
+/// 五个字段的小字标签（行业通用记号，不随语言翻译；与读数一一对应）。
+const FIELD_LABELS: [&str; 5] = ["BPM", "TIME SIG", "PPQ", "BAR.BEAT.TICK", "MM:SS.mmm"];
 
 /// 时间码编辑事件（由 main_loop 应用）。
 #[allow(dead_code)]
@@ -283,14 +292,19 @@ pub fn show_timecode_display(
     // 输入框按单行高布局；父级栏的 interact_size.y 不能让 TextEdit 继承，
     // 否则每个输入框会被撑高。
     let prev_interact_y = ui.spacing().interact_size.y;
-    ui.spacing_mut().interact_size.y = ROW_H;
+    // 输入框按读数行高布局；若用整行高（含标签行）会把 TextEdit 撑高。
+    ui.spacing_mut().interact_size.y = VALUE_H;
 
     let (rect, _) = ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::hover());
 
-    // 字段矩形：从左到右依次排开，槽宽固定。
+    // 字段矩形：从左到右依次排开，槽宽固定；读数只占上排（下排留给标签）。
+    let cell_x =
+        |idx: usize| rect.min.x + widths[..idx].iter().sum::<f32>() + FIELD_GAP * idx as f32;
     let cell = |idx: usize| -> egui::Rect {
-        let x0 = rect.min.x + widths[..idx].iter().sum::<f32>() + FIELD_GAP * idx as f32;
-        egui::Rect::from_min_size(egui::pos2(x0, rect.min.y), egui::vec2(widths[idx], ROW_H))
+        egui::Rect::from_min_size(
+            egui::pos2(cell_x(idx), rect.min.y),
+            egui::vec2(widths[idx], VALUE_H),
+        )
     };
 
     let mut events: Vec<TimecodeEvent> = Vec::new();
@@ -300,7 +314,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(0),
-            text_edit(bpm_id, &mut bufs.bpm, widths[0], ROW_H, accent),
+            text_edit(bpm_id, &mut bufs.bpm, widths[0], VALUE_H, accent),
         )
         .accessible_name(t!("hint.timecode.bpm"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.bpm"));
@@ -318,7 +332,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(1),
-            text_edit(sig_id, &mut bufs.time_sig, widths[1], ROW_H, accent),
+            text_edit(sig_id, &mut bufs.time_sig, widths[1], VALUE_H, accent),
         )
         .accessible_name(t!("hint.timecode.timesig"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.timesig"));
@@ -337,7 +351,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(2),
-            text_edit(ppq_id, &mut bufs.ppq, widths[2], ROW_H, accent),
+            text_edit(ppq_id, &mut bufs.ppq, widths[2], VALUE_H, accent),
         )
         .accessible_name(t!("hint.timecode.ppq"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.ppq"));
@@ -357,7 +371,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(3),
-            text_edit(pos_id, &mut bufs.pos, widths[3], ROW_H, accent),
+            text_edit(pos_id, &mut bufs.pos, widths[3], VALUE_H, accent),
         )
         .accessible_name(t!("hint.timecode.position"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.position"));
@@ -387,7 +401,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(4),
-            text_edit(time_id, &mut bufs.time, widths[4], ROW_H, accent),
+            text_edit(time_id, &mut bufs.time, widths[4], VALUE_H, accent),
         )
         .accessible_name(t!("hint.timecode.seconds"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.seconds"));
@@ -402,7 +416,7 @@ pub fn show_timecode_display(
     // ── 总输出电平表（行末横表；无刻度）──
     {
         let meter_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.max.x - METER_WIDTH * 0.5, rect.center().y),
+            egui::pos2(rect.max.x - METER_WIDTH * 0.5, rect.min.y + VALUE_H * 0.5),
             egui::vec2(METER_WIDTH, METER_HEIGHT),
         );
         crate::widgets::meter::compact_meter_horizontal(
@@ -423,6 +437,27 @@ pub fn show_timecode_display(
             info
         });
         crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.master_meter"));
+    }
+
+    // ── 下排小字标签：与读数槽一一对齐、水平居中，用按钮灰 ──
+    let label_color = crate::theme::mode_bar_text();
+    let label_font = egui::FontId::proportional(LABEL_FONT);
+    let label_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.min.x, rect.min.y + VALUE_H),
+        egui::vec2(total, LABEL_H),
+    );
+    for (i, label) in FIELD_LABELS.iter().enumerate() {
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(cell_x(i), label_rect.min.y),
+            egui::vec2(widths[i], LABEL_H),
+        );
+        ui.painter().text(
+            cell.center(),
+            egui::Align2::CENTER_CENTER,
+            *label,
+            label_font.clone(),
+            label_color,
+        );
     }
 
     ui.spacing_mut().interact_size.y = prev_interact_y;
@@ -464,6 +499,34 @@ fn seconds_to_tick(tempo_map: &yinhe_core::TempoMap, seconds: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 下排小字标签必须放得进各自槽位（居中后不压到相邻字段）。
+    /// 标签字号 10 比读数 16 小，但 BAR.BEAT.TICK / MM:SS.mmm 较长，需实测。
+    #[test]
+    fn field_labels_fit_their_slots() {
+        let ctx = egui::Context::default();
+        let doc = yinhe_test_helpers::make_test_document();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let widths = slot_widths(ui, &doc);
+            for (i, label) in FIELD_LABELS.iter().enumerate() {
+                let label_w = ui
+                    .painter()
+                    .layout_no_wrap(
+                        (*label).to_string(),
+                        egui::FontId::proportional(LABEL_FONT),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x;
+                assert!(
+                    label_w <= widths[i],
+                    "标签 {label} 宽 {label_w} 超出槽宽 {}（会压到相邻字段）",
+                    widths[i]
+                );
+            }
+        })
+        .drop_without_applying_deltas();
+    }
 
     /// 回归：空工程（tick_length = 0）时秒数换算不能返回 0——
     /// 旧实现以 tick_length 为二分上限，空工程/光标超出末尾会被截断成 0。

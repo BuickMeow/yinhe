@@ -523,7 +523,8 @@ mod tests {
         }
     }
 
-    /// 回归：时间码必须是单行——五个字段同一行、互不重叠、间距紧凑，且不画灰底块。
+    /// 回归：时间码读数是单行——五个字段的读数同一行、互不重叠、间距紧凑，
+    /// 读数行高度贴合 20（下方另有标签行），且不画灰底块。
     #[test]
     fn timecode_fields_stay_in_single_row_without_background() {
         let doc = yinhe_test_helpers::make_test_document();
@@ -555,8 +556,8 @@ mod tests {
         ];
         for (name, rect) in &fields {
             assert!(
-                rect.height() <= 26.5,
-                "{name} 输入框高度 {}，应贴合单行高 26",
+                rect.height() <= 20.5,
+                "{name} 输入框高度 {}，应贴合读数行高 20（下方另有 12px 标签行）",
                 rect.height()
             );
         }
@@ -592,6 +593,43 @@ mod tests {
             (seconds_gap - 6.0).abs() <= 0.5,
             "电平表与秒数字段间距 {seconds_gap}，应与字段间距一致（6）"
         );
+    }
+
+    /// 时间码下排的字段小字标签：5 个都在、用按钮灰、且位于读数行下方。
+    #[test]
+    fn timecode_field_labels_render_below_values_in_button_gray() {
+        let doc = yinhe_test_helpers::make_test_document();
+        let mut h = make_bar_harness(Some(&doc), false, FollowMode::None);
+        h.step();
+        h.step();
+
+        let labels = ["BPM", "TIME SIG", "PPQ", "BAR.BEAT.TICK", "MM:SS.mmm"];
+        let gray = crate::theme::mode_bar_text();
+        // 读数行底部：用 BPM 输入框下缘作参照，标签应整体在其下方。
+        let value_bottom = h
+            .get_by_label(t!("hint.timecode.bpm").as_ref())
+            .rect()
+            .max
+            .y;
+
+        let mut found = std::collections::HashSet::new();
+        for cs in &h.output().shapes {
+            if let egui::Shape::Text(t) = &cs.shape {
+                let text = t.galley.text().to_string();
+                if labels.contains(&text.as_str()) {
+                    assert_eq!(t.fallback_color, gray, "标签 {text} 应使用按钮灰");
+                    assert!(
+                        t.pos.y >= value_bottom - 1.0,
+                        "标签 {text} 应在读数行下方：label_y={} value_bottom={value_bottom}",
+                        t.pos.y
+                    );
+                    found.insert(text);
+                }
+            }
+        }
+        for label in labels {
+            assert!(found.contains(label), "缺少字段标签 {label}");
+        }
     }
 
     /// 四座岛（走带 / 写入自动化 / 时间码 / 开关）：同色、等高、岛间 4px、整组水平居中。
