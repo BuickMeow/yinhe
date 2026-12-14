@@ -1,11 +1,12 @@
 use crate::app::App;
 use eframe::egui;
+use egui_material_icons::icons::ICON_AUTORENEW;
 use rust_i18n::t;
 use yinhe_editor_core::progress;
 
 use crate::widgets::toast::ENGINE_PROGRESS_ID;
 use crate::widgets::toast::kind::ToastKind;
-use crate::widgets::toast::model::ProgressOutcome;
+use crate::widgets::toast::model::{ProgressOutcome, ToastActionKind};
 
 impl App {
     /// Notify the audio engine that the active document's model has changed (full
@@ -348,15 +349,18 @@ impl App {
                 let doc = &self.docs.workspace().documents[idx];
                 self.send_initial_audio_state(&audio, doc, &port_configs);
 
-                // 设备切换：按新引擎采样率恢复播放位置（秒 → sample），关对话框
+                // 设备切换：按新引擎采样率恢复播放位置（秒 → sample）
                 if let Some(secs) = restore {
                     let sample = (secs * audio.sample_rate as f64).round() as u64;
                     audio
                         .handle
                         .send(yinhe_audio::AudioCommand::Seek { sample });
-                    self.audio.state.device_switch_pending = false;
-                    self.audio.state.device_switch_error = None;
                 }
+                // 音频恢复：设备切换对话框与常驻失败通知都不再有意义。
+                self.audio.state.device_switch_pending = false;
+                self.audio.state.device_switch_required = false;
+                self.audio.state.device_switch_error = None;
+                self.platform.notifications.clear_sticky();
 
                 self.audio.state.handle = Some(audio);
                 self.audio.state.loop_sent = None;
@@ -383,15 +387,25 @@ impl App {
                 self.audio.state.spawn_error_doc = spawn_for;
                 self.audio.state.device_switch_error = Some(e.clone());
                 progress::set_visible(&self.jobs.load_progress, false);
+                // 等待卡被常驻失败通知取代：不走 finish_progress(Failed)
+                // ——那会把错误塞进阻塞式错误窗口，和标题栏提示重复。
                 if self.audio.state.engine_toast.take().is_some() {
-                    self.platform.notifications.finish_progress(
-                        ENGINE_PROGRESS_ID,
-                        ProgressOutcome::Failed,
-                        t!("toast.engine_failed").to_string(),
-                        e,
-                        None,
-                    );
+                    self.platform
+                        .notifications
+                        .discard_progress(ENGINE_PROGRESS_ID);
                 }
+                // 常驻通知 + 重试入口：不阻塞编辑，音频恢复成功后自动消失。
+                let id = self.platform.notifications.push_sticky(
+                    ToastKind::Warning,
+                    t!("toast.audio_switch_failed").to_string(),
+                    e.lines().next().unwrap_or_default().to_string(),
+                );
+                self.platform.notifications.set_action_with_icon(
+                    id,
+                    t!("toast.audio_switch_reset").to_string(),
+                    ToastActionKind::ResetAudio,
+                    Some(ICON_AUTORENEW),
+                );
             }
         }
     }
@@ -703,17 +717,15 @@ impl App {
             return;
         }
         let Some(audio) = &self.audio.state.handle else {
-            // handle 已丢（如 spawn 失败/重建中）：放弃本轮等待
+            // handle 已丢（如 spawn 失败/重建中）：放弃本轮等待，撤掉等待卡。
+            // 不推阻塞错误：真正的失败原因由 `poll_audio_spawn` 发一条常驻
+            // 通知（带重试入口），这里再弹错误框只会重复打扰。
             self.audio.state.sf_pending = false;
             progress::set_visible(&self.jobs.load_progress, false);
             if self.audio.state.engine_toast.take().is_some() {
-                self.platform.notifications.finish_progress(
-                    ENGINE_PROGRESS_ID,
-                    ProgressOutcome::Failed,
-                    t!("toast.engine_failed").to_string(),
-                    String::new(),
-                    None,
-                );
+                self.platform
+                    .notifications
+                    .discard_progress(ENGINE_PROGRESS_ID);
             }
             return;
         };
@@ -772,6 +784,28 @@ impl App {
     pub(crate) fn switch_audio_device(&mut self, device_name: String) {
         self.settings.audio_mut().output_device_name = Some(device_name);
         self.settings.audio_mut().save();
+        self.respawn_audio();
+    }
+
+    /// 重置音频输出并重试：当前设备已消失则回退默认设备，清失败状态后重连。
+    ///
+    /// 由标题栏常驻失败通知上的「重置音频」触发。设备被拔掉后用户点重试，
+    /// 沿用已不存在的设备名只会再失败一次，所以先按设备列表校验并回退
+    /// （与启动时 `fallback_dangling_output_device` 同一条规则）。
+    pub(crate) fn reset_audio_output_and_retry(&mut self) {
+        let devices = yinhe_audio::list_output_devices();
+        if crate::audio_settings::fallback_dangling_output_device(
+            self.settings.audio_mut(),
+            &devices,
+        ) {
+            self.settings.audio_mut().save();
+        }
+        self.audio.state.device_switch_pending = false;
+        self.audio.state.device_switch_required = false;
+        self.audio.state.device_switch_error = None;
+        self.audio.state.spawn_error_doc = None;
+        self.platform.notifications.clear_sticky();
+        // respawn_audio 内部清 spawn_error 并重新 spawn。
         self.respawn_audio();
     }
 

@@ -109,13 +109,15 @@ pub(crate) struct AudioState {
     /// - cpal `stream_error` 置位（设备热拔/驱动崩溃，流已死，必须切换）
     /// - 设备列表变更（插拔耳机，流还活着，可选切换）
     ///
-    /// 用户选了新设备且 spawn 成功后置回 false；
-    /// spawn 失败则保持 true 并把错误信息塞进 `device_switch_error`。
+    /// 用户选了新设备且 spawn 成功后置回 false；spawn 失败则保持 true，
+    /// 对话框继续显示错误让用户重选。**spawn 失败但不来自对话框**（首次
+    /// 重建/跟随默认设备重连）不置这个字段，只发标题栏常驻通知。
     pub device_switch_pending: bool,
     /// true = 流已死（stream_error），必须切换或退出，对话框不显示"保持当前设备"按钮。
     /// false = 设备列表变更（插拔耳机），流还活着，对话框显示"保持当前设备"按钮。
     pub device_switch_required: bool,
-    /// 上一次设备切换 spawn 失败的错误信息（仅当 `device_switch_pending` 为 true 时有意义）。
+    /// 上一次设备切换 spawn 失败的错误信息（设备切换对话框底部红字）。
+    /// spawn 失败的常驻通知另走 `toast.audio_switch_failed`，不复用这条文案。
     pub device_switch_error: Option<String>,
     /// 上一次轮询到的系统输出设备列表，用于检测设备插拔。
     /// 空 Vec 表示还没初始化过（首次轮询只记录、不触发对话框）。

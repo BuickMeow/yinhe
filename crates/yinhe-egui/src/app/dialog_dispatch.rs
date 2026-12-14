@@ -16,16 +16,12 @@ impl App {
         // 不再依赖 OR 多个实例的结果。见 `render_context::device_lost_global`。
         let device_lost = crate::render_context::device_lost_global();
 
-        // ── spawn 失败检测 ──
-        // rebuild_audio_if_needed 里 spawn_cpal_audio 失败时设置 spawn_error。
-        // 这里检测到后弹出设备切换对话框（必须切换，不显示"保持当前"按钮），
-        // 让用户选一个可用设备。spawn_error 会在用户选设备走 switch_audio_device
-        // 时清除，或在切换文档/改设置时清除。
-        if self.audio.state.spawn_error.is_some() && !self.audio.state.device_switch_pending {
-            self.audio.state.device_switch_pending = true;
-            self.audio.state.device_switch_required = true;
-            self.audio.state.device_switch_error = self.audio.state.spawn_error.clone();
-        }
+        // ── spawn 失败 ──
+        // `poll_audio_spawn` 失败时已发一条常驻通知（带「重置音频」按钮），
+        // 这里不再强制弹设备切换对话框：失败可能只是暂时性的（设备占用/
+        // 采样率之争），用户点通知上的重试即可，成功 spawn 后状态自动清掉。
+        // `spawn_error` 仍然保留（`rebuild_audio_if_needed` 据此不自动重试，
+        // 避免每秒刷屏），由重试/切设备/切文档清除。
 
         // ── 音频设备切换检测 ──
         // 两种触发场景，都走同一个"音频设备切换"对话框：

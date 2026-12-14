@@ -249,3 +249,89 @@ fn failed_task_does_not_leave_result_toast() {
     );
     assert!(n.items.is_empty());
 }
+
+#[test]
+fn take_action_returns_once() {
+    let mut n = Notifications::new();
+    assert_eq!(n.take_action(), None, "没有点击时没有意图");
+    n.pending_action = Some(super::super::model::ToastActionKind::ResetAudio);
+    assert_eq!(
+        n.take_action(),
+        Some(super::super::model::ToastActionKind::ResetAudio)
+    );
+    assert_eq!(n.take_action(), None, "意图只能被消费一次");
+}
+
+#[test]
+fn sticky_survives_later_results_and_stays_primary() {
+    let mut n = Notifications::new();
+    let sticky = n.push_sticky(ToastKind::Warning, "音频设备切换失败", "boom");
+    let result = n.push(ToastKind::Success, "保存完成", "a.yin");
+    assert_ne!(result, 0);
+    assert_eq!(n.primary, Some(sticky), "结果通知不能顶掉常驻通知");
+    assert!(n.get(sticky).is_some(), "常驻通知保留");
+    n.tick();
+    assert_eq!(n.primary, Some(sticky), "渲染帧修正后仍是常驻通知");
+
+    // 任务完成卡同样不能顶掉它。
+    n.ensure_progress(SAVE_PROGRESS_ID, ToastKind::Info, src(0.5));
+    let done = n.finish_progress(
+        SAVE_PROGRESS_ID,
+        ProgressOutcome::Completed,
+        "保存完成",
+        "a.yin",
+        None,
+    );
+    assert_ne!(done, 0);
+    n.tick();
+    assert_eq!(n.primary, Some(sticky), "导出/保存完成卡不能顶掉常驻通知");
+}
+
+#[test]
+fn push_sticky_reuses_same_entry() {
+    let mut n = Notifications::new();
+    let a = n.push_sticky(ToastKind::Warning, "音频设备切换失败", "boom 1");
+    let b = n.push_sticky(ToastKind::Warning, "音频设备切换失败", "boom 2");
+    assert_eq!(a, b, "同标题只更新同一条，不堆叠");
+    assert_eq!(n.items.len(), 1);
+    assert_eq!(find(&n, a).message, "boom 2");
+}
+
+#[test]
+fn clear_sticky_falls_back_to_result() {
+    let mut n = Notifications::new();
+    let result = n.success("保存完成", "a.yin");
+    let sticky = n.push_sticky(ToastKind::Warning, "音频设备切换失败", "boom");
+    assert_eq!(n.primary, Some(sticky));
+    n.clear_sticky();
+    assert!(n.get(sticky).is_none(), "常驻通知被清掉");
+    assert_eq!(n.primary, Some(result), "主槽回退到普通结果通知");
+}
+
+#[test]
+fn action_attaches_to_sticky() {
+    let mut n = Notifications::new();
+    let id = n.push_sticky(ToastKind::Warning, "音频设备切换失败", "boom");
+    n.set_action_with_icon(
+        id,
+        "重置音频",
+        super::super::model::ToastActionKind::ResetAudio,
+        Some(egui_material_icons::icons::ICON_AUTORENEW),
+    );
+    let action = find(&n, id).action.as_ref().expect("sticky 上挂上了按钮");
+    assert_eq!(
+        action.kind,
+        super::super::model::ToastActionKind::ResetAudio
+    );
+    assert_eq!(action.label, "重置音频");
+}
+
+#[test]
+fn discard_progress_removes_card_without_error() {
+    let mut n = Notifications::new();
+    n.ensure_progress(ENGINE_PROGRESS_ID, ToastKind::Info, src(0.3));
+    n.discard_progress(ENGINE_PROGRESS_ID);
+    assert!(n.items.is_empty(), "进度卡被移除");
+    assert!(n.front_error().is_none(), "不进阻塞错误队列");
+    assert_eq!(n.primary, None);
+}

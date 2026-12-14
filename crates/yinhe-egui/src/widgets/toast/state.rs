@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::kind::ToastKind;
-use super::model::{ErrorReport, Notification, ProgressOutcome, ProgressSource};
+use super::model::{ErrorReport, Notification, ProgressOutcome, ProgressSource, ToastActionKind};
 
 mod render;
 
@@ -21,18 +21,20 @@ pub const ARCHIVE_PROGRESS_ID: u64 = 0x41524348; // "ARCH"
 /// 错误队列上限：阻塞窗口逐条确认，异常情况下也不能无限堆积。
 const MAX_ERRORS: usize = 32;
 
-/// 标题栏通知：最多 6 个进行中的任务 + 1 条结果通知，不保存历史。
-/// 错误不在这里展示，单独进阻塞队列（`front_error` / `pop_error`）。
+/// 标题栏通知：最多 6 个进行中的任务 + 1 条结果通知 + 若干常驻通知，
+/// 不保存历史。错误不在这里展示，单独进阻塞队列（`front_error` / `pop_error`）。
 pub struct Notifications {
     next_id: u64,
-    /// 进行中的任务 + 至多一条结果通知。
+    /// 进行中的任务 + 至多一条普通结果通知 + 常驻（sticky）通知。
     items: Vec<Notification>,
-    /// 主槽显示的条目；失效时自动回退到最后一个活动任务/结果通知。
+    /// 主槽显示的条目；失效时自动回退到最新的常驻通知，其次最后一个活动任务/结果通知。
     primary: Option<u64>,
     /// 多任务弹窗是否展开（点击 `+N`）。
     tasks_open: bool,
     /// 阻塞式错误队列，一次显示一条。
     errors: VecDeque<ErrorReport>,
+    /// 本帧被点击、待 App 执行的动作。通知层不直接改 App 状态。
+    pending_action: Option<ToastActionKind>,
 }
 
 impl Default for Notifications {
@@ -49,6 +51,7 @@ impl Notifications {
             primary: None,
             tasks_open: false,
             errors: VecDeque::new(),
+            pending_action: None,
         }
     }
 
@@ -84,8 +87,8 @@ impl Notifications {
             self.report_error(title, message);
             return 0;
         }
-        // 结果通知只保留最新一条；进行中的任务不受影响。
-        self.items.retain(|n| n.source.is_some());
+        // 普通结果只保留最新一条；进行中的任务与常驻通知不受影响。
+        self.items.retain(|n| n.source.is_some() || n.sticky);
         let id = self.alloc_id();
         self.items.push(Notification {
             id,
@@ -98,9 +101,81 @@ impl Notifications {
             action: None,
             cancelling: false,
             dismissed: false,
+            sticky: false,
+        });
+        self.set_primary(id);
+        id
+    }
+
+    /// 常驻通知：一直留在标题栏（且不可被普通结果通知顶掉），直到
+    /// `clear_sticky`。用于必须被用户看到的失败提示（如音频设备切换失败）。
+    ///
+    /// 同一标题再次调用时原地更新同一条（重试失败不刷屏），返回同一个 id。
+    pub(crate) fn push_sticky(
+        &mut self,
+        kind: ToastKind,
+        title: impl Into<String>,
+        message: impl Into<String>,
+    ) -> u64 {
+        let title = title.into();
+        let message = message.into();
+        if let Some(n) = self.items.iter_mut().find(|n| n.sticky && n.title == title) {
+            n.kind = kind;
+            n.message = message;
+            n.dismissed = false;
+            let id = n.id;
+            self.primary = Some(id);
+            return id;
+        }
+        let id = self.alloc_id();
+        self.items.push(Notification {
+            id,
+            kind,
+            title,
+            message,
+            progress: None,
+            cancel: None,
+            source: None,
+            action: None,
+            cancelling: false,
+            dismissed: false,
+            sticky: true,
         });
         self.primary = Some(id);
         id
+    }
+
+    /// 清掉所有常驻通知（问题已解决时调用），主槽回退到普通结果/任务。
+    pub(crate) fn clear_sticky(&mut self) {
+        self.items.retain(|n| !n.sticky);
+        if self
+            .primary
+            .is_some_and(|id| !self.items.iter().any(|n| n.id == id))
+        {
+            self.primary = None;
+        }
+        self.tick();
+    }
+
+    /// 取走本帧被点击、待 App 执行的动作（只返回一次）。
+    pub(crate) fn take_action(&mut self) -> Option<ToastActionKind> {
+        self.pending_action.take()
+    }
+
+    /// 最新一条常驻通知；标题栏主槽优先显示它。
+    fn sticky_latest(&self) -> Option<u64> {
+        self.items
+            .iter()
+            .rev()
+            .find(|n| n.sticky && !n.dismissed)
+            .map(|n| n.id)
+    }
+
+    /// 提升主槽：常驻通知存在时主槽始终留给它（结果/任务不得顶掉）。
+    fn set_primary(&mut self, id: u64) {
+        if self.sticky_latest().is_none() {
+            self.primary = Some(id);
+        }
     }
 
     // ── 进度任务 ──
@@ -137,11 +212,12 @@ impl Notifications {
                 action: None,
                 cancelling: false,
                 dismissed: false,
+                sticky: false,
             });
             promote = true;
         }
         if promote {
-            self.primary = Some(id);
+            self.set_primary(id);
         }
     }
 
@@ -198,7 +274,7 @@ impl Notifications {
             n.cancelling = false;
             n.dismissed = false;
         }
-        self.primary = Some(promoted);
+        self.set_primary(promoted);
         promoted
     }
 
@@ -268,10 +344,25 @@ impl Notifications {
         self.errors.pop_front();
     }
 
+    /// 丢弃一条任务通知（任务被更明确的反馈取代，例如 spawn 失败转常驻通知）：
+    /// 不产生结果通知、不进阻塞错误队列，避免出现「僵尸进度卡」。
+    pub(crate) fn discard_progress(&mut self, id: u64) {
+        self.items.retain(|n| n.id != id);
+        if self.primary == Some(id) {
+            self.primary = None;
+        }
+        self.tick();
+    }
+
     // ── 帧内维护 ──
 
     /// 修正主槽指向。每帧由标题栏渲染调用一次。
     pub(super) fn tick(&mut self) {
+        // 常驻通知始终占主槽：普通结果/任务的完成卡都不能把它顶掉。
+        if let Some(id) = self.sticky_latest() {
+            self.primary = Some(id);
+            return;
+        }
         if self
             .primary
             .is_some_and(|id| !self.items.iter().any(|n| n.id == id && !n.dismissed))

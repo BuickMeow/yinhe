@@ -19,6 +19,7 @@ use paint::BarMetrics;
 use yinhe_editor_core::document::Document;
 
 use crate::widgets::toast::Notifications;
+use crate::widgets::toast::model::ToastActionKind;
 
 /// Height of the custom title bar.
 pub(crate) const TITLE_BAR_HEIGHT: f32 = crate::theme::TITLE_BAR_H;
@@ -38,6 +39,8 @@ pub(crate) enum TitleBarAction {
     OpenFile,
     /// 应用名「Yinhe」点击：打开欢迎窗口
     OpenWelcome,
+    /// 通知条上的「重置音频」：重置输出设备并重连引擎
+    ResetAudio,
 }
 
 /// 标签拖拽跨帧状态（标题栏横向，单标签）
@@ -146,6 +149,12 @@ pub(crate) fn show(
                 egui::pos2(notif_right, m.tab_y + m.tab_h),
             );
             let notif_rect = notifications.show_title_bar(ui, notif_area, title_rect.height());
+            // 通知条上的「重置音频」等动作只记意图，由主循环执行（通知层拿不到 App）。
+            if let Some(kind) = notifications.take_action()
+                && let Some(a) = deferred_action(kind)
+            {
+                action = Some(a);
+            }
 
             // ── Handle mouse wheel / trackpad scroll for tab overflow ──
             let pointer_in_bar = ui.input(|i| {
@@ -541,9 +550,19 @@ pub(crate) fn show(
     action
 }
 
+/// 通知条上需要 App 执行的动作 → 标题栏动作。
+/// 文件夹定位在通知层就地执行（`perform_action` 返回 None），不会走到这里。
+fn deferred_action(kind: ToastActionKind) -> Option<TitleBarAction> {
+    match kind {
+        ToastActionKind::RevealInFolder(_) => None,
+        ToastActionKind::ResetAudio => Some(TitleBarAction::ResetAudio),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widgets::toast::ToastKind;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
 
@@ -587,6 +606,7 @@ mod tests {
                             TitleBarAction::OpenRecentInNewWindow(_) => "recent_new_window",
                             TitleBarAction::OpenFile => "open_file",
                             TitleBarAction::OpenWelcome => "open_welcome",
+                            TitleBarAction::ResetAudio => "reset_audio",
                         });
                     }
                 },
@@ -842,5 +862,27 @@ mod tests {
         h.step();
         h.step();
         h.get_by_role(egui::Role::Tab);
+    }
+
+    /// 常驻失败通知上的「重置音频」按钮：点击后标题栏返回 ResetAudio，
+    /// 且意图（`take_action`）只被消费一次。
+    #[test]
+    fn sticky_reset_button_emits_reset_audio() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        let id =
+            h.state_mut()
+                .notifications
+                .push_sticky(ToastKind::Warning, "音频设备切换失败", "boom");
+        h.state_mut().notifications.set_action_with_icon(
+            id,
+            "重置音频",
+            ToastActionKind::ResetAudio,
+            Some(egui_material_icons::icons::ICON_AUTORENEW),
+        );
+        h.run();
+        h.get_by_label_contains("重置音频").click();
+        h.run();
+        assert_eq!(h.state().action, Some("reset_audio"));
     }
 }

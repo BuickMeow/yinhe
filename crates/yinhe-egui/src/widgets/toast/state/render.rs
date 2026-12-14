@@ -26,6 +26,8 @@ struct Row {
     id: u64,
     kind: ToastKind,
     title: String,
+    /// 结果通知的补充文案（如失败原因 / 文件名），悬停时进状态栏讲解行。
+    message: String,
     progress: Option<f32>,
     running: bool,
     cancelling: bool,
@@ -54,6 +56,7 @@ impl Row {
             id: n.id,
             kind: n.kind,
             title,
+            message: n.message.clone(),
             progress: n.snapshot_fraction(),
             running: n.source.is_some(),
             cancelling: n.cancelling,
@@ -64,9 +67,16 @@ impl Row {
     }
 }
 
-fn perform_action(action: &ToastAction) {
+/// 执行通知上的操作按钮。就地能做的（打开文件夹）立刻做并返回 None；
+/// 需要改 App 状态的（重连音频）只返回意图，由调用方存进
+/// `Notifications::pending_action`，App 下一帧消费。
+fn perform_action(action: &ToastAction) -> Option<ToastActionKind> {
     match &action.kind {
-        ToastActionKind::RevealInFolder(path) => crate::platform::open_containing_folder(path),
+        ToastActionKind::RevealInFolder(path) => {
+            crate::platform::open_containing_folder(path);
+            None
+        }
+        ToastActionKind::ResetAudio => Some(ToastActionKind::ResetAudio),
     }
 }
 
@@ -221,7 +231,13 @@ impl Notifications {
         );
 
         if ui.rect_contains_pointer(rect) {
-            crate::widgets::hint::set(ui.ctx(), rust_i18n::t!("hint.title_bar.notification"));
+            // 结果通知的补充文案（失败原因等）在标题条上放不下，悬停时进讲解行。
+            let hint = if row.message.is_empty() {
+                rust_i18n::t!("hint.title_bar.notification").to_string()
+            } else {
+                row.message.clone()
+            };
+            crate::widgets::hint::set(ui.ctx(), hint);
         }
 
         // 左侧全高进度条：淡强调色底 + 实心进度 + 百分比居中。
@@ -422,8 +438,11 @@ impl Notifications {
         if dismiss {
             self.dismiss(row.id);
         }
-        if run_action && let Some(action) = &row.action {
-            perform_action(action);
+        if run_action
+            && let Some(action) = &row.action
+            && let Some(kind) = perform_action(action)
+        {
+            self.pending_action = Some(kind);
         }
 
         if self.tasks_open && task_count > 0 {

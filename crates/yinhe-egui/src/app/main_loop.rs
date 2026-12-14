@@ -637,6 +637,10 @@ impl eframe::App for App {
                 // 应用名「Yinhe」点击：打开欢迎窗口（与菜单「欢迎页面」同一入口）
                 self.handle_file_action(transport_bar::FileAction::Welcome, ui.ctx());
             }
+            Some(title_bar::TitleBarAction::ResetAudio) => {
+                // 音频失败通知上的「重置音频」：设备已消失则回退默认设备并重连
+                self.reset_audio_output_and_retry();
+            }
             None => {}
         }
 

@@ -4,10 +4,14 @@ use std::sync::{Arc, atomic::AtomicBool};
 use super::kind::ToastKind;
 
 /// 通知上的操作按钮（如“打开文件夹”）。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToastActionKind {
     /// 在文件管理器中定位文件（打开所在目录）
     RevealInFolder(PathBuf),
+    /// 重置音频输出并重连（音频设备切换失败后的重试入口）。
+    ///
+    /// 通知层只记录意图，实际动作由 App 执行（`Notifications::take_action`）。
+    ResetAudio,
 }
 
 /// 通知上的操作按钮。
@@ -50,7 +54,7 @@ pub(crate) struct ErrorReport {
 }
 
 /// 通知条目：进行中的任务（`source = Some`）或一条结果通知（`source = None`）。
-/// 结果通知只保留一条，新结果覆盖旧结果；不维护历史。
+/// 结果通知只保留一条，新结果覆盖旧结果；`sticky` 条目例外，常驻到显式清除。
 pub(crate) struct Notification {
     pub(crate) id: u64,
     pub(crate) kind: ToastKind,
@@ -68,6 +72,8 @@ pub(crate) struct Notification {
     pub(crate) cancelling: bool,
     /// 用户已取消/收起：不再渲染，但保留到任务真正结束。
     pub(crate) dismissed: bool,
+    /// 常驻通知：不会被普通结果通知顶掉，直到 `Notifications::clear_sticky`。
+    pub(crate) sticky: bool,
 }
 
 impl Notification {
