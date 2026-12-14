@@ -36,6 +36,21 @@ pub struct NoteLayerData {
     pub force: bool,
 }
 
+impl NoteLayerData {
+    /// UI 只在窗口变化的第一帧发送实例。合帧时保留尚未上传的同键数据，
+    /// 否则最新帧只带 uniform，会把新窗口误上传为空层。
+    fn inherit_pending(&mut self, previous: Self) {
+        if !self.force
+            && !previous.force
+            && self.cache_key != 0
+            && self.cache_key == previous.cache_key
+            && self.instances.is_empty()
+        {
+            self.instances = previous.instances;
+        }
+    }
+}
+
 /// Shared state between the render thread and the UI thread.
 ///
 /// The render thread renders into `target_view`; the UI thread
@@ -67,7 +82,7 @@ impl RenderThreadHandle {
         initial_width: u32,
         initial_height: u32,
     ) -> Self {
-        let (job_tx, job_rx) = std::sync::mpsc::channel();
+        let (job_tx, job_rx) = std::sync::mpsc::channel::<RenderJob>();
 
         let running = Arc::new(AtomicBool::new(true));
 
@@ -92,22 +107,13 @@ impl RenderThreadHandle {
                         break;
                     }
 
-                    // Drain all pending jobs, keep only the latest
-                    let mut latest_job = None;
-                    while let Ok(job) = job_rx.try_recv() {
-                        latest_job = Some(job);
-                    }
-
-                    let job: RenderJob = match latest_job {
-                        Some(j) => j,
-                        None => {
-                            // Block until a new job arrives (avoids busy-waiting)
-                            match job_rx.recv() {
-                                Ok(j) => j,
-                                Err(_) => break, // Channel closed
-                            }
+                    let Ok(mut job) = job_rx.recv() else { break };
+                    while let Ok(mut newer) = job_rx.try_recv() {
+                        for (layer, pending) in newer.note_layers.iter_mut().zip(job.note_layers) {
+                            layer.inherit_pending(pending);
                         }
-                    };
+                        job = newer;
+                    }
 
                     let state = shared_clone.lock().unwrap();
                     let target_view = state.target_view.clone();
@@ -179,5 +185,37 @@ impl RenderThreadHandle {
 impl Drop for RenderThreadHandle {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[test]
+fn coalescing_preserves_pending_upload_only_for_same_cached_layer() {
+    let layer = |key, force| NoteLayerData {
+        cache_key: key,
+        force,
+        instances: vec![],
+    };
+    let full = |key| NoteLayerData {
+        instances: vec![crate::vertex::NoteInstance {
+            start_tick: 1,
+            end_tick: 8,
+            packed: 0,
+        }],
+        ..layer(key, false)
+    };
+    let mut same = layer(2, false);
+    same.inherit_pending(full(2));
+    assert_eq!(same.instances.len(), 1);
+    let mut newest = full(2);
+    newest.instances[0].start_tick = 3;
+    newest.inherit_pending(same);
+    assert_eq!(newest.instances[0].start_tick, 3);
+    for (mut next, old) in [
+        (layer(3, false), full(2)),
+        (layer(2, true), full(2)),
+        (layer(0, false), full(0)),
+    ] {
+        next.inherit_pending(old);
+        assert!(next.instances.is_empty());
     }
 }
