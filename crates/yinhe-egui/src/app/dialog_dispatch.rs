@@ -337,7 +337,10 @@ impl App {
                     self.jobs.file_loader.load_progress(),
                     true,
                 );
-                self.jobs.file_loader.start_archive(path, Some(password));
+                let encoding = self.settings.audio().file_tasks.midi_import_encoding;
+                self.jobs
+                    .file_loader
+                    .start_archive(path, Some(password), encoding);
                 self.jobs.file_loader.password_prompt = None;
             }
             PasswordPromptAction::Cancel => {

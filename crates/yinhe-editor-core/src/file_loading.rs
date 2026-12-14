@@ -134,6 +134,9 @@ pub struct FileLoader {
     /// 本次加载的起始时刻（加载完成 toast 显示“加载时间”用）。
     /// 压缩包选条目/密码重试会重新打点，只统计实际加载耗时。
     started_at: Option<Instant>,
+    /// 本次加载用的 MIDI 文本编码。压缩包打开与真正解析 MIDI 分两步
+    /// （单条目自动加载 / 多条目选完再加载），编码需在此留存。
+    import_encoding: MidiImportEncoding,
 }
 
 impl FileLoader {
@@ -146,6 +149,7 @@ impl FileLoader {
             labels,
             pause: Arc::new(AtomicBool::new(false)),
             started_at: None,
+            import_encoding: MidiImportEncoding::Utf8,
         }
     }
 
@@ -207,7 +211,7 @@ impl FileLoader {
         match ext.as_str() {
             "yin" => self.start_yin(path_str),
             "zip" | "7z" | "rar" | "lzh" | "lha" | "tar" | "gz" | "xz" | "tgz" | "txz" | "tbz"
-            | "bz2" => self.start_archive(path_str, None),
+            | "bz2" => self.start_archive(path_str, None, encoding),
             _ => self.start_midi(path_str, encoding),
         }
     }
@@ -263,7 +267,14 @@ impl FileLoader {
 
     /// Start loading an archive with optional password.
     /// `password == None` means no password; `Some("")` is treated as no password.
-    pub fn start_archive(&mut self, path_str: String, password: Option<String>) {
+    /// `encoding` 供压缩包内 MIDI 解析使用（打开与解析分两步，先存起来）。
+    pub fn start_archive(
+        &mut self,
+        path_str: String,
+        password: Option<String>,
+        encoding: MidiImportEncoding,
+    ) {
+        self.import_encoding = encoding;
         self.started_at = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
         let path_for_thread = path_str.clone();
@@ -520,6 +531,7 @@ impl FileLoader {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_for_thread = cancel.clone();
         let pause = self.pause.clone();
+        let encoding = self.import_encoding;
         progress::set_visible(&self.load_progress, true);
         self.pause.store(false, Ordering::Relaxed);
         self.started_at = Some(Instant::now());
@@ -533,14 +545,7 @@ impl FileLoader {
                     return;
                 }
             };
-            Self::parse_midi_and_report(
-                data,
-                MidiImportEncoding::Utf8,
-                tx,
-                progress,
-                cancel_for_thread,
-                pause,
-            );
+            Self::parse_midi_and_report(data, encoding, tx, progress, cancel_for_thread, pause);
         });
         self.midi_loader = Some(MidiLoader {
             path: entry.name,

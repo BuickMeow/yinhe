@@ -117,9 +117,14 @@ impl FileLoader {
         self.core.load_path(path_str, encoding);
     }
 
-    pub fn start_archive(&mut self, path_str: String, password: Option<String>) {
+    pub fn start_archive(
+        &mut self,
+        path_str: String,
+        password: Option<String>,
+        encoding: MidiImportEncoding,
+    ) {
         yinhe_memtrace::perf_probe::begin_episode("load");
-        self.core.start_archive(path_str, password);
+        self.core.start_archive(path_str, password, encoding);
     }
 
     pub fn start_load_from_archive(
