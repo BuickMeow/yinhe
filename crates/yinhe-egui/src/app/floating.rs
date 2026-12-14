@@ -6,8 +6,8 @@
 //! 互斥规则（状态字段见 `LayoutSettings::float_*`）：
 //! - `float_*`（浮动形态）与 `show_*`（停靠形态）互斥：泊出时 `show_*` 置 false，
 //!   因此同一面板任意时刻只渲染一份（钢琴卷帘的 GPU 视图只允许单实例）。
-//! - EDIT 模式主窗口恒为全屏 PR：进入时自动收起浮动 PR。
-//! - 浮出的面板不参与底部三选一互斥（不占主窗口空间）。
+//! - 视图可以任意组合；收起浮动后若一个视图都没有，自动打开走带。
+//! - 浮出的面板不占主窗口空间。
 
 use eframe::egui;
 use rust_i18n::t;
@@ -64,6 +64,73 @@ fn float_content_rect(ui: &egui::Ui) -> egui::Rect {
 }
 
 impl App {
+    /// 泊出 / 收回视图。`true` = 泊出为独立窗口，`false` = 收回停靠。
+    /// 收回后若没有任何视图开着，自动打开走带。
+    pub(crate) fn apply_float_request(
+        &mut self,
+        ctx: &egui::Context,
+        s: crate::app::view_toggles::ViewSwitch,
+        float: bool,
+    ) {
+        use crate::app::view_toggles::ViewSwitch;
+        match s {
+            ViewSwitch::Arrange => {
+                self.layout.float_arrange = float;
+                if float {
+                    self.layout.show_arrange = false;
+                    crate::chrome::dialog::raise_viewport(ctx, arrange_id());
+                } else {
+                    crate::chrome::dialog::close_viewport(ctx, arrange_id());
+                    self.layout.show_arrange = true;
+                }
+            }
+            ViewSwitch::Pianoroll => {
+                self.layout.float_pianoroll = float;
+                if float {
+                    self.layout.show_pianoroll_in_arrange = false;
+                    crate::chrome::dialog::raise_viewport(ctx, pianoroll_id());
+                } else {
+                    crate::chrome::dialog::close_viewport(ctx, pianoroll_id());
+                    self.layout.show_pianoroll_in_arrange = true;
+                }
+            }
+            ViewSwitch::Mixer => {
+                self.layout.float_mixer = float;
+                if float {
+                    self.layout.show_mixer_panel = false;
+                    crate::chrome::dialog::raise_viewport(ctx, mixer_id());
+                } else {
+                    crate::chrome::dialog::close_viewport(ctx, mixer_id());
+                    self.layout.show_mixer_panel = true;
+                }
+            }
+            ViewSwitch::Dock => {
+                self.layout.float_bottom_dock = float;
+                if float {
+                    self.layout.show_bottom_dock = false;
+                    crate::chrome::dialog::raise_viewport(ctx, dock_id());
+                } else {
+                    crate::chrome::dialog::close_viewport(ctx, dock_id());
+                    self.layout.show_bottom_dock = true;
+                }
+            }
+            ViewSwitch::Meter => {
+                self.layout.float_meter = float;
+                if float {
+                    self.layout.show_meter_panel = false;
+                    crate::chrome::dialog::raise_viewport(ctx, meter_id());
+                } else {
+                    crate::chrome::dialog::close_viewport(ctx, meter_id());
+                    self.layout.show_meter_panel = true;
+                }
+            }
+        }
+        if !self.layout.any_view() {
+            self.layout.show_arrange = true;
+        }
+        self.layout_needs_save = true;
+    }
+
     /// 每帧绘制浮动面板窗口（`show_main_content` 之后调用）。
     pub(in crate::app) fn show_floating_panels(&mut self, ctx: &egui::Context) {
         self.show_float_arrange(ctx);

@@ -4,8 +4,8 @@ use rust_i18n::t;
 use crate::app::{App, PendingFileAction};
 use crate::chrome::title_bar;
 
-use crate::chrome::mode_bar;
 use crate::chrome::playback_bar;
+use crate::chrome::status_bar;
 use crate::chrome::transport_bar;
 use yinhe_editor_core::profile::Cap;
 
@@ -752,13 +752,11 @@ impl eframe::App for App {
                 orientation_vertical: active_doc
                     .is_some_and(|d| d.edit.pianoroll_view.is_vertical()),
                 selection_available,
-                pianoroll_active: self
-                    .view_mode
-                    .show_pianoroll(self.layout.show_pianoroll_in_arrange),
+                pianoroll_active: self.layout.show_pianoroll_in_arrange,
             },
         );
 
-        // mode_bar 的 MEM 数字：memtrace 开启时用分类追踪的堆内存，
+        // status_bar 的 MEM 数字：memtrace 开启时用分类追踪的堆内存，
         // 关闭时用系统 RSS（sys_monitor）。
         let mem_mb = if yinhe_memtrace::enabled() {
             yinhe_memtrace::Snapshot::capture().total_mb()
@@ -769,26 +767,18 @@ impl eframe::App for App {
         // ── 底部两栏（egui 的 bottom Panel：先画的贴最底）──
         // mode bar 在最底，播放控制栏在它上方、岛外；两栏都先画完，
         // 下面的动作块才能把走带栏 / 播放栏 / 快捷键 / 原生菜单的点击一次合并落地。
-        mode_bar::show(
+        status_bar::show(
             ui,
-            self.profile(),
-            &mut self.view_mode,
-            &mut self.layout.show_pianoroll_in_arrange,
-            &mut self.layout.show_bottom_dock,
-            &mut self.layout.show_mixer_panel,
-            &mut self.layout.show_meter_panel,
-            &mut self.layout.float_pianoroll,
-            &mut self.layout.float_bottom_dock,
-            &mut self.layout.float_mixer,
-            &mut self.layout.float_meter,
-            &mut self.layout.float_arrange,
-            &mut self.layout.right_tab,
             self.sys_monitor.cpu_usage,
             mem_mb,
             self.fps,
             self.gpu.pr_renderer.lod_block(),
             &mut self.show_mem_breakdown,
         );
+        // 视图开关 / 右栏信息 / 浮动泊出：本帧由播放栏统一产生，落地后写盘。
+        if self.layout.show_arrange != self.settings.audio_mut().layout.show_arrange {
+            self.layout_needs_save = true;
+        }
         // PR/dock/mixer 显示切换 → 布局设置写盘（帧末 sync_layout_settings 统一落盘）
         if self.layout.show_pianoroll_in_arrange
             != self.settings.audio_mut().layout.show_pianoroll_in_arrange
@@ -825,6 +815,18 @@ impl eframe::App for App {
         }
 
         // ── 底部播放控制栏（常驻；时间码已从顶部走带栏迁到这里）──
+        let playback_view = playback_bar::PlaybackViewState {
+            show_arrange: self.layout.show_arrange,
+            show_pianoroll: self.layout.show_pianoroll_in_arrange,
+            show_mixer: self.layout.show_mixer_panel,
+            show_dock: self.layout.show_bottom_dock,
+            show_meter: self.layout.show_meter_panel,
+            float_arrange: self.layout.float_arrange,
+            float_pianoroll: self.layout.float_pianoroll,
+            float_mixer: self.layout.float_mixer,
+            float_dock: self.layout.float_bottom_dock,
+            float_meter: self.layout.float_meter,
+        };
         let playback_response = playback_bar::show(
             ui,
             &playback_bar::PlaybackBarContext {
@@ -841,8 +843,26 @@ impl eframe::App for App {
                 follow_mode: self.follow_mode,
                 settings: self.settings.audio(),
                 master_meter,
+                view: &playback_view,
+                profile: self.profile(),
+                right_tab: self.layout.right_tab,
             },
         );
+        if let Some((switch, on)) = playback_response.set_view {
+            self.set_view_switch(switch, on);
+        }
+        if let Some((switch, float)) = playback_response.float_request {
+            self.apply_float_request(ui.ctx(), switch, float);
+        }
+        if playback_response.toggle_right_info {
+            self.layout.right_tab =
+                if self.layout.right_tab == Some(crate::right_panel::RightTab::Info) {
+                    None
+                } else {
+                    Some(crate::right_panel::RightTab::Info)
+                };
+            self.layout_needs_save = true;
+        }
         if let Some(enabled) = playback_response.set_automation_write {
             self.settings.audio_mut().automation_write = enabled;
             self.settings.audio_mut().save();

@@ -146,12 +146,9 @@ impl App {
         layout: &LayoutInfo,
     ) {
         // 1. 切到 piano roll 视图（如果当前不在；浮动 PR 窗口打开时无需切换）
-        if !self.layout.float_pianoroll
-            && !self
-                .view_mode
-                .show_pianoroll(self.layout.show_pianoroll_in_arrange)
-        {
-            self.view_mode = crate::chrome::mode_bar::ViewMode::Edit;
+        if !self.layout.float_pianoroll && !self.layout.show_pianoroll_in_arrange {
+            self.layout.show_pianoroll_in_arrange = true;
+            self.layout_needs_save = true;
         }
 
         // 2. 选中目标音轨（音符/CC/PB/PC 事件需要）。

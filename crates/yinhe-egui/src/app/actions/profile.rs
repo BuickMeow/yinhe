@@ -12,7 +12,6 @@ use rust_i18n::t;
 use yinhe_editor_core::profile::{Cap, Profile};
 
 use crate::app::App;
-use crate::chrome::mode_bar::ViewMode;
 
 impl App {
     /// 当前工作区。
@@ -86,12 +85,9 @@ impl App {
                 layout.float_bottom_dock.floating = false;
                 layout.float_meter.floating = false;
             }
-            if !layout.show_pianoroll_in_arrange
-                && !layout.show_mixer_panel
-                && !layout.show_bottom_dock
-                && !layout.show_meter_panel
+            if !layout.show_arrange && !layout.show_pianoroll_in_arrange && !layout.show_mixer_panel
             {
-                layout.show_pianoroll_in_arrange = true;
+                layout.show_arrange = true;
             }
             layout
         });
@@ -225,9 +221,6 @@ impl App {
     /// 把当前工作区不开放的视图/浮窗/选择器收起。
     pub(crate) fn clamp_profile_ui(&mut self, ctx: &egui::Context) {
         if !self.cap(Cap::MixerView) {
-            if self.view_mode == ViewMode::Mix {
-                self.view_mode = ViewMode::Arrange;
-            }
             if matches!(
                 self.layout.info_content,
                 Some(crate::right_panel::InfoContent::Channel(
@@ -278,6 +271,11 @@ impl App {
                     }
                 }
             }
+        }
+        // 视图开关守卫：能力裁剪后至少留一个视图，避免主区域空白。
+        if !self.layout.any_view() {
+            self.layout.show_arrange = true;
+            self.layout_needs_save = true;
         }
     }
 }

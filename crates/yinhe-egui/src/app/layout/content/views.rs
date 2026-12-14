@@ -106,13 +106,8 @@ impl App {
         }
         self.apply_timeline_menu_actions(ui.ctx(), menu_actions);
         if request_pianoroll {
-            crate::chrome::mode_bar::set_pianoroll_visible(
-                &mut self.layout.show_pianoroll_in_arrange,
-                &mut self.layout.show_bottom_dock,
-                &mut self.layout.show_mixer_panel,
-                &mut self.layout.show_meter_panel,
-                true,
-            );
+            self.layout.show_pianoroll_in_arrange = true;
+            self.layout_needs_save = true;
         }
         // 音轨结构变化 → drop 旧引擎（下一帧 rebuild_audio_if_needed 重建）。
         if needs_audio_rebuild {
@@ -128,13 +123,7 @@ impl App {
         }
         // 双击 Master 行：展开底部设备链并切换语境。
         if let Some(context) = dock_req {
-            crate::chrome::mode_bar::set_dock_visible(
-                &mut self.layout.show_pianoroll_in_arrange,
-                &mut self.layout.show_bottom_dock,
-                &mut self.layout.show_mixer_panel,
-                &mut self.layout.show_meter_panel,
-                true,
-            );
+            self.layout.show_bottom_dock = true;
             self.layout_needs_save = true;
             let selected_track = self.docs.workspace_mut().documents[idx]
                 .edit

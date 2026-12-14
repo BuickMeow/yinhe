@@ -66,7 +66,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
                     .accessible_name(t!("hint.file_menu"));
                 crate::widgets::a11y::set_command_id(&file_btn, "menu.file");
                 if file_btn.hovered() {
-                    let m = crate::chrome::mode_bar::mod_key();
+                    let m = crate::chrome::mod_key();
                     hovered_hint = Some(format!("{} ({}N/{}O/{}S)", t!("hint.file_menu"), m, m, m));
                 }
                 show_file_menu(

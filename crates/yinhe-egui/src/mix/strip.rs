@@ -318,13 +318,7 @@ pub(crate) fn header_double_click_opens_master_dock(
     {
         return;
     }
-    crate::chrome::mode_bar::set_dock_visible(
-        &mut app.layout.show_pianoroll_in_arrange,
-        &mut app.layout.show_bottom_dock,
-        &mut app.layout.show_mixer_panel,
-        &mut app.layout.show_meter_panel,
-        true,
-    );
+    app.layout.show_bottom_dock = true;
     app.layout_needs_save = true;
     let conductor = app.docs.workspace_mut().documents[idx]
         .edit
@@ -403,13 +397,7 @@ pub(crate) fn header_double_click_opens_dock(
         return;
     }
     // 展开设备链（与钢琴卷帘/混音台互斥），并选中该通道。
-    crate::chrome::mode_bar::set_dock_visible(
-        &mut app.layout.show_pianoroll_in_arrange,
-        &mut app.layout.show_bottom_dock,
-        &mut app.layout.show_mixer_panel,
-        &mut app.layout.show_meter_panel,
-        true,
-    );
+    app.layout.show_bottom_dock = true;
     app.layout_needs_save = true;
     let selected_track = app.docs.workspace_mut().documents[idx]
         .edit
@@ -437,13 +425,7 @@ pub(crate) fn open_dock_context(
     idx: usize,
     context: crate::chrome::device_chain::DockContext,
 ) {
-    crate::chrome::mode_bar::set_dock_visible(
-        &mut app.layout.show_pianoroll_in_arrange,
-        &mut app.layout.show_bottom_dock,
-        &mut app.layout.show_mixer_panel,
-        &mut app.layout.show_meter_panel,
-        true,
-    );
+    app.layout.show_bottom_dock = true;
     app.layout_needs_save = true;
     let selected_track = app.docs.workspace_mut().documents[idx]
         .edit

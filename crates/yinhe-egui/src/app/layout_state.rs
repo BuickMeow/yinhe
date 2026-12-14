@@ -23,6 +23,8 @@ pub(crate) struct LayoutHost {
     pub float_panel: Option<crate::right_panel::FloatPanel>,
 
     // ── 底部设备栏 / 混音台 / 主输出表 ──
+    /// 工程走带视图是否显示（至少一个视图必须开着）。
+    pub show_arrange: bool,
     pub show_pianoroll_in_arrange: bool,
     pub show_bottom_dock: bool,
     pub bottom_dock_height: f32,

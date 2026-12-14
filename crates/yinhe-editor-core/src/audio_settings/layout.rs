@@ -78,6 +78,9 @@ pub struct LayoutSettings {
     pub right_panel_width: f32,
     pub arr_split: f32,
     pub transport_panel_width: f32,
+    /// 工程走带视图是否显示（至少一个视图必须开着）。
+    #[serde(default = "default_true")]
+    pub show_arrange: bool,
     pub show_pianoroll_in_arrange: bool,
     /// 三视图通用底部设备栏是否展开。
     pub show_bottom_dock: bool,
@@ -117,12 +120,26 @@ fn default_mix_height_auto() -> bool {
     true
 }
 
+/// `show_arrange` 的 serde 默认值：旧配置没有该字段时默认打开走带，
+/// 保证升级后仍能看到主视图。
+fn default_true() -> bool {
+    true
+}
+
+impl LayoutSettings {
+    /// 至少一个视图（走带 / 钢琴卷帘 / 混音台）开着。
+    pub fn any_view(&self) -> bool {
+        self.show_arrange || self.show_pianoroll_in_arrange || self.show_mixer_panel
+    }
+}
+
 impl Default for LayoutSettings {
     fn default() -> Self {
         Self {
             right_panel_width: 320.0,
             arr_split: 0.3,
             transport_panel_width: 200.0,
+            show_arrange: true,
             show_pianoroll_in_arrange: false,
             show_bottom_dock: false,
             bottom_dock_height: 200.0,
@@ -151,6 +168,8 @@ mod meter_layout_tests {
         let v: LayoutSettings = serde_json::from_str("{}").expect("空配置应可读");
         assert_eq!(v.meter_modules, default_meter_modules());
         assert!(!v.show_meter_panel);
+        assert!(v.show_arrange, "旧配置缺字段应默认打开走带");
+        assert!(v.any_view());
     }
 
     #[test]

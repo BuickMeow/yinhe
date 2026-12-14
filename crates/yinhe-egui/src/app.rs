@@ -34,8 +34,8 @@ pub(crate) mod rescale_state;
 pub(crate) mod splash;
 pub(crate) mod startup;
 pub(crate) mod view_state;
+pub(crate) mod view_toggles;
 
-use crate::chrome::mode_bar::ViewMode;
 use crate::dialogs::system_monitor::SystemMonitor;
 use crate::render_context::RenderContext;
 use yinhe_editor_core::document::Document;
@@ -89,8 +89,7 @@ pub struct App {
     /// 导入 MIDI / 归档导出 / 未保存确认）。
     pub(crate) jobs: jobs::JobCenter,
 
-    // ── View mode ──
-    pub(crate) view_mode: ViewMode,
+    // ── View focus ──
     /// 当前聚焦的编辑视图（鼠标所在视图；Ctrl+A 等快捷键按它路由）。
     /// 由 `update_view_focus` 每帧根据指针位置与视图可见性维护。
     pub(crate) view_focus: ViewFocus,
@@ -260,16 +259,13 @@ impl App {
                 info_content: None,
                 float_panel: None,
                 show_pianoroll_in_arrange: audio_settings.layout.show_pianoroll_in_arrange,
+                show_arrange: audio_settings.layout.show_arrange,
                 show_bottom_dock: audio_settings.layout.show_bottom_dock,
                 bottom_dock_height: audio_settings.layout.bottom_dock_height,
                 show_mixer_panel: audio_settings.layout.show_mixer_panel,
                 mix_height: audio_settings.layout.mix_height,
                 mix_height_auto: audio_settings.layout.mix_height_auto,
-                show_meter_panel: audio_settings.layout.show_meter_panel
-                    && !audio_settings.layout.show_bottom_dock
-                    && !audio_settings.layout.show_mixer_panel
-                    && !audio_settings.layout.show_pianoroll_in_arrange
-                    && !audio_settings.layout.float_meter.floating,
+                show_meter_panel: audio_settings.layout.show_meter_panel,
                 meter_height: audio_settings.layout.meter_height,
                 meter_panel: {
                     let mut meter = crate::chrome::meter_panel::MeterPanelState::default();
@@ -320,7 +316,6 @@ impl App {
             jobs,
             dialogs: dialog_state::DialogState::default(),
 
-            view_mode: ViewMode::Arrange,
             view_focus: ViewFocus::Arrange,
             mixer_undo_pending: None,
             dock_selected: None,

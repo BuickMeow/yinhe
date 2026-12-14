@@ -24,15 +24,84 @@ pub(in crate::app) fn show_right_panel_placeholder(ui: &mut egui::Ui, total_w: f
 
 /// Layout geometry computed once per frame, shared by arrangement and pianoroll.
 pub(in crate::app) struct LayoutInfo {
-    /// 中央内容区减去岛间距后的可绘制矩形（AR/PR 岛的内缘）。
+    /// 中央内容区减去岛间距后的可绘制矩形（AR/PR/MIX 岛的内缘）。
     pub remaining: egui::Rect,
     /// 岛间距外的完整工作区（含 AR/PR 与右栏之间的 gap）。
     pub workspace_rect: egui::Rect,
-    pub arr_h: f32,
-    pub bottom_y: f32,
+    /// 各视图岛的矩形；不可见时为 [`egui::Rect::NOTHING`]。
+    pub arr_rect: egui::Rect,
+    pub piano_rect: egui::Rect,
+    pub mixer_rect: egui::Rect,
     /// 右栏完整矩形（含岛间 gap；从走带栏下沿到底栏上沿，dock 不截断它）。
     /// 右栏未打开时为 [`egui::Rect::NOTHING`]。
     pub right_panel_rect: egui::Rect,
+}
+
+/// 底部面板自上而下的高度分配结果。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct IslandHeights {
+    pub arr: f32,
+    pub piano: f32,
+    pub mixer: f32,
+}
+
+/// 按视图组合分配高度（纯函数，便于单测）。
+///
+/// `mixer` 是已经决定（自动或用户拖拽）的混音台高度，仍会在这里 clamp；
+/// 顺序：先定混音台，再定钢琴卷帘，AR 吃剩余空间。
+pub(in crate::app) fn stack_heights(
+    total_h: f32,
+    has_arr: bool,
+    has_piano: bool,
+    has_mixer: bool,
+    arr_split: f32,
+    mixer: f32,
+) -> IslandHeights {
+    let gap = crate::theme::ISLAND_GAP;
+    let min = crate::theme::MIN_ARR_HEIGHT;
+    let bottom_gap = if has_piano && has_mixer { gap } else { 0.0 };
+    let arr_gap = if has_arr && (has_piano || has_mixer) {
+        gap
+    } else {
+        0.0
+    };
+    let panel_space = (total_h - bottom_gap - arr_gap).max(0.0);
+
+    // 1. 混音台：至少 MIN_ARR_HEIGHT，且给其它面板留出最小高度。
+    let mixer_h = if has_mixer {
+        let other_min = if has_arr { min } else { 0.0 } + if has_piano { min } else { 0.0 };
+        let max_mixer = (panel_space - other_min).max(min);
+        mixer.clamp(min, max_mixer).min(panel_space.max(min))
+    } else {
+        0.0
+    };
+
+    // 2. 钢琴卷帘：有 AR 时按分割比例，并保证 AR 至少 MIN_ARR_HEIGHT；
+    //    没有 AR 时吃满剩余空间。
+    let after_mixer = (panel_space - mixer_h).max(0.0);
+    let piano_h = if has_piano {
+        if has_arr {
+            let cap = (after_mixer - min).max(0.0);
+            (total_h * arr_split).clamp(0.0, cap)
+        } else {
+            after_mixer
+        }
+    } else {
+        0.0
+    };
+
+    // 3. AR：总高减去底部已占用与 gap。
+    let arr_h = if has_arr {
+        (total_h - mixer_h - piano_h - bottom_gap - arr_gap).max(0.0)
+    } else {
+        0.0
+    };
+
+    IslandHeights {
+        arr: arr_h,
+        piano: piano_h,
+        mixer: mixer_h,
+    }
 }
 
 impl App {
@@ -80,63 +149,74 @@ impl App {
         );
 
         let has_doc = self.docs.workspace_mut().active_doc.is_some();
-        // 上方主视图：轨道 AR（Arrange）。MIX 的通道 AR 已删除。
-        let has_arr = has_doc && self.view_mode.show_transport();
-        // 底部混音台面板（ARRANGE/MIX 都可；与 PR/dock 三选一）。
-        let has_mixer = has_doc
-            && self.cap(Cap::MixerView)
-            && self.layout.show_mixer_panel
-            && matches!(
-                self.view_mode,
-                crate::chrome::mode_bar::ViewMode::Arrange | crate::chrome::mode_bar::ViewMode::Mix
-            );
-        // MIX 下混音台优先：ARRANGE 遗留的 PR 开关不应与混音台同时占同一块底部区域。
-        let has_piano = self
-            .view_mode
-            .show_pianoroll(self.layout.show_pianoroll_in_arrange)
-            && has_doc
-            && !has_mixer;
-        let has_bottom = has_piano || has_mixer;
+        // 三个视图各自独立开关；底部面板自上而下：钢琴卷帘、混音台。
+        let has_arr = has_doc && self.layout.show_arrange;
+        let has_piano = has_doc && self.layout.show_pianoroll_in_arrange;
+        let has_mixer = has_doc && self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
 
-        let total = remaining.size();
-        let arr_h = if has_arr {
-            if has_bottom {
-                if has_mixer {
-                    // 混音台：高度默认随通道数自动扩展（可拖拽转为手动）。
-                    if self.layout.mix_height_auto {
-                        self.layout.mix_height = crate::mix::auto_panel_height();
-                    }
-                    let max_h = (total.y - crate::theme::MIN_ARR_HEIGHT - crate::theme::ISLAND_GAP)
-                        .max(crate::theme::MIN_ARR_HEIGHT);
-                    self.layout.mix_height = self
-                        .layout
-                        .mix_height
-                        .clamp(crate::theme::MIN_ARR_HEIGHT, max_h);
-                    (total.y - self.layout.mix_height - crate::theme::ISLAND_GAP)
-                        .max(crate::theme::MIN_ARR_HEIGHT)
-                } else {
-                    // 其余底部面板（钢琴卷帘等）：与 ARRANGE 视图一致，用分割比例。
-                    (total.y * self.layout.arr_split).max(crate::theme::MIN_ARR_HEIGHT)
-                }
-            } else {
-                total.y
+        // 混音台高度：默认随通道数自动扩展（可拖拽转为手动）。
+        if has_mixer && self.layout.mix_height_auto {
+            self.layout.mix_height = crate::mix::auto_panel_height();
+        }
+
+        let heights = stack_heights(
+            remaining.height(),
+            has_arr,
+            has_piano,
+            has_mixer,
+            self.layout.arr_split,
+            self.layout.mix_height,
+        );
+        // 回写 clamp 后的混音台高度，保证下一帧拖拽基准一致。
+        if has_mixer {
+            self.layout.mix_height = heights.mixer;
+        }
+
+        let x0 = remaining.min.x;
+        let x1 = remaining.max.x;
+        let gap = crate::theme::ISLAND_GAP;
+        let mut y = remaining.min.y;
+        let arr_rect = if has_arr {
+            let r = egui::Rect::from_min_max(
+                egui::pos2(x0, y),
+                egui::pos2(x1, (y + heights.arr).min(remaining.max.y)),
+            );
+            y = r.max.y;
+            if has_piano || has_mixer {
+                y += gap;
             }
+            r
         } else {
-            0.0
+            egui::Rect::NOTHING
         };
-        let bottom_y = remaining.min.y
-            + arr_h
-            + if has_arr && has_bottom {
-                crate::theme::ISLAND_GAP
-            } else {
-                0.0
-            };
+        let piano_rect = if has_piano {
+            let r = egui::Rect::from_min_max(
+                egui::pos2(x0, y),
+                egui::pos2(x1, (y + heights.piano).min(remaining.max.y)),
+            );
+            y = r.max.y;
+            if has_mixer {
+                y += gap;
+            }
+            r
+        } else {
+            egui::Rect::NOTHING
+        };
+        let mixer_rect = if has_mixer {
+            egui::Rect::from_min_max(
+                egui::pos2(x0, y),
+                egui::pos2(x1, (y + heights.mixer).min(remaining.max.y)),
+            )
+        } else {
+            egui::Rect::NOTHING
+        };
 
         LayoutInfo {
             remaining,
             workspace_rect,
-            arr_h,
-            bottom_y,
+            arr_rect,
+            piano_rect,
+            mixer_rect,
             right_panel_rect,
         }
     }
@@ -145,22 +225,8 @@ impl App {
     /// 焦点视图不可见时切到可见的那个。Ctrl+A 等快捷键按 `view_focus` 路由。
     pub(in crate::app) fn update_view_focus(&mut self, ui: &egui::Ui, layout: &LayoutInfo) {
         let has_doc = self.docs.workspace_mut().active_doc.is_some();
-        let has_arr = has_doc && self.view_mode.show_transport();
-        let has_piano = has_doc
-            && self
-                .view_mode
-                .show_pianoroll(self.layout.show_pianoroll_in_arrange);
-        let arr_rect = egui::Rect::from_min_max(
-            layout.remaining.min,
-            egui::pos2(
-                layout.remaining.max.x,
-                layout.remaining.min.y + layout.arr_h,
-            ),
-        );
-        let pr_rect = egui::Rect::from_min_max(
-            egui::pos2(layout.remaining.min.x, layout.bottom_y),
-            layout.remaining.max,
-        );
+        let has_arr = has_doc && self.layout.show_arrange;
+        let has_piano = has_doc && self.layout.show_pianoroll_in_arrange;
         // 仅在按下的那一帧读取按下位置：指针移动/拖拽不会漂移焦点。
         let press_pos = ui.input(|i| {
             if i.pointer.any_pressed() {
@@ -177,8 +243,8 @@ impl App {
         self.view_focus = resolve_view_focus(
             self.view_focus,
             press_pos,
-            arr_rect,
-            pr_rect,
+            layout.arr_rect,
+            layout.piano_rect,
             has_arr,
             has_piano,
         );
@@ -294,6 +360,42 @@ mod tests {
         assert!(
             right_rect.height() >= 690.0,
             "右栏应占整条高度（dock 不截断）: right={right_rect:?}"
+        );
+    }
+
+    /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。
+    #[test]
+    fn three_views_stack_without_overlap() {
+        let h = stack_heights(600.0, true, true, true, 0.3, 200.0);
+        assert!(h.arr >= crate::theme::MIN_ARR_HEIGHT, "AR 太矮: {h:?}");
+        assert!(h.piano > 0.0, "钢琴卷帘应可见: {h:?}");
+        assert!(h.mixer > 0.0, "混音台应可见: {h:?}");
+
+        let gap = crate::theme::ISLAND_GAP;
+        let arr = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, h.arr));
+        let pr =
+            egui::Rect::from_min_size(egui::pos2(0.0, arr.max.y + gap), egui::vec2(800.0, h.piano));
+        let mix =
+            egui::Rect::from_min_size(egui::pos2(0.0, pr.max.y + gap), egui::vec2(800.0, h.mixer));
+        assert!(!arr.intersects(pr), "AR 与 PR 重叠: {arr:?} / {pr:?}");
+        assert!(!pr.intersects(mix), "PR 与 MIX 重叠: {pr:?} / {mix:?}");
+        assert!((mix.max.y - 600.0).abs() < 0.01, "底部应吃满整高: {mix:?}");
+    }
+
+    /// 只有 AR：吃满整高；只有 PR + MIX：AR 为 0，PR 在上、MIX 在下。
+    #[test]
+    fn single_and_bottom_only_stacks() {
+        let h = stack_heights(600.0, true, false, false, 0.3, 200.0);
+        assert_eq!(h.arr, 600.0);
+        assert_eq!(h.piano, 0.0);
+        assert_eq!(h.mixer, 0.0);
+
+        let h = stack_heights(600.0, false, true, true, 0.3, 200.0);
+        assert_eq!(h.arr, 0.0);
+        assert!(h.piano > 0.0 && h.mixer > 0.0);
+        assert!(
+            (h.piano + h.mixer + crate::theme::ISLAND_GAP - 600.0).abs() < 0.01,
+            "PR + MIX + gap 应吃满整高: {h:?}"
         );
     }
 }

@@ -75,6 +75,30 @@ pub(crate) fn hover_button_rotated(
     )
 }
 
+/// 与 `hover_button` 相同，但点击区固定为 `size` 且文字/图标绕中心旋转 `angle`。
+#[allow(clippy::too_many_arguments)] // 自绘按钮参数透传
+pub(crate) fn hover_button_sized_rotated(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_id: egui::FontId,
+    size: egui::Vec2,
+    inactive_color: egui::Color32,
+    is_active: bool,
+    angle: f32,
+    accessible_name: &str,
+) -> egui::Response {
+    hover_button_impl(
+        ui,
+        text,
+        font_id,
+        inactive_color,
+        is_active,
+        angle,
+        accessible_name,
+        Some(size),
+    )
+}
+
 /// hover 类控件的统一四态配色：active = accent_active；按下/悬停按暗色/亮色分支；
 /// 常态 = 传入基色。`hover_button` 与自绘组合按钮（文字+图标，如音轨名）共用同一
 /// 逻辑，保证时间码右侧控件配色方案一致。

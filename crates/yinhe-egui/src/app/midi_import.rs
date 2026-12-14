@@ -18,7 +18,6 @@ use yinhe_editor_core::midi_import::{
 };
 
 use crate::app::App;
-use crate::chrome::mode_bar::ViewMode;
 
 struct ParseJob {
     path: String,
@@ -145,7 +144,7 @@ impl App {
                         return;
                     };
                     if self.docs.workspace_mut().active_doc == Some(doc_idx) {
-                        self.view_mode = ViewMode::Arrange;
+                        self.layout.show_arrange = true;
                         if let Some(doc) = self.docs.workspace_mut().documents.get_mut(doc_idx) {
                             let ppt = doc.edit.arrange_view.base.pixels_per_tick.max(0.001);
                             doc.edit.arrange_view.base.scroll_x =

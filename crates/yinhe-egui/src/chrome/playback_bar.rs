@@ -12,17 +12,62 @@ use egui_material_icons::icons::*;
 use rust_i18n::t;
 
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::profile::{Cap, Profile};
 
+use crate::app::view_toggles::ViewSwitch;
 use crate::audio_settings::AudioSettings;
+use crate::right_panel::RightTab;
 use crate::view_interaction::{FollowMode, FollowModeExt};
 use crate::widgets::timecode::{
     TimecodeData, TimecodeEvent, show_timecode_display, timecode_width,
 };
 
-/// 按钮之间的间距。
-const BTN_GAP: f32 = 2.0;
-/// 岛的左右内边距。
-const ISLAND_PAD_X: f32 = 4.0;
+/// 播放栏读取的视图开关快照（只读；避免把整个 `App` 布局透传进来）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlaybackViewState {
+    pub show_arrange: bool,
+    pub show_pianoroll: bool,
+    pub show_mixer: bool,
+    pub show_dock: bool,
+    pub show_meter: bool,
+    pub float_arrange: bool,
+    pub float_pianoroll: bool,
+    pub float_mixer: bool,
+    pub float_dock: bool,
+    pub float_meter: bool,
+}
+
+impl PlaybackViewState {
+    fn show(&self, s: ViewSwitch) -> bool {
+        match s {
+            ViewSwitch::Arrange => self.show_arrange,
+            ViewSwitch::Pianoroll => self.show_pianoroll,
+            ViewSwitch::Mixer => self.show_mixer,
+            ViewSwitch::Dock => self.show_dock,
+            ViewSwitch::Meter => self.show_meter,
+        }
+    }
+
+    fn floating(&self, s: ViewSwitch) -> bool {
+        match s {
+            ViewSwitch::Arrange => self.float_arrange,
+            ViewSwitch::Pianoroll => self.float_pianoroll,
+            ViewSwitch::Mixer => self.float_mixer,
+            ViewSwitch::Dock => self.float_dock,
+            ViewSwitch::Meter => self.float_meter,
+        }
+    }
+
+    /// 关掉 `s` 后是否没有任何视图（AR/PR/MIX）。
+    fn is_last_view(&self, s: ViewSwitch) -> bool {
+        match s {
+            ViewSwitch::Arrange => !self.show_pianoroll && !self.show_mixer,
+            ViewSwitch::Pianoroll => !self.show_arrange && !self.show_mixer,
+            ViewSwitch::Mixer => !self.show_arrange && !self.show_pianoroll,
+            ViewSwitch::Dock | ViewSwitch::Meter => false,
+        }
+    }
+}
 
 /// 播放栏的只读输入。
 pub struct PlaybackBarContext<'a> {
@@ -35,6 +80,10 @@ pub struct PlaybackBarContext<'a> {
     pub settings: &'a AudioSettings,
     /// 总输出电平显示值 `((level L,R), (hold L,R))`（时间码行末竖表）。
     pub master_meter: ((f32, f32), (f32, f32)),
+    /// 视图/面板开关状态。
+    pub view: &'a PlaybackViewState,
+    pub profile: Profile,
+    pub right_tab: Option<RightTab>,
 }
 
 /// 播放栏本帧产生的动作（`Some(bool)` = 设为该值）。
@@ -53,7 +102,18 @@ pub struct PlaybackBarResponse {
     pub set_follow_mode: Option<FollowMode>,
     /// 时间码编辑事件（BPM/拍号/PPQ/位置/秒数）。
     pub timecode_events: Vec<TimecodeEvent>,
+    /// 视图/面板开关请求（Some = 设为该值）。
+    pub set_view: Option<(ViewSwitch, bool)>,
+    /// 信息按钮：切到/收起右栏 Info 标签页。
+    pub toggle_right_info: bool,
+    /// 气泡泊出/收回请求（true = 泊出 / false = 收回）。
+    pub float_request: Option<(ViewSwitch, bool)>,
 }
+
+/// 按钮之间的间距。
+const BTN_GAP: f32 = 2.0;
+/// 岛的左右内边距。
+const ISLAND_PAD_X: f32 = 4.0;
 
 pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarResponse {
     let mut resp = PlaybackBarResponse::default();
@@ -61,6 +121,19 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
     let loop_enabled = ctx.doc.is_some_and(|d| d.edit.playback.loop_enabled());
     let text_color = crate::theme::mode_bar_text();
     let gap = crate::theme::ISLAND_GAP;
+
+    // 左岛：视图/面板开关（按能力显示）。
+    let mut left_count = 2; // AR + PR
+    if ctx.profile.has(Cap::MixerView) {
+        left_count += 2; // MIX + 设备链
+    }
+    if ctx.profile.has(Cap::MeterPanel) {
+        left_count += 1; // 主输出表
+    }
+    let w_left = buttons_island_width(left_count);
+    let w_right = buttons_island_width(1);
+    // 气泡按钮本帧信息（闭包内收集，面板外消费）。
+    let mut bubble_buttons: Vec<PanelButtonInfo> = Vec::new();
 
     let panel = egui::Panel::bottom("playback_bar")
         .show_separator_line(false)
@@ -78,8 +151,94 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                 |ui| {
                     // 间距全部显式给（按钮间 / 岛间 / 居中留白），不用 item_spacing。
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    let avail = ui.available_width();
 
-                    // 整组岛水平居中：先量总宽（时间码宽度随文本变化），再补左侧留白。
+                    // ── 左岛：视图/面板开关 ──
+                    island(ui, w_left, |ui| {
+                        ui.add_space(ISLAND_PAD_X);
+                        let mut first = true;
+                        let mut switch_button =
+                            |ui: &mut egui::Ui,
+                             switch: ViewSwitch,
+                             icon: egui_material_icons::MaterialIcon,
+                             rotated: bool,
+                             hint: String| {
+                                if !first {
+                                    ui.add_space(BTN_GAP);
+                                }
+                                first = false;
+                                let on = ctx.view.show(switch);
+                                let floating = ctx.view.floating(switch);
+                                let r = view_icon_button(
+                                    ui,
+                                    icon,
+                                    rotated,
+                                    on || floating,
+                                    hint.as_str(),
+                                );
+                                if r.clicked() {
+                                    if floating {
+                                        // 浮动窗口打开时：点击 = 收回停靠。
+                                        resp.float_request = Some((switch, false));
+                                    } else if on
+                                        && is_view_switch(switch)
+                                        && ctx.view.is_last_view(switch)
+                                    {
+                                        // 关掉最后一个视图是无效操作。
+                                    } else {
+                                        resp.set_view = Some((switch, !on));
+                                    }
+                                }
+                                bubble_buttons.push(PanelButtonInfo {
+                                    switch,
+                                    rect: r.rect,
+                                    hovered: r.hovered(),
+                                    secondary_clicked: r.secondary_clicked(),
+                                });
+                            };
+
+                        switch_button(
+                            ui,
+                            ViewSwitch::Arrange,
+                            ICON_VIEW_TIMELINE,
+                            false,
+                            t!("hint.mode_arrange").to_string(),
+                        );
+                        switch_button(
+                            ui,
+                            ViewSwitch::Pianoroll,
+                            ICON_PIANO,
+                            false,
+                            t!("hint.pr_toggle").to_string(),
+                        );
+                        if ctx.profile.has(Cap::MixerView) {
+                            switch_button(
+                                ui,
+                                ViewSwitch::Mixer,
+                                ICON_TUNE,
+                                true,
+                                t!("hint.mode_mix").to_string(),
+                            );
+                            switch_button(
+                                ui,
+                                ViewSwitch::Dock,
+                                ICON_DOCK_TO_RIGHT,
+                                false,
+                                t!("hint.dock_toggle").to_string(),
+                            );
+                        }
+                        if ctx.profile.has(Cap::MeterPanel) {
+                            switch_button(
+                                ui,
+                                ViewSwitch::Meter,
+                                ICON_GRAPHIC_EQ,
+                                false,
+                                t!("hint.meter_toggle").to_string(),
+                            );
+                        }
+                    });
+
+                    // 整组中间岛水平居中，但左右留白要容下左右两岛。
                     let tc_width = ctx.doc.map(|doc| timecode_width(ui, doc));
                     let w_transport = buttons_island_width(4);
                     let w_automation = buttons_island_width(1);
@@ -91,7 +250,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         islands += 1;
                     }
                     total += gap * (islands - 1) as f32;
-                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                    let centered = ((avail - total) * 0.5).max(w_left + gap);
+                    let max_left = (avail - total - w_right - gap).max(w_left + gap);
+                    let center_left = centered.min(max_left);
+                    ui.add_space((center_left - w_left).max(0.0));
 
                     // ── 岛：走带动作（无工程时不可用）──
                     ui.add_enabled_ui(has_active, |ui| {
@@ -234,9 +396,31 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                             resp.set_follow_mode = Some(mode.next());
                         }
                     });
+
+                    // ── 右岛：信息按钮，贴窗口右缘 ──
+                    let right_space = (avail - (center_left + total) - w_right).max(gap);
+                    ui.add_space(right_space);
+                    island(ui, w_right, |ui| {
+                        ui.add_space(ISLAND_PAD_X);
+                        let active = ctx.right_tab == Some(RightTab::Info);
+                        let r = icon_button(
+                            ui,
+                            ICON_INFO,
+                            text_color,
+                            active,
+                            t!("hint.right_info").as_ref(),
+                            t!("hint.right_info"),
+                        );
+                        if r.clicked() {
+                            resp.toggle_right_info = true;
+                        }
+                    });
                 },
             );
         });
+
+    // ── 视图气泡（悬停延迟 / 右键固定 / 点击泊出或收回）──
+    resp.float_request = float_bubble(ui.ctx(), &bubble_buttons, ctx.view).or(resp.float_request);
 
     // 悬停讲解：控件提示已在按钮处写入；空白处给区域提示。
     let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -244,6 +428,13 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.playback_bar"));
     }
     resp
+}
+
+fn is_view_switch(s: ViewSwitch) -> bool {
+    matches!(
+        s,
+        ViewSwitch::Arrange | ViewSwitch::Pianoroll | ViewSwitch::Mixer
+    )
 }
 
 /// 放 `n` 个图标按钮的岛宽。
@@ -294,6 +485,262 @@ fn icon_button(
     resp
 }
 
+/// 视图/面板开关图标按钮（可选旋转，MIX 图标逆时针 90°）。
+fn view_icon_button(
+    ui: &mut egui::Ui,
+    icon: egui_material_icons::MaterialIcon,
+    rotated: bool,
+    is_active: bool,
+    hint: &str,
+) -> egui::Response {
+    let size = crate::theme::TRANSPORT_BTN_SIZE;
+    let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
+    let resp = if rotated {
+        crate::widgets::hover::hover_button_sized_rotated(
+            ui,
+            icon.codepoint,
+            font,
+            egui::vec2(size, size),
+            crate::theme::mode_bar_text(),
+            is_active,
+            -std::f32::consts::FRAC_PI_2,
+            hint,
+        )
+    } else {
+        crate::widgets::hover::hover_button_sized(
+            ui,
+            icon.codepoint,
+            font,
+            egui::vec2(size, size),
+            crate::theme::mode_bar_text(),
+            is_active,
+            hint,
+        )
+    };
+    crate::widgets::hint::hover(ui.ctx(), &resp, hint);
+    resp
+}
+
+/// 视图按钮本帧信息（气泡触发与锚点定位用）。
+struct PanelButtonInfo {
+    switch: ViewSwitch,
+    rect: egui::Rect,
+    hovered: bool,
+    secondary_clicked: bool,
+}
+
+/// 悬停气泡跨帧状态（存 egui temp data）。
+#[derive(Clone, Copy, Default)]
+struct FloatBubbleState {
+    /// 当前气泡指向的按钮（None = 未显示）。
+    target: Option<ViewSwitch>,
+    /// 右键固定：不随指针移出关闭（点外部 / Esc / 再次右键关闭）。
+    pinned: bool,
+    /// 悬停候选（指针停在按钮上、等待延迟计时）。
+    candidate: Option<ViewSwitch>,
+    candidate_since: f64,
+    /// 指针离开按钮与气泡后的隐藏计时起点（None = 不应隐藏）。
+    hide_since: Option<f64>,
+}
+
+/// 悬停延迟：指针停留多久才弹出气泡（避免扫过播放栏时一路弹）。
+const BUBBLE_SHOW_DELAY: f64 = 0.25;
+/// 隐藏宽限：指针离开按钮与气泡后延迟多久关闭（允许鼠标从按钮移进气泡点击）。
+const BUBBLE_HIDE_GRACE: f64 = 0.2;
+/// 气泡尺寸（单图标；正方形，尾巴不计入）。
+const BUBBLE_SIZE: egui::Vec2 = egui::vec2(32.0, 32.0);
+/// 尾巴高度 = 气泡底边到按钮顶边的距离。
+const BUBBLE_TAIL_H: f32 = 7.0;
+/// 尾巴底宽。
+const BUBBLE_TAIL_W: f32 = 10.0;
+
+/// 面板按钮的浮动气泡：悬停延迟显示、右键固定、点击图标泊出/收回。
+///
+/// 返回 `Some((switch, float))` 表示用户点击了气泡里的图标。
+fn float_bubble(
+    ctx: &egui::Context,
+    buttons: &[PanelButtonInfo],
+    view: &PlaybackViewState,
+) -> Option<(ViewSwitch, bool)> {
+    let state_id = egui::Id::unique("playback_bar_float_bubble");
+    let mut st: FloatBubbleState = ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    let now = ctx.input(|i| i.time);
+    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    let any_click = ctx.input(|i| i.pointer.any_click());
+    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let hovered = buttons.iter().find(|b| b.hovered).map(|b| b.switch);
+
+    // ── 右键：固定 / 取消固定（同一按钮再次右键 = 关闭）──
+    let mut just_pinned = false;
+    for b in buttons {
+        if !b.secondary_clicked {
+            continue;
+        }
+        if st.pinned && st.target == Some(b.switch) {
+            st = FloatBubbleState::default();
+        } else {
+            st.target = Some(b.switch);
+            st.pinned = true;
+            st.candidate = None;
+            just_pinned = true;
+        }
+    }
+
+    // ── 悬停：延迟显示（固定态不参与）──
+    if !st.pinned {
+        match hovered {
+            Some(t) => {
+                if st.candidate != Some(t) {
+                    st.candidate = Some(t);
+                    st.candidate_since = now;
+                    if st.target != Some(t) {
+                        st.target = None;
+                    }
+                }
+                if st.target != Some(t) && now - st.candidate_since >= BUBBLE_SHOW_DELAY {
+                    st.target = Some(t);
+                }
+            }
+            None => {
+                st.candidate = None;
+            }
+        }
+    }
+
+    if esc {
+        st = FloatBubbleState::default();
+    }
+
+    // ── 绘制气泡（若显示中）──
+    let mut over_bubble = false;
+    let mut action: Option<(ViewSwitch, bool)> = None;
+    if let Some(target) = st.target {
+        let Some(btn) = buttons.iter().find(|b| b.switch == target) else {
+            // 按钮本帧不可见（能力切换后）→ 气泡随之关闭。
+            ctx.data_mut(|d| d.insert_temp(state_id, FloatBubbleState::default()));
+            return None;
+        };
+        let floating = view.floating(btn.switch);
+        // 气泡在按钮正上方居中；靠窗口边缘时水平收进。
+        // 注意：`inner_rect` 是**显示器坐标**（窗口不在显示器原点时 min.x ≠ 0），
+        // 而按钮 rect 是视口局部坐标 → 只能取宽度做 clamp，不能用 min/max.x。
+        let win_w = ctx.input(|i| i.viewport().inner_rect).map(|r| r.width());
+        let cx = match win_w {
+            Some(w) if w > BUBBLE_SIZE.x + 8.0 => btn
+                .rect
+                .center()
+                .x
+                .clamp(BUBBLE_SIZE.x / 2.0 + 4.0, w - BUBBLE_SIZE.x / 2.0 - 4.0),
+            _ => btn.rect.center().x,
+        };
+        let bubble_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                cx - BUBBLE_SIZE.x / 2.0,
+                btn.rect.min.y - BUBBLE_TAIL_H - BUBBLE_SIZE.y,
+            ),
+            BUBBLE_SIZE,
+        );
+        let area = egui::Area::new(state_id.with("area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(bubble_rect.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(BUBBLE_SIZE, egui::Sense::hover());
+                let painter = ui.painter();
+                // 样式对齐弹窗（`Frame::menu`）：window_fill + window_stroke + menu 圆角。
+                let visuals = &ui.style().visuals;
+                let fill = visuals.window_fill;
+                let stroke = visuals.window_stroke;
+                let corner = visuals.menu_corner_radius;
+                // 尾巴（先画；气泡主体盖住其顶边，接缝再用底色抹平）。
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(cx - BUBBLE_TAIL_W / 2.0, rect.max.y),
+                        egui::pos2(cx + BUBBLE_TAIL_W / 2.0, rect.max.y),
+                        egui::pos2(cx, rect.max.y + BUBBLE_TAIL_H),
+                    ],
+                    fill,
+                    stroke,
+                ));
+                painter.rect(rect, corner, fill, stroke, egui::StrokeKind::Inside);
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(cx - BUBBLE_TAIL_W / 2.0, rect.max.y - 1.0),
+                        egui::pos2(cx + BUBBLE_TAIL_W / 2.0, rect.max.y + 0.5),
+                    ),
+                    0.0,
+                    fill,
+                );
+                // 图标按钮：未浮动 = 泊出；已浮动 = 收回停靠。
+                let icon = if floating {
+                    ICON_OPEN_IN_NEW_OFF
+                } else {
+                    ICON_OPEN_IN_NEW
+                };
+                let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
+                let resp = ui.interact(
+                    icon_rect,
+                    ui.scope_id().with("float_icon"),
+                    egui::Sense::click(),
+                );
+                let color = crate::widgets::hover::hover_button_color(
+                    &resp,
+                    crate::theme::text_primary(),
+                    false,
+                );
+                ui.painter().text(
+                    icon_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    icon.codepoint,
+                    egui::FontId::new(crate::theme::ICON_FONT, icon.font_family()),
+                    color,
+                );
+                crate::widgets::hint::hover(
+                    ctx,
+                    &resp,
+                    if floating {
+                        t!("hint.float_panel_dock")
+                    } else {
+                        t!("hint.float_panel")
+                    },
+                );
+                resp.clicked()
+            });
+        over_bubble = area
+            .response
+            .rect
+            .expand(4.0)
+            .contains(pointer.unwrap_or(egui::Pos2::ZERO));
+
+        // 点击图标：执行浮动/收回，并关闭气泡。
+        if area.inner {
+            action = Some((btn.switch, !floating));
+            st = FloatBubbleState::default();
+        }
+
+        // 固定态：点击气泡外部（且不是刚右键固定）→ 关闭。
+        if st.pinned && !just_pinned && any_click && !over_bubble {
+            st = FloatBubbleState::default();
+        }
+    }
+
+    // ── 指针离开按钮与气泡：宽限后关闭（固定态除外）──
+    if st.target.is_some() {
+        let over_button = hovered == st.target;
+        if st.pinned || over_button || over_bubble {
+            st.hide_since = None;
+        } else {
+            let since = *st.hide_since.get_or_insert(now);
+            if now - since >= BUBBLE_HIDE_GRACE {
+                st = FloatBubbleState::default();
+            }
+        }
+    }
+
+    ctx.data_mut(|d| d.insert_temp(state_id, st));
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +761,10 @@ mod tests {
         follow_mode: FollowMode,
     ) -> Harness<'a, BarState> {
         let settings = AudioSettings::default();
+        let view = PlaybackViewState {
+            show_arrange: true,
+            ..Default::default()
+        };
         let mut first_frame = true;
         Harness::builder()
             .allow_missing_glyphs()
@@ -335,6 +786,9 @@ mod tests {
                             follow_mode: state.follow_mode.unwrap_or(follow_mode),
                             settings: &settings,
                             master_meter: ((0.0, 0.0), (0.0, 0.0)),
+                            view: &view,
+                            profile: Profile::Daw,
+                            right_tab: None,
                         },
                     ));
                 },
@@ -342,13 +796,61 @@ mod tests {
             )
     }
 
-    fn event_at(h: &mut Harness<'_, BarState>, time: f64, event: egui::Event) {
+    /// 视图岛测试状态：可变的视图快照 + 右栏标签。
+    struct ViewBarState {
+        view: PlaybackViewState,
+        right_tab: Option<crate::right_panel::RightTab>,
+        last: Option<PlaybackBarResponse>,
+    }
+
+    fn make_view_harness(
+        profile: Profile,
+        view: PlaybackViewState,
+        right_tab: Option<crate::right_panel::RightTab>,
+    ) -> Harness<'static, ViewBarState> {
+        let settings = AudioSettings::default();
+        let mut first_frame = true;
+        Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1200.0, 80.0))
+            .build_ui_state(
+                move |ui, state: &mut ViewBarState| {
+                    if first_frame {
+                        first_frame = false;
+                        ui.ctx().add_font(egui_material_icons::font_insert());
+                        return;
+                    }
+                    let view = state.view;
+                    state.last = Some(show(
+                        ui,
+                        &PlaybackBarContext {
+                            doc: None,
+                            is_playing: false,
+                            is_recording: false,
+                            follow_mode: FollowMode::None,
+                            settings: &settings,
+                            master_meter: ((0.0, 0.0), (0.0, 0.0)),
+                            view: &view,
+                            profile,
+                            right_tab: state.right_tab,
+                        },
+                    ));
+                },
+                ViewBarState {
+                    view,
+                    right_tab,
+                    last: None,
+                },
+            )
+    }
+
+    fn event_at<S>(h: &mut Harness<'_, S>, time: f64, event: egui::Event) {
         h.input_mut().time = Some(time);
         h.event(event);
         h.step();
     }
 
-    fn click_at(h: &mut Harness<'_, BarState>, pos: egui::Pos2, time: f64) {
+    fn click_at<S>(h: &mut Harness<'_, S>, pos: egui::Pos2, time: f64) {
         event_at(h, time, egui::Event::PointerMoved(pos));
         event_at(
             h,
@@ -372,7 +874,7 @@ mod tests {
         );
     }
 
-    fn click_label(h: &mut Harness<'_, BarState>, label: &str, time: f64) {
+    fn click_label<S>(h: &mut Harness<'_, S>, label: &str, time: f64) {
         let pos = h.get_by_label(label).rect().center();
         click_at(h, pos, time);
     }
@@ -632,7 +1134,8 @@ mod tests {
         }
     }
 
-    /// 四座岛（走带 / 写入自动化 / 时间码 / 开关）：同色、等高、岛间 4px、整组水平居中。
+    /// 中间四座岛（走带 / 写入自动化 / 时间码 / 开关）：同色、等高、岛间 4px、
+    /// 整组水平居中；左右另有视图岛与信息岛贴窗口两侧。
     #[test]
     fn islands_are_centered_and_gapped() {
         let doc = yinhe_test_helpers::make_test_document();
@@ -650,14 +1153,19 @@ mod tests {
             })
             .collect();
         islands.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-        assert_eq!(islands.len(), 4, "应有 4 座岛：{islands:?}");
+        assert_eq!(
+            islands.len(),
+            6,
+            "应有 6 座岛（左视图岛 + 中间 4 座 + 右信息岛）：{islands:?}"
+        );
         for rect in &islands {
             assert!(
                 (rect.height() - crate::theme::PLAYBACK_ISLAND_H).abs() < 0.01,
                 "岛高应统一：{rect:?}"
             );
         }
-        for pair in islands.windows(2) {
+        let middle = &islands[1..5];
+        for pair in middle.windows(2) {
             let gap = pair[1].min.x - pair[0].max.x;
             assert!(
                 (gap - crate::theme::ISLAND_GAP).abs() < 0.01,
@@ -665,10 +1173,17 @@ mod tests {
                 crate::theme::ISLAND_GAP
             );
         }
-        let center = (islands[0].min.x + islands[3].max.x) * 0.5;
+        let center = (middle[0].min.x + middle[3].max.x) * 0.5;
         assert!(
             (center - 600.0).abs() < 1.0,
-            "整组岛应水平居中于 1200 宽的栏：center={center}"
+            "中间岛组应水平居中于 1200 宽的栏：center={center}"
+        );
+        // 左右岛贴窗口两侧。
+        assert!(islands[0].min.x < 30.0, "左岛应贴左缘: {:?}", islands[0]);
+        assert!(
+            (islands[5].max.x - 1184.0).abs() < 1.0,
+            "右岛应贴右缘: {:?}",
+            islands[5]
         );
     }
 
@@ -712,6 +1227,12 @@ mod tests {
                             follow_mode: FollowMode::None,
                             settings: &settings,
                             master_meter: ((0.0, 0.0), (0.0, 0.0)),
+                            view: &PlaybackViewState {
+                                show_arrange: true,
+                                ..Default::default()
+                            },
+                            profile: Profile::Daw,
+                            right_tab: None,
                         },
                     );
                 },
@@ -783,11 +1304,14 @@ mod tests {
         );
     }
 
-    /// 回归：播放栏必须在 mode bar 上方（egui 的 bottom Panel 先画的贴最底）。
+    /// 回归：播放栏必须在状态栏上方（egui 的 bottom Panel 先画的贴最底）。
     #[test]
-    fn playback_bar_sits_above_mode_bar() {
-        let doc = yinhe_test_helpers::make_test_document();
+    fn playback_bar_sits_above_status_bar() {
         let settings = AudioSettings::default();
+        let view = PlaybackViewState {
+            show_arrange: true,
+            ..Default::default()
+        };
         let mut first_frame = true;
         let mut h = Harness::builder()
             .allow_missing_glyphs()
@@ -799,41 +1323,20 @@ mod tests {
                         ui.ctx().add_font(egui_material_icons::font_insert());
                         return;
                     }
-                    let mut vm = crate::chrome::mode_bar::ViewMode::Arrange;
-                    let (mut show_pr, mut show_dock, mut show_mixer, mut show_meter) =
-                        (false, false, false, false);
-                    let (mut float_pr, mut float_dock, mut float_mixer, mut float_meter) =
-                        (false, false, false, false);
-                    let (mut float_ar, mut right_tab, mut show_mem) = (false, None, false);
-                    crate::chrome::mode_bar::show(
-                        ui,
-                        Profile::Daw,
-                        &mut vm,
-                        &mut show_pr,
-                        &mut show_dock,
-                        &mut show_mixer,
-                        &mut show_meter,
-                        &mut float_pr,
-                        &mut float_dock,
-                        &mut float_mixer,
-                        &mut float_meter,
-                        &mut float_ar,
-                        &mut right_tab,
-                        0.0,
-                        0.0,
-                        60.0,
-                        None,
-                        &mut show_mem,
-                    );
+                    let mut show_mem = false;
+                    crate::chrome::status_bar::show(ui, 0.0, 0.0, 60.0, None, &mut show_mem);
                     show(
                         ui,
                         &PlaybackBarContext {
-                            doc: Some(&doc),
+                            doc: None,
                             is_playing: false,
                             is_recording: false,
                             follow_mode: FollowMode::None,
                             settings: &settings,
                             master_meter: ((0.0, 0.0), (0.0, 0.0)),
+                            view: &view,
+                            profile: Profile::Daw,
+                            right_tab: None,
                         },
                     );
                 },
@@ -842,10 +1345,240 @@ mod tests {
         h.step();
         h.step();
         let play = h.get_by_label(t!("shortcuts.play_toggle").as_ref()).rect();
-        let arrange = h.get_by_label("ARRANGE").rect();
+        let cpu = h.get_by_label("CPU").rect();
         assert!(
-            play.max.y <= arrange.min.y,
-            "播放栏应在 mode bar 上方: play={play:?} arrange={arrange:?}"
+            play.max.y <= cpu.min.y,
+            "播放栏应在状态栏上方: play={play:?} cpu={cpu:?}"
+        );
+    }
+
+    /// 视图岛：DAW 显示 5 个按钮，黑乐谱只显示 AR / PR。
+    #[test]
+    fn view_island_respects_profile_caps() {
+        let mut h = make_view_harness(
+            Profile::Daw,
+            PlaybackViewState {
+                show_arrange: true,
+                ..Default::default()
+            },
+            None,
+        );
+        h.step();
+        h.step();
+        for key in [
+            "hint.mode_arrange",
+            "hint.pr_toggle",
+            "hint.mode_mix",
+            "hint.dock_toggle",
+            "hint.meter_toggle",
+        ] {
+            let label = t!(key).to_string();
+            assert!(
+                h.query_by_label(label.as_str()).is_some(),
+                "DAW 应显示 {key}"
+            );
+        }
+
+        let mut h = make_view_harness(
+            Profile::BlackMidi,
+            PlaybackViewState {
+                show_arrange: true,
+                ..Default::default()
+            },
+            None,
+        );
+        h.step();
+        h.step();
+        assert!(h.query_by_label(t!("hint.mode_arrange").as_ref()).is_some());
+        assert!(h.query_by_label(t!("hint.pr_toggle").as_ref()).is_some());
+        for key in ["hint.mode_mix", "hint.dock_toggle", "hint.meter_toggle"] {
+            let label = t!(key).to_string();
+            assert!(
+                h.query_by_label(label.as_str()).is_none(),
+                "黑乐谱不应显示 {key}"
+            );
+        }
+    }
+
+    /// 点击视图按钮：开着时请求关闭；只剩一个视图时点击不产生请求。
+    #[test]
+    fn view_button_requests_toggle_and_guards_last_view() {
+        let mut h = make_view_harness(
+            Profile::Daw,
+            PlaybackViewState {
+                show_arrange: true,
+                show_pianoroll: true,
+                ..Default::default()
+            },
+            None,
+        );
+        h.step();
+        h.step();
+        click_label(&mut h, t!("hint.mode_arrange").as_ref(), 1.0);
+        assert_eq!(
+            h.state().last.as_ref().unwrap().set_view,
+            Some((ViewSwitch::Arrange, false)),
+            "AR + PR 同开时点击 AR 应请求关闭"
+        );
+
+        // 只剩 AR：点击应被忽略。
+        let mut h = make_view_harness(
+            Profile::Daw,
+            PlaybackViewState {
+                show_arrange: true,
+                ..Default::default()
+            },
+            None,
+        );
+        h.step();
+        h.step();
+        click_label(&mut h, t!("hint.mode_arrange").as_ref(), 1.0);
+        assert_eq!(
+            h.state().last.as_ref().unwrap().set_view,
+            None,
+            "最后一个视图不能关"
+        );
+    }
+
+    /// 信息按钮：激活态跟随右栏标签，点击请求切换。
+    #[test]
+    fn info_button_toggles_right_info() {
+        let mut h = make_view_harness(
+            Profile::Daw,
+            PlaybackViewState {
+                show_arrange: true,
+                ..Default::default()
+            },
+            None,
+        );
+        h.step();
+        h.step();
+        click_label(&mut h, t!("hint.right_info").as_ref(), 1.0);
+        assert!(h.state().last.as_ref().unwrap().toggle_right_info);
+
+        let mut h = make_view_harness(
+            Profile::Daw,
+            PlaybackViewState {
+                show_arrange: true,
+                ..Default::default()
+            },
+            Some(crate::right_panel::RightTab::Info),
+        );
+        h.step();
+        h.step();
+        click_label(&mut h, t!("hint.right_info").as_ref(), 1.0);
+        assert!(h.state().last.as_ref().unwrap().toggle_right_info);
+    }
+
+    /// 浮动气泡状态机：悬停延迟显示；右键固定；Esc 关闭。
+    #[test]
+    fn float_bubble_hover_delay_and_pin() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().add_font(egui_material_icons::font_insert());
+        })
+        .drop_without_applying_deltas();
+        let view = PlaybackViewState {
+            show_arrange: true,
+            ..Default::default()
+        };
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 700.0), egui::vec2(20.0, 20.0));
+        let mut buttons = vec![PanelButtonInfo {
+            switch: ViewSwitch::Pianoroll,
+            rect,
+            hovered: true,
+            secondary_clicked: false,
+        }];
+        let run = |time: f64, events: Vec<egui::Event>, buttons: &[PanelButtonInfo]| {
+            let mut input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            input.events = events;
+            ctx.run_ui(input, |ui| {
+                float_bubble(ui.ctx(), buttons, &view);
+            })
+            .drop_without_applying_deltas();
+        };
+        let state = |ctx: &egui::Context| -> FloatBubbleState {
+            ctx.data_mut(|d| d.get_temp(egui::Id::unique("playback_bar_float_bubble")))
+                .unwrap_or_default()
+        };
+
+        run(0.0, Vec::new(), &buttons);
+        assert_eq!(state(&ctx).target, None, "悬停首帧不应立即弹出");
+        run(0.3, Vec::new(), &buttons);
+        assert_eq!(
+            state(&ctx).target,
+            Some(ViewSwitch::Pianoroll),
+            "停留 0.25s 后应弹出气泡"
+        );
+        buttons[0].secondary_clicked = true;
+        run(0.4, Vec::new(), &buttons);
+        assert!(state(&ctx).pinned, "右键应固定气泡");
+        buttons[0].secondary_clicked = false;
+        run(
+            0.5,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &buttons,
+        );
+        assert_eq!(state(&ctx).target, None, "Esc 应关闭气泡");
+    }
+
+    /// 回归：气泡水平居中不受窗口在显示器上的位置影响。
+    #[test]
+    fn bubble_center_unaffected_by_window_origin() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().add_font(egui_material_icons::font_insert());
+        })
+        .drop_without_applying_deltas();
+
+        let view = PlaybackViewState {
+            show_arrange: true,
+            ..Default::default()
+        };
+        let btn_rect = egui::Rect::from_min_size(egui::pos2(90.0, 700.0), egui::vec2(20.0, 20.0));
+        let buttons = vec![PanelButtonInfo {
+            switch: ViewSwitch::Pianoroll,
+            rect: btn_rect,
+            hovered: true,
+            secondary_clicked: false,
+        }];
+        let run = |time: f64| {
+            let mut input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            input.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(300.0, 50.0),
+                        egui::vec2(960.0, 32.0),
+                    )),
+                    ..Default::default()
+                },
+            );
+            ctx.run_ui(input, |ui| {
+                float_bubble(ui.ctx(), &buttons, &view);
+            })
+            .drop_without_applying_deltas();
+        };
+        run(0.0);
+        run(0.3);
+        let area = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("playback_bar_float_bubble").with("area")))
+            .expect("停留 0.3s 后气泡应已显示");
+        assert!(
+            (area.center().x - btn_rect.center().x).abs() <= 2.0,
+            "气泡应居中于按钮上方: area={area:?} button={btn_rect:?}"
         );
     }
 }
