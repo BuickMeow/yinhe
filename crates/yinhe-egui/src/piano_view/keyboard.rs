@@ -268,7 +268,7 @@ fn paint_horizontal(
         egui::pos2(keyboard_rect.min.x, keyboard_rect.min.y),
         egui::pos2(keys_x, keyboard_rect.max.y),
     );
-    painter.rect_filled(gutter, 0.0, crate::theme::control_bg());
+    painter.rect_filled(gutter, 0.0, crate::theme::island_bg());
 
     // 八度线 + C 音名（音名栏内）。
     let font = egui::FontId::proportional((kh * 0.5).clamp(8.0, 14.0));
@@ -330,7 +330,7 @@ fn paint_vertical(
         egui::pos2(keyboard_rect.min.x, keyboard_rect.min.y + keys_h),
         keyboard_rect.max,
     );
-    painter.rect_filled(gutter, 0.0, crate::theme::control_bg());
+    painter.rect_filled(gutter, 0.0, crate::theme::island_bg());
     let gutter_font = egui::FontId::proportional((kh * 0.5).clamp(8.0, 14.0));
     let line_color = crate::theme::line_fg();
     for idx in (0..KEY_COUNT).step_by(12) {
