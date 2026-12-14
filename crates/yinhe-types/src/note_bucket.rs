@@ -218,16 +218,15 @@ impl NoteBucket {
         NoteRangeIter::new(&self.chunks[start_idx..], &self.starts[start_idx..], lo, hi)
     }
 
-    /// 可能与 `[tick_start, tick_end]` 相交的范围迭代。
-    ///
-    /// 用每块 `max_end_tick` 找第一个可能相交的块，再从该块首音符开始扫；
-    /// 块内仍可能包含 `end_tick < tick_start` 的音符（end 不参与排序），
-    /// 调用方按既有契约自行精确过滤。整块在视口左侧结束的会被直接跳过。
+    /// 起点严格小于右界、终点不早于左界的候选音符。左界相等时保留，
+    /// 以免丢掉边界像素；需要严格重叠的调用方仍需排除相等情形。
     pub fn range_including_long(&self, tick_start: u32, tick_end: u32) -> NoteRangeIter<'_> {
-        match self.first_intersecting_chunk(tick_start, tick_end) {
-            Some(idx) => self.range(self.starts[idx], tick_end),
-            None => self.range(tick_end, tick_end),
-        }
+        // 首个长音之后仍可能夹着大量已结束的块。逐块检查同一份
+        // max_ends，避免为了一个跨界长音遍历整个中间密集段。
+        let end = self.starts.partition_point(|&s| s < tick_end);
+        let mut iter = NoteRangeIter::new(&self.chunks[..end], &self.starts[..end], 0, tick_end);
+        iter.overlap = Some((self.max_ends[..end].iter(), tick_start));
+        iter
     }
 
     /// 与 `[tick_start, tick_end]` 可能相交的块切片（CPU cull 用）。
@@ -761,6 +760,7 @@ pub struct NoteRangeIter<'a> {
     chunks: std::slice::Iter<'a, Arc<Vec<Note>>>,
     /// 与 `chunks` 同步推进的块首 tick。
     starts: std::slice::Iter<'a, u32>,
+    overlap: Option<(std::slice::Iter<'a, u32>, u32)>,
     lo: u32,
     hi: u32,
     /// 当前块的段内迭代器。
@@ -773,6 +773,7 @@ impl<'a> NoteRangeIter<'a> {
         Self {
             chunks: chunks.iter(),
             starts: starts.iter(),
+            overlap: None,
             lo,
             hi,
             inner: None,
@@ -790,7 +791,11 @@ impl<'a> Iterator for NoteRangeIter<'a> {
                 return None;
             }
             if let Some(inner) = &mut self.inner {
-                if let Some(n) = inner.next() {
+                let next = match &self.overlap {
+                    Some((_, left)) => inner.find(|n| n.end_tick >= *left),
+                    None => inner.next(),
+                };
+                if let Some(n) = next {
                     return Some(n);
                 }
                 self.inner = None; // 当前块段耗尽，进下一块
@@ -803,6 +808,11 @@ impl<'a> Iterator for NoteRangeIter<'a> {
                 }
             };
             let start = self.starts.next();
+            if let Some((ends, left)) = &mut self.overlap
+                && ends.next().is_some_and(|end| *end < *left)
+            {
+                continue;
+            }
             let c = chunk.as_slice();
             let a = c.partition_point(|n| n.start_tick < self.lo);
             let b = c.partition_point(|n| n.start_tick < self.hi);
@@ -916,6 +926,29 @@ mod tests {
         assert_eq!(first.start_tick, 1_000_000, "第一块应被整块跳过");
         assert_eq!(b.chunks_in_range(1_000_000, 1_000_100).len(), 1);
         assert!(b.chunks_in_range(900_000, 900_100).is_empty());
+    }
+
+    #[test]
+    fn crossing_long_note_skips_expired_middle_chunks() {
+        let cap = BUCKET_CHUNK_CAP as u32;
+        let mut notes: Vec<_> = (0..cap * 5).map(|i| note(i, i)).collect();
+        notes[0].end_tick = cap * 5;
+        let bucket = NoteBucket::from_sorted(notes);
+        let left = cap * 4;
+        let candidates: Vec<_> = bucket.range_including_long(left, left + 1).collect();
+        assert_eq!(candidates[0].id, 0);
+        assert_eq!(candidates.last().map(|n| n.id), Some(left));
+        let expected: Vec<_> = bucket
+            .iter()
+            .filter(|n| n.end_tick >= left && n.start_tick <= left)
+            .collect();
+        assert!(
+            candidates
+                .iter()
+                .map(|n| n.id)
+                .eq(expected.iter().map(|n| n.id))
+        );
+        assert_eq!(bucket.range(0, left).count(), left as usize);
     }
 
     #[test]
