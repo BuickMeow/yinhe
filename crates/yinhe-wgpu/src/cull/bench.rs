@@ -586,12 +586,31 @@ fn bench_real_midi() {
         "\n{:>11} {:>11} {:>11} {:>6} {:>9} {:>9} {:>9} {:>9}",
         "屏上tick", "ppu", "实例/段", "层", "CPU/ms", "GPU/ms", "帧/ms", "FPS"
     );
-    for &div in &[1u32, 4, 16, 32, 64, 128, 192, 256, 1024, 4096, 16384] {
-        let tos = (total_ticks / u64::from(div)).max(64);
+    // 固定缩放对比稀疏、邻近密集段、密集段。秒数表示视口左沿。
+    let starts = std::env::var("YIN_BENCH_STARTS").ok();
+    let cases: Vec<_> = match starts.as_deref() {
+        Some(list) => list
+            .split(',')
+            .map(|s| {
+                let sec = s.trim().parse::<f64>().expect("起点应为秒数");
+                assert!(sec.is_finite() && sec >= 0.);
+                (Some(sec), env_usize("YIN_BENCH_TICKS", 2304).max(1) as u64)
+            })
+            .collect(),
+        None => [1u64, 4, 16, 32, 64, 128, 192, 256, 1024, 4096, 16384]
+            .into_iter()
+            .map(|div| (None, (total_ticks / div).max(64)))
+            .collect(),
+    };
+    for (start, tos) in cases {
         // 真实 app 的 view 缩放下限为 PIXELS_PER_TICK_MIN（view_base.rs），基准同样 clamp，
         // 否则会测出真实不可达的 ppu（大档位被删后那种档宽会严重亚像素）。
         let ppu = (main_w / tos as f32).max(yinhe_types::PIXELS_PER_TICK_MIN);
-        let scroll_x = ((total_ticks as f32 * ppu - main_w) / 2.0).max(0.0);
+        let scroll_x = match start {
+            Some(sec) => model.tempo_map.tick_at_time(sec) as f32 * ppu,
+            None => ((total_ticks as f32 * ppu - main_w) / 2.0).max(0.0),
+        };
+        let mut elapsed = Vec::with_capacity(frames);
         let mut min_cpu = f64::MAX;
         let mut min_gpu = f64::MAX;
         for f in 0..frames {
@@ -618,10 +637,20 @@ fn bench_real_midi() {
                 .poll(PollType::wait_indefinitely())
                 .expect("poll failed");
             let gpu_ms = (t.elapsed().as_secs_f64() * 1e3 - empty_poll_ms).max(0.0);
+            elapsed.push(cpu_ms + gpu_ms);
             if f > 0 {
                 min_cpu = min_cpu.min(cpu_ms);
                 min_gpu = min_gpu.min(gpu_ms);
             }
+        }
+        if let Some(sec) = start {
+            let first = elapsed.remove(0);
+            elapsed.sort_by(f64::total_cmp);
+            println!(
+                "起点 {sec}s 提交及等待/ms 首帧 {first:.2} 后续中位 {:.2} 最慢 {:.2}",
+                elapsed[elapsed.len() / 2],
+                elapsed[elapsed.len() - 1]
+            );
         }
         let active_level = crate::pianoroll::select_summary_level(ppu).and_then(|best| {
             (best..crate::pianoroll::SUMMARY_BLOCK_TICKS.len())
