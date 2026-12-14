@@ -24,6 +24,31 @@ pub(crate) fn hover_button(
         is_active,
         0.0,
         accessible_name,
+        None,
+    )
+}
+
+/// 与 `hover_button` 相同，但点击区是固定边长的方块（不随字形大小变化）。
+/// 底部播放栏这类需要稳定命中区的图标按钮用。
+#[allow(clippy::too_many_arguments)] // 自绘按钮参数透传
+pub(crate) fn hover_button_sized(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_id: egui::FontId,
+    size: egui::Vec2,
+    inactive_color: egui::Color32,
+    is_active: bool,
+    accessible_name: &str,
+) -> egui::Response {
+    hover_button_impl(
+        ui,
+        text,
+        font_id,
+        inactive_color,
+        is_active,
+        0.0,
+        accessible_name,
+        Some(size),
     )
 }
 
@@ -46,6 +71,7 @@ pub(crate) fn hover_button_rotated(
         is_active,
         angle,
         accessible_name,
+        None,
     )
 }
 
@@ -85,6 +111,7 @@ fn hover_button_impl(
     is_active: bool,
     angle: f32,
     accessible_name: &str,
+    fixed_size: Option<egui::Vec2>,
 ) -> egui::Response {
     // 用 PLACEHOLDER 排版：glyph 不带固定色，绘制时由 TextShape 的 fallback
     // 颜色统一着色（旋转分支与自绘组合按钮复用该 galley 时不会残留白色）。
@@ -97,7 +124,7 @@ fn hover_button_impl(
     } else {
         egui::Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
+    let (rect, resp) = ui.allocate_exact_size(fixed_size.unwrap_or(galley.size()), sense);
     super::a11y::name_button(&resp, accessible_name);
     let color = if enabled {
         hover_button_color(&resp, inactive_color, is_active)

@@ -36,6 +36,8 @@ pub const ICON_BTN_FONT: f32 = 18.0; // 图标按钮（transport/轨道 + 等）
 pub const ICON_FONT_XL: f32 = 24.0; // 超大图标（空状态装饰）
 pub const TRANSPORT_BTN_SIZE: f32 = 32.0;
 pub const TRANSPORT_BTN_FONT: f32 = ICON_BTN_FONT;
+/// 底部播放控制栏高度（mode bar 上方、岛外）：与 mode bar 同高。
+pub const PLAYBACK_BAR_H: f32 = TITLE_BAR_H;
 /// 左侧工具栏宽度（单列竖排图标，Photoshop 风格）。
 /// 与 transport bar 的高度一致（时间码 RECT_H 36 + 底边距 8），使左侧竖条与顶部走带栏等厚。
 pub const TOOL_BAR_W: f32 = 44.0;

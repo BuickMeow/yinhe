@@ -5,6 +5,7 @@ use crate::app::{App, PendingFileAction};
 use crate::chrome::title_bar;
 
 use crate::chrome::mode_bar;
+use crate::chrome::playback_bar;
 use crate::chrome::transport_bar;
 use yinhe_editor_core::profile::Cap;
 
@@ -723,7 +724,7 @@ impl eframe::App for App {
         self.poll_plugin_param_automation();
 
         // ── Transport bar ──
-        // 总输出电平：每帧更新一次（走带栏时间码第四栏 + 混音台 master 条共用）。
+        // 总输出电平：每帧更新一次（底部播放栏时间码电平表 + 混音台 master 条共用）。
         let meter_dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
         let master_meter = crate::mix::update_master_meter(self, meter_dt);
         crate::mix::update_track_meters(self, meter_dt);
@@ -750,7 +751,6 @@ impl eframe::App for App {
                 step_input: self.audio.step_input,
                 orientation_vertical: active_doc
                     .is_some_and(|d| d.edit.pianoroll_view.is_vertical()),
-                master_meter,
                 selection_available,
                 pianoroll_active: self
                     .view_mode
@@ -766,11 +766,103 @@ impl eframe::App for App {
             self.sys_monitor.mem_mb
         };
 
+        // ── 底部两栏（egui 的 bottom Panel：先画的贴最底）──
+        // mode bar 在最底，播放控制栏在它上方、岛外；两栏都先画完，
+        // 下面的动作块才能把走带栏 / 播放栏 / 快捷键 / 原生菜单的点击一次合并落地。
+        mode_bar::show(
+            ui,
+            self.profile(),
+            &mut self.view_mode,
+            &mut self.layout.show_pianoroll_in_arrange,
+            &mut self.layout.show_bottom_dock,
+            &mut self.layout.show_mixer_panel,
+            &mut self.layout.show_meter_panel,
+            &mut self.layout.float_pianoroll,
+            &mut self.layout.float_bottom_dock,
+            &mut self.layout.float_mixer,
+            &mut self.layout.float_meter,
+            &mut self.layout.float_arrange,
+            &mut self.layout.right_tab,
+            self.sys_monitor.cpu_usage,
+            mem_mb,
+            self.fps,
+            self.gpu.pr_renderer.lod_block(),
+            &mut self.show_mem_breakdown,
+        );
+        // PR/dock/mixer 显示切换 → 布局设置写盘（帧末 sync_layout_settings 统一落盘）
+        if self.layout.show_pianoroll_in_arrange
+            != self.settings.audio_mut().layout.show_pianoroll_in_arrange
+        {
+            self.layout_needs_save = true;
+        }
+        if self.layout.show_bottom_dock != self.settings.audio_mut().layout.show_bottom_dock {
+            self.layout_needs_save = true;
+        }
+        if self.layout.show_mixer_panel != self.settings.audio_mut().layout.show_mixer_panel {
+            self.layout_needs_save = true;
+        }
+        if self.layout.show_meter_panel != self.settings.audio_mut().layout.show_meter_panel {
+            self.layout_needs_save = true;
+        }
+        // 浮动形态切换（气泡泊出/收回、窗口关闭）→ 同样需要写盘。
+        if self.layout.float_pianoroll != self.settings.audio_mut().layout.float_pianoroll.floating
+        {
+            self.layout_needs_save = true;
+        }
+        if self.layout.float_bottom_dock
+            != self.settings.audio_mut().layout.float_bottom_dock.floating
+        {
+            self.layout_needs_save = true;
+        }
+        if self.layout.float_mixer != self.settings.audio_mut().layout.float_mixer.floating {
+            self.layout_needs_save = true;
+        }
+        if self.layout.float_meter != self.settings.audio_mut().layout.float_meter.floating {
+            self.layout_needs_save = true;
+        }
+        if self.layout.float_arrange != self.settings.audio_mut().layout.float_arrange.floating {
+            self.layout_needs_save = true;
+        }
+
+        // ── 底部播放控制栏（常驻；时间码已从顶部走带栏迁到这里）──
+        let playback_response = playback_bar::show(
+            ui,
+            &playback_bar::PlaybackBarContext {
+                doc: active_doc,
+                // 引擎已确认播放，或 Play 已发出、音频线程尚未确认。
+                is_playing: self
+                    .audio
+                    .state
+                    .handle
+                    .as_ref()
+                    .is_some_and(|a| a.handle.is_playing())
+                    || self.audio.state.pending_playback,
+                is_recording: self.audio.midi_recording.is_some() || self.audio.recorder.is_some(),
+                follow_mode: self.follow_mode,
+                settings: self.settings.audio(),
+                master_meter,
+            },
+        );
+        if let Some(enabled) = playback_response.set_automation_write {
+            self.settings.audio_mut().automation_write = enabled;
+            self.settings.audio_mut().save();
+        }
+        if let Some(enabled) = playback_response.set_pause_return_to_start {
+            self.settings.audio_mut().pause_return_to_start = enabled;
+            self.settings.audio_mut().save();
+        }
+        if let Some(mode) = playback_response.set_follow_mode {
+            self.follow_mode = mode;
+        }
+
         // ── 循环：菜单 / 走带按钮 / LOOP 行拖拽统一落到文档状态 ──
         if menu_toggle_loop {
             self.toggle_loop();
         }
         if let Some(enabled) = transport_response.set_loop {
+            self.set_loop_enabled(enabled);
+        }
+        if let Some(enabled) = playback_response.set_loop {
             self.set_loop_enabled(enabled);
         }
         if transport_response.loop_selection || menu_loop_selection {
@@ -781,9 +873,18 @@ impl eframe::App for App {
 
         // ── Handle playback actions ──
         self.handle_playback(
-            kb.toggle_play || transport_response.toggle_play || menu_toggle_play,
-            kb.pause_return || transport_response.pause_return || menu_pause_return,
-            kb.stop_play || transport_response.stop_play || menu_stop,
+            kb.toggle_play
+                || transport_response.toggle_play
+                || menu_toggle_play
+                || playback_response.toggle_play,
+            kb.pause_return
+                || transport_response.pause_return
+                || menu_pause_return
+                || playback_response.pause,
+            kb.stop_play
+                || transport_response.stop_play
+                || menu_stop
+                || playback_response.stop_play,
         );
 
         // ── 步进输入模式切换 ──
@@ -811,14 +912,14 @@ impl eframe::App for App {
             self.switch_profile(profile, ui.ctx());
         }
 
-        // ── 时间码编辑事件（BPM/拍号/PPQ/位置/调式/量化）──
-        if !transport_response.timecode_events.is_empty() {
+        // ── 时间码编辑事件（BPM/拍号/PPQ/位置/秒数；来自底部播放栏）──
+        if !playback_response.timecode_events.is_empty() {
             let ctx = ui.ctx().clone();
-            self.apply_timecode_events(&ctx, transport_response.timecode_events);
+            self.apply_timecode_events(&ctx, playback_response.timecode_events);
         }
 
         // ── MIDI/音频录音切换（REC 按钮 / macOS 播放菜单）──
-        if transport_response.record_toggle || menu_record {
+        if transport_response.record_toggle || menu_record || playback_response.record {
             if self.audio.midi_recording.is_some() || self.audio.recorder.is_some() {
                 self.stop_recording();
                 self.stop_audio_recording();
@@ -839,7 +940,8 @@ impl eframe::App for App {
         }
 
         // 停止播放时同步结束录音，避免音频缓冲无限增长。
-        if transport_response.stop_play || kb.stop_play || menu_stop {
+        if transport_response.stop_play || kb.stop_play || menu_stop || playback_response.stop_play
+        {
             if self.audio.midi_recording.is_some() {
                 self.stop_recording();
             }
@@ -900,62 +1002,6 @@ impl eframe::App for App {
         }
         if self.cap(Cap::PluginScan) {
             crate::mix::poll_plugin_scan(self);
-        }
-
-        // ── Bottom mode bar ──
-        mode_bar::show(
-            ui,
-            self.profile(),
-            &mut self.view_mode,
-            &mut self.layout.show_pianoroll_in_arrange,
-            &mut self.layout.show_bottom_dock,
-            &mut self.layout.show_mixer_panel,
-            &mut self.layout.show_meter_panel,
-            &mut self.layout.float_pianoroll,
-            &mut self.layout.float_bottom_dock,
-            &mut self.layout.float_mixer,
-            &mut self.layout.float_meter,
-            &mut self.layout.float_arrange,
-            &mut self.layout.right_tab,
-            self.sys_monitor.cpu_usage,
-            mem_mb,
-            self.fps,
-            self.gpu.pr_renderer.lod_block(),
-            &mut self.show_mem_breakdown,
-        );
-        // PR/dock/mixer 显示切换 → 布局设置写盘（帧末 sync_layout_settings 统一落盘）
-        if self.layout.show_pianoroll_in_arrange
-            != self.settings.audio_mut().layout.show_pianoroll_in_arrange
-        {
-            self.layout_needs_save = true;
-        }
-        if self.layout.show_bottom_dock != self.settings.audio_mut().layout.show_bottom_dock {
-            self.layout_needs_save = true;
-        }
-        if self.layout.show_mixer_panel != self.settings.audio_mut().layout.show_mixer_panel {
-            self.layout_needs_save = true;
-        }
-        if self.layout.show_meter_panel != self.settings.audio_mut().layout.show_meter_panel {
-            self.layout_needs_save = true;
-        }
-        // 浮动形态切换（气泡泊出/收回、窗口关闭）→ 同样需要写盘。
-        if self.layout.float_pianoroll != self.settings.audio_mut().layout.float_pianoroll.floating
-        {
-            self.layout_needs_save = true;
-        }
-        if self.layout.float_bottom_dock
-            != self.settings.audio_mut().layout.float_bottom_dock.floating
-        {
-            self.layout_needs_save = true;
-        }
-        if self.layout.float_mixer != self.settings.audio_mut().layout.float_mixer.floating {
-            self.layout_needs_save = true;
-        }
-        if self.layout.float_meter != self.settings.audio_mut().layout.float_meter.floating {
-            self.layout_needs_save = true;
-        }
-        if self.layout.float_arrange != self.settings.audio_mut().layout.float_arrange.floating {
-            self.layout_needs_save = true;
         }
 
         // 岛屿化后，主内容区的 gap、未铺满的边缘都必须有不透明底色。

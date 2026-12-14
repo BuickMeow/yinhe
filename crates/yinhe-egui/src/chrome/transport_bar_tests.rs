@@ -4,7 +4,6 @@ use crate::chrome::transport_bar_actions::ViewAction;
 use crate::file_loader::FileLoader;
 use crate::view_interaction::FollowMode;
 use crate::widgets::action_menu::{MenuGroup, PopupRowSpec, measure_menu_width, popup_menu_row};
-use egui_kittest::kittest::Queryable;
 use yinhe_editor_core::document::Document;
 
 /// 回归测试：三个动作菜单宽度按内容测量（不同菜单各自定宽），
@@ -158,7 +157,6 @@ fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
                     is_recording: false,
                     step_input: false,
                     orientation_vertical: false,
-                    master_meter: ((0.0, 0.0), (0.0, 0.0)),
                     selection_available: false,
                     pianoroll_active: false,
                 };
@@ -166,36 +164,6 @@ fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
             },
             (),
         )
-}
-
-/// 回归测试：transport bar 上的选择动作组不得压到时间码
-/// （尤其行末的电平表）。组外框只负责视觉分组，不能改变原有排列约束。
-#[test]
-fn selection_buttons_do_not_overlap_timecode() {
-    let doc = yinhe_test_helpers::make_test_document();
-    let mut h = make_transport_harness(Some(&doc));
-    h.step();
-    h.step();
-
-    // 时间码右缘 = 行末电平表的右缘（时间码已无背景块）。
-    let tc_right = h
-        .get_by_label(t!("hint.timecode.master_meter").as_ref())
-        .rect()
-        .max
-        .x;
-    let mut delete_x: Option<f32> = None;
-    for cs in &h.output().shapes {
-        if let egui::Shape::Text(t) = &cs.shape
-            && t.galley.text() == egui_material_icons::icons::ICON_DELETE.codepoint
-        {
-            delete_x = Some(t.pos.x);
-        }
-    }
-    let delete_x = delete_x.expect("应绘制删除按钮");
-    assert!(
-        delete_x >= tc_right,
-        "删除按钮 x={delete_x} 不得早于时间码右缘 {tc_right}（重叠）"
-    );
 }
 
 /// 同 make_transport_harness，但在 transport bar 最右端空白区放一个
@@ -225,7 +193,6 @@ fn make_harness_with_hidden_button<'a>(doc: Option<&'a Document>) -> Harness<'a,
                     is_recording: false,
                     step_input: false,
                     orientation_vertical: false,
-                    master_meter: ((0.0, 0.0), (0.0, 0.0)),
                     selection_available: false,
                     pianoroll_active: false,
                 };
@@ -395,69 +362,6 @@ fn transport_icon_buttons_are_square() {
             "{name} 图标按钮不是正方形: {s:?}（期望 {target}×{target}）"
         );
     }
-}
-
-/// 回归测试：时间码必须是单行——五个字段同一行、互不重叠，且不画灰底块。
-/// 旧实现是双行三列 + 圆角灰底 + 列分隔线。
-#[test]
-fn timecode_fields_stay_in_single_row_without_background() {
-    let doc = yinhe_test_helpers::make_test_document();
-    let mut h = make_transport_harness(Some(&doc));
-    h.step();
-    h.step();
-
-    let fields = [
-        (
-            "BPM",
-            h.get_by_label(t!("hint.timecode.bpm").as_ref()).rect(),
-        ),
-        (
-            "拍号",
-            h.get_by_label(t!("hint.timecode.timesig").as_ref()).rect(),
-        ),
-        (
-            "PPQ",
-            h.get_by_label(t!("hint.timecode.ppq").as_ref()).rect(),
-        ),
-        (
-            "位置",
-            h.get_by_label(t!("hint.timecode.position").as_ref()).rect(),
-        ),
-        (
-            "秒数",
-            h.get_by_label(t!("hint.timecode.seconds").as_ref()).rect(),
-        ),
-    ];
-    for (name, rect) in &fields {
-        assert!(
-            rect.height() <= 20.5,
-            "{name} 输入框高度 {}，应贴合单行高 20",
-            rect.height()
-        );
-    }
-    for pair in fields.windows(2) {
-        let (prev_name, prev) = &pair[0];
-        let (name, rect) = &pair[1];
-        assert!(
-            (prev.min.y - rect.min.y).abs() <= 0.5,
-            "{prev_name} 与 {name} 不在同一行：{prev:?} / {rect:?}"
-        );
-        assert!(
-            prev.max.x <= rect.min.x,
-            "{prev_name} 与 {name} 水平重叠：{prev:?} / {rect:?}"
-        );
-    }
-
-    // 灰底块已去掉：不应再有 track_bg 填充、宽度等于时间码宽的矩形。
-    let tc_w = crate::widgets::timecode::TIMECODE_WIDTH;
-    let has_block = h.output().shapes.iter().any(|cs| {
-        matches!(
-            &cs.shape,
-            egui::Shape::Rect(r)
-                if (r.rect.width() - tc_w).abs() < 0.5 && r.fill == crate::theme::track_bg()
-        )
-    });
-    assert!(!has_block, "时间码不应再绘制灰底块");
 }
 
 /// 回归测试：双击 transport bar 真空白区域应发送最大化命令。

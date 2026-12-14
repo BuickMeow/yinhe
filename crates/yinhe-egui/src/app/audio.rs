@@ -818,18 +818,16 @@ impl App {
             _ => return,
         };
 
-        let doc = &mut self.docs.workspace_mut().documents[idx];
         let handle = &audio.handle;
+        let return_to_start = self.settings.audio().pause_return_to_start;
+        let play_start_tick = self.audio.state.play_start_tick;
+        let was_playing = handle.is_playing() || self.audio.state.pending_playback;
+        let doc = &mut self.docs.workspace_mut().documents[idx];
 
-        if toggle_play {
-            if handle.is_playing() {
-                handle.send(yinhe_audio::AudioCommand::Pause);
-                self.audio.state.pending_playback = false;
-                // 暂停位置取当前显示的光标（上一帧插值/钳制结果），不再用引擎
-                // 消费位置回写：音频回调可能落后一帧，回写会让竖线往回跳。
-                doc.edit.cursor_tick.get_or_insert(0.0);
-                doc.edit.playback.stop();
-            } else if !handle.audio_ready() {
+        if toggle_play && !handle.is_playing() {
+            // 重新播放：丢弃还没落地的「暂停回起点」，光标与实际续播位置保持一致。
+            self.audio.state.pending_return_tick = None;
+            if !handle.audio_ready() {
                 // 音频引擎尚未就绪（音色库/采样/管线准备中）：直接告知用户，
                 // 不发送会排队等待的 Play 命令（否则 UI 只能转圈等确认，
                 // 1s 后才报"未被音频线程确认"）。
@@ -864,22 +862,37 @@ impl App {
                         from_sample: cursor_sample,
                     });
                 }
+                // 记下本次播放起点：「暂停回到起点」开关用。
+                self.audio.state.play_start_tick = Some(tick);
                 self.audio.state.pending_playback = true;
                 self.audio.state.pending_playback_since = Some(std::time::Instant::now());
                 doc.edit.playback.toggle_play(tick, &doc.data.model);
             }
         }
-        if pause_return {
+        // 暂停：播放中再按播放/暂停，或显式暂停动作（播放菜单 / 底部播放栏 / 快捷键）。
+        if pause_return || (toggle_play && handle.is_playing()) {
             handle.send(yinhe_audio::AudioCommand::Pause);
             self.audio.state.pending_playback = false;
-            // 同 toggle_play：保留显示光标，不用引擎消费位置回写。
-            doc.edit.cursor_tick.get_or_insert(0.0);
+            if was_playing
+                && return_to_start
+                && let Some(start) = play_start_tick
+            {
+                // 光标挪回起点要等引擎确认停下再做（Pause 发出后音频线程下一次
+                // 回调才把 is_playing 置假，这期间插值还在推进光标，立刻写会被覆盖）。
+                self.audio.state.pending_return_tick = Some(start);
+            } else {
+                // 暂停位置取当前显示的光标（上一帧插值/钳制结果），不再用引擎
+                // 消费位置回写：音频回调可能落后一帧，回写会让竖线往回跳。
+                doc.edit.cursor_tick.get_or_insert(0.0);
+            }
             doc.edit.playback.stop();
         }
         if stop_play {
             handle.send(yinhe_audio::AudioCommand::StopTransport);
             self.audio.state.pending_playback = false;
             doc.edit.cursor_tick = Some(0.0);
+            self.audio.state.play_start_tick = None;
+            self.audio.state.pending_return_tick = None;
             doc.edit.playback.stop();
         }
 
@@ -902,6 +915,12 @@ impl App {
         if !handle.is_playing() {
             self.audio.state.playback_anchor = None;
             self.audio.state.last_playback_tick = None;
+            if let Some(start) = self.audio.state.pending_return_tick.take() {
+                // 「暂停回到起点」：引擎确认停下后才把光标挪回播放起点。
+                if let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx) {
+                    doc.edit.cursor_tick = Some(start);
+                }
+            }
             // Clear pending flag once the audio thread has caught up
             if self.audio.state.pending_playback {
                 // Audio thread hasn't processed the Play command yet.

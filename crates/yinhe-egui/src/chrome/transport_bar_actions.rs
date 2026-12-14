@@ -508,18 +508,13 @@ impl PopupRow for ViewAction {
     }
 
     fn label_key(self) -> &'static str {
-        use crate::view_interaction::FollowMode;
+        use crate::view_interaction::FollowModeExt;
         match self {
             ViewAction::Profile(profile, _) => match profile {
                 Profile::Daw => "menu.workspace.daw",
                 Profile::BlackMidi => "menu.workspace.black_midi",
             },
-            ViewAction::Follow(mode, _) => match mode {
-                FollowMode::None => "follow.none",
-                FollowMode::Centered => "follow.centered",
-                FollowMode::Page => "follow.page",
-                FollowMode::Continuous => "follow.continuous",
-            },
+            ViewAction::Follow(mode, _) => mode.label_key(),
             ViewAction::Orientation(orientation, _) => match orientation {
                 yinhe_types::Orientation::Horizontal => "menu.orientation.horizontal",
                 yinhe_types::Orientation::Vertical => "menu.orientation.vertical",
@@ -577,8 +572,6 @@ pub struct TransportContext<'a> {
     pub settings: &'a mut crate::audio_settings::AudioSettings,
     /// 当前文档 PR 是否为纵向瀑布流（只读，切换由 main_loop 落地到文档视口）。
     pub orientation_vertical: bool,
-    /// 总输出电平显示值 `((level L,R), (hold L,R))`（时间码第四栏竖表）。
-    pub master_meter: ((f32, f32), (f32, f32)),
     /// 当前是否存在 PR 框选（决定选择动作按钮是否可用；None 文档 = false）。
     pub selection_available: bool,
     /// 当前以 PR 为主视图：选择器提供 Gate/Scale/Riff；AR 只提供 Scale/Riff。
@@ -598,8 +591,6 @@ pub struct TransportResponse {
     pub set_profile: Option<Profile>,
     /// 视图菜单「自动化面板」开关（Some = 设为该值）。
     pub set_automation_panels: Option<bool>,
-    /// 时间码编辑事件（BPM/拍号/PPQ/位置/调式/量化）。
-    pub timecode_events: Vec<crate::widgets::timecode::TimecodeEvent>,
     /// 循环开关（Some = 设为该值）。
     pub set_loop: Option<bool>,
     /// 循环区间设为当前选区。

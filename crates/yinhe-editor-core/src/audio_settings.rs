@@ -274,6 +274,10 @@ pub struct AudioSettings {
     /// 「循环选区」图钉。
     #[serde(default)]
     pub pinned_loop_selection: bool,
+    /// 「暂停回到起点」开关：开 = 暂停后光标回到本次播放的起点；
+    /// 关（默认）= 停在原地，可从暂停处继续播放。只影响暂停，停止仍回到工程开头。
+    #[serde(default)]
+    pub pause_return_to_start: bool,
     pub recent_files: Vec<String>,
     /// 各类文件对话框的默认起始目录；空 = 跟随系统上次打开的目录。
     #[serde(default)]
@@ -339,6 +343,7 @@ impl Default for AudioSettings {
             pinned_automation_write: false,
             pinned_loop: false,
             pinned_loop_selection: false,
+            pause_return_to_start: false,
             recent_files: Vec::new(),
             dialog_dirs: std::collections::HashMap::new(),
             recent_file_times: std::collections::HashMap::new(),
@@ -397,6 +402,17 @@ mod tests {
             .remove("ignore_velocity");
         let s: AudioSettings = serde_json::from_value(v).expect("old save without flag loads");
         assert_eq!(s.ignore_velocity, 1);
+    }
+
+    #[test]
+    fn pause_return_to_start_defaults_false_for_old_saves() {
+        // 旧存档缺字段必须能反序列化，且默认 = 暂停停在原地（原有行为）。
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize default");
+        v.as_object_mut()
+            .expect("settings serializes to object")
+            .remove("pause_return_to_start");
+        let s: AudioSettings = serde_json::from_value(v).expect("old save without flag loads");
+        assert!(!s.pause_return_to_start);
     }
 
     #[test]

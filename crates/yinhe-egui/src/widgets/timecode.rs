@@ -27,13 +27,9 @@ pub const TIMECODE_WIDTH: f32 = FIELD_WIDTHS[0]
     + FIELD_GAP * 5.0
     + METER_WIDTH;
 
-/// 时间码灰块与相邻控件的保底间距（左右两侧；见 `show_timecode_display` 占位
-/// 与 `chrome::transport_bar` 灰块后的 add_space）。
-pub const MIN_SIDE_GAP: f32 = 24.0;
-
 /// 单行字段宽度：BPM / 拍号 / PPQ / 位置 / 秒数。
 /// 位置留足 7 位小节号（u32 tick 在 480 PPQ 4/4 下约 223 万小节）。
-const FIELD_WIDTHS: [f32; 5] = [56.0, 40.0, 44.0, 96.0, 84.0];
+const FIELD_WIDTHS: [f32; 5] = [56.0, 40.0, 44.0, 96.0, 88.0];
 /// 字段之间的间距（没有背景与分隔线，靠间距区分）。
 const FIELD_GAP: f32 = 10.0;
 /// 总输出电平表宽度。
@@ -147,19 +143,12 @@ pub fn show_timecode_display(
     let ts_str = time_format::format_time_sig(num, den_power);
     let ppq_str = ppq.to_string();
 
-    // 居中占位（时间码把本栏分成左右两半）。
-    // 保底 `MIN_SIDE_GAP`：窗口窄/左侧控件多时，时间码与左邻之间也留出间距。
-    let bar_cx = ui.max_rect().center().x;
-    let cursor_x = ui.cursor().min.x;
-    let rect_l = bar_cx - TIMECODE_WIDTH * 0.5;
-    let pad = (rect_l - cursor_x).max(MIN_SIDE_GAP);
-    ui.add_space(pad);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(TIMECODE_WIDTH, ROW_H), egui::Sense::hover());
-
-    // 输入框按单行高布局；父级 transport bar 的 interact_size.y=32
-    // 不能让 TextEdit 继承，否则每个输入框会被撑到 32 高。
+    // 输入框按单行高布局；父级栏的 interact_size.y（走带栏 32）不能让 TextEdit
+    // 继承，否则每个输入框会被撑到 32 高。
     let prev_interact_y = ui.spacing().interact_size.y;
     ui.spacing_mut().interact_size.y = ROW_H;
+
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(TIMECODE_WIDTH, ROW_H), egui::Sense::hover());
 
     // 字段矩形：从左到右依次排开，字段之间留 `FIELD_GAP`（无背景、无分隔线）。
     let cell = |idx: usize| -> egui::Rect {

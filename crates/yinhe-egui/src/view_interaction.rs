@@ -13,6 +13,8 @@ pub use yinhe_editor_core::follow::{
 /// Extension trait adding egui-specific methods to [`FollowMode`].
 pub(crate) trait FollowModeExt {
     fn icon(self) -> egui_material_icons::MaterialIcon;
+    /// 档位名称的 i18n key（视图菜单与底部播放栏共用）。
+    fn label_key(self) -> &'static str;
 }
 
 impl FollowModeExt for FollowMode {
@@ -23,6 +25,15 @@ impl FollowModeExt for FollowMode {
             FollowMode::Centered => ICON_ALIGN_HORIZONTAL_CENTER,
             FollowMode::Page => ICON_AUTO_STORIES,
             FollowMode::Continuous => ICON_ALIGN_HORIZONTAL_LEFT,
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            FollowMode::None => "follow.none",
+            FollowMode::Centered => "follow.centered",
+            FollowMode::Page => "follow.page",
+            FollowMode::Continuous => "follow.continuous",
         }
     }
 }

@@ -84,6 +84,12 @@ pub(crate) struct AudioState {
     /// 上一帧插值写入的播放头 tick。用户播放中点击标尺/输入时间码改
     /// `cursor_tick` 时据此检测，并向引擎发 Seek（否则下一帧就被覆盖）。
     pub last_playback_tick: Option<f64>,
+    /// 本次播放的起点 tick（开始播放时的光标位置）。「暂停回到起点」开关用：
+    /// 开关开启时暂停后光标跳回这里。停止播放时清空。
+    pub play_start_tick: Option<f64>,
+    /// 待落地的「暂停回到起点」位置：Pause 发出后等引擎确认停下再写光标
+    /// （音频线程下一次回调才把 is_playing 置假，这期间插值会覆盖光标）。
+    pub pending_return_tick: Option<f64>,
     /// 最近一次推给音频引擎的 loop 状态 `(enabled, start_tick, end_tick)`。
     /// 每帧与当前文档比较，变化才发 `SetLoop`（拖拽时也只发变化帧）。
     pub loop_sent: Option<(bool, u32, u32)>,
@@ -161,6 +167,8 @@ impl AudioState {
             last_channel_layout: None,
             playback_anchor: None,
             last_playback_tick: None,
+            play_start_tick: None,
+            pending_return_tick: None,
             loop_sent: None,
             pending_playback: false,
             pending_playback_since: None,

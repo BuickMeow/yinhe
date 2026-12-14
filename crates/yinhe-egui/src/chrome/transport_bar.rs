@@ -3,7 +3,6 @@ use egui_material_icons::icons::*;
 use rust_i18n::t;
 
 use crate::widgets::action_menu::pinned_action_buttons;
-use crate::widgets::timecode::show_timecode_display;
 
 use super::insert_actions::{InsertAction, show_insert_menu};
 pub use super::transport_bar_actions::{
@@ -34,10 +33,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
     let mut set_automation_panels = None;
     let mut set_profile = None;
     let mut selection_action = None;
-    let mut timecode_events: Vec<crate::widgets::timecode::TimecodeEvent> = Vec::new();
 
     let mut hovered_hint: Option<String> = None;
-    let mut timecode_rect: Option<egui::Rect> = None;
     let mut bar_rect = egui::Rect::NOTHING;
 
     let panel = egui::Panel::top("transport_bar")
@@ -263,43 +260,22 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
 
                 // ── 工具区已迁移到左侧工具栏（见 chrome::tool_bar）──
 
-                if let Some(doc) = ctx.doc {
-                    // ── 时间码（四列居中：BPM/拍号+PPQ | 位置/时间 | 调式 | 总输出电平）──
-                    if has_active {
-                        let (tc_rect, tc_events) = show_timecode_display(
-                            ui,
-                            crate::widgets::timecode::TimecodeData {
-                                doc,
-                                master_meter: ctx.master_meter,
-                            },
-                        );
-                        timecode_rect = Some(tc_rect);
-                        timecode_events.extend(tc_events);
-                        // timecode 内部用 `ui.put` 渲染各单元格，会把父游标挪到最后一个
-                        // 单元格右缘（早于整块右缘）。手动推进到时间码右缘，否则后续
-                        // 控件会压到时间码的第 4 列（电平表）上。
-                        let restore = (tc_rect.max.x - ui.cursor().min.x).max(0.0);
-                        ui.add_space(restore);
+                // ── 选择动作组 + PR 三联拖动模式选择器 ──
+                // （时间码已迁到底部播放栏，见 `chrome::playback_bar`）
+                if has_active {
+                    ui.add_space(8.0);
+                    if let Some(action) = crate::widgets::selection_actions::show_transport_buttons(
+                        ui,
+                        ctx.selection_available,
+                        &mut hovered_hint,
+                    ) {
+                        selection_action = Some(action);
                     }
-
-                    // ── 选择动作组 + PR 三联拖动模式选择器 ──
-                    if has_active {
-                        ui.add_space(crate::widgets::timecode::MIN_SIDE_GAP);
-                        if let Some(action) =
-                            crate::widgets::selection_actions::show_transport_buttons(
-                                ui,
-                                ctx.selection_available,
-                                &mut hovered_hint,
-                            )
-                        {
-                            selection_action = Some(action);
-                        }
-                        ui.add_space(4.0);
-                        crate::widgets::selection_actions::show_drag_mode_selector(
-                            ui,
-                            ctx.pianoroll_active,
-                        );
-                    }
+                    ui.add_space(4.0);
+                    crate::widgets::selection_actions::show_drag_mode_selector(
+                        ui,
+                        ctx.pianoroll_active,
+                    );
                 }
             });
 
@@ -312,11 +288,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
             {
                 let bar_rect = ui.max_rect();
                 let in_bar = bar_rect.contains(pos);
-                let in_timecode = timecode_rect
-                    .map(|r: egui::Rect| r.contains(pos))
-                    .unwrap_or(false);
                 let clicked_blank = ui.ctx().interaction_snapshot(|w| w.clicked.is_none());
-                if in_bar && !in_timecode && clicked_blank {
+                if in_bar && clicked_blank {
                     let now = ui.input(|i| i.time);
                     let last_click: f64 = ui.data_mut(|d| d.get_persisted(dbl_id)).unwrap_or(0.0);
                     if now - last_click < DOUBLE_CLICK_MS / 1000.0 {
@@ -339,10 +312,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
                 && let Some(pos) = ui.input(|i| i.pointer.press_origin())
             {
                 let in_bar = bar_rect.contains(pos);
-                let in_timecode = timecode_rect
-                    .map(|r: egui::Rect| r.contains(pos))
-                    .unwrap_or(false);
-                let pressed_blank = in_bar && !in_timecode && !ui.ctx().egui_wants_pointer_input();
+                let pressed_blank = in_bar && !ui.ctx().egui_wants_pointer_input();
                 ui.data_mut(|d| d.insert_temp(blank_id, pressed_blank));
             }
 
@@ -371,10 +341,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
 
     // ── 悬停讲解行：控件提示 > 走带空白 > 面板（内边距）──
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
-    let in_timecode = pointer_pos.is_some_and(|p| timecode_rect.is_some_and(|r| r.contains(p)));
     if let Some(hint) = hovered_hint {
         crate::widgets::hint::set(ui.ctx(), hint);
-    } else if !in_timecode && pointer_pos.is_some_and(|p| bar_rect.contains(p)) {
+    } else if pointer_pos.is_some_and(|p| bar_rect.contains(p)) {
         crate::widgets::hint::set(ui.ctx(), t!("hint.transport_blank"));
     } else if pointer_pos.is_some_and(|p| panel.response.rect.contains(p)) {
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.transport_bar"));
@@ -396,7 +365,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
         set_orientation,
         set_automation_panels,
         set_profile,
-        timecode_events,
         set_loop: play_actions.set_loop,
         loop_selection: play_actions.loop_selection,
         selection_action,
