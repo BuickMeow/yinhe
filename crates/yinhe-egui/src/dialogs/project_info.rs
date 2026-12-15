@@ -5,7 +5,7 @@ use yinhe_core::{CoverArt, SongInfo};
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::history::{begin_edit, commit_compression_level, commit_ppq};
 
-use crate::dialogs::settings::{setting_group_separator, setting_row, setting_row_plain};
+use crate::dialogs::settings::{setting_card, setting_row, setting_row_plain};
 
 /// 单个艺术家的 egui 编辑形态。
 #[derive(Clone, Default)]
@@ -85,23 +85,25 @@ impl ProjectSettingsDraft {
 /// 顶部不加 heading（窗口标题栏已有「工程设置」）。
 /// `cover_dir` 是「选择封面」对话框的默认目录（设置里配置）。
 pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Option<&str>) {
-    ui.add_space(8.0);
+    ui.add_space(crate::theme::GAP_SM);
 
     // ── Project name ──
-    setting_row(
-        ui,
-        t!("project.name").as_ref(),
-        t!("project.name_desc").as_ref(),
-        |ui| {
-            crate::widgets::text_input::control_text_input(
-                ui,
-                &mut draft.info.name,
-                220.0,
-                "proj_name",
-                None,
-            );
-        },
-    );
+    setting_card(ui, |ui| {
+        setting_row(
+            ui,
+            t!("project.name").as_ref(),
+            t!("project.name_desc").as_ref(),
+            |ui| {
+                crate::widgets::text_input::control_text_input(
+                    ui,
+                    &mut draft.info.name,
+                    220.0,
+                    "proj_name",
+                    None,
+                );
+            },
+        );
+    });
 
     // ── Artists（动态列表，第一项为主）──
     ui.add_space(6.0);
@@ -125,264 +127,280 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
         }
     });
     let mut remove_artist: Option<usize> = None;
-    for i in 0..draft.artists.len() {
-        let label = format!("{} {}", t!("project.artist").as_ref(), i + 1);
-        setting_row_plain(ui, &label, |ui| {
-            ui.horizontal(|ui| {
-                crate::widgets::text_input::control_text_input(
-                    ui,
-                    &mut draft.artists[i].name,
-                    190.0,
-                    ("proj_artist_name", i),
-                    None,
-                );
-                if crate::widgets::flat::flat_button_filled_auto(ui, "−", true).clicked() {
-                    remove_artist = Some(i);
-                }
+    ui.add_space(crate::theme::GAP_SM);
+    setting_card(ui, |ui| {
+        for i in 0..draft.artists.len() {
+            let label = format!("{} {}", t!("project.artist").as_ref(), i + 1);
+            setting_row_plain(ui, &label, |ui| {
+                ui.horizontal(|ui| {
+                    crate::widgets::text_input::control_text_input(
+                        ui,
+                        &mut draft.artists[i].name,
+                        190.0,
+                        ("proj_artist_name", i),
+                        None,
+                    );
+                    if crate::widgets::flat::flat_button_filled_auto(ui, "−", true).clicked() {
+                        remove_artist = Some(i);
+                    }
+                });
             });
-        });
-        setting_row(
-            ui,
-            t!("project.artist_websites").as_ref(),
-            t!("project.artist_websites_desc").as_ref(),
-            |ui| {
-                crate::widgets::text_input::control_text_input_multiline(
-                    ui,
-                    &mut draft.artists[i].websites_text,
-                    220.0,
-                    44.0,
-                    ("proj_artist_websites", i),
-                );
-            },
-        );
-        setting_row(
-            ui,
-            t!("project.artist_bio").as_ref(),
-            t!("project.artist_bio_desc").as_ref(),
-            |ui| {
-                crate::widgets::text_input::control_text_input_multiline(
-                    ui,
-                    &mut draft.artists[i].bio,
-                    220.0,
-                    52.0,
-                    ("proj_artist_bio", i),
-                );
-            },
-        );
-    }
+            setting_row(
+                ui,
+                t!("project.artist_websites").as_ref(),
+                t!("project.artist_websites_desc").as_ref(),
+                |ui| {
+                    crate::widgets::text_input::control_text_input_multiline(
+                        ui,
+                        &mut draft.artists[i].websites_text,
+                        220.0,
+                        44.0,
+                        ("proj_artist_websites", i),
+                    );
+                },
+            );
+            setting_row(
+                ui,
+                t!("project.artist_bio").as_ref(),
+                t!("project.artist_bio_desc").as_ref(),
+                |ui| {
+                    crate::widgets::text_input::control_text_input_multiline(
+                        ui,
+                        &mut draft.artists[i].bio,
+                        220.0,
+                        52.0,
+                        ("proj_artist_bio", i),
+                    );
+                },
+            );
+        }
+    });
     if let Some(i) = remove_artist {
         draft.artists.remove(i);
     }
 
     // ── Project format ──
-    setting_group_separator(ui);
-    setting_row(
-        ui,
-        t!("project.ppq").as_ref(),
-        t!("project.ppq_desc").as_ref(),
-        |ui| {
-            crate::widgets::stepper::stepper(&mut draft.ppq)
-                .range(1..=65535)
-                .step(1.0)
-                .width(110.0)
-                .show(ui);
-        },
-    );
+    ui.add_space(crate::theme::GAP_SM);
+    setting_card(ui, |ui| {
+        setting_row(
+            ui,
+            t!("project.ppq").as_ref(),
+            t!("project.ppq_desc").as_ref(),
+            |ui| {
+                crate::widgets::stepper::stepper(&mut draft.ppq)
+                    .range(1..=65535)
+                    .step(1.0)
+                    .width(110.0)
+                    .show(ui);
+            },
+        );
 
-    // ── 工作时间（只读）──
-    setting_row(
-        ui,
-        t!("project.work_time").as_ref(),
-        t!("project.work_time_desc").as_ref(),
-        |ui| {
-            let secs = draft.work_time_secs;
-            ui.label(format!(
-                "{:02}:{:02}:{:02}",
-                secs / 3600,
-                (secs % 3600) / 60,
-                secs % 60
-            ));
-        },
-    );
+        // ── 工作时间（只读）──
+        setting_row(
+            ui,
+            t!("project.work_time").as_ref(),
+            t!("project.work_time_desc").as_ref(),
+            |ui| {
+                let secs = draft.work_time_secs;
+                ui.label(format!(
+                    "{:02}:{:02}:{:02}",
+                    secs / 3600,
+                    (secs % 3600) / 60,
+                    secs % 60
+                ));
+            },
+        );
+    });
 
     // ── Album / album artist / genre / year / track / disc ──
-    setting_group_separator(ui);
-    setting_row(
-        ui,
-        t!("project.album").as_ref(),
-        t!("project.album_desc").as_ref(),
-        |ui| {
-            crate::widgets::text_input::control_text_input(
-                ui,
-                &mut draft.info.album,
-                220.0,
-                "proj_album",
-                None,
-            );
-        },
-    );
-    setting_row(
-        ui,
-        t!("project.album_artist").as_ref(),
-        t!("project.album_artist_desc").as_ref(),
-        |ui| {
-            crate::widgets::text_input::control_text_input(
-                ui,
-                &mut draft.info.album_artist,
-                220.0,
-                "proj_album_artist",
-                None,
-            );
-        },
-    );
-    setting_row(
-        ui,
-        t!("project.genre").as_ref(),
-        t!("project.genre_desc").as_ref(),
-        |ui| {
-            crate::widgets::text_input::control_text_input(
-                ui,
-                &mut draft.info.genre,
-                220.0,
-                "proj_genre",
-                None,
-            );
-        },
-    );
-    setting_row(
-        ui,
-        t!("project.year").as_ref(),
-        t!("project.year_desc").as_ref(),
-        |ui| {
-            crate::widgets::text_input::control_text_input(
-                ui,
-                &mut draft.info.year,
-                160.0,
-                "proj_year",
-                None,
-            );
-        },
-    );
-    setting_row(
-        ui,
-        t!("project.track_no").as_ref(),
-        t!("project.track_no_desc").as_ref(),
-        |ui| {
-            let mut v = i32::from(draft.info.track_no);
-            crate::widgets::stepper::stepper(&mut v)
-                .range(0..=999)
-                .step(1.0)
-                .width(110.0)
-                .show(ui);
-            draft.info.track_no = v.max(0) as u16;
-        },
-    );
-    setting_row(
-        ui,
-        t!("project.disc_no").as_ref(),
-        t!("project.disc_no_desc").as_ref(),
-        |ui| {
-            let mut v = i32::from(draft.info.disc_no);
-            crate::widgets::stepper::stepper(&mut v)
-                .range(0..=99)
-                .step(1.0)
-                .width(110.0)
-                .show(ui);
-            draft.info.disc_no = v.max(0) as u16;
-        },
-    );
+    ui.add_space(crate::theme::GAP_SM);
+    setting_card(ui, |ui| {
+        setting_row(
+            ui,
+            t!("project.album").as_ref(),
+            t!("project.album_desc").as_ref(),
+            |ui| {
+                crate::widgets::text_input::control_text_input(
+                    ui,
+                    &mut draft.info.album,
+                    220.0,
+                    "proj_album",
+                    None,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            t!("project.album_artist").as_ref(),
+            t!("project.album_artist_desc").as_ref(),
+            |ui| {
+                crate::widgets::text_input::control_text_input(
+                    ui,
+                    &mut draft.info.album_artist,
+                    220.0,
+                    "proj_album_artist",
+                    None,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            t!("project.genre").as_ref(),
+            t!("project.genre_desc").as_ref(),
+            |ui| {
+                crate::widgets::text_input::control_text_input(
+                    ui,
+                    &mut draft.info.genre,
+                    220.0,
+                    "proj_genre",
+                    None,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            t!("project.year").as_ref(),
+            t!("project.year_desc").as_ref(),
+            |ui| {
+                crate::widgets::text_input::control_text_input(
+                    ui,
+                    &mut draft.info.year,
+                    160.0,
+                    "proj_year",
+                    None,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            t!("project.track_no").as_ref(),
+            t!("project.track_no_desc").as_ref(),
+            |ui| {
+                let mut v = i32::from(draft.info.track_no);
+                crate::widgets::stepper::stepper(&mut v)
+                    .range(0..=999)
+                    .step(1.0)
+                    .width(110.0)
+                    .show(ui);
+                draft.info.track_no = v.max(0) as u16;
+            },
+        );
+        setting_row(
+            ui,
+            t!("project.disc_no").as_ref(),
+            t!("project.disc_no_desc").as_ref(),
+            |ui| {
+                let mut v = i32::from(draft.info.disc_no);
+                crate::widgets::stepper::stepper(&mut v)
+                    .range(0..=99)
+                    .step(1.0)
+                    .width(110.0)
+                    .show(ui);
+                draft.info.disc_no = v.max(0) as u16;
+            },
+        );
+    });
+
     // ── Cover ──
-    setting_group_separator(ui);
-    setting_row(
-        ui,
-        t!("project.cover").as_ref(),
-        t!("project.cover_desc").as_ref(),
-        |ui| {
-            ui.horizontal(|ui| {
-                if crate::widgets::flat::flat_button_filled_auto(ui, t!("project.cover_pick"), true)
-                    .clicked()
-                    && let Some(path) = crate::file_dialog::with_dir(cover_dir)
-                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
-                        .pick_file()
-                {
-                    match yinhe_editor_core::cover::load_cover(&path) {
-                        Ok(c) => {
-                            draft.cover = Some(c);
-                            draft.cover_error = None;
-                        }
-                        Err(e) => draft.cover_error = Some(e),
-                    }
-                }
-                if draft.cover.is_some()
-                    && crate::widgets::flat::flat_button_filled_auto(
+    ui.add_space(crate::theme::GAP_SM);
+    setting_card(ui, |ui| {
+        setting_row(
+            ui,
+            t!("project.cover").as_ref(),
+            t!("project.cover_desc").as_ref(),
+            |ui| {
+                ui.horizontal(|ui| {
+                    if crate::widgets::flat::flat_button_filled_auto(
                         ui,
-                        t!("project.cover_clear"),
+                        t!("project.cover_pick"),
                         true,
                     )
                     .clicked()
-                {
-                    draft.cover = None;
-                    draft.cover_error = None;
-                }
-                let info = match &draft.cover {
-                    Some(c) => format!("{} KB", c.data.len().div_ceil(1024)),
-                    None => t!("project.cover_none").to_string(),
-                };
-                ui.label(
-                    egui::RichText::new(info)
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::BODY_FONT,
-                        ))
-                        .color(crate::theme::text_secondary()),
-                );
-            });
-            if let Some(e) = &draft.cover_error {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(e)
+                        && let Some(path) = crate::file_dialog::with_dir(cover_dir)
+                            .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
+                            .pick_file()
+                    {
+                        match yinhe_editor_core::cover::load_cover(&path) {
+                            Ok(c) => {
+                                draft.cover = Some(c);
+                                draft.cover_error = None;
+                            }
+                            Err(e) => draft.cover_error = Some(e),
+                        }
+                    }
+                    if draft.cover.is_some()
+                        && crate::widgets::flat::flat_button_filled_auto(
+                            ui,
+                            t!("project.cover_clear"),
+                            true,
+                        )
+                        .clicked()
+                    {
+                        draft.cover = None;
+                        draft.cover_error = None;
+                    }
+                    let info = match &draft.cover {
+                        Some(c) => format!("{} KB", c.data.len().div_ceil(1024)),
+                        None => t!("project.cover_none").to_string(),
+                    };
+                    ui.label(
+                        egui::RichText::new(info)
                             .size(crate::scaling::scaled_font(
                                 ui.ctx(),
-                                crate::theme::SUB_TITLE_FONT,
+                                crate::theme::BODY_FONT,
                             ))
-                            .color(crate::theme::text_primary()),
-                    )
-                    .wrap(),
-                );
-            }
-        },
-    );
+                            .color(crate::theme::text_secondary()),
+                    );
+                });
+                if let Some(e) = &draft.cover_error {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(e)
+                                .size(crate::scaling::scaled_font(
+                                    ui.ctx(),
+                                    crate::theme::SUB_TITLE_FONT,
+                                ))
+                                .color(crate::theme::text_primary()),
+                        )
+                        .wrap(),
+                    );
+                }
+            },
+        );
+    });
 
     // ── zstd compression level ──
-    setting_group_separator(ui);
-    setting_row(
-        ui,
-        t!("project.compression").as_ref(),
-        t!("project.compression_desc").as_ref(),
-        |ui| {
-            crate::widgets::stepper::stepper(&mut draft.compression_level)
-                .range(0..=22)
-                .step(1.0)
-                .width(110.0)
-                .show(ui);
-        },
-    );
+    ui.add_space(crate::theme::GAP_SM);
+    setting_card(ui, |ui| {
+        setting_row(
+            ui,
+            t!("project.compression").as_ref(),
+            t!("project.compression_desc").as_ref(),
+            |ui| {
+                crate::widgets::stepper::stepper(&mut draft.compression_level)
+                    .range(0..=22)
+                    .step(1.0)
+                    .width(110.0)
+                    .show(ui);
+            },
+        );
 
-    // ── Description ──
-    setting_row(
-        ui,
-        t!("project.description").as_ref(),
-        t!("project.description_desc").as_ref(),
-        |ui| {
-            crate::widgets::text_input::control_text_input_multiline(
-                ui,
-                &mut draft.info.description,
-                220.0,
-                60.0,
-                "proj_desc",
-            );
-        },
-    );
+        // ── Description ──
+        setting_row(
+            ui,
+            t!("project.description").as_ref(),
+            t!("project.description_desc").as_ref(),
+            |ui| {
+                crate::widgets::text_input::control_text_input_multiline(
+                    ui,
+                    &mut draft.info.description,
+                    220.0,
+                    60.0,
+                    "proj_desc",
+                );
+            },
+        );
+    });
 }
 
 /// 把草稿写回 doc（点「保存」时调用）：

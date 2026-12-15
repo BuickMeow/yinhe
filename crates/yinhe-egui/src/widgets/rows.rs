@@ -100,6 +100,23 @@ pub(crate) fn setting_row_plain(
     row_impl(ui, title, "", true, add_control);
 }
 
+/// 设置分组卡片：无边框控件表面色卡片，承载一组连续设置行。
+pub(crate) fn setting_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let radius = scaled_font(&ctx, 12.0).round() as u8;
+    let pad_x = scaled_font(&ctx, 8.0).round() as i8;
+    let pad_y = scaled_font(&ctx, 4.0).round() as i8;
+    egui::Frame::new()
+        .fill(theme::control_bg())
+        .corner_radius(egui::CornerRadius::same(radius))
+        .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
 /// 设置分组之间：上下各留 8，中间画 1 像素细线。
 ///
 /// 返回细线矩形，供几何回归断言使用。

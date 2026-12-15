@@ -115,8 +115,8 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
     // 键盘常驻顶部（不是二级视图）：先按键盘扫一眼占用情况，
     // 下面的列表用来逐个动作精确配置。
     super::page_heading(ui, t!("settings.shortcuts.title").as_ref());
-    let mut changed = super::shortcuts_keyboard::show(ui, settings);
-    ui.add_space(8.0);
+    let mut changed = super::setting_card(ui, |ui| super::shortcuts_keyboard::show(ui, settings));
+    ui.add_space(crate::theme::GAP_SM);
 
     let rec_id = egui::Id::unique("kb_recording_action");
     // 录制目标：(动作 id, 快捷键索引)；索引 == 列表长度表示追加新快捷键

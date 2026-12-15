@@ -109,7 +109,9 @@ pub(crate) fn page_heading(ui: &mut egui::Ui, text: &str) {
 
 /// Zed 风格设置行（标题+描述左、控件右、组内无逐行线）——统一下沉到
 /// [`crate::widgets::rows::setting_row`]，设置页与右栏面板共用同一实现。
-pub(crate) use crate::widgets::rows::{setting_group_separator, setting_row, setting_row_plain};
+pub(crate) use crate::widgets::rows::{
+    setting_card, setting_group_separator, setting_row, setting_row_plain,
+};
 
 /// Show the settings dialog content inside an existing Ui（新设计 32px 控件作用域）。
 /// Returns `true` if settings were changed.
