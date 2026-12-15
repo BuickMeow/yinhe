@@ -3,6 +3,7 @@
 //! 生成/压缩期间用模态进度挡住编辑；模型在开始时 `Arc` 快照，之后的编辑
 //! 不影响本次导出。
 
+use crate::widgets::toast::model::toast_text;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
@@ -150,7 +151,10 @@ impl App {
                 let _ = tx.send(result);
             });
         if spawn.is_err() {
-            self.show_error(t!("midi7z.failed"), t!("midi7z.thread_failed"));
+            self.show_error(
+                toast_text!("midi7z.failed"),
+                toast_text!("midi7z.thread_failed"),
+            );
             return;
         }
         self.warn_midi_mix_automation_losses(idx);
@@ -192,14 +196,14 @@ impl App {
                 let done = self.platform.notifications.finish_progress(
                     id,
                     crate::widgets::toast::ProgressOutcome::Completed,
-                    t!("midi7z.done").to_string(),
+                    toast_text!("midi7z.done"),
                     fname,
                     None,
                 );
                 if done != 0 {
                     self.platform.notifications.set_action_with_icon(
                         done,
-                        t!("dialog.export.open_folder").to_string(),
+                        toast_text!("dialog.export.open_folder"),
                         crate::widgets::toast::model::ToastActionKind::RevealInFolder(
                             job.path.clone(),
                         ),
@@ -212,7 +216,7 @@ impl App {
                     self.platform.notifications.finish_progress(
                         id,
                         crate::widgets::toast::ProgressOutcome::Aborted,
-                        t!("toast.export_aborted").to_string(),
+                        toast_text!("toast.export_aborted"),
                         fname,
                         None,
                     );
@@ -220,7 +224,7 @@ impl App {
                     self.platform.notifications.finish_progress(
                         id,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        t!("midi7z.failed").to_string(),
+                        toast_text!("midi7z.failed"),
                         e,
                         None,
                     );
@@ -230,8 +234,8 @@ impl App {
                 self.platform.notifications.finish_progress(
                     id,
                     crate::widgets::toast::ProgressOutcome::Failed,
-                    t!("midi7z.failed").to_string(),
-                    t!("midi7z.thread_failed").to_string(),
+                    toast_text!("midi7z.failed"),
+                    toast_text!("midi7z.thread_failed"),
                     None,
                 );
             }

@@ -1,5 +1,5 @@
+use crate::widgets::toast::model::toast_text;
 use eframe::egui;
-use rust_i18n::t;
 
 use crate::app::App;
 use yinhe_editor_core::profile::Cap;
@@ -327,7 +327,7 @@ impl App {
                 self.jobs.file_loader.archive_picker = None;
             }
             ArchivePickerAction::Error(ref msg) => {
-                self.show_error(t!("toast.open_failed"), msg);
+                self.show_error(toast_text!("toast.open_failed"), msg.to_string());
                 self.jobs.file_loader.archive_picker = None;
             }
             ArchivePickerAction::None => {}

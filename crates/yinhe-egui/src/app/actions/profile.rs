@@ -7,8 +7,8 @@
 //! 这样不会在渲染线程还持有处理器时 drop 插件实例，也不会丢未保存的
 //! 插件参数（自动保存跳过插件 state 同步，不能靠存盘兜底）。
 
+use crate::widgets::toast::model::toast_text;
 use eframe::egui;
-use rust_i18n::t;
 use yinhe_editor_core::profile::{Cap, Profile};
 
 use crate::app::App;
@@ -142,14 +142,14 @@ impl App {
         let more = unique.len().saturating_sub(3);
         tracing::warn!("[plugin] 加载失败 {} 个：{shown}", unique.len());
         let list = if more > 0 {
-            format!("{shown} 等 {} 个", unique.len())
+            format!("{shown} (+{})", unique.len())
         } else {
             shown
         };
         self.platform.notifications.push(
             crate::widgets::toast::ToastKind::Warning,
-            t!("toast.plugin_missing_title").to_string(),
-            t!("toast.plugin_missing", plugins = list).to_string(),
+            toast_text!("toast.plugin_missing_title"),
+            toast_text!("toast.plugin_missing", plugins = list),
         );
     }
 

@@ -1,7 +1,7 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use super::super::kind::ToastKind;
-use super::super::model::{ProgressOutcome, ProgressSource};
+use super::super::model::{LocalizedText, ProgressOutcome, ProgressSource};
 use super::*;
 
 struct Src {
@@ -58,7 +58,7 @@ fn push_replaces_previous_result() {
     let b = n.push(ToastKind::Info, "b", "2");
     assert_ne!(a, b);
     assert_eq!(n.items.len(), 1, "结果通知只保留最新一条");
-    assert_eq!(find(&n, b).title, "b");
+    assert_eq!(find(&n, b).title.resolve(), "b");
     assert_eq!(n.primary, Some(b));
 }
 
@@ -118,8 +118,8 @@ fn finish_failed_pushes_error_and_removes_task() {
     assert_eq!(id, 0);
     assert!(n.items.is_empty());
     let err = n.front_error().expect("error queued");
-    assert_eq!(err.title, "保存失败");
-    assert_eq!(err.message, "disk full");
+    assert_eq!(err.title.resolve(), "保存失败");
+    assert_eq!(err.message.resolve(), "disk full");
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn report_error_caps_queue() {
         n.report_error(format!("e{i}"), "m");
     }
     assert_eq!(n.errors.len(), MAX_ERRORS);
-    assert_eq!(n.errors.front().unwrap().title, "e5");
+    assert_eq!(n.errors.front().unwrap().title.resolve(), "e5");
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn push_sticky_reuses_same_entry() {
     let b = n.push_sticky(ToastKind::Warning, "音频设备切换失败", "boom 2");
     assert_eq!(a, b, "同标题只更新同一条，不堆叠");
     assert_eq!(n.items.len(), 1);
-    assert_eq!(find(&n, a).message, "boom 2");
+    assert_eq!(find(&n, a).message.resolve(), "boom 2");
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn action_attaches_to_sticky() {
         action.kind,
         super::super::model::ToastActionKind::ResetAudio
     );
-    assert_eq!(action.label, "重置音频");
+    assert_eq!(action.label.resolve(), "重置音频");
 }
 
 #[test]
@@ -334,4 +334,39 @@ fn discard_progress_removes_card_without_error() {
     assert!(n.items.is_empty(), "进度卡被移除");
     assert!(n.front_error().is_none(), "不进阻塞错误队列");
     assert_eq!(n.primary, None);
+}
+
+/// 语言切换后，已有通知（结果卡 / 常驻 / 错误弹窗）的文案应按当前 locale 重算，
+/// 而不是冻结在入队时的语言。
+#[test]
+fn notification_text_follows_locale_switch() {
+    let text = LocalizedText::key("toast.load_done");
+    let zh = text.resolve_in("zh-CN");
+    let en = text.resolve_in("en-US");
+    assert_ne!(zh, en, "不同语言的同一 i18n key 应解析出不同文案");
+    assert_eq!(zh, "加载完成");
+    assert_eq!(en, "Loaded");
+
+    let mut n = Notifications::new();
+    let id = n.push(
+        ToastKind::Success,
+        LocalizedText::key("toast.load_done"),
+        "a.yin",
+    );
+    assert_eq!(find(&n, id).title.resolve(), zh);
+    let err = n.push(
+        ToastKind::Error,
+        LocalizedText::key("toast.load_done"),
+        "boom",
+    );
+    assert_eq!(err, 0);
+    assert_eq!(n.front_error().unwrap().title.resolve(), zh);
+    assert_eq!(n.front_error().unwrap().message.resolve(), "boom");
+}
+
+#[test]
+fn localized_text_replaces_named_arguments_per_locale() {
+    let text = crate::widgets::toast::model::toast_text!("toast.saved_to", name = "a.yin");
+    assert_eq!(text.resolve_in("zh-CN"), "已保存 a.yin");
+    assert_eq!(text.resolve_in("en-US"), "Saved a.yin");
 }

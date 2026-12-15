@@ -6,6 +6,7 @@
 //!
 //! 监听：录音期间把输入写进引擎的监听缓冲（输出回调混入），开关在设置里。
 
+use crate::widgets::toast::model::toast_text;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -52,8 +53,8 @@ impl App {
         }
         let Some(audio) = self.audio.state.handle.as_ref() else {
             self.show_error(
-                t!("toast.record_failed").to_string(),
-                t!("record.no_engine").to_string(),
+                toast_text!("toast.record_failed"),
+                toast_text!("record.no_engine"),
             );
             return;
         };
@@ -75,8 +76,8 @@ impl App {
         };
         let Some(device) = device else {
             self.show_error(
-                t!("toast.record_failed").to_string(),
-                t!("record.no_input_device").to_string(),
+                toast_text!("toast.record_failed"),
+                toast_text!("record.no_input_device"),
             );
             return;
         };
@@ -92,8 +93,8 @@ impl App {
             .or_else(|| device.default_input_config().ok());
         let Some(config) = config else {
             self.show_error(
-                t!("toast.record_failed").to_string(),
-                t!("record.no_input_config").to_string(),
+                toast_text!("toast.record_failed"),
+                toast_text!("record.no_input_config"),
             );
             return;
         };
@@ -111,13 +112,13 @@ impl App {
         ) {
             Ok(s) => s,
             Err(e) => {
-                self.show_error(t!("toast.record_failed").to_string(), e);
+                self.show_error(toast_text!("toast.record_failed"), e);
                 return;
             }
         };
         if let Err(e) = stream.play() {
             self.show_error(
-                t!("toast.record_failed").to_string(),
+                toast_text!("toast.record_failed"),
                 format!("{}: {e}", t!("record.start_failed")),
             );
             return;
@@ -192,14 +193,14 @@ impl App {
             let l = match yinhe_audio::resample_channel(&left, rec.input_sample_rate, engine_sr) {
                 Ok(v) => v,
                 Err(e) => {
-                    self.show_error(t!("toast.record_failed").to_string(), e);
+                    self.show_error(toast_text!("toast.record_failed"), e);
                     return;
                 }
             };
             let r = match yinhe_audio::resample_channel(&right, rec.input_sample_rate, engine_sr) {
                 Ok(v) => v,
                 Err(e) => {
-                    self.show_error(t!("toast.record_failed").to_string(), e);
+                    self.show_error(toast_text!("toast.record_failed"), e);
                     return;
                 }
             };
@@ -215,7 +216,7 @@ impl App {
         let wav = match yinhe_audio::encode_wav_bytes(&left, &right, engine_sr) {
             Ok(w) => w,
             Err(e) => {
-                self.show_error(t!("toast.record_failed").to_string(), e);
+                self.show_error(toast_text!("toast.record_failed"), e);
                 return;
             }
         };

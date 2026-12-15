@@ -56,7 +56,7 @@ impl FileLoader {
             progress: self.load_progress().clone(),
             cancel: self.cancel_flag(),
             pause: self.core.pause_flag(),
-            title: t!("toast.loading").to_string(),
+            title_key: "toast.loading",
             stage: StagePick::FirstActive,
         }
     }
@@ -197,8 +197,8 @@ pub(crate) struct LoadToastSource {
     pub progress: SharedProgress,
     pub cancel: Option<Arc<AtomicBool>>,
     pub pause: Option<Arc<AtomicBool>>,
-    /// 卡片标题（加载流程与引擎切换流程共用同一数据源，标题不同）。
-    pub title: String,
+    /// 卡片标题的 i18n key（加载流程与引擎切换流程共用同一数据源，标题不同）。
+    pub title_key: &'static str,
     pub stage: StagePick,
 }
 
@@ -217,7 +217,7 @@ impl LoadToastSource {
 
 impl ProgressSource for LoadToastSource {
     fn title(&self) -> String {
-        self.title.clone()
+        t!(self.title_key).to_string()
     }
     fn fraction(&self) -> f32 {
         self.active_stage().map(|s| s.progress).unwrap_or(0.0)
@@ -252,7 +252,7 @@ mod tests {
             progress: p,
             cancel: None,
             pause: None,
-            title: String::new(),
+            title_key: "toast.loading",
             stage,
         }
     }

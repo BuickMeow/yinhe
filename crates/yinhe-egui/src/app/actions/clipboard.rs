@@ -1,5 +1,6 @@
 //! 复制 / 剪切 / 粘贴（含系统剪贴板与 Domino 互通）。
 
+use crate::widgets::toast::model::toast_text;
 use rust_i18n::t;
 
 use crate::app::App;
@@ -112,7 +113,7 @@ impl App {
                 tracing::debug!("Domino 剪贴板解码失败: {e}");
                 self.platform
                     .notifications
-                    .error(t!("toast.clipboard_paste_failed"), e);
+                    .error(toast_text!("toast.clipboard_paste_failed"), e);
                 return false;
             }
         };

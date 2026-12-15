@@ -3,6 +3,7 @@
 //! 素材以原始文件字节内嵌进工程（存档自包含）；PCM 解码在 `AudioLibrary`
 //! 后台线程完成，导入路径不做重活（只同步 probe 时长/采样率等元信息）。
 
+use crate::widgets::toast::model::toast_text;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -73,10 +74,7 @@ impl App {
             self.insert_imported_audio_at(Some(idx), &loaded, None);
         }
         if !errors.is_empty() {
-            self.show_error(
-                t!("toast.import_audio_failed").to_string(),
-                errors.join("\n"),
-            );
+            self.show_error(toast_text!("toast.import_audio_failed"), errors.join("\n"));
         }
     }
 
@@ -127,8 +125,8 @@ impl App {
                     &self.docs.workspace_mut().documents[idx].data.model.tracks,
                 ) else {
                     self.show_error(
-                        t!("dialog.new_track.audio_full"),
-                        t!("dialog.new_track.audio_full"),
+                        toast_text!("dialog.new_track.audio_full"),
+                        toast_text!("dialog.new_track.audio_full"),
                     );
                     return;
                 };

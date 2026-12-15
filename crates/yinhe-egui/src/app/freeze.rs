@@ -3,6 +3,7 @@
 //! 冻结产物是工程内嵌 `AudioSource`（WAV 字节） + `MixerNode.freeze` 引用；
 //! 播放时引擎用冻结 PCM 覆盖该 LC 的 dense 缓冲，LC 推子/insert/发送仍实时。
 
+use crate::widgets::toast::model::toast_text;
 use std::sync::Arc;
 
 use rust_i18n::t;
@@ -16,21 +17,24 @@ impl App {
     /// 发起一条 LC 的冻结。只有 MIDI / 音频 / 每轨 LC 可以冻结。
     pub(crate) fn start_lc_freeze(&mut self, idx: usize, channel: ChannelId) {
         if self.jobs.is_exporting() || self.jobs.is_freezing() {
-            self.platform
-                .notifications
-                .error(t!("toast.freeze_failed"), t!("toast.freeze_busy"));
+            self.platform.notifications.error(
+                toast_text!("toast.freeze_failed"),
+                toast_text!("toast.freeze_busy"),
+            );
             return;
         }
         if channel == ChannelId::Master {
-            self.platform
-                .notifications
-                .error(t!("toast.freeze_failed"), t!("toast.freeze_not_lc"));
+            self.platform.notifications.error(
+                toast_text!("toast.freeze_failed"),
+                toast_text!("toast.freeze_not_lc"),
+            );
             return;
         }
         let Some(audio) = self.audio.state.handle.as_ref() else {
-            self.platform
-                .notifications
-                .error(t!("toast.freeze_failed"), t!("toast.audio_unavailable"));
+            self.platform.notifications.error(
+                toast_text!("toast.freeze_failed"),
+                toast_text!("toast.audio_unavailable"),
+            );
             return;
         };
         let revision = self.docs.workspace_mut().documents[idx].data.revision;
@@ -90,12 +94,12 @@ impl App {
             let (outcome, title) = if cancelled {
                 (
                     crate::widgets::toast::ProgressOutcome::Aborted,
-                    t!("toast.freeze_aborted").to_string(),
+                    toast_text!("toast.freeze_aborted"),
                 )
             } else {
                 (
                     crate::widgets::toast::ProgressOutcome::Failed,
-                    t!("toast.freeze_failed").to_string(),
+                    toast_text!("toast.freeze_failed"),
                 )
             };
             self.platform.notifications.finish_progress(
@@ -111,8 +115,8 @@ impl App {
             self.platform.notifications.finish_progress(
                 crate::widgets::toast::FREEZE_PROGRESS_ID,
                 crate::widgets::toast::ProgressOutcome::Failed,
-                t!("toast.freeze_failed").to_string(),
-                t!("toast.freeze_empty").to_string(),
+                toast_text!("toast.freeze_failed"),
+                toast_text!("toast.freeze_empty"),
                 None,
             );
             return;
@@ -125,8 +129,8 @@ impl App {
             self.platform.notifications.finish_progress(
                 crate::widgets::toast::FREEZE_PROGRESS_ID,
                 crate::widgets::toast::ProgressOutcome::Aborted,
-                t!("toast.freeze_aborted").to_string(),
-                t!("toast.freeze_doc_closed").to_string(),
+                toast_text!("toast.freeze_aborted"),
+                toast_text!("toast.freeze_doc_closed"),
                 None,
             );
             return;
@@ -137,8 +141,8 @@ impl App {
                 self.platform.notifications.finish_progress(
                     crate::widgets::toast::FREEZE_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Aborted,
-                    t!("toast.freeze_aborted").to_string(),
-                    t!("toast.freeze_edited").to_string(),
+                    toast_text!("toast.freeze_aborted"),
+                    toast_text!("toast.freeze_edited"),
                     None,
                 );
                 return;
@@ -152,7 +156,7 @@ impl App {
                     self.platform.notifications.finish_progress(
                         crate::widgets::toast::FREEZE_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        t!("toast.freeze_failed").to_string(),
+                        toast_text!("toast.freeze_failed"),
                         e,
                         None,
                     );
@@ -201,7 +205,7 @@ impl App {
         self.platform.notifications.finish_progress(
             crate::widgets::toast::FREEZE_PROGRESS_ID,
             crate::widgets::toast::ProgressOutcome::Completed,
-            t!("toast.freeze_done").to_string(),
+            toast_text!("toast.freeze_done"),
             format!("{:?}", node),
             None,
         );

@@ -50,13 +50,13 @@ impl Row {
                 s.title()
             }
         } else {
-            n.title.clone()
+            n.title.resolve()
         };
         Self {
             id: n.id,
             kind: n.kind,
             title,
-            message: n.message.clone(),
+            message: n.message.resolve(),
             progress: n.snapshot_fraction(),
             running: n.source.is_some(),
             cancelling: n.cancelling,
@@ -360,6 +360,7 @@ impl Notifications {
         }
         if let Some(action) = &row.action {
             let icon = action.icon.unwrap_or(ICON_FOLDER_OPEN);
+            let action_label = action.label.resolve();
             let resp = draw_button(
                 ui,
                 &mut cursor_x,
@@ -367,7 +368,7 @@ impl Notifications {
                 icon.codepoint,
                 egui::FontId::new(crate::theme::ICON_FONT, icon.font_family()),
                 crate::theme::text_muted(),
-                &action.label,
+                &action_label,
                 "action",
             );
             if resp.clicked() {

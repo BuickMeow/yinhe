@@ -3,6 +3,7 @@
 //! 解析与合并都在子线程；合并期间用 `egui::Modal` 挡住编辑，完成后一次性
 //! 换入新模型并推入单步 undo（导入不保留源数据，undo 后清空 redo）。
 
+use crate::widgets::toast::model::toast_text;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
@@ -84,7 +85,10 @@ impl App {
                 let _ = tx.send(result.map(Box::new).map_err(|e| e.to_string()));
             });
         if spawn.is_err() {
-            self.show_error(t!("midi_import.failed"), t!("midi_import.thread_failed"));
+            self.show_error(
+                toast_text!("midi_import.failed"),
+                toast_text!("midi_import.thread_failed"),
+            );
             return;
         }
         self.jobs.midi_import.parse = Some(ParseJob {
@@ -112,11 +116,14 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     self.jobs.midi_import.parse = None;
-                    self.show_error(t!("midi_import.failed"), e);
+                    self.show_error(toast_text!("midi_import.failed"), e);
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.jobs.midi_import.parse = None;
-                    self.show_error(t!("midi_import.failed"), t!("midi_import.thread_failed"));
+                    self.show_error(
+                        toast_text!("midi_import.failed"),
+                        toast_text!("midi_import.thread_failed"),
+                    );
                 }
                 Err(TryRecvError::Empty) => {
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
@@ -130,7 +137,10 @@ impl App {
                 Ok((model, Some(merged))) => {
                     let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(job.doc_id) else {
                         // 导入期间工程被关闭：结果没有归属，不能装进别的页。
-                        self.show_error(t!("midi_import.failed"), t!("midi_import.doc_closed"));
+                        self.show_error(
+                            toast_text!("midi_import.failed"),
+                            toast_text!("midi_import.doc_closed"),
+                        );
                         return;
                     };
                     let Some(outcome) = self
@@ -140,7 +150,10 @@ impl App {
                         .get_mut(doc_idx)
                         .map(|doc| doc.install_imported_model(model, merged, job.before.clone()))
                     else {
-                        self.show_error(t!("midi_import.failed"), t!("midi_import.doc_closed"));
+                        self.show_error(
+                            toast_text!("midi_import.failed"),
+                            toast_text!("midi_import.doc_closed"),
+                        );
                         return;
                     };
                     if self.docs.workspace_mut().active_doc == Some(doc_idx) {
@@ -159,8 +172,8 @@ impl App {
                         self.notify_audio_model_changed();
                     }
                     self.platform.notifications.success(
-                        t!("midi_import.done"),
-                        t!(
+                        toast_text!("midi_import.done"),
+                        toast_text!(
                             "midi_import.done_detail",
                             notes = outcome.note_count,
                             tracks = outcome.last_track - outcome.first_track + 1
@@ -168,10 +181,16 @@ impl App {
                     );
                 }
                 Ok((_, None)) => {
-                    self.show_error(t!("midi_import.failed"), t!("midi_import.empty"));
+                    self.show_error(
+                        toast_text!("midi_import.failed"),
+                        toast_text!("midi_import.empty"),
+                    );
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.show_error(t!("midi_import.failed"), t!("midi_import.thread_failed"));
+                    self.show_error(
+                        toast_text!("midi_import.failed"),
+                        toast_text!("midi_import.thread_failed"),
+                    );
                 }
                 Err(TryRecvError::Empty) => {
                     keep = true;
@@ -316,7 +335,10 @@ impl App {
             return;
         };
         let Some(idx) = self.docs.workspace_mut().active_doc else {
-            self.show_error(t!("midi_import.failed"), t!("midi_import.no_doc"));
+            self.show_error(
+                toast_text!("midi_import.failed"),
+                toast_text!("midi_import.no_doc"),
+            );
             return;
         };
         let before = self.docs.workspace_mut().documents[idx].capture_snapshot();
@@ -344,7 +366,10 @@ impl App {
                 let _ = tx.send((new_model, merged));
             });
         if spawn.is_err() {
-            self.show_error(t!("midi_import.failed"), t!("midi_import.thread_failed"));
+            self.show_error(
+                toast_text!("midi_import.failed"),
+                toast_text!("midi_import.thread_failed"),
+            );
             return;
         }
         self.jobs.midi_import.apply = Some(ApplyJob {

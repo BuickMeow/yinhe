@@ -10,12 +10,11 @@
 
 use std::sync::{Arc, mpsc};
 
-use rust_i18n::t;
-
 use yinhe_editor_core::ClipboardContent;
 use yinhe_editor_core::clipboard_file;
 
 use crate::app::App;
+use crate::widgets::toast::model::toast_text;
 
 /// 后台导出完成事件。
 struct ClipExportDone {
@@ -224,7 +223,7 @@ impl App {
                 ClipboardSyncEvent::ExportFailed(err) => {
                     self.platform
                         .notifications
-                        .error(t!("toast.clipboard_sync_failed"), err);
+                        .error(toast_text!("toast.clipboard_sync_failed"), err);
                 }
             }
         }

@@ -1,5 +1,6 @@
 //! 保存快照、后台保存与 MIDI / 音频导出。
 
+use crate::widgets::toast::model::toast_text;
 use std::sync::mpsc;
 
 use eframe::egui;
@@ -224,8 +225,8 @@ impl App {
                 self.jobs.midi_export.running = false;
                 self.jobs.midi_export.rx = None;
                 self.platform.notifications.error(
-                    t!("toast.midi_export_failed"),
-                    t!("toast.export_thread_start_failed", e = e),
+                    toast_text!("toast.midi_export_failed"),
+                    toast_text!("toast.export_thread_start_failed", e = e),
                 );
             } else {
                 self.warn_midi_mix_automation_losses(idx);
@@ -246,8 +247,8 @@ impl App {
         }
         self.platform.notifications.push(
             crate::widgets::toast::ToastKind::Warning,
-            t!("toast.midi_export_lossy_title").to_string(),
-            t!("toast.midi_export_lossy", n = lanes).to_string(),
+            toast_text!("toast.midi_export_lossy_title"),
+            toast_text!("toast.midi_export_lossy", n = lanes),
         );
     }
 
@@ -307,8 +308,8 @@ impl App {
         // 插件实例按设备采样率激活，无法在不重载插件的情况下换采样率。
         if sr != self.settings.audio_mut().sample_rate {
             self.platform.notifications.error(
-                t!("toast.export_sample_rate_mismatch"),
-                t!(
+                toast_text!("toast.export_sample_rate_mismatch"),
+                toast_text!(
                     "toast.export_sample_rate_mismatch_desc",
                     sr = self.settings.audio_mut().sample_rate
                 ),

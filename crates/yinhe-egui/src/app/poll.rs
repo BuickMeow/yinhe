@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::file_loader::LoadResult;
+use crate::widgets::toast::model::toast_text;
 use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::quantize::QuantizePreset;
@@ -90,7 +91,7 @@ impl App {
                         self.platform.notifications.finish_progress(
                             crate::widgets::toast::LOADING_PROGRESS_ID,
                             crate::widgets::toast::ProgressOutcome::Failed,
-                            t!("toast.open_failed").to_string(),
+                            toast_text!("toast.open_failed"),
                             msg,
                             None,
                         );
@@ -185,11 +186,11 @@ impl App {
                             detail,
                         });
                 } else {
-                    let msg = t!("file_dialog.open_failed", name = file_name).to_string();
+                    let msg = toast_text!("file_dialog.open_failed", name = file_name);
                     self.platform.notifications.finish_progress(
                         crate::widgets::toast::LOADING_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        t!("toast.open_failed").to_string(),
+                        toast_text!("toast.open_failed"),
                         msg,
                         None,
                     );
@@ -199,7 +200,7 @@ impl App {
                 self.platform.notifications.finish_progress(
                     crate::widgets::toast::LOADING_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Failed,
-                    t!("toast.open_failed").to_string(),
+                    toast_text!("toast.open_failed"),
                     msg,
                     None,
                 );
@@ -265,7 +266,7 @@ impl App {
                             self.platform.notifications.finish_progress(
                                 crate::widgets::toast::SAVE_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Completed,
-                                t!("toast.saved_to", name = saved_file).to_string(),
+                                toast_text!("toast.saved_to", name = saved_file),
                                 String::new(),
                                 None,
                             );
@@ -288,7 +289,7 @@ impl App {
                             self.platform.notifications.finish_progress(
                                 crate::widgets::toast::SAVE_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Failed,
-                                t!("toast.save_failed").to_string(),
+                                toast_text!("toast.save_failed"),
                                 e,
                                 None,
                             );
@@ -309,7 +310,7 @@ impl App {
                     self.platform.notifications.finish_progress(
                         crate::widgets::toast::SAVE_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        t!("toast.save_failed").to_string(),
+                        toast_text!("toast.save_failed"),
                         String::new(),
                         None,
                     );
@@ -346,14 +347,14 @@ impl App {
                             let id = self.platform.notifications.finish_progress(
                                 crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Completed,
-                                t!("toast.midi_export_done").to_string(),
+                                toast_text!("toast.midi_export_done"),
                                 fname,
                                 None,
                             );
                             if !path.is_empty() {
                                 self.platform.notifications.set_action_with_icon(
                                     id,
-                                    t!("dialog.export.open_folder").to_string(),
+                                    toast_text!("dialog.export.open_folder"),
                                     crate::widgets::toast::model::ToastActionKind::RevealInFolder(
                                         std::path::PathBuf::from(path),
                                     ),
@@ -366,7 +367,7 @@ impl App {
                             self.platform.notifications.finish_progress(
                                 crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Failed,
-                                t!("toast.midi_export_failed").to_string(),
+                                toast_text!("toast.midi_export_failed"),
                                 e,
                                 None,
                             );
@@ -380,8 +381,8 @@ impl App {
                     self.platform.notifications.finish_progress(
                         crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        t!("toast.midi_export_failed").to_string(),
-                        t!("toast.export_thread_exited").to_string(),
+                        toast_text!("toast.midi_export_failed"),
+                        toast_text!("toast.export_thread_exited"),
                         None,
                     );
                 }
@@ -429,14 +430,14 @@ impl App {
                     let aborted = self.platform.notifications.finish_progress(
                         crate::widgets::toast::EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Aborted,
-                        t!("toast.export_aborted").to_string(),
+                        toast_text!("toast.export_aborted"),
                         fname,
                         None,
                     );
                     if let Some(p) = out_path {
                         self.platform.notifications.set_action_with_icon(
                             aborted,
-                            t!("dialog.export.open_folder").to_string(),
+                            toast_text!("dialog.export.open_folder"),
                             crate::widgets::toast::model::ToastActionKind::RevealInFolder(
                                 std::path::PathBuf::from(p),
                             ),
@@ -447,7 +448,7 @@ impl App {
                     self.platform.notifications.finish_progress(
                         crate::widgets::toast::EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        t!("toast.export_failed").to_string(),
+                        toast_text!("toast.export_failed"),
                         e,
                         None,
                     );
@@ -465,14 +466,14 @@ impl App {
                     let acted = self.platform.notifications.finish_progress(
                         crate::widgets::toast::EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Completed,
-                        t!("toast.export_done").to_string(),
+                        toast_text!("toast.export_done"),
                         format!("{} ({:.1}s, {:.2}x)", fname, elapsed, speed),
                         None,
                     );
                     if let Some(p) = out_path {
                         self.platform.notifications.set_action_with_icon(
                             acted,
-                            t!("dialog.export.open_folder").to_string(),
+                            toast_text!("dialog.export.open_folder"),
                             crate::widgets::toast::model::ToastActionKind::RevealInFolder(
                                 std::path::PathBuf::from(p),
                             ),
@@ -544,7 +545,7 @@ impl App {
         self.platform.notifications.finish_progress(
             crate::widgets::toast::LOADING_PROGRESS_ID,
             crate::widgets::toast::ProgressOutcome::Completed,
-            t!("toast.load_done").to_string(),
+            toast_text!("toast.load_done"),
             pending.file_name,
             pending.detail,
         );

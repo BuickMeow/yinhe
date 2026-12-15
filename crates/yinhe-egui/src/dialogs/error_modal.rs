@@ -13,12 +13,14 @@ use crate::widgets::toast::model::ErrorReport;
 pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     let mut close = false;
     let mut copy = false;
+    let title = err.title.resolve();
+    let message = err.message.resolve();
 
     let modal = egui::Modal::new(egui::Id::unique("yinhe_error_modal")).show(ctx, |ui| {
         ui.set_width(480.0);
         ui.add(
             egui::Label::new(
-                egui::RichText::new(&err.title)
+                egui::RichText::new(&title)
                     .size(crate::theme::SUB_TITLE_FONT)
                     .strong()
                     .color(crate::theme::text_primary()),
@@ -32,7 +34,7 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
             .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(&err.message)
+                        egui::RichText::new(&message)
                             .size(crate::theme::SMALL_FONT)
                             .color(crate::theme::text_secondary()),
                     )
@@ -67,9 +69,9 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
 
     // 弹窗本身作为 AlertDialog + assertive live region：标题/正文出现时
     // 读屏主动播报，而不是等用户主动浏览。
-    modal.response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::AlertDialog, true, err.title.clone())
-    });
+    modal
+        .response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::AlertDialog, true, title.clone()));
     ctx.accesskit_node_builder(modal.response.id, |node| {
         node.set_live(egui::accesskit::Live::Assertive);
     });
@@ -80,7 +82,7 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     }
 
     if copy {
-        ctx.copy_text(format!("{}\n\n{}", err.title, err.message));
+        ctx.copy_text(format!("{title}\n\n{message}"));
     }
     close
 }
@@ -95,8 +97,8 @@ mod tests {
     #[test]
     fn error_modal_is_alert_and_focuses_ok() {
         let err = ErrorReport {
-            title: "保存失败".to_string(),
-            message: "磁盘已满".to_string(),
+            title: "保存失败".into(),
+            message: "磁盘已满".into(),
         };
         let mut harness = Harness::builder()
             .allow_missing_glyphs()

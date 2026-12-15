@@ -1,7 +1,7 @@
 //! 文件菜单、最近文件、未保存确认与退出队列。
 
+use crate::widgets::toast::model::toast_text;
 use eframe::egui;
-use rust_i18n::t;
 
 use crate::app::{App, PendingFileAction};
 use crate::chrome::transport_bar;
@@ -100,8 +100,8 @@ impl App {
             .and_then(|n| n.to_str())
             .unwrap_or(path);
         self.show_error(
-            t!("toast.file_missing"),
-            t!("file_dialog.not_found", name = name),
+            toast_text!("toast.file_missing"),
+            toast_text!("file_dialog.not_found", name = name),
         );
         true
     }
@@ -147,10 +147,9 @@ impl App {
             }
             transport_bar::FileAction::ImportAudio => {
                 if !self.cap(Cap::AudioTrack) {
-                    self.platform.notifications.error(
-                        t!("toast.workspace_audio_disabled").to_string(),
-                        String::new(),
-                    );
+                    self.platform
+                        .notifications
+                        .error(toast_text!("toast.workspace_audio_disabled"), String::new());
                     return;
                 }
                 self.import_audio_dialog();

@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use crate::widgets::toast::model::toast_text;
 
 use super::*;
 use yinhe_editor_core::profile::Cap;
@@ -327,8 +327,8 @@ impl App {
         if timeouts > 0 {
             platform.notifications.push(
                 crate::widgets::toast::ToastKind::Warning,
-                t!("toast.plugin_timeout_title").to_string(),
-                t!("toast.plugin_timeout", n = timeouts).to_string(),
+                toast_text!("toast.plugin_timeout_title"),
+                toast_text!("toast.plugin_timeout", n = timeouts),
             );
         }
     }

@@ -7,6 +7,7 @@
 //! 完成后 [`crate::app::poll`] 检测到结果，把新 model 替换回 doc 并
 //! 调用 `commit_ppq(rescale=true)` 推 undo。
 
+use crate::widgets::toast::model::toast_text;
 use std::sync::{Arc, Mutex, mpsc};
 
 use eframe::egui;
@@ -186,11 +187,11 @@ impl App {
                     let model = std::sync::Arc::make_mut(&mut doc.data.model);
                     model.meta.ppq = old_ppq;
                 }
-                let msg = t!("toast.rescale_crashed").to_string();
+                let msg = crate::widgets::toast::model::toast_text!("toast.rescale_crashed");
                 self.platform.notifications.finish_progress(
                     crate::widgets::toast::RESCALE_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Failed,
-                    t!("toast.rescale_failed").to_string(),
+                    toast_text!("toast.rescale_failed"),
                     msg,
                     None,
                 );
@@ -234,7 +235,7 @@ impl App {
                 self.platform.notifications.finish_progress(
                     crate::widgets::toast::RESCALE_PROGRESS_ID,
                     crate::widgets::toast::ProgressOutcome::Completed,
-                    t!("toast.rescale_done").to_string(),
+                    toast_text!("toast.rescale_done"),
                     format!("PPQ {} → {}", old_ppq, new_ppq),
                     None,
                 );
@@ -255,7 +256,7 @@ impl App {
                     self.platform.notifications.finish_progress(
                         crate::widgets::toast::RESCALE_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        t!("toast.rescale_failed").to_string(),
+                        toast_text!("toast.rescale_failed"),
                         msg,
                         None,
                     );

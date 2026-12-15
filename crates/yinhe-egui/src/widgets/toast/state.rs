@@ -2,7 +2,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::kind::ToastKind;
-use super::model::{ErrorReport, Notification, ProgressOutcome, ProgressSource, ToastActionKind};
+use super::model::{
+    ErrorReport, LocalizedText, Notification, ProgressOutcome, ProgressSource, ToastActionKind,
+};
 
 mod render;
 
@@ -67,12 +69,20 @@ impl Notifications {
 
     // ── 普通通知（结果反馈）──
 
-    pub fn success(&mut self, title: impl Into<String>, message: impl Into<String>) -> u64 {
+    pub fn success(
+        &mut self,
+        title: impl Into<LocalizedText>,
+        message: impl Into<LocalizedText>,
+    ) -> u64 {
         self.push(ToastKind::Success, title, message)
     }
 
     /// 错误统一进阻塞队列，不再作为一条会自动消失的通知。
-    pub fn error(&mut self, title: impl Into<String>, message: impl Into<String>) -> u64 {
+    pub fn error(
+        &mut self,
+        title: impl Into<LocalizedText>,
+        message: impl Into<LocalizedText>,
+    ) -> u64 {
         self.report_error(title, message);
         0
     }
@@ -80,8 +90,8 @@ impl Notifications {
     pub fn push(
         &mut self,
         kind: ToastKind,
-        title: impl Into<String>,
-        message: impl Into<String>,
+        title: impl Into<LocalizedText>,
+        message: impl Into<LocalizedText>,
     ) -> u64 {
         if kind == ToastKind::Error {
             self.report_error(title, message);
@@ -114,8 +124,8 @@ impl Notifications {
     pub(crate) fn push_sticky(
         &mut self,
         kind: ToastKind,
-        title: impl Into<String>,
-        message: impl Into<String>,
+        title: impl Into<LocalizedText>,
+        message: impl Into<LocalizedText>,
     ) -> u64 {
         let title = title.into();
         let message = message.into();
@@ -184,7 +194,7 @@ impl Notifications {
     /// 只换数据源（Arc 交换，无文案拷贝），进度文案渲染时 pull。
     /// 用户取消后（dismissed）只更新数据、不再显示。
     pub fn ensure_progress(&mut self, id: u64, kind: ToastKind, source: Arc<dyn ProgressSource>) {
-        let title = source.title();
+        let title = LocalizedText::plain(source.title());
         let mut promote = false;
         if let Some(n) = self.items.iter_mut().find(|n| n.id == id) {
             let was_done = n.source.is_none();
@@ -195,7 +205,7 @@ impl Notifications {
             if was_done {
                 // 上一任务已结束，同一 key 被重新使用：重置为进行中。
                 n.title = title;
-                n.message.clear();
+                n.message = LocalizedText::plain(String::new());
                 n.progress = None;
                 n.dismissed = false;
                 promote = true;
@@ -205,7 +215,7 @@ impl Notifications {
                 id,
                 kind,
                 title,
-                message: String::new(),
+                message: LocalizedText::Plain(String::new()),
                 progress: None,
                 cancel: source.cancel(),
                 source: Some(source),
@@ -228,8 +238,8 @@ impl Notifications {
         &mut self,
         id: u64,
         outcome: ProgressOutcome,
-        title: impl Into<String>,
-        message: impl Into<String>,
+        title: impl Into<LocalizedText>,
+        message: impl Into<LocalizedText>,
         _detail: Option<String>,
     ) -> u64 {
         let Some(idx) = self.items.iter().position(|n| n.id == id) else {
@@ -282,7 +292,7 @@ impl Notifications {
     pub fn set_action_with_icon(
         &mut self,
         id: u64,
-        label: impl Into<String>,
+        label: impl Into<LocalizedText>,
         kind: super::model::ToastActionKind,
         icon: Option<egui_material_icons::MaterialIcon>,
     ) {
@@ -319,7 +329,11 @@ impl Notifications {
 
     // ── 错误队列（阻塞窗口）──
 
-    pub fn report_error(&mut self, title: impl Into<String>, message: impl Into<String>) {
+    pub fn report_error(
+        &mut self,
+        title: impl Into<LocalizedText>,
+        message: impl Into<LocalizedText>,
+    ) {
         let title = title.into();
         let message = message.into();
         // 同一错误连续上报（例如后台每帧重试）只保留一条。

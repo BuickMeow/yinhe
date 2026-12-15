@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use crate::widgets::toast::model::toast_text;
 
 pub(crate) mod actions;
 pub(crate) mod audio;
@@ -181,7 +181,11 @@ impl App {
     /// 弹出阻塞式错误窗口（无进度卡的错误场景；有进度卡的由 finish_progress 收尾）。
     /// `title` 按场景给（打开失败/文件不存在/…），`message` 为具体错误描述，
     /// 两者都应为已翻译文案。
-    pub(crate) fn show_error(&mut self, title: impl Into<String>, message: impl Into<String>) {
+    pub(crate) fn show_error(
+        &mut self,
+        title: impl Into<crate::widgets::toast::model::LocalizedText>,
+        message: impl Into<crate::widgets::toast::model::LocalizedText>,
+    ) {
         self.platform.notifications.report_error(title, message);
     }
 
@@ -569,8 +573,8 @@ impl App {
                 Err(e) => {
                     tracing::error!("Failed to spawn new window: {}", e);
                     self.show_error(
-                        t!("toast.error_title"),
-                        t!("title_bar.detach_spawn_failed", e = e),
+                        toast_text!("toast.error_title"),
+                        toast_text!("title_bar.detach_spawn_failed", e = e),
                     );
                     rollback!();
                     return;
@@ -616,8 +620,8 @@ impl App {
         if let Err(e) = save_res {
             tracing::error!("Failed to save detached document to temp: {}", e);
             self.show_error(
-                t!("toast.error_title"),
-                t!("title_bar.detach_save_failed", e = e.to_string()),
+                toast_text!("toast.error_title"),
+                toast_text!("title_bar.detach_save_failed", e = e.to_string()),
             );
             rollback!();
             return;
@@ -638,8 +642,8 @@ impl App {
             Err(e) => {
                 tracing::error!("Failed to spawn new window: {}", e);
                 self.show_error(
-                    t!("toast.error_title"),
-                    t!("title_bar.detach_spawn_failed", e = e),
+                    toast_text!("toast.error_title"),
+                    toast_text!("title_bar.detach_spawn_failed", e = e),
                 );
                 rollback!();
                 // temp 已无用
@@ -666,8 +670,8 @@ impl App {
         if let Err(e) = spawn_res {
             tracing::error!("Failed to open recent file in a new window: {}", e);
             self.show_error(
-                t!("toast.error_title"),
-                t!("title_bar.detach_spawn_failed", e = e),
+                toast_text!("toast.error_title"),
+                toast_text!("title_bar.detach_spawn_failed", e = e),
             );
         }
     }

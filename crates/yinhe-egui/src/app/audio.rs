@@ -1,7 +1,7 @@
 use crate::app::App;
+use crate::widgets::toast::model::toast_text;
 use eframe::egui;
 use egui_material_icons::icons::ICON_AUTORENEW;
-use rust_i18n::t;
 use yinhe_editor_core::progress;
 
 use crate::widgets::toast::ENGINE_PROGRESS_ID;
@@ -210,7 +210,7 @@ impl App {
                     progress: self.jobs.load_progress.clone(),
                     cancel: None,
                     pause: None,
-                    title: t!("toast.engine_switching").to_string(),
+                    title_key: "toast.engine_switching",
                     stage: crate::file_loader::StagePick::LastActive,
                 }),
             );
@@ -397,12 +397,12 @@ impl App {
                 // 常驻通知 + 重试入口：不阻塞编辑，音频恢复成功后自动消失。
                 let id = self.platform.notifications.push_sticky(
                     ToastKind::Warning,
-                    t!("toast.audio_switch_failed").to_string(),
+                    toast_text!("toast.audio_switch_failed"),
                     e.lines().next().unwrap_or_default().to_string(),
                 );
                 self.platform.notifications.set_action_with_icon(
                     id,
-                    t!("toast.audio_switch_reset").to_string(),
+                    toast_text!("toast.audio_switch_reset"),
                     ToastActionKind::ResetAudio,
                     Some(ICON_AUTORENEW),
                 );
@@ -755,7 +755,7 @@ impl App {
                 self.platform.notifications.finish_progress(
                     ENGINE_PROGRESS_ID,
                     ProgressOutcome::Completed,
-                    t!("toast.engine_ready").to_string(),
+                    toast_text!("toast.engine_ready"),
                     String::new(),
                     Some(format!("{:.1}s", t0.elapsed().as_secs_f32())),
                 );
@@ -867,7 +867,7 @@ impl App {
                 // 1s 后才报"未被音频线程确认"）。
                 self.platform
                     .notifications
-                    .error(t!("toast.audio_not_ready").to_string(), String::new());
+                    .error(toast_text!("toast.audio_not_ready"), String::new());
             } else {
                 let mut tick = doc.edit.cursor_tick.unwrap_or(0.0);
                 // 循环开启且光标在区间外：从循环起点开始（DAW 常规行为）。

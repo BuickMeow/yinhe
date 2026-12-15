@@ -3,6 +3,89 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use super::kind::ToastKind;
 
+/// 通知文案：可随当前界面语言实时刷新。
+///
+/// 通知条/错误弹窗的生命周期可能跨过一次语言切换（例如常驻通知、
+/// 后台导出的完成卡、尚未确认的错误）。如果入队时把 `t!()` 结果直接存成
+/// `String`，旧语言会被冻结在通知里；这里保存 i18n key + 命名参数，
+/// 渲染/悬停时按当前 locale 重新解析。外部错误文本、文件名等纯文本走 `Plain`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LocalizedText {
+    Plain(String),
+    Key {
+        key: &'static str,
+        args: Vec<(&'static str, String)>,
+    },
+}
+
+impl LocalizedText {
+    pub(crate) const fn key(key: &'static str) -> Self {
+        Self::Key {
+            key,
+            args: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_args(key: &'static str, args: Vec<(&'static str, String)>) -> Self {
+        Self::Key { key, args }
+    }
+
+    pub(crate) fn plain(text: impl Into<String>) -> Self {
+        Self::Plain(text.into())
+    }
+
+    /// 按当前 locale 解析为最终文案。
+    pub(crate) fn resolve(&self) -> String {
+        let locale = rust_i18n::locale();
+        self.resolve_in(&locale)
+    }
+
+    /// 按指定 locale 解析（测试与需要固定语言的场景用）。
+    pub(crate) fn resolve_in(&self, locale: &str) -> String {
+        match self {
+            Self::Plain(text) => text.clone(),
+            Self::Key { key, args } => {
+                let template = rust_i18n::t!(*key, locale = locale);
+                if args.is_empty() {
+                    return template.into_owned();
+                }
+                let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
+                let values: Vec<String> = args.iter().map(|(_, value)| value.clone()).collect();
+                rust_i18n::replace_patterns(&template, &names, &values)
+            }
+        }
+    }
+}
+
+impl From<String> for LocalizedText {
+    fn from(text: String) -> Self {
+        Self::Plain(text)
+    }
+}
+
+impl From<&str> for LocalizedText {
+    fn from(text: &str) -> Self {
+        Self::Plain(text.to_owned())
+    }
+}
+
+/// 构造随当前 locale 刷新的通知文案：语法与 `t!` 的 key + 命名参数一致。
+macro_rules! toast_text {
+    ($key:literal) => {
+        $crate::widgets::toast::model::LocalizedText::key($key)
+    };
+    ($key:literal, $name:ident = $value:expr $(, $more_name:ident = $more_value:expr)* $(,)?) => {{
+        $crate::widgets::toast::model::LocalizedText::with_args(
+            $key,
+            vec![
+                (stringify!($name), format!("{}", $value)),
+                $( (stringify!($more_name), format!("{}", $more_value)) ),*
+            ],
+        )
+    }};
+}
+pub(crate) use toast_text;
+
 /// 通知上的操作按钮（如“打开文件夹”）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToastActionKind {
@@ -17,7 +100,7 @@ pub(crate) enum ToastActionKind {
 /// 通知上的操作按钮。
 #[derive(Clone, Debug)]
 pub(crate) struct ToastAction {
-    pub label: String,
+    pub label: LocalizedText,
     pub kind: ToastActionKind,
     /// 有图标画图标按钮（无文字，hover tooltip 显示 label），无则走文字分支。
     pub icon: Option<egui_material_icons::MaterialIcon>,
@@ -49,8 +132,8 @@ pub(crate) enum ProgressOutcome {
 /// 阻塞式错误窗口的一条错误。
 #[derive(Clone, Debug)]
 pub(crate) struct ErrorReport {
-    pub title: String,
-    pub message: String,
+    pub title: LocalizedText,
+    pub message: LocalizedText,
 }
 
 /// 通知条目：进行中的任务（`source = Some`）或一条结果通知（`source = None`）。
@@ -58,8 +141,8 @@ pub(crate) struct ErrorReport {
 pub(crate) struct Notification {
     pub(crate) id: u64,
     pub(crate) kind: ToastKind,
-    pub(crate) title: String,
-    pub(crate) message: String,
+    pub(crate) title: LocalizedText,
+    pub(crate) message: LocalizedText,
     /// 进度：None=普通通知，Some(0.0..1.0)=进度条
     pub(crate) progress: Option<f32>,
     /// 取消句柄快照（进行中由 source 提供 live 句柄）。
