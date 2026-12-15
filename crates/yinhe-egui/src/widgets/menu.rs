@@ -179,18 +179,8 @@ impl MenuItemButton {
 
 impl egui::Widget for MenuItemButton {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        // 若通过 `ui.put(rect, widget)` 放入（如 transport_bar 的 popup_menu_row
-        // 行高 row_h = interact_size.min(24)），则等待高度由父容器决定，
-        // 此时 available_height ≈ row_h（20 左右），应跟随父容器而非固定 27，
-        // 否则行间距会被撑到 27+spacing 导致测试失败。
-        let avail_h = ui.available_height();
-        let height = if avail_h > 0.0 && avail_h < self.height {
-            avail_h
-        } else if ui.max_rect().height() > 0.0 && ui.max_rect().height() < self.height {
-            ui.max_rect().height()
-        } else {
-            self.height
-        };
+        // 滚动区剩余高度只决定裁剪范围。压缩跨过视口底边的行会让后续行和命中区一起漂移。
+        let height = self.height;
         // 左边距≈上下边距：上下 = (height - 文字高)/2，左取相同值（24 高时 5.5），随字体缩放。
         let ctx = ui.ctx().clone();
         let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
@@ -266,6 +256,32 @@ impl egui::Widget for MenuItemButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_menu_items_keep_their_height_and_pitch() {
+        let ctx = egui::Context::default();
+        for scale in [1., 1.25] {
+            crate::scaling::apply_font_scale(&ctx, scale);
+            let h = control::h(&ctx);
+            for remaining in [1., 13.5, 20., h - 1.] {
+                ctx.run_ui(Default::default(), |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    let pitch = h + 4.;
+                    egui::ScrollArea::vertical()
+                        .max_height(3. * pitch + remaining)
+                        .show(ui, |ui| {
+                            let top = ui.cursor().top();
+                            for n in 0..8 {
+                                let r = ui.add(menu_item_button(ui, n == 3, "row")).rect;
+                                assert!((r.height() - h).abs() < 0.1, "{n} {remaining} {r:?}");
+                                assert!((r.top() - top - n as f32 * pitch).abs() < 0.1);
+                            }
+                        });
+                })
+                .drop_without_applying_deltas();
+            }
+        }
+    }
 
     /// 分隔线只借用行间 4px 间距，不额外推进布局光标：
     /// 分组/分隔后的下一行仍落在 24 + 4 的固定网格上。

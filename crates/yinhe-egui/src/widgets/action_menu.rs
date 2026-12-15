@@ -63,7 +63,7 @@ pub fn popup_menu_row(
     ui: &mut egui::Ui,
     spec: PopupRowSpec<'_>,
 ) -> (egui::Response, Option<egui::Response>) {
-    let row_h = 24.0;
+    let row_h = super::control::h(ui.ctx());
     let row_w = ui.available_width();
     let (row_rect, _) = ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::hover());
 
@@ -91,7 +91,7 @@ pub fn popup_menu_row(
             icon_color,
         ),
     )
-    .min_size(egui::vec2(main_w, 0.0))
+    .min_size(egui::vec2(main_w, row_h))
     .wrap_mode(egui::TextWrapMode::Truncate)
     .shortcut_text(if spec.chevron {
         ICON_CHEVRON_RIGHT
