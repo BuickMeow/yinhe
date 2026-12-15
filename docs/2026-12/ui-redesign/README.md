@@ -17,7 +17,7 @@
 
 1. `crates/yinhe-egui/src/app/gallery.rs` 的图册测试支持 `YINHE_GALLERY_EXPORT_JSON=<dir>`，导出 egui 实际绘制原语（Rect / Text / Line / Circle / Path / Clip / 字体 / 颜色）。
 2. `tools/shape_json_to_html.py` 把原语转成绝对定位的 HTML/SVG 页面（保留裁剪与 DOM 顺序），字体使用与 egui 相同的 SF Pro Text / PingFang SC / Material Symbols。
-3. `tools/render_calibration.py` 用无头 Chromium 逐页 1:1 渲染截图，并与 `target/ui-gallery` 原始截图计算 MAE / 差异像素。
+3. `tools/render_calibration.py` 用无头 Chromium 逐页 1:1 渲染截图，并与归档在 `calibration/original/` 的原始截图计算 MAE / 差异像素。原始 JSON 原语归档在 `calibration/data/`。
 
 结果（`calibration/summary.txt`, `calibration/metrics.json`）：
 
@@ -28,11 +28,12 @@
 复现：
 
 ```sh
-YINHE_GALLERY_EXPORT_JSON="$PWD/target/ui-gallery-json" \
-  cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gallery -- --ignored --exact --nocapture
-python3 docs/2026-12/ui-redesign/tools/shape_json_to_html.py target/ui-gallery-json
-python3 docs/2026-12/ui-redesign/tools/render_calibration.py target/ui-gallery-json
+# 校准基线取自移植前代码；原始原语与截图已归档在 calibration/ 下
+python3 docs/2026-12/ui-redesign/tools/shape_json_to_html.py docs/2026-12/ui-redesign/calibration/data
+python3 docs/2026-12/ui-redesign/tools/render_calibration.py docs/2026-12/ui-redesign/calibration/data
 ```
+
+如需重新从当前 egui 导出原语：`YINHE_GALLERY_EXPORT_JSON=$PWD/target/ui-gallery-json cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gallery -- --ignored --exact --nocapture`。
 
 盲测抽检（子代理只看两张中性命名图片、不运行像素分析、不告知来源）：
 
@@ -70,10 +71,12 @@ python3 docs/2026-12/ui-redesign/tools/render_redesign.py
 
 ## 3. 移植到 egui 状态
 
-- 尚未改动 Rust UI 实现；下一步按 4 个批次移植并逐批跑 `cargo test -p yinhe-egui --bin yinhe-egui` 与图册：
-  1. 主题 tokens 与布局常量（表面、字阶、32px 控件、圆角、间距）
-  2. 共享控件（按钮/输入/下拉/分段/卡片，去掉旧边框分支）
-  3. 设置页全量结构与左导航
+**批次 1 已完成**：Yinhe Studio 深/浅基础色、32px 标准控件 / 28px 紧凑控件、8px 圆角 / 12px 内边距、无边框控件基线、38px 标题栏、32px 弹窗按钮、18px 设置页标题、设置左栏 176px 与紧凑导航；`cargo test -p yinhe-egui --bin yinhe-egui` 564 通过，`cargo test -p yinhe-theme --features egui` 13 通过，图册重新生成通过。
+
+后续批次：
+  1. ~~主题 tokens 与布局常量~~（完成）
+  2. 共享控件细节（分段/卡片/分段选中形态、按钮主次层级）
+  3. 设置页全量结构与主题卡片、配色摘要
   4. 弹窗与右栏全量骨架，保留焦点/关闭/撤销与全部业务逻辑
 
 ## 4. 已知边界

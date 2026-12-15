@@ -26,7 +26,7 @@ def render(name, w, h):
     return name
 
 def main():
-    data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("target/ui-gallery-json")
+    data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DOC / "calibration" / "data"
     files = sorted(data_dir.glob("*.json"))
     jobs = []
     for f in files:
@@ -36,7 +36,7 @@ def main():
         list(ex.map(lambda j: render(*j), jobs))
     metrics = {}
     for name, w, h in jobs:
-        a_path = ROOT / "target/ui-gallery" / f"{name}.png"
+        a_path = DOC / "calibration" / "original" / f"{name}.png"
         b_path = DOC / "calibration" / "screens" / f"{name}.png"
         if not a_path.exists() or not b_path.exists():
             metrics[name] = {"error": "missing"}
