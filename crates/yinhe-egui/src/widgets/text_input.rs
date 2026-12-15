@@ -64,7 +64,7 @@ fn control_text_input_impl(
         rect,
         radius,
         control::state_fill(
-            crate::theme::control_bg(),
+            crate::theme::btn_bg(),
             ui.is_enabled(),
             ui.rect_contains_pointer(rect),
             false,
@@ -163,7 +163,7 @@ pub fn control_text_input_multiline(
         rect,
         radius,
         control::state_fill(
-            crate::theme::control_bg(),
+            crate::theme::btn_bg(),
             ui.is_enabled(),
             ui.rect_contains_pointer(rect),
             false,

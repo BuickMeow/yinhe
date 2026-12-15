@@ -15,170 +15,206 @@ pub fn show_theme_tab(
 ) -> bool {
     let mut changed = false;
 
-    super::page_heading(ui, t!("settings.theme.heading").as_ref());
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let mut new_base = settings.theme_base;
+    let mut color_changed = false;
+    let is_dark = settings.theme_base.is_dark();
 
-    // ── 顶部单行：日/月切换（最前） + 背景 / 主文字 / 强调色 ──
-    // 日/月切换：翻转当前主题并保留选中态，所有面板按全局明暗统一显示为深/浅（不额外持久化自定义翻转，仅显示层 inverted）
-    // 只要预设被改 → 自动新建自定义；若当前已是自定义 → 直接改该自定义
-    {
-        let mut new_base = settings.theme_base;
-        let mut color_changed = false;
-        let mut toggle_clicked = false;
-        crate::widgets::rows::inline_row(ui, |ui| {
-            // 日/月在最前
-            let is_dark = settings.theme_base.is_dark();
-            let icon = if is_dark {
-                egui_material_icons::icons::ICON_SUNNY
-            } else {
-                egui_material_icons::icons::ICON_DARK_MODE
-            };
-            let toggle_hint = if is_dark {
-                t!("settings.theme.to_light").to_string()
-            } else {
-                t!("settings.theme.to_dark").to_string()
-            };
-            let btn = crate::widgets::flat::flat_button_filled_stroked(
-                ui,
-                egui::RichText::new(icon.codepoint.to_string())
-                    .family(icon.font_family())
-                    .size(crate::scaling::scaled_font(
-                        ui.ctx(),
-                        crate::theme::ICON_FONT,
-                    )),
-                egui::vec2(32.0, 24.0),
-                None,
-                true,
-            )
-            .on_hover_text(toggle_hint.clone())
-            .accessible_name(toggle_hint);
-            if btn.clicked() {
-                toggle_clicked = true;
-            }
-            ui.add_space(12.0);
-            ui.label(t!("settings.theme.bg").as_ref());
-            let mut c = new_base.bg.to_color32();
-            if crate::widgets::color_picker::color_edit_button(
-                ui,
-                &mut c,
-                egui::vec2(32.0, 24.0),
-                t!("settings.theme.bg").as_ref(),
-            )
-            .changed()
-            {
-                new_base.bg = Rgba::from_color32(c);
-                color_changed = true;
-            }
-            ui.add_space(12.0);
-            ui.label(t!("settings.theme.text").as_ref());
-            let mut c2 = new_base.text.to_color32();
-            if crate::widgets::color_picker::color_edit_button(
-                ui,
-                &mut c2,
-                egui::vec2(32.0, 24.0),
-                t!("settings.theme.text").as_ref(),
-            )
-            .changed()
-            {
-                new_base.text = Rgba::from_color32(c2);
-                color_changed = true;
-            }
-            ui.add_space(12.0);
-            ui.label(t!("settings.theme.accent").as_ref());
-            let mut c3 = new_base.accent.to_color32();
-            if crate::widgets::color_picker::color_edit_button(
-                ui,
-                &mut c3,
-                egui::vec2(32.0, 24.0),
-                t!("settings.theme.accent").as_ref(),
-            )
-            .changed()
-            {
-                new_base.accent = Rgba::from_color32(c3);
-                color_changed = true;
-            }
-        });
-        if toggle_clicked {
-            // 根治保留选中：以选中项的原始基色为锚点，按新全局明暗单次 inverted，避免二次漂移
-            let old_is_dark = settings.theme_base.is_dark();
-            let new_is_dark = !old_is_dark;
-            let orig_base: Option<BaseColors> = if let Ok(id) = settings.theme_preset.parse::<u64>()
-            {
-                settings
-                    .custom_themes
-                    .iter()
-                    .find(|c| c.id == id)
-                    .map(|c| c.base)
-            } else {
-                BaseColors::preset_by_name(&settings.theme_preset)
-            };
-            let new_base = if let Some(orig) = orig_base {
-                if orig.is_dark() == new_is_dark {
-                    orig
-                } else {
-                    orig.inverted()
+    // ── 页头：18 号标题 + 右对齐亮/暗切换 ──
+    let to_light = t!("settings.theme.to_light").to_string();
+    let to_dark = t!("settings.theme.to_dark").to_string();
+    let mut toggle_clicked = false;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), scale(28.0)),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(t!("settings.theme.heading").as_ref())
+                    .size(scale(crate::theme::SUB_TITLE_FONT + 5.0))
+                    .color(crate::theme::text_primary()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let labels = [to_light.as_str(), to_dark.as_str()];
+                if let Some(idx) = crate::widgets::segmented::segmented(
+                    ui,
+                    &labels,
+                    Some(usize::from(is_dark)),
+                    scale(72.0),
+                    crate::widgets::control::h(ui.ctx()),
+                    scale(crate::theme::BODY_FONT),
+                    "theme_mode_segmented",
+                ) {
+                    toggle_clicked = (idx == 1) != is_dark;
                 }
+            });
+        },
+    );
+    ui.add_space(crate::theme::GAP_SM);
+
+    // ── 配色摘要卡：背景 / 主文字 / 强调色 ──
+    let card_radius = scale(12.0);
+    let card_margin_x = scale(16.0).round() as i8;
+    let card_margin_y = scale(14.0).round() as i8;
+    egui::Frame::new()
+        .fill(crate::theme::control_bg())
+        .corner_radius(egui::CornerRadius::same(card_radius.round() as u8))
+        .inner_margin(egui::Margin::symmetric(card_margin_x, card_margin_y))
+        .show(ui, |ui| {
+            let palette_item =
+                |ui: &mut egui::Ui, name: String, rgba: &mut Rgba, changed: &mut bool| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = scale(11.0);
+                        let mut c = rgba.to_color32();
+                        if crate::widgets::color_picker::color_edit_button(
+                            ui,
+                            &mut c,
+                            egui::vec2(scale(40.0), scale(40.0)),
+                            &name,
+                        )
+                        .changed()
+                        {
+                            *rgba = Rgba::from_color32(c);
+                            *changed = true;
+                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(
+                                egui::RichText::new(&name)
+                                    .size(scale(crate::theme::BODY_FONT + 1.0))
+                                    .color(crate::theme::text_primary()),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "#{:02X}{:02X}{:02X}",
+                                    rgba.r, rgba.g, rgba.b
+                                ))
+                                .size(scale(crate::theme::SMALL_FONT))
+                                .color(crate::theme::text_secondary()),
+                            );
+                        });
+                    });
+                };
+            let gap = scale(14.0);
+            let col_w = ((ui.available_width() - 2.0 * gap) / 3.0).max(1.0);
+            let row_h = scale(40.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(col_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        palette_item(
+                            ui,
+                            t!("settings.theme.bg").to_string(),
+                            &mut new_base.bg,
+                            &mut color_changed,
+                        );
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(col_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        palette_item(
+                            ui,
+                            t!("settings.theme.text").to_string(),
+                            &mut new_base.text,
+                            &mut color_changed,
+                        );
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(col_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        palette_item(
+                            ui,
+                            t!("settings.theme.accent").to_string(),
+                            &mut new_base.accent,
+                            &mut color_changed,
+                        );
+                    },
+                );
+            });
+        });
+
+    if toggle_clicked {
+        // 以选中项的原始基色为锚点，按新全局明暗单次 inverted，避免二次漂移
+        let old_is_dark = settings.theme_base.is_dark();
+        let new_is_dark = !old_is_dark;
+        let orig_base: Option<BaseColors> = if let Ok(id) = settings.theme_preset.parse::<u64>() {
+            settings
+                .custom_themes
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.base)
+        } else {
+            BaseColors::preset_by_name(&settings.theme_preset)
+        };
+        let new_base = if let Some(orig) = orig_base {
+            if orig.is_dark() == new_is_dark {
+                orig
             } else {
-                // 兜底：未找到选中项（legacy custom 字符串等），直接翻转当前
-                settings.theme_base.inverted()
-            };
+                orig.inverted()
+            }
+        } else {
+            settings.theme_base.inverted()
+        };
+        settings.theme_base = new_base;
+        crate::theme::set_theme(new_base);
+        changed = true;
+    }
+    if color_changed {
+        let is_custom = settings
+            .theme_preset
+            .parse::<u64>()
+            .ok()
+            .and_then(|id| settings.custom_themes.iter().find(|c| c.id == id))
+            .is_some();
+        if is_custom {
+            if let Some(ct) = settings
+                .custom_themes
+                .iter_mut()
+                .find(|c| c.id.to_string() == settings.theme_preset)
+            {
+                ct.base = new_base;
+            }
             settings.theme_base = new_base;
             crate::theme::set_theme(new_base);
             changed = true;
-        }
-        if color_changed {
-            // 判断当前是否为已存在的自定义（通过 preset 解析为 id）
-            let is_custom = settings
-                .theme_preset
-                .parse::<u64>()
-                .ok()
-                .and_then(|id| settings.custom_themes.iter().find(|c| c.id == id))
-                .is_some();
-            if is_custom {
-                // 直接更新该自定义
-                if let Some(ct) = settings
-                    .custom_themes
-                    .iter_mut()
-                    .find(|c| c.id.to_string() == settings.theme_preset)
-                {
-                    ct.base = new_base;
+        } else {
+            let next_id = settings
+                .custom_themes
+                .iter()
+                .map(|c| c.id)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let name = {
+                let locale = settings.locale.clone();
+                if locale.starts_with("zh") {
+                    format!("自定义 {}", next_id)
+                } else if locale.starts_with("ja") {
+                    format!("カスタム {}", next_id)
+                } else if locale.starts_with("ko") {
+                    format!("커스텀 {}", next_id)
+                } else {
+                    format!("Custom {}", next_id)
                 }
-                settings.theme_base = new_base;
-                crate::theme::set_theme(new_base);
-                changed = true;
-            } else {
-                // 预设被改 → 新建自定义（自动命名）
-                let next_id = settings
-                    .custom_themes
-                    .iter()
-                    .map(|c| c.id)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                let name = {
-                    let locale = settings.locale.clone();
-                    if locale.starts_with("zh") {
-                        format!("自定义 {}", next_id)
-                    } else if locale.starts_with("ja") {
-                        format!("カスタム {}", next_id)
-                    } else if locale.starts_with("ko") {
-                        format!("커스텀 {}", next_id)
-                    } else {
-                        format!("Custom {}", next_id)
-                    }
-                };
-                settings.custom_themes.push(CustomTheme {
-                    id: next_id,
-                    name,
-                    base: new_base,
-                });
-                settings.theme_base = new_base;
-                settings.theme_preset = next_id.to_string();
-                crate::theme::set_theme(new_base);
-                changed = true;
-            }
+            };
+            settings.custom_themes.push(CustomTheme {
+                id: next_id,
+                name,
+                base: new_base,
+            });
+            settings.theme_base = new_base;
+            settings.theme_preset = next_id.to_string();
+            crate::theme::set_theme(new_base);
+            changed = true;
         }
     }
-    crate::dialogs::settings::setting_group_separator(ui);
+    ui.add_space(crate::theme::GAP);
 
     // ── 构建统一主题列表（收藏置顶）──
     // id_str: 预设为 kebab 名，自定义为 id 字符串
@@ -226,6 +262,27 @@ pub fn show_theme_tab(
     ordered.extend(rest);
     let global_is_dark = settings.theme_base.is_dark();
 
+    // ── 预设区标题 ──
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), scale(crate::theme::ROW_H_LIST)),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(t!("settings.theme.preset").as_ref())
+                    .size(scale(crate::theme::SUB_TITLE_FONT))
+                    .color(crate::theme::text_primary()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{}", ordered.len()))
+                        .size(scale(crate::theme::SMALL_FONT))
+                        .color(crate::theme::text_secondary()),
+                );
+            });
+        },
+    );
+    ui.add_space(crate::theme::GAP_SM);
+
     // ── 网格渲染（自适应列数）+ 星标 + 右键菜单（所有卡片按全局明暗统一显示为深/浅）──
     let mut to_apply: Option<(BaseColors, String)> = None;
     let mut to_toggle_fav: Option<String> = None;
@@ -241,7 +298,7 @@ pub fn show_theme_tab(
     let cols = (((avail_w + spacing_x) / (min_card_w + spacing_x)).floor() as usize).clamp(1, 6);
     let card_w = ((avail_w - spacing_x * (cols.saturating_sub(1)) as f32) / cols as f32)
         .max(min_card_w.min(avail_w));
-    let card_h = 96.0;
+    let card_h = 102.0;
     egui::Grid::new("theme_cards_grid")
         .num_columns(cols)
         .spacing([12.0, 12.0])
@@ -261,78 +318,85 @@ pub fn show_theme_tab(
                 let (card_rect, card_resp) =
                     ui.allocate_exact_size(card_size, egui::Sense::click());
                 let preview = derive_theme(eff_base);
-                let cur_accent = crate::theme::accent_active();
-                let cur_line = crate::theme::line_fg();
-                let stroke = if is_selected {
-                    egui::Stroke::new(2.0, cur_accent)
+                let accent = crate::theme::accent_active();
+                let surface = crate::theme::control_bg();
+                let card_fill = if is_selected {
+                    yinhe_theme::egui_colors::mix(surface, accent, 0.12)
                 } else if card_resp.hovered() {
-                    egui::Stroke::new(1.5, cur_line.gamma_multiply(0.9))
+                    crate::theme::hover_color(surface)
                 } else {
-                    egui::Stroke::new(1.0, cur_line.gamma_multiply(0.45))
+                    surface
                 };
                 let is_renaming =
                     item.is_custom && settings.ui_session.rename_custom_id == item.custom_id;
                 if ui.is_rect_visible(card_rect) {
                     let painter = ui.painter_at(card_rect);
-                    painter.rect_filled(card_rect, egui::CornerRadius::same(8), preview.app_bg);
-                    painter.rect_stroke(
-                        card_rect,
-                        egui::CornerRadius::same(8),
-                        stroke,
-                        egui::StrokeKind::Inside,
-                    );
+                    painter.rect_filled(card_rect, egui::CornerRadius::same(11), card_fill);
                     if !is_renaming {
-                        let title_pos = card_rect.min + egui::vec2(8.0, 14.0);
+                        let title_pos = card_rect.min + egui::vec2(10.0, 17.0);
                         painter.text(
                             title_pos,
                             egui::Align2::LEFT_CENTER,
                             &item.display,
-                            egui::FontId::proportional(crate::scaling::scaled_font(
-                                ui.ctx(),
-                                crate::theme::BODY_FONT,
-                            )),
-                            preview.text_primary,
+                            egui::FontId::proportional(scale(crate::theme::BODY_FONT)),
+                            crate::theme::text_primary(),
                         );
                     }
                     let mock_rect = egui::Rect::from_min_max(
-                        card_rect.min + egui::vec2(8.0, 28.0),
-                        card_rect.max - egui::vec2(8.0, 8.0),
+                        card_rect.min + egui::vec2(10.0, 32.0),
+                        card_rect.max - egui::vec2(10.0, 10.0),
                     );
-                    painter.rect_filled(mock_rect, egui::CornerRadius::same(4), preview.control_bg);
-                    // 预览条按卡片实际宽度取相对比例，卡片变宽时不会缩在左侧。
-                    let bar_w = mock_rect.width() - 12.0;
+                    painter.rect_filled(mock_rect, egui::CornerRadius::same(7), preview.app_bg);
+                    painter.rect_stroke(
+                        mock_rect,
+                        egui::CornerRadius::same(7),
+                        egui::Stroke::new(1.0, preview.text_primary.gamma_multiply(0.07)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let bar_w = mock_rect.width() - 16.0;
                     let r1 = egui::Rect::from_min_size(
-                        mock_rect.min + egui::vec2(6.0, 6.0),
+                        mock_rect.min + egui::vec2(8.0, 8.0),
                         egui::vec2(bar_w * 0.26, 4.0),
                     );
                     painter.rect_filled(r1, egui::CornerRadius::same(2), preview.text_primary);
                     let r2 = egui::Rect::from_min_size(
-                        mock_rect.min + egui::vec2(6.0, 14.0),
-                        egui::vec2(bar_w * 0.46, 4.0),
+                        mock_rect.min + egui::vec2(8.0 + bar_w * 0.26 + 4.0, 8.0),
+                        egui::vec2(bar_w * 0.14, 4.0),
                     );
-                    painter.rect_filled(r2, egui::CornerRadius::same(2), preview.text_secondary);
+                    painter.rect_filled(
+                        r2,
+                        egui::CornerRadius::same(2),
+                        preview.text_secondary.gamma_multiply(0.55),
+                    );
+                    let chip_rect = egui::Rect::from_min_size(
+                        mock_rect.min + egui::vec2(8.0, 20.0),
+                        egui::vec2(10.0, 10.0),
+                    );
+                    painter.rect_filled(
+                        chip_rect,
+                        egui::CornerRadius::same(3),
+                        preview.accent_active,
+                    );
                     let r3 = egui::Rect::from_min_size(
-                        mock_rect.min + egui::vec2(6.0, 24.0),
-                        egui::vec2(bar_w * 0.16, 4.0),
+                        mock_rect.min + egui::vec2(24.0, 23.0),
+                        egui::vec2(bar_w * 0.40, 4.0),
                     );
-                    painter.rect_filled(r3, egui::CornerRadius::same(2), preview.accent_active);
-                    let line_y = mock_rect.min.y + 36.0;
+                    painter.rect_filled(
+                        r3,
+                        egui::CornerRadius::same(2),
+                        preview.text_secondary.gamma_multiply(0.45),
+                    );
+                    let line_y = mock_rect.max.y - 10.0;
                     painter.hline(
-                        mock_rect.min.x + 6.0..=mock_rect.max.x - 6.0,
+                        mock_rect.min.x + 8.0..=mock_rect.max.x - 8.0,
                         line_y,
-                        egui::Stroke::new(1.0, preview.line_fg.gamma_multiply(0.7)),
-                    );
-                    let line_y2 = mock_rect.min.y + 40.0;
-                    painter.hline(
-                        mock_rect.min.x + 6.0..=mock_rect.max.x - 6.0,
-                        line_y2,
-                        egui::Stroke::new(1.0, preview.grid_sub_beat),
+                        egui::Stroke::new(1.0, preview.text_primary.gamma_multiply(0.10)),
                     );
                 }
-                // 星标
+                // 选中标记 + 星标（标题行右侧，不遮挡预览）
                 let star_rect = egui::Rect::from_min_max(
-                    egui::pos2(card_rect.max.x - 24.0, card_rect.min.y + 5.0),
-                    egui::pos2(card_rect.max.x - 6.0, card_rect.min.y + 23.0),
+                    egui::pos2(card_rect.max.x - 27.0, card_rect.min.y + 6.0),
+                    egui::pos2(card_rect.max.x - 9.0, card_rect.min.y + 24.0),
                 );
                 let star_id = ui.scope_id().with(format!("star_{}", item.id_str));
                 let star_resp = ui.interact(star_rect, star_id, egui::Sense::click());
@@ -353,7 +417,7 @@ pub fn show_theme_tab(
                     } else {
                         (
                             egui_material_icons::icons::ICON_STAR.outlined(),
-                            preview.text_secondary.gamma_multiply(0.55),
+                            crate::theme::text_secondary().gamma_multiply(0.75),
                         )
                     };
                     painter.text(
@@ -370,11 +434,28 @@ pub fn show_theme_tab(
                 if star_resp.clicked() {
                     to_toggle_fav = Some(item.id_str.clone());
                 }
+                if is_selected && ui.is_rect_visible(card_rect) {
+                    let badge_center = egui::pos2(card_rect.max.x - 43.0, card_rect.min.y + 15.0);
+                    ui.painter().circle_filled(badge_center, 8.0, accent);
+                    ui.painter().text(
+                        badge_center,
+                        egui::Align2::CENTER_CENTER,
+                        egui_material_icons::icons::ICON_CHECK.codepoint,
+                        egui::FontId::new(
+                            scale(12.0),
+                            egui_material_icons::icons::ICON_CHECK.font_family(),
+                        ),
+                        crate::theme::contrast_text(accent),
+                    );
+                }
                 // 内联重命名文本框（仅 is_renaming 的卡）
                 if is_renaming {
                     let title_rect = egui::Rect::from_min_max(
-                        card_rect.min + egui::vec2(6.0, 3.0),
-                        egui::pos2(card_rect.max.x - 28.0, card_rect.min.y + 24.0),
+                        card_rect.min + egui::vec2(6.0, 4.0),
+                        egui::pos2(
+                            card_rect.max.x - if is_selected { 50.0 } else { 30.0 },
+                            card_rect.min.y + 28.0,
+                        ),
                     );
                     let title_id = ui.scope_id().with(format!("rename_{}", item.id_str));
                     let mut buf = settings.ui_session.rename_buffer.clone();

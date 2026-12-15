@@ -115,7 +115,7 @@ fn switch_impl(ui: &mut egui::Ui, checked: &mut bool, w: f32, h: f32) -> egui::R
         let hovered = resp.hovered();
         let pressed = resp.is_pointer_button_down_on();
 
-        let off_fill = crate::theme::control_bg();
+        let off_fill = crate::theme::btn_bg();
         let on_fill = crate::theme::accent_active();
 
         // hover/pressed 对当前状态的填充做微调（off/on 分别基于各自基色）

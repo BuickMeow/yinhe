@@ -115,7 +115,8 @@ pub(crate) fn dialog_button_row_responses(
 /// `selected_bg` 底 + 强调色文字（菜单项图标与文字同用 `accent_active`）。
 /// `selected_bg` 由主题派生，亮暗自动适配。
 fn primary_colors() -> (egui::Color32, egui::Color32) {
-    (crate::theme::selected_bg(), crate::theme::accent_active())
+    let accent = crate::theme::accent_active();
+    (accent, crate::theme::contrast_text(accent))
 }
 
 /// 绘制单个按钮（需要自定义排布时使用；一般用 [`dialog_button_row`]）。
@@ -157,10 +158,19 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
     if ui.is_rect_visible(rect) {
         let base = match spec.kind {
             DialogButtonKind::Primary => primary_bg,
-            DialogButtonKind::Secondary | DialogButtonKind::Danger => crate::theme::btn_bg(),
+            DialogButtonKind::Secondary => crate::theme::btn_bg(),
+            DialogButtonKind::Danger => egui::Color32::TRANSPARENT,
         };
         let fill = if !spec.enabled {
             crate::theme::btn_bg()
+        } else if spec.kind == DialogButtonKind::Danger {
+            if resp.is_pointer_button_down_on() {
+                crate::theme::pressed_color(crate::theme::btn_bg())
+            } else if resp.hovered() {
+                crate::theme::hover_color(crate::theme::btn_bg())
+            } else {
+                egui::Color32::TRANSPARENT
+            }
         } else if resp.is_pointer_button_down_on() {
             crate::theme::pressed_color(base)
         } else if resp.hovered() {
@@ -170,14 +180,9 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
         };
         let radius = scale(BTN_RADIUS);
         let painter = ui.painter();
-        painter.rect_filled(rect, radius, fill);
-        // 浅描边：与其它自绘控件一致（control_stroke），保证按钮在浅底上仍有边界。
-        painter.rect_stroke(
-            rect,
-            radius,
-            crate::widgets::control::control_stroke(spec.enabled, false),
-            egui::StrokeKind::Inside,
-        );
+        if fill != egui::Color32::TRANSPARENT {
+            painter.rect_filled(rect, radius, fill);
+        }
         painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
         if resp.has_focus() {
             painter.rect_stroke(

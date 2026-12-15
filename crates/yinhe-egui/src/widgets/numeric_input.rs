@@ -109,7 +109,7 @@ impl<Num: egui::emath::Numeric> egui::Widget for ControlDragValue<'_, Num> {
         // 注意：不要给 Frame 设 stroke——egui 的 Frame 会把 `2 * stroke.width` 计入总尺寸
         // （frame.rs 文档），会让数字框比其它控件高 2px。描边改在下面自绘。
         let frame = egui::Frame::new()
-            .fill(crate::theme::control_bg())
+            .fill(crate::theme::btn_bg())
             .corner_radius(radius)
             .inner_margin(egui::Margin::symmetric(pad_x, 0));
         let inner = frame.show(ui, |ui| {

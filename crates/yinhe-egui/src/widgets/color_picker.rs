@@ -24,9 +24,9 @@ pub(crate) fn color_edit_button(
         .add(
             egui::Button::new("  ")
                 .fill(*color)
-                .stroke(Stroke::new(1.0, egui::Color32::from_gray(100)))
+                .stroke(Stroke::NONE)
                 .min_size(size)
-                .corner_radius(3.0),
+                .corner_radius(8.0),
         )
         .accessible_name(accessible_name);
 

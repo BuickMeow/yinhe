@@ -107,43 +107,49 @@ fn kind_card(
         egui::vec2(scale(116.0), scale(CARD_HEIGHT)),
         egui::Sense::click(),
     );
+    let accent = crate::theme::accent_active();
     let bg = if selected {
-        crate::theme::selected_bg()
+        yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), accent, 0.16)
     } else if resp.hovered() {
         crate::theme::hover_color(crate::theme::btn_bg())
     } else {
         crate::theme::btn_bg()
     };
     let painter = ui.painter();
-    let radius = scale(6.0);
+    let radius = scale(10.0);
     painter.rect_filled(rect, radius, bg);
+    let block_side = scale(32.0);
+    let block_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.min.y + scale(25.0)),
+        egui::vec2(block_side, block_side),
+    );
     if selected {
-        painter.rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(scale(1.2), crate::theme::accent_active()),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(block_rect, scale(8.0), accent);
+    } else {
+        painter.rect_filled(block_rect, scale(8.0), crate::theme::control_bg());
     }
     let icon_color = if selected {
-        crate::theme::accent_active()
+        crate::theme::contrast_text(accent)
     } else {
-        crate::theme::text_primary()
+        crate::theme::text_secondary()
     };
     painter.text(
-        egui::pos2(rect.center().x, rect.min.y + scale(22.0)),
+        block_rect.center(),
         egui::Align2::CENTER_CENTER,
         icon,
-        egui::FontId::new(scale(22.0), family),
+        egui::FontId::new(scale(21.0), family),
         icon_color,
     );
     painter.text(
-        egui::pos2(rect.center().x, rect.min.y + scale(47.0)),
+        egui::pos2(rect.center().x, rect.min.y + scale(51.0)),
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
         crate::theme::text_primary(),
     );
+    if resp.hovered() {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     resp.clicked()
 }
 
