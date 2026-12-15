@@ -114,8 +114,7 @@ pub(crate) fn action_groups() -> [(&'static str, &'static [&'static str]); 6] {
 pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     // 键盘常驻顶部（不是二级视图）：先按键盘扫一眼占用情况，
     // 下面的列表用来逐个动作精确配置。
-    ui.heading(t!("settings.shortcuts.title").as_ref());
-    ui.add_space(2.0);
+    super::page_heading(ui, t!("settings.shortcuts.title").as_ref());
     let mut changed = super::shortcuts_keyboard::show(ui, settings);
     ui.add_space(8.0);
 
@@ -178,13 +177,11 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
         "快捷键设置页的分组必须是 ALL_ACTION_IDS 的一个划分"
     );
 
-    for (group_key, ids) in groups {
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(t!(group_key).as_ref())
-                .strong()
-                .color(crate::theme::text_secondary()),
-        );
+    for (group_index, (group_key, ids)) in groups.into_iter().enumerate() {
+        if group_index > 0 {
+            ui.add_space(crate::theme::GAP);
+        }
+        crate::widgets::rows::heading_row(ui, t!(group_key).as_ref());
         for &id in ids {
             let combos = settings.keybindings.get(id);
             let add_idx = combos.len();

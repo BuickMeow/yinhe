@@ -101,6 +101,12 @@ pub use soundfont::show_soundfont_tab;
 #[allow(unused_imports)]
 pub use theme::show_theme_tab;
 
+/// 设置分类页标题：13 号主文字、行高 24，标题到首组 4。
+pub(crate) fn page_heading(ui: &mut egui::Ui, text: &str) {
+    crate::widgets::rows::heading_row(ui, text);
+    ui.add_space(crate::theme::GAP_SM);
+}
+
 /// Zed 风格设置行（标题+描述左、控件右、组内无逐行线）——统一下沉到
 /// [`crate::widgets::rows::setting_row`]，设置页与右栏面板共用同一实现。
 pub(crate) use crate::widgets::rows::{setting_group_separator, setting_row, setting_row_plain};
@@ -164,23 +170,19 @@ pub fn show_content(
                         // 搜索框与分类列表之间留出间距（自绘输入框自身无外边距）。
                         ui.add_space(crate::theme::GAP);
 
-                        for (group_key, indices) in CATEGORY_GROUPS {
-                            ui.add_space(crate::theme::GAP_TIGHT);
-                            ui.label(
-                                egui::RichText::new(t!(group_key).as_ref())
-                                    .size(crate::scaling::scaled_font(
-                                        ui.ctx(),
-                                        crate::theme::SMALL_FONT,
-                                    ))
-                                    .color(crate::theme::text_label()),
-                            );
-                            ui.add_space(2.0);
-                            for &i in indices {
+                        for (group_index, (group_key, indices)) in
+                            CATEGORY_GROUPS.iter().enumerate()
+                        {
+                            if group_index > 0 {
+                                ui.add_space(crate::theme::GAP);
+                            }
+                            crate::widgets::rows::heading_row(ui, t!(*group_key).as_ref());
+                            for &i in *indices {
                                 let key = &CATEGORY_KEYS[i];
                                 let selected = settings.ui_session.settings_tab == i;
                                 let size = crate::scaling::scaled_font(
                                     ui.ctx(),
-                                    crate::theme::FILE_MENU_FONT,
+                                    crate::theme::SUB_TITLE_FONT,
                                 );
                                 let label = nav_label(CATEGORY_ICONS[i], t!(*key).as_ref(), size);
                                 if ui

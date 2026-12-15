@@ -7,8 +7,7 @@ use crate::dialogs::settings::{setting_group_separator, setting_row};
 
 pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    ui.heading(t!("settings.editing.heading").as_ref());
-    ui.add_space(8.0);
+    super::page_heading(ui, t!("settings.editing.heading").as_ref());
 
     setting_row(
         ui,

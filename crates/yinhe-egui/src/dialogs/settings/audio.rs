@@ -6,8 +6,7 @@ use crate::dialogs::settings::{setting_group_separator, setting_row, setting_row
 
 pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    ui.heading(t!("settings.audio.heading").as_ref());
-    ui.add_space(8.0);
+    super::page_heading(ui, t!("settings.audio.heading").as_ref());
 
     setting_row(
         ui,
@@ -240,10 +239,9 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             if settings.key_voice_limit == 0 {
                 ui.label(
                     egui::RichText::new(t!("common.unlimited").as_ref())
-                        .weak()
                         .size(crate::scaling::scaled_font(
                             ui.ctx(),
-                            crate::theme::SMALL_FONT,
+                            crate::theme::BODY_FONT,
                         ))
                         .color(crate::theme::text_secondary()),
                 );
@@ -296,10 +294,9 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                             t!("settings.audio.max_voices_auto").as_ref(),
                             yinhe_types::DEFAULT_MAX_VOICES
                         ))
-                        .weak()
                         .size(crate::scaling::scaled_font(
                             ui.ctx(),
-                            crate::theme::SMALL_FONT,
+                            crate::theme::BODY_FONT,
                         ))
                         .color(crate::theme::text_secondary()),
                     );

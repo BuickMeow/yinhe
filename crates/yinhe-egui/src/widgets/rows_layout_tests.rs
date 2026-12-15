@@ -579,3 +579,44 @@ fn form_label_and_setting_hint_use_body_size() {
     );
     assert_eq!(hint_color, crate::theme::text_secondary());
 }
+
+/// 分组/页面标题统一为 13 号主文字、行高 24。
+#[test]
+fn heading_row_uses_subtitle_size_and_primary_color() {
+    let mut first = true;
+    let rect = std::rc::Rc::new(std::cell::RefCell::new(egui::Rect::NOTHING));
+    let r = rect.clone();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(400.0, 120.0))
+        .build_ui(move |ui| {
+            if std::mem::take(&mut first) {
+                return;
+            }
+            *r.borrow_mut() = crate::widgets::rows::heading_row(ui, "分组");
+        });
+    harness.step();
+    harness.step();
+    let (size, color) = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "分组" => {
+                let f = &t.galley.job.sections.first()?.format;
+                Some((f.font_id.size, f.color))
+            }
+            _ => None,
+        })
+        .expect("标题文字");
+    assert!(
+        (size - crate::theme::SUB_TITLE_FONT).abs() < 0.1,
+        "标题字号应为 13，实际 {size}"
+    );
+    assert_eq!(color, crate::theme::text_primary());
+    assert!(
+        (rect.borrow().height() - crate::theme::ROW_H_LIST).abs() < 1.0,
+        "标题行高应为 24，实际 {}",
+        rect.borrow().height()
+    );
+}

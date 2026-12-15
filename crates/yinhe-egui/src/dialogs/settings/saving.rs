@@ -6,8 +6,7 @@ use crate::dialogs::settings::{setting_row, setting_row_plain};
 
 pub fn show_saving_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    ui.heading(t!("settings.cat.saving").as_ref());
-    ui.add_space(8.0);
+    super::page_heading(ui, t!("settings.cat.saving").as_ref());
 
     setting_row(
         ui,

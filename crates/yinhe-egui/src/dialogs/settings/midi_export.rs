@@ -6,8 +6,7 @@ use crate::dialogs::settings::{setting_group_separator, setting_row};
 
 pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    ui.heading(t!("settings.midi_export.heading").as_ref());
-    ui.add_space(8.0);
+    super::page_heading(ui, t!("settings.midi_export.heading").as_ref());
 
     // 导入编码与导出编码成对出现：同一个编码概念，用户不该去"语言"页找。
     setting_row(

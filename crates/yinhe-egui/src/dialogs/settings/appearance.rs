@@ -10,8 +10,7 @@ pub fn show_appearance_tab(
     main_ctx: &egui::Context,
 ) -> bool {
     let mut changed = false;
-    ui.heading(t!("settings.appearance.heading").as_ref());
-    ui.add_space(8.0);
+    super::page_heading(ui, t!("settings.appearance.heading").as_ref());
 
     // DPI / 界面缩放——拖动中只更新滑块显示值，松手才真正应用：
     // 拖着一半就改 zoom 会让鼠标与控件错位乱窜。

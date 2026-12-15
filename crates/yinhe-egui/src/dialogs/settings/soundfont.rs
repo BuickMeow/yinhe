@@ -11,13 +11,12 @@ use crate::audio_settings::AudioSettings;
 
 pub fn show_soundfont_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    ui.heading(t!("settings.cat.soundfont").as_ref());
-    ui.add_space(4.0);
+    super::page_heading(ui, t!("settings.cat.soundfont").as_ref());
     ui.label(
         egui::RichText::new(t!("settings.soundfont.hint"))
             .size(crate::scaling::scaled_font(
                 ui.ctx(),
-                crate::theme::SMALL_FONT,
+                crate::theme::BODY_FONT,
             ))
             .color(crate::theme::text_secondary()),
     );

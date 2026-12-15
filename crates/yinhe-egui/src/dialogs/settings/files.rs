@@ -24,8 +24,7 @@ fn kind_label(kind: FileDialogKind) -> String {
 
 pub fn show_files_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    ui.heading(t!("settings.cat.files").as_ref());
-    ui.add_space(8.0);
+    super::page_heading(ui, t!("settings.cat.files").as_ref());
 
     for kind in FileDialogKind::ALL {
         if matches!(
@@ -59,8 +58,11 @@ pub fn show_files_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                         [ui.available_width(), crate::widgets::control::h(ui.ctx())],
                         egui::Label::new(
                             egui::RichText::new(dir)
-                                .size(crate::theme::SMALL_FONT)
-                                .color(crate::theme::text_secondary()),
+                                .size(crate::scaling::scaled_font(
+                                    ui.ctx(),
+                                    crate::theme::BODY_FONT,
+                                ))
+                                .color(crate::theme::text_primary()),
                         )
                         .truncate(),
                     )
@@ -69,8 +71,11 @@ pub fn show_files_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                 None => {
                     ui.label(
                         egui::RichText::new(t!("settings.files.system_default").as_ref())
-                            .size(crate::theme::SMALL_FONT)
-                            .color(crate::theme::text_muted()),
+                            .size(crate::scaling::scaled_font(
+                                ui.ctx(),
+                                crate::theme::BODY_FONT,
+                            ))
+                            .color(crate::theme::text_secondary()),
                     );
                 }
             }

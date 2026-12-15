@@ -465,7 +465,11 @@ fn draw_binding_list(
     if here.is_empty() {
         ui.label(
             egui::RichText::new(t!("settings.shortcuts.keyboard.unbound").as_ref())
-                .color(crate::theme::text_muted()),
+                .size(crate::scaling::scaled_font(
+                    ui.ctx(),
+                    crate::theme::BODY_FONT,
+                ))
+                .color(crate::theme::text_secondary()),
         );
         return;
     }
@@ -554,14 +558,7 @@ fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[Binding]) -> Opti
                 if candidates.is_empty() {
                     continue;
                 }
-                ui.label(
-                    egui::RichText::new(t!(group_key).as_ref())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(crate::theme::text_label()),
-                );
+                crate::widgets::rows::heading_row(ui, t!(group_key).as_ref());
                 for id in candidates {
                     let name = t!(crate::shortcuts::action_label_key(id)).to_string();
                     if ui

@@ -15,8 +15,7 @@ pub fn show_theme_tab(
 ) -> bool {
     let mut changed = false;
 
-    ui.heading(t!("settings.theme.heading").as_ref());
-    ui.add_space(8.0);
+    super::page_heading(ui, t!("settings.theme.heading").as_ref());
 
     // ── 顶部单行：日/月切换（最前） + 背景 / 主文字 / 强调色 ──
     // 日/月切换：翻转当前主题并保留选中态，所有面板按全局明暗统一显示为深/浅（不额外持久化自定义翻转，仅显示层 inverted）
@@ -290,7 +289,7 @@ pub fn show_theme_tab(
                             &item.display,
                             egui::FontId::proportional(crate::scaling::scaled_font(
                                 ui.ctx(),
-                                crate::theme::SMALL_FONT,
+                                crate::theme::BODY_FONT,
                             )),
                             preview.text_primary,
                         );
@@ -385,7 +384,7 @@ pub fn show_theme_tab(
                             .id(title_id)
                             .font(egui::FontId::proportional(crate::scaling::scaled_font(
                                 ui.ctx(),
-                                crate::theme::SMALL_FONT,
+                                crate::theme::BODY_FONT,
                             )))
                             .hint_text(t!("settings.theme.custom_name").to_string()),
                     );
