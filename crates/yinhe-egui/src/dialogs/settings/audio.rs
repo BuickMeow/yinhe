@@ -137,17 +137,30 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         t!("settings.audio.sample_rate").as_ref(),
         t!("settings.audio.sample_rate_desc").as_ref(),
         |ui| {
-            let sr_opt: Vec<(u32, String)> = settings
-                .available_sample_rates()
-                .iter()
-                .map(|&sr| (sr, format!("{} Hz", sr)))
-                .collect();
-            if crate::widgets::combo::combo_select_auto(
+            // 拔插设备后当前值可能不在可用列表，仍需展示用户保存的值。
+            let current = settings.sample_rate;
+            let mut selected = current;
+            crate::widgets::combo::combo_box(
                 ui,
                 "sample_rate",
-                &mut settings.sample_rate,
-                &sr_opt,
-            ) {
+                format!("{current} Hz"),
+                crate::widgets::combo::DEFAULT_WIDTH,
+                |ui| {
+                    for &rate in settings.available_sample_rates() {
+                        if crate::widgets::combo::combo_item(
+                            ui,
+                            rate == current,
+                            format!("{rate} Hz"),
+                        )
+                        .clicked()
+                        {
+                            selected = rate;
+                        }
+                    }
+                },
+            );
+            if selected != current {
+                settings.sample_rate = selected;
                 changed = true;
             }
         },
@@ -341,4 +354,21 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         }
     });
     changed
+}
+
+#[test]
+fn unavailable_sample_rate_keeps_saved_value() {
+    let mut settings = AudioSettings {
+        sample_rate: 48000,
+        ..Default::default()
+    };
+    settings.refresh_devices(vec![], vec![44100]);
+    egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(840., 900.))
+        .build_ui(|ui| {
+            show_audio_tab(ui, &mut settings);
+        })
+        .run();
+    assert_eq!(settings.sample_rate, 48000);
 }
