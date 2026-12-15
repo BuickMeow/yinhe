@@ -153,8 +153,11 @@ fn content_size_impl(
             })
             .sum()
     });
-    let body =
-        text + rows as f32 * (crate::widgets::control::h(ctx) + gap + crate::theme::GAP_TIGHT);
+    let body = text
+        + rows as f32
+            * (crate::scaling::scaled_font(ctx, crate::widgets::control::ROOMY_H)
+                + gap
+                + crate::theme::GAP_TIGHT);
     let height =
         crate::theme::TITLE_BAR_H + gap + 2. * crate::theme::GAP + body + bottom_zone + EDGE as f32;
     [width.ceil(), height.ceil()]
@@ -233,13 +236,13 @@ pub(crate) fn content_with_bottom_buttons(
         egui::UiBuilder::new()
             .max_rect(content_rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
-        content,
+        move |ui| crate::widgets::control::roomy_scope(ui, content),
     );
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(row_rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        buttons,
+        move |ui| crate::widgets::control::roomy_scope(ui, buttons),
     );
     // 让父容器知道这段高度已被消费。
     ui.advance_cursor_after_rect(avail);

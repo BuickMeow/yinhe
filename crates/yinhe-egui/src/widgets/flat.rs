@@ -205,7 +205,7 @@ fn flat_button_ex(
                 ui.painter().rect_stroke(
                     rect,
                     cr,
-                    control::control_stroke(enabled, false),
+                    control::control_stroke(&ctx, enabled, false),
                     egui::StrokeKind::Inside,
                 );
             }

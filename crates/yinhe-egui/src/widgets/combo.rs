@@ -53,7 +53,7 @@ pub fn combo_box(
             resp.hovered(),
             resp.is_pointer_button_down_on(),
         );
-        let stroke = control::control_stroke(ui.is_enabled(), resp.has_focus());
+        let stroke = control::control_stroke(ui.ctx(), ui.is_enabled(), resp.has_focus());
         control::paint_bg(ui.painter(), rect, radius, fill, stroke);
 
         let icon_w = scale(18.0);

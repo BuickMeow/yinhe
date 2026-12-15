@@ -166,7 +166,7 @@ pub fn control_slider<Num: egui::emath::Numeric>(
             painter.rect_stroke(
                 rect,
                 control::radius(&ctx),
-                control::control_stroke(true, true),
+                control::control_stroke(&ctx, true, true),
                 egui::StrokeKind::Inside,
             );
         }

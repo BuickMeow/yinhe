@@ -111,9 +111,17 @@ pub(crate) fn page_heading(ui: &mut egui::Ui, text: &str) {
 /// [`crate::widgets::rows::setting_row`]，设置页与右栏面板共用同一实现。
 pub(crate) use crate::widgets::rows::{setting_group_separator, setting_row, setting_row_plain};
 
-/// Show the settings dialog content inside an existing Ui.
+/// Show the settings dialog content inside an existing Ui（新设计 32px 控件作用域）。
 /// Returns `true` if settings were changed.
 pub fn show_content(
+    ui: &mut egui::Ui,
+    settings: &mut AudioSettings,
+    main_ctx: &egui::Context,
+) -> bool {
+    crate::widgets::control::roomy_scope(ui, |ui| show_content_impl(ui, settings, main_ctx))
+}
+
+fn show_content_impl(
     ui: &mut egui::Ui,
     settings: &mut AudioSettings,
     main_ctx: &egui::Context,

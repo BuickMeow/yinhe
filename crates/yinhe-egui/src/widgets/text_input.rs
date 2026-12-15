@@ -64,12 +64,12 @@ fn control_text_input_impl(
         rect,
         radius,
         control::state_fill(
-            crate::theme::btn_bg(),
+            control::field_bg(&ctx),
             ui.is_enabled(),
             ui.rect_contains_pointer(rect),
             false,
         ),
-        control::control_stroke(ui.is_enabled(), focused),
+        control::control_stroke(ui.ctx(), ui.is_enabled(), focused),
     );
 
     // 文本行垂直居中：给 TextEdit 一个居中的行高矩形。
@@ -130,7 +130,7 @@ fn control_text_input_impl(
         ui.painter().rect_stroke(
             rect,
             radius,
-            control::control_stroke(true, true),
+            control::control_stroke(ui.ctx(), true, true),
             egui::StrokeKind::Inside,
         );
     }
@@ -163,12 +163,12 @@ pub fn control_text_input_multiline(
         rect,
         radius,
         control::state_fill(
-            crate::theme::btn_bg(),
+            control::field_bg(&ctx),
             ui.is_enabled(),
             ui.rect_contains_pointer(rect),
             false,
         ),
-        control::control_stroke(ui.is_enabled(), focused),
+        control::control_stroke(ui.ctx(), ui.is_enabled(), focused),
     );
 
     let resp = ui.put(
@@ -181,7 +181,7 @@ pub fn control_text_input_multiline(
         ui.painter().rect_stroke(
             rect,
             radius,
-            control::control_stroke(true, true),
+            control::control_stroke(ui.ctx(), true, true),
             egui::StrokeKind::Inside,
         );
     }

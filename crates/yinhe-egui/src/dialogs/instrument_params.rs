@@ -85,7 +85,10 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                             return;
                         }
                         let mut params = doc.data.model.synth_params_at(panel.channel as usize);
-                        if body(ui, &mut params, &mut panel.page) {
+                        let changed = crate::widgets::control::roomy_scope(ui, |ui| {
+                            body(ui, &mut params, &mut panel.page)
+                        });
+                        if changed {
                             let model = std::sync::Arc::make_mut(&mut doc.data.model);
                             *model.synth_params_mut(panel.channel as usize) = params;
                             doc.mark_mixer_dirty();

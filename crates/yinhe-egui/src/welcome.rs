@@ -352,7 +352,7 @@ fn welcome_button(
         painter.rect_stroke(
             rect,
             radius,
-            crate::widgets::control::control_stroke(true, false),
+            crate::widgets::control::control_stroke(ui.ctx(), true, false),
             egui::StrokeKind::Inside,
         );
         painter.galley(rect.center() - galley.size() / 2.0, galley, fg);

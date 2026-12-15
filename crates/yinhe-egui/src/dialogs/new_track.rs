@@ -258,7 +258,7 @@ pub(crate) fn show_viewport(
     let rows = 2 + usize::from(daw && midi) + manual_rows;
     let mut size = crate::chrome::dialog::content_size(ctx, 420., &[], rows);
     // 类型卡片和一行分配错误。切换分配方式当帧由滚动区兜住新增行。
-    size[1] += CARD_HEIGHT + crate::widgets::control::h(ctx);
+    size[1] += CARD_HEIGHT + crate::scaling::scaled_font(ctx, crate::widgets::control::ROOMY_H);
     ctx_clone.show_viewport_immediate(
         viewport_id,
         crate::chrome::dialog::centered_viewport_builder(&ctx_clone,
@@ -397,7 +397,7 @@ pub(crate) fn show_viewport(
                                                 AssignMode::Manual
                                             ));
                                             let ctx = ui.ctx().clone();
-                                            if let Some(idx) = crate::widgets::segmented::segmented(
+                                            if let Some(idx) = crate::widgets::segmented::segmented_pill(
                                                 ui,
                                                 &labels,
                                                 Some(active),

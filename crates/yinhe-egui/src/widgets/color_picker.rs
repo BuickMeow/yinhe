@@ -20,13 +20,18 @@ pub(crate) fn color_edit_button(
 ) -> egui::Response {
     let popup_id = ui.auto_id_with("color_picker_popup");
 
+    let borderless = crate::widgets::control::is_borderless(ui.ctx());
     let mut btn = ui
         .add(
             egui::Button::new("  ")
                 .fill(*color)
-                .stroke(Stroke::NONE)
+                .stroke(if borderless {
+                    Stroke::NONE
+                } else {
+                    Stroke::new(1.0, egui::Color32::from_gray(100))
+                })
                 .min_size(size)
-                .corner_radius(8.0),
+                .corner_radius(if borderless { 8.0 } else { 3.0 }),
         )
         .accessible_name(accessible_name);
 

@@ -121,7 +121,7 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
         if ui.is_rect_visible(rect) {
             let base = crate::theme::btn_bg();
             let fill = control::state_fill(base, enabled, false, false);
-            let stroke = control::control_stroke(enabled, false);
+            let stroke = control::control_stroke(&ctx, enabled, false);
             // 整块胶囊（四角圆角）。
             control::paint_bg(ui.painter(), rect, radius, fill, stroke);
 

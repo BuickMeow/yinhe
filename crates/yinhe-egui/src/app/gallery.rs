@@ -206,7 +206,9 @@ fn desktop_gallery() {
                 let y = row_y(DemoDialog::ProjectSettings);
                 let above = y - row_y(DemoDialog::Midi7z);
                 let below = row_y(DemoDialog::SynthConfig) - y;
-                let expected_pitch = crate::widgets::control::h(&harness.ctx) + 4.0;
+                let expected_pitch =
+                    crate::scaling::scaled_font(&harness.ctx, crate::widgets::control::ROOMY_H)
+                        + 4.0;
                 eprintln!("{name} 工程设置上下文字间距 {above} / {below}");
                 assert!((above - expected_pitch).abs() < 1. && (below - expected_pitch).abs() < 1.);
                 row_y(DemoDialog::Batch);

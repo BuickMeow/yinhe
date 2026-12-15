@@ -36,7 +36,7 @@ pub fn show_theme_tab(
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let labels = [to_light.as_str(), to_dark.as_str()];
-                if let Some(idx) = crate::widgets::segmented::segmented(
+                if let Some(idx) = crate::widgets::segmented::segmented_pill(
                     ui,
                     &labels,
                     Some(usize::from(is_dark)),

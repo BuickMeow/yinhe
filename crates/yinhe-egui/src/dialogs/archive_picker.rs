@@ -159,7 +159,8 @@ pub(crate) fn show(
             }
             ui.add_space(4.0);
 
-            let row_height = crate::widgets::control::h(ui.ctx());
+            let row_height =
+                crate::scaling::scaled_font(ui.ctx(), crate::widgets::control::ROOMY_H);
             let footer_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
             let selected = std::cell::Cell::new(picker.selected_idx);
             let count = t!("dialog.archive.file_count", n = picker.filtered.len());
@@ -557,7 +558,7 @@ fn show_password_prompt(
 
             ui.add_space(6.0);
             // 密码输入框 + 眼睛切换按钮：回车确认，Esc 取消
-            let pass_h = crate::widgets::control::h(ui.ctx());
+            let pass_h = crate::scaling::scaled_font(ui.ctx(), crate::widgets::control::ROOMY_H);
             crate::widgets::grid::fixed_columns(
                 ui,
                 4.0,
