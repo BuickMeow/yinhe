@@ -261,10 +261,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         islands += 1;
                     }
                     total += gap * (islands - 1) as f32;
-                    // 中间组在左右两岛之间水平居中（空间不够时贴左岛，不重叠）。
-                    let lead_min = w_left + gap;
-                    let lead_max = (avail - w_right - gap - total).max(lead_min);
-                    let center_left = (lead_min + lead_max) * 0.5;
+                    // 中间组相对整栏水平居中；空间不足时至少让开左岛，并不压右岛。
+                    let centered = ((avail - total) * 0.5).max(w_left + gap);
+                    let max_left = (avail - w_right - gap - total).max(w_left + gap);
+                    let center_left = centered.min(max_left);
                     ui.add_space((center_left - w_left).max(0.0));
 
                     // ── 岛：走带动作（无工程时不可用）──
@@ -1246,18 +1246,20 @@ mod tests {
                 crate::theme::ISLAND_GAP
             );
         }
-        // 中间组在左右两岛之间居中。
+        // 中间组相对整栏（左右岛外缘之间）水平居中。
         let center = (middle[0].min.x + middle[4].max.x) * 0.5;
-        let between_center = (islands[0].max.x + islands[6].min.x) * 0.5;
+        let bar_center = (islands[0].min.x + islands[6].max.x) * 0.5;
         assert!(
-            (center - between_center).abs() < 1.5,
-            "中间岛组应在左右岛之间居中：center={center} between={between_center}"
+            (center - bar_center).abs() < 1.5,
+            "中间岛组应相对整栏居中：center={center} bar_center={bar_center}"
         );
-        // 左右岛贴窗口两侧。
+        // 左右岛贴窗口两侧，左右留白对称（信息岛与左岛同边距）。
         assert!(islands[0].min.x < 30.0, "左岛应贴左缘: {:?}", islands[0]);
+        let left_margin = islands[0].min.x;
+        let right_margin = 1200.0 - islands[6].max.x;
         assert!(
-            islands[6].max.x >= 1180.0 && islands[6].max.x <= 1200.0,
-            "右岛应贴窗口右缘: {:?}",
+            (left_margin - right_margin).abs() < 1.0,
+            "右信息岛应贴右缘且与左岛边距对称：left={left_margin} right={right_margin} rect={:?}",
             islands[6]
         );
         assert!(
