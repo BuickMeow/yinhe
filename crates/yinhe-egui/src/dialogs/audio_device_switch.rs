@@ -97,6 +97,10 @@ pub(crate) fn show_viewport(
                                 ui.add_space(crate::theme::GAP_SM);
                                 ui.label(
                                     egui::RichText::new(prompt.as_ref())
+                                        .size(crate::scaling::scaled_font(
+                                            ui.ctx(),
+                                            crate::theme::BODY_FONT,
+                                        ))
                                         .color(crate::theme::text_secondary()),
                                 );
                                 ui.add_space(crate::theme::GAP);
@@ -104,11 +108,12 @@ pub(crate) fn show_viewport(
                                 egui::ScrollArea::vertical()
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
                                         if let Some(err) = &error_str {
                                             ui.add_space(8.0);
                                             ui.label(
                                                 egui::RichText::new(err)
-                                                    .color(crate::theme::danger_text()),
+                                                    .color(crate::theme::text_primary()),
                                             );
                                         }
                                         if devices_vec.is_empty() {
@@ -117,7 +122,11 @@ pub(crate) fn show_viewport(
                                                 egui::RichText::new(
                                                     t!("dialog.audio_switch.no_devices").as_ref(),
                                                 )
-                                                .color(crate::theme::text_label()),
+                                                .size(crate::scaling::scaled_font(
+                                                    ui.ctx(),
+                                                    crate::theme::BODY_FONT,
+                                                ))
+                                                .color(crate::theme::text_secondary()),
                                             );
                                         }
                                         for name in &devices_vec {

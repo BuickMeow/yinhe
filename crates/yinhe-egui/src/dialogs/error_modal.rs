@@ -25,20 +25,18 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
         .show(ctx, |ui| {
             let screen = ctx.input(|i| i.content_rect().size());
             ui.set_width(480_f32.min((screen.x - 48.).max(1.)));
-            ui.vertical_centered(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&title)
-                            .size(crate::scaling::scaled_font(
-                                ctx,
-                                crate::theme::SUB_TITLE_FONT,
-                            ))
-                            .strong()
-                            .color(crate::theme::text_primary()),
-                    )
-                    .selectable(false),
-                );
-            });
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&title)
+                        .size(crate::scaling::scaled_font(
+                            ctx,
+                            crate::theme::SUB_TITLE_FONT,
+                        ))
+                        .color(crate::theme::text_primary()),
+                )
+                .selectable(false)
+                .wrap(),
+            );
             ui.add_space(8.0);
             egui::ScrollArea::vertical()
                 .max_height(260_f32.min(screen.y * 0.55))
@@ -47,8 +45,11 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&message)
-                                .size(crate::scaling::scaled_font(ctx, crate::theme::SMALL_FONT))
-                                .color(crate::theme::text_secondary()),
+                                .size(crate::scaling::scaled_font(
+                                    ctx,
+                                    crate::theme::SUB_TITLE_FONT,
+                                ))
+                                .color(crate::theme::text_primary()),
                         )
                         .selectable(true)
                         .wrap(),

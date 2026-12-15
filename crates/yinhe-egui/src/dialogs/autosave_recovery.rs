@@ -86,12 +86,12 @@ pub(crate) fn show_viewport(
                                         for entry in entries.iter().take(50) {
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    egui::RichText::new(&entry.name).strong().size(
-                                                        crate::scaling::scaled_font(
+                                                    egui::RichText::new(&entry.name)
+                                                        .size(crate::scaling::scaled_font(
                                                             ui.ctx(),
                                                             crate::theme::BODY_FONT,
-                                                        ),
-                                                    ),
+                                                        ))
+                                                        .color(crate::theme::text_primary()),
                                                 );
                                                 ui.label(
                                                     egui::RichText::new(format_saved_at(
@@ -99,9 +99,9 @@ pub(crate) fn show_viewport(
                                                     ))
                                                     .size(crate::scaling::scaled_font(
                                                         ui.ctx(),
-                                                        crate::theme::SMALL_FONT,
+                                                        crate::theme::BODY_FONT,
                                                     ))
-                                                    .color(crate::theme::text_muted()),
+                                                    .color(crate::theme::text_primary()),
                                                 );
                                             });
                                             if let Some(orig) = &entry.original {
@@ -109,9 +109,9 @@ pub(crate) fn show_viewport(
                                                     egui::RichText::new(orig)
                                                         .size(crate::scaling::scaled_font(
                                                             ui.ctx(),
-                                                            crate::theme::SMALL_FONT,
+                                                            crate::theme::BODY_FONT,
                                                         ))
-                                                        .color(crate::theme::text_label()),
+                                                        .color(crate::theme::text_secondary()),
                                                 );
                                             }
                                             ui.add_space(4.0);
@@ -127,9 +127,9 @@ pub(crate) fn show_viewport(
                                                 )
                                                 .size(crate::scaling::scaled_font(
                                                     ui.ctx(),
-                                                    crate::theme::SMALL_FONT,
+                                                    crate::theme::BODY_FONT,
                                                 ))
-                                                .color(crate::theme::text_muted()),
+                                                .color(crate::theme::text_secondary()),
                                             );
                                         }
                                     });

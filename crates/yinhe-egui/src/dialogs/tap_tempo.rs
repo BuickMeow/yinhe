@@ -130,63 +130,50 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
                             btn_zone_h,
                             |ui| {
                                 ui.add_space(6.0);
+                                let ctx = ui.ctx().clone();
+                                let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
                                 let bpm_text = bpm
                                     .map(yinhe_types::time_format::format_bpm)
                                     .unwrap_or_else(|| "--".to_string());
                                 ui.label(
                                     egui::RichText::new(bpm_text)
-                                        .size(42.0)
+                                        .size(scale(42.0))
                                         .color(crate::theme::text_bright()),
                                 );
-                                ui.add_space(2.0);
+                                ui.add_space(crate::theme::GAP_TIGHT);
                                 ui.label(
                                     egui::RichText::new("BPM")
-                                        .size(crate::theme::SMALL_FONT)
-                                        .color(crate::theme::text_label()),
+                                        .size(scale(crate::theme::BODY_FONT))
+                                        .color(crate::theme::text_secondary()),
                                 );
-                                ui.add_space(6.0);
+                                ui.add_space(crate::theme::GAP_SM);
                                 ui.label(
                                     egui::RichText::new(t!(
                                         "dialog.tap_tempo.taps",
                                         n = state.taps.len()
                                     ))
-                                    .size(crate::theme::SMALL_FONT)
-                                    .color(crate::theme::text_muted()),
+                                    .size(scale(crate::theme::BODY_FONT))
+                                    .color(crate::theme::text_secondary()),
                                 );
-                                ui.add_space(10.0);
+                                ui.add_space(crate::theme::GAP);
                                 let size = egui::vec2(ui.available_width().min(256.0), 64.0);
-                                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::CLICK);
-                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                let bg = if resp.is_pointer_button_down_on() {
-                                    crate::theme::control_selected_bg()
-                                } else if resp.hovered() {
-                                    crate::theme::hover_color(crate::theme::control_bg())
-                                } else {
-                                    crate::theme::control_bg()
-                                };
-                                let painter = ui.painter();
-                                painter.rect_filled(rect, 8.0, bg);
-                                painter.rect_stroke(
-                                    rect,
-                                    8.0,
-                                    egui::Stroke::new(1.0, crate::theme::line_fg()),
-                                    egui::StrokeKind::Inside,
-                                );
-                                painter.text(
-                                    rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    t!("dialog.tap_tempo.tap"),
-                                    egui::FontId::proportional(16.0),
-                                    crate::theme::text_bright(),
+                                let resp = crate::widgets::flat::flat_button_filled(
+                                    ui,
+                                    egui::RichText::new(t!("dialog.tap_tempo.tap"))
+                                        .size(scale(16.0))
+                                        .color(crate::theme::text_bright()),
+                                    size,
+                                    None,
+                                    true,
                                 );
                                 if resp.clicked() {
                                     tapped = true;
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(crate::theme::GAP_SM);
                                 ui.label(
                                     egui::RichText::new(t!("dialog.tap_tempo.hint"))
-                                        .size(crate::theme::SMALL_FONT)
-                                        .color(crate::theme::text_muted()),
+                                        .size(scale(crate::theme::BODY_FONT))
+                                        .color(crate::theme::text_secondary()),
                                 );
                             },
                             |ui| {

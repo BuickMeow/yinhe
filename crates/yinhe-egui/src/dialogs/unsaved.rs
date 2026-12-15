@@ -63,13 +63,19 @@ pub(crate) fn show_viewport(
                             ui,
                             btn_zone_h,
                             |ui| {
-                                // 提示正文在标题与按钮行之间水平/垂直居中。
-                                ui.centered_and_justified(|ui| {
-                                    ui.add(
-                                        egui::Label::new(t!("dialog.unsaved.message").as_ref())
-                                            .selectable(false),
-                                    );
-                                });
+                                ui.add_space(crate::theme::GAP_SM);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(t!("dialog.unsaved.message").as_ref())
+                                            .size(crate::scaling::scaled_font(
+                                                ui.ctx(),
+                                                crate::theme::SUB_TITLE_FONT,
+                                            ))
+                                            .color(crate::theme::text_primary()),
+                                    )
+                                    .selectable(false)
+                                    .wrap(),
+                                );
                             },
                             |ui| {
                                 use crate::chrome::dialog_buttons::{

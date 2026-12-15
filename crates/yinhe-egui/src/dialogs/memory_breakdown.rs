@@ -61,64 +61,75 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
                         egui::ScrollArea::vertical()
                             .auto_shrink([false; 2])
                             .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                                let rss = format!("{:.1}", mem_mb);
                                 if yinhe_memtrace::enabled() {
-                                    ui.label(
-                                        t!(
-                                            "dialog.memory.allocator",
-                                            n = format!("{:.1}", snapshot.total_mb())
-                                        )
-                                        .as_ref(),
+                                    metric_row(
+                                        ui,
+                                        t!("dialog.memory.allocator").as_ref(),
+                                        &format!("{:.1}", snapshot.total_mb()),
                                     );
                                 } else {
-                                    ui.label(
-                                        egui::RichText::new(
-                                            t!("dialog.memory.not_enabled").as_ref(),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(
+                                                t!("dialog.memory.not_enabled").as_ref(),
+                                            )
+                                            .size(crate::scaling::scaled_font(
+                                                ui.ctx(),
+                                                crate::theme::BODY_FONT,
+                                            ))
+                                            .color(crate::theme::text_secondary()),
                                         )
-                                        .color(crate::theme::text_label()),
+                                        .wrap(),
                                     );
                                 }
-                                ui.label(
-                                    t!("dialog.memory.rss", n = format!("{:.1}", mem_mb)).as_ref(),
-                                );
-                                ui.label(
-                                    t!(
-                                        "dialog.memory.gpu",
-                                        n = format!("{:.1}", snapshot.gpu_mb())
-                                    )
-                                    .as_ref(),
+                                metric_row(ui, t!("dialog.memory.rss").as_ref(), &rss);
+                                metric_row(
+                                    ui,
+                                    t!("dialog.memory.gpu").as_ref(),
+                                    &format!("{:.1}", snapshot.gpu_mb()),
                                 );
 
                                 #[cfg(target_os = "macos")]
-                                ui.label(
-                                    t!(
-                                        "dialog.memory.metal",
-                                        n = format!("{:.1}", metal_size as f64 / 1_048_576.0)
-                                    )
-                                    .as_ref(),
+                                metric_row(
+                                    ui,
+                                    t!("dialog.memory.metal").as_ref(),
+                                    &format!("{:.1}", metal_size as f64 / 1_048_576.0),
                                 );
 
                                 if yinhe_memtrace::enabled() {
-                                    ui.separator();
-                                    ui.heading(t!("dialog.memory.by_subsystem").as_ref());
-                                    egui::Grid::new("mem_breakdown_grid")
-                                        .num_columns(2)
-                                        .spacing([12.0, 8.0])
-                                        .show(ui, |ui| {
-                                            for tag in yinhe_memtrace::AllocTag::ALL {
-                                                if tag == yinhe_memtrace::AllocTag::Unknown
-                                                    && snapshot.get(tag) <= 0
-                                                {
-                                                    continue;
-                                                }
-                                                ui.label(tag.name());
-                                                ui.label(format!("{:.1} MB", snapshot.mb(tag)));
-                                                ui.end_row();
-                                            }
-                                        });
+                                    ui.add_space(crate::theme::GAP);
+                                    crate::widgets::rows::heading_row(
+                                        ui,
+                                        t!("dialog.memory.by_subsystem").as_ref(),
+                                    );
+                                    for tag in yinhe_memtrace::AllocTag::ALL {
+                                        if tag == yinhe_memtrace::AllocTag::Unknown
+                                            && snapshot.get(tag) <= 0
+                                        {
+                                            continue;
+                                        }
+                                        crate::widgets::rows::value_row(
+                                            ui,
+                                            tag.name(),
+                                            format!("{:.1} MB", snapshot.mb(tag)),
+                                        );
+                                    }
                                 }
 
-                                ui.separator();
-                                ui.small(t!("dialog.memory.note").as_ref());
+                                ui.add_space(crate::theme::GAP);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(t!("dialog.memory.note").as_ref())
+                                            .size(crate::scaling::scaled_font(
+                                                ui.ctx(),
+                                                crate::theme::BODY_FONT,
+                                            ))
+                                            .color(crate::theme::text_secondary()),
+                                    )
+                                    .wrap(),
+                                );
                             });
                     });
                 });
@@ -132,6 +143,26 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
     if !*open_rc.borrow() {
         *open = false;
     }
+}
+
+/// 从本地化模板拆出标签与单位：标签列与值列分离，单位随值。
+fn split_metric(template: &str, value: &str) -> (String, String) {
+    let (label, unit) = match template.split_once("%{n}") {
+        Some((label, unit)) => (label.trim_end_matches([':', '：', ' ']).trim(), unit.trim()),
+        None => (template.trim(), ""),
+    };
+    let value = if unit.is_empty() {
+        value.to_string()
+    } else {
+        format!("{value} {unit}")
+    };
+    (label.to_string(), value)
+}
+
+/// 指标行：标签/值分列，值用主色右齐。
+fn metric_row(ui: &mut egui::Ui, template: &str, value: &str) {
+    let (label, value) = split_metric(template, value);
+    crate::widgets::rows::value_row(ui, label, value);
 }
 
 /// 内存窗口按实际段落估算高度；默认无 memtrace 时只包含静态摘要，避免大片留白。
@@ -162,6 +193,22 @@ fn memory_paragraphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metric_template_splits_label_and_value_with_unit() {
+        assert_eq!(
+            split_metric("系统统计总内存 (RSS): %{n} MB", "12.3"),
+            ("系统统计总内存 (RSS)".to_string(), "12.3 MB".to_string())
+        );
+        assert_eq!(
+            split_metric("Plain %{n}", "7"),
+            ("Plain".to_string(), "7".to_string())
+        );
+        assert_eq!(
+            split_metric("没有占位符", "1"),
+            ("没有占位符".to_string(), "1".to_string())
+        );
+    }
 
     #[test]
     fn memory_window_height_is_tight_without_breakdown() {

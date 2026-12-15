@@ -80,8 +80,8 @@ fn content(ui: &mut egui::Ui) {
         ui.add_space(scale(2.0));
         ui.label(
             egui::RichText::new(crate::version::version())
-                .size(scale(crate::theme::SMALL_FONT))
-                .color(crate::theme::text_muted()),
+                .size(scale(crate::theme::BODY_FONT))
+                .color(crate::theme::text_secondary()),
         );
 
         ui.add_space(scale(14.0));
@@ -114,7 +114,11 @@ fn content(ui: &mut egui::Ui) {
             crate::theme::text_secondary(),
         );
         ui.add_space(scale(4.0));
-        line(ui, t!("about.tech").to_string(), crate::theme::text_muted());
+        line(
+            ui,
+            t!("about.tech").to_string(),
+            crate::theme::text_secondary(),
+        );
         ui.add_space(scale(6.0));
         // 项目链接（点击用系统浏览器打开）。
         ui.hyperlink_to(
@@ -125,7 +129,7 @@ fn content(ui: &mut egui::Ui) {
         line(
             ui,
             t!("about.license").to_string(),
-            crate::theme::text_muted(),
+            crate::theme::text_secondary(),
         );
     });
 }
