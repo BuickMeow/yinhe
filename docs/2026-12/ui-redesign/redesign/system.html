@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>Yinhe Studio — 设计系统</title>
+<link rel="stylesheet" href="redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+  .system-body .topline { display: flex; align-items: baseline; gap: 12px; }
+  .system-body .topline .sub { color: var(--text-3); font-size: 12px; }
+</style>
+<body class="system-screen">
+<div class="window">
+  <div class="titlebar left">Yinhe Studio · 界面设计系统<span class="pill" style="margin-left:10px">v2 proposal</span></div>
+  <div class="system-body">
+    <div class="topline"><div class="h1">清晰、克制、为长时编辑而设计</div><span class="sub">统一所有弹窗、右栏与设置页的视觉语言</span></div>
+    <div class="system-grid">
+      <div class="spec-card">
+        <div class="spec-title">表面与语义色 <span class="tag">SURFACES</span></div>
+        <div class="swatches">
+          <div class="sw" style="background:var(--bg)"><span>canvas</span></div>
+          <div class="sw" style="background:var(--bg-elevated)"><span>sidebar</span></div>
+          <div class="sw" style="background:var(--surface)"><span>surface</span></div>
+          <div class="sw" style="background:var(--surface-2)"><span>control</span></div>
+          <div class="sw" style="background:var(--surface-3)"><span>raised</span></div>
+          <div class="sw" style="background:var(--accent)"><span>accent</span></div>
+          <div class="sw" style="background:var(--accent-soft)"><span>accent-soft</span></div>
+          <div class="sw" style="background:var(--danger)"><span>danger</span></div>
+        </div>
+        <div class="control-line">
+          <span class="control-label">语义</span>
+          <span class="pill">选中 / 激活</span>
+          <span class="pill" style="background:rgba(91,211,167,.14);color:var(--success)">成功</span>
+          <span class="pill" style="background:rgba(242,193,78,.14);color:var(--warning)">注意</span>
+          <span class="pill" style="background:rgba(255,107,116,.14);color:var(--danger)">危险</span>
+        </div>
+        <div class="type-row"><span class="micro">11 / 16 · 计数、标签、快捷键</span><span class="meta">micro</span></div>
+        <div class="type-row"><span class="caption">12 / 18 · 辅助说明、固定字段名</span><span class="meta">caption</span></div>
+        <div class="type-row"><span class="sample">13 / 20 · 正文、控件、菜单</span><span class="meta">body</span></div>
+        <div class="type-row"><span class="h2">13 / 20 · 分组标题</span><span class="meta">section</span></div>
+        <div class="type-row"><span class="h1">18 / 26 · 页面标题</span><span class="meta">display</span></div>
+      </div>
+      <div class="spec-card">
+        <div class="spec-title">控件 <span class="tag">CONTROLS</span></div>
+        <div class="control-stack">
+          <div class="control-line"><span class="control-label">按钮</span><button class="btn primary">主操作</button><button class="btn">次要</button><button class="btn ghost">取消</button><button class="btn icon-only">&#xe5cd;</button></div>
+          <div class="control-line"><span class="control-label">输入与下拉</span><div class="input" style="width:150px">Track 1</div><div class="combo" style="width:150px"><span>跟随 MIDI</span><span class="icon chev">&#xe5d7;</span></div></div>
+          <div class="control-line"><span class="control-label">分段</span><div class="segmented"><div class="segment active">自动</div><div class="segment">指定起点</div></div></div>
+          <div class="control-line"><span class="control-label">主题切换</span><div class="segmented"><div class="segment"><span class="icon">&#xe518;</span>浅色</div><div class="segment active"><span class="icon">&#xe51c;</span>深色</div></div></div>
+          <div class="control-line"><span class="control-label">开关</span><div class="switch on"></div><div class="switch"></div><span class="caption">即时生效设置用开关</span></div>
+          <div class="control-line"><span class="control-label">选择卡片</span><div class="type-card selected" style="width:150px;height:54px"><div class="type-icon" style="width:30px;height:30px;font-size:17px"><span class="icon">&#xe521;</span></div><div class="type-name">MIDI 轨</div><span class="icon type-check" style="top:7px;right:8px;font-size:14px">&#xe668;</span></div></div>
+          <div class="control-line"><span class="control-label">行条目</span><div class="inspector-card" style="width:230px"><div class="inspector-row" style="min-height:40px;padding:6px 10px"><div class="field-label">音轨名称</div><div class="field-control"><div class="input" style="height:28px">Track 1</div></div></div></div></div>
+        </div>
+      </div>
+      <div class="spec-card">
+        <div class="spec-title">间距与节奏 <span class="tag">SPACING · 4 / 8pt</span></div>
+        <div class="spacing-scale">
+          <div class="space-bar" style="width:16px;height:16px"><span>4</span></div>
+          <div class="space-bar" style="width:24px;height:24px"><span>8</span></div>
+          <div class="space-bar" style="width:32px;height:32px"><span>12</span></div>
+          <div class="space-bar" style="width:40px;height:40px"><span>16</span></div>
+          <div class="space-bar" style="width:48px;height:48px"><span>24</span></div>
+        </div>
+        <div class="caption">控件高 32，行距 8，分组间距 18，卡片内边距 12–16。所有窗口共享同一套节奏。</div>
+        <div class="spec-title" style="margin-top:4px">圆角 <span class="tag">RADIUS</span></div>
+        <div class="radius-demo">
+          <div class="radius-box" style="border-radius:6px"></div>
+          <div class="radius-box" style="border-radius:8px"></div>
+          <div class="radius-box" style="border-radius:12px"></div>
+          <span class="micro">6 小控件 · 8 标准 · 12 卡片</span>
+        </div>
+        <div class="spec-title" style="margin-top:4px">层级原则 <span class="tag">HIERARCHY</span></div>
+        <div class="caption" style="line-height:20px">① 页面标题用 18 号，分组标题用 13 号，靠留白建立层级，不靠大号字。<br>② 强调色只给主操作、当前项与焦点；选中用柔色底，不用整块高饱和。<br>③ 表单、弹窗、侧栏共用控件与行距；连续参数不用分割线。<br>④ 图标固定宽度，文本与控件沿同一条基线对齐；长文本可截断并可查看全文。</div>
+      </div>
+      <div class="spec-card">
+        <div class="spec-title">跨窗口一致 <span class="tag">CONSISTENCY</span></div>
+        <div class="control-line"><span class="control-label">弹窗</span><div class="caption">标题 + 功能分区 + 右对齐底栏；主操作实底强调，取消为幽灵按钮。</div></div>
+        <div class="control-line"><span class="control-label">右栏</span><div class="caption">顶部可滚动标签条；属性卡片按「基本 / 路由 / 外观」分组，字段名固定列宽。</div></div>
+        <div class="control-line"><span class="control-label">设置</span><div class="caption">左导航分组 + 选中指示条；页面标题、说明与内容操作位于同一水平线。</div></div>
+        <div class="control-line"><span class="control-label">状态</span><div class="caption">选中、悬停、焦点、错误、禁用各有稳定语义；深色与浅色使用同一结构。</div></div>
+        <div class="control-line"><span class="control-label">动效</span><div class="caption">只给悬停/焦点/选中；无弹跳与延迟，不抢操作节奏。</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var light = new URLSearchParams(location.search).get('theme') === 'light';
+  var segs = document.querySelectorAll('.control-line .segmented')[1];
+  if (light && segs) {
+    var s = segs.querySelectorAll('.segment');
+    if (s.length === 2) { s[0].classList.add('active'); s[1].classList.remove('active'); }
+  }
+})();
+</script>
+</body>
+</html>

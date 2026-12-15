@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>右栏 · 音轨属性 — Yinhe Studio redesign</title>
+<link rel="stylesheet" href="redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<body class="panel-screen">
+<div class="window">
+  <div class="panel-tabs">
+    <div class="panel-tab active"><span class="icon">&#xe429;</span>音轨属性</div>
+    <div class="panel-tab">通道属性</div>
+    <div class="panel-tab">事件</div>
+    <div class="panel-tab">图层</div>
+    <div class="panel-tab">历史记录</div>
+  </div>
+  <div class="panel-body">
+    <div class="inspector-head">
+      <div class="track-avatar"><span class="icon">&#xe521;</span></div>
+      <div class="inspector-title-wrap">
+        <div class="inspector-title">Track 1</div>
+        <div class="inspector-sub">MIDI 1 · 音轨 1</div>
+      </div>
+    </div>
+    <div class="inspector-section">
+      <div class="section-kicker">基本</div>
+      <div class="inspector-card">
+        <div class="inspector-row">
+          <div class="field-label">音轨名称</div>
+          <div class="field-control"><input class="input" value="Track 1"></div>
+        </div>
+      </div>
+    </div>
+    <div class="inspector-section">
+      <div class="section-kicker">路由</div>
+      <div class="inspector-card">
+        <div class="inspector-row">
+          <div class="field-label">音频输出</div>
+          <div class="field-control">
+            <div class="combo"><span>LC 通道</span><span class="icon chev">&#xe5d7;</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="inspector-section">
+      <div class="section-kicker">外观</div>
+      <div class="inspector-card">
+        <div class="inspector-row">
+          <div class="field-label">轨道颜色</div>
+          <div class="field-control">
+            <div class="color-chip"></div>
+            <span class="color-code">#4A8EE2</span>
+            <button class="btn small ghost"><span class="icon" style="font-size:15px">&#xf053;</span>重置</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>设置 · 主题 — Yinhe Studio redesign</title>
+<link rel="stylesheet" href="redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<body class="settings-screen">
+<div class="window">
+  <div class="titlebar">设置</div>
+  <div class="settings-layout">
+    <aside class="sidebar">
+      <div class="search"><span class="icon">&#xef7a;</span><span>搜索设置</span><span style="margin-left:auto" class="kbd">⌘K</span></div>
+      <div class="nav-group">
+        <div class="nav-title">外观</div>
+        <div class="nav-item active"><span class="icon">&#xe40a;</span>主题</div>
+        <div class="nav-item"><span class="icon">&#xe871;</span>外观</div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">语言</div>
+        <div class="nav-item"><span class="icon">&#xea07;</span>语言</div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">声音</div>
+        <div class="nav-item"><span class="icon">&#xe32d;</span>音频</div>
+        <div class="nav-item"><span class="icon">&#xe030;</span>音色库</div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">MIDI</div>
+        <div class="nav-item"><span class="icon">&#xf090;</span>MIDI 导出</div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">编辑</div>
+        <div class="nav-item"><span class="icon">&#xf097;</span>编辑</div>
+        <div class="nav-item"><span class="icon">&#xe312;</span>快捷键</div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">系统</div>
+        <div class="nav-item"><span class="icon">&#xe161;</span>保存</div>
+        <div class="nav-item"><span class="icon">&#xe2c8;</span>文件</div>
+        <div class="nav-item"><span class="icon">&#xe8b8;</span>恢复</div>
+      </div>
+    </aside>
+    <main class="settings-content">
+      <header class="page-header">
+        <div>
+          <div class="h1">主题</div>
+          <div class="caption">界面配色与主题预设</div>
+        </div>
+        <div class="segmented">
+          <div class="segment"><span class="icon">&#xe518;</span>浅色</div>
+          <div class="segment active"><span class="icon">&#xe51c;</span>深色</div>
+        </div>
+      </header>
+      <section class="palette-card">
+        <div class="palette-item">
+          <div class="swatch-btn" style="background:#19191c"></div>
+          <div class="meta"><span class="name">背景</span><span class="hex">#19191C</span></div>
+        </div>
+        <div class="palette-item">
+          <div class="swatch-btn" style="background:#dcdcdc"></div>
+          <div class="meta"><span class="name">文字</span><span class="hex">#DCDCDC</span></div>
+        </div>
+        <div class="palette-item">
+          <div class="swatch-btn" style="background:#64b4ff"></div>
+          <div class="meta"><span class="name">强调色</span><span class="hex">#64B4FF</span></div>
+        </div>
+      </section>
+      <div class="section-head">
+        <div class="h2">主题预设</div><span class="count">18</span>
+        <div class="spacer"></div>
+        <div class="filter active">全部</div>
+        <div class="filter">收藏</div>
+        <div class="more">查看全部 18 <span class="icon" style="font-size:14px">&#xe5cc;</span></div>
+      </div>
+      <div class="theme-grid">
+        <!-- row 1 -->
+        <div class="theme-card selected" style="--p-bg:#19191c;--p-text:#dcdcdc;--p-muted:#b4b4b4;--p-accent:#64b4ff">
+          <div class="card-top"><span class="card-name">水墨</span><div class="card-actions"><span class="selected-badge"><span class="icon">&#xe668;</span></span><span class="icon star fav">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:30%"></span><span class="p-bar" style="width:16%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:46%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <div class="theme-card" style="--p-bg:#f7f2e7;--p-text:#3a342b;--p-muted:#8a8172;--p-accent:#c46a3c">
+          <div class="card-top"><span class="card-name">宣纸</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:34%"></span><span class="p-bar" style="width:18%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:42%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <div class="theme-card" style="--p-bg:#1e2933;--p-text:#e6edf2;--p-muted:#93a4b2;--p-accent:#87c7b0">
+          <div class="card-top"><span class="card-name">苇岚</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:28%"></span><span class="p-bar" style="width:15%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:50%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <!-- row 2 -->
+        <div class="theme-card" style="--p-bg:#332c20;--p-text:#f0e4cc;--p-muted:#b8a888;--p-accent:#e0b452">
+          <div class="card-top"><span class="card-name">麦穗</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:32%"></span><span class="p-bar" style="width:16%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:44%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <div class="theme-card" style="--p-bg:#282238;--p-text:#ece4f7;--p-muted:#afa3c4;--p-accent:#b291ff">
+          <div class="card-top"><span class="card-name">紫藤</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:30%"></span><span class="p-bar" style="width:18%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:48%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <div class="theme-card" style="--p-bg:#1d2a2a;--p-text:#e3eeee;--p-muted:#99b0ae;--p-accent:#6fb7a8">
+          <div class="card-top"><span class="card-name">寒松</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:36%"></span><span class="p-bar" style="width:14%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:40%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <!-- row 3 -->
+        <div class="theme-card" style="--p-bg:#21202b;--p-text:#eae7f6;--p-muted:#a9a4bd;--p-accent:#a99be8">
+          <div class="card-top"><span class="card-name">墨梅</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:26%"></span><span class="p-bar" style="width:17%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:52%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <div class="theme-card" style="--p-bg:#1b2434;--p-text:#e8eef9;--p-muted:#9dadc4;--p-accent:#6ea8ff">
+          <div class="card-top"><span class="card-name">应龙</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:32%"></span><span class="p-bar" style="width:15%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:46%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+        <div class="theme-card" style="--p-bg:#2c281f;--p-text:#f1e8d6;--p-muted:#b9ad97;--p-accent:#d7a95c">
+          <div class="card-top"><span class="card-name">梣染</span><div class="card-actions"><span class="icon star">&#xf09a;</span></div></div>
+          <div class="preview">
+            <div class="p-row"><span class="p-bar strong" style="width:34%"></span><span class="p-bar" style="width:15%"></span></div>
+            <div class="p-row"><span class="p-bar" style="width:44%"></span><span class="p-chip"></span></div>
+            <div class="p-line"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+<script>
+(function(){
+  var light = new URLSearchParams(location.search).get('theme') === 'light';
+  if (!light) return;
+  // Header segmented state
+  var segs = document.querySelectorAll('.page-header .segmented .segment');
+  if (segs.length === 2) { segs[0].classList.add('active'); segs[1].classList.remove('active'); }
+  // Palette summary + chips reflect light base colors
+  var chips = document.querySelectorAll('.palette-card .swatch-btn');
+  var vals = ['#F0F0F4', '#1E1E22', '#1E6EDC'];
+  chips.forEach(function(c, i){ c.style.background = vals[i]; });
+  document.querySelectorAll('.palette-item .hex').forEach(function(h, i){ h.textContent = vals[i]; });
+  // Selected preset moves to 宣纸 (light) instead of 水墨 (dark)
+  var cards = document.querySelectorAll('.theme-card');
+  if (cards.length > 1) {
+    cards[0].classList.remove('selected');
+    var badge0 = cards[0].querySelector('.selected-badge');
+    if (badge0) badge0.remove();
+    var star0 = cards[0].querySelector('.star');
+    if (star0) { star0.classList.remove('fav'); star0.classList.add('outlined'); }
+    cards[1].classList.add('selected');
+    var actions = cards[1].querySelector('.card-actions');
+    if (actions) {
+      var b = document.createElement('span'); b.className = 'selected-badge'; b.innerHTML = '<span class="icon">&#xe668;</span>';
+      actions.insertBefore(b, actions.firstChild);
+    }
+    var st = cards[1].querySelector('.star');
+    if (st) { st.classList.add('fav'); st.classList.remove('outlined'); }
+  }
+})();
+</script>
+</body>
+</html>

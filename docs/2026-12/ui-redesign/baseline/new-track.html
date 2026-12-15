@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>New Track — egui calibration replica</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  body { position: relative; width: 420px; height: 282px; }
+  .title {
+    position: absolute; left: 0; right: 0; top: 9px; height: 15px;
+    text-align: center; font-size: 13px; line-height: 15px;
+    color: var(--text-bright);
+  }
+  .cards { position: absolute; left: 12px; top: 38px; display: flex; gap: 8px; }
+  .kind-card {
+    width: 116px; height: 64px; border-radius: 6px; background: var(--btn-bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    position: relative; color: var(--text-primary);
+  }
+  .kind-card.selected {
+    background: var(--selected-bg);
+    box-shadow: inset 0 0 0 1.2px var(--accent);
+  }
+  .kind-card .icon { font-size: 22px; line-height: 22px; height: 22px; margin-top: 3px; color: var(--text-primary); }
+  .kind-card.selected .icon { color: var(--accent); }
+  .kind-card .label { font-size: 13px; line-height: 16px; margin-top: 7px; }
+  .form { position: absolute; left: 12px; top: 116px; width: 396px; }
+  .row { height: 24px; display: flex; align-items: center; margin-bottom: 4px; }
+  .row .field-label {
+    width: 72px; flex: 0 0 72px; font-size: 12px; line-height: 16px; color: var(--text-label);
+    white-space: nowrap;
+  }
+  .combo {
+    margin-left: 4px; flex: 1; height: 24px; border-radius: 6px; background: var(--btn-bg);
+    border: 1px solid var(--line-fg); display: flex; align-items: center;
+    padding: 0 8px; font-size: 13px; color: var(--text-primary); position: relative;
+    line-height: 22px; white-space: nowrap;
+  }
+  .combo .chev { position: absolute; right: 4px; top: 2px; font-size: 18px; line-height: 18px; color: var(--text-label); }
+  .number {
+    margin-left: 4px; width: 52px; height: 24px; border-radius: 6px; background: var(--control-bg);
+    border: 1px solid var(--line-fg); display: flex; align-items: center; justify-content: center;
+    font-size: 13px; color: var(--text-primary); line-height: 22px;
+  }
+  .segmented { margin-left: 4px; display: flex; height: 24px; }
+  .seg { height: 24px; width: 62px; display: flex; align-items: center; justify-content: center;
+    font-size: 12px; color: var(--text-primary); background: var(--app-bg);
+    border: 1px solid var(--line-fg); line-height: 22px; white-space: nowrap; }
+  .seg:first-child { border-radius: 3px 0 0 3px; }
+  .seg:last-child { border-radius: 0 3px 3px 0; width: 64px; }
+  .seg.selected { background: var(--selected-bg); color: var(--accent); }
+  .footer { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 8px; }
+  .btn {
+    width: 76px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+    font-size: 13px; border: 1px solid var(--line-fg); background: var(--btn-bg); color: var(--text-primary);
+  }
+  .btn.primary { background: var(--selected-bg); color: var(--accent); }
+</style>
+<body>
+  <div class="title">新建音轨</div>
+  <div class="cards">
+    <div class="kind-card selected">
+      <span class="icon">&#xe521;</span>
+      <span class="label">MIDI 轨</span>
+    </div>
+    <div class="kind-card">
+      <span class="icon">&#xe1b8;</span>
+      <span class="label">音频轨</span>
+    </div>
+  </div>
+  <div class="form">
+    <div class="row">
+      <div class="field-label">默认乐器</div>
+      <div class="combo">跟随 MIDI<span class="icon chev">&#xe5d7;</span></div>
+    </div>
+    <div class="row">
+      <div class="field-label">数量</div>
+      <div class="number">1</div>
+    </div>
+    <div class="row">
+      <div class="field-label">通道分配</div>
+      <div class="segmented">
+        <div class="seg selected">自动</div>
+        <div class="seg">指定起点</div>
+      </div>
+    </div>
+  </div>
+  <div class="footer">
+    <div class="btn">取消</div>
+    <div class="btn primary">确认</div>
+  </div>
+</body>
+</html>

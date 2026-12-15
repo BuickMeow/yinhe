@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Yinhe Studio · UI Redesign Gallery</title>
+<style>
+  body{margin:0;padding:32px;background:#0c0f14;color:#f2f5fa;font:14px/1.6 "SF Pro Text",-apple-system,"PingFang SC",sans-serif}
+  h1{font-size:24px;font-weight:650;margin:0 0 6px}p{color:#a9b3c2;margin:0 0 24px;max-width:900px}
+  h2{font-size:15px;margin:32px 0 12px;color:#c9d2df}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+  figure{margin:0;background:#151a22;border-radius:12px;padding:12px}
+  figure img{display:block;width:100%;border-radius:8px}
+  figcaption{margin-top:8px;color:#a9b3c2;font-size:12px}
+  a{color:#67c2ff}
+</style>
+<h1>Yinhe Studio · 桌面 UI 重设计</h1>
+<p>先以 1:1 HTML 复刻校准（blind-verified），再以统一 tokens、8pt 节奏与清晰层级重做弹窗、设置和右栏。设计源文件在本目录；对照图见 ../compare/。</p>
+<h2>新设计 · 深色</h2>
+<div class="grid">
+  <figure><img src="settings-dark.png" alt="设置·主题 深色"><figcaption>设置 · 主题 — 分层导航、页面标题、配色摘要与预设画廊</figcaption></figure>
+  <figure><img src="new-track-dark.png" alt="新建音轨 深色"><figcaption>弹窗 · 新建音轨 — 统一字段列、分段切换、明确主操作</figcaption></figure>
+  <figure><img src="track-panel-dark.png" alt="右栏 深色"><figcaption>右栏 · 音轨属性 — 分组属性卡片与统一控件</figcaption></figure>
+  <figure><img src="system-dark.png" alt="设计系统 深色"><figcaption>设计系统 — 表面、文字、控件与节奏</figcaption></figure>
+</div>
+<h2>新设计 · 浅色</h2>
+<div class="grid">
+  <figure><img src="settings-light.png" alt="设置·主题 浅色"><figcaption>设置 · 主题（浅色）</figcaption></figure>
+  <figure><img src="new-track-light.png" alt="新建音轨 浅色"><figcaption>弹窗 · 新建音轨（浅色）</figcaption></figure>
+  <figure><img src="track-panel-light.png" alt="右栏 浅色"><figcaption>右栏 · 音轨属性（浅色）</figcaption></figure>
+  <figure><img src="system-light.png" alt="设计系统 浅色"><figcaption>设计系统（浅色）</figcaption></figure>
+</div>
+<h2>校准与前后对照</h2>
+<p><a href="../compare/blind/result.md">盲测记录</a> · <a href="../compare/before-after-settings-dark.png">设置前后</a> · <a href="../compare/before-after-new-track-dark.png">弹窗前后</a> · <a href="../compare/before-after-track-panel-dark.png">右栏前后</a> · <a href="../baseline/new-track.html">1:1 校准 HTML</a> · <a href="../baseline/track-panel.html">右栏校准 HTML</a></p>
+</html>

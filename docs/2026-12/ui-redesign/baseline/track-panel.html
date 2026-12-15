@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>Track panel — egui calibration replica</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  body { position: relative; width: 340px; height: 620px; }
+  .tabbar { position:absolute; left:0; top:0; width:340px; height:24px; background:#222225; }
+  .tab { position:absolute; left:8px; top:2px; width:60px; height:20px; border-radius:4px; background:#363638; color:#c6c6c6; font-size:11px; line-height:20px; text-align:center; }
+  .content { position:absolute; left:8px; top:24px; width:324px; padding-top:4px; }
+  .row { display:flex; height:20px; align-items:center; margin-bottom:4px; }
+  .row .lbl { width:72px; flex:0 0 72px; font-size:12px; color:#7f7f7f; line-height:16px; white-space:nowrap; }
+  .row .ctl { margin-left:8px; flex:1; min-width:0; display:flex; flex-direction:row-reverse; align-items:center; }
+  .input { width:244px; height:20px; border-radius:6px; background:#222225; border:1px solid #3c3c3e; display:flex; align-items:center; padding:0 8px; font-size:13px; color:#dcdcdc; }
+  .combo { width:244px; height:20px; border-radius:6px; background:#2c2c2f; border:1px solid #3c3c3e; display:flex; align-items:center; justify-content:space-between; padding:0 7px 0 8px; font-size:12px; color:#dcdcdc; }
+  .combo .chev { font-family:var(--icon-font); font-size:15px; color:#b4b4b4; line-height:1; }
+  .color-ctl { display:flex; align-items:center; gap:4px; width:100%; justify-content:flex-end; }
+  .swatch { width:36px; height:20px; border-radius:6px; background:#498ee2; border:1px solid #3c3c3e; }
+  .reset { height:20px; border-radius:6px; border:1px solid #3c3c3e; background:#2c2c2f; display:flex; align-items:center; gap:4px; padding:0 10px; font-size:12px; color:#dcdcdc; }
+  .reset .ico { font-family:var(--icon-font); font-size:12px; color:#dcdcdc; line-height:1; }
+</style>
+<body>
+  <div class="tabbar"><div class="tab">音轨属性</div></div>
+  <div class="content">
+    <div class="row">
+      <div class="lbl">音轨名称:</div>
+      <div class="ctl"><div class="input">Track 1</div></div>
+    </div>
+    <div class="row">
+      <div class="lbl">音频输出:</div>
+      <div class="ctl"><div class="combo"><span>LC 通道</span><span class="chev">&#xe5d7;</span></div></div>
+    </div>
+    <div class="row">
+      <div class="lbl">颜色:</div>
+      <div class="ctl"><div class="color-ctl"><div class="swatch"></div><div class="reset"><span class="ico">&#xe23b;</span><span>重置颜色</span></div></div></div>
+    </div>
+  </div>
+</body>
+</html>

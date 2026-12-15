@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>新建音轨 — Yinhe Studio redesign</title>
+<link rel="stylesheet" href="redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<body class="dialog-screen">
+<div class="window">
+  <div class="titlebar left">新建音轨<span class="icon close-btn">&#xe5cd;</span></div>
+  <div class="dialog-body">
+    <div class="section-kicker dialog-section-label">轨道类型</div>
+    <div class="type-grid">
+      <div class="type-card selected">
+        <div class="type-icon"><span class="icon">&#xe521;</span></div>
+        <div class="type-copy"><span class="type-name">MIDI 轨</span><span class="type-desc">MIDI 输入与音源</span></div>
+      </div>
+      <div class="type-card">
+        <div class="type-icon"><span class="icon">&#xe1b8;</span></div>
+        <div class="type-copy"><span class="type-name">音频轨</span><span class="type-desc">音频录制与波形</span></div>
+      </div>
+    </div>
+    <div class="dialog-form">
+      <div class="form-row">
+        <div class="row-label">默认乐器</div>
+        <div class="row-control">
+          <div class="combo"><span>跟随 MIDI</span><span class="icon chev">&#xe5d7;</span></div>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="row-label">数量</div>
+        <div class="row-control">
+          <div class="number-stepper">
+            <div class="step-btn"><span class="icon">&#xe15b;</span></div>
+            <div class="value">1</div>
+            <div class="step-btn"><span class="icon">&#xe145;</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="row-label">通道分配</div>
+        <div class="row-control">
+          <div class="segmented">
+            <div class="segment active">自动</div>
+            <div class="segment">指定起点</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="dialog-footer">
+    <button class="btn ghost">取消</button>
+    <button class="btn primary">确认</button>
+  </div>
+</div>
+</body>
+</html>
