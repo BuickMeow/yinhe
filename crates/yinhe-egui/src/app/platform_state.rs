@@ -5,6 +5,10 @@
 //! 后 `App` 不再单独持有它，后续可继续抽成独立的 ServiceHost。
 
 pub(crate) struct PlatformHost {
+    // macOS 原生菜单只能在主线程创建。离屏测试不轮询菜单。
+    #[cfg(test)]
+    pub menu_bar: std::cell::LazyCell<crate::platform::MenuBar>,
+    #[cfg(not(test))]
     pub menu_bar: crate::platform::MenuBar,
     /// 通知中心（Toast + 历史）。
     pub notifications: crate::widgets::toast::Notifications,
@@ -20,6 +24,9 @@ pub(crate) struct PlatformHost {
 impl Default for PlatformHost {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            menu_bar: std::cell::LazyCell::new(crate::platform::MenuBar::new),
+            #[cfg(not(test))]
             menu_bar: crate::platform::MenuBar::new(),
             notifications: crate::widgets::toast::Notifications::new(),
             last_dirty_state: false,

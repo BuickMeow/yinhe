@@ -196,6 +196,30 @@ impl App {
         ));
         // 先读设置（含界面语言），再按语言注入系统字体（不再内嵌字体）。
         let audio_settings = crate::audio_settings::load_audio_settings();
+        let mut app = Self::with_settings(cc, audio_settings);
+        // 命令行传入的文件路径（Windows 文件关联双击、各平台终端启动）。
+        // 取第一个真实存在的文件；macOS 由 Finder 启动时系统注入的 -psn_xxx
+        // 等参数会被 is_file 自然过滤。file_loader 同时只支持一个待加载项，
+        // 所以只取第一个。
+        let cli_file = std::env::args_os()
+            .skip(1)
+            .find(|a| std::path::Path::new(a).is_file());
+        if let Some(path) = cli_file
+            && let Some(s) = path.to_str()
+        {
+            app.jobs.file_loader.load_path(
+                s.to_string(),
+                app.settings.audio_mut().file_tasks.midi_import_encoding,
+            );
+        }
+
+        app
+    }
+
+    fn with_settings(
+        cc: &eframe::CreationContext<'_>,
+        audio_settings: crate::audio_settings::AudioSettings,
+    ) -> Self {
         rust_i18n::set_locale(&audio_settings.locale);
         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Ui, || {
             crate::fonts::install(
@@ -378,22 +402,6 @@ impl App {
                 device, queue, format, view, default_w, default_h,
             );
             app.gpu.render_thread = Some(handle);
-        }
-
-        // 命令行传入的文件路径（Windows 文件关联双击、各平台终端启动）。
-        // 取第一个真实存在的文件；macOS 由 Finder 启动时系统注入的 -psn_xxx
-        // 等参数会被 is_file 自然过滤。file_loader 同时只支持一个待加载项，
-        // 所以只取第一个。
-        let cli_file = std::env::args_os()
-            .skip(1)
-            .find(|a| std::path::Path::new(a).is_file());
-        if let Some(path) = cli_file
-            && let Some(s) = path.to_str()
-        {
-            app.jobs.file_loader.load_path(
-                s.to_string(),
-                app.settings.audio_mut().file_tasks.midi_import_encoding,
-            );
         }
 
         app.clamp_profile_ui(&cc.egui_ctx);
@@ -701,3 +709,6 @@ mod pending_action_tests {
         assert!(PendingFileAction::NewProject.follows_saved_doc(9, true));
     }
 }
+
+#[cfg(test)]
+mod gallery;
