@@ -473,3 +473,21 @@ fn long_title_preserves_control_column_and_baseline() {
     assert!((label.center().y - first.center().y).abs() < 1.);
     assert!((first.right() - second.right()).abs() < 1.);
 }
+
+#[test]
+fn stretchy_path_leaves_room_for_title() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(360., 120.))
+        .build_ui(|ui| {
+            crate::widgets::rows::setting_row_plain(ui, "Folder", |ui| {
+                ui.add_sized(
+                    [ui.available_width(), crate::widgets::control::h(ui.ctx())],
+                    egui::Label::new("Path").truncate(),
+                );
+            });
+        });
+    h.run();
+    let title = h.get_by_label("Folder").rect();
+    assert!(title.width() > 20. && title.right() < h.get_by_label("Path").rect().left());
+}

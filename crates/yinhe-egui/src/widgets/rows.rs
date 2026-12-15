@@ -142,7 +142,14 @@ fn row_impl(
         |ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP;
             let control = |ui: &mut egui::Ui| {
-                ui.push_id(title, |ui| ui.name_inputs(title, add_control));
+                ui.push_id(title, |ui| {
+                    // 路径等伸缩控件也必须为标题留下可见空间。
+                    if divider && !title.is_empty() {
+                        let reserve = scaled_font(ui.ctx(), theme::FIELD_LABEL_W).min(width * 0.4);
+                        ui.set_max_width((width - reserve - theme::GAP).max(0.0));
+                    }
+                    ui.name_inputs(title, add_control)
+                });
             };
             let label = |ui: &mut egui::Ui| {
                 let (size, color) = if divider {
