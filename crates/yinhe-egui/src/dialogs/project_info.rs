@@ -5,7 +5,7 @@ use yinhe_core::{CoverArt, SongInfo};
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::history::{begin_edit, commit_compression_level, commit_ppq};
 
-use crate::dialogs::settings::{setting_row, setting_row_plain};
+use crate::dialogs::settings::{setting_group_separator, setting_row, setting_row_plain};
 
 /// 单个艺术家的 egui 编辑形态。
 #[derive(Clone, Default)]
@@ -81,7 +81,7 @@ impl ProjectSettingsDraft {
 
 /// 工程设置内容（编辑 [`ProjectSettingsDraft`]，不直接改 doc）。
 ///
-/// 排版对齐设置窗口：标题 + 描述在左、控件靠右、行间分割线。
+/// 排版对齐设置窗口：标题 + 描述在左、控件靠右、按语义分组画分组线。
 /// 顶部不加 heading（窗口标题栏已有「工程设置」）。
 /// `cover_dir` 是「选择封面」对话框的默认目录（设置里配置）。
 pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Option<&str>) {
@@ -171,7 +171,8 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
         draft.artists.remove(i);
     }
 
-    // ── PPQ（第三个主要字段）──
+    // ── Project format ──
+    setting_group_separator(ui);
     setting_row(
         ui,
         t!("project.ppq").as_ref(),
@@ -202,6 +203,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
     );
 
     // ── Album / album artist / genre / year / track / disc ──
+    setting_group_separator(ui);
     setting_row(
         ui,
         t!("project.album").as_ref(),
@@ -287,6 +289,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
         },
     );
     // ── Cover ──
+    setting_group_separator(ui);
     setting_row(
         ui,
         t!("project.cover").as_ref(),

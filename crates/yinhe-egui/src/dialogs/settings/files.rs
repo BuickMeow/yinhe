@@ -5,7 +5,7 @@ use rust_i18n::t;
 use yinhe_editor_core::audio_settings::FileDialogKind;
 
 use crate::audio_settings::AudioSettings;
-use crate::dialogs::settings::setting_row_plain;
+use crate::dialogs::settings::{setting_group_separator, setting_row_plain};
 
 fn kind_label(kind: FileDialogKind) -> String {
     let key = match kind {
@@ -28,6 +28,12 @@ pub fn show_files_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     ui.add_space(8.0);
 
     for kind in FileDialogKind::ALL {
+        if matches!(
+            kind,
+            FileDialogKind::ImportAudio | FileDialogKind::SaveProject | FileDialogKind::ExportMidi
+        ) {
+            setting_group_separator(ui);
+        }
         setting_row_plain(ui, &kind_label(kind), |ui| {
             // 右侧布局下先加的在最右：清除 → 选择 → 路径。
             if settings.dialog_dir(kind).is_some()

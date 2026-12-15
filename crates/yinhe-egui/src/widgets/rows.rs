@@ -78,7 +78,7 @@ pub(crate) fn inline_row(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui:
     );
 }
 
-/// 设置行：左侧标题（+ 可选的说明文字），右侧控件；行尾分隔。
+/// 设置行：左侧标题（+ 可选的说明文字），右侧控件；组内不再逐行画分割线。
 ///
 /// `hint` 会渲染在标题下方（设置页的既有风格）。快捷键页**不传**说明，
 /// 因为那一页信息密度高、说明会和键盘图抢空间，改用 [`setting_row_plain`]。
@@ -100,6 +100,19 @@ pub(crate) fn setting_row_plain(
     row_impl(ui, title, "", true, add_control);
 }
 
+/// 设置分组之间：上下各留 8，中间画 1 像素细线。
+///
+/// 返回细线矩形，供几何回归断言使用。
+pub(crate) fn setting_group_separator(ui: &mut egui::Ui) -> egui::Rect {
+    let gap = (theme::GAP - ui.spacing().item_spacing.y).max(0.0);
+    ui.add_space(gap);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme::line_fg());
+    ui.add_space(gap);
+    rect
+}
+
 /// 面板行：左侧标题、右侧控件、垂直居中；**无**行间分隔线（右栏面板用，省空间）。
 pub(crate) fn panel_row(ui: &mut egui::Ui, title: &str, add_control: impl FnOnce(&mut egui::Ui)) {
     row_impl(ui, title, "", false, add_control);
@@ -109,7 +122,7 @@ fn row_impl(
     ui: &mut egui::Ui,
     title: &str,
     hint: &str,
-    divider: bool,
+    setting: bool,
     add_control: impl FnOnce(&mut egui::Ui),
 ) {
     // 设置控件有各自的自然宽度，先贴右排，再让标题使用剩余宽度。
@@ -120,13 +133,13 @@ fn row_impl(
     let ltr = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(
         egui::vec2(width, h),
-        if divider { rtl } else { ltr },
+        if setting { rtl } else { ltr },
         |ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP;
             let control = |ui: &mut egui::Ui| {
                 ui.push_id(title, |ui| {
                     // 路径等伸缩控件也必须为标题留下可见空间。
-                    if divider && !title.is_empty() {
+                    if setting && !title.is_empty() {
                         let reserve = scaled_font(ui.ctx(), theme::FIELD_LABEL_W).min(width * 0.4);
                         ui.set_max_width((width - reserve - theme::GAP).max(0.0));
                     }
@@ -134,7 +147,7 @@ fn row_impl(
                 });
             };
             let label = |ui: &mut egui::Ui| {
-                let (size, color) = if divider {
+                let (size, color) = if setting {
                     (theme::SUB_TITLE_FONT, theme::text_bright())
                 } else {
                     (theme::BODY_FONT, theme::text_label())
@@ -144,7 +157,7 @@ fn row_impl(
                     .color(color);
                 ui.add(egui::Label::new(text).truncate());
             };
-            if divider {
+            if setting {
                 control(ui);
                 ui.with_layout(ltr, label);
             } else {
@@ -170,13 +183,11 @@ fn row_impl(
             .wrap(),
         );
     }
-    if divider {
-        ui.add_space(theme::GAP);
-        ui.separator();
-        ui.add_space(theme::GAP);
+    ui.add_space(if setting {
+        theme::GAP_TIGHT
     } else {
-        ui.add_space(theme::GAP_TIGHT);
-    }
+        theme::GAP_TIGHT
+    });
 }
 
 /// 列表/树行：整行可点，选中/悬停底色 + 圆角。

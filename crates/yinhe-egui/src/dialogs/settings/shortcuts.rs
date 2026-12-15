@@ -264,9 +264,7 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
     }
 
     // ── 底部：恢复默认 ──
-    ui.add_space(12.0);
-    ui.separator();
-    ui.add_space(8.0);
+    crate::dialogs::settings::setting_group_separator(ui);
     crate::widgets::rows::inline_row(ui, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if crate::widgets::flat::flat_button_filled_auto(

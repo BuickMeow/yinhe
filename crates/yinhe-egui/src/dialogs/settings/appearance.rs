@@ -2,7 +2,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::audio_settings::AudioSettings;
-use crate::dialogs::settings::setting_row;
+use crate::dialogs::settings::{setting_group_separator, setting_row};
 
 pub fn show_appearance_tab(
     ui: &mut egui::Ui,
@@ -105,7 +105,7 @@ pub fn show_appearance_tab(
     );
 
     // ── 渲染（全部是纯视觉选项，与"声音"无关）──
-    ui.add_space(12.0);
+    setting_group_separator(ui);
     if crate::dialogs::settings::show_render_tab(ui, settings) {
         changed = true;
     }

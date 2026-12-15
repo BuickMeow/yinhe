@@ -522,7 +522,7 @@ fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[Binding]) -> Opti
             }
         });
     });
-    ui.separator();
+    crate::widgets::rows::setting_group_separator(ui);
 
     // 只列这个键上**还没有**的动作，避免重复添加。
     let bound: Vec<&str> = here.iter().map(|b| b.action_id.as_str()).collect();

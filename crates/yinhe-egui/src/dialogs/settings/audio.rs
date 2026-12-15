@@ -2,7 +2,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::audio_settings::{AudioSettings, Interpolation};
-use crate::dialogs::settings::{setting_row, setting_row_plain};
+use crate::dialogs::settings::{setting_group_separator, setting_row, setting_row_plain};
 
 pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
@@ -102,6 +102,21 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         },
     );
 
+    // 设备列表变更（热插拔等）后手动刷新
+    setting_row_plain(ui, t!("settings.refresh_devices").as_ref(), |ui| {
+        if crate::widgets::flat::flat_button_filled_auto(ui, t!("settings.refresh").as_ref(), true)
+            .clicked()
+        {
+            let devices = crate::audio_settings::list_output_devices();
+            let (_default_rate, rates) = crate::audio_settings::discover_sample_rates();
+            settings.refresh_devices(devices, rates);
+            crate::audio_settings::refresh_midi_inputs(settings);
+            changed = true;
+        }
+    });
+
+    setting_group_separator(ui);
+
     setting_row(
         ui,
         t!("settings.audio.record_monitor").as_ref(),
@@ -131,6 +146,8 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             }
         },
     );
+
+    setting_group_separator(ui);
 
     setting_row(
         ui,
@@ -341,18 +358,6 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         },
     );
 
-    // 设备列表变更（热插拔等）后手动刷新
-    setting_row_plain(ui, t!("settings.refresh_devices").as_ref(), |ui| {
-        if crate::widgets::flat::flat_button_filled_auto(ui, t!("settings.refresh").as_ref(), true)
-            .clicked()
-        {
-            let devices = crate::audio_settings::list_output_devices();
-            let (_default_rate, rates) = crate::audio_settings::discover_sample_rates();
-            settings.refresh_devices(devices, rates);
-            crate::audio_settings::refresh_midi_inputs(settings);
-            changed = true;
-        }
-    });
     changed
 }
 

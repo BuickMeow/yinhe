@@ -491,3 +491,41 @@ fn stretchy_path_leaves_room_for_title() {
     let title = h.get_by_label("Folder").rect();
     assert!(title.width() > 20. && title.right() < h.get_by_label("Path").rect().left());
 }
+
+/// 设置分组线：厚 1，上下各留 8，且不额外叠加行间距。
+#[test]
+fn setting_group_separator_has_eight_padding_and_one_pixel_line() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let line = Rc::new(RefCell::new(egui::Rect::NOTHING));
+    let before = Rc::new(RefCell::new(egui::Rect::NOTHING));
+    let after = Rc::new(RefCell::new(egui::Rect::NOTHING));
+    let (l, b, a) = (line.clone(), before.clone(), after.clone());
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(360.0, 160.0))
+        .build_ui(move |ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(120.0, 20.0), egui::Sense::hover());
+            *b.borrow_mut() = r;
+            *l.borrow_mut() = crate::widgets::rows::setting_group_separator(ui);
+            let (r, _) = ui.allocate_exact_size(egui::vec2(120.0, 20.0), egui::Sense::hover());
+            *a.borrow_mut() = r;
+        });
+    harness.step();
+    let (line, before, after) = (*line.borrow(), *before.borrow(), *after.borrow());
+    assert!(
+        (line.height() - 1.0).abs() <= 0.01,
+        "分隔线应厚 1，实际 {:.2}",
+        line.height()
+    );
+    assert!(
+        (line.min.y - before.max.y - 8.0).abs() <= 0.5,
+        "分隔线上方应留 8，实际 {:.1}",
+        line.min.y - before.max.y
+    );
+    assert!(
+        (after.min.y - line.max.y - 8.0).abs() <= 0.5,
+        "分隔线下方应留 8，实际 {:.1}",
+        after.min.y - line.max.y
+    );
+}

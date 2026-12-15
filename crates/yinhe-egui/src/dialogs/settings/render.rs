@@ -2,7 +2,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::audio_settings::{AudioSettings, VelocityFillMode};
-use crate::dialogs::settings::setting_row;
+use crate::dialogs::settings::{setting_group_separator, setting_row};
 
 pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
@@ -65,6 +65,8 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             }
         },
     );
+
+    setting_group_separator(ui);
 
     setting_row(
         ui,

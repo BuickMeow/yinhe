@@ -179,7 +179,7 @@ pub fn show_theme_tab(
             }
         }
     }
-    ui.add_space(8.0);
+    crate::dialogs::settings::setting_group_separator(ui);
 
     // ── 构建统一主题列表（收藏置顶）──
     // id_str: 预设为 kebab 名，自定义为 id 字符串
