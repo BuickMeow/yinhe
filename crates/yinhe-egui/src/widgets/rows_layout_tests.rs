@@ -529,3 +529,53 @@ fn setting_group_separator_has_eight_padding_and_one_pixel_line() {
         after.min.y - line.max.y
     );
 }
+
+/// 表单标签与输入值同字号（12）且使用固定字段名色；说明文字同样用 12 号次要色。
+#[test]
+fn form_label_and_setting_hint_use_body_size() {
+    let mut first = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(700.0, 300.0))
+        .build_ui(move |ui| {
+            if std::mem::take(&mut first) {
+                return;
+            }
+            crate::widgets::rows::form_row(ui, "音高", |ui| {
+                ui.label("60");
+            });
+            crate::widgets::rows::setting_row(ui, "标题", "说明文字", |ui| {
+                let _ = ui.allocate_exact_size(
+                    egui::vec2(60.0, crate::widgets::control::h(ui.ctx())),
+                    egui::Sense::hover(),
+                );
+            });
+        });
+    harness.step();
+    harness.step();
+
+    let find = |needle: &str| {
+        harness.output().shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                let format = &t.galley.job.sections.first()?.format;
+                Some((format.font_id.size, format.color))
+            }
+            _ => None,
+        })
+    };
+    let (label_size, label_color) = find("音高").expect("表单标签");
+    assert!(
+        (label_size - crate::theme::BODY_FONT).abs() < 0.1,
+        "表单标签字号应为 {:.1}，实际 {label_size}",
+        crate::theme::BODY_FONT
+    );
+    assert_eq!(label_color, crate::theme::text_label());
+
+    let (hint_size, hint_color) = find("说明文字").expect("设置说明");
+    assert!(
+        (hint_size - crate::theme::BODY_FONT).abs() < 0.1,
+        "说明文字应为 {:.1} 号，实际 {hint_size}",
+        crate::theme::BODY_FONT
+    );
+    assert_eq!(hint_color, crate::theme::text_secondary());
+}

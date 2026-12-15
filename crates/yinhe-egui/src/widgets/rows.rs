@@ -50,7 +50,7 @@ pub(crate) fn form_row(ui: &mut egui::Ui, label: &str, add_control: impl FnOnce(
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(label)
-                        .size(scaled_font(ui.ctx(), theme::SMALL_FONT))
+                        .size(scaled_font(ui.ctx(), theme::BODY_FONT))
                         .color(theme::text_label()),
                 );
             });
@@ -177,7 +177,7 @@ fn row_impl(
         ui.add(
             egui::Label::new(
                 egui::RichText::new(hint)
-                    .size(scaled_font(ui.ctx(), theme::SMALL_FONT))
+                    .size(scaled_font(ui.ctx(), theme::BODY_FONT))
                     .color(theme::text_secondary()),
             )
             .wrap(),
