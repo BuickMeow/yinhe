@@ -150,7 +150,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     .is_some_and(|p| p.x >= rect.max.x - row_h * 2.2)
             });
             if !over_icons {
-                resp.context_menu(|ui| {
+                crate::widgets::menu::context_menu(&resp, 160.0, |ui| {
                     if ui
                         .add(crate::widgets::menu::menu_item_action(
                             ui,

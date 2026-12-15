@@ -173,9 +173,7 @@ pub fn sf_list(ui: &mut egui::Ui, entries: &mut Vec<SfEntry>, salt: &str) -> boo
 
             // ── 右键菜单 ──
             let mut action: Option<SfAction> = None;
-            resp.context_menu(|ui| {
-                ui.set_min_width(100.0);
-                ui.set_max_width(100.0);
+            crate::widgets::menu::context_menu(&resp, 100.0, |ui| {
                 if i > 0
                     && ui
                         .add(crate::widgets::menu::menu_item_button(

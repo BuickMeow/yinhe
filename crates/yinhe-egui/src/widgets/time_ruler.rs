@@ -403,7 +403,7 @@ pub(crate) fn marker_band(
             egui::Sense::click_and_drag(),
         );
         let tick = label.tick;
-        resp.context_menu(|ui| {
+        crate::widgets::menu::context_menu(&resp, 160.0, |ui| {
             if ui
                 .add(crate::widgets::menu::menu_item_action(
                     ui,

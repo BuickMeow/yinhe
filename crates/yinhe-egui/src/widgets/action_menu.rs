@@ -229,72 +229,72 @@ pub fn show_action_menu<T: PopupRow>(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(menu_w)
         .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.spacing_mut().item_spacing.x = 4.0;
             ui.set_min_width(menu_w);
             ui.set_max_width(menu_w);
-            let hover_id = button.id.with("menu_extra_hover");
-            let prev_row_hovered: bool =
-                ui.ctx().data_mut(|d| d.get_temp(hover_id)).unwrap_or(false);
-            let mut any_row_hovered = false;
-            let mut extra = extra;
-            for (gi, group) in groups.iter().enumerate() {
-                // 组间统一分割线：有标题的组也画，避免菜单里一部分只有标题、
-                // 一部分只有线的割裂感。
-                if gi > 0 {
-                    ui.separator();
-                }
-                if let Some(title) = group.title {
-                    show_group_title(ui, t!(title).as_ref());
-                }
-                for &action in group.items {
-                    let enabled = action.is_enabled(has_active, loading)
-                        && (!action.needs_selection() || selection_available);
-                    let is_pinned = pinned
-                        .as_ref()
-                        .is_some_and(|p| p.get(action.pinned_index()).copied().unwrap_or(false));
-                    let shortcut = keybindings
-                        .get(action.action_id())
-                        .first()
-                        .map(crate::shortcuts::display_combo);
-                    let (main_resp, pin_resp) = popup_menu_row(
-                        ui,
-                        PopupRowSpec {
-                            icon: action.icon(),
-                            label: &t!(action.label_key()),
-                            shortcut: shortcut.as_deref(),
-                            enabled,
-                            selected: action.is_selected(),
-                            accent: action.icon_accent(),
-                            pin: if action.has_pin() {
-                                Some(is_pinned)
-                            } else {
-                                None
+            crate::widgets::menu::popup_scroll(ui, ("action_menu_scroll", button.id), |ui| {
+                let hover_id = button.id.with("menu_extra_hover");
+                let prev_row_hovered: bool =
+                    ui.ctx().data_mut(|d| d.get_temp(hover_id)).unwrap_or(false);
+                let mut any_row_hovered = false;
+                let mut extra = extra;
+                for (gi, group) in groups.iter().enumerate() {
+                    // 组间统一分割线：有标题的组也画，避免菜单里一部分只有标题、
+                    // 一部分只有线的割裂感。
+                    if gi > 0 {
+                        crate::widgets::menu::separator(ui);
+                    }
+                    if let Some(title) = group.title {
+                        show_group_title(ui, t!(title).as_ref());
+                    }
+                    for &action in group.items {
+                        let enabled = action.is_enabled(has_active, loading)
+                            && (!action.needs_selection() || selection_available);
+                        let is_pinned = pinned.as_ref().is_some_and(|p| {
+                            p.get(action.pinned_index()).copied().unwrap_or(false)
+                        });
+                        let shortcut = keybindings
+                            .get(action.action_id())
+                            .first()
+                            .map(crate::shortcuts::display_combo);
+                        let (main_resp, pin_resp) = popup_menu_row(
+                            ui,
+                            PopupRowSpec {
+                                icon: action.icon(),
+                                label: &t!(action.label_key()),
+                                shortcut: shortcut.as_deref(),
+                                enabled,
+                                selected: action.is_selected(),
+                                accent: action.icon_accent(),
+                                pin: if action.has_pin() {
+                                    Some(is_pinned)
+                                } else {
+                                    None
+                                },
+                                pin_index: action.has_pin().then_some(action.pinned_index()),
+                                chevron: false,
                             },
-                            pin_index: action.has_pin().then_some(action.pinned_index()),
-                            chevron: false,
-                        },
-                    );
-                    if main_resp.hovered() || pin_resp.as_ref().is_some_and(|r| r.hovered()) {
-                        any_row_hovered = true;
+                        );
+                        if main_resp.hovered() || pin_resp.as_ref().is_some_and(|r| r.hovered()) {
+                            any_row_hovered = true;
+                        }
+                        crate::widgets::a11y::set_command_id(&main_resp, action.action_id());
+                        if enabled && main_resp.clicked() {
+                            *pending_action = Some(action);
+                            ui.close();
+                        }
+                        if pin_resp.is_some_and(|r| r.clicked()) {
+                            pin_toggled = Some(action.pinned_index());
+                        }
                     }
-                    crate::widgets::a11y::set_command_id(&main_resp, action.action_id());
-                    if enabled && main_resp.clicked() {
-                        *pending_action = Some(action);
-                        ui.close();
-                    }
-                    if pin_resp.is_some_and(|r| r.clicked()) {
-                        pin_toggled = Some(action.pinned_index());
+                    if let Some(extra) = extra.take()
+                        && gi == extra.after_group
+                    {
+                        (extra.render)(ui, prev_row_hovered);
                     }
                 }
-                if let Some(extra) = extra.take()
-                    && gi == extra.after_group
-                {
-                    (extra.render)(ui, prev_row_hovered);
-                }
-            }
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(hover_id, any_row_hovered));
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(hover_id, any_row_hovered));
+            });
         });
     if let Some(idx) = pin_toggled
         && let Some(p) = pinned
@@ -312,8 +312,10 @@ pub fn show_action_menu<T: PopupRow>(
 
 /// 分组副标题行：小号灰字、左缩进对齐条目文字（插入菜单等按类别分组的菜单用）。
 fn show_group_title(ui: &mut egui::Ui, title: &str) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), crate::widgets::control::h(ui.ctx())),
+        egui::Sense::hover(),
+    );
     ui.painter().text(
         egui::pos2(rect.min.x + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,

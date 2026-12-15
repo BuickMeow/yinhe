@@ -575,6 +575,11 @@ impl App {
             )
         };
 
+        let queued_menu = crate::arrange::context_menu::take_queued_actions(ui.ctx());
+        if !queued_menu.is_empty() {
+            self.apply_timeline_menu_actions(ui.ctx(), queued_menu);
+        }
+
         if open_scale_dialog {
             let doc = &self.docs.workspace_mut().documents[idx];
             let cur = crate::widgets::timecode::current_key_sig(doc);

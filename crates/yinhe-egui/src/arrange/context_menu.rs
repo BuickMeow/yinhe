@@ -12,6 +12,7 @@ use crate::chrome::transport_bar::EditAction;
 use crate::widgets::action_menu::PopupRow;
 
 /// 时间线右键菜单动作。
+#[derive(Clone, Copy)]
 pub(crate) enum TimelineMenuAction {
     /// 复用编辑动作分发（复制/粘贴/删除/变速…）。
     Edit { action: EditAction, tick: f64 },
@@ -25,6 +26,32 @@ pub(crate) enum TimelineMenuAction {
     NewMidiClip { track: u16, tick: f64 },
     /// 清空 AR / 通道 AR 选框。
     Deselect,
+}
+
+/// PR / AM 右键菜单产生的动作队列（egui 临时数据，由 App 在视图渲染后统一取走落地）。
+fn queue_id() -> egui::Id {
+    egui::Id::unique("yinhe_pending_timeline_menu_actions")
+}
+
+pub(crate) fn queue_actions(
+    ctx: &egui::Context,
+    actions: impl IntoIterator<Item = TimelineMenuAction>,
+) {
+    let mut it = actions.into_iter().peekable();
+    if it.peek().is_none() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(queue_id(), Vec::new)
+            .extend(it);
+    });
+}
+
+pub(crate) fn take_queued_actions(ctx: &egui::Context) -> Vec<TimelineMenuAction> {
+    ctx.data_mut(|d| {
+        d.remove_temp::<Vec<TimelineMenuAction>>(queue_id())
+            .unwrap_or_default()
+    })
 }
 
 /// 菜单打开时的上下文（右键落点）。
@@ -121,7 +148,7 @@ pub(crate) fn show(
             ctx,
             actions,
         );
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         edit_item(ui, t!("menu.delete"), EditAction::Delete, ctx, actions);
         edit_item(
             ui,
@@ -130,7 +157,7 @@ pub(crate) fn show(
             ctx,
             actions,
         );
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         edit_item(
             ui,
             t!("menu.octave_up"),
@@ -173,7 +200,7 @@ pub(crate) fn show(
             ctx,
             actions,
         );
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         edit_item(ui, t!("menu.humanize"), EditAction::Humanize, ctx, actions);
         edit_item(ui, t!("menu.fill_gaps"), EditAction::FillGaps, ctx, actions);
         edit_item(
@@ -190,7 +217,7 @@ pub(crate) fn show(
             ctx,
             actions,
         );
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         item(
             ui,
             t!("panel.tab.batch"),
@@ -216,7 +243,7 @@ pub(crate) fn show(
         ctx,
         actions,
     );
-    ui.separator();
+    crate::widgets::menu::separator(ui);
 
     ui.menu_button(t!("menu.insert").as_ref(), |ui| {
         for action in InsertAction::ALL {
@@ -258,7 +285,7 @@ pub(crate) fn show(
             },
         );
     }
-    ui.separator();
+    crate::widgets::menu::separator(ui);
     edit_item(
         ui,
         t!("menu.select_all"),
@@ -281,7 +308,7 @@ pub(crate) fn show(
         actions,
     );
     if ctx.has_selection {
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         item(
             ui,
             t!("menu.select_none"),

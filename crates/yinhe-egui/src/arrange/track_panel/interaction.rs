@@ -116,7 +116,7 @@ fn track_context_menu(
             },
         );
     }
-    ui.separator();
+    crate::widgets::menu::separator(ui);
 
     if let Some(lane_idx) = sub {
         crate::widgets::menu::action(
@@ -152,7 +152,7 @@ fn track_context_menu(
                 })
             },
         );
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         if !folder_blocks_reorder && idx > 0 && conductor_track_idx != Some((idx - 1) as u16) {
             crate::widgets::menu::action(
                 ui,
@@ -169,14 +169,14 @@ fn track_context_menu(
                 |_| actions.push(TrackAction::MoveDown { idx }),
             );
         }
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         crate::widgets::menu::action(
             ui,
             t!("arrange.delete_track").to_string(),
             shortcuts::ACTION_TRACK_DELETE,
             |_| actions.push(TrackAction::RemoveTrack { idx }),
         );
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         // 「添加自动化」：自动化属于设备（XSynth / 插件），不属于音轨。
         crate::widgets::menu::action(
             ui,
@@ -390,9 +390,7 @@ pub fn handle_interactions(
         .data(|d| d.get_temp::<RowMenuTarget>(ctx_target_id))
         .is_some()
     {
-        resp.context_menu(|ui| {
-            ui.set_min_width(160.0);
-            ui.set_max_width(160.0);
+        crate::widgets::menu::context_menu(resp, 160.0, |ui| {
             let target = ui
                 .ctx()
                 .data(|d| d.get_temp::<RowMenuTarget>(ctx_target_id));

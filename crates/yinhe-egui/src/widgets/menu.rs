@@ -63,6 +63,44 @@ pub(crate) fn action(
     }
 }
 
+/// 弹窗菜单统一滚动容器：行距 4、行高 24，视口高度取「行高+行距」整数倍。
+///
+/// 所有 popup / 右键菜单都走这里，避免矮窗口下 ScrollArea 按像素硬裁出
+/// 半截行或底部内容溢出圆角；内容不足时自动收缩。
+pub(crate) fn popup_scroll<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let row_h = control::h(ui.ctx());
+    let pitch = row_h + ui.spacing().item_spacing.y;
+    let avail = (ui.ctx().content_rect().max.y - ui.cursor().min.y - 12.0).max(pitch);
+    let max_h = super::scroll::snap_rows(avail, pitch, None);
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(max_h)
+        .auto_shrink([false, true])
+        .show(ui, add_contents)
+        .inner
+}
+
+/// 菜单分隔行：占一个完整行高（而不是 egui 默认的细线高度），
+/// 使整个弹出菜单高度始终是行距整数倍。
+pub(crate) fn separator(ui: &mut egui::Ui) {
+    let row_h = control::h(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), row_h),
+        egui::Sense::hover(),
+    );
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(1.0, crate::theme::line_fg()),
+    );
+}
+
 /// 固定宽度的右键菜单。
 ///
 /// egui 0.37 的 `Response::context_menu` 不再读取 `spacing.menu_width`，弹窗内容
@@ -76,7 +114,7 @@ pub(crate) fn context_menu(
     egui::Popup::context_menu(response).width(width).show(|ui| {
         ui.set_min_width(width);
         ui.set_max_width(width);
-        add_contents(ui);
+        popup_scroll(ui, ("context_menu_scroll", response.id), add_contents);
     });
 }
 
@@ -102,7 +140,7 @@ pub(crate) fn container_context_menu(
         .show(|ui| {
             ui.set_min_width(width);
             ui.set_max_width(width);
-            add_contents(ui);
+            popup_scroll(ui, ("container_menu_scroll", response.id), add_contents);
         });
 }
 

@@ -13,6 +13,7 @@ mod aspect;
 pub mod automation_panel;
 mod bg;
 mod brush;
+mod context_menu;
 pub(crate) mod drag;
 mod follow;
 mod gpu;
@@ -602,6 +603,25 @@ pub fn show(
         }
         None => None,
     };
+
+    // ── PR 音乐区右键/选框右键菜单 ──
+    context_menu::show_pr_context_menu(
+        ui,
+        content_rect,
+        music_rect,
+        view,
+        midi,
+        selected,
+        sel_rect,
+        track_visible,
+        track_selected,
+        track_locked,
+        write_track,
+        quantize,
+        ppq,
+        bar_line_data,
+        quick_delete_mode,
+    );
 
     key_event
         .or(clip_resize.map(

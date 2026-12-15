@@ -164,6 +164,28 @@ pub(crate) fn dispatch_edit_interaction(
             }
             tooltip = drag_info.or(hover_info);
         }
+        // AM 面板右键菜单（复用 AR/PR 的 TimelineMenu 动作）。
+        let track_idx = if panel.selected_target == AutomationTarget::Tempo {
+            0
+        } else {
+            ctx.active_track.unwrap_or(0)
+        };
+        let max_val = if panel.selected_target == AutomationTarget::Tempo {
+            super::value::panel_max_val(panel, tempo_lane)
+        } else {
+            1.0
+        };
+        super::super::context_menu::show_am_context_menu(
+            ui,
+            panel,
+            grid_area,
+            panel_rect,
+            max_val,
+            track_idx,
+            ctx.quantize,
+            ctx.ppq,
+            ctx.bar_line_data,
+        );
     }
 
     // tooltip：拖拽中显示 drag_info，否则 hover 锚点/控制点超时显示 hover_info。
