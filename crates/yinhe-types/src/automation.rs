@@ -833,8 +833,52 @@ fn rpn_max(parameter: u16) -> f32 {
     }
 }
 
+/// 把语义化 RPN/NRPN 值拆成标准 MIDI CC 序列：
+/// 选择器（RPN: 101/100；NRPN: 99/98）+ Data Entry（7-bit 用 CC6；
+/// 14-bit 用 CC6(MSB) + CC38(LSB)）。
+///
+/// RPN/NRPN 参数号统一按 MIDI 14-bit 规则 `(MSB << 7) | LSB` 编码。
+/// `full_lsb=false` 时 14-bit 且 LSB=0 可省略 CC38（导出选项兼容用）；
+/// 播放/插件输出应传 `true`，确保 LSB 被明确清零而不是沿用设备上一次的值。
+/// 返回（最多 4 条 `(controller, value)`，条数）。
+pub fn rpn_cc_sequence(
+    parameter: u16,
+    value: f32,
+    nrpn: bool,
+    full_lsb: bool,
+) -> ([(u8, u8); 4], usize) {
+    let max = if nrpn { 16383.0 } else { rpn_max(parameter) };
+    let raw = (value.clamp(0.0, 1.0) * max).round().clamp(0.0, max) as u16;
+    let (sel_msb, sel_lsb) = if nrpn { (99u8, 98u8) } else { (101u8, 100u8) };
+    let mut out = [(0u8, 0u8); 4];
+    out[0] = (sel_msb, ((parameter >> 7) & 0x7F) as u8);
+    out[1] = (sel_lsb, (parameter & 0x7F) as u8);
+    if max <= 127.0 {
+        out[2] = (6, raw as u8);
+        (out, 3)
+    } else {
+        let msb = ((raw >> 7) & 0x7F) as u8;
+        let lsb = (raw & 0x7F) as u8;
+        out[2] = (6, msb);
+        if full_lsb || lsb != 0 {
+            out[3] = (38, lsb);
+            (out, 4)
+        } else {
+            (out, 3)
+        }
+    }
+}
+
+/// v10 的 RPN/NRPN 参数号按 `(MSB << 8) | LSB` 存储；v11 改为标准 MIDI
+/// 14-bit 编号 `(MSB << 7) | LSB`。
+fn migrate_v10_midi_parameter(parameter: u16) -> u16 {
+    ((parameter >> 8) << 7) | (parameter & 0x7F)
+}
+
 /// 迁移 `.yin` v10 的自动化目标与数值域到 v11：
 /// - 内置 `ChannelInstrument` 参数统一收敛为原生 MIDI target（CC/PitchBend/Rpn）；
+/// - 旧 `Rpn`/`Nrpn` 参数号由 `(MSB << 8) | LSB` 转为标准 14-bit
+///   `(MSB << 7) | LSB`（RPN 0/1/2 的高位为 0，编号不变）；
 /// - 旧 RPN0（PB Sensitivity）按 0..127 半音归一化，v11 改为 14-bit 原始
 ///   `(MSB=半音, LSB=音分)`，这里把旧值重新编码为 14-bit 归一化值；
 /// - 原生 `Rpn { parameter: 0 }` 在 v10 也是半音域，一并转换。
@@ -842,6 +886,12 @@ pub fn migrate_v10_automation_target(
     target: &mut AutomationTarget,
     events: &mut [AutomationEvent],
 ) {
+    match target {
+        AutomationTarget::Rpn { parameter } | AutomationTarget::Nrpn { parameter } => {
+            *parameter = migrate_v10_midi_parameter(*parameter);
+        }
+        _ => {}
+    }
     let mut legacy_pbs = matches!(target, AutomationTarget::Rpn { parameter: 0 });
     if let AutomationTarget::Param { device, id, .. } = target {
         let Some(info) = builtin_param(device, *id) else {
@@ -851,7 +901,9 @@ pub fn migrate_v10_automation_target(
         *target = match info.midi {
             MidiBinding::Cc(controller) => AutomationTarget::CC { controller },
             MidiBinding::PitchBend => AutomationTarget::PitchBend,
-            MidiBinding::Rpn(parameter) => AutomationTarget::Rpn { parameter },
+            MidiBinding::Rpn(parameter) => AutomationTarget::Rpn {
+                parameter: migrate_v10_midi_parameter(parameter),
+            },
         };
     }
     if legacy_pbs {
@@ -1658,6 +1710,15 @@ mod easing_presets_tests {
         migrate_v10_automation_target(&mut pb_target, &mut pb_events);
         assert_eq!(pb_target, AutomationTarget::PitchBend);
         assert!((pb_events[0].value - 8192.0 / 16383.0).abs() < 1e-7);
+
+        // v10 参数号 (MSB<<8)|LSB → 标准 (MSB<<7)|LSB；RPN 0/1/2 不变。
+        let mut nrpn_events = vec![];
+        let mut nrpn = AutomationTarget::Nrpn { parameter: 0x0108 };
+        migrate_v10_automation_target(&mut nrpn, &mut nrpn_events);
+        assert_eq!(nrpn, AutomationTarget::Nrpn { parameter: 0x0088 });
+        let mut rpn = AutomationTarget::Rpn { parameter: 0x0123 };
+        migrate_v10_automation_target(&mut rpn, &mut nrpn_events);
+        assert_eq!(rpn, AutomationTarget::Rpn { parameter: 0x00A3 });
     }
 
     /// 曲线两端必须精确落在 0 / 1，否则相邻段会跳变。
@@ -1689,5 +1750,25 @@ mod easing_presets_tests {
             }
             .is_midi_native()
         );
+    }
+
+    /// RPN/NRPN 统一拆 CC：参数号按 14-bit `(MSB<<7)|LSB`，14-bit 值
+    /// 按需带 CC38；RPN2 仍是 7-bit 只发 CC6。
+    #[test]
+    fn rpn_cc_sequence_matches_midi_layout() {
+        // RPN1 14-bit 0.75 -> raw 12287 = msb 95 lsb 127
+        let (buf, n) = rpn_cc_sequence(1, 0.75, false, true);
+        assert_eq!(&buf[..n], &[(101, 0), (100, 1), (6, 95), (38, 127)][..]);
+        // 14-bit LSB=0：full_lsb=true 明确发送 CC38=0
+        let (buf, n) = rpn_cc_sequence(0, 0.5, false, true);
+        assert_eq!(&buf[..n], &[(101, 0), (100, 0), (6, 64), (38, 0)][..]);
+        let (buf, n) = rpn_cc_sequence(0, 0.5, false, false);
+        assert_eq!(&buf[..n], &[(101, 0), (100, 0), (6, 64)][..]);
+        // RPN2 7-bit：64 -> 只发选择器 + CC6
+        let (buf, n) = rpn_cc_sequence(2, 64.0 / 127.0, false, true);
+        assert_eq!(&buf[..n], &[(101, 0), (100, 2), (6, 64)][..]);
+        // NRPN 参数号 0x0120 标准 14-bit：msb=0x02 lsb=0x20
+        let (buf, n) = rpn_cc_sequence(0x0120, 0.25, true, true);
+        assert_eq!(&buf[..n], &[(99, 0x02), (98, 0x20), (6, 32), (38, 0)][..]);
     }
 }

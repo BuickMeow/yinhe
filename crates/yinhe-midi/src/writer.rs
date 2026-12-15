@@ -849,28 +849,9 @@ fn push_data_entry<'a>(
     value: f32,
     rpn_full: bool,
 ) {
-    let raw_max = if nrpn {
-        16383.0
-    } else {
-        binding_max(MidiBinding::Rpn(parameter))
-    };
-    let raw = normalized_to_raw(value, raw_max);
-    let is_14bit = raw_max > 127.0;
-    let (msb_cc, lsb_cc) = if nrpn { (99, 98) } else { (101, 100) };
-    let (data_msb, data_lsb) = if is_14bit {
-        (((raw >> 7) & 0x7F) as u8, (raw & 0x7F) as u8)
-    } else {
-        (raw as u8, 0)
-    };
-    push_cc(events, tick, ch, msb_cc, ((parameter >> 8) & 0x7F) as u8);
-    push_cc(events, tick, ch, lsb_cc, (parameter & 0x7F) as u8);
-    push_cc(events, tick, ch, 6, data_msb);
-    if if rpn_full {
-        is_14bit
-    } else {
-        is_14bit && data_lsb != 0
-    } {
-        push_cc(events, tick, ch, 38, data_lsb);
+    let (ccs, n) = yinhe_types::automation::rpn_cc_sequence(parameter, value, nrpn, rpn_full);
+    for &(controller, val) in &ccs[..n] {
+        push_cc(events, tick, ch, controller, val);
     }
 }
 

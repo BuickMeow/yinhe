@@ -45,11 +45,12 @@ impl AudioEngine {
                     let backend_skip = self.synth.cpu_synth.chase_skip();
                     crate::synth_events::translate_backend_skip(&self.channel_layout, &backend_skip)
                 };
-                let events: Vec<yinhe_synth::ControlEvent> = state
-                    .events_to_send(ch as usize, &skip)
-                    .iter()
-                    .filter_map(crate::synth_events::to_backend_control_event)
-                    .collect();
+                let mut events: Vec<yinhe_synth::ControlEvent> = Vec::new();
+                for ev in state.events_to_send(ch as usize, &skip) {
+                    events.extend_from_slice(
+                        crate::synth_events::to_backend_control_events(&ev).as_slice(),
+                    );
+                }
                 if !events.is_empty() {
                     self.synth.cpu_synth.apply_chase(dense, &events);
                 }

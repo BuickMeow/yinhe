@@ -13,12 +13,6 @@ pub(crate) enum ControlEvent {
     PitchBendValue(f32),
     /// 直接给 -1..1 的 Pitch Bend（兼容旧事件）。
     PitchBend(f32),
-    /// RPN 0：半音数。
-    PitchBendSensitivity(f32),
-    /// RPN 1：音分。
-    FineTune(f32),
-    /// RPN 2：半音。
-    CoarseTune(f32),
 }
 
 /// 通道音频事件（原 xsynth `ChannelAudioEvent` 的等价词汇）。
@@ -33,27 +27,24 @@ pub(crate) enum ChannelAudioEvent {
 
 /// 播放事件流里的一条通道控制事件。
 ///
-/// RPN/NRPN 不再在生成端特化成高层事件或拆 CC 序列：以原生 u16 参数号
-/// 为一等事件，由 dispatch 按后端能力适配（详见各适配函数）：
-/// - yinhe-synth：原生 `ControlEvent::Rpn/Nrpn`（f32 全链路，无量化）；
-/// - XSynth：0/1/2 → 高层 f32 事件，其余 → CC 序列（出口量化）；
-/// - VST/CLAP 插件：标准 CC 序列（101/100/6/38 或 99/98/6/38，出口量化）。
+/// 工程/事件流语义层保留 RPN/NRPN 的 u16 参数号与归一化值（方便曲线/聚合）；
+/// **所有输出后端在边界统一拆成标准 MIDI CC 序列**（101/100/6/38 或
+/// 99/98/6/38，出口量化到 7/14-bit），yinhe-synth 与插件走同一规则。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum AudioEvent {
     /// xsynth 回退路径的**音符**事件（NoteOn/NoteOff）直通；控制事件不再走这里。
     Channel(ChannelAudioEvent),
     /// 原始 MIDI CC：`controller` u8 号，`value` f32（0..127 域，**不量化**）。
-    /// 引擎内部统一浮点；出口按消费者量化——yinhe-synth 用 f32，其余
-    /// （xsynth / VST3 / CLAP / yinhe-dsp）round 成 u8。
+    /// 引擎内部统一浮点；出口按消费者取整（yinhe-synth 也接收 Raw CC）。
     Cc { controller: u8, value: f32 },
-    /// Pitch Bend：`value` f32（-1..1）。出口转 14-bit（xsynth/插件）或 f32（yinhe-synth）。
+    /// Pitch Bend：`value` f32（-1..1）。标准 MIDI 弯音消息，出口转 14-bit/f32。
     PitchBend(f32),
     /// Program Change：`value` u8 音色号。
     ProgramChange(u8),
-    /// 原生 RPN：`parameter` u16 参数号，`value` 归一化 f32（0..=1，
-    /// 与自动化 lane 同值域——全链路浮点，出口才按参数值域量化）。
+    /// 语义化 RPN：`parameter` u16 参数号，`value` 归一化 f32（0..=1）。
+    /// 仅工程/事件流内部使用，所有后端出口都拆成标准 CC 序列。
     Rpn { parameter: u16, value: f32 },
-    /// 原生 NRPN：`parameter` u16 参数号，`value` 归一化 f32。
+    /// 语义化 NRPN：仅工程/事件流内部使用，所有后端出口拆成 CC 序列。
     Nrpn { parameter: u16, value: f32 },
 }
 

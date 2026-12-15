@@ -1,10 +1,37 @@
 //! yinhe-synth 事件转换：`AudioEvent` → 后端控制事件、后端 ChaseSkip → 引擎掩码。
 //!
-//! 原先在 `engine_gpu` 里（GPU 后端已删除），CPU 后端/预览也在用，独立成模块。
+//! 所有 RPN/NRPN 都在这里统一拆成标准 MIDI CC 序列（与插件出口同一套
+//! `rpn_cc_sequence`），yinhe-synth 只消费 Raw CC，不认识任何专有 RPN 事件。
 
 use crate::audio_model::ControlEvent;
 
 use crate::channel::ChaseSkip;
+
+/// 一条 `AudioEvent` 展开后的后端控制事件（RPN/NRPN 最多 4 条 CC）。
+pub(crate) struct BackendControlEvents {
+    events: [yinhe_synth::ControlEvent; 4],
+    len: usize,
+}
+
+impl BackendControlEvents {
+    fn new() -> Self {
+        Self {
+            events: [yinhe_synth::ControlEvent::Raw(0, 0.0); 4],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, event: yinhe_synth::ControlEvent) {
+        if self.len < self.events.len() {
+            self.events[self.len] = event;
+            self.len += 1;
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[yinhe_synth::ControlEvent] {
+        &self.events[..self.len]
+    }
+}
 
 /// yinhe-synth 后端的 `ChaseSkip`（按 dense 槽位索引）→ audio 侧 `ChaseSkip`
 /// （按源通道 0..256 索引）。
@@ -29,11 +56,12 @@ pub(crate) fn translate_backend_skip(
     skip
 }
 
-/// 事件流 `AudioEvent` → yinhe-synth 控制事件。
-pub(crate) fn to_backend_control_event(
+/// 事件流 `AudioEvent` → yinhe-synth 控制事件（RPN/NRPN 展开为标准 CC 序列）。
+pub(crate) fn to_backend_control_events(
     ev: &crate::audio_model::AudioEvent,
-) -> Option<yinhe_synth::ControlEvent> {
+) -> BackendControlEvents {
     use crate::audio_model::AudioEvent;
+    let mut out = BackendControlEvents::new();
     match *ev {
         // 引擎内部浮点 CC → yinhe-synth f32（全精度）。
         //
@@ -41,30 +69,38 @@ pub(crate) fn to_backend_control_event(
         // 音源层只用它们做 SF2 文件 modulator 的来源与 SFZ `xfin/xfout`
         // 门控；不在这里过滤，否则 seek/实时改动后音源层拿到的是旧值。
         AudioEvent::Cc { controller, value } => {
-            Some(yinhe_synth::ControlEvent::Raw(controller, value))
+            out.push(yinhe_synth::ControlEvent::Raw(controller, value));
         }
         AudioEvent::Channel(crate::audio_model::ChannelAudioEvent::Control(ControlEvent::Raw(
             c,
             v,
-        ))) => Some(yinhe_synth::ControlEvent::Raw(c, f32::from(v))),
+        ))) => out.push(yinhe_synth::ControlEvent::Raw(c, f32::from(v))),
         AudioEvent::Channel(crate::audio_model::ChannelAudioEvent::Control(
-            ControlEvent::PitchBendValue(v),
-        )) => Some(yinhe_synth::ControlEvent::PitchBend(v)),
+            ControlEvent::PitchBendValue(v) | ControlEvent::PitchBend(v),
+        )) => out.push(yinhe_synth::ControlEvent::PitchBend(v)),
         AudioEvent::Channel(crate::audio_model::ChannelAudioEvent::ProgramChange(p)) => {
-            Some(yinhe_synth::ControlEvent::ProgramChange(p))
+            out.push(yinhe_synth::ControlEvent::ProgramChange(p));
         }
         // 引擎通用 PB / PC（收敛后不再走 xsynth 通道事件）。
-        AudioEvent::PitchBend(v) => Some(yinhe_synth::ControlEvent::PitchBend(v)),
-        AudioEvent::ProgramChange(p) => Some(yinhe_synth::ControlEvent::ProgramChange(p)),
-        // 原生 RPN/NRPN：yinhe-synth 一等事件（u16 参数号），不拆 CC。
+        AudioEvent::PitchBend(v) => out.push(yinhe_synth::ControlEvent::PitchBend(v)),
+        AudioEvent::ProgramChange(p) => out.push(yinhe_synth::ControlEvent::ProgramChange(p)),
+        // 语义 RPN/NRPN：统一拆成标准 MIDI CC 序列（包含 CC101/100/99/98 +
+        // CC6/38），与插件出口共用 rpn_cc_sequence。
         AudioEvent::Rpn { parameter, value } => {
-            Some(yinhe_synth::ControlEvent::Rpn { parameter, value })
+            let (ccs, n) = yinhe_types::automation::rpn_cc_sequence(parameter, value, false, true);
+            for &(controller, val) in &ccs[..n] {
+                out.push(yinhe_synth::ControlEvent::Raw(controller, f32::from(val)));
+            }
         }
         AudioEvent::Nrpn { parameter, value } => {
-            Some(yinhe_synth::ControlEvent::Nrpn { parameter, value })
+            let (ccs, n) = yinhe_types::automation::rpn_cc_sequence(parameter, value, true, true);
+            for &(controller, val) in &ccs[..n] {
+                out.push(yinhe_synth::ControlEvent::Raw(controller, f32::from(val)));
+            }
         }
-        _ => None,
+        _ => {}
     }
+    out
 }
 
 #[cfg(test)]
@@ -75,29 +111,44 @@ mod tests {
     #[test]
     fn cc7_10_11_reach_synth() {
         for cc in [7u8, 10, 11] {
-            let out = to_backend_control_event(&AudioEvent::Cc {
+            let out = to_backend_control_events(&AudioEvent::Cc {
                 controller: cc,
                 value: 100.0,
             });
             assert!(
-                matches!(out, Some(yinhe_synth::ControlEvent::Raw(c, _)) if c == cc),
+                matches!(out.as_slice(), [yinhe_synth::ControlEvent::Raw(c, _)] if *c == cc),
                 "CC{cc} 必须进入音源层"
             );
         }
     }
 
     #[test]
-    fn nrpn_stays_native() {
-        let out = to_backend_control_event(&AudioEvent::Nrpn {
-            parameter: 0x0120,
+    fn rpn_and_nrpn_expand_to_raw_cc_on_synth_backend() {
+        let rpn = to_backend_control_events(&AudioEvent::Rpn {
+            parameter: 0,
             value: 0.5,
         });
-        assert!(matches!(
-            out,
-            Some(yinhe_synth::ControlEvent::Nrpn {
-                parameter: 0x0120,
-                ..
-            })
-        ));
+        assert_eq!(
+            rpn.as_slice(),
+            &[
+                yinhe_synth::ControlEvent::Raw(101, 0.0),
+                yinhe_synth::ControlEvent::Raw(100, 0.0),
+                yinhe_synth::ControlEvent::Raw(6, 64.0),
+                yinhe_synth::ControlEvent::Raw(38, 0.0),
+            ]
+        );
+        let nrpn = to_backend_control_events(&AudioEvent::Nrpn {
+            parameter: 0x0120,
+            value: 0.25,
+        });
+        assert_eq!(
+            nrpn.as_slice(),
+            &[
+                yinhe_synth::ControlEvent::Raw(99, 2.0),
+                yinhe_synth::ControlEvent::Raw(98, 32.0),
+                yinhe_synth::ControlEvent::Raw(6, 32.0),
+                yinhe_synth::ControlEvent::Raw(38, 0.0),
+            ]
+        );
     }
 }

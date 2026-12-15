@@ -703,6 +703,17 @@ fn v10_legacy_midi_automation_migrates_on_load() {
                 shape: SegmentShape::Step,
             }],
         },
+        // v10 旧参数号编码 (MSB<<8)|LSB → 新格式标准 14-bit 0x88。
+        AutomationLane {
+            target: AutomationTarget::Nrpn { parameter: 0x0108 },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 0,
+                tick: 20,
+                value: 0.5,
+                shape: SegmentShape::Step,
+            }],
+        },
     ];
     let mut model = YinModel {
         tracks: vec![Arc::new(t)],
@@ -746,6 +757,13 @@ fn v10_legacy_midi_automation_migrates_on_load() {
         (rpn0.events[1].value * 16383.0).round() as u16,
         (5u16 << 7) | 50
     );
+    let nrpn = lead
+        .automation_lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::Nrpn { parameter: 0x0088 })
+        .expect("NRPN 0088");
+    assert_eq!(nrpn.events.len(), 1);
+    assert_eq!(nrpn.events[0].tick, 20);
 }
 
 #[test]

@@ -543,19 +543,8 @@ impl CpuSynth {
                 self.spawn_release_layers(channel, track, key, vel, frame, block_start_abs);
             }
         }
-        // 弯音/调音变化：更新该通道活跃 voice 的速度（含 time 校正）。
-        // 原生 RPN 中 0/1/2 是弯音灵敏度/微调/粗调，同样影响音高。
-        if matches!(
-            event,
-            ControlEvent::PitchBend(_)
-                | ControlEvent::PitchBendSensitivity(_)
-                | ControlEvent::FineTune(_)
-                | ControlEvent::CoarseTune(_)
-                | ControlEvent::Rpn {
-                    parameter: 0..=2,
-                    ..
-                }
-        ) {
+        // 弯音/RPN0-2 变化：更新该通道活跃 voice 的速度（含 time 校正）。
+        if action.pitch_changed {
             let mult = self.channels[ch_idx].pitch_multiplier();
             let ch = self.channels[ch_idx];
             let sr = self.sample_rate;
@@ -571,19 +560,18 @@ impl CpuSynth {
 
         // SF2 运行期 modulator：CC/通道压力/按键压力变化时，按新值重算
         // 该通道（或该键）活跃 voice 的衰减/声像/滤波/音高/包络/LFO/发送量。
-        // 只扫描声明了对应来源的 voice（`cc_mask` 位图预筛）。
         let ch = self.channels[ch_idx];
         let sr = self.sample_rate;
-        match event {
-            ControlEvent::Raw(cc, _) => {
-                let reset = cc == 0x79;
-                for v in self.voices.iter_mut() {
-                    if v.channel == channel && !v.finished() && (reset || v.sf2_wants_cc(cc)) {
-                        v.apply_sf2_modulation(&ch, sr);
-                        v.set_speed(ch.pitch_multiplier(), frame, block_start_abs);
-                    }
+        if let Some(cc) = action.changed_cc {
+            let reset = cc == 0x79;
+            for v in self.voices.iter_mut() {
+                if v.channel == channel && !v.finished() && (reset || v.sf2_wants_cc(cc)) {
+                    v.apply_sf2_modulation(&ch, sr);
+                    v.set_speed(ch.pitch_multiplier(), frame, block_start_abs);
                 }
             }
+        }
+        match event {
             ControlEvent::ChannelPressure(_) => {
                 for v in self.voices.iter_mut() {
                     if v.channel == channel && !v.finished() && v.sf2_wants_channel_pressure() {
@@ -606,8 +594,8 @@ impl CpuSynth {
             }
             _ => {}
         }
-        // CC72/73/75/121：重算活跃 voice 的包络时长
-        if is_env_effect_cc(&event) {
+        // CC72/73/75/121（及 GM2 NRPN 包络别名）：重算活跃 voice 的包络时长。
+        if action.env_changed {
             let ch = self.channels[ch_idx];
             let sr = self.sample_rate;
             for v in self.voices.iter_mut() {
@@ -616,10 +604,8 @@ impl CpuSynth {
                 }
             }
         }
-        // CC76/77/78（及 GM2 NRPN 0108/0109/010A）：更新 SF2 VibLFO。
-        // 这些是通道级参数，不依赖 region 是否声明 CC 来源，因此扫全部
-        // SF2 voice；SFZ voice 没有 SF2 VibLFO，直接跳过。
-        if is_vibrato_effect_cc(&event) {
+        // CC76/77/78（及 GM2 NRPN 颤音别名）：更新 SF2 VibLFO。
+        if action.vibrato_changed {
             let ch = self.channels[ch_idx];
             let sr = self.sample_rate;
             let mult = ch.pitch_multiplier();

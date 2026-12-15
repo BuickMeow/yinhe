@@ -468,7 +468,7 @@ fn load_yin_bytes_inner(
         });
     });
     // v10 → v11：旧内置 ChannelInstrument 参数 lane 收敛为原生 MIDI target，
-    // 并把旧 RPN0 半音值域重编码为 14-bit。
+    // RPN/NRPN 参数号改为标准 14-bit 编码，并把旧 RPN0 半音值域重编码为 14-bit。
     if version < crate::VERSION {
         model.migrate_v10_automation_targets();
     }

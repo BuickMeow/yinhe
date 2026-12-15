@@ -20,13 +20,6 @@ pub(crate) enum AggKey {
     Rpn { parameter: u16 },
     /// 原生 NRPN：按参数号。
     Nrpn { parameter: u16 },
-    /// xsynth 高层 PitchBendSensitivity：独立键（tones 域，与归一化 RPN0
-    /// 值域不同，不混用 max）。
-    ChannelPitchBendSensitivity,
-    /// xsynth 高层 FineTune：独立键（cents 域）。
-    ChannelFineTune,
-    /// xsynth 高层 CoarseTune：独立键（semitones 域）。
-    ChannelCoarseTune,
     /// 插件参数：按乐器实例 uid + 参数 id（分组维度已含通道）。
     PluginParam { uid: u64, param_id: u32 },
 }
@@ -61,15 +54,6 @@ pub(super) fn agg_key(cc: &SortedCC) -> Option<AggKey> {
         AudioEvent::Channel(ChannelAudioEvent::Control(
             ControlEvent::PitchBendValue(_) | ControlEvent::PitchBend(_),
         )) => Some(AggKey::PitchBend),
-        AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::PitchBendSensitivity(_))) => {
-            Some(AggKey::ChannelPitchBendSensitivity)
-        }
-        AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::FineTune(_))) => {
-            Some(AggKey::ChannelFineTune)
-        }
-        AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::CoarseTune(_))) => {
-            Some(AggKey::ChannelCoarseTune)
-        }
         _ => None,
     }
 }
@@ -86,11 +70,7 @@ pub(super) fn agg_value(cc: &SortedCC) -> f32 {
         AudioEvent::PitchBend(v) => *v,
         AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(_, v))) => f32::from(*v),
         AudioEvent::Channel(ChannelAudioEvent::Control(
-            ControlEvent::PitchBendValue(v)
-            | ControlEvent::PitchBend(v)
-            | ControlEvent::PitchBendSensitivity(v)
-            | ControlEvent::FineTune(v)
-            | ControlEvent::CoarseTune(v),
+            ControlEvent::PitchBendValue(v) | ControlEvent::PitchBend(v),
         )) => *v,
         // 不参与聚合的事件（agg_key 返回 None）：不会被比较。
         _ => 0.0,
@@ -102,13 +82,7 @@ pub(super) fn agg_value(cc: &SortedCC) -> f32 {
 ///   不能取 max，否则负弯音会被拉回接近 0）；
 /// - 其余控制量沿用既有的取 max（多条自动化数据仍全部保留，导出不变）。
 fn agg_key_last_wins(key: &AggKey) -> bool {
-    matches!(
-        key,
-        AggKey::PitchBend
-            | AggKey::ChannelFineTune
-            | AggKey::ChannelCoarseTune
-            | AggKey::Rpn { parameter: 1 | 2 }
-    )
+    matches!(key, AggKey::PitchBend | AggKey::Rpn { parameter: 1 | 2 })
 }
 
 /// 对一段已按 `(tick, channel, priority)` 排序的事件做「同 tick 同通道同目标」
@@ -150,8 +124,8 @@ where
 
 /// Flatten automation lanes + program changes into sorted, deduped SortedCC events.
 ///
-/// Standard RPN 0/1/2 are sent as high-level xsynth events (PitchBendSensitivity,
-/// FineTune, CoarseTune). Non-standard RPN and NRPN use the raw CC sequence.
+/// RPN/NRPN are kept as semantic events in the playback event stream; all
+/// output backends expand them into standard MIDI CC sequences at the boundary.
 ///
 /// `density`: Linear/Curve 段在播放时按多少 tick 间隔展开中间事件。1 = 每 tick 一个事件
 /// （最平滑），值越大中间事件越少。Step 段不受影响（保持值到下一点）。
@@ -501,15 +475,6 @@ fn push_event(
         plugin_param: None,
         event,
     });
-}
-
-/// RPN/NRPN 参数号的原始整数上限：RPN 2 是 7-bit，RPN 0（PB Sensitivity
-/// 14-bit：MSB 半音 + LSB 音分）与其余都是 14-bit。
-pub(crate) fn rpn_raw_max(parameter: u16) -> f32 {
-    match parameter {
-        2 => 127.0,
-        _ => 16383.0,
-    }
 }
 
 /// 归一化值 → 原始整数（四舍五入 + 钳制）。

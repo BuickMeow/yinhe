@@ -44,9 +44,10 @@ macro_rules! route_cpu_event {
                     // 后续 NoteOff 错位释放下一个音符（听感上音符被逐个截短）。
                 }
                 other => {
-                    // 原生 RPN/NRPN 由 `to_backend_control_event` 映射为
-                    // yinhe-synth 的一等 `ControlEvent::Rpn/Nrpn`。
-                    if let Some(ev) = $crate::synth_events::to_backend_control_event(&other) {
+                    // 所有 RPN/NRPN 在后端边界统一拆成标准 CC 序列，
+                    // yinhe-synth 只消费 Raw CC。
+                    let evs = $crate::synth_events::to_backend_control_events(&other);
+                    for &ev in evs.as_slice() {
                         cs.send_event(yinhe_synth::SynthEvent::Control {
                             sample,
                             channel: dense as u8,

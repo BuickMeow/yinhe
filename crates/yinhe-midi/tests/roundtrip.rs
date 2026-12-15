@@ -1431,6 +1431,19 @@ fn rpn_nrpn_selector_mutual_exclusion_and_null_clear() {
         .find(|l| l.target == AutomationTarget::CC { controller: 6 })
         .expect("null 选择后 CC6 落回普通 CC");
     assert_eq!(cc6.events[0].value, 5.0 / 127.0);
+
+    // 导出再解析：NRPN 参数号按标准 14-bit (MSB 1, LSB 2) 写入，roundtrip 保持 130。
+    let exported = write_to_bytes(&model).unwrap();
+    let reparsed = parse_bytes(&exported).unwrap();
+    let nrpn2 = reparsed.tracks[1]
+        .automation_lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::Nrpn { parameter: 130 })
+        .expect("NRPN 130 roundtrip");
+    assert_eq!(
+        (nrpn2.events[0].value * 16383.0).round() as u16,
+        (10u16 << 7) | 20
+    );
 }
 
 /// format 1 跨轨同通道共享 RPN 选择状态：轨 A 选 RPN0，轨 B 只发 CC6。

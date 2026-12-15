@@ -1,6 +1,8 @@
 //! 音源层通道状态机（CC/RPN/弯音/鼓组）与 chase 跳过信息。
 //!
 //! CPU 渲染路径与预览引擎共用的纯状态逻辑。
+//! RPN/NRPN 只通过标准 MIDI CC 序列进入这里（101/100/99/98 + 6/38），
+//! 本模块内部再解析成弯音灵敏度/微调/粗调或 GM2 NRPN 别名。
 
 use crate::events::ControlEvent;
 
@@ -21,6 +23,100 @@ pub(crate) struct ControlAction {
     pub all_notes_off: bool,
     /// CC71/74 变化：需要按新值重算该通道活跃 voice 的滤波器系数。
     pub filter_changed: bool,
+    /// 弯音/RPN0-2 变化：需要更新该通道活跃 voice 的音高倍率。
+    pub pitch_changed: bool,
+    /// 包络时长类控制变化（CC72/73/75、NRPN 包络别名、CC121）。
+    pub env_changed: bool,
+    /// 颤音类控制变化（CC76/77/78、NRPN 颤音别名）。
+    pub vibrato_changed: bool,
+    /// 发生变化的有效 CC（供 SF2 文件 modulator 按来源刷新；RPN 选择/
+    /// 数据 CC 本身不触发额外的全声部扫描，别名 CC 会在这里报告）。
+    pub changed_cc: Option<u8>,
+}
+
+impl ControlAction {
+    fn merge(&mut self, other: Self) {
+        self.damper_released |= other.damper_released;
+        self.all_sound_off |= other.all_sound_off;
+        self.all_notes_off |= other.all_notes_off;
+        self.filter_changed |= other.filter_changed;
+        self.pitch_changed |= other.pitch_changed;
+        self.env_changed |= other.env_changed;
+        self.vibrato_changed |= other.vibrato_changed;
+        if other.changed_cc.is_some() {
+            self.changed_cc = other.changed_cc;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RpnMode {
+    Rpn,
+    Nrpn,
+}
+
+/// 每通道的 RPN/NRPN 选择器与 Data Entry 状态（标准 CC101/100/99/98 + CC6/38）。
+#[derive(Clone, Copy, Debug, Default)]
+struct RpnSelector {
+    mode: Option<RpnMode>,
+    msb: Option<u8>,
+    lsb: Option<u8>,
+    data_msb: u8,
+    data_lsb: u8,
+}
+
+impl RpnSelector {
+    fn select(&mut self, mode: RpnMode, is_msb: bool, value: u8) {
+        if self.mode != Some(mode) {
+            *self = Self::default();
+            self.mode = Some(mode);
+        }
+        if is_msb {
+            self.msb = Some(value);
+        } else {
+            self.lsb = Some(value);
+        }
+        // 重新选参数后 Data Entry 高/低位从 0 开始。
+        self.data_msb = 0;
+        self.data_lsb = 0;
+        if self.msb == Some(127) && self.lsb == Some(127) {
+            *self = Self::default();
+        }
+    }
+
+    fn active_parameter(&self) -> Option<(RpnMode, u16)> {
+        let mode = self.mode?;
+        let msb = self.msb?;
+        let lsb = self.lsb?;
+        if msb == 127 && lsb == 127 {
+            return None;
+        }
+        Some((mode, (u16::from(msb) << 7) | u16::from(lsb)))
+    }
+
+    /// 消费一个 CC：选择器返回 None；有效 Data Entry 返回 `(mode, parameter)`。
+    fn handle_cc(&mut self, cc: u8, value: u8) -> Option<(RpnMode, u16)> {
+        match cc {
+            101 => self.select(RpnMode::Rpn, true, value),
+            100 => self.select(RpnMode::Rpn, false, value),
+            99 => self.select(RpnMode::Nrpn, true, value),
+            98 => self.select(RpnMode::Nrpn, false, value),
+            6 | 38 => {
+                let (mode, parameter) = self.active_parameter()?;
+                let seven_bit = matches!((mode, parameter), (RpnMode::Rpn, 2));
+                if cc == 6 {
+                    self.data_msb = value;
+                } else if seven_bit {
+                    return None;
+                } else {
+                    self.data_lsb = value;
+                }
+                return Some((mode, parameter));
+            }
+            _ => return None,
+        }
+        None
+    }
 }
 
 /// 单通道 MIDI 控制状态（仅音源层参数；音量/声像在 yinhe-dsp 通道处理段）。
@@ -29,11 +125,7 @@ pub(crate) struct ChannelState {
     pub(crate) damper: bool,                // CC64 >= 64
     pub(crate) pitch_bend: f32,             // -1..1
     pub(crate) pitch_bend_sensitivity: f32, // 半音（RPN0 = msb + lsb/100），默认 2
-    pub(crate) pbs_msb: u8,                 // RPN0 data msb（CC6）
-    pub(crate) pbs_lsb: u8,                 // RPN0 data lsb（CC38）
-    pub(crate) fine_tune: f32,              // 音分（RPN1）
-    pub(crate) fine_tune_msb: u8,           // RPN1 data msb（CC6）
-    pub(crate) fine_tune_lsb: u8,           // RPN1 data lsb（CC38）
+    pub(crate) fine_tune: f32,              // 音分（RPN1，14-bit 中心 8192）
     pub(crate) coarse_tune: f32,            // 半音（RPN2）
     pub(crate) program: u8,
     /// 音色库 bank MSB（CC0）：note_on 时与 program 一起选择音色库条目。
@@ -56,9 +148,8 @@ pub(crate) struct ChannelState {
     pub(crate) filter_dirty: bool,
     /// 工程级内置音源参数（默认 = 不改变音色库）。
     pub(crate) synth: yinhe_types::SynthParams,
-    // RPN 选择器状态（CC100/101）
-    rpn_msb: i8,
-    rpn_lsb: i8,
+    /// RPN/NRPN 选择器与 Data Entry 状态（CC101/100/99/98 + CC6/38）。
+    rpn_selector: RpnSelector,
     /// 渐变长度基准（CC79 重置时需要重建 ValueLerp）
     sample_rate: u32,
     /// CC73 attack 时长倍率（u8，None = 用 region 原始值）
@@ -87,11 +178,7 @@ impl ChannelState {
             damper: false,
             pitch_bend: 0.0,
             pitch_bend_sensitivity: 2.0,
-            pbs_msb: 2,
-            pbs_lsb: 0,
             fine_tune: 0.0,
-            fine_tune_msb: 0,
-            fine_tune_lsb: 0,
             coarse_tune: 0.0,
             program: 0,
             bank: 0,
@@ -103,8 +190,7 @@ impl ChannelState {
             vib_delay: 64,
             filter_dirty: false,
             synth: yinhe_types::SynthParams::default(),
-            rpn_msb: -1,
-            rpn_lsb: -1,
+            rpn_selector: RpnSelector::default(),
             sample_rate,
             env_attack: None,
             env_decay: None,
@@ -158,77 +244,99 @@ impl ChannelState {
     }
 
     /// 处理一个控制事件（音源层语义）。
-    /// 返回本次事件触发的通道级动作（踏板松开 / All Sound Off / All Notes Off /
-    /// 滤波器参数变化），由调用方决定如何处理活跃 voice。
     pub(crate) fn process_control(&mut self, event: ControlEvent) -> ControlAction {
         let mut action = ControlAction::default();
         match event {
             ControlEvent::Raw(controller, value) => {
-                // 整数量语义的 CC（bank/RPN 选择与数据/包络倍率）取整；damper 用阈值。
-                let vi = value.round() as u8;
-                // 全部 CC 原值存档：SFZ 的 `xfin_*` / `on_loccN` 门控与
-                // `<control> set_ccN` 默认值都从这里取。
+                let vi = value.round().clamp(0.0, 127.0) as u8;
                 if (controller as usize) < 128 {
                     self.cc[controller as usize] = vi;
                     self.cc_set |= 1u128 << controller;
                 }
                 match controller {
                     0x00 => {
-                        // Bank select MSB：鼓组通道默认锁 128；但 GS/XG 的
-                        // 鼓组 bank 120..127 必须能选中（否则这些库的鼓组
-                        // 永远落在 128/0）。其余值仍忽略，避免普通 CC0
-                        // 把鼓通道意外改成旋律 bank。
                         if self.bank != 128 || (120..=127).contains(&vi) {
                             self.bank = vi;
                         }
+                        action.changed_cc = Some(controller);
                     }
-                    0x20 => self.bank_lsb = vi,
-                    0x64 => self.rpn_lsb = vi as i8,
-                    0x65 => self.rpn_msb = vi as i8,
+                    0x20 => {
+                        self.bank_lsb = vi;
+                        action.changed_cc = Some(controller);
+                    }
+                    0x62..=0x65 => {
+                        // RPN/NRPN 选择器只更新状态，不触发额外 modulator 扫描。
+                        self.rpn_selector.handle_cc(controller, vi);
+                    }
                     0x06 | 0x26 => {
-                        if self.rpn_msb == 0 {
-                            match self.rpn_lsb {
-                                0 => {
-                                    // Pitch bend sensitivity（RPN0 = msb + lsb/100）
-                                    if controller == 0x06 {
-                                        self.pbs_msb = vi;
-                                    } else {
-                                        self.pbs_lsb = vi;
+                        if let Some((mode, parameter)) = self.rpn_selector.handle_cc(controller, vi)
+                        {
+                            match mode {
+                                RpnMode::Rpn => match parameter {
+                                    0 => {
+                                        let new = f32::from(self.rpn_selector.data_msb)
+                                            + f32::from(self.rpn_selector.data_lsb) / 100.0;
+                                        if (self.pitch_bend_sensitivity - new).abs() > 1e-6 {
+                                            self.pitch_bend_sensitivity = new;
+                                            action.pitch_changed = true;
+                                        }
                                     }
-                                    self.pitch_bend_sensitivity =
-                                        self.pbs_msb as f32 + self.pbs_lsb as f32 / 100.0;
-                                }
-                                1 => {
-                                    // Fine tune（RPN1，14-bit：msb<<6 + lsb）
-                                    if controller == 0x06 {
-                                        self.fine_tune_msb = vi;
-                                    } else {
-                                        self.fine_tune_lsb = vi;
+                                    1 => {
+                                        let raw = (u16::from(self.rpn_selector.data_msb) << 7)
+                                            | u16::from(self.rpn_selector.data_lsb);
+                                        let new = (f32::from(raw) - 8192.0) / 8192.0 * 100.0;
+                                        if (self.fine_tune - new).abs() > 1e-4 {
+                                            self.fine_tune = new;
+                                            action.pitch_changed = true;
+                                        }
                                     }
-                                    let val: u16 = ((self.fine_tune_msb as u16) << 6)
-                                        + self.fine_tune_lsb as u16;
-                                    self.fine_tune = (val as f32 - 4096.0) / 4096.0 * 100.0;
+                                    2 if controller == 0x06 => {
+                                        let new = f32::from(vi) - 64.0;
+                                        if (self.coarse_tune - new).abs() > 1e-6 {
+                                            self.coarse_tune = new;
+                                            action.pitch_changed = true;
+                                        }
+                                    }
+                                    _ => {}
+                                },
+                                RpnMode::Nrpn => {
+                                    if let Some(alias_cc) = nrpn_alias_cc(parameter) {
+                                        // GM2 NRPN 别名：按 MSB 作为 7-bit 值映射到对应 CC。
+                                        let alias = self.process_control(ControlEvent::Raw(
+                                            alias_cc,
+                                            f32::from(self.rpn_selector.data_msb),
+                                        ));
+                                        action.merge(alias);
+                                    }
                                 }
-                                2 if controller == 0x06 => {
-                                    // Coarse tune（RPN2）
-                                    self.coarse_tune = vi as f32 - 64.0;
-                                }
-                                _ => {}
                             }
+                        } else {
+                            // 无有效 RPN/NRPN 选择：普通 CC6/38。
+                            action.changed_cc = Some(controller);
                         }
                     }
-                    0x48 => self.env_release = Some(vi),
-                    0x49 => self.env_attack = Some(vi),
-                    0x4B => self.env_decay = Some(vi),
-                    // CC71 共振 / CC74 亮度：GM2/BASSMIDI 语义，64 = 中性。
-                    // 实际作用在 note_on / 段边界的 per-voice 滤波器上
-                    // （见 `voice_params::filter_coeffs`），不是通道总线滤波。
+                    0x48 => {
+                        self.env_release = Some(vi);
+                        action.env_changed = true;
+                        action.changed_cc = Some(controller);
+                    }
+                    0x49 => {
+                        self.env_attack = Some(vi);
+                        action.env_changed = true;
+                        action.changed_cc = Some(controller);
+                    }
+                    0x4B => {
+                        self.env_decay = Some(vi);
+                        action.env_changed = true;
+                        action.changed_cc = Some(controller);
+                    }
                     0x47 => {
                         if self.filter_resonance_cc != vi {
                             self.filter_resonance_cc = vi;
                             self.filter_dirty = true;
                             action.filter_changed = true;
                         }
+                        action.changed_cc = Some(controller);
                     }
                     0x4A => {
                         if self.filter_cutoff_cc != vi {
@@ -236,22 +344,30 @@ impl ChannelState {
                             self.filter_dirty = true;
                             action.filter_changed = true;
                         }
+                        action.changed_cc = Some(controller);
                     }
                     0x40 => {
                         let damper = value >= 64.0;
                         let released = self.damper && !damper;
                         self.damper = damper;
                         action.damper_released = released;
+                        action.changed_cc = Some(controller);
                     }
-                    // GM2 颤音三件套：只改通道态，具体作用在 SF2 运行期
-                    // 由 `apply_sf2_modulation` 叠加到 VibLFO。
-                    0x4C => self.vib_rate = vi,
-                    0x4D => self.vib_depth = vi,
-                    0x4E => self.vib_delay = vi,
-                    // CC121 Reset All Controllers。
-                    // 标准语义：控制器回默认值，但**不改变** program/bank。
-                    // GM2 默认 CC71/74 = 64（中性），由 `ChannelState::new` 保证；
-                    // 重置后活跃 voice 需要按新值重算滤波器（filter_dirty）。
+                    0x4C => {
+                        self.vib_rate = vi;
+                        action.vibrato_changed = true;
+                        action.changed_cc = Some(controller);
+                    }
+                    0x4D => {
+                        self.vib_depth = vi;
+                        action.vibrato_changed = true;
+                        action.changed_cc = Some(controller);
+                    }
+                    0x4E => {
+                        self.vib_delay = vi;
+                        action.vibrato_changed = true;
+                        action.changed_cc = Some(controller);
+                    }
                     0x79 => {
                         let bank = self.bank;
                         let bank_lsb = self.bank_lsb;
@@ -265,12 +381,19 @@ impl ChannelState {
                         self.filter_dirty = true;
                         action.damper_released = true;
                         action.filter_changed = true;
+                        action.env_changed = true;
+                        action.vibrato_changed = true;
+                        action.changed_cc = Some(controller);
                     }
-                    // CC120 All Sound Off：立即结束该通道全部 voice。
-                    0x78 => action.all_sound_off = true,
-                    // CC123 All Notes Off：释放非踏板保持的 voice（held 等踏板松开）。
-                    0x7B => action.all_notes_off = true,
-                    _ => {}
+                    0x78 => {
+                        action.all_sound_off = true;
+                        action.changed_cc = Some(controller);
+                    }
+                    0x7B => {
+                        action.all_notes_off = true;
+                        action.changed_cc = Some(controller);
+                    }
+                    _ => action.changed_cc = Some(controller),
                 }
             }
             ControlEvent::ChannelPressure(value) => {
@@ -279,23 +402,14 @@ impl ChannelState {
             ControlEvent::KeyPressure { key, value } => {
                 self.key_pressure[key as usize & 127] = value.round().clamp(0.0, 127.0) as u8;
             }
-            ControlEvent::PitchBend(value) => self.pitch_bend = value,
-            ControlEvent::PitchBendSensitivity(value) => self.pitch_bend_sensitivity = value,
-            ControlEvent::FineTune(value) => self.fine_tune = value,
-            ControlEvent::CoarseTune(value) => self.coarse_tune = value,
-            ControlEvent::Rpn { parameter, value } => self.apply_rpn(parameter, value),
-            // NRPN：GM2 的常用参数是 CC 的别名（0108/0109/010A 颤音、
-            // 0120/0121 滤波、0163/0164/0166 包络）。复用 Raw 分支，
-            // 同时保持 `cc` 数组与 `cc_set` 一致。
-            ControlEvent::Nrpn { parameter, value } => {
-                if let Some(cc) = nrpn_alias_cc(parameter) {
-                    return self.process_control(ControlEvent::Raw(
-                        cc,
-                        (value.clamp(0.0, 1.0) * 127.0).round(),
-                    ));
-                }
+            ControlEvent::PitchBend(value) => {
+                self.pitch_bend = value;
+                action.pitch_changed = true;
             }
-            ControlEvent::ProgramChange(value) => self.program = value,
+            ControlEvent::ProgramChange(value) => {
+                self.program = value;
+                action.changed_cc = None;
+            }
             ControlEvent::PercussionMode(set) => self.bank = if set { 128 } else { 0 },
         }
         action
@@ -318,25 +432,6 @@ impl ChannelState {
             0x4C => self.vib_rate = value,
             0x4D => self.vib_depth = value,
             0x4E => self.vib_delay = value,
-            _ => {}
-        }
-    }
-
-    /// 原生 RPN（归一化 f32 0..=1）→ 内部参数。0/1/2 是 MIDI 标准：
-    /// 0 = 弯音灵敏度（半音）、1 = 微调（±100 音分）、2 = 粗调（±64 半音）。
-    /// 其余号是扩展位，在各自分支里实现（全 f32，无量化）。
-    fn apply_rpn(&mut self, parameter: u16, value: f32) {
-        let v = value.clamp(0.0, 1.0);
-        match parameter {
-            0 => {
-                // RPN0 = 14-bit 原始值：MSB 半音 + LSB 音分/100。
-                let raw = (v * 16383.0).round() as u16;
-                let msb = raw >> 7;
-                let cents = raw & 0x7F;
-                self.pitch_bend_sensitivity = f32::from(msb) + f32::from(cents) / 100.0;
-            }
-            1 => self.fine_tune = (v - 0.5) * 200.0,
-            2 => self.coarse_tune = v * 127.0 - 64.0,
             _ => {}
         }
     }
@@ -375,10 +470,12 @@ pub fn dense_channel(channel: usize) -> Option<usize> {
     (channel < MAX_CHANNELS).then_some(channel)
 }
 
-/// 扫描一段事件，得出"哪些通道/控制类型已被 chase 覆盖"的位掩码
-/// （CPU/GPU 共用；此前两份逐字重复）。
+/// 扫描一段事件，得出"哪些通道/控制类型已被 chase 覆盖"的位掩码。
+/// RPN/NRPN 现在以标准 CC 序列进入后端；这里同步跟踪选择器，
+/// 在 RPN0/1/2 的 Data Entry 到达时标记 pbs/fine/coarse 跳过位。
 pub fn chase_skip(events: &[crate::SynthEvent]) -> ChaseSkip {
     let mut skip = ChaseSkip::default();
+    let mut selectors = [RpnSelector::default(); MAX_CHANNELS];
     for ev in events {
         let crate::SynthEvent::Control { channel, event, .. } = ev else {
             continue;
@@ -387,20 +484,21 @@ pub fn chase_skip(events: &[crate::SynthEvent]) -> ChaseSkip {
             continue;
         };
         match event {
-            crate::ControlEvent::Raw(cc, _) => skip.cc_mask[ch] |= 1u128 << cc,
+            crate::ControlEvent::Raw(cc, value) => {
+                skip.cc_mask[ch] |= 1u128 << cc;
+                if let Some((RpnMode::Rpn, parameter)) =
+                    selectors[ch].handle_cc(*cc, value.round().clamp(0.0, 127.0) as u8)
+                {
+                    match parameter {
+                        0 => skip.pbs[ch] = true,
+                        1 => skip.fine_tune[ch] = true,
+                        2 => skip.coarse_tune[ch] = true,
+                        _ => {}
+                    }
+                }
+            }
             crate::ControlEvent::ChannelPressure(_) | crate::ControlEvent::KeyPressure { .. } => {}
             crate::ControlEvent::PitchBend(_) => skip.pitch_bend[ch] = true,
-            crate::ControlEvent::PitchBendSensitivity(_) => skip.pbs[ch] = true,
-            crate::ControlEvent::FineTune(_) => skip.fine_tune[ch] = true,
-            crate::ControlEvent::CoarseTune(_) => skip.coarse_tune[ch] = true,
-            // 原生 RPN 0/1/2 与三个高层参数同语义（chase 跳过粒度一致）。
-            crate::ControlEvent::Rpn { parameter, .. } => match parameter {
-                0 => skip.pbs[ch] = true,
-                1 => skip.fine_tune[ch] = true,
-                2 => skip.coarse_tune[ch] = true,
-                _ => {}
-            },
-            crate::ControlEvent::Nrpn { .. } => {}
             crate::ControlEvent::ProgramChange(_) => skip.program[ch] = true,
             crate::ControlEvent::PercussionMode(_) => {}
         }
@@ -427,49 +525,24 @@ pub(crate) fn env_curve_frames(
     secs * sample_rate as f32
 }
 
-/// GM2 NRPN → 现有 CC 语义的别名。
+/// GM2 NRPN → 现有 CC 语义的别名（标准 14-bit 参数号 `(MSB << 7) | LSB`）。
 ///
-/// 0108/0109/010A 颤音、0120/0121 滤波、0163/0164/0166 包络。
-/// 参数号是 NRPN 的 14-bit 编号（MSB<<8 | LSB），值与 CC 同为 0..127。
+/// CC99/98 = 01/08、01/09、01/0A → 颤音 CC76/77/78；
+/// 01/20、01/21 → 滤波 CC74/71；
+/// 01/63、01/64、01/66 → 包络 CC73/75/72。
 fn nrpn_alias_cc(parameter: u16) -> Option<u8> {
     match parameter {
-        0x0108 => Some(0x4C), // Vibrato Rate → CC76
-        0x0109 => Some(0x4D), // Vibrato Depth → CC77
-        0x010A => Some(0x4E), // Vibrato Delay → CC78
-        0x0120 => Some(0x4A), // Filter Cutoff → CC74
-        0x0121 => Some(0x47), // Filter Resonance → CC71
-        0x0163 => Some(0x49), // EG Attack → CC73
-        0x0164 => Some(0x4B), // EG Decay → CC75
-        0x0166 => Some(0x48), // EG Release → CC72
+        // (0x01 << 7) | 0x08 / 0x09 / 0x0A
+        0x0088 => Some(0x4C), // Vibrato Rate → CC76
+        0x0089 => Some(0x4D), // Vibrato Depth → CC77
+        0x008A => Some(0x4E), // Vibrato Delay → CC78
+        0x00A0 => Some(0x4A), // Filter Cutoff → CC74
+        0x00A1 => Some(0x47), // Filter Resonance → CC71
+        0x00E3 => Some(0x49), // EG Attack → CC73
+        0x00E4 => Some(0x4B), // EG Decay → CC75
+        0x00E6 => Some(0x48), // EG Release → CC72
         _ => None,
     }
-}
-
-/// CC72/73/75（包络时长）、GM2 NRPN 包络别名与 CC121（重置包络）
-/// 需要重算活跃 voice 的包络时长。
-pub(crate) fn is_env_effect_cc(event: &ControlEvent) -> bool {
-    matches!(event, ControlEvent::Raw(0x48 | 0x49 | 0x4B, _))
-        || matches!(
-            event,
-            ControlEvent::Nrpn {
-                parameter: 0x0163 | 0x0164 | 0x0166,
-                ..
-            }
-        )
-        || matches!(event, &ControlEvent::Raw(0x79, v) if v < 0.5)
-}
-
-/// CC76/77/78 与 GM2 NRPN 0108/0109/010A 需要更新 SF2 活跃 voice 的
-/// VibLFO 参数（频率/深度/delay）。
-pub(crate) fn is_vibrato_effect_cc(event: &ControlEvent) -> bool {
-    matches!(event, ControlEvent::Raw(0x4C..=0x4E, _))
-        || matches!(
-            event,
-            ControlEvent::Nrpn {
-                parameter: 0x0108..=0x010A,
-                ..
-            }
-        )
 }
 
 #[cfg(test)]
@@ -538,75 +611,113 @@ mod tests {
         assert_eq!(ch.coarse_tune, 0.0);
     }
 
-    /// 原生 RPN 事件（归一化 f32）与标准 MIDI 语义一致：
-    /// 0 = 弯音灵敏度、1 = 微调（±100 音分）、2 = 粗调（±64 半音）。全 f32 无量化。
+    /// 标准 MIDI CC 序列驱动的 RPN：0 = 弯音灵敏度、1 = 微调、2 = 粗调。
+    /// Raw CC 路径与旧原生 RPN 语义一致。
     #[test]
-    fn native_rpn_matches_standard_midi_semantics() {
+    fn raw_cc_rpn_matches_standard_midi_semantics() {
         let mut ch = ChannelState::new(44100);
 
-        // RPN0：14-bit 原始值 MSB=5 半音 + LSB=50 音分 = 5.5 半音
-        ch.process_control(ControlEvent::Rpn {
-            parameter: 0,
-            value: ((5u16 << 7) | 50) as f32 / 16383.0,
-        });
+        // RPN0：选择 0/0，CC6 MSB=5 半音，CC38 LSB=50 音分 → 5.5 半音
+        for (cc, v) in [(101, 0), (100, 0), (6, 5), (38, 50)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
         assert!((ch.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
 
-        // RPN1：0.5 = 中心（0 音分）；0.75 = +50 音分
-        ch.process_control(ControlEvent::Rpn {
-            parameter: 1,
-            value: 0.5,
-        });
+        // RPN1：14-bit 标准编码 (MSB<<7)|LSB，中心 8192 = 64/0 → 0 音分；
+        // 64/64 → 8256 → +0.78 音分；96/0 → 12288 → +50 音分。
+        for (cc, v) in [(101, 0), (100, 1), (6, 64), (38, 0)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
         assert!(ch.fine_tune.abs() < 1e-5);
-        ch.process_control(ControlEvent::Rpn {
-            parameter: 1,
-            value: 0.75,
-        });
+        for (cc, v) in [(6, 96), (38, 0)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
         assert!((ch.fine_tune - 50.0).abs() < 1e-3);
 
-        // RPN2：0 半音对应 64/127 → +6 半音
-        ch.process_control(ControlEvent::Rpn {
-            parameter: 2,
-            value: 70.0 / 127.0,
-        });
+        // RPN2：7-bit，只发 CC6 → +6 半音
+        for (cc, v) in [(101, 0), (100, 2), (6, 70), (38, 127)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
         assert!((ch.coarse_tune - 6.0).abs() < 1e-5);
 
         // 扩展 RPN 号：当前无内部参数，安全忽略且不影响既有状态。
-        ch.process_control(ControlEvent::Rpn {
-            parameter: 77,
-            value: 0.9,
-        });
+        for (cc, v) in [(101, 0), (100, 77), (6, 100), (38, 0)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
         assert!((ch.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
         assert!((ch.coarse_tune - 6.0).abs() < 1e-5);
 
-        // ChaseSkip：0/1/2 分别映射到 pbs/fine/coarse 跳过位。
+        // ChaseSkip：标准 CC 序列到达 Data Entry 时分别标记 pbs/fine/coarse。
+        let raw = |cc, v| crate::SynthEvent::Control {
+            sample: 0,
+            channel: 0,
+            event: ControlEvent::Raw(cc, v),
+        };
         let events = vec![
-            crate::SynthEvent::Control {
-                sample: 0,
-                channel: 0,
-                event: ControlEvent::Rpn {
-                    parameter: 0,
-                    value: 0.0,
-                },
-            },
-            crate::SynthEvent::Control {
-                sample: 0,
-                channel: 0,
-                event: ControlEvent::Rpn {
-                    parameter: 1,
-                    value: 0.0,
-                },
-            },
-            crate::SynthEvent::Control {
-                sample: 0,
-                channel: 0,
-                event: ControlEvent::Rpn {
-                    parameter: 2,
-                    value: 0.0,
-                },
-            },
+            raw(101, 0.0),
+            raw(100, 0.0),
+            raw(6, 2.0),
+            raw(101, 0.0),
+            raw(100, 1.0),
+            raw(6, 64.0),
+            raw(101, 0.0),
+            raw(100, 2.0),
+            raw(6, 64.0),
         ];
         let skip = chase_skip(&events);
         assert!(skip.pbs[0] && skip.fine_tune[0] && skip.coarse_tune[0]);
+        assert!(skip.cc_mask[0] & (1u128 << 101) != 0);
+        assert!(skip.cc_mask[0] & (1u128 << 6) != 0);
+    }
+
+    /// RPN/NRPN 选择器互斥、Null 清除，以及无有效选择时 CC6/38 是普通 CC。
+    #[test]
+    fn rpn_nrpn_selector_mutual_exclusion_and_null_clear() {
+        let mut ch = ChannelState::new(44100);
+
+        // 选择 RPN0 并设置 12 半音。
+        for (cc, v) in [(101, 0), (100, 0), (6, 12), (38, 0)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
+        assert_eq!(ch.pitch_bend_sensitivity, 12.0);
+
+        // 切到 NRPN 后 Data Entry 不应再改 RPN0。
+        for (cc, v) in [(99, 0), (98, 77), (6, 100), (38, 100)] {
+            let a = ch.process_control(ControlEvent::Raw(cc, v as f32));
+            assert!(!a.pitch_changed);
+        }
+        assert_eq!(ch.pitch_bend_sensitivity, 12.0);
+
+        // NRPN 选择器优先于 RPN；切回 RPN1，14-bit 设置 +50 音分。
+        for (cc, v) in [(101, 0), (100, 1), (6, 96), (38, 0)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
+        assert!((ch.fine_tune - 50.0).abs() < 1e-3);
+
+        // RPN Null（101=127,100=127）：后续 CC6/38 不再被解释为 RPN 数据。
+        for (cc, v) in [(101, 127), (100, 127), (6, 2), (38, 0)] {
+            let a = ch.process_control(ControlEvent::Raw(cc, v as f32));
+            assert!(!a.pitch_changed);
+        }
+        assert!((ch.fine_tune - 50.0).abs() < 1e-3);
+
+        // 无选择时 CC6/38 只是普通 CC，仍写入 cc 数组与 changed_cc。
+        let a = ch.process_control(ControlEvent::Raw(6, 99.0));
+        assert_eq!(a.changed_cc, Some(6));
+        assert_eq!(ch.cc[6], 99);
+        let a = ch.process_control(ControlEvent::Raw(38, 42.0));
+        assert_eq!(a.changed_cc, Some(38));
+        assert_eq!(ch.cc[38], 42);
+    }
+
+    /// 标准 CC38 先于 CC6 到达也保持语义：两步都按当前选择器更新。
+    #[test]
+    fn rpn_data_lsb_before_msb_still_applies() {
+        let mut ch = ChannelState::new(44100);
+        for (cc, v) in [(101, 0), (100, 0), (38, 50), (6, 5)] {
+            ch.process_control(ControlEvent::Raw(cc, v as f32));
+        }
+        assert!((ch.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
     }
 
     /// CC71/74 是 GM2/BASSMIDI 的双极相对偏移：64 = 中性，
@@ -662,7 +773,7 @@ mod tests {
         assert_eq!((ch.bank, ch.bank_lsb, ch.program), (8, 3, 42));
     }
 
-    /// GM2 声音控制器：CC75-78 与 NRPN 0108/0109/010A/0120/0121/0163/0164/0166。
+    /// GM2 声音控制器：CC75-78 与标准 NRPN 序列 0088/0089/008A/00A0/00A1/00E3/00E4/00E6。
     #[test]
     fn gm2_sound_controllers_and_nrpn_aliases() {
         let mut ch = ChannelState::new(44_100);
@@ -676,66 +787,68 @@ mod tests {
         ch.process_control(ControlEvent::Raw(78, 90.0));
         assert_eq!(ch.vib_delay, 90);
 
-        // CC75 是包络时长类事件（活跃 voice 需要重算 decay）。
-        assert!(is_env_effect_cc(&ControlEvent::Raw(75, 0.0)));
-        assert!(is_env_effect_cc(&ControlEvent::Nrpn {
-            parameter: 0x0164,
-            value: 0.0,
-        }));
-        assert!(is_vibrato_effect_cc(&ControlEvent::Raw(76, 0.0)));
-        assert!(is_vibrato_effect_cc(&ControlEvent::Nrpn {
-            parameter: 0x0108,
-            value: 0.0,
-        }));
+        // 包络/颤音类动作由 action 驱动活跃 voice 更新。
+        let a = ch.process_control(ControlEvent::Raw(75, 0.0));
+        assert!(a.env_changed);
+        assert_eq!(a.changed_cc, Some(75));
+        let a = ch.process_control(ControlEvent::Raw(76, 0.0));
+        assert!(a.vibrato_changed);
+        assert_eq!(a.changed_cc, Some(76));
 
-        // NRPN 0120 → CC74：0.25 × 127 ≈ 32；置脏供段边界重算。
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x0120,
-            value: 0.25,
-        });
+        let nrpn = |ch: &mut ChannelState, msb: u8, lsb: u8, value_msb: u8| {
+            ch.process_control(ControlEvent::Raw(99, f32::from(msb)));
+            ch.process_control(ControlEvent::Raw(98, f32::from(lsb)));
+            ch.process_control(ControlEvent::Raw(6, f32::from(value_msb)));
+        };
+
+        // NRPN 00A0（0120 标准 14-bit 编号）→ CC74；0.25 -> value_msb 32；置脏。
+        let a = {
+            ch.process_control(ControlEvent::Raw(99, 1.0));
+            ch.process_control(ControlEvent::Raw(98, 0x20 as f32));
+            ch.process_control(ControlEvent::Raw(6, 32.0))
+        };
         assert_eq!(ch.filter_cutoff_cc, 32);
         assert!(ch.filter_dirty);
+        assert!(a.filter_changed);
+        assert_eq!(a.changed_cc, Some(74));
         ch.filter_dirty = false;
-        // NRPN 0121 → CC71。
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x0121,
-            value: 1.0,
-        });
+        // NRPN 00A1 → CC71。
+        nrpn(&mut ch, 1, 0x21, 127);
         assert_eq!(ch.filter_resonance_cc, 127);
         assert!(ch.filter_dirty);
 
-        // NRPN 0163/0164/0166 → CC73/75/72。
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x0163,
-            value: 1.0,
-        });
+        // NRPN 00E3/00E4/00E6 → CC73/75/72。
+        let a = {
+            ch.process_control(ControlEvent::Raw(99, 1.0));
+            ch.process_control(ControlEvent::Raw(98, 0x63 as f32));
+            ch.process_control(ControlEvent::Raw(6, 127.0))
+        };
         assert_eq!(ch.env_attack, Some(127));
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x0164,
-            value: 0.5,
-        });
+        assert!(a.env_changed);
+        assert_eq!(a.changed_cc, Some(73));
+        let a = {
+            ch.process_control(ControlEvent::Raw(99, 1.0));
+            ch.process_control(ControlEvent::Raw(98, 0x64 as f32));
+            ch.process_control(ControlEvent::Raw(6, 64.0))
+        };
         assert_eq!(ch.env_decay, Some(64));
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x0166,
-            value: 0.0,
-        });
+        assert!(a.env_changed);
+        assert_eq!(a.changed_cc, Some(75));
+        nrpn(&mut ch, 1, 0x66, 0);
         assert_eq!(ch.env_release, Some(0));
 
-        // NRPN 0108/0109/010A → CC76/77/78。
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x0108,
-            value: 0.5,
-        });
+        // NRPN 0088/0089/008A → CC76/77/78。
+        let a = {
+            ch.process_control(ControlEvent::Raw(99, 1.0));
+            ch.process_control(ControlEvent::Raw(98, 0x08 as f32));
+            ch.process_control(ControlEvent::Raw(6, 64.0))
+        };
         assert_eq!(ch.vib_rate, 64);
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x0109,
-            value: 1.0,
-        });
+        assert!(a.vibrato_changed);
+        assert_eq!(a.changed_cc, Some(76));
+        nrpn(&mut ch, 1, 0x09, 127);
         assert_eq!(ch.vib_depth, 127);
-        ch.process_control(ControlEvent::Nrpn {
-            parameter: 0x010A,
-            value: 0.0,
-        });
+        nrpn(&mut ch, 1, 0x0A, 0);
         assert_eq!(ch.vib_delay, 0);
 
         // GM2 默认：包络/颤音 CC 未显式设置时是 64（中性），不是 0。

@@ -128,42 +128,18 @@ pub(crate) fn event_to_midi(event: &AudioEvent, channel: u8, out: &mut MidiMessa
         }
         AudioEvent::ProgramChange(p) => out.push([0xC0 | ch, *p, 0]),
         AudioEvent::Rpn { parameter, value } => {
-            let raw = quantize_rpn(*parameter, *value);
-            out.push([0xB0 | ch, 101, ((parameter >> 7) & 0x7F) as u8]);
-            out.push([0xB0 | ch, 100, (parameter & 0x7F) as u8]);
-            push_rpn_data_entry(out, ch, *parameter, raw);
+            let (ccs, n) =
+                yinhe_types::automation::rpn_cc_sequence(*parameter, *value, false, true);
+            for &(controller, val) in &ccs[..n] {
+                out.push([0xB0 | ch, controller, val]);
+            }
         }
         AudioEvent::Nrpn { parameter, value } => {
-            let raw = quantize_rpn(*parameter, *value);
-            out.push([0xB0 | ch, 99, ((parameter >> 7) & 0x7F) as u8]);
-            out.push([0xB0 | ch, 98, (parameter & 0x7F) as u8]);
-            push_data_entry(out, ch, raw);
+            let (ccs, n) = yinhe_types::automation::rpn_cc_sequence(*parameter, *value, true, true);
+            for &(controller, val) in &ccs[..n] {
+                out.push([0xB0 | ch, controller, val]);
+            }
         }
-    }
-}
-
-/// 归一化 f32 → 参数值域的原始整数（出口量化，四舍五入 + 钳制）。
-/// RPN 0/2 是 7-bit，其余（含 NRPN）14-bit。
-pub(crate) fn quantize_rpn(parameter: u16, value: f32) -> u16 {
-    let max = crate::audio_model::rpn_raw_max(parameter);
-    (value.clamp(0.0, 1.0) * max).round().clamp(0.0, max) as u16
-}
-
-/// RPN 的 Data Entry：7-bit 参数（RPN 0/2）的值直接进 CC6（msb），
-/// 14-bit 参数拆 CC6/CC38。
-fn push_rpn_data_entry(out: &mut MidiMessages, ch: u8, parameter: u16, raw: u16) {
-    if crate::audio_model::rpn_raw_max(parameter) <= 127.0 {
-        out.push([0xB0 | ch, 6, raw as u8]);
-    } else {
-        push_data_entry(out, ch, raw);
-    }
-}
-
-/// Data Entry（CC6 + 非零 CC38）。
-fn push_data_entry(out: &mut MidiMessages, ch: u8, value: u16) {
-    out.push([0xB0 | ch, 6, ((value >> 7) & 0x7F) as u8]);
-    if value & 0x7F != 0 {
-        out.push([0xB0 | ch, 38, (value & 0x7F) as u8]);
     }
 }
 
@@ -214,7 +190,7 @@ mod tests {
         assert!(midi_of(&event, 0).is_empty());
     }
 
-    /// 插件出口：原生 RPN 拆标准 CC 序列（101/100/6 + 非零 38），值在出口量化。
+    /// 插件出口：原生 RPN 拆标准 CC 序列（101/100/6/38），值在出口量化。
     #[test]
     fn midi_rpn_splits_standard_cc_sequence() {
         // RPN1（14-bit）：值 0.75 → raw = round(0.75 * 16383) = 12287 → msb 95, lsb 127
@@ -234,19 +210,21 @@ mod tests {
         );
     }
 
-    /// 7-bit 参数的出口量化：RPN0 值 0.5 → raw = round(0.5 * 127) = 64，
-    /// 直接进 CC6（msb），不发 CC38。
+    /// 14-bit RPN0：值 0.5 → raw=8192 → msb 64/lsb 0；播放明确发 CC38=0。
     #[test]
-    fn midi_rpn_7bit_param_quantizes_to_msb_range() {
+    fn midi_rpn_14bit_always_sends_lsb() {
         let event = AudioEvent::Rpn {
             parameter: 0,
             value: 0.5,
         };
         let msgs = midi_of(&event, 0);
-        assert_eq!(msgs, vec![[0xB0, 101, 0], [0xB0, 100, 0], [0xB0, 6, 64]]);
+        assert_eq!(
+            msgs,
+            vec![[0xB0, 101, 0], [0xB0, 100, 0], [0xB0, 6, 64], [0xB0, 38, 0]]
+        );
     }
 
-    /// NRPN 拆 99/98/6/38 序列（值 LSB 为 0 时省略 CC38）。
+    /// NRPN 拆 99/98/6/38 序列（14-bit 明确发送 LSB）。
     #[test]
     fn midi_nrpn_splits_standard_cc_sequence() {
         let event = AudioEvent::Nrpn {
@@ -254,10 +232,15 @@ mod tests {
             value: 0.5,
         };
         let msgs = midi_of(&event, 1);
-        // raw = round(0.5 * 16383) = 8192 → msb 64, lsb 0（省略 CC38）。
+        // 参数号标准 14-bit：(0x1234 >> 7)=0x24, &0x7f=0x34；raw 8192 → msb64/lsb0。
         assert_eq!(
             msgs,
-            vec![[0xB1, 99, 0x24], [0xB1, 98, 0x34], [0xB1, 6, 64]]
+            vec![
+                [0xB1, 99, 0x24],
+                [0xB1, 98, 0x34],
+                [0xB1, 6, 64],
+                [0xB1, 38, 0]
+            ]
         );
     }
 }

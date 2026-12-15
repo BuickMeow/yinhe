@@ -229,10 +229,12 @@ impl YinhePreview {
             return;
         }
         let sample = start_position;
-        // 目标位置自动化状态：ChannelState → yinhe 控制事件（含 Program/RPN/CC）。
+        // 目标位置自动化状态：ChannelState → yinhe 控制事件（含 Program/CC；
+        // RPN/NRPN 在此展开为标准 CC 序列）。
         let skip = ChaseSkip::default();
         for ev in state.events_to_send(channel as usize, &skip) {
-            if let Some(ce) = crate::synth_events::to_backend_control_event(&ev) {
+            let evs = crate::synth_events::to_backend_control_events(&ev);
+            for &ce in evs.as_slice() {
                 self.synth.send_event(SynthEvent::Control {
                     sample,
                     channel: dense as u8,
