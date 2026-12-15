@@ -52,7 +52,7 @@ fn main() {
         let peak = Arc::clone(&peak);
         let stop = Arc::clone(&stop);
         move || {
-            let mut sys = sysinfo::System::new();
+            let mut sys = sysinfo::System::new().expect("init sysinfo");
             while !stop.load(Ordering::Relaxed) {
                 sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), false);
                 if let Some(p) = sys.process(pid) {

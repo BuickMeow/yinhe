@@ -27,7 +27,7 @@ fn main() {
         .unwrap_or_else(|| "/Users/jieneng/Music/MIDIs/APT.mid".to_string());
 
     // sysinfo 自身的一次性初始化，放在基线之前，不干扰差值。
-    let mut sys = sysinfo::System::new();
+    let mut sys = sysinfo::System::new().expect("init sysinfo");
     sys.refresh_memory();
     let rss_mb = |sys: &mut sysinfo::System| -> f64 {
         sys.refresh_processes(

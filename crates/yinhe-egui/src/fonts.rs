@@ -14,6 +14,9 @@
 //! 字体与 Material 图标必须一次性通过 `set_fonts` 注入：`add_font` 与 `set_fonts`
 //! 走不同队列，切换语言时再次 `set_fonts` 会重建 `FontDefinitions`，之前 `add_font`
 //! 的图标会丢失，导致所有图标变成方框。两者合进同一份定义。
+//!
+//! egui 0.38 起 epaint 把混合脚本的字形统一对齐到主字体基线，不再需要按
+//! CJK 字体行高做 `y_offset_factor` 补偿；旧的基线补偿会额外把假名/韩文往下推。
 
 use std::sync::Arc;
 
@@ -63,8 +66,8 @@ pub(crate) fn install(ctx: &Context, weight: u16, locale: &str) {
 /// 构建字体定义：系统主字体 + 按语言选的首选 CJK 字体（拆出来便于测试）。
 ///
 /// CJK 主字体**必须**在这里显式注入，不能只靠 `SystemFontProvider`：
-/// provider 一律按 Regular 加载回退字体，中文/日文会比西文明显偏细；
-/// 而且 provider 不做基线补偿，日文 Hiragino 的 leading 偏大会让假名上移。
+/// provider 一律按 Regular 加载回退字体，中文/日文会比西文明显偏细。
+/// 基线由 epaint 统一对齐到主字体，不需要额外补偿。
 /// 其余字形（其它文字系统、emoji）仍交给 provider 按需发现。
 pub(crate) fn build(weight: u16, locale: &str) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
@@ -79,14 +82,13 @@ pub(crate) fn build(weight: u16, locale: &str) -> FontDefinitions {
 
     if let Some(font) = query_primary(&mut collection, &mut cache, weight) {
         let key = "system-sans".to_owned();
-        insert(&mut fonts, &key, font, 0.0);
+        insert(&mut fonts, &key, font);
         preferred.push(key);
     }
 
     if let Some(font) = query_cjk(&mut collection, &mut cache, language.as_ref(), weight) {
         let key = format!("cjk-{}", slug(&font.family));
-        let offset = cjk_y_offset_factor(&font.family);
-        insert(&mut fonts, &key, font, offset);
+        insert(&mut fonts, &key, font);
         preferred.push(key);
     }
 
@@ -99,7 +101,7 @@ pub(crate) fn build(weight: u16, locale: &str) -> FontDefinitions {
 }
 
 struct Picked {
-    /// 字体家族名（CJK 基线补偿按家族名查表）。
+    /// 字体家族名。
     family: String,
     blob: fontique::Blob<u8>,
     index: u32,
@@ -164,19 +166,6 @@ fn coords(synthesis: fontique::Synthesis) -> VariationCoords {
             .iter()
             .map(|(tag, value)| (tag.to_be_bytes(), *value)),
     )
-}
-
-/// CJK 字体的基线校正量（`FontTweak.y_offset_factor`，正值下移）。
-///
-/// epaint 会把字体行高比主字体（SF）多出来的部分按 0.5 的比例把基线往上顶。
-/// Hiragino 的 leading 很大（行高≈1.5em），基线比 SF 高约 3px，所以下移补偿；
-/// Apple SD Gothic Neo 行高略大，做小幅补偿。PingFang 与 SF 基本一致。
-fn cjk_y_offset_factor(family: &str) -> f32 {
-    match family {
-        "Hiragino Sans" => 0.22,
-        "Apple SD Gothic Neo" => 0.06,
-        _ => 0.0,
-    }
 }
 
 /// 字体家族名转成 egui `font_data` 的安全 key。
@@ -258,12 +247,11 @@ fn query_family(
     })
 }
 
-fn insert(fonts: &mut FontDefinitions, key: &str, font: Picked, y_offset_factor: f32) {
+fn insert(fonts: &mut FontDefinitions, key: &str, font: Picked) {
     let (blob, _) = font.blob.into_raw_parts();
     let mut data = FontData::from_blob(blob, font.index);
     data.tweak = FontTweak {
         coords: font.coords,
-        y_offset_factor,
         ..FontTweak::default()
     };
     fonts.font_data.insert(key.to_owned(), Arc::new(data));
@@ -383,57 +371,45 @@ mod tests {
         }
     }
 
-    /// 回归：日文 Hiragino 的 leading 偏大，epaint 会把基线上顶约 3px。
-    /// `cjk_y_offset_factor` 是唯一的补偿来源，删掉它假名就会上移。
+    /// 回归：egui 0.38 起 epaint 把混合脚本统一对齐到主字体基线，
+    /// CJK 字体不应再带 y_offset_factor 补偿，否则假名会被额外下移。
     #[cfg(target_os = "macos")]
     #[test]
-    fn japanese_baseline_is_compensated() {
-        let defs = build(WEIGHT_MEDIUM, "ja-JP");
-        let cjk_key = &defs.families[&FontFamily::Proportional][1];
-        assert!(cjk_key.contains("hiragino"), "日文应选 Hiragino：{cjk_key}");
-        assert!(
-            defs.font_data[cjk_key].tweak.y_offset_factor > 0.1,
-            "日文 CJK 字体必须带基线下移补偿"
-        );
-
-        // epaint 在布局阶段不应用 y_offset_factor（它只在绘制时抬基线），
-        // 所以这里按同样比例把补偿量加到假名位置上再比较。
-        let offset = (16.0 * defs.font_data[cjk_key].tweak.y_offset_factor).round();
-        let ctx = Context::default();
-        ctx.set_fonts(defs);
-        let mut output = ctx.run_ui(Default::default(), |ctx| {
-            let (latin, kana) = ctx.fonts_mut(|fonts| {
-                let galley = fonts.layout_no_wrap(
-                    "Aあ".to_string(),
-                    egui::FontId::proportional(16.0),
-                    egui::Color32::WHITE,
-                );
-                let mut latin = f32::NAN;
-                let mut kana = f32::NAN;
-                for glyph in &galley.rows[0].glyphs {
-                    if glyph.chr == 'A' {
-                        latin = glyph.pos.y;
-                    } else if glyph.chr == 'あ' {
-                        kana = glyph.pos.y + offset;
-                    }
-                }
-                (latin, kana)
-            });
-            assert!(
-                (latin - kana).abs() <= 1.0,
-                "日文假名有效基线 {kana:.2} 与拉丁基线 {latin:.2} 偏差过大（offset={offset}）"
+    fn mixed_script_shares_primary_baseline_without_offset() {
+        for locale in ["ja-JP", "ko-KR", "zh-CN"] {
+            let defs = build(WEIGHT_MEDIUM, locale);
+            let cjk_key = &defs.families[&FontFamily::Proportional][1];
+            assert_eq!(
+                defs.font_data[cjk_key].tweak.y_offset_factor, 0.0,
+                "{locale}: CJK 字体不应再带基线补偿"
             );
-        });
-        output.textures_delta.clear();
-    }
-
-    /// 韩文 Apple SD Gothic Neo 需要小幅补偿；中文 PingFang 与 SF 一致，不需要。
-    #[test]
-    fn baseline_offset_table_matches_expectations() {
-        assert_eq!(cjk_y_offset_factor("Hiragino Sans"), 0.22);
-        assert_eq!(cjk_y_offset_factor("Apple SD Gothic Neo"), 0.06);
-        assert_eq!(cjk_y_offset_factor("PingFang SC"), 0.0);
-        assert_eq!(cjk_y_offset_factor("Segoe UI"), 0.0);
+            let ctx = Context::default();
+            ctx.set_fonts(defs);
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                let (latin, cjk) = ctx.fonts_mut(|fonts| {
+                    let galley = fonts.layout_no_wrap(
+                        "Aあ가字".to_string(),
+                        egui::FontId::proportional(16.0),
+                        egui::Color32::WHITE,
+                    );
+                    let mut latin = f32::NAN;
+                    let mut cjk = f32::NAN;
+                    for glyph in &galley.rows[0].glyphs {
+                        if glyph.chr == 'A' {
+                            latin = glyph.pos.y;
+                        } else if glyph.chr == 'あ' || glyph.chr == '가' || glyph.chr == '字' {
+                            cjk = glyph.pos.y;
+                        }
+                    }
+                    (latin, cjk)
+                });
+                assert!(
+                    (latin - cjk).abs() <= 1.0,
+                    "{locale}: CJK 基线 {cjk:.2} 与拉丁基线 {latin:.2} 偏差过大"
+                );
+            });
+            output.textures_delta.clear();
+        }
     }
 
     #[cfg(target_os = "macos")]
