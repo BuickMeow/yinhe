@@ -49,7 +49,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context) -> bool {
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(
+                    crate::chrome::dialog::title_bar_left(
                         ui,
                         t!("dialog.gpu_lost.title").as_ref(),
                         &mut close,

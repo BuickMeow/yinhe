@@ -51,7 +51,7 @@ pub(crate) fn show_viewport(
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(
+                    crate::chrome::dialog::title_bar_left(
                         ui,
                         t!("dialog.unsaved.title").as_ref(),
                         &mut close,

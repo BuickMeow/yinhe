@@ -308,6 +308,26 @@ fn dialog_drag_rect(bar_rect: egui::Rect, has_custom_close: bool) -> egui::Rect 
 ///
 /// Sets `*close = true` when the close button is clicked.
 pub(crate) fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool, allow_maximize: bool) {
+    title_bar_impl(ui, title, close, allow_maximize, false);
+}
+
+/// 新设计弹窗标题栏：左对齐标题，保持 32px 高度与关闭/拖拽语义。
+pub(crate) fn title_bar_left(
+    ui: &mut egui::Ui,
+    title: &str,
+    close: &mut bool,
+    allow_maximize: bool,
+) {
+    title_bar_impl(ui, title, close, allow_maximize, true);
+}
+
+fn title_bar_impl(
+    ui: &mut egui::Ui,
+    title: &str,
+    close: &mut bool,
+    allow_maximize: bool,
+    align_left: bool,
+) {
     #[cfg(target_os = "macos")]
     let _ = close;
 
@@ -340,17 +360,30 @@ pub(crate) fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool, allow_
         }
     }
 
-    // ── Centered title (both platforms) ──
-    ui.painter().text(
-        egui::pos2(bar_rect.center().x, bar_rect.min.y + height / 2.0),
-        egui::Align2::CENTER_CENTER,
-        title,
-        egui::FontId::proportional(crate::scaling::scaled_font(
-            ui.ctx(),
-            crate::theme::SUB_TITLE_FONT,
-        )),
-        crate::theme::text_bright(),
-    );
+    // ── Title (centered for settings/tools, left-aligned for dialogs) ──
+    if align_left {
+        ui.painter().text(
+            egui::pos2(bar_rect.min.x + 20.0, bar_rect.min.y + height / 2.0),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(crate::scaling::scaled_font(
+                ui.ctx(),
+                crate::theme::SUB_TITLE_FONT + 1.0,
+            )),
+            crate::theme::text_primary(),
+        );
+    } else {
+        ui.painter().text(
+            egui::pos2(bar_rect.center().x, bar_rect.min.y + height / 2.0),
+            egui::Align2::CENTER_CENTER,
+            title,
+            egui::FontId::proportional(crate::scaling::scaled_font(
+                ui.ctx(),
+                crate::theme::SUB_TITLE_FONT,
+            )),
+            crate::theme::text_bright(),
+        );
+    }
 
     // ── Drag region (both platforms) ──
     // 用固定 Id（非 next_auto_id），否则双击跨帧 Id 变化导致 double_clicked 永远为 false。

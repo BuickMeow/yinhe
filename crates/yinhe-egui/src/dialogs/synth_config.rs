@@ -71,7 +71,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, &title, &mut close, true);
+                    crate::chrome::dialog::title_bar_left(ui, &title, &mut close, true);
                     crate::chrome::dialog::body_frame().show(ui, |ui| {
                         // ── 模式选择：默认（全局） / 此通道专用 ──
                         let mut switch_to_global = false;

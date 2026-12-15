@@ -76,7 +76,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
+                    crate::chrome::dialog::title_bar_left(ui, title.as_ref(), &mut closed, true);
                     crate::chrome::dialog::body_frame().show(ui, |ui| {
                         let Some(doc) = app.docs.workspace_mut().documents.get_mut(idx) else {
                             return;

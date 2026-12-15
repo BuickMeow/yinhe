@@ -58,7 +58,7 @@ pub(crate) fn show_project_settings_viewport(
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(
+                    crate::chrome::dialog::title_bar_left(
                         ui,
                         t!("dialog.project_settings.title").as_ref(),
                         &mut close,

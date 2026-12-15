@@ -551,7 +551,7 @@ fn picker_window(
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
+                    crate::chrome::dialog::title_bar_left(ui, title.as_ref(), &mut closed, true);
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
                             // 左栏贴窗口左缘（无内边距、无底色），列表与信息保留右/下边距。

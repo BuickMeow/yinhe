@@ -231,7 +231,12 @@ pub(crate) fn show_viewport(
                 })
                 .show(vctx, |ui| {
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut title_close, true);
+                    crate::chrome::dialog::title_bar_left(
+                        ui,
+                        title.as_ref(),
+                        &mut title_close,
+                        true,
+                    );
                     if title_close {
                         close = true;
                     }

@@ -360,7 +360,7 @@ pub(crate) fn show_viewport(
                 })
                 .show(vctx, |ui| {
                     let mut close = close_requested;
-                    crate::chrome::dialog::title_bar(
+                    crate::chrome::dialog::title_bar_left(
                         ui,
                         t!("dialog.archive.title").as_ref(),
                         &mut close,
@@ -469,7 +469,7 @@ pub(crate) fn show_password_prompt_viewport(
                 })
                 .show(vctx, |ui| {
                     let mut close = close_requested;
-                    crate::chrome::dialog::title_bar(
+                    crate::chrome::dialog::title_bar_left(
                         ui,
                         t!("dialog.archive.password_title").as_ref(),
                         &mut close,

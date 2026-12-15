@@ -7,7 +7,9 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::chrome::dialog::{centered_viewport_builder, content_with_bottom_buttons, title_bar};
+use crate::chrome::dialog::{
+    centered_viewport_builder, content_with_bottom_buttons, title_bar_left,
+};
 use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
 
 /// 上下文说明（位置/目标轨道）：普通正文 13 号主色。
@@ -48,7 +50,7 @@ fn show_param_window(
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    title_bar(ui, title, &mut title_close, false);
+                    title_bar_left(ui, title, &mut title_close, false);
                     crate::chrome::dialog::body_frame().show(ui, |ui| {
                         let zone = btn_zone_h(ui.ctx());
                         let mut clicked: Option<usize> = None;

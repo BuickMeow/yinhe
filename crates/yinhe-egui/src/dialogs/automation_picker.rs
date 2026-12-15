@@ -205,7 +205,7 @@ pub(crate) fn show_viewport(
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut close, false);
+                    crate::chrome::dialog::title_bar_left(ui, title.as_ref(), &mut close, false);
                     crate::chrome::dialog::body_frame().show(ui, |ui| {
                         if state.filter_dirty {
                             state.rebuild_filter();

@@ -10,7 +10,9 @@ use rust_i18n::t;
 
 use yinhe_types::{NOTE_NAMES, ScaleType};
 
-use crate::chrome::dialog::{centered_viewport_builder, content_with_bottom_buttons, title_bar};
+use crate::chrome::dialog::{
+    centered_viewport_builder, content_with_bottom_buttons, title_bar_left,
+};
 use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
 use crate::widgets::{menu, rows};
 
@@ -114,7 +116,7 @@ impl ScaleDialogState {
                     })
                     .show(vctx, |ui| {
                         let mut title_close = false;
-                        title_bar(ui, title.as_ref(), &mut title_close, true);
+                        title_bar_left(ui, title.as_ref(), &mut title_close, true);
                         if title_close {
                             close = true;
                         }

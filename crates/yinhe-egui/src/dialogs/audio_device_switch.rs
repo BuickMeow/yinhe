@@ -77,7 +77,7 @@ pub(crate) fn show_viewport(
                 })
                 .show(vctx, |ui| {
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar(
+                    crate::chrome::dialog::title_bar_left(
                         ui,
                         t!("dialog.audio_switch.title").as_ref(),
                         &mut title_close,

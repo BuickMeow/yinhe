@@ -30,7 +30,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, doc: Option<&m
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut close, true);
+                    crate::chrome::dialog::title_bar_left(ui, title.as_ref(), &mut close, true);
                     crate::chrome::dialog::body_frame().show(ui, |ui| {
                         let btn_zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
                         crate::chrome::dialog::content_with_bottom_buttons(
