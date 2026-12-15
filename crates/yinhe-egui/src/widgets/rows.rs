@@ -42,16 +42,17 @@ pub(crate) fn value_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl
 
 /// 表单行：固定宽标签列 + 右侧自定义控件（几何随字体缩放）。
 pub(crate) fn form_row(ui: &mut egui::Ui, label: &str, add_control: impl FnOnce(&mut egui::Ui)) {
-    let w = scaled_font(ui.ctx(), theme::FIELD_LABEL_W);
+    // Yinhe Studio 弹窗表单：标签列 92、标签与值列间距 12、标签用次要文字色。
+    let w = scaled_font(ui.ctx(), 92.0);
     let h = super::control::h(ui.ctx());
     // 左右列由 StripBuilder 分配，控件不会把标签列挤走。
-    crate::widgets::grid::fixed_row(ui, theme::GAP_SM, h, w, |cells| {
+    crate::widgets::grid::fixed_row(ui, scaled_font(ui.ctx(), 12.0), h, w, |cells| {
         cells.cell(|ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(label)
                         .size(scaled_font(ui.ctx(), theme::BODY_FONT))
-                        .color(theme::text_label()),
+                        .color(theme::text_secondary()),
                 );
             });
         });
@@ -98,6 +99,22 @@ pub(crate) fn setting_row_plain(
     add_control: impl FnOnce(&mut egui::Ui),
 ) {
     row_impl(ui, title, "", true, add_control);
+}
+
+/// 弹窗列表卡片：无边框表面色卡片（12px 圆角、6px 内边距），承载连续列表行。
+pub(crate) fn list_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let radius = scaled_font(&ctx, 12.0).round() as u8;
+    let pad = scaled_font(&ctx, 6.0).round() as i8;
+    egui::Frame::new()
+        .fill(theme::control_bg())
+        .corner_radius(egui::CornerRadius::same(radius))
+        .inner_margin(egui::Margin::same(pad))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
 }
 
 /// 设置分组卡片：无边框控件表面色卡片，承载一组连续设置行。

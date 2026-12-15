@@ -54,6 +54,7 @@ pub fn decimal_drag_value<'a, Num: egui::emath::Numeric>(
         speed: None,
         suffix: None,
         fixed_decimals: None,
+        width: None,
     }
 }
 
@@ -64,6 +65,7 @@ pub struct ControlDragValue<'a, Num: egui::emath::Numeric> {
     speed: Option<f64>,
     suffix: Option<String>,
     fixed_decimals: Option<usize>,
+    width: Option<f32>,
 }
 
 impl<Num: egui::emath::Numeric> ControlDragValue<'_, Num> {
@@ -82,6 +84,11 @@ impl<Num: egui::emath::Numeric> ControlDragValue<'_, Num> {
     }
     pub fn fixed_decimals(mut self, n: usize) -> Self {
         self.fixed_decimals = Some(n);
+        self
+    }
+    /// 控件总宽（含内边距）；用于对话框里铺满表单值列的输入框。
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 }
@@ -112,11 +119,17 @@ impl<Num: egui::emath::Numeric> egui::Widget for ControlDragValue<'_, Num> {
             .fill(control::field_bg(&ctx))
             .corner_radius(radius)
             .inner_margin(egui::Margin::symmetric(pad_x, 0));
+        let target_w = self.width;
         let inner = frame.show(ui, |ui| {
             // 在 `right_to_left(Align::Center)` 等布局里，`Frame` 会把内容撑满
             // 父容器的可用高度（实测行高 35），必须显式锁死最大高度，才能与
             // 其它 `allocate_exact_size(control::h)` 的控件等高。
             ui.set_max_height(control::h(ui.ctx()));
+            if let Some(w) = target_w {
+                let inner_w = (w - 2.0 * pad_x as f32).max(1.0);
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+            }
             ui.spacing_mut().interact_size.y = control::h(ui.ctx());
             ui.scope(|ui| {
                 apply_frameless_drag_visuals(ui);

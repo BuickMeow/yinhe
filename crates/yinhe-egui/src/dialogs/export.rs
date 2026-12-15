@@ -31,7 +31,7 @@ pub(crate) fn show_settings_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(&ctx_clone, t!("dialog.export.settings_title").as_ref(), crate::chrome::dialog::content_size(&ctx_clone,360.,&[],3), false),
+        crate::chrome::dialog::centered_viewport_builder(&ctx_clone, t!("dialog.export.settings_title").as_ref(), crate::chrome::dialog::content_size(&ctx_clone,420.,&[],3), false),
         move |vctx, _class| {
             let mut close = false;
             if vctx.input(|i| i.viewport().close_requested()) {
@@ -65,11 +65,12 @@ pub(crate) fn show_settings_viewport(
                                                     "32-bit float"
                                                 }
                                             };
+                                            let w = ui.available_width();
                                             crate::widgets::combo::combo_box(
                                                 ui,
                                                 "export_bit_depth",
                                                 current,
-                                                160.0,
+                                                w,
                                                 |ui| {
                                                     if crate::widgets::combo::combo_item(
                                                         ui,
@@ -122,11 +123,12 @@ pub(crate) fn show_settings_viewport(
                                             };
                                             let sample_rates: [u32; 5] =
                                                 [0, 44100, 48000, 96000, 192000];
+                                            let w = ui.available_width();
                                             crate::widgets::combo::combo_box(
                                                 ui,
                                                 "export_sample_rate",
                                                 &sr_text,
-                                                160.0,
+                                                w,
                                                 |ui| {
                                                     for &rate in &sample_rates {
                                                         let label = if rate == 0 {
@@ -149,7 +151,8 @@ pub(crate) fn show_settings_viewport(
                                         },
                                     );
 
-                                    crate::widgets::rows::form_row(ui, "", |ui| {
+                                    crate::widgets::rows::inline_row(ui, |ui| {
+                                        ui.add_space(4.0);
                                         let mut on = wm_cb.get();
                                         if crate::widgets::checkbox::checkbox(
                                             ui,
@@ -169,7 +172,7 @@ pub(crate) fn show_settings_viewport(
                                     match dialog_button_row(
                                         ui,
                                         &[
-                                            DialogButton::secondary(cancel.as_ref()),
+                                            DialogButton::ghost(cancel.as_ref()),
                                             DialogButton::primary(start.as_ref()),
                                         ],
                                     ) {

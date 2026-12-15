@@ -7,7 +7,7 @@ use eframe::egui;
 
 /// 圆点半径（逻辑像素，随字体缩放）。
 pub(crate) fn radius(ctx: &egui::Context) -> f32 {
-    crate::scaling::scaled_font(ctx, 7.0)
+    crate::scaling::scaled_font(ctx, 8.0)
 }
 
 /// 纯绘制：在 `center` 画一个半径 `r` 的单选圆点（无交互）。
@@ -18,14 +18,16 @@ pub(crate) fn paint_radio(
     selected: bool,
     hovered: bool,
 ) {
-    let stroke_color = if hovered {
+    let stroke_color = if selected {
+        crate::theme::accent_active()
+    } else if hovered {
         crate::theme::text_secondary()
     } else {
         crate::theme::text_label()
     };
     painter.circle_stroke(center, r, egui::Stroke::new(1.5, stroke_color));
     if selected {
-        painter.circle_filled(center, r * 0.55, crate::theme::accent_active());
+        painter.circle_filled(center, r * 0.5, crate::theme::accent_active());
     }
 }
 

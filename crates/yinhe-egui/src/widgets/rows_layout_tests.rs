@@ -569,7 +569,7 @@ fn form_label_and_setting_hint_use_body_size() {
         "表单标签字号应为 {:.1}，实际 {label_size}",
         crate::theme::BODY_FONT
     );
-    assert_eq!(label_color, crate::theme::text_label());
+    assert_eq!(label_color, crate::theme::text_secondary());
 
     let (hint_size, hint_color) = find("说明文字").expect("设置说明");
     assert!(

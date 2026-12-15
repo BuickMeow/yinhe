@@ -18,9 +18,9 @@ fn context_label(ui: &mut egui::Ui, text: &str) {
         egui::RichText::new(text)
             .size(crate::scaling::scaled_font(
                 ui.ctx(),
-                crate::theme::SUB_TITLE_FONT,
+                crate::theme::BODY_FONT,
             ))
-            .color(crate::theme::text_primary()),
+            .color(crate::theme::text_secondary()),
     );
 }
 
@@ -64,7 +64,7 @@ fn show_param_window(
                                 clicked = dialog_button_row(
                                     ui,
                                     &[
-                                        DialogButton::secondary(cancel.as_ref()),
+                                        DialogButton::ghost(cancel.as_ref()),
                                         DialogButton::primary(ok.as_ref()),
                                     ],
                                 );
@@ -143,11 +143,13 @@ impl InsertBpmState {
                 context_label(ui, position.as_ref());
                 ui.add_space(crate::theme::GAP);
                 crate::widgets::rows::form_row(ui, t!("menu.insert.bpm").as_ref(), |ui| {
+                    let w = ui.available_width();
                     ui.add(
                         crate::widgets::numeric_input::decimal_drag_value(&mut bpm)
                             .range(0.0..=60_000_000.0)
                             .speed(0.5)
-                            .suffix(" BPM"),
+                            .suffix(" BPM")
+                            .width(w),
                     );
                 });
             },
@@ -220,11 +222,12 @@ impl InsertTimeSigState {
                 ui.add_space(crate::theme::GAP);
                 let ctx = ui.ctx().clone();
                 let h = crate::widgets::control::h(&ctx);
-                let field_w = crate::scaling::scaled_font(&ctx, 92.0);
-                let slash_w = crate::scaling::scaled_font(&ctx, 16.0);
-                let gap = crate::theme::GAP_SM;
+                let field_w = crate::scaling::scaled_font(&ctx, 86.0);
+                let slash_w = crate::scaling::scaled_font(&ctx, 18.0);
+                let gap = crate::scaling::scaled_font(&ctx, 10.0);
                 let avail = ui.available_width();
                 let pair_w = field_w * 2.0 + slash_w + gap * 2.0;
+                ui.add_space(4.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(avail, h),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -232,17 +235,18 @@ impl InsertTimeSigState {
                         ui.spacing_mut().item_spacing.x = gap;
                         ui.add_space((avail - pair_w).max(0.0) * 0.5);
                         ui.name_inputs(t!("quantize.numerator").as_ref(), |ui| {
-                            crate::widgets::stepper::stepper(&mut numerator)
-                                .range(1u8..=32)
-                                .step(1.0)
-                                .width(field_w)
-                                .show(ui);
+                            ui.add(
+                                crate::widgets::numeric_input::decimal_drag_value(&mut numerator)
+                                    .range(1u8..=32)
+                                    .speed(1.0)
+                                    .width(field_w),
+                            );
                         });
                         ui.label(
                             egui::RichText::new("/")
                                 .size(crate::scaling::scaled_font(
                                     &ctx,
-                                    crate::theme::SUB_TITLE_FONT,
+                                    crate::theme::SUB_TITLE_FONT + 1.0,
                                 ))
                                 .color(crate::theme::text_secondary()),
                         );
@@ -342,10 +346,12 @@ impl InsertPcState {
                     ui,
                     t!("event_browser.header.program").as_ref(),
                     |ui| {
+                        let w = ui.available_width();
                         ui.add(
                             crate::widgets::numeric_input::decimal_drag_value(&mut program)
                                 .range(0..=127)
-                                .speed(2.0),
+                                .speed(2.0)
+                                .width(w),
                         );
                     },
                 );

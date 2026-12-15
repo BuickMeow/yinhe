@@ -26,8 +26,10 @@ pub(crate) const BTN_ZONE_H: f32 = 44.0;
 pub(crate) enum DialogButtonKind {
     /// 主操作：确定/保存/创建/开始导出，强调色实底。
     Primary,
-    /// 普通操作：取消/关闭/返回/重置等。
+    /// 普通操作：应用/关闭等带浅底按钮。
     Secondary,
+    /// 幽灵操作：取消/返回/重置/刷新等，常态透明，仅悬停显底。
+    Ghost,
     /// 破坏性操作：丢弃/退出，红色文字警示。
     Danger,
 }
@@ -52,6 +54,14 @@ impl<'a> DialogButton<'a> {
         Self {
             text,
             kind: DialogButtonKind::Secondary,
+            enabled: true,
+        }
+    }
+
+    pub fn ghost(text: &'a str) -> Self {
+        Self {
+            text,
+            kind: DialogButtonKind::Ghost,
             enabled: true,
         }
     }
@@ -133,6 +143,7 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
         match spec.kind {
             DialogButtonKind::Primary => primary_fg,
             DialogButtonKind::Secondary => crate::theme::text_primary(),
+            DialogButtonKind::Ghost => crate::theme::text_secondary(),
             DialogButtonKind::Danger => crate::theme::danger_text_bright(),
         }
     };
@@ -159,11 +170,18 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
         let base = match spec.kind {
             DialogButtonKind::Primary => primary_bg,
             DialogButtonKind::Secondary => crate::theme::btn_bg(),
-            DialogButtonKind::Danger => egui::Color32::TRANSPARENT,
+            DialogButtonKind::Ghost | DialogButtonKind::Danger => egui::Color32::TRANSPARENT,
         };
         let fill = if !spec.enabled {
-            crate::theme::btn_bg()
-        } else if spec.kind == DialogButtonKind::Danger {
+            if matches!(spec.kind, DialogButtonKind::Ghost) {
+                egui::Color32::TRANSPARENT
+            } else {
+                crate::theme::btn_bg()
+            }
+        } else if matches!(
+            spec.kind,
+            DialogButtonKind::Ghost | DialogButtonKind::Danger
+        ) {
             if resp.is_pointer_button_down_on() {
                 crate::theme::pressed_color(crate::theme::btn_bg())
             } else if resp.hovered() {

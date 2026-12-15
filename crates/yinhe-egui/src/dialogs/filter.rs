@@ -250,36 +250,66 @@ pub(crate) fn show_viewport(
                                     .auto_shrink([false, false])
                                     .max_height(ui.available_height())
                                     .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                                        ui.spacing_mut().item_spacing.y = crate::theme::GAP;
                                         show_note_section(ui, state, num_tracks);
                                         ui.add_space(crate::theme::GAP_SM);
                                         show_automation_section(ui, state);
                                     });
                             },
                             |ui| {
-                                use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
-                                };
+                                use crate::chrome::dialog_buttons::DialogButton;
                                 let clear = t!("dialog.filter.clear");
                                 let cancel = t!("dialog.filter.cancel");
                                 let apply = t!("dialog.filter.apply");
                                 let ok = t!("dialog.filter.ok");
-                                if let Some(idx) = dialog_button_row(
-                                    ui,
-                                    &[
-                                        DialogButton::secondary(clear.as_ref()),
-                                        DialogButton::secondary(cancel.as_ref()),
-                                        DialogButton::secondary(apply.as_ref()),
-                                        DialogButton::primary(ok.as_ref()),
-                                    ],
-                                ) {
-                                    action = match idx {
-                                        0 => FilterDialogAction::Clear,
-                                        1 => FilterDialogAction::Cancel,
-                                        2 => FilterDialogAction::Apply,
-                                        _ => FilterDialogAction::Confirm,
-                                    };
-                                }
+                                let h = crate::scaling::scaled_font(ui.ctx(), 32.0);
+                                let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
+                                let avail = ui.available_width();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        if crate::chrome::dialog_buttons::dialog_button(
+                                            ui,
+                                            &DialogButton::ghost(clear.as_ref()),
+                                        )
+                                        .clicked()
+                                        {
+                                            action = FilterDialogAction::Clear;
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = gap;
+                                                let clicked = [
+                                                    crate::chrome::dialog_buttons::dialog_button(
+                                                        ui,
+                                                        &DialogButton::primary(ok.as_ref()),
+                                                    )
+                                                    .clicked(),
+                                                    crate::chrome::dialog_buttons::dialog_button(
+                                                        ui,
+                                                        &DialogButton::secondary(apply.as_ref()),
+                                                    )
+                                                    .clicked(),
+                                                    crate::chrome::dialog_buttons::dialog_button(
+                                                        ui,
+                                                        &DialogButton::ghost(cancel.as_ref()),
+                                                    )
+                                                    .clicked(),
+                                                ];
+                                                if clicked[0] {
+                                                    action = FilterDialogAction::Confirm;
+                                                } else if clicked[1] {
+                                                    action = FilterDialogAction::Apply;
+                                                } else if clicked[2] {
+                                                    action = FilterDialogAction::Cancel;
+                                                }
+                                            },
+                                        );
+                                    },
+                                );
                             },
                         );
                     });
@@ -331,7 +361,7 @@ fn bound_row(
     add_range: impl FnOnce(&mut egui::Ui),
 ) {
     let h = crate::widgets::control::h(ui.ctx());
-    let range_w = crate::scaling::scaled_font(ui.ctx(), 176.0);
+    let range_w = crate::scaling::scaled_font(ui.ctx(), 184.0);
     crate::widgets::grid::fixed_columns(
         ui,
         crate::theme::GAP_SM,
@@ -367,10 +397,12 @@ fn checkbox_row(ui: &mut egui::Ui, title: &str, checked: &mut bool) {
 }
 
 fn drag_u32(ui: &mut egui::Ui, v: &mut u32, max: u32) {
+    let w = crate::scaling::scaled_font(ui.ctx(), 76.0);
     ui.add(
         crate::widgets::numeric_input::decimal_drag_value(v)
             .range(0..=max)
-            .speed(1.0),
+            .speed(1.0)
+            .width(w),
     );
 }
 
@@ -425,16 +457,19 @@ fn show_note_section(ui: &mut egui::Ui, state: &mut FilterDialogState, num_track
         t!("dialog.filter.gate").as_ref(),
         &mut state.gate_enabled,
         |ui| {
+            let w = crate::scaling::scaled_font(ui.ctx(), 76.0);
             ui.add(
                 crate::widgets::numeric_input::decimal_drag_value(&mut state.gate_hi)
                     .range(1..=u32::MAX)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .width(w),
             );
             ui.label("~");
             ui.add(
                 crate::widgets::numeric_input::decimal_drag_value(&mut state.gate_lo)
                     .range(1..=u32::MAX)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .width(w),
             );
         },
     );

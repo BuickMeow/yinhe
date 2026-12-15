@@ -129,52 +129,46 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
                             ui,
                             btn_zone_h,
                             |ui| {
-                                ui.add_space(6.0);
+                                ui.add_space(12.0);
                                 let ctx = ui.ctx().clone();
                                 let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
                                 let bpm_text = bpm
                                     .map(yinhe_types::time_format::format_bpm)
                                     .unwrap_or_else(|| "--".to_string());
-                                ui.label(
-                                    egui::RichText::new(bpm_text)
-                                        .size(scale(42.0))
-                                        .color(crate::theme::text_bright()),
-                                );
-                                ui.add_space(crate::theme::GAP_TIGHT);
-                                ui.label(
-                                    egui::RichText::new("BPM")
-                                        .size(scale(crate::theme::BODY_FONT))
-                                        .color(crate::theme::text_secondary()),
-                                );
-                                ui.add_space(crate::theme::GAP_SM);
-                                ui.label(
-                                    egui::RichText::new(t!(
-                                        "dialog.tap_tempo.taps",
-                                        n = state.taps.len()
-                                    ))
-                                    .size(scale(crate::theme::BODY_FONT))
-                                    .color(crate::theme::text_secondary()),
-                                );
-                                ui.add_space(crate::theme::GAP);
-                                let size = egui::vec2(ui.available_width().min(256.0), 64.0);
-                                let resp = crate::widgets::flat::flat_button_filled(
-                                    ui,
-                                    egui::RichText::new(t!("dialog.tap_tempo.tap"))
-                                        .size(scale(16.0))
-                                        .color(crate::theme::text_bright()),
-                                    size,
-                                    None,
-                                    true,
-                                );
-                                if resp.clicked() {
-                                    tapped = true;
-                                }
-                                ui.add_space(crate::theme::GAP_SM);
-                                ui.label(
-                                    egui::RichText::new(t!("dialog.tap_tempo.hint"))
-                                        .size(scale(crate::theme::BODY_FONT))
-                                        .color(crate::theme::text_secondary()),
-                                );
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(bpm_text)
+                                            .size(scale(44.0))
+                                            .color(crate::theme::text_primary()),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("BPM")
+                                            .size(scale(crate::theme::SMALL_FONT))
+                                            .color(crate::theme::text_label()),
+                                    );
+                                    ui.add_space(crate::theme::GAP_SM);
+                                    ui.label(
+                                        egui::RichText::new(t!(
+                                            "dialog.tap_tempo.taps",
+                                            n = state.taps.len()
+                                        ))
+                                        .size(scale(crate::theme::SMALL_FONT))
+                                        .color(crate::theme::text_label()),
+                                    );
+                                    ui.add_space(14.0);
+                                    let size = egui::vec2(scale(230.0), scale(58.0));
+                                    let resp =
+                                        tap_button(ui, size, t!("dialog.tap_tempo.tap").as_ref());
+                                    if resp.clicked() {
+                                        tapped = true;
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        egui::RichText::new(t!("dialog.tap_tempo.hint"))
+                                            .size(scale(crate::theme::SMALL_FONT))
+                                            .color(crate::theme::text_label()),
+                                    );
+                                });
                             },
                             |ui| {
                                 use crate::chrome::dialog_buttons::{
@@ -183,7 +177,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
                                 let reset_label = t!("dialog.tap_tempo.reset");
                                 if dialog_button_row(
                                     ui,
-                                    &[DialogButton::secondary(reset_label.as_ref())],
+                                    &[DialogButton::ghost(reset_label.as_ref())],
                                 )
                                 .is_some()
                                 {
@@ -207,6 +201,31 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
     );
 
     closed
+}
+
+/// 大号强调主按钮（敲击区）：主色实底、对比色文字、12px 圆角。
+fn tap_button(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let accent = crate::theme::accent_active();
+    let fill = if resp.is_pointer_button_down_on() {
+        crate::theme::pressed_color(accent)
+    } else if resp.hovered() {
+        crate::theme::hover_color(accent)
+    } else {
+        accent
+    };
+    ui.painter().rect_filled(rect, scale(12.0), fill);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(scale(16.0)),
+        crate::theme::contrast_text(accent),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

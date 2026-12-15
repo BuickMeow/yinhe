@@ -3,12 +3,96 @@
 //! 局部覆盖确保 1.5 宽更清晰（并处理 disabled 态），作用域外不受影响。
 
 /// 主题复选框（普通场景）。
+///
+/// 弹窗/设置等新设计作用域使用自绘样式（16px 圆角方块、强调色底 + 深色对勾），
+/// 与 Yinhe Studio 设计稿一致；主界面仍沿用原生样式，避免影响 24px 主控件区。
 pub(crate) fn checkbox(
     ui: &mut egui::Ui,
     checked: &mut bool,
     text: impl Into<egui::WidgetText>,
 ) -> egui::Response {
+    if super::control::is_borderless(ui.ctx()) {
+        return styled_checkbox(ui, checked, text, false);
+    }
     check_scope(ui, |ui| ui.checkbox(checked, text)).inner
+}
+
+/// 新设计作用域复选框：自绘方块与对勾，保留 CheckBox 无障碍角色与点击语义。
+fn styled_checkbox(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    text: impl Into<egui::WidgetText>,
+    mixed: bool,
+) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let text: egui::WidgetText = text.into();
+    let label = text.text().to_owned();
+    let galley = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        ui.available_width(),
+        egui::TextStyle::Button,
+    );
+    let h = super::control::h(&ctx);
+    let width = ui.available_width();
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
+    let enabled = ui.is_enabled();
+    let selected = *checked || mixed;
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *checked, label.clone())
+    });
+    if resp.clicked() && enabled {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let box_side = scale(16.0);
+        let box_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x, rect.center().y - box_side * 0.5),
+            egui::vec2(box_side, box_side),
+        );
+        let radius = scale(4.0);
+        let fill = if !enabled {
+            crate::theme::control_selected_bg()
+        } else if selected {
+            crate::theme::accent_active()
+        } else if resp.hovered() {
+            crate::theme::hover_color(crate::theme::control_selected_bg())
+        } else {
+            crate::theme::control_selected_bg()
+        };
+        ui.painter().rect_filled(box_rect, radius, fill);
+        if selected {
+            let icon = if mixed {
+                egui_material_icons::icons::ICON_REMOVE
+            } else {
+                egui_material_icons::icons::ICON_CHECK
+            };
+            ui.painter().text(
+                box_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                icon.codepoint,
+                egui::FontId::new(scale(13.0), icon.font_family()),
+                crate::theme::contrast_text(crate::theme::accent_active()),
+            );
+        }
+        let gap = scale(8.0);
+        let color = if enabled {
+            crate::theme::text_primary()
+        } else {
+            crate::theme::text_disabled()
+        };
+        let pos = egui::pos2(
+            box_rect.max.x + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(pos, galley, color);
+        if resp.has_focus() {
+            super::a11y::paint_focus_ring(ui, box_rect, radius);
+        }
+    }
+    resp
 }
 
 /// 支持混合态的复选框：多选对象部分勾选时显示横杠（egui 原生 indeterminate），
@@ -20,6 +104,9 @@ pub(crate) fn checkbox_mixed(
     mixed: bool,
     text: impl Into<egui::WidgetText>,
 ) -> egui::Response {
+    if super::control::is_borderless(ui.ctx()) {
+        return styled_checkbox(ui, checked, text, mixed);
+    }
     check_scope(ui, |ui| {
         ui.add(egui::Checkbox::new(checked, text).indeterminate(mixed))
     })

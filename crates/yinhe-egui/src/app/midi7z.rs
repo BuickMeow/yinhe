@@ -287,22 +287,34 @@ impl App {
                                     ui,
                                     btn_zone_h,
                                     |ui| {
-                                        ui.add_space(8.0);
-                                        ui.label(t!("midi7z.choose_hint").as_ref());
-                                        ui.add_space(8.0);
+                                        ui.add_space(4.0);
+                                        let ctx = ui.ctx().clone();
+                                        ui.label(
+                                            egui::RichText::new(t!("midi7z.choose_hint"))
+                                                .size(crate::scaling::scaled_font(
+                                                    &ctx,
+                                                    crate::theme::BODY_FONT,
+                                                ))
+                                                .color(crate::theme::text_secondary()),
+                                        );
+                                        ui.add_space(crate::theme::GAP);
                                         let mut f = format_cb.get();
-                                        crate::widgets::radio::radio_value(
-                                            ui,
-                                            &mut f,
-                                            MidiArchiveFormat::SevenZ,
-                                            t!("midi7z.format_7z").as_ref(),
-                                        );
-                                        crate::widgets::radio::radio_value(
-                                            ui,
-                                            &mut f,
-                                            MidiArchiveFormat::Zip,
-                                            t!("midi7z.format_zip").as_ref(),
-                                        );
+                                        crate::widgets::rows::list_card(ui, |ui| {
+                                            if format_option_row(
+                                                ui,
+                                                f == MidiArchiveFormat::SevenZ,
+                                                t!("midi7z.format_7z").as_ref(),
+                                            ) {
+                                                f = MidiArchiveFormat::SevenZ;
+                                            }
+                                            if format_option_row(
+                                                ui,
+                                                f == MidiArchiveFormat::Zip,
+                                                t!("midi7z.format_zip").as_ref(),
+                                            ) {
+                                                f = MidiArchiveFormat::Zip;
+                                            }
+                                        });
                                         format_cb.set(f);
                                     },
                                     |ui| {
@@ -314,7 +326,7 @@ impl App {
                                         if let Some(idx) = dialog_button_row(
                                             ui,
                                             &[
-                                                DialogButton::secondary(cancel.as_ref()),
+                                                DialogButton::ghost(cancel.as_ref()),
                                                 DialogButton::primary(export.as_ref()),
                                             ],
                                         ) {
@@ -349,10 +361,54 @@ impl App {
     }
 }
 
+/// 格式选项行：整行可点，圆点 + 文本，选中行使用柔色强调底。
+fn format_option_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let row_h = scale(36.0);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), row_h),
+        egui::Sense::click(),
+    );
+    let radius = scale(8.0);
+    if selected {
+        let tint = yinhe_theme::egui_colors::mix(
+            crate::theme::control_bg(),
+            crate::theme::accent_active(),
+            0.16,
+        );
+        ui.painter().rect_filled(rect, radius, tint);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            radius,
+            crate::theme::hover_color(crate::theme::control_bg()),
+        );
+    }
+    let dot_r = crate::widgets::radio::radius(&ctx);
+    let dot_center = egui::pos2(rect.min.x + scale(16.0) + dot_r, rect.center().y);
+    crate::widgets::radio::paint_radio(ui.painter(), dot_center, dot_r, selected, resp.hovered());
+    ui.painter().text(
+        egui::pos2(dot_center.x + dot_r + scale(8.0), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(scale(crate::theme::BODY_FONT)),
+        crate::theme::text_primary(),
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label)
+    });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
 /// 压缩 MIDI 选择窗口按提示段落与两个格式行定高，底部只留确认区。
 fn midi7z_choose_size(ctx: &egui::Context) -> [f32; 2] {
     let hint = t!("midi7z.choose_hint");
-    crate::chrome::dialog::content_size(ctx, 360., &[hint.as_ref()], 2)
+    let mut size = crate::chrome::dialog::content_size(ctx, 375., &[hint.as_ref()], 2);
+    // 两个选项放进卡片（36 行高 + 6 内边距），比普通 32 行略高。
+    size[1] += crate::scaling::scaled_font(ctx, 16.0);
+    size
 }
 
 #[cfg(test)]
