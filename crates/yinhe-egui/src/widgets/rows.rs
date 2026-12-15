@@ -113,6 +113,29 @@ pub(crate) fn setting_group_separator(ui: &mut egui::Ui) -> egui::Rect {
     rect
 }
 
+/// 页面主标题行：18 号主文字，用于设置等独立页面。
+pub(crate) fn page_title_row(ui: &mut egui::Ui, text: &str) -> egui::Rect {
+    ui.allocate_ui_with_layout(
+        egui::vec2(
+            ui.available_width(),
+            scaled_font(ui.ctx(), theme::SUB_TITLE_FONT) + theme::GAP,
+        ),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .size(scaled_font(ui.ctx(), theme::SUB_TITLE_FONT + 5.0))
+                        .color(theme::text_primary()),
+                )
+                .truncate(),
+            );
+        },
+    )
+    .response
+    .rect
+}
+
 /// 页面/分组标题行：13 号主文字、行高 24，靠位置和组前空白建立层级。
 pub(crate) fn heading_row(ui: &mut egui::Ui, text: &str) -> egui::Rect {
     ui.allocate_ui_with_layout(

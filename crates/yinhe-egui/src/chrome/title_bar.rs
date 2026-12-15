@@ -849,7 +849,11 @@ mod tests {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let mut h = make_harness(&docs, &[]);
         // 「Yinhe」居中于标题栏：1200 宽窗口 → 中心 x = 600
-        click_at(&mut h, egui::pos2(600.0, 16.0), 2.0);
+        click_at(
+            &mut h,
+            egui::pos2(600.0, crate::theme::TITLE_BAR_H * 0.5),
+            2.0,
+        );
         assert_eq!(h.state().action, Some("open_welcome"));
     }
 

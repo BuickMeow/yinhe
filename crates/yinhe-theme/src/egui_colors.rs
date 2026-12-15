@@ -262,19 +262,19 @@ mod tests {
     #[test]
     fn derive_dark_golden_values() {
         let t = derive_theme(crate::base::BaseColors::DARK);
-        assert_eq!(t.app_bg, Color32::from_rgb(25, 25, 28));
-        assert_eq!(t.text_primary, Color32::from_gray(220));
-        assert_eq!(t.text_disabled, Color32::from_gray(79));
-        // 水印级：220 × 0.2 = 44
-        assert_eq!(t.text_faint, Color32::from_gray(44));
-        assert_eq!(t.accent_active, Color32::from_rgb(100, 180, 255));
-        // 选中底 = 背景混强调色（同色相）：25,25,28 混 (100,180,255) 30%
-        assert_eq!(t.selected_bg, Color32::from_rgb(47, 71, 96));
+        assert_eq!(t.app_bg, Color32::from_rgb(12, 15, 20));
+        assert_eq!(t.text_primary, Color32::from_rgb(242, 245, 250));
+        assert_eq!(t.text_disabled, Color32::from_rgb(87, 88, 90));
+        // 水印级：逐通道 × 0.2
+        assert_eq!(t.text_faint, Color32::from_rgb(48, 49, 50));
+        assert_eq!(t.accent_active, Color32::from_rgb(103, 194, 255));
+        // 选中底 = 背景混强调色（同色相）30%
+        assert_eq!(t.selected_bg, Color32::from_rgb(39, 68, 90));
         // 大面积强调填充：同一混合 50%，比 selected_bg 更醒目
-        assert_eq!(t.accent_soft, Color32::from_rgb(62, 102, 141));
+        assert_eq!(t.accent_soft, Color32::from_rgb(57, 104, 137));
         assert_eq!(t.danger, Color32::from_rgb(232, 17, 35));
-        // 线条统一色 = 背景混主文字 18%：25 + (220-25)×0.18 ≈ 60
-        assert_eq!(t.line_fg, Color32::from_rgb(60, 60, 62));
+        // 线条统一色 = 背景混主文字 18%
+        assert_eq!(t.line_fg, Color32::from_rgb(53, 56, 61));
         // hover/选中文字在暗底上应为白
         assert_eq!(t.contrast_fg, Color32::WHITE);
         assert!(t.dark_mode);

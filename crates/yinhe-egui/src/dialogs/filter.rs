@@ -650,7 +650,7 @@ mod tests {
                 state.open(&selection, &model);
                 // default: automation target exists but disabled checkboxes
                 let base = filter_window_size(ui.ctx(), &state);
-                assert!(base[1] < 400., "筛选窗口应收紧，实际 {}", base[1]);
+                assert!(base[1] < 460., "筛选窗口应收紧，实际 {}", base[1]);
                 state.automation_enabled = true;
                 let expanded = filter_window_size(ui.ctx(), &state);
                 assert!(expanded[1] > base[1], "展开自动化目标后应增加高度");

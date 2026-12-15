@@ -276,7 +276,7 @@ pub(crate) fn show_viewport(
 /// ScrollArea 里（自定义两行是第 0/1 行），保证各行同宽、圆点对齐。
 fn content(ui: &mut egui::Ui, state: &mut AutomationPickerState) {
     ui.add_space(4.0);
-    let row_h = crate::scaling::scaled_font(ui.ctx(), 30.0);
+    let row_h = crate::widgets::control::h(ui.ctx());
     let pad = crate::scaling::scaled_font(ui.ctx(), 8.0);
     let label_size = crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT);
 
@@ -475,7 +475,7 @@ mod geom_tests {
     #[test]
     fn rows_share_pitch_and_left_edge() {
         let ctx = init_ctx();
-        let row_h = crate::scaling::scaled_font(&ctx, 30.0);
+        let row_h = crate::widgets::control::h(&ctx);
         let pad = crate::scaling::scaled_font(&ctx, 8.0);
         let mut tops: Vec<f32> = Vec::new();
         let mut minx: Vec<f32> = Vec::new();

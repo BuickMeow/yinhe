@@ -103,7 +103,7 @@ pub use theme::show_theme_tab;
 
 /// 设置分类页标题：13 号主文字、行高 24，标题到首组 4。
 pub(crate) fn page_heading(ui: &mut egui::Ui, text: &str) {
-    crate::widgets::rows::heading_row(ui, text);
+    crate::widgets::rows::page_title_row(ui, text);
     ui.add_space(crate::theme::GAP_SM);
 }
 
@@ -130,7 +130,7 @@ pub fn show_content(
     // 中间留 4px 岛间隙；不再用描边/分隔线，也不再用 stripe_bg 当卡片底（外围与岛内颜色会反）。
     let ctx = ui.ctx().clone();
     let full_height = ui.available_height();
-    let nav_w = crate::scaling::scaled_font(&ctx, 148.0);
+    let nav_w = crate::scaling::scaled_font(&ctx, 176.0);
     let card_pad = crate::theme::GAP;
     let card_gap = crate::theme::ISLAND_GAP;
     let card_inner_h = (full_height - 2.0 * card_pad).max(0.0);
@@ -151,7 +151,7 @@ pub fn show_content(
                 ui.set_height(card_inner_h);
                 ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
                 ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                let nav_row_h = crate::widgets::control::h(ui.ctx());
+                let nav_row_h = crate::scaling::scaled_font(ui.ctx(), 28.0);
                 crate::widgets::scroll::rows_scroll(
                     ui,
                     "settings_left_scroll",
@@ -168,15 +168,29 @@ pub fn show_content(
                             Some(t!("settings.search_hint").as_ref()),
                         );
                         // 搜索框与分类列表之间留出间距（自绘输入框自身无外边距）。
-                        ui.add_space(crate::theme::GAP);
+                        ui.add_space(crate::theme::GAP_SM);
 
                         for (group_index, (group_key, indices)) in
                             CATEGORY_GROUPS.iter().enumerate()
                         {
                             if group_index > 0 {
-                                ui.add_space(crate::theme::GAP);
+                                ui.add_space(crate::theme::GAP_SM);
                             }
-                            crate::widgets::rows::heading_row(ui, t!(*group_key).as_ref());
+                            let group_h = crate::scaling::scaled_font(ui.ctx(), 18.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), group_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(t!(*group_key).as_ref())
+                                            .size(crate::scaling::scaled_font(
+                                                ui.ctx(),
+                                                crate::theme::SMALL_FONT,
+                                            ))
+                                            .color(crate::theme::text_secondary()),
+                                    );
+                                },
+                            );
                             for &i in *indices {
                                 let key = &CATEGORY_KEYS[i];
                                 let selected = settings.ui_session.settings_tab == i;
@@ -185,12 +199,13 @@ pub fn show_content(
                                     crate::theme::SUB_TITLE_FONT,
                                 );
                                 let label = nav_label(CATEGORY_ICONS[i], t!(*key).as_ref(), size);
-                                if ui
-                                    .add(crate::widgets::menu::menu_item_button(
+                                let clicked = crate::widgets::control::compact_scope(ui, |ui| {
+                                    ui.add(crate::widgets::menu::menu_item_button(
                                         ui, selected, label,
                                     ))
                                     .clicked()
-                                {
+                                });
+                                if clicked {
                                     settings.ui_session.settings_tab = i;
                                 }
                             }

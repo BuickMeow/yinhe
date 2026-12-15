@@ -363,11 +363,12 @@ mod tests {
                     r.clip_b
                 );
             }
-            // c. 每一行都是完整行高 24（容差 1px）：半截行会被压成剩余高度，
+            // c. 每一行都是完整共享控件行高（容差 1px）：半截行会被压成剩余高度，
             // 几何上顶着 clip 底而不横跨它，只有行高能抓住。
+            let expected_h = crate::widgets::control::h(&ctx);
             for (i, r) in rows.iter().enumerate() {
                 assert!(
-                    (r.h - 24.0).abs() <= 1.0,
+                    (r.h - expected_h).abs() <= 1.0,
                     "第 {frame_now} 帧第 {i} 行高异常（半截行）：h={:.1}",
                     r.h
                 );

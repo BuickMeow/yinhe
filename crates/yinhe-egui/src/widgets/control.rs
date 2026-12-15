@@ -7,13 +7,13 @@
 use eframe::egui;
 
 /// 标准控件高度（逻辑像素基准，随字体缩放由 [`h`] 读取）。
-pub const CONTROL_H: f32 = 24.0;
+pub const CONTROL_H: f32 = 32.0;
 /// 紧凑控件高度（右栏面板等窄区域用，见 [`compact_scope`]）。
-pub const CONTROL_H_COMPACT: f32 = 20.0;
+pub const CONTROL_H_COMPACT: f32 = 28.0;
 /// 标准控件圆角（与 `flat::FILLED_RADIUS` 一致）。
-pub const CONTROL_RADIUS: f32 = 6.0;
+pub const CONTROL_RADIUS: f32 = 8.0;
 /// 标准控件水平内边距。
-pub const CONTROL_PAD_X: f32 = 8.0;
+pub const CONTROL_PAD_X: f32 = 12.0;
 
 /// 控件高度覆盖值的作用域 key。
 fn height_override_id() -> egui::Id {
@@ -76,12 +76,10 @@ pub fn state_fill(
 
 /// 控件描边：聚焦用强调色，否则 `line_fg`（禁用更淡）。
 pub fn control_stroke(enabled: bool, focused: bool) -> egui::Stroke {
-    if !enabled {
-        egui::Stroke::new(1.0, crate::theme::line_fg().gamma_multiply(0.35))
-    } else if focused {
+    if focused && enabled {
         egui::Stroke::new(1.5, crate::theme::accent_active())
     } else {
-        egui::Stroke::new(1.0, crate::theme::line_fg())
+        egui::Stroke::NONE
     }
 }
 

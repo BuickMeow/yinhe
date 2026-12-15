@@ -7,23 +7,23 @@ use super::{BaseColors, FIXED_DANGER, FIXED_WARNING, Rgba};
 impl BaseColors {
     /// 默认暗色主题（与主题系统落地前的原始配色一致）。
     pub const DARK: Self = Self {
-        bg: Rgba::new(25, 25, 28, 255),
-        text: Rgba::new(220, 220, 220, 255),
-        accent: Rgba::new(100, 180, 255, 255),
-        selection: Rgba::new(40, 50, 70, 255),
+        bg: Rgba::new(12, 15, 20, 255),
+        text: Rgba::new(242, 245, 250, 255),
+        accent: Rgba::new(103, 194, 255, 255),
+        selection: Rgba::new(30, 48, 64, 255),
         danger: FIXED_DANGER,
-        border: Rgba::new(60, 60, 60, 255),
+        border: Rgba::new(45, 52, 64, 255),
         warning: FIXED_WARNING,
     };
 
     /// 亮色主题（浅底深字，中性灰）。
     pub const LIGHT: Self = Self {
-        bg: Rgba::new(240, 240, 244, 255),
-        text: Rgba::new(30, 30, 34, 255),
-        accent: Rgba::new(30, 110, 220, 255),
-        selection: Rgba::new(195, 210, 240, 255),
+        bg: Rgba::new(238, 241, 246, 255),
+        text: Rgba::new(24, 34, 50, 255),
+        accent: Rgba::new(29, 112, 232, 255),
+        selection: Rgba::new(205, 220, 245, 255),
         danger: FIXED_DANGER,
-        border: Rgba::new(160, 160, 166, 255),
+        border: Rgba::new(210, 216, 226, 255),
         warning: FIXED_WARNING,
     };
 
