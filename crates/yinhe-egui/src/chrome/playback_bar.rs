@@ -481,13 +481,9 @@ fn is_view_switch(s: ViewSwitch) -> bool {
 }
 
 /// 放 `n` 个图标按钮时岛内的左右内边距。
-/// 单按钮岛收成与高度同宽的正方形（36 = 2 + 32 + 2）；多按钮岛保持 4px。
-fn button_island_pad_x(n: usize) -> f32 {
-    if n == 1 {
-        ((crate::theme::PLAYBACK_ISLAND_H - crate::theme::TRANSPORT_BTN_SIZE) * 0.5).max(0.0)
-    } else {
-        ISLAND_PAD_X
-    }
+/// 统一按「与高度同余」的 2px 规则（单按钮岛即 36×36 正方形），多按钮岛同款内边距。
+fn button_island_pad_x(_n: usize) -> f32 {
+    ((crate::theme::PLAYBACK_ISLAND_H - crate::theme::TRANSPORT_BTN_SIZE) * 0.5).max(0.0)
 }
 
 /// 放 `n` 个图标按钮的岛宽。
