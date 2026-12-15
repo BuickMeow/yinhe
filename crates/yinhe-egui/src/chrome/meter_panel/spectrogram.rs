@@ -158,14 +158,20 @@ impl MeterModule for SpectrogramModule {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(t!("meter.fft_size"));
-            let mut size = self.analyzer.fft_size();
-            egui::ComboBox::from_id_salt("meter_spectrogram_fft")
-                .selected_text(size.to_string())
-                .show_ui(ui, |ui| {
+            let size = self.analyzer.fft_size();
+            crate::widgets::combo::combo_box(
+                ui,
+                "meter_spectrogram_fft",
+                size.to_string(),
+                120.0,
+                |ui| {
                     for &candidate in yinhe_meter::spectrum::FFT_SIZES {
-                        if ui
-                            .selectable_value(&mut size, candidate, candidate.to_string())
-                            .changed()
+                        if crate::widgets::combo::combo_item(
+                            ui,
+                            size == candidate,
+                            candidate.to_string(),
+                        )
+                        .clicked()
                         {
                             self.analyzer =
                                 SpectrogramAnalyzer::new(self.sample_rate, candidate, 512);
@@ -173,7 +179,8 @@ impl MeterModule for SpectrogramModule {
                             self.dirty = true;
                         }
                     }
-                });
+                },
+            );
         });
     }
 

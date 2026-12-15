@@ -89,14 +89,20 @@ impl MeterModule for OscilloscopeModule {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(t!("meter.time_window"));
-            let mut ms = self.window_ms;
-            egui::ComboBox::from_id_salt("meter_scope_window")
-                .selected_text(format!("{ms:.0} ms"))
-                .show_ui(ui, |ui| {
+            let ms = self.window_ms;
+            crate::widgets::combo::combo_box(
+                ui,
+                "meter_scope_window",
+                format!("{ms:.0} ms"),
+                120.0,
+                |ui| {
                     for candidate in [5.0_f32, 10.0, 20.0, 50.0] {
-                        if ui
-                            .selectable_value(&mut ms, candidate, format!("{candidate:.0} ms"))
-                            .changed()
+                        if crate::widgets::combo::combo_item(
+                            ui,
+                            (ms - candidate).abs() < f32::EPSILON,
+                            format!("{candidate:.0} ms"),
+                        )
+                        .clicked()
                         {
                             self.window_ms = candidate;
                             self.window_frames =
@@ -104,7 +110,8 @@ impl MeterModule for OscilloscopeModule {
                             self.window_frames = self.window_frames.max(64);
                         }
                     }
-                });
+                },
+            );
         });
     }
 }

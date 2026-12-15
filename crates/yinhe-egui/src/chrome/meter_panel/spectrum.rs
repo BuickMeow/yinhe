@@ -151,38 +151,52 @@ impl MeterModule for SpectrumModule {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(t!("meter.fft_size"));
-            let mut size = self.analyzer.fft_size();
-            egui::ComboBox::from_id_salt("meter_spectrum_fft")
-                .selected_text(size.to_string())
-                .show_ui(ui, |ui| {
+            let size = self.analyzer.fft_size();
+            crate::widgets::combo::combo_box(
+                ui,
+                "meter_spectrum_fft",
+                size.to_string(),
+                120.0,
+                |ui| {
                     for &candidate in yinhe_meter::spectrum::FFT_SIZES {
-                        if ui
-                            .selectable_value(&mut size, candidate, candidate.to_string())
-                            .changed()
+                        if crate::widgets::combo::combo_item(
+                            ui,
+                            size == candidate,
+                            candidate.to_string(),
+                        )
+                        .clicked()
                         {
                             self.analyzer =
                                 SpectrumAnalyzer::new(self.analyzer.sample_rate(), candidate);
                             self.smooth.fill(MIN_DB);
                         }
                     }
-                });
+                },
+            );
         });
         ui.horizontal(|ui| {
             ui.label(t!("meter.columns"));
-            let mut columns = self.columns;
-            egui::ComboBox::from_id_salt("meter_spectrum_columns")
-                .selected_text(columns.to_string())
-                .show_ui(ui, |ui| {
+            let columns = self.columns;
+            crate::widgets::combo::combo_box(
+                ui,
+                "meter_spectrum_columns",
+                columns.to_string(),
+                120.0,
+                |ui| {
                     for candidate in [256_usize, 512, 1024] {
-                        if ui
-                            .selectable_value(&mut columns, candidate, candidate.to_string())
-                            .changed()
+                        if crate::widgets::combo::combo_item(
+                            ui,
+                            columns == candidate,
+                            candidate.to_string(),
+                        )
+                        .clicked()
                         {
                             self.columns = candidate;
                             self.smooth = vec![MIN_DB; candidate];
                         }
                     }
-                });
+                },
+            );
         });
     }
 }

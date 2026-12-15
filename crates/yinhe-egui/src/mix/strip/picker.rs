@@ -272,7 +272,7 @@ fn picker_list(
                 } else {
                     (
                         egui_material_icons::icons::ICON_STAR.outlined(),
-                        crate::theme::text_muted(),
+                        crate::theme::text_secondary(),
                     )
                 };
                 let star_resp = crate::widgets::flat::flat_button_filled_ghost(
@@ -282,7 +282,8 @@ fn picker_list(
                     None,
                     true,
                 )
-                .on_hover_text(t!("hint.mix.picker_fav_filter"));
+                .on_hover_text(t!("hint.mix.picker_fav_filter"))
+                .accessible_name(t!("hint.mix.picker_fav_filter"));
                 if star_resp.clicked() {
                     next_fav = !fav_only;
                 }
@@ -302,6 +303,7 @@ fn picker_list(
         .id_salt("mix_plugin_picker_list")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
             let mut any = false;
             // 内置 XSynth：全部/乐器分类（选择 = 清除插件挂载）；
             // 星标筛选（只看收藏）时隐藏（XSynth 不是插件、不可收藏）。
@@ -374,7 +376,11 @@ fn picker_list(
             if !any {
                 ui.label(
                     egui::RichText::new(t!("mix.picker_empty").to_string())
-                        .color(crate::theme::text_muted()),
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::BODY_FONT,
+                        ))
+                        .color(crate::theme::text_secondary()),
                 );
             }
         });
@@ -391,29 +397,31 @@ fn picker_list(
 /// 右侧信息面板：选中插件的名称/厂商/格式/路径 + 收藏 star 开关。
 fn picker_info(app: &mut App, ui: &mut egui::Ui) {
     let info_w = ui.available_width().max(1.0);
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
     ui.allocate_ui_with_layout(
         egui::vec2(info_w, ui.available_height()),
         egui::Layout::top_down(egui::Align::LEFT),
         |ui| {
-            ui.add_space(4.0);
+            ui.add_space(crate::theme::GAP_SM);
             let Some(sel) = app.mix_host.ui.picker_selected.clone() else {
                 ui.label(
                     egui::RichText::new(t!("mix.picker_info_empty").to_string())
-                        .size(crate::theme::SMALL_FONT)
-                        .color(crate::theme::text_muted()),
+                        .size(scale(crate::theme::BODY_FONT))
+                        .color(crate::theme::text_secondary()),
                 );
                 return;
             };
             if sel == XS_SELECTED_ID {
                 ui.label(
                     egui::RichText::new("XSynth")
-                        .size(crate::theme::SUB_TITLE_FONT)
+                        .size(scale(crate::theme::SUB_TITLE_FONT))
                         .color(crate::theme::text_primary()),
                 );
                 ui.label(
                     egui::RichText::new(t!("mix.picker_tab_instrument").to_string())
-                        .size(crate::theme::SMALL_FONT)
-                        .color(crate::theme::text_label()),
+                        .size(scale(crate::theme::BODY_FONT))
+                        .color(crate::theme::text_secondary()),
                 );
                 return;
             }
@@ -436,7 +444,7 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(&p.name)
-                        .size(crate::theme::SUB_TITLE_FONT)
+                        .size(scale(crate::theme::SUB_TITLE_FONT))
                         .color(crate::theme::text_primary()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -448,17 +456,21 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
                     } else {
                         (
                             egui_material_icons::icons::ICON_STAR.outlined(),
-                            crate::theme::text_muted(),
+                            crate::theme::text_secondary(),
                         )
                     };
+                    let hint = t!("hint.mix.picker_favorite").to_string();
                     let resp = crate::widgets::flat::flat_button_filled_ghost(
                         ui,
-                        icon.rich_text().size(crate::theme::ICON_FONT).color(color),
+                        icon.rich_text()
+                            .size(scale(crate::theme::ICON_FONT))
+                            .color(color),
                         egui::vec2(24.0, 24.0),
                         None,
                         true,
                     )
-                    .on_hover_text(t!("hint.mix.picker_favorite"));
+                    .on_hover_text(&hint)
+                    .accessible_name(hint);
                     if resp.clicked() {
                         if is_fav {
                             app.settings
@@ -472,7 +484,7 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
                     }
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(crate::theme::GAP_SM);
             let kind_text = if p.is_instrument {
                 t!("mix.picker_tab_instrument")
             } else if p.is_effect {
@@ -490,20 +502,25 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
                         yinhe_mixer::PluginFormat::Builtin => "Yinhe",
                     }
                 ))
-                .size(crate::theme::SMALL_FONT)
-                .color(crate::theme::text_label()),
+                .size(scale(crate::theme::BODY_FONT))
+                .color(crate::theme::text_secondary()),
             );
             ui.label(
                 egui::RichText::new(&p.vendor)
-                    .size(crate::theme::SMALL_FONT)
-                    .color(crate::theme::text_label()),
+                    .size(scale(crate::theme::BODY_FONT))
+                    .color(crate::theme::text_secondary()),
             );
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(p.path.display().to_string())
-                    .size(crate::theme::SMALL_LABEL_FONT)
-                    .color(crate::theme::text_muted()),
-            );
+            ui.add_space(crate::theme::GAP_SM);
+            let path = p.path.display().to_string();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&path)
+                        .size(scale(crate::theme::BODY_FONT))
+                        .color(crate::theme::text_primary()),
+                )
+                .wrap(),
+            )
+            .on_hover_text(path);
         },
     );
 }
@@ -683,15 +700,19 @@ fn plugin_row(
     enabled: bool,
     selected: bool,
 ) -> egui::Response {
-    let row_h = 24.0;
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let row_h = scale(24.0);
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), row_h),
         egui::Sense::click(),
     );
-    let text_color = if enabled {
-        crate::theme::text_primary()
+    let text_color = if !enabled {
+        crate::theme::text_disabled()
+    } else if selected {
+        crate::theme::text_bright()
     } else {
-        crate::theme::text_muted()
+        crate::theme::text_primary()
     };
     if selected {
         ui.painter()
@@ -703,12 +724,12 @@ fn plugin_row(
             crate::theme::hover_color(crate::theme::track_bg()),
         );
     }
-    let font = egui::FontId::proportional(crate::theme::SMALL_FONT);
+    let font_size = scale(crate::theme::BODY_FONT);
+    let font = egui::FontId::proportional(font_size);
     // 名称（左侧，超宽裁剪；右侧留 56px 给格式标签）。图标与文字同一 LayoutJob，
     // 保证基线与行高一致；图标用 Material 家族，避免被正文私有字形抢占。
     let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x - 56.0, rect.max.y));
-    let job =
-        crate::widgets::icon_text::icon_text(icon, name, crate::theme::SMALL_FONT, text_color);
+    let job = crate::widgets::icon_text::icon_text(icon, name, font_size, text_color);
     let galley = ui.painter().layout_job(job);
     let pos = egui::pos2(rect.min.x + 6.0, rect.center().y - galley.size().y * 0.5);
     ui.painter()
@@ -726,7 +747,11 @@ fn plugin_row(
         egui::Align2::RIGHT_CENTER,
         fmt,
         font,
-        crate::theme::text_muted(),
+        if enabled {
+            crate::theme::text_secondary()
+        } else {
+            crate::theme::text_disabled()
+        },
     );
     if enabled {
         resp

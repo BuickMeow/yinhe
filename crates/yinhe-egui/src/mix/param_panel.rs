@@ -210,7 +210,11 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                         let Some(instance) = instance else {
                             ui.label(
                                 egui::RichText::new(t!("mix.params_unloaded"))
-                                    .color(crate::theme::text_muted()),
+                                    .size(crate::scaling::scaled_font(
+                                        ui.ctx(),
+                                        crate::theme::BODY_FONT,
+                                    ))
+                                    .color(crate::theme::text_secondary()),
                             );
                             return;
                         };
@@ -226,8 +230,20 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                         }
 
                         crate::widgets::rows::inline_row(ui, |ui| {
-                            ui.label(t!("mix.search"));
-                            let search_resp = ui.text_edit_singleline(&mut panel.search);
+                            let ctx = ui.ctx().clone();
+                            let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+                            ui.label(
+                                egui::RichText::new(t!("mix.search"))
+                                    .size(scale(crate::theme::BODY_FONT))
+                                    .color(crate::theme::text_label()),
+                            );
+                            let search_resp = crate::widgets::text_input::control_text_input(
+                                ui,
+                                &mut panel.search,
+                                200.0,
+                                "plugin_param_search",
+                                None,
+                            );
                             crate::widgets::hint::hover(
                                 ui.ctx(),
                                 &search_resp,
@@ -237,10 +253,15 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                                 panel.filter_dirty = true;
                             }
                             let count = format!("{}/{}", panel.filtered.len(), panel.params.len());
-                            ui.label(
-                                egui::RichText::new(count)
-                                    .size(crate::theme::SMALL_FONT)
-                                    .color(crate::theme::text_muted()),
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(count)
+                                            .size(scale(crate::theme::SMALL_FONT))
+                                            .color(crate::theme::text_secondary()),
+                                    );
+                                },
                             );
                         });
                         ui.separator();
@@ -248,12 +269,16 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                         if panel.params.is_empty() {
                             ui.label(
                                 egui::RichText::new(t!("mix.no_params"))
-                                    .color(crate::theme::text_muted()),
+                                    .size(crate::scaling::scaled_font(
+                                        ui.ctx(),
+                                        crate::theme::BODY_FONT,
+                                    ))
+                                    .color(crate::theme::text_secondary()),
                             );
                             return;
                         }
 
-                        let row_h = 22.0;
+                        let row_h = crate::widgets::control::h(ui.ctx());
                         let list_h = ui.available_height();
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -365,7 +390,10 @@ pub(crate) fn param_row(
                 [ui.available_width(), row_h],
                 egui::Label::new(
                     egui::RichText::new(&label)
-                        .size(crate::theme::SMALL_FONT)
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::BODY_FONT,
+                        ))
                         .color(crate::theme::text_primary()),
                 )
                 .truncate(),
@@ -408,8 +436,11 @@ pub(crate) fn param_row(
                 [ui.available_width(), row_h],
                 egui::Label::new(
                     egui::RichText::new(text)
-                        .size(crate::theme::SMALL_FONT)
-                        .color(crate::theme::text_secondary()),
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::BODY_FONT,
+                        ))
+                        .color(crate::theme::text_primary()),
                 )
                 .truncate(),
             );
@@ -421,16 +452,19 @@ pub(crate) fn param_row(
                 let color = if exists {
                     crate::theme::accent_active()
                 } else {
-                    crate::theme::text_muted()
+                    crate::theme::text_secondary()
                 };
-                let resp = ui.add(
-                    egui::Button::new(
-                        egui::RichText::new(icon.codepoint)
-                            .font(egui::FontId::new(14.0, icon.font_family()))
-                            .color(color),
-                    )
-                    .frame(false),
-                );
+                let hint = t!("dock.show_automation").to_string();
+                let size = crate::scaling::scaled_font(ui.ctx(), crate::theme::ICON_FONT);
+                let resp = crate::widgets::flat::flat_button_filled_ghost(
+                    ui,
+                    icon.rich_text().size(size).color(color),
+                    egui::vec2(row_h, row_h),
+                    exists.then_some(crate::theme::selected_bg()),
+                    true,
+                )
+                .on_hover_text(&hint)
+                .accessible_name(hint);
                 crate::widgets::hint::hover(ui.ctx(), &resp, t!("dock.show_automation"));
                 if resp.clicked() {
                     am_clicked = true;

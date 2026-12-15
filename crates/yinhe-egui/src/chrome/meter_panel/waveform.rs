@@ -108,21 +108,28 @@ impl MeterModule for WaveformModule {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(t!("meter.time_window"));
-            let mut secs = self.window_secs;
-            egui::ComboBox::from_id_salt("meter_waveform_window")
-                .selected_text(format!("{secs:.0} s"))
-                .show_ui(ui, |ui| {
+            let secs = self.window_secs;
+            crate::widgets::combo::combo_box(
+                ui,
+                "meter_waveform_window",
+                format!("{secs:.0} s"),
+                120.0,
+                |ui| {
                     for candidate in [2.0_f32, 5.0, 10.0, 20.0] {
-                        if ui
-                            .selectable_value(&mut secs, candidate, format!("{candidate:.0} s"))
-                            .changed()
+                        if crate::widgets::combo::combo_item(
+                            ui,
+                            (secs - candidate).abs() < f32::EPSILON,
+                            format!("{candidate:.0} s"),
+                        )
+                        .clicked()
                         {
                             self.window_secs = candidate;
                             self.history = WaveformHistory::new(self.sample_rate, candidate, 512);
                             self.zoom = 1.0;
                         }
                     }
-                });
+                },
+            );
         });
     }
 }

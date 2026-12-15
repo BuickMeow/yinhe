@@ -519,11 +519,19 @@ impl MeterPanelState {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(150.0);
+                ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
                 for kind in MeterModuleKind::ALL {
                     if self.layout.iter().any(|s| s.kind == kind) {
                         continue;
                     }
-                    if ui.button(module_title(kind)).clicked() {
+                    if ui
+                        .add(crate::widgets::menu::menu_item_button(
+                            ui,
+                            false,
+                            module_title(kind),
+                        ))
+                        .clicked()
+                    {
                         self.layout.push(MeterModuleSlot { kind, weight: 1.0 });
                         self.modules
                             .insert(kind, new_module(kind, self.sample_rate));
@@ -554,13 +562,28 @@ impl MeterPanelState {
             .gap(4.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {
-                if ui.button(t!("meter.reset_layout").to_string()).clicked() {
+                ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                if ui
+                    .add(crate::widgets::menu::menu_item_button(
+                        ui,
+                        false,
+                        t!("meter.reset_layout"),
+                    ))
+                    .clicked()
+                {
                     self.layout = default_meter_modules();
                     self.modules.clear();
                     self.ensure_modules(self.sample_rate);
                     changed = true;
                 }
-                if ui.button(t!("meter.reset_all").to_string()).clicked() {
+                if ui
+                    .add(crate::widgets::menu::menu_item_button(
+                        ui,
+                        false,
+                        t!("meter.reset_all"),
+                    ))
+                    .clicked()
+                {
                     self.reset_all();
                 }
             });
