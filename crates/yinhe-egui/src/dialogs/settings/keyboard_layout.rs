@@ -35,7 +35,7 @@ impl Modifier {
         }
     }
 
-    /// 平台相关称呼。
+    /// 平台相关完整称呼（用于提示与文案）。
     pub(crate) fn label(self) -> &'static str {
         let mac = cfg!(target_os = "macos");
         match self {
@@ -57,6 +57,20 @@ impl Modifier {
             }
         }
     }
+
+    /// 键帽上的短标签：macOS 用符号，其他平台用短名称。
+    pub(crate) fn cap_label(self) -> &'static str {
+        if cfg!(target_os = "macos") {
+            match self {
+                Modifier::Shift => "⇧",
+                Modifier::Ctrl => "⌃",
+                Modifier::Alt => "⌥",
+                Modifier::Cmd => "⌘",
+            }
+        } else {
+            self.label()
+        }
+    }
 }
 
 /// 一个物理按键。
@@ -73,6 +87,35 @@ pub(crate) struct KeyCap {
 }
 
 impl KeyCap {
+    /// 键帽短标签；窄键帽优先按平台使用符号/缩写，完整名称留在悬停提示。
+    pub(crate) fn cap_label(&self) -> &'static str {
+        if let Some(m) = self.modifier {
+            return m.cap_label();
+        }
+        let mac = cfg!(target_os = "macos");
+        match self.key {
+            Some(Key::Backspace) if mac => "⌫",
+            Some(Key::Enter) if mac => "↵",
+            Some(Key::Delete) if mac => "⌦",
+            Some(Key::PageUp) if mac => "⇞",
+            Some(Key::PageDown) if mac => "⇟",
+            Some(Key::PrintScreen) => "PrtSc",
+            Some(Key::ScrollLock) => "ScrLk",
+            _ => self.label,
+        }
+    }
+
+    /// 键帽完整名称，用于悬停提示。
+    pub(crate) fn full_label(&self) -> &'static str {
+        if let Some(m) = self.modifier {
+            return m.label();
+        }
+        match self.key {
+            Some(Key::PrintScreen) => "PrintScreen",
+            Some(Key::ScrollLock) => "ScrollLock",
+            _ => self.label,
+        }
+    }
     const fn plain(key: Key, label: &'static str) -> Self {
         Self {
             key: Some(key),
@@ -405,6 +448,34 @@ mod tests {
         assert_eq!(Modifier::Cmd.label(), if mac { "Command" } else { "Win" });
         assert_eq!(Modifier::Alt.label(), if mac { "Option" } else { "Alt" });
         assert_eq!(Modifier::Shift.label(), "Shift");
+    }
+
+    /// 键帽短标签优先按平台选择：macOS 符号，其他平台短名称。
+    #[test]
+    fn modifier_cap_labels_are_short_for_platform() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(Modifier::Cmd.cap_label(), "⌘");
+            assert_eq!(Modifier::Alt.cap_label(), "⌥");
+            assert_eq!(Modifier::Shift.cap_label(), "⇧");
+        } else {
+            assert_eq!(Modifier::Cmd.cap_label(), "Win");
+            assert_eq!(Modifier::Alt.cap_label(), "Alt");
+            assert_eq!(Modifier::Shift.cap_label(), "Shift");
+        }
+        for row in ansi_layout() {
+            for seg in row.segments {
+                for cap in seg.caps {
+                    if cap.full_label() != cap.cap_label() {
+                        assert!(
+                            cap.cap_label().chars().count() <= cap.full_label().chars().count(),
+                            "短标签不应比完整名称更长: {} vs {}",
+                            cap.cap_label(),
+                            cap.full_label()
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// 国际标准键宽：Space 6.25u、Enter 2.25u、Tab 1.5u、Caps 1.75u。

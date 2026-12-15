@@ -279,11 +279,15 @@ fn draw_cap_at(
                 egui::StrokeKind::Inside,
             );
         }
-        paint_cap_label(ui, rect, m.label(), w, fg);
+        paint_cap_label(ui, rect, m.cap_label(), w, fg);
         if resp.clicked() {
             state.sticky_mod = if sticky { None } else { Some(m) };
         }
-        resp.on_hover_text(t!("settings.shortcuts.keyboard.modifier_hint").as_ref());
+        resp.on_hover_text(format!(
+            "{} · {}",
+            m.label(),
+            t!("settings.shortcuts.keyboard.modifier_hint")
+        ));
         return;
     }
 
@@ -291,7 +295,10 @@ fn draw_cap_at(
         // 装饰键（小键盘等）：画出来但不参与绑定。
         ui.painter()
             .rect_filled(rect, 4.0, crate::theme::control_bg());
-        paint_cap_label(ui, rect, cap.label, w, crate::theme::text_muted());
+        paint_cap_label(ui, rect, cap.cap_label(), w, crate::theme::text_muted());
+        if cap.full_label() != cap.cap_label() {
+            resp.on_hover_text(cap.full_label());
+        }
         return;
     };
 
@@ -327,14 +334,14 @@ fn draw_cap_at(
         crate::theme::text_label()
     };
     ui.painter().rect_filled(rect, 4.0, bg);
-    paint_cap_label(ui, rect, cap.label, w, fg);
+    paint_cap_label(ui, rect, cap.cap_label(), w, fg);
     // 有多个绑定时右下角画个小点，提示"这个键上不止一个"。
     if here.len() > 1 {
         ui.painter()
             .circle_filled(egui::pos2(rect.max.x - 4.0, rect.max.y - 4.0), 1.8, fg);
     }
 
-    if !here.is_empty() {
+    if !here.is_empty() || cap.full_label() != cap.cap_label() {
         let mut lines: Vec<String> = here
             .iter()
             .map(|b| {
@@ -347,6 +354,9 @@ fn draw_cap_at(
             .collect();
         if !conflicts.is_empty() {
             lines.push(t!("settings.shortcuts.keyboard.conflict").to_string());
+        }
+        if cap.full_label() != cap.cap_label() {
+            lines.push(cap.full_label().to_string());
         }
         resp.clone().on_hover_text(lines.join("\n"));
     }
@@ -381,18 +391,23 @@ fn filtered_bindings(bindings: &[Binding], sticky: Option<Modifier>) -> Vec<&Bin
 }
 
 fn paint_cap_label(ui: &egui::Ui, rect: egui::Rect, label: &str, w: f32, color: egui::Color32) {
-    // 字号随键宽收缩，且**必须裁剪到键帽内**：
-    // 「Command」「Option」这类长标签在 1.25u 键上会溢出压到相邻键
-    // （用户截图里 Ctrl/Command/Option 糊成一团就是这个）。
-    let size = crate::scaling::scaled_font(ui.ctx(), 11.0).min(w * 0.40);
+    // 短标签是首选；剩余空间不足时再按实际字形宽度收缩，避免任何字形被截断。
+    let max_w = (w - 2.0).max(1.0);
+    let mut size = crate::scaling::scaled_font(ui.ctx(), 11.0).min(w * 0.40);
+    let mut galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), egui::FontId::proportional(size), color);
+    for _ in 0..4 {
+        if galley.size().x <= max_w {
+            break;
+        }
+        size = (size * max_w / galley.size().x * 0.98).max(1.0);
+        galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), egui::FontId::proportional(size), color);
+    }
     let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(size),
-        color,
-    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
 }
 
 /// 选中键的绑定列表 + 添加。
