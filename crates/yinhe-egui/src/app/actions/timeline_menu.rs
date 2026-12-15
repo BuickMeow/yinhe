@@ -32,10 +32,11 @@ impl App {
                     self.handle_insert_action(action, ctx);
                 }
                 TimelineMenuAction::Batch => {
-                    self.layout.right_tab = Some(crate::right_panel::RightTab::Info);
-                    self.layout
-                        .right_panel_layout
-                        .focus_tab(yinhe_editor_core::right_panel_layout::PanelKind::Batch);
+                    self.dialogs.batch_open = true;
+                    crate::chrome::dialog::raise_viewport(
+                        ctx,
+                        crate::dialogs::batch::viewport_id(),
+                    );
                 }
                 TimelineMenuAction::NewMidiClip { track, tick } => {
                     self.new_midi_clip_at(track, tick);

@@ -24,4 +24,6 @@ pub(crate) struct DialogState {
     pub insert_bpm: crate::dialogs::insert_event::InsertBpmState,
     pub insert_timesig: crate::dialogs::insert_event::InsertTimeSigState,
     pub insert_pc: crate::dialogs::insert_event::InsertPcState,
+    /// 批处理弹窗是否打开。
+    pub batch_open: bool,
 }

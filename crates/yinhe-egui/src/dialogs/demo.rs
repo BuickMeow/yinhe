@@ -35,10 +35,11 @@ pub(crate) enum DemoDialog {
     InstrumentParams,
     PluginPicker,
     ErrorModal,
+    Batch,
 }
 
 impl DemoDialog {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::About,
         Self::Memory,
         Self::ErrorModal,
@@ -61,6 +62,7 @@ impl DemoDialog {
         Self::SynthConfig,
         Self::InstrumentParams,
         Self::PluginPicker,
+        Self::Batch,
     ];
 
     /// 按钮文案复用各弹窗已有的标题 key。
@@ -88,6 +90,7 @@ impl DemoDialog {
             Self::SynthConfig => "soundfont.title",
             Self::InstrumentParams => "synth_params.title",
             Self::PluginPicker => "mix.picker_title",
+            Self::Batch => "panel.tab.batch",
         }
     }
 }
@@ -240,6 +243,10 @@ impl crate::app::App {
                 {
                     self.mix_host.ui.instrument_picker_for = Some(0);
                 }
+            }
+            DemoDialog::Batch => {
+                self.dialogs.batch_open = true;
+                crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::batch::viewport_id());
             }
         }
     }

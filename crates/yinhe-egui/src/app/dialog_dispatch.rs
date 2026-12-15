@@ -463,6 +463,13 @@ impl App {
             }
         }
 
+        // ── 批处理弹窗 ──
+        if self.dialogs.batch_open {
+            let idx = self.docs.workspace_mut().active_doc;
+            let doc = idx.and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
+            crate::dialogs::batch::show_viewport(&ctx, &mut self.dialogs.batch_open, doc);
+        }
+
         // ── 新建音轨对话框 ──
         self.show_new_track_dialog(&ctx);
 
