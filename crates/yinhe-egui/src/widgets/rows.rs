@@ -183,11 +183,10 @@ fn row_impl(
             .wrap(),
         );
     }
-    ui.add_space(if setting {
-        theme::GAP_TIGHT
-    } else {
-        theme::GAP_TIGHT
-    });
+    // 属性行沿用父布局的行间距，只有设置行额外留白。
+    if setting {
+        ui.add_space(theme::GAP_TIGHT);
+    }
 }
 
 /// 列表/树行：整行可点，选中/悬停底色 + 圆角。

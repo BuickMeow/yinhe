@@ -63,8 +63,8 @@ fn rows_are_spaced_by_four() {
     let p = render(360.0, &["短", "一个比较长的标签"]);
     assert!(p.controls.len() >= 2, "应渲染出至少两行");
     let step = p.controls[1].min.y - p.controls[0].min.y;
-    let h = crate::widgets::control::h(&egui::Context::default());
-    let expect = h + 4.0;
+    let h = crate::widgets::control::CONTROL_H_COMPACT;
+    let expect = p.controls[0].height() + 4.0;
     assert!(
         (step - expect).abs() <= 1.0,
         "相邻行步长 {step:.1} 应为行高 {h:.1} + 4 = {expect:.1}"
@@ -101,10 +101,10 @@ fn header_row_height_and_gap() {
         p.header.height()
     );
     let gap = p.controls[0].min.y - p.header.max.y;
-    // 标题与首行之间留 4（首行控件在行内垂直居中，容差取半个行高）。
+    // 标题与首行之间留 4。
     assert!(
-        gap >= 4.0 - 0.5 && gap <= 4.0 + crate::widgets::control::h(&egui::Context::default()),
-        "标题底边到首行控件顶边 {gap:.1} 不在 4 ~ 4+行高 之间"
+        (gap - 4.0).abs() <= 0.5,
+        "标题底边到首行控件顶边 {gap:.1} 应为 4"
     );
 }
 
@@ -146,7 +146,7 @@ fn value_rows_share_pitch_and_value_column() {
     let rects = rects.borrow();
     assert_eq!(rects.len(), 2);
     let step = rects[1] - rects[0];
-    let h = crate::widgets::control::h(&egui::Context::default());
+    let h = crate::widgets::control::CONTROL_H_COMPACT;
     assert!(
         (step - (h + 4.0)).abs() <= 1.0,
         "只读值行步长 {step:.1} 应为 {:.1}",
