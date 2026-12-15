@@ -121,13 +121,8 @@ impl crate::app::App {
                     .report_error("Demo error", "This is a demo error message.");
             }
             DemoDialog::Unsaved => {
-                let pending = match self.docs.workspace_mut().active_doc {
-                    Some(idx) => PendingFileAction::CloseDocument(
-                        self.docs.workspace_mut().documents[idx].doc_id,
-                    ),
-                    None => PendingFileAction::NewProject,
-                };
-                self.jobs.pending_unsaved = Some(pending);
+                // 不存在的 doc_id：保存/丢弃分支都找不到文档而无副作用，仅用于展示。
+                self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(u64::MAX));
                 crate::chrome::dialog::raise_viewport(
                     ctx,
                     egui::ViewportId::from_hash_of("unsaved_dialog"),
@@ -187,14 +182,19 @@ impl crate::app::App {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                self.jobs.autosave.recovery = Some(vec![AutoSaveEntry {
-                    doc_id: 0,
-                    file: "demo.yin".to_string(),
-                    original: Some("demo.yin".to_string()),
-                    name: "demo.yin".to_string(),
-                    saved_at: now,
-                    backup: true,
-                }]);
+                // 不覆盖真实的恢复队列；演示条目 backup=false 且由 demo_recovery 拦住
+                // 丢弃/恢复分支，避免清理真实 manifest。
+                if self.jobs.autosave.recovery.is_none() {
+                    self.jobs.autosave.recovery = Some(vec![AutoSaveEntry {
+                        doc_id: 0,
+                        file: "demo.yin".to_string(),
+                        original: Some("demo.yin".to_string()),
+                        name: "demo.yin".to_string(),
+                        saved_at: now,
+                        backup: false,
+                    }]);
+                    self.jobs.autosave.demo_recovery = true;
+                }
                 self.jobs.autosave.show_recovery_dialog = true;
             }
             DemoDialog::ArchivePicker => {
@@ -216,15 +216,28 @@ impl crate::app::App {
             DemoDialog::ExportSettings => self.jobs.export.show_bit_depth = true,
             DemoDialog::Midi7z => self.jobs.midi7z.choose = true,
             DemoDialog::ProjectSettings => {
-                self.set_float_panel(ctx, Some(crate::right_panel::FloatPanel::ProjectSettings));
+                if self.docs.workspace_mut().active_doc.is_some() {
+                    self.set_float_panel(
+                        ctx,
+                        Some(crate::right_panel::FloatPanel::ProjectSettings),
+                    );
+                }
             }
-            DemoDialog::SynthConfig => self.mix_host.ui.synth_config_for = Some(0),
+            DemoDialog::SynthConfig => {
+                if self.docs.workspace_mut().active_doc.is_some() {
+                    self.mix_host.ui.synth_config_for = Some(0);
+                }
+            }
             DemoDialog::InstrumentParams => {
-                self.mix_host.ui.synth_params_panel =
-                    Some(crate::dialogs::instrument_params::InstrumentParamsPanel::new(0));
+                if self.docs.workspace_mut().active_doc.is_some() {
+                    self.mix_host.ui.synth_params_panel =
+                        Some(crate::dialogs::instrument_params::InstrumentParamsPanel::new(0));
+                }
             }
             DemoDialog::PluginPicker => {
-                if self.cap(yinhe_editor_core::profile::Cap::PluginInstrument) {
+                if self.docs.workspace_mut().active_doc.is_some()
+                    && self.cap(yinhe_editor_core::profile::Cap::PluginInstrument)
+                {
                     self.mix_host.ui.instrument_picker_for = Some(0);
                 }
             }

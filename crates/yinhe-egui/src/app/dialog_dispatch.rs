@@ -140,12 +140,25 @@ impl App {
                 &mut self.jobs.autosave.show_recovery_dialog,
             ) {
                 crate::dialogs::autosave_recovery::RecoveryAction::Restore => {
-                    self.restore_autosave_entries(entries);
+                    if self.jobs.autosave.demo_recovery {
+                        self.jobs.autosave.recovery = None;
+                        self.jobs.autosave.demo_recovery = false;
+                    } else {
+                        self.restore_autosave_entries(entries);
+                    }
                 }
                 crate::dialogs::autosave_recovery::RecoveryAction::Discard => {
-                    self.discard_recovery(&entries);
+                    if self.jobs.autosave.demo_recovery {
+                        self.jobs.autosave.recovery = None;
+                        self.jobs.autosave.demo_recovery = false;
+                    } else {
+                        self.discard_recovery(&entries);
+                    }
                 }
                 crate::dialogs::autosave_recovery::RecoveryAction::None => {}
+            }
+            if !self.jobs.autosave.show_recovery_dialog {
+                self.jobs.autosave.demo_recovery = false;
             }
         }
 

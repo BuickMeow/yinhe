@@ -141,6 +141,8 @@ pub(crate) struct AutoSaveState {
     recovery_reopen: Vec<String>,
     /// 是否显示恢复询问弹窗。
     pub show_recovery_dialog: bool,
+    /// 当前恢复弹窗是演示占位（真恢复/丢弃操作不得改 manifest 或删文件）。
+    pub demo_recovery: bool,
     /// 顺序恢复队列（FileLoader 一次只能加载一个）。
     restore_queue: VecDeque<AutoSaveEntry>,
     /// 正在加载的恢复文件（autosave 路径 → 记录）。
