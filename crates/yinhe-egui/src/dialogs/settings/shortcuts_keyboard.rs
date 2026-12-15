@@ -248,11 +248,10 @@ fn draw_cap_at(
     if cap.label.is_empty() && cap.modifier.is_none() {
         return;
     }
-    let resp = ui.interact(
-        rect,
-        ui.scope_id().with(("keycap", cap.label, cap.key)),
-        egui::Sense::click(),
-    );
+    // 左右 Shift 等同名键帽映射到同一修饰键，命中区域按物理位置独立分配。
+    let id = ui.next_auto_id();
+    ui.skip_ahead_auto_ids(1);
+    let resp = ui.interact(rect, id, egui::Sense::click());
 
     // 纯修饰键：可点选（鼠标锁定）+ 跟随真实键盘状态。
     // 名称随平台变化（macOS 的 ⌘ Command / ⌥ Option vs Windows 的 Win / Alt）。
