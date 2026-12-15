@@ -454,7 +454,7 @@ pub(crate) fn header_context_menu(
         crate::widgets::menu::action(ui, t!("arrange.open_device_chain").to_string(), "", |_| {
             open_dock_context(app, idx, context)
         });
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         if let Some(action) = volume_automation(ch) {
             crate::widgets::menu::action(
                 ui,
@@ -482,7 +482,7 @@ pub(crate) fn header_context_menu(
                 .node(node)
                 .is_some_and(|node| node.freeze.is_some());
             let stale = app.docs.workspace_mut().documents[idx].freeze_is_stale(node);
-            ui.separator();
+            crate::widgets::menu::separator(ui);
             if frozen {
                 crate::widgets::menu::action(ui, t!("mix.unfreeze").to_string(), "", |_| {
                     actions.push(MixAction::UnfreezeChannel { node })
@@ -497,7 +497,7 @@ pub(crate) fn header_context_menu(
                 actions.push(MixAction::FreezeChannel { channel: ch })
             });
         }
-        ui.separator();
+        crate::widgets::menu::separator(ui);
         crate::widgets::menu::action(ui, t!("mix.reset_gain").to_string(), "", |_| {
             actions.push(reset_gain_action(app, idx, ch))
         });

@@ -66,7 +66,7 @@ pub(crate) fn action(
 /// 弹窗菜单统一滚动容器：行距 4、行高 24，视口高度取「行高+行距」整数倍。
 ///
 /// 所有 popup / 右键菜单都走这里，避免矮窗口下 ScrollArea 按像素硬裁出
-/// 半截行或底部内容溢出圆角；内容不足时自动收缩。
+/// 半截行或底部内容溢出圆角；内容不足时自动收缩，尽量整个放下不滚动。
 pub(crate) fn popup_scroll<R>(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -86,19 +86,21 @@ pub(crate) fn popup_scroll<R>(
         .inner
 }
 
-/// 菜单分隔行：占一个完整行高（而不是 egui 默认的细线高度），
-/// 使整个弹出菜单高度始终是行距整数倍。
+/// 菜单分隔线：复用行间现有的 4px 间距画一条 1px 细线，不额外占一整行。
+///
+/// 画在「下一行顶部 - 行距/2」的位置，不推进布局光标，因此所有菜单行仍保持
+/// 24 + 4 的固定网格，滚动视口底边依然压在行边界上，同时避免旧版整行高度
+/// 分隔线带来的大块空白和多余滚动。所有 popup / 右键菜单统一用这一种分隔线。
 pub(crate) fn separator(ui: &mut egui::Ui) {
-    let row_h = control::h(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_h),
-        egui::Sense::hover(),
-    );
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        egui::Stroke::new(1.0, crate::theme::line_fg()),
-    );
+    let gap = ui.spacing().item_spacing.y;
+    let cursor = ui.cursor();
+    let y = cursor.top() - gap * 0.5;
+    if y <= ui.max_rect().top() {
+        return;
+    }
+    let x_range = egui::Rangef::new(cursor.min.x, cursor.min.x + ui.available_width());
+    ui.painter()
+        .hline(x_range, y, egui::Stroke::new(1.0, crate::theme::line_fg()));
 }
 
 /// 固定宽度的右键菜单。
@@ -258,5 +260,55 @@ impl egui::Widget for MenuItemButton {
         }
 
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 分隔线只借用行间 4px 间距，不额外推进布局光标：
+    /// 分组/分隔后的下一行仍落在 24 + 4 的固定网格上。
+    #[test]
+    fn separator_keeps_row_pitch() {
+        let ctx = egui::Context::default();
+        let mut ys = [0.0f32; 4];
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            let add_row = |ui: &mut egui::Ui| ui.add(menu_item_button(ui, false, "row")).rect.min.y;
+            ys[0] = add_row(ui);
+            ys[1] = add_row(ui);
+            separator(ui);
+            ys[2] = add_row(ui);
+            separator(ui);
+            ys[3] = add_row(ui);
+        });
+        output.drop_without_applying_deltas();
+        let pitch = control::h(&ctx) + 4.0;
+        for pair in ys.windows(2) {
+            assert!(
+                (pair[1] - pair[0] - pitch).abs() < 0.1,
+                "分隔线破坏了行网格: rows={ys:?}, pitch={pitch}"
+            );
+        }
+    }
+
+    /// 分隔线画在「下一行顶部 - 行距/2」的行间空隙中部。
+    #[test]
+    fn separator_line_sits_in_gap_between_rows() {
+        let ctx = egui::Context::default();
+        let mut first_bottom = 0.0;
+        let mut second_top = 0.0;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            let r = ui.add(menu_item_button(ui, false, "a"));
+            first_bottom = r.rect.max.y;
+            separator(ui);
+            let r2 = ui.add(menu_item_button(ui, false, "b"));
+            second_top = r2.rect.min.y;
+        });
+        output.drop_without_applying_deltas();
+        let gap = second_top - first_bottom;
+        assert!((gap - 4.0).abs() < 0.1, "行间距应保持 4px，实际 {gap}");
     }
 }

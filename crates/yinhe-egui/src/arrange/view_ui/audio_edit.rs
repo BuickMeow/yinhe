@@ -256,7 +256,7 @@ pub(crate) fn frame(
                     .push(AudioEditCmd::Normalize { track, id: clip.id });
                 ui.close();
             }
-            ui.separator();
+            crate::widgets::menu::separator(ui);
             if ui
                 .add(crate::widgets::menu::menu_item_action(
                     ui,
@@ -302,7 +302,7 @@ pub(crate) fn frame(
                     .push(AudioEditCmd::GainReset { track, id: clip.id });
                 ui.close();
             }
-            ui.separator();
+            crate::widgets::menu::separator(ui);
             if ui
                 .add(crate::widgets::menu::menu_item_action(
                     ui,

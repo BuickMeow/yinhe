@@ -85,7 +85,7 @@ pub fn recent_files_section(
         open = false;
     }
 
-    ui.separator();
+    crate::widgets::menu::separator(ui);
     let (row_resp, _) = popup_menu_row(
         ui,
         PopupRowSpec {
@@ -122,41 +122,41 @@ pub fn recent_files_section(
         .width(sub_w)
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
         .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.spacing_mut().item_spacing.x = 4.0;
             ui.set_min_width(sub_w);
             ui.set_max_width(sub_w);
-            for path in recent {
-                let (resp, _) = popup_menu_row(
-                    ui,
-                    PopupRowSpec {
-                        icon: recent_file_icon(path),
-                        label: recent_display_name(path),
-                        shortcut: None,
-                        enabled: true,
-                        selected: false,
-                        accent: None,
-                        pin: None,
-                        pin_index: None,
-                        chevron: false,
-                    },
-                );
-                if resp.clicked() {
-                    *pending_open_path = Some(path.clone());
-                    egui::Popup::close_all(ui.ctx());
-                } else if resp.hovered() {
-                    // 讲解：完整路径 +（若记录了）上次打开时间。
-                    let hint = match times.get(path) {
-                        Some(&secs) => format!(
-                            "{} · {}",
-                            path,
-                            t!("hint.recent_opened_at", time = format_opened_at(secs))
-                        ),
-                        None => path.clone(),
-                    };
-                    crate::widgets::hint::hover_popup(ui.ctx(), &resp, hint);
+            crate::widgets::menu::popup_scroll(ui, "recent_files_submenu_scroll", |ui| {
+                for path in recent {
+                    let (resp, _) = popup_menu_row(
+                        ui,
+                        PopupRowSpec {
+                            icon: recent_file_icon(path),
+                            label: recent_display_name(path),
+                            shortcut: None,
+                            enabled: true,
+                            selected: false,
+                            accent: None,
+                            pin: None,
+                            pin_index: None,
+                            chevron: false,
+                        },
+                    );
+                    if resp.clicked() {
+                        *pending_open_path = Some(path.clone());
+                        egui::Popup::close_all(ui.ctx());
+                    } else if resp.hovered() {
+                        // 讲解：完整路径 +（若记录了）上次打开时间。
+                        let hint = match times.get(path) {
+                            Some(&secs) => format!(
+                                "{} · {}",
+                                path,
+                                t!("hint.recent_opened_at", time = format_opened_at(secs))
+                            ),
+                            None => path.clone(),
+                        };
+                        crate::widgets::hint::hover_popup(ui.ctx(), &resp, hint);
+                    }
                 }
-            }
+            });
         });
 }
 

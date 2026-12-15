@@ -179,7 +179,7 @@ fn populate(
                 }
             }
         });
-    ui.separator();
+    crate::widgets::menu::separator(ui);
     let open_btn = crate::widgets::menu::menu_item_button(
         ui,
         false,

@@ -198,7 +198,7 @@ pub fn sf_list(ui: &mut egui::Ui, entries: &mut Vec<SfEntry>, salt: &str) -> boo
                     action = Some(SfAction::MoveDown);
                     ui.close();
                 }
-                ui.separator();
+                crate::widgets::menu::separator(ui);
                 if ui
                     .add(crate::widgets::menu::menu_item_button(
                         ui,
