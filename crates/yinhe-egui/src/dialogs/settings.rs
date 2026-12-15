@@ -120,130 +120,122 @@ pub fn show_content(
         .settings_tab
         .min(CATEGORY_KEYS.len().saturating_sub(1));
 
-    // WPF 风格两列：左导航固定宽，右内容吃掉剩余空间。
-    // 卡片圆角/描边负责视觉分区，不再用分隔线。
+    // 岛式两列：窗口底是 workspace_bg，左右两张卡片是 island_bg（与主视图岛同色同圆角），
+    // 中间留 4px 岛间隙；不再用描边/分隔线，也不再用 stripe_bg 当卡片底（外围与岛内颜色会反）。
     let ctx = ui.ctx().clone();
     let full_height = ui.available_height();
     let nav_w = crate::scaling::scaled_font(&ctx, 148.0);
-    let card_inner_h = (full_height - 2.0 * crate::theme::GAP).max(0.0);
+    let card_pad = crate::theme::GAP;
+    let card_gap = crate::theme::ISLAND_GAP;
+    let card_inner_h = (full_height - 2.0 * card_pad).max(0.0);
+    let card_radius = egui::CornerRadius::same(crate::theme::ISLAND_RADIUS.round() as u8);
     let card_frame = || {
         egui::Frame::new()
-            .fill(crate::theme::stripe_bg())
-            .stroke(egui::Stroke::new(
-                1.0,
-                crate::theme::line_fg().gamma_multiply(0.35),
-            ))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(crate::theme::GAP as i8))
+            .fill(crate::theme::island_bg())
+            .corner_radius(card_radius)
+            .inner_margin(egui::Margin::same(card_pad as i8))
     };
 
-    crate::widgets::grid::two_columns(
-        ui,
-        crate::theme::GAP,
-        nav_w + 2.0 * crate::theme::GAP,
-        |cells| {
-            cells.cell(|ui| {
-                // ── 左侧：搜索框 + 分类导航（窄，独立滚动，撑满窗口高度） ──
-                let nav_card_w = (ui.available_width() - 2.0 * crate::theme::GAP).max(1.0);
-                card_frame().show(ui, |ui| {
-                    ui.set_width(nav_card_w);
-                    ui.set_height(card_inner_h);
-                    ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
-                    ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                    let nav_row_h = crate::widgets::control::h(ui.ctx());
-                    crate::widgets::scroll::rows_scroll(
-                        ui,
-                        "settings_left_scroll",
-                        nav_row_h,
-                        None,
-                        |ui| {
-                            ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
-                            ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                            crate::widgets::text_input::control_text_input_clearable(
-                                ui,
-                                &mut settings.ui_session.settings_search,
-                                ui.available_width(),
-                                "settings_search",
-                                Some(t!("settings.search_hint").as_ref()),
-                            );
-                            // 搜索框与分类列表之间留出间距（自绘输入框自身无外边距）。
-                            ui.add_space(crate::theme::GAP);
+    crate::widgets::grid::two_columns(ui, card_gap, nav_w + 2.0 * card_pad, |cells| {
+        cells.cell(|ui| {
+            // ── 左侧：搜索框 + 分类导航（窄，独立滚动，撑满窗口高度） ──
+            let nav_card_w = (ui.available_width() - 2.0 * card_pad).max(1.0);
+            card_frame().show(ui, |ui| {
+                ui.set_width(nav_card_w);
+                ui.set_height(card_inner_h);
+                ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
+                ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                let nav_row_h = crate::widgets::control::h(ui.ctx());
+                crate::widgets::scroll::rows_scroll(
+                    ui,
+                    "settings_left_scroll",
+                    nav_row_h,
+                    None,
+                    |ui| {
+                        ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
+                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                        crate::widgets::text_input::control_text_input_clearable(
+                            ui,
+                            &mut settings.ui_session.settings_search,
+                            ui.available_width(),
+                            "settings_search",
+                            Some(t!("settings.search_hint").as_ref()),
+                        );
+                        // 搜索框与分类列表之间留出间距（自绘输入框自身无外边距）。
+                        ui.add_space(crate::theme::GAP);
 
-                            for (group_key, indices) in CATEGORY_GROUPS {
-                                ui.add_space(crate::theme::GAP_TIGHT);
-                                ui.label(
-                                    egui::RichText::new(t!(group_key).as_ref())
-                                        .size(crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::SMALL_FONT,
-                                        ))
-                                        .color(crate::theme::text_label()),
-                                );
-                                ui.add_space(2.0);
-                                for &i in indices {
-                                    let key = &CATEGORY_KEYS[i];
-                                    let selected = settings.ui_session.settings_tab == i;
-                                    let size = crate::scaling::scaled_font(
+                        for (group_key, indices) in CATEGORY_GROUPS {
+                            ui.add_space(crate::theme::GAP_TIGHT);
+                            ui.label(
+                                egui::RichText::new(t!(group_key).as_ref())
+                                    .size(crate::scaling::scaled_font(
                                         ui.ctx(),
-                                        crate::theme::FILE_MENU_FONT,
-                                    );
-                                    let label =
-                                        nav_label(CATEGORY_ICONS[i], t!(*key).as_ref(), size);
-                                    if ui
-                                        .add(crate::widgets::menu::menu_item_button(
-                                            ui, selected, label,
-                                        ))
-                                        .clicked()
-                                    {
-                                        settings.ui_session.settings_tab = i;
-                                    }
+                                        crate::theme::SMALL_FONT,
+                                    ))
+                                    .color(crate::theme::text_label()),
+                            );
+                            ui.add_space(2.0);
+                            for &i in indices {
+                                let key = &CATEGORY_KEYS[i];
+                                let selected = settings.ui_session.settings_tab == i;
+                                let size = crate::scaling::scaled_font(
+                                    ui.ctx(),
+                                    crate::theme::FILE_MENU_FONT,
+                                );
+                                let label = nav_label(CATEGORY_ICONS[i], t!(*key).as_ref(), size);
+                                if ui
+                                    .add(crate::widgets::menu::menu_item_button(
+                                        ui, selected, label,
+                                    ))
+                                    .clicked()
+                                {
+                                    settings.ui_session.settings_tab = i;
                                 }
                             }
-                        },
-                    );
-                });
+                        }
+                    },
+                );
             });
-            cells.cell(|ui| {
-                // ── 右侧：搜索结果（搜索中）或当前分类内容（宽，独立滚动，撑满窗口高度） ──
-                // 卡片宽度取「本 cell 的可用宽度」并**只在这里量一次**：
-                // 后面所有内容（含 ScrollArea 内部）都以它为准，
-                // 避免 `set_width(available_width())` 在 ScrollArea 前后
-                // 语义不一致把卡片撑出窗口。
-                // `Frame::inner_margin` 是在 `set_width` 的内容宽度之外**再向外**扩的，
-                // 所以这里必须扣掉左右内边距，否则卡片总宽比分配到的 cell 宽
-                // 多出 2×margin，右侧一路挤出窗口。
-                let card_pad = crate::theme::GAP;
-                let card_w = (ui.available_width() - 2.0 * card_pad).max(1.0);
-                card_frame().show(ui, |ui| {
-                    ui.set_width(card_w);
-                    ui.set_height(card_inner_h);
-                    // 右侧所有控件（按钮/输入框/滑块/combo/拖动值）统一控件高 + 小间隙
-                    ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
-                    ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                    ui.spacing_mut().item_spacing.x = crate::theme::GAP_SM;
-                    egui::ScrollArea::vertical()
-                        .id_salt("settings_right_scroll")
-                        .auto_shrink([false; 2])
-                        .show(ui, |ui| {
-                            // ScrollArea 内需再设一次（ScrollArea 会重置 spacing）
-                            ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
-                            ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                            ui.spacing_mut().item_spacing.x = crate::theme::GAP_SM;
-                            // ScrollArea 的 inner ui 默认按**内容宽度**生长，
-                            // 不继承外层宽度约束：行内两列（标签固定宽 + 控件剩余宽）
-                            // 会算成 0 额外空间，控件被推到面板右缘之外。
-                            // 用扣掉「卡片内边距」与「滚动条」后的宽度钉住。
-                            let inner_w = ui.available_width();
-                            ui.set_min_width(inner_w);
-                            ui.set_max_width(inner_w);
-                            changed |= show_search_results(ui, settings, main_ctx);
-                            // 变高内容无法按行对齐，底部留白避免最后一项贴边。
-                            ui.add_space(crate::theme::GAP);
-                        });
-                });
+        });
+        cells.cell(|ui| {
+            // ── 右侧：搜索结果（搜索中）或当前分类内容（宽，独立滚动，撑满窗口高度） ──
+            // 卡片宽度取「本 cell 的可用宽度」并**只在这里量一次**：
+            // 后面所有内容（含 ScrollArea 内部）都以它为准，
+            // 避免 `set_width(available_width())` 在 ScrollArea 前后
+            // 语义不一致把卡片撑出窗口。
+            // `Frame::inner_margin` 是在 `set_width` 的内容宽度之外**再向外**扩的，
+            // 所以这里必须扣掉左右内边距，否则卡片总宽比分配到的 cell 宽
+            // 多出 2×margin，右侧一路挤出窗口。
+            let card_w = (ui.available_width() - 2.0 * card_pad).max(1.0);
+            card_frame().show(ui, |ui| {
+                ui.set_width(card_w);
+                ui.set_height(card_inner_h);
+                // 右侧所有控件（按钮/输入框/滑块/combo/拖动值）统一控件高 + 小间隙
+                ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
+                ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                ui.spacing_mut().item_spacing.x = crate::theme::GAP_SM;
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_right_scroll")
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        // ScrollArea 内需再设一次（ScrollArea 会重置 spacing）
+                        ui.spacing_mut().interact_size.y = crate::widgets::control::h(ui.ctx());
+                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                        ui.spacing_mut().item_spacing.x = crate::theme::GAP_SM;
+                        // ScrollArea 的 inner ui 默认按**内容宽度**生长，
+                        // 不继承外层宽度约束：行内两列（标签固定宽 + 控件剩余宽）
+                        // 会算成 0 额外空间，控件被推到面板右缘之外。
+                        // 用扣掉「卡片内边距」与「滚动条」后的宽度钉住。
+                        let inner_w = ui.available_width();
+                        ui.set_min_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        changed |= show_search_results(ui, settings, main_ctx);
+                        // 变高内容无法按行对齐，底部留白避免最后一项贴边。
+                        ui.add_space(crate::theme::GAP);
+                    });
             });
-        },
-    );
+        });
+    });
     changed
 }
 
@@ -292,7 +284,7 @@ pub(crate) fn show_viewport(
                 }
                 eframe::egui::CentralPanel::default()
                     .frame(eframe::egui::Frame {
-                        fill: crate::theme::app_bg(),
+                        fill: crate::theme::workspace_bg(),
                         ..Default::default()
                     })
                     .show(vctx, |ui| {
@@ -302,12 +294,13 @@ pub(crate) fn show_viewport(
                             &mut close,
                             true,
                         );
+                        let edge = crate::theme::WINDOW_EDGE_PAD;
                         eframe::egui::Frame::new()
                             .inner_margin(eframe::egui::Margin {
-                                left: 12,
-                                right: 12,
+                                left: edge as i8,
+                                right: edge as i8,
                                 top: 0,
-                                bottom: 12,
+                                bottom: edge as i8,
                             })
                             .show(ui, |ui| {
                                 let changed = show_content(ui, s, &main_ctx);
