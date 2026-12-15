@@ -71,17 +71,10 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             );
             item_rects.push(rect);
 
-            // 选中底色。
-            if selected {
-                ui.painter()
-                    .rect_filled(rect, theme::ROW_RADIUS, theme::selected_bg());
-            } else if resp.hovered() {
-                ui.painter().rect_filled(
-                    rect,
-                    theme::ROW_RADIUS,
-                    theme::hover_color(theme::app_bg()),
-                );
-            }
+            crate::widgets::rows::paint_list_state(ui, &resp, selected);
+            let text_right =
+                rect.right() - scaled_font(ui.ctx(), 34.) - row_h * 0.5 - theme::GAP_SM;
+            let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
 
             // 左侧色块（行高一致）。
             let swatch = egui::Rect::from_min_size(
@@ -100,15 +93,12 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             } else {
                 theme::text_secondary()
             };
-            let name_font = egui::FontId::proportional(scaled_font(ui.ctx(), theme::SMALL_FONT));
+            let name_font = egui::FontId::proportional(scaled_font(ui.ctx(), theme::BODY_FONT));
             let name_x = swatch.max.x + icon_gap;
             if crate::widgets::track_rename::active(ui, i) {
                 let name_rect = egui::Rect::from_min_size(
                     egui::pos2(name_x, rect.center().y - name_font.size * 0.75),
-                    egui::vec2(
-                        (rect.max.x - name_x - scaled_font(ui.ctx(), 40.0)).max(80.0),
-                        name_font.size * 1.5,
-                    ),
+                    egui::vec2((text_right - name_x).max(1.), name_font.size * 1.5),
                 );
                 if let Some(new_name) =
                     crate::widgets::track_rename::show(ui, i, name_rect, name_font.size)
@@ -133,7 +123,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     }
                 }
             } else {
-                ui.painter().text(
+                text_painter.text(
                     egui::pos2(name_x, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     format!("{:03} {}", i, name),

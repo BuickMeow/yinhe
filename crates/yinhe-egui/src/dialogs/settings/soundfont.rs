@@ -15,13 +15,16 @@ pub fn show_soundfont_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new(t!("settings.soundfont.hint"))
-            .size(crate::theme::SMALL_FONT)
+            .size(crate::scaling::scaled_font(
+                ui.ctx(),
+                crate::theme::SMALL_FONT,
+            ))
             .color(crate::theme::text_secondary()),
     );
     ui.add_space(8.0);
 
     // 工具栏必须在列表上方（sf_list 的滚动区占满剩余高度）。
-    ui.horizontal(|ui| {
+    crate::widgets::rows::inline_row(ui, |ui| {
         if crate::widgets::flat::flat_button_filled_auto(ui, t!("soundfont.add").as_ref(), true)
             .clicked()
             && let Some(paths) = crate::file_dialog::dialog(settings, FileDialogKind::SoundFont)

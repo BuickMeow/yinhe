@@ -25,7 +25,7 @@ pub fn show_theme_tab(
         let mut new_base = settings.theme_base;
         let mut color_changed = false;
         let mut toggle_clicked = false;
-        ui.horizontal(|ui| {
+        crate::widgets::rows::inline_row(ui, |ui| {
             // 日/月在最前
             let is_dark = settings.theme_base.is_dark();
             let icon = if is_dark {

@@ -448,3 +448,28 @@ fn wide_window_keeps_card_inside() {
         );
     }
 }
+
+#[test]
+fn long_title_preserves_control_column_and_baseline() {
+    use egui_kittest::kittest::Queryable;
+    let title = "A very long translated setting title that cannot fit next to the control";
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(360., 180.))
+        .build_ui(move |ui| {
+            for (name, action) in [(title, "First"), ("Short", "Second")] {
+                crate::widgets::rows::setting_row_plain(ui, name, |ui| {
+                    ui.add_sized(
+                        [160., crate::widgets::control::h(ui.ctx())],
+                        egui::Button::new(action),
+                    );
+                });
+            }
+        });
+    h.run();
+    let first = h.get_by_label("First").rect();
+    let second = h.get_by_label("Second").rect();
+    let label = h.get_by_label(title).rect();
+    assert!(label.right() <= first.left());
+    assert!((label.center().y - first.center().y).abs() < 1.);
+    assert!((first.right() - second.right()).abs() < 1.);
+}

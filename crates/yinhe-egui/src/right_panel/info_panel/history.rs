@@ -67,20 +67,24 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document) -> Option<usize> {
 }
 
 fn draw_row(ui: &mut egui::Ui, text: &str, dimmed: bool, current: bool) -> egui::Response {
-    let color = if dimmed {
+    let color = if current {
+        crate::theme::text_bright()
+    } else if dimmed {
         crate::theme::text_label()
     } else {
         crate::theme::text_secondary()
     };
-    let resp = crate::widgets::rows::list_row(ui, current, |ui| {
-        ui.label(
-            egui::RichText::new(text)
-                .size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::SMALL_FONT,
-                ))
-                .color(color),
+    crate::widgets::rows::list_row(ui, current, |ui| {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(text)
+                    .size(crate::scaling::scaled_font(
+                        ui.ctx(),
+                        crate::theme::BODY_FONT,
+                    ))
+                    .color(color),
+            )
+            .truncate(),
         );
-    });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
 }

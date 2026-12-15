@@ -30,16 +30,30 @@ pub(crate) fn divider(ui: &mut egui::Ui) {
 
 /// 只读键值行：标签（`SMALL_FONT` + `text_label`）+ 值（`BODY_FONT` + `text_bright`）。
 pub(crate) fn value_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl Into<String>) {
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(label.into())
-                .size(scaled_font(ui.ctx(), theme::SMALL_FONT))
-                .color(theme::text_label()),
-        );
-        ui.label(
-            egui::RichText::new(value.into())
-                .size(scaled_font(ui.ctx(), theme::BODY_FONT))
-                .color(theme::text_bright()),
+    let label = label.into();
+    let value = value.into();
+    if label.is_empty() || value.is_empty() {
+        let text = if value.is_empty() { label } else { value };
+        inline_row(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .size(scaled_font(ui.ctx(), theme::BODY_FONT))
+                        .color(theme::text_secondary()),
+                )
+                .truncate(),
+            );
+        });
+        return;
+    }
+    panel_row(ui, &label, |ui| {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(value)
+                    .size(scaled_font(ui.ctx(), theme::BODY_FONT))
+                    .color(theme::text_bright()),
+            )
+            .truncate(),
         );
     });
 }
@@ -47,7 +61,7 @@ pub(crate) fn value_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl
 /// 表单行：固定宽标签列 + 右侧自定义控件（几何随字体缩放）。
 pub(crate) fn form_row(ui: &mut egui::Ui, label: &str, add_control: impl FnOnce(&mut egui::Ui)) {
     let w = scaled_font(ui.ctx(), theme::FIELD_LABEL_W);
-    let h = scaled_font(ui.ctx(), theme::ROW_H_COMPACT);
+    let h = super::control::h(ui.ctx());
     // 左右列由 StripBuilder 分配，控件不会把标签列挤走。
     crate::widgets::grid::fixed_row(ui, theme::GAP_SM, h, w, |cells| {
         cells.cell(|ui| {
@@ -116,73 +130,55 @@ fn row_impl(
     divider: bool,
     add_control: impl FnOnce(&mut egui::Ui),
 ) {
-    // 行宽 = 本次绘制可用的宽度，**只在这里读一次**。
-    //
-    // 不用 `StripBuilder` 两列：它的 `remainder` 会随内容宽度反馈，
-    // 行宽逐行漂移（曾导致右侧控件一路右移、末尾开关被推出卡片）。
-    // `left_to_right` + `right_to_left` 不引入固定标签列，
-    // 标题与控件各占一端，天然不会累积误差。
-    let row_w = ui.available_width();
-
-    if hint.is_empty() {
-        // 单行：固定行高，标题在左、控件在右，垂直居中。
-        let h = super::control::h(ui.ctx());
-        ui.allocate_ui_with_layout(
-            egui::vec2(row_w, h),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.label(
-                    egui::RichText::new(title)
-                        .strong()
-                        .size(scaled_font(ui.ctx(), theme::SUB_TITLE_FONT)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.push_id(title, |ui| ui.name_inputs(title, add_control));
-                });
-            },
-        );
-    } else {
-        // 双行：第一行标题 + 控件，第二行说明独占整行宽度。
-        //
-        // 说明不能塞进标题旁边：那样只有标签宽度可用，会被压成三四行、
-        // 行高暴涨。跨整行才读得顺，控件位置也与无说明的行一致。
-        let h = super::control::h(ui.ctx());
-        ui.allocate_ui_with_layout(
-            egui::vec2(row_w, h),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.label(
-                    egui::RichText::new(title)
-                        .strong()
-                        .size(scaled_font(ui.ctx(), theme::SUB_TITLE_FONT)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.push_id(title, |ui| ui.name_inputs(title, add_control));
-                });
-            },
-        );
+    // 设置控件有各自的自然宽度，先贴右排，再让标题使用剩余宽度。
+    // 属性输入框会吞满可用宽度，反过来先为标签留列。
+    let width = ui.available_width();
+    let h = super::control::h(ui.ctx());
+    let rtl = egui::Layout::right_to_left(egui::Align::Center);
+    let ltr = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, h),
+        if divider { rtl } else { ltr },
+        |ui| {
+            ui.spacing_mut().item_spacing.x = theme::GAP;
+            let control = |ui: &mut egui::Ui| {
+                ui.push_id(title, |ui| ui.name_inputs(title, add_control));
+            };
+            let label = |ui: &mut egui::Ui| {
+                let (size, color) = if divider {
+                    (theme::SUB_TITLE_FONT, theme::text_bright())
+                } else {
+                    (theme::BODY_FONT, theme::text_label())
+                };
+                let text = egui::RichText::new(title)
+                    .size(scaled_font(ui.ctx(), size))
+                    .color(color);
+                ui.add(egui::Label::new(text).truncate());
+            };
+            if divider {
+                control(ui);
+                ui.with_layout(ltr, label);
+            } else {
+                if !title.is_empty() {
+                    let w = scaled_font(ui.ctx(), theme::FIELD_LABEL_W).min(width * 0.4);
+                    ui.allocate_ui_with_layout(egui::vec2(w, h), ltr, |ui| {
+                        ui.set_min_width(w);
+                        label(ui);
+                    });
+                }
+                ui.with_layout(rtl, control);
+            }
+        },
+    );
+    if !hint.is_empty() {
         ui.add_space(theme::GAP_TIGHT);
-        let galley = ui.painter().layout(
-            hint.to_owned(),
-            egui::FontId::proportional(scaled_font(ui.ctx(), theme::SMALL_FONT)),
-            theme::text_secondary(),
-            row_w,
-        );
-        let text_h = galley.size().y;
-        ui.allocate_ui_with_layout(
-            egui::vec2(row_w, text_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(row_w);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(hint)
-                            .size(scaled_font(ui.ctx(), theme::SMALL_FONT))
-                            .color(theme::text_secondary()),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Wrap),
-                );
-            },
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(hint)
+                    .size(scaled_font(ui.ctx(), theme::SMALL_FONT))
+                    .color(theme::text_secondary()),
+            )
+            .wrap(),
         );
     }
     if divider {
@@ -206,18 +202,10 @@ pub(crate) fn list_row(
     let h = super::control::h(ui.ctx());
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
-    if selected {
-        ui.painter()
-            .rect_filled(rect, theme::ROW_RADIUS, theme::selected_bg());
-    } else if ui.rect_contains_pointer(rect) {
-        ui.painter()
-            .rect_filled(rect, theme::ROW_RADIUS, theme::hover_color(theme::app_bg()));
-    }
-    if resp.has_focus() {
-        super::a11y::paint_focus_ring(ui, rect, theme::ROW_RADIUS);
-    }
+    paint_list_state(ui, &resp, selected);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let pad = scaled_font(ui.ctx(), theme::PAD_X);
-    let inner = egui::Rect::from_min_max(rect.min + egui::vec2(pad, 0.0), rect.max);
+    let inner = rect.shrink2(egui::vec2(pad.min(rect.width() * 0.5), 0.0));
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(inner)
@@ -228,4 +216,19 @@ pub(crate) fn list_row(
         },
     );
     resp
+}
+
+/// 自绘列表保留自己的拖拽与图标命中区域，共用选中、悬停和焦点反馈。
+pub(crate) fn paint_list_state(ui: &egui::Ui, resp: &egui::Response, selected: bool) {
+    let rect = resp.rect;
+    if selected {
+        ui.painter()
+            .rect_filled(rect, theme::ROW_RADIUS, theme::selected_bg());
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, theme::ROW_RADIUS, theme::hover_color(theme::app_bg()));
+    }
+    if resp.has_focus() {
+        super::a11y::paint_focus_ring(ui, rect, theme::ROW_RADIUS);
+    }
 }

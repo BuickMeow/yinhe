@@ -376,10 +376,10 @@ pub fn show_events(
             crate::widgets::hint::empty_hint(ui, t!("event_browser.empty_events").as_ref());
             return;
         }
-        let row_h = crate::scaling::scaled_font(ui.ctx(), crate::theme::ROW_H_COMPACT);
+        let row_h = crate::widgets::control::h(ui.ctx());
         let font = egui::FontId::proportional(crate::scaling::scaled_font(
             ui.ctx(),
-            crate::theme::SMALL_FONT,
+            crate::theme::BODY_FONT,
         ));
         let tb = TableBuilder::new(ui)
             .id_salt("eb_unified")
@@ -397,7 +397,15 @@ pub fn show_events(
                 t!("event_browser.column.detail").to_string(),
             ] {
                 h.col(|ui| {
-                    ui.label(egui::RichText::new(label).strong().size(font.size));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(label)
+                                .strong()
+                                .size(font.size)
+                                .color(crate::theme::text_bright()),
+                        )
+                        .truncate(),
+                    );
                 });
             }
         })
@@ -441,15 +449,40 @@ pub fn show_events(
                     }
                 };
                 row.col(|ui| {
-                    ui.label(egui::RichText::new(bar_lookup.format(ev.tick)).size(font.size));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(bar_lookup.format(ev.tick))
+                                .size(font.size)
+                                .color(crate::theme::text_label()),
+                        )
+                        .truncate(),
+                    );
                 });
                 row.col(|ui| {
-                    ui.label(egui::RichText::new(type_label).size(font.size));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(type_label)
+                                .size(font.size)
+                                .color(crate::theme::text_secondary()),
+                        )
+                        .truncate(),
+                    );
                 });
                 row.col(|ui| {
-                    ui.label(egui::RichText::new(detail).size(font.size));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(detail)
+                                .size(font.size)
+                                .color(crate::theme::text_bright()),
+                        )
+                        .truncate(),
+                    );
                 });
-                if row.response().clicked() {
+                if row
+                    .response()
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     let note = match ev.kind {
                         EventKind::Note { key, .. } => scope.map(|t| (t, key)),
                         _ => None,

@@ -99,17 +99,10 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 egui::Sense::click(),
             );
 
-            // 选中底色 / 悬停。
-            if selected {
-                ui.painter()
-                    .rect_filled(rect, theme::ROW_RADIUS, theme::selected_bg());
-            } else if resp.hovered() {
-                ui.painter().rect_filled(
-                    rect,
-                    theme::ROW_RADIUS,
-                    theme::hover_color(theme::app_bg()),
-                );
-            }
+            crate::widgets::rows::paint_list_state(ui, &resp, selected);
+            let text_right =
+                rect.right() - scaled_font(ui.ctx(), 34.) - row_h * 0.5 - theme::GAP_SM;
+            let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
 
             // 左侧色块（通道色带 = 首轨色）。
             let swatch = egui::Rect::from_min_size(
@@ -128,11 +121,11 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             } else {
                 theme::text_secondary()
             };
-            ui.painter().text(
+            text_painter.text(
                 egui::pos2(swatch.max.x + icon_gap, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 &row_text,
-                egui::FontId::proportional(scaled_font(ui.ctx(), theme::SMALL_FONT)),
+                egui::FontId::proportional(scaled_font(ui.ctx(), theme::BODY_FONT)),
                 text_color,
             );
 

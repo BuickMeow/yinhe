@@ -195,30 +195,29 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         t!("settings.audio.key_voice_limit_desc").as_ref(),
         |ui| {
             let mut limit = settings.key_voice_limit as usize;
-            ui.horizontal(|ui| {
-                // 右侧布局下先加的在最右；先放步进框，再放「无限制」，文字就在左侧。
-                if crate::widgets::stepper::stepper(&mut limit)
-                    .range(0..=128)
-                    .step(1.0)
-                    .width(110.0)
-                    .show(ui)
-                    .changed()
-                {
-                    settings.key_voice_limit = limit as u32;
-                    changed = true;
-                }
-                if settings.key_voice_limit == 0 {
-                    ui.label(
-                        egui::RichText::new(t!("common.unlimited").as_ref())
-                            .weak()
-                            .size(crate::scaling::scaled_font(
-                                ui.ctx(),
-                                crate::theme::SMALL_FONT,
-                            ))
-                            .color(crate::theme::text_secondary()),
-                    );
-                }
-            });
+
+            // 右侧布局下先加的在最右；先放步进框，再放「无限制」，文字就在左侧。
+            if crate::widgets::stepper::stepper(&mut limit)
+                .range(0..=128)
+                .step(1.0)
+                .width(110.0)
+                .show(ui)
+                .changed()
+            {
+                settings.key_voice_limit = limit as u32;
+                changed = true;
+            }
+            if settings.key_voice_limit == 0 {
+                ui.label(
+                    egui::RichText::new(t!("common.unlimited").as_ref())
+                        .weak()
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SMALL_FONT,
+                        ))
+                        .color(crate::theme::text_secondary()),
+                );
+            }
         },
     );
 
@@ -248,34 +247,33 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             t!("settings.audio.max_voices_desc").as_ref(),
             |ui| {
                 let mut v = settings.max_voices as usize;
-                ui.horizontal(|ui| {
-                    // 右侧布局下先加的在最右；先放步进框，再放提示，文字就在左侧。
-                    if crate::widgets::stepper::stepper(&mut v)
-                        .range(0..=65536)
-                        .step(64.0)
-                        .width(120.0)
-                        .show(ui)
-                        .changed()
-                    {
-                        settings.max_voices = v as u32;
-                        changed = true;
-                    }
-                    if settings.max_voices == 0 {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} {})",
-                                t!("settings.audio.max_voices_auto").as_ref(),
-                                yinhe_types::DEFAULT_MAX_VOICES
-                            ))
-                            .weak()
-                            .size(crate::scaling::scaled_font(
-                                ui.ctx(),
-                                crate::theme::SMALL_FONT,
-                            ))
-                            .color(crate::theme::text_secondary()),
-                        );
-                    }
-                });
+
+                // 右侧布局下先加的在最右；先放步进框，再放提示，文字就在左侧。
+                if crate::widgets::stepper::stepper(&mut v)
+                    .range(0..=65536)
+                    .step(64.0)
+                    .width(120.0)
+                    .show(ui)
+                    .changed()
+                {
+                    settings.max_voices = v as u32;
+                    changed = true;
+                }
+                if settings.max_voices == 0 {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} {})",
+                            t!("settings.audio.max_voices_auto").as_ref(),
+                            yinhe_types::DEFAULT_MAX_VOICES
+                        ))
+                        .weak()
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SMALL_FONT,
+                        ))
+                        .color(crate::theme::text_secondary()),
+                    );
+                }
             },
         );
     }
