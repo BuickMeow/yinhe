@@ -11,9 +11,9 @@ use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLa
 use crate::theme;
 
 /// 选项卡栏高度（比选项卡本身高，选项卡在其中垂直居中）。
-const TAB_BAR_H: f32 = theme::ROW_H_LIST;
+const TAB_BAR_H: f32 = 36.0;
 /// 选项卡本身高度。
-const TAB_H: f32 = theme::ROW_H_COMPACT;
+const TAB_H: f32 = 28.0;
 /// 栏间分割线厚度（与项目其它分割线一致）。
 const SPLIT_H: f32 = theme::SPLIT_GAP;
 /// 判定「分裂出新栏」的边界命中带（上一行底端附近）。
@@ -247,15 +247,20 @@ fn paint_header(
     changed: &mut bool,
     chips: &mut Vec<egui::Rect>,
 ) {
-    // 头背景。
+    // 头背景与底部细线：与内容区分层，保持低噪音。
     ui.painter().rect_filled(g.header, 0.0, theme::control_bg());
+    ui.painter().hline(
+        g.header.x_range(),
+        g.header.max.y - 0.5,
+        egui::Stroke::new(1.0, theme::line_fg().gamma_multiply(0.6)),
+    );
 
     // 面板区提示：悬停选项卡栏（控件 hover 会以高优先级覆盖）。
     if ui.rect_contains_pointer(g.header) {
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.tab_bar"));
     }
 
-    let font = egui::FontId::proportional(crate::scaling::scaled_font(ui.ctx(), theme::SMALL_FONT));
+    let font = egui::FontId::proportional(crate::scaling::scaled_font(ui.ctx(), theme::BODY_FONT));
     let mut x = g.header.min.x + PAD_X;
     for (ti, &kind) in col.tabs.iter().enumerate() {
         let label = tab_label(kind);
@@ -274,7 +279,7 @@ fn paint_header(
         let chip_y = g.header.center().y - TAB_H * 0.5;
         let tab_rect = egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(tab_w, TAB_H));
         chips.push(tab_rect);
-        x += tab_w + 2.0;
+        x += tab_w + 4.0;
 
         let selected = ti == col.active;
         let resp = ui.interact(
@@ -286,23 +291,22 @@ fn paint_header(
         crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", kind.label_key()));
         let hovered = resp.hovered();
 
-        // 无强调色：选中 = 淡色底；hover = 轻微增益底。
+        // 选中 = 柔色强调底；hover 只抬底色。
         if selected {
-            ui.painter().rect_filled(
-                tab_rect,
-                egui::CornerRadius::same(4),
-                theme::control_selected_bg(),
-            );
+            let tint =
+                yinhe_theme::egui_colors::mix(theme::control_bg(), theme::accent_active(), 0.16);
+            ui.painter()
+                .rect_filled(tab_rect, egui::CornerRadius::same(7), tint);
         } else if hovered {
             ui.painter().rect_filled(
                 tab_rect,
-                egui::CornerRadius::same(4),
-                theme::hover_color(theme::control_bg()),
+                egui::CornerRadius::same(7),
+                theme::hover_color(theme::btn_bg()),
             );
         }
 
         let color = if selected {
-            theme::text_bright()
+            theme::accent_active()
         } else {
             theme::text_secondary()
         };
