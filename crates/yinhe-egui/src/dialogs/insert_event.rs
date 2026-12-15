@@ -10,6 +10,18 @@ use rust_i18n::t;
 use crate::chrome::dialog::{centered_viewport_builder, content_with_bottom_buttons, title_bar};
 use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
 
+/// 上下文说明（位置/目标轨道）：普通正文 13 号主色。
+fn context_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(crate::scaling::scaled_font(
+                ui.ctx(),
+                crate::theme::SUB_TITLE_FONT,
+            ))
+            .color(crate::theme::text_primary()),
+    );
+}
+
 /// 参数窗口公共壳：返回 `Some(true)` = 确定、`Some(false)` = 取消/关窗、`None` = 无动作。
 fn show_param_window(
     ctx: &egui::Context,
@@ -125,24 +137,16 @@ impl InsertBpmState {
             title.as_ref(),
             crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref()], 1),
             |ui| {
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(position.as_ref())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(crate::theme::text_muted()),
-                );
-                ui.add_space(10.0);
+                ui.add_space(crate::theme::GAP_SM);
+                context_label(ui, position.as_ref());
+                ui.add_space(crate::theme::GAP);
                 crate::widgets::rows::form_row(ui, t!("menu.insert.bpm").as_ref(), |ui| {
                     ui.add(
-                        egui::DragValue::new(&mut bpm)
+                        crate::widgets::numeric_input::decimal_drag_value(&mut bpm)
                             .range(0.0..=60_000_000.0)
                             .speed(0.5)
-                            .max_decimals(2),
+                            .suffix(" BPM"),
                     );
-                    ui.label("BPM");
                 });
             },
         );
@@ -209,31 +213,58 @@ impl InsertTimeSigState {
             title.as_ref(),
             crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref()], 1),
             |ui| {
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(position.as_ref())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(crate::theme::text_muted()),
-                );
-                ui.add_space(10.0);
-                crate::widgets::rows::form_row(
-                    ui,
-                    t!("dialog.insert_timesig.title").as_ref(),
+                ui.add_space(crate::theme::GAP_SM);
+                context_label(ui, position.as_ref());
+                ui.add_space(crate::theme::GAP);
+                let ctx = ui.ctx().clone();
+                let h = crate::widgets::control::h(&ctx);
+                let field_w = crate::scaling::scaled_font(&ctx, 92.0);
+                let slash_w = crate::scaling::scaled_font(&ctx, 16.0);
+                let gap = crate::theme::GAP_SM;
+                let avail = ui.available_width();
+                let pair_w = field_w * 2.0 + slash_w + gap * 2.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(avail, h),
+                    egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.label(t!("quantize.numerator"));
-                        ui.add(egui::DragValue::new(&mut numerator).range(1..=32));
-                        ui.add_space(12.0);
-                        ui.label(t!("quantize.denominator"));
-                        egui::ComboBox::from_id_salt("insert_timesig_den")
-                            .selected_text(denominator.to_string())
-                            .show_ui(ui, |ui| {
-                                for d in DENOMINATORS {
-                                    ui.selectable_value(&mut denominator, d, d.to_string());
-                                }
-                            });
+                        ui.spacing_mut().item_spacing.x = gap;
+                        ui.add_space((avail - pair_w).max(0.0) * 0.5);
+                        ui.name_inputs(t!("quantize.numerator").as_ref(), |ui| {
+                            crate::widgets::stepper::stepper(&mut numerator)
+                                .range(1u8..=32)
+                                .step(1.0)
+                                .width(field_w)
+                                .show(ui);
+                        });
+                        ui.label(
+                            egui::RichText::new("/")
+                                .size(crate::scaling::scaled_font(
+                                    &ctx,
+                                    crate::theme::SUB_TITLE_FONT,
+                                ))
+                                .color(crate::theme::text_secondary()),
+                        );
+                        ui.name_inputs(t!("quantize.denominator").as_ref(), |ui| {
+                            crate::widgets::combo::combo_box(
+                                ui,
+                                "insert_timesig_den",
+                                denominator.to_string(),
+                                field_w,
+                                |ui| {
+                                    for d in DENOMINATORS {
+                                        if crate::widgets::combo::combo_item(
+                                            ui,
+                                            denominator == d,
+                                            d.to_string(),
+                                        )
+                                        .clicked()
+                                        {
+                                            denominator = d;
+                                        }
+                                    }
+                                },
+                            );
+                        });
                     },
                 );
             },
@@ -302,32 +333,22 @@ impl InsertPcState {
             title.as_ref(),
             crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref(), &self.targets], 1),
             |ui| {
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(position.as_ref())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(crate::theme::text_muted()),
-                );
-                ui.add_space(10.0);
+                ui.add_space(crate::theme::GAP_SM);
+                context_label(ui, position.as_ref());
+                ui.add_space(crate::theme::GAP);
                 crate::widgets::rows::form_row(
                     ui,
                     t!("event_browser.header.program").as_ref(),
                     |ui| {
-                        ui.add(egui::DragValue::new(&mut program).range(0..=127));
+                        ui.add(
+                            crate::widgets::numeric_input::decimal_drag_value(&mut program)
+                                .range(0..=127)
+                                .speed(2.0),
+                        );
                     },
                 );
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(&self.targets)
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(crate::theme::text_muted()),
-                );
+                ui.add_space(crate::theme::GAP_SM);
+                context_label(ui, &self.targets);
             },
         );
         self.program = program;

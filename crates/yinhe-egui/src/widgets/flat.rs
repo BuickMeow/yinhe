@@ -126,40 +126,6 @@ pub(crate) fn flat_button_filled_auto(
     )
 }
 
-/// 无边框选项按钮：`selected` 时用选中背景 + 强调色文字（替代 `selectable_label`）。
-pub(crate) fn flat_selected(
-    ui: &mut egui::Ui,
-    selected: bool,
-    text: impl Into<egui::WidgetText>,
-) -> egui::Response {
-    flat_button_ex(
-        ui,
-        text,
-        None,
-        selected.then(crate::theme::selected_bg),
-        true,
-        false,
-        None,
-        4.0,
-        false,
-        None,
-    )
-}
-
-/// 无边框单选值：点击写入 `*current = value`（替代 `selectable_value`）。
-pub(crate) fn flat_selectable_value<T: PartialEq + Copy>(
-    ui: &mut egui::Ui,
-    current: &mut T,
-    value: T,
-    text: impl Into<egui::WidgetText>,
-) -> egui::Response {
-    let resp = flat_selected(ui, *current == value, text);
-    if resp.clicked() {
-        *current = value;
-    }
-    resp
-}
-
 /// 自绘实现：解析文本 → 布局 → 分配 rect → 画背景与文字。
 /// `base_bg = Some` 时常态即有底（hover/pressed 在底上派生）；`None` 时常态透明。
 #[allow(clippy::too_many_arguments)]

@@ -101,7 +101,12 @@ fn kind_card(
     label: &str,
     selected: bool,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(116.0, CARD_HEIGHT), egui::Sense::click());
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(scale(116.0), scale(CARD_HEIGHT)),
+        egui::Sense::click(),
+    );
     let bg = if selected {
         crate::theme::selected_bg()
     } else if resp.hovered() {
@@ -110,12 +115,13 @@ fn kind_card(
         crate::theme::btn_bg()
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 6.0, bg);
+    let radius = scale(6.0);
+    painter.rect_filled(rect, radius, bg);
     if selected {
         painter.rect_stroke(
             rect,
-            6.0,
-            egui::Stroke::new(1.2, crate::theme::accent_active()),
+            radius,
+            egui::Stroke::new(scale(1.2), crate::theme::accent_active()),
             egui::StrokeKind::Inside,
         );
     }
@@ -125,17 +131,17 @@ fn kind_card(
         crate::theme::text_primary()
     };
     painter.text(
-        egui::pos2(rect.center().x, rect.min.y + 22.0),
+        egui::pos2(rect.center().x, rect.min.y + scale(22.0)),
         egui::Align2::CENTER_CENTER,
         icon,
-        egui::FontId::new(22.0, family),
+        egui::FontId::new(scale(22.0), family),
         icon_color,
     );
     painter.text(
-        egui::pos2(rect.center().x, rect.min.y + 47.0),
+        egui::pos2(rect.center().x, rect.min.y + scale(47.0)),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(crate::theme::SUB_TITLE_FONT),
+        egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
         crate::theme::text_primary(),
     );
     resp.clicked()
@@ -371,23 +377,38 @@ pub(crate) fn show_viewport(
                                         },
                                     );
 
-                                    // 通道分配：自动 / 指定起点
+                                    // 通道分配：自动 / 指定起点（互斥模式用分段切换）
                                     crate::widgets::rows::form_row(
                                         ui,
                                         t!("dialog.new_track.assign").as_ref(),
                                         |ui| {
-                                            crate::widgets::flat::flat_selectable_value(
-                                            ui,
-                                                &mut state.mode,
-                                                AssignMode::Auto,
-                                                t!("dialog.new_track.assign.auto").as_ref(),
-                                            );
-                                            crate::widgets::flat::flat_selectable_value(
-                                            ui,
-                                                &mut state.mode,
-                                                AssignMode::Manual,
-                                                t!("dialog.new_track.assign.manual").as_ref(),
-                                            );
+                                            let auto = t!("dialog.new_track.assign.auto").to_string();
+                                            let manual =
+                                                t!("dialog.new_track.assign.manual").to_string();
+                                            let labels = [auto.as_str(), manual.as_str()];
+                                            let active = usize::from(matches!(
+                                                state.mode,
+                                                AssignMode::Manual
+                                            ));
+                                            let ctx = ui.ctx().clone();
+                                            if let Some(idx) = crate::widgets::segmented::segmented(
+                                                ui,
+                                                &labels,
+                                                Some(active),
+                                                crate::scaling::scaled_font(&ctx, 60.0),
+                                                crate::widgets::control::h(&ctx),
+                                                crate::scaling::scaled_font(
+                                                    &ctx,
+                                                    crate::theme::BODY_FONT,
+                                                ),
+                                                "new_track_assign_mode",
+                                            ) {
+                                                state.mode = if idx == 0 {
+                                                    AssignMode::Auto
+                                                } else {
+                                                    AssignMode::Manual
+                                                };
+                                            }
                                         },
                                     );
 
@@ -472,10 +493,16 @@ pub(crate) fn show_viewport(
 
                                     let plan = plan(state, tracks);
                                     if let Some(err) = &plan.error {
-                                        ui.label(
-                                            egui::RichText::new(err)
-                                                .color(crate::theme::danger())
-                                                .size(crate::theme::SMALL_FONT),
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(err)
+                                                    .color(crate::theme::text_primary())
+                                                    .size(crate::scaling::scaled_font(
+                                                        ui.ctx(),
+                                                        crate::theme::SUB_TITLE_FONT,
+                                                    )),
+                                            )
+                                            .wrap(),
                                         );
                                     }
                                     *plan_cb.borrow_mut() = Some(plan);
