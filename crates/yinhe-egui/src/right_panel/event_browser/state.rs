@@ -1,11 +1,6 @@
-//! 事件浏览器状态与选中项类型。
-//!
-//! `SelectedItem::Automation` 统一覆盖 CC / PitchBend / RPN / NRPN / Tempo，
-//! 通过 `AutomationTarget` 区分具体类型，避免为每种自动化写单独变体。
+//! 事件浏览器的运行时状态：当前查看的轨道（或全局）与事件类型筛选。
 
-use yinhe_types::{AutomationTarget, SegmentShape};
-
-/// 事件浏览器表格行点击时产生的跳转请求。
+/// 事件表格行点击产生的跳转请求。
 #[derive(Clone, Debug)]
 pub struct JumpRequest {
     pub tick: u32,
@@ -13,149 +8,57 @@ pub struct JumpRequest {
     pub note: Option<(u16, u8)>,
 }
 
+/// 事件类型漏斗筛选（全部默认开启）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventFilter {
+    pub notes: bool,
+    pub automation: bool,
+    pub pc: bool,
+    pub text: bool,
+    pub tempo: bool,
+    pub time_sig: bool,
+    pub key_sig: bool,
+    pub markers: bool,
+}
+
+impl Default for EventFilter {
+    fn default() -> Self {
+        Self {
+            notes: true,
+            automation: true,
+            pc: true,
+            text: true,
+            tempo: true,
+            time_sig: true,
+            key_sig: true,
+            markers: true,
+        }
+    }
+}
+
+impl EventFilter {
+    pub fn bits(self) -> u16 {
+        (self.notes as u16)
+            | (self.automation as u16) << 1
+            | (self.pc as u16) << 2
+            | (self.text as u16) << 3
+            | (self.tempo as u16) << 4
+            | (self.time_sig as u16) << 5
+            | (self.key_sig as u16) << 6
+            | (self.markers as u16) << 7
+    }
+
+    pub fn is_all(self) -> bool {
+        self.bits() == u16::from(u8::MAX)
+    }
+}
+
 #[derive(Default)]
 pub struct EventBrowserState {
-    pub expanded_keys: std::collections::HashSet<ArchiveKey>,
-    pub selected_item: Option<SelectedItem>,
+    /// 当前显示的轨道；`None` = 全局（Conductor）事件。
     pub selected_track: Option<u16>,
-    /// 事件列表当前页码（0-based）。切换 selected_item 时重置为 0。
-    pub event_page: usize,
-    /// 表格行多选：选中的事件 tick 集合。切换 selected_item 时自动清空。
-    pub selected_ticks: std::collections::HashSet<u32>,
-    /// 上次单击的 tick（用于 Shift 范围选择锚点）。
-    pub last_clicked_tick: Option<u32>,
+    pub filter: EventFilter,
     pub(super) fingerprint: Option<u64>,
-    /// 音符列表缓存：`(doc_id, track, doc revision, 按 start_tick 排序的音符)`。
-    /// 全轨音符收集 + 排序在 1.64 亿场景下是 3GB 级开销，不能每帧重做；
-    /// 键含 doc_id 与 revision，文档切换/任何编辑自动失效。
-    pub(super) notes_cache: Option<(u64, u16, u64, Vec<yinhe_core::NoteEvent>)>,
-}
-
-/// 事件浏览器中选中的条目。
-///
-/// `Automation` 统一覆盖 CC / PitchBend / RPN / NRPN / Tempo。
-/// `track` 对 Tempo 无意义（用 0），其他类型为所属音轨索引。
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub enum SelectedItem {
-    ProjectJson,
-    MappingJson,
-    TimeSig,
-    /// 调号事件（全局，conductor 级）
-    KeySig,
-    /// 标记事件（全局，conductor 级）
-    Markers,
-    /// 歌词事件（全局，conductor 级，track 0 的 FF 05）
-    ConductorLyrics,
-    /// 和弦事件（全局，conductor 级，仅 .yin 格式）
-    ConductorChord,
-    Notes {
-        track: u16,
-    },
-    ProgramChange {
-        track: u16,
-    },
-    Automation {
-        track: u16,
-        target: AutomationTarget,
-    },
-    /// 歌词事件（per-track）
-    Lyrics {
-        track: u16,
-    },
-    /// 和弦事件（per-track）
-    Chord {
-        track: u16,
-    },
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub enum ArchiveKey {
-    Conductor,
-    Port(u8),
-    Channel(u8, u8),
-    Track(u16),
-}
-
-/// 音符引用：足够定位一个音符的所有字段。
-///
-/// `id` 用于 `Arc::make_mut` 后的 retain，`start_tick` / `key` / `track` 用于
-/// `pencil_drag_note` 寻址。`end_tick` / `velocity` 是当前值，便于 popup 实时显示。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NoteRef {
-    pub id: u32,
-    pub start_tick: u32,
-    pub end_tick: u32,
-    pub key: u8,
-    pub velocity: u8,
-    pub track: u16,
-}
-
-/// 右键编辑请求：cell 上右键时写入 egui memory，由 `apply_edit_popups` 取出分派。
-///
-/// 一个全局 key `egui::Id::unique((salt, "edit"))` 存 `EditRequest`，**不**用 `ui.scope_id()`
-/// （cell 是 child ui，`ui.scope_id()` 与 popup 调用处不同）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum EditRequest {
-    /// Automation 的 tick 编辑（位置移动）
-    AutoTick { tick: u32, value: f32 },
-    /// Automation 的 value 编辑
-    AutoValue { tick: u32, value: f32 },
-    /// Automation 的 shape 编辑
-    AutoShape { tick: u32, shape: SegmentShape },
-    /// 音符 start_tick 编辑（保持 gate 不变，end_tick 跟随平移）
-    NoteStartTick { note: NoteRef },
-    /// 音符 end_tick 编辑（gate 随之变化）
-    NoteEndTick { note: NoteRef },
-    /// 音符 gate（长度）编辑（实际改 end_tick = start_tick + gate）
-    NoteGate { note: NoteRef },
-    /// 音符 key 编辑
-    NoteKey { note: NoteRef },
-    /// 音符 velocity 编辑
-    NoteVelocity { note: NoteRef },
-    /// TimeSig 的 tick 编辑（按 tick 寻址，避免 sort 后 idx 失效）
-    TimeSigTick { tick: u32 },
-    /// TimeSig 的 numerator 编辑
-    TimeSigNumerator { tick: u32 },
-    /// TimeSig 的 denominator 编辑（2 的幂次：2 = 4, 3 = 8）
-    TimeSigDenominator { tick: u32 },
-    /// KeySig 的 tick 编辑
-    KeySigTick { tick: u32 },
-    /// KeySig 的 root 编辑（根音 pitch class 0-11）
-    KeySigRoot { tick: u32 },
-    /// KeySig 的 scale 编辑（音阶类型）
-    KeySigScale { tick: u32 },
-    /// Program Change 的 tick 编辑
-    PcTick { tick: u32 },
-    /// Program Change 的 program 编辑
-    PcProgram { tick: u32 },
-    /// 文本类事件（Marker/Lyrics/Chord）的 tick 编辑
-    TextEventTick { kind: TextEventKind, tick: u32 },
-    /// 文本类事件的 text 编辑
-    TextEventText { kind: TextEventKind, tick: u32 },
-    /// 删除当前选中的事件（多选批量删除）
-    DeleteSelected,
-    /// 在指定 tick 上方插入新事件（复制该行 tick 的默认值）
-    InsertAbove { tick: u32 },
-    /// 在指定 tick 下方插入新事件（复制该行 tick 的默认值）
-    InsertBelow { tick: u32 },
-    /// 新建第一个事件（空表格加号触发）
-    InsertFirst,
-}
-
-/// 文本类事件种类：Marker / Lyrics / Chord，按归属区分 conductor 级 vs per-track。
-///
-/// 用于 `EditRequest::TextEventTick` / `TextEventText` 区分事件归属，
-/// 配合 `apply_text_popups` 分派到对应的 Document 方法。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextEventKind {
-    /// Marker：conductor 级
-    Marker,
-    /// Conductor 级歌词（track 0 的 FF 05）
-    ConductorLyrics,
-    /// Conductor 级和弦（仅 .yin 格式）
-    ConductorChord,
-    /// Per-track 歌词
-    Lyrics { track: u16 },
-    /// Per-track 和弦
-    Chord { track: u16 },
+    pub(super) last_main_track: Option<u16>,
+    pub(super) track_initialized: bool,
 }

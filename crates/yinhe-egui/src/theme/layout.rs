@@ -35,7 +35,6 @@ pub const SUB_TITLE_FONT: f32 = 13.0; // 子标题/对话框标题
 pub const ICON_FONT: f32 = 14.0; // 常规图标
 pub const ICON_FONT_LG: f32 = 16.0; // 大图标（密码可见性等）
 pub const ICON_BTN_FONT: f32 = 18.0; // 图标按钮（transport/轨道 + 等）
-pub const ICON_FONT_XL: f32 = 24.0; // 超大图标（空状态装饰）
 pub const TRANSPORT_BTN_SIZE: f32 = 32.0;
 pub const TRANSPORT_BTN_FONT: f32 = ICON_BTN_FONT;
 /// 底部播放控制栏高度（mode bar 上方、岛外）：与走带栏同高。
@@ -90,8 +89,6 @@ pub const ROW_H_COMPACT: f32 = 20.0;
 pub const ROW_RADIUS: f32 = 4.0;
 /// 表单固定标签列宽（让各行值起始 x 对齐）。
 pub const FIELD_LABEL_W: f32 = 72.0;
-/// 树/层级缩进步长。
-pub const INDENT_STEP: f32 = 16.0;
 
 // ── Automation panel ──
 pub const AUTO_PANEL_SPLIT_H: f32 = SPLIT_HANDLE_W;

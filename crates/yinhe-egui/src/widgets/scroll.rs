@@ -35,17 +35,6 @@ pub fn rows_scroll_full<R>(
     rows_scroll_impl(ui, id, row_h, max_rows, false, false, add_contents)
 }
 
-/// 同 [`rows_scroll`]，但允许横向滚动（长文本列表，如树图）。
-pub fn rows_scroll_both<R>(
-    ui: &mut egui::Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    row_h: f32,
-    max_rows: Option<usize>,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    rows_scroll_impl(ui, id, row_h, max_rows, true, true, add_contents)
-}
-
 /// 把可用高度对齐到行距整数倍（`pitch` 已含行距）。`max_rows` 见 [`rows_scroll`]。
 ///
 /// 供需要自己 `show_rows`（行虚拟化）或自定义 `ScrollArea` 的固定行高列表使用。

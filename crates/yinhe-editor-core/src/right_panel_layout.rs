@@ -16,11 +16,11 @@ pub enum PanelKind {
     Track,
     /// 通道属性（MIX：音量/声像/输出/乐器/发送）。
     Channel,
-    /// 选框批处理（力度/键位/变速/翻转等）。
+    /// 已迁移为独立弹窗（保留枚举值用于旧配置清理）。
     Batch,
     /// 图层（每轨选中/可见/锁定）。
     Layers,
-    /// 树图（工程总览）。
+    /// 已移除（保留枚举值用于旧配置清理）。
     ProjectTree,
     /// 事件浏览器表格。
     EventBrowser,
@@ -36,11 +36,9 @@ pub enum PanelKind {
 
 impl PanelKind {
     /// 全部面板类型（用于旧布局迁移补齐）。
-    pub const ALL: [PanelKind; 10] = [
+    pub const ALL: [PanelKind; 8] = [
         PanelKind::Track,
         PanelKind::Channel,
-        PanelKind::Batch,
-        PanelKind::ProjectTree,
         PanelKind::EventBrowser,
         PanelKind::Layers,
         PanelKind::History,
@@ -105,20 +103,16 @@ pub struct RightPanelLayout {
 
 impl Default for RightPanelLayout {
     fn default() -> Self {
-        // 默认：上[音轨属性,通道属性,批处理] / 中[树图,事件,图层] / 下[历史记录,音轨统计,歌曲统计,选框统计]。
+        // 默认：上[音轨属性,通道属性] / 中[事件,图层] / 下[历史记录,音轨统计,歌曲统计,选框统计]。
         Self {
             columns: vec![
                 PanelColumn {
-                    tabs: vec![PanelKind::Track, PanelKind::Channel, PanelKind::Batch],
+                    tabs: vec![PanelKind::Track, PanelKind::Channel],
                     active: 0,
                     height_weight: 1.0,
                 },
                 PanelColumn {
-                    tabs: vec![
-                        PanelKind::ProjectTree,
-                        PanelKind::EventBrowser,
-                        PanelKind::Layers,
-                    ],
+                    tabs: vec![PanelKind::EventBrowser, PanelKind::Layers],
                     active: 0,
                     height_weight: 1.0,
                 },
@@ -146,8 +140,41 @@ impl RightPanelLayout {
     /// 补齐缺失的选项卡（旧持久化布局迁移用）。返回是否有改动。
     ///
     /// 新增选项卡后，老配置里不会自动出现；补齐保证所有 [`PanelKind`] 都可访问。
-    pub fn ensure_all(&mut self) -> bool {
+    pub fn remove_retired_tabs(&mut self) -> bool {
         let mut changed = false;
+        for col in &mut self.columns {
+            let before = col.tabs.len();
+            let active_kind = col.active_kind();
+            col.tabs
+                .retain(|k| !matches!(k, PanelKind::Batch | PanelKind::ProjectTree));
+            if col.tabs.len() != before {
+                changed = true;
+                if let Some(kind) = active_kind
+                    && let Some(pos) = col.tabs.iter().position(|&k| k == kind)
+                {
+                    col.active = pos;
+                } else {
+                    col.active = col.active.min(col.tabs.len().saturating_sub(1));
+                }
+            }
+        }
+        let before = self.columns.len();
+        self.columns.retain(|c| !c.tabs.is_empty());
+        if self.columns.len() != before {
+            changed = true;
+        }
+        if self.columns.is_empty() {
+            self.columns.push(PanelColumn::single(PanelKind::Track));
+            changed = true;
+        }
+        changed
+    }
+
+    /// 补齐缺失的选项卡（旧持久化布局迁移用）。返回是否有改动。
+    ///
+    /// 新增选项卡后，老配置里不会自动出现；补齐保证所有 [`PanelKind`] 都可访问。
+    pub fn ensure_all(&mut self) -> bool {
+        let mut changed = self.remove_retired_tabs();
         for kind in PanelKind::ALL {
             if self.contains(kind) {
                 continue;
@@ -156,7 +183,7 @@ impl RightPanelLayout {
                 Some(i) => self.move_tab(kind, i, usize::MAX),
                 None => {
                     let at = match kind {
-                        PanelKind::Track | PanelKind::Channel | PanelKind::Batch => 0,
+                        PanelKind::Track | PanelKind::Channel => 0,
                         PanelKind::History
                         | PanelKind::Summary
                         | PanelKind::Song
@@ -174,15 +201,15 @@ impl RightPanelLayout {
     /// 与 `kind` 同属一组、且已存在的栏下标（用于把缺失选项卡补到同类栏）。
     fn sibling_column(&self, kind: PanelKind) -> Option<usize> {
         let siblings: &[PanelKind] = match kind {
-            PanelKind::Layers => &[PanelKind::ProjectTree, PanelKind::EventBrowser],
-            PanelKind::ProjectTree | PanelKind::EventBrowser => &[PanelKind::Layers],
+            PanelKind::Layers => &[PanelKind::EventBrowser],
+            PanelKind::EventBrowser => &[PanelKind::Layers],
             PanelKind::History => &[PanelKind::Summary, PanelKind::Song, PanelKind::Selection],
             PanelKind::Summary => &[PanelKind::History, PanelKind::Song, PanelKind::Selection],
             PanelKind::Song => &[PanelKind::History, PanelKind::Summary, PanelKind::Selection],
             PanelKind::Selection => &[PanelKind::History, PanelKind::Summary, PanelKind::Song],
-            PanelKind::Batch => &[PanelKind::Track, PanelKind::Channel],
-            PanelKind::Track => &[PanelKind::Channel, PanelKind::Batch],
-            PanelKind::Channel => &[PanelKind::Track, PanelKind::Batch],
+            PanelKind::Track => &[PanelKind::Channel],
+            PanelKind::Channel => &[PanelKind::Track],
+            PanelKind::Batch | PanelKind::ProjectTree => return None,
         };
         self.columns
             .iter()
@@ -282,15 +309,11 @@ mod tests {
         assert_eq!(l.columns.len(), 3);
         assert_eq!(
             l.columns[0].tabs,
-            vec![PanelKind::Track, PanelKind::Channel, PanelKind::Batch]
+            vec![PanelKind::Track, PanelKind::Channel]
         );
         assert_eq!(
             l.columns[1].tabs,
-            vec![
-                PanelKind::ProjectTree,
-                PanelKind::EventBrowser,
-                PanelKind::Layers
-            ]
+            vec![PanelKind::EventBrowser, PanelKind::Layers]
         );
         assert_eq!(
             l.columns[2].tabs,
@@ -298,7 +321,7 @@ mod tests {
                 PanelKind::History,
                 PanelKind::Summary,
                 PanelKind::Song,
-                PanelKind::Selection,
+                PanelKind::Selection
             ]
         );
     }
@@ -306,61 +329,45 @@ mod tests {
     #[test]
     fn move_tab_moves_between_columns() {
         let mut l = RightPanelLayout::default();
-        // 把 History 从第 3 栏移到第 1 栏末尾。
         l.move_tab(PanelKind::History, 0, usize::MAX);
         assert!(l.columns[0].tabs.contains(&PanelKind::History));
-        // History 应只剩一处。
-        let count = l
-            .columns
-            .iter()
-            .filter(|c| c.tabs.contains(&PanelKind::History))
-            .count();
-        assert_eq!(count, 1);
+        assert_eq!(
+            l.columns
+                .iter()
+                .filter(|c| c.tabs.contains(&PanelKind::History))
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn move_tab_reorders_within_column() {
         let mut l = RightPanelLayout::default();
-        // 中间栏 [Tree, Events, Layers]：把 Layers 移到最前。
         l.move_tab(PanelKind::Layers, 1, 0);
         assert_eq!(
             l.columns[1].tabs,
-            vec![
-                PanelKind::Layers,
-                PanelKind::ProjectTree,
-                PanelKind::EventBrowser
-            ]
+            vec![PanelKind::Layers, PanelKind::EventBrowser]
         );
         assert_eq!(l.columns[1].active, 0);
     }
 
     #[test]
     fn move_tab_moves_single_tab_column_forward() {
-        // 自造一个单选项卡栏，验证搬空后源栏消失、目标栏下标前移。
         let mut l = RightPanelLayout {
             columns: vec![
                 PanelColumn::single(PanelKind::Track),
                 PanelColumn {
-                    tabs: vec![
-                        PanelKind::ProjectTree,
-                        PanelKind::EventBrowser,
-                        PanelKind::Layers,
-                    ],
+                    tabs: vec![PanelKind::EventBrowser, PanelKind::Layers],
                     active: 0,
                     height_weight: 1.0,
                 },
             ],
         };
-        l.move_tab(PanelKind::Track, 1, 3);
+        l.move_tab(PanelKind::Track, 1, 2);
         assert_eq!(l.columns.len(), 1);
         assert_eq!(
             l.columns[0].tabs,
-            vec![
-                PanelKind::ProjectTree,
-                PanelKind::EventBrowser,
-                PanelKind::Layers,
-                PanelKind::Track
-            ]
+            vec![PanelKind::EventBrowser, PanelKind::Layers, PanelKind::Track]
         );
     }
 
@@ -378,7 +385,7 @@ mod tests {
             columns: vec![
                 PanelColumn::single(PanelKind::Track),
                 PanelColumn {
-                    tabs: vec![PanelKind::ProjectTree, PanelKind::EventBrowser],
+                    tabs: vec![PanelKind::EventBrowser],
                     active: 0,
                     height_weight: 1.0,
                 },
@@ -392,13 +399,50 @@ mod tests {
         assert!(l.ensure_all());
         assert_eq!(
             l.columns[1].tabs,
-            vec![
-                PanelKind::ProjectTree,
-                PanelKind::EventBrowser,
-                PanelKind::Layers
-            ]
+            vec![PanelKind::EventBrowser, PanelKind::Layers]
         );
-        // 已齐全时不再改动。
+        assert!(!l.ensure_all());
+    }
+
+    #[test]
+    fn retired_tabs_are_removed_from_old_layout() {
+        let mut l = RightPanelLayout {
+            columns: vec![
+                PanelColumn {
+                    tabs: vec![PanelKind::Track, PanelKind::Channel, PanelKind::Batch],
+                    active: 2,
+                    height_weight: 1.0,
+                },
+                PanelColumn::single(PanelKind::ProjectTree),
+                PanelColumn {
+                    tabs: vec![
+                        PanelKind::ProjectTree,
+                        PanelKind::EventBrowser,
+                        PanelKind::Layers,
+                    ],
+                    active: 1,
+                    height_weight: 1.0,
+                },
+            ],
+        };
+        assert!(l.remove_retired_tabs());
+        assert!(!l.contains(PanelKind::Batch));
+        assert!(!l.contains(PanelKind::ProjectTree));
+        assert_eq!(l.columns.len(), 2);
+        assert_eq!(
+            l.columns[0].tabs,
+            vec![PanelKind::Track, PanelKind::Channel]
+        );
+        assert_eq!(l.columns[0].active, 1);
+        assert_eq!(
+            l.columns[1].tabs,
+            vec![PanelKind::EventBrowser, PanelKind::Layers]
+        );
+        assert_eq!(l.columns[1].active, 0);
+        assert!(l.ensure_all());
+        assert_eq!(l.columns.len(), 3);
+        assert!(!l.contains(PanelKind::Batch));
+        assert!(!l.contains(PanelKind::ProjectTree));
         assert!(!l.ensure_all());
     }
 
@@ -416,7 +460,7 @@ mod tests {
     fn focus_tab_selects_within_column() {
         let mut l = RightPanelLayout::default();
         l.focus_tab(PanelKind::EventBrowser);
-        assert_eq!(l.columns[1].active, 1);
+        assert_eq!(l.columns[1].active, 0);
     }
 
     #[test]

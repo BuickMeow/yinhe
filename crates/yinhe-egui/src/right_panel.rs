@@ -186,25 +186,8 @@ pub fn show(
                         open_synth_config = out.open_synth_config;
                     });
             }
-            PanelKind::Batch => {
-                egui::ScrollArea::vertical()
-                    .id_salt("rpanel_batch_scroll")
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        if let Some(doc) = doc_ref.as_deref_mut() {
-                            info_panel::show_batch(ui, doc);
-                        }
-                    });
-            }
-            PanelKind::ProjectTree => {
-                event_browser::show_tree(
-                    ui,
-                    doc_ref.as_deref_mut(),
-                    event_browser_state,
-                    !profile.has(yinhe_editor_core::profile::Cap::MixerAutomation)
-                        && !profile.has(yinhe_editor_core::profile::Cap::PluginInstrument),
-                );
-            }
+            // Batch 已迁为独立弹窗；ProjectTree 已移除（旧布局由 ensure_all 清理）。
+            PanelKind::Batch | PanelKind::ProjectTree => {}
             PanelKind::EventBrowser => {
                 jump_request =
                     event_browser::show_events(ui, doc_ref.as_deref_mut(), event_browser_state);
