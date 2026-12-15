@@ -291,12 +291,14 @@ impl App {
                                         ui.label(t!("midi7z.choose_hint").as_ref());
                                         ui.add_space(8.0);
                                         let mut f = format_cb.get();
-                                        ui.radio_value(
+                                        crate::widgets::radio::radio_value(
+                                            ui,
                                             &mut f,
                                             MidiArchiveFormat::SevenZ,
                                             t!("midi7z.format_7z").as_ref(),
                                         );
-                                        ui.radio_value(
+                                        crate::widgets::radio::radio_value(
+                                            ui,
                                             &mut f,
                                             MidiArchiveFormat::Zip,
                                             t!("midi7z.format_zip").as_ref(),

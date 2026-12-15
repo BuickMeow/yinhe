@@ -53,7 +53,7 @@ pub(crate) fn show_settings_viewport(
                                 |ui| {
                                     ui.add_space(8.0);
 
-                                    crate::widgets::rows::panel_row(
+                                    crate::widgets::rows::form_row(
                                         ui,
                                         t!("dialog.export.bit_depth").as_ref(),
                                         |ui| {
@@ -109,7 +109,7 @@ pub(crate) fn show_settings_viewport(
                                         },
                                     );
 
-                                    crate::widgets::rows::panel_row(
+                                    crate::widgets::rows::form_row(
                                         ui,
                                         t!("dialog.export.sample_rate").as_ref(),
                                         |ui| {
@@ -149,16 +149,18 @@ pub(crate) fn show_settings_viewport(
                                         },
                                     );
 
-                                    crate::widgets::rows::panel_row(
-                                        ui,
-                                        t!("dialog.export.write_metadata").as_ref(),
-                                        |ui| {
-                                            let mut on = wm_cb.get();
-                                            if ui.checkbox(&mut on, "").changed() {
-                                                wm_cb.set(on);
-                                            }
-                                        },
-                                    );
+                                    crate::widgets::rows::form_row(ui, "", |ui| {
+                                        let mut on = wm_cb.get();
+                                        if crate::widgets::checkbox::checkbox(
+                                            ui,
+                                            &mut on,
+                                            t!("dialog.export.write_metadata").as_ref(),
+                                        )
+                                        .changed()
+                                        {
+                                            wm_cb.set(on);
+                                        }
+                                    });
                                 },
                                 |ui| {
                                     use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};

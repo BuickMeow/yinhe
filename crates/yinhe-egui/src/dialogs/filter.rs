@@ -245,8 +245,9 @@ pub(crate) fn show_viewport(
                                     .auto_shrink([false, false])
                                     .max_height(ui.available_height())
                                     .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
                                         show_note_section(ui, state, num_tracks);
-                                        ui.add_space(6.0);
+                                        ui.add_space(crate::theme::GAP_SM);
                                         show_automation_section(ui, state);
                                     });
                             },
@@ -293,59 +294,53 @@ pub(crate) fn show_viewport(
     action
 }
 
-/// 分组标题。
+/// 分组标题：13 号主文字，行高 24；组间距由父级 item_spacing 提供。
 fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(2.0);
-    ui.label(
-        egui::RichText::new(text)
-            .color(crate::theme::text_primary())
-            .size(crate::scaling::scaled_font(
-                ui.ctx(),
-                crate::theme::SUB_TITLE_FONT,
-            )),
+    ui.allocate_ui_with_layout(
+        egui::vec2(
+            ui.available_width(),
+            crate::scaling::scaled_font(ui.ctx(), crate::theme::ROW_H_LIST),
+        ),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .color(crate::theme::text_primary())
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SUB_TITLE_FONT,
+                        )),
+                )
+                .truncate(),
+            );
+        },
     );
-    ui.add_space(6.0);
 }
 
-/// 属性边界行：自绘开关在左，标题跟随，范围控件右对齐。
+/// 属性边界行：复选框（纳入本次筛选）在左，范围控件固定在右侧列。
 fn bound_row(
     ui: &mut egui::Ui,
     title: &str,
     enabled: &mut bool,
     add_range: impl FnOnce(&mut egui::Ui),
 ) {
-    let sw_w = crate::widgets::switch::width(ui.ctx());
-    let label_w = crate::scaling::scaled_font(ui.ctx(), crate::theme::FIELD_LABEL_W);
     let h = crate::widgets::control::h(ui.ctx());
+    let range_w = crate::scaling::scaled_font(ui.ctx(), 176.0);
     crate::widgets::grid::fixed_columns(
         ui,
-        4.0,
+        crate::theme::GAP_SM,
         h,
         &[
-            egui_extras::Size::exact(sw_w),
-            egui_extras::Size::exact(label_w),
             egui_extras::Size::remainder(),
+            egui_extras::Size::exact(range_w),
         ],
         |cells| {
             cells.cell(|ui| {
-                ui.name_inputs(title, |ui| {
-                    crate::widgets::switch::switch(ui, enabled);
-                });
-            });
-            cells.cell(|ui| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(title)
-                                .size(crate::scaling::scaled_font(
-                                    ui.ctx(),
-                                    crate::theme::BODY_FONT,
-                                ))
-                                .color(crate::theme::text_label()),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(title);
+                    ui.name_inputs(title, |ui| {
+                        crate::widgets::checkbox::checkbox(ui, enabled, title);
+                    });
                 });
             });
             cells.cell(|ui| {
@@ -355,6 +350,15 @@ fn bound_row(
             });
         },
     );
+}
+
+/// 无范围的独立复选项：从内容左缘起排。
+fn checkbox_row(ui: &mut egui::Ui, title: &str, checked: &mut bool) {
+    crate::widgets::rows::inline_row(ui, |ui| {
+        ui.name_inputs(title, |ui| {
+            crate::widgets::checkbox::checkbox(ui, checked, title);
+        });
+    });
 }
 
 fn drag_u32(ui: &mut egui::Ui, v: &mut u32, max: u32) {
@@ -429,12 +433,7 @@ fn show_note_section(ui: &mut egui::Ui, state: &mut FilterDialogState, num_track
             );
         },
     );
-    bound_row(
-        ui,
-        t!("dialog.filter.invert").as_ref(),
-        &mut state.invert,
-        |_| {},
-    );
+    checkbox_row(ui, t!("dialog.filter.invert").as_ref(), &mut state.invert);
 }
 
 fn show_automation_section(ui: &mut egui::Ui, state: &mut FilterDialogState) {
@@ -442,24 +441,23 @@ fn show_automation_section(ui: &mut egui::Ui, state: &mut FilterDialogState) {
     if state.automation_targets.is_empty() {
         ui.label(
             egui::RichText::new(t!("dialog.filter.no_automation").as_ref())
-                .size(crate::theme::SMALL_FONT)
-                .color(crate::theme::text_muted()),
+                .size(crate::scaling::scaled_font(
+                    ui.ctx(),
+                    crate::theme::BODY_FONT,
+                ))
+                .color(crate::theme::text_secondary()),
         );
         return;
     }
-    bound_row(
+    checkbox_row(
         ui,
         t!("dialog.filter.automation_targets").as_ref(),
         &mut state.automation_enabled,
-        |_ui| {},
     );
     if state.automation_enabled {
-        ui.indent("filter_automation_targets", |ui| {
-            for entry in &mut state.automation_targets {
-                ui.checkbox(&mut entry.checked, entry.label.as_str());
-            }
-        });
-        ui.add_space(4.0);
+        for entry in &mut state.automation_targets {
+            checkbox_row(ui, entry.label.as_str(), &mut entry.checked);
+        }
     }
     bound_row(
         ui,
@@ -619,6 +617,25 @@ mod tests {
                 assert!(ui.cursor().top() - start <= available);
             })
             .run();
+    }
+
+    #[test]
+    fn filter_bounds_use_checkbox_semantics() {
+        use egui_kittest::kittest::Queryable as _;
+        let state = std::cell::RefCell::new(FilterDialogState::default());
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(420., 520.))
+            .build_ui(|ui| {
+                show_note_section(ui, &mut state.borrow_mut(), 1);
+            });
+        harness.step();
+        harness.step();
+        let key = t!("dialog.filter.key");
+        let resp = harness.get_by_role_and_label(egui::Role::CheckBox, key.as_ref());
+        resp.click();
+        harness.step();
+        assert!(state.borrow().key_enabled, "勾选音高应纳入本次筛选");
     }
 
     #[test]

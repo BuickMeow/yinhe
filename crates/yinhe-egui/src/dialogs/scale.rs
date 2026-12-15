@@ -182,7 +182,7 @@ impl ScaleDialogState {
     fn body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
 
         // 固定行高列表统一走 `widgets::scroll::rows_scroll`：视口高度对齐到
         // 「行高 + 行距」的整数倍，非整数倍时底边不会露半截行。
@@ -203,6 +203,7 @@ impl ScaleDialogState {
                 cells.cell(|ui| {
                     ui.label(
                         egui::RichText::new(t!("timecode.root").as_ref())
+                            .size(crate::scaling::scaled_font(&ctx, crate::theme::BODY_FONT))
                             .color(crate::theme::text_label()),
                     );
                     crate::widgets::scroll::rows_scroll(
@@ -232,6 +233,7 @@ impl ScaleDialogState {
                 cells.cell(|ui| {
                     ui.label(
                         egui::RichText::new(t!("timecode.scale").as_ref())
+                            .size(crate::scaling::scaled_font(&ctx, crate::theme::BODY_FONT))
                             .color(crate::theme::text_label()),
                     );
                     crate::widgets::scroll::rows_scroll(
@@ -286,9 +288,9 @@ impl ScaleDialogState {
         );
         // 插入模式只选调式，不涉及「覆盖显示 / 使用工程事件」。
         if self.insert_tick.is_none() {
-            ui.add_space(crate::scaling::scaled_font(&ctx, 6.0));
-            ui.checkbox(&mut self.override_on, t!("timecode.override"));
-            ui.checkbox(&mut self.use_events, t!("timecode.use_events"));
+            ui.add_space(crate::scaling::scaled_font(&ctx, crate::theme::GAP_SM));
+            crate::widgets::checkbox::checkbox(ui, &mut self.override_on, t!("timecode.override"));
+            crate::widgets::checkbox::checkbox(ui, &mut self.use_events, t!("timecode.use_events"));
         }
     }
 }
