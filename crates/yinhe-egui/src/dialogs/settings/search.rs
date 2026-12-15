@@ -88,13 +88,41 @@ pub fn item_matches(item: &SettingItem, query: &str) -> bool {
     })
 }
 
-/// 右侧内容：有搜索词时显示跨分类搜索结果，否则显示当前分类。
+/// 隐藏的弹窗演示查询词：设置搜索框输入这些词才显示，不占正常分类。
+pub(crate) fn is_demo_dialog_query(query: &str) -> bool {
+    let q = query.trim().trim_start_matches('/').to_lowercase();
+    matches!(
+        q.as_str(),
+        "dialogs" | "dialog" | "demo" | "弹窗" | "演示" | "弹窗演示"
+    )
+}
+
+fn show_dialog_gallery(ui: &mut egui::Ui, main_ctx: &egui::Context) -> bool {
+    use crate::dialogs::demo::DemoDialog;
+    ui.heading(t!("settings.dialogs.title").as_ref());
+    ui.add_space(6.0);
+    for d in DemoDialog::ALL {
+        let label = t!(d.label_key()).to_string();
+        if ui
+            .add(crate::widgets::menu::menu_item_button(ui, false, label))
+            .clicked()
+        {
+            crate::dialogs::demo::request(main_ctx, d);
+        }
+    }
+    false
+}
+
+/// 右侧内容：有搜索词时显示跨分类搜索结果，否则显示当前分类。/// 右侧内容：有搜索词时显示跨分类搜索结果，否则显示当前分类。
 pub fn show_search_results(
     ui: &mut egui::Ui,
     settings: &mut AudioSettings,
     main_ctx: &egui::Context,
 ) -> bool {
     let query = settings.ui_session.settings_search.trim().to_string();
+    if is_demo_dialog_query(&query) {
+        return show_dialog_gallery(ui, main_ctx);
+    }
     if query.is_empty() {
         return match settings.ui_session.settings_tab {
             0 => show_theme_tab(ui, settings, main_ctx),

@@ -250,6 +250,7 @@ pub(crate) fn show_viewport(
     if !settings.ui_session.show_settings {
         return (false, false);
     }
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let prev_xsynth_layers = settings.xsynth_layers;
     let prev_max_voices = settings.max_voices;
@@ -264,7 +265,8 @@ pub(crate) fn show_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(
+        crate::chrome::dialog::centered_viewport_builder(
+            &ctx_clone,
             t!("settings.title").as_ref(),
             [760.0, 620.0],
             true,
@@ -439,7 +441,18 @@ mod tests {
         }
     }
 
-    /// 渲染是纯视觉选项，必须归到「外观」，不能单独占一个「渲染」分类。
+    /// 隐藏弹窗演示入口只认暗号查询，不会出现在正常搜索词里。
+    #[test]
+    fn hidden_dialog_gallery_query_is_secret() {
+        for q in ["dialogs", "demo", "/dialogs", "DEMO", "弹窗", "演示"] {
+            assert!(super::search::is_demo_dialog_query(q), "{q} 应打开弹窗演示");
+        }
+        for q in ["", "theme", "sample", "弹"] {
+            assert!(!super::search::is_demo_dialog_query(q), "{q} 不应误触");
+        }
+    }
+
+    /// 渲染是纯视觉选项，必须归到「外观」，不能单独占一个「渲染」分类。    /// 渲染是纯视觉选项，必须归到「外观」，不能单独占一个「渲染」分类。
     #[test]
     fn render_options_live_under_appearance() {
         for zh in [

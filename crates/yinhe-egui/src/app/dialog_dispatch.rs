@@ -195,6 +195,9 @@ impl App {
             // 设置窗口开着时改音色库：即时应用（切换即生效，不必等关窗）。
             self.sync_soundfonts_online();
         }
+        if let Some(dialog) = crate::dialogs::demo::take_request(&ctx) {
+            self.open_demo_dialog(&ctx, dialog);
+        }
         if self.settings.audio_mut().file_tasks.allow_overlapping_notes != prev_allow
             || self
                 .settings
@@ -606,7 +609,7 @@ impl App {
     }
 
     /// 打开敲击测速对话框（传输栏播放菜单 / macOS 原生菜单共用）。
-    pub(in crate::app) fn open_tap_tempo_dialog(&mut self, ctx: &egui::Context) {
+    pub(crate) fn open_tap_tempo_dialog(&mut self, ctx: &egui::Context) {
         self.dialogs.tap_tempo.open();
         crate::chrome::dialog::raise_viewport(
             ctx,
@@ -618,7 +621,7 @@ impl App {
     ///
     /// 自动化属于设备：XSynth 设备列内置参数（CC/PB/RPN + 自定义 CC）；
     /// 插件设备列插件参数（数千个走窗口虚拟滚动）。
-    pub(in crate::app) fn open_automation_picker(&mut self, ctx: &egui::Context, track_idx: usize) {
+    pub(crate) fn open_automation_picker(&mut self, ctx: &egui::Context, track_idx: usize) {
         let Some((title, device_name, entries, _)) = self.automation_picker_entries(track_idx)
         else {
             return;
