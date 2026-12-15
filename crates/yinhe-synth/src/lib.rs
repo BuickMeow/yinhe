@@ -24,12 +24,6 @@ mod voice_params;
 
 pub use channel_state::{ChaseSkip, MAX_CHANNELS};
 
-/// 默认全局 voice 上限。**这是性能目标**，与**容量**（voice 槽位，只决定
-/// 内存和 note_on 可容纳量）解耦：容量远大于本值时，`note_on` 不会因墓碑
-/// 占位而拒绝新音（丢音）。公开：设置界面显示"系统推荐值"用。
-pub const DEFAULT_MAX_VOICES: usize = 14336;
-/// 默认每 key layer 上限（对齐 xsynth `VoiceChannelParams.layers`；共用）。
-pub(crate) const DEFAULT_MAX_LAYERS: usize = 4;
 pub use biquad::biquad_coeffs;
 pub use cpu_synth::CpuSynth;
 pub use events::{ControlEvent, SynthEvent};
@@ -40,3 +34,4 @@ pub use sf_parser::{
     KeyInfo, KeyMapEntry, LoopMode, build_key_maps, load_wav_as_f32, select_key_info,
     select_key_info_multi, select_key_infos, select_key_infos_multi,
 };
+pub use yinhe_types::{DEFAULT_KEY_VOICE_LIMIT, DEFAULT_MAX_VOICES};

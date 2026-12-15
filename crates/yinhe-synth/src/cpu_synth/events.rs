@@ -1,4 +1,4 @@
-//! 事件派发与 voice 生命周期：note_on/off、控制事件、同键层数限制。
+//! 事件派发与 voice 生命周期：note_on/off、控制事件、每键 voice 上限。
 //!
 //! 拆自 cpu_synth.rs（文件过长）。`dispatch_event`/
 //! `process_control_channel` 被主文件（渲染与 chase 路径）调用，标
@@ -171,11 +171,11 @@ impl CpuSynth {
             spawned += 1;
         }
 
-        // per-key layer 上限：超限时按 xsynth 语义杀最弱的整组（同帧按力度竞争，跨帧保留重奏）。
+        // 每键 voice 上限：超限时按组杀最弱的旧组（同帧按力度竞争，跨帧保留重奏）。
         if spawned > 0
-            && let Some(max) = self.max_layers
+            && let Some(limit) = self.key_voice_limit
         {
-            self.enforce_key_layers(slot, max, group, frame);
+            self.enforce_key_voice_limit(slot, limit, group, frame);
         }
 
         prof_add(&PROF_NOTE_ON_NS, t_prof);
@@ -276,7 +276,7 @@ impl CpuSynth {
 
     /// 同帧没有先后优先权，避免文件内最后一个弱音挤掉强音。
     /// 不同帧保留新起音，单个多层音色超过上限时仍保留完整组。
-    fn enforce_key_layers(&mut self, slot: usize, max: usize, keep_group: u32, frame: u32) {
+    fn enforce_key_voice_limit(&mut self, slot: usize, max: usize, keep_group: u32, frame: u32) {
         loop {
             // 淡出保留在 voices 渲染，不再参与合批、选弱和 NoteOff。
             // 同帧密集重奏时，索引规模受活跃层数约束。
@@ -333,7 +333,8 @@ impl CpuSynth {
             if killed == 0 {
                 return;
             }
-            crate::cpu_synth::LAYER_KILLS.fetch_add(killed, std::sync::atomic::Ordering::Relaxed);
+            crate::cpu_synth::KEY_VOICE_LIMIT_KILLS
+                .fetch_add(killed, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -436,6 +437,7 @@ impl CpuSynth {
         let group = self.next_group;
         self.next_group = self.next_group.wrapping_add(1);
         let slot = Self::key_slot(channel, key);
+        let mut spawned = 0usize;
         for info in sel.infos {
             let extra = info.extra_index().and_then(|i| sel.extras.get(i));
             let mut speed_scale = 1.0f32;
@@ -475,6 +477,13 @@ impl CpuSynth {
             let idx = self.voices.len();
             self.voices.push(voice);
             self.key_indices[slot].push(idx as u32);
+            spawned += 1;
+        }
+        // release 层同样计入每键活跃 voice 上限（与 NoteOn 口径一致）。
+        if spawned > 0
+            && let Some(limit) = self.key_voice_limit
+        {
+            self.enforce_key_voice_limit(slot, limit, group, frame);
         }
     }
 

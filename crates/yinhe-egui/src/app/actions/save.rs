@@ -318,11 +318,6 @@ impl App {
         }
 
         let bit_depth = self.jobs.export.bit_depth;
-        let layer_count = if self.jobs.export.layer_count == 0 {
-            None
-        } else {
-            Some(self.jobs.export.layer_count as usize)
-        };
         let export_progress = self.jobs.export.progress.clone();
         let cancel_flag = self.jobs.export.cancel.clone();
         let pause_flag = self.jobs.export.pause.clone();
@@ -349,19 +344,11 @@ impl App {
             p.started_at = Some(button_time);
         }
 
-        // 含插件链的导出：交给渲染线程复用实时引擎。
+        // 含插件链的导出：交给渲染线程复用实时引擎（沿用当前复音/每键设置）。
         if let Some(h) = &self.audio.state.handle {
-            // 导出结束后恢复用户设置的层数（导出设置只影响本次导出）。
-            let restore_layer_count = if self.settings.audio_mut().xsynth_layers == 0 {
-                None
-            } else {
-                Some(self.settings.audio_mut().xsynth_layers as usize)
-            };
             h.handle.send(yinhe_audio::AudioCommand::ExportStart {
                 path: std::path::PathBuf::from(&path_str),
                 bit_depth,
-                layer_count,
-                restore_layer_count,
                 progress: export_progress,
                 cancel: cancel_flag,
                 pause: pause_flag,

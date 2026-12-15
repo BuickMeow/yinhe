@@ -1,10 +1,8 @@
 //! yinhe CPU 预览合成器：独立 `CpuSynth` 实例，音色与主引擎共享 key map。
 //!
-//! 与 `XsynthPreview` 语义对齐（替换式/叠加式提交、块内精确触发与到期、
-//! 余音自然衰减），但合成后端是 yinhe-synth 的 `CpuSynth`，音色走进程级
-//! key map 缓存（与主引擎 `YinheCpu` 共享同一份 `Arc`，不重复解析）。
-//!
-//! 主引擎为 yinhe 时，预览不再额外加载 xsynth 版音色库（省一份 ~GB 级内存）。
+//! 语义：替换式/叠加式提交、块内精确触发与到期、余音自然衰减。
+//! 合成后端是 yinhe-synth 的 `CpuSynth`，音色走进程级 key map 缓存
+//! （与主引擎共享同一份 `Arc`，不重复解析）。
 
 use std::borrow::BorrowMut;
 use std::cmp::Reverse;
@@ -65,6 +63,15 @@ impl YinhePreview {
             voices: Vec::new(),
             pending: Vec::new(),
         }
+    }
+
+    /// 跟随用户设置的全局/每键复音上限（与主引擎同口径）。
+    pub(crate) fn set_max_voices(&mut self, max: usize) {
+        self.synth.set_max_voices(max);
+    }
+
+    pub(crate) fn set_key_voice_limit(&mut self, limit: Option<usize>) {
+        self.synth.set_key_voice_limit(limit);
     }
 
     /// 按 dense 槽位加载 key map（走进程级缓存，与主引擎共享）。
@@ -320,6 +327,18 @@ mod tests {
         w.finalize().unwrap();
         std::fs::write(&sfz_path, "<region>\nsample=tone.wav key=60\n").unwrap();
         sfz_path
+    }
+
+    #[test]
+    fn preview_follows_user_voice_limits() {
+        let layout = ChannelLayout::from_mask(vec![true; 16]);
+        let mut p = YinhePreview::new(&layout, 48_000, 0);
+        p.set_max_voices(321);
+        p.set_key_voice_limit(Some(2));
+        assert_eq!(p.synth.max_voices(), 321);
+        assert_eq!(p.synth.key_voice_limit(), Some(2));
+        p.set_key_voice_limit(None);
+        assert_eq!(p.synth.key_voice_limit(), None);
     }
 
     #[test]

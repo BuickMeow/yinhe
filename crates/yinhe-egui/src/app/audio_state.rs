@@ -13,7 +13,7 @@ use yinhe_types::Interpolation;
 ///
 /// 覆盖 `spawn_cpal_audio` 的全部设置输入：采样率、缓冲大小、输出设备、插值。
 /// **不含全局音色库**——音色库可在活引擎上在线替换
-/// （`SetSoundFonts`），改库不需要重建引擎。`xsynth_layers` / `max_voices` /
+/// （`SetSoundFonts`），改库不需要重建引擎。`key_voice_limit` / `max_voices` /
 /// `ignore_velocity` 由命令在线应用，不参与。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EngineSpawnKey {

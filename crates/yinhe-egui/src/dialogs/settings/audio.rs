@@ -191,23 +191,23 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
 
     setting_row(
         ui,
-        t!("settings.audio.xsynth_layers").as_ref(),
-        t!("settings.audio.xsynth_layers_desc").as_ref(),
+        t!("settings.audio.key_voice_limit").as_ref(),
+        t!("settings.audio.key_voice_limit_desc").as_ref(),
         |ui| {
-            let mut layers = settings.xsynth_layers as usize;
+            let mut limit = settings.key_voice_limit as usize;
             ui.horizontal(|ui| {
                 // 右侧布局下先加的在最右；先放步进框，再放「无限制」，文字就在左侧。
-                if crate::widgets::stepper::stepper(&mut layers)
+                if crate::widgets::stepper::stepper(&mut limit)
                     .range(0..=128)
                     .step(1.0)
                     .width(110.0)
                     .show(ui)
                     .changed()
                 {
-                    settings.xsynth_layers = layers as u32;
+                    settings.key_voice_limit = limit as u32;
                     changed = true;
                 }
-                if settings.xsynth_layers == 0 {
+                if settings.key_voice_limit == 0 {
                     ui.label(
                         egui::RichText::new(t!("common.unlimited").as_ref())
                             .weak()
@@ -265,7 +265,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                             egui::RichText::new(format!(
                                 "{} {})",
                                 t!("settings.audio.max_voices_auto").as_ref(),
-                                yinhe_audio::DEFAULT_MAX_VOICES
+                                yinhe_types::DEFAULT_MAX_VOICES
                             ))
                             .weak()
                             .size(crate::scaling::scaled_font(

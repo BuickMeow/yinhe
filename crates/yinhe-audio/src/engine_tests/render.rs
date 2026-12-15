@@ -779,9 +779,9 @@ fn test_preview_chase_same_tick_takes_max() {
     assert_eq!(states[1].volume, 10, "更晚的同键事件照常生效");
 }
 
-/// 画像（本地 tau + SoundFont，ignored）：复音上限 / layer 对实时倍率的影响。
+/// 画像（本地 tau + SoundFont，ignored）：全局复音上限 / 每键 voice 上限对实时倍率的影响。
 ///
-/// 移动端默认 `max_voices=1024`、`layer=4`；tau 峰值段的实际 voice 数远超
+/// 移动端默认 `max_voices=512`、`key_voice_limit=4`；tau 峰值段的实际 voice 数远超
 /// 这个值。这里用固定 512 帧块测“1 秒音频需要多少墙钟”，定位默认值是否
 /// 足以留出调度余量（实时倍率 > 1 才可能稳定）。
 #[test]
@@ -841,10 +841,10 @@ fn prof_tau_voice_caps() {
         if let Some(cap) = cap {
             cs.set_max_voices(cap);
         }
-        cs.set_layer_count(layer);
+        cs.set_key_voice_limit(layer);
         engine.synth.cpu_synth = cs;
         engine.set_max_voices(cap);
-        engine.set_layer_count(layer);
+        engine.set_key_voice_limit(layer);
         engine.handle_command(AudioCommand::Play {
             from_sample: start_sample,
         });

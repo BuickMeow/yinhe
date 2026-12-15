@@ -28,8 +28,6 @@ pub const MAX_ENGINE_BLOCK_FRAMES: usize = 4096;
 pub(crate) struct SynthState {
     /// yinhe-synth CPU 合成器（引擎构造时即创建）。
     pub(crate) cpu_synth: yinhe_synth::CpuSynth,
-    /// 当前 per-key layer 设置（`SetLayerCount` 保存）。
-    pub(crate) layer_count: Option<usize>,
     /// 采样插值方式（CpuSynth 创建/更新时应用）。
     pub(crate) interpolation: Interpolation,
     /// 忽略力度 ≤ 该值的音符（0 = 不忽略）。
@@ -246,11 +244,10 @@ impl AudioEngine {
                     cpu_synth: {
                         let mut cs = yinhe_synth::CpuSynth::new(sample_rate);
                         cs.set_interpolation(Interpolation::Linear.code());
-                        cs.set_layer_count(Some(4));
+                        cs.set_key_voice_limit(Some(yinhe_types::DEFAULT_KEY_VOICE_LIMIT));
                         cs.set_max_voices(crate::DEFAULT_MAX_VOICES);
                         cs
                     },
-                    layer_count: Some(4),
                     interpolation: Interpolation::Linear,
                     ignore_velocity: 1,
                     max_voices: crate::DEFAULT_MAX_VOICES,
@@ -460,6 +457,9 @@ impl AudioEngine {
     pub(crate) fn set_max_voices(&mut self, max: Option<usize>) {
         self.synth.max_voices = max.unwrap_or(crate::DEFAULT_MAX_VOICES);
         self.synth.cpu_synth.set_max_voices(self.synth.max_voices);
+        if let Some(preview) = self.synth.preview.as_mut() {
+            preview.set_max_voices(self.synth.max_voices);
+        }
         // 用户显式改上限：清掉自适应状态，预算回到新上限。
         self.synth.voice_budget.reset(self.synth.max_voices);
     }
@@ -493,12 +493,13 @@ impl AudioEngine {
         self.playback.pending_play_from_sample = Some(from_sample);
     }
 
-    pub(crate) fn set_layer_count(&mut self, count: Option<usize>) {
-        // 保存设置：yinhe CPU 合成器在 worker 里**异步创建**（音色库加载
-        // 完成时），创建时刻晚于本命令 → 必须在创建后重新应用（否则设置被
-        // 静默丢弃、合成器永远用默认 layer=4；xsynth 因内部立即应用而无此问题）。
-        self.synth.layer_count = count;
-        self.synth.cpu_synth.set_layer_count(count);
+    /// 每 (channel, key) 活跃 voice 上限（含 release 层；None = 不限制）。
+    /// 主合成器与预览合成器同步应用，保证试听与播放口径一致。
+    pub(crate) fn set_key_voice_limit(&mut self, limit: Option<usize>) {
+        self.synth.cpu_synth.set_key_voice_limit(limit);
+        if let Some(preview) = self.synth.preview.as_mut() {
+            preview.set_key_voice_limit(limit);
+        }
     }
 
     pub(crate) fn handle_command(&mut self, cmd: AudioCommand) {
@@ -554,8 +555,8 @@ impl AudioEngine {
                         crate::audio_model::build_am_lane_skip(&model, &self.playback.am_ms);
                 }
             }
-            AudioCommand::SetLayerCount { count } => {
-                self.set_layer_count(count);
+            AudioCommand::SetKeyVoiceLimit { limit } => {
+                self.set_key_voice_limit(limit);
             }
             AudioCommand::SetIgnoreVelocity { threshold } => {
                 self.synth.ignore_velocity = threshold;

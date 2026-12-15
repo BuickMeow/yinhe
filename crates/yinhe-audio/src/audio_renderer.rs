@@ -241,8 +241,6 @@ struct AudioRenderer {
     play_voices_max: u64,
     /// 导出任务（Some = 导出模式：不推 ring、不发布播放状态，连续离线渲染写 WAV）。
     export: Option<ExportJob>,
-    /// 导出结束后要恢复的 xsynth 层数（导出设置不污染用户设置）。
-    export_prev_layer_count: Option<Option<usize>>,
     /// 冻结任务（Some = 冻结离线渲染模式）。
     freeze: Option<FreezeJob>,
 }
@@ -277,7 +275,6 @@ impl AudioRenderer {
             limiter: VolumeLimiter::new(sample_rate),
             transport_rx,
             export: None,
-            export_prev_layer_count: None,
             freeze: None,
             cmd_rx,
             worker_tx,

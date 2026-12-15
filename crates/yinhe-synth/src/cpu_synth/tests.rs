@@ -410,35 +410,94 @@ fn batched_voice_needs_all_note_offs_to_release() {
     assert!(two_off.voices[0].released, "最后一个 NoteOff 应释放");
 }
 
-/// layer 上限（对齐 xsynth）：同一 key 5 个递增力度音符 + layer=4 →
-/// 活跃 voice 只 4 个（杀 velocity 最低的 20）。
+/// 每键（channel+key）活跃 voice 上限：同一 key 5 个递增力度音符 +
+/// key_voice_limit=4 → 保留 4 个最强 voice（杀 velocity 最低的 20）。
 #[test]
-fn layer_limit_kills_quietest() {
-    let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") else {
-        return;
-    };
+fn key_voice_limit_kills_quietest() {
+    let mut synth = two_hat_layers(0);
+    synth.set_key_voice_limit(Some(4));
+    let events = (0..5u8)
+        .map(|i| SynthEvent::NoteOn {
+            track: 0,
+            sample: 0,
+            channel: 0,
+            key: 42,
+            velocity: 20 + i * 20,
+            end_sample: 48_000,
+        })
+        .collect();
+    synth.load_events(events);
+    let mut bufs = buffers(512);
+    synth.render_to_mixer(&mut bufs);
+    assert_eq!(
+        synth.voice_count(),
+        4,
+        "每键上限 4 应限制同 key 活跃 voice 数"
+    );
+    let mut vels: Vec<u8> = synth.voices.iter().map(|v| v.velocity).collect();
+    vels.sort_unstable();
+    assert_eq!(vels, vec![40, 60, 80, 100], "应淘汰力度最低的旧 voice");
+}
+
+/// 每键上限同样约束 release 触发层：limit=1 时 NoteOff 产生释放层后，
+/// 旧主音组被淘汰，不能出现主音 + 释放层同时占两个名额。
+#[test]
+fn key_voice_limit_counts_release_layers() {
     let mut synth = CpuSynth::new(48_000);
-    synth
-        .load_dense_soundfonts(0, &[PathBuf::from(sfz)])
-        .expect("load soundfont");
-    synth.set_layer_count(Some(4));
-    let mut events = Vec::new();
-    for i in 0..5u8 {
-        events.push(SynthEvent::NoteOn {
+    let mut map = vec![Vec::new(); 128];
+    map[60] = vec![crate::sf_parser::KeyInfo {
+        sample_data: Arc::from(vec![0.5f32; 4_800]),
+        ..Default::default()
+    }];
+    let mut release = vec![Vec::new(); 128];
+    release[60] = vec![crate::sf_parser::KeyInfo {
+        sample_data: Arc::from(vec![0.25f32; 4_800]),
+        ..Default::default()
+    }];
+    synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded_full(
+        0,
+        0,
+        map,
+        release,
+        Vec::new(),
+        Vec::new(),
+    )]);
+    synth.set_key_voice_limit(Some(1));
+
+    synth.dispatch_event(
+        &SynthEvent::NoteOn {
             track: 0,
             sample: 0,
             channel: 0,
             key: 60,
-            velocity: 20 + i * 20,
+            velocity: 100,
             end_sample: 48_000,
-        });
-    }
-    synth.load_events(events);
-    let mut bufs = buffers(512);
-    synth.render_to_mixer(&mut bufs);
-    assert_eq!(synth.voice_count(), 4, "layer=4 应限制同 key 活跃 voice 数");
-    // 最弱的（20）被淘汰，剩下的都 >= 40
-    assert!(synth.voice_count() == 4);
+        },
+        0,
+        0,
+    );
+    synth.dispatch_event(
+        &SynthEvent::NoteOff {
+            sample: 64,
+            channel: 0,
+            key: 60,
+        },
+        64,
+        0,
+    );
+    let slot = CpuSynth::key_slot(0, 60);
+    assert_eq!(
+        synth.key_indices[slot].len(),
+        1,
+        "release 层也计入每键上限，应淘汰旧主音组"
+    );
+    let alive: Vec<&CpuVoice> = synth
+        .voices
+        .iter()
+        .filter(|v| !v.finished() && !v.is_killed())
+        .collect();
+    assert_eq!(alive.len(), 1);
+    assert!(alive[0].is_release_trigger, "留下的是 release 触发层");
 }
 
 /// 回归：切换音色库后 key map 必须替换为新库（否则表现为"换库无效"）。
@@ -916,7 +975,7 @@ fn priority_note(key: u8, velocity: u8, sample: u64) -> SynthEvent {
 fn same_frame_layer_priority_is_independent_of_order() {
     for velocities in [[120, 8], [8, 120]] {
         let mut synth = two_hat_layers(0);
-        synth.set_layer_count(Some(1));
+        synth.set_key_voice_limit(Some(1));
         synth.load_events(
             velocities
                 .into_iter()
@@ -932,7 +991,7 @@ fn same_frame_layer_priority_is_independent_of_order() {
 #[test]
 fn later_retrigger_can_replace_stronger_note() {
     let mut synth = two_hat_layers(0);
-    synth.set_layer_count(Some(1));
+    synth.set_key_voice_limit(Some(1));
     synth.load_events(vec![priority_note(42, 120, 0), priority_note(42, 8, 32)]);
     synth.render_to_mixer(&mut buffers(128));
     assert_eq!(synth.voices.len(), 1);
@@ -1012,7 +1071,7 @@ fn reclaim_clears_empty_keys_and_reindexes_survivors() {
 #[test]
 fn dense_same_frame_keeps_only_live_candidates_in_key_index() {
     let mut synth = two_hat_layers(0);
-    synth.set_layer_count(Some(4));
+    synth.set_key_voice_limit(Some(4));
     let start = std::time::Instant::now();
     for i in 0..4096 {
         let note = SynthEvent::NoteOn {

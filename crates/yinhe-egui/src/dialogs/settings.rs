@@ -252,7 +252,7 @@ pub(crate) fn show_viewport(
     }
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
-    let prev_xsynth_layers = settings.xsynth_layers;
+    let prev_key_voice_limit = settings.key_voice_limit;
     let prev_max_voices = settings.max_voices;
     let prev_ui_scale = settings.ui_scale;
     let prev_font_scale = settings.font_scale;
@@ -324,17 +324,14 @@ pub(crate) fn show_viewport(
 
     if let Some(s) = std::rc::Rc::into_inner(settings_rc).and_then(|rc| rc.into_inner()) {
         *settings = s;
-        if settings.xsynth_layers != prev_xsynth_layers
+        if settings.key_voice_limit != prev_key_voice_limit
             && let Some(audio) = audio
         {
-            let count = if settings.xsynth_layers == 0 {
-                None
-            } else {
-                Some(settings.xsynth_layers as usize)
-            };
             audio
                 .handle
-                .send(yinhe_audio::AudioCommand::SetLayerCount { count });
+                .send(yinhe_audio::AudioCommand::SetKeyVoiceLimit {
+                    limit: settings.key_voice_limit_option(),
+                });
         }
         if settings.max_voices != prev_max_voices
             && let Some(audio) = audio

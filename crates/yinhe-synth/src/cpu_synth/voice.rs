@@ -82,7 +82,7 @@ pub(super) struct CpuVoice {
     /// 来源音轨（AR 每轨电平表按它汇总；与音频输出无关）。
     pub(super) track: u16,
     pub(super) key: u8,
-    /// NoteOn 力度（per-key layer 超限时按 xsynth 语义杀最弱 voice）。
+    /// NoteOn 力度（每键 voice 上限超限时优先杀最弱旧组）。
     pub(super) velocity: u8,
     /// 同一次 NoteOn 展开的层组号：note_off / layer 淘汰按组操作，
     /// 避免把鼓的 L/R 层或叠加强度层拆散（xsynth `VoiceGroup` 语义）。
@@ -897,7 +897,7 @@ impl CpuVoice {
 
     /// kill：淘汰时 1ms 淡出（xsynth `ReleaseType::Kill` 语义——把 release 时长
     /// 改为 1ms 并从当前幅度衰减）。xsynth `fade_out_killing` 默认 false（立即
-    /// 移除），但它无全局上限、淘汰罕见；我们淘汰频繁（8192 上限 + 同键 layer），
+    /// 移除），但它无全局上限、淘汰罕见；我们淘汰频繁（全局 voice 上限 + 每键上限），
     /// 硬切会产生 click（用户实测）。
     pub(in crate::cpu_synth) fn signal_kill(&mut self, sample_rate: u32) {
         self.signal_sf2_modenv_release();

@@ -21,8 +21,6 @@ impl AudioRenderer {
         &mut self,
         path: std::path::PathBuf,
         bit_depth: WavBitDepth,
-        layer_count: Option<usize>,
-        restore_layer_count: Option<usize>,
         progress: Arc<Mutex<ExportProgress>>,
         cancel: Arc<AtomicBool>,
         pause: Arc<AtomicBool>,
@@ -36,8 +34,9 @@ impl AudioRenderer {
         self.engine.stop_preview_all();
         self.engine.handle_command(AudioCommand::Stop);
         self.clear_buffered_audio(0);
-        self.engine.set_layer_count(layer_count);
-        // 离线导出不受实时预算影响：预算恢复为用户上限。
+        // 离线导出沿用当前引擎设置（每键 voice 上限与全局 voice 上限都不覆盖）；
+        // 只把实时自适应预算恢复为用户上限。
+
         self.engine.reset_voice_budget();
         self.request_chase(0);
         let main_duration = self.engine.duration_samples();
@@ -67,7 +66,6 @@ impl AudioRenderer {
                 self.engine.export.export_mode = true;
                 self.engine.mix.mixer.set_master_sample_tap_enabled(false);
                 self.export = Some(job);
-                self.export_prev_layer_count = Some(restore_layer_count);
                 // 让 UI 立即看到导出开始（停止外观）。
                 self.publish_state();
                 tracing::info!(
@@ -156,15 +154,9 @@ impl AudioRenderer {
         }
         self.engine.export.export_mode = false;
         self.engine.mix.mixer.set_master_sample_tap_enabled(true);
-        // 回到干净停止态（导出期间未推 ring，这里确保停止后无残留），
-        // 并恢复导出前的 xsynth 层数（导出设置不污染用户设置）。
+        // 回到干净停止态（导出期间未推 ring，这里确保停止后无残留）。
+        // 导出没有改动每键 voice 上限/全局复音设置，无需恢复。
         self.engine.handle_command(AudioCommand::Stop);
-        if let Some(prev) = self.export_prev_layer_count.take() {
-            self.engine.set_layer_count(prev);
-        } else {
-            // 无记录：恢复为 None（清空导出设定的层数限制）。
-            self.engine.set_layer_count(None);
-        }
         self.clear_buffered_audio(0);
         self.publish_state();
     }

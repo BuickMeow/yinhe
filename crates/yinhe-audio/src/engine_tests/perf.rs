@@ -294,7 +294,7 @@ fn build_engine(fixture: &Fixture, layout: &crate::channel_layout::ChannelLayout
     if let Ok(v) = std::env::var("YINHE_BENCH_LAYERS")
         && let Ok(v) = v.parse::<usize>()
     {
-        synth.set_layer_count(Some(v));
+        synth.set_key_voice_limit(Some(v));
     }
     engine.synth.cpu_synth = synth;
     // 替换合成器会丢掉 LoadModel 时写入的 track→dense 映射，必须重推。

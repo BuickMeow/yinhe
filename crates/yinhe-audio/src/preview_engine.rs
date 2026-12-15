@@ -17,8 +17,8 @@ mod yinhe;
 /// 返回与 `targets` 一一对应的状态快照（用于预览整组音符的目标位置自动化）。
 /// 事件比较在 tick 域（cc_events 已按 tick 排序）。
 ///
-/// 同 tick 同通道同目标取 max（与播放 dispatch 的聚合一致）；跨 tick 的同目标
-/// 事件仍按事件流顺序后写覆盖。
+/// 同 tick 同通道同目标走统一聚合策略（PB/调音取最后，其余取 max）；
+/// 跨 tick 的同目标事件仍按事件流顺序后写覆盖。
 ///
 /// 边界说明（Bug 8）：预览路径没有播放那样的 dispatch 兜底（seek 后 target 处事件
 /// 由 dispatch 补发），因此 `tick == target` 的自动化跳变事件必须包含进来（含等号），
@@ -75,6 +75,19 @@ impl PreviewEngine {
             sample_rate,
             interpolation,
         )))
+    }
+
+    /// 跟随用户设置的全局/每键复音上限。
+    pub(crate) fn set_max_voices(&mut self, max: usize) {
+        match self {
+            PreviewEngine::Yinhe(p) => p.set_max_voices(max),
+        }
+    }
+
+    pub(crate) fn set_key_voice_limit(&mut self, limit: Option<usize>) {
+        match self {
+            PreviewEngine::Yinhe(p) => p.set_key_voice_limit(limit),
+        }
     }
 
     /// yinhe 后端：按 dense 槽位加载 key map（进程级缓存，与主引擎共享）。

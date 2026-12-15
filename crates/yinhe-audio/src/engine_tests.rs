@@ -432,7 +432,7 @@ mod compare_tests {
                 }
                 _ => {
                     let mut cs = yinhe_synth::CpuSynth::new(sr);
-                    cs.set_layer_count(if backend == 2 { Some(4) } else { None });
+                    cs.set_key_voice_limit(if backend == 2 { Some(4) } else { None });
                     for c in &active {
                         cs.load_dense_soundfonts(*c as u32, &[std::path::PathBuf::from(sfz)])
                             .expect("sf");

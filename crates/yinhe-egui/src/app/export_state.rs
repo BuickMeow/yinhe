@@ -22,8 +22,6 @@ pub(crate) struct ExportState {
     pub show_bit_depth: bool,
     /// Selected WAV bit depth for export.
     pub bit_depth: WavBitDepth,
-    /// Number of layers to export (0 = all).
-    pub layer_count: u32,
     /// Sample rate for export (0 = follow global audio settings).
     pub sample_rate: u32,
     /// 导出成功后是否写入 WAV 歌曲信息（隐私开关）。
@@ -43,7 +41,6 @@ impl ExportState {
             pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             show_bit_depth: false,
             bit_depth: WavBitDepth::Bit24,
-            layer_count: 0,
             sample_rate: 0,
             write_metadata: true,
             last_output_path: None,

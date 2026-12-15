@@ -226,8 +226,6 @@ pub fn start_export(path: &str, bit_depth: i32) -> i32 {
     st.handle.handle.send(AudioCommand::ExportStart {
         path: PathBuf::from(path),
         bit_depth,
-        layer_count: None,
-        restore_layer_count: None,
         progress: Arc::clone(&progress),
         cancel: Arc::clone(&cancel),
         pause: Arc::new(AtomicBool::new(false)),

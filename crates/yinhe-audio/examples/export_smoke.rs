@@ -119,8 +119,6 @@ fn main() {
     handle.handle.send(AudioCommand::ExportStart {
         path: out.clone(),
         bit_depth: WavBitDepth::Bit16,
-        layer_count: None,
-        restore_layer_count: None,
         progress: Arc::clone(&progress),
         cancel,
         pause,

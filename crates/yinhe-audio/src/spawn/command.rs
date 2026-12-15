@@ -61,9 +61,9 @@ pub enum AudioCommand {
     SetAmMs {
         am_ms: Arc<AmMsMap>,
     },
-    /// Set per-key layer count (None = unlimited).
-    SetLayerCount {
-        count: Option<usize>,
+    /// Set per-(channel,key) active voice limit (None = unlimited).
+    SetKeyVoiceLimit {
+        limit: Option<usize>,
     },
     /// 忽略力度 ≤ threshold 的音符（0 = 不忽略）。dispatch 时实时判断，立即生效。
     SetIgnoreVelocity {
@@ -175,10 +175,7 @@ pub enum AudioCommand {
     ExportStart {
         path: std::path::PathBuf,
         bit_depth: crate::export::WavBitDepth,
-        /// xsynth 层数限制（None = 跟随当前设置）。
-        layer_count: Option<usize>,
-        /// 导出结束后恢复的层数（= UI 当前设置换算值；导出不改用户设置）。
-        restore_layer_count: Option<usize>,
+        /// 导出直接沿用当前引擎的每键 voice/全局 voice 设置，不再单独覆盖。
         progress: Arc<Mutex<crate::export::ExportProgress>>,
         cancel: Arc<AtomicBool>,
         pause: Arc<AtomicBool>,
@@ -254,7 +251,7 @@ impl AudioCommand {
             AudioCommand::SetSynthParams { .. } => ("SetSynthParams", false),
             AudioCommand::SkipTracks { .. } => ("SkipTracks", false),
             AudioCommand::SetAmMs { .. } => ("SetAmMs", false),
-            AudioCommand::SetLayerCount { .. } => ("SetLayerCount", true),
+            AudioCommand::SetKeyVoiceLimit { .. } => ("SetKeyVoiceLimit", true),
             AudioCommand::SetIgnoreVelocity { .. } => ("SetIgnoreVelocity", true),
             AudioCommand::SetMidiOnlyAutomation { .. } => ("SetMidiOnlyAutomation", true),
             AudioCommand::SetMaxVoices { .. } => ("SetMaxVoices", true),

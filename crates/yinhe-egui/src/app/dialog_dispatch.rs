@@ -497,7 +497,6 @@ impl App {
             &mut self.jobs.export.show_bit_depth,
             self.settings.audio_mut().sample_rate,
             &mut self.jobs.export.bit_depth,
-            &mut self.jobs.export.layer_count,
             &mut self.jobs.export.sample_rate,
             &mut self.jobs.export.write_metadata,
         ) {

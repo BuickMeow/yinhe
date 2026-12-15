@@ -94,6 +94,10 @@ fn default_ignore_velocity() -> u8 {
     1
 }
 
+fn default_key_voice_limit() -> u32 {
+    yinhe_types::DEFAULT_KEY_VOICE_LIMIT as u32
+}
+
 pub use yinhe_types::Interpolation;
 
 /// PR 音符力度显示方式。
@@ -202,8 +206,12 @@ pub struct AudioSettings {
     pub ignore_velocity: u8,
     pub default_sf2_path: String,
     pub global_sf_config: GlobalSfConfig,
-    pub xsynth_layers: u32,
-    /// 最大复音数（0 = 自动/系统推荐）。GPU 合成器的性能旋钮：渲染量 ∝ 该值。
+    /// 每 (channel, key) 同时活跃 voice 上限（含 release 层）；0 = 无限制。
+    /// 旧配置键名 `xsynth_layers` 通过 serde alias 兼容读取。
+    #[serde(default = "default_key_voice_limit", alias = "xsynth_layers")]
+    pub key_voice_limit: u32,
+    /// 全局最大复音数（0 = 自动，使用 `DEFAULT_MAX_VOICES`）。
+    /// 实时播放另有自适应预算在用户上限以下动态收缩。
     #[serde(default)]
     pub max_voices: u32,
     pub buffer_size: u32,
@@ -315,7 +323,7 @@ impl Default for AudioSettings {
             ignore_velocity: default_ignore_velocity(),
             default_sf2_path: String::new(),
             global_sf_config: GlobalSfConfig::builtin_default(),
-            xsynth_layers: 4,
+            key_voice_limit: default_key_voice_limit(),
             max_voices: 0,
             buffer_size: 0,
             min_border_width: 0.0,
@@ -367,6 +375,11 @@ impl Default for AudioSettings {
 }
 
 impl AudioSettings {
+    /// 每键活跃 voice 上限（0 编码为无限制 None）。
+    pub fn key_voice_limit_option(&self) -> Option<usize> {
+        (self.key_voice_limit != 0).then_some(self.key_voice_limit as usize)
+    }
+
     /// 力度是否可听：≤ `ignore_velocity` 的音符不发声（播放与编辑器试听一致）。
     pub fn is_velocity_audible(&self, velocity: u8) -> bool {
         velocity > self.ignore_velocity
@@ -384,6 +397,44 @@ impl AudioSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_voice_limit_renames_xsynth_layers_and_defaults() {
+        let s = AudioSettings::default();
+        assert_eq!(
+            s.key_voice_limit,
+            yinhe_types::DEFAULT_KEY_VOICE_LIMIT as u32
+        );
+        assert_eq!(
+            s.key_voice_limit_option(),
+            Some(yinhe_types::DEFAULT_KEY_VOICE_LIMIT)
+        );
+
+        // 旧配置 xsynth_layers 通过 alias 读取。
+        let mut v = serde_json::to_value(&s).expect("serialize");
+        let obj = v.as_object_mut().expect("object");
+        let val = obj.remove("key_voice_limit").expect("new field present");
+        obj.insert("xsynth_layers".into(), val);
+        let old: AudioSettings = serde_json::from_value(v).expect("old field alias loads");
+        assert_eq!(
+            old.key_voice_limit,
+            yinhe_types::DEFAULT_KEY_VOICE_LIMIT as u32
+        );
+
+        // 缺字段回默认值；0 编码为无限制。
+        let mut v = serde_json::to_value(&s).expect("serialize");
+        v.as_object_mut().unwrap().remove("key_voice_limit");
+        let back: AudioSettings = serde_json::from_value(v).expect("missing field loads");
+        assert_eq!(
+            back.key_voice_limit,
+            yinhe_types::DEFAULT_KEY_VOICE_LIMIT as u32
+        );
+        let unlimited = AudioSettings {
+            key_voice_limit: 0,
+            ..Default::default()
+        };
+        assert_eq!(unlimited.key_voice_limit_option(), None);
+    }
 
     #[test]
     fn clip_enabled_defaults_false_for_old_saves() {

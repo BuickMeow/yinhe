@@ -45,7 +45,7 @@ fn structural_commands_use_reliable_channel() {
         }
         .is_reliable()
     );
-    assert!(AudioCommand::SetLayerCount { count: Some(4) }.is_reliable());
+    assert!(AudioCommand::SetKeyVoiceLimit { limit: Some(4) }.is_reliable());
     assert!(AudioCommand::SetMaxVoices { max: None }.is_reliable());
     assert!(AudioCommand::SetIgnoreVelocity { threshold: 1 }.is_reliable());
     assert!(AudioCommand::SetAutomationDensity { density: 1 }.is_reliable());
@@ -103,8 +103,8 @@ fn command_meta_classifies_every_variant() {
             false,
         ),
         (
-            AudioCommand::SetLayerCount { count: None },
-            "SetLayerCount",
+            AudioCommand::SetKeyVoiceLimit { limit: None },
+            "SetKeyVoiceLimit",
             true,
         ),
         (
@@ -232,8 +232,6 @@ fn command_meta_classifies_every_variant() {
             AudioCommand::ExportStart {
                 path: std::path::PathBuf::new(),
                 bit_depth: crate::export::WavBitDepth::Bit16,
-                layer_count: None,
-                restore_layer_count: None,
                 progress: crate::export::ExportProgress::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 pause: Arc::new(AtomicBool::new(false)),

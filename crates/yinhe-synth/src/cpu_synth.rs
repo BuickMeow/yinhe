@@ -26,7 +26,7 @@ use crate::cpu_synth::voice::{CpuVoice, ENV_RELEASE};
 use crate::effects::TrackFx;
 use crate::events::{ControlEvent, SynthEvent};
 use crate::sf_parser::{self, KeyMapEntry};
-use crate::{DEFAULT_MAX_LAYERS, DEFAULT_MAX_VOICES};
+use yinhe_types::{DEFAULT_KEY_VOICE_LIMIT, DEFAULT_MAX_VOICES};
 
 /// 性能画像开关：低 2 位为成本分解模式（0=全功能；1=无滤波；2=无采样；
 /// 3=只遍历），高位 `PROF_TIMING_BIT` 控制逐音符/分段详细计时。
@@ -95,17 +95,17 @@ pub static PROF_REBUILD_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// note_on 内部细分：key map 查找 / voice 构造（含 biquad 系数）/ push。
 pub static PROF_ON_SELECT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_ON_NEW_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-// 默认全局 voice 上限 / layer 上限见 `crate::{DEFAULT_MAX_VOICES,
-// DEFAULT_MAX_LAYERS}`。超限在**块末摊销淘汰**（优先
-// 已在 release/kill 中的 voice），淘汰走 1ms 淡出（ENV_KILL）听感无咔哒；
-// 不在 note_on 热路径 O(V) 扫描，块内允许短暂超出（上限是软约束）。
+// 默认全局 voice 上限 / 每键 voice 上限见 `yinhe_types::{DEFAULT_MAX_VOICES,
+// DEFAULT_KEY_VOICE_LIMIT}`。全局超限在**块末摊销淘汰**（优先已在 release/kill
+// 中的 voice），淘汰走 1ms 淡出（ENV_KILL）听感无咔哒；不在 note_on 热路径
+// O(V) 扫描，块内允许短暂超出（上限是软约束）。
 
 /// Voice 存活时长直方图（诊断）：用于决定 note template 缓存前缀长度，
 /// 以及估算“超过前缀需要 tail fallback”的比例。
 ///
 /// 12 档：<1 / 1-2 / 2-5 / 5-10 / 10-20 / 20-50 / 50-100 / 100-200 /
 /// 200-500 / 500-1000 / 1000-2000 / >=2000 ms。
-/// `killed` 是各档里被 layer/voice 上限淘汰的数量。
+/// `killed` 是各档里被每键/全局 voice 上限淘汰的数量。
 #[derive(Clone, Default)]
 pub struct VoiceLifetimeStats {
     pub buckets: [u64; 12],
@@ -161,8 +161,9 @@ mod eviction;
 #[cfg(test)]
 mod tests;
 
-/// layer 超限淘汰的杀音计数（诊断）。
-pub static LAYER_KILLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 每键 voice 上限/全局上限淘汰的杀音计数（诊断）。
+pub static KEY_VOICE_LIMIT_KILLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 pub struct CpuSynth {
     sample_rate: u32,
@@ -182,9 +183,10 @@ pub struct CpuSynth {
     chase_base: usize,
     max_voices: usize,
     eviction_scratch: Vec<eviction::Group>,
-    /// 每 key 同时活跃 voice 上限（`SetLayerCount`；None = 不限制）。
-    /// xsynth 默认 4；超限时按 xsynth 语义杀该 key **velocity 最低**的 voice。
-    max_layers: Option<usize>,
+    /// 每 (channel, key) 活跃 voice 上限（含 release 层；None = 不限制）。
+    /// 默认 4；NoteOn 与 release 层生成后都会按组淘汰最弱/已释放的旧组，
+    /// 单次多层音色超过上限时仍保留整组。
+    key_voice_limit: Option<usize>,
     peak_voices: usize,
     /// 块内 damper 快照（voice 循环读取，避免借用冲突）。
     damper_flags: [bool; MAX_CHANNELS],
@@ -245,7 +247,7 @@ impl CpuSynth {
             chase_base: 0,
             max_voices: DEFAULT_MAX_VOICES,
             eviction_scratch: Vec::new(),
-            max_layers: Some(DEFAULT_MAX_LAYERS),
+            key_voice_limit: Some(DEFAULT_KEY_VOICE_LIMIT),
             peak_voices: 0,
             damper_flags: [false; MAX_CHANNELS],
             par_scratch: Vec::new(),
@@ -365,14 +367,22 @@ impl CpuSynth {
         self.voices.iter().filter(|v| !v.finished()).count()
     }
 
-    /// 每 key layer 上限（`SetLayerCount`；None = 不限制）。
-    /// 设置全局 voice 上限（GPU 同名接口对齐；CPU 无槽位容量概念）。
+    /// 设置全局 voice 上限。
     pub fn set_max_voices(&mut self, max: usize) {
         self.max_voices = max;
     }
 
-    pub fn set_layer_count(&mut self, count: Option<usize>) {
-        self.max_layers = count;
+    /// 设置每 (channel, key) 活跃 voice 上限（None = 不限制）。
+    pub fn set_key_voice_limit(&mut self, limit: Option<usize>) {
+        self.key_voice_limit = limit;
+    }
+
+    pub fn max_voices(&self) -> usize {
+        self.max_voices
+    }
+
+    pub fn key_voice_limit(&self) -> Option<usize> {
+        self.key_voice_limit
     }
 
     pub fn peak_voices(&self) -> usize {

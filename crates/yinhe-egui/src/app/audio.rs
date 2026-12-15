@@ -452,7 +452,7 @@ impl App {
         }
 
         // 过户：把新文档状态推给现有引擎（`send_initial_audio_state` 的增量
-        // 版本——音色库已覆盖，跳过 SetSoundFonts/SetLayerCount）。
+        // 版本——音色库已覆盖，跳过 SetSoundFonts/SetKeyVoiceLimit）。
         let doc = &self.docs.workspace().documents[idx];
         let Some(audio) = self.audio.state.handle.as_ref() else {
             return false;
@@ -626,15 +626,12 @@ impl App {
             model: doc.data.model.clone(),
         });
 
-        // Apply XSynth layer count
-        let layers = if self.settings.audio().xsynth_layers == 0 {
-            None
-        } else {
-            Some(self.settings.audio().xsynth_layers as usize)
-        };
+        // 每 (channel, key) 活跃 voice 上限
         audio
             .handle
-            .send(yinhe_audio::AudioCommand::SetLayerCount { count: layers });
+            .send(yinhe_audio::AudioCommand::SetKeyVoiceLimit {
+                limit: self.settings.audio().key_voice_limit_option(),
+            });
 
         // 最大复音数（0 = 自动/系统推荐）
         let max = if self.settings.audio().max_voices == 0 {

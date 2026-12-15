@@ -388,21 +388,11 @@ impl AudioRenderer {
             AudioCommand::ExportStart {
                 path,
                 bit_depth,
-                layer_count,
-                restore_layer_count,
                 progress,
                 cancel,
                 pause,
             } => {
-                self.start_export(
-                    path,
-                    bit_depth,
-                    layer_count,
-                    restore_layer_count,
-                    progress,
-                    cancel,
-                    pause,
-                );
+                self.start_export(path, bit_depth, progress, cancel, pause);
             }
             AudioCommand::FreezeStart {
                 node,

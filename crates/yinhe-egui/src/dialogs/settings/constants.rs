@@ -139,10 +139,10 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
     },
     SettingItem {
         cat: 3,
-        zh: "合成器层数",
-        en: "Synth layers",
-        ja: "シンセレイヤー",
-        ko: "신스 레이어",
+        zh: "每键最大复音数",
+        en: "Max voices per key",
+        ja: "1鍵あたりの最大同時発音数",
+        ko: "키당 최대 폴리포니",
     },
     SettingItem {
         cat: 3,
@@ -150,13 +150,6 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
         en: "Ignore velocity",
         ja: "ベロシティ無視",
         ko: "벨로시티 무시",
-    },
-    SettingItem {
-        cat: 3,
-        zh: "合成引擎",
-        en: "Synth engine",
-        ja: "シンセエンジン",
-        ko: "신스 엔진",
     },
     SettingItem {
         cat: 1,

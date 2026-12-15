@@ -59,8 +59,6 @@ fn main() {
     handle.handle.send(AudioCommand::ExportStart {
         path: std::path::PathBuf::from(out),
         bit_depth: WavBitDepth::Bit16,
-        layer_count: None,
-        restore_layer_count: None,
         progress: Arc::clone(&progress),
         cancel,
         pause,

@@ -8,7 +8,6 @@ pub(crate) fn show_settings_viewport(
     show: &mut bool,
     sample_rate: u32,
     bit_depth: &mut yinhe_audio::export::WavBitDepth,
-    layer_count: &mut u32,
     export_sample_rate: &mut u32,
     write_metadata: &mut bool,
 ) -> bool {
@@ -19,7 +18,6 @@ pub(crate) fn show_settings_viewport(
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let bd = std::rc::Rc::new(std::cell::Cell::new(*bit_depth));
-    let lc = std::rc::Rc::new(std::cell::Cell::new(*layer_count));
     let sr = std::rc::Rc::new(std::cell::Cell::new(*export_sample_rate));
     let wm = std::rc::Rc::new(std::cell::Cell::new(*write_metadata));
     let open = std::rc::Rc::new(std::cell::RefCell::new(true));
@@ -28,7 +26,6 @@ pub(crate) fn show_settings_viewport(
     let open_cb = open.clone();
     let started_cb = started.clone();
     let bd_cb = bd.clone();
-    let lc_cb = lc.clone();
     let sr_cb = sr.clone();
     let wm_cb = wm.clone();
 
@@ -154,27 +151,6 @@ pub(crate) fn show_settings_viewport(
 
                                     crate::widgets::rows::panel_row(
                                         ui,
-                                        t!("dialog.export.xsynth_layers").as_ref(),
-                                        |ui| {
-                                            // right_to_left：先加的在最右，故「无限制」放最右、
-                                            // 步进器在其左，避免与左侧长标签挤在一起。
-                                            if lc_cb.get() == 0 {
-                                                ui.label(t!("common.unlimited").as_ref());
-                                            }
-                                            let mut layers = lc_cb.get() as i32;
-                                            if crate::widgets::stepper::stepper(&mut layers)
-                                                .range(0..=128)
-                                                .step(1.0)
-                                                .width(120.0)
-                                                .show(ui)
-                                                .changed()
-                                            {
-                                                lc_cb.set(layers.max(0) as u32);
-                                            }
-                                        },
-                                    );
-                                    crate::widgets::rows::panel_row(
-                                        ui,
                                         t!("dialog.export.write_metadata").as_ref(),
                                         |ui| {
                                             let mut on = wm_cb.get();
@@ -217,7 +193,6 @@ pub(crate) fn show_settings_viewport(
         *show = false;
     }
     *bit_depth = bd.get();
-    *layer_count = lc.get();
     *export_sample_rate = sr.get();
     *write_metadata = wm.get();
 
