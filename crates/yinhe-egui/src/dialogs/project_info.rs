@@ -354,6 +354,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
     );
 
     // ── zstd compression level ──
+    setting_group_separator(ui);
     setting_row(
         ui,
         t!("project.compression").as_ref(),

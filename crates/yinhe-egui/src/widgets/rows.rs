@@ -10,7 +10,7 @@ use eframe::egui;
 use crate::scaling::scaled_font;
 use crate::theme;
 
-/// 只读键值行：标签（`SMALL_FONT` + `text_label`）+ 值（`BODY_FONT` + `text_bright`）。
+/// 只读键值行：标签（`BODY_FONT` + `text_label`）+ 值（`BODY_FONT` + `text_bright`）。
 pub(crate) fn value_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl Into<String>) {
     let label = label.into();
     let value = value.into();

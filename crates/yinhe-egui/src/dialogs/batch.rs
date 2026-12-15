@@ -59,7 +59,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, doc: Option<&m
                                 let close_label = t!("common.ok");
                                 if dialog_button_row(
                                     ui,
-                                    &[DialogButton::primary(close_label.as_ref())],
+                                    &[DialogButton::secondary(close_label.as_ref())],
                                 )
                                 .is_some()
                                 {
