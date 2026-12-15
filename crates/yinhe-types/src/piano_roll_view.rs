@@ -63,6 +63,11 @@ pub struct PianoRollView {
     pub scope_ticks: Option<(f64, f64)>,
     /// 设置 scope 时的 PR 视口宽度（含键盘列），用于立即夹紧缩放/滚动。
     pub scope_viewport_w: f32,
+    /// PR「方形比例锁定」的基准时值（tick）；None = 关闭。
+    ///
+    /// 由 App 每帧按设置同步，仅用于交互缩放时把两轴比例锁在同一可行范围内，
+    /// 不改 GPU 数据（uniform/实例仍只读 pixels_per_tick 与 key_height）。
+    pub square_lock_ticks: Option<u32>,
 }
 
 impl Default for PianoRollView {
@@ -87,6 +92,7 @@ impl Default for PianoRollView {
             layout: KeyLayout::default(),
             scope_ticks: None,
             scope_viewport_w: 0.0,
+            square_lock_ticks: None,
         }
     }
 }
@@ -219,6 +225,166 @@ impl PianoRollView {
         let a = self.main_px_to_tick(0.0);
         let b = self.main_px_to_tick(main_size);
         (a.min(b).max(0.0), a.max(b))
+    }
+
+    // ── 方形比例锁定：缩放时把两轴一起缩放并锚定指针 ─────────────────────
+
+    /// 同步方形比例锁定基准（0 / None = 关闭）。
+    pub fn set_square_lock_ticks(&mut self, ticks: Option<u32>) {
+        self.square_lock_ticks = ticks.filter(|&t| t > 0);
+    }
+
+    /// 是否启用方形比例锁定。
+    #[inline]
+    pub fn square_lock_active(&self) -> bool {
+        self.square_lock_ticks.is_some_and(|t| t > 0)
+    }
+
+    /// 锁定下 ppu 的可行范围：同时满足 ppu 常量范围与
+    /// 行高 `[view/C, view/12]` 反推的范围，避免缩到边界后继续滚把视角推走。
+    fn square_lock_ppu_range(&self, ticks: f32) -> Option<(f32, f32)> {
+        let cross = self.viewport_h;
+        if cross <= 0.0 || !self.key_height.is_finite() || !self.base.pixels_per_tick.is_finite() {
+            return None;
+        }
+        let count = self.layout.count.max(1) as f32;
+        let kh_lo = (cross / count).max(0.0);
+        let kh_hi = (cross / 12.0).max(kh_lo);
+        let lo = PIXELS_PER_TICK_MIN.max(kh_lo / ticks);
+        let hi = PIXELS_PER_TICK_MAX.min(kh_hi / ticks);
+        if lo <= hi {
+            Some((lo, hi))
+        } else {
+            // 两轴硬范围无交集（极端基准时值）：只夹 ppu 绝对范围，
+            // 剩余冲突交给每帧的方形收口按既有优先级处理，避免 clamp panic。
+            Some((PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX))
+        }
+    }
+
+    /// 锁定下按 factor 算新（ppu, key_height）；factor/输入非法返回 None。
+    fn square_lock_scales(&self, factor: f32) -> Option<(f32, f32, f32, f32)> {
+        let ticks = self.square_lock_ticks.filter(|&t| t > 0)? as f32;
+        let old_ppu = self.base.pixels_per_tick;
+        let old_kh = self.key_height;
+        if !factor.is_finite()
+            || factor <= 0.0
+            || !old_ppu.is_finite()
+            || !old_kh.is_finite()
+            || old_ppu <= 0.0
+            || old_kh <= 0.0
+        {
+            return None;
+        }
+        let (lo, hi) = self.square_lock_ppu_range(ticks)?;
+        let new_ppu = (old_ppu * factor).clamp(lo, hi);
+        let new_kh = new_ppu * ticks;
+        Some((old_ppu, old_kh, new_ppu, new_kh))
+    }
+
+    /// 保持指针下的 tick（横向时间轴）不动。
+    fn anchor_time_x(&mut self, old_ppu: f32, new_ppu: f32, x: f32) {
+        let b = x - self.base.left_panel_width;
+        let tick = (b + self.base.scroll_x) / old_ppu;
+        self.base.scroll_x = tick * new_ppu - b;
+    }
+
+    /// 保持指针下的 tick（纵向时间轴，镜像）不动。
+    fn anchor_time_y(&mut self, old_ppu: f32, new_ppu: f32, y: f32) {
+        let tick = (self.main_size + self.base.scroll_y - y) / old_ppu;
+        self.base.scroll_y = tick * new_ppu + y - self.main_size;
+    }
+
+    /// 保持指针下的音高位置（横向副轴 Y）不动。
+    fn anchor_cross_y(&mut self, old_kh: f32, new_kh: f32, y: f32) {
+        self.base.scroll_y = (self.base.scroll_y + y) / old_kh * new_kh - y;
+    }
+
+    /// 保持指针下的音高位置（纵向副轴 X）不动。
+    fn anchor_cross_x(&mut self, old_kh: f32, new_kh: f32, x: f32) {
+        self.base.scroll_x = (self.base.scroll_x + x) / old_kh * new_kh - x;
+    }
+
+    fn write_square_scales(&mut self, new_ppu: f32, new_kh: f32) {
+        self.base.pixels_per_tick = new_ppu;
+        self.key_height = new_kh;
+        self.base.dirty = true;
+    }
+
+    /// 方形锁定下的二维指针缩放：两轴同比例缩放，并锚定指针下的时间与音高。
+    ///
+    /// 已到可行边界（缩放后两轴值不变）时直接返回，避免继续滚轮把 scroll 推走。
+    pub fn zoom_square_around_pointer(&mut self, pointer_x: f32, pointer_y: f32, factor: f32) {
+        let Some((old_ppu, old_kh, new_ppu, new_kh)) = self.square_lock_scales(factor) else {
+            return;
+        };
+        if new_ppu == old_ppu && new_kh == old_kh {
+            return;
+        }
+        let cross = self.viewport_h.max(0.0);
+        let main = self.main_size.max(0.0);
+        if self.is_vertical() {
+            let ax = pointer_x.clamp(0.0, cross);
+            let ay = pointer_y.clamp(0.0, main);
+            self.anchor_cross_x(old_kh, new_kh, ax);
+            self.anchor_time_y(old_ppu, new_ppu, ay);
+        } else {
+            let left = self.base.left_panel_width;
+            let ax = pointer_x.clamp(left, left + main);
+            let ay = pointer_y.clamp(0.0, cross);
+            self.anchor_time_x(old_ppu, new_ppu, ax);
+            self.anchor_cross_y(old_kh, new_kh, ay);
+        }
+        self.write_square_scales(new_ppu, new_kh);
+    }
+
+    /// 方形锁定下的单轴 `zoom_around_x`：锚定指针 x，另一轴锚定视口中心。
+    fn zoom_square_around_x(&mut self, pointer_x: f32, factor: f32) {
+        let Some((old_ppu, old_kh, new_ppu, new_kh)) = self.square_lock_scales(factor) else {
+            return;
+        };
+        if new_ppu == old_ppu && new_kh == old_kh {
+            return;
+        }
+        let cross = self.viewport_h.max(0.0);
+        let main = self.main_size.max(0.0);
+        if self.is_vertical() {
+            let ax = pointer_x.clamp(0.0, cross);
+            let cy = main * 0.5;
+            self.anchor_cross_x(old_kh, new_kh, ax);
+            self.anchor_time_y(old_ppu, new_ppu, cy);
+        } else {
+            let left = self.base.left_panel_width;
+            let ax = pointer_x.clamp(left, left + main);
+            let cy = cross * 0.5;
+            self.anchor_time_x(old_ppu, new_ppu, ax);
+            self.anchor_cross_y(old_kh, new_kh, cy);
+        }
+        self.write_square_scales(new_ppu, new_kh);
+    }
+
+    /// 方形锁定下的单轴 `zoom_around_y`：锚定指针 y，另一轴锚定视口中心。
+    fn zoom_square_around_y(&mut self, pointer_y: f32, factor: f32) {
+        let Some((old_ppu, old_kh, new_ppu, new_kh)) = self.square_lock_scales(factor) else {
+            return;
+        };
+        if new_ppu == old_ppu && new_kh == old_kh {
+            return;
+        }
+        let cross = self.viewport_h.max(0.0);
+        let main = self.main_size.max(0.0);
+        if self.is_vertical() {
+            let cx = cross * 0.5;
+            let ay = pointer_y.clamp(0.0, main);
+            self.anchor_time_y(old_ppu, new_ppu, ay);
+            self.anchor_cross_x(old_kh, new_kh, cx);
+        } else {
+            let left = self.base.left_panel_width;
+            let cx = left + main * 0.5;
+            let ay = pointer_y.clamp(0.0, cross);
+            self.anchor_time_x(old_ppu, new_ppu, cx);
+            self.anchor_cross_y(old_kh, new_kh, ay);
+        }
+        self.write_square_scales(new_ppu, new_kh);
     }
 
     /// 主轴上围绕 `px` 缩放（时间轴缩放）。
@@ -509,6 +675,10 @@ impl PianoRollView {
     /// 横向 = 时间缩放（沿 X）；纵向 = 音高缩放（沿 X，副轴尺寸用视口值）。
     #[inline]
     pub fn zoom_around_x(&mut self, pointer_x: f32, zoom_factor: f32) {
+        if self.square_lock_active() {
+            self.zoom_square_around_x(pointer_x, zoom_factor);
+            return;
+        }
         if self.is_vertical() {
             let cross_size = if self.viewport_h > 0.0 {
                 self.viewport_h
@@ -548,6 +718,10 @@ impl PianoRollView {
     /// 横向 = 音高缩放（沿 Y）；纵向 = 时间缩放（沿 Y）。
     /// 因此这两个方法在任意方向下都按「屏幕轴」语义工作。
     pub fn zoom_around_y(&mut self, pointer_y: f32, zoom_factor: f32, viewport_height: f32) {
+        if self.square_lock_active() {
+            self.zoom_square_around_y(pointer_y, zoom_factor);
+            return;
+        }
         if self.is_vertical() {
             self.zoom_main_around(pointer_y, zoom_factor);
         } else {
@@ -619,6 +793,7 @@ mod tests {
             layout: KeyLayout::default(),
             scope_ticks: None,
             scope_viewport_w: 0.0,
+            square_lock_ticks: None,
         }
     }
 
@@ -937,6 +1112,141 @@ mod tests {
         v.set_orientation(Orientation::Vertical);
         assert_eq!(v.base.scroll_x, 456.0);
         assert_eq!(v.base.dirty, dirty);
+    }
+
+    // ── 方形比例锁定缩放：二维锚定指针 + 到边界不漂移 ──
+
+    fn make_locked_horizontal(ticks: u32) -> PianoRollView {
+        let mut v = make_view();
+        v.set_square_lock_ticks(Some(ticks));
+        v.key_height = v.base.pixels_per_tick * ticks as f32;
+        v.viewport_h = 800.0; // 避免 clamp_scroll 按首次初始化把 key_height 改成 800/64
+        v.base.scroll_x = 800.0;
+        v.base.scroll_y = 200.0;
+        v.clamp_scroll(1200.0, 800.0, 100000.0);
+        v
+    }
+
+    fn make_locked_vertical(ticks: u32) -> PianoRollView {
+        let mut v = make_vertical();
+        v.set_square_lock_ticks(Some(ticks));
+        v.base.pixels_per_tick = 0.1;
+        v.key_height = v.base.pixels_per_tick * ticks as f32;
+        v.viewport_h = 1100.0; // 纵向副轴视口宽，避免首次初始化覆盖 key_height
+        v.base.scroll_x = 80.0;
+        v.base.scroll_y = 100.0;
+        v.clamp_scroll(1100.0, 500.0, 100000.0);
+        v
+    }
+
+    /// 横向：锁定后缩放锚定鼠标 x/y 两轴（tick 与音高都不动），比例保持方形。
+    #[test]
+    fn test_square_lock_zoom_anchors_pointer_both_axes_horizontal() {
+        let ticks = 120u32;
+        let mut v = make_locked_horizontal(ticks);
+        let (px, py) = (420.0, 230.0);
+        let tick_before = v.x_to_tick(px);
+        let cross_before = (v.base.scroll_y + py) / v.key_height;
+        let ppu_before = v.base.pixels_per_tick;
+        let kh_before = v.key_height;
+
+        v.zoom_square_around_pointer(px, py, 1.25);
+        assert!((v.base.pixels_per_tick - ppu_before * 1.25).abs() < 1e-5);
+        assert!((v.key_height - kh_before * 1.25).abs() < 1e-4);
+        assert!(
+            (v.x_to_tick(px) - tick_before).abs() < 0.5,
+            "横轴缩放后指针下 tick 应不动"
+        );
+        let cross_after = (v.base.scroll_y + py) / v.key_height;
+        assert!(
+            (cross_after - cross_before).abs() < 1e-4,
+            "锁定缩放也应锚定鼠标 y 轴: {cross_before} -> {cross_after}"
+        );
+        assert!((v.base.pixels_per_tick * ticks as f32 - v.key_height).abs() < 1e-4);
+    }
+
+    /// 纵向：锁定后缩放锚定鼠标 x/y 两轴（音高位置与时间 tick 都不动）。
+    #[test]
+    fn test_square_lock_zoom_anchors_pointer_both_axes_vertical() {
+        let ticks = 120u32;
+        let mut v = make_locked_vertical(ticks);
+        let (px, py) = (310.0, 220.0);
+        let tick_before = v.main_px_to_tick(py);
+        let cross_before = (v.base.scroll_x + px) / v.key_height;
+        let ppu_before = v.base.pixels_per_tick;
+        let kh_before = v.key_height;
+
+        v.zoom_square_around_pointer(px, py, 0.8);
+        assert!((v.base.pixels_per_tick - ppu_before * 0.8).abs() < 1e-5);
+        assert!((v.key_height - kh_before * 0.8).abs() < 1e-4);
+        assert!((v.main_px_to_tick(py) - tick_before).abs() < 0.5);
+        let cross_after = (v.base.scroll_x + px) / v.key_height;
+        assert!(
+            (cross_after - cross_before).abs() < 1e-4,
+            "纵向锁定缩放应锚定指针 x 轴: {cross_before} -> {cross_after}"
+        );
+    }
+
+    /// 回归：缩到最小后继续缩小，视角不能朝歌曲开头快速漂移（scroll 必须保持不动）。
+    #[test]
+    fn test_square_lock_zoom_out_at_min_does_not_drift_scroll() {
+        let ticks = 120u32;
+        let mut v = make_locked_horizontal(ticks);
+        // 一路缩小到锁定可行下限（行高 = 视口/128）。
+        for _ in 0..80 {
+            v.zoom_square_around_pointer(420.0, 230.0, 0.8);
+        }
+        let min_ppu = (800.0 / 128.0) / ticks as f32;
+        // 模拟每帧 clamp_scroll：缩小时 scroll 可能被左界 0 夹住，但不能越过。
+        for _ in 0..80 {
+            v.zoom_square_around_pointer(420.0, 230.0, 0.8);
+            v.clamp_scroll(1200.0, 800.0, 100000.0);
+        }
+        assert!(
+            (v.base.pixels_per_tick - min_ppu).abs() < 1e-5,
+            "应缩到锁定最小 ppu={min_ppu}，实际 {}",
+            v.base.pixels_per_tick
+        );
+        let snap = (
+            v.base.pixels_per_tick,
+            v.key_height,
+            v.base.scroll_x,
+            v.base.scroll_y,
+        );
+        // 继续缩小：滚轮/捏合多次，所有状态都不应变化（尤其 scroll_x 不能朝 0 走）。
+        for _ in 0..20 {
+            v.zoom_square_around_pointer(420.0, 230.0, 0.8);
+            v.zoom_around_x(420.0, 0.8);
+            v.zoom_around_y(230.0, 0.8, 800.0);
+            v.clamp_scroll(1200.0, 800.0, 100000.0);
+        }
+        assert_eq!(
+            (
+                v.base.pixels_per_tick,
+                v.key_height,
+                v.base.scroll_x,
+                v.base.scroll_y
+            ),
+            snap,
+            "到达锁定最小缩放后继续缩小不得推动视角"
+        );
+        assert!(v.base.scroll_x > 0.0, "视角不应被推到歌曲开头");
+    }
+
+    /// 单轴缩放入口（滚动条/标尺）在锁定下也按同一可行范围夹紧并同步另一轴。
+    #[test]
+    fn test_square_lock_single_axis_zoom_clamps_and_keeps_ratio() {
+        let ticks = 120u32;
+        let mut v = make_locked_horizontal(ticks);
+        let min_ppu = (800.0 / 128.0) / ticks as f32;
+        for _ in 0..80 {
+            v.zoom_around_x(400.0, 0.8);
+        }
+        assert!((v.base.pixels_per_tick - min_ppu).abs() < 1e-5);
+        assert!((v.base.pixels_per_tick * ticks as f32 - v.key_height).abs() < 1e-4);
+        let sx = v.base.scroll_x;
+        v.zoom_around_x(400.0, 0.8);
+        assert_eq!(v.base.scroll_x, sx, "单轴缩到下限后继续缩不能推走 scroll_x");
     }
 
     /// 切换方向后 clamp_scroll 能重新初始化（不 panic、键数正常）。

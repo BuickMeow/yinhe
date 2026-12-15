@@ -147,6 +147,9 @@ pub fn show(
             .unwrap_or(yinhe_core::DEFAULT_TRACK_COLOR);
         Some(super::piano_view::types::ClipRowView { track, clip, color })
     });
+    // 把方形比例锁定基准同步给视图：各缩放入口（内容滚轮/捏合、滚动条、标尺）
+    // 都按同一可行范围夹紧并锚定指针，避免缩到边界后继续滚把视角推走。
+    view.set_square_lock_ticks(square_lock_ticks);
     view.scope_ticks = if clip_mode {
         clip_row
             .as_ref()

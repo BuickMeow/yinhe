@@ -47,6 +47,14 @@ pub(crate) trait ViewInteraction {
     fn zoom_around_x(&mut self, pointer_x: f32, factor: f32);
     fn zoom_around_y(&mut self, pointer_y: f32, factor: f32, height: f32);
 
+    /// PR 是否启用方形比例锁定（AR 恒 false）。
+    fn square_lock_active(&self) -> bool {
+        false
+    }
+
+    /// 方形锁定下的二维指针缩放：两轴一起缩放并锚定指针。
+    fn zoom_square_around_pointer(&mut self, _pointer_x: f32, _pointer_y: f32, _factor: f32) {}
+
     /// 视图方向。AR 恒为横向；PR 纵向瀑布流覆写为 `Vertical`。
     /// 用于 handle_input 中滚轮/缩放/点击的轴语义分发。
     fn orientation(&self) -> yinhe_types::Orientation {
@@ -78,6 +86,12 @@ impl ViewInteraction for yinhe_types::PianoRollView {
     }
     fn zoom_around_y(&mut self, pointer_y: f32, factor: f32, height: f32) {
         self.zoom_around_y(pointer_y, factor, height);
+    }
+    fn square_lock_active(&self) -> bool {
+        self.square_lock_active()
+    }
+    fn zoom_square_around_pointer(&mut self, pointer_x: f32, pointer_y: f32, factor: f32) {
+        yinhe_types::PianoRollView::zoom_square_around_pointer(self, pointer_x, pointer_y, factor);
     }
     fn orientation(&self) -> yinhe_types::Orientation {
         self.orientation
@@ -164,9 +178,12 @@ pub(crate) fn handle_input(
 
         // Trackpad pinch gesture → 横向：右区水平缩放（时间），左区垂直缩放（音高）；
         // 纵向：默认沿 Y 缩放时间（键盘在底部，无左区）。
+        let square_lock = view.square_lock_active();
         let zoom_delta = ui.input(|i| i.zoom_delta());
         if (zoom_delta - 1.0).abs() > 0.001 {
-            if vertical || pointer_x < left_zone_width {
+            if square_lock {
+                view.zoom_square_around_pointer(pointer_x, pointer_y, zoom_delta);
+            } else if vertical || pointer_x < left_zone_width {
                 view.zoom_around_y(pointer_y, zoom_delta, rect.height());
             } else {
                 view.zoom_around_x(pointer_x, zoom_delta);
@@ -188,14 +205,20 @@ pub(crate) fn handle_input(
                 // 方向：上滚 = 放大，下滚 = 缩小（与滚动条缩放一致）
                 if scroll.y.abs() > 0.5 {
                     let factor = if scroll.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
-                    view.zoom_around_y(pointer_y, factor, rect.height());
+                    if square_lock {
+                        view.zoom_square_around_pointer(pointer_x, pointer_y, factor);
+                    } else {
+                        view.zoom_around_y(pointer_y, factor, rect.height());
+                    }
                 }
             } else if cmd {
                 // cmd+scroll.y: 沿主轴缩放（上滚 = 放大，下滚 = 缩小）
                 // 横向 = X（时间）；纵向 = Y（时间）
                 if scroll.y.abs() > 0.5 {
                     let factor = if scroll.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
-                    if vertical {
+                    if square_lock {
+                        view.zoom_square_around_pointer(pointer_x, pointer_y, factor);
+                    } else if vertical {
                         view.zoom_around_y(pointer_y, factor, rect.height());
                     } else {
                         view.zoom_around_x(pointer_x, factor);

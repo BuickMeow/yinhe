@@ -267,6 +267,7 @@ mod tests {
             layout: yinhe_types::KeyLayout::default(),
             scope_ticks: None,
             scope_viewport_w: 0.0,
+            square_lock_ticks: None,
         }
     }
 

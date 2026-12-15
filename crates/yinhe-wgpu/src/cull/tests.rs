@@ -762,6 +762,7 @@ fn cull_real_midi_vs_cpu() {
             scope_ticks: None,
             scope_viewport_w: 0.0,
             layout: yinhe_types::KeyLayout::default(),
+            square_lock_ticks: None,
         };
         let hidden = std::collections::HashSet::new();
         let track_visible: Vec<bool> = vec![true; model.tracks.len()];
@@ -2062,6 +2063,7 @@ fn cull_render_pixel_check() {
             scope_ticks: None,
             scope_viewport_w: 0.0,
             layout: yinhe_types::KeyLayout::default(),
+            square_lock_ticks: None,
         };
         let job = crate::pianoroll::build_render_job(
             pw,
@@ -2322,6 +2324,7 @@ fn cull_visible_buffer_content_check() {
         scope_ticks: None,
         scope_viewport_w: 0.0,
         layout: yinhe_types::KeyLayout::default(),
+        square_lock_ticks: None,
     };
     let mut cpu_instances = Vec::new();
     crate::pianoroll::build_notes(
@@ -2552,6 +2555,7 @@ fn cull_draw_c_lo_nonzero_minimal() {
             scope_ticks: None,
             scope_viewport_w: 0.0,
             layout: yinhe_types::KeyLayout::default(),
+            square_lock_ticks: None,
         };
         let job = crate::pianoroll::build_render_job(
             pw,
@@ -2814,6 +2818,7 @@ fn note_boundary_no_gap_large_tick() {
             scope_ticks: None,
             scope_viewport_w: 0.0,
             layout: yinhe_types::KeyLayout::default(),
+            square_lock_ticks: None,
         };
         let job = crate::pianoroll::build_render_job(
             pw,
@@ -3042,6 +3047,7 @@ fn cull_bench_vs_cpu_start_mid() {
                 scope_ticks: None,
                 scope_viewport_w: 0.0,
                 layout: yinhe_types::KeyLayout::default(),
+                square_lock_ticks: None,
             };
 
             // CPU 路径：暖机 1 次 + 3 次取最优（复用 Vec 避免分配噪声）。

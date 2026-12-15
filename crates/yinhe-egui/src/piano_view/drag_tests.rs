@@ -25,6 +25,7 @@ fn test_view() -> yinhe_types::PianoRollView {
         layout: yinhe_types::KeyLayout::default(),
         scope_ticks: None,
         scope_viewport_w: 0.0,
+        square_lock_ticks: None,
     }
 }
 
