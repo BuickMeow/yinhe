@@ -81,7 +81,10 @@ pub(crate) fn fixed_columns(
     ui.allocate_ui_with_layout(
         egui::vec2(total, h),
         egui::Layout::left_to_right(egui::Align::Center),
-        |ui| horizontal(ui, gap, sizes, add),
+        // Strip 的列 ID 基于 scope_id 和列序号。兄弟行必须拥有各自的作用域。
+        |ui| {
+            ui.push_id(ui.next_auto_id(), |ui| horizontal(ui, gap, sizes, add));
+        },
     );
 }
 
@@ -207,4 +210,20 @@ mod tests {
             "右列宽 {actual:.1} 与应有剩余 {remaining:.1} 不符"
         );
     }
+}
+
+#[test]
+fn adjacent_rows_have_distinct_cell_ids() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(Default::default(), |ui| {
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..3 {
+            fixed_row(ui, 4., 24., 72., |cells| {
+                for _ in 0..2 {
+                    cells.cell(|ui| assert!(ids.insert(ui.scope_id())));
+                }
+            });
+        }
+    })
+    .drop_without_applying_deltas();
 }
