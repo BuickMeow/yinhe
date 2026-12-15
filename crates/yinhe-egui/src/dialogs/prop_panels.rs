@@ -39,8 +39,10 @@ pub(crate) fn show_project_settings_viewport(
             true,
         ),
         move |vctx, _class| {
-            let mut close =
-                vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
+            let mut close = false;
+            if vctx.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
 
             // 草稿：首次打开从 doc 读入，之后每帧在 memory 中持久，供「取消」丢弃。
             let mut draft = vctx

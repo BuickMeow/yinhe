@@ -66,7 +66,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         id,
         crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [520.0, 560.0], true),
         |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+            if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
             let mut closed = close;

@@ -195,7 +195,7 @@ pub(crate) fn show_viewport(
             false,
         ),
         |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+            if vctx.input(|i| i.viewport().close_requested()) {
                 closed = true;
             }
             let mut close = closed;

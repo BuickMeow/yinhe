@@ -272,9 +272,7 @@ impl App {
                 viewport_id,
                 crate::chrome::dialog::centered_viewport_builder(&ctx_clone, &title, size, false),
                 move |vctx, _class| {
-                    let mut close = vctx.input(|i| {
-                        i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)
-                    });
+                    let mut close = vctx.input(|i| i.viewport().close_requested());
                     egui::CentralPanel::default()
                         .frame(egui::Frame {
                             fill: crate::theme::app_bg(),

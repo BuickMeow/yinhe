@@ -52,7 +52,7 @@ pub(crate) fn show_viewport(
             true,
         ),
         |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+            if vctx.input(|i| i.viewport().close_requested()) {
                 // 关闭窗口 = 本次不处理（备份保留，下次启动再询问）
                 *show = false;
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

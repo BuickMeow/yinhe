@@ -41,8 +41,10 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
             true,
         ),
         move |vctx, _class| {
-            let mut close =
-                vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
+            let mut close = false;
+            if vctx.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
             egui::CentralPanel::default()
                 .frame(egui::Frame {
                     fill: crate::theme::app_bg(),

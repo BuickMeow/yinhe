@@ -94,7 +94,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
             false,
         ),
         |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+            if vctx.input(|i| i.viewport().close_requested()) {
                 closed = true;
             }
             let space_pressed = vctx.input(|i| {
@@ -111,7 +111,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
                 })
             });
             let now = vctx.input(|i| i.time);
-            let mut close = closed || vctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let mut close = closed;
             egui::CentralPanel::default()
                 .frame(egui::Frame {
                     fill: crate::theme::app_bg(),

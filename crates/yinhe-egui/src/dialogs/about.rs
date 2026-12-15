@@ -29,7 +29,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, show: &mut bool) {
         ),
         |vctx, _class| {
             crate::theme::apply_to_ctx(vctx.ctx());
-            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
+            if vctx.input(|i| i.viewport().close_requested()) {
                 *show = false;
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }

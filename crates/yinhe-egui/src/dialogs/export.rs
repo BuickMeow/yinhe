@@ -33,8 +33,10 @@ pub(crate) fn show_settings_viewport(
         viewport_id,
         crate::chrome::dialog::centered_viewport_builder(&ctx_clone, t!("dialog.export.settings_title").as_ref(), crate::chrome::dialog::content_size(&ctx_clone,360.,&[],3), false),
         move |vctx, _class| {
-            let mut close =
-                vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
+            let mut close = false;
+            if vctx.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
             egui::CentralPanel::default()
                 .frame(egui::Frame {
                     fill: crate::theme::app_bg(),
