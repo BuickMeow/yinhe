@@ -127,8 +127,11 @@ pub(crate) fn show(
                 eframe::egui::RichText::new(
                     t!("dialog.archive.source", name = display_name).as_ref(),
                 )
-                .strong()
-                .size(crate::theme::SUB_TITLE_FONT),
+                .size(crate::scaling::scaled_font(
+                    ui.ctx(),
+                    crate::theme::SUB_TITLE_FONT,
+                ))
+                .color(crate::theme::text_primary()),
             );
             if filename.len() != display_name.len() {
                 source_resp.on_hover_text(&filename);
@@ -220,9 +223,16 @@ pub(crate) fn show(
                                     eframe::egui::Align2::LEFT_CENTER,
                                     &text,
                                     eframe::egui::FontId::proportional(
-                                        crate::theme::SUB_TITLE_FONT,
+                                        crate::scaling::scaled_font(
+                                            ui.ctx(),
+                                            crate::theme::BODY_FONT,
+                                        ),
                                     ),
-                                    ui.visuals().text_color(),
+                                    if is_selected {
+                                        crate::theme::text_bright()
+                                    } else {
+                                        crate::theme::text_primary()
+                                    },
                                 );
 
                                 if display_name.len() != entry.name.len() {
@@ -244,8 +254,13 @@ pub(crate) fn show(
                                     response_rect.right_center() + eframe::egui::vec2(-8.0, 0.0),
                                     eframe::egui::Align2::RIGHT_CENTER,
                                     &size_text,
-                                    eframe::egui::FontId::proportional(crate::theme::SMALL_FONT),
-                                    crate::theme::text_label(),
+                                    eframe::egui::FontId::proportional(
+                                        crate::scaling::scaled_font(
+                                            ui.ctx(),
+                                            crate::theme::BODY_FONT,
+                                        ),
+                                    ),
+                                    crate::theme::text_secondary(),
                                 );
                             }
                         });
@@ -269,7 +284,11 @@ pub(crate) fn show(
                             ui.add(
                                 eframe::egui::Label::new(
                                     eframe::egui::RichText::new(count.as_ref())
-                                        .color(crate::theme::text_label()),
+                                        .size(crate::scaling::scaled_font(
+                                            ui.ctx(),
+                                            crate::theme::SMALL_FONT,
+                                        ))
+                                        .color(crate::theme::text_secondary()),
                                 )
                                 .truncate(),
                             );
@@ -514,7 +533,11 @@ fn show_password_prompt(
                 eframe::egui::RichText::new(
                     t!("dialog.archive.password_prompt", name = display_name).as_ref(),
                 )
-                .size(crate::theme::SUB_TITLE_FONT),
+                .size(crate::scaling::scaled_font(
+                    ui.ctx(),
+                    crate::theme::SUB_TITLE_FONT,
+                ))
+                .color(crate::theme::text_primary()),
             );
             if filename.len() != display_name.len() {
                 prompt_resp.on_hover_text(&filename);
@@ -523,9 +546,12 @@ fn show_password_prompt(
             if prompt.wrong {
                 ui.add_space(2.0);
                 ui.label(
-                    eframe::egui::RichText::new(t!("dialog.archive.password_wrong").as_ref())
-                        .size(crate::theme::BODY_FONT)
-                        .color(crate::theme::danger_text()),
+                    egui::RichText::new(t!("dialog.archive.password_wrong").as_ref())
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::BODY_FONT,
+                        ))
+                        .color(crate::theme::text_primary()),
                 );
             }
 
@@ -542,13 +568,17 @@ fn show_password_prompt(
                 ],
                 |cells| {
                     cells.cell(|ui| {
-                        let resp = ui.add(
-                            eframe::egui::TextEdit::singleline(&mut prompt.password)
-                                .password(!prompt.show_password)
-                                .hint_text(t!("dialog.archive.password_hint").as_ref())
-                                .desired_width(ui.available_width().max(1.0)),
+                        let resp = crate::widgets::text_input::control_password_input(
+                            ui,
+                            &mut prompt.password,
+                            ui.available_width().max(1.0),
+                            "archive_password",
+                            Some(t!("dialog.archive.password_hint").as_ref()),
+                            prompt.show_password,
                         );
-                        resp.request_focus();
+                        if ui.memory(|m| m.focused().is_none()) && !resp.has_focus() {
+                            resp.request_focus();
+                        }
                     });
                     cells.cell(|ui| {
                         // 眼睛图标：切换明文/圆点显示
@@ -558,15 +588,18 @@ fn show_password_prompt(
                         } else {
                             ICON_VISIBILITY
                         };
-                        let icon_color = ui.visuals().text_color();
-                        let btn_resp = ui.add(
-                            eframe::egui::Button::new(
-                                eframe::egui::RichText::new(icon)
-                                    .size(crate::theme::ICON_FONT_LG)
-                                    .color(icon_color),
-                            )
-                            .frame(false),
-                        );
+                        let label = t!("dialog.archive.password_hint").to_string();
+                        let btn_resp = crate::widgets::flat::flat_button_filled_ghost(
+                            ui,
+                            icon.rich_text()
+                                .size(crate::theme::ICON_FONT_LG)
+                                .color(crate::theme::text_primary()),
+                            egui::vec2(28.0, pass_h),
+                            None,
+                            true,
+                        )
+                        .on_hover_text(&label)
+                        .accessible_name(label);
                         if btn_resp.clicked() {
                             prompt.show_password = !prompt.show_password;
                         }

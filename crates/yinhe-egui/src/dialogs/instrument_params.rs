@@ -137,9 +137,28 @@ fn body(ui: &mut egui::Ui, params: &mut SynthParams, page: &mut usize) -> bool {
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(118.0);
-            ui.selectable_value(page, 0, t!("synth_params.all").to_string());
+            if ui
+                .add(crate::widgets::menu::menu_item_button(
+                    ui,
+                    *page == 0,
+                    t!("synth_params.all"),
+                ))
+                .clicked()
+            {
+                *page = 0;
+            }
             for (i, cat) in SynthParamCategory::ALL.iter().enumerate() {
-                ui.selectable_value(page, i + 1, category_name(*cat));
+                let selected = *page == i + 1;
+                if ui
+                    .add(crate::widgets::menu::menu_item_button(
+                        ui,
+                        selected,
+                        category_name(*cat),
+                    ))
+                    .clicked()
+                {
+                    *page = i + 1;
+                }
             }
         });
         ui.separator();
@@ -159,11 +178,14 @@ fn body(ui: &mut egui::Ui, params: &mut SynthParams, page: &mut usize) -> bool {
                         };
                         for cat in cats {
                             if *page == 0 {
-                                ui.add_space(4.0);
+                                ui.add_space(crate::theme::GAP_SM);
                                 ui.label(
                                     egui::RichText::new(category_name(cat))
-                                        .size(crate::theme::SMALL_FONT + 1.0)
-                                        .color(crate::theme::text_secondary()),
+                                        .size(crate::scaling::scaled_font(
+                                            ui.ctx(),
+                                            crate::theme::SUB_TITLE_FONT,
+                                        ))
+                                        .color(crate::theme::text_primary()),
                                 );
                             }
                             for info in SYNTH_PARAMS.iter().filter(|p| p.category == cat) {
@@ -182,15 +204,21 @@ fn body(ui: &mut egui::Ui, params: &mut SynthParams, page: &mut usize) -> bool {
 
 fn reset_icon(ui: &mut egui::Ui, hint: &str) -> egui::Response {
     let icon = egui_material_icons::icons::ICON_RESTART_ALT;
-    ui.add(
-        egui::Button::new(
-            egui::RichText::new(icon.codepoint)
-                .font(egui::FontId::new(14.0, icon.font_family()))
-                .color(crate::theme::text_muted()),
-        )
-        .frame(false),
+    let size = crate::scaling::scaled_font(ui.ctx(), crate::theme::ICON_FONT);
+    crate::widgets::flat::flat_button_filled_ghost(
+        ui,
+        icon.rich_text()
+            .size(size)
+            .color(crate::theme::text_secondary()),
+        egui::vec2(
+            crate::widgets::control::h(ui.ctx()),
+            crate::widgets::control::h(ui.ctx()),
+        ),
+        None,
+        true,
     )
     .on_hover_text(hint)
+    .accessible_name(hint)
 }
 
 /// 一行参数：旋钮 + 名称 + 数值 + 单参数重置。返回是否修改。
@@ -218,13 +246,19 @@ fn param_row(
             ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new(info.name)
-                        .size(crate::theme::SMALL_FONT + 1.0)
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::BODY_FONT,
+                        ))
                         .color(crate::theme::text_primary()),
                 );
                 ui.label(
                     egui::RichText::new(value_text(info, value))
-                        .size(crate::theme::SMALL_FONT)
-                        .color(crate::theme::text_secondary()),
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::BODY_FONT,
+                        ))
+                        .color(crate::theme::text_primary()),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -97,7 +97,7 @@ pub fn sf_list(ui: &mut egui::Ui, entries: &mut Vec<SfEntry>, salt: &str) -> boo
             let label_color = if is_selected {
                 crate::theme::contrast_fg()
             } else {
-                crate::theme::text_label()
+                crate::theme::text_secondary()
             };
 
             // ── 左侧拖拽手柄（Material 图标）──
@@ -122,7 +122,10 @@ pub fn sf_list(ui: &mut egui::Ui, entries: &mut Vec<SfEntry>, salt: &str) -> boo
                 egui::pos2(text_x, row_rect.min.y + 28.0),
                 egui::Align2::LEFT_CENTER,
                 truncate_path(&entries[i].path),
-                egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT),
+                egui::FontId::proportional(crate::scaling::scaled_font(
+                    ui.ctx(),
+                    crate::theme::BODY_FONT,
+                )),
                 label_color,
             );
 

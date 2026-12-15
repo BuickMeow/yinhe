@@ -14,7 +14,7 @@ pub fn control_text_input(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     hint: Option<&str>,
 ) -> egui::Response {
-    control_text_input_impl(ui, text, width, id_salt, hint, false)
+    control_text_input_impl(ui, text, width, id_salt, hint, false, None)
 }
 
 /// 同 [`control_text_input`]，带右侧 × 清除按钮（有内容时显示）。
@@ -25,9 +25,22 @@ pub fn control_text_input_clearable(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     hint: Option<&str>,
 ) -> egui::Response {
-    control_text_input_impl(ui, text, width, id_salt, hint, true)
+    control_text_input_impl(ui, text, width, id_salt, hint, true, None)
 }
 
+/// 密码输入框：沿用共享外框与文本编辑语义，圆点遮蔽由 `show_password` 切换。
+pub fn control_password_input(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    width: f32,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    hint: Option<&str>,
+    show_password: bool,
+) -> egui::Response {
+    control_text_input_impl(ui, text, width, id_salt, hint, false, Some(show_password))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn control_text_input_impl(
     ui: &mut egui::Ui,
     text: &mut String,
@@ -35,6 +48,7 @@ fn control_text_input_impl(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     hint: Option<&str>,
     clearable: bool,
+    password: Option<bool>,
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
@@ -74,6 +88,9 @@ fn control_text_input_impl(
         // TextEdit 默认 LEFT_TOP（贴顶），这里垂直居中，与外框居中对齐。
         .align(egui::Align2::LEFT_CENTER)
         .id(te_id);
+    if let Some(show) = password {
+        te = te.password(!show);
+    }
     if let Some(h) = hint {
         te = te.hint_text(h);
     }

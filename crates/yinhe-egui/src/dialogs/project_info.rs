@@ -108,15 +108,18 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(t!("project.artists").as_ref())
-                .strong()
                 .size(crate::scaling::scaled_font(
                     ui.ctx(),
                     crate::theme::SUB_TITLE_FONT,
-                )),
+                ))
+                .color(crate::theme::text_primary()),
         );
-        if ui
-            .small_button(format!("+ {}", t!("project.artist").as_ref()))
-            .clicked()
+        if crate::widgets::flat::flat_button_filled_auto(
+            ui,
+            format!("+ {}", t!("project.artist").as_ref()),
+            true,
+        )
+        .clicked()
         {
             draft.artists.push(ArtistDraft::default());
         }
@@ -133,7 +136,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                     ("proj_artist_name", i),
                     None,
                 );
-                if ui.small_button("−").clicked() {
+                if crate::widgets::flat::flat_button_filled_auto(ui, "−", true).clicked() {
                     remove_artist = Some(i);
                 }
             });
@@ -296,7 +299,8 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
         t!("project.cover_desc").as_ref(),
         |ui| {
             ui.horizontal(|ui| {
-                if ui.button(t!("project.cover_pick")).clicked()
+                if crate::widgets::flat::flat_button_filled_auto(ui, t!("project.cover_pick"), true)
+                    .clicked()
                     && let Some(path) = crate::file_dialog::with_dir(cover_dir)
                         .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
                         .pick_file()
@@ -309,21 +313,42 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                         Err(e) => draft.cover_error = Some(e),
                     }
                 }
-                if draft.cover.is_some() && ui.button(t!("project.cover_clear")).clicked() {
+                if draft.cover.is_some()
+                    && crate::widgets::flat::flat_button_filled_auto(
+                        ui,
+                        t!("project.cover_clear"),
+                        true,
+                    )
+                    .clicked()
+                {
                     draft.cover = None;
                     draft.cover_error = None;
                 }
-                match &draft.cover {
-                    Some(c) => {
-                        ui.weak(format!("{} KB", c.data.len().div_ceil(1024)));
-                    }
-                    None => {
-                        ui.weak(t!("project.cover_none"));
-                    }
-                }
+                let info = match &draft.cover {
+                    Some(c) => format!("{} KB", c.data.len().div_ceil(1024)),
+                    None => t!("project.cover_none").to_string(),
+                };
+                ui.label(
+                    egui::RichText::new(info)
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::BODY_FONT,
+                        ))
+                        .color(crate::theme::text_secondary()),
+                );
             });
             if let Some(e) = &draft.cover_error {
-                ui.colored_label(crate::theme::danger(), e);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(e)
+                            .size(crate::scaling::scaled_font(
+                                ui.ctx(),
+                                crate::theme::SUB_TITLE_FONT,
+                            ))
+                            .color(crate::theme::text_primary()),
+                    )
+                    .wrap(),
+                );
             }
         },
     );

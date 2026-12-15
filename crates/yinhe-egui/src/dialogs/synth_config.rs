@@ -107,27 +107,26 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                             *changed_rc.borrow_mut() = true;
                         }
 
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.add_space(6.0);
+                        ui.add_space(crate::theme::GAP);
+                        let ctx = ui.ctx().clone();
+                        let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
 
                         if use_global {
                             ui.label(
                                 egui::RichText::new(t!("soundfont.global_hint"))
-                                    .size(crate::theme::SMALL_FONT)
+                                    .size(scale(crate::theme::BODY_FONT))
                                     .color(crate::theme::text_secondary()),
                             );
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(t!("soundfont.global_current"))
-                                    .strong()
-                                    .color(crate::theme::text_bright()),
+                            ui.add_space(crate::theme::GAP_SM);
+                            crate::widgets::rows::heading_row(
+                                ui,
+                                t!("soundfont.global_current").as_ref(),
                             );
-                            ui.add_space(4.0);
                             if global_entries.is_empty() {
                                 ui.label(
                                     egui::RichText::new(t!("soundfont.not_configured"))
-                                        .color(crate::theme::text_muted()),
+                                        .size(scale(crate::theme::BODY_FONT))
+                                        .color(crate::theme::text_secondary()),
                                 );
                             } else {
                                 for e in &global_entries {
@@ -138,16 +137,16 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                                     };
                                     ui.label(
                                         egui::RichText::new(&e.name)
-                                            .size(crate::theme::SMALL_FONT)
+                                            .size(scale(crate::theme::BODY_FONT))
                                             .color(color),
                                     );
                                 }
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(crate::theme::GAP_SM);
                             ui.label(
                                 egui::RichText::new(t!("soundfont.edit_in_settings"))
-                                    .size(crate::theme::SMALL_FONT)
-                                    .color(crate::theme::text_muted()),
+                                    .size(scale(crate::theme::BODY_FONT))
+                                    .color(crate::theme::text_secondary()),
                             );
                         } else {
                             // 工具栏在列表上方（sf_list 的滚动区占满剩余高度）。
