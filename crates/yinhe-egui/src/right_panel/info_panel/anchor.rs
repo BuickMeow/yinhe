@@ -41,82 +41,89 @@ pub(super) fn show_anchor_info(
 
     ui.add_space(4.0);
 
-    // ── 目标名称（只读） ──
-    crate::right_panel::panel_ui::value_row(ui, t!("anchor.target"), target.display_name());
+    // ── 目标、Tick、Value（同一字段卡片） ──
+    crate::right_panel::panel_ui::row_card(ui, |ui| {
+        crate::right_panel::panel_ui::value_row(ui, t!("anchor.target"), target.display_name());
 
-    // ── Tick ──
-    let guard = lane_guard(ui, "tick", node, track_idx, lane_idx, target);
-    let mut edit_tick = tick as f64;
-    crate::right_panel::panel_ui::field_row(ui, t!("anchor.tick").as_ref(), |ui| {
-        let resp = ui.add(
-            crate::widgets::numeric_input::decimal_drag_value(&mut edit_tick)
-                .range(0..=u32::MAX as i64)
-                .speed(1.0),
-        );
-        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.tick"));
-        if resp.gained_focus() {
-            guard.gained(ui, doc);
-        }
-        if resp.changed() {
-            let new_tick = edit_tick as u32;
-            if new_tick != tick {
-                doc.apply_automation_edits(vec![move_anchor_edit(
-                    node, track_idx, lane_idx, target, tick, new_tick, value,
-                )]);
+        // ── Tick ──
+        let guard = lane_guard(ui, "tick", node, track_idx, lane_idx, target);
+        let mut edit_tick = tick as f64;
+        crate::right_panel::panel_ui::field_row(ui, t!("anchor.tick").as_ref(), |ui| {
+            let resp = ui.add(
+                crate::widgets::numeric_input::decimal_drag_value(&mut edit_tick)
+                    .range(0..=u32::MAX as i64)
+                    .speed(1.0),
+            );
+            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.tick"));
+            if resp.gained_focus() {
+                guard.gained(ui, doc);
             }
-        }
-        if resp.lost_focus() {
-            guard.lost(ui, doc, t!("undo.edit_anchor_tick").as_ref());
-        }
-    });
+            if resp.changed() {
+                let new_tick = edit_tick as u32;
+                if new_tick != tick {
+                    doc.apply_automation_edits(vec![move_anchor_edit(
+                        node, track_idx, lane_idx, target, tick, new_tick, value,
+                    )]);
+                }
+            }
+            if resp.lost_focus() {
+                guard.lost(ui, doc, t!("undo.edit_anchor_tick").as_ref());
+            }
+        });
 
-    // ── Value ──
-    let guard = lane_guard(ui, "val", node, track_idx, lane_idx, target);
-    let mut edit_value = target.to_display_value(value) as f64;
-    crate::right_panel::panel_ui::field_row(ui, t!("anchor.value").as_ref(), |ui| {
-        let resp = ui.add(
-            crate::widgets::numeric_input::decimal_drag_value(&mut edit_value)
-                .range(0.0..=max_val as f64)
-                .speed(1.0),
-        );
-        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.value"));
-        if resp.gained_focus() {
-            guard.gained(ui, doc);
-        }
-        if resp.changed() {
-            // 显示值 → 归一化值（写入换算唯一入口）。
-            let new_value = target.from_display_value(edit_value as f32);
-            if new_value != value {
-                doc.apply_automation_edits(vec![move_anchor_edit(
-                    node, track_idx, lane_idx, target, tick, tick, new_value,
-                )]);
+        // ── Value ──
+        let guard = lane_guard(ui, "val", node, track_idx, lane_idx, target);
+        let mut edit_value = target.to_display_value(value) as f64;
+        crate::right_panel::panel_ui::field_row(ui, t!("anchor.value").as_ref(), |ui| {
+            let resp = ui.add(
+                crate::widgets::numeric_input::decimal_drag_value(&mut edit_value)
+                    .range(0.0..=max_val as f64)
+                    .speed(1.0),
+            );
+            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.value"));
+            if resp.gained_focus() {
+                guard.gained(ui, doc);
             }
-        }
-        if resp.lost_focus() {
-            guard.lost(ui, doc, t!("undo.edit_anchor_value").as_ref());
-        }
+            if resp.changed() {
+                // 显示值 → 归一化值（写入换算唯一入口）。
+                let new_value = target.from_display_value(edit_value as f32);
+                if new_value != value {
+                    doc.apply_automation_edits(vec![move_anchor_edit(
+                        node, track_idx, lane_idx, target, tick, tick, new_value,
+                    )]);
+                }
+            }
+            if resp.lost_focus() {
+                guard.lost(ui, doc, t!("undo.edit_anchor_value").as_ref());
+            }
+        });
     });
+    ui.add_space(crate::theme::GAP);
 
     // ── Shape（离散/曲线切换） ──
-    ui.add_space(crate::theme::GAP);
-    crate::right_panel::panel_ui::field_row(ui, t!("anchor.shape").as_ref(), |ui| {
-        let is_step = matches!(shape, SegmentShape::Step);
-        let mut discrete = is_step;
-        let resp =
-            crate::widgets::checkbox::checkbox(ui, &mut discrete, t!("anchor.discrete").as_ref());
-        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.discrete"));
-        if resp.changed() {
-            let before = doc.capture_snapshot();
-            let actions = doc.apply_automation_edits(vec![cycle_anchor_edit(
-                node, track_idx, lane_idx, target, tick,
-            )]);
-            push_automation_actions(
-                doc,
-                actions,
-                t!("undo.toggle_anchor_shape").as_ref(),
-                before,
+    crate::right_panel::panel_ui::row_card(ui, |ui| {
+        crate::right_panel::panel_ui::field_row(ui, t!("anchor.shape").as_ref(), |ui| {
+            let is_step = matches!(shape, SegmentShape::Step);
+            let mut discrete = is_step;
+            let resp = crate::widgets::checkbox::checkbox(
+                ui,
+                &mut discrete,
+                t!("anchor.discrete").as_ref(),
             );
-        }
+            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.discrete"));
+            if resp.changed() {
+                let before = doc.capture_snapshot();
+                let actions = doc.apply_automation_edits(vec![cycle_anchor_edit(
+                    node, track_idx, lane_idx, target, tick,
+                )]);
+                push_automation_actions(
+                    doc,
+                    actions,
+                    t!("undo.toggle_anchor_shape").as_ref(),
+                    before,
+                );
+            }
+        });
     });
 
     // ── X1 / Y1 / X2 / Y2（仅 Curve 模式下显示） ──
@@ -125,144 +132,147 @@ pub(super) fn show_anchor_info(
     // - (x2, y2): P2 相对 P3 的偏移，内部 *4 得到实际参数
     // 每个分量 ∈ [-0.5, 0.5]，0 = 直线（中性）。直线 = (0, 0, 0, 0)。
     if let SegmentShape::Curve { x1, y1, x2, y2 } = shape {
-        // X1
-        let guard = lane_guard(ui, "x1", node, track_idx, lane_idx, target);
-        let mut edit = x1;
-        crate::right_panel::panel_ui::field_row(ui, t!("anchor.x1").as_ref(), |ui| {
-            let resp = ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut edit)
-                    .range(0.0..=0.25)
-                    .speed(0.01)
-                    .fixed_decimals(2),
-            );
-            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.x1"));
-            if resp.gained_focus() {
-                guard.gained(ui, doc);
-            }
-            if resp.changed() && edit != x1 {
-                set_anchor_shape(
-                    doc,
-                    node,
-                    track_idx,
-                    lane_idx,
-                    target,
-                    tick,
-                    SegmentShape::Curve {
-                        x1: edit,
-                        y1,
-                        x2,
-                        y2,
-                    },
+        ui.add_space(crate::theme::GAP);
+        crate::right_panel::panel_ui::row_card(ui, |ui| {
+            // X1
+            let guard = lane_guard(ui, "x1", node, track_idx, lane_idx, target);
+            let mut edit = x1;
+            crate::right_panel::panel_ui::field_row(ui, t!("anchor.x1").as_ref(), |ui| {
+                let resp = ui.add(
+                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                        .range(0.0..=0.25)
+                        .speed(0.01)
+                        .fixed_decimals(2),
                 );
-            }
-            if resp.lost_focus() {
-                guard.lost(ui, doc, t!("undo.edit_anchor_x1").as_ref());
-            }
-        });
+                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.x1"));
+                if resp.gained_focus() {
+                    guard.gained(ui, doc);
+                }
+                if resp.changed() && edit != x1 {
+                    set_anchor_shape(
+                        doc,
+                        node,
+                        track_idx,
+                        lane_idx,
+                        target,
+                        tick,
+                        SegmentShape::Curve {
+                            x1: edit,
+                            y1,
+                            x2,
+                            y2,
+                        },
+                    );
+                }
+                if resp.lost_focus() {
+                    guard.lost(ui, doc, t!("undo.edit_anchor_x1").as_ref());
+                }
+            });
 
-        // Y1
-        let guard = lane_guard(ui, "y1", node, track_idx, lane_idx, target);
-        let mut edit = y1;
-        crate::right_panel::panel_ui::field_row(ui, t!("anchor.y1").as_ref(), |ui| {
-            let resp = ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut edit)
-                    .range(-0.5..=0.5)
-                    .speed(0.01)
-                    .fixed_decimals(2),
-            );
-            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.y1"));
-            if resp.gained_focus() {
-                guard.gained(ui, doc);
-            }
-            if resp.changed() && edit != y1 {
-                set_anchor_shape(
-                    doc,
-                    node,
-                    track_idx,
-                    lane_idx,
-                    target,
-                    tick,
-                    SegmentShape::Curve {
-                        x1,
-                        y1: edit,
-                        x2,
-                        y2,
-                    },
+            // Y1
+            let guard = lane_guard(ui, "y1", node, track_idx, lane_idx, target);
+            let mut edit = y1;
+            crate::right_panel::panel_ui::field_row(ui, t!("anchor.y1").as_ref(), |ui| {
+                let resp = ui.add(
+                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                        .range(-0.5..=0.5)
+                        .speed(0.01)
+                        .fixed_decimals(2),
                 );
-            }
-            if resp.lost_focus() {
-                guard.lost(ui, doc, t!("undo.edit_anchor_y1").as_ref());
-            }
-        });
+                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.y1"));
+                if resp.gained_focus() {
+                    guard.gained(ui, doc);
+                }
+                if resp.changed() && edit != y1 {
+                    set_anchor_shape(
+                        doc,
+                        node,
+                        track_idx,
+                        lane_idx,
+                        target,
+                        tick,
+                        SegmentShape::Curve {
+                            x1,
+                            y1: edit,
+                            x2,
+                            y2,
+                        },
+                    );
+                }
+                if resp.lost_focus() {
+                    guard.lost(ui, doc, t!("undo.edit_anchor_y1").as_ref());
+                }
+            });
 
-        // X2
-        let guard = lane_guard(ui, "x2", node, track_idx, lane_idx, target);
-        let mut edit = x2;
-        crate::right_panel::panel_ui::field_row(ui, t!("anchor.x2").as_ref(), |ui| {
-            let resp = ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut edit)
-                    .range(-0.25..=0.0)
-                    .speed(0.01)
-                    .fixed_decimals(2),
-            );
-            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.x2"));
-            if resp.gained_focus() {
-                guard.gained(ui, doc);
-            }
-            if resp.changed() && edit != x2 {
-                set_anchor_shape(
-                    doc,
-                    node,
-                    track_idx,
-                    lane_idx,
-                    target,
-                    tick,
-                    SegmentShape::Curve {
-                        x1,
-                        y1,
-                        x2: edit,
-                        y2,
-                    },
+            // X2
+            let guard = lane_guard(ui, "x2", node, track_idx, lane_idx, target);
+            let mut edit = x2;
+            crate::right_panel::panel_ui::field_row(ui, t!("anchor.x2").as_ref(), |ui| {
+                let resp = ui.add(
+                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                        .range(-0.25..=0.0)
+                        .speed(0.01)
+                        .fixed_decimals(2),
                 );
-            }
-            if resp.lost_focus() {
-                guard.lost(ui, doc, t!("undo.edit_anchor_x2").as_ref());
-            }
-        });
+                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.x2"));
+                if resp.gained_focus() {
+                    guard.gained(ui, doc);
+                }
+                if resp.changed() && edit != x2 {
+                    set_anchor_shape(
+                        doc,
+                        node,
+                        track_idx,
+                        lane_idx,
+                        target,
+                        tick,
+                        SegmentShape::Curve {
+                            x1,
+                            y1,
+                            x2: edit,
+                            y2,
+                        },
+                    );
+                }
+                if resp.lost_focus() {
+                    guard.lost(ui, doc, t!("undo.edit_anchor_x2").as_ref());
+                }
+            });
 
-        // Y2
-        let guard = lane_guard(ui, "y2", node, track_idx, lane_idx, target);
-        let mut edit = y2;
-        crate::right_panel::panel_ui::field_row(ui, t!("anchor.y2").as_ref(), |ui| {
-            let resp = ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut edit)
-                    .range(-0.5..=0.5)
-                    .speed(0.01)
-                    .fixed_decimals(2),
-            );
-            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.y2"));
-            if resp.gained_focus() {
-                guard.gained(ui, doc);
-            }
-            if resp.changed() && edit != y2 {
-                set_anchor_shape(
-                    doc,
-                    node,
-                    track_idx,
-                    lane_idx,
-                    target,
-                    tick,
-                    SegmentShape::Curve {
-                        x1,
-                        y1,
-                        x2,
-                        y2: edit,
-                    },
+            // Y2
+            let guard = lane_guard(ui, "y2", node, track_idx, lane_idx, target);
+            let mut edit = y2;
+            crate::right_panel::panel_ui::field_row(ui, t!("anchor.y2").as_ref(), |ui| {
+                let resp = ui.add(
+                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                        .range(-0.5..=0.5)
+                        .speed(0.01)
+                        .fixed_decimals(2),
                 );
-            }
-            if resp.lost_focus() {
-                guard.lost(ui, doc, t!("undo.edit_anchor_y2").as_ref());
-            }
+                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.y2"));
+                if resp.gained_focus() {
+                    guard.gained(ui, doc);
+                }
+                if resp.changed() && edit != y2 {
+                    set_anchor_shape(
+                        doc,
+                        node,
+                        track_idx,
+                        lane_idx,
+                        target,
+                        tick,
+                        SegmentShape::Curve {
+                            x1,
+                            y1,
+                            x2,
+                            y2: edit,
+                        },
+                    );
+                }
+                if resp.lost_focus() {
+                    guard.lost(ui, doc, t!("undo.edit_anchor_y2").as_ref());
+                }
+            });
         });
     }
 
