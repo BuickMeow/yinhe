@@ -78,6 +78,16 @@ pub(crate) fn centered_viewport_builder(
     size: [f32; 2],
     resizable: bool,
 ) -> egui::ViewportBuilder {
+    let mut size = size;
+    if resizable
+        && let Some(screen) = ctx.input(|i| i.viewport().monitor_size)
+        && screen.x > 0.
+        && screen.y > 0.
+    {
+        // 保留标题栏操作空间，使用最终尺寸居中。副屏坐标可能为负。
+        size[0] = size[0].min((screen.x - 2. * EDGE as f32).max(1.));
+        size[1] = size[1].min((screen.y - 2. * crate::theme::TITLE_BAR_H).max(1.));
+    }
     let mut vb = viewport_builder(title, size, resizable);
     if let Some(parent) = ctx.input(|i| i.viewport().outer_rect.or(i.viewport().inner_rect)) {
         let pos = parent.center() - egui::vec2(size[0], size[1]) * 0.5;
@@ -86,13 +96,55 @@ pub(crate) fn centered_viewport_builder(
     vb
 }
 
+pub(crate) const EDGE: i8 = 12;
+
+/// 短弹窗按真实段落、控件行及可见列表项确定初始尺寸。列表调用方负责滚动。
+pub(crate) fn content_size(
+    ctx: &egui::Context,
+    width: f32,
+    paragraphs: &[&str],
+    rows: usize,
+) -> [f32; 2] {
+    let scale = |n| crate::scaling::scaled_font(ctx, n);
+    let width = width.max(scale(width));
+    let style = ctx.global_style();
+    let font = egui::TextStyle::Body.resolve(&style);
+    let gap = style.spacing.item_spacing.y;
+    let text: f32 = ctx.fonts_mut(|fonts| {
+        paragraphs
+            .iter()
+            .map(|p| {
+                fonts
+                    .layout(
+                        (*p).to_owned(),
+                        font.clone(),
+                        egui::Color32::WHITE,
+                        width - 2. * EDGE as f32,
+                    )
+                    .size()
+                    .y
+                    + gap
+            })
+            .sum()
+    });
+    let body =
+        text + rows as f32 * (crate::widgets::control::h(ctx) + gap + crate::theme::GAP_TIGHT);
+    let height = crate::theme::TITLE_BAR_H
+        + gap
+        + 2. * crate::theme::GAP
+        + body
+        + super::dialog_buttons::btn_zone_h(ctx)
+        + EDGE as f32;
+    [width.ceil(), height.ceil()]
+}
+
 /// 标准弹窗内容边距：左右/下 12px，顶部由 title_bar 自身占位。
 pub(crate) fn body_frame() -> egui::Frame {
     egui::Frame::new().inner_margin(egui::Margin {
-        left: 12,
-        right: 12,
+        left: EDGE,
+        right: EDGE,
         top: 0,
-        bottom: 12,
+        bottom: EDGE,
     })
 }
 
@@ -268,7 +320,10 @@ pub(crate) fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool, allow_
         egui::pos2(bar_rect.center().x, bar_rect.min.y + height / 2.0),
         egui::Align2::CENTER_CENTER,
         title,
-        egui::FontId::proportional(crate::theme::SUB_TITLE_FONT),
+        egui::FontId::proportional(crate::scaling::scaled_font(
+            ui.ctx(),
+            crate::theme::SUB_TITLE_FONT,
+        )),
         crate::theme::text_bright(),
     );
 

@@ -27,7 +27,15 @@ pub(crate) fn show_viewport(ctx: &egui::Context) -> bool {
         crate::chrome::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("dialog.gpu_lost.title").as_ref(),
-            [460.0, 150.0],
+            crate::chrome::dialog::content_size(
+                ctx,
+                460.,
+                &[
+                    t!("dialog.gpu_lost.message").as_ref(),
+                    t!("dialog.gpu_lost.action").as_ref(),
+                ],
+                0,
+            ),
             false,
         ),
         move |vctx, _class| {

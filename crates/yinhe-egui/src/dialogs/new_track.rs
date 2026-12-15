@@ -92,6 +92,8 @@ pub(crate) enum NewTrackAction {
 
 /// 轨道种类卡片：图标 + 名称；选中用强调色描边，hover 只变背景
 ///（项目规范：按钮不带边框，避免悬停时边框出现导致内容视觉位移）。
+const CARD_HEIGHT: f32 = 64.;
+
 fn kind_card(
     ui: &mut egui::Ui,
     icon: &str,
@@ -99,7 +101,7 @@ fn kind_card(
     label: &str,
     selected: bool,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(116.0, 64.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(116.0, CARD_HEIGHT), egui::Sense::click());
     let bg = if selected {
         crate::theme::selected_bg()
     } else if resp.hovered() {
@@ -235,11 +237,21 @@ pub(crate) fn show_viewport(
     let action_cb = action_rc.clone();
     let ctx_clone = ctx.clone();
 
+    let midi = !daw || state.kind == KindChoice::Midi;
+    let manual_rows = if state.mode == AssignMode::Manual {
+        1 + usize::from(midi)
+    } else {
+        0
+    };
+    let rows = 2 + usize::from(daw && midi) + manual_rows;
+    let mut size = crate::chrome::dialog::content_size(ctx, 420., &[], rows);
+    // 类型卡片和一行分配错误。切换分配方式当帧由滚动区兜住新增行。
+    size[1] += CARD_HEIGHT + crate::widgets::control::h(ctx);
     ctx_clone.show_viewport_immediate(
         viewport_id,
         crate::chrome::dialog::centered_viewport_builder(&ctx_clone,
             t!("dialog.new_track.title").as_ref(),
-            [420.0, 470.0],
+            size,
             false,
         ),
         move |vctx, _class| {
@@ -282,7 +294,7 @@ pub(crate) fn show_viewport(
                                 ui,
                                 btn_zone_h,
                                 |ui| {
-                                    // 轨道种类：三张卡片（图标 + 名称），点击选中。
+                                    egui::ScrollArea::vertical().auto_shrink([false,true]).show(ui, |ui| {
                                     ui.add_space(2.0);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -325,7 +337,7 @@ pub(crate) fn show_viewport(
                                                 p.display_name(),
                                             ));
                                         }
-                                        crate::dialogs::settings::setting_row_plain(
+                                        crate::widgets::rows::form_row(
                                             ui,
                                             t!("track.default_instrument").as_ref(),
                                             |ui| {
@@ -346,7 +358,7 @@ pub(crate) fn show_viewport(
                                     }
 
                                     // 数量：1..=64
-                                    crate::dialogs::settings::setting_row_plain(
+                                    crate::widgets::rows::form_row(
                                         ui,
                                         t!("dialog.new_track.count").as_ref(),
                                         |ui| {
@@ -360,7 +372,7 @@ pub(crate) fn show_viewport(
                                     );
 
                                     // 通道分配：自动 / 指定起点
-                                    crate::dialogs::settings::setting_row_plain(
+                                    crate::widgets::rows::form_row(
                                         ui,
                                         t!("dialog.new_track.assign").as_ref(),
                                         |ui| {
@@ -383,7 +395,7 @@ pub(crate) fn show_viewport(
                                     if state.mode == AssignMode::Manual {
                                         match state.kind {
                                             KindChoice::Midi => {
-                                                crate::dialogs::settings::setting_row_plain(
+                                                crate::widgets::rows::form_row(
                                                     ui,
                                                     t!("dialog.new_track.port").as_ref(),
                                                     |ui| {
@@ -412,7 +424,7 @@ pub(crate) fn show_viewport(
                                                         );
                                                     },
                                                 );
-                                                crate::dialogs::settings::setting_row_plain(
+                                                crate::widgets::rows::form_row(
                                                     ui,
                                                     t!("dialog.new_track.channel").as_ref(),
                                                     |ui| {
@@ -442,7 +454,7 @@ pub(crate) fn show_viewport(
                                                 );
                                             }
                                             KindChoice::Audio => {
-                                                crate::dialogs::settings::setting_row_plain(
+                                                crate::widgets::rows::form_row(
                                                     ui,
                                                     t!("dialog.new_track.audio_start").as_ref(),
                                                     |ui| {
@@ -467,6 +479,7 @@ pub(crate) fn show_viewport(
                                         );
                                     }
                                     *plan_cb.borrow_mut() = Some(plan);
+                                    });
                                 },
                                 |ui| {
                                     use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};

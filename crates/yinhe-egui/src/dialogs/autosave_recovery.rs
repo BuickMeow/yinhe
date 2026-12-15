@@ -36,7 +36,21 @@ pub(crate) fn show_viewport(
 
     ctx.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [460.0, 320.0], true),
+        crate::chrome::dialog::centered_viewport_builder(
+            ctx,
+            title.as_ref(),
+            crate::chrome::dialog::content_size(
+                ctx,
+                460.,
+                &[t!("dialog.autosave_recovery.desc").as_ref()],
+                entries
+                    .iter()
+                    .take(5)
+                    .map(|e| 1 + usize::from(e.original.is_some()))
+                    .sum(),
+            ),
+            true,
+        ),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 // 关闭窗口 = 本次不处理（备份保留，下次启动再询问）
@@ -72,22 +86,31 @@ pub(crate) fn show_viewport(
                                         for entry in entries.iter().take(50) {
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    egui::RichText::new(&entry.name)
-                                                        .strong()
-                                                        .size(crate::theme::BODY_FONT),
+                                                    egui::RichText::new(&entry.name).strong().size(
+                                                        crate::scaling::scaled_font(
+                                                            ui.ctx(),
+                                                            crate::theme::BODY_FONT,
+                                                        ),
+                                                    ),
                                                 );
                                                 ui.label(
                                                     egui::RichText::new(format_saved_at(
                                                         entry.saved_at,
                                                     ))
-                                                    .size(crate::theme::SMALL_FONT)
+                                                    .size(crate::scaling::scaled_font(
+                                                        ui.ctx(),
+                                                        crate::theme::SMALL_FONT,
+                                                    ))
                                                     .color(crate::theme::text_muted()),
                                                 );
                                             });
                                             if let Some(orig) = &entry.original {
                                                 ui.label(
                                                     egui::RichText::new(orig)
-                                                        .size(crate::theme::SMALL_FONT)
+                                                        .size(crate::scaling::scaled_font(
+                                                            ui.ctx(),
+                                                            crate::theme::SMALL_FONT,
+                                                        ))
                                                         .color(crate::theme::text_label()),
                                                 );
                                             }
@@ -102,7 +125,10 @@ pub(crate) fn show_viewport(
                                                     )
                                                     .as_ref(),
                                                 )
-                                                .size(crate::theme::SMALL_FONT)
+                                                .size(crate::scaling::scaled_font(
+                                                    ui.ctx(),
+                                                    crate::theme::SMALL_FONT,
+                                                ))
                                                 .color(crate::theme::text_muted()),
                                             );
                                         }

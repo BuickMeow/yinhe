@@ -16,56 +16,68 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     let title = err.title.resolve();
     let message = err.message.resolve();
 
-    let modal = egui::Modal::new(egui::Id::unique("yinhe_error_modal")).show(ctx, |ui| {
-        ui.set_width(480.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(&title)
-                    .size(crate::theme::SUB_TITLE_FONT)
-                    .strong()
-                    .color(crate::theme::text_primary()),
-            )
-            .selectable(false),
-        );
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical()
-            .max_height(260.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("yinhe_error_modal"))
+        .frame(
+            egui::Frame::new()
+                .fill(crate::theme::app_bg())
+                .inner_margin(crate::chrome::dialog::EDGE),
+        )
+        .show(ctx, |ui| {
+            let screen = ctx.input(|i| i.content_rect().size());
+            ui.set_width(480_f32.min((screen.x - 48.).max(1.)));
+            ui.vertical_centered(|ui| {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(&message)
-                            .size(crate::theme::SMALL_FONT)
-                            .color(crate::theme::text_secondary()),
+                        egui::RichText::new(&title)
+                            .size(crate::scaling::scaled_font(
+                                ctx,
+                                crate::theme::SUB_TITLE_FONT,
+                            ))
+                            .strong()
+                            .color(crate::theme::text_primary()),
                     )
-                    .selectable(true)
-                    .wrap(),
+                    .selectable(false),
                 );
             });
-        ui.add_space(12.0);
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .max_height(260_f32.min(screen.y * 0.55))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&message)
+                                .size(crate::scaling::scaled_font(ctx, crate::theme::SMALL_FONT))
+                                .color(crate::theme::text_secondary()),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
+                });
+            ui.add_space(12.0);
 
-        let copy_label = t!("common.copy").to_string();
-        let ok_label = t!("common.ok").to_string();
-        let buttons = [
-            DialogButton::secondary(&copy_label),
-            DialogButton::primary(&ok_label),
-        ];
-        let responses = dialog_button_row_responses(ui, &buttons);
-        if responses.first().is_some_and(|resp| resp.clicked()) {
-            copy = true;
-        }
-        if responses.get(1).is_some_and(|resp| resp.clicked()) {
-            close = true;
-        }
+            let copy_label = t!("common.copy").to_string();
+            let ok_label = t!("common.ok").to_string();
+            let buttons = [
+                DialogButton::secondary(&copy_label),
+                DialogButton::primary(&ok_label),
+            ];
+            let responses = dialog_button_row_responses(ui, &buttons);
+            if responses.first().is_some_and(|resp| resp.clicked()) {
+                copy = true;
+            }
+            if responses.get(1).is_some_and(|resp| resp.clicked()) {
+                close = true;
+            }
 
-        // 弹窗打开后把焦点送到「确定」；如果用户已经 Tab 到「复制」，
-        // 任一按钮有焦点就不再抢。没有这一步，Tab 会从背后的主界面开始。
-        if !responses.iter().any(|resp| resp.has_focus())
-            && let Some(ok) = responses.get(1)
-        {
-            ok.request_focus();
-        }
-    });
+            // 弹窗打开后把焦点送到「确定」；如果用户已经 Tab 到「复制」，
+            // 任一按钮有焦点就不再抢。没有这一步，Tab 会从背后的主界面开始。
+            if !responses.iter().any(|resp| resp.has_focus())
+                && let Some(ok) = responses.get(1)
+            {
+                ok.request_focus();
+            }
+        });
 
     // 弹窗本身作为 AlertDialog + assertive live region：标题/正文出现时
     // 读屏主动播报，而不是等用户主动浏览。

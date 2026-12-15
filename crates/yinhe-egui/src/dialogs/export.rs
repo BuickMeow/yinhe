@@ -31,7 +31,7 @@ pub(crate) fn show_settings_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(&ctx_clone, t!("dialog.export.settings_title").as_ref(), [360.0, 240.0], false),
+        crate::chrome::dialog::centered_viewport_builder(&ctx_clone, t!("dialog.export.settings_title").as_ref(), crate::chrome::dialog::content_size(&ctx_clone,360.,&[],3), false),
         move |vctx, _class| {
             let mut close = false;
             if vctx.input(|i| i.viewport().close_requested()) {

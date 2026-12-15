@@ -117,17 +117,21 @@ impl InsertBpmState {
             return InsertBpmAction::None;
         }
         let title = t!("dialog.insert_bpm.title");
+        let position = t!("dialog.insert_bpm.position", pos = &self.position);
         let mut bpm = self.bpm;
         let result = show_param_window(
             ctx,
             "insert_bpm_dialog",
             title.as_ref(),
-            [340.0, 196.0],
+            crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref()], 1),
             |ui| {
                 ui.add_space(2.0);
                 ui.label(
-                    egui::RichText::new(t!("dialog.insert_bpm.position", pos = &self.position))
-                        .size(crate::theme::SMALL_FONT)
+                    egui::RichText::new(position.as_ref())
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SMALL_FONT,
+                        ))
                         .color(crate::theme::text_muted()),
                 );
                 ui.add_space(10.0);
@@ -196,18 +200,22 @@ impl InsertTimeSigState {
             return InsertTimeSigAction::None;
         }
         let title = t!("dialog.insert_timesig.title");
+        let position = t!("dialog.insert_timesig.position", pos = &self.position);
         let mut numerator = self.numerator;
         let mut denominator = self.denominator;
         let result = show_param_window(
             ctx,
             "insert_timesig_dialog",
             title.as_ref(),
-            [340.0, 208.0],
+            crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref()], 1),
             |ui| {
                 ui.add_space(2.0);
                 ui.label(
-                    egui::RichText::new(t!("dialog.insert_timesig.position", pos = &self.position))
-                        .size(crate::theme::SMALL_FONT)
+                    egui::RichText::new(position.as_ref())
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SMALL_FONT,
+                        ))
                         .color(crate::theme::text_muted()),
                 );
                 ui.add_space(10.0);
@@ -286,17 +294,21 @@ impl InsertPcState {
             return InsertPcAction::None;
         }
         let title = t!("dialog.insert_pc.title");
+        let position = t!("dialog.insert_pc.position", pos = &self.position);
         let mut program = self.program;
         let result = show_param_window(
             ctx,
             "insert_pc_dialog",
             title.as_ref(),
-            [340.0, 208.0],
+            crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref(), &self.targets], 1),
             |ui| {
                 ui.add_space(2.0);
                 ui.label(
-                    egui::RichText::new(t!("dialog.insert_pc.position", pos = &self.position))
-                        .size(crate::theme::SMALL_FONT)
+                    egui::RichText::new(position.as_ref())
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SMALL_FONT,
+                        ))
                         .color(crate::theme::text_muted()),
                 );
                 ui.add_space(10.0);
@@ -310,7 +322,10 @@ impl InsertPcState {
                 ui.add_space(2.0);
                 ui.label(
                     egui::RichText::new(&self.targets)
-                        .size(crate::theme::SMALL_FONT)
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SMALL_FONT,
+                        ))
                         .color(crate::theme::text_muted()),
                 );
             },

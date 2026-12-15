@@ -91,3 +91,18 @@ fn bottom_button_margins_match_each_other() {
         );
     }
 }
+
+#[test]
+fn content_size_tracks_wrapping_and_form_rows() {
+    egui_kittest::Harness::builder()
+        .build_ui(|ui| {
+            use crate::chrome::dialog::content_size;
+            let short = content_size(ui.ctx(), 340., &["Short"], 1);
+            let wrapped = content_size(ui.ctx(), 340., &[&"Long message ".repeat(20)], 1);
+            let extra = content_size(ui.ctx(), 340., &["Short"], 3);
+            assert_eq!(short[0], wrapped[0]);
+            assert!(wrapped[1] > short[1]);
+            assert!(extra[1] >= short[1] + 2. * crate::widgets::control::h(ui.ctx()));
+        })
+        .run();
+}

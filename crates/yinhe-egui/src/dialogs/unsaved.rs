@@ -31,7 +31,12 @@ pub(crate) fn show_viewport(
         crate::chrome::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("dialog.unsaved.title").as_ref(),
-            [360.0, 150.0],
+            crate::chrome::dialog::content_size(
+                ctx,
+                360.,
+                &[t!("dialog.unsaved.message").as_ref()],
+                0,
+            ),
             false,
         ),
         move |vctx, _class| {
@@ -68,12 +73,12 @@ pub(crate) fn show_viewport(
                             },
                             |ui| {
                                 use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row_centered,
+                                    DialogButton, dialog_button_row,
                                 };
                                 let discard = t!("dialog.unsaved.discard");
                                 let back = t!("dialog.unsaved.back");
                                 let save = t!("dialog.unsaved.save");
-                                if let Some(idx) = dialog_button_row_centered(
+                                if let Some(idx) = dialog_button_row(
                                     ui,
                                     &[
                                         DialogButton::danger(discard.as_ref()),

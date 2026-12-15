@@ -296,21 +296,13 @@ pub(crate) fn show_viewport(
                             &mut close,
                             true,
                         );
-                        let edge = crate::theme::WINDOW_EDGE_PAD;
-                        eframe::egui::Frame::new()
-                            .inner_margin(eframe::egui::Margin {
-                                left: edge as i8,
-                                right: edge as i8,
-                                top: 0,
-                                bottom: edge as i8,
-                            })
-                            .show(ui, |ui| {
-                                let changed = show_content(ui, s, &main_ctx);
-                                if changed {
-                                    changed_cb.set(true);
-                                    s.save();
-                                }
-                            });
+                        crate::chrome::dialog::body_frame().show(ui, |ui| {
+                            let changed = show_content(ui, s, &main_ctx);
+                            if changed {
+                                changed_cb.set(true);
+                                s.save();
+                            }
+                        });
                     });
                 if close {
                     vctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));

@@ -39,6 +39,22 @@ pub(crate) fn show_viewport(
     let action_capture = action_rc.clone();
     let devices_vec = devices.to_vec();
     let error_str = error.map(|s| s.to_string());
+    let message = if allow_keep_current {
+        t!("dialog.audio_switch.devices_changed")
+    } else {
+        t!("dialog.audio_switch.stream_error")
+    };
+    let prompt = if allow_keep_current {
+        t!("dialog.audio_switch.select_new")
+    } else {
+        t!("dialog.audio_switch.select_device")
+    };
+    let size = crate::chrome::dialog::content_size(
+        ctx,
+        460.,
+        &[message.as_ref(), prompt.as_ref()],
+        devices.len().clamp(2, 9) + usize::from(error.is_some()) + 1,
+    );
     let ctx_clone = ctx.clone();
 
     ctx_clone.show_viewport_immediate(
@@ -46,7 +62,7 @@ pub(crate) fn show_viewport(
         crate::chrome::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("dialog.audio_switch.title").as_ref(),
-            [460.0, 440.0],
+            size,
             true,
         ),
         move |vctx, _class| {
@@ -77,26 +93,24 @@ pub(crate) fn show_viewport(
                             btn_zone_h,
                             |ui| {
                                 ui.add_space(8.0);
-                                if allow_keep_current {
-                                    ui.label(t!("dialog.audio_switch.devices_changed").as_ref());
-                                } else {
-                                    ui.label(t!("dialog.audio_switch.stream_error").as_ref());
-                                }
-                                ui.add_space(4.0);
+                                ui.label(message.as_ref());
+                                ui.add_space(crate::theme::GAP_SM);
                                 ui.label(
-                                    egui::RichText::new(if allow_keep_current {
-                                        t!("dialog.audio_switch.select_new").to_string()
-                                    } else {
-                                        t!("dialog.audio_switch.select_device").to_string()
-                                    })
-                                    .color(crate::theme::text_secondary()),
+                                    egui::RichText::new(prompt.as_ref())
+                                        .color(crate::theme::text_secondary()),
                                 );
-                                ui.add_space(8.0);
-
+                                ui.add_space(crate::theme::GAP);
                                 // 设备列表：整行可选（与右栏列表行一致，全宽可点）。
                                 egui::ScrollArea::vertical()
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
+                                        if let Some(err) = &error_str {
+                                            ui.add_space(8.0);
+                                            ui.label(
+                                                egui::RichText::new(err)
+                                                    .color(crate::theme::danger_text()),
+                                            );
+                                        }
                                         if devices_vec.is_empty() {
                                             ui.add_space(12.0);
                                             ui.label(
@@ -109,7 +123,7 @@ pub(crate) fn show_viewport(
                                         for name in &devices_vec {
                                             let resp =
                                                 crate::widgets::rows::list_row(ui, false, |ui| {
-                                                    ui.label(name);
+                                                    ui.add(egui::Label::new(name).truncate());
                                                 });
                                             if resp.clicked() {
                                                 *action_capture.borrow_mut() =
@@ -118,13 +132,6 @@ pub(crate) fn show_viewport(
                                             }
                                         }
                                     });
-
-                                if let Some(err) = &error_str {
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        egui::RichText::new(err).color(crate::theme::danger_text()),
-                                    );
-                                }
                             },
                             |ui| {
                                 use crate::chrome::dialog_buttons::{

@@ -156,10 +156,15 @@ pub(crate) fn show(
             }
             ui.add_space(4.0);
 
-            let row_height = 24.0;
+            let row_height = crate::widgets::control::h(ui.ctx());
             let footer_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-            crate::widgets::grid::content_footer(ui, 0.0, footer_h, |cells| {
-                cells.cell(|ui| {
+            let selected = std::cell::Cell::new(picker.selected_idx);
+            let count = t!("dialog.archive.file_count", n = picker.filtered.len());
+            let mut clicked = None;
+            crate::chrome::dialog::content_with_bottom_buttons(
+                ui,
+                footer_h,
+                |ui| {
                     eframe::egui::ScrollArea::vertical()
                         .auto_shrink([false; 2])
                         .show_rows(ui, row_height, picker.filtered.len(), |ui, row_range| {
@@ -244,59 +249,44 @@ pub(crate) fn show(
                                 );
                             }
                         });
-                });
-                cells.cell(|ui| {
-                    ui.add_space(4.0);
-                    ui.separator();
-                    let row_h =
-                        crate::scaling::scaled_font(ui.ctx(), crate::chrome::dialog_buttons::BTN_H);
-                    ui.allocate_ui_with_layout(
-                        eframe::egui::vec2(ui.available_width(), row_h),
+                    selected.set(picker.selected_idx);
+                },
+                |ui| {
+                    use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
+                    let cancel = t!("common.cancel");
+                    let confirm = t!("common.confirm");
+                    clicked = dialog_button_row(
+                        ui,
+                        &[
+                            DialogButton::secondary(cancel.as_ref()),
+                            DialogButton::primary(confirm.as_ref())
+                                .enabled(selected.get().is_some()),
+                        ],
+                    );
+                    ui.with_layout(
                         eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
                         |ui| {
-                            ui.label(
-                                eframe::egui::RichText::new(
-                                    t!("dialog.archive.file_count", n = picker.filtered.len())
-                                        .as_ref(),
+                            ui.add(
+                                eframe::egui::Label::new(
+                                    eframe::egui::RichText::new(count.as_ref())
+                                        .color(crate::theme::text_label()),
                                 )
-                                .size(crate::theme::BODY_FONT)
-                                .color(crate::theme::text_label()),
-                            );
-                            ui.with_layout(
-                                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                                |ui| {
-                                    use crate::chrome::dialog_buttons::{
-                                        DialogButton, dialog_button,
-                                    };
-                                    let cancel = t!("common.cancel");
-                                    let confirm = t!("common.confirm");
-                                    let confirm_enabled = picker.selected_idx.is_some();
-                                    if dialog_button(
-                                        ui,
-                                        &DialogButton::primary(confirm.as_ref())
-                                            .enabled(confirm_enabled),
-                                    )
-                                    .clicked()
-                                        && let Some(idx) = picker.selected_idx
-                                    {
-                                        let entry = picker.entries[idx].clone();
-                                        action = ArchivePickerAction::LoadFile {
-                                            archive: picker.archive.clone(),
-                                            entry,
-                                        };
-                                    }
-                                    ui.add_space(8.0);
-                                    if dialog_button(ui, &DialogButton::secondary(cancel.as_ref()))
-                                        .clicked()
-                                    {
-                                        action = ArchivePickerAction::Cancel;
-                                    }
-                                },
+                                .truncate(),
                             );
                         },
                     );
-                });
-            });
+                },
+            );
+            match (clicked, picker.selected_idx) {
+                (Some(0), _) => action = ArchivePickerAction::Cancel,
+                (Some(1), Some(idx)) => {
+                    action = ArchivePickerAction::LoadFile {
+                        archive: picker.archive.clone(),
+                        entry: picker.entries[idx].clone(),
+                    }
+                }
+                _ => {}
+            }
 
             if ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
                 action = ArchivePickerAction::Cancel;
