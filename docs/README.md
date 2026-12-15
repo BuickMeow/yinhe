@@ -29,7 +29,7 @@ docs/
 - `2026-08/`：GPU 剔除问题调查
 - `2026-10/`：移动端构建、鸿蒙、音符填缝/合并
 - `2026-11/`：音频计划、DAWproject、事件行、MIDI Clip、SFZ、DSP、混音链路、PR 音符视觉、移动端新手教程、无障碍与 Agent 控制、LLM 作曲协议
-- `2026-12/`：[桌面界面设计规范](2026-12/desktop-design-language.md)
+- `2026-12/`：[桌面界面设计规范](2026-12/desktop-design-language.md)、[桌面全自动截图与分析流程](2026-12/desktop-gallery-qa.md)
 
 根目录：
 
