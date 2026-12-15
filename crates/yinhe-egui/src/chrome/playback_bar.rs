@@ -115,10 +115,6 @@ pub struct PlaybackBarResponse {
 
 /// 按钮之间的间距。
 const BTN_GAP: f32 = 2.0;
-/// 键数分段开关：最小段宽 / 字号 / 高度。
-const KEY_SEG_MIN_W: f32 = 32.0;
-const KEY_SEG_FONT: f32 = 12.5;
-const KEY_SEG_H: f32 = 26.0;
 /// 岛的左右内边距。
 const ISLAND_PAD_X: f32 = 4.0;
 
@@ -247,12 +243,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
 
                     // 整组中间岛水平居中，但左右留白要容下左右两岛。
                     let tc_width = ctx.doc.map(|doc| timecode_width(ui, doc));
-                    let keys_w = crate::widgets::segmented::segmented_labels_width(
-                        ui,
-                        &["88", "128", "256"],
-                        KEY_SEG_FONT,
-                        KEY_SEG_MIN_W,
-                    );
+                    // 键数是 3 个与图标按钮同款的方形文字按钮（同 32×32 命中区/配色）。
+                    let keys_w = buttons_island_width(3);
                     // 录音 / 写入自动化是 DAW 工作区独占（黑乐谱不提供）。
                     let recording = ctx.profile.has(Cap::Recording);
                     let w_transport = buttons_island_width(if recording { 4 } else { 3 });
@@ -423,9 +415,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                     // ── 岛：键数（88/128/256），AR/PR 共用的音高范围 ──
                     ui.add_space(gap);
                     ui.add_enabled_ui(has_active, |ui| {
-                        island(ui, keys_w + ISLAND_PAD_X * 2.0, |ui| {
+                        island(ui, keys_w, |ui| {
                             ui.add_space(ISLAND_PAD_X);
                             let counts = [88u16, 128, 256];
+                            let labels = ["88", "128", "256"];
                             let active = ctx
                                 .doc
                                 .and_then(|doc| {
@@ -434,16 +427,14 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                                         .position(|&c| c == doc.edit.pianoroll_view.layout.count)
                                 })
                                 .unwrap_or(1);
-                            if let Some(i) = crate::widgets::segmented::segmented(
-                                ui,
-                                &["88", "128", "256"],
-                                Some(active),
-                                KEY_SEG_MIN_W,
-                                KEY_SEG_H,
-                                KEY_SEG_FONT,
-                                "playback_key_seg",
-                            ) {
-                                resp.set_key_count = Some(counts[i]);
+                            for (i, label) in labels.iter().enumerate() {
+                                if i > 0 {
+                                    ui.add_space(BTN_GAP);
+                                }
+                                let r = label_button(ui, label, text_color, i == active);
+                                if r.clicked() {
+                                    resp.set_key_count = Some(counts[i]);
+                                }
                             }
                         });
                     });
@@ -534,6 +525,28 @@ fn icon_button(
     );
     crate::widgets::hint::hover(ui.ctx(), &resp, hint);
     resp
+}
+
+/// 与 [`icon_button`] 同尺寸、同配色的数字按钮：用于播放栏键数 88/128/256，
+/// 让数字与旁边的图标按钮保持同一种视觉语言（无分段底、选中用强调色）。
+fn label_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    inactive_color: egui::Color32,
+    is_active: bool,
+) -> egui::Response {
+    let size = crate::theme::TRANSPORT_BTN_SIZE;
+    // 三位数（128/256）要在 32px 命中区内留出间距；字号比播放栏图标小两号。
+    let font = egui::FontId::proportional(crate::theme::ICON_FONT_LG);
+    crate::widgets::hover::hover_button_sized(
+        ui,
+        label,
+        font,
+        egui::vec2(size, size),
+        inactive_color,
+        is_active,
+        label,
+    )
 }
 
 /// 视图/面板开关图标按钮（可选旋转，MIX 图标逆时针 90°）。
