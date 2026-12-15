@@ -203,6 +203,20 @@ pub(crate) fn paint_close_button(
     );
 }
 
+/// 标题栏可拖拽区域：非 macOS 自绘 X 按钮占右侧 `TITLE_BAR_H` 宽，
+/// 拖拽/双击区域必须让出这块，否则后注册的拖拽 `interact` 会抢走关闭点击。
+fn dialog_drag_rect(bar_rect: egui::Rect, has_custom_close: bool) -> egui::Rect {
+    let max_x = if has_custom_close {
+        (bar_rect.max.x - crate::theme::TITLE_BAR_H).max(bar_rect.min.x)
+    } else {
+        bar_rect.max.x
+    };
+    egui::Rect::from_min_max(
+        egui::pos2(bar_rect.min.x, bar_rect.min.y),
+        egui::pos2(max_x, bar_rect.min.y + crate::theme::TITLE_BAR_H),
+    )
+}
+
 /// Draw a custom title bar for a dialog window.
 ///
 /// - macOS: draws a background colour strip, centered title, and drag
@@ -259,61 +273,31 @@ pub(crate) fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool, allow_
     );
 
     // ── Drag region (both platforms) ──
-    // 用固定 Id（非 next_auto_id），否则双击跨帧 Id 变化导致 double_clicked 永远为 false
-    let drag_rect = egui::Rect::from_min_max(
-        egui::pos2(bar_rect.min.x, bar_rect.min.y),
-        egui::pos2(bar_rect.max.x, bar_rect.min.y + height),
-    );
-    // 非 macOS 的关闭按钮区域不参与拖拽/双击
-    #[cfg(not(target_os = "macos"))]
-    let close_rect_for_drag = egui::Rect::from_min_size(
-        egui::pos2(bar_rect.max.x - height, bar_rect.min.y),
-        egui::vec2(height, height),
-    );
+    // 用固定 Id（非 next_auto_id），否则双击跨帧 Id 变化导致 double_clicked 永远为 false。
+    // 非 macOS 的关闭按钮区域必须从拖拽矩形里扣掉：egui 命中测试对重叠控件取
+    // 最后注册的那个，若拖拽区盖住关闭按钮，X 会悬停有反馈但点击被拖拽吞掉。
+    let drag_rect = dialog_drag_rect(bar_rect, cfg!(not(target_os = "macos")));
     let drag_resp = ui.interact(
         drag_rect,
         ui.scope_id().with("dialog_title_drag"),
         egui::Sense::click_and_drag(),
     );
     if drag_resp.dragged_by(egui::PointerButton::Primary) {
-        #[cfg(not(target_os = "macos"))]
-        {
-            let over_close = ui.input(|i| {
-                i.pointer
-                    .press_origin()
-                    .is_some_and(|p| close_rect_for_drag.contains(p))
-            });
-            if !over_close {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
     // 双击标题栏切换最大化/还原（仅允许最大化的窗口；400ms 内两次单击空白区）
     const DOUBLE_CLICK_MS: f64 = 400.0;
     let dbl_id = ui.scope_id().with("dialog_title_dbl_click");
     if allow_maximize && drag_resp.clicked_by(egui::PointerButton::Primary) {
-        // 关闭按钮上的单击不计入双击
-        #[cfg(not(target_os = "macos"))]
-        let on_close = drag_resp
-            .interact_pointer_pos()
-            .is_some_and(|p| close_rect_for_drag.contains(p));
-        #[cfg(target_os = "macos")]
-        let on_close = false;
-        if !on_close {
-            let now = ui.input(|i| i.time);
-            let last: f64 = ui.data_mut(|d| d.get_persisted(dbl_id)).unwrap_or(0.0);
-            if now - last < DOUBLE_CLICK_MS / 1000.0 {
-                let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                ui.data_mut(|d| d.insert_persisted(dbl_id, 0.0));
-            } else {
-                ui.data_mut(|d| d.insert_persisted(dbl_id, now));
-            }
+        let now = ui.input(|i| i.time);
+        let last: f64 = ui.data_mut(|d| d.get_persisted(dbl_id)).unwrap_or(0.0);
+        if now - last < DOUBLE_CLICK_MS / 1000.0 {
+            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            ui.data_mut(|d| d.insert_persisted(dbl_id, 0.0));
+        } else {
+            ui.data_mut(|d| d.insert_persisted(dbl_id, now));
         }
     }
 
@@ -323,7 +307,7 @@ pub(crate) fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool, allow_
 
 #[cfg(test)]
 mod raise_tests {
-    use super::was_reopened;
+    use super::{dialog_drag_rect, was_reopened};
 
     /// 连续声明 = 窗口仍开着，不能每帧抢焦点。
     #[test]
@@ -339,5 +323,27 @@ mod raise_tests {
         assert!(was_reopened(None, 12));
         // 关闭标记
         assert!(was_reopened(Some(u64::MAX), 12));
+    }
+
+    /// 非 macOS 自绘关闭按钮区域不能被拖拽矩形覆盖，否则 egui 命中测试
+    /// 会把点击交给后注册的 drag_resp，弹窗右上角 X 永远点不动。
+    #[test]
+    fn dialog_drag_rect_excludes_custom_close_button() {
+        let h = crate::theme::TITLE_BAR_H;
+        let bar = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(500.0, h));
+        let close =
+            egui::Rect::from_min_size(egui::pos2(bar.max.x - h, bar.min.y), egui::vec2(h, h));
+        let custom = dialog_drag_rect(bar, true);
+        assert!(
+            custom.max.x <= close.min.x && custom.intersect(close).area() == 0.0,
+            "自绘关闭按钮与拖拽区域重叠: custom={custom:?}, close={close:?}"
+        );
+        assert_eq!(custom.max.x, bar.max.x - h);
+
+        // macOS 原生红绿灯不占用我们注册的关闭按钮，拖拽区域仍覆盖整条标题栏。
+        assert_eq!(
+            dialog_drag_rect(bar, false),
+            egui::Rect::from_min_max(bar.min, egui::pos2(bar.max.x, bar.min.y + h))
+        );
     }
 }
