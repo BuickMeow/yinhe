@@ -280,9 +280,9 @@ pub(super) fn show_anchor_info(
         egui::RichText::new(shape_desc.as_ref())
             .size(crate::scaling::scaled_font(
                 ui.ctx(),
-                crate::theme::SMALL_LABEL_FONT,
+                crate::theme::BODY_FONT,
             ))
-            .color(crate::theme::text_label()),
+            .color(crate::theme::text_secondary()),
     );
 
     ui.add_space(crate::theme::GAP);

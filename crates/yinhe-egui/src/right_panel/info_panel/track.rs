@@ -90,29 +90,25 @@ fn show_conductor_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize
     if Some(track_idx as u16) != doc.edit.track_cache.conductor_idx {
         return false;
     }
-    if Some(track_idx as u16) == doc.edit.track_cache.conductor_idx {
-        crate::right_panel::region_hint(ui, t!("hint.panel.info_conductor"));
-        group_header(ui, t!("track.conductor").as_ref());
-        if !doc.data.model.meta.name.is_empty() {
-            field_value(
-                ui,
-                t!("track.song_title").as_ref(),
-                doc.data.model.meta.name.clone(),
-            );
-        }
+    crate::right_panel::region_hint(ui, t!("hint.panel.info_conductor"));
+    group_header(ui, t!("track.conductor").as_ref());
+    if !doc.data.model.meta.name.is_empty() {
         field_value(
             ui,
-            t!("track.tempo_count").as_ref(),
-            format!("{}", doc.data.model.conductor.tempo.events.len()),
+            t!("track.song_title").as_ref(),
+            doc.data.model.meta.name.clone(),
         );
-        field_value(
-            ui,
-            t!("track.timesig_count").as_ref(),
-            format!("{}", doc.data.model.conductor.time_sig.len()),
-        );
-        return true;
     }
-
+    field_value(
+        ui,
+        t!("track.tempo_count").as_ref(),
+        format!("{}", doc.data.model.conductor.tempo.events.len()),
+    );
+    field_value(
+        ui,
+        t!("track.timesig_count").as_ref(),
+        format!("{}", doc.data.model.conductor.time_sig.len()),
+    );
     true
 }
 
@@ -386,8 +382,8 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
                     crate::widgets::icon_text::icon_text(
                         ICON_FORMAT_COLOR_RESET,
                         t!("track.reset_color").as_ref(),
-                        12.0,
-                        crate::theme::text_label(),
+                        crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT),
+                        crate::theme::text_primary(),
                     ),
                     stored_color != yinhe_core::DEFAULT_TRACK_COLOR,
                 )

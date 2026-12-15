@@ -317,8 +317,8 @@ pub fn show_events(
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
                         ui.set_min_width(150.0);
+                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
                         ui.label(t!("event_browser.filter.title"));
-                        ui.add_space(4.0);
                         let f = &mut state.filter;
                         crate::widgets::checkbox::checkbox(
                             ui,
@@ -391,23 +391,33 @@ pub fn show_events(
             .column(Column::initial(104.0).at_least(60.0).clip(true))
             .column(Column::remainder().clip(true));
         tb.header(row_h, |mut h| {
-            for label in [
+            for (col_idx, label) in [
                 t!("event_browser.header.position").to_string(),
                 t!("event_browser.column.type").to_string(),
                 t!("event_browser.column.detail").to_string(),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 h.col(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(label)
-                                .size(crate::scaling::scaled_font(
-                                    ui.ctx(),
-                                    crate::theme::SMALL_FONT,
-                                ))
-                                .color(crate::theme::text_secondary()),
-                        )
-                        .truncate(),
-                    );
+                    let layout = if col_idx == 0 {
+                        egui::Layout::right_to_left(egui::Align::Center)
+                    } else {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    };
+                    ui.with_layout(layout, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(label)
+                                    .size(crate::scaling::scaled_font(
+                                        ui.ctx(),
+                                        crate::theme::SMALL_FONT,
+                                    ))
+                                    .color(crate::theme::text_label()),
+                            )
+                            .truncate(),
+                        );
+                    });
                 });
             }
         })
@@ -451,21 +461,23 @@ pub fn show_events(
                     }
                 };
                 row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(bar_lookup.format(ev.tick))
-                                .size(font.size)
-                                .color(crate::theme::text_label()),
-                        )
-                        .truncate(),
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(bar_lookup.format(ev.tick))
+                                    .size(font.size)
+                                    .color(crate::theme::text_label()),
+                            )
+                            .truncate(),
+                        );
+                    });
                 });
                 row.col(|ui| {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(type_label)
                                 .size(font.size)
-                                .color(crate::theme::text_secondary()),
+                                .color(crate::theme::text_primary()),
                         )
                         .truncate(),
                     );

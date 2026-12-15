@@ -93,7 +93,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             let text_color = if selected {
                 theme::text_bright()
             } else {
-                theme::text_secondary()
+                theme::text_primary()
             };
             let name_font = egui::FontId::proportional(scaled_font(ui.ctx(), theme::BODY_FONT));
             let name_x = swatch.max.x + icon_gap;
@@ -237,7 +237,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 let vis_color = if soloed {
                     theme::accent_active()
                 } else if visible {
-                    theme::text_secondary()
+                    theme::text_primary()
                 } else if vis_hover {
                     theme::text_bright()
                 } else {

@@ -70,9 +70,9 @@ fn draw_row(ui: &mut egui::Ui, text: &str, dimmed: bool, current: bool) -> egui:
     let color = if current {
         crate::theme::text_bright()
     } else if dimmed {
-        crate::theme::text_label()
-    } else {
         crate::theme::text_secondary()
+    } else {
+        crate::theme::text_primary()
     };
     crate::widgets::rows::list_row(ui, current, |ui| {
         ui.add(

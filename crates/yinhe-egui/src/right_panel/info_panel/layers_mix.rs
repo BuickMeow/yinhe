@@ -120,7 +120,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             let text_color = if selected {
                 theme::text_bright()
             } else {
-                theme::text_secondary()
+                theme::text_primary()
             };
             text_painter.text(
                 egui::pos2(swatch.max.x + icon_gap, rect.center().y),
@@ -165,6 +165,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 lock_color,
             );
             crate::widgets::hint::hover(ui.ctx(), &lock_resp, t!("hint.info.layer_lock"));
+            crate::widgets::a11y::name_checkbox(&lock_resp, t!("hint.info.layer_lock"), any_locked);
             if lock_resp.clicked() {
                 let target = !any_locked;
                 for &ti in tracks {
@@ -191,7 +192,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 ICON_VISIBILITY_OFF
             };
             let vis_color = if all_visible {
-                theme::text_secondary()
+                theme::text_primary()
             } else if vis_hover {
                 theme::text_bright()
             } else {
@@ -205,6 +206,11 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 vis_color,
             );
             crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
+            crate::widgets::a11y::name_checkbox(
+                &vis_resp,
+                t!("hint.info.layer_visible"),
+                all_visible,
+            );
             if vis_resp.clicked() {
                 let target = !all_visible;
                 for &ti in tracks {

@@ -458,9 +458,9 @@ fn field_row(
                 egui::RichText::new(s)
                     .size(crate::scaling::scaled_font(
                         ui.ctx(),
-                        crate::theme::SMALL_FONT,
+                        crate::theme::BODY_FONT,
                     ))
-                    .color(crate::theme::text_label()),
+                    .color(crate::theme::text_secondary()),
             );
         }
         ui.ctx().data_mut(|d| d.insert_temp(buf_id, text.clone()));

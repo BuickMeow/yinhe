@@ -187,7 +187,13 @@ fn show_channel(
 
         if profile.has(Cap::SoundFont) {
             field_row(ui, t!("soundfont.title").as_ref(), |ui| {
-                if ui.button(t!("soundfont.open").as_ref()).clicked() {
+                if crate::widgets::flat::flat_button_filled_auto(
+                    ui,
+                    t!("soundfont.open").as_ref(),
+                    true,
+                )
+                .clicked()
+                {
                     out.open_synth_config = Some(global);
                 }
             });
@@ -438,5 +444,16 @@ mod tests {
             1,
             "“默认乐器”标题不应同时作为字段名重复出现"
         );
+        let follow = t!("track.instrument_follow_midi");
+        let visible = h
+            .output()
+            .shapes
+            .iter()
+            .filter(|s| match &s.shape {
+                egui::Shape::Text(t) => t.galley.text() == follow.as_ref(),
+                _ => false,
+            })
+            .count();
+        assert_eq!(visible, 1, "“跟随 MIDI”字段名只应渲染一次");
     }
 }

@@ -49,10 +49,6 @@ fn show_fields(
         ui,
         t!("track.instrument_follow_midi").as_ref(),
         |ui| {
-            ui.label(
-                egui::RichText::new(t!("track.instrument_follow_midi").as_ref())
-                    .color(crate::theme::text_label()),
-            );
             if crate::widgets::switch::switch_compact(ui, &mut follow_midi).changed() {
                 changed = true;
             }
@@ -90,11 +86,17 @@ fn show_fields(
                 changed = true;
             }
             if let Some(name) = program_name(next.is_drum, next.program) {
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(name)
-                        .color(crate::theme::text_label())
-                        .small(),
+                ui.add_space(crate::theme::GAP_SM);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(name)
+                            .size(crate::scaling::scaled_font(
+                                ui.ctx(),
+                                crate::theme::BODY_FONT,
+                            ))
+                            .color(crate::theme::text_secondary()),
+                    )
+                    .truncate(),
                 );
             }
         });
