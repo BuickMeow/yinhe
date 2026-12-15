@@ -188,7 +188,12 @@ pub(crate) fn show_viewport(
 
     ctx.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(title.as_ref(), [520.0, 560.0], false),
+        crate::chrome::dialog::centered_viewport_builder(
+            ctx,
+            title.as_ref(),
+            [520.0, 560.0],
+            false,
+        ),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 closed = true;
@@ -201,67 +206,55 @@ pub(crate) fn show_viewport(
                 })
                 .show(vctx, |ui| {
                     crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut close, false);
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            if state.filter_dirty {
-                                state.rebuild_filter();
-                            }
-                            let btn_zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                            // 内容区（按钮行以上）。
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(
-                                    ui.available_width(),
-                                    (ui.available_height() - btn_zone).max(0.0),
-                                ),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| content(ui, state),
-                            );
-                            // 底部按钮行（贴底、右对齐）。
-                            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        if state.filter_dirty {
+                            state.rebuild_filter();
+                        }
+                        let btn_zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
+                        let mut clicked: Option<usize> = None;
+                        crate::chrome::dialog::content_with_bottom_buttons(
+                            ui,
+                            btn_zone,
+                            |ui| content(ui, state),
+                            |ui| {
                                 use crate::chrome::dialog_buttons::{
                                     DialogButton, dialog_button_row,
                                 };
-                                let clicked = dialog_button_row(
+                                clicked = dialog_button_row(
                                     ui,
                                     &[
                                         DialogButton::secondary(t!("common.cancel").as_ref()),
                                         DialogButton::primary(primary_label.as_ref()),
                                     ],
                                 );
-                                match clicked {
-                                    Some(0) => close = true,
-                                    Some(1) => {
-                                        if let Some(target) = state.selected_target() {
-                                            action = match &state.mode {
-                                                AutomationPickerMode::AddLane => {
-                                                    AutomationPickerAction::Toggle {
-                                                        track_idx: state.track_idx,
-                                                        target,
-                                                        add: true,
-                                                    }
-                                                }
-                                                AutomationPickerMode::InsertEvent {
-                                                    tick,
-                                                    tracks,
-                                                } => AutomationPickerAction::Insert {
-                                                    tick: *tick,
-                                                    tracks: tracks.clone(),
-                                                    target,
-                                                },
-                                            };
+                            },
+                        );
+                        match clicked {
+                            Some(0) => close = true,
+                            Some(1) => {
+                                if let Some(target) = state.selected_target() {
+                                    action = match &state.mode {
+                                        AutomationPickerMode::AddLane => {
+                                            AutomationPickerAction::Toggle {
+                                                track_idx: state.track_idx,
+                                                target,
+                                                add: true,
+                                            }
                                         }
-                                        close = true;
-                                    }
-                                    _ => {}
+                                        AutomationPickerMode::InsertEvent { tick, tracks } => {
+                                            AutomationPickerAction::Insert {
+                                                tick: *tick,
+                                                tracks: tracks.clone(),
+                                                target,
+                                            }
+                                        }
+                                    };
                                 }
-                            });
-                        });
+                                close = true;
+                            }
+                            _ => {}
+                        }
+                    });
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

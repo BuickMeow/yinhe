@@ -85,6 +85,57 @@ pub(crate) fn dialog_button_row(ui: &mut egui::Ui, buttons: &[DialogButton<'_>])
         .position(|resp| resp.clicked())
 }
 
+/// 居中按钮行：整行水平居中（用于未保存确认等短提示弹窗）。
+///
+/// 返回本帧被点击按钮在 `buttons` 中的索引。
+pub(crate) fn dialog_button_row_centered(
+    ui: &mut egui::Ui,
+    buttons: &[DialogButton<'_>],
+) -> Option<usize> {
+    let gap = crate::scaling::scaled_font(ui.ctx(), BTN_GAP);
+    let h = crate::scaling::scaled_font(ui.ctx(), BTN_H);
+    let widths: Vec<f32> = buttons
+        .iter()
+        .map(|spec| {
+            let galley = ui.painter().layout_no_wrap(
+                spec.text.to_owned(),
+                egui::FontId::proportional(crate::scaling::scaled_font(
+                    ui.ctx(),
+                    crate::theme::SUB_TITLE_FONT,
+                )),
+                crate::theme::text_primary(),
+            );
+            (galley.size().x + crate::scaling::scaled_font(ui.ctx(), BTN_PAD_X) * 2.0)
+                .max(crate::scaling::scaled_font(ui.ctx(), BTN_MIN_W))
+        })
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + gap * buttons.len().saturating_sub(1) as f32;
+    // 按钮行的父 Ui 是 right_to_left 布局，直接 allocate_ui 会按右缘锚定；
+    // 用显式 max_rect 换成 left_to_right 后按整行宽度居中。
+    let row_rect = ui.max_rect();
+    let avail_w = row_rect.width();
+    let mut clicked = None;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(row_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(((avail_w - total) * 0.5).max(0.0));
+            for (idx, spec) in buttons.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(gap);
+                }
+                if dialog_button(ui, spec).clicked() {
+                    clicked = Some(idx);
+                }
+            }
+        },
+    );
+    let _ = h;
+    clicked
+}
+
 /// 与 [`dialog_button_row`] 相同的布局，但返回每个按钮的 `Response`（按
 /// `buttons` 的左→右顺序）。需要给某个按钮送焦点/做无障碍标注时使用。
 pub(crate) fn dialog_button_row_responses(
@@ -265,6 +316,47 @@ mod tests {
         h.get_by_label("Cancel").click();
         h.run();
         assert_eq!(h.state().clicked, Some(0), "点击左按钮应返回索引 0");
+    }
+
+    #[test]
+    fn centered_row_is_horizontally_centered() {
+        let mut first = true;
+        let inner = std::rc::Rc::new(std::cell::RefCell::new(egui::Rect::NOTHING));
+        let inner_out = inner.clone();
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(400.0, 120.0))
+            .build_ui(move |ui| {
+                if std::mem::take(&mut first) {
+                    return;
+                }
+                *inner_out.borrow_mut() = ui.available_rect_before_wrap();
+                let zone = btn_zone_h(ui.ctx());
+                crate::chrome::dialog::content_with_bottom_buttons(
+                    ui,
+                    zone,
+                    |_ui| {},
+                    |ui| {
+                        let _ = dialog_button_row_centered(
+                            ui,
+                            &[
+                                DialogButton::secondary("Cancel"),
+                                DialogButton::primary("OK"),
+                            ],
+                        );
+                    },
+                );
+            });
+        h.run();
+        let cancel = h.get_by_label("Cancel").rect();
+        let ok = h.get_by_label("OK").rect();
+        let area = *inner.borrow();
+        let left = cancel.left() - area.left();
+        let right = area.right() - ok.right();
+        assert!(
+            (left - right).abs() < 1.5,
+            "居中按钮行左右留白应相等: left={left} right={right} area={area:?} cancel={cancel:?} ok={ok:?}"
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
     if !*open {
         return;
     }
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let snapshot = yinhe_memtrace::Snapshot::capture();
     let open_rc = std::rc::Rc::new(std::cell::RefCell::new(true));
@@ -14,7 +15,8 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(
+        crate::chrome::dialog::centered_viewport_builder(
+            &ctx_clone,
             t!("dialog.memory.title").as_ref(),
             crate::theme::MEM_POPUP_SIZE,
             true,
@@ -36,78 +38,70 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
                         &mut close,
                         true,
                     );
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false; 2])
-                                .show(ui, |ui| {
-                                    if yinhe_memtrace::enabled() {
-                                        ui.label(
-                                            t!(
-                                                "dialog.memory.allocator",
-                                                n = format!("{:.1}", snapshot.total_mb())
-                                            )
-                                            .as_ref(),
-                                        );
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                t!("dialog.memory.not_enabled").as_ref(),
-                                            )
-                                            .color(crate::theme::text_label()),
-                                        );
-                                    }
-                                    ui.label(
-                                        t!("dialog.memory.rss", n = format!("{:.1}", mem_mb))
-                                            .as_ref(),
-                                    );
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                if yinhe_memtrace::enabled() {
                                     ui.label(
                                         t!(
-                                            "dialog.memory.gpu",
-                                            n = format!("{:.1}", snapshot.gpu_mb())
+                                            "dialog.memory.allocator",
+                                            n = format!("{:.1}", snapshot.total_mb())
                                         )
                                         .as_ref(),
                                     );
-
-                                    #[cfg(target_os = "macos")]
+                                } else {
                                     ui.label(
-                                        t!(
-                                            "dialog.memory.metal",
-                                            n = format!("{:.1}", metal_size as f64 / 1_048_576.0)
+                                        egui::RichText::new(
+                                            t!("dialog.memory.not_enabled").as_ref(),
                                         )
-                                        .as_ref(),
+                                        .color(crate::theme::text_label()),
                                     );
+                                }
+                                ui.label(
+                                    t!("dialog.memory.rss", n = format!("{:.1}", mem_mb)).as_ref(),
+                                );
+                                ui.label(
+                                    t!(
+                                        "dialog.memory.gpu",
+                                        n = format!("{:.1}", snapshot.gpu_mb())
+                                    )
+                                    .as_ref(),
+                                );
 
-                                    if yinhe_memtrace::enabled() {
-                                        ui.separator();
-                                        ui.heading(t!("dialog.memory.by_subsystem").as_ref());
-                                        egui::Grid::new("mem_breakdown_grid")
-                                            .num_columns(2)
-                                            .spacing([12.0, 8.0])
-                                            .show(ui, |ui| {
-                                                for tag in yinhe_memtrace::AllocTag::ALL {
-                                                    if tag == yinhe_memtrace::AllocTag::Unknown
-                                                        && snapshot.get(tag) <= 0
-                                                    {
-                                                        continue;
-                                                    }
-                                                    ui.label(tag.name());
-                                                    ui.label(format!("{:.1} MB", snapshot.mb(tag)));
-                                                    ui.end_row();
-                                                }
-                                            });
-                                    }
+                                #[cfg(target_os = "macos")]
+                                ui.label(
+                                    t!(
+                                        "dialog.memory.metal",
+                                        n = format!("{:.1}", metal_size as f64 / 1_048_576.0)
+                                    )
+                                    .as_ref(),
+                                );
 
+                                if yinhe_memtrace::enabled() {
                                     ui.separator();
-                                    ui.small(t!("dialog.memory.note").as_ref());
-                                });
-                        });
+                                    ui.heading(t!("dialog.memory.by_subsystem").as_ref());
+                                    egui::Grid::new("mem_breakdown_grid")
+                                        .num_columns(2)
+                                        .spacing([12.0, 8.0])
+                                        .show(ui, |ui| {
+                                            for tag in yinhe_memtrace::AllocTag::ALL {
+                                                if tag == yinhe_memtrace::AllocTag::Unknown
+                                                    && snapshot.get(tag) <= 0
+                                                {
+                                                    continue;
+                                                }
+                                                ui.label(tag.name());
+                                                ui.label(format!("{:.1} MB", snapshot.mb(tag)));
+                                                ui.end_row();
+                                            }
+                                        });
+                                }
+
+                                ui.separator();
+                                ui.small(t!("dialog.memory.note").as_ref());
+                            });
+                    });
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

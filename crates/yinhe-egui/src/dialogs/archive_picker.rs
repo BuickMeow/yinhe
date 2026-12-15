@@ -157,7 +157,7 @@ pub(crate) fn show(
             ui.add_space(4.0);
 
             let row_height = 24.0;
-            let footer_h = crate::widgets::control::h(ui.ctx()) + 2.0 * crate::theme::GAP_SM + 1.0;
+            let footer_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
             crate::widgets::grid::content_footer(ui, 0.0, footer_h, |cells| {
                 cells.cell(|ui| {
                     eframe::egui::ScrollArea::vertical()
@@ -248,44 +248,53 @@ pub(crate) fn show(
                 cells.cell(|ui| {
                     ui.add_space(4.0);
                     ui.separator();
-                    crate::widgets::rows::inline_row(ui, |ui| {
-                        ui.label(
-                            eframe::egui::RichText::new(
-                                t!("dialog.archive.file_count", n = picker.filtered.len()).as_ref(),
-                            )
-                            .size(crate::theme::BODY_FONT)
-                            .color(crate::theme::text_label()),
-                        );
-                        ui.with_layout(
-                            eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                            |ui| {
-                                use crate::chrome::dialog_buttons::{DialogButton, dialog_button};
-                                let cancel = t!("common.cancel");
-                                let confirm = t!("common.confirm");
-                                let confirm_enabled = picker.selected_idx.is_some();
-                                if dialog_button(
-                                    ui,
-                                    &DialogButton::primary(confirm.as_ref())
-                                        .enabled(confirm_enabled),
+                    let row_h =
+                        crate::scaling::scaled_font(ui.ctx(), crate::chrome::dialog_buttons::BTN_H);
+                    ui.allocate_ui_with_layout(
+                        eframe::egui::vec2(ui.available_width(), row_h),
+                        eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                eframe::egui::RichText::new(
+                                    t!("dialog.archive.file_count", n = picker.filtered.len())
+                                        .as_ref(),
                                 )
-                                .clicked()
-                                    && let Some(idx) = picker.selected_idx
-                                {
-                                    let entry = picker.entries[idx].clone();
-                                    action = ArchivePickerAction::LoadFile {
-                                        archive: picker.archive.clone(),
-                                        entry,
+                                .size(crate::theme::BODY_FONT)
+                                .color(crate::theme::text_label()),
+                            );
+                            ui.with_layout(
+                                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                                |ui| {
+                                    use crate::chrome::dialog_buttons::{
+                                        DialogButton, dialog_button,
                                     };
-                                }
-                                ui.add_space(8.0);
-                                if dialog_button(ui, &DialogButton::secondary(cancel.as_ref()))
+                                    let cancel = t!("common.cancel");
+                                    let confirm = t!("common.confirm");
+                                    let confirm_enabled = picker.selected_idx.is_some();
+                                    if dialog_button(
+                                        ui,
+                                        &DialogButton::primary(confirm.as_ref())
+                                            .enabled(confirm_enabled),
+                                    )
                                     .clicked()
-                                {
-                                    action = ArchivePickerAction::Cancel;
-                                }
-                            },
-                        );
-                    });
+                                        && let Some(idx) = picker.selected_idx
+                                    {
+                                        let entry = picker.entries[idx].clone();
+                                        action = ArchivePickerAction::LoadFile {
+                                            archive: picker.archive.clone(),
+                                            entry,
+                                        };
+                                    }
+                                    ui.add_space(8.0);
+                                    if dialog_button(ui, &DialogButton::secondary(cancel.as_ref()))
+                                        .clicked()
+                                    {
+                                        action = ArchivePickerAction::Cancel;
+                                    }
+                                },
+                            );
+                        },
+                    );
                 });
             });
 
@@ -325,7 +334,8 @@ pub(crate) fn show_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(
+        crate::chrome::dialog::centered_viewport_builder(
+            &ctx_clone,
             t!("dialog.archive.title").as_ref(),
             [560.0, 400.0],
             true,
@@ -350,17 +360,10 @@ pub(crate) fn show_viewport(
                         vctx_cmd.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
                         *action_cb.borrow_mut() = ArchivePickerAction::Cancel;
                     } else {
-                        eframe::egui::Frame::new()
-                            .inner_margin(eframe::egui::Margin {
-                                left: 12,
-                                right: 12,
-                                top: 0,
-                                bottom: 12,
-                            })
-                            .show(ui, |ui| {
-                                let result = show(&mut taken_state_cb.borrow_mut(), ui);
-                                *action_cb.borrow_mut() = result;
-                            });
+                        crate::chrome::dialog::body_frame().show(ui, |ui| {
+                            let result = show(&mut taken_state_cb.borrow_mut(), ui);
+                            *action_cb.borrow_mut() = result;
+                        });
                     }
                 });
         },
@@ -440,9 +443,10 @@ pub(crate) fn show_password_prompt_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(
+        crate::chrome::dialog::centered_viewport_builder(
+            &ctx_clone,
             t!("dialog.archive.password_title").as_ref(),
-            [460.0, 160.0],
+            [460.0, 196.0],
             false,
         ),
         move |vctx, _class| {
@@ -465,18 +469,10 @@ pub(crate) fn show_password_prompt_viewport(
                         vctx_cmd.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
                         *action_cb.borrow_mut() = PasswordPromptAction::Cancel;
                     } else {
-                        eframe::egui::Frame::new()
-                            .inner_margin(eframe::egui::Margin {
-                                left: 12,
-                                right: 12,
-                                top: 0,
-                                bottom: 12,
-                            })
-                            .show(ui, |ui| {
-                                let result =
-                                    show_password_prompt(&mut taken_state_cb.borrow_mut(), ui);
-                                *action_cb.borrow_mut() = result;
-                            });
+                        crate::chrome::dialog::body_frame().show(ui, |ui| {
+                            let result = show_password_prompt(&mut taken_state_cb.borrow_mut(), ui);
+                            *action_cb.borrow_mut() = result;
+                        });
                     }
                 });
         },

@@ -19,6 +19,7 @@ pub(crate) fn show_viewport(
         return Action::None;
     }
     let viewport_id = egui::ViewportId::from_hash_of("unsaved_dialog");
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let action_rc: std::rc::Rc<std::cell::RefCell<Option<Action>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -27,9 +28,10 @@ pub(crate) fn show_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(
+        crate::chrome::dialog::centered_viewport_builder(
+            &ctx_clone,
             t!("dialog.unsaved.title").as_ref(),
-            [340.0, 130.0],
+            [360.0, 150.0],
             false,
         ),
         move |vctx, _class| {
@@ -50,47 +52,45 @@ pub(crate) fn show_viewport(
                         &mut close,
                         false,
                     );
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                            crate::chrome::dialog::content_with_bottom_buttons(
-                                ui,
-                                btn_zone_h,
-                                |ui| {
-                                    ui.add_space(8.0);
-                                    ui.label(t!("dialog.unsaved.message").as_ref());
-                                },
-                                |ui| {
-                                    use crate::chrome::dialog_buttons::{
-                                        DialogButton, dialog_button_row,
-                                    };
-                                    let discard = t!("dialog.unsaved.discard");
-                                    let back = t!("dialog.unsaved.back");
-                                    let save = t!("dialog.unsaved.save");
-                                    if let Some(idx) = dialog_button_row(
-                                        ui,
-                                        &[
-                                            DialogButton::danger(discard.as_ref()),
-                                            DialogButton::secondary(back.as_ref()),
-                                            DialogButton::primary(save.as_ref()),
-                                        ],
-                                    ) {
-                                        *action_cb.borrow_mut() = Some(match idx {
-                                            0 => Action::Discard,
-                                            1 => Action::Cancel,
-                                            _ => Action::Save,
-                                        });
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
+                        crate::chrome::dialog::content_with_bottom_buttons(
+                            ui,
+                            btn_zone_h,
+                            |ui| {
+                                // 提示正文在标题与按钮行之间水平/垂直居中。
+                                ui.centered_and_justified(|ui| {
+                                    ui.add(
+                                        egui::Label::new(t!("dialog.unsaved.message").as_ref())
+                                            .selectable(false),
+                                    );
+                                });
+                            },
+                            |ui| {
+                                use crate::chrome::dialog_buttons::{
+                                    DialogButton, dialog_button_row_centered,
+                                };
+                                let discard = t!("dialog.unsaved.discard");
+                                let back = t!("dialog.unsaved.back");
+                                let save = t!("dialog.unsaved.save");
+                                if let Some(idx) = dialog_button_row_centered(
+                                    ui,
+                                    &[
+                                        DialogButton::danger(discard.as_ref()),
+                                        DialogButton::secondary(back.as_ref()),
+                                        DialogButton::primary(save.as_ref()),
+                                    ],
+                                ) {
+                                    *action_cb.borrow_mut() = Some(match idx {
+                                        0 => Action::Discard,
+                                        1 => Action::Cancel,
+                                        _ => Action::Save,
+                                    });
+                                    close = true;
+                                }
+                            },
+                        );
+                    });
                 });
             if close {
                 // 自绘关闭（X）等同取消：否则仅隐藏、pending 未清，下一帧会

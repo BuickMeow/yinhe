@@ -17,10 +17,16 @@ pub(crate) fn show_viewport(ctx: &egui::Context, show: &mut bool) {
         return;
     }
     let title = t!("menu.about");
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id());
 
     ctx.show_viewport_immediate(
         viewport_id(),
-        crate::chrome::dialog::viewport_builder(title.as_ref(), [400.0, 430.0], false),
+        crate::chrome::dialog::centered_viewport_builder(
+            ctx,
+            title.as_ref(),
+            [400.0, 430.0],
+            false,
+        ),
         |vctx, _class| {
             crate::theme::apply_to_ctx(vctx.ctx());
             if vctx.input(|i| i.viewport().close_requested()) {
@@ -37,7 +43,11 @@ pub(crate) fn show_viewport(ctx: &egui::Context, show: &mut bool) {
                         *show = false;
                         hide_requested = true;
                     }
-                    content(ui);
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .show(ui, content);
+                    });
                 });
             if hide_requested {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

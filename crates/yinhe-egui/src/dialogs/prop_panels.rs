@@ -24,6 +24,7 @@ pub(crate) fn show_project_settings_viewport(
         return;
     }
     let viewport_id = egui::ViewportId::from_hash_of("project_settings_dialog");
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
     let open_rc = Rc::new(RefCell::new(true));
     let open_out = Rc::clone(&open_rc);
     let ctx_clone = ctx.clone();
@@ -31,7 +32,8 @@ pub(crate) fn show_project_settings_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(
+        crate::chrome::dialog::centered_viewport_builder(
+            &ctx_clone,
             t!("dialog.project_settings.title").as_ref(),
             crate::theme::PROJECT_SETTINGS_POPUP_SIZE,
             true,
@@ -62,54 +64,47 @@ pub(crate) fn show_project_settings_viewport(
                         &mut close,
                         true,
                     );
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            ui.spacing_mut().interact_size.y = 24.0;
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                            crate::chrome::dialog::content_with_bottom_buttons(
-                                ui,
-                                btn_zone_h,
-                                |ui| {
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("project_settings_scroll")
-                                        .auto_shrink([false; 2])
-                                        .show(ui, |ui| {
-                                            ui.spacing_mut().interact_size.y = 24.0;
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            crate::dialogs::project_info::show(
-                                                ui, &mut draft, cover_dir,
-                                            );
-                                        });
-                                },
-                                |ui| {
-                                    use crate::chrome::dialog_buttons::{
-                                        DialogButton, dialog_button_row,
-                                    };
-                                    let cancel_txt = t!("common.cancel");
-                                    let save_txt = t!("common.save");
-                                    if let Some(idx) = dialog_button_row(
-                                        ui,
-                                        &[
-                                            DialogButton::secondary(cancel_txt.as_ref()),
-                                            DialogButton::primary(save_txt.as_ref()),
-                                        ],
-                                    ) {
-                                        if idx == 0 {
-                                            cancel = true;
-                                        } else {
-                                            save = true;
-                                        }
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
+                        crate::chrome::dialog::content_with_bottom_buttons(
+                            ui,
+                            btn_zone_h,
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("project_settings_scroll")
+                                    .auto_shrink([false; 2])
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().interact_size.y = 24.0;
+                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                        crate::dialogs::project_info::show(
+                                            ui, &mut draft, cover_dir,
+                                        );
+                                    });
+                            },
+                            |ui| {
+                                use crate::chrome::dialog_buttons::{
+                                    DialogButton, dialog_button_row,
+                                };
+                                let cancel_txt = t!("common.cancel");
+                                let save_txt = t!("common.save");
+                                if let Some(idx) = dialog_button_row(
+                                    ui,
+                                    &[
+                                        DialogButton::secondary(cancel_txt.as_ref()),
+                                        DialogButton::primary(save_txt.as_ref()),
+                                    ],
+                                ) {
+                                    if idx == 0 {
+                                        cancel = true;
+                                    } else {
+                                        save = true;
                                     }
-                                },
-                            );
-                        });
+                                }
+                            },
+                        );
+                    });
                 });
 
             // 存回草稿（下帧继续编辑）。

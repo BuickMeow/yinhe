@@ -265,7 +265,12 @@ impl App {
             let title_cb = title.clone();
             ctx_clone.show_viewport_immediate(
                 viewport_id,
-                crate::chrome::dialog::viewport_builder(&title, [360.0, 250.0], false),
+                crate::chrome::dialog::centered_viewport_builder(
+                    &ctx_clone,
+                    &title,
+                    [360.0, 250.0],
+                    false,
+                ),
                 move |vctx, _class| {
                     let mut close = vctx.input(|i| i.viewport().close_requested());
                     egui::CentralPanel::default()
@@ -275,59 +280,52 @@ impl App {
                         })
                         .show(vctx, |ui| {
                             crate::chrome::dialog::title_bar(ui, &title_cb, &mut close, false);
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin {
-                                    left: 12,
-                                    right: 12,
-                                    top: 0,
-                                    bottom: 12,
-                                })
-                                .show(ui, |ui| {
-                                    let btn_zone_h =
-                                        crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                                    crate::chrome::dialog::content_with_bottom_buttons(
-                                        ui,
-                                        btn_zone_h,
-                                        |ui| {
-                                            ui.add_space(8.0);
-                                            ui.label(t!("midi7z.choose_hint").as_ref());
-                                            ui.add_space(8.0);
-                                            let mut f = format_cb.get();
-                                            ui.radio_value(
-                                                &mut f,
-                                                MidiArchiveFormat::SevenZ,
-                                                t!("midi7z.format_7z").as_ref(),
-                                            );
-                                            ui.radio_value(
-                                                &mut f,
-                                                MidiArchiveFormat::Zip,
-                                                t!("midi7z.format_zip").as_ref(),
-                                            );
-                                            format_cb.set(f);
-                                        },
-                                        |ui| {
-                                            use crate::chrome::dialog_buttons::{
-                                                DialogButton, dialog_button_row,
-                                            };
-                                            let cancel = t!("common.cancel");
-                                            let export = t!("midi7z.export");
-                                            if let Some(idx) = dialog_button_row(
-                                                ui,
-                                                &[
-                                                    DialogButton::secondary(cancel.as_ref()),
-                                                    DialogButton::primary(export.as_ref()),
-                                                ],
-                                            ) {
-                                                if idx == 1 {
-                                                    chosen_cb.set(Some(format_cb.get()));
-                                                } else {
-                                                    cancelled_cb.set(true);
-                                                }
-                                                close = true;
+                            crate::chrome::dialog::body_frame().show(ui, |ui| {
+                                let btn_zone_h =
+                                    crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
+                                crate::chrome::dialog::content_with_bottom_buttons(
+                                    ui,
+                                    btn_zone_h,
+                                    |ui| {
+                                        ui.add_space(8.0);
+                                        ui.label(t!("midi7z.choose_hint").as_ref());
+                                        ui.add_space(8.0);
+                                        let mut f = format_cb.get();
+                                        ui.radio_value(
+                                            &mut f,
+                                            MidiArchiveFormat::SevenZ,
+                                            t!("midi7z.format_7z").as_ref(),
+                                        );
+                                        ui.radio_value(
+                                            &mut f,
+                                            MidiArchiveFormat::Zip,
+                                            t!("midi7z.format_zip").as_ref(),
+                                        );
+                                        format_cb.set(f);
+                                    },
+                                    |ui| {
+                                        use crate::chrome::dialog_buttons::{
+                                            DialogButton, dialog_button_row,
+                                        };
+                                        let cancel = t!("common.cancel");
+                                        let export = t!("midi7z.export");
+                                        if let Some(idx) = dialog_button_row(
+                                            ui,
+                                            &[
+                                                DialogButton::secondary(cancel.as_ref()),
+                                                DialogButton::primary(export.as_ref()),
+                                            ],
+                                        ) {
+                                            if idx == 1 {
+                                                chosen_cb.set(Some(format_cb.get()));
+                                            } else {
+                                                cancelled_cb.set(true);
                                             }
-                                        },
-                                    );
-                                });
+                                            close = true;
+                                        }
+                                    },
+                                );
+                            });
                         });
                     if close {
                         vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

@@ -228,6 +228,7 @@ pub(crate) fn show_viewport(
     daw: bool,
 ) -> NewTrackAction {
     let viewport_id = egui::ViewportId::from_hash_of("new_track_dialog");
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let action_rc: std::rc::Rc<std::cell::RefCell<Option<NewTrackAction>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -236,7 +237,7 @@ pub(crate) fn show_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(
+        crate::chrome::dialog::centered_viewport_builder(&ctx_clone,
             t!("dialog.new_track.title").as_ref(),
             [420.0, 470.0],
             false,
@@ -264,13 +265,7 @@ pub(crate) fn show_viewport(
                         &mut close,
                         false,
                     );
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
+                    crate::chrome::dialog::body_frame()
                         .show(ui, |ui| {
                             // 分配方案：内容区算好后经 Rc cell 传给底部按钮区
                             // （两个闭包不能同时借 state，按钮区只读方案不读 state）。

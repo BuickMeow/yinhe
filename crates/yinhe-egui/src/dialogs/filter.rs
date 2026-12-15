@@ -184,13 +184,14 @@ pub(crate) fn show_viewport(
     num_tracks: usize,
 ) -> FilterDialogAction {
     let viewport_id = egui::ViewportId::from_hash_of("selection_filter_dialog");
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
     let title = t!("dialog.filter.title");
     let mut action = FilterDialogAction::None;
     let mut close = false;
 
     ctx.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(title.as_ref(), [420.0, 540.0], true),
+        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [420.0, 540.0], true),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -206,55 +207,48 @@ pub(crate) fn show_viewport(
                     if title_close {
                         close = true;
                     }
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                            crate::chrome::dialog::content_with_bottom_buttons(
-                                ui,
-                                btn_zone_h,
-                                |ui| {
-                                    egui::ScrollArea::vertical()
-                                        .auto_shrink([false, false])
-                                        .max_height(ui.available_height())
-                                        .show(ui, |ui| {
-                                            show_note_section(ui, state, num_tracks);
-                                            ui.add_space(6.0);
-                                            show_automation_section(ui, state);
-                                        });
-                                },
-                                |ui| {
-                                    use crate::chrome::dialog_buttons::{
-                                        DialogButton, dialog_button_row,
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
+                        crate::chrome::dialog::content_with_bottom_buttons(
+                            ui,
+                            btn_zone_h,
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .auto_shrink([false, false])
+                                    .max_height(ui.available_height())
+                                    .show(ui, |ui| {
+                                        show_note_section(ui, state, num_tracks);
+                                        ui.add_space(6.0);
+                                        show_automation_section(ui, state);
+                                    });
+                            },
+                            |ui| {
+                                use crate::chrome::dialog_buttons::{
+                                    DialogButton, dialog_button_row,
+                                };
+                                let clear = t!("dialog.filter.clear");
+                                let cancel = t!("dialog.filter.cancel");
+                                let apply = t!("dialog.filter.apply");
+                                let ok = t!("dialog.filter.ok");
+                                if let Some(idx) = dialog_button_row(
+                                    ui,
+                                    &[
+                                        DialogButton::secondary(clear.as_ref()),
+                                        DialogButton::secondary(cancel.as_ref()),
+                                        DialogButton::secondary(apply.as_ref()),
+                                        DialogButton::primary(ok.as_ref()),
+                                    ],
+                                ) {
+                                    action = match idx {
+                                        0 => FilterDialogAction::Clear,
+                                        1 => FilterDialogAction::Cancel,
+                                        2 => FilterDialogAction::Apply,
+                                        _ => FilterDialogAction::Confirm,
                                     };
-                                    let clear = t!("dialog.filter.clear");
-                                    let cancel = t!("dialog.filter.cancel");
-                                    let apply = t!("dialog.filter.apply");
-                                    let ok = t!("dialog.filter.ok");
-                                    if let Some(idx) = dialog_button_row(
-                                        ui,
-                                        &[
-                                            DialogButton::secondary(clear.as_ref()),
-                                            DialogButton::secondary(cancel.as_ref()),
-                                            DialogButton::secondary(apply.as_ref()),
-                                            DialogButton::primary(ok.as_ref()),
-                                        ],
-                                    ) {
-                                        action = match idx {
-                                            0 => FilterDialogAction::Clear,
-                                            1 => FilterDialogAction::Cancel,
-                                            2 => FilterDialogAction::Apply,
-                                            _ => FilterDialogAction::Confirm,
-                                        };
-                                    }
-                                },
-                            );
-                        });
+                                }
+                            },
+                        );
+                    });
                 });
             if close && action == FilterDialogAction::None {
                 action = FilterDialogAction::Cancel;

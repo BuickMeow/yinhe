@@ -64,7 +64,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     ctx.show_viewport_immediate(
         id,
-        crate::chrome::dialog::viewport_builder(title.as_ref(), [520.0, 560.0], true),
+        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [520.0, 560.0], true),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -76,36 +76,29 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, false);
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            let Some(doc) = app.docs.workspace_mut().documents.get_mut(idx) else {
-                                return;
-                            };
-                            if panel.channel as usize >= 256 {
-                                return;
+                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        let Some(doc) = app.docs.workspace_mut().documents.get_mut(idx) else {
+                            return;
+                        };
+                        if panel.channel as usize >= 256 {
+                            return;
+                        }
+                        let mut params = doc.data.model.synth_params_at(panel.channel as usize);
+                        if body(ui, &mut params, &mut panel.page) {
+                            let model = std::sync::Arc::make_mut(&mut doc.data.model);
+                            *model.synth_params_mut(panel.channel as usize) = params;
+                            doc.mark_mixer_dirty();
+                            if let Some(audio) = app.audio.state.handle.as_ref() {
+                                audio
+                                    .handle
+                                    .send(yinhe_audio::AudioCommand::SetSynthParams {
+                                        channel: panel.channel,
+                                        params,
+                                    });
                             }
-                            let mut params = doc.data.model.synth_params_at(panel.channel as usize);
-                            if body(ui, &mut params, &mut panel.page) {
-                                let model = std::sync::Arc::make_mut(&mut doc.data.model);
-                                *model.synth_params_mut(panel.channel as usize) = params;
-                                doc.mark_mixer_dirty();
-                                if let Some(audio) = app.audio.state.handle.as_ref() {
-                                    audio
-                                        .handle
-                                        .send(yinhe_audio::AudioCommand::SetSynthParams {
-                                            channel: panel.channel,
-                                            params,
-                                        });
-                                }
-                            }
-                        });
+                        }
+                    });
                 });
             if closed {
                 close = true;

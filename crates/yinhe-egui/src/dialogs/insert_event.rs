@@ -7,7 +7,7 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::chrome::dialog::{content_with_bottom_buttons, title_bar, viewport_builder};
+use crate::chrome::dialog::{centered_viewport_builder, content_with_bottom_buttons, title_bar};
 use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
 
 /// 参数窗口公共壳：返回 `Some(true)` = 确定、`Some(false)` = 取消/关窗、`None` = 无动作。
@@ -20,9 +20,11 @@ fn show_param_window(
 ) -> Option<bool> {
     let mut result = None;
     let mut close = false;
+    let viewport_id = egui::ViewportId::from_hash_of(viewport_id);
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
     ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of(viewport_id),
-        viewport_builder(title, size, false),
+        viewport_id,
+        centered_viewport_builder(ctx, title, size, false),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -35,38 +37,32 @@ fn show_param_window(
                 })
                 .show(vctx, |ui| {
                     title_bar(ui, title, &mut title_close, false);
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            let zone = btn_zone_h(ui.ctx());
-                            let mut clicked: Option<usize> = None;
-                            content_with_bottom_buttons(
-                                ui,
-                                zone,
-                                |ui| content(ui),
-                                |ui| {
-                                    let cancel = t!("common.cancel");
-                                    let ok = t!("common.ok");
-                                    clicked = dialog_button_row(
-                                        ui,
-                                        &[
-                                            DialogButton::secondary(cancel.as_ref()),
-                                            DialogButton::primary(ok.as_ref()),
-                                        ],
-                                    );
-                                },
-                            );
-                            if clicked == Some(1) {
-                                result = Some(true);
-                            } else if clicked == Some(0) {
-                                close = true;
-                            }
-                        });
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        let zone = btn_zone_h(ui.ctx());
+                        let mut clicked: Option<usize> = None;
+                        content_with_bottom_buttons(
+                            ui,
+                            zone,
+                            |ui| content(ui),
+                            |ui| {
+                                let cancel = t!("common.cancel");
+                                let ok = t!("common.ok");
+                                clicked = dialog_button_row(
+                                    ui,
+                                    &[
+                                        DialogButton::secondary(cancel.as_ref()),
+                                        DialogButton::primary(ok.as_ref()),
+                                    ],
+                                );
+                            },
+                        );
+                        if clicked == Some(1) {
+                            result = Some(true);
+                            close = true;
+                        } else if clicked == Some(0) {
+                            close = true;
+                        }
+                    });
                     if title_close {
                         close = true;
                     }

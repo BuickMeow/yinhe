@@ -522,7 +522,7 @@ fn picker_window(
     let mut close = false;
     ctx.show_viewport_immediate(
         id,
-        crate::chrome::dialog::viewport_builder(title.as_ref(), [680.0, 460.0], true),
+        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [680.0, 460.0], true),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -534,7 +534,7 @@ fn picker_window(
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, false);
+                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
                             // 左栏贴窗口左缘（无内边距、无底色），列表与信息保留右/下边距。

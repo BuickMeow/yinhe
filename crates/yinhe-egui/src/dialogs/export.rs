@@ -16,6 +16,7 @@ pub(crate) fn show_settings_viewport(
     if !*show {
         return false;
     }
+    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let bd = std::rc::Rc::new(std::cell::Cell::new(*bit_depth));
     let lc = std::rc::Rc::new(std::cell::Cell::new(*layer_count));
@@ -33,7 +34,7 @@ pub(crate) fn show_settings_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(t!("dialog.export.settings_title").as_ref(), [320.0, 220.0], false),
+        crate::chrome::dialog::centered_viewport_builder(&ctx_clone, t!("dialog.export.settings_title").as_ref(), [360.0, 240.0], false),
         move |vctx, _class| {
             let mut close = false;
             if vctx.input(|i| i.viewport().close_requested()) {
@@ -46,13 +47,7 @@ pub(crate) fn show_settings_viewport(
                 })
                 .show(vctx, |ui| {
                     crate::chrome::dialog::title_bar(ui, t!("dialog.export.settings_title").as_ref(), &mut close, false);
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
+                    crate::chrome::dialog::body_frame()
                         .show(ui, |ui| {
                             let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
                             crate::chrome::dialog::content_with_bottom_buttons(
@@ -191,15 +186,21 @@ pub(crate) fn show_settings_viewport(
                                 },
                                 |ui| {
                                     use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
+                                    let cancel = t!("common.cancel");
                                     let start = t!("dialog.export.start");
-                                    if dialog_button_row(
+                                    match dialog_button_row(
                                         ui,
-                                        &[DialogButton::primary(start.as_ref())],
-                                    )
-                                    .is_some()
-                                    {
-                                        *started_cb.borrow_mut() = true;
-                                        close = true;
+                                        &[
+                                            DialogButton::secondary(cancel.as_ref()),
+                                            DialogButton::primary(start.as_ref()),
+                                        ],
+                                    ) {
+                                        Some(0) => close = true,
+                                        Some(_) => {
+                                            *started_cb.borrow_mut() = true;
+                                            close = true;
+                                        }
+                                        None => {}
                                     }
                                 },
                             );

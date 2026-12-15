@@ -68,6 +68,34 @@ pub(crate) fn close_viewport(ctx: &egui::Context, id: egui::ViewportId) {
     mark_viewport_closed(ctx, id);
 }
 
+/// 以主窗口中心为锚点创建对话框窗口（首次打开时居中于主窗口）。
+///
+/// 浮动面板有自己持久化的位置，仍用 [`viewport_builder`] + `with_position`；
+/// 各类模态/工具对话框统一走这里，避免操作系统把新窗口甩到屏幕角落。
+pub(crate) fn centered_viewport_builder(
+    ctx: &egui::Context,
+    title: &str,
+    size: [f32; 2],
+    resizable: bool,
+) -> egui::ViewportBuilder {
+    let mut vb = viewport_builder(title, size, resizable);
+    if let Some(parent) = ctx.input(|i| i.viewport().outer_rect.or(i.viewport().inner_rect)) {
+        let pos = parent.center() - egui::vec2(size[0], size[1]) * 0.5;
+        vb = vb.with_position(pos);
+    }
+    vb
+}
+
+/// 标准弹窗内容边距：左右/下 12px，顶部由 title_bar 自身占位。
+pub(crate) fn body_frame() -> egui::Frame {
+    egui::Frame::new().inner_margin(egui::Margin {
+        left: 12,
+        right: 12,
+        top: 0,
+        bottom: 12,
+    })
+}
+
 pub(crate) fn viewport_builder(
     title: &str,
     size: [f32; 2],

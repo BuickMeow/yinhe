@@ -57,7 +57,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::viewport_builder(&title, [380.0, 440.0], true),
+        crate::chrome::dialog::centered_viewport_builder(&ctx_clone, &title, [380.0, 440.0], true),
         move |vctx, _class| {
             let mut overrides = overrides_rc.borrow_mut();
             let mut use_global = !overrides.iter().any(|(c, _)| *c == channel);
@@ -71,150 +71,143 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, &title, &mut close, false);
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 4,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            // ── 模式选择：默认（全局） / 此通道专用 ──
-                            let mut switch_to_global = false;
-                            let mut switch_to_channel = false;
-                            if crate::widgets::radio::radio_value(
-                                ui,
-                                &mut use_global,
-                                true,
-                                t!("soundfont.use_global").as_ref(),
-                            )
-                            .changed()
-                            {
-                                switch_to_global = true;
+                    crate::chrome::dialog::title_bar(ui, &title, &mut close, true);
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        // ── 模式选择：默认（全局） / 此通道专用 ──
+                        let mut switch_to_global = false;
+                        let mut switch_to_channel = false;
+                        if crate::widgets::radio::radio_value(
+                            ui,
+                            &mut use_global,
+                            true,
+                            t!("soundfont.use_global").as_ref(),
+                        )
+                        .changed()
+                        {
+                            switch_to_global = true;
+                        }
+                        if crate::widgets::radio::radio_value(
+                            ui,
+                            &mut use_global,
+                            false,
+                            t!("soundfont.use_channel").as_ref(),
+                        )
+                        .changed()
+                        {
+                            switch_to_channel = true;
+                        }
+                        if switch_to_global {
+                            overrides.retain(|(c, _)| *c != channel);
+                            *changed_rc.borrow_mut() = true;
+                        }
+                        if switch_to_channel {
+                            if !overrides.iter().any(|(c, _)| *c == channel) {
+                                overrides.push((channel, Vec::new()));
                             }
-                            if crate::widgets::radio::radio_value(
-                                ui,
-                                &mut use_global,
-                                false,
-                                t!("soundfont.use_channel").as_ref(),
-                            )
-                            .changed()
-                            {
-                                switch_to_channel = true;
-                            }
-                            if switch_to_global {
-                                overrides.retain(|(c, _)| *c != channel);
-                                *changed_rc.borrow_mut() = true;
-                            }
-                            if switch_to_channel {
-                                if !overrides.iter().any(|(c, _)| *c == channel) {
-                                    overrides.push((channel, Vec::new()));
-                                }
-                                *changed_rc.borrow_mut() = true;
-                            }
+                            *changed_rc.borrow_mut() = true;
+                        }
 
-                            ui.add_space(6.0);
-                            ui.separator();
-                            ui.add_space(6.0);
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
 
-                            if use_global {
+                        if use_global {
+                            ui.label(
+                                egui::RichText::new(t!("soundfont.global_hint"))
+                                    .size(crate::theme::SMALL_FONT)
+                                    .color(crate::theme::text_secondary()),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(t!("soundfont.global_current"))
+                                    .strong()
+                                    .color(crate::theme::text_bright()),
+                            );
+                            ui.add_space(4.0);
+                            if global_entries.is_empty() {
                                 ui.label(
-                                    egui::RichText::new(t!("soundfont.global_hint"))
-                                        .size(crate::theme::SMALL_FONT)
-                                        .color(crate::theme::text_secondary()),
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(t!("soundfont.global_current"))
-                                        .strong()
-                                        .color(crate::theme::text_bright()),
-                                );
-                                ui.add_space(4.0);
-                                if global_entries.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new(t!("soundfont.not_configured"))
-                                            .color(crate::theme::text_muted()),
-                                    );
-                                } else {
-                                    for e in &global_entries {
-                                        let color = if e.enabled {
-                                            crate::theme::text_primary()
-                                        } else {
-                                            crate::theme::text_disabled()
-                                        };
-                                        ui.label(
-                                            egui::RichText::new(&e.name)
-                                                .size(crate::theme::SMALL_FONT)
-                                                .color(color),
-                                        );
-                                    }
-                                }
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(t!("soundfont.edit_in_settings"))
-                                        .size(crate::theme::SMALL_FONT)
+                                    egui::RichText::new(t!("soundfont.not_configured"))
                                         .color(crate::theme::text_muted()),
                                 );
                             } else {
-                                // 工具栏在列表上方（sf_list 的滚动区占满剩余高度）。
-                                ui.horizontal(|ui| {
-                                    let entries = overrides
-                                        .iter_mut()
-                                        .find(|(c, _)| *c == channel)
-                                        .map(|(_, e)| e);
-                                    let Some(entries) = entries else {
-                                        return;
+                                for e in &global_entries {
+                                    let color = if e.enabled {
+                                        crate::theme::text_primary()
+                                    } else {
+                                        crate::theme::text_disabled()
                                     };
-                                    if crate::widgets::flat::flat_button_filled_auto(
-                                        ui,
-                                        t!("soundfont.add").as_ref(),
-                                        true,
-                                    )
-                                    .clicked()
-                                        && let Some(paths) =
-                                            crate::file_dialog::with_dir(soundfont_dir.as_deref())
-                                                .add_filter("SoundFont", &["sf2", "sfz"])
-                                                .pick_files()
-                                    {
-                                        for path in paths {
-                                            let name = path
-                                                .file_stem()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("SoundFont")
-                                                .to_string();
-                                            entries.push(SfEntry {
-                                                path: path.to_string_lossy().to_string(),
-                                                name,
-                                                enabled: true,
-                                            });
-                                        }
-                                        *changed_rc.borrow_mut() = true;
-                                    }
-                                    if crate::widgets::flat::flat_button_filled_auto(
-                                        ui,
-                                        t!("common.clear").as_ref(),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        entries.clear();
-                                        *changed_rc.borrow_mut() = true;
-                                    }
-                                });
-                                ui.add_space(4.0);
-                                let salt = format!("chan{channel}");
+                                    ui.label(
+                                        egui::RichText::new(&e.name)
+                                            .size(crate::theme::SMALL_FONT)
+                                            .color(color),
+                                    );
+                                }
+                            }
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(t!("soundfont.edit_in_settings"))
+                                    .size(crate::theme::SMALL_FONT)
+                                    .color(crate::theme::text_muted()),
+                            );
+                        } else {
+                            // 工具栏在列表上方（sf_list 的滚动区占满剩余高度）。
+                            ui.horizontal(|ui| {
                                 let entries = overrides
                                     .iter_mut()
                                     .find(|(c, _)| *c == channel)
                                     .map(|(_, e)| e);
-                                if let Some(entries) = entries
-                                    && crate::dialogs::sf_list::sf_list(ui, entries, &salt)
+                                let Some(entries) = entries else {
+                                    return;
+                                };
+                                if crate::widgets::flat::flat_button_filled_auto(
+                                    ui,
+                                    t!("soundfont.add").as_ref(),
+                                    true,
+                                )
+                                .clicked()
+                                    && let Some(paths) =
+                                        crate::file_dialog::with_dir(soundfont_dir.as_deref())
+                                            .add_filter("SoundFont", &["sf2", "sfz"])
+                                            .pick_files()
                                 {
+                                    for path in paths {
+                                        let name = path
+                                            .file_stem()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("SoundFont")
+                                            .to_string();
+                                        entries.push(SfEntry {
+                                            path: path.to_string_lossy().to_string(),
+                                            name,
+                                            enabled: true,
+                                        });
+                                    }
                                     *changed_rc.borrow_mut() = true;
                                 }
+                                if crate::widgets::flat::flat_button_filled_auto(
+                                    ui,
+                                    t!("common.clear").as_ref(),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    entries.clear();
+                                    *changed_rc.borrow_mut() = true;
+                                }
+                            });
+                            ui.add_space(4.0);
+                            let salt = format!("chan{channel}");
+                            let entries = overrides
+                                .iter_mut()
+                                .find(|(c, _)| *c == channel)
+                                .map(|(_, e)| e);
+                            if let Some(entries) = entries
+                                && crate::dialogs::sf_list::sf_list(ui, entries, &salt)
+                            {
+                                *changed_rc.borrow_mut() = true;
                             }
-                        });
+                        }
+                    });
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

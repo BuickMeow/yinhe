@@ -10,7 +10,7 @@ use rust_i18n::t;
 
 use yinhe_types::{NOTE_NAMES, ScaleType};
 
-use crate::chrome::dialog::{content_with_bottom_buttons, title_bar, viewport_builder};
+use crate::chrome::dialog::{centered_viewport_builder, content_with_bottom_buttons, title_bar};
 use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
 use crate::widgets::{menu, rows};
 
@@ -93,6 +93,7 @@ impl ScaleDialogState {
 
     pub fn show_viewport(&mut self, ctx: &egui::Context) -> ScaleAction {
         let viewport_id = egui::ViewportId::from_hash_of(VIEWPORT_ID);
+        crate::chrome::dialog::raise_on_open(ctx, viewport_id);
         let title = t!("timecode.keysig_dialog_title");
 
         let mut clicked: Option<usize> = None; // 0=取消, 1=确定
@@ -101,7 +102,7 @@ impl ScaleDialogState {
         ctx.show_viewport_immediate(
             viewport_id,
             // 高度按内容实际高度收口（列表 260 + 名称/开关 + 按钮区），避免底部大片留白。
-            viewport_builder(title.as_ref(), [560.0, 448.0], true),
+            centered_viewport_builder(ctx, title.as_ref(), [560.0, 448.0], true),
             |vctx, _class| {
                 if vctx.input(|i| i.viewport().close_requested()) {
                     close = true;
@@ -117,39 +118,32 @@ impl ScaleDialogState {
                         if title_close {
                             close = true;
                         }
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin {
-                                left: 12,
-                                right: 12,
-                                top: 0,
-                                bottom: 12,
-                            })
-                            .show(ui, |ui| {
-                                let zone = btn_zone_h(ui.ctx());
-                                content_with_bottom_buttons(
-                                    ui,
-                                    zone,
-                                    |ui| {
-                                        ui.with_layout(
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |ui| {
-                                                self.body(ui);
-                                            },
-                                        );
-                                    },
-                                    |ui| {
-                                        let cancel = t!("common.cancel");
-                                        let ok = t!("common.ok");
-                                        clicked = dialog_button_row(
-                                            ui,
-                                            &[
-                                                DialogButton::secondary(cancel.as_ref()),
-                                                DialogButton::primary(ok.as_ref()),
-                                            ],
-                                        );
-                                    },
-                                );
-                            });
+                        crate::chrome::dialog::body_frame().show(ui, |ui| {
+                            let zone = btn_zone_h(ui.ctx());
+                            content_with_bottom_buttons(
+                                ui,
+                                zone,
+                                |ui| {
+                                    ui.with_layout(
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            self.body(ui);
+                                        },
+                                    );
+                                },
+                                |ui| {
+                                    let cancel = t!("common.cancel");
+                                    let ok = t!("common.ok");
+                                    clicked = dialog_button_row(
+                                        ui,
+                                        &[
+                                            DialogButton::secondary(cancel.as_ref()),
+                                            DialogButton::primary(ok.as_ref()),
+                                        ],
+                                    );
+                                },
+                            );
+                        });
                     });
                 if close || clicked.is_some() {
                     vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

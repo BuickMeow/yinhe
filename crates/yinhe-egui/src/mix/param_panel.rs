@@ -181,7 +181,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     ctx.show_viewport_immediate(
         id,
-        crate::chrome::dialog::viewport_builder(title.as_ref(), [460.0, 520.0], true),
+        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [460.0, 520.0], true),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -193,113 +193,105 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, false);
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 0,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            let instance: Option<&mut PluginInstance> = match panel.target {
-                                ParamTarget::Insert { target, slot } => app
-                                    .mix_host
-                                    .mixer_racks
-                                    .get_mut(idx)
-                                    .and_then(|rack| rack.instance_mut(target, slot)),
-                                ParamTarget::Instrument { channel, index, .. } => app
-                                    .mix_host
-                                    .instrument_racks
-                                    .get_mut(idx)
-                                    .and_then(|rack| rack.instance_mut(channel, index)),
-                            };
-                            let Some(instance) = instance else {
-                                ui.label(
-                                    egui::RichText::new(t!("mix.params_unloaded"))
-                                        .color(crate::theme::text_muted()),
-                                );
-                                return;
-                            };
-                            if instance.id() != panel.plugin_id {
-                                // 槽位被换成别的插件：重枚举参数。
-                                panel.plugin_id = instance.id().to_string();
-                                panel.refresh(instance);
-                            } else if instance.take_params_rescan() {
-                                panel.refresh(instance);
-                            }
-                            if panel.filter_dirty {
-                                panel.rebuild_filter();
-                            }
+                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
+                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                        let instance: Option<&mut PluginInstance> = match panel.target {
+                            ParamTarget::Insert { target, slot } => app
+                                .mix_host
+                                .mixer_racks
+                                .get_mut(idx)
+                                .and_then(|rack| rack.instance_mut(target, slot)),
+                            ParamTarget::Instrument { channel, index, .. } => app
+                                .mix_host
+                                .instrument_racks
+                                .get_mut(idx)
+                                .and_then(|rack| rack.instance_mut(channel, index)),
+                        };
+                        let Some(instance) = instance else {
+                            ui.label(
+                                egui::RichText::new(t!("mix.params_unloaded"))
+                                    .color(crate::theme::text_muted()),
+                            );
+                            return;
+                        };
+                        if instance.id() != panel.plugin_id {
+                            // 槽位被换成别的插件：重枚举参数。
+                            panel.plugin_id = instance.id().to_string();
+                            panel.refresh(instance);
+                        } else if instance.take_params_rescan() {
+                            panel.refresh(instance);
+                        }
+                        if panel.filter_dirty {
+                            panel.rebuild_filter();
+                        }
 
-                            crate::widgets::rows::inline_row(ui, |ui| {
-                                ui.label(t!("mix.search"));
-                                let search_resp = ui.text_edit_singleline(&mut panel.search);
-                                crate::widgets::hint::hover(
-                                    ui.ctx(),
-                                    &search_resp,
-                                    t!("hint.mix.param_search"),
-                                );
-                                if search_resp.changed() {
-                                    panel.filter_dirty = true;
-                                }
-                                let count =
-                                    format!("{}/{}", panel.filtered.len(), panel.params.len());
-                                ui.label(
-                                    egui::RichText::new(count)
-                                        .size(crate::theme::SMALL_FONT)
-                                        .color(crate::theme::text_muted()),
-                                );
-                            });
-                            ui.separator();
-
-                            if panel.params.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(t!("mix.no_params"))
-                                        .color(crate::theme::text_muted()),
-                                );
-                                return;
+                        crate::widgets::rows::inline_row(ui, |ui| {
+                            ui.label(t!("mix.search"));
+                            let search_resp = ui.text_edit_singleline(&mut panel.search);
+                            crate::widgets::hint::hover(
+                                ui.ctx(),
+                                &search_resp,
+                                t!("hint.mix.param_search"),
+                            );
+                            if search_resp.changed() {
+                                panel.filter_dirty = true;
                             }
-
-                            let row_h = 22.0;
-                            let list_h = ui.available_height();
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .max_height(list_h)
-                                .show_rows(ui, row_h, panel.filtered.len(), |ui, range| {
-                                    for &pi in &panel.filtered[range] {
-                                        let am_exists = match am_target {
-                                            Some(ParamLaneTarget::Instrument { uid, .. }) => {
-                                                Some(am_lanes.contains(&(uid, panel.params[pi].id)))
-                                            }
-                                            Some(ParamLaneTarget::Insert { slot, .. }) => Some(
-                                                insert_lanes.contains(&(slot, panel.params[pi].id)),
-                                            ),
-                                            None => None,
-                                        };
-                                        let mut am_value = None;
-                                        if param_row(
-                                            ui,
-                                            row_h,
-                                            &panel.params[pi],
-                                            instance,
-                                            &mut panel.editing,
-                                            &panel.queue,
-                                            &mut panel.wrote_params,
-                                            am_exists,
-                                            &mut am_value,
-                                        ) && am_target.is_some()
-                                        {
-                                            let p = &panel.params[pi];
-                                            lane_requests.push((
-                                                p.id,
-                                                p.name.clone(),
-                                                am_value.unwrap_or(0.0),
-                                            ));
-                                        }
-                                    }
-                                });
+                            let count = format!("{}/{}", panel.filtered.len(), panel.params.len());
+                            ui.label(
+                                egui::RichText::new(count)
+                                    .size(crate::theme::SMALL_FONT)
+                                    .color(crate::theme::text_muted()),
+                            );
                         });
+                        ui.separator();
+
+                        if panel.params.is_empty() {
+                            ui.label(
+                                egui::RichText::new(t!("mix.no_params"))
+                                    .color(crate::theme::text_muted()),
+                            );
+                            return;
+                        }
+
+                        let row_h = 22.0;
+                        let list_h = ui.available_height();
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .max_height(list_h)
+                            .show_rows(ui, row_h, panel.filtered.len(), |ui, range| {
+                                for &pi in &panel.filtered[range] {
+                                    let am_exists = match am_target {
+                                        Some(ParamLaneTarget::Instrument { uid, .. }) => {
+                                            Some(am_lanes.contains(&(uid, panel.params[pi].id)))
+                                        }
+                                        Some(ParamLaneTarget::Insert { slot, .. }) => Some(
+                                            insert_lanes.contains(&(slot, panel.params[pi].id)),
+                                        ),
+                                        None => None,
+                                    };
+                                    let mut am_value = None;
+                                    if param_row(
+                                        ui,
+                                        row_h,
+                                        &panel.params[pi],
+                                        instance,
+                                        &mut panel.editing,
+                                        &panel.queue,
+                                        &mut panel.wrote_params,
+                                        am_exists,
+                                        &mut am_value,
+                                    ) && am_target.is_some()
+                                    {
+                                        let p = &panel.params[pi];
+                                        lane_requests.push((
+                                            p.id,
+                                            p.name.clone(),
+                                            am_value.unwrap_or(0.0),
+                                        ));
+                                    }
+                                }
+                            });
+                    });
                 });
             if closed {
                 close = true;
