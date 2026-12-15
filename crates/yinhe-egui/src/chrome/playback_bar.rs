@@ -158,7 +158,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
 
                     // ── 左岛：视图/面板开关 ──
                     island(ui, w_left, |ui| {
-                        ui.add_space(ISLAND_PAD_X);
+                        ui.add_space(button_island_pad_x(left_count));
                         let mut first = true;
                         let mut switch_button =
                             |ui: &mut egui::Ui,
@@ -247,7 +247,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                     let keys_w = buttons_island_width(3);
                     // 录音 / 写入自动化是 DAW 工作区独占（黑乐谱不提供）。
                     let recording = ctx.profile.has(Cap::Recording);
-                    let w_transport = buttons_island_width(if recording { 4 } else { 3 });
+                    let transport_buttons = if recording { 4 } else { 3 };
+                    let w_transport = buttons_island_width(transport_buttons);
                     let w_automation = if recording {
                         buttons_island_width(1)
                     } else {
@@ -270,7 +271,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                     // ── 岛：走带动作（无工程时不可用）──
                     ui.add_enabled_ui(has_active, |ui| {
                         island(ui, w_transport, |ui| {
-                            ui.add_space(ISLAND_PAD_X);
+                            ui.add_space(button_island_pad_x(transport_buttons));
                             let icon = if ctx.is_playing {
                                 ICON_PAUSE
                             } else {
@@ -346,7 +347,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         ui.add_space(gap);
                         ui.add_enabled_ui(has_active, |ui| {
                             island(ui, w_automation, |ui| {
-                                ui.add_space(ISLAND_PAD_X);
+                                ui.add_space(button_island_pad_x(1));
                                 let enabled = ctx.settings.automation_write;
                                 let r = icon_button(
                                     ui,
@@ -383,7 +384,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
 
                     // ── 岛：播放行为开关（与工程无关，始终可用）──
                     island(ui, w_switches, |ui| {
-                        ui.add_space(ISLAND_PAD_X);
+                        ui.add_space(button_island_pad_x(2));
                         let return_to_start = ctx.settings.pause_return_to_start;
                         let r = icon_button(
                             ui,
@@ -416,7 +417,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                     ui.add_space(gap);
                     ui.add_enabled_ui(has_active, |ui| {
                         island(ui, keys_w, |ui| {
-                            ui.add_space(ISLAND_PAD_X);
+                            ui.add_space(button_island_pad_x(3));
                             let counts = [88u16, 128, 256];
                             let labels = ["88", "128", "256"];
                             let active = ctx
@@ -443,7 +444,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                     let right_space = (avail - (center_left + total) - w_right).max(gap);
                     ui.add_space(right_space);
                     island(ui, w_right, |ui| {
-                        ui.add_space(ISLAND_PAD_X);
+                        ui.add_space(button_island_pad_x(1));
                         let active = ctx.right_tab == Some(RightTab::Info);
                         let r = icon_button(
                             ui,
@@ -479,9 +480,21 @@ fn is_view_switch(s: ViewSwitch) -> bool {
     )
 }
 
+/// 放 `n` 个图标按钮时岛内的左右内边距。
+/// 单按钮岛收成与高度同宽的正方形（36 = 2 + 32 + 2）；多按钮岛保持 4px。
+fn button_island_pad_x(n: usize) -> f32 {
+    if n == 1 {
+        ((crate::theme::PLAYBACK_ISLAND_H - crate::theme::TRANSPORT_BTN_SIZE) * 0.5).max(0.0)
+    } else {
+        ISLAND_PAD_X
+    }
+}
+
 /// 放 `n` 个图标按钮的岛宽。
 fn buttons_island_width(n: usize) -> f32 {
-    n as f32 * crate::theme::TRANSPORT_BTN_SIZE + (n - 1) as f32 * BTN_GAP + ISLAND_PAD_X * 2.0
+    n as f32 * crate::theme::TRANSPORT_BTN_SIZE
+        + (n - 1) as f32 * BTN_GAP
+        + button_island_pad_x(n) * 2.0
 }
 
 /// 播放栏里的一座岛：与主工作区各岛同色同圆角，内容在岛内垂直居中。
@@ -1235,6 +1248,14 @@ mod tests {
             assert!(
                 (rect.height() - crate::theme::PLAYBACK_ISLAND_H).abs() < 0.01,
                 "岛高应统一：{rect:?}"
+            );
+        }
+        // 单按钮岛（写入自动化 = islands[2]，右信息 = islands[6]）必须是正方形。
+        for idx in [2usize, 6usize] {
+            let rect = islands[idx];
+            assert!(
+                (rect.width() - rect.height()).abs() < 0.01,
+                "单按钮岛 {idx} 应为正方形：{rect:?}"
             );
         }
         let middle = &islands[1..6];
