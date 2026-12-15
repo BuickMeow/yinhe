@@ -71,7 +71,7 @@ python3 docs/2026-12/ui-redesign/tools/render_redesign.py
 
 ## 3. 移植到 egui 状态
 
-**批次 1 已完成**：Yinhe Studio 深/浅基础色、32px 标准控件 / 28px 紧凑控件、8px 圆角 / 12px 内边距、无边框控件基线、38px 标题栏、32px 弹窗按钮、18px 设置页标题、设置左栏 176px 与紧凑导航；`cargo test -p yinhe-egui --bin yinhe-egui` 564 通过，`cargo test -p yinhe-theme --features egui` 13 通过，图册重新生成通过。
+**批次 1 已完成（已按反馈修正）**：主题关键色号（dark bg #19191c / text #dcdcdc / accent #64b4ff，light bg #f0f0f4 / text #1e1e22 / accent #1e6edc）保持不动，仅调整深浅派生比例与布局；macOS 标题栏高度保持 32px。共享控件 32px / 紧凑 28px、8px 圆角 / 12px 内边距、无边框控件基线、32px 弹窗按钮、18px 设置页标题、设置左栏 176px 与紧凑导航；`cargo test -p yinhe-egui --bin yinhe-egui` 564 通过，`cargo test -p yinhe-theme --features egui` 13 通过，图册重新生成通过。
 
 **批次 2 已完成**：共享输入/数字/下拉/开关统一使用控件表面色，分段控件改为柔色容器 + 活跃段浅强调底与 6px 内段圆角，主操作按钮改为实底强调色 + 对比色文字、取消/危险按钮无底色；新建音轨卡片改为无边框柔色底 + 强调图标块；设置主题页改为「标题 + 亮暗分段」页头、「背景/主文字/强调色」三格摘要卡（40px 色块 + hex）、预设区标题与计数、无边框主题卡片（内嵌迷你界面、勾选标记与星标位于标题行）。
 
