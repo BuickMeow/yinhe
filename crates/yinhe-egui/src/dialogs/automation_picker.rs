@@ -288,8 +288,11 @@ fn content(ui: &mut egui::Ui, state: &mut AutomationPickerState) {
                 state.device_name,
                 t!("dialog.automation.count", n = state.entries.len())
             ))
-            .size(crate::theme::SMALL_FONT)
-            .color(crate::theme::text_muted()),
+            .size(crate::scaling::scaled_font(
+                ui.ctx(),
+                crate::theme::BODY_FONT,
+            ))
+            .color(crate::theme::text_secondary()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if crate::widgets::text_input::control_text_input(
@@ -364,8 +367,11 @@ fn content(ui: &mut egui::Ui, state: &mut AutomationPickerState) {
                                 ui.add_space(pad);
                                 ui.label(
                                     egui::RichText::new(t!("arrange.common_cc"))
-                                        .size(label_size)
-                                        .color(crate::theme::text_muted()),
+                                        .size(crate::scaling::scaled_font(
+                                            ui.ctx(),
+                                            crate::theme::SUB_TITLE_FONT,
+                                        ))
+                                        .color(crate::theme::text_primary()),
                                 );
                             },
                         );
@@ -414,6 +420,12 @@ fn pick_row(
             if selected {
                 ui.painter()
                     .rect_filled(row_rect, 4.0, crate::theme::selected_bg());
+            } else if ui.rect_contains_pointer(row_rect) {
+                ui.painter().rect_filled(
+                    row_rect,
+                    4.0,
+                    crate::theme::hover_color(crate::theme::app_bg()),
+                );
             }
             ui.add_space(pad);
             ui.label(
@@ -422,7 +434,7 @@ fn pick_row(
                     .color(if selected {
                         crate::theme::text_bright()
                     } else {
-                        crate::theme::text_secondary()
+                        crate::theme::text_primary()
                     }),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
