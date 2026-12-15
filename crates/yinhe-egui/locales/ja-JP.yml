@@ -381,6 +381,7 @@ settings.auto_save.interval_minutes: "%{n} 分"
 # ── 未保存ダイアログ ──
 dialog.unsaved.title: "未保存の変更"
 dialog.unsaved.message: "現在のプロジェクトに未保存の変更があります。保存しますか？"
+dialog.unsaved.detail: "保存しないと今回の編集内容は失われます。"
 dialog.unsaved.save: "保存"
 dialog.unsaved.discard: "保存しない"
 dialog.unsaved.back: "戻る"
@@ -958,10 +959,12 @@ settings.midi_export.dedup_overlaps_desc: "エクスポート時に同一トラ�
 
 # 新規トラックダイアログ
 dialog.new_track.title: "新規トラック"
-dialog.new_track.kind: "種類"
+dialog.new_track.kind: "トラックの種類"
 dialog.new_track.kind.midi: "MIDI トラック"
 dialog.new_track.kind.instrument: "楽器トラック"
 dialog.new_track.kind.audio: "オーディオトラック"
+dialog.new_track.kind.midi_desc: "MIDI 入力と音源"
+dialog.new_track.kind.audio_desc: "音声録音と波形"
 dialog.new_track.count: "数量"
 dialog.new_track.assign: "チャネル割り当て"
 dialog.new_track.assign.auto: "自動"
@@ -988,6 +991,7 @@ about.author: "作者：节能降耗"
 about.copyright: "Copyright © 2026 节能降耗"
 about.tech: "Rust と egui で構築"
 about.license: "ライセンス：MIT OR Apache-2.0"
+about.version: "バージョン %{v}"
 
 # PR コントロールバー
 pr_bar.allow_overlap_on: "新しい重複ノートを許可：オン（クリックでオフ）"

@@ -335,6 +335,7 @@ settings.auto_save.interval_minutes: "%{n} 分鐘"
 # ── 未保存对话框 ──
 dialog.unsaved.title: "尚未儲存"
 dialog.unsaved.message: "目前工程尚未儲存，是否儲存？"
+dialog.unsaved.detail: "不儲存將遺失本次編輯。"
 dialog.unsaved.save: "儲存"
 dialog.unsaved.discard: "不儲存"
 dialog.unsaved.back: "返回"
@@ -933,10 +934,12 @@ settings.midi_export.dedup_overlaps_desc: "匯出時自動剔除同軌同鍵嘅�
 
 # ── 新建音轨 ──
 dialog.new_track.title: "新增音軌"
-dialog.new_track.kind: "種類"
+dialog.new_track.kind: "軌道類型"
 dialog.new_track.kind.midi: "MIDI 軌"
 dialog.new_track.kind.instrument: "樂器軌"
 dialog.new_track.kind.audio: "音訊軌"
+dialog.new_track.kind.midi_desc: "MIDI 輸入與音源"
+dialog.new_track.kind.audio_desc: "音訊錄製與波形"
 dialog.new_track.count: "數量"
 dialog.new_track.assign: "Channel 分配"
 dialog.new_track.assign.auto: "自動"
@@ -963,6 +966,7 @@ about.author: "作者：節能降耗"
 about.copyright: "版權 © 2026 節能降耗"
 about.tech: "使用 Rust 與 egui 構建"
 about.license: "授權條款：MIT OR Apache-2.0"
+about.version: "版本 %{v}"
 
 # ── PR 控制栏（最顶部，时间标尺上方）──
 pr_bar.allow_overlap_on: "允許新重疊音符：開（點擊關閉）"

@@ -17,6 +17,18 @@ pub(crate) fn checkbox(
     check_scope(ui, |ui| ui.checkbox(checked, text)).inner
 }
 
+/// 行内复选框：宽度只包住文字，便于同一行并排放多个选项。
+pub(crate) fn checkbox_inline(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    if super::control::is_borderless(ui.ctx()) {
+        return styled_checkbox(ui, checked, text, false);
+    }
+    check_scope(ui, |ui| ui.checkbox(checked, text)).inner
+}
+
 /// 新设计作用域复选框：自绘方块与对勾，保留 CheckBox 无障碍角色与点击语义。
 fn styled_checkbox(
     ui: &mut egui::Ui,
@@ -35,7 +47,9 @@ fn styled_checkbox(
         egui::TextStyle::Button,
     );
     let h = super::control::h(&ctx);
-    let width = ui.available_width();
+    let box_side = scale(16.0);
+    let gap = scale(8.0);
+    let width = (box_side + gap + galley.size().x).ceil();
     let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
     let enabled = ui.is_enabled();
     let selected = *checked || mixed;
@@ -47,7 +61,6 @@ fn styled_checkbox(
         resp.mark_changed();
     }
     if ui.is_rect_visible(rect) {
-        let box_side = scale(16.0);
         let box_rect = egui::Rect::from_min_size(
             egui::pos2(rect.min.x, rect.center().y - box_side * 0.5),
             egui::vec2(box_side, box_side),
@@ -77,7 +90,6 @@ fn styled_checkbox(
                 crate::theme::contrast_text(crate::theme::accent_active()),
             );
         }
-        let gap = scale(8.0);
         let color = if enabled {
             crate::theme::text_primary()
         } else {

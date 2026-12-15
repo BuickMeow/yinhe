@@ -49,12 +49,13 @@ pub(crate) fn show_viewport(
     } else {
         t!("dialog.audio_switch.select_device")
     };
-    let size = crate::chrome::dialog::content_size(
+    let mut size = crate::chrome::dialog::content_size(
         ctx,
-        460.,
+        480.,
         &[message.as_ref(), prompt.as_ref()],
         devices.len().clamp(2, 9) + usize::from(error.is_some()) + 1,
     );
+    size[1] += crate::scaling::scaled_font(ctx, 10.0);
     let ctx_clone = ctx.clone();
 
     ctx_clone.show_viewport_immediate(
@@ -92,88 +93,121 @@ pub(crate) fn show_viewport(
                             ui,
                             btn_zone_h,
                             |ui| {
-                                ui.add_space(8.0);
-                                ui.label(message.as_ref());
-                                ui.add_space(crate::theme::GAP_SM);
+                                let ctx = ui.ctx().clone();
+                                let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(message.as_ref())
+                                        .size(scale(crate::theme::SUB_TITLE_FONT))
+                                        .color(crate::theme::text_primary()),
+                                );
+                                ui.add_space(crate::theme::GAP_TIGHT);
                                 ui.label(
                                     egui::RichText::new(prompt.as_ref())
-                                        .size(crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::BODY_FONT,
-                                        ))
+                                        .size(scale(crate::theme::BODY_FONT))
                                         .color(crate::theme::text_secondary()),
                                 );
                                 ui.add_space(crate::theme::GAP);
-                                // 设备列表：整行可选（与右栏列表行一致，全宽可点）。
-                                egui::ScrollArea::vertical()
-                                    .auto_shrink([false, false])
+                                if let Some(err) = &error_str {
+                                    ui.label(
+                                        egui::RichText::new(err)
+                                            .size(scale(crate::theme::BODY_FONT))
+                                            .color(crate::theme::danger_text_bright()),
+                                    );
+                                    ui.add_space(crate::theme::GAP_SM);
+                                }
+                                let pad = scale(6.0);
+                                let max_inner = (ui.available_height() - 2.0 * pad).max(1.0);
+                                egui::Frame::new()
+                                    .fill(crate::theme::control_bg())
+                                    .corner_radius(egui::CornerRadius::same(
+                                        scale(12.0).round() as u8
+                                    ))
+                                    .inner_margin(egui::Margin::same(pad.round() as i8))
                                     .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                                        if let Some(err) = &error_str {
-                                            ui.add_space(8.0);
-                                            ui.label(
-                                                egui::RichText::new(err)
-                                                    .color(crate::theme::text_primary()),
-                                            );
-                                        }
-                                        if devices_vec.is_empty() {
-                                            ui.add_space(12.0);
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    t!("dialog.audio_switch.no_devices").as_ref(),
-                                                )
-                                                .size(crate::scaling::scaled_font(
-                                                    ui.ctx(),
-                                                    crate::theme::BODY_FONT,
-                                                ))
-                                                .color(crate::theme::text_secondary()),
-                                            );
-                                        }
-                                        for name in &devices_vec {
-                                            let resp =
-                                                crate::widgets::rows::list_row(ui, false, |ui| {
-                                                    ui.add(egui::Label::new(name).truncate());
-                                                });
-                                            if resp.clicked() {
-                                                *action_capture.borrow_mut() =
-                                                    AudioDeviceSwitchAction::Switch(name.clone());
-                                                hide.set(true);
-                                            }
-                                        }
+                                        ui.set_width(ui.available_width());
+                                        egui::ScrollArea::vertical()
+                                            .max_height(max_inner)
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.spacing_mut().item_spacing.y = scale(2.0);
+                                                if devices_vec.is_empty() {
+                                                    ui.add_space(scale(8.0));
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            t!("dialog.audio_switch.no_devices")
+                                                                .as_ref(),
+                                                        )
+                                                        .size(scale(crate::theme::BODY_FONT))
+                                                        .color(crate::theme::text_secondary()),
+                                                    );
+                                                }
+                                                let row_h = scale(36.0);
+                                                for name in &devices_vec {
+                                                    let resp = crate::widgets::rows::option_row(
+                                                        ui, false, name, row_h,
+                                                    );
+                                                    if resp.clicked() {
+                                                        *action_capture.borrow_mut() =
+                                                            AudioDeviceSwitchAction::Switch(
+                                                                name.clone(),
+                                                            );
+                                                        hide.set(true);
+                                                    }
+                                                }
+                                            });
                                     });
                             },
                             |ui| {
-                                use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
-                                };
+                                use crate::chrome::dialog_buttons::{DialogButton, dialog_button};
                                 let exit = t!("common.exit_app");
                                 let refresh = t!("settings.refresh_devices");
                                 let keep = t!("dialog.audio_switch.keep_current");
-                                let mut buttons = vec![
-                                    DialogButton::danger(exit.as_ref()),
-                                    DialogButton::secondary(refresh.as_ref()),
-                                ];
-                                if allow_keep_current {
-                                    buttons.push(DialogButton::primary(keep.as_ref()));
-                                }
-                                if let Some(idx) = dialog_button_row(ui, &buttons) {
-                                    match idx {
-                                        0 => {
+                                let h = crate::scaling::scaled_font(ui.ctx(), 32.0);
+                                let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
+                                let avail = ui.available_width();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        if dialog_button(ui, &DialogButton::danger(exit.as_ref()))
+                                            .clicked()
+                                        {
                                             *action_capture.borrow_mut() =
                                                 AudioDeviceSwitchAction::Exit;
                                             hide.set(true);
                                         }
-                                        1 => {
+                                        if dialog_button(ui, &DialogButton::ghost(refresh.as_ref()))
+                                            .clicked()
+                                        {
                                             *action_capture.borrow_mut() =
                                                 AudioDeviceSwitchAction::Refresh;
                                         }
-                                        _ => {
-                                            *action_capture.borrow_mut() =
-                                                AudioDeviceSwitchAction::KeepCurrent;
-                                            hide.set(true);
+                                        if allow_keep_current {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if dialog_button(
+                                                        ui,
+                                                        &DialogButton::primary(keep.as_ref()),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        *action_capture.borrow_mut() =
+                                                            AudioDeviceSwitchAction::KeepCurrent;
+                                                        hide.set(true);
+                                                    }
+                                                },
+                                            );
+                                        } else {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |_ui| {},
+                                            );
                                         }
-                                    }
-                                }
+                                    },
+                                );
                             },
                         );
                     });

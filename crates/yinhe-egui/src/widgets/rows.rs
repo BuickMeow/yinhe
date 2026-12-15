@@ -43,6 +43,7 @@ pub(crate) fn value_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl
 /// 表单行：固定宽标签列 + 右侧自定义控件（几何随字体缩放）。
 pub(crate) fn form_row(ui: &mut egui::Ui, label: &str, add_control: impl FnOnce(&mut egui::Ui)) {
     // Yinhe Studio 弹窗表单：标签列 92、标签与值列间距 12、标签用次要文字色。
+    let label = label.trim_end_matches([':', '：', ' ']);
     let w = scaled_font(ui.ctx(), 92.0);
     let h = super::control::h(ui.ctx());
     // 左右列由 StripBuilder 分配，控件不会把标签列挤走。
@@ -101,11 +102,58 @@ pub(crate) fn setting_row_plain(
     row_impl(ui, title, "", true, add_control);
 }
 
+/// 弹窗/设置卡片内的可选列表行：整行可点、选中柔色强调底、8px 圆角。
+pub(crate) fn option_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    row_h: f32,
+) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| scaled_font(&ctx, v);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), row_h),
+        egui::Sense::click(),
+    );
+    let radius = scale(8.0);
+    if selected {
+        let tint = yinhe_theme::egui_colors::mix(theme::control_bg(), theme::accent_active(), 0.14);
+        ui.painter().rect_filled(rect, radius, tint);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, radius, theme::hover_color(theme::control_bg()));
+    }
+    let text_rect = rect.shrink2(egui::vec2(scale(10.0), 0.0));
+    let galley = ui.painter().layout(
+        label.to_owned(),
+        egui::FontId::proportional(scale(theme::SUB_TITLE_FONT)),
+        theme::text_primary(),
+        text_rect.width(),
+    );
+    let pos = egui::pos2(text_rect.min.x, rect.center().y - galley.size().y * 0.5);
+    ui.painter()
+        .with_clip_rect(rect)
+        .galley(pos, galley, theme::text_primary());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// 弹窗列表卡片：无边框表面色卡片（12px 圆角、6px 内边距），承载连续列表行。
 pub(crate) fn list_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    list_card_pad(ui, 6.0, add)
+}
+
+/// 弹窗列表卡片（可指定内边距，逻辑像素随字体缩放）。
+pub(crate) fn list_card_pad<R>(
+    ui: &mut egui::Ui,
+    pad: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let ctx = ui.ctx().clone();
     let radius = scaled_font(&ctx, 12.0).round() as u8;
-    let pad = scaled_font(&ctx, 6.0).round() as i8;
+    let pad = scaled_font(&ctx, pad).round() as i8;
     egui::Frame::new()
         .fill(theme::control_bg())
         .corner_radius(egui::CornerRadius::same(radius))

@@ -60,10 +60,10 @@ pub(crate) fn show_viewport(ctx: &egui::Context, show: &mut bool) {
 fn content(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    ui.add_space(scale(28.0));
+    ui.add_space(scale(22.0));
     ui.vertical_centered(|ui| {
         // 「銀」徽标（随主题前景色）。
-        let logo_side = scale(104.0);
+        let logo_side = scale(82.0);
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(logo_side, logo_side), egui::Sense::hover());
         crate::welcome::logo_image()
@@ -74,31 +74,31 @@ fn content(ui: &mut egui::Ui) {
         ui.add_space(scale(8.0));
         ui.label(
             egui::RichText::new("Yinhe")
-                .size(scale(24.0))
+                .size(scale(22.0))
                 .color(crate::theme::text_primary()),
         );
         ui.add_space(scale(2.0));
         ui.label(
-            egui::RichText::new(crate::version::version())
-                .size(scale(crate::theme::BODY_FONT))
-                .color(crate::theme::text_secondary()),
+            egui::RichText::new(t!("about.version", v = crate::version::version()))
+                .size(scale(crate::theme::SMALL_FONT))
+                .color(crate::theme::text_label()),
         );
 
-        ui.add_space(scale(14.0));
+        ui.add_space(scale(10.0));
         // 细分割线（限定宽度，居中）。
         let (sep_rect, _) =
-            ui.allocate_exact_size(egui::vec2(scale(220.0), 1.0), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(scale(180.0), 1.0), egui::Sense::hover());
         ui.painter().hline(
             sep_rect.x_range(),
             sep_rect.center().y,
             egui::Stroke::new(1.0, crate::theme::line_fg()),
         );
-        ui.add_space(scale(14.0));
+        ui.add_space(scale(10.0));
 
         let line = |ui: &mut egui::Ui, text: String, color: egui::Color32| {
             ui.label(
                 egui::RichText::new(text)
-                    .size(scale(crate::theme::BODY_FONT))
+                    .size(scale(crate::theme::SMALL_FONT))
                     .color(color),
             );
         };
@@ -122,7 +122,7 @@ fn content(ui: &mut egui::Ui) {
         ui.add_space(scale(6.0));
         // 项目链接（点击用系统浏览器打开）。
         ui.hyperlink_to(
-            egui::RichText::new("github.com/buickmeow/yinhe").size(scale(crate::theme::BODY_FONT)),
+            egui::RichText::new("github.com/buickmeow/yinhe").size(scale(crate::theme::SMALL_FONT)),
             "https://github.com/buickmeow/yinhe",
         );
         ui.add_space(scale(4.0));

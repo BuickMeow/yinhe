@@ -97,7 +97,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                 crate::widgets::text_input::control_text_input(
                     ui,
                     &mut draft.info.name,
-                    220.0,
+                    200.0,
                     "proj_name",
                     None,
                 );
@@ -130,6 +130,9 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
     ui.add_space(crate::theme::GAP_SM);
     setting_card(ui, |ui| {
         for i in 0..draft.artists.len() {
+            if i > 0 {
+                row_divider(ui);
+            }
             let label = format!("{} {}", t!("project.artist").as_ref(), i + 1);
             setting_row_plain(ui, &label, |ui| {
                 ui.horizontal(|ui| {
@@ -145,6 +148,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                     }
                 });
             });
+            row_divider(ui);
             setting_row(
                 ui,
                 t!("project.artist_websites").as_ref(),
@@ -159,6 +163,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                     );
                 },
             );
+            row_divider(ui);
             setting_row(
                 ui,
                 t!("project.artist_bio").as_ref(),
@@ -196,6 +201,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
         );
 
         // ── 工作时间（只读）──
+        row_divider(ui);
         setting_row(
             ui,
             t!("project.work_time").as_ref(),
@@ -223,12 +229,13 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                 crate::widgets::text_input::control_text_input(
                     ui,
                     &mut draft.info.album,
-                    220.0,
+                    200.0,
                     "proj_album",
                     None,
                 );
             },
         );
+        row_divider(ui);
         setting_row(
             ui,
             t!("project.album_artist").as_ref(),
@@ -237,12 +244,13 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                 crate::widgets::text_input::control_text_input(
                     ui,
                     &mut draft.info.album_artist,
-                    220.0,
+                    200.0,
                     "proj_album_artist",
                     None,
                 );
             },
         );
+        row_divider(ui);
         setting_row(
             ui,
             t!("project.genre").as_ref(),
@@ -251,12 +259,13 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                 crate::widgets::text_input::control_text_input(
                     ui,
                     &mut draft.info.genre,
-                    220.0,
+                    200.0,
                     "proj_genre",
                     None,
                 );
             },
         );
+        row_divider(ui);
         setting_row(
             ui,
             t!("project.year").as_ref(),
@@ -271,6 +280,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                 );
             },
         );
+        row_divider(ui);
         setting_row(
             ui,
             t!("project.track_no").as_ref(),
@@ -285,6 +295,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                 draft.info.track_no = v.max(0) as u16;
             },
         );
+        row_divider(ui);
         setting_row(
             ui,
             t!("project.disc_no").as_ref(),
@@ -386,6 +397,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
         );
 
         // ── Description ──
+        row_divider(ui);
         setting_row(
             ui,
             t!("project.description").as_ref(),
@@ -401,6 +413,20 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
             },
         );
     });
+}
+
+/// 卡片内设置行之间的细分隔线。
+fn row_divider(ui: &mut egui::Ui) {
+    let gap = crate::scaling::scaled_font(ui.ctx(), 2.0);
+    ui.add_space(gap);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(1.0, crate::theme::line_fg().gamma_multiply(0.7)),
+    );
+    ui.add_space(gap);
 }
 
 /// 把草稿写回 doc（点「保存」时调用）：

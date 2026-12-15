@@ -413,6 +413,7 @@ settings.editing.quick_delete.both: "Двойной и правый щелчок
 # ── Unsaved dialog ──
 dialog.unsaved.title: "Несохранённые изменения"
 dialog.unsaved.message: "В текущем проекте есть несохранённые изменения. Сохранить?"
+dialog.unsaved.detail: "Без сохранения текущие изменения будут потеряны."
 dialog.unsaved.save: "Сохранить"
 dialog.unsaved.discard: "Не сохранять"
 dialog.unsaved.back: "Назад"
@@ -533,10 +534,12 @@ dialog.tap_tempo.reset: "Сброс"
 
 # ── New track ──
 dialog.new_track.title: "Новая дорожка"
-dialog.new_track.kind: "Тип"
+dialog.new_track.kind: "Тип дорожки"
 dialog.new_track.kind.midi: "MIDI-дорожка"
 dialog.new_track.kind.instrument: "Инструментальная дорожка"
 dialog.new_track.kind.audio: "Аудиодорожка"
+dialog.new_track.kind.midi_desc: "MIDI-вход и инструменты"
+dialog.new_track.kind.audio_desc: "Аудиозапись и форма волны"
 dialog.new_track.count: "Количество"
 dialog.new_track.assign: "Распределение каналов"
 dialog.new_track.assign.auto: "Авто"
@@ -919,6 +922,7 @@ about.author: "Автор: 节能降耗"
 about.copyright: "Copyright © 2026 节能降耗"
 about.tech: "Создано на Rust и egui"
 about.license: "Лицензия: MIT OR Apache-2.0"
+about.version: "Версия %{v}"
 
 # ── PR control bar (topmost, above the time ruler) ──
 pr_bar.allow_overlap_on: "Перекрытие нот: ВКЛ (нажмите, чтобы отключить)"

@@ -405,7 +405,7 @@ fn format_option_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
 /// 压缩 MIDI 选择窗口按提示段落与两个格式行定高，底部只留确认区。
 fn midi7z_choose_size(ctx: &egui::Context) -> [f32; 2] {
     let hint = t!("midi7z.choose_hint");
-    let mut size = crate::chrome::dialog::content_size(ctx, 375., &[hint.as_ref()], 2);
+    let mut size = crate::chrome::dialog::content_size(ctx, 420., &[hint.as_ref()], 2);
     // 两个选项放进卡片（36 行高 + 6 内边距），比普通 32 行略高。
     size[1] += crate::scaling::scaled_font(ctx, 16.0);
     size

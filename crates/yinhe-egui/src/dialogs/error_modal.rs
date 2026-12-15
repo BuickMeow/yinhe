@@ -19,18 +19,19 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     let modal = egui::Modal::new(egui::Id::unique("yinhe_error_modal"))
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::app_bg())
-                .inner_margin(crate::chrome::dialog::EDGE),
+                .fill(crate::theme::control_bg())
+                .corner_radius(egui::CornerRadius::same(14))
+                .inner_margin(egui::Margin::same(20)),
         )
         .show(ctx, |ui| {
             let screen = ctx.input(|i| i.content_rect().size());
-            ui.set_width(480_f32.min((screen.x - 48.).max(1.)));
+            ui.set_width(420_f32.min((screen.x - 88.).max(1.)));
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(&title)
                         .size(crate::scaling::scaled_font(
                             ctx,
-                            crate::theme::SUB_TITLE_FONT,
+                            crate::theme::SUB_TITLE_FONT + 2.0,
                         ))
                         .color(crate::theme::text_primary()),
                 )
@@ -45,22 +46,19 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&message)
-                                .size(crate::scaling::scaled_font(
-                                    ctx,
-                                    crate::theme::SUB_TITLE_FONT,
-                                ))
+                                .size(crate::scaling::scaled_font(ctx, crate::theme::BODY_FONT))
                                 .color(crate::theme::text_primary()),
                         )
                         .selectable(true)
                         .wrap(),
                     );
                 });
-            ui.add_space(12.0);
+            ui.add_space(22.0);
 
             let copy_label = t!("common.copy").to_string();
             let ok_label = t!("common.ok").to_string();
             let buttons = [
-                DialogButton::secondary(&copy_label),
+                DialogButton::ghost(&copy_label),
                 DialogButton::primary(&ok_label),
             ];
             let responses = dialog_button_row_responses(ui, &buttons);

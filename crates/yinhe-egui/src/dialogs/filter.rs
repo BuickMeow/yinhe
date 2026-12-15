@@ -197,7 +197,7 @@ fn filter_window_size(ctx: &egui::Context, state: &FilterDialogState) -> [f32; 2
             rows += state.automation_targets.len().min(6);
         }
     }
-    crate::chrome::dialog::content_size(ctx, 420., &paragraphs, rows)
+    crate::chrome::dialog::content_size(ctx, 480., &paragraphs, rows)
 }
 
 /// 显示筛选对话框。返回用户动作。

@@ -33,8 +33,11 @@ pub(crate) fn show_viewport(
             t!("dialog.unsaved.title").as_ref(),
             crate::chrome::dialog::content_size(
                 ctx,
-                360.,
-                &[t!("dialog.unsaved.message").as_ref()],
+                420.,
+                &[
+                    t!("dialog.unsaved.message").as_ref(),
+                    t!("dialog.unsaved.detail").as_ref(),
+                ],
                 0,
             ),
             false,
@@ -76,29 +79,68 @@ pub(crate) fn show_viewport(
                                     .selectable(false)
                                     .wrap(),
                                 );
+                                ui.add_space(crate::theme::GAP_TIGHT);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(t!("dialog.unsaved.detail").as_ref())
+                                            .size(crate::scaling::scaled_font(
+                                                ui.ctx(),
+                                                crate::theme::BODY_FONT,
+                                            ))
+                                            .color(crate::theme::text_secondary()),
+                                    )
+                                    .selectable(false)
+                                    .wrap(),
+                                );
                             },
                             |ui| {
-                                use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
-                                };
+                                use crate::chrome::dialog_buttons::{DialogButton, dialog_button};
                                 let discard = t!("dialog.unsaved.discard");
                                 let back = t!("dialog.unsaved.back");
                                 let save = t!("dialog.unsaved.save");
-                                if let Some(idx) = dialog_button_row(
-                                    ui,
-                                    &[
-                                        DialogButton::danger(discard.as_ref()),
-                                        DialogButton::secondary(back.as_ref()),
-                                        DialogButton::primary(save.as_ref()),
-                                    ],
-                                ) {
-                                    *action_cb.borrow_mut() = Some(match idx {
-                                        0 => Action::Discard,
-                                        1 => Action::Cancel,
-                                        _ => Action::Save,
-                                    });
-                                    close = true;
-                                }
+                                let h = crate::scaling::scaled_font(ui.ctx(), 32.0);
+                                let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
+                                let avail = ui.available_width();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        if dialog_button(
+                                            ui,
+                                            &DialogButton::danger(discard.as_ref()),
+                                        )
+                                        .clicked()
+                                        {
+                                            *action_cb.borrow_mut() = Some(Action::Discard);
+                                            close = true;
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = gap;
+                                                if dialog_button(
+                                                    ui,
+                                                    &DialogButton::primary(save.as_ref()),
+                                                )
+                                                .clicked()
+                                                {
+                                                    *action_cb.borrow_mut() = Some(Action::Save);
+                                                    close = true;
+                                                }
+                                                if dialog_button(
+                                                    ui,
+                                                    &DialogButton::ghost(back.as_ref()),
+                                                )
+                                                .clicked()
+                                                {
+                                                    *action_cb.borrow_mut() = Some(Action::Cancel);
+                                                    close = true;
+                                                }
+                                            },
+                                        );
+                                    },
+                                );
                             },
                         );
                     });

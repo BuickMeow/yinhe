@@ -137,7 +137,7 @@ impl InsertBpmState {
             ctx,
             "insert_bpm_dialog",
             title.as_ref(),
-            crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref()], 1),
+            crate::chrome::dialog::content_size(ctx, 360., &[position.as_ref()], 1),
             |ui| {
                 ui.add_space(crate::theme::GAP_SM);
                 context_label(ui, position.as_ref());
@@ -215,7 +215,7 @@ impl InsertTimeSigState {
             ctx,
             "insert_timesig_dialog",
             title.as_ref(),
-            crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref()], 1),
+            crate::chrome::dialog::content_size(ctx, 360., &[position.as_ref()], 1),
             |ui| {
                 ui.add_space(crate::theme::GAP_SM);
                 context_label(ui, position.as_ref());
@@ -337,7 +337,7 @@ impl InsertPcState {
             ctx,
             "insert_pc_dialog",
             title.as_ref(),
-            crate::chrome::dialog::content_size(ctx, 340., &[position.as_ref(), &self.targets], 1),
+            crate::chrome::dialog::content_size(ctx, 360., &[position.as_ref(), &self.targets], 1),
             |ui| {
                 ui.add_space(crate::theme::GAP_SM);
                 context_label(ui, position.as_ref());

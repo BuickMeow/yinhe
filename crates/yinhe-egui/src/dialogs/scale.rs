@@ -14,7 +14,7 @@ use crate::chrome::dialog::{
     centered_viewport_builder, content_with_bottom_buttons, title_bar_left,
 };
 use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
-use crate::widgets::{menu, rows};
+use crate::widgets::rows;
 
 pub const VIEWPORT_ID: &str = "scale_dialog";
 
@@ -180,138 +180,184 @@ impl ScaleDialogState {
         action
     }
 
-    /// 对话框主体：两列滚动 + 迷你钢琴卷帘预览 + 名称 + 开关。
+    /// 对话框主体：根音/音阶列表卡片 + 迷你钢琴卷帘预览卡片 + 名称 + 开关。
     fn body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+        ui.spacing_mut().item_spacing.y = 0.0;
 
-        // 固定行高列表统一走 `widgets::scroll::rows_scroll`：视口高度对齐到
-        // 「行高 + 行距」的整数倍，非整数倍时底边不会露半截行。
-        let row_h = crate::widgets::control::h(&ctx);
-        let step = row_h + ui.spacing().item_spacing.y;
-        let max_rows = (crate::scaling::scaled_font(&ctx, 260.0) / step)
-            .floor()
-            .max(1.0) as usize;
-        let list_h = max_rows as f32 * step;
+        let row_h = scale(28.0);
+        let card_pad = 2.0;
+        let card_h = 12.0 * row_h + 2.0 * scale(card_pad);
+        let heading_h = scale(16.0);
+        let heading_gap = scale(4.0);
+        let columns_h = heading_h + heading_gap + card_h;
 
-        let columns_h =
-            ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y + list_h;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), columns_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                crate::widgets::grid::three_columns(
+                crate::widgets::grid::fixed_columns(
                     ui,
-                    crate::scaling::scaled_font(&ctx, 12.0),
-                    crate::scaling::scaled_font(&ctx, 80.0),
-                    crate::scaling::scaled_font(&ctx, 170.0),
+                    scale(12.0),
+                    columns_h,
+                    &[
+                        egui_extras::Size::exact(scale(76.0)),
+                        egui_extras::Size::exact(scale(172.0)),
+                        egui_extras::Size::remainder(),
+                    ],
                     |cells| {
                         // 左列：根音
                         cells.cell(|ui| {
-                            ui.label(
-                                egui::RichText::new(t!("timecode.root").as_ref())
-                                    .size(crate::scaling::scaled_font(
-                                        &ctx,
-                                        crate::theme::BODY_FONT,
-                                    ))
-                                    .color(crate::theme::text_label()),
-                            );
-                            crate::widgets::scroll::rows_scroll(
-                                ui,
-                                "scale_root_list",
-                                row_h,
-                                Some(max_rows),
-                                |ui| {
-                                    for root in 0..12u8 {
-                                        let selected = root == self.root;
-                                        if ui
-                                            .add(menu::menu_item_button(
-                                                ui,
-                                                selected,
-                                                NOTE_NAMES[(root % 12) as usize],
-                                            ))
-                                            .clicked()
-                                        {
-                                            self.root = root;
-                                        }
-                                    }
-                                },
-                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                micro_heading(ui, t!("timecode.root").as_ref(), heading_h);
+                                ui.add_space(heading_gap);
+                                rows::list_card_pad(ui, card_pad, |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("scale_root_list")
+                                        .max_height((card_h - 2.0 * scale(card_pad)).max(1.0))
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            for root in 0..12u8 {
+                                                let selected = root == self.root;
+                                                if rows::option_row(
+                                                    ui,
+                                                    selected,
+                                                    NOTE_NAMES[(root % 12) as usize],
+                                                    row_h,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.root = root;
+                                                }
+                                            }
+                                        });
+                                });
+                            });
                         });
 
                         // 中列：音阶名
                         cells.cell(|ui| {
-                            ui.label(
-                                egui::RichText::new(t!("timecode.scale").as_ref())
-                                    .size(crate::scaling::scaled_font(
-                                        &ctx,
-                                        crate::theme::BODY_FONT,
-                                    ))
-                                    .color(crate::theme::text_label()),
-                            );
-                            crate::widgets::scroll::rows_scroll(
-                                ui,
-                                "scale_name_list",
-                                row_h,
-                                Some(max_rows),
-                                |ui| {
-                                    for &scale in ScaleType::ALL {
-                                        let selected = scale == self.scale;
-                                        if ui
-                                            .add(menu::menu_item_button(
-                                                ui,
-                                                selected,
-                                                scale.english_name(),
-                                            ))
-                                            .clicked()
-                                        {
-                                            self.scale = scale;
-                                        }
-                                    }
-                                },
-                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                micro_heading(ui, t!("timecode.scale").as_ref(), heading_h);
+                                ui.add_space(heading_gap);
+                                rows::list_card_pad(ui, card_pad, |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("scale_name_list")
+                                        .max_height((card_h - 2.0 * scale(card_pad)).max(1.0))
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            for &scale_type in ScaleType::ALL {
+                                                let selected = scale_type == self.scale;
+                                                if rows::option_row(
+                                                    ui,
+                                                    selected,
+                                                    scale_type.english_name(),
+                                                    row_h,
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.scale = scale_type;
+                                                }
+                                            }
+                                        });
+                                });
+                            });
                         });
 
                         // 右列：迷你钢琴卷帘（键盘 + 调内音音符条），随主题配色。
                         cells.cell(|ui| {
-                            // 空出与左侧「根音/音阶」标题等高的位置，使预览与列表顶边对齐。
-                            ui.add_space(
-                                ui.text_style_height(&egui::TextStyle::Body)
-                                    + ui.spacing().item_spacing.y,
-                            );
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(crate::scaling::scaled_font(&ctx, 170.0), list_h),
-                                egui::Sense::hover(),
-                            );
-                            crate::piano_view::keyboard::paint_mini(
-                                ui.painter(),
-                                rect,
-                                48, // C3
-                                72, // C5
-                                self.scale.pitch_classes(self.root),
-                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                micro_heading(ui, "", heading_h);
+                                ui.add_space(heading_gap);
+                                rows::list_card_pad(ui, 4.0, |ui| {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(
+                                            ui.available_width(),
+                                            (card_h - 2.0 * scale(4.0)).max(1.0),
+                                        ),
+                                        egui::Sense::hover(),
+                                    );
+                                    crate::piano_view::keyboard::paint_mini(
+                                        ui.painter(),
+                                        rect,
+                                        48, // C3
+                                        72, // C5
+                                        self.scale.pitch_classes(self.root),
+                                    );
+                                });
+                            });
                         });
                     },
                 );
             },
         );
 
-        ui.add_space(crate::scaling::scaled_font(&ctx, 8.0));
-        rows::value_row(
-            ui,
-            t!("timecode.keysig_name").as_ref(),
-            format!(
-                "{} {}",
-                NOTE_NAMES[(self.root % 12) as usize],
-                self.scale.english_name()
-            ),
+        ui.add_space(scale(12.0));
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), scale(18.0)),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add_space(scale(4.0));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}: {} {}",
+                        t!("timecode.keysig_name"),
+                        NOTE_NAMES[(self.root % 12) as usize],
+                        self.scale.english_name()
+                    ))
+                    .size(scale(crate::theme::BODY_FONT))
+                    .color(crate::theme::text_secondary()),
+                );
+            },
         );
         // 插入模式只选调式，不涉及「覆盖显示 / 使用工程事件」。
         if self.insert_tick.is_none() {
-            ui.add_space(crate::scaling::scaled_font(&ctx, crate::theme::GAP_SM));
-            crate::widgets::checkbox::checkbox(ui, &mut self.override_on, t!("timecode.override"));
-            crate::widgets::checkbox::checkbox(ui, &mut self.use_events, t!("timecode.use_events"));
+            ui.add_space(scale(8.0));
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), scale(32.0)),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = scale(16.0);
+                    ui.add_space(scale(4.0));
+                    crate::widgets::checkbox::checkbox_inline(
+                        ui,
+                        &mut self.override_on,
+                        t!("timecode.override"),
+                    );
+                    crate::widgets::checkbox::checkbox_inline(
+                        ui,
+                        &mut self.use_events,
+                        t!("timecode.use_events"),
+                    );
+                },
+            );
         }
     }
+}
+
+/// 列表列头：11 号次要文字，固定行高。
+fn micro_heading(ui: &mut egui::Ui, text: &str, height: f32) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            if !text.is_empty() {
+                ui.label(
+                    egui::RichText::new(text)
+                        .size(crate::scaling::scaled_font(
+                            ui.ctx(),
+                            crate::theme::SMALL_FONT,
+                        ))
+                        .color(crate::theme::text_label()),
+                );
+            }
+        },
+    );
 }

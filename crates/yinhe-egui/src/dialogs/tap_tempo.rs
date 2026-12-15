@@ -90,7 +90,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
         crate::chrome::dialog::centered_viewport_builder(
             ctx,
             title.as_ref(),
-            [320.0, 286.0],
+            [340.0, 300.0],
             false,
         ),
         |vctx, _class| {

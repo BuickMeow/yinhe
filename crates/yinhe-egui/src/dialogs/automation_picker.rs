@@ -191,7 +191,7 @@ pub(crate) fn show_viewport(
         crate::chrome::dialog::centered_viewport_builder(
             ctx,
             title.as_ref(),
-            [520.0, 560.0],
+            [510.0, 540.0],
             false,
         ),
         |vctx, _class| {
@@ -275,10 +275,12 @@ pub(crate) fn show_viewport(
 /// 行布局统一「目标在左、控件（步进器/单选）在右」；所有行放在同一个
 /// ScrollArea 里（自定义两行是第 0/1 行），保证各行同宽、圆点对齐。
 fn content(ui: &mut egui::Ui, state: &mut AutomationPickerState) {
-    ui.add_space(4.0);
-    let row_h = crate::widgets::control::h(ui.ctx());
-    let pad = crate::scaling::scaled_font(ui.ctx(), 8.0);
-    let label_size = crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT);
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let row_h = scale(36.0);
+    let pad = scale(10.0);
+    let label_size = scale(crate::theme::BODY_FONT);
+    ui.add_space(2.0);
 
     // 设备自带参数：标题 + 搜索（固定，不随列表滚动）。
     crate::widgets::rows::inline_row(ui, |ui| {
@@ -288,17 +290,14 @@ fn content(ui: &mut egui::Ui, state: &mut AutomationPickerState) {
                 state.device_name,
                 t!("dialog.automation.count", n = state.entries.len())
             ))
-            .size(crate::scaling::scaled_font(
-                ui.ctx(),
-                crate::theme::BODY_FONT,
-            ))
+            .size(scale(crate::theme::BODY_FONT))
             .color(crate::theme::text_secondary()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if crate::widgets::text_input::control_text_input(
                 ui,
                 &mut state.search,
-                140.0,
+                scale(150.0),
                 "auto_picker_search",
                 Some(t!("mix.search").as_ref()),
             )
@@ -308,100 +307,88 @@ fn content(ui: &mut egui::Ui, state: &mut AutomationPickerState) {
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(crate::theme::GAP);
 
     let cc_hint = t!("hint.pr.custom_cc");
     let rpn_hint = t!("hint.pr.custom_rpn");
     let cc_label = t!("arrange.custom_cc");
     let rpn_label = t!("arrange.custom_rpn");
+    let custom_row_h = scale(40.0);
 
-    // 前两行固定为自定义 CC / RPN，第 3 行为「常用」分组标题，其余为设备参数（行 3 起）。
-    let total = 3 + state.filtered.len();
-    egui::ScrollArea::vertical()
-        .id_salt("automation_picker_list")
-        .auto_shrink([false, false])
-        .max_height(ui.available_height())
-        .show_rows(ui, row_h, total, |ui, range| {
-            let dev_start = range.start.saturating_sub(3);
-            let dev_end = range.end.saturating_sub(3).min(state.filtered.len());
-            let vis: Vec<usize> = if dev_start < dev_end {
-                state.filtered[dev_start..dev_end].to_vec()
-            } else {
-                Vec::new()
-            };
-            let mut vis_iter = vis.iter();
-            for row_idx in range.clone() {
-                match row_idx {
-                    0 => {
-                        if pick_row(
-                            ui,
-                            state.selection == Selection::CustomCc,
-                            cc_label.as_ref(),
-                            Some((&mut state.custom_cc, cc_hint.as_ref())),
-                            row_h,
-                            pad,
-                            label_size,
-                        ) {
-                            state.selection = Selection::CustomCc;
-                        }
-                    }
-                    1 => {
-                        if pick_row(
-                            ui,
-                            state.selection == Selection::CustomRpn,
-                            rpn_label.as_ref(),
-                            Some((&mut state.custom_rpn, rpn_hint.as_ref())),
-                            row_h,
-                            pad,
-                            label_size,
-                        ) {
-                            state.selection = Selection::CustomRpn;
-                        }
-                    }
-                    2 => {
-                        // 「常用」分组标题（非可选项）：其下为带标签的常用 CC/PB/RPN。
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), row_h),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add_space(pad);
-                                ui.label(
-                                    egui::RichText::new(t!("arrange.common_cc"))
-                                        .size(crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::SUB_TITLE_FONT,
-                                        ))
-                                        .color(crate::theme::text_primary()),
-                                );
-                            },
-                        );
-                    }
-                    _ => {
-                        if let Some(&pi) = vis_iter.next() {
-                            let label = state.entries[pi].label.clone();
-                            if pick_row(
-                                ui,
-                                state.selection == Selection::Entry(pi),
-                                &label,
-                                None,
-                                row_h,
-                                pad,
-                                label_size,
-                            ) {
-                                state.selection = Selection::Entry(pi);
-                            }
-                        }
+    // 自定义 CC / RPN：同一张列表卡片，行高 40 承载步进器。
+    crate::widgets::rows::list_card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = scale(2.0);
+        if pick_row(
+            ui,
+            state.selection == Selection::CustomCc,
+            cc_label.as_ref(),
+            Some((&mut state.custom_cc, cc_hint.as_ref())),
+            custom_row_h,
+            pad,
+            label_size,
+        ) {
+            state.selection = Selection::CustomCc;
+        }
+        if pick_row(
+            ui,
+            state.selection == Selection::CustomRpn,
+            rpn_label.as_ref(),
+            Some((&mut state.custom_rpn, rpn_hint.as_ref())),
+            custom_row_h,
+            pad,
+            label_size,
+        ) {
+            state.selection = Selection::CustomRpn;
+        }
+    });
+
+    ui.add_space(crate::theme::GAP_SM);
+    // 「常用」分组标题（非可选项）：其下为设备参数单选列表。
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), scale(16.0)),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(scale(4.0));
+            ui.label(
+                egui::RichText::new(t!("arrange.common_cc"))
+                    .size(scale(crate::theme::SMALL_FONT))
+                    .color(crate::theme::text_label()),
+            );
+        },
+    );
+    ui.add_space(crate::theme::GAP_SM);
+
+    crate::widgets::rows::list_card(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("automation_picker_list")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height())
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = scale(2.0);
+                let mut clicked: Option<usize> = None;
+                for &pi in &state.filtered {
+                    let label = state.entries[pi].label.clone();
+                    if pick_row(
+                        ui,
+                        state.selection == Selection::Entry(pi),
+                        &label,
+                        None,
+                        row_h,
+                        pad,
+                        label_size,
+                    ) {
+                        clicked = Some(pi);
                     }
                 }
-            }
-        });
+                if let Some(pi) = clicked {
+                    state.selection = Selection::Entry(pi);
+                }
+            });
+    });
 }
 
-/// 一行单选：目标名在左；右侧依次为「可选步进器 + 单选圆点」。
-/// 只有单选圆点可点击（返回它是否被点击），整行不可点。
-///
-/// 用固定高度的 `allocate_ui_with_layout` 行（不用 `scope_builder` 放控件：
-/// `scope_builder` 会按子内容高度回退父游标，导致带控件的行变矮、行距不齐）。
+/// 一行单选：单选圆点在左、名称居中偏左；可选步进器在右。
+/// 整行空白区域可点选中，步进器与圆点保留自身交互。
 fn pick_row(
     ui: &mut egui::Ui,
     selected: bool,
@@ -411,23 +398,41 @@ fn pick_row(
     pad: f32,
     label_size: f32,
 ) -> bool {
-    let stepper_w = crate::scaling::scaled_font(ui.ctx(), 96.0);
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let stepper_w = scale(96.0);
+    let radius = scale(8.0);
     let outcome = ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             let row_rect = ui.max_rect();
+            let row_resp = ui.interact(
+                row_rect,
+                egui::Id::new((
+                    "auto_pick_row",
+                    row_rect.min.x.to_bits(),
+                    row_rect.min.y.to_bits(),
+                )),
+                egui::Sense::click(),
+            );
             if selected {
-                ui.painter()
-                    .rect_filled(row_rect, 4.0, crate::theme::selected_bg());
-            } else if ui.rect_contains_pointer(row_rect) {
+                let tint = yinhe_theme::egui_colors::mix(
+                    crate::theme::control_bg(),
+                    crate::theme::accent_active(),
+                    0.14,
+                );
+                ui.painter().rect_filled(row_rect, radius, tint);
+            } else if row_resp.hovered() {
                 ui.painter().rect_filled(
                     row_rect,
-                    4.0,
-                    crate::theme::hover_color(crate::theme::app_bg()),
+                    radius,
+                    crate::theme::hover_color(crate::theme::control_bg()),
                 );
             }
             ui.add_space(pad);
+            let radio = crate::widgets::radio::radio(ui, selected);
+            ui.add_space(scale(8.0));
             ui.label(
                 egui::RichText::new(label)
                     .size(label_size)
@@ -439,7 +444,6 @@ fn pick_row(
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(pad);
-                let radio = crate::widgets::radio::radio(ui, selected);
                 if let Some((value, hint)) = stepper {
                     let sr = crate::widgets::stepper::stepper(value)
                         .range(0..=127)
@@ -448,9 +452,8 @@ fn pick_row(
                         .show(ui);
                     crate::widgets::hint::hover(ui.ctx(), &sr, hint);
                 }
-                radio.clicked()
-            })
-            .inner
+            });
+            radio.clicked() || row_resp.clicked()
         },
     );
     outcome.inner

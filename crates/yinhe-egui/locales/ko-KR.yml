@@ -357,6 +357,7 @@ settings.auto_save.interval_minutes: "%{n}분"
 # ── 저장되지 않음 대화상자 ──
 dialog.unsaved.title: "저장되지 않은 변경사항"
 dialog.unsaved.message: "현재 프로젝트에 저장되지 않은 변경사항이 있습니다. 저장하시겠습니까?"
+dialog.unsaved.detail: "저장하지 않으면 이번 편집 내용이 손실됩니다."
 dialog.unsaved.save: "저장"
 dialog.unsaved.discard: "저장 안 함"
 dialog.unsaved.back: "뒤로"
@@ -957,10 +958,12 @@ settings.midi_export.dedup_overlaps_desc: "내보낼 때 같은 트랙/같은 �
 
 # ── 새 트랙 ──
 dialog.new_track.title: "새 트랙"
-dialog.new_track.kind: "종류"
+dialog.new_track.kind: "트랙 유형"
 dialog.new_track.kind.midi: "MIDI 트랙"
 dialog.new_track.kind.instrument: "악기 트랙"
 dialog.new_track.kind.audio: "오디오 트랙"
+dialog.new_track.kind.midi_desc: "MIDI 입력 및 사운드 소스"
+dialog.new_track.kind.audio_desc: "오디오 녹음 및 파형"
 dialog.new_track.count: "개수"
 dialog.new_track.assign: "채널 할당"
 dialog.new_track.assign.auto: "자동"
@@ -987,6 +990,7 @@ about.author: "제작자: 节能降耗"
 about.copyright: "Copyright © 2026 节能降耗"
 about.tech: "Rust와 egui로 제작"
 about.license: "라이선스: MIT OR Apache-2.0"
+about.version: "버전 %{v}"
 
 # ── PR 제어 바 (최상단, 시간 눈금 위) ──
 pr_bar.allow_overlap_on: "새 겹침 노트 허용: 켬 (클릭하면 끔)"

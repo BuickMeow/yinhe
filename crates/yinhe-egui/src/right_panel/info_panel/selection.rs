@@ -363,29 +363,17 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
     if view != SelView::Am {
         ui.add_space(crate::theme::GAP);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // right_to_left：先放右侧的「垂直翻转」，再放左侧的「水平翻转」。
-            let flip_v = crate::widgets::flat::flat_button_filled_auto(
-                ui,
-                egui::RichText::new(t!("sel.flip_vertical")).size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::BODY_FONT,
-                )),
-                true,
-            );
-            crate::widgets::hint::hover(ui.ctx(), &flip_v, t!("hint.info.flip_vertical"));
-            if flip_v.clicked() {
-                let before = doc.capture_snapshot();
-                if let Some(action) = doc.flip_selected_notes(FlipAxis::Vertical) {
-                    doc.push_undo(action, t!("undo.flip_vertical").as_ref(), before);
-                }
-            }
-            ui.add_space(crate::theme::GAP_SM);
+            // right_to_left：先放右侧的「水平翻转」，再放左侧的「垂直翻转」。
+            let font = crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT);
+            let color = crate::theme::text_primary();
             let flip_h = crate::widgets::flat::flat_button_filled_auto(
                 ui,
-                egui::RichText::new(t!("sel.flip_horizontal")).size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::BODY_FONT,
-                )),
+                crate::widgets::icon_text::icon_text(
+                    egui_material_icons::icons::ICON_SWAP_HORIZ,
+                    t!("sel.flip_horizontal").as_ref(),
+                    font,
+                    color,
+                ),
                 true,
             );
             crate::widgets::hint::hover(ui.ctx(), &flip_h, t!("hint.info.flip_horizontal"));
@@ -393,6 +381,24 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
                 let before = doc.capture_snapshot();
                 if let Some(action) = doc.flip_selected_notes(FlipAxis::Horizontal) {
                     doc.push_undo(action, t!("undo.flip_horizontal").as_ref(), before);
+                }
+            }
+            ui.add_space(crate::theme::GAP_SM);
+            let flip_v = crate::widgets::flat::flat_button_filled_auto(
+                ui,
+                crate::widgets::icon_text::icon_text(
+                    egui_material_icons::icons::ICON_SWAP_VERT,
+                    t!("sel.flip_vertical").as_ref(),
+                    font,
+                    color,
+                ),
+                true,
+            );
+            crate::widgets::hint::hover(ui.ctx(), &flip_v, t!("hint.info.flip_vertical"));
+            if flip_v.clicked() {
+                let before = doc.capture_snapshot();
+                if let Some(action) = doc.flip_selected_notes(FlipAxis::Vertical) {
+                    doc.push_undo(action, t!("undo.flip_vertical").as_ref(), before);
                 }
             }
         });

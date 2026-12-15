@@ -41,7 +41,7 @@ pub(crate) fn show_viewport(
             title.as_ref(),
             crate::chrome::dialog::content_size(
                 ctx,
-                460.,
+                480.,
                 &[t!("dialog.autosave_recovery.desc").as_ref()],
                 entries
                     .iter()
@@ -81,85 +81,167 @@ pub(crate) fn show_viewport(
                             ui,
                             btn_zone_h,
                             |ui| {
-                                ui.add_space(4.0);
-                                ui.label(t!("dialog.autosave_recovery.desc").as_ref());
-                                ui.add_space(8.0);
-                                egui::ScrollArea::vertical()
-                                    .auto_shrink([false, false])
-                                    .max_height(ui.available_height())
+                                let ctx = ui.ctx().clone();
+                                let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(t!("dialog.autosave_recovery.desc").as_ref())
+                                        .size(scale(crate::theme::BODY_FONT))
+                                        .color(crate::theme::text_secondary()),
+                                );
+                                ui.add_space(crate::theme::GAP);
+                                let pad = scale(6.0);
+                                let max_inner = (ui.available_height() - 2.0 * pad).max(1.0);
+                                egui::Frame::new()
+                                    .fill(crate::theme::control_bg())
+                                    .corner_radius(egui::CornerRadius::same(
+                                        scale(12.0).round() as u8,
+                                    ))
+                                    .inner_margin(egui::Margin::same(pad.round() as i8))
                                     .show(ui, |ui| {
-                                        for entry in entries.iter().take(50) {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new(&entry.name)
-                                                        .size(crate::scaling::scaled_font(
-                                                            ui.ctx(),
-                                                            crate::theme::BODY_FONT,
-                                                        ))
-                                                        .color(crate::theme::text_primary()),
-                                                );
-                                                ui.label(
-                                                    egui::RichText::new(format_saved_at(
-                                                        entry.saved_at,
-                                                    ))
-                                                    .size(crate::scaling::scaled_font(
-                                                        ui.ctx(),
-                                                        crate::theme::BODY_FONT,
-                                                    ))
-                                                    .color(crate::theme::text_primary()),
-                                                );
-                                            });
-                                            if let Some(orig) = &entry.original {
-                                                ui.label(
-                                                    egui::RichText::new(orig)
-                                                        .size(crate::scaling::scaled_font(
-                                                            ui.ctx(),
-                                                            crate::theme::BODY_FONT,
-                                                        ))
+                                        ui.set_width(ui.available_width());
+                                        egui::ScrollArea::vertical()
+                                            .max_height(max_inner)
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.spacing_mut().item_spacing.y = 0.0;
+                                                for (idx, entry) in
+                                                    entries.iter().take(50).enumerate()
+                                                {
+                                                    if idx > 0 {
+                                                        ui.add_space(scale(4.0));
+                                                        let (line, _) = ui.allocate_exact_size(
+                                                            egui::vec2(ui.available_width(), 1.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().hline(
+                                                            line.x_range(),
+                                                            line.center().y,
+                                                            egui::Stroke::new(
+                                                                1.0,
+                                                                crate::theme::line_fg(),
+                                                            ),
+                                                        );
+                                                        ui.add_space(scale(4.0));
+                                                    }
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(
+                                                            ui.available_width(),
+                                                            scale(36.0),
+                                                        ),
+                                                        egui::Layout::left_to_right(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.add_space(scale(6.0));
+                                                            ui.label(
+                                                                egui::RichText::new(&entry.name)
+                                                                    .size(scale(
+                                                                        crate::theme::SUB_TITLE_FONT,
+                                                                    ))
+                                                                    .color(crate::theme::text_primary()),
+                                                            );
+                                                            ui.with_layout(
+                                                                egui::Layout::right_to_left(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    ui.add_space(scale(6.0));
+                                                                    ui.label(
+                                                                        egui::RichText::new(
+                                                                            format_saved_at(
+                                                                                entry.saved_at,
+                                                                            ),
+                                                                        )
+                                                                        .size(scale(
+                                                                            crate::theme::SMALL_FONT,
+                                                                        ))
+                                                                        .color(crate::theme::text_label()),
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                    );
+                                                    if let Some(orig) = &entry.original {
+                                                        ui.allocate_ui_with_layout(
+                                                            egui::vec2(
+                                                                ui.available_width(),
+                                                                scale(24.0),
+                                                            ),
+                                                            egui::Layout::left_to_right(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                ui.add_space(scale(6.0));
+                                                                ui.label(
+                                                                    egui::RichText::new(orig)
+                                                                        .size(scale(
+                                                                            crate::theme::BODY_FONT,
+                                                                        ))
+                                                                        .color(crate::theme::text_secondary()),
+                                                                );
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                                if entries.len() > 50 {
+                                                    ui.add_space(scale(4.0));
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            t!(
+                                                                "dialog.autosave_recovery.more",
+                                                                n = entries.len() - 50
+                                                            )
+                                                            .as_ref(),
+                                                        )
+                                                        .size(scale(crate::theme::BODY_FONT))
                                                         .color(crate::theme::text_secondary()),
-                                                );
-                                            }
-                                            ui.add_space(4.0);
-                                        }
-                                        if entries.len() > 50 {
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    t!(
-                                                        "dialog.autosave_recovery.more",
-                                                        n = entries.len() - 50
-                                                    )
-                                                    .as_ref(),
-                                                )
-                                                .size(crate::scaling::scaled_font(
-                                                    ui.ctx(),
-                                                    crate::theme::BODY_FONT,
-                                                ))
-                                                .color(crate::theme::text_secondary()),
-                                            );
-                                        }
+                                                    );
+                                                }
+                                            });
                                     });
                             },
                             |ui| {
                                 use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
+                                    DialogButton, dialog_button,
                                 };
                                 let discard = t!("dialog.autosave_recovery.discard");
                                 let restore = t!("dialog.autosave_recovery.restore");
-                                if let Some(idx) = dialog_button_row(
-                                    ui,
-                                    &[
-                                        DialogButton::danger(discard.as_ref()),
-                                        DialogButton::primary(restore.as_ref()),
-                                    ],
-                                ) {
-                                    action = if idx == 0 {
-                                        RecoveryAction::Discard
-                                    } else {
-                                        RecoveryAction::Restore
-                                    };
-                                    *show = false;
-                                    hide_requested = true;
-                                }
+                                let h = crate::scaling::scaled_font(ui.ctx(), 32.0);
+                                let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
+                                let avail = ui.available_width();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(avail, h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        if dialog_button(
+                                            ui,
+                                            &DialogButton::danger(discard.as_ref()),
+                                        )
+                                        .clicked()
+                                        {
+                                            action = RecoveryAction::Discard;
+                                            *show = false;
+                                            hide_requested = true;
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if dialog_button(
+                                                    ui,
+                                                    &DialogButton::primary(restore.as_ref()),
+                                                )
+                                                .clicked()
+                                                {
+                                                    action = RecoveryAction::Restore;
+                                                    *show = false;
+                                                    hide_requested = true;
+                                                }
+                                            },
+                                        );
+                                    },
+                                );
                             },
                         );
                     });

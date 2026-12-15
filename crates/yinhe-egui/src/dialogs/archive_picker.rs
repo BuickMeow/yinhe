@@ -107,6 +107,7 @@ pub(crate) fn show(
                 }
                 Err(_) => {
                     // Still loading — show spinner
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(t!("dialog.archive.scanning").as_ref());
@@ -117,195 +118,152 @@ pub(crate) fn show(
         }
         ArchivePickerState::Opened(picker) => {
             let mut action = ArchivePickerAction::None;
+            let ctx = ui.ctx().clone();
+            let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
 
             let filename = std::path::Path::new(&picker.path)
                 .file_name()
                 .map(|f| f.to_string_lossy().to_string())
                 .unwrap_or_else(|| picker.path.clone());
             let display_name = truncate_name(&filename, 45);
+            ui.add_space(6.0);
             let source_resp = ui.label(
                 eframe::egui::RichText::new(
                     t!("dialog.archive.source", name = display_name).as_ref(),
                 )
-                .size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::SUB_TITLE_FONT,
-                ))
+                .size(scale(crate::theme::SUB_TITLE_FONT))
                 .color(crate::theme::text_primary()),
             );
             if filename.len() != display_name.len() {
                 source_resp.on_hover_text(&filename);
             }
-            ui.add_space(4.0);
-
-            let search_response = ui.horizontal(|ui| {
-                use egui_material_icons::icons::ICON_SEARCH;
-                ui.label(
-                    eframe::egui::RichText::new(ICON_SEARCH.codepoint)
-                        .family(ICON_SEARCH.font_family())
-                        .size(crate::theme::ICON_FONT)
-                        .color(crate::theme::text_label()),
-                );
-                crate::widgets::text_input::control_text_input(
-                    ui,
-                    &mut picker.search_query,
-                    ui.available_width(),
-                    "archive_search",
-                    Some(t!("dialog.archive.search_hint").as_ref()),
-                )
-            });
-            if search_response.inner.changed() {
+            ui.add_space(8.0);
+            let search_response = crate::widgets::text_input::control_text_input(
+                ui,
+                &mut picker.search_query,
+                ui.available_width().max(1.0),
+                "archive_search",
+                Some(t!("dialog.archive.search_hint").as_ref()),
+            );
+            if search_response.changed() {
                 picker.recompute_filter();
             }
-            ui.add_space(4.0);
+            ui.add_space(8.0);
 
-            let row_height =
-                crate::scaling::scaled_font(ui.ctx(), crate::widgets::control::ROOMY_H);
-            let footer_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-            let selected = std::cell::Cell::new(picker.selected_idx);
+            let footer_h = crate::chrome::dialog_buttons::btn_zone_h(&ctx);
             let count = t!("dialog.archive.file_count", n = picker.filtered.len());
-            let mut clicked = None;
+            let selected_cell = std::cell::Cell::new(picker.selected_idx);
+            let mut cancel_clicked = false;
+            let mut confirm_clicked = false;
+
             crate::chrome::dialog::content_with_bottom_buttons(
                 ui,
                 footer_h,
                 |ui| {
-                    eframe::egui::ScrollArea::vertical()
-                        .auto_shrink([false; 2])
-                        .show_rows(ui, row_height, picker.filtered.len(), |ui, row_range| {
-                            for row_idx in row_range {
-                                let &entry_idx = &picker.filtered[row_idx];
-                                let entry = &picker.entries[entry_idx];
-                                let is_selected = picker.selected_idx == Some(entry_idx);
-
-                                let bg = if is_selected {
-                                    crate::theme::selected_bg()
-                                } else {
-                                    eframe::egui::Color32::TRANSPARENT
-                                };
-
-                                let response = ui.add_sized(
-                                    [ui.available_width(), row_height],
-                                    eframe::egui::Button::new("")
-                                        .fill(bg)
-                                        .stroke(eframe::egui::Stroke::NONE)
-                                        .corner_radius(eframe::egui::CornerRadius::ZERO),
-                                );
-
-                                // hover 用白色 3% 提亮（与主界面列表行一致），选中保持 ROW_SELECTED_BG
-                                if response.hovered() && !is_selected {
-                                    let rect = response.rect;
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        0.0,
-                                        crate::theme::hover_color(crate::theme::app_bg()),
-                                    );
-                                }
-
-                                if response.clicked() {
-                                    picker.selected_idx = Some(entry_idx);
-                                }
-                                if response.double_clicked() {
-                                    let entry = picker.entries[entry_idx].clone();
-                                    action = ArchivePickerAction::LoadFile {
-                                        archive: picker.archive.clone(),
-                                        entry,
-                                    };
-                                    return;
-                                }
-
-                                let response_rect = response.rect;
-                                let prefix = if is_selected { "▶ " } else { "  " };
-                                let display_name = truncate_name(&entry.name, 55);
-                                let text = format!("{}{}", prefix, display_name);
-                                let size_text = format_size(entry.size);
-
-                                ui.painter().text(
-                                    response_rect.left_center() + eframe::egui::vec2(8.0, 0.0),
-                                    eframe::egui::Align2::LEFT_CENTER,
-                                    &text,
-                                    eframe::egui::FontId::proportional(
-                                        crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::BODY_FONT,
-                                        ),
-                                    ),
-                                    if is_selected {
-                                        crate::theme::text_bright()
-                                    } else {
-                                        crate::theme::text_primary()
+                    let pad = scale(6.0);
+                    let list_h = (ui.available_height() - 2.0 * pad).max(1.0);
+                    let row_height = scale(36.0);
+                    eframe::egui::Frame::new()
+                        .fill(crate::theme::control_bg())
+                        .corner_radius(eframe::egui::CornerRadius::same(scale(12.0).round() as u8))
+                        .inner_margin(eframe::egui::Margin::same(pad.round() as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(list_h);
+                            eframe::egui::ScrollArea::vertical()
+                                .id_salt("archive_picker_list")
+                                .auto_shrink([false, false])
+                                .show_rows(
+                                    ui,
+                                    row_height,
+                                    picker.filtered.len(),
+                                    |ui, row_range| {
+                                        for row_idx in row_range {
+                                            let &entry_idx = &picker.filtered[row_idx];
+                                            let entry = &picker.entries[entry_idx];
+                                            let is_selected =
+                                                picker.selected_idx == Some(entry_idx);
+                                            let size_text = format_size(entry.size);
+                                            let response = archive_row(
+                                                ui,
+                                                is_selected,
+                                                &entry.name,
+                                                &size_text,
+                                                row_height,
+                                            );
+                                            if response.clicked() {
+                                                picker.selected_idx = Some(entry_idx);
+                                                selected_cell.set(Some(entry_idx));
+                                            }
+                                            if response.double_clicked() {
+                                                picker.selected_idx = Some(entry_idx);
+                                                selected_cell.set(Some(entry_idx));
+                                                action = ArchivePickerAction::LoadFile {
+                                                    archive: picker.archive.clone(),
+                                                    entry: picker.entries[entry_idx].clone(),
+                                                };
+                                                return;
+                                            }
+                                            if entry.name.chars().count() > 45 {
+                                                response.on_hover_text(&entry.name);
+                                            }
+                                        }
                                     },
                                 );
-
-                                if display_name.len() != entry.name.len() {
-                                    let name_rect = eframe::egui::Rect::from_min_size(
-                                        response_rect.left_center() + eframe::egui::vec2(8.0, 0.0),
-                                        eframe::egui::vec2(
-                                            response_rect.width() * 0.75,
-                                            response_rect.height(),
-                                        ),
-                                    );
-                                    let name_resp = ui.interact(
-                                        name_rect,
-                                        ui.next_auto_id(),
-                                        eframe::egui::Sense::hover(),
-                                    );
-                                    name_resp.on_hover_text(&entry.name);
-                                }
-                                ui.painter().text(
-                                    response_rect.right_center() + eframe::egui::vec2(-8.0, 0.0),
-                                    eframe::egui::Align2::RIGHT_CENTER,
-                                    &size_text,
-                                    eframe::egui::FontId::proportional(
-                                        crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::BODY_FONT,
-                                        ),
-                                    ),
-                                    crate::theme::text_secondary(),
-                                );
-                            }
                         });
-                    selected.set(picker.selected_idx);
                 },
                 |ui| {
-                    use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
+                    use crate::chrome::dialog_buttons::{DialogButton, dialog_button};
                     let cancel = t!("common.cancel");
                     let confirm = t!("common.confirm");
-                    clicked = dialog_button_row(
-                        ui,
-                        &[
-                            DialogButton::secondary(cancel.as_ref()),
-                            DialogButton::primary(confirm.as_ref())
-                                .enabled(selected.get().is_some()),
-                        ],
-                    );
-                    ui.with_layout(
+                    let h = scale(32.0);
+                    let gap = scale(8.0);
+                    let avail = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        eframe::egui::vec2(avail, h),
                         eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
                         |ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
                             ui.add(
                                 eframe::egui::Label::new(
                                     eframe::egui::RichText::new(count.as_ref())
-                                        .size(crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::SMALL_FONT,
-                                        ))
-                                        .color(crate::theme::text_secondary()),
+                                        .size(scale(crate::theme::SMALL_FONT))
+                                        .color(crate::theme::text_label()),
                                 )
                                 .truncate(),
+                            );
+                            ui.with_layout(
+                                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = gap;
+                                    if dialog_button(
+                                        ui,
+                                        &DialogButton::primary(confirm.as_ref())
+                                            .enabled(selected_cell.get().is_some()),
+                                    )
+                                    .clicked()
+                                    {
+                                        confirm_clicked = true;
+                                    }
+                                    if dialog_button(ui, &DialogButton::ghost(cancel.as_ref()))
+                                        .clicked()
+                                    {
+                                        cancel_clicked = true;
+                                    }
+                                },
                             );
                         },
                     );
                 },
             );
-            match (clicked, picker.selected_idx) {
-                (Some(0), _) => action = ArchivePickerAction::Cancel,
-                (Some(1), Some(idx)) => {
-                    action = ArchivePickerAction::LoadFile {
-                        archive: picker.archive.clone(),
-                        entry: picker.entries[idx].clone(),
-                    }
-                }
-                _ => {}
+            if cancel_clicked {
+                action = ArchivePickerAction::Cancel;
+            } else if confirm_clicked && let Some(idx) = selected_cell.get() {
+                picker.selected_idx = Some(idx);
+                action = ArchivePickerAction::LoadFile {
+                    archive: picker.archive.clone(),
+                    entry: picker.entries[idx].clone(),
+                };
             }
 
             if ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
@@ -315,6 +273,75 @@ pub(crate) fn show(
             action
         }
     }
+}
+
+/// 归档文件行：名称 + 右侧大小，选中柔色强调底、整行可点。
+fn archive_row(
+    ui: &mut eframe::egui::Ui,
+    selected: bool,
+    name: &str,
+    size: &str,
+    row_h: f32,
+) -> eframe::egui::Response {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let (rect, resp) = ui.allocate_exact_size(
+        eframe::egui::vec2(ui.available_width(), row_h),
+        eframe::egui::Sense::click(),
+    );
+    let radius = scale(8.0);
+    if selected {
+        let tint = yinhe_theme::egui_colors::mix(
+            crate::theme::control_bg(),
+            crate::theme::accent_active(),
+            0.14,
+        );
+        ui.painter().rect_filled(rect, radius, tint);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            radius,
+            crate::theme::hover_color(crate::theme::control_bg()),
+        );
+    }
+    let pad = scale(10.0);
+    let size_galley = ui.painter().layout_no_wrap(
+        size.to_owned(),
+        eframe::egui::FontId::proportional(scale(crate::theme::SMALL_FONT)),
+        crate::theme::text_label(),
+    );
+    let name_max = (rect.width() - 2.0 * pad - size_galley.size().x - scale(8.0)).max(1.0);
+    let name_galley = ui.painter().layout(
+        name.to_owned(),
+        eframe::egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
+        crate::theme::text_primary(),
+        name_max,
+    );
+    ui.painter().with_clip_rect(rect).galley(
+        eframe::egui::pos2(
+            rect.min.x + pad,
+            rect.center().y - name_galley.size().y * 0.5,
+        ),
+        name_galley,
+        crate::theme::text_primary(),
+    );
+    ui.painter().galley(
+        eframe::egui::pos2(
+            rect.max.x - pad - size_galley.size().x,
+            rect.center().y - size_galley.size().y * 0.5,
+        ),
+        size_galley,
+        crate::theme::text_label(),
+    );
+    resp.widget_info(|| {
+        eframe::egui::WidgetInfo::selected(
+            eframe::egui::Role::Button,
+            ui.is_enabled(),
+            selected,
+            name.to_owned(),
+        )
+    });
+    resp.on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
 }
 
 pub(crate) fn show_viewport(
@@ -456,7 +483,7 @@ pub(crate) fn show_password_prompt_viewport(
         crate::chrome::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("dialog.archive.password_title").as_ref(),
-            [460.0, 196.0],
+            [460.0, 220.0],
             false,
         ),
         move |vctx, _class| {
@@ -528,7 +555,7 @@ fn show_password_prompt(
         ui,
         btn_zone_h,
         |ui| {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let display_name = truncate_name(&filename, 40);
             let prompt_resp = ui.label(
                 eframe::egui::RichText::new(
@@ -536,7 +563,7 @@ fn show_password_prompt(
                 )
                 .size(crate::scaling::scaled_font(
                     ui.ctx(),
-                    crate::theme::SUB_TITLE_FONT,
+                    crate::theme::SUB_TITLE_FONT + 1.0,
                 ))
                 .color(crate::theme::text_primary()),
             );
@@ -552,7 +579,7 @@ fn show_password_prompt(
                             ui.ctx(),
                             crate::theme::BODY_FONT,
                         ))
-                        .color(crate::theme::text_primary()),
+                        .color(crate::theme::text_secondary()),
                 );
             }
 
@@ -609,8 +636,6 @@ fn show_password_prompt(
             );
 
             password_len_cb.set(prompt.password.len());
-            ui.add_space(8.0);
-            ui.separator();
         },
         |ui| {
             use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
@@ -620,7 +645,7 @@ fn show_password_prompt(
             if let Some(idx) = dialog_button_row(
                 ui,
                 &[
-                    DialogButton::secondary(cancel.as_ref()),
+                    DialogButton::ghost(cancel.as_ref()),
                     DialogButton::primary(confirm.as_ref()).enabled(confirm_enabled),
                 ],
             ) {

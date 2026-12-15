@@ -167,32 +167,34 @@ fn pick_selected(app: &App, kind: PickerKind, actions: &mut Vec<MixAction>) {
 
 /// 左侧分类栏（PR 工具栏同款 44px 竖条）：乐器 / 效果器 / 扩展 / 收藏。
 fn picker_tab_bar(app: &mut App, ui: &mut egui::Ui) {
-    let bar_w = crate::theme::TOOL_BAR_W;
+    let bar_w = crate::scaling::scaled_font(ui.ctx(), 50.0);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(bar_w, ui.available_height()),
         egui::Sense::hover(),
     );
     // 贴窗口左缘、无底色（与窗口背景一体）。
-    let btn = crate::theme::TRANSPORT_BTN_SIZE;
+    let btn = crate::scaling::scaled_font(ui.ctx(), 32.0);
+    let tint =
+        yinhe_theme::egui_colors::mix(crate::theme::app_bg(), crate::theme::accent_active(), 0.16);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = crate::scaling::scaled_font(ui.ctx(), 6.0);
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.add_space(6.0);
+            ui.add_space(crate::scaling::scaled_font(ui.ctx(), 8.0));
             for tab in PickerTab::ALL {
                 let selected = app.mix_host.ui.picker_tab == tab;
                 let color = if selected {
                     crate::theme::accent_active()
                 } else {
-                    crate::theme::text_primary()
+                    crate::theme::text_label()
                 };
-                let sel_bg = selected.then(crate::theme::selected_bg);
+                let sel_bg = selected.then_some(tint);
                 let resp = ui
                     .push_id(("picker_tab", tab as usize), |ui| {
                         crate::widgets::flat::flat_button_filled_ghost(
                             ui,
                             tab.icon()
                                 .rich_text()
-                                .size(crate::theme::TRANSPORT_BTN_FONT)
+                                .size(crate::scaling::scaled_font(ui.ctx(), 18.0))
                                 .color(color),
                             egui::vec2(btn, btn),
                             sel_bg,
@@ -238,15 +240,14 @@ fn picker_list(
     close: &mut bool,
 ) {
     // 列宽由外部 three_columns 分配，这里直接使用当前 cell。
-    // 搜索行：自绘输入框 + 星标筛选开关（点亮 = 只看收藏）。
-    let star_w = 26.0;
+    let star_w = crate::scaling::scaled_font(ui.ctx(), 26.0);
     let mut filter = app.mix_host.ui.picker_filter.clone();
     let fav_only = app.mix_host.ui.picker_fav_only;
     let mut next_fav = fav_only;
     let search_h = crate::widgets::control::h(ui.ctx());
     crate::widgets::grid::fixed_columns(
         ui,
-        6.0,
+        crate::scaling::scaled_font(ui.ctx(), 6.0),
         search_h,
         &[
             egui_extras::Size::remainder(),
@@ -292,97 +293,111 @@ fn picker_list(
     );
     app.mix_host.ui.picker_filter = filter;
     app.mix_host.ui.picker_fav_only = next_fav;
-    ui.separator();
+    ui.add_space(crate::scaling::scaled_font(ui.ctx(), 8.0));
+
     let filter = app.mix_host.ui.picker_filter.to_lowercase();
     let favorites = app.settings.audio_mut().favorite_plugins.clone();
     let fav_only = app.mix_host.ui.picker_fav_only;
     let tab = app.mix_host.ui.picker_tab;
     let mut clicked: Option<String> = None;
     let mut activated: Option<String> = None;
-    egui::ScrollArea::vertical()
-        .id_salt("mix_plugin_picker_list")
-        .auto_shrink([false, false])
+
+    let pad = crate::scaling::scaled_font(ui.ctx(), 6.0);
+    let list_h = (ui.available_height() - 2.0 * pad).max(1.0);
+    egui::Frame::new()
+        .fill(crate::theme::control_bg())
+        .corner_radius(egui::CornerRadius::same(
+            crate::scaling::scaled_font(ui.ctx(), 12.0).round() as u8,
+        ))
+        .inner_margin(egui::Margin::same(pad.round() as i8))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-            let mut any = false;
-            // 内置 XSynth：全部/乐器分类（选择 = 清除插件挂载）；
-            // 星标筛选（只看收藏）时隐藏（XSynth 不是插件、不可收藏）。
-            if tab.shows_xsynth() && !fav_only && (filter.is_empty() || "xsynth".contains(&filter))
-            {
-                any = true;
-                let selected = app.mix_host.ui.picker_selected.as_deref() == Some(XS_SELECTED_ID);
-                let resp = plugin_row(
-                    ui,
-                    egui_material_icons::icons::ICON_PIANO,
-                    "XSynth",
-                    yinhe_mixer::PluginFormat::Builtin,
-                    true,
-                    selected,
-                )
-                .on_hover_text(t!("hint.mix.picker_xsynth"));
-                if resp.clicked() {
-                    clicked = Some(XS_SELECTED_ID.to_string());
-                }
-                if resp.double_clicked() {
-                    activated = Some(XS_SELECTED_ID.to_string());
-                }
-            }
-            if let Some(plugins) = app.mix_host.ui.scanned.as_ref() {
-                // 过滤（分类 + 星标筛选 + 搜索）后**按厂家分组**，
-                // 组内按名称排序；组头仅在厂家非空时绘制。
-                let mut list: Vec<&PluginEntry> = plugins
-                    .iter()
-                    .filter(|p| tab.matches(p))
-                    .filter(|p| !fav_only || favorites.iter().any(|f| f == &p.id))
-                    .filter(|p| filter.is_empty() || p.name.to_lowercase().contains(&filter))
-                    .collect();
-                list.sort_by(|a, b| a.vendor.cmp(&b.vendor).then_with(|| a.name.cmp(&b.name)));
-                let mut last_vendor: Option<&str> = None;
-                for p in list {
-                    if !p.vendor.is_empty() && last_vendor != Some(p.vendor.as_str()) {
-                        vendor_header(ui, &p.vendor);
-                        last_vendor = Some(p.vendor.as_str());
+            ui.set_width(ui.available_width());
+            ui.set_min_height(list_h);
+            egui::ScrollArea::vertical()
+                .id_salt("mix_plugin_picker_list")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = crate::scaling::scaled_font(ui.ctx(), 2.0);
+                    let mut any = false;
+                    // 内置 XSynth：全部/乐器分类（选择 = 清除插件挂载）；
+                    // 星标筛选（只看收藏）时隐藏（XSynth 不是插件、不可收藏）。
+                    if tab.shows_xsynth()
+                        && !fav_only
+                        && (filter.is_empty() || "xsynth".contains(&filter))
+                    {
+                        any = true;
+                        let selected =
+                            app.mix_host.ui.picker_selected.as_deref() == Some(XS_SELECTED_ID);
+                        let resp = plugin_row(
+                            ui,
+                            "XSynth",
+                            yinhe_mixer::PluginFormat::Builtin,
+                            true,
+                            selected,
+                        )
+                        .on_hover_text(t!("hint.mix.picker_xsynth"));
+                        if resp.clicked() {
+                            clicked = Some(XS_SELECTED_ID.to_string());
+                        }
+                        if resp.double_clicked() {
+                            activated = Some(XS_SELECTED_ID.to_string());
+                        }
                     }
-                    any = true;
-                    let enabled = p.error.is_none() && kind.can_pick(p);
-                    let selected =
-                        app.mix_host.ui.picker_selected.as_deref() == Some(p.id.as_str());
-                    let resp = plugin_row(
-                        ui,
-                        plugin_kind_icon(p),
-                        &p.display_name(),
-                        p.format,
-                        enabled,
-                        selected,
-                    );
-                    if let Some(err) = &p.error {
-                        // 加载失败的插件：灰色不可选，hover 显示原因。
-                        resp.on_hover_text(err);
-                        continue;
+                    if let Some(plugins) = app.mix_host.ui.scanned.as_ref() {
+                        // 过滤（分类 + 星标筛选 + 搜索）后**按厂家分组**，
+                        // 组内按名称排序；组头仅在厂家非空时绘制。
+                        let mut list: Vec<&PluginEntry> = plugins
+                            .iter()
+                            .filter(|p| tab.matches(p))
+                            .filter(|p| !fav_only || favorites.iter().any(|f| f == &p.id))
+                            .filter(|p| {
+                                filter.is_empty() || p.name.to_lowercase().contains(&filter)
+                            })
+                            .collect();
+                        list.sort_by(|a, b| {
+                            a.vendor.cmp(&b.vendor).then_with(|| a.name.cmp(&b.name))
+                        });
+                        let mut last_vendor: Option<&str> = None;
+                        for p in list {
+                            if !p.vendor.is_empty() && last_vendor != Some(p.vendor.as_str()) {
+                                vendor_header(ui, &p.vendor);
+                                last_vendor = Some(p.vendor.as_str());
+                            }
+                            any = true;
+                            let enabled = p.error.is_none() && kind.can_pick(p);
+                            let selected =
+                                app.mix_host.ui.picker_selected.as_deref() == Some(p.id.as_str());
+                            let resp =
+                                plugin_row(ui, &p.display_name(), p.format, enabled, selected);
+                            if let Some(err) = &p.error {
+                                // 加载失败的插件：灰色不可选，hover 显示原因。
+                                resp.on_hover_text(err);
+                                continue;
+                            }
+                            if !kind.can_pick(p) {
+                                resp.on_hover_text(t!("mix.picker_not_applicable"));
+                                continue;
+                            }
+                            let resp = resp.on_hover_text(t!("hint.mix.picker_plugin"));
+                            if resp.clicked() {
+                                clicked = Some(p.id.clone());
+                            }
+                            if resp.double_clicked() {
+                                activated = Some(p.id.clone());
+                            }
+                        }
                     }
-                    if !kind.can_pick(p) {
-                        resp.on_hover_text(t!("mix.picker_not_applicable"));
-                        continue;
+                    if !any {
+                        ui.label(
+                            egui::RichText::new(t!("mix.picker_empty").to_string())
+                                .size(crate::scaling::scaled_font(
+                                    ui.ctx(),
+                                    crate::theme::BODY_FONT,
+                                ))
+                                .color(crate::theme::text_secondary()),
+                        );
                     }
-                    let resp = resp.on_hover_text(t!("hint.mix.picker_plugin"));
-                    if resp.clicked() {
-                        clicked = Some(p.id.clone());
-                    }
-                    if resp.double_clicked() {
-                        activated = Some(p.id.clone());
-                    }
-                }
-            }
-            if !any {
-                ui.label(
-                    egui::RichText::new(t!("mix.picker_empty").to_string())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::BODY_FONT,
-                        ))
-                        .color(crate::theme::text_secondary()),
-                );
-            }
+                });
         });
     if let Some(sel) = clicked {
         app.mix_host.ui.picker_selected = Some(sel);
@@ -419,7 +434,13 @@ fn picker_info(app: &mut App, ui: &mut egui::Ui) {
                         .color(crate::theme::text_primary()),
                 );
                 ui.label(
-                    egui::RichText::new(t!("mix.picker_tab_instrument").to_string())
+                    egui::RichText::new(format!("{} · Yinhe", t!("mix.picker_tab_instrument")))
+                        .size(scale(crate::theme::SMALL_FONT))
+                        .color(crate::theme::text_label()),
+                );
+                ui.add_space(crate::theme::GAP);
+                ui.label(
+                    egui::RichText::new(t!("mix.picker_info_empty").to_string())
                         .size(scale(crate::theme::BODY_FONT))
                         .color(crate::theme::text_secondary()),
                 );
@@ -551,7 +572,7 @@ fn picker_window(
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar_left(ui, title.as_ref(), &mut closed, true);
+                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
                             // 左栏贴窗口左缘（无内边距、无底色），列表与信息保留右/下边距。
@@ -566,9 +587,9 @@ fn picker_window(
                             let btn_zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
                             crate::widgets::grid::three_columns(
                                 ui,
-                                12.0,
-                                crate::theme::TOOL_BAR_W,
-                                190.0,
+                                crate::scaling::scaled_font(ui.ctx(), 12.0),
+                                crate::scaling::scaled_font(ui.ctx(), 50.0),
+                                crate::scaling::scaled_font(ui.ctx(), 196.0),
                                 |cells| {
                                     cells.cell(|ui| picker_tab_bar(app, ui));
                                     cells.cell(|ui| {
@@ -599,7 +620,7 @@ fn picker_window(
                                                                 crate::chrome::dialog_buttons::dialog_button_row(
                                                                     ui,
                                                                     &[
-                                                                        crate::chrome::dialog_buttons::DialogButton::secondary(
+                                                                        crate::chrome::dialog_buttons::DialogButton::ghost(
                                                                             cancel_text.as_ref(),
                                                                         ),
                                                                         crate::chrome::dialog_buttons::DialogButton::primary(
@@ -674,27 +695,12 @@ pub(crate) fn instrument_picker(
     picker_window(app, ctx, PickerKind::Instrument { channel }, actions);
 }
 
-/// 插件分类图标：乐器 / 效果器 / 扩展（VST/CLAP 但不声明类型时）。
-///
-/// 列表行用它做视觉分类标识；XSynth 是内置采样器，按乐器显示。
-fn plugin_kind_icon(plugin: &PluginEntry) -> egui_material_icons::MaterialIcon {
-    use egui_material_icons::icons::*;
-    if plugin.is_instrument {
-        ICON_PIANO
-    } else if plugin.is_effect {
-        ICON_GRADIENT
-    } else {
-        ICON_EXTENSION
-    }
-}
-
-/// 插件选择器的一行：左分类图标 + 名称（超宽裁剪）+ 右格式标签（CLAP / VST3）。
+/// 插件选择器的一行：名称（超宽裁剪）+ 右格式标签（CLAP / VST3 / Yinhe）。
 ///
 /// `enabled = false`（加载失败/语境不支持）时灰色且不响应点击；
-/// `selected` 时整行选中底色；hover 提示由调用方追加。
+/// `selected` 时整行柔色强调底；hover 提示由调用方追加。
 fn plugin_row(
     ui: &mut egui::Ui,
-    icon: egui_material_icons::MaterialIcon,
     name: &str,
     format: yinhe_mixer::PluginFormat,
     enabled: bool,
@@ -702,59 +708,77 @@ fn plugin_row(
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let row_h = scale(24.0);
+    let row_h = scale(36.0);
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), row_h),
         egui::Sense::click(),
     );
+    let radius = scale(8.0);
     let text_color = if !enabled {
         crate::theme::text_disabled()
-    } else if selected {
-        crate::theme::text_bright()
     } else {
         crate::theme::text_primary()
     };
     if selected {
-        ui.painter()
-            .rect_filled(rect, 0.0, crate::theme::selected_bg());
+        let tint = yinhe_theme::egui_colors::mix(
+            crate::theme::control_bg(),
+            crate::theme::accent_active(),
+            0.14,
+        );
+        ui.painter().rect_filled(rect, radius, tint);
     } else if enabled && resp.hovered() {
         ui.painter().rect_filled(
             rect,
-            0.0,
-            crate::theme::hover_color(crate::theme::track_bg()),
+            radius,
+            crate::theme::hover_color(crate::theme::control_bg()),
         );
     }
-    let font_size = scale(crate::theme::BODY_FONT);
-    let font = egui::FontId::proportional(font_size);
-    // 名称（左侧，超宽裁剪；右侧留 56px 给格式标签）。图标与文字同一 LayoutJob，
-    // 保证基线与行高一致；图标用 Material 家族，避免被正文私有字形抢占。
-    let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x - 56.0, rect.max.y));
-    let job = crate::widgets::icon_text::icon_text(icon, name, font_size, text_color);
-    let galley = ui.painter().layout_job(job);
-    let pos = egui::pos2(rect.min.x + 6.0, rect.center().y - galley.size().y * 0.5);
-    ui.painter()
-        .with_clip_rect(name_rect)
-        .galley(pos, galley, text_color);
-    // 格式标签（右对齐）。
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, name.to_owned())
+    });
     let fmt = match format {
         yinhe_mixer::PluginFormat::Clap => "CLAP",
         yinhe_mixer::PluginFormat::Vst3 => "VST3",
-        // 内置内容（如 XSynth）归 yinhe 自身，而非 DSP 插件格式。
         yinhe_mixer::PluginFormat::Builtin => "Yinhe",
     };
-    ui.painter().text(
-        egui::pos2(rect.max.x - 6.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        fmt,
-        font,
+    let fmt_galley = ui.painter().layout_no_wrap(
+        fmt.to_owned(),
+        egui::FontId::proportional(scale(crate::theme::SMALL_FONT)),
         if enabled {
-            crate::theme::text_secondary()
+            crate::theme::text_label()
+        } else {
+            crate::theme::text_disabled()
+        },
+    );
+    let pad = scale(10.0);
+    let name_max = (rect.width() - 2.0 * pad - fmt_galley.size().x - scale(8.0)).max(1.0);
+    let name_galley = ui.painter().layout(
+        name.to_owned(),
+        egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
+        text_color,
+        name_max,
+    );
+    let name_pos = egui::pos2(
+        rect.min.x + pad,
+        rect.center().y - name_galley.size().y * 0.5,
+    );
+    ui.painter()
+        .with_clip_rect(rect)
+        .galley(name_pos, name_galley, text_color);
+    ui.painter().galley(
+        egui::pos2(
+            rect.max.x - pad - fmt_galley.size().x,
+            rect.center().y - fmt_galley.size().y * 0.5,
+        ),
+        fmt_galley,
+        if enabled {
+            crate::theme::text_label()
         } else {
             crate::theme::text_disabled()
         },
     );
     if enabled {
-        resp
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp.on_hover_cursor(egui::CursorIcon::NotAllowed)
     }

@@ -92,7 +92,7 @@ pub(crate) fn show_project_settings_viewport(
                                 if let Some(idx) = dialog_button_row(
                                     ui,
                                     &[
-                                        DialogButton::secondary(cancel_txt.as_ref()),
+                                        DialogButton::ghost(cancel_txt.as_ref()),
                                         DialogButton::primary(save_txt.as_ref()),
                                     ],
                                 ) {

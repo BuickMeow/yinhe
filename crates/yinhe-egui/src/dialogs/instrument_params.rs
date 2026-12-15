@@ -64,7 +64,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     ctx.show_viewport_immediate(
         id,
-        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [520.0, 560.0], true),
+        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [540.0, 540.0], true),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -120,8 +120,10 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
 /// 旋钮被排到窗口下方——窗口看起来就是"空的"。
 fn body(ui: &mut egui::Ui, params: &mut SynthParams, page: &mut usize) -> bool {
     let mut changed = false;
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
 
-    let btn_h = crate::widgets::control::h(ui.ctx());
+    let btn_h = crate::widgets::control::h(&ctx);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), btn_h),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -134,69 +136,89 @@ fn body(ui: &mut egui::Ui, params: &mut SynthParams, page: &mut usize) -> bool {
             });
         },
     );
-    ui.separator();
+    ui.add_space(scale(8.0));
 
-    // 左分类 / 右参数。
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(118.0);
-            if ui
-                .add(crate::widgets::menu::menu_item_button(
-                    ui,
-                    *page == 0,
-                    t!("synth_params.all"),
-                ))
-                .clicked()
-            {
-                *page = 0;
-            }
-            for (i, cat) in SynthParamCategory::ALL.iter().enumerate() {
-                let selected = *page == i + 1;
-                if ui
-                    .add(crate::widgets::menu::menu_item_button(
-                        ui,
-                        selected,
-                        category_name(*cat),
-                    ))
-                    .clicked()
-                {
-                    *page = i + 1;
-                }
-            }
-        });
-        ui.separator();
-        // 显式给纵向布局：`ScrollArea` 会继承父 ui 的布局方向，直接挂在
-        // `horizontal_top` 下会把所有参数行排成一行（超出窗口）。
+    // 左分类卡片 / 右参数卡片。
+    let remaining_h = ui.available_height();
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.x = scale(14.0);
+        let row_h = scale(30.0);
         ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), ui.available_height()),
+            egui::vec2(scale(104.0), remaining_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let cats: Vec<SynthParamCategory> = if *page == 0 {
-                            SynthParamCategory::ALL.to_vec()
-                        } else {
-                            vec![SynthParamCategory::ALL[*page - 1]]
-                        };
-                        for cat in cats {
-                            if *page == 0 {
-                                ui.add_space(crate::theme::GAP_SM);
-                                ui.label(
-                                    egui::RichText::new(category_name(cat))
-                                        .size(crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::SUB_TITLE_FONT,
-                                        ))
-                                        .color(crate::theme::text_primary()),
-                                );
-                            }
-                            for info in SYNTH_PARAMS.iter().filter(|p| p.category == cat) {
-                                if param_row(ui, info, params) {
-                                    changed = true;
-                                }
-                            }
+                crate::widgets::rows::list_card_pad(ui, 4.0, |ui| {
+                    ui.spacing_mut().item_spacing.y = scale(2.0);
+                    if crate::widgets::rows::option_row(
+                        ui,
+                        *page == 0,
+                        t!("synth_params.all").as_ref(),
+                        row_h,
+                    )
+                    .clicked()
+                    {
+                        *page = 0;
+                    }
+                    for (i, cat) in SynthParamCategory::ALL.iter().enumerate() {
+                        let selected = *page == i + 1;
+                        if crate::widgets::rows::option_row(
+                            ui,
+                            selected,
+                            &category_name(*cat),
+                            row_h,
+                        )
+                        .clicked()
+                        {
+                            *page = i + 1;
                         }
+                    }
+                });
+            },
+        );
+        let right_w = ui.available_width().max(1.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(right_w, remaining_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                let card_h = ui.available_height();
+                egui::Frame::new()
+                    .fill(crate::theme::control_bg())
+                    .corner_radius(egui::CornerRadius::same(scale(12.0).round() as u8))
+                    .inner_margin(egui::Margin::same(scale(4.0).round() as i8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height((card_h - 2.0 * scale(4.0)).max(1.0));
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let cats: Vec<SynthParamCategory> = if *page == 0 {
+                                    SynthParamCategory::ALL.to_vec()
+                                } else {
+                                    vec![SynthParamCategory::ALL[*page - 1]]
+                                };
+                                for cat in cats {
+                                    if *page == 0 {
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(ui.available_width(), scale(18.0)),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add_space(scale(8.0));
+                                                ui.label(
+                                                    egui::RichText::new(category_name(cat))
+                                                        .size(scale(crate::theme::SMALL_FONT))
+                                                        .color(crate::theme::text_label()),
+                                                );
+                                            },
+                                        );
+                                    }
+                                    for info in SYNTH_PARAMS.iter().filter(|p| p.category == cat) {
+                                        if param_row(ui, info, params) {
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            });
                     });
             },
         );
@@ -224,7 +246,7 @@ fn reset_icon(ui: &mut egui::Ui, hint: &str) -> egui::Response {
     .accessible_name(hint)
 }
 
-/// 一行参数：旋钮 + 名称 + 数值 + 单参数重置。返回是否修改。
+/// 一行参数：旋钮 + 名称/数值 + 单参数重置，底部细分隔线。返回是否修改。
 fn param_row(
     ui: &mut egui::Ui,
     info: &yinhe_types::SynthParamInfo,
@@ -234,34 +256,34 @@ fn param_row(
     let mut changed = false;
     let mut value = params.get(info.id);
     let mut norm = info.normalize(value);
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let row_h = scale(52.0);
 
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), KNOB_D + 4.0),
+    let row = ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            let resp = crate::widgets::knob::knob_centered(ui, &mut norm, KNOB_D);
+            ui.add_space(scale(8.0));
+            let resp = crate::widgets::knob::knob_centered(ui, &mut norm, scale(KNOB_D));
             crate::widgets::a11y::name_slider(&resp, info.name);
             if resp.changed() {
                 value = info.denormalize(norm);
                 params.set(info.id, value);
                 changed = true;
             }
+            ui.add_space(scale(10.0));
             ui.vertical(|ui| {
+                ui.add_space(scale(6.0));
                 ui.label(
                     egui::RichText::new(info.name)
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::BODY_FONT,
-                        ))
+                        .size(scale(crate::theme::SUB_TITLE_FONT))
                         .color(crate::theme::text_primary()),
                 );
                 ui.label(
                     egui::RichText::new(value_text(info, value))
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::BODY_FONT,
-                        ))
-                        .color(crate::theme::text_primary()),
+                        .size(scale(crate::theme::SMALL_FONT))
+                        .color(crate::theme::text_label()),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -272,7 +294,12 @@ fn param_row(
             });
         },
     );
-
+    let rect = row.response.rect;
+    ui.painter().hline(
+        rect.x_range(),
+        rect.max.y - 0.5,
+        egui::Stroke::new(1.0, crate::theme::line_fg().gamma_multiply(0.7)),
+    );
     changed
 }
 

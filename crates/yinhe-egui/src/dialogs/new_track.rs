@@ -90,43 +90,43 @@ pub(crate) enum NewTrackAction {
     Cancel,
 }
 
-/// 轨道种类卡片：图标 + 名称；选中用强调色描边，hover 只变背景
-///（项目规范：按钮不带边框，避免悬停时边框出现导致内容视觉位移）。
-const CARD_HEIGHT: f32 = 64.;
+/// 轨道种类卡片：图标块 + 名称/说明两行；选中用强调色图标与柔色底，
+/// 无边框（hover 只变背景）。
+const CARD_HEIGHT: f32 = 76.;
 
 fn kind_card(
     ui: &mut egui::Ui,
     icon: &str,
     family: egui::FontFamily,
     label: &str,
+    desc: &str,
     selected: bool,
+    width: f32,
 ) -> bool {
     let ctx = ui.ctx().clone();
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(scale(116.0), scale(CARD_HEIGHT)),
-        egui::Sense::click(),
-    );
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(width, scale(CARD_HEIGHT)), egui::Sense::click());
     let accent = crate::theme::accent_active();
     let bg = if selected {
-        yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), accent, 0.16)
+        yinhe_theme::egui_colors::mix(crate::theme::control_bg(), accent, 0.14)
     } else if resp.hovered() {
-        crate::theme::hover_color(crate::theme::btn_bg())
+        crate::theme::hover_color(crate::theme::control_bg())
     } else {
-        crate::theme::btn_bg()
+        crate::theme::control_bg()
     };
     let painter = ui.painter();
     let radius = scale(10.0);
     painter.rect_filled(rect, radius, bg);
-    let block_side = scale(32.0);
-    let block_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.min.y + scale(25.0)),
+    let block_side = scale(36.0);
+    let block_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.min.x + scale(14.0), rect.center().y - block_side * 0.5),
         egui::vec2(block_side, block_side),
     );
     if selected {
-        painter.rect_filled(block_rect, scale(8.0), accent);
+        painter.rect_filled(block_rect, scale(9.0), accent);
     } else {
-        painter.rect_filled(block_rect, scale(8.0), crate::theme::control_bg());
+        painter.rect_filled(block_rect, scale(9.0), crate::theme::control_selected_bg());
     }
     let icon_color = if selected {
         crate::theme::contrast_text(accent)
@@ -140,16 +140,36 @@ fn kind_card(
         egui::FontId::new(scale(21.0), family),
         icon_color,
     );
+    let text_left = block_rect.max.x + scale(12.0);
     painter.text(
-        egui::pos2(rect.center().x, rect.min.y + scale(51.0)),
-        egui::Align2::CENTER_CENTER,
+        egui::pos2(text_left, rect.center().y - scale(8.0)),
+        egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
         crate::theme::text_primary(),
     );
-    if resp.hovered() {
-        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    painter.text(
+        egui::pos2(text_left, rect.center().y + scale(8.0)),
+        egui::Align2::LEFT_CENTER,
+        desc,
+        egui::FontId::proportional(scale(crate::theme::SMALL_FONT)),
+        crate::theme::text_label(),
+    );
+    if selected {
+        let check = egui_material_icons::icons::ICON_CHECK;
+        painter.text(
+            egui::pos2(rect.max.x - scale(14.0), rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            check.codepoint,
+            egui::FontId::new(scale(16.0), check.font_family()),
+            accent,
+        );
     }
+    let resp = if resp.hovered() {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     resp.clicked()
 }
 
@@ -256,9 +276,9 @@ pub(crate) fn show_viewport(
         0
     };
     let rows = 2 + usize::from(daw && midi) + manual_rows;
-    let mut size = crate::chrome::dialog::content_size(ctx, 420., &[], rows);
-    // 类型卡片和一行分配错误。切换分配方式当帧由滚动区兜住新增行。
-    size[1] += CARD_HEIGHT + crate::scaling::scaled_font(ctx, crate::widgets::control::ROOMY_H);
+    let mut size = crate::chrome::dialog::content_size(ctx, 440., &[], rows);
+    // 类型标题 + 卡片、卡片到表单的间距。切换分配方式当帧由滚动区兜住新增行。
+    size[1] += CARD_HEIGHT + crate::scaling::scaled_font(ctx, 72.0);
     ctx_clone.show_viewport_immediate(
         viewport_id,
         crate::chrome::dialog::centered_viewport_builder(&ctx_clone,
@@ -307,15 +327,37 @@ pub(crate) fn show_viewport(
                                 btn_zone_h,
                                 |ui| {
                                     egui::ScrollArea::vertical().auto_shrink([false,true]).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                    let ctx = ui.ctx().clone();
+                                    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
                                     ui.add_space(2.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), scale(18.0)),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(t!("dialog.new_track.kind").as_ref())
+                                                    .size(scale(crate::theme::BODY_FONT))
+                                                    .color(crate::theme::text_secondary()),
+                                            );
+                                        },
+                                    );
+                                    let gap = scale(10.0);
+                                    let card_w = if daw {
+                                        ((ui.available_width() - gap) * 0.5).max(1.0)
+                                    } else {
+                                        ui.available_width()
+                                    };
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.spacing_mut().item_spacing.x = gap;
                                         if kind_card(
                                             ui,
                                             ICON_PIANO.codepoint,
                                             ICON_PIANO.font_family(),
                                             t!("dialog.new_track.kind.midi").as_ref(),
+                                            t!("dialog.new_track.kind.midi_desc").as_ref(),
                                             state.kind == KindChoice::Midi,
+                                            card_w,
                                         ) {
                                             state.kind = KindChoice::Midi;
                                         }
@@ -325,7 +367,9 @@ pub(crate) fn show_viewport(
                                                 ICON_GRAPHIC_EQ.codepoint,
                                                 ICON_GRAPHIC_EQ.font_family(),
                                                 t!("dialog.new_track.kind.audio").as_ref(),
+                                                t!("dialog.new_track.kind.audio_desc").as_ref(),
                                                 state.kind == KindChoice::Audio,
+                                                card_w,
                                             )
                                         {
                                             state.kind = KindChoice::Audio;
@@ -374,12 +418,12 @@ pub(crate) fn show_viewport(
                                         ui,
                                         t!("dialog.new_track.count").as_ref(),
                                         |ui| {
-                                            ui.add(
-                                                crate::widgets::numeric_input::decimal_drag_value(
-                                                    &mut state.count,
-                                                )
-                                                .range(1..=MAX_COUNT),
-                                            );
+                                            let w = ui.available_width();
+                                            crate::widgets::stepper::stepper(&mut state.count)
+                                                .range(1..=MAX_COUNT)
+                                                .step(1.0)
+                                                .width(w)
+                                                .show(ui);
                                         },
                                     );
 
@@ -397,11 +441,14 @@ pub(crate) fn show_viewport(
                                                 AssignMode::Manual
                                             ));
                                             let ctx = ui.ctx().clone();
+                                            let seg_w = (ui.available_width()
+                                                - crate::scaling::scaled_font(&ctx, 4.0))
+                                                * 0.5;
                                             if let Some(idx) = crate::widgets::segmented::segmented_pill(
                                                 ui,
                                                 &labels,
                                                 Some(active),
-                                                crate::scaling::scaled_font(&ctx, 60.0),
+                                                seg_w,
                                                 crate::widgets::control::h(&ctx),
                                                 crate::scaling::scaled_font(
                                                     &ctx,
@@ -426,6 +473,7 @@ pub(crate) fn show_viewport(
                                                     ui,
                                                     t!("dialog.new_track.port").as_ref(),
                                                     |ui| {
+                                                        let w = ui.available_width();
                                                         crate::widgets::combo::combo_box(
                                                             ui,
                                                             "new_track_port",
@@ -433,7 +481,7 @@ pub(crate) fn show_viewport(
                                                                 + state.manual_port.min(15))
                                                                 as char)
                                                                 .to_string(),
-                                                            100.0,
+                                                            w,
                                                             |ui| {
                                                                 for p in 0..16u8 {
                                                                     if crate::widgets::combo::combo_item(
@@ -455,6 +503,7 @@ pub(crate) fn show_viewport(
                                                     ui,
                                                     t!("dialog.new_track.channel").as_ref(),
                                                     |ui| {
+                                                        let w = ui.available_width();
                                                         crate::widgets::combo::combo_box(
                                                             ui,
                                                             "new_track_channel",
@@ -462,7 +511,7 @@ pub(crate) fn show_viewport(
                                                                 "{}",
                                                                 state.manual_channel + 1
                                                             ),
-                                                            100.0,
+                                                            w,
                                                             |ui| {
                                                                 for c in 0..16u8 {
                                                                     if crate::widgets::combo::combo_item(
@@ -485,11 +534,13 @@ pub(crate) fn show_viewport(
                                                     ui,
                                                     t!("dialog.new_track.audio_start").as_ref(),
                                                     |ui| {
+                                                        let w = ui.available_width();
                                                         ui.add(
                                                             crate::widgets::numeric_input::decimal_drag_value(
                                                                 &mut state.manual_audio,
                                                             )
-                                                            .range(1..=u16::MAX as usize + 1),
+                                                            .range(1..=u16::MAX as usize + 1)
+                                                            .width(w),
                                                         );
                                                     },
                                                 );
@@ -526,7 +577,7 @@ pub(crate) fn show_viewport(
                                     if let Some(idx) = dialog_button_row(
                                         ui,
                                         &[
-                                            DialogButton::secondary(cancel.as_ref()),
+                                            DialogButton::ghost(cancel.as_ref()),
                                             DialogButton::primary(confirm.as_ref())
                                                 .enabled(can_confirm),
                                         ],
