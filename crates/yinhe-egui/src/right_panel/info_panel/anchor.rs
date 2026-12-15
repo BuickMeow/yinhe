@@ -42,13 +42,12 @@ pub(super) fn show_anchor_info(
     ui.add_space(4.0);
 
     // ── 目标名称（只读） ──
-    crate::widgets::rows::value_row(ui, t!("anchor.target"), target.display_name());
-    ui.add_space(4.0);
+    crate::right_panel::panel_ui::value_row(ui, t!("anchor.target"), target.display_name());
 
     // ── Tick ──
     let guard = lane_guard(ui, "tick", node, track_idx, lane_idx, target);
     let mut edit_tick = tick as f64;
-    crate::widgets::rows::form_row(ui, t!("anchor.tick").as_ref(), |ui| {
+    crate::right_panel::panel_ui::field_row(ui, t!("anchor.tick").as_ref(), |ui| {
         let resp = ui.add(
             crate::widgets::numeric_input::decimal_drag_value(&mut edit_tick)
                 .range(0..=u32::MAX as i64)
@@ -70,12 +69,11 @@ pub(super) fn show_anchor_info(
             guard.lost(ui, doc, t!("undo.edit_anchor_tick").as_ref());
         }
     });
-    ui.add_space(4.0);
 
     // ── Value ──
     let guard = lane_guard(ui, "val", node, track_idx, lane_idx, target);
     let mut edit_value = target.to_display_value(value) as f64;
-    crate::widgets::rows::form_row(ui, t!("anchor.value").as_ref(), |ui| {
+    crate::right_panel::panel_ui::field_row(ui, t!("anchor.value").as_ref(), |ui| {
         let resp = ui.add(
             crate::widgets::numeric_input::decimal_drag_value(&mut edit_value)
                 .range(0.0..=max_val as f64)
@@ -98,11 +96,10 @@ pub(super) fn show_anchor_info(
             guard.lost(ui, doc, t!("undo.edit_anchor_value").as_ref());
         }
     });
-    ui.add_space(6.0);
 
     // ── Shape（离散/曲线切换） ──
-    crate::widgets::rows::divider(ui);
-    crate::widgets::rows::form_row(ui, t!("anchor.shape").as_ref(), |ui| {
+    ui.add_space(crate::theme::GAP);
+    crate::right_panel::panel_ui::field_row(ui, t!("anchor.shape").as_ref(), |ui| {
         let is_step = matches!(shape, SegmentShape::Step);
         let mut discrete = is_step;
         let resp =
@@ -131,7 +128,7 @@ pub(super) fn show_anchor_info(
         // X1
         let guard = lane_guard(ui, "x1", node, track_idx, lane_idx, target);
         let mut edit = x1;
-        crate::widgets::rows::form_row(ui, t!("anchor.x1").as_ref(), |ui| {
+        crate::right_panel::panel_ui::field_row(ui, t!("anchor.x1").as_ref(), |ui| {
             let resp = ui.add(
                 crate::widgets::numeric_input::decimal_drag_value(&mut edit)
                     .range(0.0..=0.25)
@@ -162,12 +159,11 @@ pub(super) fn show_anchor_info(
                 guard.lost(ui, doc, t!("undo.edit_anchor_x1").as_ref());
             }
         });
-        ui.add_space(2.0);
 
         // Y1
         let guard = lane_guard(ui, "y1", node, track_idx, lane_idx, target);
         let mut edit = y1;
-        crate::widgets::rows::form_row(ui, t!("anchor.y1").as_ref(), |ui| {
+        crate::right_panel::panel_ui::field_row(ui, t!("anchor.y1").as_ref(), |ui| {
             let resp = ui.add(
                 crate::widgets::numeric_input::decimal_drag_value(&mut edit)
                     .range(-0.5..=0.5)
@@ -198,12 +194,11 @@ pub(super) fn show_anchor_info(
                 guard.lost(ui, doc, t!("undo.edit_anchor_y1").as_ref());
             }
         });
-        ui.add_space(2.0);
 
         // X2
         let guard = lane_guard(ui, "x2", node, track_idx, lane_idx, target);
         let mut edit = x2;
-        crate::widgets::rows::form_row(ui, t!("anchor.x2").as_ref(), |ui| {
+        crate::right_panel::panel_ui::field_row(ui, t!("anchor.x2").as_ref(), |ui| {
             let resp = ui.add(
                 crate::widgets::numeric_input::decimal_drag_value(&mut edit)
                     .range(-0.25..=0.0)
@@ -234,12 +229,11 @@ pub(super) fn show_anchor_info(
                 guard.lost(ui, doc, t!("undo.edit_anchor_x2").as_ref());
             }
         });
-        ui.add_space(2.0);
 
         // Y2
         let guard = lane_guard(ui, "y2", node, track_idx, lane_idx, target);
         let mut edit = y2;
-        crate::widgets::rows::form_row(ui, t!("anchor.y2").as_ref(), |ui| {
+        crate::right_panel::panel_ui::field_row(ui, t!("anchor.y2").as_ref(), |ui| {
             let resp = ui.add(
                 crate::widgets::numeric_input::decimal_drag_value(&mut edit)
                     .range(-0.5..=0.5)
@@ -270,7 +264,6 @@ pub(super) fn show_anchor_info(
                 guard.lost(ui, doc, t!("undo.edit_anchor_y2").as_ref());
             }
         });
-        ui.add_space(6.0);
     }
 
     let shape_desc = match shape {
@@ -292,7 +285,7 @@ pub(super) fn show_anchor_info(
             .color(crate::theme::text_label()),
     );
 
-    crate::widgets::rows::divider(ui);
+    ui.add_space(crate::theme::GAP);
 
     let clear_resp = crate::widgets::flat::flat_button(
         ui,

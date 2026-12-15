@@ -87,4 +87,5 @@ fn draw_row(ui: &mut egui::Ui, text: &str, dimmed: bool, current: bool) -> egui:
             .truncate(),
         );
     })
+    .on_hover_text(text)
 }

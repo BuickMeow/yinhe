@@ -400,9 +400,11 @@ pub fn show_events(
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(label)
-                                .strong()
-                                .size(font.size)
-                                .color(crate::theme::text_bright()),
+                                .size(crate::scaling::scaled_font(
+                                    ui.ctx(),
+                                    crate::theme::SMALL_FONT,
+                                ))
+                                .color(crate::theme::text_secondary()),
                         )
                         .truncate(),
                     );

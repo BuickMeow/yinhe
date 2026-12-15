@@ -355,13 +355,12 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
     }
 
     // ── 变速（时间跨度编辑，可 undo；音符/事件与选框一起缩放） ──
-    crate::widgets::rows::divider(ui);
-    crate::widgets::rows::section_header(ui, t!("sel.tempo_title").as_ref());
+    crate::right_panel::panel_ui::group_header(ui, t!("sel.tempo_title").as_ref());
     tempo_section(ui, doc, view, t0, t1);
 
     // ── 翻转（音符镜像；AM 锚点无 key 概念，不显示） ──
     if view != SelView::Am {
-        crate::widgets::rows::divider(ui);
+        ui.add_space(crate::theme::GAP);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // right_to_left：先放右侧的「垂直翻转」，再放左侧的「水平翻转」。
             let flip_v = crate::widgets::flat::flat_button_filled_auto(
@@ -405,7 +404,7 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
 
 /// 只读信息行：标签（灰小字）+ 值（亮色）——统一走 [`crate::widgets::rows`]。
 fn info_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl Into<String>) {
-    crate::widgets::rows::value_row(ui, label, value);
+    crate::right_panel::panel_ui::value_row(ui, label, value);
 }
 
 /// 表达式输入框的提示函数：输入非法时返回提示文本。
@@ -427,7 +426,7 @@ fn field_row(
     on_apply: impl FnOnce(Vec<NumOp>),
 ) {
     let label = label.into();
-    crate::widgets::rows::panel_row(ui, &label, |ui| {
+    crate::right_panel::panel_ui::field_row(ui, &label, |ui| {
         let id = ui.scope_id().with(key);
         let buf_id = id.with("buf");
         let is_editing = ui.ctx().memory(|m| m.has_focus(id));
@@ -505,7 +504,6 @@ fn tempo_section(ui: &mut egui::Ui, doc: &mut Document, view: SelView, t0: f64, 
             }
         },
     );
-    ui.add_space(2.0);
 
     // 框 2：bar.beat.tick（与时间标尺同一格式）
     let bar_beat =
@@ -519,7 +517,6 @@ fn tempo_section(ui: &mut egui::Ui, doc: &mut Document, view: SelView, t0: f64, 
             parse_bar_beat_tick(text, ppq, &ts_events, default_num, default_den).map(|v| v.max(1))
         },
     );
-    ui.add_space(2.0);
 
     // 框 3：倍率（数字开头 = 乘法）
     let s3 = tempo_field(ui, "span_ratio", t!("sel.ratio"), "1".to_string(), |text| {
@@ -580,7 +577,7 @@ fn tempo_field(
 ) -> Option<u64> {
     let label = label.into();
     let mut result = None;
-    crate::widgets::rows::panel_row(ui, &label, |ui| {
+    crate::right_panel::panel_ui::field_row(ui, &label, |ui| {
         let id = ui.scope_id().with(key);
         let buf_id = id.with("buf");
         let is_editing = ui.ctx().memory(|m| m.has_focus(id));

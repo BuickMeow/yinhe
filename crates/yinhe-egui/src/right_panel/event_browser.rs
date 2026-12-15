@@ -22,9 +22,9 @@ pub fn show_song(ui: &mut egui::Ui, doc: Option<&Document>) {
         return;
     };
     // 原 overview 只读统计已随树图移除；保留工程基本信息摘要。
-    crate::widgets::rows::value_row(ui, "PPQ", doc.data.model.meta.ppq.to_string());
-    crate::widgets::rows::value_row(ui, "Tracks", doc.data.model.tracks.len().to_string());
-    crate::widgets::rows::value_row(
+    crate::right_panel::panel_ui::value_row(ui, "PPQ", doc.data.model.meta.ppq.to_string());
+    crate::right_panel::panel_ui::value_row(ui, "Tracks", doc.data.model.tracks.len().to_string());
+    crate::right_panel::panel_ui::value_row(
         ui,
         "Notes",
         doc.data

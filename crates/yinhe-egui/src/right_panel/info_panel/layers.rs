@@ -72,9 +72,11 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             item_rects.push(rect);
 
             crate::widgets::rows::paint_list_state(ui, &resp, selected);
+            let resp = resp.on_hover_text(format!("{:03} {}", i, name));
             let text_right =
                 rect.right() - scaled_font(ui.ctx(), 34.) - row_h * 0.5 - theme::GAP_SM;
             let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
+            let full_name = format!("{:03} {}", i, name);
 
             // 左侧色块（行高一致）。
             let swatch = egui::Rect::from_min_size(
@@ -126,7 +128,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 text_painter.text(
                     egui::pos2(name_x, rect.center().y),
                     egui::Align2::LEFT_CENTER,
-                    format!("{:03} {}", i, name),
+                    &full_name,
                     name_font,
                     text_color,
                 );

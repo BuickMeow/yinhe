@@ -28,8 +28,12 @@ pub(crate) fn show_summary_panel(ui: &mut egui::Ui, doc: &Document) {
     let Some(ti) = doc.edit.track_cache.info.get(track_idx) else {
         return;
     };
-    crate::widgets::rows::value_row(ui, t!("track.note_count"), ti.note_count.to_string());
-    crate::widgets::rows::value_row(ui, t!("track.event_count"), ti.event_count.to_string());
+    crate::right_panel::panel_ui::value_row(ui, t!("track.note_count"), ti.note_count.to_string());
+    crate::right_panel::panel_ui::value_row(
+        ui,
+        t!("track.event_count"),
+        ti.event_count.to_string(),
+    );
     // pc_map 按模型的原始通道索引。指挥轨没有 MIDI 通道，显示编号 0 不能减一。
     if doc.edit.track_cache.conductor_idx != Some(track_idx as u16)
         && let Some(pc) = doc
@@ -38,7 +42,7 @@ pub(crate) fn show_summary_panel(ui: &mut egui::Ui, doc: &Document) {
             .pc_map
             .get(&doc.data.model.tracks[track_idx].channel)
     {
-        crate::widgets::rows::value_row(ui, t!("track.program"), format!("PC {}", pc));
+        crate::right_panel::panel_ui::value_row(ui, t!("track.program"), format!("PC {}", pc));
     }
 }
 

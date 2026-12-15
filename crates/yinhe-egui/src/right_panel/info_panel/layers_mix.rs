@@ -100,6 +100,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             );
 
             crate::widgets::rows::paint_list_state(ui, &resp, selected);
+            let resp = resp.on_hover_text(row_text.clone());
             let text_right =
                 rect.right() - scaled_font(ui.ctx(), 34.) - row_h * 0.5 - theme::GAP_SM;
             let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
@@ -138,8 +139,12 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 egui::pos2(rect.max.x - scaled_font(ui.ctx(), 14.0), rect.center().y),
                 egui::vec2(row_h, row_h),
             );
-            let lock_hover =
-                ui.input(|i| i.pointer.hover_pos().is_some_and(|p| lock_rect.contains(p)));
+            let lock_resp = ui.interact(
+                lock_rect,
+                ui.scope_id().with(("layer_mix_lock", group.channel)),
+                egui::Sense::click(),
+            );
+            let lock_hover = lock_resp.hovered();
             let lock_icon = if any_locked {
                 ICON_LOCK
             } else {
@@ -159,19 +164,12 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 icon_font.clone(),
                 lock_color,
             );
-            if lock_hover {
-                let lock_resp = ui.interact(
-                    lock_rect,
-                    ui.scope_id().with(("layer_mix_lock", group.channel)),
-                    egui::Sense::click(),
-                );
-                crate::widgets::hint::hover(ui.ctx(), &lock_resp, t!("hint.info.layer_lock"));
-                if lock_resp.clicked() {
-                    let target = !any_locked;
-                    for &ti in tracks {
-                        if let Some(v) = doc.edit.track_locked.get_mut(ti as usize) {
-                            *v = target;
-                        }
+            crate::widgets::hint::hover(ui.ctx(), &lock_resp, t!("hint.info.layer_lock"));
+            if lock_resp.clicked() {
+                let target = !any_locked;
+                for &ti in tracks {
+                    if let Some(v) = doc.edit.track_locked.get_mut(ti as usize) {
+                        *v = target;
                     }
                 }
             }
@@ -181,8 +179,12 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 egui::pos2(rect.max.x - scaled_font(ui.ctx(), 34.0), rect.center().y),
                 egui::vec2(row_h, row_h),
             );
-            let vis_hover =
-                ui.input(|i| i.pointer.hover_pos().is_some_and(|p| vis_rect.contains(p)));
+            let vis_resp = ui.interact(
+                vis_rect,
+                ui.scope_id().with(("layer_mix_vis", group.channel)),
+                egui::Sense::click(),
+            );
+            let vis_hover = vis_resp.hovered();
             let vis_icon = if all_visible {
                 ICON_VISIBILITY
             } else {
@@ -202,25 +204,18 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 icon_font,
                 vis_color,
             );
-            if vis_hover {
-                let vis_resp = ui.interact(
-                    vis_rect,
-                    ui.scope_id().with(("layer_mix_vis", group.channel)),
-                    egui::Sense::click(),
-                );
-                crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
-                if vis_resp.clicked() {
-                    let target = !all_visible;
-                    for &ti in tracks {
-                        if let Some(v) = doc.edit.track_visible.get_mut(ti as usize) {
-                            *v = target;
-                        }
+            crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
+            if vis_resp.clicked() {
+                let target = !all_visible;
+                for &ti in tracks {
+                    if let Some(v) = doc.edit.track_visible.get_mut(ti as usize) {
+                        *v = target;
                     }
-                    // 手动切换可见性时退出图层独奏，避免残留还原状态。
-                    doc.edit.layer_solo.clear();
-                    doc.edit.layer_solo_prev.clear();
-                    doc.edit.pianoroll_view.base.dirty = true;
                 }
+                // 手动切换可见性时退出图层独奏，避免残留还原状态。
+                doc.edit.layer_solo.clear();
+                doc.edit.layer_solo_prev.clear();
+                doc.edit.pianoroll_view.base.dirty = true;
             }
 
             // 行点击（避开图标区）→ 选中该通道全部轨道。

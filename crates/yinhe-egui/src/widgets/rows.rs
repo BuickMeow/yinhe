@@ -10,24 +10,6 @@ use eframe::egui;
 use crate::scaling::scaled_font;
 use crate::theme;
 
-/// 章节标题：粗体 + `SUB_TITLE_FONT` + `text_bright`。
-pub(crate) fn section_header(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(theme::GAP_SM);
-    ui.label(
-        egui::RichText::new(text)
-            .strong()
-            .size(scaled_font(ui.ctx(), theme::SUB_TITLE_FONT))
-            .color(theme::text_bright()),
-    );
-}
-
-/// 分隔块：`GAP` + 分隔线 + `GAP`。
-pub(crate) fn divider(ui: &mut egui::Ui) {
-    ui.add_space(theme::GAP);
-    ui.separator();
-    ui.add_space(theme::GAP);
-}
-
 /// 只读键值行：标签（`SMALL_FONT` + `text_label`）+ 值（`BODY_FONT` + `text_bright`）。
 pub(crate) fn value_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl Into<String>) {
     let label = label.into();

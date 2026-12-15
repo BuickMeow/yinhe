@@ -45,23 +45,26 @@ fn show_fields(
     let mut next = current.unwrap_or_default();
     let mut changed = false;
 
-    crate::widgets::rows::panel_row(ui, t!("track.default_instrument").as_ref(), |ui| {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(t!("track.instrument_follow_midi").as_ref())
-                .color(crate::theme::text_label()),
-        );
-        if crate::widgets::switch::switch_compact(ui, &mut follow_midi).changed() {
-            changed = true;
-        }
-    });
+    crate::right_panel::panel_ui::field_row(
+        ui,
+        t!("track.instrument_follow_midi").as_ref(),
+        |ui| {
+            ui.label(
+                egui::RichText::new(t!("track.instrument_follow_midi").as_ref())
+                    .color(crate::theme::text_label()),
+            );
+            if crate::widgets::switch::switch_compact(ui, &mut follow_midi).changed() {
+                changed = true;
+            }
+        },
+    );
 
     ui.add_enabled_ui(!follow_midi, |ui| {
         for (label, field) in [
             ("track.bank_msb", &mut next.bank_msb),
             ("track.bank_lsb", &mut next.bank_lsb),
         ] {
-            crate::widgets::rows::panel_row(ui, t!(label).as_ref(), |ui| {
+            crate::right_panel::panel_ui::field_row(ui, t!(label).as_ref(), |ui| {
                 if ui
                     .add(
                         crate::widgets::numeric_input::decimal_drag_value(field)
@@ -75,7 +78,7 @@ fn show_fields(
             });
         }
 
-        crate::widgets::rows::panel_row(ui, t!("track.program_label").as_ref(), |ui| {
+        crate::right_panel::panel_ui::field_row(ui, t!("track.program_label").as_ref(), |ui| {
             if ui
                 .add(
                     crate::widgets::numeric_input::decimal_drag_value(&mut next.program)
@@ -98,7 +101,7 @@ fn show_fields(
     });
 
     let mut drum_state = next.is_drum;
-    crate::widgets::rows::panel_row(ui, t!("track.drum_channel").as_ref(), |ui| {
+    crate::right_panel::panel_ui::field_row(ui, t!("track.drum_channel").as_ref(), |ui| {
         if ui
             .push_id(("channel_drum_switch", channel), |ui| {
                 crate::widgets::switch::switch_compact(ui, &mut drum_state)

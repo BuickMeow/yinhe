@@ -16,18 +16,11 @@ use yinhe_types::ApGroupId;
 
 use rust_i18n::t;
 
+use crate::right_panel::panel_ui::{field_row, group_header, value_row};
+
 /// 固定标签列 + 只读值（`BODY_FONT` + `text_bright`）。
 fn field_value(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
-    crate::widgets::rows::form_row(ui, label, |ui| {
-        ui.label(
-            egui::RichText::new(value.into())
-                .size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::BODY_FONT,
-                ))
-                .color(crate::theme::text_bright()),
-        );
-    });
+    value_row(ui, label, value);
 }
 
 /// 音轨属性面板的改动结果。
@@ -99,7 +92,7 @@ fn show_conductor_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize
     }
     if Some(track_idx as u16) == doc.edit.track_cache.conductor_idx {
         crate::right_panel::region_hint(ui, t!("hint.panel.info_conductor"));
-        crate::widgets::rows::section_header(ui, t!("track.conductor").as_ref());
+        group_header(ui, t!("track.conductor").as_ref());
         if !doc.data.model.meta.name.is_empty() {
             field_value(
                 ui,
@@ -129,7 +122,7 @@ fn show_name_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
     let mut name_resp_id: Option<egui::Id> = None;
     let mut name_gained_focus = false;
     let mut name_lost_focus = false;
-    crate::widgets::rows::panel_row(ui, t!("track.name").as_ref(), |ui| {
+    field_row(ui, t!("track.name").as_ref(), |ui| {
         let mut name = doc.data.model.tracks[track_idx].name.clone();
         let resp = crate::widgets::text_input::control_text_input(
             ui,
@@ -220,7 +213,7 @@ fn show_output_kind(
         (0usize, t!("track.output_lc").to_string()),
         (1usize, t!("track.output_ap").to_string()),
     ];
-    crate::widgets::rows::panel_row(ui, t!("track.output").as_ref(), |ui| {
+    field_row(ui, t!("track.output").as_ref(), |ui| {
         crate::widgets::combo::combo_select(
             ui,
             "track_output_kind",
@@ -252,7 +245,7 @@ fn show_ap_port_channel(
     let mut port_changed = false;
     let mut new_port = midi_port;
     let mut new_ch = midi_channel;
-    crate::widgets::rows::panel_row(ui, t!("track.port_channel").as_ref(), |ui| {
+    field_row(ui, t!("track.port_channel").as_ref(), |ui| {
         let ch_options: Vec<(usize, String)> =
             (0..16).map(|c| (c, format!("{:02}", c + 1))).collect();
         let port_options: Vec<(usize, String)> = (0..16)
@@ -356,7 +349,7 @@ fn show_audio_output(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) ->
             .filter(|ch| *ch as u16 == current_ch || !used.contains(&(*ch as u16)))
             .map(|ch| (ch, crate::mix::audio_label(ch as u16)))
             .collect();
-        crate::widgets::rows::panel_row(ui, t!("track.mixer_channel").as_ref(), |ui| {
+        field_row(ui, t!("track.mixer_channel").as_ref(), |ui| {
             let mut sel = current_ch as usize;
             if crate::widgets::combo::combo_select(
                 ui,
@@ -382,7 +375,7 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
     let edit_id = ui.scope_id().with("track_color_edit");
     let was_editing = ui.data(|d| d.get_temp::<bool>(edit_id)).unwrap_or(false);
 
-    crate::widgets::rows::panel_row(ui, t!("track.color").as_ref(), |ui| {
+    field_row(ui, t!("track.color").as_ref(), |ui| {
         let cur = current_track_color(doc, track_idx);
         let stored_color = doc.data.model.tracks[track_idx].color;
         // right_to_left：先放右侧的重置按钮，再放左侧的色块。

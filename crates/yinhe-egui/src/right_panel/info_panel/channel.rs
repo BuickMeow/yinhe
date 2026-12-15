@@ -15,7 +15,7 @@ use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_mixer::StripParams;
 use yinhe_types::{ChannelId, ChannelSource, RackId, RackOutputMode};
 
-use crate::widgets::rows::{panel_row, section_header, value_row};
+use crate::right_panel::panel_ui::{field_row, group_header, value_row};
 
 mod instrument;
 
@@ -126,7 +126,7 @@ fn show_channel(
     }
 
     if profile.has(Cap::MixerRouting) {
-        section_header(ui, t!("track.output").as_ref());
+        group_header(ui, t!("track.output").as_ref());
         if output_selector(ui, doc, ch) {
             out.mixer_changed = true;
         }
@@ -134,7 +134,7 @@ fn show_channel(
 
     if let Some(global) = midi_channel_of(doc, ch) {
         if profile.has(Cap::MixerRouting) {
-            section_header(ui, t!("rack.output").as_ref());
+            group_header(ui, t!("rack.output").as_ref());
             let rack = RackId::from_midi_channel(global);
             let plugin = !doc.mixer.rack_instruments(rack).is_empty();
             if plugin {
@@ -157,7 +157,7 @@ fn show_channel(
                     (1usize, t!("rack.output.per_track").to_string()),
                 ];
                 let mut changed = false;
-                panel_row(ui, "", |ui| {
+                field_row(ui, "", |ui| {
                     changed = crate::widgets::combo::combo_select(
                         ui,
                         "rack_output_mode",
@@ -181,12 +181,12 @@ fn show_channel(
         }
 
         if global < 16 {
-            section_header(ui, t!("track.default_instrument").as_ref());
+            group_header(ui, t!("track.default_instrument").as_ref());
             out.model_changed |= instrument::show(ui, doc, global);
         }
 
         if profile.has(Cap::SoundFont) {
-            panel_row(ui, t!("soundfont.title").as_ref(), |ui| {
+            field_row(ui, t!("soundfont.title").as_ref(), |ui| {
                 if ui.button(t!("soundfont.open").as_ref()).clicked() {
                     out.open_synth_config = Some(global);
                 }
@@ -194,18 +194,18 @@ fn show_channel(
         }
 
         if profile.has(Cap::PluginInstrument) {
-            section_header(ui, t!("mix.instrument").as_ref());
+            group_header(ui, t!("mix.instrument").as_ref());
             show_instrument_summary(ui, doc, global);
         }
     }
 
     if profile.has(Cap::MixerSend) {
-        section_header(ui, t!("mix.sends").as_ref());
+        group_header(ui, t!("mix.sends").as_ref());
         show_channel_sends(ui, doc, ch);
     }
 
     if profile.has(Cap::PluginEffect) {
-        section_header(ui, t!("channel.inserts").as_ref());
+        group_header(ui, t!("channel.inserts").as_ref());
         show_inserts(
             ui,
             doc.mixer
@@ -224,7 +224,7 @@ fn show_master(ui: &mut egui::Ui, doc: &mut Document, profile: Profile) -> Chann
     header(ui, t!("mix.master").to_string(), &[]);
 
     let mut gain_db = crate::widgets::meter::gain_to_db(doc.mixer.master.gain);
-    panel_row(ui, t!("track.gain").as_ref(), |ui| {
+    field_row(ui, t!("track.gain").as_ref(), |ui| {
         ui.add(
             crate::widgets::numeric_input::decimal_drag_value(&mut gain_db)
                 .range(crate::widgets::meter::DB_MIN..=crate::widgets::meter::DB_MAX)
@@ -238,13 +238,13 @@ fn show_master(ui: &mut egui::Ui, doc: &mut Document, profile: Profile) -> Chann
         out.mixer_changed = true;
     }
 
-    section_header(ui, t!("channel.inserts").as_ref());
+    group_header(ui, t!("channel.inserts").as_ref());
     show_inserts(ui, Some(doc.mixer.master.inserts.as_slice()));
     out
 }
 
 fn header(ui: &mut egui::Ui, title: String, tracks: &[u16]) {
-    section_header(ui, &title);
+    group_header(ui, &title);
     if !tracks.is_empty() {
         value_row(
             ui,
@@ -258,7 +258,7 @@ fn header(ui: &mut egui::Ui, title: String, tracks: &[u16]) {
 fn strip_controls(ui: &mut egui::Ui, strip: &mut StripParams) -> bool {
     let before = *strip;
     let mut gain_db = crate::widgets::meter::gain_to_db(strip.gain);
-    panel_row(ui, t!("track.gain").as_ref(), |ui| {
+    field_row(ui, t!("track.gain").as_ref(), |ui| {
         ui.add(
             crate::widgets::numeric_input::decimal_drag_value(&mut gain_db)
                 .range(crate::widgets::meter::DB_MIN..=crate::widgets::meter::DB_MAX)
@@ -268,17 +268,17 @@ fn strip_controls(ui: &mut egui::Ui, strip: &mut StripParams) -> bool {
     });
     strip.gain = crate::widgets::meter::db_to_gain(gain_db);
 
-    panel_row(ui, t!("channel.pan").as_ref(), |ui| {
+    field_row(ui, t!("channel.pan").as_ref(), |ui| {
         ui.add(
             crate::widgets::numeric_input::decimal_drag_value(&mut strip.pan)
                 .range(-1.0..=1.0)
                 .speed(0.01),
         );
     });
-    panel_row(ui, t!("mix.mute").as_ref(), |ui| {
+    field_row(ui, t!("mix.mute").as_ref(), |ui| {
         crate::widgets::switch::switch_compact(ui, &mut strip.mute);
     });
-    panel_row(ui, t!("mix.solo").as_ref(), |ui| {
+    field_row(ui, t!("mix.solo").as_ref(), |ui| {
         crate::widgets::switch::switch_compact(ui, &mut strip.solo);
     });
     *strip != before
@@ -329,7 +329,7 @@ fn output_selector(ui: &mut egui::Ui, doc: &mut Document, ch: ChannelId) -> bool
         .map(|i| i + 1)
         .unwrap_or(0);
     let mut changed = false;
-    panel_row(ui, t!("track.output").as_ref(), |ui| {
+    field_row(ui, "", |ui| {
         if crate::widgets::combo::combo_select(
             ui,
             "channel_main_output",
@@ -401,5 +401,42 @@ fn show_inserts(ui: &mut egui::Ui, inserts: Option<&[yinhe_mixer::InsertRef]>) {
     }
     for ins in inserts {
         value_row(ui, ins.name.clone(), "");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 通道面板的分组标题与字段名不重复渲染同一文案。
+    #[test]
+    fn channel_headers_do_not_repeat_field_labels() {
+        use egui_kittest::kittest::Queryable;
+        let mut doc = yinhe_test_helpers::make_test_document();
+        doc.edit.track_selected.clear();
+        doc.edit.track_selected.insert(1);
+        let doc = std::cell::RefCell::new(doc);
+        let mut info = None;
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 800.0))
+            .build_ui(|ui| {
+                crate::widgets::control::compact_scope(ui, |ui| {
+                    show_channel_info(ui, &mut doc.borrow_mut(), &mut info, true, Profile::Daw);
+                });
+            });
+        h.run();
+        let output = t!("track.output");
+        assert_eq!(
+            h.query_all_by_label(output.as_ref()).count(),
+            1,
+            "“输出”标题不应同时作为字段名重复出现"
+        );
+        let instrument = t!("track.default_instrument");
+        assert_eq!(
+            h.query_all_by_label(instrument.as_ref()).count(),
+            1,
+            "“默认乐器”标题不应同时作为字段名重复出现"
+        );
     }
 }
