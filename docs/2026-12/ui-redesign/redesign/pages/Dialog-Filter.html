@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>选择筛选 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:480px;height:470px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar left">选择筛选<span class="icon close-btn">&#xe5cd;</span></div>
+  <div class="dialog-body" style="padding-top:14px;gap:8px">
+      <div class="h2">音符属性</div>
+      <div class="form-row"><div class="row-label" style="width:82px;flex-basis:82px;display:flex;align-items:center;gap:8px"><span class="check-box on"><span class="icon " style="font-size:13px">&#xe668;</span></span>音高</div><div class="row-control" style="gap:6px;justify-content:flex-end"><div class="input" style="width:76px">127</div><span class="micro">~</span><div class="input" style="width:76px">0</div></div></div><div class="form-row"><div class="row-label" style="width:82px;flex-basis:82px;display:flex;align-items:center;gap:8px"><span class="check-box on"><span class="icon " style="font-size:13px">&#xe668;</span></span>轨道</div><div class="row-control" style="gap:6px;justify-content:flex-end"><div class="input" style="width:76px">1</div><span class="micro">~</span><div class="input" style="width:76px">0</div></div></div><div class="form-row"><div class="row-label" style="width:82px;flex-basis:82px;display:flex;align-items:center;gap:8px"><span class="check-box on"><span class="icon " style="font-size:13px">&#xe668;</span></span>力度</div><div class="row-control" style="gap:6px;justify-content:flex-end"><div class="input" style="width:76px">127</div><span class="micro">~</span><div class="input" style="width:76px">0</div></div></div><div class="form-row"><div class="row-label" style="width:82px;flex-basis:82px;display:flex;align-items:center;gap:8px"><span class="check-box on"><span class="icon " style="font-size:13px">&#xe668;</span></span>长度</div><div class="row-control" style="gap:6px;justify-content:flex-end"><div class="input" style="width:76px">100000</div><span class="micro">~</span><div class="input" style="width:76px">1</div></div></div>
+      <div class="form-row"><div class="row-label" style="width:82px;flex-basis:82px;display:flex;align-items:center;gap:8px"><span class="check-box"></span>反选</div></div>
+      <div class="h2" style="margin-top:6px">自动化</div>
+      <div class="caption">当前工程没有自动化事件</div>
+    </div>
+  <div class="dialog-footer"><button class="btn ghost" >清除筛选</button><span class="footer-spacer"></span><button class="btn ghost" >取消</button><button class="btn " >应用</button><button class="btn primary" >确定</button></div>
+</div>
+</body></html>

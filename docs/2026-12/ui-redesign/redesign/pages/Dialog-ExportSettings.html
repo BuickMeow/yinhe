@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>导出音频 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:420px;height:230px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar left">导出音频<span class="icon close-btn">&#xe5cd;</span></div>
+  <div class="dialog-body" style="padding-top:14px;gap:10px">
+      <div class="form-row"><div class="row-label">位深度</div><div class="row-control"><div class="combo" style="width:100%"><span>24-bit</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div></div></div>
+      <div class="form-row"><div class="row-label">采样率</div><div class="row-control"><div class="combo" style="width:100%"><span>跟随全局 (48000 Hz)</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div></div></div>
+      <div style="display:flex;align-items:center;gap:8px;padding-left:4px;margin-top:4px"><span class="check-box on"><span class="icon " style="font-size:13px">&#xe668;</span></span><span>写入歌曲信息（歌名/音乐人/专辑等）</span></div>
+    </div>
+  <div class="dialog-footer"><button class="btn ghost" >取消</button><button class="btn primary" >导出</button></div>
+</div>
+</body></html>

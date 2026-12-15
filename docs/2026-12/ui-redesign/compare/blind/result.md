@@ -17,3 +17,12 @@
 > - **颜色**：背景、选中蓝、次级文字灰、按钮色一致。
 
 像素指标（迭代后最终版）：New Track 420×282，MAE 1.39，max-channel 平均差 1.48，肉眼不可见。Track panel 340×620 复刻 MAE 0.82。
+
+## 抽检盲测（所有页面校准导出后的 Filter 弹窗）
+
+- `compare/blind2/a.png`：原始 `Dark-Dialog-Filter.png`
+- `compare/blind2/b.png`：自动导出的 HTML 校准页 `calibration/screens/Dark-Dialog-Filter.png`
+
+子代理仅凭肉眼判断结论：
+
+> 基本一致，没有明显差异。

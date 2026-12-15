@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>右栏 · 事件 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:340px;height:620px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="panel-tabs"><div class="panel-tab ">音轨属性</div><div class="panel-tab ">通道属性</div><div class="panel-tab active"><span class="icon " style="font-size:15px">&#xe429;</span>事件</div><div class="panel-tab ">图层</div><div class="panel-tab ">历史记录</div></div>
+  <div class="panel-body">
+    <div style="display:flex;gap:8px;align-items:center"><div class="combo" style="width:1fr"><span>Track 1</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div><button class="btn icon-only ghost"><span class="icon " style="font-size:18px">&#xe3d3;</span></button></div>
+    <div class="list-card" style="padding:4px">
+      <div class="list-row" style="min-height:28px;display:grid;grid-template-columns:54px 62px 1fr;gap:6px;border-bottom:1px solid var(--border);border-radius:0"><span class="section-kicker" style="text-align:right">位置</span><span class="section-kicker">类型</span><span class="section-kicker">内容</span></div>
+      <div class="list-row" style="min-height:34px;display:grid;grid-template-columns:54px 62px 1fr;gap:6px"><span class="muted" style="text-align:right">1/0</span><span style="font-weight:600">音符</span><span class="caption" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">key 60 · vel 92 · gate 200</span></div><div class="list-row" style="min-height:34px;display:grid;grid-template-columns:54px 62px 1fr;gap:6px"><span class="muted" style="text-align:right">1/240</span><span style="font-weight:600">音符</span><span class="caption" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">key 64 · vel 92 · gate 200</span></div><div class="list-row" style="min-height:34px;display:grid;grid-template-columns:54px 62px 1fr;gap:6px"><span class="muted" style="text-align:right">1/480</span><span style="font-weight:600">音符</span><span class="caption" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">key 67 · vel 92 · gate 200</span></div><div class="list-row" style="min-height:34px;display:grid;grid-template-columns:54px 62px 1fr;gap:6px"><span class="muted" style="text-align:right">1/720</span><span style="font-weight:600">音符</span><span class="caption" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">key 72 · vel 92 · gate 200</span></div>
+    </div>
+    <div class="caption" style="padding:2px 4px">当前显示 4 个事件 · 点击行可跳转</div></div>
+</div>
+</body></html>

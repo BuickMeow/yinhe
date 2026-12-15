@@ -1,0 +1,236 @@
+[
+  {
+    "name": "Settings-1",
+    "title": "设置 · 外观",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Settings-2",
+    "title": "设置 · 语言",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Settings-3",
+    "title": "设置 · 音频",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Settings-4",
+    "title": "设置 · MIDI 导出",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Settings-5",
+    "title": "设置 · 编辑",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Settings-6",
+    "title": "设置 · 快捷键",
+    "w": 840,
+    "h": 660
+  },
+  {
+    "name": "Settings-7",
+    "title": "设置 · 保存",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Settings-8",
+    "title": "设置 · 音色库",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Settings-9",
+    "title": "设置 · 文件",
+    "w": 840,
+    "h": 680
+  },
+  {
+    "name": "Settings-10",
+    "title": "设置 · 恢复",
+    "w": 840,
+    "h": 620
+  },
+  {
+    "name": "Panel-Channel",
+    "title": "右栏 · 通道属性",
+    "w": 340,
+    "h": 620
+  },
+  {
+    "name": "Panel-EventBrowser",
+    "title": "右栏 · 事件",
+    "w": 340,
+    "h": 620
+  },
+  {
+    "name": "Panel-Layers",
+    "title": "右栏 · 图层",
+    "w": 340,
+    "h": 620
+  },
+  {
+    "name": "Panel-History",
+    "title": "右栏 · 历史记录",
+    "w": 340,
+    "h": 620
+  },
+  {
+    "name": "Panel-Summary",
+    "title": "右栏 · 音轨统计",
+    "w": 340,
+    "h": 620
+  },
+  {
+    "name": "Panel-Song",
+    "title": "右栏 · 歌曲统计",
+    "w": 340,
+    "h": 620
+  },
+  {
+    "name": "Panel-Selection",
+    "title": "右栏 · 选框统计",
+    "w": 340,
+    "h": 620
+  },
+  {
+    "name": "Dialog-About",
+    "title": "关于 Yinhe",
+    "w": 400,
+    "h": 430
+  },
+  {
+    "name": "Dialog-Memory",
+    "title": "内存占用详情",
+    "w": 330,
+    "h": 290
+  },
+  {
+    "name": "Dialog-ErrorModal",
+    "title": "出错了",
+    "w": 960,
+    "h": 720
+  },
+  {
+    "name": "Dialog-Unsaved",
+    "title": "尚未保存",
+    "w": 420,
+    "h": 170
+  },
+  {
+    "name": "Dialog-AutomationPicker",
+    "title": "添加自动化 — Master",
+    "w": 520,
+    "h": 520
+  },
+  {
+    "name": "Dialog-TapTempo",
+    "title": "敲击测速",
+    "w": 340,
+    "h": 300
+  },
+  {
+    "name": "Dialog-Filter",
+    "title": "选择筛选",
+    "w": 480,
+    "h": 470
+  },
+  {
+    "name": "Dialog-Scale",
+    "title": "调式",
+    "w": 620,
+    "h": 520
+  },
+  {
+    "name": "Dialog-InsertBpm",
+    "title": "插入 BPM",
+    "w": 360,
+    "h": 170
+  },
+  {
+    "name": "Dialog-InsertTimeSig",
+    "title": "插入拍号",
+    "w": 360,
+    "h": 170
+  },
+  {
+    "name": "Dialog-InsertPc",
+    "title": "插入音色（PC）",
+    "w": 360,
+    "h": 190
+  },
+  {
+    "name": "Dialog-AudioSwitch",
+    "title": "音频设备切换",
+    "w": 480,
+    "h": 300
+  },
+  {
+    "name": "Dialog-AutosaveRecovery",
+    "title": "恢复自动保存",
+    "w": 480,
+    "h": 230
+  },
+  {
+    "name": "Dialog-ArchivePicker",
+    "title": "选择 MIDI 文件",
+    "w": 560,
+    "h": 400
+  },
+  {
+    "name": "Dialog-ArchivePassword",
+    "title": "输入密码",
+    "w": 460,
+    "h": 220
+  },
+  {
+    "name": "Dialog-ExportSettings",
+    "title": "导出音频",
+    "w": 420,
+    "h": 230
+  },
+  {
+    "name": "Dialog-Midi7z",
+    "title": "导出压缩 MIDI",
+    "w": 420,
+    "h": 220
+  },
+  {
+    "name": "Dialog-ProjectSettings",
+    "title": "工程设置",
+    "w": 520,
+    "h": 560
+  },
+  {
+    "name": "Dialog-SynthConfig",
+    "title": "Yinhe · A01",
+    "w": 400,
+    "h": 420
+  },
+  {
+    "name": "Dialog-InstrumentParams",
+    "title": "乐器参数 — A01",
+    "w": 540,
+    "h": 540
+  },
+  {
+    "name": "Dialog-PluginPicker",
+    "title": "插件选择器",
+    "w": 680,
+    "h": 460
+  },
+  {
+    "name": "Dialog-Batch",
+    "title": "批处理",
+    "w": 420,
+    "h": 520
+  }
+]

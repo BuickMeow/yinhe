@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>音频设备切换 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:480px;height:300px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar left">音频设备切换<span class="icon close-btn">&#xe5cd;</span></div>
+  <div class="dialog-body" style="padding-top:14px;gap:6px">
+      <div class="dlg-title">检测到音频设备列表变更。</div>
+      <div class="caption">选择一个新的输出设备，或保持当前设备：</div>
+      <div class="list-card" style="margin-top:6px"><div class="list-row"><span class="grow">Studio</span><span class="right">默认</span></div><div class="list-row"><span class="grow">Monitor</span></div></div>
+    </div>
+  <div class="dialog-footer"><button class="btn danger" >退出 Yinhe</button><button class="btn ghost" >刷新设备列表</button><span class="footer-spacer"></span><button class="btn primary" >保持当前设备</button></div>
+</div>
+</body></html>

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>内存占用详情 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:330px;height:290px;}
+
+</style>
+<body>
+<div class="window">
+<div class="titlebar">内存占用详情</div><div class="dialog-body" style="padding-top:14px;gap:10px">
+      <div class="set-group" style="padding:10px 12px"><div class="caption">内存分类追踪未启用（用 --features memtrace 编译开启）</div></div>
+      <div class="set-group">
+        <div class="set-row" style="padding:10px 12px"><div class="title">系统统计总内存 (RSS)</div><div class="control" style="font-weight:650">0.0 MB</div></div>
+        <div class="set-row" style="padding:10px 12px"><div class="title">wgpu 显式 GPU 资源</div><div class="control" style="font-weight:650">26.7 MB</div></div>
+        <div class="set-row" style="padding:10px 12px"><div class="title">Metal 驱动真实显存</div><div class="control" style="font-weight:650">33.7 MB</div></div>
+      </div>
+      <div class="caption">注：GPU 资源计数反映应用显式创建的 wgpu Texture/Buffer 大小，驱动层额外开销不纳入统计。</div>
+    </div>
+</div>
+</body></html>

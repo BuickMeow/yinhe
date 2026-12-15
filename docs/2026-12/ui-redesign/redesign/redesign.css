@@ -459,3 +459,48 @@ button, input { font: inherit; color: inherit; }
 .space-bar span { display: block; text-align: center; font-size: 9px; color: var(--accent); padding-top: 2px; }
 .radius-demo { display: flex; gap: 8px; align-items: center; }
 .radius-box { width: 48px; height: 32px; background: var(--surface-2); border: 1px solid var(--border-strong); }
+
+/* Extended page classes used by the complete all-pages gallery */
+.screen { position: relative; }
+.set-group { background: var(--surface); border-radius: var(--radius-lg); overflow: hidden; }
+.set-sep { height: 1px; background: var(--border); margin: 16px 0; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 12px 14px; }
+.set-row + .set-row { border-top: 1px solid var(--border); }
+.set-row .copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.set-row .title { font-size: 13px; font-weight: 600; color: var(--text); line-height: 20px; }
+.set-row .hint { font-size: 12px; color: var(--text-2); line-height: 18px; }
+.set-row .control { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+.settings-content .scroll-body { overflow: hidden; flex: 1; }
+.field-inline { display: flex; align-items: center; gap: 8px; }
+.stepper-inline { height: 32px; display: inline-flex; align-items: center; background: var(--surface-2); border-radius: 8px; overflow: hidden; }
+.stepper-inline .sbtn { width: 28px; height: 32px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); font-size: 16px; }
+.stepper-inline .val { min-width: 54px; text-align: center; font-weight: 600; font-size: 13px; padding: 0 4px; }
+.slider-demo { width: 170px; height: 22px; border-radius: 999px; background: var(--surface-3); position: relative; flex: 0 0 auto; }
+.slider-demo::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 62%; border-radius: 999px; background: var(--accent); }
+.slider-demo::after { content: ""; position: absolute; left: calc(62% - 9px); top: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--surface); box-shadow: 0 2px 6px rgba(0,0,0,.35); }
+.radio-dot { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--text-3); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.radio-dot.on { border-color: var(--accent); }
+.radio-dot.on::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.check-box { width: 16px; height: 16px; border-radius: 4px; background: var(--surface-3); display: inline-flex; align-items: center; justify-content: center; color: transparent; font-size: 13px; flex: 0 0 auto; }
+.check-box.on { background: var(--accent); color: var(--on-accent); }
+.check-box.mixed { background: var(--accent-soft); color: var(--accent); }
+.list-row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; border-radius: 8px; color: var(--text); }
+.list-row.selected { background: var(--accent-soft); }
+.list-row .muted { color: var(--text-2); font-size: 12px; }
+.list-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row .right { margin-left: auto; color: var(--text-3); font-size: 11px; }
+.list-card { background: var(--surface); border-radius: var(--radius-lg); padding: 6px; }
+.dlg-title { font-size: 14px; font-weight: 650; color: var(--text); line-height: 20px; }
+.dlg-desc { font-size: 12px; color: var(--text-2); line-height: 18px; }
+.footer-spacer { margin-right: auto; }
+.centered-col { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.panel-screen { width: 340px; height: 620px; }
+.dialog-window .dialog-footer { padding-top: 14px; padding-bottom: 16px; }
+.field-label-col { width: 92px; flex: 0 0 92px; color: var(--text-2); font-size: 12px; }
+.kbd-cap { display: inline-flex; align-items: center; justify-content: center; height: 26px; min-width: 26px; padding: 0 7px; border-radius: 6px; background: var(--surface-2); color: var(--text-2); font-size: 11px; font-weight: 600; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.three-col { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+.info-grid { display: grid; grid-template-columns: 120px 1fr; row-gap: 8px; column-gap: 10px; }
+.info-grid .k { color: var(--text-2); font-size: 12px; }
+.info-grid .v { color: var(--text); text-align: right; font-weight: 600; }
+.switch-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }

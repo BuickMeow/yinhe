@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>Yinhe · A01 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:400px;height:420px;}
+
+</style>
+<body>
+<div class="window">
+<div class="titlebar">Yinhe · A01<span class="icon close-btn">&#xe5cd;</span></div><div class="dialog-body" style="padding-top:14px;gap:10px">
+      <div class="list-card"><div class="list-row selected"><span class="radio-dot on"></span><span class="grow">默认音色库（全局）</span></div><div class="list-row"><span class="radio-dot"></span><span class="grow">此通道专用音色库</span></div></div>
+      <div class="caption">所有未单独配置的通道使用全局音色库</div>
+      <div class="h2" style="margin-top:6px">当前全局音色库</div>
+      <div class="list-card" style="padding:14px"><div class="caption">（未配置音色库）</div></div>
+      <div class="caption">可在「设置 → 音色库」中编辑全局音色库</div>
+    </div>
+</div>
+</body></html>

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>插件选择器 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:680px;height:460px;}
+
+</style>
+<body>
+<div class="window">
+<div class="titlebar">插件选择器<span class="icon close-btn">&#xe5cd;</span></div><div style="display:grid;grid-template-columns:50px 1fr 196px;gap:12px;flex:1;min-height:0;padding:0 12px 0 0">
+      <div style="display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px"><div style="width:32px;height:32px;border-radius:8px;background:var(--accent-soft);color:var(--accent);display:flex;align-items:center;justify-content:center"><span class="icon " style="font-size:18px">&#xe8b3;</span></div><div style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--text-3)"><span class="icon " style="font-size:18px">&#xe521;</span></div><div style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--text-3)"><span class="icon " style="font-size:18px">&#xe40a;</span></div><div style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--text-3)"><span class="icon " style="font-size:18px">&#xe312;</span></div></div>
+      <div style="display:flex;flex-direction:column;gap:8px;min-width:0"><div class="input" style="width:100%">搜索</div><div class="list-card" style="flex:1;overflow:hidden"><div class="list-row selected"><span class="grow">XSynth</span><span class="right">Yinhe</span></div><div class="list-row"><span class="grow">Surge XT</span><span class="right">CLAP</span></div><div class="list-row"><span class="grow">Vital</span><span class="right">VST3</span></div><div class="list-row"><span class="grow">Dexed</span><span class="right">VST3</span></div></div></div>
+      <div style="display:flex;flex-direction:column;gap:6px;padding-top:4px"><div class="h2">XSynth</div><div class="micro">内置合成器 · Yinhe</div><div class="caption" style="margin-top:4px">选择要插入设备链的内容</div><div style="flex:1"></div><div style="display:flex;justify-content:flex-end;gap:8px"><button class="btn ghost" >取消</button><button class="btn primary" >好</button></div></div>
+    </div>
+</div>
+</body></html>

@@ -228,6 +228,14 @@ fn desktop_gallery() {
                 "{name} 空白"
             );
             image.save(dir.join(format!("{name}.png"))).unwrap();
+            if let Ok(out_dir) = std::env::var("YINHE_GALLERY_EXPORT_JSON") {
+                let out_dir = std::path::PathBuf::from(out_dir);
+                let _ = std::fs::create_dir_all(&out_dir);
+                let doc = collect_shapes_doc(&harness, w, h, crate::theme::app_bg());
+                if let Ok(json) = serde_json::to_string(&doc) {
+                    let _ = std::fs::write(out_dir.join(format!("{name}.json")), json);
+                }
+            }
             let label = match case {
                 Case::Dialog(d) => rust_i18n::t!(d.label_key()).to_string(),
                 Case::Panel(k) => format!("右栏 · {}", rust_i18n::t!(k.label_key())),
@@ -245,4 +253,157 @@ fn desktop_gallery() {
     index.push_str("</main></html>");
     std::fs::write(dir.join("index.html"), index).unwrap();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// 把 egui 输出的绘制原语导出成校准 HTML 生成器可消费的 JSON（仅测试工具）。
+fn collect_shapes_doc<S>(
+    harness: &egui_kittest::Harness<'_, S>,
+    width: u32,
+    height: u32,
+    bg: egui::Color32,
+) -> serde_json::Value {
+    use serde_json::{Value, json};
+    fn rgba(c: egui::Color32) -> Value {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        json!([r, g, b, a])
+    }
+    fn rect_json(r: egui::Rect) -> Value {
+        json!([r.min.x, r.min.y, r.max.x, r.max.y])
+    }
+    fn family_name(f: &egui::FontFamily) -> String {
+        match f {
+            egui::FontFamily::Proportional => "proportional".to_string(),
+            egui::FontFamily::Monospace => "monospace".to_string(),
+            egui::FontFamily::Name(name) => name.to_string(),
+        }
+    }
+    fn push_shape(out: &mut Vec<Value>, shape: &egui::Shape, clip: &egui::Rect) {
+        match shape {
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    push_shape(out, s, clip);
+                }
+            }
+            egui::Shape::Rect(rs) => {
+                let cr = rs.corner_radius;
+                out.push(json!({
+                    "kind":"rect",
+                    "clip": rect_json(*clip),
+                    "rect": rect_json(rs.rect),
+                    "radius":[cr.nw, cr.ne, cr.sw, cr.se],
+                    "fill": rgba(rs.fill),
+                    "stroke": [rs.stroke.width, rgba(rs.stroke.color)],
+                    "stroke_kind": format!("{:?}", rs.stroke_kind),
+                    "angle": rs.angle,
+                    "blur": rs.blur_width,
+                }));
+            }
+            egui::Shape::Text(ts) => {
+                let galley = &ts.galley;
+                let rows = galley
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let text: String = row.glyphs.iter().map(|g| g.chr).collect();
+                        json!({
+                            "pos":[row.pos.x, row.pos.y],
+                            "size":[row.size.x, row.size.y],
+                            "text": text,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let sections = galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|sec| {
+                        let start = sec.byte_range.start.0.min(galley.job.text.len());
+                        let end = sec.byte_range.end.0.min(galley.job.text.len());
+                        let color = if ts.override_text_color.is_some() {
+                            ts.override_text_color.unwrap_or(sec.format.color)
+                        } else if sec.format.color == egui::Color32::PLACEHOLDER {
+                            ts.fallback_color
+                        } else {
+                            sec.format.color
+                        };
+                        json!({
+                            "text": galley.job.text.get(start..end).unwrap_or(""),
+                            "size": sec.format.font_id.size,
+                            "family": family_name(&sec.format.font_id.family),
+                            "color": rgba(color),
+                            "background": rgba(sec.format.background),
+                            "letter_spacing": sec.format.extra_letter_spacing,
+                            "line_height": sec.format.line_height,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                out.push(json!({
+                    "kind":"text",
+                    "clip": rect_json(*clip),
+                    "pos":[ts.pos.x, ts.pos.y],
+                    "size":[galley.size().x, galley.size().y],
+                    "text": galley.text(),
+                    "underline":[ts.underline.width, rgba(ts.underline.color)],
+                    "opacity": ts.opacity_factor,
+                    "angle": ts.angle,
+                    "sections": sections,
+                    "rows": rows,
+                }));
+            }
+            egui::Shape::LineSegment { points, stroke } => {
+                out.push(json!({
+                    "kind":"line",
+                    "clip": rect_json(*clip),
+                    "points":[[points[0].x, points[0].y],[points[1].x, points[1].y]],
+                    "stroke":[stroke.width, rgba(stroke.color)],
+                }));
+            }
+            egui::Shape::Circle(c) => {
+                out.push(json!({
+                    "kind":"circle",
+                    "clip": rect_json(*clip),
+                    "center":[c.center.x, c.center.y],
+                    "radius": c.radius,
+                    "fill": rgba(c.fill),
+                    "stroke":[c.stroke.width, rgba(c.stroke.color)],
+                }));
+            }
+            egui::Shape::Ellipse(e) => {
+                out.push(json!({
+                    "kind":"ellipse",
+                    "clip": rect_json(*clip),
+                    "center":[e.center.x, e.center.y],
+                    "radius":[e.radius.x, e.radius.y],
+                    "fill": rgba(e.fill),
+                    "stroke":[e.stroke.width, rgba(e.stroke.color)],
+                }));
+            }
+            egui::Shape::Path(p) => {
+                let pts: Vec<[f32; 2]> = p.points.iter().map(|q| [q.x, q.y]).collect();
+                let (sw, sc) = match &p.stroke.color {
+                    egui::epaint::ColorMode::Solid(c) => (p.stroke.width, rgba(*c)),
+                    _ => (0.0, json!([0, 0, 0, 0])),
+                };
+                out.push(json!({
+                    "kind":"path",
+                    "clip": rect_json(*clip),
+                    "points": pts,
+                    "closed": p.closed,
+                    "fill": rgba(p.fill),
+                    "stroke":[sw, sc],
+                }));
+            }
+            _ => {}
+        }
+    }
+    let mut shapes = Vec::new();
+    for cs in &harness.output().shapes {
+        push_shape(&mut shapes, &cs.shape, &cs.clip_rect);
+    }
+    json!({
+        "width": width,
+        "height": height,
+        "bg": rgba(bg),
+        "shapes": shapes,
+    })
 }

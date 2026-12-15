@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>右栏 · 通道属性 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:340px;height:620px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="panel-tabs"><div class="panel-tab ">音轨属性</div><div class="panel-tab active"><span class="icon " style="font-size:15px">&#xe429;</span>通道属性</div><div class="panel-tab ">事件</div><div class="panel-tab ">图层</div><div class="panel-tab ">历史记录</div></div>
+  <div class="panel-body">
+    <div class="inspector-head">
+      <div class="track-avatar"><span class="icon " style="font-size:19px">&#xe32d;</span></div>
+      <div class="inspector-title-wrap"><div class="inspector-title">001 Track 1</div><div class="inspector-sub">1 条轨道 · LC 通道</div></div>
+    </div>
+    <div class="inspector-section"><div class="section-kicker">通道条</div><div class="inspector-card">
+      <div class="inspector-row"><div class="field-label">音量</div><div class="field-control"><div class="input" style="width:100%">0.0 dB</div></div></div>
+      <div class="inspector-row"><div class="field-label">声像</div><div class="field-control"><div class="input" style="width:100%">0.00</div></div></div>
+      <div class="inspector-row"><div class="field-label">静音 / 独奏</div><div class="field-control"><div class="switch "></div><div class="switch "></div></div></div>
+    </div></div>
+    <div class="inspector-section"><div class="section-kicker">路由</div><div class="inspector-card">
+      <div class="inspector-row"><div class="field-label">音频输出</div><div class="field-control"><div class="combo" style="width:100%"><span>Master</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div></div></div>
+      <div class="inspector-row"><div class="field-label">Rack 输出</div><div class="field-control"><div class="combo" style="width:100%"><span>共享一条</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div></div></div>
+    </div></div>
+    <div class="inspector-section"><div class="section-kicker">默认乐器</div><div class="inspector-card">
+      <div class="inspector-row"><div class="field-label">跟随 MIDI</div><div class="field-control" style="justify-content:flex-end"><div class="switch on"></div></div></div>
+      <div class="inspector-row"><div class="field-label">音色</div><div class="field-control"><div class="input" style="width:100%">0</div><span class="micro" style="white-space:nowrap">Grand Piano</span></div></div>
+      <div class="inspector-row"><div class="field-label">鼓通道</div><div class="field-control" style="justify-content:flex-end"><div class="switch "></div></div></div>
+    </div></div>
+    <div class="inspector-section"><div class="section-kicker">发送与插入</div><div class="inspector-card">
+      <div class="inspector-row"><div class="field-label">Master</div><div class="field-control"><span class="caption">0.0 dB · 推子后</span></div></div>
+    </div></div></div>
+</div>
+</body></html>

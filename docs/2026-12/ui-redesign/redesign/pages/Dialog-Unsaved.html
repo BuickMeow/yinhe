@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>尚未保存 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:420px;height:170px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar left">尚未保存<span class="icon close-btn">&#xe5cd;</span></div>
+  <div class="dialog-body" style="padding-top:16px"><div class="dlg-title">当前工程尚未保存，是否保存？</div><div class="caption" style="margin-top:4px">不保存将丢失本次编辑。</div></div>
+  <div class="dialog-footer"><button class="btn danger" >不保存</button><span class="footer-spacer"></span><button class="btn ghost" >返回</button><button class="btn primary" >保存</button></div>
+</div>
+</body></html>

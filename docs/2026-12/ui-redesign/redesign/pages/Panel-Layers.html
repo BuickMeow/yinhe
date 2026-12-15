@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>右栏 · 图层 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:340px;height:620px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="panel-tabs"><div class="panel-tab ">音轨属性</div><div class="panel-tab ">通道属性</div><div class="panel-tab ">事件</div><div class="panel-tab active"><span class="icon " style="font-size:15px">&#xe429;</span>图层</div><div class="panel-tab ">历史记录</div></div>
+  <div class="panel-body">
+    <div class="inspector-section"><div class="section-kicker">轨道</div><div class="list-card">
+      <div class="list-row"><span class="color-chip" style="width:6px;height:20px;border-radius:3px;background:#7f8798"></span><span class="grow">000 Master</span><span class="micro">—</span></div>
+      <div class="list-row selected"><span class="color-chip" style="width:6px;height:20px;border-radius:3px;background:#4a8ee2"></span><span class="grow">001 Track 1</span><span class="icon" style="font-size:17px;color:var(--accent)">&#xe899;</span><span class="icon" style="font-size:17px;color:var(--text-2)">&#xe8f4;</span></div>
+      <div class="list-row"><span class="color-chip" style="width:6px;height:20px;border-radius:3px;background:#4fd1a1"></span><span class="grow">002 Track 2</span><span class="icon" style="font-size:17px;color:var(--text-3)">&#xe899;</span><span class="icon" style="font-size:17px;color:var(--text-2)">&#xe8f4;</span></div>
+    </div></div>
+    <div class="caption" style="padding:0 4px">单击行选择轨道；右侧图标分别切换显示与锁定。</div></div>
+</div>
+</body></html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>设置 · 语言 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:840px;height:620px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar">设置</div>
+  <div class="settings-layout">
+    <aside class="sidebar" style="width:176px;flex-basis:176px;padding:8px 10px 6px">
+      <div class="search"><span class="icon">&#xef7a;</span><span>搜索设置</span><span style="margin-left:auto" class="kbd">⌘K</span></div>
+      <div class="nav-group"><div class="nav-title">外观</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe40a;</span>主题</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe871;</span>外观</div></div><div class="nav-group"><div class="nav-title">语言</div><div class="nav-item active" style="height:27px"><span class="icon" style="font-size:16px">&#xea07;</span>语言</div></div><div class="nav-group"><div class="nav-title">声音</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe32d;</span>音频</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe030;</span>音色库</div></div><div class="nav-group"><div class="nav-title">MIDI</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xf090;</span>MIDI 导出</div></div><div class="nav-group"><div class="nav-title">编辑</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xf097;</span>编辑</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe312;</span>快捷键</div></div><div class="nav-group"><div class="nav-title">系统</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe161;</span>保存</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe2c8;</span>文件</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe8b8;</span>恢复</div></div>
+    </aside>
+    <main class="settings-content">
+      <header class="page-header" style="margin-bottom:14px">
+        <div><div class="h1">语言</div><div class="caption">界面显示语言</div></div>
+      </header>
+      <div class="set-group"><div class="set-row"><div class="copy"><div class="title">界面语言</div><div class="hint">选择菜单、提示和对话框的显示语言</div></div><div class="control"><div class="combo" style="width:100%"><span>简体中文（zh-CN）</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div></div></div></div><div class="set-sep"></div><div class="set-group" style="padding:14px"><div class="caption">语言切换后立即更新界面文字与系统字体回退，无需重启。</div></div>
+    </main>
+  </div>
+</div>
+</body></html>

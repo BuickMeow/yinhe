@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>导出压缩 MIDI — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:420px;height:220px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar left">导出压缩 MIDI<span class="icon close-btn">&#xe5cd;</span></div>
+  <div class="dialog-body" style="padding-top:14px;gap:8px">
+      <div class="caption">选择压缩格式：7z 体积最小，zip 兼容性最好。</div>
+      <div class="list-card"><div class="list-row selected"><span class="radio-dot on"></span><span class="grow">7z（LZMA2，推荐）</span></div><div class="list-row"><span class="radio-dot"></span><span class="grow">zip（Deflate，兼容优先）</span></div></div>
+    </div>
+  <div class="dialog-footer"><button class="btn ghost" >取消</button><button class="btn primary" >导出</button></div>
+</div>
+</body></html>

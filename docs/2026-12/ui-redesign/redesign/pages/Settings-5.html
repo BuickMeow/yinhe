@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>设置 · 编辑 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:840px;height:620px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar">设置</div>
+  <div class="settings-layout">
+    <aside class="sidebar" style="width:176px;flex-basis:176px;padding:8px 10px 6px">
+      <div class="search"><span class="icon">&#xef7a;</span><span>搜索设置</span><span style="margin-left:auto" class="kbd">⌘K</span></div>
+      <div class="nav-group"><div class="nav-title">外观</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe40a;</span>主题</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe871;</span>外观</div></div><div class="nav-group"><div class="nav-title">语言</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xea07;</span>语言</div></div><div class="nav-group"><div class="nav-title">声音</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe32d;</span>音频</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe030;</span>音色库</div></div><div class="nav-group"><div class="nav-title">MIDI</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xf090;</span>MIDI 导出</div></div><div class="nav-group"><div class="nav-title">编辑</div><div class="nav-item active" style="height:27px"><span class="icon" style="font-size:16px">&#xf097;</span>编辑</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe312;</span>快捷键</div></div><div class="nav-group"><div class="nav-title">系统</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe161;</span>保存</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe2c8;</span>文件</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe8b8;</span>恢复</div></div>
+    </aside>
+    <main class="settings-content">
+      <header class="page-header" style="margin-bottom:14px">
+        <div><div class="h1">编辑</div><div class="caption">音符重叠与编辑手势</div></div>
+      </header>
+      <div class="set-group"><div class="set-row"><div class="copy"><div class="title">允许重叠音符</div><div class="hint">允许新建或移动的音符与其他音符重叠</div></div><div class="control"><div class="switch on"></div></div></div><div class="set-row"><div class="copy"><div class="title">重叠处理方式</div><div class="hint">不允许重叠时，如何解决冲突</div></div><div class="control"><div class="combo" style="width:100%"><span>替换目标</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div></div></div></div><div class="set-sep"></div><div class="set-group"><div class="set-row"><div class="copy"><div class="title">Clip 编辑</div><div class="hint">按片段边界约束编辑与量化</div></div><div class="control"><div class="switch on"></div></div></div><div class="set-row"><div class="copy"><div class="title">快速删除</div><div class="hint">快速删除音符的鼠标手势</div></div><div class="control"><div class="combo" style="width:100%"><span>双击</span><span class="icon chev" style="font-size:18px">&#xe5d7;</span></div></div></div></div>
+    </main>
+  </div>
+</div>
+</body></html>

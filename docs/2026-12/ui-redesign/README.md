@@ -1,93 +1,82 @@
 # Yinhe 桌面 UI 校准与重设计（2026-12）
 
-## 结论：要不要大改？
+## 结论：有必要系统级重塑
+不建议继续逐窗口打补丁。保留 egui、业务逻辑与交互模型，重做视觉底座：新表面色与语义色、统一 32px 控件、4/8pt 节奏、18/13/12/11 字阶、无边框控件 + 柔色选中态、单一强调色职责。详细的「为什么」与设计原则见 `redesign/system.html` 与 `redesign/gallery.html`。
 
-**要改，但应该是「系统级重塑」而不是逐个窗口重画。**
+## 1. 校准：全部 88 张 egui 界面的 HTML 1:1 复刻
 
-前几轮已经修掉了大量单点问题（控件语义、字号层级、筛选/导出/右栏对齐），继续逐个窗口打补丁的边际收益很低；现有 UI 的根因是视觉底座不统一：
+已覆盖 ui-gallery 的全部入口：
 
-- 表面层级几乎只有一种底色 + 描边，输入框/按钮/卡片靠 1px 线框区分，导致线框噪音高、控件显旧。
-- 控件高度在 20/22/24/30 之间混用，弹窗、设置、右栏像三个年代的界面。
-- 节奏偏紧：卡片内边距、分组间距、标题与内容间距没有形成稳定网格。
-- 标题层级弱，大量功能说明常驻在界面上；强调色承担了过多角色（选中、主操作、图标、文字）。
-- 主题预设/设置页重点是「一堆缩略图」，缺少清晰的页面标题、操作区和状态反馈。
+- 23 个演示弹窗
+- 8 个右栏面板
+- 11 个设置分类
+- 演示列表首屏/底部（Gallery / GalleryEnd）
+- 深色 + 浅色两套主题，共 **88 个 HTML 校准页**，每页都有对应渲染截图。
 
-建议保留 egui、现有业务逻辑与交互模型，只重做视觉系统 + 页面骨架：**新表面与语义色 tokens、32px 统一控件、4/8pt 节奏、18/13/12/11 字阶、无边框控件 + 选中柔色底、单一强调色职责**。
+实现方式：
 
-## 1. 校准阶段：HTML 1:1 复刻
+1. `crates/yinhe-egui/src/app/gallery.rs` 的图册测试支持 `YINHE_GALLERY_EXPORT_JSON=<dir>`，导出 egui 实际绘制原语（Rect / Text / Line / Circle / Path / Clip / 字体 / 颜色）。
+2. `tools/shape_json_to_html.py` 把原语转成绝对定位的 HTML/SVG 页面（保留裁剪与 DOM 顺序），字体使用与 egui 相同的 SF Pro Text / PingFang SC / Material Symbols。
+3. `tools/render_calibration.py` 用无头 Chromium 逐页 1:1 渲染截图，并与 `target/ui-gallery` 原始截图计算 MAE / 差异像素。
 
-先不设计，先证明 HTML 能忠实复刻当前 egui 渲染，避免「拿印象做设计」。
+结果（`calibration/summary.txt`, `calibration/metrics.json`）：
 
-- `baseline/tokens.css`：从 `crates/yinhe-theme/src/egui_colors.rs` 的 `derive_theme` 推导出来的实际颜色值（深/浅各一套）。
-- `baseline/new-track.html`：新建音轨弹窗 420×282 的 1:1 复刻。
-- `baseline/track-panel.html`：右栏音轨属性 340×620 的 1:1 复刻。
-- `assets/`：从 `egui_material_icons` 拷贝的 Material Symbols 字体，图标码点与 egui 一致。
+- 88 页平均 MAE **2.18**，最小 0.11，最大 7.08。
+- 绝大多数差异来自字形抗锯齿与不同渲染器字体 hinting；布局、颜色、控件几何一致。
+- 页面入口：`calibration/html/index.html`；截图：`calibration/screens/`。
 
-迭代对比（PIL 像素差，尺寸一致）：
-
-| 页面 | 首版：平均绝对误差 / 差异像素(>8) | 迭代后 |
-| --- | --- | --- |
-| New Track 深色 420×282 | MAE 2.47 / 4.98% | **MAE 1.39 / 3.10%**（剩余主要是字形抗锯齿） |
-| Track panel 深色 340×620 | — | **MAE 0.82 / 1.38%** |
-
-盲测：把原始 egui 截图与复刻截图以中性文件名交给子代理，只允许肉眼观察、不运行脚本，不告知哪张是 HTML。结论为「基本一致，没有明显差异」，逐项确认文字、图标、控件形状、边框、间距与颜色均看不出差别（原文见 `compare/blind/result.md`）。
-
-复现命令：
+复现：
 
 ```sh
-CHROME="$HOME/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell"
-"$CHROME" --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
-  --window-size=420,282 --screenshot=baseline/new-track-dark.png \
-  "file://$PWD/baseline/new-track.html"
+YINHE_GALLERY_EXPORT_JSON="$PWD/target/ui-gallery-json" \
+  cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gallery -- --ignored --exact --nocapture
+python3 docs/2026-12/ui-redesign/tools/shape_json_to_html.py target/ui-gallery-json
+python3 docs/2026-12/ui-redesign/tools/render_calibration.py target/ui-gallery-json
 ```
 
-## 2. 新设计：Yinhe Studio
+盲测抽检（子代理只看两张中性命名图片、不运行像素分析、不告知来源）：
 
-入口：`redesign/gallery.html`；设计系统规范页 `redesign/system.html`；色板/组件 tokens 在 `redesign/redesign.css`。
+- New Track 手工精修复刻：结论「基本一致，没有明显差异」，逐项确认文字、图标、控件、边框、间距、颜色一致（`compare/blind/result.md`）。
+- Filter 自动校准页：另一轮独立盲测结论「基本一致，没有明显差异」（`compare/blind2/`）。
+- `baseline/new-track.html` 与 `baseline/track-panel.html` 为手工精修基线：NewTrack MAE 1.39，TrackPanel MAE 0.82。
 
-### 视觉方向
+## 2. 新设计：Yinhe Studio 应用到全部 42 个页面
 
-**Calm Studio / 低噪工作台**：深色像暗房中的调音台，浅色像干净的乐谱纸。用户视线优先落在「值、当前项、主操作」，界面框架退后。
+入口：
 
-- **表面层级代替线框**：canvas `#0c0f14` → sidebar `#10141b` → surface `#151a22` → control `#1b212b` → raised `#232b38`。卡片/输入框/按钮默认无边框，靠底色和留白区分；描边仅用于焦点和选中态。
-- **统一控件**：标准控件高 32（原 20/24/30 混用），圆角 6/8/12；输入框、下拉、步进器、分段控件同一高度和水平内边距。
-- **克制强调色**：强调色只用于主操作实底按钮、当前导航项、选中标记、焦点环；选中态统一柔色底（accent 10–14% 混合），不再整块高饱和蓝底。
-- **清晰字阶**：18/26 页面标题、13/20 分组标题与正文、12/18 辅助字段、11/16 计数与标注；层级首先靠位置和留白，其次才是字号。
-- **8pt 节奏**：控件内边距 10–14、行间距 8、分组间距 16–18、卡片内边距 12–16；设置页左导航 30px 行高，保证 11 个分类在 620px 高度内完整可见。
-- **深/浅同构**：两套主题共享同一结构，浅色模式同步切换分段状态、色板摘要与选中预设。
+- `redesign/gallery-all.html`：全部 42 个页面（23 弹窗 + 8 右栏 + 11 设置分类）的 HTML 页面索引与截图入口。
+- `redesign/pages/*.html` + `redesign/pages_manifest.json`：39 个生成页面。
+- 3 个主设计稿 hero 页面：`redesign/settings.html`、`redesign/new-track.html`、`redesign/track-panel.html`。
+- `redesign/screens/`：42 页面 × 深/浅色共 **84 张新设计截图**。
+- `redesign/system.html`：设计系统规范页（色板、字阶、控件、间距、跨窗口原则）。
+- `compare/redesign-all-dark-contact.png`：全量深色联系表。
 
-### 三类页面骨架
+设计方向（Calm Studio）：
 
-| 场景 | 新设计要点 |
-| --- | --- |
-| 设置页（`settings.html`，840×620） | 左导航分组 + 细指示条；右侧 18 号页面标题 + 主题切换；三格配色摘要卡；主题预设卡片预览内嵌迷你界面，勾选标记移到标题行，不再压住预览；「查看全部」提示可滚动范围 |
-| 弹窗（`new-track.html`，440×374） | 左对齐标题栏 + 关闭；轨道类型卡片（选中仅用柔色底 + 强调图标，不叠三重描边）；表单标签列 92px，控件统一铺满值列；分段控件等宽；底栏幽灵取消 + 实底主操作 |
-| 右栏（`track-panel.html`，340×620） | 顶部可滚动标签条 + 选中柔色 pill；标题与副标题不再重复显示 MIDI 徽章；属性按「基本 / 路由 / 外观」装入无边框卡片；下拉撑满可用宽度并可截断；移除常驻操作提示，空白保持呼吸感 |
+- **表面层级替代线框**：canvas/sidebar/surface/control/raised 五级底色；控件与卡片默认无边框，描边仅用于焦点/选中指示。
+- **统一控件**：标准高 32、圆角 6/8/12；按钮主操作为实底强调、次要为弱填充、取消为无边框幽灵。
+- **单一强调色职责**：主操作、当前项、选中标记、焦点。
+- **清晰字阶**：18/26 页面标题、13/20 分组与正文、12/18 辅助字段、11/16 标注。
+- **全量页面统一**：设置 10 个分类使用同一设置行/分组线/侧栏导航；8 个右栏统一标签条 + 属性卡片；22 个弹窗统一标题栏、内容分区与右对齐底栏。
 
-### 这轮已经迭代掉的评审问题
+子代理对初稿的 8 项严格评审已逐条修正（浅色状态联动、去边框、小字对比度、右栏提示卡噪音、控件宽度、下拉宽度、主题勾选标记、system 示例歧义），修正后的截图已覆盖到对应页面。
 
-子代理对新稿的严格评审指出 8 项问题，已全部处理：
+复现渲染：
 
-1. 浅色截图状态矛盾 → 浅色下切换顶部选中态、配色摘要与选中预设（宣纸）。
-2. 边框堆叠/按钮层级冲突 → 移除卡片、输入框、按钮描边；取消改为无边框幽灵按钮，主操作实底。
-3. 小字对比度不足 → 提高 `--text-2/--text-3` 对比度，system 色块标签加深色胶囊底。
-4. 右栏底部提示卡噪音 → 删除常驻提示卡。
-5. 新建音轨控件宽度参差/选中三重强调 → 值列控件统一铺满，去掉勾选角标与描边。
-6. 右栏下拉过窄/信息重复 → 下拉撑满行宽，去掉重复 MIDI 徽章。
-7. 主题数量与可见不一致/勾选遮挡 → 加「查看全部 18」，勾选移入卡片标题行。
-8. system 分段示例易误读/色块不齐 → 分段拆行加标签，色块加统一内描边保证可辨。
+```sh
+python3 docs/2026-12/ui-redesign/tools/build_redesign_pages.py
+python3 docs/2026-12/ui-redesign/tools/render_redesign.py
+```
 
-## 3. 落地建议（尚未改 Rust 代码）
+## 3. 移植到 egui 状态
 
-这份 HTML 是设计源文件与视觉验收基线。落地到 egui 建议分 4 个可回滚批次：
+- 尚未改动 Rust UI 实现；下一步按 4 个批次移植并逐批跑 `cargo test -p yinhe-egui --bin yinhe-egui` 与图册：
+  1. 主题 tokens 与布局常量（表面、字阶、32px 控件、圆角、间距）
+  2. 共享控件（按钮/输入/下拉/分段/卡片，去掉旧边框分支）
+  3. 设置页全量结构与左导航
+  4. 弹窗与右栏全量骨架，保留焦点/关闭/撤销与全部业务逻辑
 
-1. **Theme/布局 tokens**：把 `redesign.css` 的表面色、字阶、控件 32、圆角与间距映射到 `theme/layout.rs` 与 `egui_colors.rs`；先跑通一个页面并更新图册。
-2. **共享控件**：按钮/输入/下拉/分段/卡片统一为新规格；删除旧边框绘制与旧尺寸分支，避免新旧并存。
-3. **设置页**：导航分组 + 选中指示 + 主题预设新卡片；同步浅色动态状态。
-4. **弹窗与右栏**：按三类骨架迁移；保留现有焦点、关闭、撤销与所有业务逻辑，逐页补几何/交互测试并更新 `docs/2026-12/desktop-ui-decisions.md`。
-
-## 4. 未覆盖 / 边界
-
-- 目前只做了三类代表页面（设置/弹窗/右栏）与设计系统页；23 个弹窗、8 个右栏、11 个设置分类尚未逐一出 HTML。
-- HTML 校准只验证了 New Track 与 Track panel 的深色；浅色与英文/长文本/125%/150% 缩放需在落地时逐项截图验收。
-- 未改动任何 Rust 业务代码、未动 `TODOS.md` 与移动端。
+## 4. 已知边界
+- 42 个重设计页面中 3 个主设计稿为手工精细排版，其余 39 个由共享设计系统生成，用于验证同一套规则覆盖所有页面类型；落地前仍需逐页核对真实数据与状态。
+- 校准 HTML 由 egui 绘制原语自动导出，未逐一人工校正所有字体抗锯齿；深浅主题均覆盖，英文/长文本/150% 缩放仍需落地后截图核验。
+- 未动 `TODOS.md`、移动端与业务逻辑。

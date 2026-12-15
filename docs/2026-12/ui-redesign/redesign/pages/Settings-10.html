@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>设置 · 恢复 — Yinhe Studio</title>
+<link rel="stylesheet" href="../redesign.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<style>
+html,body{width:840px;height:620px;}
+
+</style>
+<body>
+<div class="window">
+  <div class="titlebar">设置</div>
+  <div class="settings-layout">
+    <aside class="sidebar" style="width:176px;flex-basis:176px;padding:8px 10px 6px">
+      <div class="search"><span class="icon">&#xef7a;</span><span>搜索设置</span><span style="margin-left:auto" class="kbd">⌘K</span></div>
+      <div class="nav-group"><div class="nav-title">外观</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe40a;</span>主题</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe871;</span>外观</div></div><div class="nav-group"><div class="nav-title">语言</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xea07;</span>语言</div></div><div class="nav-group"><div class="nav-title">声音</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe32d;</span>音频</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe030;</span>音色库</div></div><div class="nav-group"><div class="nav-title">MIDI</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xf090;</span>MIDI 导出</div></div><div class="nav-group"><div class="nav-title">编辑</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xf097;</span>编辑</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe312;</span>快捷键</div></div><div class="nav-group"><div class="nav-title">系统</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe161;</span>保存</div><div class="nav-item " style="height:27px"><span class="icon" style="font-size:16px">&#xe2c8;</span>文件</div><div class="nav-item active" style="height:27px"><span class="icon" style="font-size:16px">&#xe8b8;</span>恢复</div></div>
+    </aside>
+    <main class="settings-content">
+      <header class="page-header" style="margin-bottom:14px">
+        <div><div class="h1">恢复</div><div class="caption">重置设置与快捷键</div></div>
+      </header>
+      <div class="set-group" style="padding:16px;display:flex;align-items:center;gap:16px"><div class="type-icon" style="width:40px;height:40px;border-radius:10px;background:rgba(255,107,116,.12);color:var(--danger);display:flex;align-items:center;justify-content:center"><span class="icon " style="font-size:22px">&#xe8b8;</span></div><div class="copy" style="flex:1"><div class="title" style="font-size:13px;font-weight:600">恢复出厂设置</div><div class="hint" style="font-size:12px;color:var(--text-2)">重置所有设置与快捷键；不会修改工程文件。</div></div><button class="btn danger">恢复出厂设置</button></div>
+    </main>
+  </div>
+</div>
+</body></html>

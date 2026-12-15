@@ -1,0 +1,530 @@
+{
+  "Dark-Dialog-About": {
+    "width": 400,
+    "height": 430,
+    "mae": 2.856,
+    "pixels_gt8_pct": 3.566
+  },
+  "Dark-Dialog-ArchivePassword": {
+    "width": 460,
+    "height": 196,
+    "mae": 2.396,
+    "pixels_gt8_pct": 4.075
+  },
+  "Dark-Dialog-ArchivePicker": {
+    "width": 560,
+    "height": 400,
+    "mae": 0.553,
+    "pixels_gt8_pct": 0.703
+  },
+  "Dark-Dialog-AudioSwitch": {
+    "width": 460,
+    "height": 234,
+    "mae": 3.411,
+    "pixels_gt8_pct": 5.602
+  },
+  "Dark-Dialog-AutomationPicker": {
+    "width": 520,
+    "height": 560,
+    "mae": 1.597,
+    "pixels_gt8_pct": 3.12
+  },
+  "Dark-Dialog-AutosaveRecovery": {
+    "width": 460,
+    "height": 184,
+    "mae": 3.747,
+    "pixels_gt8_pct": 5.26
+  },
+  "Dark-Dialog-Batch": {
+    "width": 420,
+    "height": 560,
+    "mae": 0.808,
+    "pixels_gt8_pct": 1.462
+  },
+  "Dark-Dialog-ErrorModal": {
+    "width": 960,
+    "height": 720,
+    "mae": 0.256,
+    "pixels_gt8_pct": 0.332
+  },
+  "Dark-Dialog-ExportSettings": {
+    "width": 360,
+    "height": 194,
+    "mae": 4.329,
+    "pixels_gt8_pct": 6.15
+  },
+  "Dark-Dialog-Filter": {
+    "width": 420,
+    "height": 314,
+    "mae": 2.943,
+    "pixels_gt8_pct": 4.277
+  },
+  "Dark-Dialog-InsertBpm": {
+    "width": 340,
+    "height": 154,
+    "mae": 2.253,
+    "pixels_gt8_pct": 3.491
+  },
+  "Dark-Dialog-InsertPc": {
+    "width": 340,
+    "height": 174,
+    "mae": 2.19,
+    "pixels_gt8_pct": 3.249
+  },
+  "Dark-Dialog-InsertTimeSig": {
+    "width": 340,
+    "height": 154,
+    "mae": 2.031,
+    "pixels_gt8_pct": 2.932
+  },
+  "Dark-Dialog-InstrumentParams": {
+    "width": 520,
+    "height": 560,
+    "mae": 1.722,
+    "pixels_gt8_pct": 3.148
+  },
+  "Dark-Dialog-Memory": {
+    "width": 280,
+    "height": 228,
+    "mae": 5.987,
+    "pixels_gt8_pct": 13.233
+  },
+  "Dark-Dialog-Midi7z": {
+    "width": 360,
+    "height": 184,
+    "mae": 6.008,
+    "pixels_gt8_pct": 7.98
+  },
+  "Dark-Dialog-NewTrack": {
+    "width": 420,
+    "height": 282,
+    "mae": 1.76,
+    "pixels_gt8_pct": 3.301
+  },
+  "Dark-Dialog-PluginPicker": {
+    "width": 680,
+    "height": 460,
+    "mae": 0.624,
+    "pixels_gt8_pct": 1.283
+  },
+  "Dark-Dialog-ProjectSettings": {
+    "width": 520,
+    "height": 560,
+    "mae": 2.832,
+    "pixels_gt8_pct": 5.441
+  },
+  "Dark-Dialog-Scale": {
+    "width": 560,
+    "height": 448,
+    "mae": 2.809,
+    "pixels_gt8_pct": 4.611
+  },
+  "Dark-Dialog-SynthConfig": {
+    "width": 380,
+    "height": 440,
+    "mae": 2.531,
+    "pixels_gt8_pct": 4.106
+  },
+  "Dark-Dialog-TapTempo": {
+    "width": 320,
+    "height": 286,
+    "mae": 1.306,
+    "pixels_gt8_pct": 2.697
+  },
+  "Dark-Dialog-Unsaved": {
+    "width": 360,
+    "height": 124,
+    "mae": 4.775,
+    "pixels_gt8_pct": 6.34
+  },
+  "Dark-Gallery": {
+    "width": 760,
+    "height": 620,
+    "mae": 3.188,
+    "pixels_gt8_pct": 3.709
+  },
+  "Dark-GalleryEnd": {
+    "width": 760,
+    "height": 620,
+    "mae": 3.105,
+    "pixels_gt8_pct": 3.618
+  },
+  "Dark-Panel-Channel": {
+    "width": 340,
+    "height": 620,
+    "mae": 2.186,
+    "pixels_gt8_pct": 4.035
+  },
+  "Dark-Panel-EventBrowser": {
+    "width": 340,
+    "height": 620,
+    "mae": 1.011,
+    "pixels_gt8_pct": 1.651
+  },
+  "Dark-Panel-History": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.358,
+    "pixels_gt8_pct": 0.87
+  },
+  "Dark-Panel-Layers": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.138,
+    "pixels_gt8_pct": 0.419
+  },
+  "Dark-Panel-Selection": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.584,
+    "pixels_gt8_pct": 1.773
+  },
+  "Dark-Panel-Song": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.12,
+    "pixels_gt8_pct": 0.391
+  },
+  "Dark-Panel-Summary": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.111,
+    "pixels_gt8_pct": 0.391
+  },
+  "Dark-Panel-Track": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.578,
+    "pixels_gt8_pct": 1.129
+  },
+  "Dark-Settings-0": {
+    "width": 760,
+    "height": 620,
+    "mae": 2.215,
+    "pixels_gt8_pct": 4.717
+  },
+  "Dark-Settings-1": {
+    "width": 760,
+    "height": 620,
+    "mae": 3.024,
+    "pixels_gt8_pct": 5.077
+  },
+  "Dark-Settings-10": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.453,
+    "pixels_gt8_pct": 2.312
+  },
+  "Dark-Settings-2": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.366,
+    "pixels_gt8_pct": 1.796
+  },
+  "Dark-Settings-3": {
+    "width": 760,
+    "height": 620,
+    "mae": 4.222,
+    "pixels_gt8_pct": 6.953
+  },
+  "Dark-Settings-4": {
+    "width": 760,
+    "height": 620,
+    "mae": 3.465,
+    "pixels_gt8_pct": 6.147
+  },
+  "Dark-Settings-5": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.913,
+    "pixels_gt8_pct": 2.965
+  },
+  "Dark-Settings-6": {
+    "width": 760,
+    "height": 620,
+    "mae": 2.421,
+    "pixels_gt8_pct": 3.61
+  },
+  "Dark-Settings-7": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.561,
+    "pixels_gt8_pct": 2.202
+  },
+  "Dark-Settings-8": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.566,
+    "pixels_gt8_pct": 2.281
+  },
+  "Dark-Settings-9": {
+    "width": 760,
+    "height": 620,
+    "mae": 2.467,
+    "pixels_gt8_pct": 3.476
+  },
+  "Light-Dialog-About": {
+    "width": 400,
+    "height": 430,
+    "mae": 2.819,
+    "pixels_gt8_pct": 2.868
+  },
+  "Light-Dialog-ArchivePassword": {
+    "width": 460,
+    "height": 196,
+    "mae": 3.159,
+    "pixels_gt8_pct": 4.051
+  },
+  "Light-Dialog-ArchivePicker": {
+    "width": 560,
+    "height": 400,
+    "mae": 0.422,
+    "pixels_gt8_pct": 0.662
+  },
+  "Light-Dialog-AudioSwitch": {
+    "width": 460,
+    "height": 234,
+    "mae": 2.958,
+    "pixels_gt8_pct": 5.517
+  },
+  "Light-Dialog-AutomationPicker": {
+    "width": 520,
+    "height": 560,
+    "mae": 1.759,
+    "pixels_gt8_pct": 3.12
+  },
+  "Light-Dialog-AutosaveRecovery": {
+    "width": 460,
+    "height": 184,
+    "mae": 2.732,
+    "pixels_gt8_pct": 5.076
+  },
+  "Light-Dialog-Batch": {
+    "width": 420,
+    "height": 560,
+    "mae": 0.663,
+    "pixels_gt8_pct": 1.293
+  },
+  "Light-Dialog-ErrorModal": {
+    "width": 960,
+    "height": 720,
+    "mae": 0.263,
+    "pixels_gt8_pct": 0.333
+  },
+  "Light-Dialog-ExportSettings": {
+    "width": 360,
+    "height": 194,
+    "mae": 4.79,
+    "pixels_gt8_pct": 6.309
+  },
+  "Light-Dialog-Filter": {
+    "width": 420,
+    "height": 314,
+    "mae": 2.768,
+    "pixels_gt8_pct": 3.88
+  },
+  "Light-Dialog-InsertBpm": {
+    "width": 340,
+    "height": 154,
+    "mae": 1.864,
+    "pixels_gt8_pct": 3.065
+  },
+  "Light-Dialog-InsertPc": {
+    "width": 340,
+    "height": 174,
+    "mae": 2.312,
+    "pixels_gt8_pct": 3.222
+  },
+  "Light-Dialog-InsertTimeSig": {
+    "width": 340,
+    "height": 154,
+    "mae": 2.101,
+    "pixels_gt8_pct": 2.895
+  },
+  "Light-Dialog-InstrumentParams": {
+    "width": 520,
+    "height": 560,
+    "mae": 2.097,
+    "pixels_gt8_pct": 3.023
+  },
+  "Light-Dialog-Memory": {
+    "width": 280,
+    "height": 228,
+    "mae": 7.084,
+    "pixels_gt8_pct": 13.797
+  },
+  "Light-Dialog-Midi7z": {
+    "width": 360,
+    "height": 184,
+    "mae": 3.96,
+    "pixels_gt8_pct": 7.591
+  },
+  "Light-Dialog-NewTrack": {
+    "width": 420,
+    "height": 282,
+    "mae": 1.705,
+    "pixels_gt8_pct": 3.261
+  },
+  "Light-Dialog-PluginPicker": {
+    "width": 680,
+    "height": 460,
+    "mae": 0.867,
+    "pixels_gt8_pct": 1.29
+  },
+  "Light-Dialog-ProjectSettings": {
+    "width": 520,
+    "height": 560,
+    "mae": 3.096,
+    "pixels_gt8_pct": 5.366
+  },
+  "Light-Dialog-Scale": {
+    "width": 560,
+    "height": 448,
+    "mae": 1.417,
+    "pixels_gt8_pct": 4.056
+  },
+  "Light-Dialog-SynthConfig": {
+    "width": 380,
+    "height": 440,
+    "mae": 2.301,
+    "pixels_gt8_pct": 4.083
+  },
+  "Light-Dialog-TapTempo": {
+    "width": 320,
+    "height": 286,
+    "mae": 1.503,
+    "pixels_gt8_pct": 2.793
+  },
+  "Light-Dialog-Unsaved": {
+    "width": 360,
+    "height": 124,
+    "mae": 5.362,
+    "pixels_gt8_pct": 6.396
+  },
+  "Light-Gallery": {
+    "width": 760,
+    "height": 620,
+    "mae": 3.232,
+    "pixels_gt8_pct": 3.684
+  },
+  "Light-GalleryEnd": {
+    "width": 760,
+    "height": 620,
+    "mae": 3.149,
+    "pixels_gt8_pct": 3.603
+  },
+  "Light-Panel-Channel": {
+    "width": 340,
+    "height": 620,
+    "mae": 2.259,
+    "pixels_gt8_pct": 3.924
+  },
+  "Light-Panel-EventBrowser": {
+    "width": 340,
+    "height": 620,
+    "mae": 1.1,
+    "pixels_gt8_pct": 1.671
+  },
+  "Light-Panel-History": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.397,
+    "pixels_gt8_pct": 0.885
+  },
+  "Light-Panel-Layers": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.16,
+    "pixels_gt8_pct": 0.43
+  },
+  "Light-Panel-Selection": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.709,
+    "pixels_gt8_pct": 1.863
+  },
+  "Light-Panel-Song": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.147,
+    "pixels_gt8_pct": 0.407
+  },
+  "Light-Panel-Summary": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.139,
+    "pixels_gt8_pct": 0.41
+  },
+  "Light-Panel-Track": {
+    "width": 340,
+    "height": 620,
+    "mae": 0.588,
+    "pixels_gt8_pct": 1.105
+  },
+  "Light-Settings-0": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.801,
+    "pixels_gt8_pct": 3.175
+  },
+  "Light-Settings-1": {
+    "width": 760,
+    "height": 620,
+    "mae": 2.915,
+    "pixels_gt8_pct": 4.417
+  },
+  "Light-Settings-10": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.46,
+    "pixels_gt8_pct": 2.164
+  },
+  "Light-Settings-2": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.373,
+    "pixels_gt8_pct": 1.694
+  },
+  "Light-Settings-3": {
+    "width": 760,
+    "height": 620,
+    "mae": 4.186,
+    "pixels_gt8_pct": 6.142
+  },
+  "Light-Settings-4": {
+    "width": 760,
+    "height": 620,
+    "mae": 3.396,
+    "pixels_gt8_pct": 5.441
+  },
+  "Light-Settings-5": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.858,
+    "pixels_gt8_pct": 2.627
+  },
+  "Light-Settings-6": {
+    "width": 760,
+    "height": 620,
+    "mae": 2.314,
+    "pixels_gt8_pct": 3.172
+  },
+  "Light-Settings-7": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.552,
+    "pixels_gt8_pct": 2.01
+  },
+  "Light-Settings-8": {
+    "width": 760,
+    "height": 620,
+    "mae": 1.545,
+    "pixels_gt8_pct": 2.102
+  },
+  "Light-Settings-9": {
+    "width": 760,
+    "height": 620,
+    "mae": 2.44,
+    "pixels_gt8_pct": 3.124
+  }
+}
