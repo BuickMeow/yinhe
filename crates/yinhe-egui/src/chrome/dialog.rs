@@ -105,6 +105,32 @@ pub(crate) fn content_size(
     paragraphs: &[&str],
     rows: usize,
 ) -> [f32; 2] {
+    content_size_impl(
+        ctx,
+        width,
+        paragraphs,
+        rows,
+        super::dialog_buttons::btn_zone_h(ctx),
+    )
+}
+
+/// 无底部确认区的常驻工具窗口尺寸：内容撑高，不预留按钮区。
+pub(crate) fn content_size_without_buttons(
+    ctx: &egui::Context,
+    width: f32,
+    paragraphs: &[&str],
+    rows: usize,
+) -> [f32; 2] {
+    content_size_impl(ctx, width, paragraphs, rows, 0.0)
+}
+
+fn content_size_impl(
+    ctx: &egui::Context,
+    width: f32,
+    paragraphs: &[&str],
+    rows: usize,
+    bottom_zone: f32,
+) -> [f32; 2] {
     let scale = |n| crate::scaling::scaled_font(ctx, n);
     let width = width.max(scale(width));
     let style = ctx.global_style();
@@ -129,12 +155,8 @@ pub(crate) fn content_size(
     });
     let body =
         text + rows as f32 * (crate::widgets::control::h(ctx) + gap + crate::theme::GAP_TIGHT);
-    let height = crate::theme::TITLE_BAR_H
-        + gap
-        + 2. * crate::theme::GAP
-        + body
-        + super::dialog_buttons::btn_zone_h(ctx)
-        + EDGE as f32;
+    let height =
+        crate::theme::TITLE_BAR_H + gap + 2. * crate::theme::GAP + body + bottom_zone + EDGE as f32;
     [width.ceil(), height.ceil()]
 }
 

@@ -9,6 +9,25 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let snapshot = yinhe_memtrace::Snapshot::capture();
+    let enabled = yinhe_memtrace::enabled();
+    let visible_tags = yinhe_memtrace::AllocTag::ALL
+        .iter()
+        .filter(|&&tag| tag != yinhe_memtrace::AllocTag::Unknown || snapshot.get(tag) > 0)
+        .count();
+    let paragraphs = memory_paragraphs(
+        enabled,
+        snapshot.total_mb(),
+        mem_mb,
+        snapshot.gpu_mb(),
+        metal_size as f64 / 1_048_576.0,
+    );
+    let refs: Vec<&str> = paragraphs.iter().map(String::as_str).collect();
+    let size = crate::chrome::dialog::content_size_without_buttons(
+        ctx,
+        280.,
+        &refs,
+        if enabled { visible_tags } else { 0 },
+    );
     let open_rc = std::rc::Rc::new(std::cell::RefCell::new(true));
     let ctx_clone = ctx.clone();
     let open_cb = open_rc.clone();
@@ -18,14 +37,12 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
         crate::chrome::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("dialog.memory.title").as_ref(),
-            crate::theme::MEM_POPUP_SIZE,
+            size,
             true,
         ),
         move |vctx, _class| {
-            let mut close = false;
-            if vctx.input(|i| i.viewport().close_requested()) {
-                close = true;
-            }
+            let mut close =
+                vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
             egui::CentralPanel::default()
                 .frame(egui::Frame {
                     fill: crate::theme::app_bg(),
@@ -112,5 +129,54 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
 
     if !*open_rc.borrow() {
         *open = false;
+    }
+}
+
+/// 内存窗口按实际段落估算高度；默认无 memtrace 时只包含静态摘要，避免大片留白。
+fn memory_paragraphs(
+    enabled: bool,
+    total_mb: f64,
+    rss_mb: f64,
+    gpu_mb: f64,
+    metal_mb: f64,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if enabled {
+        out.push(t!("dialog.memory.allocator", n = format!("{total_mb:.1}")).to_string());
+    } else {
+        out.push(t!("dialog.memory.not_enabled").to_string());
+    }
+    out.push(t!("dialog.memory.rss", n = format!("{rss_mb:.1}")).to_string());
+    out.push(t!("dialog.memory.gpu", n = format!("{gpu_mb:.1}")).to_string());
+    #[cfg(target_os = "macos")]
+    out.push(t!("dialog.memory.metal", n = format!("{metal_mb:.1}")).to_string());
+    if enabled {
+        out.push(t!("dialog.memory.by_subsystem").to_string());
+    }
+    out.push(t!("dialog.memory.note").to_string());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_window_height_is_tight_without_breakdown() {
+        egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(320., 420.))
+            .build_ui(|ui| {
+                let paragraphs = memory_paragraphs(false, 0.0, 12.3, 4.5, 0.0);
+                let refs: Vec<&str> = paragraphs.iter().map(String::as_str).collect();
+                let size =
+                    crate::chrome::dialog::content_size_without_buttons(ui.ctx(), 280., &refs, 0);
+                assert!(
+                    size[1] < 230.,
+                    "关闭 memtrace 时窗口应收紧，实际 {}",
+                    size[1]
+                );
+            })
+            .run();
     }
 }

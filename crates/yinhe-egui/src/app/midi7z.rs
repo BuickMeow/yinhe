@@ -267,16 +267,14 @@ impl App {
             let cancelled_cb = Rc::clone(&cancelled);
             let open_cb = Rc::clone(&open);
             let title_cb = title.clone();
+            let size = midi7z_choose_size(ctx);
             ctx_clone.show_viewport_immediate(
                 viewport_id,
-                crate::chrome::dialog::centered_viewport_builder(
-                    &ctx_clone,
-                    &title,
-                    [360.0, 250.0],
-                    false,
-                ),
+                crate::chrome::dialog::centered_viewport_builder(&ctx_clone, &title, size, false),
                 move |vctx, _class| {
-                    let mut close = vctx.input(|i| i.viewport().close_requested());
+                    let mut close = vctx.input(|i| {
+                        i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)
+                    });
                     egui::CentralPanel::default()
                         .frame(egui::Frame {
                             fill: crate::theme::app_bg(),
@@ -348,5 +346,29 @@ impl App {
                 self.jobs.midi7z.choose = false;
             }
         }
+    }
+}
+
+/// 压缩 MIDI 选择窗口按提示段落与两个格式行定高，底部只留确认区。
+fn midi7z_choose_size(ctx: &egui::Context) -> [f32; 2] {
+    let hint = t!("midi7z.choose_hint");
+    crate::chrome::dialog::content_size(ctx, 360., &[hint.as_ref()], 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choose_dialog_height_is_tight() {
+        egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(480., 320.))
+            .build_ui(|ui| {
+                let size = midi7z_choose_size(ui.ctx());
+                assert!(size[1] < 230., "压缩 MIDI 窗口应收紧，实际 {}", size[1]);
+                assert!(size[1] > 140., "窗口需容纳提示、选项与底栏");
+            })
+            .run();
     }
 }

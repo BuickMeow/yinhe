@@ -41,7 +41,7 @@ pub(crate) fn show_viewport(
         ),
         move |vctx, _class| {
             let mut close = false;
-            if vctx.input(|i| i.viewport().close_requested()) {
+            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 *action_cb.borrow_mut() = Some(Action::Cancel);
                 close = true;
             }

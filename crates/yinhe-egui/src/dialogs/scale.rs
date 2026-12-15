@@ -104,7 +104,9 @@ impl ScaleDialogState {
             // 高度按内容实际高度收口（列表 260 + 名称/开关 + 按钮区），避免底部大片留白。
             centered_viewport_builder(ctx, title.as_ref(), [560.0, 448.0], true),
             |vctx, _class| {
-                if vctx.input(|i| i.viewport().close_requested()) {
+                if vctx
+                    .input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
+                {
                     close = true;
                 }
                 egui::CentralPanel::default()

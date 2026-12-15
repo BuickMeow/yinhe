@@ -177,6 +177,29 @@ fn collect_automation_targets(model: &YinModel) -> Vec<AutomationTarget> {
     targets
 }
 
+/// 筛选窗口首帧尺寸：按当前可见的属性行与需首屏展示的自动化目标数估算，
+/// 目标过多时只在内容区滚动，保持底部按钮固定。
+fn filter_window_size(ctx: &egui::Context, state: &FilterDialogState) -> [f32; 2] {
+    let note_title = t!("dialog.filter.note_bounds").to_string();
+    let auto_title = t!("dialog.filter.automation").to_string();
+    let no_auto = state
+        .automation_targets
+        .is_empty()
+        .then(|| t!("dialog.filter.no_automation").to_string());
+    let mut paragraphs: Vec<&str> = vec![note_title.as_str(), auto_title.as_str()];
+    if let Some(no_auto) = no_auto.as_deref() {
+        paragraphs.push(no_auto);
+    }
+    let mut rows = 5; // 音符 4 个范围行 + 反选
+    if !state.automation_targets.is_empty() {
+        rows += 2; // 类型白名单 + 数值范围
+        if state.automation_enabled {
+            rows += state.automation_targets.len().min(6);
+        }
+    }
+    crate::chrome::dialog::content_size(ctx, 420., &paragraphs, rows)
+}
+
 /// 显示筛选对话框。返回用户动作。
 pub(crate) fn show_viewport(
     ctx: &egui::Context,
@@ -191,9 +214,14 @@ pub(crate) fn show_viewport(
 
     ctx.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [420.0, 540.0], true),
+        crate::chrome::dialog::centered_viewport_builder(
+            ctx,
+            title.as_ref(),
+            filter_window_size(ctx, state),
+            true,
+        ),
         |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested()) {
+            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 close = true;
             }
             egui::CentralPanel::default()
@@ -602,5 +630,25 @@ mod tests {
         assert!(f.track.is_none());
         assert!(f.velocity.is_none());
         assert!(f.gate.is_none());
+    }
+
+    #[test]
+    fn filter_window_height_tracks_visible_rows() {
+        egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(520., 720.))
+            .build_ui(|ui| {
+                let model = model_with_cc();
+                let selection = Selection::default();
+                let mut state = FilterDialogState::default();
+                state.open(&selection, &model);
+                // default: automation target exists but disabled checkboxes
+                let base = filter_window_size(ui.ctx(), &state);
+                assert!(base[1] < 400., "筛选窗口应收紧，实际 {}", base[1]);
+                state.automation_enabled = true;
+                let expanded = filter_window_size(ui.ctx(), &state);
+                assert!(expanded[1] > base[1], "展开自动化目标后应增加高度");
+            })
+            .run();
     }
 }

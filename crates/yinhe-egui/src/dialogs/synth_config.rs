@@ -62,7 +62,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
             let mut overrides = overrides_rc.borrow_mut();
             let mut use_global = !overrides.iter().any(|(c, _)| *c == channel);
             let mut close = false;
-            if vctx.input(|i| i.viewport().close_requested()) {
+            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 close = true;
             }
             egui::CentralPanel::default()

@@ -261,7 +261,7 @@ pub(crate) fn show_viewport(
                 state.kind = KindChoice::Midi;
                 state.instrument_id = None;
             }
-            if vctx.input(|i| i.viewport().close_requested()) {
+            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 *action_cb.borrow_mut() = Some(NewTrackAction::Cancel);
                 close = true;
             }

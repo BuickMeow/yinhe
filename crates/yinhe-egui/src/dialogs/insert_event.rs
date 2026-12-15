@@ -26,7 +26,7 @@ fn show_param_window(
         viewport_id,
         centered_viewport_builder(ctx, title, size, false),
         |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested()) {
+            if vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) {
                 close = true;
             }
             let mut title_close = false;

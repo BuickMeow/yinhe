@@ -106,3 +106,17 @@ fn content_size_tracks_wrapping_and_form_rows() {
         })
         .run();
 }
+
+/// 无底部按钮的工具窗口估算不预留按钮区。
+#[test]
+fn content_size_without_buttons_drops_footer_zone() {
+    egui_kittest::Harness::builder()
+        .build_ui(|ui| {
+            let with = crate::chrome::dialog::content_size(ui.ctx(), 280., &["text"], 0);
+            let without =
+                crate::chrome::dialog::content_size_without_buttons(ui.ctx(), 280., &["text"], 0);
+            let zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
+            assert!((with[1] - without[1] - zone).abs() <= 1.0);
+        })
+        .run();
+}

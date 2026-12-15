@@ -346,7 +346,8 @@ pub(crate) fn show_viewport(
                         &mut close,
                         true,
                     );
-                    if close {
+                    let esc = ui.input(|i| i.key_pressed(eframe::egui::Key::Escape));
+                    if close || esc {
                         vctx_cmd.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
                         *action_cb.borrow_mut() = ArchivePickerAction::Cancel;
                     } else {
@@ -455,7 +456,8 @@ pub(crate) fn show_password_prompt_viewport(
                         &mut close,
                         false,
                     );
-                    if close {
+                    let esc = ui.input(|i| i.key_pressed(eframe::egui::Key::Escape));
+                    if close || esc {
                         vctx_cmd.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
                         *action_cb.borrow_mut() = PasswordPromptAction::Cancel;
                     } else {
@@ -548,7 +550,9 @@ fn show_password_prompt(
                                 .hint_text(t!("dialog.archive.password_hint").as_ref())
                                 .desired_width(ui.available_width().max(1.0)),
                         );
-                        resp.request_focus();
+                        if ui.memory(|m| m.focused().is_none()) {
+                            resp.request_focus();
+                        }
                     });
                     cells.cell(|ui| {
                         // 眼睛图标：切换明文/圆点显示
