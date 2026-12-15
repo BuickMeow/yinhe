@@ -143,7 +143,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
         // 固定高度：首帧字体度量未稳定时按内容自适应会让面板高度在帧间跳动。
         .exact_size(crate::theme::PLAYBACK_BAR_H)
         .frame(egui::Frame {
-            inner_margin: egui::Margin::symmetric(8, 0),
+            inner_margin: egui::Margin::symmetric(crate::theme::WINDOW_EDGE_PAD as i8, 0),
             fill: crate::theme::workspace_bg(),
             ..Default::default()
         })

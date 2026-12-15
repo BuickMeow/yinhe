@@ -9,7 +9,7 @@ pub mod sel_hint;
 
 pub(crate) use sel_hint::SelHintInfo;
 
-/// `Panel::right` 占位：扣出右栏区域并返回其矩形（含岛间 gap 与右缘留白）。
+/// `Panel::right` 占位：扣出右栏区域并返回其矩形（含岛间 gap 与右缘 8px 留白）。
 /// 必须在 dock 之前调用，保证右栏占整条、dock 只在左区（见回归测试）。
 pub(in crate::app) fn show_right_panel_placeholder(ui: &mut egui::Ui, total_w: f32) -> egui::Rect {
     egui::Panel::right("right_panel_area")
@@ -22,6 +22,23 @@ pub(in crate::app) fn show_right_panel_placeholder(ui: &mut egui::Ui, total_w: f
         .rect
 }
 
+/// 主内容区（AR/PR/MIX 岛）矩形：左右外缘留白 8px；右栏打开时右缘直接接到右栏 gap。
+pub(in crate::app) fn main_remaining_rect(
+    workspace: egui::Rect,
+    right_panel_open: bool,
+) -> egui::Rect {
+    let pad = crate::theme::WINDOW_EDGE_PAD;
+    let right = if right_panel_open {
+        workspace.max.x
+    } else {
+        workspace.max.x - pad
+    };
+    egui::Rect::from_min_max(
+        egui::pos2(workspace.min.x + pad, workspace.min.y),
+        egui::pos2(right, workspace.max.y),
+    )
+}
+
 /// Layout geometry computed once per frame, shared by arrangement and pianoroll.
 pub(in crate::app) struct LayoutInfo {
     /// 中央内容区减去岛间距后的可绘制矩形（AR/PR/MIX 岛的内缘）。
@@ -32,7 +49,7 @@ pub(in crate::app) struct LayoutInfo {
     pub arr_rect: egui::Rect,
     pub piano_rect: egui::Rect,
     pub mixer_rect: egui::Rect,
-    /// 右栏完整矩形（含岛间 gap；从走带栏下沿到底栏上沿，dock 不截断它）。
+    /// 右栏完整矩形（含左侧岛间 gap 与右缘留白；从走带栏下沿到底栏上沿，dock 不截断它）。
     /// 右栏未打开时为 [`egui::Rect::NOTHING`]。
     pub right_panel_rect: egui::Rect,
 }
@@ -114,11 +131,12 @@ impl App {
         if self.layout.right_tab.is_none() {
             return 0.0;
         }
-        let gap = crate::theme::ISLAND_GAP;
-        let max_w = (avail_w - 60.0).max(crate::theme::RIGHT_PANEL_MIN_WIDTH + gap);
-        let pw = (self.layout.right_panel_width + gap)
-            .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH + gap, max_w);
-        self.layout.right_panel_width = (pw - gap).max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+        // 占位宽 = 岛间 gap + 右栏岛宽 + 窗口右缘留白；岛本身保持 right_panel_width。
+        let pad = crate::theme::ISLAND_GAP + crate::theme::WINDOW_EDGE_PAD;
+        let min_total = crate::theme::RIGHT_PANEL_MIN_WIDTH + pad;
+        let max_w = (avail_w - 60.0).max(min_total);
+        let pw = (self.layout.right_panel_width + pad).clamp(min_total, max_w);
+        self.layout.right_panel_width = (pw - pad).max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
         pw
     }
 
@@ -141,13 +159,11 @@ impl App {
         right_panel_rect: egui::Rect,
     ) -> LayoutInfo {
         let workspace_rect = ui.available_rect_before_wrap();
-        // 岛的内缘：四周留 4px 工作区底色，间隙本身就是拖拽区域。
-        let gap = crate::theme::ISLAND_GAP;
-        // 顶部/底部与 Transport Bar / Mode Bar 贴齐，不再留 gap；只保留左右分界。
-        let remaining = egui::Rect::from_min_max(
-            egui::pos2(workspace_rect.min.x + gap, workspace_rect.min.y),
-            egui::pos2(workspace_rect.max.x - gap, workspace_rect.max.y),
-        );
+        // 顶部/底部与 Transport Bar / Mode Bar 贴齐；左右外缘留白看齐 playback bar
+        // （WINDOW_EDGE_PAD）。右栏打开时，Panel::right 已扣掉「gap + 岛宽 + 右缘留白」，
+        // workspace 右缘就是右栏岛左侧 gap 的起点，所以主视图直接吃满到 workspace 右缘。
+        let right_open = right_panel_rect.is_positive();
+        let remaining = main_remaining_rect(workspace_rect, right_open);
 
         let has_doc = self.docs.workspace_mut().active_doc.is_some();
         // 三个视图各自独立开关；底部面板自上而下：钢琴卷帘、混音台。
@@ -364,7 +380,51 @@ mod tests {
         );
     }
 
-    /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。
+    /// 主视图/右栏岛的外缘留白必须与 playback bar 一致（8px），
+    /// 主视图与右栏岛之间仍是 4px gap。
+    #[test]
+    fn main_and_right_panel_outer_padding_matches_playback_bar() {
+        let edge = crate::theme::WINDOW_EDGE_PAD;
+        let gap = crate::theme::ISLAND_GAP;
+        let w = 1200.0;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 700.0));
+
+        // 无右栏：主视图左右各 8px。
+        let no_panel = main_remaining_rect(full, false);
+        assert!((no_panel.min.x - edge).abs() < 0.01);
+        assert!((full.max.x - no_panel.max.x - edge).abs() < 0.01);
+
+        // 有右栏：Panel::right 扣掉 gap + 岛宽 + 右缘留白；岛左右外缘都是 8px。
+        let right_island_w = 300.0;
+        let panel_total = right_island_w + gap + edge;
+        let workspace_after_panel =
+            egui::Rect::from_min_max(full.min, egui::pos2(w - panel_total, full.max.y));
+        let main = main_remaining_rect(workspace_after_panel, true);
+        let panel_full =
+            egui::Rect::from_min_max(egui::pos2(w - panel_total, 0.0), egui::pos2(w, 700.0));
+        let right_island = egui::Rect::from_min_max(
+            egui::pos2(panel_full.min.x + gap, panel_full.min.y),
+            egui::pos2(panel_full.max.x - edge, panel_full.max.y),
+        );
+        assert!(
+            (main.min.x - edge).abs() < 0.01,
+            "主视图左缘应留 8px: {main:?}"
+        );
+        assert!(
+            (right_island.min.x - main.max.x - gap).abs() < 0.01,
+            "主视图与右栏岛之间应是 4px gap: main={main:?} right={right_island:?}"
+        );
+        assert!(
+            (panel_full.max.x - right_island.max.x - edge).abs() < 0.01,
+            "右栏岛右缘应留 8px: {right_island:?}"
+        );
+        assert!(
+            (right_island.width() - right_island_w).abs() < 0.01,
+            "右栏岛宽应保持 right_panel_width: {right_island:?}"
+        );
+    }
+
+    /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。    /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。
     /// `arr_split` 仍是 AR 的高度比例（0.3 → AR 占 30%）。
     #[test]
     fn three_views_stack_without_overlap() {

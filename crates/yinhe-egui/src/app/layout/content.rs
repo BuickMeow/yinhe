@@ -238,11 +238,17 @@ impl App {
         if self.layout.right_tab.is_some() {
             let full = layout.right_panel_rect;
             let gap = crate::theme::ISLAND_GAP;
+            let edge = crate::theme::WINDOW_EDGE_PAD;
+            // 右栏 full 含「左侧 gap + 岛 + 右缘 8px 留白」；岛本身与主视图同高。
+            let right_rect = egui::Rect::from_min_max(
+                egui::pos2(full.min.x + gap, full.min.y),
+                egui::pos2(full.max.x - edge, full.max.y),
+            );
             // 内容贴边，分隔带就是主内容岛与右栏岛之间的 4px gap；
             // 不能再向两侧扩命中区，否则会压到 PR 垂直滚动条和右栏标签。
             let gap_rect = egui::Rect::from_min_max(
                 egui::pos2(layout.remaining.max.x, layout.remaining.min.y),
-                egui::pos2(full.min.x, layout.remaining.max.y),
+                egui::pos2(right_rect.min.x, layout.remaining.max.y),
             );
             let gap_resp = ui.interact(
                 gap_rect,
@@ -254,7 +260,8 @@ impl App {
             }
             crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.right_split"));
             if gap_resp.dragged() {
-                let max_w = (ui.ctx().viewport_rect().width() - 60.0)
+                let pad = gap + edge;
+                let max_w = (ui.ctx().viewport_rect().width() - 60.0 - pad)
                     .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
                 self.layout.right_panel_width = (self.layout.right_panel_width
                     - gap_resp.drag_delta().x)
@@ -267,14 +274,10 @@ impl App {
                 self.layout_needs_save = true;
             }
 
-            // 属性栏岛：右缘留 4px；左侧的 4px 就是上面拖拽的 gap。
+            // 属性栏岛：右缘留 8px（看齐 playback bar）；左侧的 4px 就是上面拖拽的 gap。
             // 和 AR/PR 一样，内容贴边，画完后再沿圆角向外描边。
             ui.painter()
                 .rect_filled(full, 0.0, crate::theme::workspace_bg());
-            let right_rect = egui::Rect::from_min_max(
-                egui::pos2(full.min.x, full.min.y),
-                egui::pos2(full.max.x - gap, full.max.y),
-            );
             ui.painter()
                 .rect_filled(right_rect, 0.0, crate::theme::island_bg());
             let right_content = right_rect;
