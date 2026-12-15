@@ -298,7 +298,7 @@ fn section_title(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
     ui.label(
         egui::RichText::new(text)
-            .strong()
+            .color(crate::theme::text_primary())
             .size(crate::scaling::scaled_font(
                 ui.ctx(),
                 crate::theme::SUB_TITLE_FONT,
@@ -333,29 +333,28 @@ fn bound_row(
                 });
             });
             cells.cell(|ui| {
-                ui.label(
-                    egui::RichText::new(title)
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(if *enabled {
-                            crate::theme::text_primary()
-                        } else {
-                            crate::theme::text_muted()
-                        }),
-                );
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(title)
+                                .size(crate::scaling::scaled_font(
+                                    ui.ctx(),
+                                    crate::theme::BODY_FONT,
+                                ))
+                                .color(crate::theme::text_label()),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(title);
+                });
             });
             cells.cell(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(*enabled, |ui| add_range(ui));
+                    ui.add_enabled_ui(*enabled, |ui| ui.name_inputs(title, add_range));
                 });
             });
         },
     );
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(4.0);
 }
 
 fn drag_u32(ui: &mut egui::Ui, v: &mut u32, max: u32) {
@@ -430,40 +429,11 @@ fn show_note_section(ui: &mut egui::Ui, state: &mut FilterDialogState, num_track
             );
         },
     );
-    let sw_w = crate::widgets::switch::width(ui.ctx());
-    let label_w = crate::scaling::scaled_font(ui.ctx(), crate::theme::FIELD_LABEL_W);
-    let h = crate::widgets::control::h(ui.ctx());
-    crate::widgets::grid::fixed_columns(
+    bound_row(
         ui,
-        4.0,
-        h,
-        &[
-            egui_extras::Size::exact(sw_w),
-            egui_extras::Size::exact(label_w),
-            egui_extras::Size::remainder(),
-        ],
-        |cells| {
-            cells.cell(|ui| {
-                ui.name_inputs(t!("dialog.filter.invert"), |ui| {
-                    crate::widgets::switch::switch(ui, &mut state.invert);
-                });
-            });
-            cells.cell(|ui| {
-                ui.label(
-                    egui::RichText::new(t!("dialog.filter.invert").as_ref())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(if state.invert {
-                            crate::theme::text_primary()
-                        } else {
-                            crate::theme::text_muted()
-                        }),
-                );
-            });
-            cells.cell(|_| {});
-        },
+        t!("dialog.filter.invert").as_ref(),
+        &mut state.invert,
+        |_| {},
     );
 }
 
@@ -630,6 +600,25 @@ mod tests {
         assert!(f.track.is_none());
         assert!(f.velocity.is_none());
         assert!(f.gate.is_none());
+    }
+
+    #[test]
+    fn filter_note_rows_fit_above_buttons() {
+        egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(420., 600.))
+            .build_ui(|ui| {
+                let mut state = FilterDialogState::default();
+                let height = filter_window_size(ui.ctx(), &state)[1];
+                let available = height
+                    - crate::theme::TITLE_BAR_H
+                    - crate::chrome::dialog_buttons::btn_zone_h(ui.ctx())
+                    - 24.;
+                let start = ui.cursor().top();
+                show_note_section(ui, &mut state, 1);
+                assert!(ui.cursor().top() - start <= available);
+            })
+            .run();
     }
 
     #[test]
