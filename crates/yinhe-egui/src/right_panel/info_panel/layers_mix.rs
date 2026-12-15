@@ -45,193 +45,199 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
     let pad_x = scaled_font(ui.ctx(), theme::PAD_X);
     let icon_gap = scaled_font(ui.ctx(), 6.0);
 
-    crate::widgets::scroll::rows_scroll_full(ui, "layers_mix_scroll", row_h, None, |ui| {
-        for group in groups.iter_all() {
-            let tracks = &group.tracks;
-            if tracks.is_empty() {
-                continue;
-            }
-            let all_visible = tracks.iter().all(|&ti| {
-                doc.edit
-                    .track_visible
-                    .get(ti as usize)
-                    .copied()
-                    .unwrap_or(true)
-            });
-            let any_locked = tracks.iter().any(|&ti| {
-                doc.edit
-                    .track_locked
-                    .get(ti as usize)
-                    .copied()
-                    .unwrap_or(false)
-            });
-            let selected = tracks
-                .iter()
-                .all(|&ti| doc.edit.track_selected.contains(&ti));
-            let color = group.color(&doc.edit.track_cache.colors);
-            // 行文本：OwnLc 单轨行显示「轨道号 名称」（001 Track1）；
-            // AP/音频组行显示「通道名 + 轨道数」。
-            let row_text = match group.channel {
-                CaChannel::Midi(c) => format!(
-                    "{}  {}",
-                    crate::mix::channel_label(c),
-                    t!("ca.tracks", n = tracks.len())
-                ),
-                CaChannel::Audio(c) => format!(
-                    "{}  {}",
-                    crate::mix::audio_label(c),
-                    t!("ca.tracks", n = tracks.len())
-                ),
-                CaChannel::Track(ti) => {
-                    let name = doc
-                        .data
-                        .model
-                        .tracks
+    crate::right_panel::panel_ui::row_card(ui, |ui| {
+        crate::widgets::scroll::rows_scroll_full(ui, "layers_mix_scroll", row_h, None, |ui| {
+            for group in groups.iter_all() {
+                let tracks = &group.tracks;
+                if tracks.is_empty() {
+                    continue;
+                }
+                let all_visible = tracks.iter().all(|&ti| {
+                    doc.edit
+                        .track_visible
                         .get(ti as usize)
-                        .map(|t| t.name.clone())
-                        .unwrap_or_default();
-                    format!("{:03} {}", ti, name)
+                        .copied()
+                        .unwrap_or(true)
+                });
+                let any_locked = tracks.iter().any(|&ti| {
+                    doc.edit
+                        .track_locked
+                        .get(ti as usize)
+                        .copied()
+                        .unwrap_or(false)
+                });
+                let selected = tracks
+                    .iter()
+                    .all(|&ti| doc.edit.track_selected.contains(&ti));
+                let color = group.color(&doc.edit.track_cache.colors);
+                // 行文本：OwnLc 单轨行显示「轨道号 名称」（001 Track1）；
+                // AP/音频组行显示「通道名 + 轨道数」。
+                let row_text = match group.channel {
+                    CaChannel::Midi(c) => format!(
+                        "{}  {}",
+                        crate::mix::channel_label(c),
+                        t!("ca.tracks", n = tracks.len())
+                    ),
+                    CaChannel::Audio(c) => format!(
+                        "{}  {}",
+                        crate::mix::audio_label(c),
+                        t!("ca.tracks", n = tracks.len())
+                    ),
+                    CaChannel::Track(ti) => {
+                        let name = doc
+                            .data
+                            .model
+                            .tracks
+                            .get(ti as usize)
+                            .map(|t| t.name.clone())
+                            .unwrap_or_default();
+                        format!("{:03} {}", ti, name)
+                    }
+                };
+
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), row_h),
+                    egui::Sense::click(),
+                );
+
+                crate::widgets::rows::paint_list_state(ui, &resp, selected);
+                let resp = resp.on_hover_text(row_text.clone());
+                let text_right =
+                    rect.right() - scaled_font(ui.ctx(), 34.) - row_h * 0.5 - theme::GAP_SM;
+                let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
+
+                // 左侧色块（通道色带 = 首轨色）。
+                let swatch = egui::Rect::from_min_size(
+                    egui::pos2(rect.min.x + pad_x, rect.min.y + 3.0),
+                    egui::vec2(6.0, row_h - 6.0),
+                );
+                ui.painter().rect_filled(
+                    swatch,
+                    2.0,
+                    theme::rgba_to_color32((color[0], color[1], color[2], color[3])),
+                );
+
+                // 通道名 + 轨道数。
+                let text_color = if selected {
+                    theme::text_bright()
+                } else {
+                    theme::text_primary()
+                };
+                text_painter.text(
+                    egui::pos2(swatch.max.x + icon_gap, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &row_text,
+                    egui::FontId::proportional(scaled_font(ui.ctx(), theme::BODY_FONT)),
+                    text_color,
+                );
+
+                // 右侧 可见 / 锁定 图标（作用于通道全部轨道）。
+                let icon_font =
+                    egui::FontId::new(scaled_font(ui.ctx(), ICON_SIZE), ICON_LOCK.font_family());
+
+                // 锁定。
+                let lock_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.max.x - scaled_font(ui.ctx(), 14.0), rect.center().y),
+                    egui::vec2(row_h, row_h),
+                );
+                let lock_resp = ui.interact(
+                    lock_rect,
+                    ui.scope_id().with(("layer_mix_lock", group.channel)),
+                    egui::Sense::click(),
+                );
+                let lock_hover = lock_resp.hovered();
+                let lock_icon = if any_locked {
+                    ICON_LOCK
+                } else {
+                    ICON_LOCK_OPEN
+                };
+                let lock_color = if any_locked {
+                    theme::accent_active()
+                } else if lock_hover {
+                    theme::text_bright()
+                } else {
+                    theme::text_label()
+                };
+                ui.painter().text(
+                    lock_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    lock_icon.codepoint,
+                    icon_font.clone(),
+                    lock_color,
+                );
+                crate::widgets::hint::hover(ui.ctx(), &lock_resp, t!("hint.info.layer_lock"));
+                crate::widgets::a11y::name_checkbox(
+                    &lock_resp,
+                    t!("hint.info.layer_lock"),
+                    any_locked,
+                );
+                if lock_resp.clicked() {
+                    let target = !any_locked;
+                    for &ti in tracks {
+                        if let Some(v) = doc.edit.track_locked.get_mut(ti as usize) {
+                            *v = target;
+                        }
+                    }
                 }
-            };
 
-            let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), row_h),
-                egui::Sense::click(),
-            );
+                // 可见。
+                let vis_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.max.x - scaled_font(ui.ctx(), 34.0), rect.center().y),
+                    egui::vec2(row_h, row_h),
+                );
+                let vis_resp = ui.interact(
+                    vis_rect,
+                    ui.scope_id().with(("layer_mix_vis", group.channel)),
+                    egui::Sense::click(),
+                );
+                let vis_hover = vis_resp.hovered();
+                let vis_icon = if all_visible {
+                    ICON_VISIBILITY
+                } else {
+                    ICON_VISIBILITY_OFF
+                };
+                let vis_color = if all_visible {
+                    theme::text_primary()
+                } else if vis_hover {
+                    theme::text_bright()
+                } else {
+                    theme::text_label()
+                };
+                ui.painter().text(
+                    vis_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    vis_icon.codepoint,
+                    icon_font,
+                    vis_color,
+                );
+                crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
+                crate::widgets::a11y::name_checkbox(
+                    &vis_resp,
+                    t!("hint.info.layer_visible"),
+                    all_visible,
+                );
+                if vis_resp.clicked() {
+                    let target = !all_visible;
+                    for &ti in tracks {
+                        if let Some(v) = doc.edit.track_visible.get_mut(ti as usize) {
+                            *v = target;
+                        }
+                    }
+                    // 手动切换可见性时退出图层独奏，避免残留还原状态。
+                    doc.edit.layer_solo.clear();
+                    doc.edit.layer_solo_prev.clear();
+                    doc.edit.pianoroll_view.base.dirty = true;
+                }
 
-            crate::widgets::rows::paint_list_state(ui, &resp, selected);
-            let resp = resp.on_hover_text(row_text.clone());
-            let text_right =
-                rect.right() - scaled_font(ui.ctx(), 34.) - row_h * 0.5 - theme::GAP_SM;
-            let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
-
-            // 左侧色块（通道色带 = 首轨色）。
-            let swatch = egui::Rect::from_min_size(
-                egui::pos2(rect.min.x + pad_x, rect.min.y + 3.0),
-                egui::vec2(6.0, row_h - 6.0),
-            );
-            ui.painter().rect_filled(
-                swatch,
-                2.0,
-                theme::rgba_to_color32((color[0], color[1], color[2], color[3])),
-            );
-
-            // 通道名 + 轨道数。
-            let text_color = if selected {
-                theme::text_bright()
-            } else {
-                theme::text_primary()
-            };
-            text_painter.text(
-                egui::pos2(swatch.max.x + icon_gap, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                &row_text,
-                egui::FontId::proportional(scaled_font(ui.ctx(), theme::BODY_FONT)),
-                text_color,
-            );
-
-            // 右侧 可见 / 锁定 图标（作用于通道全部轨道）。
-            let icon_font =
-                egui::FontId::new(scaled_font(ui.ctx(), ICON_SIZE), ICON_LOCK.font_family());
-
-            // 锁定。
-            let lock_rect = egui::Rect::from_center_size(
-                egui::pos2(rect.max.x - scaled_font(ui.ctx(), 14.0), rect.center().y),
-                egui::vec2(row_h, row_h),
-            );
-            let lock_resp = ui.interact(
-                lock_rect,
-                ui.scope_id().with(("layer_mix_lock", group.channel)),
-                egui::Sense::click(),
-            );
-            let lock_hover = lock_resp.hovered();
-            let lock_icon = if any_locked {
-                ICON_LOCK
-            } else {
-                ICON_LOCK_OPEN
-            };
-            let lock_color = if any_locked {
-                theme::accent_active()
-            } else if lock_hover {
-                theme::text_bright()
-            } else {
-                theme::text_label()
-            };
-            ui.painter().text(
-                lock_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                lock_icon.codepoint,
-                icon_font.clone(),
-                lock_color,
-            );
-            crate::widgets::hint::hover(ui.ctx(), &lock_resp, t!("hint.info.layer_lock"));
-            crate::widgets::a11y::name_checkbox(&lock_resp, t!("hint.info.layer_lock"), any_locked);
-            if lock_resp.clicked() {
-                let target = !any_locked;
-                for &ti in tracks {
-                    if let Some(v) = doc.edit.track_locked.get_mut(ti as usize) {
-                        *v = target;
+                // 行点击（避开图标区）→ 选中该通道全部轨道。
+                if resp.clicked() && !lock_hover && !vis_hover {
+                    doc.edit.track_selected.clear();
+                    for &ti in tracks {
+                        doc.edit.track_selected.insert(ti);
                     }
                 }
             }
-
-            // 可见。
-            let vis_rect = egui::Rect::from_center_size(
-                egui::pos2(rect.max.x - scaled_font(ui.ctx(), 34.0), rect.center().y),
-                egui::vec2(row_h, row_h),
-            );
-            let vis_resp = ui.interact(
-                vis_rect,
-                ui.scope_id().with(("layer_mix_vis", group.channel)),
-                egui::Sense::click(),
-            );
-            let vis_hover = vis_resp.hovered();
-            let vis_icon = if all_visible {
-                ICON_VISIBILITY
-            } else {
-                ICON_VISIBILITY_OFF
-            };
-            let vis_color = if all_visible {
-                theme::text_primary()
-            } else if vis_hover {
-                theme::text_bright()
-            } else {
-                theme::text_label()
-            };
-            ui.painter().text(
-                vis_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                vis_icon.codepoint,
-                icon_font,
-                vis_color,
-            );
-            crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
-            crate::widgets::a11y::name_checkbox(
-                &vis_resp,
-                t!("hint.info.layer_visible"),
-                all_visible,
-            );
-            if vis_resp.clicked() {
-                let target = !all_visible;
-                for &ti in tracks {
-                    if let Some(v) = doc.edit.track_visible.get_mut(ti as usize) {
-                        *v = target;
-                    }
-                }
-                // 手动切换可见性时退出图层独奏，避免残留还原状态。
-                doc.edit.layer_solo.clear();
-                doc.edit.layer_solo_prev.clear();
-                doc.edit.pianoroll_view.base.dirty = true;
-            }
-
-            // 行点击（避开图标区）→ 选中该通道全部轨道。
-            if resp.clicked() && !lock_hover && !vis_hover {
-                doc.edit.track_selected.clear();
-                for &ti in tracks {
-                    doc.edit.track_selected.insert(ti);
-                }
-            }
-        }
+        });
     });
 
     false

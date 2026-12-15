@@ -123,112 +123,113 @@ pub(super) fn show_info(ui: &mut egui::Ui, doc: &Document) {
     } = d;
 
     // ── 渲染 ──
-    ui.add_space(4.0);
-
-    let pos_label = match view {
-        SelView::Pr => t!("sel.pos_pr"),
-        SelView::Ar => t!("sel.pos_ar"),
-        SelView::Am => t!("sel.pos_am"),
-    };
-    info_row(ui, t!("sel.pos"), pos_label);
-    let rect_count = match view {
-        SelView::Pr => pr_rects.len(),
-        SelView::Ar => ar_rects.len(),
-        SelView::Am => am_rects.iter().map(|(_, rs)| rs.len()).sum(),
-    };
-    info_row(ui, t!("sel.count"), rect_count.to_string());
-    info_row(
-        ui,
-        t!("sel.note_count"),
-        summary
-            .as_ref()
-            .map(|s| s.count.to_string())
-            .unwrap_or_else(|| "0".to_string()),
-    );
-    info_row(
-        ui,
-        t!("sel.event_count"),
+    ui.add_space(crate::theme::GAP_SM);
+    crate::right_panel::panel_ui::row_card(ui, |ui| {
+        let pos_label = match view {
+            SelView::Pr => t!("sel.pos_pr"),
+            SelView::Ar => t!("sel.pos_ar"),
+            SelView::Am => t!("sel.pos_am"),
+        };
+        info_row(ui, t!("sel.pos"), pos_label);
+        let rect_count = match view {
+            SelView::Pr => pr_rects.len(),
+            SelView::Ar => ar_rects.len(),
+            SelView::Am => am_rects.iter().map(|(_, rs)| rs.len()).sum(),
+        };
+        info_row(ui, t!("sel.count"), rect_count.to_string());
+        info_row(
+            ui,
+            t!("sel.note_count"),
+            summary
+                .as_ref()
+                .map(|s| s.count.to_string())
+                .unwrap_or_else(|| "0".to_string()),
+        );
+        info_row(
+            ui,
+            t!("sel.event_count"),
+            match view {
+                SelView::Am => am.count.to_string(),
+                _ => "0".to_string(),
+            },
+        );
+        info_row(
+            ui,
+            t!("sel.tick_span"),
+            format!(
+                "{}，{}",
+                t!("sel.from_to", a = fmt_tick(t0), b = fmt_tick(t1)),
+                t!("sel.total_ticks", n = fmt_tick(t1 - t0))
+            ),
+        );
         match view {
-            SelView::Am => am.count.to_string(),
-            _ => "0".to_string(),
-        },
-    );
-    info_row(
-        ui,
-        t!("sel.tick_span"),
-        format!(
-            "{}，{}",
-            t!("sel.from_to", a = fmt_tick(t0), b = fmt_tick(t1)),
-            t!("sel.total_ticks", n = fmt_tick(t1 - t0))
-        ),
-    );
-    match view {
-        SelView::Pr => {
-            let (kl, kh) = pr_rects
-                .iter()
-                .fold((u8::MAX, 0u8), |(a, b), &(_, _, kl, kh)| {
-                    (a.min(kl), b.max(kh))
-                });
-            info_row(
-                ui,
-                t!("sel.key_span"),
-                format!(
-                    "{}，{}",
-                    t!("sel.from_to", a = kl, b = kh),
-                    t!("sel.total_keys", n = kh as i32 - kl as i32 + 1)
-                ),
-            );
-        }
-        SelView::Ar => {
-            let (tl, th) = ar_rects
-                .iter()
-                .fold((usize::MAX, 0usize), |(a, b), &(_, _, tl, th)| {
-                    (a.min(tl), b.max(th))
-                });
-            info_row(
-                ui,
-                t!("sel.track_span"),
-                format!(
-                    "{}，{}",
-                    t!("sel.from_to", a = tl, b = th),
-                    t!("sel.total_tracks", n = th - tl + 1)
-                ),
-            );
-        }
-        SelView::Am => {
-            // value 跨度：所有 rect 的 value_range 并集；None（垂直全选）→ 全范围
-            let mut rng: Option<(f32, f32)> = None;
-            let mut full = false;
-            for (_, rs) in &am_rects {
-                for r in rs {
-                    match r.value_range {
-                        None => full = true,
-                        Some((lo, hi)) => {
-                            let (lo, hi) = (lo.min(hi), lo.max(hi));
-                            rng = Some(match rng {
-                                Some((a, b)) => (a.min(lo), b.max(hi)),
-                                None => (lo, hi),
-                            });
+            SelView::Pr => {
+                let (kl, kh) = pr_rects
+                    .iter()
+                    .fold((u8::MAX, 0u8), |(a, b), &(_, _, kl, kh)| {
+                        (a.min(kl), b.max(kh))
+                    });
+                info_row(
+                    ui,
+                    t!("sel.key_span"),
+                    format!(
+                        "{}，{}",
+                        t!("sel.from_to", a = kl, b = kh),
+                        t!("sel.total_keys", n = kh as i32 - kl as i32 + 1)
+                    ),
+                );
+            }
+            SelView::Ar => {
+                let (tl, th) = ar_rects
+                    .iter()
+                    .fold((usize::MAX, 0usize), |(a, b), &(_, _, tl, th)| {
+                        (a.min(tl), b.max(th))
+                    });
+                info_row(
+                    ui,
+                    t!("sel.track_span"),
+                    format!(
+                        "{}，{}",
+                        t!("sel.from_to", a = tl, b = th),
+                        t!("sel.total_tracks", n = th - tl + 1)
+                    ),
+                );
+            }
+            SelView::Am => {
+                // value 跨度：所有 rect 的 value_range 并集；None（垂直全选）→ 全范围
+                let mut rng: Option<(f32, f32)> = None;
+                let mut full = false;
+                for (_, rs) in &am_rects {
+                    for r in rs {
+                        match r.value_range {
+                            None => full = true,
+                            Some((lo, hi)) => {
+                                let (lo, hi) = (lo.min(hi), lo.max(hi));
+                                rng = Some(match rng {
+                                    Some((a, b)) => (a.min(lo), b.max(hi)),
+                                    None => (lo, hi),
+                                });
+                            }
                         }
                     }
                 }
+                let text = if full {
+                    t!("sel.full_range").to_string()
+                } else {
+                    match rng {
+                        Some((lo, hi)) => t!(
+                            "sel.from_to",
+                            a = fmt_val(lo as f64),
+                            b = fmt_val(hi as f64)
+                        )
+                        .to_string(),
+                        None => String::new(),
+                    }
+                };
+                info_row(ui, t!("sel.value_span"), text);
             }
-            let text = if full {
-                t!("sel.full_range").to_string()
-            } else {
-                match rng {
-                    Some((lo, hi)) => t!(
-                        "sel.from_to",
-                        a = fmt_val(lo as f64),
-                        b = fmt_val(hi as f64)
-                    )
-                    .to_string(),
-                    None => String::new(),
-                }
-            };
-            info_row(ui, t!("sel.value_span"), text);
         }
-    }
+    });
 }
 
 /// 「批处理」：对选框批量改值（力度/键位/…）、变速、翻转。

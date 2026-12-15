@@ -33,3 +33,20 @@ pub(crate) fn group_header(ui: &mut egui::Ui, text: &str) -> egui::Rect {
     .response
     .rect
 }
+
+/// 右栏字段卡片：无边框、控件表面色、10px 圆角，内部承载一组连续字段行。
+pub(crate) fn row_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let radius = scaled_font(&ctx, 10.0).round() as u8;
+    let pad_x = scaled_font(&ctx, 6.0).round() as i8;
+    let pad_y = scaled_font(&ctx, 4.0).round() as i8;
+    egui::Frame::new()
+        .fill(theme::control_bg())
+        .corner_radius(egui::CornerRadius::same(radius))
+        .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}

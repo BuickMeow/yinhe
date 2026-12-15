@@ -30,39 +30,41 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document) -> Option<usize> {
     }
 
     let mut target = None;
-    crate::widgets::scroll::rows_scroll(
-        ui,
-        "history_scroll",
-        crate::widgets::control::h(ui.ctx()),
-        None,
-        |ui| {
-            // future 栈索引 0 = 最远未来；越靠上越远。
-            for (i, label) in future.iter().enumerate() {
-                let row_target = past_len + (future.len() - i);
-                if draw_row(ui, &label_text(label), true, false).clicked() {
-                    target = Some(row_target);
+    crate::right_panel::panel_ui::row_card(ui, |ui| {
+        crate::widgets::scroll::rows_scroll(
+            ui,
+            "history_scroll",
+            crate::widgets::control::h(ui.ctx()),
+            None,
+            |ui| {
+                // future 栈索引 0 = 最远未来；越靠上越远。
+                for (i, label) in future.iter().enumerate() {
+                    let row_target = past_len + (future.len() - i);
+                    if draw_row(ui, &label_text(label), true, false).clicked() {
+                        target = Some(row_target);
+                    }
                 }
-            }
-            // past 最新在最上方；当前状态 = past 的最后一项。
-            for (i, label) in past.iter().enumerate().rev() {
-                let is_current = i + 1 == past_len;
-                if draw_row(ui, &label_text(label), false, is_current).clicked() {
-                    target = Some(i + 1);
+                // past 最新在最上方；当前状态 = past 的最后一项。
+                for (i, label) in past.iter().enumerate().rev() {
+                    let is_current = i + 1 == past_len;
+                    if draw_row(ui, &label_text(label), false, is_current).clicked() {
+                        target = Some(i + 1);
+                    }
                 }
-            }
-            // 最早状态：可直接回到所有操作之前。
-            if draw_row(
-                ui,
-                rust_i18n::t!("history.start").as_ref(),
-                false,
-                past.is_empty(),
-            )
-            .clicked()
-            {
-                target = Some(0);
-            }
-        },
-    );
+                // 最早状态：可直接回到所有操作之前。
+                if draw_row(
+                    ui,
+                    rust_i18n::t!("history.start").as_ref(),
+                    false,
+                    past.is_empty(),
+                )
+                .clicked()
+                {
+                    target = Some(0);
+                }
+            },
+        );
+    });
     target
 }
 

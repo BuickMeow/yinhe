@@ -150,7 +150,7 @@ pub fn show(
     // 边距由 dock 按「标签卡 / 内容」分别施加：分割线因此能铺满整宽。
     let mut layout_changed = false;
     ui.painter()
-        .rect_filled(content_rect, 0.0, crate::theme::control_bg());
+        .rect_filled(content_rect, 0.0, crate::theme::island_bg());
 
     let per_track_supported = audio.is_some();
     let doc_ref = &mut doc;

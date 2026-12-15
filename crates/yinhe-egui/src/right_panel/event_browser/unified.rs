@@ -381,128 +381,130 @@ pub fn show_events(
             ui.ctx(),
             crate::theme::BODY_FONT,
         ));
-        let tb = TableBuilder::new(ui)
-            .id_salt("eb_unified")
-            .striped(true)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(96.0).at_least(70.0).clip(true))
-            .column(Column::initial(104.0).at_least(60.0).clip(true))
-            .column(Column::remainder().clip(true));
-        tb.header(row_h, |mut h| {
-            for (col_idx, label) in [
-                t!("event_browser.header.position").to_string(),
-                t!("event_browser.column.type").to_string(),
-                t!("event_browser.column.detail").to_string(),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                h.col(|ui| {
-                    let layout = if col_idx == 0 {
-                        egui::Layout::right_to_left(egui::Align::Center)
-                    } else {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(label)
-                                    .size(crate::scaling::scaled_font(
-                                        ui.ctx(),
-                                        crate::theme::SMALL_FONT,
-                                    ))
-                                    .color(crate::theme::text_label()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-            }
-        })
-        .body(|body| {
-            body.rows(row_h, events.len(), |mut row| {
-                let ev = &events[row.index()];
-                let (type_label, detail) = match &ev.kind {
-                    EventKind::Note {
-                        key,
-                        velocity,
-                        end_tick,
-                    } => (
-                        t!("event_browser.title.notes").to_string(),
-                        format!(
-                            "key {key} · vel {velocity} · gate {}",
-                            end_tick.saturating_sub(ev.tick)
-                        ),
-                    ),
-                    EventKind::Pc { program } => (
-                        t!("event_browser.title.program_change").to_string(),
-                        format!("program {program}"),
-                    ),
-                    EventKind::Automation { label, value } => (label.clone(), value.clone()),
-                    EventKind::Lyric(text) => {
-                        (t!("event_browser.title.lyrics").to_string(), text.clone())
-                    }
-                    EventKind::Chord(text) => {
-                        (t!("event_browser.title.chord").to_string(), text.clone())
-                    }
-                    EventKind::Tempo(bpm) => ("Tempo".to_string(), format!("{bpm:.2} BPM")),
-                    EventKind::TimeSig(num, den) => (
-                        t!("event_browser.title.timesig").to_string(),
-                        format!("{num}/{den}"),
-                    ),
-                    EventKind::KeySig(root, scale) => (
-                        t!("event_browser.title.keysig").to_string(),
-                        format!("{} {scale}", ROOT_NAMES[*root as usize % 12]),
-                    ),
-                    EventKind::Marker(text) => {
-                        (t!("event_browser.title.marker").to_string(), text.clone())
-                    }
-                };
-                row.col(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(bar_lookup.format(ev.tick))
-                                    .size(font.size)
-                                    .color(crate::theme::text_label()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-                row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(type_label)
-                                .size(font.size)
-                                .color(crate::theme::text_primary()),
-                        )
-                        .truncate(),
-                    );
-                });
-                row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(detail)
-                                .size(font.size)
-                                .color(crate::theme::text_bright()),
-                        )
-                        .truncate(),
-                    );
-                });
-                if row
-                    .response()
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
+        crate::right_panel::panel_ui::row_card(ui, |ui| {
+            let tb = TableBuilder::new(ui)
+                .id_salt("eb_unified")
+                .striped(true)
+                .resizable(true)
+                .sense(egui::Sense::click())
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::initial(96.0).at_least(70.0).clip(true))
+                .column(Column::initial(104.0).at_least(60.0).clip(true))
+                .column(Column::remainder().clip(true));
+            tb.header(row_h, |mut h| {
+                for (col_idx, label) in [
+                    t!("event_browser.header.position").to_string(),
+                    t!("event_browser.column.type").to_string(),
+                    t!("event_browser.column.detail").to_string(),
+                ]
+                .into_iter()
+                .enumerate()
                 {
-                    let note = match ev.kind {
-                        EventKind::Note { key, .. } => scope.map(|t| (t, key)),
-                        _ => None,
-                    };
-                    *clicked_cb.lock().unwrap() = Some((ev.tick, note));
+                    h.col(|ui| {
+                        let layout = if col_idx == 0 {
+                            egui::Layout::right_to_left(egui::Align::Center)
+                        } else {
+                            egui::Layout::left_to_right(egui::Align::Center)
+                        };
+                        ui.with_layout(layout, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(label)
+                                        .size(crate::scaling::scaled_font(
+                                            ui.ctx(),
+                                            crate::theme::SMALL_FONT,
+                                        ))
+                                        .color(crate::theme::text_label()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
                 }
+            })
+            .body(|body| {
+                body.rows(row_h, events.len(), |mut row| {
+                    let ev = &events[row.index()];
+                    let (type_label, detail) = match &ev.kind {
+                        EventKind::Note {
+                            key,
+                            velocity,
+                            end_tick,
+                        } => (
+                            t!("event_browser.title.notes").to_string(),
+                            format!(
+                                "key {key} · vel {velocity} · gate {}",
+                                end_tick.saturating_sub(ev.tick)
+                            ),
+                        ),
+                        EventKind::Pc { program } => (
+                            t!("event_browser.title.program_change").to_string(),
+                            format!("program {program}"),
+                        ),
+                        EventKind::Automation { label, value } => (label.clone(), value.clone()),
+                        EventKind::Lyric(text) => {
+                            (t!("event_browser.title.lyrics").to_string(), text.clone())
+                        }
+                        EventKind::Chord(text) => {
+                            (t!("event_browser.title.chord").to_string(), text.clone())
+                        }
+                        EventKind::Tempo(bpm) => ("Tempo".to_string(), format!("{bpm:.2} BPM")),
+                        EventKind::TimeSig(num, den) => (
+                            t!("event_browser.title.timesig").to_string(),
+                            format!("{num}/{den}"),
+                        ),
+                        EventKind::KeySig(root, scale) => (
+                            t!("event_browser.title.keysig").to_string(),
+                            format!("{} {scale}", ROOT_NAMES[*root as usize % 12]),
+                        ),
+                        EventKind::Marker(text) => {
+                            (t!("event_browser.title.marker").to_string(), text.clone())
+                        }
+                    };
+                    row.col(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(bar_lookup.format(ev.tick))
+                                        .size(font.size)
+                                        .color(crate::theme::text_label()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                    row.col(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(type_label)
+                                    .size(font.size)
+                                    .color(crate::theme::text_primary()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(detail)
+                                    .size(font.size)
+                                    .color(crate::theme::text_bright()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    if row
+                        .response()
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        let note = match ev.kind {
+                            EventKind::Note { key, .. } => scope.map(|t| (t, key)),
+                            _ => None,
+                        };
+                        *clicked_cb.lock().unwrap() = Some((ev.tick, note));
+                    }
+                });
             });
         });
     });

@@ -16,7 +16,7 @@ use yinhe_types::ApGroupId;
 
 use rust_i18n::t;
 
-use crate::right_panel::panel_ui::{field_row, group_header, value_row};
+use crate::right_panel::panel_ui::{field_row, group_header, row_card, value_row};
 
 /// 固定标签列 + 只读值（`BODY_FONT` + `text_bright`）。
 fn field_value(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
@@ -67,21 +67,26 @@ fn show_track_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) ->
         return out;
     }
 
-    show_name_row(ui, doc, track_idx);
+    row_card(ui, |ui| show_name_row(ui, doc, track_idx));
 
     let kind = doc.data.model.tracks[track_idx].kind;
-    if kind == yinhe_core::TrackKind::Midi {
-        show_midi_output(ui, doc, track_idx, &mut out);
-    } else if kind == yinhe_core::TrackKind::Audio {
-        out.routing_changed |= show_audio_output(ui, doc, track_idx);
-    }
-
+    ui.add_space(crate::theme::GAP);
+    let mut routing_changed = false;
+    row_card(ui, |ui| {
+        if kind == yinhe_core::TrackKind::Midi {
+            show_midi_output(ui, doc, track_idx, &mut out);
+        } else if kind == yinhe_core::TrackKind::Audio {
+            routing_changed = show_audio_output(ui, doc, track_idx);
+        }
+    });
+    out.routing_changed |= routing_changed;
     if out.routing_changed {
         doc.data.bump_revision();
     }
 
     // ── 颜色（行高一致的小色块 + 重置）──
-    show_color_row(ui, doc, track_idx);
+    ui.add_space(crate::theme::GAP);
+    row_card(ui, |ui| show_color_row(ui, doc, track_idx));
 
     out
 }
@@ -92,23 +97,25 @@ fn show_conductor_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize
     }
     crate::right_panel::region_hint(ui, t!("hint.panel.info_conductor"));
     group_header(ui, t!("track.conductor").as_ref());
-    if !doc.data.model.meta.name.is_empty() {
+    row_card(ui, |ui| {
+        if !doc.data.model.meta.name.is_empty() {
+            field_value(
+                ui,
+                t!("track.song_title").as_ref(),
+                doc.data.model.meta.name.clone(),
+            );
+        }
         field_value(
             ui,
-            t!("track.song_title").as_ref(),
-            doc.data.model.meta.name.clone(),
+            t!("track.tempo_count").as_ref(),
+            format!("{}", doc.data.model.conductor.tempo.events.len()),
         );
-    }
-    field_value(
-        ui,
-        t!("track.tempo_count").as_ref(),
-        format!("{}", doc.data.model.conductor.tempo.events.len()),
-    );
-    field_value(
-        ui,
-        t!("track.timesig_count").as_ref(),
-        format!("{}", doc.data.model.conductor.time_sig.len()),
-    );
+        field_value(
+            ui,
+            t!("track.timesig_count").as_ref(),
+            format!("{}", doc.data.model.conductor.time_sig.len()),
+        );
+    });
     true
 }
 
