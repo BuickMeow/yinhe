@@ -350,11 +350,7 @@ mod tests {
     #[test]
     fn emit_pitch_bend_and_rpn_restore() {
         let pb_lane = AutomationLane {
-            target: AutomationTarget::Param {
-                device: ParamDevice::ChannelInstrument { channel: 0 },
-                id: builtin_synth_param::PITCH_BEND,
-                name: String::new(),
-            },
+            target: AutomationTarget::PitchBend,
             track: 0,
             events: vec![
                 AutomationEvent {
@@ -372,16 +368,12 @@ mod tests {
             ],
         };
         let pbs_lane = AutomationLane {
-            target: AutomationTarget::Param {
-                device: ParamDevice::ChannelInstrument { channel: 0 },
-                id: builtin_synth_param::PB_SENSITIVITY,
-                name: String::new(),
-            },
+            target: AutomationTarget::Rpn { parameter: 0 },
             track: 0,
             events: vec![AutomationEvent {
                 id: 0,
                 tick: 0,
-                value: 2.0 / 127.0,
+                value: 256.0 / 16383.0,
                 shape: SegmentShape::Step,
             }],
         };
@@ -403,7 +395,7 @@ mod tests {
             pb_values[1]
         );
 
-        // RPN0（PBS 内置参数）：原生 Rpn 事件，归一化 f32（2 半音 → 2/127）。
+        // RPN0（PBS 14-bit）：原生 Rpn 事件，2 半音 = (2<<7)/16383。
         let pbs = events.iter().find_map(|e| match e.event {
             AudioEvent::Rpn {
                 parameter: 0,
@@ -412,8 +404,8 @@ mod tests {
             _ => None,
         });
         assert!(
-            pbs.is_some_and(|v| (v - 2.0 / 127.0).abs() < 1e-6),
-            "RPN0 半音数 2 应归一化为 2/127，实际 {pbs:?}"
+            pbs.is_some_and(|v| (v - 256.0 / 16383.0).abs() < 1e-6),
+            "RPN0 2 半音应归一化为 256/16383，实际 {pbs:?}"
         );
     }
 
@@ -546,11 +538,7 @@ mod tests {
     fn rpn_pbs_must_precede_pitch_bend_at_same_tick() {
         let lanes = vec![
             AutomationLane {
-                target: AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::PITCH_BEND,
-                    name: String::new(),
-                },
+                target: AutomationTarget::PitchBend,
                 track: 0,
                 events: vec![AutomationEvent {
                     id: 0,
@@ -560,16 +548,12 @@ mod tests {
                 }],
             },
             AutomationLane {
-                target: AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::PB_SENSITIVITY,
-                    name: String::new(),
-                },
+                target: AutomationTarget::Rpn { parameter: 0 },
                 track: 0,
                 events: vec![AutomationEvent {
                     id: 0,
                     tick: 0,
-                    value: 24.0 / 127.0,
+                    value: (24u16 << 7) as f32 / 16383.0,
                     shape: SegmentShape::Step,
                 }],
             },
@@ -660,11 +644,7 @@ mod tests {
     fn nonstandard_rpn_native_event_must_precede_pitch_bend() {
         let lanes = vec![
             AutomationLane {
-                target: AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::PITCH_BEND,
-                    name: String::new(),
-                },
+                target: AutomationTarget::PitchBend,
                 track: 0,
                 events: vec![AutomationEvent {
                     id: 0,
@@ -708,11 +688,7 @@ mod tests {
     fn nrpn_native_event_must_precede_pitch_bend() {
         let lanes = vec![
             AutomationLane {
-                target: AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::PITCH_BEND,
-                    name: String::new(),
-                },
+                target: AutomationTarget::PitchBend,
                 track: 0,
                 events: vec![AutomationEvent {
                     id: 0,
@@ -755,11 +731,7 @@ mod tests {
     fn rpn_fine_and_coarse_tune_precede_pitch_bend() {
         let lanes = vec![
             AutomationLane {
-                target: AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::PITCH_BEND,
-                    name: String::new(),
-                },
+                target: AutomationTarget::PitchBend,
                 track: 0,
                 events: vec![AutomationEvent {
                     id: 0,
@@ -769,11 +741,7 @@ mod tests {
                 }],
             },
             AutomationLane {
-                target: AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::FINE_TUNE,
-                    name: String::new(),
-                },
+                target: AutomationTarget::Rpn { parameter: 1 },
                 track: 0,
                 events: vec![AutomationEvent {
                     id: 0,
@@ -783,11 +751,7 @@ mod tests {
                 }],
             },
             AutomationLane {
-                target: AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::COARSE_TUNE,
-                    name: String::new(),
-                },
+                target: AutomationTarget::Rpn { parameter: 2 },
                 track: 0,
                 events: vec![AutomationEvent {
                     id: 0,
@@ -1028,13 +992,102 @@ mod tests {
                 0,
                 AudioEvent::Rpn {
                     parameter: 0,
-                    value: 48.0 / 127.0,
+                    value: 48.0 * 128.0 / 16383.0,
                 },
             ),
         ];
         let reps = aggregate_max_reps(&events, |_| true);
         let out: Vec<f32> = reps.iter().map(|&i| agg_value(&events[i])).collect();
-        assert_eq!(out, vec![100.0, 0.5, 48.0 / 127.0]);
+        assert_eq!(out, vec![100.0, 0.5, 48.0 * 128.0 / 16383.0]);
+    }
+
+    /// Pitch Bend 是双极性值：同 tick 冲突必须 last-wins，不能取 max。
+    #[test]
+    fn aggregate_pitch_bend_last_wins_both_orders() {
+        for values in [[-0.5f32, 0.25], [0.25, -0.5]] {
+            let events = vec![
+                scc(10, 0, AudioEvent::PitchBend(values[0])),
+                scc(10, 0, AudioEvent::PitchBend(values[1])),
+            ];
+            let reps = aggregate_max_reps(&events, |_| true);
+            assert_eq!(reps.len(), 1);
+            assert_eq!(agg_value(&events[reps[0]]), values[1], "PB 必须取最后到达");
+        }
+    }
+
+    /// 黑乐谱展平：原生 PitchBend / Rpn0 是纯 MIDI target，必须保留。
+    #[test]
+    fn midi_only_flatten_keeps_native_pitch_bend_and_rpn() {
+        let mut t = TrackData::new(0, 0);
+        t.automation_lanes = vec![
+            AutomationLane {
+                target: AutomationTarget::PitchBend,
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 8192.0 / 16383.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+            AutomationLane {
+                target: AutomationTarget::Rpn { parameter: 0 },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 1,
+                    tick: 0,
+                    value: 256.0 / 16383.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+        ];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(t)],
+            ..Default::default()
+        };
+        model.rebuild();
+        let events = flatten_automation_to_cc_events_filtered(&model, 1, true);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.event, AudioEvent::PitchBend(_)))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.event, AudioEvent::Rpn { parameter: 0, .. }))
+        );
+    }
+
+    /// 同 tick 同目标的不同行事件不能被跨 tick 去重误删。
+    #[test]
+    fn flatten_dedup_does_not_remove_same_value_across_ticks() {
+        let mut t = TrackData::new(0, 0);
+        t.automation_lanes = vec![AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 1.0,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 1,
+                    tick: 100,
+                    value: 1.0,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        }];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(t)],
+            ..Default::default()
+        };
+        model.rebuild();
+        let events = flatten_automation_to_cc_events(&model, 1);
+        assert_eq!(events.len(), 2, "不同 tick 的相同值事件都必须保留");
     }
 
     /// 插件参数事件按 (uid, param_id) 取 max；不同参数互不干扰。

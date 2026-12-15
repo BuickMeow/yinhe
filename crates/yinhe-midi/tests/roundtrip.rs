@@ -11,11 +11,11 @@ use yinhe_types::TimeSigEvent;
 use yinhe_types::automation::{ParamDevice, builtin_synth_param};
 use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShape};
 
-/// 内置 XSynth 参数的 target（导入后 name 为空）。
-fn xsynth_target(channel: u8, id: u32) -> AutomationTarget {
+/// 旧版内置参数 target（只用于验证 midi_only 导出跳过 Param；导入/加载已迁移为原生 MIDI target）。
+fn legacy_sustain_target(channel: u8) -> AutomationTarget {
     AutomationTarget::Param {
         device: ParamDevice::ChannelInstrument { channel },
-        id,
+        id: builtin_synth_param::SUSTAIN,
         name: String::new(),
     }
 }
@@ -378,7 +378,7 @@ fn build_complex_model() -> YinModel {
             ],
         },
         AutomationLane {
-            target: xsynth_target(0, builtin_synth_param::PITCH_BEND),
+            target: AutomationTarget::PitchBend,
             track: 0,
             events: vec![AutomationEvent {
                 id: 0,
@@ -388,12 +388,12 @@ fn build_complex_model() -> YinModel {
             }],
         },
         AutomationLane {
-            target: xsynth_target(0, builtin_synth_param::PB_SENSITIVITY),
+            target: AutomationTarget::Rpn { parameter: 0 },
             track: 0,
             events: vec![AutomationEvent {
                 id: 0,
                 tick: 100,
-                value: 2.0 / 127.0,
+                value: 256.0 / 16383.0,
                 shape: SegmentShape::Step,
             }],
         },
@@ -474,13 +474,12 @@ fn roundtrip_complex_model_preserves_everything() {
     assert_eq!(cc7.events.len(), 2);
     assert_eq!(cc7.events[0].value, 100.0 / 127.0);
     assert_eq!(cc7.events[1].value, 80.0 / 127.0);
-    let pb = find_lane(&xsynth_target(0, builtin_synth_param::PITCH_BEND)).expect("PitchBend lane");
+    let pb = find_lane(&AutomationTarget::PitchBend).expect("PitchBend lane");
     assert_eq!(pb.events.len(), 1);
     assert_eq!(pb.events[0].value, 2000.0 / 16383.0);
-    let rpn =
-        find_lane(&xsynth_target(0, builtin_synth_param::PB_SENSITIVITY)).expect("RPN 0 lane");
+    let rpn = find_lane(&AutomationTarget::Rpn { parameter: 0 }).expect("RPN 0 lane");
     assert_eq!(rpn.events.len(), 1);
-    assert_eq!(rpn.events[0].value, 2.0 / 127.0);
+    assert_eq!(rpn.events[0].value, 256.0 / 16383.0);
     assert_eq!(l2.program_change.len(), 1);
     assert_eq!(l2.program_change[0].program, 5);
 
@@ -567,15 +566,14 @@ fn rpn_sequence_decodes_to_rpn_event() {
             *controller != 101 && *controller != 100 && *controller != 6,
         _ => true,
     }));
-    // RPN 0/0 绑定到 XSynth PB Sensitivity
+    // RPN 0/0 是原生 Rpn target（14-bit：CC6 高 7 位=半音，未发 CC38 时低位=0）
     let lane = t
         .automation_lanes
         .iter()
-        .find(|l| l.target == xsynth_target(0, builtin_synth_param::PB_SENSITIVITY))
+        .find(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
         .expect("PB sensitivity lane");
     assert_eq!(lane.events.len(), 1);
-    // CC6=2：7-bit RPN 归一化后为 2/127
-    assert_eq!(lane.events[0].value, 2.0 / 127.0);
+    assert_eq!(lane.events[0].value, 256.0 / 16383.0);
 }
 
 /// 手写含 CC7=100 的 SMF：导入保留为低层 CC 事件（CC 广播方案——
@@ -632,7 +630,7 @@ fn pb_and_rpn_roundtrip() {
     t.name = "Lane".to_string();
     t.automation_lanes = vec![
         AutomationLane {
-            target: xsynth_target(0, builtin_synth_param::PITCH_BEND),
+            target: AutomationTarget::PitchBend,
             track: 0,
             events: vec![AutomationEvent {
                 id: 0,
@@ -642,17 +640,17 @@ fn pb_and_rpn_roundtrip() {
             }],
         },
         AutomationLane {
-            target: xsynth_target(0, builtin_synth_param::PB_SENSITIVITY),
+            target: AutomationTarget::Rpn { parameter: 0 },
             track: 0,
             events: vec![AutomationEvent {
                 id: 0,
                 tick: 10,
-                value: 2.0 / 127.0,
+                value: 256.0 / 16383.0,
                 shape: SegmentShape::Step,
             }],
         },
         AutomationLane {
-            target: xsynth_target(0, builtin_synth_param::FINE_TUNE),
+            target: AutomationTarget::Rpn { parameter: 1 },
             track: 0,
             events: vec![AutomationEvent {
                 id: 0,
@@ -683,11 +681,11 @@ fn pb_and_rpn_roundtrip() {
             .unwrap_or_else(|| panic!("lane missing: {target:?}"))
     };
 
-    let pb = find(&xsynth_target(0, builtin_synth_param::PITCH_BEND));
+    let pb = find(&AutomationTarget::PitchBend);
     assert_eq!(pb.events[0].value, 8192.0 / 16383.0);
-    let sens = find(&xsynth_target(0, builtin_synth_param::PB_SENSITIVITY));
-    assert_eq!(sens.events[0].value, 2.0 / 127.0);
-    let fine = find(&xsynth_target(0, builtin_synth_param::FINE_TUNE));
+    let sens = find(&AutomationTarget::Rpn { parameter: 0 });
+    assert_eq!(sens.events[0].value, 256.0 / 16383.0);
+    let fine = find(&AutomationTarget::Rpn { parameter: 1 });
     assert_eq!(fine.events[0].value, 8192.0 / 16383.0);
 }
 
@@ -1287,7 +1285,7 @@ fn midi_only_export_skips_param_automation() {
     let mut model = model_with_point(AutomationTarget::CC { controller: 7 }, 0, 1.0);
     let track = Arc::make_mut(&mut model.tracks[0]);
     track.automation_lanes.push(AutomationLane {
-        target: xsynth_target(0, builtin_synth_param::SUSTAIN),
+        target: legacy_sustain_target(0),
         track: 0,
         events: vec![AutomationEvent {
             id: 1,
@@ -1321,5 +1319,188 @@ fn midi_only_export_skips_param_automation() {
             .iter()
             .any(|l| l.target == AutomationTarget::CC { controller: 64 }),
         "Param(Sustain→CC64) 在黑乐谱导出中应被跳过"
+    );
+}
+
+/// RPN0 Pitch Bend Sensitivity 支持 CC38 音分低位；只发 CC6 时低位为 0。
+#[test]
+fn rpn0_preserves_cc38_cents() {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"MThd");
+    data.extend_from_slice(&6u32.to_be_bytes());
+    data.extend_from_slice(&[0, 0, 0, 1, 1, 0xE0]);
+    data.extend_from_slice(b"MTrk");
+    let track: &[u8] = &[
+        0x00, 0xB0, 101, 0, // RPN MSB
+        0x00, 0xB0, 100, 0, // RPN LSB -> RPN0
+        0x00, 0xB0, 6, 7, // CC6 MSB=7 半音
+        0x00, 0xB0, 38, 50, // CC38 LSB=50 音分
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    data.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    data.extend_from_slice(track);
+    let model = parse_bytes(&data).unwrap();
+    let lane = model.tracks[1]
+        .automation_lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
+        .expect("RPN0 lane");
+    assert_eq!(lane.events.len(), 1, "CC6 + CC38 应合并为同 tick 一条事件");
+    let raw = (lane.events[0].value * 16383.0).round() as u16;
+    assert_eq!(raw, (7u16 << 7) | 50);
+
+    // 导出再解析：保留 7 半音 + 50 音分。
+    let bytes = write_to_bytes(&model).unwrap();
+    let model2 = parse_bytes(&bytes).unwrap();
+    let lane2 = model2.tracks[1]
+        .automation_lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
+        .expect("RPN0 lane roundtrip");
+    assert_eq!(
+        (lane2.events[0].value * 16383.0).round() as u16,
+        (7u16 << 7) | 50
+    );
+}
+
+/// CC38 先于 CC6 到达同 tick：低位不丢，最终值 = MSB<<7 | LSB。
+#[test]
+fn rpn0_cc38_before_cc6_same_tick_keeps_lsb() {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"MThd");
+    data.extend_from_slice(&6u32.to_be_bytes());
+    data.extend_from_slice(&[0, 0, 0, 1, 1, 0xE0]);
+    data.extend_from_slice(b"MTrk");
+    let track: &[u8] = &[
+        0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 0, 0x00, 0xB0, 38, 25, // LSB 先到
+        0x00, 0xB0, 6, 7, // MSB 后到
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    data.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    data.extend_from_slice(track);
+    let model = parse_bytes(&data).unwrap();
+    let lane = model.tracks[1]
+        .automation_lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
+        .expect("RPN0 lane");
+    assert_eq!(lane.events.len(), 1);
+    assert_eq!(
+        (lane.events[0].value * 16383.0).round() as u16,
+        (7u16 << 7) | 25
+    );
+}
+
+/// RPN/NRPN 选择器互斥：切到 NRPN 后不能再落到 RPN；127/127 null 选择取消参数。
+#[test]
+fn rpn_nrpn_selector_mutual_exclusion_and_null_clear() {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"MThd");
+    data.extend_from_slice(&6u32.to_be_bytes());
+    data.extend_from_slice(&[0, 0, 0, 1, 1, 0xE0]);
+    data.extend_from_slice(b"MTrk");
+    let track: &[u8] = &[
+        0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 0, // RPN0
+        0x00, 0xB0, 99, 1, // 切到 NRPN MSB=1
+        0x00, 0xB0, 98, 2, // NRPN LSB=2 → parameter = 1<<7 | 2 = 130
+        0x00, 0xB0, 6, 10, 0x00, 0xB0, 38, 20, 0x00, 0xB0, 101, 127, // RPN null
+        0x00, 0xB0, 100, 127, 0x00, 0xB0, 6, 5, // 无选择 → 普通 CC6
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    data.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    data.extend_from_slice(track);
+    let model = parse_bytes(&data).unwrap();
+    let lanes = &model.tracks[1].automation_lanes;
+    assert!(
+        lanes
+            .iter()
+            .all(|l| l.target != AutomationTarget::Rpn { parameter: 0 }),
+        "切到 NRPN 后 RPN0 不应再产出事件: {lanes:?}"
+    );
+    let nrpn = lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::Nrpn { parameter: 130 })
+        .expect("NRPN 130 lane");
+    assert_eq!(nrpn.events.len(), 1);
+    assert_eq!(
+        (nrpn.events[0].value * 16383.0).round() as u16,
+        (10u16 << 7) | 20
+    );
+    let cc6 = lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::CC { controller: 6 })
+        .expect("null 选择后 CC6 落回普通 CC");
+    assert_eq!(cc6.events[0].value, 5.0 / 127.0);
+}
+
+/// format 1 跨轨同通道共享 RPN 选择状态：轨 A 选 RPN0，轨 B 只发 CC6。
+#[test]
+fn rpn_selection_is_global_across_tracks() {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"MThd");
+    data.extend_from_slice(&6u32.to_be_bytes());
+    data.extend_from_slice(&[0, 1, 0, 2, 1, 0xE0]); // format 1, 2 tracks
+    data.extend_from_slice(b"MTrk");
+    let t0: &[u8] = &[
+        0x00, 0xB0, 101, 0, 0x00, 0xB0, 100, 0, // 同通道选择 RPN0
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    data.extend_from_slice(&(t0.len() as u32).to_be_bytes());
+    data.extend_from_slice(t0);
+    data.extend_from_slice(b"MTrk");
+    let t1: &[u8] = &[
+        0x81, 0x70, 0xB0, 6, 5, // tick 240，同通道 CC6=5 半音
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    data.extend_from_slice(&(t1.len() as u32).to_be_bytes());
+    data.extend_from_slice(t1);
+    let model = parse_bytes(&data).unwrap();
+    let lane = model
+        .tracks
+        .iter()
+        .flat_map(|t| t.automation_lanes.iter())
+        .find(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
+        .expect("跨轨 RPN0 lane");
+    assert_eq!(lane.events.len(), 1);
+    assert_eq!((lane.events[0].value * 16383.0).round() as u16, 5u16 << 7);
+}
+
+/// 黑乐谱导出：原生 PitchBend / RPN0 必须保留（不能像旧 Param 那样被过滤）。
+#[test]
+fn midi_only_export_keeps_native_pitch_bend_and_rpn() {
+    let mut model = model_with_point(AutomationTarget::PitchBend, 0, 8192.0 / 16383.0);
+    let track = Arc::make_mut(&mut model.tracks[0]);
+    track.automation_lanes.push(AutomationLane {
+        target: AutomationTarget::Rpn { parameter: 0 },
+        track: 0,
+        events: vec![AutomationEvent {
+            id: 1,
+            tick: 10,
+            value: 12.0 * 128.0 / 16383.0,
+            shape: SegmentShape::Step,
+        }],
+    });
+    model.rebuild();
+    let opts = MidiExportOptions {
+        midi_only_automation: true,
+        strip_empty_tracks: false,
+        ..MidiExportOptions::default()
+    };
+    let bytes = write_with_options(&model, &opts).unwrap();
+    let parsed = parse_bytes(&bytes).unwrap();
+    let lanes: Vec<&AutomationLane> = parsed
+        .tracks
+        .iter()
+        .flat_map(|t| t.automation_lanes.iter())
+        .collect();
+    assert!(
+        lanes
+            .iter()
+            .any(|l| l.target == AutomationTarget::PitchBend)
+    );
+    assert!(
+        lanes
+            .iter()
+            .any(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
     );
 }

@@ -1554,7 +1554,13 @@ impl YinModel {
     pub fn renumber_automation_ids(&mut self) {
         let mut next = 1u32;
         let mut assign = |lane: &mut yinhe_types::AutomationLane| {
+            // 同一 lane 同 tick 只保留最后到达的事件（MIDI 后写覆盖）。
+            if !lane.events.is_sorted_by_key(|e| e.tick) {
+                lane.events.sort_by_key(|e| e.tick);
+            }
+            lane.events.reverse();
             lane.events.dedup_by_key(|e| e.tick);
+            lane.events.reverse();
             for evt in &mut lane.events {
                 evt.id = next;
                 next = next.wrapping_add(1);
@@ -1568,6 +1574,31 @@ impl YinModel {
             }
         }
         self.next_automation_id = next.max(1);
+    }
+
+    /// `.yin` v10 → v11：把旧工程的内置 `ChannelInstrument` 参数 lane
+    /// （Pitch Bend / RPN 0,1,2 / 内置 CC）收敛为原生 MIDI target，并把旧
+    /// RPN0（半音 0..127 归一化）重新编码为 14-bit 原始值；重复 target
+    /// 的 lane 合并，后续 `renumber_automation_ids` 负责同 tick 后写覆盖。
+    pub fn migrate_v10_automation_targets(&mut self) {
+        for track in &mut self.tracks {
+            let track = Arc::make_mut(track);
+            let lanes = std::mem::take(&mut track.automation_lanes);
+            let mut out: Vec<yinhe_types::AutomationLane> = Vec::with_capacity(lanes.len());
+            for mut lane in lanes {
+                yinhe_types::automation::migrate_v10_automation_target(
+                    &mut lane.target,
+                    &mut lane.events,
+                );
+                if let Some(existing) = out.iter_mut().find(|l| l.target == lane.target) {
+                    existing.events.extend(lane.events);
+                    existing.events.sort_by_key(|e| e.tick);
+                } else {
+                    out.push(lane);
+                }
+            }
+            track.automation_lanes = out;
+        }
     }
 
     /// 按 uuid 查找音频素材。
@@ -1589,6 +1620,7 @@ impl YinModel {
 mod tests {
     use super::*;
     use crate::model_stats::NoteLoader;
+    use yinhe_types::{AutomationEvent, SegmentShape};
 
     fn note(start: u32, end: u32, key: u8) -> NoteEvent {
         NoteEvent {
@@ -2859,6 +2891,112 @@ mod tests {
                 rack: None
             })
         );
+    }
+
+    /// 同一 lane 同 tick 多个事件：保留最后到达值（MIDI 后写覆盖），不保留首个。
+    #[test]
+    fn renumber_automation_keeps_last_same_tick_event() {
+        let mut t = TrackData::new(0, 0);
+        t.automation_lanes = vec![AutomationLane {
+            target: AutomationTarget::PitchBend,
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 0,
+                    tick: 10,
+                    value: 0.25,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 0,
+                    tick: 10,
+                    value: 0.75,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 0,
+                    tick: 20,
+                    value: 0.5,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        }];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(t)],
+            ..Default::default()
+        };
+        model.renumber_automation_ids();
+        let events = &model.tracks[0].automation_lanes[0].events;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].tick, 10);
+        assert_eq!(events[0].value, 0.75);
+        assert_eq!(events[1].tick, 20);
+    }
+
+    /// v10 迁移：旧 Param PB/RPN0 转原生 target 并合并同名 lane；
+    /// 旧 RPN0 半音值重新编码为 14-bit。
+    #[test]
+    fn migrate_v10_automation_merges_and_rewrites_pbs() {
+        use yinhe_types::automation::{ParamDevice, builtin_synth_param};
+        let mut t = TrackData::new(0, 0);
+        t.automation_lanes = vec![
+            AutomationLane {
+                target: AutomationTarget::Param {
+                    device: ParamDevice::ChannelInstrument { channel: 0 },
+                    id: builtin_synth_param::PITCH_BEND,
+                    name: String::new(),
+                },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 8192.0 / 16383.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+            AutomationLane {
+                target: AutomationTarget::Param {
+                    device: ParamDevice::ChannelInstrument { channel: 0 },
+                    id: builtin_synth_param::PB_SENSITIVITY,
+                    name: String::new(),
+                },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 12.0 / 127.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+            AutomationLane {
+                target: AutomationTarget::Rpn { parameter: 0 },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 10,
+                    value: 24.0 / 127.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+        ];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(t)],
+            ..Default::default()
+        };
+        model.migrate_v10_automation_targets();
+        let lanes = &model.tracks[0].automation_lanes;
+        assert!(
+            lanes
+                .iter()
+                .any(|l| l.target == AutomationTarget::PitchBend)
+        );
+        let rpn0 = lanes
+            .iter()
+            .find(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
+            .expect("RPN0 lane");
+        assert_eq!(rpn0.events.len(), 2);
+        assert!((rpn0.events[0].value * 16383.0 - (12u16 << 7) as f32).abs() < 1.0);
+        assert!((rpn0.events[1].value * 16383.0 - (24u16 << 7) as f32).abs() < 1.0);
     }
 }
 

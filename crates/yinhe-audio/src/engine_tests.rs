@@ -57,15 +57,6 @@ fn make_model_with_notes(notes: Vec<(u8, u32, u32, u8, u8)>) -> YinModel {
     model
 }
 
-/// track 0（MIDI 通道 0）的内置 XSynth 参数 target。
-fn xsynth_target(id: u32) -> AutomationTarget {
-    AutomationTarget::Param {
-        device: ParamDevice::ChannelInstrument { channel: 0 },
-        id,
-        name: String::new(),
-    }
-}
-
 /// CC → target：一律低层 CC（CC 广播方案）。
 fn cc_target(controller: u8) -> AutomationTarget {
     AutomationTarget::CC { controller }
@@ -132,7 +123,7 @@ fn make_model_with_controls(
             })
             .collect();
         lanes.push(AutomationLane {
-            target: xsynth_target(builtin_synth_param::PITCH_BEND),
+            target: AutomationTarget::PitchBend,
             track: 0,
             events,
         });
@@ -140,12 +131,8 @@ fn make_model_with_controls(
 
     // RPN lanes（入参为原始整数，按绑定上限归一化）。
     for (key, tick, value) in rpn {
-        let (target, max) = match key {
-            0 => (xsynth_target(builtin_synth_param::PB_SENSITIVITY), 127.0),
-            1 => (xsynth_target(builtin_synth_param::FINE_TUNE), 16383.0),
-            2 => (xsynth_target(builtin_synth_param::COARSE_TUNE), 127.0),
-            _ => (AutomationTarget::Rpn { parameter: key }, 16383.0),
-        };
+        let target = AutomationTarget::Rpn { parameter: key };
+        let max = if key == 2 { 127.0 } else { 16383.0 };
         lanes.push(AutomationLane {
             target,
             track: 0,
@@ -219,25 +206,25 @@ fn make_chase_model() -> YinModel {
     t.name = "Chase".into();
     t.automation_lanes = vec![
         AutomationLane {
-            target: xsynth_target(builtin_synth_param::PB_SENSITIVITY),
+            target: AutomationTarget::Rpn { parameter: 0 },
             track: 0,
             events: vec![
                 AutomationEvent {
                     id: 0,
                     tick: 0,
-                    value: 2.0 / 127.0,
+                    value: 256.0 / 16383.0,
                     shape: SegmentShape::Step,
                 },
                 AutomationEvent {
                     id: 0,
                     tick: 768,
-                    value: 48.0 / 127.0,
+                    value: (48u16 << 7) as f32 / 16383.0,
                     shape: SegmentShape::Step,
                 },
             ],
         },
         AutomationLane {
-            target: xsynth_target(builtin_synth_param::PITCH_BEND),
+            target: AutomationTarget::PitchBend,
             track: 0,
             events: vec![
                 AutomationEvent {
@@ -536,6 +523,57 @@ fn cc_reps(engine: &AudioEngine) -> Vec<(u8, f32)> {
             _ => None,
         })
         .collect()
+}
+
+/// 黑乐谱工作区 chase 与播放展平口径一致：midi_only 跳过旧 Param lane，
+/// 原生 CC / PitchBend / Rpn 保留。
+#[test]
+fn blackmidi_chase_matches_playback_filter_for_param_lanes() {
+    let mut t = TrackData::new(0, 0);
+    t.automation_lanes = vec![
+        AutomationLane {
+            target: cc_target(7),
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 0,
+                tick: 10,
+                value: 100.0 / 127.0,
+                shape: SegmentShape::Step,
+            }],
+        },
+        AutomationLane {
+            target: AutomationTarget::Param {
+                device: ParamDevice::ChannelInstrument { channel: 0 },
+                id: builtin_synth_param::SUSTAIN,
+                name: String::new(),
+            },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 1,
+                tick: 10,
+                value: 1.0,
+                shape: SegmentShape::Step,
+            }],
+        },
+    ];
+    let mut model = YinModel {
+        tracks: vec![Arc::new(t)],
+        ..Default::default()
+    };
+    model.rebuild();
+    let full = crate::spawn::compute_chase_states_filtered_for_test(&model, 20, &[false], false);
+    let midi_only =
+        crate::spawn::compute_chase_states_filtered_for_test(&model, 20, &[false], true);
+    // 普通模式：CC7 + Param(Sustain→CC64) 都恢复。
+    assert_eq!(
+        full[0].as_ref().map(|s| (s.volume, s.sustain)),
+        Some((100, 127))
+    );
+    // 黑乐谱模式：只恢复原生 CC7；旧 Param lane 被跳过（CC64 保持默认）。
+    assert_eq!(
+        midi_only[0].as_ref().map(|s| (s.volume, s.sustain)),
+        Some((100, 0))
+    );
 }
 
 /// 测试用 insert：持续输出一个按样本衰减的"尾音"，忽略输入。

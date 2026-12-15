@@ -516,7 +516,7 @@ fn test_reload_notes_rebuilds_cc_pb_pc_rpn() {
         vec![(7, 480, 80), (7, 960, 90), (11, 240, 100)],
         vec![(120, 4096), (600, -2048)],
         vec![(0, 1), (480, 2)],
-        vec![(0x0000, 240, 0x0200 as f32)],
+        vec![(0x0000, 240, 256.0)],
     ));
     // ReloadNotes 在 renderer 层重建——引擎级等价路径直接 load_model。
     engine.load_model(&model_b);

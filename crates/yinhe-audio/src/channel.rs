@@ -70,7 +70,7 @@ impl Default for ChannelState {
             pitch_bend_sensitivity: 2.0,
             fine_tune: 0.0,
             coarse_tune: 0.0,
-            rpn0_value: 2.0 / 127.0,
+            rpn0_value: 256.0 / 16383.0,
             rpn1_value: 0.5,
             rpn2_value: 64.0 / 127.0,
             env_set: false,
@@ -171,7 +171,8 @@ impl ChannelState {
         match parameter {
             0 => {
                 self.rpn0_value = v;
-                self.pitch_bend_sensitivity = v * 127.0;
+                let raw = (v * 16383.0).round() as u16;
+                self.pitch_bend_sensitivity = f32::from(raw >> 7) + f32::from(raw & 0x7F) / 100.0;
             }
             1 => {
                 self.rpn1_value = v;
@@ -240,7 +241,9 @@ impl ChannelState {
             0 => {
                 self.pitch_bend_sensitivity =
                     self.data_entry_msb as f32 + self.data_entry_lsb as f32 / 100.0;
-                self.rpn0_value = (self.pitch_bend_sensitivity / 127.0).clamp(0.0, 1.0);
+                self.rpn0_value = (((self.data_entry_msb as u16) << 7)
+                    | u16::from(self.data_entry_lsb)) as f32
+                    / 16383.0;
             }
             1 => {
                 let val = ((self.data_entry_msb as u16) << 7) + self.data_entry_lsb as u16;
@@ -541,12 +544,13 @@ mod tests {
     #[test]
     fn native_rpn_updates_state_and_normalized_values() {
         let mut state = ChannelState::default();
+        let pbs_value = ((5u16 << 7) | 50) as f32 / 16383.0;
         state.apply(&AudioEvent::Rpn {
             parameter: 0,
-            value: 5.5 / 127.0,
+            value: pbs_value,
         });
         assert!((state.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
-        assert!((state.rpn0_value - 5.5 / 127.0).abs() < 1e-6);
+        assert!((state.rpn0_value - pbs_value).abs() < 1e-6);
 
         state.apply(&AudioEvent::Rpn {
             parameter: 1,

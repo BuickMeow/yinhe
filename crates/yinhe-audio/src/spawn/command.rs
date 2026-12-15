@@ -314,6 +314,8 @@ pub(crate) enum WorkerCmd {
         skip_mask: Vec<bool>,
         /// AR 自动化 lane 的 M/S 试听旁通，chase 时同步过滤。
         am_ms: Arc<AmMsMap>,
+        /// 黑乐谱工作区：chase 只恢复纯 MIDI target，与播放展平口径一致。
+        midi_only: bool,
     },
     LoadSoundFont {
         /// 共享同一音色库集合的源通道（按 paths 分组后一条命令多个通道）。

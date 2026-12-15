@@ -146,7 +146,12 @@ impl ModSource {
             SourceKind::Key => (f32::from(key), 128.0),
             SourceKind::KeyPressure => (f32::from(ch.key_pressure[key as usize & 127]), 128.0),
             SourceKind::ChannelPressure => (f32::from(ch.channel_pressure), 128.0),
-            SourceKind::PitchWheel => ((ch.pitch_bend + 1.0).clamp(0.0, 1.0) * 16_384.0, 16_384.0),
+            // ChannelState::pitch_bend 是 -1..1 双极值；SF2 Pitch Wheel 源是
+            // 0..16384、中心 8192，必须居中映射，不能 (pitch_bend + 1)/2。
+            SourceKind::PitchWheel => (
+                (ch.pitch_bend * 0.5 + 0.5).clamp(0.0, 1.0) * 16_384.0,
+                16_384.0,
+            ),
             SourceKind::PitchWheelSens => (ch.pitch_bend_sensitivity, 128.0),
         }
     }
@@ -631,5 +636,32 @@ mod tests {
         assert_eq!(g[GEN_SCALE_TUNING], 100.0);
         assert_eq!(g[GEN_SUSTAIN_MODENV], 1_000.0);
         assert_eq!(g[GEN_OVERRIDING_ROOT_KEY], -1.0);
+    }
+
+    /// SF2 Pitch Wheel source：中心 0 → 8192，负/正满量程 → 0/16384。
+    #[test]
+    fn pitch_wheel_source_is_centered() {
+        let mut ch = ChannelState::new(48_000);
+        let src = ModSource {
+            kind: SourceKind::PitchWheel,
+            is_cc: false,
+            index: 0,
+            negative: false,
+            bipolar: true,
+            curve: Curve::Linear,
+        };
+        let (center, range) = src.value(60, 100, &ch);
+        assert!(
+            (center - 8192.0).abs() < 1e-3,
+            "中心应映射 8192，实际 {center}"
+        );
+        assert_eq!(range, 16_384.0);
+
+        ch.process_control(crate::events::ControlEvent::PitchBend(-1.0));
+        assert_eq!(src.value(60, 100, &ch).0, 0.0);
+        ch.process_control(crate::events::ControlEvent::PitchBend(0.0));
+        assert!((src.transform(src.value(60, 100, &ch).0, 16_384.0)).abs() < 1e-6);
+        ch.process_control(crate::events::ControlEvent::PitchBend(1.0));
+        assert_eq!(src.value(60, 100, &ch).0, 16_384.0);
     }
 }

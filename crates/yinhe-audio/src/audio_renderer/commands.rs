@@ -487,6 +487,7 @@ impl AudioRenderer {
         let generation = self.engine.playback.chase_generation;
         let skip_mask = self.engine.playback.skip_track.clone();
         let am_ms = self.engine.playback.am_ms.clone();
+        let midi_only = self.engine.playback.midi_only_automation;
         let _ = self.worker_tx.send(WorkerCmd::PrepareChase {
             model,
             target_tick,
@@ -494,6 +495,7 @@ impl AudioRenderer {
             purpose,
             skip_mask,
             am_ms,
+            midi_only,
         });
     }
 }

@@ -8,7 +8,8 @@ use yinhe_types::automation::{MidiBinding, ParamDevice, SegmentShape, binding_ma
 use super::*;
 
 /// 同 tick 同通道自动化的语义聚合键：键相同的事件是同一控制目标，播放时
-/// 取最大值发送（多条自动化数据仍全部保留，不合并模型；导出不受影响）。
+/// 按策略聚合（双极性 PB/调音取最后到达，其余取最大值；多条自动化数据仍
+/// 全部保留，不合并模型；导出不受影响）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum AggKey {
     /// MIDI CC：按控制器号（xsynth Raw CC 事件与内部浮点 CC 同键）。
@@ -96,14 +97,28 @@ pub(super) fn agg_value(cc: &SortedCC) -> f32 {
     }
 }
 
-/// 对一段已按 `(tick, channel, priority)` 排序的事件做「同 tick 同通道同目标
-/// 取 max」聚合：返回应发送的事件下标（进入 reps 的顺序 = 组内首见事件的顺序）。
+/// 同一语义键在同 tick 多轨冲突时的代表选择策略：
+/// - 双极性/相对偏移量（Pitch Bend、调音）取**最后到达**（MIDI 后写覆盖，
+///   不能取 max，否则负弯音会被拉回接近 0）；
+/// - 其余控制量沿用既有的取 max（多条自动化数据仍全部保留，导出不变）。
+fn agg_key_last_wins(key: &AggKey) -> bool {
+    matches!(
+        key,
+        AggKey::PitchBend
+            | AggKey::ChannelFineTune
+            | AggKey::ChannelCoarseTune
+            | AggKey::Rpn { parameter: 1 | 2 }
+    )
+}
+
+/// 对一段已按 `(tick, channel, priority)` 排序的事件做「同 tick 同通道同目标」
+/// 聚合：返回应发送的事件下标（进入 reps 的顺序 = 组内首见事件的顺序）。
 ///
 /// 不重排事件：同 tick 内 RPN/参数类先于 PitchBend 的既有优先级由首见顺序
-/// 天然保持；组内代表 = 值最大者，并列取首见。
+/// 天然保持；双极性键（PB/调音）取最后到达，其余键取最大值（并列取首见）。
 ///
 /// `keep` 在聚合前过滤（mute 轨 / AM M/S 旁通 lane / 后端不消费的事件）：
-/// 被过滤的事件不参与取 max 也不输出——整组被过滤则整组不发。
+/// 被过滤的事件不参与选择也不输出——整组被过滤则整组不发。
 pub(crate) fn aggregate_max_reps<F>(events: &[SortedCC], mut keep: F) -> Vec<usize>
 where
     F: FnMut(&SortedCC) -> bool,
@@ -120,7 +135,7 @@ where
         };
         match groups.get(&(cc.tick, cc.channel, key)) {
             Some(&pos) => {
-                if agg_value(cc) > agg_value(&events[reps[pos]]) {
+                if agg_key_last_wins(&key) || agg_value(cc) > agg_value(&events[reps[pos]]) {
                     reps[pos] = i;
                 }
             }
@@ -251,7 +266,8 @@ pub(crate) fn flatten_automation_to_cc_events_filtered(
     // 去重限定在同一 lane：不同 lane 的同名同值事件必须各自保留，
     // 否则 dispatch 按 lane 查掩码时会把正常 lane 的事件误判成被旁通。
     cc_events.dedup_by(|a, b| {
-        a.channel == b.channel
+        a.tick == b.tick
+            && a.channel == b.channel
             && a.lane == b.lane
             && a.event == b.event
             && a.plugin_param == b.plugin_param
@@ -453,14 +469,15 @@ fn emit_midi_event(
             );
         }
         AutomationTarget::PitchBend => {
+            // 归一化 0..1 → 14-bit 原始值 → 弯音 -1..1（0.5 / raw 8192 = 中心）。
+            let raw = restore_raw(value, 16383.0);
             push_event(
                 out,
                 tick,
                 channel,
                 track,
                 lane,
-                // 归一化 0..1 → 弯音 -1..1（0.5 = 中心）。
-                AudioEvent::PitchBend(value.clamp(0.0, 1.0) * 2.0 - 1.0),
+                AudioEvent::PitchBend((raw as f32 - 8192.0) / 8192.0),
             );
         }
         _ => {}
@@ -486,11 +503,11 @@ fn push_event(
     });
 }
 
-/// RPN/NRPN 参数号的原始整数上限：RPN 0/2 是 7-bit，其余 14-bit
-/// （与 `yinhe_types::automation::display_max` 同一规则，出口量化用）。
+/// RPN/NRPN 参数号的原始整数上限：RPN 2 是 7-bit，RPN 0（PB Sensitivity
+/// 14-bit：MSB 半音 + LSB 音分）与其余都是 14-bit。
 pub(crate) fn rpn_raw_max(parameter: u16) -> f32 {
     match parameter {
-        0 | 2 => 127.0,
+        2 => 127.0,
         _ => 16383.0,
     }
 }

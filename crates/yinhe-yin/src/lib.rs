@@ -46,6 +46,10 @@
 //!   加载重分配（跨会话稳定），但发号器仍推进到 max+1 供编辑新增使用
 //! - 压缩级别存 `project.json`（compression_level，默认 3，UI 可调）
 //! - 不兼容旧文件（v1-v8 不提供读取，快速迭代期）
+//!
+//! v11：自动化目标统一为 MIDI 原生类型（PitchBend / Rpn / CC）；
+//! RPN0（PB Sensitivity）改存 14-bit 原始值（MSB 半音 + LSB 音分）。
+//! 读取 v10 时在加载阶段自动迁移旧 `ChannelInstrument` 参数 lane 与旧值域。
 
 mod audio_section;
 mod codec;
@@ -71,7 +75,13 @@ pub use progress::{YinProgress, YinProgressStage};
 pub use project_meta::{ProjectFile, SfChannelOverride, SfEntryJson};
 
 pub const MAGIC: &[u8; 4] = b"YINH";
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
+/// 支持读取的最旧格式版本；更旧版本（v1-v9）不支持。
+pub(crate) const MIN_READABLE_VERSION: u16 = 10;
+
+pub(crate) fn version_readable(version: u16) -> bool {
+    (MIN_READABLE_VERSION..=VERSION).contains(&version)
+}
 
 /// 工程文件扩展名。
 pub const PROJECT_EXTENSIONS: &[&str] = &["yin"];

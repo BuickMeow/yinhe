@@ -631,7 +631,7 @@ pub fn builtin_synth_param_id_for_midi(midi: MidiBinding) -> Option<u32> {
 /// MIDI 绑定的原始值上限（7-bit / 14-bit）。
 pub fn binding_max(midi: MidiBinding) -> f32 {
     match midi {
-        MidiBinding::Cc(_) | MidiBinding::Rpn(0) | MidiBinding::Rpn(2) => 127.0,
+        MidiBinding::Cc(_) | MidiBinding::Rpn(2) => 127.0,
         MidiBinding::PitchBend | MidiBinding::Rpn(_) => 16383.0,
     }
 }
@@ -738,6 +738,9 @@ impl AutomationTarget {
             } => 64.0 / 127.0,
             AutomationTarget::CC { .. } => 0.0,
             AutomationTarget::PitchBend => 0.5,
+            AutomationTarget::Rpn { parameter: 0 } => 256.0 / 16383.0,
+            AutomationTarget::Rpn { parameter: 1 } => 8192.0 / 16383.0,
+            AutomationTarget::Rpn { parameter: 2 } => 64.0 / 127.0,
             AutomationTarget::Rpn { .. } | AutomationTarget::Nrpn { .. } => 0.0,
             AutomationTarget::Tempo => 120.0,
             AutomationTarget::MixerGain { .. } => 1.0,
@@ -821,11 +824,44 @@ impl AutomationTarget {
     }
 }
 
-/// RPN 参数号的原始值上限（RPN 0/2 是 7-bit，其余 14-bit）。
+/// RPN 参数号的原始值上限：RPN 2（Coarse Tune）是 7-bit；RPN 0
+/// （Pitch Bend Sensitivity，MSB 半音 + LSB 音分）与其余都是 14-bit。
 fn rpn_max(parameter: u16) -> f32 {
     match parameter {
-        0 | 2 => 127.0,
+        2 => 127.0,
         _ => 16383.0,
+    }
+}
+
+/// 迁移 `.yin` v10 的自动化目标与数值域到 v11：
+/// - 内置 `ChannelInstrument` 参数统一收敛为原生 MIDI target（CC/PitchBend/Rpn）；
+/// - 旧 RPN0（PB Sensitivity）按 0..127 半音归一化，v11 改为 14-bit 原始
+///   `(MSB=半音, LSB=音分)`，这里把旧值重新编码为 14-bit 归一化值；
+/// - 原生 `Rpn { parameter: 0 }` 在 v10 也是半音域，一并转换。
+pub fn migrate_v10_automation_target(
+    target: &mut AutomationTarget,
+    events: &mut [AutomationEvent],
+) {
+    let mut legacy_pbs = matches!(target, AutomationTarget::Rpn { parameter: 0 });
+    if let AutomationTarget::Param { device, id, .. } = target {
+        let Some(info) = builtin_param(device, *id) else {
+            return;
+        };
+        legacy_pbs = *id == builtin_synth_param::PB_SENSITIVITY;
+        *target = match info.midi {
+            MidiBinding::Cc(controller) => AutomationTarget::CC { controller },
+            MidiBinding::PitchBend => AutomationTarget::PitchBend,
+            MidiBinding::Rpn(parameter) => AutomationTarget::Rpn { parameter },
+        };
+    }
+    if legacy_pbs {
+        for ev in events.iter_mut() {
+            let semis = (ev.value.clamp(0.0, 1.0) * 127.0).clamp(0.0, 127.0);
+            let msb = semis.floor().min(127.0) as u16;
+            let cents = ((semis - f32::from(msb)) * 100.0).round().clamp(0.0, 127.0) as u16;
+            let raw = (msb << 7) | cents;
+            ev.value = (raw as f32 / 16383.0).clamp(0.0, 1.0);
+        }
     }
 }
 
@@ -1295,7 +1331,7 @@ mod tests {
         );
         assert_eq!(
             AutomationTarget::Rpn { parameter: 0 }.display_max(),
-            Some(127.0)
+            Some(16383.0)
         );
         assert_eq!(
             AutomationTarget::Nrpn { parameter: 1 }.display_max(),
@@ -1587,6 +1623,41 @@ mod easing_presets_tests {
         };
         assert_eq!(pan.default_value(), 0.5);
         assert!(pan.has_center_line());
+    }
+
+    /// v10→v11 迁移：内置 Param 收敛为原生 MIDI target，旧 RPN0 半音域
+    /// 重新编码为 14-bit（MSB 半音 + LSB 音分）。
+    #[test]
+    fn migrate_v10_automation_targets_and_pbs_values() {
+        let mut events = vec![AutomationEvent {
+            id: 0,
+            tick: 0,
+            value: 5.5 / 127.0,
+            shape: SegmentShape::Step,
+        }];
+        let mut target = AutomationTarget::Param {
+            device: ParamDevice::ChannelInstrument { channel: 3 },
+            id: builtin_synth_param::PB_SENSITIVITY,
+            name: String::new(),
+        };
+        migrate_v10_automation_target(&mut target, &mut events);
+        assert_eq!(target, AutomationTarget::Rpn { parameter: 0 });
+        assert!((events[0].value * 16383.0 - ((5u16 << 7) | 50) as f32).abs() < 1.0);
+
+        let mut pb_events = vec![AutomationEvent {
+            id: 0,
+            tick: 0,
+            value: 8192.0 / 16383.0,
+            shape: SegmentShape::Step,
+        }];
+        let mut pb_target = AutomationTarget::Param {
+            device: ParamDevice::ChannelInstrument { channel: 0 },
+            id: builtin_synth_param::PITCH_BEND,
+            name: String::new(),
+        };
+        migrate_v10_automation_target(&mut pb_target, &mut pb_events);
+        assert_eq!(pb_target, AutomationTarget::PitchBend);
+        assert!((pb_events[0].value - 8192.0 / 16383.0).abs() < 1e-7);
     }
 
     /// 曲线两端必须精确落在 0 / 1，否则相邻段会跳变。

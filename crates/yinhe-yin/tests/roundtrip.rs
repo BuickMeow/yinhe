@@ -121,11 +121,7 @@ fn build_complex_model() -> YinModel {
             }],
         },
         AutomationLane {
-            target: AutomationTarget::Param {
-                device: ParamDevice::ChannelInstrument { channel: 0 },
-                id: builtin_synth_param::PITCH_BEND,
-                name: String::new(),
-            },
+            target: AutomationTarget::PitchBend,
             track: 0,
             events: vec![
                 AutomationEvent {
@@ -148,7 +144,7 @@ fn build_complex_model() -> YinModel {
             events: vec![AutomationEvent {
                 id: 0,
                 tick: 100,
-                value: 2.0 / 127.0,
+                value: 256.0 / 16383.0,
                 shape: SegmentShape::Step,
             }],
         },
@@ -301,14 +297,7 @@ fn roundtrip_in_memory() {
     let pb = lead
         .automation_lanes
         .iter()
-        .find(|l| {
-            l.target
-                == AutomationTarget::Param {
-                    device: ParamDevice::ChannelInstrument { channel: 0 },
-                    id: builtin_synth_param::PITCH_BEND,
-                    name: String::new(),
-                }
-        })
+        .find(|l| l.target == AutomationTarget::PitchBend)
         .expect("PitchBend lane");
     assert_eq!(pb.events.len(), 2);
     assert_eq!(pb.events[1].value, 1000.0 / 16383.0);
@@ -323,6 +312,7 @@ fn roundtrip_in_memory() {
         .find(|l| l.target == AutomationTarget::Rpn { parameter: 0x0000 })
         .expect("RPN 0x0000 lane");
     assert_eq!(rpn0.events.len(), 1);
+    assert_eq!(rpn0.events[0].value, 256.0 / 16383.0);
 
     let rpn1 = lead
         .automation_lanes
@@ -666,6 +656,96 @@ fn dense_score_compresses_well() {
     let m2 = load_yin_bytes(&bytes).unwrap();
     assert_eq!(m2.tracks.len(), 1);
     assert_eq!(m2.note_count, 100_000);
+}
+
+/// v10 → v11 迁移：旧 .yin 的内置 Param PB/RPN0 lane 转原生 target，
+/// 旧 RPN0 半音值域按 (MSB 半音, LSB 音分) 重编码为 14-bit；同名 lane 合并。
+#[test]
+fn v10_legacy_midi_automation_migrates_on_load() {
+    let mut t = TrackData::new(0, 0);
+    t.name = "Lead".to_string();
+    t.automation_lanes = vec![
+        AutomationLane {
+            target: AutomationTarget::Param {
+                device: ParamDevice::ChannelInstrument { channel: 0 },
+                id: builtin_synth_param::PITCH_BEND,
+                name: String::new(),
+            },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 0,
+                tick: 0,
+                value: 8192.0 / 16383.0,
+                shape: SegmentShape::Step,
+            }],
+        },
+        AutomationLane {
+            target: AutomationTarget::Param {
+                device: ParamDevice::ChannelInstrument { channel: 0 },
+                id: builtin_synth_param::PB_SENSITIVITY,
+                name: String::new(),
+            },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 0,
+                tick: 0,
+                value: 12.0 / 127.0,
+                shape: SegmentShape::Step,
+            }],
+        },
+        AutomationLane {
+            target: AutomationTarget::Rpn { parameter: 0 },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 0,
+                tick: 10,
+                value: 5.5 / 127.0,
+                shape: SegmentShape::Step,
+            }],
+        },
+    ];
+    let mut model = YinModel {
+        tracks: vec![Arc::new(t)],
+        ..Default::default()
+    };
+    model.rebuild();
+    let mut bytes = save_yin_bytes(&model).unwrap();
+    // 同样 payload 伪装为 v10：加载器必须运行迁移。
+    bytes[4] = 10;
+    bytes[5] = 0;
+    let loaded = load_yin_bytes(&bytes).expect("load v10");
+    let lead = loaded
+        .tracks
+        .iter()
+        .find(|t| t.name == "Lead")
+        .expect("Lead");
+    assert!(
+        lead.automation_lanes
+            .iter()
+            .any(|l| l.target == AutomationTarget::PitchBend)
+    );
+    assert!(
+        lead.automation_lanes
+            .iter()
+            .all(|l| !matches!(l.target, AutomationTarget::Param { .. })),
+        "旧内置 Param lane 应已迁移: {:?}",
+        lead.automation_lanes
+    );
+    let rpn0 = lead
+        .automation_lanes
+        .iter()
+        .find(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
+        .expect("RPN0");
+    assert_eq!(
+        rpn0.events.len(),
+        2,
+        "旧 Param PB_SENSITIVITY 与原生 RPN0 合并"
+    );
+    assert_eq!((rpn0.events[0].value * 16383.0).round() as u16, 12u16 << 7);
+    assert_eq!(
+        (rpn0.events[1].value * 16383.0).round() as u16,
+        (5u16 << 7) | 50
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! （mixer / audio / cover，老文件没有，读取器按尾部剩余字节惰性识别）。
 
 use crate::error::YinError;
-use crate::{MAGIC, VERSION};
+use crate::{MAGIC, VERSION, version_readable};
 
 /// Byte sections of a .yin file (without the outer header).
 pub(crate) struct Sections {
@@ -79,14 +79,14 @@ pub(crate) fn pack(sections: Sections) -> Vec<u8> {
 }
 
 /// Parse header + extract the three sections from a .yin byte buffer.
-pub(crate) fn unpack(bytes: &[u8]) -> Result<Sections, YinError> {
+pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
     let mut cur = Cursor::new(bytes);
     let magic = cur.take(4)?;
     if magic != MAGIC {
         return Err(YinError::BadMagic);
     }
     let version = cur.read_u16()?;
-    if version != VERSION {
+    if !version_readable(version) {
         return Err(YinError::BadVersion(version));
     }
     let project_len = cur.read_u32()? as usize;
@@ -148,14 +148,17 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<Sections, YinError> {
     } else {
         None
     };
-    Ok(Sections {
-        project_json,
-        mapping_json,
-        data,
-        mixer,
-        audio,
-        cover,
-    })
+    Ok((
+        version,
+        Sections {
+            project_json,
+            mapping_json,
+            data,
+            mixer,
+            audio,
+            cover,
+        },
+    ))
 }
 
 struct Cursor<'a> {
@@ -208,7 +211,7 @@ mod tests {
         let mut bytes = base_bytes(Some(vec![1, 2, 3]));
         // 模拟保存/传输被截断：音频段长度巨大，但后面没有对应 payload。
         bytes.extend_from_slice(&u32::MAX.to_le_bytes());
-        let sections = unpack(&bytes).expect("工程本体应可读");
+        let (_version, sections) = unpack(&bytes).expect("工程本体应可读");
         assert_eq!(sections.data, b"note-data");
         assert_eq!(sections.mixer.as_deref(), Some(&[1, 2, 3][..]));
         assert!(sections.audio.is_none());
@@ -218,7 +221,7 @@ mod tests {
     fn truncated_optional_mixer_does_not_break_data() {
         let mut bytes = base_bytes(None);
         bytes.extend_from_slice(&u32::MAX.to_le_bytes());
-        let sections = unpack(&bytes).expect("工程本体应可读");
+        let (_version, sections) = unpack(&bytes).expect("工程本体应可读");
         assert_eq!(sections.data, b"note-data");
         assert!(sections.mixer.is_none());
         assert!(sections.audio.is_none());

@@ -544,7 +544,7 @@ fn test_chase_channel_states_incremental() {
             plugin_param: None,
             event: AudioEvent::Rpn {
                 parameter: 0,
-                value: 48.0 / 127.0,
+                value: (48u16 << 7) as f32 / 16383.0,
             },
         },
         // 边界：tick == target 参与（预览无 dispatch 兜底，Bug 8 回归）

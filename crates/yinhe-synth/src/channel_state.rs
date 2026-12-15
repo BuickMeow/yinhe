@@ -328,7 +328,13 @@ impl ChannelState {
     fn apply_rpn(&mut self, parameter: u16, value: f32) {
         let v = value.clamp(0.0, 1.0);
         match parameter {
-            0 => self.pitch_bend_sensitivity = v * 127.0,
+            0 => {
+                // RPN0 = 14-bit 原始值：MSB 半音 + LSB 音分/100。
+                let raw = (v * 16383.0).round() as u16;
+                let msb = raw >> 7;
+                let cents = raw & 0x7F;
+                self.pitch_bend_sensitivity = f32::from(msb) + f32::from(cents) / 100.0;
+            }
             1 => self.fine_tune = (v - 0.5) * 200.0,
             2 => self.coarse_tune = v * 127.0 - 64.0,
             _ => {}
@@ -538,10 +544,10 @@ mod tests {
     fn native_rpn_matches_standard_midi_semantics() {
         let mut ch = ChannelState::new(44100);
 
-        // RPN0：5.5 半音
+        // RPN0：14-bit 原始值 MSB=5 半音 + LSB=50 音分 = 5.5 半音
         ch.process_control(ControlEvent::Rpn {
             parameter: 0,
-            value: 5.5 / 127.0,
+            value: ((5u16 << 7) | 50) as f32 / 16383.0,
         });
         assert!((ch.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
 

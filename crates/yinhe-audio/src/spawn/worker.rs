@@ -96,6 +96,7 @@ pub(crate) fn spawn_worker(
                         purpose,
                         skip_mask,
                         am_ms,
+                        midi_only,
                     } => {
                         // 合并连续 PrepareChase，只保留最新（同 generation 或不同 generation 都只留最新）
                         let (
@@ -105,10 +106,19 @@ pub(crate) fn spawn_worker(
                             latest_mask,
                             latest_am_ms,
                             latest_purpose,
+                            latest_midi_only,
                         ) = merge_pending_commands(
                             &cmd_rx,
                             &mut pending,
-                            (model, target_tick, generation, skip_mask, am_ms, purpose),
+                            (
+                                model,
+                                target_tick,
+                                generation,
+                                skip_mask,
+                                am_ms,
+                                purpose,
+                                midi_only,
+                            ),
                             |cmd| match cmd {
                                 WorkerCmd::PrepareChase {
                                     model,
@@ -117,9 +127,16 @@ pub(crate) fn spawn_worker(
                                     skip_mask,
                                     am_ms,
                                     purpose,
-                                } => {
-                                    Ok((model, target_tick, generation, skip_mask, am_ms, purpose))
-                                }
+                                    midi_only,
+                                } => Ok((
+                                    model,
+                                    target_tick,
+                                    generation,
+                                    skip_mask,
+                                    am_ms,
+                                    purpose,
+                                    midi_only,
+                                )),
                                 other => Err(other),
                             },
                         );
@@ -128,6 +145,7 @@ pub(crate) fn spawn_worker(
                             latest_target,
                             &latest_mask,
                             &latest_am_ms,
+                            latest_midi_only,
                         );
                         let _ = result_tx.send(WorkerResult::ChaseResult {
                             states,
@@ -232,6 +250,7 @@ pub(crate) fn compute_chase_states(
     target_tick: u32,
     skip_mask: &[bool],
     am_ms: &crate::spawn::AmMsMap,
+    midi_only: bool,
 ) -> ChaseOutcome {
     use crate::audio_model::{emit_automation_event, push_program_change};
 
@@ -259,6 +278,9 @@ pub(crate) fn compute_chase_states(
                 .is_some_and(|s| s.solo)
         });
         for (lane_idx, lane) in track.automation_lanes.iter().enumerate() {
+            if midi_only && !lane.target.is_midi_native() {
+                continue;
+            }
             if crate::audio_model::automation_lane_skipped(
                 am_ms,
                 track_idx as u16,
@@ -306,7 +328,7 @@ pub(crate) fn compute_chase_states(
             continue;
         }
         // 与播放事件流一致：同 tick 参数类（RPN/CC/PC）先于 PitchBendValue；
-        // 同 tick 同通道同目标再取 max（与 dispatch/GPU 的聚合同一规则）。
+        // 同 tick 同通道同目标按聚合策略（PB/调音取最后，其余取 max）。
         evs.sort_by_key(|e| (e.tick, crate::audio_model::dispatch_priority(&e.event)));
         let reps = crate::audio_model::aggregate_max_reps(&evs, |_| true);
         let mut state = ChannelState::default();
@@ -340,7 +362,14 @@ pub(crate) fn compute_chase_states_for_test(
     target_tick: u32,
     skip_mask: &[bool],
 ) -> Box<[Option<ChannelState>; 256]> {
-    compute_chase_states(model, target_tick, skip_mask, &crate::spawn::AmMsMap::new()).0
+    compute_chase_states(
+        model,
+        target_tick,
+        skip_mask,
+        &crate::spawn::AmMsMap::new(),
+        false,
+    )
+    .0
 }
 
 #[cfg(test)]
@@ -350,5 +379,22 @@ pub(crate) fn compute_chase_states_with_am_ms_for_test(
     skip_mask: &[bool],
     am_ms: &crate::spawn::AmMsMap,
 ) -> Box<[Option<ChannelState>; 256]> {
-    compute_chase_states(model, target_tick, skip_mask, am_ms).0
+    compute_chase_states(model, target_tick, skip_mask, am_ms, false).0
+}
+
+#[cfg(test)]
+pub(crate) fn compute_chase_states_filtered_for_test(
+    model: &YinModel,
+    target_tick: u32,
+    skip_mask: &[bool],
+    midi_only: bool,
+) -> Box<[Option<ChannelState>; 256]> {
+    compute_chase_states(
+        model,
+        target_tick,
+        skip_mask,
+        &crate::spawn::AmMsMap::new(),
+        midi_only,
+    )
+    .0
 }

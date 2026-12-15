@@ -47,7 +47,7 @@ pub fn read_project_file(path: impl AsRef<Path>) -> Result<ProjectFile, YinError
         return Err(YinError::BadMagic);
     }
     let version = u16::from_le_bytes([head[4], head[5]]);
-    if version != crate::VERSION {
+    if !crate::version_readable(version) {
         return Err(YinError::BadVersion(version));
     }
     let len = u32::from_le_bytes([head[6], head[7], head[8], head[9]]) as usize;
@@ -72,7 +72,7 @@ pub fn read_mapping_file(path: impl AsRef<Path>) -> Result<MappingFile, YinError
         return Err(YinError::BadMagic);
     }
     let version = u16::from_le_bytes([head[4], head[5]]);
-    if version != crate::VERSION {
+    if !crate::version_readable(version) {
         return Err(YinError::BadVersion(version));
     }
     let project_len = u32::from_le_bytes([head[6], head[7], head[8], head[9]]) as u64;
@@ -333,7 +333,7 @@ fn load_yin_bytes_inner(
     bytes: &[u8],
     on_progress: &mut dyn FnMut(YinProgress),
 ) -> Result<(YinModel, ProjectFile, MappingFile, Option<MixerParams>), YinError> {
-    let sections = unpack(bytes)?;
+    let (version, sections) = unpack(bytes)?;
     let mixer = sections.mixer.as_deref().and_then(decode_mixer_section);
     let audio_sources = sections
         .audio
@@ -467,6 +467,11 @@ fn load_yin_bytes_inner(
             fraction: done as f32 / total_notes.max(1) as f32,
         });
     });
+    // v10 → v11：旧内置 ChannelInstrument 参数 lane 收敛为原生 MIDI target，
+    // 并把旧 RPN0 半音值域重编码为 14-bit。
+    if version < crate::VERSION {
+        model.migrate_v10_automation_targets();
+    }
     // 自动化事件 id 不落盘：加载后统一发号（会话内身份，选择集/undo 用）。
     model.renumber_automation_ids();
     // loader 已写回完整统计与有序桶，只需刷新 tempo map 并让缓存消费者
