@@ -104,7 +104,7 @@ impl ScaleDialogState {
         ctx.show_viewport_immediate(
             viewport_id,
             // 高度按内容实际高度收口（列表 260 + 名称/开关 + 按钮区），避免底部大片留白。
-            centered_viewport_builder(ctx, title.as_ref(), [560.0, 448.0], true),
+            centered_viewport_builder(ctx, title.as_ref(), [620.0, 520.0], true),
             |vctx, _class| {
                 if vctx.input(|i| i.viewport().close_requested()) {
                     close = true;
@@ -195,86 +195,105 @@ impl ScaleDialogState {
             .max(1.0) as usize;
         let list_h = max_rows as f32 * step;
 
-        crate::widgets::grid::three_columns(
-            ui,
-            crate::scaling::scaled_font(&ctx, 12.0),
-            crate::scaling::scaled_font(&ctx, 80.0),
-            crate::scaling::scaled_font(&ctx, 170.0),
-            |cells| {
-                // 左列：根音
-                cells.cell(|ui| {
-                    ui.label(
-                        egui::RichText::new(t!("timecode.root").as_ref())
-                            .size(crate::scaling::scaled_font(&ctx, crate::theme::BODY_FONT))
-                            .color(crate::theme::text_label()),
-                    );
-                    crate::widgets::scroll::rows_scroll(
-                        ui,
-                        "scale_root_list",
-                        row_h,
-                        Some(max_rows),
-                        |ui| {
-                            for root in 0..12u8 {
-                                let selected = root == self.root;
-                                if ui
-                                    .add(menu::menu_item_button(
-                                        ui,
-                                        selected,
-                                        NOTE_NAMES[(root % 12) as usize],
+        let columns_h =
+            ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y + list_h;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), columns_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                crate::widgets::grid::three_columns(
+                    ui,
+                    crate::scaling::scaled_font(&ctx, 12.0),
+                    crate::scaling::scaled_font(&ctx, 80.0),
+                    crate::scaling::scaled_font(&ctx, 170.0),
+                    |cells| {
+                        // 左列：根音
+                        cells.cell(|ui| {
+                            ui.label(
+                                egui::RichText::new(t!("timecode.root").as_ref())
+                                    .size(crate::scaling::scaled_font(
+                                        &ctx,
+                                        crate::theme::BODY_FONT,
                                     ))
-                                    .clicked()
-                                {
-                                    self.root = root;
-                                }
-                            }
-                        },
-                    );
-                });
+                                    .color(crate::theme::text_label()),
+                            );
+                            crate::widgets::scroll::rows_scroll(
+                                ui,
+                                "scale_root_list",
+                                row_h,
+                                Some(max_rows),
+                                |ui| {
+                                    for root in 0..12u8 {
+                                        let selected = root == self.root;
+                                        if ui
+                                            .add(menu::menu_item_button(
+                                                ui,
+                                                selected,
+                                                NOTE_NAMES[(root % 12) as usize],
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.root = root;
+                                        }
+                                    }
+                                },
+                            );
+                        });
 
-                // 中列：音阶名
-                cells.cell(|ui| {
-                    ui.label(
-                        egui::RichText::new(t!("timecode.scale").as_ref())
-                            .size(crate::scaling::scaled_font(&ctx, crate::theme::BODY_FONT))
-                            .color(crate::theme::text_label()),
-                    );
-                    crate::widgets::scroll::rows_scroll(
-                        ui,
-                        "scale_name_list",
-                        row_h,
-                        Some(max_rows),
-                        |ui| {
-                            for &scale in ScaleType::ALL {
-                                let selected = scale == self.scale;
-                                if ui
-                                    .add(menu::menu_item_button(ui, selected, scale.english_name()))
-                                    .clicked()
-                                {
-                                    self.scale = scale;
-                                }
-                            }
-                        },
-                    );
-                });
+                        // 中列：音阶名
+                        cells.cell(|ui| {
+                            ui.label(
+                                egui::RichText::new(t!("timecode.scale").as_ref())
+                                    .size(crate::scaling::scaled_font(
+                                        &ctx,
+                                        crate::theme::BODY_FONT,
+                                    ))
+                                    .color(crate::theme::text_label()),
+                            );
+                            crate::widgets::scroll::rows_scroll(
+                                ui,
+                                "scale_name_list",
+                                row_h,
+                                Some(max_rows),
+                                |ui| {
+                                    for &scale in ScaleType::ALL {
+                                        let selected = scale == self.scale;
+                                        if ui
+                                            .add(menu::menu_item_button(
+                                                ui,
+                                                selected,
+                                                scale.english_name(),
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.scale = scale;
+                                        }
+                                    }
+                                },
+                            );
+                        });
 
-                // 右列：迷你钢琴卷帘（键盘 + 调内音音符条），随主题配色。
-                cells.cell(|ui| {
-                    // 空出与左侧「根音/音阶」标题等高的位置，使预览与列表顶边对齐。
-                    ui.add_space(
-                        ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y,
-                    );
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(crate::scaling::scaled_font(&ctx, 170.0), list_h),
-                        egui::Sense::hover(),
-                    );
-                    crate::piano_view::keyboard::paint_mini(
-                        ui.painter(),
-                        rect,
-                        48, // C3
-                        72, // C5
-                        self.scale.pitch_classes(self.root),
-                    );
-                });
+                        // 右列：迷你钢琴卷帘（键盘 + 调内音音符条），随主题配色。
+                        cells.cell(|ui| {
+                            // 空出与左侧「根音/音阶」标题等高的位置，使预览与列表顶边对齐。
+                            ui.add_space(
+                                ui.text_style_height(&egui::TextStyle::Body)
+                                    + ui.spacing().item_spacing.y,
+                            );
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(crate::scaling::scaled_font(&ctx, 170.0), list_h),
+                                egui::Sense::hover(),
+                            );
+                            crate::piano_view::keyboard::paint_mini(
+                                ui.painter(),
+                                rect,
+                                48, // C3
+                                72, // C5
+                                self.scale.pitch_classes(self.root),
+                            );
+                        });
+                    },
+                );
             },
         );
 
