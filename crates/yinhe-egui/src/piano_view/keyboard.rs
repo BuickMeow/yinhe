@@ -281,9 +281,10 @@ fn paint_horizontal(
             continue;
         }
         // 八度线画在 C 的底缘（B/C 之间），而不是 C 的顶缘（C/C# 之间）。
+        let octave_y = keyboard_rect.min.y + super::bg::octave_line_cross_px(view, key as u16);
         painter.hline(
             egui::Rangef::new(gutter.min.x, gutter.max.x),
-            screen_y + row_h,
+            octave_y,
             egui::Stroke::new(1.0, line_color),
         );
         let octave = key as i32 / 12 - 1;
@@ -352,9 +353,10 @@ fn paint_vertical(
         if x + row_w < keyboard_rect.min.x || x > keyboard_rect.max.x {
             continue;
         }
-        // 八度线画在 C 的右缘（B/C 之间），与内容区八度线同位置。
+        // 纵向低音在左：八度线画在 C 的左缘（B/C 之间），与内容区八度线同位置。
+        let octave_x = keyboard_rect.min.x + super::bg::octave_line_cross_px(view, key as u16);
         painter.vline(
-            x + row_w,
+            octave_x,
             gutter.y_range(),
             egui::Stroke::new(1.0, line_color),
         );

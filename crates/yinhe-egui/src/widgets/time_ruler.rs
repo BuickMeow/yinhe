@@ -211,8 +211,12 @@ pub(crate) fn interactive_ruler(
     paint_background(&painter, ruler_rect);
 
     // 主轴方向与两带中心：上行标签、下行小节号（纵向：外标签、内小节号）。
+    // 横向的副轴是 Y（取中心 y），纵向的副轴是 X（取中心 x）。
     let orientation = view.orientation();
-    let numbers_center = ruler_rect.center().y;
+    let numbers_center = match orientation {
+        Orientation::Horizontal => ruler_rect.center().y,
+        Orientation::Vertical => ruler_rect.center().x,
+    };
     paint_labels(
         &painter,
         ruler_rect,
@@ -224,12 +228,12 @@ pub(crate) fn interactive_ruler(
         numbers_center,
     );
 
-    // 相对主轴原点的主轴像素：横向 = 距左缘 X；纵向瀑布流 = 距**底缘** Y
-    //（时间轴反转：tick 0 在底部、越大越靠上）。
+    // 相对主轴起点的主轴像素：横向 = 距左缘 X；纵向 = 距顶缘 Y
+    //（PianoRollView 纵向换算已内建时间轴镜像：tick 0 在底、越大越靠上）。
     let main_px = |pos: egui::Pos2| -> f32 {
         match orientation {
             Orientation::Horizontal => pos.x - ruler_rect.min.x,
-            Orientation::Vertical => ruler_rect.max.y - pos.y,
+            Orientation::Vertical => pos.y - ruler_rect.min.y,
         }
     };
     // 主轴视口长度：横向为宽、纵向为高（供 zoom_main_around 锚定计算）。
@@ -382,7 +386,7 @@ pub(crate) fn marker_band(
     let main_px = |pos: egui::Pos2| -> f32 {
         match orientation {
             Orientation::Horizontal => pos.x - rect.min.x,
-            Orientation::Vertical => rect.max.y - pos.y,
+            Orientation::Vertical => pos.y - rect.min.y,
         }
     };
     let view_size = match orientation {
@@ -1080,6 +1084,152 @@ mod tests {
         let segs = vec![(0, 4, 2), (960, 4, 2), (1920, 3, 2)];
         let offsets = cumulative_bar_offsets(480, &segs);
         assert_eq!(offsets[0], 0);
+    }
+
+    /// 回归：纵向瀑布流的时间标尺必须画在左侧竖条内（副轴中心 = rect.center().x），
+    /// 不能沿用横向的 center().y 把标签甩到右侧被裁剪掉，导致整列标尺空白。
+    #[test]
+    fn vertical_ruler_labels_stay_inside_ruler_column() {
+        let ctx = egui::Context::default();
+        let mut view = yinhe_types::PianoRollView {
+            base: make_base(0.25),
+            orientation: Orientation::Vertical,
+            viewport_h: 800.0,
+            main_size: 600.0,
+            key_height: 10.0,
+            ..Default::default()
+        };
+        let ruler_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(24.0, 600.0));
+        let mut cursor_tick = Some(0.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = interactive_ruler(
+                ui,
+                ruler_rect,
+                &mut view,
+                480,
+                4,
+                2,
+                &[],
+                |t| t,
+                "vertical_ruler_visibility_test",
+                &mut cursor_tick,
+            );
+        });
+        out.textures_delta.clear();
+        let mut text_count = 0usize;
+        for cs in &out.shapes {
+            match &cs.shape {
+                egui::Shape::Text(t) => {
+                    text_count += 1;
+                    assert!(
+                        t.pos.x >= ruler_rect.min.x - 12.0 && t.pos.x <= ruler_rect.max.x + 12.0,
+                        "纵向标尺标签必须落在左侧标尺列内: pos={:?} rect={ruler_rect:?}",
+                        t.pos
+                    );
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        if let egui::Shape::Text(t) = s {
+                            text_count += 1;
+                            assert!(
+                                t.pos.x >= ruler_rect.min.x - 12.0
+                                    && t.pos.x <= ruler_rect.max.x + 12.0,
+                                "纵向标尺标签必须落在左侧标尺列内: pos={:?} rect={ruler_rect:?}",
+                                t.pos
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(text_count > 0, "纵向标尺应画出至少一个小节/拍标签");
+    }
+
+    /// 纵向标尺点击：下方点击应落到较早 tick（靠近 0），上方点击应落到更晚的 tick；
+    /// 回归纵向主轴坐标被镜像反的错误（点到下方反而跳到很晚）。
+    #[test]
+    fn vertical_ruler_click_maps_bottom_to_early_tick_and_top_to_late_tick() {
+        let ctx = egui::Context::default();
+        let mut view = yinhe_types::PianoRollView {
+            base: make_base(0.25),
+            orientation: Orientation::Vertical,
+            viewport_h: 800.0,
+            main_size: 600.0,
+            key_height: 10.0,
+            ..Default::default()
+        };
+        let ruler_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(24.0, 600.0));
+        let mut cursor_tick: Option<f64> = None;
+        let mut run = |events: Vec<egui::Event>, cursor: &mut Option<f64>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = interactive_ruler(
+                    ui,
+                    ruler_rect,
+                    &mut view,
+                    480,
+                    4,
+                    2,
+                    &[],
+                    |t| t,
+                    "vertical_ruler_click_test",
+                    cursor,
+                );
+            });
+            out.textures_delta.clear();
+        };
+        let click = |pos: egui::Pos2,
+                     cursor: &mut Option<f64>,
+                     run: &mut dyn FnMut(Vec<egui::Event>, &mut Option<f64>)| {
+            *cursor = None;
+            run(vec![egui::Event::PointerMoved(pos)], cursor);
+            run(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                cursor,
+            );
+            run(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                cursor,
+            );
+        };
+        click(egui::pos2(12.0, 580.0), &mut cursor_tick, &mut run);
+        let low = cursor_tick.expect("底部点击应设置光标");
+        click(egui::pos2(12.0, 20.0), &mut cursor_tick, &mut run);
+        let high = cursor_tick.expect("顶部点击应设置光标");
+        // 纵向时间轴 tick0 在底：y=580 → 距底 20px → 80 tick；y=20 → 距底 580px → 2320 tick。
+        assert!(
+            (low - 80.0).abs() < 30.0,
+            "底部点击应得到较早 tick（约 80），实际 {low}"
+        );
+        assert!(
+            (high - 2320.0).abs() < 30.0,
+            "顶部点击应得到较晚 tick（约 2320），实际 {high}"
+        );
     }
 
     /// 标签（marker）绘制：返回命中矩形，位置随 tick 递增；重叠的标签全部绘制

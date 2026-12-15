@@ -256,6 +256,18 @@ pub(super) fn top_key_edge(view: &PianoRollView) -> f32 {
     }
 }
 
+/// 某个 C 键对应的八度线副轴像素（相对内容区起点）。
+///
+/// 横向高音在上：C 的**底缘**（C 与下方 B 之间）；
+/// 纵向低音在左：C 的**左缘**（左侧 B 与 C 之间）。
+pub(super) fn octave_line_cross_px(view: &PianoRollView, key: u16) -> f32 {
+    if view.is_vertical() {
+        view.key_to_cross_px(key as u8)
+    } else {
+        view.key_to_y(key as u8) + view.layout.row_units(key) * view.key_height
+    }
+}
+
 /// 绘制八度横线（每个 C 位置一条细线）（横向）。
 fn paint_octave_lines(
     painter: &egui::Painter,
@@ -273,8 +285,7 @@ fn paint_octave_lines(
         }
         let key = key_idx as u8;
         // 八度线画在 C 的底缘（B/C 之间），而不是 C 的顶缘（C/C# 之间）。
-        let row_h = view.layout.row_units(key as u16) * view.key_height;
-        let screen_y = content_rect.min.y + view.key_to_y(key) + row_h;
+        let screen_y = content_rect.min.y + octave_line_cross_px(view, key as u16);
         if screen_y < content_rect.min.y || screen_y > content_rect.max.y {
             continue;
         }
@@ -496,6 +507,8 @@ fn paint_black_key_rows_v(
 }
 
 /// 绘制八度竖线（每个 C 左缘一条细线，从顶部画到底部）（纵向）。
+///
+/// 纵向低音在左：B 在 C 左边，两者分界线是 C 的左缘，不是右缘（C/C#）。
 fn paint_octave_lines_v(painter: &egui::Painter, content_rect: egui::Rect, view: &PianoRollView) {
     let octave_line = crate::theme::line_fg();
     let start = view.layout.start as usize;
@@ -505,9 +518,8 @@ fn paint_octave_lines_v(painter: &egui::Painter, content_rect: egui::Rect, view:
             continue;
         }
         let key = key_idx as u8;
-        // 八度线画在 C 的右缘（B/C 之间），与键盘 gutter 的八度线一致。
-        let row_w = (view.layout.row_units(key as u16) * view.key_height).max(1.0);
-        let x = content_rect.min.x + view.key_to_cross_px(key) + row_w;
+        // 八度线画在 C 的左缘（B/C 之间），与键盘 gutter 的八度线一致。
+        let x = content_rect.min.x + octave_line_cross_px(view, key as u16);
         if x < content_rect.min.x || x > content_rect.max.x {
             continue;
         }
@@ -556,5 +568,36 @@ mod tests {
         view.orientation = Orientation::Vertical;
         view.base.scroll_y = 0.0;
         assert_eq!(top_key_edge(&view), 1280.0);
+    }
+
+    /// 八度线位置：横向在 C 的底缘（B 在下、C 在上），
+    /// 纵向在 C 的左缘（B 在左、C 在右），不是 C 的右缘（C/C#）。
+    #[test]
+    fn octave_line_sits_between_b_and_c_in_both_orientations() {
+        let mut view = PianoRollView {
+            key_height: 10.0,
+            ..Default::default()
+        };
+        view.orientation = Orientation::Horizontal;
+        let c0_bottom = octave_line_cross_px(&view, 12);
+        let b_neg1_top = view.key_to_y(11);
+        assert!(
+            (c0_bottom - b_neg1_top).abs() < 0.01,
+            "横向八度线应在 C0 底缘 / B-1 顶缘: {c0_bottom} vs {b_neg1_top}"
+        );
+
+        view.orientation = Orientation::Vertical;
+        let c0_left = octave_line_cross_px(&view, 12);
+        let b_neg1_right = view.key_to_cross_px(11) + view.key_height;
+        assert!(
+            (c0_left - b_neg1_right).abs() < 0.01,
+            "纵向八度线应在 C0 左缘 / B-1 右缘: {c0_left} vs {b_neg1_right}"
+        );
+        assert!(
+            (c0_left - 120.0).abs() < 0.01,
+            "128 键 10px 下 C0 左缘应在第 12 键起点 120px"
+        );
+        // 旧错误位置：C 的右缘 = 130px（C/C# 之间）。
+        assert!((c0_left - 130.0).abs() > 5.0);
     }
 }
