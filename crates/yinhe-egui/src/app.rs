@@ -216,7 +216,7 @@ impl App {
         app
     }
 
-    fn with_settings(
+    pub(crate) fn with_settings(
         cc: &eframe::CreationContext<'_>,
         audio_settings: crate::audio_settings::AudioSettings,
     ) -> Self {

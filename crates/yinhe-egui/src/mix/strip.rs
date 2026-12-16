@@ -24,6 +24,8 @@ use controls::{master_controls, strip_controls, strip_frame};
 
 mod controls;
 mod picker;
+#[cfg(test)]
+mod picker_layout_trial;
 
 #[cfg(test)]
 mod tests;
