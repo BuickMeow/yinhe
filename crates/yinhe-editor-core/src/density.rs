@@ -283,8 +283,13 @@ impl NoteDensityMap {
                 continue;
             }
             let track = t as u16;
-            for k in 0..self.n_keys {
-                if model.bucket_track_stats[k].contains_key(&track) {
+            for (k, stats) in model
+                .bucket_track_stats
+                .iter()
+                .enumerate()
+                .take(self.n_keys)
+            {
+                if stats.contains_key(&track) {
                     self.mark(k);
                 }
             }

@@ -117,9 +117,9 @@ impl ChunkedVec {
             .starts
             .partition_point(|&s| s < hi_tick)
             .saturating_sub(1);
+        let hi_chunk = hi_chunk.min(self.chunks.len() - 1);
         let mut count = 0;
-        for i in lo_chunk..=hi_chunk.min(self.chunks.len() - 1) {
-            let chunk = &self.chunks[i];
+        for chunk in self.chunks.iter().take(hi_chunk + 1).skip(lo_chunk) {
             let lo = chunk.partition_point(|n| n.start_tick < lo_tick);
             let hi = chunk.partition_point(|n| n.start_tick < hi_tick);
             count += hi - lo;

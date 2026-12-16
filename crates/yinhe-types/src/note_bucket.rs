@@ -529,9 +529,15 @@ impl NoteBucket {
         let lo_chunk = self.chunk_index_for(lo);
         let hi_chunk = self.chunk_index_for(hi.saturating_sub(1));
         let mut empty_blocks = Vec::new();
-        for i in lo_chunk..=hi_chunk {
+        for (i, chunk_slot) in self
+            .chunks
+            .iter_mut()
+            .enumerate()
+            .take(hi_chunk + 1)
+            .skip(lo_chunk)
+        {
             let (removed, empty) = {
-                let chunk = Arc::make_mut(&mut self.chunks[i]);
+                let chunk = Arc::make_mut(chunk_slot);
                 let a = chunk.partition_point(|n| n.start_tick < lo);
                 let b = chunk.partition_point(|n| n.start_tick < hi);
                 let mut removed = Vec::new();

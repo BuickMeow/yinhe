@@ -18,8 +18,9 @@ use yinhe_types::{Note, NoteSource};
 ///
 /// 返回 `(音符, 水平距离)`。调用方用返回的音符自行计算边缘/移动模式：
 /// 桌面按固定 6px，移动端按 `min(EDGE, 宽度/3)`，这是有意保留的端上差异。
-pub fn best_note_hit<'a>(
-    source: &'a dyn NoteSource,
+#[allow(clippy::too_many_arguments)] // 跨端共享命中契约：几何参数显式传入，避免引入额外上下文结构
+pub fn best_note_hit(
+    source: &dyn NoteSource,
     key: u8,
     tick: u32,
     pad_ticks: u32,
@@ -27,7 +28,7 @@ pub fn best_note_hit<'a>(
     x_of: impl Fn(u32) -> f32,
     pointer_x: f32,
     pad_px: f32,
-) -> Option<(&'a Note, f32)> {
+) -> Option<(&Note, f32)> {
     let t = i64::from(tick);
     let pad = i64::from(pad_ticks);
     let lo = tick.saturating_sub(pad_ticks);

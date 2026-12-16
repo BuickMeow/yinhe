@@ -213,10 +213,7 @@ impl ExportJob {
         self.report_progress(engine);
         // xsynth voice 与插件都静了才算尾音结束。插件（insert/乐器）的尾音
         // 无法逐块探测，有插件时按上限渲染满。
-        if engine.voice_count() == 0 && !engine.has_active_plugins() {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(engine.voice_count() != 0 || engine.has_active_plugins())
     }
 
     fn render_block(&mut self, engine: &mut AudioEngine, n: usize) -> Result<(), ExportError> {

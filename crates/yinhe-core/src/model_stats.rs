@@ -280,9 +280,9 @@ impl YinModel {
         }
         self.track_note_count = counts;
         self.track_audible_count = audible;
-        for k in 0..KEY_COUNT {
-            let mut new_map = HashMap::with_capacity(self.bucket_track_stats[k].len());
-            for (&old, &(count, aud)) in &self.bucket_track_stats[k] {
+        for stats in self.bucket_track_stats.iter_mut().take(KEY_COUNT) {
+            let mut new_map = HashMap::with_capacity(stats.len());
+            for (&old, &(count, aud)) in stats.iter() {
                 let Some(&new) = remap.get(old as usize) else {
                     continue;
                 };
@@ -293,7 +293,7 @@ impl YinModel {
                 e.0 += count;
                 e.1 += aud;
             }
-            self.bucket_track_stats[k] = new_map;
+            *stats = new_map;
         }
     }
 

@@ -126,8 +126,14 @@ impl KeyBucketIndex {
             .min(c_hi_bound);
         let scan_end = (block_lo + BLOCK_CHUNKS).min(c_hi_bound);
         let mut c_lo = scan_end;
-        for c in block_lo..scan_end {
-            if self.chunk_max_end[c] >= tick_start {
+        for (c, &max_end) in self
+            .chunk_max_end
+            .iter()
+            .enumerate()
+            .take(scan_end)
+            .skip(block_lo)
+        {
+            if max_end >= tick_start {
                 c_lo = c;
                 break;
             }

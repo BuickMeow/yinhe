@@ -329,8 +329,11 @@ mod tests {
                     let rect =
                         egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(160.0, 80.0));
                     st.rect = Some(rect);
-                    let resp =
-                        ui.interact(rect, ui.id().with("menu_test_area"), egui::Sense::click());
+                    let resp = ui.interact(
+                        rect,
+                        ui.scope_id().with("menu_test_area"),
+                        egui::Sense::click(),
+                    );
                     context_menu(&resp, 180.0, |ui| {
                         if ui.add(menu_item_button(ui, false, "Run")).clicked() {
                             st.clicked += 1;

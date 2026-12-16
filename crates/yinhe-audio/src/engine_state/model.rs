@@ -62,8 +62,8 @@ impl AudioEngine {
 
     /// 全量应用工程里的音源参数（加载/切歌后调用）。
     pub(crate) fn apply_all_synth_params(&mut self, model: &YinModel) {
-        for ch in 0..model.synth_params.len().min(256) {
-            self.apply_synth_params(ch as u8, model.synth_params[ch]);
+        for (ch, &params) in model.synth_params.iter().enumerate().take(256) {
+            self.apply_synth_params(ch as u8, params);
         }
     }
 

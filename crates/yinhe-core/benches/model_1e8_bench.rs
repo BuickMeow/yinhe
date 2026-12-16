@@ -52,7 +52,7 @@ fn main() {
     // ── 生成输入（与 MIDI 导入后的状态一致：按 key/start 排序）──
     let t0 = Instant::now();
     let mut per_track: Vec<Vec<NoteEvent>> = vec![Vec::new(); tracks];
-    let mut rng = 0x5EED_1E8_0000_0001;
+    let mut rng = 0x05EE_D1E8_0000_0001;
     for i in 0..count {
         let start = (next_rng(&mut rng) % u64::from(MAX_TICK)) as u32;
         let key = (next_rng(&mut rng) % 128) as u8;

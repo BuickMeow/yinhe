@@ -8,23 +8,41 @@
 /// 打开当前线程的 flush-to-zero / denormals-are-zero（x86/x86_64）。
 /// 其他架构为 no-op（Arm 处理非规格化数接近全速，且改 FPCR 会轻微
 /// 改变输出，不做）。
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn read_mxcsr() -> u32 {
+    let mut csr: u32 = 0;
+    // SAFETY: stmxcsr 把当前线程 MXCSR 写入本地对齐 u32，不改标志位/栈。
+    unsafe {
+        core::arch::asm!(
+            "stmxcsr [{ptr}]",
+            ptr = in(reg) &mut csr,
+            options(nostack, preserves_flags),
+        );
+    }
+    csr
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn write_mxcsr(csr: u32) {
+    // SAFETY: ldmxcsr 从本地 u32 恢复当前线程 MXCSR，不读写其他内存。
+    unsafe {
+        core::arch::asm!(
+            "ldmxcsr [{ptr}]",
+            ptr = in(reg) &csr,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
 #[inline]
 pub fn enable_flush_denormals() {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        #[cfg(target_arch = "x86")]
-        use core::arch::x86::{_mm_getcsr, _mm_setcsr};
-        #[cfg(target_arch = "x86_64")]
-        use core::arch::x86_64::{_mm_getcsr, _mm_setcsr};
         // 15 = FTZ，6 = DAZ
         const WANT: u32 = (1 << 15) | (1 << 6);
-        // SAFETY: 读写 MXCSR 无语义风险（仅影响浮点舍入/非规格化处理）；
-        // 位 mask 均为合法保留位组合。
-        unsafe {
-            let csr = _mm_getcsr();
-            if csr & WANT != WANT {
-                _mm_setcsr(csr | WANT);
-            }
+        let csr = read_mxcsr();
+        if csr & WANT != WANT {
+            write_mxcsr(csr | WANT);
         }
     }
 }
@@ -34,13 +52,8 @@ mod tests {
     #[test]
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn sets_ftz_and_daz_bits() {
-        #[cfg(target_arch = "x86")]
-        use core::arch::x86::_mm_getcsr;
-        #[cfg(target_arch = "x86_64")]
-        use core::arch::x86_64::_mm_getcsr;
         super::enable_flush_denormals();
-        // SAFETY: 只读 MXCSR。
-        let csr = unsafe { _mm_getcsr() };
+        let csr = super::read_mxcsr();
         assert_ne!(csr & (1 << 15), 0, "FTZ 应已置位");
         assert_ne!(csr & (1 << 6), 0, "DAZ 应已置位");
     }

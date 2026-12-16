@@ -408,8 +408,7 @@ impl Document {
                     continue;
                 }
                 let track = &model.tracks[track_idx];
-                for lane_idx in 0..track.automation_lanes.len() {
-                    let lane = &track.automation_lanes[lane_idx];
+                for (lane_idx, lane) in track.automation_lanes.iter().enumerate() {
                     let in_range: Vec<AutomationEvent> = lane
                         .events
                         .iter()

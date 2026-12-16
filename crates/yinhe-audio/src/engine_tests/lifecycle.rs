@@ -253,9 +253,9 @@ fn test_audible_index_filters_vel_and_inactive_channel() {
     // key 60 桶有 3 个音符：vel 0/1 在 dispatch 时被跳过，vel=100 已派发。
     assert_eq!(engine.playback.note_cursor[60].idx, 3);
     assert_eq!(engine.playback.active_notes.len(), 1);
-    for key in 0..128usize {
+    for (key, cursor) in engine.playback.note_cursor.iter().enumerate() {
         if key != 60 {
-            assert_eq!(engine.playback.note_cursor[key].idx, 0);
+            assert_eq!(cursor.idx, 0);
         }
     }
 }

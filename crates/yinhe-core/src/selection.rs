@@ -203,8 +203,9 @@ impl Selection {
             .is_none()
             .then(yinhe_types::NoteBitsetBuilder::new);
         let mut existing = self.members.as_mut();
-        for i in pending_from..self.rects.len() {
-            let (tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) = self.rects[i];
+        for &(tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) in
+            self.rects.iter().skip(pending_from)
+        {
             for key in key_lo..=key_hi {
                 for n in source.key_notes_in_range(key, tick_start, tick_end) {
                     // `key_notes_in_range` 左边界按 max_note_len 保守外扩，需精确过滤。
