@@ -259,11 +259,35 @@ impl SlotRow {
         let outer = Rect::from_min_size(start, egui::vec2(width, self.height));
         let resolved = self.resolve_rect(outer, measures);
         let response = ui.allocate_rect(outer, Sense::hover());
+        let painter = ui.painter().clone();
         let mut cells = SlotCells {
             ui,
             slots: resolved.slots,
             outer,
-            response,
+            response: Some(response),
+            painter,
+        };
+        add(&mut cells)
+    }
+
+    /// 在调用方已分配的矩形内解析槽位并渲染（用于整行可点击/自绘背景的列表行）。
+    ///
+    /// 不分配父级空间、不推进父级游标；整行矩形与点击响应由调用方管理。
+    pub(crate) fn show_in_rect<R>(
+        &self,
+        ui: &mut Ui,
+        outer: Rect,
+        measures: &[f32],
+        add: impl FnOnce(&mut SlotCells<'_>) -> R,
+    ) -> R {
+        let resolved = self.resolve_rect(outer, measures);
+        let painter = ui.painter().with_clip_rect(outer.intersect(ui.clip_rect()));
+        let mut cells = SlotCells {
+            ui,
+            slots: resolved.slots,
+            outer,
+            response: None,
+            painter,
         };
         add(&mut cells)
     }
@@ -280,7 +304,8 @@ pub(crate) struct SlotCells<'a> {
     ui: &'a mut Ui,
     slots: Vec<Rect>,
     outer: Rect,
-    response: egui::Response,
+    response: Option<egui::Response>,
+    painter: egui::Painter,
 }
 
 impl SlotCells<'_> {
@@ -299,14 +324,15 @@ impl SlotCells<'_> {
         self.outer
     }
 
-    /// 整行占位响应（hover 感知，供行组件返回 `InnerResponse`）。
-    pub(crate) fn row_response(&self) -> egui::Response {
+    /// 整行占位响应（hover 感知，供行组件返回 `InnerResponse`）；
+    /// `show_in_rect` 路径由调用方持有响应，因此为 `None`。
+    pub(crate) fn row_response(&self) -> Option<egui::Response> {
         self.response.clone()
     }
 
-    /// 与整行同层的 painter（裁剪区与父级一致），用于行内文字/分隔线等直接绘制。
+    /// 与整行同层的 painter（`show_in_rect` 已裁剪到行矩形），用于行内文字/分隔线等直接绘制。
     pub(crate) fn painter(&self) -> egui::Painter {
-        self.ui.painter().clone()
+        self.painter.clone()
     }
 
     /// 在指定槽位内创建子 UI 并渲染；子 UI 的实际占用不得超出所分配矩形。

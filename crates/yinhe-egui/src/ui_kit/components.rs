@@ -143,7 +143,10 @@ pub(crate) fn settings_row<R>(
                 add_control,
             )
             .unwrap_or_else(|| unreachable!("settings_row: 槽位 1 必须存在"));
-        (inner, cells.row_response())
+        let resp = cells
+            .row_response()
+            .unwrap_or_else(|| unreachable!("settings_row: 整行响应"));
+        (inner, resp)
     });
     egui::InnerResponse::new(inner, resp)
 }
@@ -195,7 +198,10 @@ pub(crate) fn form_row<R>(
                 add_control,
             )
             .unwrap_or_else(|| unreachable!("form_row: 槽位 1 必须存在"));
-        (inner, cells.row_response())
+        let resp = cells
+            .row_response()
+            .unwrap_or_else(|| unreachable!("form_row: 整行响应"));
+        (inner, resp)
     });
     egui::InnerResponse::new(inner, resp)
 }
@@ -245,52 +251,67 @@ pub(crate) fn list_row_sized(
             ui.painter()
                 .rect_filled(rect, radius, tokens.palette.surface_hover);
         }
-        let pad_x = tokens.px(10.0);
-        let right_galley = typography::layout_no_wrap(
-            ui.painter(),
-            tokens,
-            TypeStyle::Micro,
-            tokens.palette.text_3,
-            right,
-        );
-        let name_max =
-            (rect.width() - pad_x * 2.0 - right_galley.size().x - tokens.px(10.0)).max(1.0);
-        let name_color = if enabled {
-            tokens.palette.text
-        } else {
-            tokens.color(ColorRole::Disabled)
-        };
-        let name_galley = typography::layout_truncated(
-            ui.painter(),
-            tokens,
-            TypeStyle::Body,
-            name_color,
-            name,
-            name_max,
-        );
-        let name_pos = egui::pos2(
-            rect.min.x + pad_x,
-            rect.center().y - name_galley.size().y * 0.5,
-        );
-        let clip = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + pad_x, rect.min.y),
-            egui::pos2(rect.min.x + pad_x + name_max, rect.max.y),
-        );
-        ui.painter()
-            .with_clip_rect(clip)
-            .galley(name_pos, name_galley, name_color);
         let right_color = if enabled {
             tokens.palette.text_3
         } else {
             tokens.color(ColorRole::Disabled)
         };
-        let right_galley =
-            typography::layout_no_wrap(ui.painter(), tokens, TypeStyle::Micro, right_color, right);
-        let right_pos = egui::pos2(
-            rect.max.x - pad_x - right_galley.size().x,
-            rect.center().y - right_galley.size().y * 0.5,
+        let right_galley = typography::layout_no_wrap(
+            ui.painter(),
+            tokens,
+            TypeStyle::Micro,
+            right_color,
+            right,
         );
-        ui.painter().galley(right_pos, right_galley, right_color);
+        let pad_x = tokens.px(10.0);
+        // 两列由槽位层分配：名称列吃剩余宽度，右侧信息列按实测宽度固定。
+        let row = SlotRow::new()
+            .fraction(1.0)
+            .content()
+            .gap(tokens.px(10.0))
+            .height(height)
+            .padding(Padding {
+                left: pad_x,
+                right: pad_x,
+                top: 0.0,
+                bottom: 0.0,
+            });
+        row.show_in_rect(ui, rect, &[0.0, right_galley.size().x], |cells| {
+            let painter = cells.painter();
+            let name_color = if enabled {
+                tokens.palette.text
+            } else {
+                tokens.color(ColorRole::Disabled)
+            };
+            if let Some(name_rect) = cells.slot_rect(0) {
+                let name_galley = typography::layout_truncated(
+                    &painter,
+                    tokens,
+                    TypeStyle::Body,
+                    name_color,
+                    name,
+                    name_rect.width(),
+                );
+                painter.galley(
+                    egui::pos2(
+                        name_rect.min.x,
+                        name_rect.center().y - name_galley.size().y * 0.5,
+                    ),
+                    name_galley,
+                    name_color,
+                );
+            }
+            if let Some(right_rect) = cells.slot_rect(1) {
+                painter.galley(
+                    egui::pos2(
+                        right_rect.min.x,
+                        right_rect.center().y - right_galley.size().y * 0.5,
+                    ),
+                    right_galley,
+                    right_color,
+                );
+            }
+        });
     }
     resp
 }
@@ -315,32 +336,48 @@ pub(crate) fn list_info_row(
             tokens.palette.text_3,
             right,
         );
-        let name_max =
-            (rect.width() - pad_x * 2.0 - right_galley.size().x - tokens.px(10.0)).max(1.0);
-        let name_galley = typography::layout_truncated(
-            ui.painter(),
-            tokens,
-            TypeStyle::Button,
-            tokens.palette.text,
-            name,
-            name_max,
-        );
-        ui.painter().galley(
-            egui::pos2(
-                rect.min.x + pad_x,
-                rect.center().y - name_galley.size().y * 0.5,
-            ),
-            name_galley,
-            tokens.palette.text,
-        );
-        ui.painter().galley(
-            egui::pos2(
-                rect.max.x - pad_x - right_galley.size().x,
-                rect.center().y - right_galley.size().y * 0.5,
-            ),
-            right_galley,
-            tokens.palette.text_3,
-        );
+        let row = SlotRow::new()
+            .fraction(1.0)
+            .content()
+            .gap(tokens.px(10.0))
+            .height(height)
+            .padding(Padding {
+                left: pad_x,
+                right: pad_x,
+                top: 0.0,
+                bottom: 0.0,
+            });
+        row.show_in_rect(ui, rect, &[0.0, right_galley.size().x], |cells| {
+            let painter = cells.painter();
+            if let Some(name_rect) = cells.slot_rect(0) {
+                let name_galley = typography::layout_truncated(
+                    &painter,
+                    tokens,
+                    TypeStyle::Button,
+                    tokens.palette.text,
+                    name,
+                    name_rect.width(),
+                );
+                painter.galley(
+                    egui::pos2(
+                        name_rect.min.x,
+                        name_rect.center().y - name_galley.size().y * 0.5,
+                    ),
+                    name_galley,
+                    tokens.palette.text,
+                );
+            }
+            if let Some(right_rect) = cells.slot_rect(1) {
+                painter.galley(
+                    egui::pos2(
+                        right_rect.min.x,
+                        right_rect.center().y - right_galley.size().y * 0.5,
+                    ),
+                    right_galley,
+                    tokens.palette.text_3,
+                );
+            }
+        });
     }
     resp
 }
