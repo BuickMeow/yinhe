@@ -12,6 +12,9 @@
   - 移除旧自绘文字/分割线路径，改为 `components::dialog_titlebar`、`Tokens` 与 `typography`。
   - 测试：`dialogs::about::tests::render_about_smoke` 通过（离屏渲染非纯色）。
 
+- 尚未保存确认窗口：`dialogs/unsaved.rs` 迁移到 UI Kit：左对齐标题栏 38、DialogTitle 正文、Caption 详情、底栏 left_discard / right_back+save、关闭与 Cancel 语义保留；
+  - `cargo test --no-run` 通过，clippy 本文件无 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
