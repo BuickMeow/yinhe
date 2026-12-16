@@ -20,7 +20,6 @@ pub(crate) struct TrackInspectorModel {
     pub route_kind: usize,
     pub color: egui::Color32,
     pub default_color: egui::Color32,
-    pub color_edit_pending: bool,
 }
 
 impl Default for TrackInspectorModel {
@@ -34,7 +33,6 @@ impl Default for TrackInspectorModel {
             route_kind: 0,
             color,
             default_color: color,
-            color_edit_pending: false,
         }
     }
 }
@@ -183,287 +181,139 @@ fn draw_track_inspector_body(
     body_rect: egui::Rect,
 ) -> bool {
     let mut changed = false;
-    let mut child = ui.new_child(
+    ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(body_rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    child.spacing_mut().item_spacing = egui::vec2(0.0, tokens.px(18.0));
-    let head_h = tokens.px(34.0);
-    let (head_rect, _) = child.allocate_exact_size(
-        egui::vec2(child.available_width(), head_h),
-        egui::Sense::hover(),
-    );
-    let avatar =
-        egui::Rect::from_min_size(head_rect.min, egui::vec2(tokens.px(34.0), tokens.px(34.0)));
-    child
-        .painter()
-        .rect_filled(avatar, tokens.px(9.0), tokens.palette.surface_3);
-    child.painter().text(
-        avatar.center(),
-        egui::Align2::CENTER_CENTER,
-        ICON_PIANO.codepoint,
-        egui::FontId::new(tokens.px(19.0), ICON_PIANO.font_family()),
-        tokens.palette.text_2,
-    );
-    let title_x = avatar.max.x + tokens.px(10.0);
-    let title_g = typography::layout_no_wrap(
-        child.painter(),
-        tokens,
-        TypeStyle::InspectorTitle,
-        tokens.palette.text,
-        &model.title,
-    );
-    child.painter().galley(
-        egui::pos2(title_x, head_rect.min.y),
-        title_g,
-        tokens.palette.text,
-    );
-    let sub_g = typography::layout_no_wrap(
-        child.painter(),
-        tokens,
-        TypeStyle::Micro,
-        tokens.palette.text_3,
-        &model.subtitle,
-    );
-    child.painter().galley(
-        egui::pos2(title_x, head_rect.min.y + tokens.px(22.0)),
-        sub_g,
-        tokens.palette.text_3,
-    );
+        |child| {
+            child.spacing_mut().item_spacing = egui::vec2(0.0, tokens.px(18.0));
+            let head_h = tokens.px(34.0);
+            let (head_rect, _) = child.allocate_exact_size(
+                egui::vec2(child.available_width(), head_h),
+                egui::Sense::hover(),
+            );
+            let avatar = egui::Rect::from_min_size(
+                head_rect.min,
+                egui::vec2(tokens.px(34.0), tokens.px(34.0)),
+            );
+            child
+                .painter()
+                .rect_filled(avatar, tokens.px(9.0), tokens.palette.surface_3);
+            child.painter().text(
+                avatar.center(),
+                egui::Align2::CENTER_CENTER,
+                ICON_PIANO.codepoint,
+                egui::FontId::new(tokens.px(19.0), ICON_PIANO.font_family()),
+                tokens.palette.text_2,
+            );
+            let title_x = avatar.max.x + tokens.px(10.0);
+            let title_g = typography::layout_no_wrap(
+                child.painter(),
+                tokens,
+                TypeStyle::InspectorTitle,
+                tokens.palette.text,
+                &model.title,
+            );
+            child.painter().galley(
+                egui::pos2(title_x, head_rect.min.y),
+                title_g,
+                tokens.palette.text,
+            );
+            let sub_g = typography::layout_no_wrap(
+                child.painter(),
+                tokens,
+                TypeStyle::Micro,
+                tokens.palette.text_3,
+                &model.subtitle,
+            );
+            child.painter().galley(
+                egui::pos2(title_x, head_rect.min.y + tokens.px(22.0)),
+                sub_g,
+                tokens.palette.text_3,
+            );
 
-    draw_section(&mut child, tokens, "基本");
-    components::card(
-        &mut child,
-        tokens,
-        tokens.palette.surface,
-        12.0,
-        0.0,
-        |ui| {
-            components::inspector_row(ui, tokens, "音轨名称", true, |ui| {
-                let w = ui.available_width() / tokens.factor;
-                let resp = controls::text_field(
-                    ui,
-                    tokens,
-                    &mut model.name,
-                    w,
-                    "",
-                    "track_name_kit",
-                    true,
-                );
-                if resp.changed() {
-                    model.color_edit_pending = false;
-                    // 调用方通过返回值知道 settings changed；model.name 已更新。
-                }
+            draw_section(child, tokens, "基本");
+            components::card(child, tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+                components::inspector_row(ui, tokens, "音轨名称", true, |ui| {
+                    let w = ui.available_width() / tokens.factor;
+                    let resp = controls::text_field(
+                        ui,
+                        tokens,
+                        &mut model.name,
+                        w,
+                        "",
+                        "track_name_kit",
+                        true,
+                    );
+                    if resp.changed() {
+                        changed = true;
+                    }
+                });
+            });
+
+            draw_section(child, tokens, "路由");
+            components::card(child, tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+                components::inspector_row(ui, tokens, "音频输出", true, |ui| {
+                    let w = ui.available_width() / tokens.factor;
+                    let options = ["LC 通道".to_string(), "AP 通道".to_string()];
+                    let refs = [options[0].as_str(), options[1].as_str()];
+                    if controls::combo_box(
+                        ui,
+                        tokens,
+                        &mut model.route_kind,
+                        &refs,
+                        w,
+                        "track_route_kit",
+                        true,
+                    ) {
+                        changed = true;
+                    }
+                });
+            });
+
+            draw_section(child, tokens, "外观");
+            components::card(child, tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+                components::inspector_row(ui, tokens, "轨道颜色", true, |ui| {
+                    let reset = controls::button_ex(
+                        ui,
+                        tokens,
+                        "重置",
+                        ButtonKind::Ghost,
+                        ButtonSize::Small,
+                        None,
+                        model.color != model.default_color,
+                    );
+                    if reset.clicked() {
+                        model.color = model.default_color;
+                        changed = true;
+                    }
+                    let hex = format!(
+                        "#{:02X}{:02X}{:02X}",
+                        model.color.r(),
+                        model.color.g(),
+                        model.color.b()
+                    );
+                    let _ = typography::text_colored(
+                        ui,
+                        tokens,
+                        TypeStyle::Micro,
+                        tokens.palette.text_3,
+                        &hex,
+                    );
+                    let chip = components::color_swatch(ui, tokens, model.color);
+                    if chip.clicked() {
+                        model.color = if model.color == model.default_color {
+                            egui::Color32::from_rgb(242, 193, 78)
+                        } else {
+                            model.default_color
+                        };
+                        changed = true;
+                    }
+                });
             });
         },
     );
-    if model.name != "Track 1" {
-        changed = true;
-    }
-
-    draw_section(&mut child, tokens, "路由");
-    components::card(
-        &mut child,
-        tokens,
-        tokens.palette.surface,
-        12.0,
-        0.0,
-        |ui| {
-            components::inspector_row(ui, tokens, "音频输出", true, |ui| {
-                let w = ui.available_width() / tokens.factor;
-                let options = ["LC 通道".to_string(), "AP 通道".to_string()];
-                let refs = [options[0].as_str(), options[1].as_str()];
-                if controls::combo_box(
-                    ui,
-                    tokens,
-                    &mut model.route_kind,
-                    &refs,
-                    w,
-                    "track_route_kit",
-                    true,
-                ) {
-                    changed = true;
-                }
-            });
-        },
-    );
-
-    draw_section(&mut child, tokens, "外观");
-    components::card(
-        &mut child,
-        tokens,
-        tokens.palette.surface,
-        12.0,
-        0.0,
-        |ui| {
-            components::inspector_row(ui, tokens, "轨道颜色", true, |ui| {
-                let reset = controls::button_ex(
-                    ui,
-                    tokens,
-                    "重置",
-                    ButtonKind::Ghost,
-                    ButtonSize::Small,
-                    None,
-                    model.color != model.default_color,
-                );
-                if reset.clicked() {
-                    model.color = model.default_color;
-                    changed = true;
-                }
-                let hex = format!(
-                    "#{:02X}{:02X}{:02X}",
-                    model.color.r(),
-                    model.color.g(),
-                    model.color.b()
-                );
-                let _ = typography::text_colored(
-                    ui,
-                    tokens,
-                    TypeStyle::Micro,
-                    tokens.palette.text_3,
-                    &hex,
-                );
-                let chip = components::color_swatch(ui, tokens, model.color);
-                if chip.clicked() {
-                    model.color = if model.color == model.default_color {
-                        egui::Color32::from_rgb(242, 193, 78)
-                    } else {
-                        model.default_color
-                    };
-                    changed = true;
-                }
-            });
-        },
-    );
-
     changed
-}
-
-/// 生产右栏 Track Inspector：读取 Document，渲染 UI Kit 面板体，并回写名称/路由/颜色。
-/// 返回 `(port_changed, routing_changed)`。
-pub(crate) fn show_track_inspector_document(
-    ui: &mut egui::Ui,
-    doc: &mut yinhe_editor_core::document::Document,
-) -> (bool, bool) {
-    use std::sync::Arc;
-    use yinhe_core::TrackAudioTarget;
-    use yinhe_types::ApGroupId;
-
-    let num_tracks = doc.data.model.tracks.len();
-    if num_tracks == 0 {
-        return (false, false);
-    }
-    let track_idx = doc
-        .edit
-        .track_selected
-        .iter()
-        .min()
-        .copied()
-        .map(|i| (i as usize).min(num_tracks - 1));
-    let Some(track_idx) = track_idx else {
-        return (false, false);
-    };
-    let tokens = Tokens::new(ui.ctx(), crate::theme::dark_mode());
-    let old_name = doc.data.model.tracks[track_idx].name.clone();
-    let old_is_ap = matches!(
-        doc.data.model.tracks[track_idx].effective_audio_target(),
-        Some(TrackAudioTarget::Ap { .. })
-    );
-    let global = doc.data.model.tracks[track_idx].global_channel();
-    let color_f32 = doc
-        .edit
-        .track_cache
-        .colors
-        .get(track_idx)
-        .copied()
-        .unwrap_or(yinhe_core::DEFAULT_TRACK_COLOR);
-    let default_color = crate::theme::rgba_to_color32((
-        yinhe_core::DEFAULT_TRACK_COLOR[0],
-        yinhe_core::DEFAULT_TRACK_COLOR[1],
-        yinhe_core::DEFAULT_TRACK_COLOR[2],
-        yinhe_core::DEFAULT_TRACK_COLOR[3],
-    ));
-    let old_color =
-        crate::theme::rgba_to_color32((color_f32[0], color_f32[1], color_f32[2], color_f32[3]));
-    let kind = doc.data.model.tracks[track_idx].kind;
-    let title = if old_name.is_empty() {
-        format!("Track {}", track_idx)
-    } else {
-        old_name.clone()
-    };
-    let subtitle = match kind {
-        yinhe_core::TrackKind::Midi => format!(
-            "MIDI {} · 音轨 {}",
-            u32::from(doc.data.model.tracks[track_idx].channel % 16) + 1,
-            track_idx
-        ),
-        yinhe_core::TrackKind::Audio => format!("音频 · 音轨 {}", track_idx),
-        yinhe_core::TrackKind::Folder => format!("文件夹 · 音轨 {}", track_idx),
-        yinhe_core::TrackKind::Master => format!("主轨 · 音轨 {}", track_idx),
-    };
-    let mut model = TrackInspectorModel {
-        active_tab: 0,
-        title,
-        subtitle,
-        name: old_name.clone(),
-        route_kind: usize::from(old_is_ap),
-        color: old_color,
-        default_color,
-        color_edit_pending: false,
-    };
-    let area = ui.available_rect_before_wrap();
-    let body_rect = egui::Rect::from_min_max(
-        egui::pos2(area.min.x + tokens.px(16.0), area.min.y + tokens.px(16.0)),
-        egui::pos2(area.max.x - tokens.px(16.0), area.max.y),
-    );
-    draw_track_inspector_body(ui, &tokens, &mut model, body_rect);
-
-    if model.name != old_name {
-        if let Some(td) = Arc::make_mut(&mut doc.data.model).tracks.get_mut(track_idx) {
-            Arc::make_mut(td).name = model.name.clone();
-        }
-        if let Some(info) = doc.edit.track_cache.info.get_mut(track_idx) {
-            info.name = model.name.clone();
-        }
-        doc.data.bump_revision();
-    }
-    let mut routing_changed = false;
-    let new_is_ap = model.route_kind == 1;
-    if new_is_ap != old_is_ap {
-        let changed = if new_is_ap {
-            doc.link_track_to_ap(track_idx, ApGroupId::new(u16::from(global)))
-        } else {
-            doc.link_track_to_own_lc(track_idx)
-        };
-        routing_changed = changed;
-    }
-    if model.color != old_color {
-        let color = [
-            f32::from(model.color.r()) / 255.0,
-            f32::from(model.color.g()) / 255.0,
-            f32::from(model.color.b()) / 255.0,
-            f32::from(model.color.a()) / 255.0,
-        ];
-        let snapshot = doc.capture_snapshot();
-        if let Some(td) = Arc::make_mut(&mut doc.data.model).tracks.get_mut(track_idx) {
-            Arc::make_mut(td).color = color;
-        }
-        if let Some(c) = doc.edit.track_cache.colors.get_mut(track_idx) {
-            *c = color;
-        }
-        doc.data.bump_revision();
-        doc.push_undo(
-            yinhe_editor_core::history::UndoAction::TrackColor {
-                track_idx,
-                old: color_f32,
-                new: color,
-            },
-            "Edit track color",
-            snapshot,
-        );
-    }
-    (false, routing_changed)
 }
 
 #[cfg(test)]
