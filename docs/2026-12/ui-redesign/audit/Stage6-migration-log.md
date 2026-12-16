@@ -88,4 +88,5 @@
 
 - `picker.rs` 已移除无调用方 `default_selection()`（随阶段 3 提交）；
 - `about.rs` 旧内容绘制路径已在迁移时删除；
+- `settings.rs` 删除旧 `show_content` / `show_content_impl`、`settings_nav_item` / `nav_label`、`CATEGORY_ICONS` 与旧 `setting_row` re-export（设置窗口已完全由 UI Kit 壳 + 现有分类页承载）；
 - 其余旧布局待其页面迁移验收后删除。
