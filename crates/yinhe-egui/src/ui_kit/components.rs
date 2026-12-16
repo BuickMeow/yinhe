@@ -419,22 +419,37 @@ pub(crate) fn radio_row(
             ui.painter()
                 .circle_filled(center, tokens.px(7.0) * 0.5, tokens.palette.accent);
         }
-        let galley = typography::layout_truncated(
-            ui.painter(),
-            tokens,
-            TypeStyle::Body,
-            tokens.palette.text,
-            label,
-            (rect.width() - tokens.px(36.0) - tokens.px(10.0)).max(1.0),
-        );
-        ui.painter().galley(
-            egui::pos2(
-                center.x + tokens.px(18.0),
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            tokens.palette.text,
-        );
+        // 文字槽位：左侧 36 留给单选圆点，右侧 10 作行尾内边距。
+        let row = SlotRow::new()
+            .fraction(1.0)
+            .height(height)
+            .padding(Padding {
+                left: tokens.px(36.0),
+                right: tokens.px(10.0),
+                top: 0.0,
+                bottom: 0.0,
+            });
+        row.show_in_rect(ui, rect, &[], |cells| {
+            let painter = cells.painter();
+            if let Some(label_rect) = cells.slot_rect(0) {
+                let galley = typography::layout_truncated(
+                    &painter,
+                    tokens,
+                    TypeStyle::Body,
+                    tokens.palette.text,
+                    label,
+                    label_rect.width().max(1.0),
+                );
+                painter.galley(
+                    egui::pos2(
+                        label_rect.min.x,
+                        label_rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    tokens.palette.text,
+                );
+            }
+        });
     }
     resp
 }
@@ -473,38 +488,56 @@ pub(crate) fn nav_item_sized(
         } else {
             tokens.palette.text_3
         };
-        let icon_center = egui::pos2(rect.min.x + pad_x + tokens.px(8.5), rect.center().y);
-        ui.painter().text(
-            icon_center,
-            egui::Align2::CENTER_CENTER,
-            icon.codepoint,
-            egui::FontId::new(tokens.px(17.0), icon.font_family()),
-            icon_color,
-        );
         let text_color = if active {
             tokens.palette.text
         } else {
             tokens.palette.text_2
         };
-        let galley = typography::layout_no_wrap(
-            ui.painter(),
-            tokens,
-            if active {
-                TypeStyle::Button
-            } else {
-                TypeStyle::NavItem
-            },
-            text_color,
-            label,
-        );
-        ui.painter().galley(
-            egui::pos2(
-                rect.min.x + pad_x + tokens.px(17.0) + tokens.px(10.0),
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            text_color,
-        );
+        let row = SlotRow::new()
+            .fixed(tokens.px(17.0))
+            .fraction(1.0)
+            .gap(tokens.px(10.0))
+            .height(height)
+            .padding(Padding {
+                left: pad_x,
+                right: pad_x,
+                top: 0.0,
+                bottom: 0.0,
+            });
+        row.show_in_rect(ui, rect, &[], |cells| {
+            let painter = cells.painter();
+            if let Some(icon_rect) = cells.slot_rect(0) {
+                painter.text(
+                    icon_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    icon.codepoint,
+                    egui::FontId::new(tokens.px(17.0), icon.font_family()),
+                    icon_color,
+                );
+            }
+            if let Some(text_rect) = cells.slot_rect(1) {
+                let galley = typography::layout_truncated(
+                    &painter,
+                    tokens,
+                    if active {
+                        TypeStyle::Button
+                    } else {
+                        TypeStyle::NavItem
+                    },
+                    text_color,
+                    label,
+                    text_rect.width().max(1.0),
+                );
+                painter.galley(
+                    egui::pos2(
+                        text_rect.min.x,
+                        text_rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    text_color,
+                );
+            }
+        });
     }
     resp
 }
