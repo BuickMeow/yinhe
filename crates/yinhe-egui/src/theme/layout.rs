@@ -83,8 +83,6 @@ pub const GAP_SM: f32 = 4.0;
 pub const GAP: f32 = 8.0;
 /// 列表/树行高（与控制高一致）。
 pub const ROW_H_LIST: f32 = 24.0;
-/// 表单固定标签列宽（让各行值起始 x 对齐）。
-pub const FIELD_LABEL_W: f32 = 72.0;
 
 // ── Automation panel ──
 pub const AUTO_PANEL_SPLIT_H: f32 = SPLIT_HANDLE_W;
