@@ -109,7 +109,8 @@ pub(crate) fn two_columns_right(
     horizontal(ui, gap, &[Size::remainder(), Size::exact(right_w)], add);
 }
 
-/// 三列：左固定、中间剩余、右固定。
+/// 三列：左固定、中间剩余、右固定；仅布局对照测试使用。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn three_columns(
     ui: &mut egui::Ui,
     gap: f32,

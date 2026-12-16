@@ -26,11 +26,13 @@ pub(crate) const BTN_ZONE_H: f32 = 44.0;
 pub(crate) enum DialogButtonKind {
     /// 主操作：确定/保存/创建/开始导出，强调色实底。
     Primary,
-    /// 普通操作：应用/关闭等带浅底按钮。
+    /// 普通操作：应用/关闭等带浅底按钮（旧弹窗兼容，测试覆盖）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Secondary,
     /// 幽灵操作：取消/返回/重置/刷新等，常态透明，仅悬停显底。
     Ghost,
-    /// 破坏性操作：丢弃/退出，红色文字警示。
+    /// 破坏性操作：丢弃/退出，红色文字警示（旧弹窗兼容）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Danger,
 }
 
@@ -50,6 +52,7 @@ impl<'a> DialogButton<'a> {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn secondary(text: &'a str) -> Self {
         Self {
             text,
@@ -66,15 +69,8 @@ impl<'a> DialogButton<'a> {
         }
     }
 
-    pub fn danger(text: &'a str) -> Self {
-        Self {
-            text,
-            kind: DialogButtonKind::Danger,
-            enabled: true,
-        }
-    }
-
     /// 置灰（不可点击）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self

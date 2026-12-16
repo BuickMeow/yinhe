@@ -86,26 +86,6 @@ pub(crate) fn flat_button_filled_stroked(
     )
 }
 
-/// 有底、带轻描边、文字用危险色的按钮（恢复出厂设置等破坏性操作，宽度自适应）。
-pub(crate) fn flat_button_filled_stroked_danger(
-    ui: &mut egui::Ui,
-    text: impl Into<egui::WidgetText>,
-    enabled: bool,
-) -> egui::Response {
-    flat_button_ex(
-        ui,
-        text,
-        None,
-        None,
-        enabled,
-        false,
-        Some(crate::theme::btn_bg()),
-        FILLED_RADIUS,
-        true,
-        Some(crate::theme::danger_text_bright()),
-    )
-}
-
 /// 有底按钮（标准 `btn_bg`，宽度自适应文字，带轻描边）：设置页等需要与背景区分的按钮。
 pub(crate) fn flat_button_filled_auto(
     ui: &mut egui::Ui,

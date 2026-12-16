@@ -86,7 +86,8 @@ impl<Num: egui::emath::Numeric> ControlDragValue<'_, Num> {
         self.fixed_decimals = Some(n);
         self
     }
-    /// 控件总宽（含内边距）；用于对话框里铺满表单值列的输入框。
+    /// 控件总宽（含内边距）；仅旧布局测试使用。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
         self

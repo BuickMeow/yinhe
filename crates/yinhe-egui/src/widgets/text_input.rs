@@ -17,29 +17,6 @@ pub fn control_text_input(
     control_text_input_impl(ui, text, width, id_salt, hint, false, None)
 }
 
-/// 同 [`control_text_input`]，带右侧 × 清除按钮（有内容时显示）。
-pub fn control_text_input_clearable(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    width: f32,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    hint: Option<&str>,
-) -> egui::Response {
-    control_text_input_impl(ui, text, width, id_salt, hint, true, None)
-}
-
-/// 密码输入框：沿用共享外框与文本编辑语义，圆点遮蔽由 `show_password` 切换。
-pub fn control_password_input(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    width: f32,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    hint: Option<&str>,
-    show_password: bool,
-) -> egui::Response {
-    control_text_input_impl(ui, text, width, id_salt, hint, false, Some(show_password))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn control_text_input_impl(
     ui: &mut egui::Ui,
@@ -126,57 +103,6 @@ fn control_text_input_impl(
         }
     }
 
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            control::control_stroke(ui.ctx(), true, true),
-            egui::StrokeKind::Inside,
-        );
-    }
-    resp
-}
-
-/// 自绘外框的多行输入框。
-pub fn control_text_input_multiline(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    width: f32,
-    height: f32,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-) -> egui::Response {
-    let ctx = ui.ctx().clone();
-    let radius = control::radius(&ctx);
-    let pad_x = control::pad_x(&ctx);
-    let pad_y = crate::scaling::scaled_font(&ctx, 4.0);
-    let rect = ui
-        .allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
-        .0;
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.min.x + pad_x, rect.min.y + pad_y),
-        egui::pos2(rect.max.x - pad_x, rect.max.y - pad_y),
-    );
-    let te_id = ui.scope_id().with(&id_salt);
-    let focused = ui.memory(|m| m.has_focus(te_id));
-    control::paint_bg(
-        ui.painter(),
-        rect,
-        radius,
-        control::state_fill(
-            control::field_bg(&ctx),
-            ui.is_enabled(),
-            ui.rect_contains_pointer(rect),
-            false,
-        ),
-        control::control_stroke(ui.ctx(), ui.is_enabled(), focused),
-    );
-
-    let resp = ui.put(
-        inner,
-        egui::TextEdit::multiline(text)
-            .frame(egui::Frame::NONE)
-            .id(te_id),
-    );
     if resp.has_focus() {
         ui.painter().rect_stroke(
             rect,

@@ -17,18 +17,6 @@ pub(crate) fn checkbox(
     check_scope(ui, |ui| ui.checkbox(checked, text)).inner
 }
 
-/// 行内复选框：宽度只包住文字，便于同一行并排放多个选项。
-pub(crate) fn checkbox_inline(
-    ui: &mut egui::Ui,
-    checked: &mut bool,
-    text: impl Into<egui::WidgetText>,
-) -> egui::Response {
-    if super::control::is_borderless(ui.ctx()) {
-        return styled_checkbox(ui, checked, text, false);
-    }
-    check_scope(ui, |ui| ui.checkbox(checked, text)).inner
-}
-
 /// 新设计作用域复选框：自绘方块与对勾，保留 CheckBox 无障碍角色与点击语义。
 fn styled_checkbox(
     ui: &mut egui::Ui,

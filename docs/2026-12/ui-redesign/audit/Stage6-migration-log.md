@@ -104,4 +104,5 @@
 - `picker.rs` 已移除无调用方 `default_selection()`（随阶段 3 提交）；
 - `about.rs` 旧内容绘制路径已在迁移时删除；
 - `settings.rs` 删除旧 `show_content` / `show_content_impl`、`settings_nav_item` / `nav_label`、`CATEGORY_ICONS` 与旧 `setting_row` re-export（设置窗口已完全由 UI Kit 壳 + 现有分类页承载）；
-- 其余旧布局待其页面迁移验收后删除。
+- 删除 UI Kit 迁移后遗留的旧 widgets 布局实现：`rows::value_row/setting_row/setting_row_plain/option_row/setting_card/page_title_row/panel_row/row_impl/list_row/paint_list_state` 及 `rows_layout_tests.rs`、旧复选框行内版、旧 radio/radio_value/unnamed_selected、segmented_pill、旧可清除/密码/多行输入包装、危险填充按钮包装等（约 1160 行）；
+- 保留仅测试使用的 `grid::three_columns`、数字框 `width`、`DialogButton` 旧词条并加 `cfg_attr(not(test), allow(dead_code))` 标注，避免生产构建 warning。

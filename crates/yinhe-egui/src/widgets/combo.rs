@@ -10,7 +10,8 @@ use egui_material_icons::icons::ICON_UNFOLD_MORE;
 
 use super::control;
 
-/// 默认宽度（与设置页常用下拉一致，统一等宽），调用方可按内容选 70/160/200。
+/// 默认宽度（与设置页常用下拉一致，统一等宽）；仅测试回归使用。
+#[cfg_attr(not(test), allow(dead_code))]
 pub const DEFAULT_WIDTH: f32 = 200.0;
 
 /// 固定宽度的 ComboBox，下拉项需配合 [`combo_item`] 使用。
@@ -172,16 +173,6 @@ pub fn combo_select<T: PartialEq + Clone>(
         }
     });
     changed
-}
-
-/// 使用 [`DEFAULT_WIDTH`] 的快捷版本（设置页/右键面板常用 160 宽）。
-pub fn combo_select_auto<T: PartialEq + Clone>(
-    ui: &mut egui::Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    selected: &mut T,
-    options: &[(T, String)],
-) -> bool {
-    combo_select(ui, id, selected, DEFAULT_WIDTH, options)
 }
 
 #[cfg(test)]
