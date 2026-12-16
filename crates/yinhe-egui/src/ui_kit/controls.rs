@@ -497,7 +497,7 @@ fn text_field_impl(
             style,
             tokens.color(ColorRole::Disabled),
             hint,
-            egui::Rect::from_min_max(inner.min, egui::pos2(inner.max.x, rect.max.y)),
+            inner,
             false,
         );
     }
@@ -1365,6 +1365,60 @@ mod tests {
             (*h.state() - 2.5).abs() < 0.001,
             "点击后输入中文句号小数应生效，实际 {}",
             h.state()
+        );
+    }
+
+    fn painted_text_center_y(h: &egui_kittest::Harness<'_, String>, text: &str) -> f32 {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos.y + t.galley.size().y * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("未绘制文字 {text:?}"))
+    }
+
+    #[test]
+    fn search_placeholder_centered_with_input_text() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(260.0, 80.0))
+            .build_ui_state(
+                |ui, text: &mut String| {
+                    let tokens = Tokens::new(ui.ctx(), false);
+                    search_field(ui, &tokens, text, 200.0, "搜索设置", "search_hint", true);
+                },
+                String::new(),
+            );
+        h.step();
+        h.step();
+        let input_cy = h.get_by_role(egui::Role::TextInput).rect().center().y;
+        let hint_cy = painted_text_center_y(&h, "搜索设置");
+        assert!(
+            (hint_cy - input_cy).abs() < 0.75,
+            "占位提示应与输入文字槽同中心：hint_cy={hint_cy} input_cy={input_cy}"
+        );
+
+        *h.state_mut() = "abc".to_owned();
+        h.step();
+        h.step();
+        let typed_cy = painted_text_center_y(&h, "abc");
+        assert!(
+            (typed_cy - hint_cy).abs() < 0.75,
+            "输入文字中心应与占位提示一致：typed_cy={typed_cy} hint_cy={hint_cy}"
+        );
+
+        *h.state_mut() = String::new();
+        h.step();
+        h.step();
+        let cleared_hint_cy = painted_text_center_y(&h, "搜索设置");
+        assert!(
+            (cleared_hint_cy - hint_cy).abs() < 0.75,
+            "清空后占位提示应回到原位：cleared={cleared_hint_cy} first={hint_cy}"
         );
     }
 
