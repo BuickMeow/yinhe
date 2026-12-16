@@ -81,23 +81,45 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     // ── 鼠标锁定的修饰键：提示当前筛选，避免"为什么列表少了"的困惑 ──
     if let Some(m) = state.sticky_mod {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{} +", m.label()))
-                    .color(crate::theme::accent_active()),
-            );
-            if crate::ui_kit::compat::flat_button_filled_ghost(
+        let label = format!("{} +", m.label());
+        let clear_text = t!("settings.shortcuts.keyboard.clear_filter");
+        SlotRow::new()
+            .content()
+            .content()
+            .gap(6.0)
+            .height(18.0)
+            .show(
                 ui,
-                t!("settings.shortcuts.keyboard.clear_filter").as_ref(),
-                egui::vec2(0.0, 18.0),
-                None,
-                true,
-            )
-            .clicked()
-            {
-                state.sticky_mod = None;
-            }
-        });
+                &[
+                    ui.painter()
+                        .layout_no_wrap(
+                            label.clone(),
+                            egui::FontId::proportional(crate::theme::BODY_FONT),
+                            crate::theme::accent_active(),
+                        )
+                        .size()
+                        .x,
+                    96.0,
+                ],
+                |cells| {
+                    cells.child_centered(0, |ui| {
+                        ui.label(egui::RichText::new(&label).color(crate::theme::accent_active()));
+                    });
+                    cells.child_centered(1, |ui| {
+                        if crate::ui_kit::compat::flat_button_filled_ghost(
+                            ui,
+                            clear_text.as_ref(),
+                            egui::vec2(0.0, 18.0),
+                            None,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            state.sticky_mod = None;
+                        }
+                    });
+                },
+            );
     }
 
     // ── 选中键的绑定（只显示这个键，不显示别的）──
@@ -548,25 +570,43 @@ fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[Binding]) -> Opti
     let mut result: Option<String> = None;
     let key_label = crate::shortcuts::key_display(key);
 
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(&key_label)
-                .strong()
-                .color(crate::theme::text_bright()),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(crate::widgets::menu::menu_item_button(
-                    ui,
-                    false,
-                    t!("common.cancel").as_ref(),
-                ))
-                .clicked()
-            {
-                result = Some(String::new());
-            }
+    let cancel_text = t!("common.cancel");
+    let row_h = crate::widgets::control::h(ui.ctx());
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(
+            key_label.clone(),
+            egui::FontId::proportional(crate::theme::BODY_FONT),
+            crate::theme::text_bright(),
+        )
+        .size()
+        .x;
+    SlotRow::new()
+        .content()
+        .fraction(1.0)
+        .gap(6.0)
+        .height(row_h)
+        .show(ui, &[label_w, 0.0], |cells| {
+            cells.child_centered(0, |ui| {
+                ui.label(
+                    egui::RichText::new(&key_label)
+                        .strong()
+                        .color(crate::theme::text_bright()),
+                );
+            });
+            cells.child_centered(1, |ui| {
+                if ui
+                    .add(crate::widgets::menu::menu_item_button(
+                        ui,
+                        false,
+                        cancel_text.as_ref(),
+                    ))
+                    .clicked()
+                {
+                    result = Some(String::new());
+                }
+            });
         });
-    });
     crate::ui_kit::compat::setting_group_separator(ui);
 
     // 只列这个键上**还没有**的动作，避免重复添加。
