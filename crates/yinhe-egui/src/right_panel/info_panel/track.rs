@@ -294,42 +294,48 @@ fn show_ap_port_channel(
         let port_options: Vec<(usize, String)> = (0..16)
             .map(|p| (p, format!("Port {}", (b'A' + p as u8) as char)))
             .collect();
-        crate::widgets::grid::two_columns_right(ui, 6.0, 60.0, |cells| {
-            cells.cell(|ui| {
-                let mut port_sel = midi_port as usize;
-                let port_id = ui.scope_id().with("track_port");
-                if crate::ui_kit::compat::combo_select(
-                    ui,
-                    "track_port",
-                    &mut port_sel,
-                    ui.available_width().max(1.0),
-                    &port_options,
-                ) {
-                    new_port = port_sel as u8;
-                    port_changed = true;
-                }
-                if let Some(resp) = ui.ctx().read_response(port_id) {
-                    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.port"));
-                }
+        let row_h = crate::widgets::control::h(ui.ctx());
+        crate::ui_kit::layout::SlotRow::new()
+            .fraction(1.0)
+            .fixed(60.0)
+            .gap(6.0)
+            .height(row_h)
+            .show(ui, &[], |cells| {
+                cells.child_centered(0, |ui| {
+                    let mut port_sel = midi_port as usize;
+                    let port_id = ui.scope_id().with("track_port");
+                    if crate::ui_kit::compat::combo_select(
+                        ui,
+                        "track_port",
+                        &mut port_sel,
+                        ui.available_width().max(1.0),
+                        &port_options,
+                    ) {
+                        new_port = port_sel as u8;
+                        port_changed = true;
+                    }
+                    if let Some(resp) = ui.ctx().read_response(port_id) {
+                        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.port"));
+                    }
+                });
+                cells.child_centered(1, |ui| {
+                    let mut ch_sel = midi_channel as usize;
+                    let ch_id = ui.scope_id().with("track_channel");
+                    if crate::ui_kit::compat::combo_select(
+                        ui,
+                        "track_channel",
+                        &mut ch_sel,
+                        ui.available_width().max(1.0),
+                        &ch_options,
+                    ) {
+                        new_ch = ch_sel as u8;
+                        port_changed = true;
+                    }
+                    if let Some(resp) = ui.ctx().read_response(ch_id) {
+                        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.channel"));
+                    }
+                });
             });
-            cells.cell(|ui| {
-                let mut ch_sel = midi_channel as usize;
-                let ch_id = ui.scope_id().with("track_channel");
-                if crate::ui_kit::compat::combo_select(
-                    ui,
-                    "track_channel",
-                    &mut ch_sel,
-                    ui.available_width().max(1.0),
-                    &ch_options,
-                ) {
-                    new_ch = ch_sel as u8;
-                    port_changed = true;
-                }
-                if let Some(resp) = ui.ctx().read_response(ch_id) {
-                    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.channel"));
-                }
-            });
-        });
     });
     if port_changed {
         out.port_changed = true;

@@ -134,21 +134,19 @@ fn stepper_w(ui: &egui::Ui) -> f32 {
 }
 
 /// 标签 + 控件行：先固定行高、标签列等宽再落控件，保证垂直居中对齐
-/// （与 `rows::form_row` 同法，但标签用正常字号——自定义时值不写小字）。
+/// （标签用正常字号——自定义时值不写小字）。
 fn labeled_stepper(ui: &mut egui::Ui, label: &str, add_control: impl FnOnce(&mut egui::Ui)) {
     let h = super::control::h(ui.ctx());
     let w = crate::scaling::scaled_font(ui.ctx(), 56.0);
-    crate::widgets::grid::fixed_row(ui, 4.0, h, w, |cells| {
-        cells.cell(|ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    crate::ui_kit::layout::SlotRow::new()
+        .fixed(w)
+        .fraction(1.0)
+        .gap(4.0)
+        .height(h)
+        .show(ui, &[], |cells| {
+            cells.child_centered(0, |ui| {
                 ui.label(label);
             });
+            cells.child_centered(1, add_control);
         });
-        cells.cell(|ui| {
-            ui.with_layout(
-                egui::Layout::left_to_right(egui::Align::Center),
-                add_control,
-            );
-        });
-    });
 }

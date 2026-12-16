@@ -10,6 +10,8 @@ use rust_i18n::t;
 
 use super::{control, menu, scroll};
 use crate::audio_settings::AudioSettings;
+use crate::ui_kit::layout::SlotRow;
+use crate::ui_kit::tokens::Tokens;
 use yinhe_editor_core::quantize::{QuantizePreset, presets_for_ppq};
 
 /// 工具栏按钮宽/高：与右侧分段开关同高（22）。
@@ -78,14 +80,26 @@ fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool
     let mut changed = false;
 
     // ── 启用 / 关闭 ──
-    ui.horizontal(|ui| {
-        ui.label(t!("menu.square_lock.enable"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::ui_kit::compat::switch_compact(ui, &mut settings.square_note_lock).changed() {
-                changed = true;
-            }
+    let tokens = Tokens::active(ui.ctx());
+    let row_h = control::h(ui.ctx());
+    let switch_w = row_h + tokens.px(16.0);
+    SlotRow::new()
+        .fraction(1.0)
+        .fixed(switch_w)
+        .gap(4.0)
+        .height(row_h)
+        .show(ui, &[], |cells| {
+            cells.child_centered(0, |ui| {
+                ui.label(t!("menu.square_lock.enable"));
+            });
+            cells.child_centered(1, |ui| {
+                if crate::ui_kit::compat::switch_compact(ui, &mut settings.square_note_lock)
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
         });
-    });
 
     // ── 基准档位（按 PPQ 推导的常用时值）──
     ui.label(
@@ -127,14 +141,16 @@ fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool
     };
     let mut edited = ticks;
     let left_w = crate::scaling::scaled_font(ui.ctx(), 72.0);
-    super::grid::fixed_row(ui, 4.0, row_h, left_w, |cells| {
-        cells.cell(|ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    SlotRow::new()
+        .fixed(left_w)
+        .fraction(1.0)
+        .gap(4.0)
+        .height(row_h)
+        .show(ui, &[], |cells| {
+            cells.child_centered(0, |ui| {
                 ui.label(t!("menu.square_lock.ticks"));
             });
-        });
-        cells.cell(|ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            cells.child_centered(1, |ui| {
                 crate::ui_kit::compat::stepper(&mut edited)
                     .range(1u32..=999_999)
                     .step(1.0)
@@ -143,7 +159,6 @@ fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool
                     .show(ui);
             });
         });
-    });
     if edited != ticks {
         settings.square_note_base = QuantizePreset::Absolute(edited.max(1));
         settings.square_note_lock = true;

@@ -88,17 +88,6 @@ pub(crate) fn fixed_columns(
     );
 }
 
-/// 固定行高的两列：左固定宽，右剩余宽。
-pub(crate) fn fixed_row(
-    ui: &mut egui::Ui,
-    gap: f32,
-    h: f32,
-    left_w: f32,
-    add: impl for<'a, 'b> FnOnce(&mut Cells<'a, 'b>),
-) {
-    fixed_columns(ui, gap, h, &[Size::exact(left_w), Size::remainder()], add);
-}
-
 /// 两列：左剩余宽，右固定宽（贴右）。用于“端口填满 + 通道固定”等行。
 pub(crate) fn two_columns_right(
     ui: &mut egui::Ui,
@@ -219,11 +208,17 @@ fn adjacent_rows_have_distinct_cell_ids() {
     ctx.run_ui(Default::default(), |ui| {
         let mut ids = std::collections::HashSet::new();
         for _ in 0..3 {
-            fixed_row(ui, 4., 24., 72., |cells| {
-                for _ in 0..2 {
-                    cells.cell(|ui| assert!(ids.insert(ui.scope_id())));
-                }
-            });
+            fixed_columns(
+                ui,
+                4.,
+                24.,
+                &[Size::exact(72.), Size::remainder()],
+                |cells| {
+                    for _ in 0..2 {
+                        cells.cell(|ui| assert!(ids.insert(ui.scope_id())));
+                    }
+                },
+            );
         }
     })
     .drop_without_applying_deltas();
