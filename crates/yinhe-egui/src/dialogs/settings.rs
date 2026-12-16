@@ -318,10 +318,8 @@ pub(crate) fn show_viewport(
                         let kit_appearance = s.ui_session.settings_tab == 1
                             && s.ui_session.settings_search.is_empty();
                         if kit_appearance {
-                            let tokens = crate::ui_kit::Tokens::new(
-                                &main_ctx,
-                                crate::theme::dark_mode(),
-                            );
+                            let tokens =
+                                crate::ui_kit::Tokens::new(&main_ctx, crate::theme::dark_mode());
                             let changed = crate::ui_kit::settings_page::show_appearance_page(
                                 ui, s, &main_ctx, &tokens,
                             );
