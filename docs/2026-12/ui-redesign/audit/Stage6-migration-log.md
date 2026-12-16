@@ -28,6 +28,12 @@
 - 内存占用详情窗口：`dialogs/memory_breakdown.rs` 迁移到 UI Kit：居中标题栏、20 边距、surface 分组卡片（56 高说明卡、40 高指标行、分隔线）、Caption 注释；保留动态窗口高度、memtrace 开启后的分配器/子系统明细与关闭语义；
   - 新增 `components::panel_card` 支持水平/垂直不同内边距；测试 `dialogs::memory_breakdown::tests` 2 passed。
 
+- 音频设备切换窗口：`dialogs/audio_device_switch.rs` 迁移到 UI Kit：左对齐标题栏、DialogTitle 文案、Caption 说明、surface 设备列表卡片（36 高行、滚动）、底部 Danger 退出 / Ghost 刷新 / Primary 保持当前设备；保留设备切换、刷新、退出、保持当前与动态窗口高度；
+  - `cargo test --no-run` 与 clippy 本文件无新增 warning。
+
+- 批处理弹窗外壳：`dialogs/batch.rs` 迁移到 UI Kit 标题栏/背景/底栏 Secondary 确定与空选提示；保留 Escape、批处理主体 `show_batch` 与文档绑定；
+  - `cargo test --no-run` 与 clippy 本文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
