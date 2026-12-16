@@ -152,14 +152,14 @@ impl MeterModule for SpectrumModule {
         ui.horizontal(|ui| {
             ui.label(t!("meter.fft_size"));
             let size = self.analyzer.fft_size();
-            crate::widgets::combo::combo_box(
+            crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_spectrum_fft",
                 size.to_string(),
                 120.0,
                 |ui| {
                     for &candidate in yinhe_meter::spectrum::FFT_SIZES {
-                        if crate::widgets::combo::combo_item(
+                        if crate::ui_kit::compat::combo_item(
                             ui,
                             size == candidate,
                             candidate.to_string(),
@@ -177,14 +177,14 @@ impl MeterModule for SpectrumModule {
         ui.horizontal(|ui| {
             ui.label(t!("meter.columns"));
             let columns = self.columns;
-            crate::widgets::combo::combo_box(
+            crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_spectrum_columns",
                 columns.to_string(),
                 120.0,
                 |ui| {
                     for candidate in [256_usize, 512, 1024] {
-                        if crate::widgets::combo::combo_item(
+                        if crate::ui_kit::compat::combo_item(
                             ui,
                             columns == candidate,
                             candidate.to_string(),

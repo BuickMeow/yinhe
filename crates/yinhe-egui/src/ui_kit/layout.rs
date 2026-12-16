@@ -579,11 +579,21 @@ mod tests {
 
     #[test]
     fn fixed_columns_shrink_proportionally_only_when_they_alone_do_not_fit() {
-        let tracks = [SlotTrack::Fixed(170.0), SlotTrack::Content, SlotTrack::Fixed(60.0)];
+        let tracks = [
+            SlotTrack::Fixed(170.0),
+            SlotTrack::Content,
+            SlotTrack::Fixed(60.0),
+        ];
         // 可用 = 244 - 16 = 228 < 230：只剩固定列也放不下，按比例压缩，内容列为 0。
         let tight = resolve_widths(244.0, &tracks, 8.0, &[0.0, 50.0, 0.0]);
-        assert!(approx(tight[0] + tight[1] + tight[2], 228.0), "widths={tight:?}");
-        assert!(approx(tight[0] / tight[2], 170.0 / 60.0), "widths={tight:?}");
+        assert!(
+            approx(tight[0] + tight[1] + tight[2], 228.0),
+            "widths={tight:?}"
+        );
+        assert!(
+            approx(tight[0] / tight[2], 170.0 / 60.0),
+            "widths={tight:?}"
+        );
         assert!(approx(tight[1], 0.0));
 
         // 可用 = 262 - 16 = 246 >= 230：固定列原宽保留，内容列吃剩余 16。
@@ -627,7 +637,10 @@ mod tests {
                 if i > 0 {
                     expected_x += effective_gap;
                 }
-                assert!(approx(slot.min.x, expected_x), "usable={usable} slots={slots:?}");
+                assert!(
+                    approx(slot.min.x, expected_x),
+                    "usable={usable} slots={slots:?}"
+                );
                 assert!(slot.width() >= 0.0, "usable={usable} slots={slots:?}");
                 expected_x += slot.width();
             }
@@ -669,18 +682,22 @@ mod tests {
                         }
                         // 越界子控件：按钮占 200px 宽，远超 40px 槽位。
                         let c = clicked_slot0.clone();
-                        cells.child_may_overflow(0, Layout::left_to_right(Align::Center), move |ui| {
-                            let (_, resp) =
-                                ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::click());
-                            if resp.clicked() {
-                                c.set(true);
-                            }
-                            ui.painter().rect_filled(
-                                ui.max_rect().expand(60.0),
-                                0.0,
-                                egui::Color32::from_rgb(255, 0, 0),
-                            );
-                        });
+                        cells.child_may_overflow(
+                            0,
+                            Layout::left_to_right(Align::Center),
+                            move |ui| {
+                                let (_, resp) =
+                                    ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::click());
+                                if resp.clicked() {
+                                    c.set(true);
+                                }
+                                ui.painter().rect_filled(
+                                    ui.max_rect().expand(60.0),
+                                    0.0,
+                                    egui::Color32::from_rgb(255, 0, 0),
+                                );
+                            },
+                        );
                         cells.child_centered(1, |ui| {
                             ui.label("next");
                         });

@@ -109,14 +109,14 @@ impl MeterModule for WaveformModule {
         ui.horizontal(|ui| {
             ui.label(t!("meter.time_window"));
             let secs = self.window_secs;
-            crate::widgets::combo::combo_box(
+            crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_waveform_window",
                 format!("{secs:.0} s"),
                 120.0,
                 |ui| {
                     for candidate in [2.0_f32, 5.0, 10.0, 20.0] {
-                        if crate::widgets::combo::combo_item(
+                        if crate::ui_kit::compat::combo_item(
                             ui,
                             (secs - candidate).abs() < f32::EPSILON,
                             format!("{candidate:.0} s"),

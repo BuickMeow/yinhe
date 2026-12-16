@@ -1000,8 +1000,14 @@ pub(crate) fn combo_button(
         let text_w =
             (rect.width() - tokens.px(COMBO_TEXT_INSET_X) - tokens.px(COMBO_ARROW_RESERVE))
                 .max(1.0);
-        let galley =
-            typography::layout_truncated(ui.painter(), tokens, TypeStyle::Body, color, label, text_w);
+        let galley = typography::layout_truncated(
+            ui.painter(),
+            tokens,
+            TypeStyle::Body,
+            color,
+            label,
+            text_w,
+        );
         ui.painter().galley(
             egui::pos2(
                 rect.min.x + tokens.px(COMBO_TEXT_INSET_X),
@@ -1029,7 +1035,11 @@ pub(crate) fn combo_button(
 /// ComboBox 弹出层外壳：统一主题 `Frame::popup`（描边/圆角/阴影/对称内边距）。
 ///
 /// `width` 为 egui 逻辑点；返回弹窗响应映射后的 `()`（未打开时为 `None`）。
+/// 上/下展开方向与最大高度按父容器当前裁剪区（如导出对话框的立即视口）计算，
+/// 避免小窗口里按主窗口空间误判而被裁掉半截；行内容包在按整行取高的滚动容器里，
+/// 视口底边始终压在行边界上，不出现半截行。
 pub(crate) fn combo_popup(
+    ui: &egui::Ui,
     resp: &Response,
     tokens: &Tokens,
     width: f32,
@@ -1037,13 +1047,29 @@ pub(crate) fn combo_popup(
 ) -> Option<()> {
     let popup_margin = resp.ctx.global_style().spacing.menu_margin;
     let inner_w = (width - (popup_margin.left + popup_margin.right) as f32).max(1.0);
+    let clip = ui.clip_rect();
+    let space_below = (clip.max.y - resp.rect.max.y).max(0.0);
+    let space_above = (resp.rect.min.y - clip.min.y).max(0.0);
+    let open_up = space_above > space_below;
+    let max_h = if open_up { space_above } else { space_below };
     let popup = egui::Popup::from_toggle_button_response(resp)
+        .align(if open_up {
+            egui::RectAlign::TOP_START
+        } else {
+            egui::RectAlign::BOTTOM_START
+        })
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .width(width)
         .show(|ui| {
             ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.set_max_height(max_h);
             ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-            add_contents(ui);
+            let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
+            crate::widgets::scroll::rows_scroll(ui, "combo_popup_scroll", row_h, Some(7), |ui| {
+                ui.set_min_width(inner_w);
+                add_contents(ui);
+            });
         });
     popup.map(|_| ())
 }
@@ -1109,7 +1135,7 @@ pub(crate) fn combo_box(
     let selected_label = options.get(*selected).copied().unwrap_or("");
     let resp = combo_button(ui, tokens, selected_label, w, (id_salt, "combo"), enabled);
     let mut changed = false;
-    let _ = combo_popup(&resp, tokens, w, |ui| {
+    let _ = combo_popup(ui, &resp, tokens, w, |ui| {
         for (index, label) in options.iter().enumerate() {
             let row = combo_item_row(ui, tokens, *selected == index, label);
             if row.clicked() {
@@ -1600,7 +1626,11 @@ mod tests {
         );
         // 左端有效行程内（拇指左缘附近）仍能拖到最小值。
         click(&mut h, egui::pos2(rect.min.x + 1.0, rect.center().y));
-        assert!((*h.state()).abs() < 0.001, "拖到最左应到最小值，实际 {}", *h.state());
+        assert!(
+            (*h.state()).abs() < 0.001,
+            "拖到最左应到最小值，实际 {}",
+            *h.state()
+        );
         // 右端有效行程内拖到最大值。
         click(&mut h, egui::pos2(rect.max.x - 1.0, rect.center().y));
         assert!(

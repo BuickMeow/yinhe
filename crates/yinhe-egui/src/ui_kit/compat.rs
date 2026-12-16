@@ -161,8 +161,19 @@ pub(crate) fn combo_box(
     let tokens = Tokens::active(ui.ctx());
     let label = label_of(selected_text);
     let resp = controls::combo_button(ui, &tokens, &label, width, id, ui.is_enabled());
-    let popup = controls::combo_popup(&resp, &tokens, width, add_contents);
+    let popup = controls::combo_popup(ui, &resp, &tokens, width, add_contents);
     egui::InnerResponse::new(popup, resp)
+}
+
+/// 在 `options` 中查找 `selected` 对应的显示文本（纯函数，便于单测）。
+pub(crate) fn selected_label<'a, T: PartialEq>(
+    options: &'a [(T, String)],
+    selected: &T,
+) -> Option<&'a str> {
+    options
+        .iter()
+        .find(|(v, _)| v == selected)
+        .map(|(_, s)| s.as_str())
 }
 
 pub(crate) fn combo_select<T: PartialEq + Clone>(
@@ -172,11 +183,7 @@ pub(crate) fn combo_select<T: PartialEq + Clone>(
     width: f32,
     options: &[(T, String)],
 ) -> bool {
-    let display = options
-        .iter()
-        .find(|(v, _)| v == selected)
-        .map(|(_, s)| s.clone())
-        .unwrap_or_default();
+    let display = selected_label(options, selected).unwrap_or("").to_owned();
     let mut changed = false;
     combo_box(ui, id, display, width, |ui| {
         for (value, label) in options {
@@ -678,5 +685,196 @@ mod tests {
                 });
             });
         h.run();
+    }
+
+    const DEFAULT_WIDTH: f32 = 200.0;
+
+    #[test]
+    fn selected_label_found() {
+        let opts = vec![(1u8, "a".to_owned()), (2, "b".to_owned())];
+        assert_eq!(super::selected_label(&opts, &2), Some("b"));
+    }
+
+    #[test]
+    fn selected_label_missing_returns_none() {
+        let opts = vec![(1u8, "a".to_owned())];
+        assert_eq!(super::selected_label(&opts, &9), None);
+    }
+
+    #[test]
+    fn selected_label_empty_options() {
+        let opts: Vec<(u8, String)> = vec![];
+        assert_eq!(super::selected_label(&opts, &1), None);
+    }
+
+    #[test]
+    fn default_width_is_200() {
+        assert_eq!(DEFAULT_WIDTH, 200.0);
+    }
+
+    /// 回归测试：含滚动条的 combo popup 不得出现半截行。
+    ///
+    /// 背景：ComboBox popup 内容包在 `ScrollArea` 里，默认 `max_height = spacing.combo_height = 200`。
+    /// popup 是挂在 ctx 根上的独立 `Area`，行距取全局 style（默认 `item_spacing.y = 3.0`，
+    /// 步长 24+3 = 27），200 = 7×27+11，viewport 底部会把第 8 行切出 11px 高的半截行
+    /// （视觉上“最后一项特别窄”；`menu_item_button` 跟随剩余高度把它压成 h=11，
+    /// 所以几何上它恰好顶着 clip 底、必须用行高断言才能抓住）。
+    /// popup 按整行取高（7×步长）后 viewport 底部恰好顶着下一行上沿，无半截行。
+    /// 10 个长文本选项保证内容超出 viewport（必出滚动条）。断言：
+    /// a. 所有行宽度两两相等（容差 1px）；
+    /// b. 没有任何一行横跨 clip 底边（`bottom ≤ clip_b+0.5` 或 `top ≥ clip_b-0.5`）；
+    /// c. 每一行都是完整行高（容差 1px）——半截行的真正信号。
+    #[test]
+    fn popup_rows_have_no_half_clipped_row() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct RowGeo {
+            w: f32,
+            h: f32,
+            top: f32,
+            bottom: f32,
+            clip_b: f32,
+        }
+
+        type RowRuns = Rc<RefCell<Vec<(usize, Vec<RowGeo>)>>>;
+
+        let ctx = egui::Context::default();
+        ctx.add_font(egui_material_icons::font_insert());
+        // `add_font` 下一 pass 才生效，先空跑两帧让字体度量稳定（行宽断言容差 1px）。
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+            out.textures_delta.clear();
+        }
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        // （测试帧，popup 内容闭包记录的各行几何）：闭包只在打开帧运行，以此映射回测试帧。
+        let runs: RowRuns = Rc::new(RefCell::new(Vec::new()));
+        // `resp.inner.is_some()` 为真的测试帧（popup 打开，已验证可靠）。
+        let opened: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let btn_center: Rc<RefCell<egui::Pos2>> = Rc::new(RefCell::new(egui::pos2(0.0, 0.0)));
+
+        // frame 0 实测按钮位置；frame 1 hover；frame 2 按下；frame 3 松开（click 完成弹出）；
+        // frame 4/5 保持 hover 让 popup 稳定。
+        for frame in 0..6usize {
+            let frame_now = frame;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                focused: true,
+                ..Default::default()
+            };
+            let pos = *btn_center.borrow();
+            match frame_now {
+                1 | 4 | 5 => {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                }
+                2 => {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+                3 => {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+                _ => {}
+            }
+            let runs_c = runs.clone();
+            let opened_c = opened.clone();
+            let btn_c = btn_center.clone();
+            let mut out = ctx.run_ui(raw, |ui| {
+                // 定点 Area：按钮位置逐帧稳定，click 坐标可用第 0 帧实测值。
+                egui::Area::new(egui::Id::unique("combo_half_row_reg"))
+                    .fixed_pos(egui::pos2(60.0, 80.0))
+                    .show(ui.ctx(), |ui| {
+                        // 与设置页一致的行距：复现默认 200px 高度切出半截行的条件。
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let resp = super::combo_box(
+                            ui,
+                            "combo_half_row_reg",
+                            "sel",
+                            DEFAULT_WIDTH,
+                            |ui| {
+                                let mut rows = Vec::new();
+                                for i in 0..10 {
+                                    let clip_b = ui.clip_rect().max.y;
+                                    let r = super::combo_item(
+                                        ui,
+                                        i == 0,
+                                        format!("很长很长很长的选项文本 option {i} tail tail"),
+                                    );
+                                    rows.push(RowGeo {
+                                        w: r.rect.width(),
+                                        h: r.rect.height(),
+                                        top: r.rect.min.y,
+                                        bottom: r.rect.max.y,
+                                        clip_b,
+                                    });
+                                }
+                                runs_c.borrow_mut().push((frame_now, rows));
+                            },
+                        );
+                        if resp.inner.is_some() {
+                            opened_c.borrow_mut().push(frame_now);
+                        }
+                        *btn_c.borrow_mut() = resp.response.rect.center();
+                    });
+            });
+            out.textures_delta.clear();
+        }
+
+        assert!(!opened.borrow().is_empty(), "popup 未打开，回归测试失败");
+        let all_runs = runs.borrow();
+        assert!(!all_runs.is_empty(), "popup 内容闭包未运行，回归测试失败");
+        let tokens = Tokens::active(&ctx);
+        let expected_h = crate::widgets::control::h(&ctx) + tokens.px(4.0);
+        for (frame_now, rows) in all_runs.iter() {
+            assert_eq!(rows.len(), 10, "第 {frame_now} 帧 popup 行数异常");
+            // a. 所有行宽度两两相等（容差 1px）。
+            let mut min_w = f32::MAX;
+            let mut max_w = f32::MIN;
+            for r in rows.iter() {
+                if r.w < min_w {
+                    min_w = r.w;
+                }
+                if r.w > max_w {
+                    max_w = r.w;
+                }
+            }
+            assert!(
+                max_w - min_w <= 1.0,
+                "第 {frame_now} 帧各行宽度不一致：min={min_w:.1} max={max_w:.1}"
+            );
+            // b. 没有任何一行横跨 clip 底边（要么完全在内，要么完全在下）。
+            for (i, r) in rows.iter().enumerate() {
+                let inside = r.bottom <= r.clip_b + 0.5;
+                let below = r.top >= r.clip_b - 0.5;
+                assert!(
+                    inside || below,
+                    "第 {frame_now} 帧第 {i} 行是半截行：top={:.1} bottom={:.1} clip_b={:.1}",
+                    r.top,
+                    r.bottom,
+                    r.clip_b
+                );
+            }
+            // c. 每一行都是完整行高（容差 1px）：半截行会被压成剩余高度，
+            // 几何上顶着 clip 底而不横跨它，只有行高能抓住。
+            for (i, r) in rows.iter().enumerate() {
+                assert!(
+                    (r.h - expected_h).abs() <= 1.0,
+                    "第 {frame_now} 帧第 {i} 行高异常（半截行）：h={:.1} expected={expected_h:.1}",
+                    r.h
+                );
+            }
+        }
     }
 }

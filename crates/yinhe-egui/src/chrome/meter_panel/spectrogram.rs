@@ -159,14 +159,14 @@ impl MeterModule for SpectrogramModule {
         ui.horizontal(|ui| {
             ui.label(t!("meter.fft_size"));
             let size = self.analyzer.fft_size();
-            crate::widgets::combo::combo_box(
+            crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_spectrogram_fft",
                 size.to_string(),
                 120.0,
                 |ui| {
                     for &candidate in yinhe_meter::spectrum::FFT_SIZES {
-                        if crate::widgets::combo::combo_item(
+                        if crate::ui_kit::compat::combo_item(
                             ui,
                             size == candidate,
                             candidate.to_string(),

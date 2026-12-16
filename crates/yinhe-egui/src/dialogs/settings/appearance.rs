@@ -560,9 +560,9 @@ mod tests {
         // 鼠标滚轮落在左侧导航区。
         wheel(&mut h, egui::pos2(88.0, 160.0), -600.0);
         wheel(&mut h, egui::pos2(88.0, 160.0), -600.0);
-        let shown = text_shapes(&h, &last_label).into_iter().any(|(x, _, y)| {
-            (0.0..176.0).contains(&x) && (32.0..=240.0).contains(&y)
-        });
+        let shown = text_shapes(&h, &last_label)
+            .into_iter()
+            .any(|(x, _, y)| (0.0..176.0).contains(&x) && (32.0..=240.0).contains(&y));
         assert!(
             shown,
             "矮窗侧栏滚动后仍未显示最后一个分类 {last_label}：{:?}",

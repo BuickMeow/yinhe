@@ -256,13 +256,8 @@ pub(crate) fn list_row_sized(
         } else {
             tokens.color(ColorRole::Disabled)
         };
-        let right_galley = typography::layout_no_wrap(
-            ui.painter(),
-            tokens,
-            TypeStyle::Micro,
-            right_color,
-            right,
-        );
+        let right_galley =
+            typography::layout_no_wrap(ui.painter(), tokens, TypeStyle::Micro, right_color, right);
         let pad_x = tokens.px(10.0);
         // 两列由槽位层分配：名称列吃剩余宽度，右侧信息列按实测宽度固定。
         let row = SlotRow::new()

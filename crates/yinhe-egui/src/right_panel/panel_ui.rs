@@ -77,12 +77,16 @@ pub(crate) fn field_row(ui: &mut egui::Ui, title: &str, add_control: impl FnOnce
                 );
             });
         }
-        cells.child(control_slot, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.push_id(raw_title, |ui| {
-                ui.name_inputs(title, add_control);
-            });
-        });
+        cells.child(
+            control_slot,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.push_id(raw_title, |ui| {
+                    ui.name_inputs(title, add_control);
+                });
+            },
+        );
     });
 }
 
@@ -259,14 +263,10 @@ pub(crate) fn selectable_row(
             bottom: 0.0,
         });
     row.show_in_rect(ui, rect, &[], |cells| {
-        cells.child(
-            0,
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = tokens.px(4.0);
-                add_contents(ui);
-            },
-        );
+        cells.child(0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = tokens.px(4.0);
+            add_contents(ui);
+        });
     });
     resp
 }

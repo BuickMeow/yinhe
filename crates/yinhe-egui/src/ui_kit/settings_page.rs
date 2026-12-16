@@ -157,10 +157,8 @@ fn draw_sidebar(
                         );
                         let title_h = tokens.px(18.0);
                         let width = ui.available_width().max(1.0);
-                        let (title_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(width, title_h),
-                            egui::Sense::hover(),
-                        );
+                        let (title_rect, _) = ui
+                            .allocate_exact_size(egui::vec2(width, title_h), egui::Sense::hover());
                         ui.painter().galley(
                             egui::pos2(
                                 title_rect.min.x + tokens.px(10.0),
