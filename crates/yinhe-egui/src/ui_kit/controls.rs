@@ -953,22 +953,23 @@ pub(crate) fn combo_natural_width<'a>(
     natural.min(max_width.max(tokens.px(64.0)))
 }
 
-pub(crate) fn combo_box(
+/// ComboBox 按钮本体（compat 与 controls 共用同一份绘制、命中与提示语义）。
+///
+/// `width` 为 egui 逻辑点（调用方已乘缩放因子）。
+pub(crate) fn combo_button(
     ui: &mut egui::Ui,
     tokens: &Tokens,
-    selected: &mut usize,
-    options: &[&str],
+    label: &str,
     width: f32,
-    id_salt: &str,
+    id: impl std::hash::Hash + std::fmt::Debug,
     enabled: bool,
-) -> bool {
-    let w = width * tokens.factor;
+) -> Response {
     let h = crate::widgets::control::h(ui.ctx());
     let radius = tokens.px(8.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), Sense::hover());
     let mut resp = ui.interact(
         rect,
-        ui.scope_id().with((id_salt, "combo")),
+        ui.scope_id().with(id),
         if enabled {
             Sense::click()
         } else {
@@ -978,11 +979,7 @@ pub(crate) fn combo_box(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    let selected_label = options.get(*selected).copied().unwrap_or("");
-    resp.widget_info(|| {
-        WidgetInfo::labeled(egui::Role::ComboBox, enabled, selected_label.to_owned())
-    });
-    let mut changed = false;
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, enabled, label.to_owned()));
     if ui.is_rect_visible(rect) {
         let bg = if !enabled {
             mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
@@ -1003,17 +1000,16 @@ pub(crate) fn combo_box(
         let text_w =
             (rect.width() - tokens.px(COMBO_TEXT_INSET_X) - tokens.px(COMBO_ARROW_RESERVE))
                 .max(1.0);
-        let galley = typography::layout_truncated(
-            ui.painter(),
-            tokens,
-            TypeStyle::Body,
+        let galley =
+            typography::layout_truncated(ui.painter(), tokens, TypeStyle::Body, color, label, text_w);
+        ui.painter().galley(
+            egui::pos2(
+                rect.min.x + tokens.px(COMBO_TEXT_INSET_X),
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
             color,
-            selected_label,
-            text_w,
         );
-        let text_left = rect.min.x + tokens.px(COMBO_TEXT_INSET_X);
-        let pos = egui::pos2(text_left, rect.center().y - galley.size().y * 0.5);
-        ui.painter().galley(pos, galley, color);
         paint_icon(
             ui.painter(),
             tokens,
@@ -1027,64 +1023,104 @@ pub(crate) fn combo_box(
             18.0,
         );
     }
-    // 弹窗外观统一走主题的 `Frame::popup`（主题描边/圆角/阴影/对称内边距）
-    let popup_margin = ui.spacing().menu_margin;
-    let inner_w = (w - (popup_margin.left + popup_margin.right) as f32).max(1.0);
-    let popup = egui::Popup::from_toggle_button_response(&resp)
+    resp
+}
+
+/// ComboBox 弹出层外壳：统一主题 `Frame::popup`（描边/圆角/阴影/对称内边距）。
+///
+/// `width` 为 egui 逻辑点；返回弹窗响应映射后的 `()`（未打开时为 `None`）。
+pub(crate) fn combo_popup(
+    resp: &Response,
+    tokens: &Tokens,
+    width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> Option<()> {
+    let popup_margin = resp.ctx.global_style().spacing.menu_margin;
+    let inner_w = (width - (popup_margin.left + popup_margin.right) as f32).max(1.0);
+    let popup = egui::Popup::from_toggle_button_response(resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .width(w)
+        .width(width)
         .show(|ui| {
             ui.set_min_width(inner_w);
             ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-            let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
-            let row_w = inner_w;
-            let text_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
-            for (index, label) in options.iter().enumerate() {
-                let (row_rect, row) =
-                    ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
-                let is_selected = *selected == index;
-                row.widget_info(|| {
-                    WidgetInfo::selected(egui::Role::Button, true, is_selected, (*label).to_owned())
-                });
-                let bg = if is_selected {
-                    tokens.palette.accent_soft
-                } else if row.hovered() {
-                    tokens.palette.surface_hover
-                } else {
-                    Color32::TRANSPARENT
-                };
-                if bg != Color32::TRANSPARENT {
-                    ui.painter().rect_filled(row_rect, tokens.px(6.0), bg);
-                }
-                let color = if is_selected {
-                    tokens.palette.accent
-                } else {
-                    tokens.palette.text
-                };
-                let text_rect = egui::Rect::from_min_max(
-                    egui::pos2(row_rect.min.x + text_pad, row_rect.min.y),
-                    egui::pos2(row_rect.max.x - text_pad, row_rect.max.y),
-                );
-                let _ = typography::paint_line(
-                    ui.painter(),
-                    tokens,
-                    TypeStyle::Body,
-                    color,
-                    label,
-                    text_rect,
-                    false,
-                );
-                if row.clicked() {
-                    *selected = index;
-                    changed = true;
-                    ui.close();
-                }
-            }
+            add_contents(ui);
         });
-    let _ = popup;
-    changed
+    popup.map(|_| ())
 }
 
+/// 下拉项（compat 与 controls 共用的单行绘制；文字与上下边距采用同一 `item_pad`）。
+pub(crate) fn combo_item_row(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    selected: bool,
+    label: &str,
+) -> Response {
+    let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(1.0), row_h),
+        Sense::click(),
+    );
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, label.to_owned()));
+    if ui.is_rect_visible(rect) {
+        let bg = if selected {
+            tokens.palette.accent_soft
+        } else if resp.hovered() {
+            tokens.palette.surface_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, tokens.px(6.0), bg);
+        }
+        let text_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
+        let color = if selected {
+            tokens.palette.accent
+        } else {
+            tokens.palette.text
+        };
+        let text_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.min.x + text_pad, rect.min.y),
+            egui::pos2(rect.max.x - text_pad, rect.max.y),
+        );
+        let _ = typography::paint_line(
+            ui.painter(),
+            tokens,
+            TypeStyle::Body,
+            color,
+            label,
+            text_rect,
+            false,
+        );
+    }
+    resp
+}
+
+pub(crate) fn combo_box(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    selected: &mut usize,
+    options: &[&str],
+    width: f32,
+    id_salt: &str,
+    enabled: bool,
+) -> bool {
+    let w = width * tokens.factor;
+    let selected_label = options.get(*selected).copied().unwrap_or("");
+    let resp = combo_button(ui, tokens, selected_label, w, (id_salt, "combo"), enabled);
+    let mut changed = false;
+    let _ = combo_popup(&resp, tokens, w, |ui| {
+        for (index, label) in options.iter().enumerate() {
+            let row = combo_item_row(ui, tokens, *selected == index, label);
+            if row.clicked() {
+                *selected = index;
+                changed = true;
+                ui.close();
+            }
+        }
+    });
+    changed
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn number_field(
     ui: &mut egui::Ui,

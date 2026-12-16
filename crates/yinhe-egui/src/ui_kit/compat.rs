@@ -3,8 +3,8 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, StrokeKind, WidgetInfo};
-use egui_material_icons::icons::{ICON_ADD, ICON_EXPAND_MORE, ICON_REMOVE};
+use eframe::egui::{self, Color32, Response, Sense, Stroke, StrokeKind};
+use egui_material_icons::icons::{ICON_ADD, ICON_REMOVE};
 
 use super::controls::{self, ButtonKind, ButtonSize};
 use super::tokens::{ColorRole, Tokens};
@@ -148,46 +148,7 @@ pub(crate) fn combo_item(
 ) -> Response {
     let tokens = Tokens::active(ui.ctx());
     let label = label_of(label);
-    let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(1.0), row_h),
-        Sense::click(),
-    );
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, label.clone()));
-    if ui.is_rect_visible(rect) {
-        let bg = if selected {
-            tokens.palette.accent_soft
-        } else if resp.hovered() {
-            tokens.palette.surface_hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, tokens.px(6.0), bg);
-        }
-        let text_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
-        let color = if selected {
-            tokens.palette.accent
-        } else {
-            tokens.palette.text
-        };
-        // 文字左缘与上下缘等距：在行内缩进 item_pad，与菜单项保持同一对称规则。
-        let text_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + text_pad, rect.min.y),
-            egui::pos2(rect.max.x - text_pad, rect.max.y),
-        );
-        let _ = typography::paint_line(
-            ui.painter(),
-            &tokens,
-            TypeStyle::Body,
-            color,
-            &label,
-            text_rect,
-            false,
-        );
-    }
-    resp
+    controls::combo_item_row(ui, &tokens, selected, &label)
 }
 
 pub(crate) fn combo_box(
@@ -199,70 +160,9 @@ pub(crate) fn combo_box(
 ) -> egui::InnerResponse<Option<()>> {
     let tokens = Tokens::active(ui.ctx());
     let label = label_of(selected_text);
-    let h = crate::widgets::control::h(ui.ctx());
-    let radius = tokens.px(8.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), Sense::hover());
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label.clone()));
-    if ui.is_rect_visible(rect) {
-        let bg = if !ui.is_enabled() {
-            tokens.palette.surface_2
-        } else if resp.is_pointer_button_down_on() {
-            tokens.palette.surface_3
-        } else if resp.hovered() {
-            tokens.palette.surface_hover
-        } else {
-            tokens.palette.surface_2
-        };
-        ui.painter().rect_filled(rect, radius, bg);
-        let text_w = (rect.width()
-            - tokens.px(super::controls::COMBO_TEXT_INSET_X)
-            - tokens.px(super::controls::COMBO_ARROW_RESERVE))
-        .max(1.0);
-        let galley = typography::layout_truncated(
-            ui.painter(),
-            &tokens,
-            TypeStyle::Body,
-            tokens.palette.text,
-            &label,
-            text_w,
-        );
-        ui.painter().galley(
-            egui::pos2(
-                rect.min.x + tokens.px(super::controls::COMBO_TEXT_INSET_X),
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            tokens.palette.text,
-        );
-        ui.painter().text(
-            egui::pos2(rect.max.x - tokens.px(14.0), rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            ICON_EXPAND_MORE.codepoint,
-            egui::FontId::new(tokens.px(18.0), ICON_EXPAND_MORE.font_family()),
-            tokens.palette.text_3,
-        );
-        if resp.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                radius,
-                Stroke::new(tokens.px(1.0), tokens.palette.accent_border),
-                StrokeKind::Inside,
-            );
-        }
-    }
-    // 弹窗外观统一走主题的 `Frame::popup`（主题描边/圆角/阴影/对称内边距）
-    let popup_margin = ui.spacing().menu_margin;
-    let inner_w = (width - (popup_margin.left + popup_margin.right) as f32).max(1.0);
-    let popup = egui::Popup::from_toggle_button_response(&resp)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .width(width)
-        .show(|ui| {
-            ui.set_min_width(inner_w);
-            ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-            add_contents(ui);
-        });
-    egui::InnerResponse::new(popup.map(|_| ()), resp)
+    let resp = controls::combo_button(ui, &tokens, &label, width, id, ui.is_enabled());
+    let popup = controls::combo_popup(&resp, &tokens, width, add_contents);
+    egui::InnerResponse::new(popup, resp)
 }
 
 pub(crate) fn combo_select<T: PartialEq + Clone>(

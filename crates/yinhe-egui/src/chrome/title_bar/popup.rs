@@ -16,6 +16,7 @@ use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 
 use super::TitleBarAction;
+use crate::ui_kit::layout::{Padding, SlotRow};
 use super::paint::BarMetrics;
 use crate::chrome::transport_bar_recent::{
     format_opened_at, recent_display_name, recent_file_icon,
@@ -257,71 +258,83 @@ fn row(ui: &mut egui::Ui, row_h: f32, spec: RowSpec<'_>) -> RowOutcome {
     }
 
     let icon_btn_w = scale(ICON_BTN_W);
-    // 左边距取与上下边距一致（与 MenuItemButton 共用同一公式）
+    // 左边距取与上下边距一致（与 MenuItemButton 共用同一公式）；右侧两列各占一个图标按钮宽。
     let h_pad = crate::widgets::menu::item_pad(&ctx, row_h);
-    let text_w = (row_w - h_pad * 2.0 - icon_btn_w * 2.0).max(0.0);
-    let job =
-        crate::widgets::icon_text::icon_text(icon, label, crate::theme::FILE_MENU_FONT, text_color);
-    let galley = egui::WidgetText::from(job).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        text_w,
-        egui::TextStyle::Button,
-    );
-    ui.painter().galley(
-        egui::pos2(
-            row_rect.min.x + h_pad,
-            row_rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        text_color,
-    );
-
+    let row = SlotRow::new()
+        .fraction(1.0)
+        .fixed(icon_btn_w)
+        .fixed(icon_btn_w)
+        .height(row_h)
+        .padding(Padding {
+            left: h_pad,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        });
     let mut out = RowOutcome::default();
     let center_y = row_rect.center().y;
-    if row_hovered {
-        // 右侧两个图标按钮：左 = 在新窗口打开，右 = 删除（最右）
-        let new_rect = egui::Rect::from_center_size(
-            egui::pos2(row_rect.max.x - icon_btn_w * 1.5, center_y),
-            egui::vec2(icon_btn_w, icon_btn_w),
+    row.show_in_rect(ui, row_rect, &[], |cells| {
+        let painter = cells.painter();
+        let ui_ref = cells.ui_ref();
+        let text_rect = cells.slot_rect(0).unwrap_or(row_rect);
+        let job = crate::widgets::icon_text::icon_text(
+            icon,
+            label,
+            crate::theme::FILE_MENU_FONT,
+            text_color,
         );
-        let del_rect = egui::Rect::from_center_size(
-            egui::pos2(row_rect.max.x - icon_btn_w * 0.5, center_y),
-            egui::vec2(icon_btn_w, icon_btn_w),
+        let galley = egui::WidgetText::from(job).into_galley(
+            ui_ref,
+            Some(egui::TextWrapMode::Truncate),
+            text_rect.width(),
+            egui::TextStyle::Button,
         );
-        out.open_new = icon_button(
-            ui,
-            new_rect,
-            ICON_OPEN_IN_NEW,
-            (id_salt.0, id_salt.1, "new"),
-            false,
-            &t!("hint.title_bar.open_new"),
-        )
-        .clicked();
-        out.remove = icon_button(
-            ui,
-            del_rect,
-            ICON_CLOSE,
-            (id_salt.0, id_salt.1, "del"),
-            true,
-            remove_hint,
-        )
-        .clicked();
-    } else if check_mark {
-        // 活跃文档：右端勾选（与 Zed 的当前项标记一致）
-        let rect = egui::Rect::from_center_size(
-            egui::pos2(row_rect.max.x - icon_btn_w * 0.5, center_y),
-            egui::vec2(icon_btn_w, icon_btn_w),
+        painter.galley(
+            egui::pos2(
+                text_rect.min.x,
+                center_y - galley.size().y * 0.5,
+            ),
+            galley,
+            text_color,
         );
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            ICON_CHECK.codepoint.to_string(),
-            egui::FontId::new(crate::theme::ICON_FONT_SM, ICON_CHECK.font_family()),
-            crate::theme::text_primary(),
-        );
-    }
-    crate::widgets::hint::hover_popup(ui.ctx(), &resp, hint);
+        if row_hovered {
+            // 右侧两个图标按钮：左 = 在新窗口打开，右 = 删除（最右）
+            if let Some(new_rect) = cells.slot_rect(1) {
+                out.open_new = icon_button(
+                    ui_ref,
+                    new_rect,
+                    ICON_OPEN_IN_NEW,
+                    (id_salt.0, id_salt.1, "new"),
+                    false,
+                    &t!("hint.title_bar.open_new"),
+                )
+                .clicked();
+            }
+            if let Some(del_rect) = cells.slot_rect(2) {
+                out.remove = icon_button(
+                    ui_ref,
+                    del_rect,
+                    ICON_CLOSE,
+                    (id_salt.0, id_salt.1, "del"),
+                    true,
+                    remove_hint,
+                )
+                .clicked();
+            }
+        } else if check_mark {
+            // 活跃文档：右端勾选（与 Zed 的当前项标记一致）
+            if let Some(rect) = cells.slot_rect(2) {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    ICON_CHECK.codepoint.to_string(),
+                    egui::FontId::new(crate::theme::ICON_FONT_SM, ICON_CHECK.font_family()),
+                    crate::theme::text_primary(),
+                );
+            }
+        }
+    });
+    crate::widgets::hint::hover_popup(&ctx, &resp, hint);
     out.clicked = resp.clicked();
     out
 }

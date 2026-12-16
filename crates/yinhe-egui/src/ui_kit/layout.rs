@@ -335,6 +335,11 @@ impl SlotCells<'_> {
         self.painter.clone()
     }
 
+    /// 只读父级 Ui（用于只读查询、字体测量与 `interact`，不能用于创建子控件）。
+    pub(crate) fn ui_ref(&self) -> &Ui {
+        self.ui
+    }
+
     /// 在指定槽位内创建子 UI 并渲染；子 UI 的实际占用不得超出所分配矩形。
     ///
     /// 隔离保证：

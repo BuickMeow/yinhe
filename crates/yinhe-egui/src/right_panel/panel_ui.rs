@@ -8,7 +8,7 @@
 
 use crate::scaling::scaled_font;
 use crate::ui_kit::components;
-use crate::ui_kit::layout::SlotRow;
+use crate::ui_kit::layout::{Padding, SlotRow};
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 use eframe::egui;
@@ -248,17 +248,26 @@ pub(crate) fn selectable_row(
     );
     paint_row_state(ui, &resp, selected);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let pad = tokens.px(10.0);
-    let inner = rect.shrink2(egui::vec2(pad.min(rect.width() * 0.5), 0.0));
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = tokens.px(4.0);
-            add_contents(ui);
-        },
-    );
+    let pad = tokens.px(10.0).min(rect.width() * 0.5);
+    let row = SlotRow::new()
+        .fraction(1.0)
+        .height(height)
+        .padding(Padding {
+            left: pad,
+            right: pad,
+            top: 0.0,
+            bottom: 0.0,
+        });
+    row.show_in_rect(ui, rect, &[], |cells| {
+        cells.child(
+            0,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = tokens.px(4.0);
+                add_contents(ui);
+            },
+        );
+    });
     resp
 }
 
