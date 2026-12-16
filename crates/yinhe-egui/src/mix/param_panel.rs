@@ -229,40 +229,54 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                             panel.rebuild_filter();
                         }
 
-                        crate::widgets::rows::inline_row(ui, |ui| {
-                            let ctx = ui.ctx().clone();
-                            let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-                            ui.label(
-                                egui::RichText::new(t!("mix.search"))
-                                    .size(scale(crate::theme::BODY_FONT))
-                                    .color(crate::theme::text_label()),
-                            );
-                            let search_resp = crate::ui_kit::compat::control_text_input(
-                                ui,
-                                &mut panel.search,
-                                200.0,
-                                "plugin_param_search",
-                                None,
-                            );
-                            crate::widgets::hint::hover(
-                                ui.ctx(),
-                                &search_resp,
-                                t!("hint.mix.param_search"),
-                            );
-                            if search_resp.changed() {
-                                panel.filter_dirty = true;
-                            }
-                            let count = format!("{}/{}", panel.filtered.len(), panel.params.len());
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        egui::RichText::new(count)
-                                            .size(scale(crate::theme::SMALL_FONT))
-                                            .color(crate::theme::text_secondary()),
-                                    );
-                                },
-                            );
+                        let ctx = ui.ctx().clone();
+                        let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+                        let count = format!("{}/{}", panel.filtered.len(), panel.params.len());
+                        let count_color = crate::theme::text_secondary();
+                        let count_font =
+                            egui::FontId::proportional(scale(crate::theme::SMALL_FONT));
+                        let count_w = ui
+                            .painter()
+                            .layout_no_wrap(count.clone(), count_font, count_color)
+                            .size()
+                            .x;
+                        let row_h = crate::widgets::control::h(ui.ctx());
+                        let row = crate::ui_kit::layout::SlotRow::new()
+                            .fraction(1.0)
+                            .fixed(count_w)
+                            .gap(scale(8.0))
+                            .height(row_h);
+                        row.show(ui, &[], |cells| {
+                            cells.child_centered(0, |ui| {
+                                ui.spacing_mut().item_spacing.x = scale(6.0);
+                                ui.label(
+                                    egui::RichText::new(t!("mix.search"))
+                                        .size(scale(crate::theme::BODY_FONT))
+                                        .color(crate::theme::text_label()),
+                                );
+                                let search_resp = crate::ui_kit::compat::control_text_input(
+                                    ui,
+                                    &mut panel.search,
+                                    200.0,
+                                    "plugin_param_search",
+                                    None,
+                                );
+                                crate::widgets::hint::hover(
+                                    ui.ctx(),
+                                    &search_resp,
+                                    t!("hint.mix.param_search"),
+                                );
+                                if search_resp.changed() {
+                                    panel.filter_dirty = true;
+                                }
+                            });
+                            cells.child_centered(1, |ui| {
+                                ui.label(
+                                    egui::RichText::new(count)
+                                        .size(scale(crate::theme::SMALL_FONT))
+                                        .color(count_color),
+                                );
+                            });
                         });
                         ui.separator();
 

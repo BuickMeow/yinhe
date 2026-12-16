@@ -10,6 +10,7 @@ use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 
 use crate::right_panel::{InfoContent, RightTab};
 use crate::theme;
+use crate::ui_kit::layout::SlotRow;
 
 use super::constants::automation_targets;
 use super::interaction;
@@ -189,18 +190,23 @@ pub(crate) fn show_target_combo(
                             _ => 0,
                         };
                         let old = v;
-                        crate::widgets::rows::inline_row(ui, |ui| {
-                            ui.label(t!("automation.custom_cc").as_ref());
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    crate::ui_kit::compat::stepper(&mut v)
-                                        .range(0..=127)
-                                        .step(1.0)
-                                        .width(stepper_w)
-                                        .show(ui);
-                                },
-                            );
+                        let row_h = crate::widgets::control::h(ui.ctx());
+                        let row = SlotRow::new()
+                            .fraction(1.0)
+                            .fixed(stepper_w)
+                            .gap(scale(10.0))
+                            .height(row_h);
+                        row.show(ui, &[], |cells| {
+                            cells.child_centered(0, |ui| {
+                                ui.label(t!("automation.custom_cc").as_ref());
+                            });
+                            cells.child_centered(1, |ui| {
+                                crate::ui_kit::compat::stepper(&mut v)
+                                    .range(0..=127)
+                                    .step(1.0)
+                                    .width(stepper_w)
+                                    .show(ui);
+                            });
                         });
                         if v != old {
                             panel.selected_target = AutomationTarget::CC {
@@ -216,18 +222,23 @@ pub(crate) fn show_target_combo(
                             _ => 0,
                         };
                         let old = v;
-                        crate::widgets::rows::inline_row(ui, |ui| {
-                            ui.label(t!("automation.custom_rpn").as_ref());
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    crate::ui_kit::compat::stepper(&mut v)
-                                        .range(0..=127)
-                                        .step(1.0)
-                                        .width(stepper_w)
-                                        .show(ui);
-                                },
-                            );
+                        let row_h = crate::widgets::control::h(ui.ctx());
+                        let row = SlotRow::new()
+                            .fraction(1.0)
+                            .fixed(stepper_w)
+                            .gap(scale(10.0))
+                            .height(row_h);
+                        row.show(ui, &[], |cells| {
+                            cells.child_centered(0, |ui| {
+                                ui.label(t!("automation.custom_rpn").as_ref());
+                            });
+                            cells.child_centered(1, |ui| {
+                                crate::ui_kit::compat::stepper(&mut v)
+                                    .range(0..=127)
+                                    .step(1.0)
+                                    .width(stepper_w)
+                                    .show(ui);
+                            });
                         });
                         if v != old {
                             panel.selected_target = AutomationTarget::Rpn {
