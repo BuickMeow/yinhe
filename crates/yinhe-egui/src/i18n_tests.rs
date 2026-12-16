@@ -122,6 +122,42 @@ fn all_hint_keys_are_referenced() {
     );
 }
 
+/// 回归：已本地化的界面文案不得重新写死成字面量（否则会绕过 15 语言同步）。
+#[test]
+fn event_browser_and_toolbar_texts_use_i18n() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let checks: [(&str, &[&str]); 4] = [
+        (
+            "right_panel/event_browser/unified.rs",
+            &[
+                "format!(\"(track #",
+                "format!(\"key ",
+                "\"Tempo\".to_string()",
+                "format!(\"program ",
+            ],
+        ),
+        (
+            "right_panel/event_browser.rs",
+            &["\"PPQ\"", "\"Tracks\"", "\"Notes\"", "\\u{ff08}\\u{672a}"],
+        ),
+        ("chrome/tool_bar.rs", &["\"CLIP\"", "\"SONG\"", "\"Scale\""]),
+        (
+            "widgets/quantize_button.rs",
+            &["\"AUTO\".to_string()", "\"OFF\".to_string()"],
+        ),
+    ];
+    for (rel, needles) in checks {
+        let text = std::fs::read_to_string(src.join(rel))
+            .unwrap_or_else(|e| panic!("读取 {rel} 失败: {e}"));
+        for needle in needles {
+            assert!(
+                !text.contains(needle),
+                "{rel} 仍硬编码界面文案 {needle:?}，应改用 t! 多语言键"
+            );
+        }
+    }
+}
+
 /// 递归扫描 rs 文件里的 `t!("key"` 字面量。
 fn collect_t_keys(dir: &PathBuf, out: &mut BTreeSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {

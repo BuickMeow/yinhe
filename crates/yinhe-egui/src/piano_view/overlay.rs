@@ -557,7 +557,7 @@ pub(crate) fn draw_overlays(
             ui.painter().text(
                 clip_header.center(),
                 egui::Align2::CENTER_CENTER,
-                "CLIP",
+                rust_i18n::t!("tool_bar.scope.clip").as_ref(),
                 egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT),
                 crate::theme::text_muted(),
             );

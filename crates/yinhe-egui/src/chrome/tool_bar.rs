@@ -131,9 +131,11 @@ pub fn show(
                 // [CLIP|SONG]：分段开关，小字号，带背景。总开关关闭时只保留 SONG。
                 if clip_enabled {
                     let scope_active = usize::from(!*clip_mode);
+                    let clip_label = t!("tool_bar.scope.clip");
+                    let song_label = t!("tool_bar.scope.song");
                     if let Some(i) = segmented(
                         ui,
-                        &["CLIP", "SONG"],
+                        &[clip_label.as_ref(), song_label.as_ref()],
                         Some(scope_active),
                         SCOPE_SEG_MIN_W,
                         h,
@@ -148,9 +150,10 @@ pub fn show(
 
                 // Scale 开关（单段胶囊，矮按钮）。
                 let fold_on = view.layout.fold_mask != 0;
+                let scale_toggle_label = t!("timecode.scale");
                 if segmented(
                     ui,
-                    &["Scale"],
+                    &[scale_toggle_label.as_ref()],
                     fold_on.then_some(0),
                     SCALE_SEG_MIN_W,
                     h,
@@ -374,11 +377,24 @@ fn right_group_width(
         ORIENT_SEG_MIN_W,
     );
     let scope_w = if clip_enabled {
-        segmented_labels_width(ui, &["CLIP", "SONG"], SCOPE_SEG_FONT, SCOPE_SEG_MIN_W)
+        let clip_label = t!("tool_bar.scope.clip");
+        let song_label = t!("tool_bar.scope.song");
+        segmented_labels_width(
+            ui,
+            &[clip_label.as_ref(), song_label.as_ref()],
+            SCOPE_SEG_FONT,
+            SCOPE_SEG_MIN_W,
+        )
     } else {
         0.0
     };
-    let scale_w = segmented_labels_width(ui, &["Scale"], SCALE_SEG_FONT, SCALE_SEG_MIN_W);
+    let scale_toggle_label = t!("timecode.scale");
+    let scale_w = segmented_labels_width(
+        ui,
+        &[scale_toggle_label.as_ref()],
+        SCALE_SEG_FONT,
+        SCALE_SEG_MIN_W,
+    );
     let label_w = segment_label_width(ui, scale_label, SCALE_SEG_FONT, SCALE_LABEL_MIN_W);
     let quantize_w = crate::widgets::quantize_button::TOOL_W;
     let square_w = crate::widgets::square_lock::BTN_W;
@@ -508,7 +524,8 @@ mod tests {
             };
             let scale = find("C Major");
             // 右起顺序：和弦（最靠中间）→ AUTO → 调式名。
-            let auto = find("AUTO ▾");
+            let auto_text = format!("{} ▾", t!("quantize.auto_short"));
+            let auto = find(&auto_text);
             let chord = find("Cmaj7");
             assert!(
                 chord.max.x <= auto.min.x + 0.5,

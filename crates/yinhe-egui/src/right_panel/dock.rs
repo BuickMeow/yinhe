@@ -460,10 +460,7 @@ mod tests {
             tabs[0]
         );
         let gap = tabs[1].min.x - tabs[0].max.x;
-        assert!(
-            (gap - 4.0).abs() <= 0.5,
-            "标签间距应为 4，实际 {gap:.1}"
-        );
+        assert!((gap - 4.0).abs() <= 0.5, "标签间距应为 4，实际 {gap:.1}");
     }
 
     /// 同一面板类型出现在多栏时，各栏滚动状态必须相互独立。

@@ -149,7 +149,7 @@ fn build_events(doc: &Document, scope: Option<u16>, filter: EventFilter) -> Vec<
                 for e in &c.key_sig {
                     out.push(UnifiedEvent {
                         tick: e.tick,
-                        kind: EventKind::KeySig(e.root % 12, e.scale.display_name().to_string()),
+                        kind: EventKind::KeySig(e.root % 12, e.scale.english_name().to_string()),
                     });
                 }
             }
@@ -263,12 +263,12 @@ pub fn show_events(
                     .get(i as usize)
                     .map(|tr| {
                         if tr.name.is_empty() {
-                            format!("(track #{i})")
+                            t!("event_browser.track_unnamed", n = i).to_string()
                         } else {
                             tr.name.clone()
                         }
                     })
-                    .unwrap_or_else(|| format!("(track #{i})")),
+                    .unwrap_or_else(|| t!("event_browser.track_unnamed", n = i).to_string()),
                 None => global_label.clone(),
             };
             let icon_w = row_h;
@@ -286,7 +286,7 @@ pub fn show_events(
                 for (i, track) in doc.data.model.tracks.iter().enumerate() {
                     let name = &track.name;
                     let label = if name.is_empty() {
-                        format!("(track #{i})")
+                        t!("event_browser.track_unnamed", n = i).to_string()
                     } else {
                         name.clone()
                     };
@@ -389,7 +389,9 @@ pub fn show_events(
         crate::right_panel::panel_ui::row_card(ui, |ui| {
             // 事件表行高即数据行高：去掉 egui 表格默认的上下各 2px 单元格外边距。
             ui.visuals_mut().table.cell_margin = egui::Margin::symmetric(
-                crate::ui_kit::tokens::Tokens::active(ui.ctx()).px(4.0).round() as i8,
+                crate::ui_kit::tokens::Tokens::active(ui.ctx())
+                    .px(4.0)
+                    .round() as i8,
                 0,
             );
             let tb = TableBuilder::new(ui)
@@ -434,14 +436,17 @@ pub fn show_events(
                             end_tick,
                         } => (
                             t!("event_browser.title.notes").to_string(),
-                            format!(
-                                "key {key} · vel {velocity} · gate {}",
-                                end_tick.saturating_sub(ev.tick)
-                            ),
+                            t!(
+                                "event_browser.detail.note",
+                                key = key,
+                                velocity = velocity,
+                                gate = end_tick.saturating_sub(ev.tick)
+                            )
+                            .to_string(),
                         ),
                         EventKind::Pc { program } => (
                             t!("event_browser.title.program_change").to_string(),
-                            format!("program {program}"),
+                            t!("event_browser.detail.program", program = program).to_string(),
                         ),
                         EventKind::Automation { label, value } => (label.clone(), value.clone()),
                         EventKind::Lyric(text) => {
@@ -450,7 +455,10 @@ pub fn show_events(
                         EventKind::Chord(text) => {
                             (t!("event_browser.title.chord").to_string(), text.clone())
                         }
-                        EventKind::Tempo(bpm) => ("Tempo".to_string(), format!("{bpm:.2} BPM")),
+                        EventKind::Tempo(bpm) => (
+                            t!("event_browser.title.tempo").to_string(),
+                            format!("{bpm:.2} BPM"),
+                        ),
                         EventKind::TimeSig(num, den) => (
                             t!("event_browser.title.timesig").to_string(),
                             format!("{num}/{den}"),

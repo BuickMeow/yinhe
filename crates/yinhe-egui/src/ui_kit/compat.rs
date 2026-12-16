@@ -593,7 +593,10 @@ mod tests {
         let expected_fill = crate::theme::app_bg();
         let expected_stroke = h.ctx.global_style().visuals.window_stroke;
         // 主题阴影会把背景+描边包进 `Shape::Vec`，递归平铺后再统计。
-        fn visit_rects(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32, egui::Stroke)>) {
+        fn visit_rects(
+            shape: &egui::Shape,
+            out: &mut Vec<(egui::Rect, egui::Color32, egui::Stroke)>,
+        ) {
             match shape {
                 egui::Shape::Rect(r) => out.push((r.rect, r.fill, r.stroke)),
                 egui::Shape::Vec(shapes) => {

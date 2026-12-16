@@ -74,11 +74,7 @@ impl Palette {
             mix_bg(Color32::BLACK, 0.03)
         };
         let text = t.text_primary;
-        let text_2 = if dark {
-            t.text_secondary
-        } else {
-            t.text_muted
-        };
+        let text_2 = if dark { t.text_secondary } else { t.text_muted };
         let text_3 = if dark {
             mix(t.text_muted, t.text_label, 0.55)
         } else {

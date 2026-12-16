@@ -21,8 +21,8 @@ const TRI_H: f32 = 3.0;
 /// 档位 → 文字。
 fn label(quantize: QuantizePreset) -> String {
     match quantize {
-        QuantizePreset::Auto => "AUTO".to_string(),
-        QuantizePreset::Off | QuantizePreset::Absolute(1) => "OFF".to_string(),
+        QuantizePreset::Auto => t!("quantize.auto_short").to_string(),
+        QuantizePreset::Off | QuantizePreset::Absolute(1) => t!("quantize.off_short").to_string(),
         QuantizePreset::Absolute(n) => n.to_string(),
         QuantizePreset::Fraction(num, den) => format!("{num}/{den}"),
     }

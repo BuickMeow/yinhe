@@ -256,8 +256,14 @@ mod tests {
             let stroke = style.visuals.window_stroke;
             assert_eq!(stroke.width, 1.0, "弹窗描边宽度");
             assert_eq!(stroke.color, line_fg(), "弹窗描边应跟随主题 line_fg");
-            assert_eq!(style.visuals.menu_corner_radius, egui::CornerRadius::same(8));
-            assert_eq!(style.visuals.window_corner_radius, egui::CornerRadius::same(8));
+            assert_eq!(
+                style.visuals.menu_corner_radius,
+                egui::CornerRadius::same(8)
+            );
+            assert_eq!(
+                style.visuals.window_corner_radius,
+                egui::CornerRadius::same(8)
+            );
             assert!(
                 style.visuals.popup_shadow.blur > 0 && style.visuals.popup_shadow.color.a() > 0,
                 "弹窗阴影应可见"
@@ -265,11 +271,7 @@ mod tests {
             let margin = style.spacing.menu_margin;
             assert_eq!(margin.left, margin.right, "弹窗左右内边距对称");
             assert_eq!(margin.top, margin.bottom, "弹窗上下内边距对称");
-            assert!(
-                margin.left >= 8,
-                "弹窗内边距不应过窄，实际 {}",
-                margin.left
-            );
+            assert!(margin.left >= 8, "弹窗内边距不应过窄，实际 {}", margin.left);
         }
         set_theme(BaseColors::DARK);
     }

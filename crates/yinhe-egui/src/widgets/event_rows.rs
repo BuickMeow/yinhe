@@ -445,7 +445,7 @@ pub(crate) fn controls(
     let resp = ui.put(
         button_rect,
         egui::Button::new(
-            egui::RichText::new("Events ▾")
+            egui::RichText::new(format!("{} ▾", rust_i18n::t!("panel.section.events")))
                 .size(crate::theme::SMALL_LABEL_FONT)
                 .color(crate::theme::text_secondary()),
         )
