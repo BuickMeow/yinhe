@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'app/studio_shell.dart';
@@ -7,6 +7,7 @@ import 'core/ffi.dart' as rust;
 import 'core/theme.dart';
 import 'l10n.dart';
 import 'l10n/app_localizations.dart';
+import 'l10n/localization_delegates.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -102,7 +103,7 @@ class _YinheAppState extends State<YinheApp>
           themeAnimationDuration: const Duration(milliseconds: 200),
           themeAnimationCurve: Curves.linear,
           locale: L10n.locale,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: appLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           // 竖屏显示系统栏，横屏沉浸式；页面据此给系统栏让位。
           builder: (context, child) => SystemBarsMode(child: child!),

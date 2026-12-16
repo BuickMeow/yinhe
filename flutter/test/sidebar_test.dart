@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yinhe_flutter/l10n/app_localizations.dart';
+import 'package:yinhe_flutter/l10n/localization_delegates.dart';
 import 'package:yinhe_flutter/widgets/sidebar.dart';
 
 void main() {
@@ -9,7 +10,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         locale: const Locale('zh'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           drawer: Sidebar(

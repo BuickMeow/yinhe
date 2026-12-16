@@ -5,7 +5,7 @@ import 'dart:ffi' as ffi;
 import 'dart:math' as math;
 
 import 'package:ffi/ffi.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../core/edit_status.dart';

@@ -1,12 +1,13 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yinhe_flutter/l10n/app_localizations.dart';
+import 'package:yinhe_flutter/l10n/localization_delegates.dart';
 import 'package:yinhe_flutter/widgets/tool_dock.dart';
 
 Widget _app({required int activeTool, required ValueChanged<int> onSelected}) {
   return MaterialApp(
     locale: const Locale('zh'),
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    localizationsDelegates: appLocalizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: Scaffold(
       body: Center(

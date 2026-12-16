@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yinhe_flutter/core/edit_status.dart';
 import 'package:yinhe_flutter/l10n/app_localizations.dart';
+import 'package:yinhe_flutter/l10n/localization_delegates.dart';
 import 'package:yinhe_flutter/widgets/top_bar.dart';
 
 Widget _app({
@@ -18,7 +19,7 @@ Widget _app({
   final automation = automationType ?? ValueNotifier<String>('Velocity');
   return MaterialApp(
     locale: const Locale('zh'),
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    localizationsDelegates: appLocalizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: Scaffold(
       body: Center(

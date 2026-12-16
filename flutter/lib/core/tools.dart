@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 工具定义（图标 + 名称；索引与 Rust 编号对齐：
 /// 0 选框、1 手形、2 铅笔、3 橡皮、4 刷子、5 直线）。
