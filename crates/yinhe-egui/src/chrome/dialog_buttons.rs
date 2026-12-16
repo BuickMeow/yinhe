@@ -9,7 +9,7 @@
 use eframe::egui;
 
 /// 按钮高度（逻辑像素，随字体缩放）。
-pub(crate) const BTN_H: f32 = 32.0;
+pub(crate) const BTN_H: f32 = crate::ui_kit::tokens::density::DIALOG_CONTROL_H;
 /// 按钮最小宽度（逻辑像素，随字体缩放）。
 const BTN_MIN_W: f32 = 76.0;
 /// 按钮水平内边距（单侧，逻辑像素，随字体缩放）。
@@ -19,7 +19,7 @@ const BTN_RADIUS: f32 = 8.0;
 /// 按钮间距（逻辑像素，随字体缩放）。
 const BTN_GAP: f32 = 8.0;
 /// 底部按钮区建议预留高度（按钮行 + 上间距），随字体缩放。
-pub(crate) const BTN_ZONE_H: f32 = 44.0;
+pub(crate) const BTN_ZONE_H: f32 = BTN_H + 12.0;
 
 /// 按钮语义（决定配色）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

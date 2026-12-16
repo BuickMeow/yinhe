@@ -32,7 +32,11 @@ fn measure(size: egui::Vec2, margin: f32) -> (egui::Rect, egui::Rect) {
                         },
                         |ui| {
                             use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
-                            let h = crate::scaling::scaled_font(ui.ctx(), 30.0);
+                            // 行高与生产按钮行一致，取 BTN_H 而不是固定 30。
+                            let h = crate::scaling::scaled_font(
+                                ui.ctx(),
+                                crate::chrome::dialog_buttons::BTN_H,
+                            );
                             ui.allocate_ui_with_layout(
                                 egui::vec2(ui.available_width(), h),
                                 egui::Layout::right_to_left(egui::Align::Center),

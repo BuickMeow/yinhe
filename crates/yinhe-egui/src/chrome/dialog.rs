@@ -155,7 +155,7 @@ fn content_size_impl(
     });
     let body = text
         + rows as f32
-            * (crate::scaling::scaled_font(ctx, crate::widgets::control::ROOMY_H)
+            * (crate::scaling::scaled_font(ctx, crate::ui_kit::tokens::density::DIALOG_CONTROL_H)
                 + gap
                 + crate::theme::GAP_TIGHT);
     let height =

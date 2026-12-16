@@ -168,8 +168,9 @@ pub(crate) fn combo_item(
 ) -> Response {
     let tokens = Tokens::active(ui.ctx());
     let label = label_of(label);
+    let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(1.0), tokens.px(28.0)),
+        egui::vec2(ui.available_width().max(1.0), row_h),
         Sense::click(),
     );
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -212,7 +213,7 @@ pub(crate) fn combo_box(
 ) -> egui::InnerResponse<Option<()>> {
     let tokens = Tokens::active(ui.ctx());
     let label = label_of(selected_text);
-    let h = tokens.px(32.0);
+    let h = crate::widgets::control::h(ui.ctx());
     let radius = tokens.px(8.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), Sense::hover());
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
@@ -383,7 +384,7 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
     }
     pub(crate) fn show(self, ui: &mut egui::Ui) -> Response {
         let tokens = Tokens::active(ui.ctx());
-        let h = tokens.px(32.0);
+        let h = crate::widgets::control::h(ui.ctx());
         let radius = tokens.px(8.0);
         let w = self.width * tokens.factor;
         let (lo, hi) = self.range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
@@ -538,7 +539,7 @@ impl<Num: egui::emath::Numeric> NumericDrag<'_, Num> {
 impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
     fn ui(self, ui: &mut egui::Ui) -> Response {
         let tokens = Tokens::active(ui.ctx());
-        let height = tokens.px(32.0);
+        let height = crate::widgets::control::h(ui.ctx());
         let width = self.width.map(|w| w * tokens.factor);
         let mut dv = egui::DragValue::new(self.value);
         if let Some((lo, hi)) = self.range {

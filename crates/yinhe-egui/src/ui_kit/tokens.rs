@@ -95,6 +95,28 @@ impl Palette {
     }
 }
 
+/// D5 桌面密度规格（逻辑像素，未缩放；由 `Tokens::px` 或 `control::h` 统一缩放）。
+pub(crate) mod density {
+    /// 标准控件高度：弹窗、下拉、设置页。
+    pub(crate) const CONTROL_H: f32 = 24.0;
+    /// 右侧属性栏/紧凑列表控件高度。
+    pub(crate) const COMPACT_CONTROL_H: f32 = 20.0;
+    /// 右侧属性栏/紧凑列表行步长。
+    pub(crate) const COMPACT_ROW_STEP: f32 = 24.0;
+    /// 右侧属性栏分组间距。
+    pub(crate) const COMPACT_GROUP_GAP: f32 = 8.0;
+    /// 普通弹窗控件高度。
+    pub(crate) const DIALOG_CONTROL_H: f32 = 24.0;
+    /// 普通弹窗行步长。
+    pub(crate) const DIALOG_ROW_STEP: f32 = 28.0;
+    /// 设置页控件高度。
+    pub(crate) const SETTINGS_CONTROL_H: f32 = 24.0;
+    /// 设置页行步长。
+    pub(crate) const SETTINGS_ROW_STEP: f32 = 32.0;
+    /// macOS 子窗口标题栏高度。
+    pub(crate) const TITLE_BAR_H: f32 = 32.0;
+}
+
 /// 文字语义色；由具体控件决定特殊态（如禁用或按钮主色）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColorRole {
@@ -152,5 +174,25 @@ impl Tokens {
                 150,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::density;
+
+    /// DTOKENS：D5 密度表的唯一来源，改规格必须先改这里并同步测试。
+    #[test]
+    fn density_tokens_match_d5() {
+        assert_eq!(density::CONTROL_H, 24.0);
+        assert_eq!(density::COMPACT_CONTROL_H, 20.0);
+        assert_eq!(density::COMPACT_ROW_STEP, 24.0);
+        assert_eq!(density::COMPACT_GROUP_GAP, 8.0);
+        assert_eq!(density::DIALOG_CONTROL_H, 24.0);
+        assert_eq!(density::DIALOG_ROW_STEP, 28.0);
+        assert_eq!(density::SETTINGS_CONTROL_H, 24.0);
+        assert_eq!(density::SETTINGS_ROW_STEP, 32.0);
+        assert_eq!(density::TITLE_BAR_H, 32.0);
+        assert_eq!(density::COMPACT_ROW_STEP - density::COMPACT_CONTROL_H, 4.0);
     }
 }

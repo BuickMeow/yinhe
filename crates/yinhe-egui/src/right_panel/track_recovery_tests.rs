@@ -386,3 +386,67 @@ fn three_track_columns_scroll_independently() {
         "邻栏不应随中栏滚动，位移 {moved:?}"
     );
 }
+
+/// DTOKENS 生产入口几何：右栏卡片内控件 20 高、分组间距 8。
+#[test]
+fn track_panel_uses_d5_compact_density() {
+    use crate::ui_kit::tokens::density;
+    let doc = track_document();
+    let mut h = panel_harness(doc, None, single_track_layout(), egui::vec2(340.0, 600.0));
+    h.run();
+    let tokens = crate::ui_kit::Tokens::active(&h.ctx);
+    let mut cards: Vec<egui::Rect> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.fill == tokens.palette.surface
+                    && r.rect.width() > 250.0
+                    && r.rect.height() > 1.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    cards.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+    assert_eq!(cards.len(), 3, "普通 MIDI 轨应有基本信息/路由/外观三张卡片");
+    for card in &cards {
+        let expected = tokens.px(6.0 + density::COMPACT_CONTROL_H + 6.0);
+        assert!(
+            (card.height() - expected).abs() <= 0.5,
+            "卡片高应为内边距 6 + 控件 {:.0} + 6 = {expected:.1}，实际 {:.1}",
+            density::COMPACT_CONTROL_H,
+            card.height()
+        );
+    }
+    for (header, prev_card) in [("Routing", cards[0]), ("Appearance", cards[1])] {
+        let center_y = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == header => {
+                    Some(t.pos.y + t.galley.size().y * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("未绘制分组标题 {header}"));
+        let header_top = center_y - tokens.px(16.0) * 0.5;
+        let gap = header_top - prev_card.max.y;
+        assert!(
+            (gap - tokens.px(density::COMPACT_GROUP_GAP)).abs() <= 1.0,
+            "{header} 分组间距应为 {:.1}，实际 {gap:.1}",
+            tokens.px(density::COMPACT_GROUP_GAP)
+        );
+    }
+    let color_hint = t!("hint.info.color");
+    let swatch = h.get_by_role_and_label(egui::Role::Button, color_hint.as_ref());
+    assert!(
+        (swatch.rect().height() - tokens.px(density::COMPACT_CONTROL_H)).abs() <= 0.5,
+        "右栏色块按钮高应为 {:.1}，实际 {:.1}",
+        tokens.px(density::COMPACT_CONTROL_H),
+        swatch.rect().height()
+    );
+}

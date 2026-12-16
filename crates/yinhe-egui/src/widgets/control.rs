@@ -6,12 +6,8 @@
 
 use eframe::egui;
 
-/// 标准控件高度（逻辑像素基准，随字体缩放由 [`h`] 读取）。
-pub const CONTROL_H: f32 = 24.0;
-/// 紧凑控件高度（右栏面板/设置导航等窄区域用，见 [`compact_scope`]）。
-pub const CONTROL_H_COMPACT: f32 = 28.0;
-/// Yinhe Studio 弹窗/设置作用域的标准控件高度。
-pub const ROOMY_H: f32 = 32.0;
+/// 标准控件高度（逻辑像素基准，来自 D5 密度 token，随字体缩放由 [`h`] 读取）。
+pub const CONTROL_H: f32 = crate::ui_kit::tokens::density::CONTROL_H;
 /// 标准控件圆角（与 `flat::FILLED_RADIUS` 一致）。
 pub const CONTROL_RADIUS: f32 = 6.0;
 /// 标准控件水平内边距。
@@ -63,17 +59,17 @@ fn with_style<R>(ui: &mut egui::Ui, next: ControlStyle, add: impl FnOnce(&mut eg
 }
 
 /// 随字体缩放的标准控件高度（DPI 由 egui zoom 全局处理）。
-/// 处于 [`compact_scope`] 内时返回紧凑高度；处于 [`roomy_scope`] 内时返回 32。
+/// 处于 [`compact_scope`] 内时返回 20 紧凑高度；处于 [`roomy_scope`] 内时返回 24 弹窗高度。
 pub fn h(ctx: &egui::Context) -> f32 {
     crate::scaling::scaled_font(ctx, style(ctx).h)
 }
 
-/// 弹窗/设置作用域：32px 控件、8px 圆角、12px 内边距、无边框控件。
+/// 弹窗/设置作用域：24px 控件、8px 圆角、12px 内边距、无边框控件。
 pub fn roomy_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     with_style(
         ui,
         ControlStyle {
-            h: ROOMY_H,
+            h: crate::ui_kit::tokens::density::DIALOG_CONTROL_H,
             radius: ROOMY_RADIUS,
             pad_x: ROOMY_PAD_X,
             borderless: true,
@@ -82,12 +78,12 @@ pub fn roomy_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
     )
 }
 
-/// 在此作用域内把所有自绘控件切到右栏/导航紧凑规格（28 高、无边框）。
+/// 在此作用域内把所有自绘控件切到右栏/导航紧凑规格（20 高、无边框）。
 pub fn compact_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     with_style(
         ui,
         ControlStyle {
-            h: CONTROL_H_COMPACT,
+            h: crate::ui_kit::tokens::density::COMPACT_CONTROL_H,
             radius: ROOMY_RADIUS,
             pad_x: ROOMY_PAD_X,
             borderless: true,

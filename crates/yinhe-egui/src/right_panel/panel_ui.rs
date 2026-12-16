@@ -13,10 +13,10 @@ use crate::ui_kit::typography::{self, TypeStyle};
 use eframe::egui;
 use egui_material_icons::MaterialIcon;
 
-/// 组前留 8，行后由父布局提供 4 的行距。
+/// 分组间距 8 = 父级 item_spacing 4 + 自身 4；标题与首行 7 = 自身 3 + 父级 4。
 pub(crate) fn group_header(ui: &mut egui::Ui, text: &str) -> egui::Rect {
     let tokens = Tokens::active(ui.ctx());
-    ui.add_space(tokens.px(8.0));
+    ui.add_space(tokens.px(4.0));
     let rect = ui
         .allocate_ui_with_layout(
             egui::vec2(ui.available_width(), tokens.px(16.0)),
@@ -140,7 +140,9 @@ fn inline_row(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 pub(crate) fn row_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let tokens = Tokens::active(ui.ctx());
     components::panel_card(ui, &tokens, 6.0, 6.0, |ui| {
-        ui.spacing_mut().item_spacing.y = tokens.px(4.0);
+        ui.spacing_mut().item_spacing.y = tokens
+            .px(super::super::ui_kit::tokens::density::COMPACT_ROW_STEP
+                - super::super::ui_kit::tokens::density::COMPACT_CONTROL_H);
         add(ui)
     })
     .inner

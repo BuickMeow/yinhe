@@ -17,7 +17,9 @@ struct Probe {
     controls: Vec<egui::Rect>,
     /// 分组标题行的矩形。
     header: egui::Rect,
-    /// 分组起点 y（用于核对组前留白）。
+    /// 上一块内容底边（用于核对真实分组间距）。
+    prev_bottom: f32,
+    /// 分组起点 y。
     start_y: f32,
 }
 
@@ -25,13 +27,24 @@ fn render(width: f32, labels: &[&str]) -> Probe {
     let controls = Rc::new(RefCell::new(Vec::new()));
     let header = Rc::new(RefCell::new(egui::Rect::NOTHING));
     let start_y = Rc::new(RefCell::new(0.0f32));
-    let (c, h, sy) = (controls.clone(), header.clone(), start_y.clone());
+    let prev_bottom = Rc::new(RefCell::new(0.0f32));
+    let (c, h, sy, pb) = (
+        controls.clone(),
+        header.clone(),
+        start_y.clone(),
+        prev_bottom.clone(),
+    );
 
     let mut harness = egui_kittest::Harness::builder()
         .allow_missing_glyphs()
         .with_size(egui::vec2(width, 600.0))
         .build_ui(move |ui| {
             crate::widgets::control::compact_scope(ui, |ui| {
+                let (prev, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 4.0),
+                    egui::Sense::hover(),
+                );
+                *pb.borrow_mut() = prev.max.y;
                 let before = ui.cursor().min.y;
                 *sy.borrow_mut() = before;
                 *h.borrow_mut() = panel_ui::group_header(ui, "分组标题");
@@ -53,21 +66,28 @@ fn render(width: f32, labels: &[&str]) -> Probe {
     Probe {
         controls: controls.borrow().clone(),
         header: *header.borrow(),
+        prev_bottom: *prev_bottom.borrow(),
         start_y: *start_y.borrow(),
     }
 }
 
-/// 组内行间隔固定为 4：相邻两行控件的纵向步长 = 控件高 + 4。
+/// DTOKENS 行距：右栏控件高 20、相邻两行步长 24（20 + 4）。
 #[test]
 fn rows_are_spaced_by_four() {
+    use crate::ui_kit::tokens::density;
     let p = render(360.0, &["短", "一个比较长的标签"]);
     assert!(p.controls.len() >= 2, "应渲染出至少两行");
     let step = p.controls[1].min.y - p.controls[0].min.y;
-    let h = crate::widgets::control::CONTROL_H_COMPACT;
-    let expect = p.controls[0].height() + 4.0;
+    let h = density::COMPACT_CONTROL_H;
+    assert!(
+        (p.controls[0].height() - h).abs() <= 0.5,
+        "右栏控件高应为 {h:.1}，实际 {:.1}",
+        p.controls[0].height()
+    );
+    let expect = density::COMPACT_ROW_STEP;
     assert!(
         (step - expect).abs() <= 1.0,
-        "相邻行步长 {step:.1} 应为行高 {h:.1} + 4 = {expect:.1}"
+        "相邻行步长 {step:.1} 应为 D5 行步长 {expect:.1}"
     );
 }
 
@@ -86,14 +106,15 @@ fn value_column_right_edge_is_shared() {
     }
 }
 
-/// 标题行高 16：标题底边与首行顶边之间留 7。
+/// 分组间距 8（含父级 item_spacing）；标题行高 16；标题底边与首行顶边之间留 7。
 #[test]
 fn header_row_height_and_gap() {
     let p = render(360.0, &["标签"]);
+    let group_gap = p.header.min.y - p.prev_bottom;
     assert!(
-        (p.header.min.y - p.start_y - 8.0).abs() <= 0.5,
-        "组前留白应为 8，实际 {:.1}",
-        p.header.min.y - p.start_y
+        (group_gap - 8.0).abs() <= 0.5,
+        "分组间距应为 8，实际 {group_gap:.1}（start_y={:.1}）",
+        p.start_y
     );
     assert!(
         (p.header.height() - 16.0).abs() <= 1.0,
@@ -146,11 +167,10 @@ fn value_rows_share_pitch_and_value_column() {
     let rects = rects.borrow();
     assert_eq!(rects.len(), 2);
     let step = rects[1] - rects[0];
-    let h = crate::widgets::control::CONTROL_H_COMPACT;
+    let h = crate::ui_kit::tokens::density::COMPACT_ROW_STEP;
     assert!(
-        (step - (h + 4.0)).abs() <= 1.0,
-        "只读值行步长 {step:.1} 应为 {:.1}",
-        h + 4.0
+        (step - h).abs() <= 1.0,
+        "只读值行步长 {step:.1} 应为 {h:.1}"
     );
 }
 

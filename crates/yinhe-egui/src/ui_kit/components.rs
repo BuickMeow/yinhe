@@ -113,7 +113,7 @@ pub(crate) fn settings_row<R>(
     let width = ui.available_width().max(1.0);
     // D5 设置页密度：行步长 32，单行标题；不再默认渲染第二行说明文字。
     let _ = hint;
-    let height = tokens.px(32.0);
+    let height = tokens.px(super::tokens::density::SETTINGS_ROW_STEP);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     if !first {
         ui.painter().hline(
@@ -152,7 +152,8 @@ pub(crate) fn form_row<R>(
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let width = ui.available_width().max(1.0);
-    let height = tokens.px(32.0);
+    // 行步长 = 当前作用域控件高 + 4（紧凑 24、弹窗 28）。
+    let height = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let pad_left = tokens.px(4.0);
     let label_w = tokens.px(92.0);
@@ -535,7 +536,7 @@ pub(crate) fn nav_item_sized(
     resp
 }
 
-/// 弹窗标题栏（`.titlebar`）：38 高，居中标题与右侧关闭按钮。
+/// 弹窗标题栏（`.titlebar`）：D5 统一 32 高，居中标题与右侧关闭按钮。
 pub(crate) fn dialog_titlebar(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -543,7 +544,7 @@ pub(crate) fn dialog_titlebar(
     draw_close: bool,
 ) -> Response {
     let width = ui.available_width().max(1.0);
-    let height = tokens.px(38.0);
+    let height = tokens.px(super::tokens::density::TITLE_BAR_H);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter()
@@ -572,7 +573,7 @@ pub(crate) fn dialog_titlebar(
             let close_rect = egui::Rect::from_min_size(
                 egui::pos2(
                     rect.max.x - tokens.px(8.0) - tokens.px(28.0),
-                    rect.min.y + tokens.px(5.0),
+                    rect.min.y + (height - tokens.px(28.0)) * 0.5,
                 ),
                 egui::vec2(tokens.px(28.0), tokens.px(28.0)),
             );
@@ -671,7 +672,7 @@ pub(crate) fn color_swatch(ui: &mut Ui, tokens: &Tokens, color: egui::Color32) -
     resp
 }
 
-/// 左对齐标题栏（`.titlebar.left`）：38 高、左侧 DialogTitle、右侧关闭。
+/// 左对齐标题栏（`.titlebar.left`）：D5 统一 32 高、左侧 DialogTitle、右侧关闭。
 /// 支持标题区域拖动窗口；`id_salt` 用于区分不同弹窗的交互 id。
 pub(crate) fn dialog_titlebar_left(
     ui: &mut Ui,
@@ -682,7 +683,7 @@ pub(crate) fn dialog_titlebar_left(
     close: &mut bool,
 ) -> Response {
     let width = ui.available_width().max(1.0);
-    let height = tokens.px(38.0);
+    let height = tokens.px(super::tokens::density::TITLE_BAR_H);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter()
@@ -712,7 +713,7 @@ pub(crate) fn dialog_titlebar_left(
     let close_rect = egui::Rect::from_min_size(
         egui::pos2(
             rect.max.x - tokens.px(8.0) - tokens.px(28.0),
-            rect.min.y + tokens.px(5.0),
+            rect.min.y + (height - tokens.px(28.0)) * 0.5,
         ),
         egui::vec2(tokens.px(28.0), tokens.px(28.0)),
     );
@@ -770,4 +771,43 @@ pub(crate) fn dialog_titlebar_left(
         *close = true;
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DTOKENS：左侧/居中子窗口标题栏统一 32 高。
+    #[test]
+    fn dialog_titlebar_height_unified_at_32() {
+        let heights = std::rc::Rc::new(std::cell::RefCell::new(Vec::<f32>::new()));
+        let out = heights.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(360.0, 200.0))
+            .build_ui(move |ui| {
+                let tokens = Tokens::new(ui.ctx(), false);
+                let a = dialog_titlebar(ui, &tokens, "设置", true).rect.height();
+                let mut close = false;
+                let b = dialog_titlebar_left(ui, &tokens, "导出", "test_tb", false, &mut close)
+                    .rect
+                    .height();
+                let mut v = out.borrow_mut();
+                v.clear();
+                v.push(a);
+                v.push(b);
+            });
+        h.step();
+        h.step();
+        let heights = heights.borrow();
+        let expected = 32.0;
+        assert_eq!(heights.len(), 2);
+        for height in heights.iter() {
+            assert!(
+                (height - expected).abs() <= 0.5,
+                "子窗口标题栏应为 {expected}，实际 {height}"
+            );
+        }
+    }
 }

@@ -92,9 +92,9 @@ pub(crate) fn button_ex(
     width: Option<f32>,
     enabled: bool,
 ) -> Response {
-    let (style, height, pad_x, min_width, radius) = match size {
-        ButtonSize::Normal => (TypeStyle::Button, 32.0, 14.0, 76.0, 8.0),
-        ButtonSize::Small => (TypeStyle::SmallButton, 28.0, 10.0, 0.0, 7.0),
+    let (style, pad_x, min_width, radius) = match size {
+        ButtonSize::Normal => (TypeStyle::Button, 14.0, 76.0, 8.0),
+        ButtonSize::Small => (TypeStyle::SmallButton, 10.0, 0.0, 7.0),
     };
     let color = match kind {
         ButtonKind::Primary => tokens.palette.on_accent,
@@ -103,7 +103,7 @@ pub(crate) fn button_ex(
         ButtonKind::Danger => tokens.palette.danger,
     };
     let galley = typography::layout_no_wrap(ui.painter(), tokens, style, color, label);
-    let h = tokens.px(height);
+    let h = crate::widgets::control::h(ui.ctx());
     let w = width
         .map(|w| w * tokens.factor)
         .unwrap_or_else(|| (galley.size().x + tokens.px(pad_x) * 2.0).max(tokens.px(min_width)));
@@ -422,7 +422,7 @@ fn text_field_impl(
     password: bool,
     enabled: bool,
 ) -> Response {
-    let h = tokens.px(32.0);
+    let h = crate::widgets::control::h(ui.ctx());
     let radius = tokens.px(8.0);
     let pad_x = tokens.px(if compact_text { 10.0 } else { 11.0 });
     let text_h = tokens.px(18.0);
@@ -571,7 +571,7 @@ pub(crate) fn checkbox_mixed(
     );
     let side = tokens.px(16.0);
     let gap = tokens.px(8.0);
-    let height = tokens.px(22.0);
+    let height = crate::widgets::control::h(ui.ctx());
     let width = side + gap + galley.size().x;
     let sense = if enabled {
         Sense::click()
@@ -659,7 +659,8 @@ pub(crate) fn switch(
     name: &str,
     enabled: bool,
 ) -> Response {
-    let size = egui::vec2(tokens.px(38.0), tokens.px(22.0));
+    let control_h = crate::widgets::control::h(ui.ctx());
+    let size = egui::vec2(control_h + tokens.px(16.0), control_h);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -757,10 +758,10 @@ pub(crate) fn segmented_control(
     if options.is_empty() {
         return false;
     }
-    let pad = tokens.px(3.0);
+    let h = crate::widgets::control::h(ui.ctx());
+    let pad = tokens.px(2.0);
     let gap = tokens.px(2.0);
-    let seg_h = tokens.px(24.0);
-    let h = tokens.px(32.0);
+    let seg_h = (h - pad * 2.0).max(1.0);
     let widths: Vec<f32> = options
         .iter()
         .map(|label| {
@@ -956,7 +957,7 @@ pub(crate) fn combo_box(
     enabled: bool,
 ) -> bool {
     let w = width * tokens.factor;
-    let h = tokens.px(32.0);
+    let h = crate::widgets::control::h(ui.ctx());
     let radius = tokens.px(8.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
     let mut resp = ui.interact(
@@ -1032,9 +1033,9 @@ pub(crate) fn combo_box(
         .show(|ui| {
             ui.set_min_width((w - tokens.px(8.0)).max(1.0));
             ui.spacing_mut().item_spacing.y = tokens.px(2.0);
+            let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
             for (index, label) in options.iter().enumerate() {
                 let row_w = (w - tokens.px(8.0)).max(1.0);
-                let row_h = tokens.px(28.0);
                 let (row_rect, row) =
                     ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
                 let is_selected = *selected == index;
@@ -1180,7 +1181,7 @@ fn numeric_field_impl<Num: egui::emath::Numeric>(
     enabled: bool,
 ) -> Response {
     let w = width * tokens.factor;
-    let h = tokens.px(32.0);
+    let h = crate::widgets::control::h(ui.ctx());
     let radius = tokens.px(8.0);
     let lo = *range.start();
     let hi = *range.end();

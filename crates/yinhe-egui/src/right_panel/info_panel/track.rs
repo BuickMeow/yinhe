@@ -454,7 +454,7 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
         );
         ui.add_space(crate::theme::GAP);
         let mut srgba = color32;
-        let chip = crate::scaling::scaled_font(ui.ctx(), 28.0);
+        let chip = crate::widgets::control::h(ui.ctx());
         // 色块即取色器按钮：点击一次直接展开调色板。
         let resp = crate::widgets::color_picker::color_edit_button(
             ui,

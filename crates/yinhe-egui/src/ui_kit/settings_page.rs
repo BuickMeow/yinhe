@@ -43,7 +43,7 @@ pub(crate) fn compute_slots(width: f32, height: f32) -> Result<SettingsSlots, ta
     let titlebar = tree.new_leaf(Style {
         size: Size {
             width: auto(),
-            height: length(38.0),
+            height: length(crate::ui_kit::tokens::density::TITLE_BAR_H),
         },
         flex_shrink: 0.0,
         ..Default::default()
@@ -293,7 +293,10 @@ mod tests {
         for width in [840.0f32, 720.0, 600.0] {
             let slots = compute_slots(width, 620.0).expect("Taffy settings");
             assert_eq!(slots.window.width(), width);
-            assert_eq!(slots.titlebar.height(), 38.0);
+            assert_eq!(
+                slots.titlebar.height(),
+                crate::ui_kit::tokens::density::TITLE_BAR_H
+            );
             assert_eq!(slots.sidebar.width(), 176.0);
             assert_eq!(slots.sidebar.min.x, 0.0);
             assert_eq!(slots.content.min.x, 176.0);
