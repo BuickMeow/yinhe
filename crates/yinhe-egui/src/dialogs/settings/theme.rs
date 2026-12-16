@@ -586,18 +586,18 @@ pub fn show_theme_tab(
                     } else {
                         t!("settings.theme.favorite").to_string()
                     };
-                    if crate::widgets::flat::flat_button(ui, fav_label).clicked() {
+                    if crate::ui_kit::compat::flat_button(ui, fav_label).clicked() {
                         to_toggle_fav = Some(item.id_str.clone());
                         ui.close();
                     }
-                    if crate::widgets::flat::flat_button(ui, t!("settings.theme.copy").to_string())
+                    if crate::ui_kit::compat::flat_button(ui, t!("settings.theme.copy").to_string())
                         .clicked()
                     {
                         to_copy = Some((eff_base, item.display.clone()));
                         ui.close();
                     }
                     if item.is_custom {
-                        if crate::widgets::flat::flat_button(
+                        if crate::ui_kit::compat::flat_button(
                             ui,
                             t!("settings.theme.rename").to_string(),
                         )
@@ -608,7 +608,7 @@ pub fn show_theme_tab(
                             }
                             ui.close();
                         }
-                        if crate::widgets::flat::flat_button(
+                        if crate::ui_kit::compat::flat_button(
                             ui,
                             t!("settings.theme.delete").to_string(),
                         )
@@ -629,18 +629,18 @@ pub fn show_theme_tab(
                     } else {
                         t!("settings.theme.favorite").to_string()
                     };
-                    if crate::widgets::flat::flat_button(ui, fav_label).clicked() {
+                    if crate::ui_kit::compat::flat_button(ui, fav_label).clicked() {
                         to_toggle_fav = Some(item.id_str.clone());
                         ui.close();
                     }
-                    if crate::widgets::flat::flat_button(ui, t!("settings.theme.copy").to_string())
+                    if crate::ui_kit::compat::flat_button(ui, t!("settings.theme.copy").to_string())
                         .clicked()
                     {
                         to_copy = Some((eff_base, item.display.clone()));
                         ui.close();
                     }
                     if item.is_custom {
-                        if crate::widgets::flat::flat_button(
+                        if crate::ui_kit::compat::flat_button(
                             ui,
                             t!("settings.theme.rename").to_string(),
                         )
@@ -651,7 +651,7 @@ pub fn show_theme_tab(
                             }
                             ui.close();
                         }
-                        if crate::widgets::flat::flat_button(
+                        if crate::ui_kit::compat::flat_button(
                             ui,
                             t!("settings.theme.delete").to_string(),
                         )

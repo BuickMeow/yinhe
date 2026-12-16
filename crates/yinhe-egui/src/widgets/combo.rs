@@ -129,6 +129,7 @@ pub fn combo_item(
 }
 
 /// 在 `options` 中查找 `selected` 对应的显示文本（纯函数，便于单测）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn selected_label<'a, T: PartialEq>(
     options: &'a [(T, String)],
     selected: &T,
@@ -148,33 +149,6 @@ pub(crate) fn selected_label<'a, T: PartialEq>(
 /// let opts = vec![(0u8, "Auto".to_owned()), (1, "1".to_owned())];
 /// if combo_select(ui, "port", &mut port, 70.0, &opts) { /* changed */ }
 /// ```
-pub fn combo_select<T: PartialEq + Clone>(
-    ui: &mut egui::Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    selected: &mut T,
-    width: f32,
-    options: &[(T, String)],
-) -> bool {
-    let display = selected_label(options, selected).unwrap_or_else(|| {
-        debug_assert!(
-            false,
-            "combo_select: selected 不在 options 中，检查 options 是否缺口"
-        );
-        ""
-    });
-    let mut changed = false;
-    combo_box(ui, id, display.to_owned(), width, |ui| {
-        for (value, label) in options {
-            let is_selected = *value == *selected;
-            if combo_item(ui, is_selected, label).clicked() {
-                *selected = value.clone();
-                changed = true;
-            }
-        }
-    });
-    changed
-}
-
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_WIDTH, selected_label};

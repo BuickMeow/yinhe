@@ -49,10 +49,6 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
         self
     }
     /// 数值后缀（如 " tick"、" s"）。
-    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
-        self.suffix = Some(suffix.into());
-        self
-    }
     /// 固定小数位（显示与加减取整都用它）。
     pub fn decimals(mut self, decimals: usize) -> Self {
         self.decimals = Some(decimals);

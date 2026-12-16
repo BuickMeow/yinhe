@@ -64,48 +64,6 @@ pub(crate) fn flat_button_filled_ghost(
     )
 }
 
-/// 同 [`flat_button_filled`]，但带轻描边（设置页按钮与输入框/步进框统一）。
-pub(crate) fn flat_button_filled_stroked(
-    ui: &mut egui::Ui,
-    text: impl Into<egui::WidgetText>,
-    size: egui::Vec2,
-    selected_bg: Option<egui::Color32>,
-    enabled: bool,
-) -> egui::Response {
-    flat_button_ex(
-        ui,
-        text,
-        Some(size),
-        selected_bg,
-        enabled,
-        true,
-        Some(crate::theme::btn_bg()),
-        FILLED_RADIUS,
-        true,
-        None,
-    )
-}
-
-/// 有底按钮（标准 `btn_bg`，宽度自适应文字，带轻描边）：设置页等需要与背景区分的按钮。
-pub(crate) fn flat_button_filled_auto(
-    ui: &mut egui::Ui,
-    text: impl Into<egui::WidgetText>,
-    enabled: bool,
-) -> egui::Response {
-    flat_button_ex(
-        ui,
-        text,
-        None,
-        None,
-        enabled,
-        false,
-        Some(crate::theme::btn_bg()),
-        FILLED_RADIUS,
-        true,
-        None,
-    )
-}
-
 /// 自绘实现：解析文本 → 布局 → 分配 rect → 画背景与文字。
 /// `base_bg = Some` 时常态即有底（hover/pressed 在底上派生）；`None` 时常态透明。
 #[allow(clippy::too_many_arguments)]

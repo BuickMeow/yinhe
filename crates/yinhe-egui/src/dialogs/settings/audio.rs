@@ -30,7 +30,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                     .chain(settings.available_devices().iter().cloned())
                     .collect();
                 let width = combo_width_for(ui, labels.iter().map(String::as_str));
-                crate::widgets::combo::combo_box(
+                crate::ui_kit::compat::combo_box(
                     ui,
                     "output_device",
                     current_device,
@@ -39,7 +39,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                         for device_name in settings.available_devices().to_vec() {
                             let selected =
                                 settings.output_device_name.as_ref() == Some(&device_name);
-                            if crate::widgets::combo::combo_item(ui, selected, &device_name)
+                            if crate::ui_kit::compat::combo_item(ui, selected, &device_name)
                                 .clicked()
                             {
                                 settings.output_device_name = Some(device_name);
@@ -47,7 +47,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                             }
                         }
                         let is_default = settings.output_device_name.is_none();
-                        if crate::widgets::combo::combo_item(
+                        if crate::ui_kit::compat::combo_item(
                             ui,
                             is_default,
                             t!("settings.audio.default_device").as_ref(),
@@ -76,7 +76,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                     .chain(settings.ui_session.available_midi_inputs.iter().cloned())
                     .collect();
                 let width = combo_width_for(ui, labels.iter().map(String::as_str));
-                crate::widgets::combo::combo_box(
+                crate::ui_kit::compat::combo_box(
                     ui,
                     "midi_input_device",
                     current_midi,
@@ -85,7 +85,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                         for device_name in settings.ui_session.available_midi_inputs.clone() {
                             let selected =
                                 settings.midi_input_device.as_ref() == Some(&device_name);
-                            if crate::widgets::combo::combo_item(ui, selected, &device_name)
+                            if crate::ui_kit::compat::combo_item(ui, selected, &device_name)
                                 .clicked()
                             {
                                 settings.midi_input_device = Some(device_name);
@@ -93,7 +93,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                             }
                         }
                         let is_none = settings.midi_input_device.is_none();
-                        if crate::widgets::combo::combo_item(
+                        if crate::ui_kit::compat::combo_item(
                             ui,
                             is_none,
                             t!("settings.audio.midi_no_device_short").as_ref(),
@@ -122,16 +122,16 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                     .chain(settings.ui_session.available_input_devices.iter().cloned())
                     .collect();
                 let width = combo_width_for(ui, labels.iter().map(String::as_str));
-                crate::widgets::combo::combo_box(ui, "input_device", current_input, width, |ui| {
+                crate::ui_kit::compat::combo_box(ui, "input_device", current_input, width, |ui| {
                     for device_name in settings.ui_session.available_input_devices.clone() {
                         let selected = settings.input_device_name.as_ref() == Some(&device_name);
-                        if crate::widgets::combo::combo_item(ui, selected, &device_name).clicked() {
+                        if crate::ui_kit::compat::combo_item(ui, selected, &device_name).clicked() {
                             settings.input_device_name = Some(device_name);
                             changed = true;
                         }
                     }
                     let is_default = settings.input_device_name.is_none();
-                    if crate::widgets::combo::combo_item(
+                    if crate::ui_kit::compat::combo_item(
                         ui,
                         is_default,
                         t!("settings.audio.default_input_short").as_ref(),
@@ -172,7 +172,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             t!("settings.audio.record_monitor").as_ref(),
             t!("settings.audio.record_monitor_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.record_monitor).changed() {
+                if crate::ui_kit::compat::switch(ui, &mut settings.record_monitor).changed() {
                     changed = true;
                 }
             },
@@ -183,7 +183,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             t!("settings.audio.record_offset_title").as_ref(),
             t!("settings.audio.record_offset_hint").as_ref(),
             |ui| {
-                if crate::widgets::stepper::stepper(&mut settings.record_offset_ms)
+                if crate::ui_kit::compat::stepper(&mut settings.record_offset_ms)
                     .range(0.0..=500.0)
                     .step(10.0)
                     .suffix(" ms")
@@ -215,14 +215,14 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                     .collect();
                 labels.push(format!("{current} Hz"));
                 let width = combo_width_for(ui, labels.iter().map(String::as_str));
-                crate::widgets::combo::combo_box(
+                crate::ui_kit::compat::combo_box(
                     ui,
                     "sample_rate",
                     format!("{current} Hz"),
                     width,
                     |ui| {
                         for &rate in settings.available_sample_rates() {
-                            if crate::widgets::combo::combo_item(
+                            if crate::ui_kit::compat::combo_item(
                                 ui,
                                 rate == current,
                                 format!("{rate} Hz"),
@@ -280,7 +280,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                 let mut limit = settings.key_voice_limit as usize;
 
                 // 右侧布局下先加的在最右；先放步进框，再放「无限制」，文字就在左侧。
-                if crate::widgets::stepper::stepper(&mut limit)
+                if crate::ui_kit::compat::stepper(&mut limit)
                     .range(0..=128)
                     .step(1.0)
                     .width(110.0)
@@ -309,7 +309,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             t!("settings.audio.ignore_velocity_hint").as_ref(),
             |ui| {
                 let mut threshold = settings.ignore_velocity as usize;
-                if crate::widgets::stepper::stepper(&mut threshold)
+                if crate::ui_kit::compat::stepper(&mut threshold)
                     .range(0..=127)
                     .step(1.0)
                     .width(110.0)
@@ -358,7 +358,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             t!("settings.audio.max_voices_hint").as_ref(),
             |ui| {
                 let mut v = settings.max_voices as usize;
-                if crate::widgets::stepper::stepper(&mut v)
+                if crate::ui_kit::compat::stepper(&mut v)
                     .range(0..=65536)
                     .step(64.0)
                     .width(120.0)
@@ -391,7 +391,7 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             t!("settings.audio.automation_density_hint").as_ref(),
             |ui| {
                 let mut density = settings.automation_event_density as i32;
-                if crate::widgets::stepper::stepper(&mut density)
+                if crate::ui_kit::compat::stepper(&mut density)
                     .range(1..=480)
                     .step(1.0)
                     .suffix(" tick")

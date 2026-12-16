@@ -74,16 +74,13 @@ impl<Num: egui::emath::Numeric> ControlDragValue<'_, Num> {
         self.range = Some((range.start().to_f64(), range.end().to_f64()));
         self
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn speed(mut self, speed: impl Into<f64>) -> Self {
         self.speed = Some(speed.into());
         self
     }
     pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
         self.suffix = Some(suffix.into());
-        self
-    }
-    pub fn fixed_decimals(mut self, n: usize) -> Self {
-        self.fixed_decimals = Some(n);
         self
     }
     /// 控件总宽（含内边距）；仅旧布局测试使用。

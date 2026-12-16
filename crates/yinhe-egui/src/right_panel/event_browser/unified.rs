@@ -270,8 +270,8 @@ pub fn show_events(
             };
             let icon_w = row_h;
             let combo_w = (ui.available_width() - icon_w - gap).max(40.0);
-            crate::widgets::combo::combo_box(ui, "eb_track_scope", current, combo_w, |ui| {
-                if crate::widgets::combo::combo_item(
+            crate::ui_kit::compat::combo_box(ui, "eb_track_scope", current, combo_w, |ui| {
+                if crate::ui_kit::compat::combo_item(
                     ui,
                     state.selected_track.is_none(),
                     global_label.as_str(),
@@ -287,7 +287,7 @@ pub fn show_events(
                     } else {
                         name.clone()
                     };
-                    if crate::widgets::combo::combo_item(
+                    if crate::ui_kit::compat::combo_item(
                         ui,
                         state.selected_track == Some(i as u16),
                         label,
@@ -304,7 +304,7 @@ pub fn show_events(
             } else {
                 crate::theme::text_secondary()
             };
-            let resp = crate::widgets::flat::flat_button_filled_ghost(
+            let resp = crate::ui_kit::compat::flat_button_filled_ghost(
                 ui,
                 egui_material_icons::icons::ICON_FILTER
                     .rich_text()
@@ -325,43 +325,39 @@ pub fn show_events(
                     ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
                     ui.label(t!("event_browser.filter.title"));
                     let f = &mut state.filter;
-                    crate::widgets::checkbox::checkbox(
+                    crate::ui_kit::compat::checkbox(
                         ui,
                         &mut f.notes,
                         t!("event_browser.filter.notes"),
                     );
-                    crate::widgets::checkbox::checkbox(
+                    crate::ui_kit::compat::checkbox(
                         ui,
                         &mut f.automation,
                         t!("event_browser.filter.automation"),
                     );
-                    crate::widgets::checkbox::checkbox(
-                        ui,
-                        &mut f.pc,
-                        t!("event_browser.filter.pc"),
-                    );
-                    crate::widgets::checkbox::checkbox(
+                    crate::ui_kit::compat::checkbox(ui, &mut f.pc, t!("event_browser.filter.pc"));
+                    crate::ui_kit::compat::checkbox(
                         ui,
                         &mut f.text,
                         t!("event_browser.filter.text"),
                     );
                     ui.separator();
-                    crate::widgets::checkbox::checkbox(
+                    crate::ui_kit::compat::checkbox(
                         ui,
                         &mut f.tempo,
                         t!("event_browser.filter.tempo"),
                     );
-                    crate::widgets::checkbox::checkbox(
+                    crate::ui_kit::compat::checkbox(
                         ui,
                         &mut f.time_sig,
                         t!("event_browser.filter.timesig"),
                     );
-                    crate::widgets::checkbox::checkbox(
+                    crate::ui_kit::compat::checkbox(
                         ui,
                         &mut f.key_sig,
                         t!("event_browser.filter.keysig"),
                     );
-                    crate::widgets::checkbox::checkbox(
+                    crate::ui_kit::compat::checkbox(
                         ui,
                         &mut f.markers,
                         t!("event_browser.filter.markers"),

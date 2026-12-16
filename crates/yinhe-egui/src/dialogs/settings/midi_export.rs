@@ -63,7 +63,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             t!("settings.midi_export.curve_interpolate_title").as_ref(),
             t!("settings.midi_export.curve_interpolate_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(
+                if crate::ui_kit::compat::switch(
                     ui,
                     &mut settings.file_tasks.midi_export_curve_interpolate,
                 )
@@ -81,7 +81,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
                 t!("settings.midi_export.curve_density_hint").as_ref(),
                 |ui| {
                     let mut density = settings.file_tasks.midi_export_curve_density as i32;
-                    if crate::widgets::stepper::stepper(&mut density)
+                    if crate::ui_kit::compat::stepper(&mut density)
                         .range(1..=480)
                         .step(1.0)
                         .suffix(" tick")
@@ -101,7 +101,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             t!("settings.midi_export.rpn_full_title").as_ref(),
             t!("settings.midi_export.rpn_full_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.file_tasks.midi_export_rpn_full)
+                if crate::ui_kit::compat::switch(ui, &mut settings.file_tasks.midi_export_rpn_full)
                     .changed()
                 {
                     changed = true;
@@ -114,7 +114,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             t!("settings.midi_export.strip_empty_title").as_ref(),
             t!("settings.midi_export.strip_empty_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(
+                if crate::ui_kit::compat::switch(
                     ui,
                     &mut settings.file_tasks.midi_export_strip_empty_tracks,
                 )
@@ -130,7 +130,7 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             t!("settings.midi_export.dedup_overlaps_title").as_ref(),
             t!("settings.midi_export.dedup_overlaps_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(
+                if crate::ui_kit::compat::switch(
                     ui,
                     &mut settings.file_tasks.midi_export_dedup_overlaps,
                 )

@@ -81,8 +81,6 @@ pub const GAP_TIGHT: f32 = 2.0;
 pub const GAP_SM: f32 = 4.0;
 /// 间距梯级：段（章节之间/分隔线两侧）。
 pub const GAP: f32 = 8.0;
-/// 列表/树行高（与控制高一致）。
-pub const ROW_H_LIST: f32 = 24.0;
 
 // ── Automation panel ──
 pub const AUTO_PANEL_SPLIT_H: f32 = SPLIT_HANDLE_W;

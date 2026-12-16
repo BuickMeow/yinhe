@@ -18,7 +18,7 @@ pub fn show_saving_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             t!("settings.auto_save").as_ref(),
             t!("settings.auto_save_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.file_tasks.auto_save_enabled)
+                if crate::ui_kit::compat::switch(ui, &mut settings.file_tasks.auto_save_enabled)
                     .changed()
                 {
                     changed = true;
@@ -44,7 +44,7 @@ pub fn show_saving_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
                         .chain(interval_labels.iter().cloned())
                         .collect();
                     let width = combo_width_for(ui, labels.iter().map(String::as_str));
-                    crate::widgets::combo::combo_box(
+                    crate::ui_kit::compat::combo_box(
                         ui,
                         "auto_save_interval",
                         current_label.as_str(),
@@ -53,7 +53,7 @@ pub fn show_saving_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
                             for secs in intervals {
                                 let label =
                                     t!("settings.auto_save.interval_minutes", n = secs / 60);
-                                if crate::widgets::combo::combo_item(
+                                if crate::ui_kit::compat::combo_item(
                                     ui,
                                     current == secs,
                                     label.as_ref(),

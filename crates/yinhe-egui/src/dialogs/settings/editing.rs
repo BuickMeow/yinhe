@@ -19,7 +19,7 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
             t!("settings.editing.allow_overlap").as_ref(),
             t!("settings.editing.allow_overlap_desc").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(
+                if crate::ui_kit::compat::switch(
                     ui,
                     &mut settings.file_tasks.allow_overlapping_notes,
                 )
@@ -70,7 +70,7 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
             t!("settings.editing.clip_title").as_ref(),
             t!("settings.editing.clip_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.clip_enabled)
+                if crate::ui_kit::compat::switch(ui, &mut settings.clip_enabled)
                     .on_hover_text(t!("settings.editing.clip_enabled_hint").as_ref())
                     .changed()
                 {

@@ -49,7 +49,7 @@ fn show_fields(
         ui,
         t!("track.instrument_follow_midi").as_ref(),
         |ui| {
-            if crate::widgets::switch::switch_compact(ui, &mut follow_midi).changed() {
+            if crate::ui_kit::compat::switch_compact(ui, &mut follow_midi).changed() {
                 changed = true;
             }
         },
@@ -63,7 +63,7 @@ fn show_fields(
             crate::right_panel::panel_ui::field_row(ui, t!(label).as_ref(), |ui| {
                 if ui
                     .add(
-                        crate::widgets::numeric_input::decimal_drag_value(field)
+                        crate::ui_kit::compat::decimal_drag_value(field)
                             .range(0..=127)
                             .speed(0.2),
                     )
@@ -77,7 +77,7 @@ fn show_fields(
         crate::right_panel::panel_ui::field_row(ui, t!("track.program_label").as_ref(), |ui| {
             if ui
                 .add(
-                    crate::widgets::numeric_input::decimal_drag_value(&mut next.program)
+                    crate::ui_kit::compat::decimal_drag_value(&mut next.program)
                         .range(0..=127)
                         .speed(0.2),
                 )
@@ -106,7 +106,7 @@ fn show_fields(
     crate::right_panel::panel_ui::field_row(ui, t!("track.drum_channel").as_ref(), |ui| {
         if ui
             .push_id(("channel_drum_switch", channel), |ui| {
-                crate::widgets::switch::switch_compact(ui, &mut drum_state)
+                crate::ui_kit::compat::switch_compact(ui, &mut drum_state)
             })
             .inner
             .changed()

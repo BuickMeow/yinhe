@@ -373,7 +373,7 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
             // right_to_left：先放右侧的「水平翻转」，再放左侧的「垂直翻转」。
             let font = crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT);
             let color = crate::theme::text_primary();
-            let flip_h = crate::widgets::flat::flat_button_filled_auto(
+            let flip_h = crate::ui_kit::compat::flat_button_filled_auto(
                 ui,
                 crate::widgets::icon_text::icon_text(
                     egui_material_icons::icons::ICON_SWAP_HORIZ,
@@ -391,7 +391,7 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
                 }
             }
             ui.add_space(crate::theme::GAP_SM);
-            let flip_v = crate::widgets::flat::flat_button_filled_auto(
+            let flip_v = crate::ui_kit::compat::flat_button_filled_auto(
                 ui,
                 crate::widgets::icon_text::icon_text(
                     egui_material_icons::icons::ICON_SWAP_VERT,
@@ -460,7 +460,7 @@ fn field_row(
     on_apply: impl FnOnce(Vec<NumOp>),
 ) {
     let label = label.into();
-    crate::widgets::rows::form_row(ui, &label, |ui| {
+    crate::ui_kit::compat::form_row(ui, &label, |ui| {
         let id = ui.scope_id().with(key);
         let buf_id = id.with("buf");
         let is_editing = ui.ctx().memory(|m| m.has_focus(id));
@@ -468,7 +468,7 @@ fn field_row(
         if !is_editing && text.is_empty() {
             text = uniform.map(&fmt).unwrap_or_default();
         }
-        let resp = crate::widgets::text_input::control_text_input(
+        let resp = crate::ui_kit::compat::control_text_input(
             ui,
             &mut text,
             ui.available_width().max(1.0),
@@ -611,7 +611,7 @@ fn tempo_field(
 ) -> Option<u64> {
     let label = label.into();
     let mut result = None;
-    crate::widgets::rows::form_row(ui, &label, |ui| {
+    crate::ui_kit::compat::form_row(ui, &label, |ui| {
         let id = ui.scope_id().with(key);
         let buf_id = id.with("buf");
         let is_editing = ui.ctx().memory(|m| m.has_focus(id));
@@ -619,7 +619,7 @@ fn tempo_field(
         if !is_editing && text.is_empty() {
             text = display;
         }
-        let resp = crate::widgets::text_input::control_text_input(
+        let resp = crate::ui_kit::compat::control_text_input(
             ui,
             &mut text,
             ui.available_width().max(1.0),

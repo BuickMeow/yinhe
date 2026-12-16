@@ -13,7 +13,7 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             t!("settings.render.note_outline").as_ref(),
             t!("settings.render.note_outline_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.note_outline).changed() {
+                if crate::ui_kit::compat::switch(ui, &mut settings.note_outline).changed() {
                     changed = true;
                 }
             },
@@ -24,7 +24,7 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             t!("settings.render.min_border_width").as_ref(),
             t!("settings.render.min_border_width_hint").as_ref(),
             |ui| {
-                if crate::widgets::stepper::stepper(&mut settings.min_border_width)
+                if crate::ui_kit::compat::stepper(&mut settings.min_border_width)
                     .range(0.0..=5.0)
                     .step(0.1)
                     .decimals(2)
@@ -72,7 +72,7 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             t!("settings.render.gpu_cull").as_ref(),
             t!("settings.render.gpu_cull_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.use_gpu_cull).changed() {
+                if crate::ui_kit::compat::switch(ui, &mut settings.use_gpu_cull).changed() {
                     changed = true;
                 }
             },
@@ -83,7 +83,7 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             t!("settings.render.gray_other_tracks_title").as_ref(),
             t!("settings.render.gray_other_tracks_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.gray_other_tracks).changed() {
+                if crate::ui_kit::compat::switch(ui, &mut settings.gray_other_tracks).changed() {
                     changed = true;
                 }
             },
@@ -94,7 +94,7 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             t!("settings.render.lod_title").as_ref(),
             t!("settings.render.lod_hint").as_ref(),
             |ui| {
-                if crate::widgets::switch::switch(ui, &mut settings.lod_enabled).changed() {
+                if crate::ui_kit::compat::switch(ui, &mut settings.lod_enabled).changed() {
                     changed = true;
                 }
             },

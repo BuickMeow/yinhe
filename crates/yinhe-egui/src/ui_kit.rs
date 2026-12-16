@@ -5,6 +5,7 @@
 //! 展示厅评审阶段生产页面尚未迁移，暂时关闭 dead_code；迁移完成后移除。
 #![allow(dead_code)]
 
+pub(crate) mod compat;
 pub(crate) mod components;
 pub(crate) mod controls;
 pub(crate) mod inspector_page;

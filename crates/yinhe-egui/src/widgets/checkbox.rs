@@ -6,6 +6,7 @@
 ///
 /// 弹窗/设置等新设计作用域使用自绘样式（16px 圆角方块、强调色底 + 深色对勾），
 /// 与 Yinhe Studio 设计稿一致；主界面仍沿用原生样式，避免影响 24px 主控件区。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn checkbox(
     ui: &mut egui::Ui,
     checked: &mut bool,

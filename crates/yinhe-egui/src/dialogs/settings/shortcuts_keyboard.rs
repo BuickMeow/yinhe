@@ -85,7 +85,7 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                 egui::RichText::new(format!("{} +", m.label()))
                     .color(crate::theme::accent_active()),
             );
-            if crate::widgets::flat::flat_button_filled_ghost(
+            if crate::ui_kit::compat::flat_button_filled_ghost(
                 ui,
                 t!("settings.shortcuts.keyboard.clear_filter").as_ref(),
                 egui::vec2(0.0, 18.0),
@@ -439,7 +439,7 @@ fn draw_binding_list(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // 「添加」= 给这个键新增一条绑定：先选动作，再录组合键。
             let adding = state.recording_action.is_some();
-            if crate::widgets::flat::flat_button_filled_stroked(
+            if crate::ui_kit::compat::flat_button_filled_stroked(
                 ui,
                 t!("settings.shortcuts.add").as_ref(),
                 egui::vec2(72.0, 24.0),
@@ -491,7 +491,7 @@ fn draw_binding_list(
             ui.label(text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // 删除这条绑定
-                if crate::widgets::flat::flat_button_filled_stroked(
+                if crate::ui_kit::compat::flat_button_filled_stroked(
                     ui,
                     egui::RichText::new("×").strong(),
                     egui::vec2(24.0, 24.0),
@@ -545,7 +545,7 @@ fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[Binding]) -> Opti
             }
         });
     });
-    crate::widgets::rows::setting_group_separator(ui);
+    crate::ui_kit::compat::setting_group_separator(ui);
 
     // 只列这个键上**还没有**的动作，避免重复添加。
     let bound: Vec<&str> = here.iter().map(|b| b.action_id.as_str()).collect();
@@ -562,7 +562,7 @@ fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[Binding]) -> Opti
                 if candidates.is_empty() {
                     continue;
                 }
-                crate::widgets::rows::heading_row(ui, t!(group_key).as_ref());
+                crate::ui_kit::compat::heading_row(ui, t!(group_key).as_ref());
                 for id in candidates {
                     let name = t!(crate::shortcuts::action_label_key(id)).to_string();
                     if ui

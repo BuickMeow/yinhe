@@ -116,7 +116,7 @@ pub fn show_soundfont_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
                     let sw_changed = ui
                         .push_id(("soundfont_row", i), |ui| {
                             ui.name_inputs(entry_name.clone(), |ui| {
-                                crate::widgets::switch::switch(ui, &mut enabled)
+                                crate::ui_kit::compat::switch(ui, &mut enabled)
                             })
                         })
                         .inner

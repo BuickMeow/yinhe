@@ -10,32 +10,6 @@ use eframe::egui;
 use crate::scaling::scaled_font;
 use crate::theme;
 
-/// 表单行：固定宽标签列 + 右侧自定义控件（几何随字体缩放）。
-pub(crate) fn form_row(ui: &mut egui::Ui, label: &str, add_control: impl FnOnce(&mut egui::Ui)) {
-    // Yinhe Studio 弹窗表单：标签列 92、标签与值列间距 12、标签用次要文字色。
-    let label = label.trim_end_matches([':', '：', ' ']);
-    let w = scaled_font(ui.ctx(), 92.0);
-    let h = super::control::h(ui.ctx());
-    // 左右列由 StripBuilder 分配，控件不会把标签列挤走。
-    crate::widgets::grid::fixed_row(ui, scaled_font(ui.ctx(), 12.0), h, w, |cells| {
-        cells.cell(|ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(scaled_font(ui.ctx(), theme::BODY_FONT))
-                        .color(theme::text_secondary()),
-                );
-            });
-        });
-        cells.cell(|ui| {
-            ui.with_layout(
-                egui::Layout::left_to_right(egui::Align::Center),
-                add_control,
-            );
-        });
-    });
-}
-
 /// 内联行：把「文本 + 更高控件」放在同一条水平线上时**必须**走它。
 ///
 /// 裸 `ui.horizontal` 中先放的文本会按当时的行高落位，后续放进来的更高控件
@@ -73,40 +47,4 @@ pub(crate) fn list_card_pad<R>(
             add(ui)
         })
         .inner
-}
-
-/// 设置分组之间：上下各留 8，中间画 1 像素细线。
-///
-/// 返回细线矩形，供几何回归断言使用。
-pub(crate) fn setting_group_separator(ui: &mut egui::Ui) -> egui::Rect {
-    let gap = (theme::GAP - ui.spacing().item_spacing.y).max(0.0);
-    ui.add_space(gap);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::line_fg());
-    ui.add_space(gap);
-    rect
-}
-
-/// 页面/分组标题行：13 号主文字、行高 24，靠位置和组前空白建立层级。
-pub(crate) fn heading_row(ui: &mut egui::Ui, text: &str) -> egui::Rect {
-    ui.allocate_ui_with_layout(
-        egui::vec2(
-            ui.available_width(),
-            scaled_font(ui.ctx(), theme::ROW_H_LIST),
-        ),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(text)
-                        .size(scaled_font(ui.ctx(), theme::SUB_TITLE_FONT))
-                        .color(theme::text_primary()),
-                )
-                .truncate(),
-            );
-        },
-    )
-    .response
-    .rect
 }

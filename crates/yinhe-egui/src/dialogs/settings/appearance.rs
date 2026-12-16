@@ -3,6 +3,8 @@ use rust_i18n::t;
 
 use super::{ButtonTone, icon_text_button, set_card, set_row, set_separator, value_text};
 use crate::audio_settings::AudioSettings;
+use crate::ui_kit::controls;
+use crate::ui_kit::tokens::Tokens;
 
 pub fn show_appearance_tab(
     ui: &mut egui::Ui,
@@ -44,13 +46,15 @@ pub fn show_appearance_tab(
                 }
                 let percent = format!("{:.0}%", scale * 100.0);
                 value_text(ui, &percent, crate::scaling::scaled_font(ui.ctx(), 34.0));
-                let resp = crate::widgets::slider::control_slider(
+                let tokens = Tokens::active(ui.ctx());
+                let resp = controls::slider(
                     ui,
+                    &tokens,
                     &mut scale,
                     0.75..=2.0,
-                    crate::scaling::scaled_font(ui.ctx(), 170.0),
-                    Some(0.05),
-                    false,
+                    170.0,
+                    t!("settings.theme.ui_scale").as_ref(),
+                    true,
                 );
                 // 拖动中：暂存到临时数据，不动全局缩放。
                 if resp.dragged() {
@@ -94,13 +98,15 @@ pub fn show_appearance_tab(
                 }
                 let percent = format!("{:.0}%", fscale * 100.0);
                 value_text(ui, &percent, crate::scaling::scaled_font(ui.ctx(), 34.0));
-                let resp = crate::widgets::slider::control_slider(
+                let tokens = Tokens::active(ui.ctx());
+                let resp = controls::slider(
                     ui,
+                    &tokens,
                     &mut fscale,
                     0.75..=2.0,
-                    crate::scaling::scaled_font(ui.ctx(), 170.0),
-                    Some(0.05),
-                    false,
+                    170.0,
+                    t!("settings.appearance.font_scale").as_ref(),
+                    true,
                 );
                 if resp.dragged() {
                     ui.data_mut(|d| d.insert_temp(ui.scope_id().with("font_scale_drag"), fscale));

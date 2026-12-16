@@ -167,7 +167,7 @@ fn show_name_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
     let mut name_lost_focus = false;
     field_row(ui, t!("track.name").as_ref(), |ui| {
         let mut name = doc.data.model.tracks[track_idx].name.clone();
-        let resp = crate::widgets::text_input::control_text_input(
+        let resp = crate::ui_kit::compat::control_text_input(
             ui,
             &mut name,
             ui.available_width().max(1.0),
@@ -257,7 +257,7 @@ fn show_output_kind(
         (1usize, t!("track.output_ap").to_string()),
     ];
     field_row(ui, t!("track.output").as_ref(), |ui| {
-        crate::widgets::combo::combo_select(
+        crate::ui_kit::compat::combo_select(
             ui,
             "track_output_kind",
             &mut kind_sel,
@@ -298,7 +298,7 @@ fn show_ap_port_channel(
             cells.cell(|ui| {
                 let mut port_sel = midi_port as usize;
                 let port_id = ui.scope_id().with("track_port");
-                if crate::widgets::combo::combo_select(
+                if crate::ui_kit::compat::combo_select(
                     ui,
                     "track_port",
                     &mut port_sel,
@@ -315,7 +315,7 @@ fn show_ap_port_channel(
             cells.cell(|ui| {
                 let mut ch_sel = midi_channel as usize;
                 let ch_id = ui.scope_id().with("track_channel");
-                if crate::widgets::combo::combo_select(
+                if crate::ui_kit::compat::combo_select(
                     ui,
                     "track_channel",
                     &mut ch_sel,
@@ -394,7 +394,7 @@ fn show_audio_output(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) ->
             .collect();
         field_row(ui, t!("track.mixer_channel").as_ref(), |ui| {
             let mut sel = current_ch as usize;
-            if crate::widgets::combo::combo_select(
+            if crate::ui_kit::compat::combo_select(
                 ui,
                 "track_audio_output",
                 &mut sel,
@@ -426,7 +426,7 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
         // right_to_left：右侧重置按钮 → #HEX → 左侧色块。
         let reset_btn = ui
             .push_id(("track_color_reset", track_idx), |ui| {
-                crate::widgets::flat::flat_button_filled_auto(
+                crate::ui_kit::compat::flat_button_filled_auto(
                     ui,
                     crate::widgets::icon_text::icon_text(
                         ICON_RESTART_ALT,

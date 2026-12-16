@@ -161,7 +161,7 @@ fn show_channel(
                 model_changed |= instrument::show(ui, doc, global);
                 if profile.has(Cap::SoundFont) {
                     field_row(ui, t!("soundfont.title").as_ref(), |ui| {
-                        if crate::widgets::flat::flat_button_filled_auto(
+                        if crate::ui_kit::compat::flat_button_filled_auto(
                             ui,
                             t!("soundfont.open").as_ref(),
                             true,
@@ -176,7 +176,7 @@ fn show_channel(
             out.model_changed |= model_changed;
         } else if profile.has(Cap::SoundFont) {
             field_row(ui, t!("soundfont.title").as_ref(), |ui| {
-                if crate::widgets::flat::flat_button_filled_auto(
+                if crate::ui_kit::compat::flat_button_filled_auto(
                     ui,
                     t!("soundfont.open").as_ref(),
                     true,
@@ -225,7 +225,7 @@ fn show_master(ui: &mut egui::Ui, doc: &mut Document, profile: Profile) -> Chann
     row_card(ui, |ui| {
         field_row(ui, t!("track.gain").as_ref(), |ui| {
             ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut gain_db)
+                crate::ui_kit::compat::decimal_drag_value(&mut gain_db)
                     .range(crate::widgets::meter::DB_MIN..=crate::widgets::meter::DB_MAX)
                     .speed(0.1)
                     .suffix(" dB"),
@@ -268,7 +268,7 @@ fn strip_controls(ui: &mut egui::Ui, strip: &mut StripParams) -> bool {
     let mut gain_db = crate::widgets::meter::gain_to_db(strip.gain);
     field_row(ui, t!("track.gain").as_ref(), |ui| {
         ui.add(
-            crate::widgets::numeric_input::decimal_drag_value(&mut gain_db)
+            crate::ui_kit::compat::decimal_drag_value(&mut gain_db)
                 .range(crate::widgets::meter::DB_MIN..=crate::widgets::meter::DB_MAX)
                 .speed(0.1)
                 .suffix(" dB"),
@@ -278,16 +278,16 @@ fn strip_controls(ui: &mut egui::Ui, strip: &mut StripParams) -> bool {
 
     field_row(ui, t!("channel.pan").as_ref(), |ui| {
         ui.add(
-            crate::widgets::numeric_input::decimal_drag_value(&mut strip.pan)
+            crate::ui_kit::compat::decimal_drag_value(&mut strip.pan)
                 .range(-1.0..=1.0)
                 .speed(0.01),
         );
     });
     field_row(ui, t!("panel.channel.mute_solo").as_ref(), |ui| {
         // right_to_left：先放右侧独奏，再放左侧静音。
-        crate::widgets::switch::switch_compact(ui, &mut strip.solo);
+        crate::ui_kit::compat::switch_compact(ui, &mut strip.solo);
         ui.add_space(crate::theme::GAP_SM);
-        crate::widgets::switch::switch_compact(ui, &mut strip.mute);
+        crate::ui_kit::compat::switch_compact(ui, &mut strip.mute);
     });
     *strip != before
 }
@@ -338,7 +338,7 @@ fn output_selector(ui: &mut egui::Ui, doc: &mut Document, ch: ChannelId) -> bool
         .unwrap_or(0);
     let mut changed = false;
     field_row(ui, t!("track.output").as_ref(), |ui| {
-        if crate::widgets::combo::combo_select(
+        if crate::ui_kit::compat::combo_select(
             ui,
             "channel_main_output",
             &mut sel,
@@ -398,7 +398,7 @@ fn show_rack_output(
         ];
         let mut changed = false;
         field_row(ui, t!("rack.output").as_ref(), |ui| {
-            changed = crate::widgets::combo::combo_select(
+            changed = crate::ui_kit::compat::combo_select(
                 ui,
                 "rack_output_mode",
                 &mut sel,

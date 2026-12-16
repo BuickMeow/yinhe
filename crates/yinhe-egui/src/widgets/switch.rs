@@ -87,10 +87,6 @@ pub fn switch(ui: &mut egui::Ui, checked: &mut bool) -> egui::Response {
 }
 
 /// 紧凑开关：用于右栏属性行等空间有限处（32×18）。
-pub(crate) fn switch_compact(ui: &mut egui::Ui, checked: &mut bool) -> egui::Response {
-    switch_impl(ui, checked, 32.0, 18.0)
-}
-
 fn switch_impl(ui: &mut egui::Ui, checked: &mut bool, w: f32, h: f32) -> egui::Response {
     let ctx = ui.ctx().clone();
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);

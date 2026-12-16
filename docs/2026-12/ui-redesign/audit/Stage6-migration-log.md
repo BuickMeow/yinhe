@@ -105,6 +105,20 @@
   - 保留既有几何回归 23 项测试（行距 4、标题 16/组前 8/标题后 7、值列右对齐、窄面板不溢出）。
 - 未迁移的共享旧 widgets（combo/stepper/checkbox/switch 等）继续由设置分类与其它主界面共用；本轮不改变其主界面语义。
 
+### 设置/右栏控件 UI Kit 兼容层（本轮）
+
+- 新增 `ui_kit/compat.rs`：兼容旧控件调用形态，但实际落到 UI Kit `controls` / `components` / `Tokens` / `typography`：
+  - switch / switch_compact → UI Kit Switch
+  - checkbox → UI Kit Checkbox
+  - control_text_input → UI Kit TextField
+  - flat_button* → UI Kit Button
+  - combo_box / combo_item / combo_select → UI Kit 表面、圆角、字体、accent-soft 菜单项
+  - stepper / decimal_drag_value → UI Kit 32px surface-2 数字框、加减图标、step/range/suffix/decimals 行为
+  - form_row / heading_row / setting_group_separator → UI Kit FormRow/H2/分隔线
+- `dialogs/settings/**` 与 `right_panel/**` 中原先直接引用的共享旧 widgets（combo/stepper/checkbox/switch/text_input/flat/numeric_input/rows）全部替换为 `ui_kit::compat`；外观页 slider 直接用 `ui_kit::controls::slider`。
+- 例外：右栏 `layer` 拖拽排序、`track_rename`、`reorder`、`scroll`、`hint`、`meter` 与 `color_picker` 等业务/图标/颜色工具不属于标准控件，保留原实现；设置页菜单条目（context menu）保留 menu helper。
+- 随之清理旧 widgets 无调用项（`combo_select`、`switch_compact`、`stepper::suffix`、`numeric_input::fixed_decimals`、旧 rows 三个原语等），`cargo clippy` yinhe-egui 无代码 warning。
+
 ### 仍未覆盖
 
 - 非中英文新文案在无现成译文时使用英文回退，后续可补正式本地化翻译；

@@ -50,7 +50,7 @@ pub(super) fn show_anchor_info(
         let mut edit_tick = tick as f64;
         crate::right_panel::panel_ui::field_row(ui, t!("anchor.tick").as_ref(), |ui| {
             let resp = ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut edit_tick)
+                crate::ui_kit::compat::decimal_drag_value(&mut edit_tick)
                     .range(0..=u32::MAX as i64)
                     .speed(1.0),
             );
@@ -76,7 +76,7 @@ pub(super) fn show_anchor_info(
         let mut edit_value = target.to_display_value(value) as f64;
         crate::right_panel::panel_ui::field_row(ui, t!("anchor.value").as_ref(), |ui| {
             let resp = ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut edit_value)
+                crate::ui_kit::compat::decimal_drag_value(&mut edit_value)
                     .range(0.0..=max_val as f64)
                     .speed(1.0),
             );
@@ -105,11 +105,8 @@ pub(super) fn show_anchor_info(
         crate::right_panel::panel_ui::field_row(ui, t!("anchor.shape").as_ref(), |ui| {
             let is_step = matches!(shape, SegmentShape::Step);
             let mut discrete = is_step;
-            let resp = crate::widgets::checkbox::checkbox(
-                ui,
-                &mut discrete,
-                t!("anchor.discrete").as_ref(),
-            );
+            let resp =
+                crate::ui_kit::compat::checkbox(ui, &mut discrete, t!("anchor.discrete").as_ref());
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.discrete"));
             if resp.changed() {
                 let before = doc.capture_snapshot();
@@ -139,7 +136,7 @@ pub(super) fn show_anchor_info(
             let mut edit = x1;
             crate::right_panel::panel_ui::field_row(ui, t!("anchor.x1").as_ref(), |ui| {
                 let resp = ui.add(
-                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                    crate::ui_kit::compat::decimal_drag_value(&mut edit)
                         .range(0.0..=0.25)
                         .speed(0.01)
                         .fixed_decimals(2),
@@ -174,7 +171,7 @@ pub(super) fn show_anchor_info(
             let mut edit = y1;
             crate::right_panel::panel_ui::field_row(ui, t!("anchor.y1").as_ref(), |ui| {
                 let resp = ui.add(
-                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                    crate::ui_kit::compat::decimal_drag_value(&mut edit)
                         .range(-0.5..=0.5)
                         .speed(0.01)
                         .fixed_decimals(2),
@@ -209,7 +206,7 @@ pub(super) fn show_anchor_info(
             let mut edit = x2;
             crate::right_panel::panel_ui::field_row(ui, t!("anchor.x2").as_ref(), |ui| {
                 let resp = ui.add(
-                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                    crate::ui_kit::compat::decimal_drag_value(&mut edit)
                         .range(-0.25..=0.0)
                         .speed(0.01)
                         .fixed_decimals(2),
@@ -244,7 +241,7 @@ pub(super) fn show_anchor_info(
             let mut edit = y2;
             crate::right_panel::panel_ui::field_row(ui, t!("anchor.y2").as_ref(), |ui| {
                 let resp = ui.add(
-                    crate::widgets::numeric_input::decimal_drag_value(&mut edit)
+                    crate::ui_kit::compat::decimal_drag_value(&mut edit)
                         .range(-0.5..=0.5)
                         .speed(0.01)
                         .fixed_decimals(2),
@@ -297,7 +294,7 @@ pub(super) fn show_anchor_info(
 
     ui.add_space(crate::theme::GAP);
 
-    let clear_resp = crate::widgets::flat::flat_button(
+    let clear_resp = crate::ui_kit::compat::flat_button(
         ui,
         egui::RichText::new(t!("common.clear_selection").as_ref()).size(
             crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT),
