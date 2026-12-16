@@ -955,7 +955,7 @@ pub(crate) fn number_field(
     let w = width * tokens.factor;
     let h = tokens.px(32.0);
     let radius = tokens.px(8.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
     resp.widget_info(|| {
         WidgetInfo::labeled(egui::Role::SpinButton, enabled, format!("{name}: {value}"))
     });
@@ -992,9 +992,11 @@ pub(crate) fn number_field(
         );
         if minus.clicked() && enabled {
             *value = (*value - step).clamp(*range.start(), *range.end());
+            resp.mark_changed();
         }
         if plus.clicked() && enabled {
             *value = (*value + step).clamp(*range.start(), *range.end());
+            resp.mark_changed();
         }
         for (r, interaction, icon) in [
             (minus_rect, &minus, egui_material_icons::icons::ICON_REMOVE),
@@ -1053,7 +1055,7 @@ pub(crate) fn number_field_f32(
     let w = width * tokens.factor;
     let h = tokens.px(32.0);
     let radius = tokens.px(8.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
     resp.widget_info(|| {
         WidgetInfo::labeled(
             egui::Role::SpinButton,
@@ -1096,11 +1098,13 @@ pub(crate) fn number_field_f32(
             let scale = 10f32.powi(decimals as i32);
             let next = ((*value - step) * scale).round() / scale;
             *value = next.clamp(*range.start(), *range.end());
+            resp.mark_changed();
         }
         if plus.clicked() && enabled {
             let scale = 10f32.powi(decimals as i32);
             let next = ((*value + step) * scale).round() / scale;
             *value = next.clamp(*range.start(), *range.end());
+            resp.mark_changed();
         }
         for (r, hit, icon) in [
             (minus_rect, &minus, egui_material_icons::icons::ICON_REMOVE),
