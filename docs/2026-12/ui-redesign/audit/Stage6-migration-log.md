@@ -34,6 +34,9 @@
 - 批处理弹窗外壳：`dialogs/batch.rs` 迁移到 UI Kit 标题栏/背景/底栏 Secondary 确定与空选提示；保留 Escape、批处理主体 `show_batch` 与文档绑定；
   - `cargo test --no-run` 与 clippy 本文件无新增 warning。
 
+- 自动保存恢复窗口：`dialogs/autosave_recovery.rs` 迁移到 UI Kit：左对齐标题栏、Caption 说明、surface 列表卡片（36 高文件名/时间只读行 + 24 高原文件路径、分隔线）、Danger 丢弃 / Primary 恢复底栏；保留最多 50 项、超出提示、关闭不处理与返回动作；
+  - 新增 `components::list_info_row`；`cargo test --no-run` 与 clippy 本文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

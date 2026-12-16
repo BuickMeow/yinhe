@@ -300,6 +300,56 @@ pub(crate) fn list_row_sized(
     resp
 }
 
+/// 只读信息列表行：无点击语义，左侧名称加粗、右侧辅助信息。
+pub(crate) fn list_info_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    name: &str,
+    right: &str,
+    height_css: f32,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(height_css);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let pad_x = tokens.px(10.0);
+        let right_galley = typography::layout_no_wrap(
+            ui.painter(),
+            tokens,
+            TypeStyle::Micro,
+            tokens.palette.text_3,
+            right,
+        );
+        let name_max =
+            (rect.width() - pad_x * 2.0 - right_galley.size().x - tokens.px(10.0)).max(1.0);
+        let name_galley = typography::layout_truncated(
+            ui.painter(),
+            tokens,
+            TypeStyle::Button,
+            tokens.palette.text,
+            name,
+            name_max,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.min.x + pad_x,
+                rect.center().y - name_galley.size().y * 0.5,
+            ),
+            name_galley,
+            tokens.palette.text,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.max.x - pad_x - right_galley.size().x,
+                rect.center().y - right_galley.size().y * 0.5,
+            ),
+            right_galley,
+            tokens.palette.text_3,
+        );
+    }
+    resp
+}
+
 /// 左侧设置/页面导航行（`.nav-item`）：选中强调底 + 左竖条。
 pub(crate) fn nav_item(
     ui: &mut Ui,
