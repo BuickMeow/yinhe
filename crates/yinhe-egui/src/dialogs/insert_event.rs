@@ -7,79 +7,115 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::chrome::dialog::{
-    centered_viewport_builder, content_with_bottom_buttons, title_bar_left,
-};
-use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
+use crate::ui_kit::components;
+use crate::ui_kit::controls;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
-/// 上下文说明（位置/目标轨道）：普通正文 13 号主色。
-fn context_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        egui::RichText::new(text)
-            .size(crate::scaling::scaled_font(
-                ui.ctx(),
-                crate::theme::BODY_FONT,
-            ))
-            .color(crate::theme::text_secondary()),
+/// 上下文说明（位置/目标轨道）：Caption 级次要文字。
+fn context_label(ui: &mut egui::Ui, tokens: &Tokens, text: &str) {
+    let width = ui.available_width().max(1.0);
+    let _ = typography::text_wrapped(
+        ui,
+        tokens,
+        TypeStyle::Caption,
+        tokens.palette.text_2,
+        text,
+        width,
     );
 }
 
 /// 参数窗口公共壳：返回 `Some(true)` = 确定、`Some(false)` = 取消/关窗、`None` = 无动作。
 fn show_param_window(
     ctx: &egui::Context,
-    viewport_id: &str,
+    id_salt: &str,
     title: &str,
     size: [f32; 2],
-    mut content: impl FnMut(&mut egui::Ui),
+    mut content: impl FnMut(&mut egui::Ui, &Tokens),
 ) -> Option<bool> {
     let mut result = None;
     let mut close = false;
-    let viewport_id = egui::ViewportId::from_hash_of(viewport_id);
+    let viewport_id = egui::ViewportId::from_hash_of(id_salt);
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
     ctx.show_viewport_immediate(
         viewport_id,
-        centered_viewport_builder(ctx, title, size, false),
+        crate::chrome::dialog::centered_viewport_builder(ctx, title, size, false),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
-            let mut title_close = false;
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    title_bar_left(ui, title, &mut title_close, false);
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        let zone = btn_zone_h(ui.ctx());
-                        let mut clicked: Option<usize> = None;
-                        content_with_bottom_buttons(
-                            ui,
-                            zone,
-                            |ui| content(ui),
-                            |ui| {
-                                let cancel = t!("common.cancel");
-                                let ok = t!("common.ok");
-                                clicked = dialog_button_row(
-                                    ui,
-                                    &[
-                                        DialogButton::ghost(cancel.as_ref()),
-                                        DialogButton::primary(ok.as_ref()),
-                                    ],
-                                );
-                            },
-                        );
-                        if clicked == Some(1) {
-                            result = Some(true);
-                            close = true;
-                        } else if clicked == Some(0) {
-                            close = true;
-                        }
-                    });
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    let mut title_close = false;
+                    components::dialog_titlebar_left(
+                        ui,
+                        &tokens,
+                        title,
+                        id_salt,
+                        false,
+                        &mut title_close,
+                    );
                     if title_close {
                         close = true;
                     }
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.min.y + tokens.px(38.0 + 14.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(66.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            ui.set_width(ui.available_width().max(1.0));
+                            ui.spacing_mut().item_spacing.y = tokens.px(8.0);
+                            content(ui, &tokens);
+                        },
+                    );
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(window.min.x, window.max.y - tokens.px(66.0)),
+                        window.max,
+                    );
+                    let cancel = t!("common.cancel").to_string();
+                    let ok = t!("common.ok").to_string();
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            let (cancel_clicked, ok_clicked) = components::dialog_footer(
+                                ui,
+                                &tokens,
+                                window.width() / tokens.factor,
+                                None,
+                                &ok,
+                                &cancel,
+                                true,
+                            );
+                            if cancel_clicked {
+                                result = Some(false);
+                                close = true;
+                            }
+                            if ok_clicked {
+                                result = Some(true);
+                                close = true;
+                            }
+                        },
+                    );
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -130,31 +166,33 @@ impl InsertBpmState {
         if !self.open {
             return InsertBpmAction::None;
         }
-        let title = t!("dialog.insert_bpm.title");
-        let position = t!("dialog.insert_bpm.position", pos = &self.position);
-        let mut bpm = self.bpm;
+        let title = t!("dialog.insert_bpm.title").to_string();
+        let position = t!("dialog.insert_bpm.position", pos = &self.position).to_string();
+        let mut bpm_f = self.bpm as f32;
         let result = show_param_window(
             ctx,
             "insert_bpm_dialog",
-            title.as_ref(),
-            crate::chrome::dialog::content_size(ctx, 360., &[position.as_ref()], 1),
-            |ui| {
-                ui.add_space(crate::theme::GAP_SM);
-                context_label(ui, position.as_ref());
-                ui.add_space(crate::theme::GAP);
-                crate::widgets::rows::form_row(ui, t!("menu.insert.bpm").as_ref(), |ui| {
-                    let w = ui.available_width();
-                    ui.add(
-                        crate::widgets::numeric_input::decimal_drag_value(&mut bpm)
-                            .range(0.0..=60_000_000.0)
-                            .speed(0.5)
-                            .suffix(" BPM")
-                            .width(w),
+            &title,
+            [360.0, 170.0],
+            |ui, tokens| {
+                context_label(ui, tokens, &position);
+                components::form_row(ui, tokens, t!("menu.insert.bpm").as_ref(), |ui| {
+                    let w = (ui.available_width() / tokens.factor).max(1.0);
+                    controls::number_field_f32(
+                        ui,
+                        tokens,
+                        &mut bpm_f,
+                        0.0..=60_000_000.0,
+                        0.5,
+                        1,
+                        w,
+                        "BPM",
+                        true,
                     );
                 });
             },
         );
-        self.bpm = bpm;
+        self.bpm = f64::from(bpm_f);
         match result {
             Some(true) => InsertBpmAction::Confirm {
                 tick: self.tick,
@@ -207,75 +245,68 @@ impl InsertTimeSigState {
         if !self.open {
             return InsertTimeSigAction::None;
         }
-        let title = t!("dialog.insert_timesig.title");
-        let position = t!("dialog.insert_timesig.position", pos = &self.position);
-        let mut numerator = self.numerator;
+        let title = t!("dialog.insert_timesig.title").to_string();
+        let position = t!("dialog.insert_timesig.position", pos = &self.position).to_string();
+        let mut numerator = i32::from(self.numerator);
         let mut denominator = self.denominator;
         let result = show_param_window(
             ctx,
             "insert_timesig_dialog",
-            title.as_ref(),
-            crate::chrome::dialog::content_size(ctx, 360., &[position.as_ref()], 1),
-            |ui| {
-                ui.add_space(crate::theme::GAP_SM);
-                context_label(ui, position.as_ref());
-                ui.add_space(crate::theme::GAP);
-                let ctx = ui.ctx().clone();
-                let h = crate::widgets::control::h(&ctx);
-                let field_w = crate::scaling::scaled_font(&ctx, 86.0);
-                let slash_w = crate::scaling::scaled_font(&ctx, 18.0);
-                let gap = crate::scaling::scaled_font(&ctx, 10.0);
+            &title,
+            [360.0, 170.0],
+            |ui, tokens| {
+                context_label(ui, tokens, &position);
+                ui.add_space(tokens.px(4.0));
+                let labels = ["1", "2", "4", "8", "16", "32"];
+                let mut denom_idx = DENOMINATORS
+                    .iter()
+                    .position(|&d| d == denominator)
+                    .unwrap_or(1);
                 let avail = ui.available_width();
-                let pair_w = field_w * 2.0 + slash_w + gap * 2.0;
-                ui.add_space(4.0);
+                let row_h = tokens.px(32.0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(avail, h),
+                    egui::vec2(avail, row_h),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
+                        let field_w = 86.0;
+                        let gap = 10.0;
+                        let pair_w = tokens.px(field_w * 2.0 + 18.0 + gap * 2.0);
+                        ui.spacing_mut().item_spacing.x = tokens.px(gap);
                         ui.add_space((avail - pair_w).max(0.0) * 0.5);
-                        ui.name_inputs(t!("quantize.numerator").as_ref(), |ui| {
-                            ui.add(
-                                crate::widgets::numeric_input::decimal_drag_value(&mut numerator)
-                                    .range(1u8..=32)
-                                    .speed(1.0)
-                                    .width(field_w),
-                            );
-                        });
-                        ui.label(
-                            egui::RichText::new("/")
-                                .size(crate::scaling::scaled_font(
-                                    &ctx,
-                                    crate::theme::SUB_TITLE_FONT + 1.0,
-                                ))
-                                .color(crate::theme::text_secondary()),
+                        controls::number_field(
+                            ui,
+                            tokens,
+                            &mut numerator,
+                            1..=32,
+                            1,
+                            field_w,
+                            t!("quantize.numerator").as_ref(),
+                            true,
                         );
-                        ui.name_inputs(t!("quantize.denominator").as_ref(), |ui| {
-                            crate::widgets::combo::combo_box(
-                                ui,
-                                "insert_timesig_den",
-                                denominator.to_string(),
-                                field_w,
-                                |ui| {
-                                    for d in DENOMINATORS {
-                                        if crate::widgets::combo::combo_item(
-                                            ui,
-                                            denominator == d,
-                                            d.to_string(),
-                                        )
-                                        .clicked()
-                                        {
-                                            denominator = d;
-                                        }
-                                    }
-                                },
-                            );
-                        });
+                        let _ = typography::text_colored(
+                            ui,
+                            tokens,
+                            TypeStyle::H1,
+                            tokens.palette.text_2,
+                            "/",
+                        );
+                        let changed = controls::combo_box(
+                            ui,
+                            tokens,
+                            &mut denom_idx,
+                            &labels,
+                            field_w,
+                            "insert_timesig_den",
+                            true,
+                        );
+                        if changed {
+                            denominator = DENOMINATORS[denom_idx.min(DENOMINATORS.len() - 1)];
+                        }
                     },
                 );
             },
         );
-        self.numerator = numerator;
+        self.numerator = numerator.clamp(1, 32) as u8;
         self.denominator = denominator;
         match result {
             Some(true) => InsertTimeSigAction::Confirm {
@@ -330,36 +361,38 @@ impl InsertPcState {
         if !self.open {
             return InsertPcAction::None;
         }
-        let title = t!("dialog.insert_pc.title");
-        let position = t!("dialog.insert_pc.position", pos = &self.position);
-        let mut program = self.program;
+        let title = t!("dialog.insert_pc.title").to_string();
+        let position = t!("dialog.insert_pc.position", pos = &self.position).to_string();
+        let mut program_i = i32::from(self.program);
         let result = show_param_window(
             ctx,
             "insert_pc_dialog",
-            title.as_ref(),
-            crate::chrome::dialog::content_size(ctx, 360., &[position.as_ref(), &self.targets], 1),
-            |ui| {
-                ui.add_space(crate::theme::GAP_SM);
-                context_label(ui, position.as_ref());
-                ui.add_space(crate::theme::GAP);
-                crate::widgets::rows::form_row(
+            &title,
+            [360.0, 190.0],
+            |ui, tokens| {
+                context_label(ui, tokens, &position);
+                components::form_row(
                     ui,
+                    tokens,
                     t!("event_browser.header.program").as_ref(),
                     |ui| {
-                        let w = ui.available_width();
-                        ui.add(
-                            crate::widgets::numeric_input::decimal_drag_value(&mut program)
-                                .range(0..=127)
-                                .speed(2.0)
-                                .width(w),
+                        let w = (ui.available_width() / tokens.factor).max(1.0);
+                        controls::number_field(
+                            ui,
+                            tokens,
+                            &mut program_i,
+                            0..=127,
+                            2,
+                            w,
+                            "Program",
+                            true,
                         );
                     },
                 );
-                ui.add_space(crate::theme::GAP_SM);
-                context_label(ui, &self.targets);
+                context_label(ui, tokens, &self.targets);
             },
         );
-        self.program = program;
+        self.program = program_i.clamp(0, 127) as u8;
         match result {
             Some(true) => InsertPcAction::Confirm {
                 tick: self.tick,

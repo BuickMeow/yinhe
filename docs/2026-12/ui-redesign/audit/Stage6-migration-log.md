@@ -43,6 +43,9 @@
 - 导出音频设置窗口：`dialogs/export.rs` 迁移到 UI Kit：左对齐标题栏、92 宽标签表单行、UI Kit ComboBox（位深度/采样率）、Checkbox 写入歌曲信息、Ghost 取消 + Primary 导出；保留位深度/采样率/元数据写回、跟随全局与 started 返回语义；
   - 新增 `components::form_row`；`cargo test --no-run` 与 clippy 本次改动文件无新增 warning。
 
+- 插入 BPM / 拍号 / 音色（PC）窗口：`dialogs/insert_event.rs` 迁移公共参数窗口壳与内容到 UI Kit：左对齐标题栏、Caption 位置/目标说明、form_row、UI Kit 数字框与拍号分母下拉、Ghost 取消 + Primary 确定底栏；保留三种状态动作与确认/取消/关窗语义；
+  - `cargo test --no-run` 与 clippy 本文件无新增 warning；未单独改 BPM 拖动输入为步进按钮，后续如需拖动手感可再换专用控件。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
