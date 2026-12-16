@@ -279,7 +279,9 @@ pub(crate) fn text_field(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     enabled: bool,
 ) -> Response {
-    text_field_impl(ui, tokens, text, width, hint, None, id_salt, false, enabled)
+    text_field_impl(
+        ui, tokens, text, width, hint, None, id_salt, false, false, enabled,
+    )
 }
 
 /// 带搜索图标的输入框（设置侧栏搜索样式）。
@@ -301,7 +303,23 @@ pub(crate) fn search_field(
         Some(egui_material_icons::icons::ICON_SEARCH),
         id_salt,
         true,
+        false,
         enabled,
+    )
+}
+
+/// 密码输入框：与 text_field 同外观，使用 egui TextEdit 遮蔽输入。
+pub(crate) fn password_field(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    text: &mut String,
+    width: f32,
+    hint: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    enabled: bool,
+) -> Response {
+    text_field_impl(
+        ui, tokens, text, width, hint, None, id_salt, false, true, enabled,
     )
 }
 
@@ -315,6 +333,7 @@ fn text_field_impl(
     leading_icon: Option<MaterialIcon>,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     compact_text: bool,
+    password: bool,
     enabled: bool,
 ) -> Response {
     let h = tokens.px(32.0);
@@ -399,6 +418,7 @@ fn text_field_impl(
     let mut te = egui::TextEdit::singleline(text)
         .frame(egui::Frame::NONE)
         .align(egui::Align2::LEFT_CENTER)
+        .password(password)
         .text_color(if enabled {
             tokens.palette.text
         } else {

@@ -65,6 +65,9 @@
   - 新增 `controls::number_field_i64` 支撑 gate u32 范围并让 `number_field` 委托复用；数字步进 changed 修复已单独提交；
   - 测试 `dialogs::filter` 7 passed（含筛选语义、窗口高度、复选框无障碍点击、行高适配）。
 
+- 归档选择与密码窗口 `dialogs/archive_picker.rs`：迁移到 UI Kit：左对齐标题栏、H2 来源、搜索框、surface 列表卡片与 36 高虚拟列表行、Micro 文件数 + Ghost 取消 / Primary 确认；密码提示使用 DialogTitle/Caption、UI Kit 密码输入框（TextEdit password）、Ghost 眼睛图标按钮与取消/确认底栏；保留异步扫描、过滤、双击加载、确认禁用、Enter/Esc 与密码状态写回；
+  - 新增 `controls::password_field`（text_field_impl 复用 password 参数）；测试 archive_picker 3 passed，clippy 本文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

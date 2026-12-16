@@ -1,6 +1,12 @@
 use std::sync::mpsc;
 
+use eframe::egui;
 use rust_i18n::t;
+
+use crate::ui_kit::components;
+use crate::ui_kit::controls::{self, ButtonKind};
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 截断字符串到指定最大显示宽度（按字符数估算），超出部分替换为省略号。
 /// 返回值是截断后的字符串。注意这是近似值，不同字体宽度略有差异。
@@ -82,173 +88,200 @@ pub(crate) enum ArchivePickerAction {
 
 /// Show the archive picker dialog content inside an existing Ui.
 /// Returns an action for the caller to perform.
-pub(crate) fn show(
-    state: &mut ArchivePickerState,
-    ui: &mut eframe::egui::Ui,
-) -> ArchivePickerAction {
+pub(crate) fn show(state: &mut ArchivePickerState, ui: &mut egui::Ui) -> ArchivePickerAction {
     match state {
-        ArchivePickerState::Opening { path, rx } => {
-            match rx.try_recv() {
-                Ok(Ok((archive, entries))) => {
-                    let mut picker = ArchivePicker {
-                        path: path.clone(),
-                        archive,
-                        entries,
-                        selected_idx: None,
-                        search_query: String::new(),
-                        filtered: Vec::new(),
-                    };
-                    picker.recompute_filter();
-                    *state = ArchivePickerState::Opened(picker);
-                    ArchivePickerAction::None
-                }
-                Ok(Err(e)) => {
-                    ArchivePickerAction::Error(t!("dialog.archive.open_failed", e = e).to_string())
-                }
-                Err(_) => {
-                    // Still loading — show spinner
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(t!("dialog.archive.scanning").as_ref());
-                    });
-                    ArchivePickerAction::None
-                }
+        ArchivePickerState::Opening { path, rx } => match rx.try_recv() {
+            Ok(Ok((archive, entries))) => {
+                let mut picker = ArchivePicker {
+                    path: path.clone(),
+                    archive,
+                    entries,
+                    selected_idx: None,
+                    search_query: String::new(),
+                    filtered: Vec::new(),
+                };
+                picker.recompute_filter();
+                *state = ArchivePickerState::Opened(picker);
+                ArchivePickerAction::None
             }
-        }
+            Ok(Err(e)) => {
+                ArchivePickerAction::Error(t!("dialog.archive.open_failed", e = e).to_string())
+            }
+            Err(_) => {
+                let tokens = Tokens::active(ui.ctx());
+                ui.add_space(tokens.px(8.0));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), tokens.px(24.0)),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spinner();
+                        let _ = typography::text(
+                            ui,
+                            &tokens,
+                            TypeStyle::Body,
+                            t!("dialog.archive.scanning").as_ref(),
+                        );
+                    },
+                );
+                ArchivePickerAction::None
+            }
+        },
         ArchivePickerState::Opened(picker) => {
+            let tokens = Tokens::active(ui.ctx());
             let mut action = ArchivePickerAction::None;
-            let ctx = ui.ctx().clone();
-            let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-
+            let window = ui.max_rect();
             let filename = std::path::Path::new(&picker.path)
                 .file_name()
                 .map(|f| f.to_string_lossy().to_string())
                 .unwrap_or_else(|| picker.path.clone());
             let display_name = truncate_name(&filename, 45);
-            ui.add_space(6.0);
-            let source_resp = ui.label(
-                eframe::egui::RichText::new(
-                    t!("dialog.archive.source", name = display_name).as_ref(),
-                )
-                .size(scale(crate::theme::SUB_TITLE_FONT))
-                .color(crate::theme::text_primary()),
-            );
-            if filename.len() != display_name.len() {
-                source_resp.on_hover_text(&filename);
-            }
-            ui.add_space(8.0);
-            let search_response = crate::widgets::text_input::control_text_input(
-                ui,
-                &mut picker.search_query,
-                ui.available_width().max(1.0),
-                "archive_search",
-                Some(t!("dialog.archive.search_hint").as_ref()),
-            );
-            if search_response.changed() {
-                picker.recompute_filter();
-            }
-            ui.add_space(8.0);
-
-            let footer_h = crate::chrome::dialog_buttons::btn_zone_h(&ctx);
-            let count = t!("dialog.archive.file_count", n = picker.filtered.len());
-            let selected_cell = std::cell::Cell::new(picker.selected_idx);
-            let mut cancel_clicked = false;
+            let source = t!("dialog.archive.source", name = display_name).to_string();
+            let count = t!("dialog.archive.file_count", n = picker.filtered.len()).to_string();
+            let mut selected_idx = picker.selected_idx;
             let mut confirm_clicked = false;
 
-            crate::chrome::dialog::content_with_bottom_buttons(
-                ui,
-                footer_h,
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(window)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
                 |ui| {
-                    let pad = scale(6.0);
-                    let list_h = (ui.available_height() - 2.0 * pad).max(1.0);
-                    let row_height = scale(36.0);
-                    eframe::egui::Frame::new()
-                        .fill(crate::theme::control_bg())
-                        .corner_radius(eframe::egui::CornerRadius::same(scale(12.0).round() as u8))
-                        .inner_margin(eframe::egui::Margin::same(pad.round() as i8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.set_min_height(list_h);
-                            eframe::egui::ScrollArea::vertical()
-                                .id_salt("archive_picker_list")
-                                .auto_shrink([false, false])
-                                .show_rows(
-                                    ui,
-                                    row_height,
-                                    picker.filtered.len(),
-                                    |ui, row_range| {
-                                        for row_idx in row_range {
-                                            let &entry_idx = &picker.filtered[row_idx];
-                                            let entry = &picker.entries[entry_idx];
-                                            let is_selected =
-                                                picker.selected_idx == Some(entry_idx);
-                                            let size_text = format_size(entry.size);
-                                            let response = archive_row(
-                                                ui,
-                                                is_selected,
-                                                &entry.name,
-                                                &size_text,
-                                                row_height,
-                                            );
-                                            if response.clicked() {
-                                                picker.selected_idx = Some(entry_idx);
-                                                selected_cell.set(Some(entry_idx));
-                                            }
-                                            if response.double_clicked() {
-                                                picker.selected_idx = Some(entry_idx);
-                                                selected_cell.set(Some(entry_idx));
-                                                action = ArchivePickerAction::LoadFile {
-                                                    archive: picker.archive.clone(),
-                                                    entry: picker.entries[entry_idx].clone(),
-                                                };
-                                                return;
-                                            }
-                                            if entry.name.chars().count() > 45 {
-                                                response.on_hover_text(&entry.name);
-                                            }
-                                        }
-                                    },
-                                );
-                        });
-                },
-                |ui| {
-                    use crate::chrome::dialog_buttons::{DialogButton, dialog_button};
-                    let cancel = t!("common.cancel");
-                    let confirm = t!("common.confirm");
-                    let h = scale(32.0);
-                    let gap = scale(8.0);
-                    let avail = ui.available_width();
-                    ui.allocate_ui_with_layout(
-                        eframe::egui::vec2(avail, h),
-                        eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
+                    ui.set_width(window.width().max(1.0));
+                    ui.spacing_mut().item_spacing.y = tokens.px(10.0);
+                    let source_resp = typography::text(ui, &tokens, TypeStyle::H2, source.as_ref());
+                    if filename.len() != display_name.len() {
+                        source_resp.on_hover_text(&filename);
+                    }
+                    let search_resp = controls::search_field(
+                        ui,
+                        &tokens,
+                        &mut picker.search_query,
+                        (ui.available_width() / tokens.factor).max(1.0),
+                        t!("dialog.archive.search_hint").as_ref(),
+                        "archive_search",
+                        true,
+                    );
+                    if search_resp.changed() {
+                        picker.recompute_filter();
+                        selected_idx = picker.selected_idx;
+                    }
+
+                    let content_bottom = window.max.y - tokens.px(66.0);
+                    let top = ui.cursor().min.y;
+                    let list_h = (content_bottom - top).max(tokens.px(72.0));
+                    let list_rect = egui::Rect::from_min_size(
+                        egui::pos2(window.min.x, top),
+                        egui::vec2(window.width().max(1.0), list_h),
+                    );
+                    ui.allocate_rect(list_rect, egui::Sense::hover());
+                    let inner_h = (list_h - tokens.px(12.0)).max(1.0);
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(list_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
                         |ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            ui.add(
-                                eframe::egui::Label::new(
-                                    eframe::egui::RichText::new(count.as_ref())
-                                        .size(scale(crate::theme::SMALL_FONT))
-                                        .color(crate::theme::text_label()),
-                                )
-                                .truncate(),
-                            );
-                            ui.with_layout(
-                                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                            components::card(
+                                ui,
+                                &tokens,
+                                tokens.palette.surface,
+                                12.0,
+                                6.0,
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    if dialog_button(
+                                    ui.set_height(inner_h);
+                                    ui.set_min_height(inner_h);
+                                    let row_h = tokens.px(36.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("archive_picker_list")
+                                        .auto_shrink([false, false])
+                                        .show_rows(
+                                            ui,
+                                            row_h,
+                                            picker.filtered.len(),
+                                            |ui, row_range| {
+                                                for row_idx in row_range {
+                                                    let &entry_idx = &picker.filtered[row_idx];
+                                                    let entry = &picker.entries[entry_idx];
+                                                    let is_selected =
+                                                        picker.selected_idx == Some(entry_idx);
+                                                    let size_text = format_size(entry.size);
+                                                    let response = components::list_row_sized(
+                                                        ui,
+                                                        &tokens,
+                                                        &entry.name,
+                                                        &size_text,
+                                                        is_selected,
+                                                        true,
+                                                        36.0,
+                                                    );
+                                                    if response.clicked() {
+                                                        picker.selected_idx = Some(entry_idx);
+                                                        selected_idx = Some(entry_idx);
+                                                    }
+                                                    if response.double_clicked() {
+                                                        picker.selected_idx = Some(entry_idx);
+                                                        selected_idx = Some(entry_idx);
+                                                        action = ArchivePickerAction::LoadFile {
+                                                            archive: picker.archive.clone(),
+                                                            entry: picker.entries[entry_idx]
+                                                                .clone(),
+                                                        };
+                                                        return;
+                                                    }
+                                                    if entry.name.chars().count() > 45 {
+                                                        response.on_hover_text(&entry.name);
+                                                    }
+                                                }
+                                            },
+                                        );
+                                },
+                            );
+                        },
+                    );
+
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(window.min.x, window.max.y - tokens.px(50.0)),
+                        egui::pos2(window.max.x, window.max.y - tokens.px(18.0)),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+                            let count_resp = typography::text_colored(
+                                ui,
+                                &tokens,
+                                TypeStyle::Micro,
+                                tokens.palette.text_3,
+                                count.as_ref(),
+                            );
+                            let _ = count_resp;
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+                                    let cancel = t!("common.cancel");
+                                    let confirm = t!("common.confirm");
+                                    if controls::button(
                                         ui,
-                                        &DialogButton::primary(confirm.as_ref())
-                                            .enabled(selected_cell.get().is_some()),
+                                        &tokens,
+                                        confirm.as_ref(),
+                                        ButtonKind::Primary,
+                                        selected_idx.is_some(),
                                     )
                                     .clicked()
                                     {
                                         confirm_clicked = true;
                                     }
-                                    if dialog_button(ui, &DialogButton::ghost(cancel.as_ref()))
-                                        .clicked()
+                                    if controls::button(
+                                        ui,
+                                        &tokens,
+                                        cancel.as_ref(),
+                                        ButtonKind::Ghost,
+                                        true,
+                                    )
+                                    .clicked()
                                     {
-                                        cancel_clicked = true;
+                                        action = ArchivePickerAction::Cancel;
                                     }
                                 },
                             );
@@ -256,102 +289,32 @@ pub(crate) fn show(
                     );
                 },
             );
-            if cancel_clicked {
-                action = ArchivePickerAction::Cancel;
-            } else if confirm_clicked && let Some(idx) = selected_cell.get() {
+
+            if confirm_clicked && let Some(idx) = selected_idx {
                 picker.selected_idx = Some(idx);
                 action = ArchivePickerAction::LoadFile {
                     archive: picker.archive.clone(),
                     entry: picker.entries[idx].clone(),
                 };
             }
-
-            if ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
+            if matches!(&action, ArchivePickerAction::None)
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
                 action = ArchivePickerAction::Cancel;
             }
-
             action
         }
     }
 }
 
-/// 归档文件行：名称 + 右侧大小，选中柔色强调底、整行可点。
-fn archive_row(
-    ui: &mut eframe::egui::Ui,
-    selected: bool,
-    name: &str,
-    size: &str,
-    row_h: f32,
-) -> eframe::egui::Response {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let (rect, resp) = ui.allocate_exact_size(
-        eframe::egui::vec2(ui.available_width(), row_h),
-        eframe::egui::Sense::click(),
-    );
-    let radius = scale(8.0);
-    if selected {
-        let tint = yinhe_theme::egui_colors::mix(
-            crate::theme::control_bg(),
-            crate::theme::accent_active(),
-            0.14,
-        );
-        ui.painter().rect_filled(rect, radius, tint);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            radius,
-            crate::theme::hover_color(crate::theme::control_bg()),
-        );
-    }
-    let pad = scale(10.0);
-    let size_galley = ui.painter().layout_no_wrap(
-        size.to_owned(),
-        eframe::egui::FontId::proportional(scale(crate::theme::SMALL_FONT)),
-        crate::theme::text_label(),
-    );
-    let name_max = (rect.width() - 2.0 * pad - size_galley.size().x - scale(8.0)).max(1.0);
-    let name_galley = ui.painter().layout(
-        name.to_owned(),
-        eframe::egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
-        crate::theme::text_primary(),
-        name_max,
-    );
-    ui.painter().with_clip_rect(rect).galley(
-        eframe::egui::pos2(
-            rect.min.x + pad,
-            rect.center().y - name_galley.size().y * 0.5,
-        ),
-        name_galley,
-        crate::theme::text_primary(),
-    );
-    ui.painter().galley(
-        eframe::egui::pos2(
-            rect.max.x - pad - size_galley.size().x,
-            rect.center().y - size_galley.size().y * 0.5,
-        ),
-        size_galley,
-        crate::theme::text_label(),
-    );
-    resp.widget_info(|| {
-        eframe::egui::WidgetInfo::selected(
-            eframe::egui::Role::Button,
-            ui.is_enabled(),
-            selected,
-            name.to_owned(),
-        )
-    });
-    resp.on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
-}
-
 pub(crate) fn show_viewport(
-    ctx: &eframe::egui::Context,
+    ctx: &egui::Context,
     state: &mut Option<ArchivePickerState>,
 ) -> ArchivePickerAction {
     if state.is_none() {
         return ArchivePickerAction::None;
     }
-    let viewport_id = eframe::egui::ViewportId::from_hash_of("archive_picker_dialog");
+    let viewport_id = egui::ViewportId::from_hash_of("archive_picker_dialog");
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let Some(state_mut) = state.as_mut() else {
@@ -380,27 +343,46 @@ pub(crate) fn show_viewport(
         move |vctx, _class| {
             let close_requested = vctx.input(|i| i.viewport().close_requested());
             let vctx_cmd = vctx.clone();
-            eframe::egui::CentralPanel::default()
-                .frame(eframe::egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
+            let title = t!("dialog.archive.title").to_string();
+            let mut close = close_requested;
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    let mut close = close_requested;
-                    crate::chrome::dialog::title_bar_left(
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    components::dialog_titlebar_left(
                         ui,
-                        t!("dialog.archive.title").as_ref(),
-                        &mut close,
+                        &tokens,
+                        &title,
+                        "archive_picker",
                         true,
+                        &mut close,
                     );
                     if close {
-                        vctx_cmd.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
+                        vctx_cmd.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         *action_cb.borrow_mut() = ArchivePickerAction::Cancel;
                     } else {
-                        crate::chrome::dialog::body_frame().show(ui, |ui| {
-                            let result = show(&mut taken_state_cb.borrow_mut(), ui);
-                            *action_cb.borrow_mut() = result;
-                        });
+                        let body = egui::Rect::from_min_max(
+                            egui::pos2(
+                                window.min.x + tokens.px(20.0),
+                                window.min.y + tokens.px(38.0 + 14.0),
+                            ),
+                            egui::pos2(window.max.x - tokens.px(20.0), window.max.y),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(body)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                            |ui| {
+                                let result = show(&mut taken_state_cb.borrow_mut(), ui);
+                                *action_cb.borrow_mut() = result;
+                            },
+                        );
                     }
                 });
         },
@@ -460,13 +442,13 @@ pub(crate) enum PasswordPromptAction {
 
 /// 显示密码输入对话框 viewport。
 pub(crate) fn show_password_prompt_viewport(
-    ctx: &eframe::egui::Context,
+    ctx: &egui::Context,
     state: &mut Option<PasswordPrompt>,
 ) -> PasswordPromptAction {
     if state.is_none() {
         return PasswordPromptAction::None;
     }
-    let viewport_id = eframe::egui::ViewportId::from_hash_of("archive_password_prompt_dialog");
+    let viewport_id = egui::ViewportId::from_hash_of("archive_password_prompt_dialog");
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
 
     let Some(state_mut) = state.as_mut() else {
@@ -489,27 +471,47 @@ pub(crate) fn show_password_prompt_viewport(
         move |vctx, _class| {
             let close_requested = vctx.input(|i| i.viewport().close_requested());
             let vctx_cmd = vctx.clone();
-            eframe::egui::CentralPanel::default()
-                .frame(eframe::egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
+            let title = t!("dialog.archive.password_title").to_string();
+            let mut close = close_requested;
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    let mut close = close_requested;
-                    crate::chrome::dialog::title_bar_left(
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    components::dialog_titlebar_left(
                         ui,
-                        t!("dialog.archive.password_title").as_ref(),
-                        &mut close,
+                        &tokens,
+                        &title,
+                        "archive_password",
                         false,
+                        &mut close,
                     );
                     if close {
-                        vctx_cmd.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
+                        vctx_cmd.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         *action_cb.borrow_mut() = PasswordPromptAction::Cancel;
                     } else {
-                        crate::chrome::dialog::body_frame().show(ui, |ui| {
-                            let result = show_password_prompt(&mut taken_state_cb.borrow_mut(), ui);
-                            *action_cb.borrow_mut() = result;
-                        });
+                        let body = egui::Rect::from_min_max(
+                            egui::pos2(
+                                window.min.x + tokens.px(20.0),
+                                window.min.y + tokens.px(38.0 + 16.0),
+                            ),
+                            egui::pos2(window.max.x - tokens.px(20.0), window.max.y),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(body)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                            |ui| {
+                                let result =
+                                    show_password_prompt(&mut taken_state_cb.borrow_mut(), ui);
+                                *action_cb.borrow_mut() = result;
+                            },
+                        );
                     }
                 });
         },
@@ -521,6 +523,7 @@ pub(crate) fn show_password_prompt_viewport(
         if let Some(s) = state.as_mut() {
             s.password = inner.password;
             s.wrong = inner.wrong;
+            s.show_password = inner.show_password;
         }
     }
 
@@ -530,156 +533,156 @@ pub(crate) fn show_password_prompt_viewport(
 }
 
 /// 渲染密码输入对话框内容。返回动作（None 表示对话框继续开启）。
-fn show_password_prompt(
-    prompt: &mut PasswordPrompt,
-    ui: &mut eframe::egui::Ui,
-) -> PasswordPromptAction {
+fn show_password_prompt(prompt: &mut PasswordPrompt, ui: &mut egui::Ui) -> PasswordPromptAction {
+    let tokens = Tokens::active(ui.ctx());
+    let window = ui.max_rect();
     let filename = std::path::Path::new(&prompt.path)
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| prompt.path.clone());
+    let display_name = truncate_name(&filename, 40);
+    let prompt_text = t!("dialog.archive.password_prompt", name = display_name).to_string();
+    let wrong_text = t!("dialog.archive.password_wrong").to_string();
+    let hint = t!("dialog.archive.password_hint").to_string();
+    let mut cancel_clicked = false;
+    let mut confirm_clicked = false;
+    let content_bottom = window.max.y - tokens.px(66.0);
 
-    // 主体内容 + 底部按钮行（吸底）
-    // 按钮闭包与输入框闭包不能同时可变借用 `prompt`，所以按钮点击只记录标志，
-    // 动作在 helper 调用结束后根据最新 `prompt` 构造。
-    let path = prompt.path.clone();
-    let password_len = std::rc::Rc::new(std::cell::Cell::new(prompt.password.len()));
-    let password_len_cb = password_len.clone();
-    let cancel_clicked = std::rc::Rc::new(std::cell::Cell::new(false));
-    let cancel_cb = cancel_clicked.clone();
-    let confirm_clicked = std::rc::Rc::new(std::cell::Cell::new(false));
-    let confirm_cb = confirm_clicked.clone();
-
-    let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-    crate::chrome::dialog::content_with_bottom_buttons(
-        ui,
-        btn_zone_h,
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                window.min,
+                egui::pos2(window.max.x, content_bottom),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
-            ui.add_space(8.0);
-            let display_name = truncate_name(&filename, 40);
-            let prompt_resp = ui.label(
-                eframe::egui::RichText::new(
-                    t!("dialog.archive.password_prompt", name = display_name).as_ref(),
-                )
-                .size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::SUB_TITLE_FONT + 1.0,
-                ))
-                .color(crate::theme::text_primary()),
+            ui.set_width(window.width().max(1.0));
+            ui.spacing_mut().item_spacing.y = tokens.px(8.0);
+            let width = ui.available_width().max(1.0);
+            let _ = typography::text_wrapped(
+                ui,
+                &tokens,
+                TypeStyle::DialogTitle,
+                tokens.palette.text,
+                &prompt_text,
+                width,
             );
-            if filename.len() != display_name.len() {
-                prompt_resp.on_hover_text(&filename);
-            }
-
             if prompt.wrong {
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(t!("dialog.archive.password_wrong").as_ref())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::BODY_FONT,
-                        ))
-                        .color(crate::theme::text_secondary()),
+                let _ = typography::text_wrapped(
+                    ui,
+                    &tokens,
+                    TypeStyle::Caption,
+                    tokens.palette.text_2,
+                    &wrong_text,
+                    width,
                 );
             }
-
-            ui.add_space(6.0);
-            // 密码输入框 + 眼睛切换按钮：回车确认，Esc 取消
-            let pass_h = crate::scaling::scaled_font(ui.ctx(), crate::widgets::control::ROOMY_H);
-            crate::widgets::grid::fixed_columns(
-                ui,
-                4.0,
-                pass_h,
-                &[
-                    egui_extras::Size::remainder(),
-                    egui_extras::Size::exact(28.0),
-                ],
-                |cells| {
-                    cells.cell(|ui| {
-                        let resp = crate::widgets::text_input::control_password_input(
+            ui.add_space(tokens.px(4.0));
+            let row_h = tokens.px(32.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+            let eye_w = tokens.px(32.0);
+            let gap = tokens.px(8.0);
+            let field_w = (rect.width() - eye_w - gap).max(1.0);
+            let field_rect = egui::Rect::from_min_size(rect.min, egui::vec2(field_w, row_h));
+            let resp = ui
+                .scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(field_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        controls::password_field(
                             ui,
+                            &tokens,
                             &mut prompt.password,
-                            ui.available_width().max(1.0),
+                            field_w / tokens.factor,
+                            &hint,
                             "archive_password",
-                            Some(t!("dialog.archive.password_hint").as_ref()),
-                            prompt.show_password,
-                        );
-                        if ui.memory(|m| m.focused().is_none()) && !resp.has_focus() {
-                            resp.request_focus();
-                        }
-                    });
-                    cells.cell(|ui| {
-                        // 眼睛图标：切换明文/圆点显示
-                        use egui_material_icons::icons::{ICON_VISIBILITY, ICON_VISIBILITY_OFF};
-                        let icon = if prompt.show_password {
-                            ICON_VISIBILITY_OFF
-                        } else {
-                            ICON_VISIBILITY
-                        };
-                        let label = t!("dialog.archive.password_hint").to_string();
-                        let btn_resp = crate::widgets::flat::flat_button_filled_ghost(
-                            ui,
-                            icon.rich_text()
-                                .size(crate::theme::ICON_FONT_LG)
-                                .color(crate::theme::text_primary()),
-                            egui::vec2(28.0, pass_h),
-                            None,
                             true,
                         )
-                        .on_hover_text(&label)
-                        .accessible_name(label);
-                        if btn_resp.clicked() {
-                            prompt.show_password = !prompt.show_password;
-                        }
-                    });
-                },
+                    },
+                )
+                .inner;
+            if ui.memory(|m| m.focused().is_none()) && !resp.has_focus() {
+                resp.request_focus();
+            }
+            let eye_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.max.x - eye_w, rect.min.y),
+                egui::vec2(eye_w, row_h),
             );
-
-            password_len_cb.set(prompt.password.len());
-        },
-        |ui| {
-            use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
-            let cancel = t!("common.cancel");
-            let confirm = t!("common.confirm");
-            let confirm_enabled = password_len.get() > 0;
-            if let Some(idx) = dialog_button_row(
-                ui,
-                &[
-                    DialogButton::ghost(cancel.as_ref()),
-                    DialogButton::primary(confirm.as_ref()).enabled(confirm_enabled),
-                ],
-            ) {
-                if idx == 0 {
-                    cancel_cb.set(true);
-                } else {
-                    confirm_cb.set(true);
-                }
+            let icon = if prompt.show_password {
+                egui_material_icons::icons::ICON_VISIBILITY_OFF
+            } else {
+                egui_material_icons::icons::ICON_VISIBILITY
+            };
+            let btn = ui
+                .scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(eye_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        controls::icon_button(ui, &tokens, icon, &hint, prompt.show_password, true)
+                    },
+                )
+                .inner
+                .on_hover_text(&hint);
+            if btn.clicked() {
+                prompt.show_password = !prompt.show_password;
             }
         },
     );
 
+    let footer = egui::Rect::from_min_max(
+        egui::pos2(window.min.x, window.max.y - tokens.px(50.0)),
+        egui::pos2(window.max.x, window.max.y - tokens.px(18.0)),
+    );
+    let cancel = t!("common.cancel");
+    let confirm = t!("common.confirm");
+    let confirm_enabled = !prompt.password.is_empty();
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(footer)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+                if controls::button(
+                    ui,
+                    &tokens,
+                    confirm.as_ref(),
+                    ButtonKind::Primary,
+                    confirm_enabled,
+                )
+                .clicked()
+                {
+                    confirm_clicked = true;
+                }
+                if controls::button(ui, &tokens, cancel.as_ref(), ButtonKind::Ghost, true).clicked()
+                {
+                    cancel_clicked = true;
+                }
+            });
+        },
+    );
+
     let mut action = PasswordPromptAction::None;
-    if confirm_clicked.get() {
+    if confirm_clicked {
         action = PasswordPromptAction::Confirm {
-            path,
+            path: prompt.path.clone(),
             password: prompt.password.clone(),
         };
-    } else if cancel_clicked.get() {
+    } else if cancel_clicked {
         action = PasswordPromptAction::Cancel;
     }
-
-    // 回车确认
-    if ui.input(|i| i.key_pressed(eframe::egui::Key::Enter)) && !prompt.password.is_empty() {
+    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !prompt.password.is_empty() {
         action = PasswordPromptAction::Confirm {
             path: prompt.path.clone(),
             password: prompt.password.clone(),
         };
     }
-    // Esc 取消
-    if ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         action = PasswordPromptAction::Cancel;
     }
-
     action
 }
 
