@@ -286,25 +286,56 @@ impl SlotCells<'_> {
     }
 
     /// 在指定槽位内创建子 UI 并渲染；子 UI 的实际占用不得超出所分配矩形。
+    ///
+    /// 隔离保证：
+    /// - 用 `new_child` 而不是 `scope_builder`：后者会把子 UI 实际占用 `advance` 回父级游标，
+    ///   子控件一旦越界就会推走父级后续行；槽位行的父级游标只由整行矩形决定；
+    /// - 子 UI 的裁剪区收紧到槽位与父级裁剪区的交集，绘制与命中都不会溢到相邻槽位；
+    /// - 开发构建仍用 `debug_assert!` 报出越界子控件便于定位，但不影响父级几何。
     pub(crate) fn child<R>(
         &mut self,
         index: usize,
         layout: Layout,
         add: impl FnOnce(&mut Ui) -> R,
     ) -> Option<R> {
+        self.child_impl(index, layout, true, add)
+    }
+
+    fn child_impl<R>(
+        &mut self,
+        index: usize,
+        layout: Layout,
+        check_overflow: bool,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> Option<R> {
         let slot = *self.slots.get(index)?;
-        let resp = self
+        let mut child = self
             .ui
-            .scope_builder(UiBuilder::new().max_rect(slot).layout(layout), add);
-        let used = resp.response.rect;
-        debug_assert!(
-            used.min.x >= slot.min.x - 0.5
-                && used.min.y >= slot.min.y - 0.5
-                && used.max.x <= slot.max.x + 0.5
-                && used.max.y <= slot.max.y + 0.5,
-            "SlotCells[{index}] 超出分配矩形：used={used:?} slot={slot:?}"
-        );
-        Some(resp.inner)
+            .new_child(UiBuilder::new().max_rect(slot).layout(layout));
+        child.set_clip_rect(slot.intersect(self.ui.clip_rect()));
+        let out = add(&mut child);
+        let used = child.min_rect();
+        if check_overflow {
+            debug_assert!(
+                used.min.x >= slot.min.x - 0.5
+                    && used.min.y >= slot.min.y - 0.5
+                    && used.max.x <= slot.max.x + 0.5
+                    && used.max.y <= slot.max.y + 0.5,
+                "SlotCells[{index}] 超出分配矩形：used={used:?} slot={slot:?}"
+            );
+        }
+        Some(out)
+    }
+
+    /// 回归测试专用：允许模拟越界子控件（正常开发构建会被 `debug_assert!` 拦下）。
+    #[cfg(test)]
+    pub(crate) fn child_may_overflow<R>(
+        &mut self,
+        index: usize,
+        layout: Layout,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> Option<R> {
+        self.child_impl(index, layout, false, add)
     }
 
     /// 左对齐、垂直居中的子 UI（标签/输入/下拉常用）。
@@ -550,5 +581,114 @@ mod tests {
                 "usable={usable} 越界：已用 {expected_x} tracks={tracks:?} slots={slots:?}"
             );
         }
+    }
+
+    #[test]
+    fn overflowing_child_is_clipped_and_never_moves_siblings_or_next_rows() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let slot_log: Rc<std::cell::RefCell<Vec<(Rect, Option<Rect>)>>> = Default::default();
+        let clicked = Rc::new(Cell::new(false));
+        let log = slot_log.clone();
+        let clicked_slot0 = clicked.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 200.0))
+            .build_ui(move |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let row = SlotRow::new()
+                    .fixed(40.0)
+                    .fixed(40.0)
+                    .fixed(20.0)
+                    .gap(8.0)
+                    .height(24.0);
+                for _ in 0..2 {
+                    row.show(ui, &[], |cells| {
+                        let pair = (cells.rect(0), cells.rect(1));
+                        if let Some(slot0) = pair.0 {
+                            let mut out = log.borrow_mut();
+                            if out.len() < 2 {
+                                out.push((slot0, pair.1));
+                            }
+                        }
+                        // 越界子控件：按钮占 200px 宽，远超 40px 槽位。
+                        let c = clicked_slot0.clone();
+                        cells.child_may_overflow(0, Layout::left_to_right(Align::Center), move |ui| {
+                            let (_, resp) =
+                                ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::click());
+                            if resp.clicked() {
+                                c.set(true);
+                            }
+                            ui.painter().rect_filled(
+                                ui.max_rect().expand(60.0),
+                                0.0,
+                                egui::Color32::from_rgb(255, 0, 0),
+                            );
+                        });
+                        cells.child_centered(1, |ui| {
+                            ui.label("next");
+                        });
+                    });
+                }
+            });
+        harness.run();
+        let slots = slot_log.borrow();
+        assert_eq!(slots.len(), 2);
+        let (row0_slot0, row0_slot1) = slots[0];
+        let slot1 = row0_slot1.expect("slot 1");
+        let row0_slot1 = slot1;
+        let row1_slot0 = slots[1].0;
+        let row_h = row0_slot0.height();
+        // 第二行起点仍恰好是第一行高：越界子控件没有推进父级游标。
+        assert!(
+            approx(row1_slot0.min.y - row0_slot0.min.y, row_h),
+            "行被越界子控件推开：first={row0_slot0:?} second={row1_slot0:?}"
+        );
+        // 槽位矩形本身不被越界子控件改写，相邻槽位起点与间距保持。
+        assert!(approx(row0_slot0.width(), 40.0));
+        assert!(approx(row0_slot1.width(), 40.0));
+        assert!(approx(row0_slot1.min.x - row0_slot0.max.x, 8.0));
+
+        drop(slots);
+
+        // 越界绘制的矩形被裁剪到槽位内。
+        let slot0 = row0_slot0;
+        let mut found_paint = false;
+        for clipped in &harness.output().shapes {
+            if let egui::Shape::Rect(rect_shape) = &clipped.shape
+                && rect_shape.fill == egui::Color32::from_rgb(255, 0, 0)
+            {
+                found_paint = true;
+                assert!(
+                    clipped.clip_rect.max.x <= slot0.max.x + 0.01,
+                    "越界绘制未被裁剪：clip={:?} slot={slot0:?}",
+                    clipped.clip_rect
+                );
+            }
+        }
+        assert!(found_paint, "未找到越界绘制的红块");
+
+        // 点击落在相邻槽位 (x=60) 内：越界按钮不可命中。
+        let pos = egui::pos2(60.0, slot0.center().y);
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        assert!(
+            !clicked.get(),
+            "相邻槽位内的点击命中了越界子控件（裁剪未参与命中隔离）"
+        );
     }
 }
