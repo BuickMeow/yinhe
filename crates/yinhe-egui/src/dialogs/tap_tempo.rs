@@ -10,6 +10,11 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use crate::ui_kit::components;
+use crate::ui_kit::controls::{self, ButtonKind};
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
 /// 距上次敲击超过当前拍长的该倍数（漏敲超过一拍）时，视为重新开始一轮测量。
 const TAP_RESET_BEATS: f64 = 2.0;
 
@@ -112,86 +117,133 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
             });
             let now = vctx.input(|i| i.time);
             let mut close = closed;
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar_left(ui, title.as_ref(), &mut close, false);
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        let bpm = bpm_from_taps(&state.taps);
+                    components::dialog_titlebar_left(
+                        ui,
+                        &tokens,
+                        title.as_ref(),
+                        "tap_tempo",
+                        &mut close,
+                    );
+                    let window = ui.max_rect();
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(window.min.x, window.min.y + tokens.px(38.0)),
+                        egui::pos2(window.max.x, window.max.y - tokens.px(66.0)),
+                    );
+                    let bpm = bpm_from_taps(&state.taps);
+                    let bpm_text = bpm
+                        .map(yinhe_types::time_format::format_bpm)
+                        .unwrap_or_else(|| "--".to_string());
+                    let mut tapped = space_pressed;
+                    let mut reset = false;
+                    let mut y = body.min.y + tokens.px(16.0);
+                    let center_x = body.center().x;
 
-                        let mut tapped = space_pressed;
-                        let mut reset = false;
-                        let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                        crate::chrome::dialog::content_with_bottom_buttons(
-                            ui,
-                            btn_zone_h,
-                            |ui| {
-                                ui.add_space(12.0);
-                                let ctx = ui.ctx().clone();
-                                let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-                                let bpm_text = bpm
-                                    .map(yinhe_types::time_format::format_bpm)
-                                    .unwrap_or_else(|| "--".to_string());
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(bpm_text)
-                                            .size(scale(44.0))
-                                            .color(crate::theme::text_primary()),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new("BPM")
-                                            .size(scale(crate::theme::SMALL_FONT))
-                                            .color(crate::theme::text_label()),
-                                    );
-                                    ui.add_space(crate::theme::GAP_SM);
-                                    ui.label(
-                                        egui::RichText::new(t!(
-                                            "dialog.tap_tempo.taps",
-                                            n = state.taps.len()
-                                        ))
-                                        .size(scale(crate::theme::SMALL_FONT))
-                                        .color(crate::theme::text_label()),
-                                    );
-                                    ui.add_space(14.0);
-                                    let size = egui::vec2(scale(230.0), scale(58.0));
-                                    let resp =
-                                        tap_button(ui, size, t!("dialog.tap_tempo.tap").as_ref());
-                                    if resp.clicked() {
-                                        tapped = true;
-                                    }
-                                    ui.add_space(10.0);
-                                    ui.label(
-                                        egui::RichText::new(t!("dialog.tap_tempo.hint"))
-                                            .size(scale(crate::theme::SMALL_FONT))
-                                            .color(crate::theme::text_label()),
-                                    );
-                                });
-                            },
-                            |ui| {
-                                use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
-                                };
-                                let reset_label = t!("dialog.tap_tempo.reset");
-                                if dialog_button_row(
-                                    ui,
-                                    &[DialogButton::ghost(reset_label.as_ref())],
-                                )
-                                .is_some()
-                                {
-                                    reset = true;
-                                }
-                            },
-                        );
+                    let bpm_galley = ui.painter().layout_no_wrap(
+                        bpm_text,
+                        egui::FontId::new(tokens.px(44.0), typography::family_for_weight(650)),
+                        tokens.palette.text,
+                    );
+                    ui.painter().galley(
+                        egui::pos2(center_x - bpm_galley.size().x * 0.5, y),
+                        bpm_galley,
+                        tokens.palette.text,
+                    );
+                    y += tokens.px(52.0);
 
-                        if reset {
-                            state.taps.clear();
-                        } else if tapped {
-                            register_tap(&mut state.taps, now);
+                    for (index, text) in [
+                        "BPM".to_string(),
+                        t!("dialog.tap_tempo.taps", n = state.taps.len()).to_string(),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if index == 1 {
+                            y += tokens.px(4.0);
                         }
-                    });
+                        let galley = typography::layout_no_wrap(
+                            ui.painter(),
+                            &tokens,
+                            TypeStyle::Micro,
+                            tokens.palette.text_3,
+                            &text,
+                        );
+                        ui.painter().galley(
+                            egui::pos2(center_x - galley.size().x * 0.5, y),
+                            galley,
+                            tokens.palette.text_3,
+                        );
+                        y += tokens.px(16.0);
+                    }
+
+                    y += tokens.px(14.0);
+                    let tap_size = egui::vec2(tokens.px(230.0), tokens.px(58.0));
+                    let tap_rect = egui::Rect::from_min_size(
+                        egui::pos2(center_x - tap_size.x * 0.5, y),
+                        tap_size,
+                    );
+                    if tap_button(ui, &tokens, tap_rect, t!("dialog.tap_tempo.tap").as_ref())
+                        .clicked()
+                    {
+                        tapped = true;
+                    }
+                    y += tap_size.y + tokens.px(10.0);
+                    let hint = t!("dialog.tap_tempo.hint");
+                    let hint_galley = typography::layout_no_wrap(
+                        ui.painter(),
+                        &tokens,
+                        TypeStyle::Micro,
+                        tokens.palette.text_3,
+                        hint.as_ref(),
+                    );
+                    ui.painter().galley(
+                        egui::pos2(center_x - hint_galley.size().x * 0.5, y),
+                        hint_galley,
+                        tokens.palette.text_3,
+                    );
+
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.max.y - tokens.px(50.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(18.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        |ui| {
+                            let reset_label = t!("dialog.tap_tempo.reset");
+                            if controls::button(
+                                ui,
+                                &tokens,
+                                reset_label.as_ref(),
+                                ButtonKind::Ghost,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                reset = true;
+                            }
+                        },
+                    );
+
+                    if reset {
+                        state.taps.clear();
+                    } else if tapped {
+                        register_tap(&mut state.taps, now);
+                    }
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -204,28 +256,41 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
 }
 
 /// 大号强调主按钮（敲击区）：主色实底、对比色文字、12px 圆角。
-fn tap_button(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> egui::Response {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let accent = crate::theme::accent_active();
-    let fill = if resp.is_pointer_button_down_on() {
-        crate::theme::pressed_color(accent)
-    } else if resp.hovered() {
-        crate::theme::hover_color(accent)
-    } else {
-        accent
-    };
-    ui.painter().rect_filled(rect, scale(12.0), fill);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(scale(16.0)),
-        crate::theme::contrast_text(accent),
-    );
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+fn tap_button(ui: &mut egui::Ui, tokens: &Tokens, rect: egui::Rect, label: &str) -> egui::Response {
+    let resp = ui
+        .interact(rect, ui.scope_id().with("tap_button"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.to_owned()));
+    if ui.is_rect_visible(rect) {
+        let fill = if resp.is_pointer_button_down_on() || resp.hovered() {
+            tokens.palette.accent_strong
+        } else {
+            tokens.palette.accent
+        };
+        ui.painter().rect_filled(rect, tokens.px(12.0), fill);
+        let galley = ui.painter().layout_no_wrap(
+            label.to_owned(),
+            egui::FontId::new(tokens.px(16.0), typography::family_for_weight(650)),
+            tokens.palette.on_accent,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            tokens.palette.on_accent,
+        );
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(tokens.px(2.5)),
+                tokens.px(14.5),
+                egui::Stroke::new(tokens.px(1.5), tokens.palette.accent_border),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    resp
 }
 
 #[cfg(test)]

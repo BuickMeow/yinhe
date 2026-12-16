@@ -481,3 +481,89 @@ pub(crate) fn color_swatch(ui: &mut Ui, tokens: &Tokens, color: egui::Color32) -
     }
     resp
 }
+
+/// 左对齐标题栏（`.titlebar.left`）：38 高、左侧 DialogTitle、右侧关闭。
+/// 支持标题区域拖动窗口；`id_salt` 用于区分不同弹窗的交互 id。
+pub(crate) fn dialog_titlebar_left(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    title: &str,
+    id_salt: &str,
+    close: &mut bool,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(38.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, 0.0, tokens.palette.bg_elevated);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.max.y - 0.5,
+            Stroke::new(1.0, tokens.palette.border),
+        );
+        let title_galley = typography::layout_truncated(
+            ui.painter(),
+            tokens,
+            TypeStyle::DialogTitle,
+            tokens.palette.text,
+            title,
+            (rect.width() - tokens.px(20.0) - tokens.px(44.0)).max(1.0),
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.min.x + tokens.px(20.0),
+                rect.center().y - title_galley.size().y * 0.5,
+            ),
+            title_galley,
+            tokens.palette.text,
+        );
+    }
+    let close_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.max.x - tokens.px(8.0) - tokens.px(28.0),
+            rect.min.y + tokens.px(5.0),
+        ),
+        egui::vec2(tokens.px(28.0), tokens.px(28.0)),
+    );
+    let drag_rect = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(close_rect.min.x - tokens.px(2.0), rect.max.y),
+    );
+    let drag = ui.interact(
+        drag_rect,
+        ui.scope_id().with((id_salt, "drag")),
+        Sense::click_and_drag(),
+    );
+    if drag.dragged_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    let close_resp = ui.interact(
+        close_rect,
+        ui.scope_id().with((id_salt, "close")),
+        Sense::click(),
+    );
+    close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "关闭".to_owned()));
+    if ui.is_rect_visible(close_rect) {
+        if close_resp.hovered() {
+            ui.painter()
+                .rect_filled(close_rect, tokens.px(6.0), tokens.palette.surface_3);
+        }
+        let icon = egui_material_icons::icons::ICON_CLOSE;
+        ui.painter().text(
+            close_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon.codepoint,
+            egui::FontId::new(tokens.px(18.0), icon.font_family()),
+            if close_resp.hovered() {
+                tokens.palette.text
+            } else {
+                tokens.palette.text_3
+            },
+        );
+    }
+    if close_resp.clicked() {
+        *close = true;
+    }
+    resp
+}

@@ -2,6 +2,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::app::PendingFileAction;
+use crate::ui_kit::components;
 use crate::ui_kit::controls::{self, ButtonKind, ButtonSize};
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
@@ -11,79 +12,6 @@ pub(crate) enum Action {
     Save,
     Discard,
     Cancel,
-}
-
-fn draw_titlebar_left(ui: &mut egui::Ui, tokens: &Tokens, title: &str, close: &mut bool) {
-    let width = ui.available_width();
-    let h = tokens.px(38.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, tokens.palette.bg_elevated);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.max.y - 0.5,
-        egui::Stroke::new(1.0, tokens.palette.border),
-    );
-    let g = typography::layout_no_wrap(
-        ui.painter(),
-        tokens,
-        TypeStyle::DialogTitle,
-        tokens.palette.text,
-        title,
-    );
-    ui.painter().galley(
-        egui::pos2(
-            rect.min.x + tokens.px(20.0),
-            rect.center().y - g.size().y * 0.5,
-        ),
-        g,
-        tokens.palette.text,
-    );
-    let close_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.max.x - tokens.px(8.0) - tokens.px(28.0),
-            rect.min.y + tokens.px(5.0),
-        ),
-        egui::vec2(tokens.px(28.0), tokens.px(28.0)),
-    );
-    let drag_rect = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2(close_rect.min.x - tokens.px(2.0), rect.max.y),
-    );
-    let drag = ui.interact(
-        drag_rect,
-        ui.scope_id().with("unsaved_title_drag"),
-        egui::Sense::click_and_drag(),
-    );
-    if drag.dragged_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
-    let close_resp = ui.interact(
-        close_rect,
-        ui.scope_id().with("unsaved_title_close"),
-        egui::Sense::click(),
-    );
-    if close_resp.hovered() {
-        ui.painter()
-            .rect_filled(close_rect, tokens.px(6.0), tokens.palette.surface_3);
-    }
-    ui.painter().text(
-        close_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        egui_material_icons::icons::ICON_CLOSE.codepoint,
-        egui::FontId::new(
-            tokens.px(18.0),
-            egui_material_icons::icons::ICON_CLOSE.font_family(),
-        ),
-        if close_resp.hovered() {
-            tokens.palette.text
-        } else {
-            tokens.palette.text_3
-        },
-    );
-    if close_resp.clicked() {
-        *close = true;
-    }
 }
 
 pub(crate) fn show_viewport(
@@ -125,10 +53,11 @@ pub(crate) fn show_viewport(
                     let window = ui.max_rect();
                     ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
                     let mut title_close = false;
-                    draw_titlebar_left(
+                    components::dialog_titlebar_left(
                         ui,
                         &tokens,
                         t!("dialog.unsaved.title").as_ref(),
+                        "unsaved",
                         &mut title_close,
                     );
                     if title_close {

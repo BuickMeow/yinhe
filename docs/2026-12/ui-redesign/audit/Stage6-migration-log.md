@@ -18,6 +18,10 @@
 - 阻塞式错误弹窗：`dialogs/error_modal.rs` 迁移到 UI Kit：surface 容器圆角 14、padding 20、460 逻辑宽、InspectorTitle 15px 标题、可复制 Body 正文、右对齐 Ghost 复制 + Primary 确定；保留 AlertDialog / assertive live region、Esc、复制到剪贴板与初始焦点语义；
   - 测试 `dialogs::error_modal::tests::error_modal_is_alert_and_focuses_ok` 通过。
 
+- 敲击测速窗口：`dialogs/tap_tempo.rs` 迁移到 UI Kit：左对齐标题栏 38、44px BPM 主读数、Micro 辅助读数、230×58 主敲击按钮、Ghost 重置底栏；保留空格敲击、漏拍重置、起步忽略与窗口关闭语义；
+  - `components::dialog_titlebar_left` 抽为共享标题栏，尚未保存窗口同步复用，删除重复自绘；
+  - 测试 `dialogs::tap_tempo::tests` 8 passed。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
