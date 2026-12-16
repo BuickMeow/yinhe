@@ -295,6 +295,9 @@ fn legacy_title_layout(
 ) -> LegacyTitleLayout {
     use crate::chrome::titlebar_layout::{ControlSide, TITLE_CONTROL_GAP, TitleBarInsets};
     let height = crate::theme::TITLE_BAR_H;
+    // 调用方传入的 Ui::max_rect() 可能是整个面板（CentralPanel 内容之后绘制），
+    // 标题条只占顶部 32 高，不能把整个 max_rect 当标题栏。
+    let bar_rect = egui::Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width(), height));
     let left = TitleBarInsets::dialog(side, fullscreen, 1.0).left;
     let close_rect = match side {
         ControlSide::Right => Some(egui::Rect::from_min_size(
@@ -504,5 +507,25 @@ mod raise_tests {
             "居中标题必须在红绿灯与右侧留白内：{}",
             mac.title_max_width
         );
+    }
+
+    /// `title_bar` 在 CentralPanel 内容之后调用，此时 `ui.max_rect()` 是整个
+    /// 窗口内容区，而不是 32 高标题条。标题、拖动区和关闭按钮都必须落在
+    /// 顶部 32 高条带内，否则整个窗口会被当成标题栏（标题跑到正中间、
+    /// 拖动区吞掉全部点击，欢迎页按钮全部失效）。
+    #[test]
+    fn legacy_title_layout_stays_in_top_strip_of_tall_panel() {
+        let h = crate::theme::TITLE_BAR_H;
+        let panel = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(620.0, 560.0));
+        for side in [ControlSide::Left, ControlSide::Right] {
+            let layout = legacy_title_layout(panel, side, false);
+            assert_eq!(layout.drag_rect.min.y, panel.min.y);
+            assert_eq!(layout.drag_rect.max.y, panel.min.y + h);
+            assert_eq!(layout.title_center.y, panel.min.y + h * 0.5);
+            if let Some(close) = layout.close_rect {
+                assert_eq!(close.min.y, panel.min.y);
+                assert_eq!(close.max.y, panel.min.y + h);
+            }
+        }
     }
 }

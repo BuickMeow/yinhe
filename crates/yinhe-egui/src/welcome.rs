@@ -464,6 +464,10 @@ mod tests {
                     if let Some(a) = welcome_content(ui, &recent, &times, Profile::Daw) {
                         st.action = Some(a);
                     }
+                    // 与 show_window 一致：内容之后绘制标题栏；标题栏只能占顶部
+                    // 32 高条带，不能吞掉欢迎页按钮的点击。
+                    let mut closed = false;
+                    crate::chrome::dialog::title_bar(ui, "Yinhe", &mut closed, false);
                 },
                 St::default(),
             )
