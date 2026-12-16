@@ -135,7 +135,10 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
                     );
                     let window = ui.max_rect();
                     let body = egui::Rect::from_min_max(
-                        egui::pos2(window.min.x, window.min.y + tokens.px(38.0)),
+                        egui::pos2(
+                            window.min.x,
+                            window.min.y + tokens.px(crate::theme::TITLE_BAR_H),
+                        ),
                         egui::pos2(window.max.x, window.max.y - tokens.px(66.0)),
                     );
                     let bpm = bpm_from_taps(&state.taps);

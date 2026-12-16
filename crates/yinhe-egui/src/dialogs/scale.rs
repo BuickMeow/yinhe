@@ -196,7 +196,7 @@ impl ScaleDialogState {
     /// 对话框主体：根音/音阶列表卡片 + 迷你钢琴预览卡片 + 名称 + 开关。
     fn body(&mut self, ui: &mut egui::Ui, tokens: &Tokens, window: egui::Rect) {
         let left = window.min.x + tokens.px(20.0);
-        let top = window.min.y + tokens.px(38.0 + 14.0);
+        let top = window.min.y + tokens.px(crate::theme::TITLE_BAR_H + 14.0);
         let heading_h = tokens.px(16.0);
         let heading_gap = tokens.px(4.0);
         let row_h = 26.0;

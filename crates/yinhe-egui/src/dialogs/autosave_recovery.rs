@@ -47,11 +47,14 @@ pub(crate) fn show_viewport(
                 ctx,
                 480.,
                 &[t!("dialog.autosave_recovery.desc").as_ref()],
+                // 每个条目按「文件名 + 原文件名」占行；额外预留一行，保证列表最小高度
+                // (72) 与正文顶部内边距后仍不侵入底部按钮区（中文/英文文案高度不变）。
                 entries
                     .iter()
                     .take(5)
                     .map(|e| 1 + usize::from(e.original.is_some()))
-                    .sum(),
+                    .sum::<usize>()
+                    + 1,
             ),
             true,
         ),
@@ -88,7 +91,7 @@ pub(crate) fn show_viewport(
                     let body = egui::Rect::from_min_max(
                         egui::pos2(
                             window.min.x + tokens.px(20.0),
-                            window.min.y + tokens.px(38.0 + 14.0),
+                            window.min.y + tokens.px(crate::theme::TITLE_BAR_H + 14.0),
                         ),
                         egui::pos2(
                             window.max.x - tokens.px(20.0),

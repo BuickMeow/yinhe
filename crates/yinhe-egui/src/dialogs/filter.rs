@@ -202,7 +202,11 @@ fn filter_window_size(ctx: &egui::Context, state: &FilterDialogState) -> [f32; 2
             rows += state.automation_targets.len().min(6);
         }
     }
-    crate::chrome::dialog::content_size(ctx, 480., &paragraphs, rows)
+    let mut size = crate::chrome::dialog::content_size(ctx, 480., &paragraphs, rows);
+    // 音符区实际行高 32 + 间距 8，并按 8 间距排 checkbox，比 content_size 的紧凑行估算更高；
+    // 补足 22（反选行余量）+ 6（区间距）+ 28（自动化分组标题）保证首屏完整显示反选行与分组标题。
+    size[1] += crate::scaling::scaled_font(ctx, 56.0);
+    size
 }
 
 /// 显示筛选对话框。返回用户动作。
@@ -254,7 +258,7 @@ pub(crate) fn show_viewport(
                     let body = egui::Rect::from_min_max(
                         egui::pos2(
                             window.min.x + tokens.px(20.0),
-                            window.min.y + tokens.px(38.0 + 14.0),
+                            window.min.y + tokens.px(crate::theme::TITLE_BAR_H + 14.0),
                         ),
                         egui::pos2(
                             window.max.x - tokens.px(20.0),
@@ -864,6 +868,29 @@ mod tests {
                 "数值 100000 超出数值区：text={shape:?} spin={owner:?}"
             );
         }
+    }
+    #[test]
+    fn filter_window_fits_note_section_and_next_heading() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(480.0, 600.0))
+            .build_ui(|ui| {
+                let tokens = Tokens::active(ui.ctx());
+                ui.spacing_mut().item_spacing.y = tokens.px(8.0);
+                let mut state = FilterDialogState::default();
+                let height = filter_window_size(ui.ctx(), &state)[1];
+                let body_avail =
+                    height - tokens.px(crate::theme::TITLE_BAR_H + 14.0) - tokens.px(66.0);
+                let start = ui.cursor().top();
+                show_note_section(ui, &tokens, &mut state, 1);
+                let note_h = ui.cursor().top() - start;
+                assert!(
+                    body_avail + 0.5 >= note_h + tokens.px(6.0) + tokens.px(20.0),
+                    "筛选窗首屏应完整显示反选行与下一个分组标题：body={body_avail} note={note_h}"
+                );
+            });
+        h.run();
     }
 }
 

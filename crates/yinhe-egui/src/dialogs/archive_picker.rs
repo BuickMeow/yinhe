@@ -370,7 +370,7 @@ pub(crate) fn show_viewport(
                         let body = egui::Rect::from_min_max(
                             egui::pos2(
                                 window.min.x + tokens.px(20.0),
-                                window.min.y + tokens.px(38.0 + 14.0),
+                                window.min.y + tokens.px(crate::theme::TITLE_BAR_H + 14.0),
                             ),
                             egui::pos2(window.max.x - tokens.px(20.0), window.max.y),
                         );
@@ -498,7 +498,7 @@ pub(crate) fn show_password_prompt_viewport(
                         let body = egui::Rect::from_min_max(
                             egui::pos2(
                                 window.min.x + tokens.px(20.0),
-                                window.min.y + tokens.px(38.0 + 16.0),
+                                window.min.y + tokens.px(crate::theme::TITLE_BAR_H + 16.0),
                             ),
                             egui::pos2(window.max.x - tokens.px(20.0), window.max.y),
                         );

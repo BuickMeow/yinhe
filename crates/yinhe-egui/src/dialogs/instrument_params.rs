@@ -95,7 +95,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     let body_rect = egui::Rect::from_min_max(
                         egui::pos2(
                             window.min.x + tokens.px(20.0),
-                            window.min.y + tokens.px(38.0 + 12.0),
+                            window.min.y + tokens.px(crate::theme::TITLE_BAR_H + 12.0),
                         ),
                         egui::pos2(
                             window.max.x - tokens.px(20.0),

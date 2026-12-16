@@ -65,7 +65,7 @@ pub(crate) fn show_viewport(
                         *action_cb.borrow_mut() = Some(Action::Cancel);
                         close = true;
                     }
-                    let top = tokens.px(38.0) + tokens.px(16.0);
+                    let top = tokens.px(crate::theme::TITLE_BAR_H + 16.0);
                     let message = t!("dialog.unsaved.message").to_string();
                     let detail = t!("dialog.unsaved.detail").to_string();
                     let msg_g = typography::layout_wrapped(

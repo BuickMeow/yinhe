@@ -1040,8 +1040,10 @@ fn story_dialog(ui: &mut Ui, tokens: &Tokens, state: &mut DemoState) {
     );
     ui.painter()
         .rect_filled(dialog, tokens.px(12.0), tokens.palette.bg);
-    let title_rect =
-        egui::Rect::from_min_size(dialog.min, egui::vec2(dialog.width(), tokens.px(38.0)));
+    let title_rect = egui::Rect::from_min_size(
+        dialog.min,
+        egui::vec2(dialog.width(), tokens.px(crate::theme::TITLE_BAR_H)),
+    );
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(title_rect)

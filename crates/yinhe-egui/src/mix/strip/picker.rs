@@ -285,7 +285,7 @@ fn picker_title_bar(
     close: &mut bool,
 ) {
     let width = ui.available_width().max(1.0);
-    let height = tokens.px(38.0);
+    let height = tokens.px(crate::theme::TITLE_BAR_H);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, tokens.palette.bg_elevated);
@@ -869,7 +869,10 @@ fn picker_window(
                     ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
                     picker_title_bar(ui, &tokens, title.as_ref(), true, &mut closed);
                     let content = egui::Rect::from_min_max(
-                        egui::pos2(window.min.x, window.min.y + tokens.px(38.0)),
+                        egui::pos2(
+                            window.min.x,
+                            window.min.y + tokens.px(crate::theme::TITLE_BAR_H),
+                        ),
                         window.max,
                     );
                     let edge = tokens.px(12.0);
