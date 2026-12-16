@@ -617,6 +617,7 @@ fn production_screenshot(
     theme: yinhe_theme::base::BaseColors,
     selected: Option<&str>,
     out_path: &std::path::Path,
+    verify: bool,
 ) -> Vec<NodeInfo> {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -660,7 +661,7 @@ fn production_screenshot(
             app.mix_host.ui.picker_tab = PickerTab::Instrument;
             app.mix_host.ui.picker_filter.clear();
             app.mix_host.ui.picker_fav_only = false;
-            app.mix_host.ui.picker_selected = Some(selected.unwrap_or("vital").to_owned());
+            app.mix_host.ui.picker_selected = Some(selected.unwrap_or("__xsynth__").to_owned());
             app.mix_host.ui.instrument_picker_for = Some(0);
             ProductionPickerPreview(app)
         });
@@ -670,7 +671,7 @@ fn production_screenshot(
     }
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     for role in [egui::Role::Button, egui::Role::TextInput, egui::Role::Label] {
-        for node in harness.get_all_by_role(role) {
+        for node in harness.query_all_by_role(role) {
             let rect = node.rect();
             if rect.width() > 0.0 && rect.height() > 0.0 {
                 nodes_sink.lock().expect("lock").push((
@@ -687,6 +688,47 @@ fn production_screenshot(
         .expect("渲染生产 PluginPicker")
         .save(&out_path)
         .expect("保存生产 PluginPicker 截图");
+    if verify {
+        use egui_kittest::kittest::Queryable as _;
+        let search = harness.get_by_role(egui::Role::TextInput);
+        search.click();
+        harness.step();
+        harness.event(egui::Event::Text("vital".into()));
+        harness.step();
+        assert_eq!(harness.state().0.mix_host.ui.picker_filter, "vital");
+        harness.state_mut().0.mix_host.ui.picker_filter.clear();
+        harness.step();
+        let star_label = t!("hint.mix.picker_fav_filter").to_string();
+        let star = harness.get_by_role_and_label(egui::Role::Button, &star_label);
+        star.click();
+        harness.step();
+        assert!(harness.state().0.mix_host.ui.picker_fav_only);
+        let star = harness.get_by_role_and_label(egui::Role::Button, &star_label);
+        star.click();
+        harness.step();
+        let dexed = harness.get_by_role_and_label(egui::Role::Button, "Dexed");
+        dexed.focus();
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        assert_eq!(
+            harness.state().0.mix_host.ui.picker_selected.as_deref(),
+            Some("dexed")
+        );
+        let cancel_label = t!("mix.picker_cancel").to_string();
+        let cancel = harness.get_by_role_and_label(egui::Role::Button, &cancel_label);
+        cancel.click();
+        harness.step();
+        assert!(
+            harness
+                .state()
+                .0
+                .mix_host
+                .ui
+                .instrument_picker_for
+                .is_none()
+        );
+    }
     let nodes = nodes_sink.lock().expect("lock").clone();
     let mut lines = Vec::new();
     for (role, label, rect, disabled) in &nodes {
@@ -709,6 +751,7 @@ fn plugin_picker_production_probe() {
         yinhe_theme::base::BaseColors::DARK,
         None,
         &dir.join("production-dark-typical.png"),
+        true,
     );
     eprintln!("== production 680x460 dark typical ==");
     eprintln!(
@@ -738,6 +781,7 @@ fn plugin_picker_production_probe() {
         yinhe_theme::base::BaseColors::DARK,
         Some("fav_instrument"),
         &dir.join("production-dark-long.png"),
+        false,
     );
     eprintln!("== production 680x460 dark long ==");
     eprintln!("截图：{}", dir.join("production-dark-long.png").display());
@@ -758,6 +802,7 @@ fn plugin_picker_production_probe() {
         yinhe_theme::base::BaseColors::LIGHT,
         None,
         &dir.join("production-light-typical.png"),
+        false,
     );
     eprintln!(
         "截图：{}",

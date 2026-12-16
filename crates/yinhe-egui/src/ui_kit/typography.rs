@@ -108,6 +108,38 @@ pub(crate) fn layout_wrapped(
     )
 }
 
+/// 单行省略截断：超宽时二分字符数并追加省略号。
+pub(crate) fn layout_truncated(
+    painter: &Painter,
+    tokens: &Tokens,
+    style: TypeStyle,
+    color: Color32,
+    text: &str,
+    max_width: f32,
+) -> Arc<Galley> {
+    let full = layout_no_wrap(painter, tokens, style, color, text);
+    if full.size().x <= max_width || text.is_empty() {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        let g = layout_no_wrap(painter, tokens, style, color, &candidate);
+        if g.size().x <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    layout_no_wrap(painter, tokens, style, color, &out)
+}
+
 /// 在 `rect` 内绘制单行文字，返回文字实际占用的矩形。
 /// `center` 为 false 时左对齐，为 true 时水平居中。
 pub(crate) fn paint_line(

@@ -225,8 +225,14 @@ pub(crate) fn list_row(
         } else {
             tokens.color(ColorRole::Disabled)
         };
-        let name_galley =
-            typography::layout_no_wrap(ui.painter(), tokens, TypeStyle::Body, name_color, name);
+        let name_galley = typography::layout_truncated(
+            ui.painter(),
+            tokens,
+            TypeStyle::Body,
+            name_color,
+            name,
+            name_max,
+        );
         let name_pos = egui::pos2(
             rect.min.x + pad_x,
             rect.center().y - name_galley.size().y * 0.5,

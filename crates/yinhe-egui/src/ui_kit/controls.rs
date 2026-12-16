@@ -204,7 +204,19 @@ pub(crate) fn icon_button(
     selected: bool,
     enabled: bool,
 ) -> Response {
-    let size = tokens.px(32.0);
+    icon_button_sized(ui, tokens, icon, name, selected, enabled, 32.0)
+}
+
+pub(crate) fn icon_button_sized(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    icon: MaterialIcon,
+    name: &str,
+    selected: bool,
+    enabled: bool,
+    size_css: f32,
+) -> Response {
+    let size = tokens.px(size_css);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -242,7 +254,14 @@ pub(crate) fn icon_button(
         } else {
             tokens.palette.text_3
         };
-        paint_icon(ui.painter(), tokens, icon, color, rect.center(), 18.0);
+        paint_icon(
+            ui.painter(),
+            tokens,
+            icon,
+            color,
+            rect.center(),
+            size_css * 0.56,
+        );
         if resp.has_focus() && enabled {
             focus_ring(ui.painter(), rect, radius, tokens);
         }
