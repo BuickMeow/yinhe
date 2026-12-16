@@ -55,6 +55,9 @@
 - 内置音源配置窗口 `dialogs/synth_config.rs`：迁移到 UI Kit：居中标题栏、surface 模式单选卡片（全局/通道专用）、Caption 说明、H2 当前音色库卡、Small Primary 添加 / Ghost 清空工具栏与 UI Kit sf_list；保留通道覆盖写回、文件选择、清空、关闭语义；
   - 新增 `components::radio_row`；删除旧 `mode_row` 自绘；`cargo test --no-run` 与 clippy 本文件无新增 warning。
 
+- 乐器参数窗口 `dialogs/instrument_params.rs`：迁移外壳与列表到 UI Kit：左对齐标题栏、Ghost 图标重置按钮、分类 list_row_sized、surface 参数卡片、令牌文字/分隔线；保留旋钮拖动、单参数/全部重置、音频 SetSynthParams 与分页状态；
+  - 回归 `body_lays_out_every_control_inside_the_panel` 通过（所有参数与分类在窗口内且顺序正确）。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
