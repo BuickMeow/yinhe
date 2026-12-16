@@ -308,6 +308,92 @@ pub(crate) fn search_field(
     )
 }
 
+/// 多行文本输入框：surface-2 底、圆角 8，复用 TextEdit 多行编辑。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_area(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    text: &mut String,
+    width: f32,
+    height: f32,
+    hint: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    enabled: bool,
+) -> Response {
+    let w = width * tokens.factor;
+    let h = height * tokens.factor;
+    let radius = tokens.px(8.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    let te_id = ui.scope_id().with(&id_salt);
+    let focused = enabled && ui.memory(|m| m.has_focus(te_id));
+    if ui.is_rect_visible(rect) {
+        if focused {
+            ui.painter().rect_filled(
+                rect.expand(tokens.px(4.0)),
+                radius + tokens.px(4.0),
+                tokens.palette.accent_soft,
+            );
+        }
+        let fill = if !enabled {
+            mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
+        } else {
+            tokens.palette.surface_2
+        };
+        ui.painter().rect_filled(rect, radius, fill);
+        if focused {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, tokens.palette.accent_border),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let pad_x = tokens.px(9.0);
+    let pad_y = tokens.px(5.0);
+    let inner = rect.shrink2(egui::vec2(pad_x, pad_y));
+    if text.is_empty() && !hint.is_empty() {
+        let _ = typography::paint_line(
+            ui.painter(),
+            tokens,
+            TypeStyle::Micro,
+            tokens.color(ColorRole::Disabled),
+            hint,
+            egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), tokens.px(18.0))),
+            false,
+        );
+    }
+    let mut te = egui::TextEdit::multiline(text)
+        .frame(egui::Frame::NONE)
+        .desired_width(inner.width().max(1.0))
+        .text_color(if enabled {
+            tokens.palette.text
+        } else {
+            tokens.color(ColorRole::Disabled)
+        })
+        .id(te_id);
+    if !enabled {
+        te = te.interactive(false);
+    }
+    let prev_override = ui.visuals().override_text_color;
+    ui.visuals_mut().override_text_color = Some(if enabled {
+        tokens.palette.text
+    } else {
+        tokens.color(ColorRole::Disabled)
+    });
+    let resp = ui.put(inner, te);
+    ui.visuals_mut().override_text_color = prev_override;
+    let accessible_name = if hint.is_empty() {
+        "多行文本输入"
+    } else {
+        hint
+    };
+    resp.widget_info(|| {
+        WidgetInfo::labeled(egui::Role::TextInput, enabled, accessible_name.to_owned())
+    });
+    resp
+}
+
 /// 密码输入框：与 text_field 同外观，使用 egui TextEdit 遮蔽输入。
 pub(crate) fn password_field(
     ui: &mut egui::Ui,

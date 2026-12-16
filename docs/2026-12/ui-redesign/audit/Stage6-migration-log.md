@@ -71,6 +71,9 @@
 - 添加/插入自动化窗口 `dialogs/automation_picker.rs`：迁移到 UI Kit：左对齐标题栏、设备参数计数与搜索框、surface 单选卡片（UI Kit radio 圆点 + 数字步进器）、SectionKicker 分组、滚动设备列表、Ghost 取消 + Primary 添加/插入底栏；保留搜索过滤、自定义 CC/RPN 范围、设备参数单选、AddLane/InsertEvent 动作与关闭语义；
   - 步进器避免使用会扩张父游标高度的 scope；geom 回归 `rows_share_pitch_and_left_edge` 通过；clippy 本文件无新增 warning。
 
+- 工程设置内容 `dialogs/project_info.rs`：迁移到 UI Kit：surface 分组卡片、settings_row（名称/艺术家动态列表/格式/元数据/封面/压缩/简介）、UI Kit 文本框/多行文本/数字框/Small 按钮；移除对并行会话 settings helper 与 row_divider 的依赖；保留草稿编辑、cover 选择/清除/错误、track/disc 值域与 commit_draft 全部语义；
+  - 新增 `controls::text_area`（surface-2 多行输入框）；`cargo test --no-run` 与 clippy 本次改动文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

@@ -5,7 +5,10 @@ use yinhe_core::{CoverArt, SongInfo};
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::history::{begin_edit, commit_compression_level, commit_ppq};
 
-use crate::dialogs::settings::{setting_card, setting_row, setting_row_plain};
+use crate::ui_kit::components;
+use crate::ui_kit::controls::{self, ButtonKind, ButtonSize};
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 单个艺术家的 egui 编辑形态。
 #[derive(Clone, Default)]
@@ -79,102 +82,129 @@ impl ProjectSettingsDraft {
     }
 }
 
-/// 工程设置内容（编辑 [`ProjectSettingsDraft`]，不直接改 doc）。
+/// 工程设置内容（编辑 `ProjectSettingsDraft`，不直接改 doc）。
 ///
-/// 排版对齐设置窗口：标题 + 描述在左、控件靠右、按语义分组画分组线。
-/// 顶部不加 heading（窗口标题栏已有「工程设置」）。
-/// `cover_dir` 是「选择封面」对话框的默认目录（设置里配置）。
+/// 排版对齐设置窗口：标题 + 描述在左、控件靠右、按语义分组卡片。
 pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Option<&str>) {
-    ui.add_space(crate::theme::GAP_SM);
+    let tokens = Tokens::active(ui.ctx());
+    ui.spacing_mut().item_spacing.y = tokens.px(10.0);
 
     // ── Project name ──
-    setting_card(ui, |ui| {
-        setting_row(
+    components::card(ui, &tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+        components::settings_row(
             ui,
+            &tokens,
             t!("project.name").as_ref(),
             t!("project.name_desc").as_ref(),
+            true,
             |ui| {
-                crate::widgets::text_input::control_text_input(
+                let _ = controls::text_field(
                     ui,
+                    &tokens,
                     &mut draft.info.name,
                     200.0,
+                    "",
                     "proj_name",
-                    None,
+                    true,
                 );
             },
         );
     });
 
     // ── Artists（动态列表，第一项为主）──
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(t!("project.artists").as_ref())
-                .size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::SUB_TITLE_FONT,
-                ))
-                .color(crate::theme::text_primary()),
-        );
-        if crate::widgets::flat::flat_button_filled_auto(
-            ui,
-            format!("+ {}", t!("project.artist").as_ref()),
-            true,
-        )
-        .clicked()
-        {
-            draft.artists.push(ArtistDraft::default());
-        }
-    });
-    let mut remove_artist: Option<usize> = None;
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        for i in 0..draft.artists.len() {
-            if i > 0 {
-                row_divider(ui);
-            }
-            let label = format!("{} {}", t!("project.artist").as_ref(), i + 1);
-            setting_row_plain(ui, &label, |ui| {
-                ui.horizontal(|ui| {
-                    crate::widgets::text_input::control_text_input(
-                        ui,
-                        &mut draft.artists[i].name,
-                        190.0,
-                        ("proj_artist_name", i),
-                        None,
-                    );
-                    if crate::widgets::flat::flat_button_filled_auto(ui, "−", true).clicked() {
-                        remove_artist = Some(i);
-                    }
-                });
+    ui.add_space(tokens.px(4.0));
+    let mut add_artist = false;
+    let add_label = format!("+ {}", t!("project.artist").as_ref());
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width().max(1.0), tokens.px(32.0)),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let _ = typography::text(ui, &tokens, TypeStyle::H2, t!("project.artists").as_ref());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if controls::button_ex(
+                    ui,
+                    &tokens,
+                    &add_label,
+                    ButtonKind::Secondary,
+                    ButtonSize::Small,
+                    None,
+                    true,
+                )
+                .clicked()
+                {
+                    add_artist = true;
+                }
             });
-            row_divider(ui);
-            setting_row(
+        },
+    );
+    if add_artist {
+        draft.artists.push(ArtistDraft::default());
+    }
+    let mut remove_artist: Option<usize> = None;
+    components::card(ui, &tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+        for i in 0..draft.artists.len() {
+            let label = format!("{} {}", t!("project.artist").as_ref(), i + 1);
+            let first = i == 0;
+            components::settings_row(ui, &tokens, &label, "", first, |ui| {
+                let remove_label = "−";
+                if controls::button_ex(
+                    ui,
+                    &tokens,
+                    remove_label,
+                    ButtonKind::Ghost,
+                    ButtonSize::Small,
+                    Some(28.0),
+                    true,
+                )
+                .clicked()
+                {
+                    remove_artist = Some(i);
+                }
+                let _ = controls::text_field(
+                    ui,
+                    &tokens,
+                    &mut draft.artists[i].name,
+                    190.0,
+                    "",
+                    ("proj_artist_name", i),
+                    true,
+                );
+            });
+            components::settings_row(
                 ui,
+                &tokens,
                 t!("project.artist_websites").as_ref(),
                 t!("project.artist_websites_desc").as_ref(),
+                false,
                 |ui| {
-                    crate::widgets::text_input::control_text_input_multiline(
+                    let _ = controls::text_area(
                         ui,
+                        &tokens,
                         &mut draft.artists[i].websites_text,
                         220.0,
                         44.0,
+                        "",
                         ("proj_artist_websites", i),
+                        true,
                     );
                 },
             );
-            row_divider(ui);
-            setting_row(
+            components::settings_row(
                 ui,
+                &tokens,
                 t!("project.artist_bio").as_ref(),
                 t!("project.artist_bio_desc").as_ref(),
+                false,
                 |ui| {
-                    crate::widgets::text_input::control_text_input_multiline(
+                    let _ = controls::text_area(
                         ui,
+                        &tokens,
                         &mut draft.artists[i].bio,
                         220.0,
                         52.0,
+                        "",
                         ("proj_artist_bio", i),
+                        true,
                     );
                 },
             );
@@ -185,248 +215,248 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
     }
 
     // ── Project format ──
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        setting_row(
+    components::card(ui, &tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+        components::settings_row(
             ui,
+            &tokens,
             t!("project.ppq").as_ref(),
             t!("project.ppq_desc").as_ref(),
+            true,
             |ui| {
-                crate::widgets::stepper::stepper(&mut draft.ppq)
-                    .range(1..=65535)
-                    .step(1.0)
-                    .width(110.0)
-                    .show(ui);
+                let _ = controls::number_field(
+                    ui,
+                    &tokens,
+                    &mut draft.ppq,
+                    1..=65535,
+                    1,
+                    110.0,
+                    "PPQ",
+                    true,
+                );
             },
         );
-
-        // ── 工作时间（只读）──
-        row_divider(ui);
-        setting_row(
+        components::settings_row(
             ui,
+            &tokens,
             t!("project.work_time").as_ref(),
             t!("project.work_time_desc").as_ref(),
+            false,
             |ui| {
                 let secs = draft.work_time_secs;
-                ui.label(format!(
+                let text = format!(
                     "{:02}:{:02}:{:02}",
                     secs / 3600,
                     (secs % 3600) / 60,
                     secs % 60
-                ));
+                );
+                let _ = typography::text_colored(
+                    ui,
+                    &tokens,
+                    TypeStyle::Button,
+                    tokens.palette.text,
+                    &text,
+                );
             },
         );
     });
 
+    let text_row = |ui: &mut egui::Ui,
+                    title: &str,
+                    hint: &str,
+                    first: bool,
+                    value: &mut String,
+                    width: f32,
+                    id: &'static str| {
+        components::settings_row(ui, &tokens, title, hint, first, |ui| {
+            let _ = controls::text_field(ui, &tokens, value, width, "", id, true);
+        });
+    };
+
     // ── Album / album artist / genre / year / track / disc ──
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        setting_row(
+    components::card(ui, &tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+        text_row(
             ui,
             t!("project.album").as_ref(),
             t!("project.album_desc").as_ref(),
-            |ui| {
-                crate::widgets::text_input::control_text_input(
-                    ui,
-                    &mut draft.info.album,
-                    200.0,
-                    "proj_album",
-                    None,
-                );
-            },
+            true,
+            &mut draft.info.album,
+            200.0,
+            "proj_album",
         );
-        row_divider(ui);
-        setting_row(
+        text_row(
             ui,
             t!("project.album_artist").as_ref(),
             t!("project.album_artist_desc").as_ref(),
-            |ui| {
-                crate::widgets::text_input::control_text_input(
-                    ui,
-                    &mut draft.info.album_artist,
-                    200.0,
-                    "proj_album_artist",
-                    None,
-                );
-            },
+            false,
+            &mut draft.info.album_artist,
+            200.0,
+            "proj_album_artist",
         );
-        row_divider(ui);
-        setting_row(
+        text_row(
             ui,
             t!("project.genre").as_ref(),
             t!("project.genre_desc").as_ref(),
-            |ui| {
-                crate::widgets::text_input::control_text_input(
-                    ui,
-                    &mut draft.info.genre,
-                    200.0,
-                    "proj_genre",
-                    None,
-                );
-            },
+            false,
+            &mut draft.info.genre,
+            200.0,
+            "proj_genre",
         );
-        row_divider(ui);
-        setting_row(
+        text_row(
             ui,
             t!("project.year").as_ref(),
             t!("project.year_desc").as_ref(),
-            |ui| {
-                crate::widgets::text_input::control_text_input(
-                    ui,
-                    &mut draft.info.year,
-                    160.0,
-                    "proj_year",
-                    None,
-                );
-            },
+            false,
+            &mut draft.info.year,
+            160.0,
+            "proj_year",
         );
-        row_divider(ui);
-        setting_row(
+        components::settings_row(
             ui,
+            &tokens,
             t!("project.track_no").as_ref(),
             t!("project.track_no_desc").as_ref(),
+            false,
             |ui| {
                 let mut v = i32::from(draft.info.track_no);
-                crate::widgets::stepper::stepper(&mut v)
-                    .range(0..=999)
-                    .step(1.0)
-                    .width(110.0)
-                    .show(ui);
-                draft.info.track_no = v.max(0) as u16;
+                if controls::number_field(ui, &tokens, &mut v, 0..=999, 1, 110.0, "Track No", true)
+                    .changed()
+                {
+                    draft.info.track_no = v.clamp(0, 999) as u16;
+                }
             },
         );
-        row_divider(ui);
-        setting_row(
+        components::settings_row(
             ui,
+            &tokens,
             t!("project.disc_no").as_ref(),
             t!("project.disc_no_desc").as_ref(),
+            false,
             |ui| {
                 let mut v = i32::from(draft.info.disc_no);
-                crate::widgets::stepper::stepper(&mut v)
-                    .range(0..=99)
-                    .step(1.0)
-                    .width(110.0)
-                    .show(ui);
-                draft.info.disc_no = v.max(0) as u16;
-            },
-        );
-    });
-
-    // ── Cover ──
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        setting_row(
-            ui,
-            t!("project.cover").as_ref(),
-            t!("project.cover_desc").as_ref(),
-            |ui| {
-                ui.horizontal(|ui| {
-                    if crate::widgets::flat::flat_button_filled_auto(
-                        ui,
-                        t!("project.cover_pick"),
-                        true,
-                    )
-                    .clicked()
-                        && let Some(path) = crate::file_dialog::with_dir(cover_dir)
-                            .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
-                            .pick_file()
-                    {
-                        match yinhe_editor_core::cover::load_cover(&path) {
-                            Ok(c) => {
-                                draft.cover = Some(c);
-                                draft.cover_error = None;
-                            }
-                            Err(e) => draft.cover_error = Some(e),
-                        }
-                    }
-                    if draft.cover.is_some()
-                        && crate::widgets::flat::flat_button_filled_auto(
-                            ui,
-                            t!("project.cover_clear"),
-                            true,
-                        )
-                        .clicked()
-                    {
-                        draft.cover = None;
-                        draft.cover_error = None;
-                    }
-                    let info = match &draft.cover {
-                        Some(c) => format!("{} KB", c.data.len().div_ceil(1024)),
-                        None => t!("project.cover_none").to_string(),
-                    };
-                    ui.label(
-                        egui::RichText::new(info)
-                            .size(crate::scaling::scaled_font(
-                                ui.ctx(),
-                                crate::theme::BODY_FONT,
-                            ))
-                            .color(crate::theme::text_secondary()),
-                    );
-                });
-                if let Some(e) = &draft.cover_error {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(e)
-                                .size(crate::scaling::scaled_font(
-                                    ui.ctx(),
-                                    crate::theme::SUB_TITLE_FONT,
-                                ))
-                                .color(crate::theme::text_primary()),
-                        )
-                        .wrap(),
-                    );
+                if controls::number_field(ui, &tokens, &mut v, 0..=99, 1, 110.0, "Disc No", true)
+                    .changed()
+                {
+                    draft.info.disc_no = v.clamp(0, 99) as u16;
                 }
             },
         );
     });
 
-    // ── zstd compression level ──
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        setting_row(
+    // ── Cover ──
+    components::card(ui, &tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+        components::settings_row(
             ui,
-            t!("project.compression").as_ref(),
-            t!("project.compression_desc").as_ref(),
+            &tokens,
+            t!("project.cover").as_ref(),
+            t!("project.cover_desc").as_ref(),
+            true,
             |ui| {
-                crate::widgets::stepper::stepper(&mut draft.compression_level)
-                    .range(0..=22)
-                    .step(1.0)
-                    .width(110.0)
-                    .show(ui);
-            },
-        );
-
-        // ── Description ──
-        row_divider(ui);
-        setting_row(
-            ui,
-            t!("project.description").as_ref(),
-            t!("project.description_desc").as_ref(),
-            |ui| {
-                crate::widgets::text_input::control_text_input_multiline(
+                let pick_label = t!("project.cover_pick").to_string();
+                let clear_label = t!("project.cover_clear").to_string();
+                let info = match &draft.cover {
+                    Some(c) => format!("{} KB", c.data.len().div_ceil(1024)),
+                    None => t!("project.cover_none").to_string(),
+                };
+                if controls::button_ex(
                     ui,
-                    &mut draft.info.description,
-                    220.0,
-                    60.0,
-                    "proj_desc",
+                    &tokens,
+                    &pick_label,
+                    ButtonKind::Secondary,
+                    ButtonSize::Small,
+                    None,
+                    true,
+                )
+                .clicked()
+                    && let Some(path) = crate::file_dialog::with_dir(cover_dir)
+                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
+                        .pick_file()
+                {
+                    match yinhe_editor_core::cover::load_cover(&path) {
+                        Ok(c) => {
+                            draft.cover = Some(c);
+                            draft.cover_error = None;
+                        }
+                        Err(e) => draft.cover_error = Some(e),
+                    }
+                }
+                if draft.cover.is_some()
+                    && controls::button_ex(
+                        ui,
+                        &tokens,
+                        &clear_label,
+                        ButtonKind::Ghost,
+                        ButtonSize::Small,
+                        None,
+                        true,
+                    )
+                    .clicked()
+                {
+                    draft.cover = None;
+                    draft.cover_error = None;
+                }
+                let _ = typography::text_colored(
+                    ui,
+                    &tokens,
+                    TypeStyle::Caption,
+                    tokens.palette.text_2,
+                    &info,
                 );
             },
         );
     });
-}
+    if let Some(e) = &draft.cover_error {
+        let width = ui.available_width().max(1.0);
+        let _ = typography::text_wrapped(
+            ui,
+            &tokens,
+            TypeStyle::Caption,
+            tokens.palette.danger,
+            e,
+            width,
+        );
+    }
 
-/// 卡片内设置行之间的细分隔线。
-fn row_divider(ui: &mut egui::Ui) {
-    let gap = crate::scaling::scaled_font(ui.ctx(), 2.0);
-    ui.add_space(gap);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        egui::Stroke::new(1.0, crate::theme::line_fg().gamma_multiply(0.7)),
-    );
-    ui.add_space(gap);
+    // ── zstd compression level ──
+    components::card(ui, &tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
+        components::settings_row(
+            ui,
+            &tokens,
+            t!("project.compression").as_ref(),
+            t!("project.compression_desc").as_ref(),
+            true,
+            |ui| {
+                let _ = controls::number_field(
+                    ui,
+                    &tokens,
+                    &mut draft.compression_level,
+                    0..=22,
+                    1,
+                    110.0,
+                    "Compression",
+                    true,
+                );
+            },
+        );
+        components::settings_row(
+            ui,
+            &tokens,
+            t!("project.description").as_ref(),
+            t!("project.description_desc").as_ref(),
+            false,
+            |ui| {
+                let _ = controls::text_area(
+                    ui,
+                    &tokens,
+                    &mut draft.info.description,
+                    220.0,
+                    60.0,
+                    "",
+                    "proj_desc",
+                    true,
+                );
+            },
+        );
+    });
 }
 
 /// 把草稿写回 doc（点「保存」时调用）：
