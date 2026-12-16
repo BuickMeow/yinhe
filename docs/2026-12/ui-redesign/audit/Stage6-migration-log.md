@@ -61,6 +61,10 @@
 - 新建音轨窗口 `dialogs/new_track.rs`：迁移到 UI Kit：左对齐标题栏、MIDI/音频类型卡片、form_row + ComboBox 默认乐器/端口/通道、数字框数量与音频起点、Segmented 自动/指定分配、错误提示、Ghost 取消 + Primary 确认底栏；保留黑乐谱仅 MIDI 限制、channel_alloc 方案计算、截断提示、乐器插件过滤与确认/取消动作；
   - `cargo test --no-run` 与 clippy 本文件无新增 warning。
 
+- 选择筛选窗口 `dialogs/filter.rs`：迁移到 UI Kit：左对齐标题栏、H2 分组标题、bound_row 复选框 + 双 76 宽范围步进框、自动化目标复选框、Ghost 清除 / Ghost 取消 / Secondary 应用 / Primary 确定底栏；保留 SelectionFilter 构建、自动化白名单/范围、清除保留选框与 Apply 不关窗语义；旧 `drag_u32` 收为测试辅助；
+  - 新增 `controls::number_field_i64` 支撑 gate u32 范围并让 `number_field` 委托复用；数字步进 changed 修复已单独提交；
+  - 测试 `dialogs::filter` 7 passed（含筛选语义、窗口高度、复选框无障碍点击、行高适配）。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

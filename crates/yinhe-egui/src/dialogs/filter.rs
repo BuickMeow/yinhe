@@ -15,6 +15,11 @@ use yinhe_types::AutomationTarget;
 
 use yinhe_theme::AutomationTargetLabel;
 
+use crate::ui_kit::components;
+use crate::ui_kit::controls;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
 /// 自动化事件类型条目。
 pub(crate) struct AutomationTargetEntry {
     pub target: AutomationTarget,
@@ -208,7 +213,7 @@ pub(crate) fn show_viewport(
 ) -> FilterDialogAction {
     let viewport_id = egui::ViewportId::from_hash_of("selection_filter_dialog");
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
-    let title = t!("dialog.filter.title");
+    let title = t!("dialog.filter.title").to_string();
     let mut action = FilterDialogAction::None;
     let mut close = false;
 
@@ -224,95 +229,125 @@ pub(crate) fn show_viewport(
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar_left(
+                    components::dialog_titlebar_left(
                         ui,
-                        title.as_ref(),
-                        &mut title_close,
+                        &tokens,
+                        &title,
+                        "selection_filter",
                         true,
+                        &mut title_close,
                     );
                     if title_close {
                         close = true;
                     }
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                        crate::chrome::dialog::content_with_bottom_buttons(
-                            ui,
-                            btn_zone_h,
-                            |ui| {
-                                egui::ScrollArea::vertical()
-                                    .auto_shrink([false, false])
-                                    .max_height(ui.available_height())
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.y = crate::theme::GAP;
-                                        show_note_section(ui, state, num_tracks);
-                                        ui.add_space(crate::theme::GAP_SM);
-                                        show_automation_section(ui, state);
-                                    });
-                            },
-                            |ui| {
-                                use crate::chrome::dialog_buttons::DialogButton;
-                                let clear = t!("dialog.filter.clear");
-                                let cancel = t!("dialog.filter.cancel");
-                                let apply = t!("dialog.filter.apply");
-                                let ok = t!("dialog.filter.ok");
-                                let h = crate::scaling::scaled_font(ui.ctx(), 32.0);
-                                let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
-                                let avail = ui.available_width();
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(avail, h),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = gap;
-                                        if crate::chrome::dialog_buttons::dialog_button(
-                                            ui,
-                                            &DialogButton::ghost(clear.as_ref()),
-                                        )
-                                        .clicked()
-                                        {
-                                            action = FilterDialogAction::Clear;
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = gap;
-                                                let clicked = [
-                                                    crate::chrome::dialog_buttons::dialog_button(
-                                                        ui,
-                                                        &DialogButton::primary(ok.as_ref()),
-                                                    )
-                                                    .clicked(),
-                                                    crate::chrome::dialog_buttons::dialog_button(
-                                                        ui,
-                                                        &DialogButton::secondary(apply.as_ref()),
-                                                    )
-                                                    .clicked(),
-                                                    crate::chrome::dialog_buttons::dialog_button(
-                                                        ui,
-                                                        &DialogButton::ghost(cancel.as_ref()),
-                                                    )
-                                                    .clicked(),
-                                                ];
-                                                if clicked[0] {
-                                                    action = FilterDialogAction::Confirm;
-                                                } else if clicked[1] {
-                                                    action = FilterDialogAction::Apply;
-                                                } else if clicked[2] {
-                                                    action = FilterDialogAction::Cancel;
-                                                }
-                                            },
-                                        );
-                                    },
-                                );
-                            },
-                        );
-                    });
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.min.y + tokens.px(38.0 + 14.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(66.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .max_height(ui.available_height())
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width().max(1.0));
+                                    ui.spacing_mut().item_spacing.y = tokens.px(8.0);
+                                    show_note_section(ui, &tokens, state, num_tracks);
+                                    ui.add_space(tokens.px(6.0));
+                                    show_automation_section(ui, &tokens, state);
+                                });
+                        },
+                    );
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.max.y - tokens.px(50.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(18.0),
+                        ),
+                    );
+                    let clear = t!("dialog.filter.clear").to_string();
+                    let cancel = t!("dialog.filter.cancel").to_string();
+                    let apply = t!("dialog.filter.apply").to_string();
+                    let ok = t!("dialog.filter.ok").to_string();
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+                            if controls::button(
+                                ui,
+                                &tokens,
+                                &clear,
+                                controls::ButtonKind::Ghost,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                action = FilterDialogAction::Clear;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+                                    if controls::button(
+                                        ui,
+                                        &tokens,
+                                        &ok,
+                                        controls::ButtonKind::Primary,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = FilterDialogAction::Confirm;
+                                    } else if controls::button(
+                                        ui,
+                                        &tokens,
+                                        &apply,
+                                        controls::ButtonKind::Secondary,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = FilterDialogAction::Apply;
+                                    } else if controls::button(
+                                        ui,
+                                        &tokens,
+                                        &cancel,
+                                        controls::ButtonKind::Ghost,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = FilterDialogAction::Cancel;
+                                    }
+                                },
+                            );
+                        },
+                    );
                 });
             if close && action == FilterDialogAction::None {
                 action = FilterDialogAction::Cancel;
@@ -329,73 +364,69 @@ pub(crate) fn show_viewport(
     action
 }
 
-/// 分组标题：13 号主文字，行高 24；组间距由父级 item_spacing 提供。
-fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(
-            ui.available_width(),
-            crate::scaling::scaled_font(ui.ctx(), crate::theme::ROW_H_LIST),
-        ),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(text)
-                        .color(crate::theme::text_primary())
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SUB_TITLE_FONT,
-                        )),
-                )
-                .truncate(),
-            );
-        },
-    );
+/// 分组标题：H2 13/20 主文字。
+fn section_title(ui: &mut egui::Ui, tokens: &Tokens, text: &str) {
+    let _ = typography::text(ui, tokens, TypeStyle::H2, text);
 }
 
-/// 属性边界行：复选框（纳入本次筛选）在左，范围控件固定在右侧列。
+/// 属性边界行：左侧复选框 92 宽，右侧固定 184 宽范围控件。
 fn bound_row(
     ui: &mut egui::Ui,
+    tokens: &Tokens,
     title: &str,
     enabled: &mut bool,
-    add_range: impl FnOnce(&mut egui::Ui),
+    add_range: impl FnOnce(&mut egui::Ui, &Tokens, bool),
 ) {
-    let h = crate::widgets::control::h(ui.ctx());
-    let range_w = crate::scaling::scaled_font(ui.ctx(), 184.0);
-    crate::widgets::grid::fixed_columns(
-        ui,
-        crate::theme::GAP_SM,
-        h,
-        &[
-            egui_extras::Size::remainder(),
-            egui_extras::Size::exact(range_w),
-        ],
-        |cells| {
-            cells.cell(|ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.name_inputs(title, |ui| {
-                        crate::widgets::checkbox::checkbox(ui, enabled, title);
-                    });
-                });
-            });
-            cells.cell(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(*enabled, |ui| ui.name_inputs(title, add_range));
-                });
-            });
+    let width = ui.available_width().max(1.0);
+    let h = tokens.px(32.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
+    let left = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(rect.min.x + tokens.px(100.0), rect.max.y),
+    );
+    let range_w = tokens.px(184.0);
+    let right = egui::Rect::from_min_max(egui::pos2(rect.max.x - range_w, rect.min.y), rect.max);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(left)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            controls::checkbox(ui, tokens, enabled, title, true);
+        },
+    );
+    let is_enabled = *enabled;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(right)
+            .layout(egui::Layout::right_to_left(egui::Align::Center))
+            .ui_stack_info(egui::UiStackInfo::default()),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = tokens.px(6.0);
+            add_range(ui, tokens, is_enabled);
         },
     );
 }
 
-/// 无范围的独立复选项：从内容左缘起排。
-fn checkbox_row(ui: &mut egui::Ui, title: &str, checked: &mut bool) {
-    crate::widgets::rows::inline_row(ui, |ui| {
-        ui.name_inputs(title, |ui| {
-            crate::widgets::checkbox::checkbox(ui, checked, title);
-        });
-    });
+/// 无范围的独立复选项。
+fn checkbox_row(ui: &mut egui::Ui, tokens: &Tokens, title: &str, checked: &mut bool) {
+    let _ = controls::checkbox(ui, tokens, checked, title, true);
 }
 
+fn range_number(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    value: &mut i64,
+    max: i64,
+    min: i64,
+    enabled: bool,
+    name: &str,
+) -> bool {
+    let before = *value;
+    let resp = controls::number_field_i64(ui, tokens, value, min..=max, 1, 76.0, name, enabled);
+    resp.changed() && *value != before
+}
+
+#[cfg(test)]
 fn drag_u32(ui: &mut egui::Ui, v: &mut u32, max: u32) {
     let w = crate::scaling::scaled_font(ui.ctx(), 76.0);
     ui.add(
@@ -406,115 +437,167 @@ fn drag_u32(ui: &mut egui::Ui, v: &mut u32, max: u32) {
     );
 }
 
-fn show_note_section(ui: &mut egui::Ui, state: &mut FilterDialogState, num_tracks: usize) {
-    section_title(ui, t!("dialog.filter.note_bounds").as_ref());
-    let max_track = num_tracks.saturating_sub(1) as u32;
+fn show_note_section(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    state: &mut FilterDialogState,
+    num_tracks: usize,
+) {
+    section_title(ui, tokens, t!("dialog.filter.note_bounds").as_ref());
+    let max_track = num_tracks.saturating_sub(1) as i64;
 
     bound_row(
         ui,
+        tokens,
         t!("dialog.filter.key").as_ref(),
         &mut state.key_enabled,
-        |ui| {
-            let mut hi = state.key_hi as u32;
-            drag_u32(ui, &mut hi, 127);
-            state.key_hi = hi as u8;
-            ui.label("~");
-            let mut lo = state.key_lo as u32;
-            drag_u32(ui, &mut lo, 127);
-            state.key_lo = lo as u8;
+        |ui, tokens, enabled| {
+            let mut hi = i64::from(state.key_hi);
+            let _ = range_number(ui, tokens, &mut hi, 127, 0, enabled, "Key Hi");
+            state.key_hi = hi.clamp(0, 127) as u8;
+            let _ =
+                typography::text_colored(ui, tokens, TypeStyle::Micro, tokens.palette.text_3, "~");
+            let mut lo = i64::from(state.key_lo);
+            let _ = range_number(ui, tokens, &mut lo, 127, 0, enabled, "Key Lo");
+            state.key_lo = lo.clamp(0, 127) as u8;
         },
     );
     bound_row(
         ui,
+        tokens,
         t!("dialog.filter.track").as_ref(),
         &mut state.track_enabled,
-        |ui| {
-            let mut hi = state.track_hi as u32;
-            drag_u32(ui, &mut hi, max_track);
-            state.track_hi = hi as u16;
-            ui.label("~");
-            let mut lo = state.track_lo as u32;
-            drag_u32(ui, &mut lo, max_track);
-            state.track_lo = lo as u16;
+        |ui, tokens, enabled| {
+            let mut hi = i64::from(state.track_hi);
+            let _ = range_number(ui, tokens, &mut hi, max_track, 0, enabled, "Track Hi");
+            state.track_hi = hi.clamp(0, max_track) as u16;
+            let _ =
+                typography::text_colored(ui, tokens, TypeStyle::Micro, tokens.palette.text_3, "~");
+            let mut lo = i64::from(state.track_lo);
+            let _ = range_number(ui, tokens, &mut lo, max_track, 0, enabled, "Track Lo");
+            state.track_lo = lo.clamp(0, max_track) as u16;
         },
     );
     bound_row(
         ui,
+        tokens,
         t!("dialog.filter.velocity").as_ref(),
         &mut state.velocity_enabled,
-        |ui| {
-            let mut hi = state.velocity_hi as u32;
-            drag_u32(ui, &mut hi, 127);
-            state.velocity_hi = hi as u8;
-            ui.label("~");
-            let mut lo = state.velocity_lo as u32;
-            drag_u32(ui, &mut lo, 127);
-            state.velocity_lo = lo as u8;
+        |ui, tokens, enabled| {
+            let mut hi = i64::from(state.velocity_hi);
+            let _ = range_number(ui, tokens, &mut hi, 127, 0, enabled, "Velocity Hi");
+            state.velocity_hi = hi.clamp(0, 127) as u8;
+            let _ =
+                typography::text_colored(ui, tokens, TypeStyle::Micro, tokens.palette.text_3, "~");
+            let mut lo = i64::from(state.velocity_lo);
+            let _ = range_number(ui, tokens, &mut lo, 127, 0, enabled, "Velocity Lo");
+            state.velocity_lo = lo.clamp(0, 127) as u8;
         },
     );
     bound_row(
         ui,
+        tokens,
         t!("dialog.filter.gate").as_ref(),
         &mut state.gate_enabled,
-        |ui| {
-            let w = crate::scaling::scaled_font(ui.ctx(), 76.0);
-            ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut state.gate_hi)
-                    .range(1..=u32::MAX)
-                    .speed(1.0)
-                    .width(w),
+        |ui, tokens, enabled| {
+            let mut hi = i64::from(state.gate_hi);
+            let _ = range_number(
+                ui,
+                tokens,
+                &mut hi,
+                i64::from(u32::MAX),
+                1,
+                enabled,
+                "Gate Hi",
             );
-            ui.label("~");
-            ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut state.gate_lo)
-                    .range(1..=u32::MAX)
-                    .speed(1.0)
-                    .width(w),
+            state.gate_hi = hi.clamp(1, i64::from(u32::MAX)) as u32;
+            let _ =
+                typography::text_colored(ui, tokens, TypeStyle::Micro, tokens.palette.text_3, "~");
+            let mut lo = i64::from(state.gate_lo);
+            let _ = range_number(
+                ui,
+                tokens,
+                &mut lo,
+                i64::from(u32::MAX),
+                1,
+                enabled,
+                "Gate Lo",
             );
+            state.gate_lo = lo.clamp(1, i64::from(u32::MAX)) as u32;
         },
     );
-    checkbox_row(ui, t!("dialog.filter.invert").as_ref(), &mut state.invert);
+    checkbox_row(
+        ui,
+        tokens,
+        t!("dialog.filter.invert").as_ref(),
+        &mut state.invert,
+    );
 }
 
-fn show_automation_section(ui: &mut egui::Ui, state: &mut FilterDialogState) {
-    section_title(ui, t!("dialog.filter.automation").as_ref());
+fn show_automation_section(ui: &mut egui::Ui, tokens: &Tokens, state: &mut FilterDialogState) {
+    section_title(ui, tokens, t!("dialog.filter.automation").as_ref());
     if state.automation_targets.is_empty() {
-        ui.label(
-            egui::RichText::new(t!("dialog.filter.no_automation").as_ref())
-                .size(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::BODY_FONT,
-                ))
-                .color(crate::theme::text_secondary()),
+        let width = ui.available_width().max(1.0);
+        let _ = typography::text_wrapped(
+            ui,
+            tokens,
+            TypeStyle::Caption,
+            tokens.palette.text_2,
+            t!("dialog.filter.no_automation").as_ref(),
+            width,
         );
         return;
     }
     checkbox_row(
         ui,
+        tokens,
         t!("dialog.filter.automation_targets").as_ref(),
         &mut state.automation_enabled,
     );
     if state.automation_enabled {
         for entry in &mut state.automation_targets {
-            checkbox_row(ui, entry.label.as_str(), &mut entry.checked);
+            checkbox_row(ui, tokens, entry.label.as_str(), &mut entry.checked);
         }
     }
     bound_row(
         ui,
+        tokens,
         t!("dialog.filter.value").as_ref(),
         &mut state.automation_value_enabled,
-        |ui| {
-            ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut state.automation_value_hi)
-                    .speed(0.01)
-                    .fixed_decimals(3),
+        |ui, tokens, enabled| {
+            let mut hi = state.automation_value_hi;
+            let w = 76.0;
+            let r = controls::number_field_f32(
+                ui,
+                tokens,
+                &mut hi,
+                0.0..=1.0,
+                0.01,
+                3,
+                w,
+                "Value Hi",
+                enabled,
             );
-            ui.label("~");
-            ui.add(
-                crate::widgets::numeric_input::decimal_drag_value(&mut state.automation_value_lo)
-                    .speed(0.01)
-                    .fixed_decimals(3),
+            if r.changed() {
+                state.automation_value_hi = hi.clamp(0.0, 1.0);
+            }
+            let _ =
+                typography::text_colored(ui, tokens, TypeStyle::Micro, tokens.palette.text_3, "~");
+            let mut lo = state.automation_value_lo;
+            let r = controls::number_field_f32(
+                ui,
+                tokens,
+                &mut lo,
+                0.0..=1.0,
+                0.01,
+                3,
+                w,
+                "Value Lo",
+                enabled,
             );
+            if r.changed() {
+                state.automation_value_lo = lo.clamp(0.0, 1.0);
+            }
         },
     );
 }
@@ -653,7 +736,8 @@ mod tests {
                     - crate::chrome::dialog_buttons::btn_zone_h(ui.ctx())
                     - 24.;
                 let start = ui.cursor().top();
-                show_note_section(ui, &mut state, 1);
+                let tokens = Tokens::active(ui.ctx());
+                show_note_section(ui, &tokens, &mut state, 1);
                 assert!(ui.cursor().top() - start <= available);
             })
             .run();
@@ -667,7 +751,8 @@ mod tests {
             .allow_missing_glyphs()
             .with_size(egui::vec2(420., 520.))
             .build_ui(|ui| {
-                show_note_section(ui, &mut state.borrow_mut(), 1);
+                let tokens = Tokens::active(ui.ctx());
+                show_note_section(ui, &tokens, &mut state.borrow_mut(), 1);
             });
         harness.step();
         harness.step();

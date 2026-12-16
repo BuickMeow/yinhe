@@ -952,6 +952,35 @@ pub(crate) fn number_field(
     name: &str,
     enabled: bool,
 ) -> Response {
+    let mut wide = i64::from(*value);
+    let resp = number_field_i64(
+        ui,
+        tokens,
+        &mut wide,
+        i64::from(*range.start())..=i64::from(*range.end()),
+        i64::from(step),
+        width,
+        name,
+        enabled,
+    );
+    if resp.changed() {
+        *value = wide.clamp(i64::from(*range.start()), i64::from(*range.end())) as i32;
+    }
+    resp
+}
+
+/// 64 位整数步进框：用于 gate 等 u32 范围参数。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn number_field_i64(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    value: &mut i64,
+    range: RangeInclusive<i64>,
+    step: i64,
+    width: f32,
+    name: &str,
+    enabled: bool,
+) -> Response {
     let w = width * tokens.factor;
     let h = tokens.px(32.0);
     let radius = tokens.px(8.0);
