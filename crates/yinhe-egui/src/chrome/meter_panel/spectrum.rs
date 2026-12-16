@@ -149,9 +149,8 @@ impl MeterModule for SpectrumModule {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(t!("meter.fft_size"));
-            let size = self.analyzer.fft_size();
+        let size = self.analyzer.fft_size();
+        super::setting_combo_row(ui, t!("meter.fft_size"), |ui| {
             crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_spectrum_fft",
@@ -174,9 +173,8 @@ impl MeterModule for SpectrumModule {
                 },
             );
         });
-        ui.horizontal(|ui| {
-            ui.label(t!("meter.columns"));
-            let columns = self.columns;
+        let columns = self.columns;
+        super::setting_combo_row(ui, t!("meter.columns"), |ui| {
             crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_spectrum_columns",

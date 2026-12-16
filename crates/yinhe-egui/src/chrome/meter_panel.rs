@@ -32,6 +32,27 @@ pub(super) trait MeterModule {
     fn settings_ui(&mut self, _ui: &mut egui::Ui) {}
 }
 
+/// 模块设置层的一行：左侧标签占弹性列（超宽截断），右侧下拉框固定 120 逻辑点。
+pub(super) fn setting_combo_row(
+    ui: &mut egui::Ui,
+    label: impl Into<egui::WidgetText>,
+    add_combo: impl FnOnce(&mut egui::Ui),
+) {
+    let row_h = crate::widgets::control::h(ui.ctx());
+    let gap = ui.spacing().item_spacing.x;
+    let row = crate::ui_kit::layout::SlotRow::new()
+        .fraction(1.0)
+        .fixed(120.0)
+        .gap(gap)
+        .height(row_h);
+    row.show(ui, &[], |cells| {
+        cells.child_centered(0, |ui| {
+            let _ = ui.add(egui::Label::new(label).truncate());
+        });
+        cells.child_centered(1, add_combo);
+    });
+}
+
 pub(crate) struct MeterPanelState {
     layout: Vec<MeterModuleSlot>,
     modules: HashMap<MeterModuleKind, Box<dyn MeterModule>>,

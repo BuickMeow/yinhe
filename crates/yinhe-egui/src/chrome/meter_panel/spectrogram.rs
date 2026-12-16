@@ -156,9 +156,8 @@ impl MeterModule for SpectrogramModule {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(t!("meter.fft_size"));
-            let size = self.analyzer.fft_size();
+        let size = self.analyzer.fft_size();
+        super::setting_combo_row(ui, t!("meter.fft_size"), |ui| {
             crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_spectrogram_fft",

@@ -106,9 +106,8 @@ impl MeterModule for WaveformModule {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(t!("meter.time_window"));
-            let secs = self.window_secs;
+        let secs = self.window_secs;
+        super::setting_combo_row(ui, t!("meter.time_window"), |ui| {
             crate::ui_kit::compat::combo_box(
                 ui,
                 "meter_waveform_window",
