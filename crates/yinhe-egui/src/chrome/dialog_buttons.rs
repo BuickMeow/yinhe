@@ -31,9 +31,6 @@ pub(crate) enum DialogButtonKind {
     Secondary,
     /// 幽灵操作：取消/返回/重置/刷新等，常态透明，仅悬停显底。
     Ghost,
-    /// 破坏性操作：丢弃/退出，红色文字警示（旧弹窗兼容）。
-    #[cfg_attr(not(test), allow(dead_code))]
-    Danger,
 }
 
 /// 一个底部按钮的描述。
@@ -140,7 +137,6 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
             DialogButtonKind::Primary => primary_fg,
             DialogButtonKind::Secondary => crate::theme::text_primary(),
             DialogButtonKind::Ghost => crate::theme::text_secondary(),
-            DialogButtonKind::Danger => crate::theme::danger_text_bright(),
         }
     };
     let galley = ui.painter().layout_no_wrap(
@@ -166,7 +162,7 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
         let base = match spec.kind {
             DialogButtonKind::Primary => primary_bg,
             DialogButtonKind::Secondary => crate::theme::btn_bg(),
-            DialogButtonKind::Ghost | DialogButtonKind::Danger => egui::Color32::TRANSPARENT,
+            DialogButtonKind::Ghost => egui::Color32::TRANSPARENT,
         };
         let fill = if !spec.enabled {
             if matches!(spec.kind, DialogButtonKind::Ghost) {
@@ -174,10 +170,7 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
             } else {
                 crate::theme::btn_bg()
             }
-        } else if matches!(
-            spec.kind,
-            DialogButtonKind::Ghost | DialogButtonKind::Danger
-        ) {
+        } else if matches!(spec.kind, DialogButtonKind::Ghost) {
             if resp.is_pointer_button_down_on() {
                 crate::theme::pressed_color(crate::theme::btn_bg())
             } else if resp.hovered() {
