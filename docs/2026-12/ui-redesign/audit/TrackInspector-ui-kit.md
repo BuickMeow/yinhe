@@ -1,6 +1,6 @@
 # Track Inspector UI Kit 样板（阶段 5）
 
-状态：**执行者完成样板与自测，待视觉复核；尚未替换生产 Track 右栏**（生产 `right_panel/info_panel/track.rs` 存在并行会话未提交改动，阶段 6 再迁移并绑定 Document）。
+状态：**执行者完成样板与生产接线初版，待视觉复核**。生产 `right_panel.rs` 的 Track 选项卡已接入 UI Kit 面板体，绑定 Document 名称/路由/颜色；conductor 与无选择回退旧路径。
 
 ## 实现
 

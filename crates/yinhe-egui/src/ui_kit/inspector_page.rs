@@ -172,6 +172,17 @@ pub(crate) fn show_track_inspector(
             window.max.y - tokens.px(16.0),
         ),
     );
+    changed |= draw_track_inspector_body(ui, tokens, model, body_rect);
+    changed
+}
+
+fn draw_track_inspector_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    model: &mut TrackInspectorModel,
+    body_rect: egui::Rect,
+) -> bool {
+    let mut changed = false;
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(body_rect)
@@ -327,6 +338,132 @@ pub(crate) fn show_track_inspector(
     );
 
     changed
+}
+
+/// 生产右栏 Track Inspector：读取 Document，渲染 UI Kit 面板体，并回写名称/路由/颜色。
+/// 返回 `(port_changed, routing_changed)`。
+pub(crate) fn show_track_inspector_document(
+    ui: &mut egui::Ui,
+    doc: &mut yinhe_editor_core::document::Document,
+) -> (bool, bool) {
+    use std::sync::Arc;
+    use yinhe_core::TrackAudioTarget;
+    use yinhe_types::ApGroupId;
+
+    let num_tracks = doc.data.model.tracks.len();
+    if num_tracks == 0 {
+        return (false, false);
+    }
+    let track_idx = doc
+        .edit
+        .track_selected
+        .iter()
+        .min()
+        .copied()
+        .map(|i| (i as usize).min(num_tracks - 1));
+    let Some(track_idx) = track_idx else {
+        return (false, false);
+    };
+    let tokens = Tokens::new(ui.ctx(), crate::theme::dark_mode());
+    let old_name = doc.data.model.tracks[track_idx].name.clone();
+    let old_is_ap = matches!(
+        doc.data.model.tracks[track_idx].effective_audio_target(),
+        Some(TrackAudioTarget::Ap { .. })
+    );
+    let global = doc.data.model.tracks[track_idx].global_channel();
+    let color_f32 = doc
+        .edit
+        .track_cache
+        .colors
+        .get(track_idx)
+        .copied()
+        .unwrap_or(yinhe_core::DEFAULT_TRACK_COLOR);
+    let default_color = crate::theme::rgba_to_color32((
+        yinhe_core::DEFAULT_TRACK_COLOR[0],
+        yinhe_core::DEFAULT_TRACK_COLOR[1],
+        yinhe_core::DEFAULT_TRACK_COLOR[2],
+        yinhe_core::DEFAULT_TRACK_COLOR[3],
+    ));
+    let old_color =
+        crate::theme::rgba_to_color32((color_f32[0], color_f32[1], color_f32[2], color_f32[3]));
+    let kind = doc.data.model.tracks[track_idx].kind;
+    let title = if old_name.is_empty() {
+        format!("Track {}", track_idx)
+    } else {
+        old_name.clone()
+    };
+    let subtitle = match kind {
+        yinhe_core::TrackKind::Midi => format!(
+            "MIDI {} · 音轨 {}",
+            u32::from(doc.data.model.tracks[track_idx].channel % 16) + 1,
+            track_idx
+        ),
+        yinhe_core::TrackKind::Audio => format!("音频 · 音轨 {}", track_idx),
+        yinhe_core::TrackKind::Folder => format!("文件夹 · 音轨 {}", track_idx),
+        yinhe_core::TrackKind::Master => format!("主轨 · 音轨 {}", track_idx),
+    };
+    let mut model = TrackInspectorModel {
+        active_tab: 0,
+        title,
+        subtitle,
+        name: old_name.clone(),
+        route_kind: usize::from(old_is_ap),
+        color: old_color,
+        default_color,
+        color_edit_pending: false,
+    };
+    let area = ui.available_rect_before_wrap();
+    let body_rect = egui::Rect::from_min_max(
+        egui::pos2(area.min.x + tokens.px(16.0), area.min.y + tokens.px(16.0)),
+        egui::pos2(area.max.x - tokens.px(16.0), area.max.y),
+    );
+    draw_track_inspector_body(ui, &tokens, &mut model, body_rect);
+
+    if model.name != old_name {
+        if let Some(td) = Arc::make_mut(&mut doc.data.model).tracks.get_mut(track_idx) {
+            Arc::make_mut(td).name = model.name.clone();
+        }
+        if let Some(info) = doc.edit.track_cache.info.get_mut(track_idx) {
+            info.name = model.name.clone();
+        }
+        doc.data.bump_revision();
+    }
+    let mut routing_changed = false;
+    let new_is_ap = model.route_kind == 1;
+    if new_is_ap != old_is_ap {
+        let changed = if new_is_ap {
+            doc.link_track_to_ap(track_idx, ApGroupId::new(u16::from(global)))
+        } else {
+            doc.link_track_to_own_lc(track_idx)
+        };
+        routing_changed = changed;
+    }
+    if model.color != old_color {
+        let color = [
+            f32::from(model.color.r()) / 255.0,
+            f32::from(model.color.g()) / 255.0,
+            f32::from(model.color.b()) / 255.0,
+            f32::from(model.color.a()) / 255.0,
+        ];
+        let snapshot = doc.capture_snapshot();
+        if let Some(td) = Arc::make_mut(&mut doc.data.model).tracks.get_mut(track_idx) {
+            Arc::make_mut(td).color = color;
+        }
+        if let Some(c) = doc.edit.track_cache.colors.get_mut(track_idx) {
+            *c = color;
+        }
+        doc.data.bump_revision();
+        doc.push_undo(
+            yinhe_editor_core::history::UndoAction::TrackColor {
+                track_idx,
+                old: color_f32,
+                new: color,
+            },
+            "Edit track color",
+            snapshot,
+        );
+    }
+    (false, routing_changed)
 }
 
 #[cfg(test)]

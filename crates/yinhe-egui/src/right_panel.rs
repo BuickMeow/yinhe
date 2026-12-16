@@ -162,14 +162,31 @@ pub fn show(
                     .id_salt("rpanel_track_scroll")
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
-                        let track_out = info_panel::show_track(
-                            ui,
-                            doc_ref.as_deref_mut(),
-                            info_content,
-                            automation_drag_ghost,
-                        );
-                        port_changed |= track_out.port_changed;
-                        routing_changed |= track_out.routing_changed;
+                        let can_use_kit = doc_ref.as_deref().is_some_and(|doc| {
+                            let num = doc.data.model.tracks.len();
+                            let idx = doc.edit.track_selected.iter().min().copied();
+                            idx.is_some_and(|i| {
+                                (i as usize) < num && Some(i) != doc.edit.track_cache.conductor_idx
+                            })
+                        });
+                        if can_use_kit {
+                            let doc = doc_ref.as_deref_mut().expect("doc exists");
+                            let (kit_port_changed, kit_routing_changed) =
+                                crate::ui_kit::inspector_page::show_track_inspector_document(
+                                    ui, doc,
+                                );
+                            port_changed |= kit_port_changed;
+                            routing_changed |= kit_routing_changed;
+                        } else {
+                            let track_out = info_panel::show_track(
+                                ui,
+                                doc_ref.as_deref_mut(),
+                                info_content,
+                                automation_drag_ghost,
+                            );
+                            port_changed |= track_out.port_changed;
+                            routing_changed |= track_out.routing_changed;
+                        }
                     });
             }
             PanelKind::Channel => {
