@@ -8,6 +8,7 @@
 pub(crate) mod components;
 pub(crate) mod controls;
 pub(crate) mod layout;
+pub(crate) mod settings_page;
 #[cfg(test)]
 pub(crate) mod showcase;
 pub(crate) mod tokens;

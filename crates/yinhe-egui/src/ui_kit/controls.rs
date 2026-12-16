@@ -1037,3 +1037,110 @@ pub(crate) fn number_field(
     }
     resp
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn number_field_f32(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    step: f32,
+    decimals: usize,
+    width: f32,
+    name: &str,
+    enabled: bool,
+) -> Response {
+    let w = width * tokens.factor;
+    let h = tokens.px(32.0);
+    let radius = tokens.px(8.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    resp.widget_info(|| {
+        WidgetInfo::labeled(
+            egui::Role::SpinButton,
+            enabled,
+            format!("{name}: {value:.decimals$}"),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = if enabled {
+            tokens.palette.surface_2
+        } else {
+            mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
+        };
+        ui.painter().rect_filled(rect, radius, bg);
+        let btn_w = tokens.px(28.0);
+        let minus_rect = egui::Rect::from_min_size(rect.min, egui::vec2(btn_w, h));
+        let plus_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.max.x - btn_w, rect.min.y),
+            egui::vec2(btn_w, h),
+        );
+        let minus = ui.interact(
+            minus_rect,
+            ui.scope_id().with((name, "minus")),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let plus = ui.interact(
+            plus_rect,
+            ui.scope_id().with((name, "plus")),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if minus.clicked() && enabled {
+            let scale = 10f32.powi(decimals as i32);
+            let next = ((*value - step) * scale).round() / scale;
+            *value = next.clamp(*range.start(), *range.end());
+        }
+        if plus.clicked() && enabled {
+            let scale = 10f32.powi(decimals as i32);
+            let next = ((*value + step) * scale).round() / scale;
+            *value = next.clamp(*range.start(), *range.end());
+        }
+        for (r, hit, icon) in [
+            (minus_rect, &minus, egui_material_icons::icons::ICON_REMOVE),
+            (plus_rect, &plus, egui_material_icons::icons::ICON_ADD),
+        ] {
+            if hit.hovered() && enabled {
+                ui.painter()
+                    .rect_filled(r, tokens.px(6.0), tokens.palette.surface_3);
+            }
+            let color = if !enabled {
+                tokens.color(ColorRole::Disabled)
+            } else if hit.hovered() {
+                tokens.palette.text
+            } else {
+                tokens.palette.text_3
+            };
+            paint_icon(ui.painter(), tokens, icon, color, r.center(), 16.0);
+        }
+        let value_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.min.x + btn_w, rect.min.y),
+            egui::pos2(rect.max.x - btn_w, rect.max.y),
+        );
+        let color = if enabled {
+            tokens.palette.text
+        } else {
+            tokens.color(ColorRole::Disabled)
+        };
+        let text = format!("{value:.decimals$}");
+        let _ = typography::paint_line(
+            ui.painter(),
+            tokens,
+            TypeStyle::Button,
+            color,
+            &text,
+            value_rect,
+            true,
+        );
+        if resp.has_focus() && enabled {
+            focus_ring(ui.painter(), rect, radius, tokens);
+        }
+    }
+    resp
+}

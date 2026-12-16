@@ -38,19 +38,26 @@ pub(crate) fn divider(ui: &mut Ui, tokens: &Tokens) {
 }
 
 fn row_copy(painter: &egui::Painter, tokens: &Tokens, title: &str, hint: &str, rect: egui::Rect) {
-    let title_galley =
-        typography::layout_no_wrap(painter, tokens, TypeStyle::Body, tokens.palette.text, title);
+    let title_galley = typography::layout_truncated(
+        painter,
+        tokens,
+        TypeStyle::Body,
+        tokens.palette.text,
+        title,
+        rect.width(),
+    );
     if hint.is_empty() {
         let pos = egui::pos2(rect.min.x, rect.center().y - title_galley.size().y * 0.5);
         painter.galley(pos, title_galley, tokens.palette.text);
         return;
     }
-    let hint_galley = typography::layout_no_wrap(
+    let hint_galley = typography::layout_truncated(
         painter,
         tokens,
         TypeStyle::Label,
         tokens.palette.text_2,
         hint,
+        rect.width(),
     );
     let title_h = tokens.px(20.0);
     let gap = tokens.px(2.0);
@@ -96,22 +103,20 @@ pub(crate) fn settings_row<R>(
         );
     }
     let pad_x = tokens.px(14.0);
-    let copy_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.min.x + pad_x, rect.min.y),
-        egui::pos2(rect.max.x - tokens.px(120.0), rect.max.y),
-    );
-    row_copy(
-        ui.painter(),
-        tokens,
-        title,
-        hint,
-        egui::Rect::from_min_max(copy_rect.min, egui::pos2(copy_rect.max.x, rect.max.y)),
-    );
     let inner = rect.shrink2(egui::vec2(pad_x, 0.0));
+    let reserve = tokens.px(280.0).min(inner.width() * 0.65);
+    let copy_max = (inner.width() - reserve - tokens.px(12.0)).max(tokens.px(80.0));
+    let copy_rect =
+        egui::Rect::from_min_max(inner.min, egui::pos2(inner.min.x + copy_max, inner.max.y));
+    row_copy(ui.painter(), tokens, title, hint, copy_rect);
+    let control_rect = egui::Rect::from_min_max(
+        egui::pos2(copy_rect.max.x + tokens.px(12.0), inner.min.y),
+        inner.max,
+    );
     let response = ui
         .scope_builder(
             egui::UiBuilder::new()
-                .max_rect(inner)
+                .max_rect(control_rect)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
             add_control,
         )
@@ -268,8 +273,19 @@ pub(crate) fn nav_item(
     label: &str,
     active: bool,
 ) -> Response {
+    nav_item_sized(ui, tokens, icon, label, active, 30.0)
+}
+
+pub(crate) fn nav_item_sized(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    icon: MaterialIcon,
+    label: &str,
+    active: bool,
+    height_css: f32,
+) -> Response {
     let width = ui.available_width().max(1.0);
-    let height = tokens.px(30.0);
+    let height = tokens.px(height_css);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, active, label.to_owned()));
