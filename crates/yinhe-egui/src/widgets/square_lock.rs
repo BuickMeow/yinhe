@@ -8,7 +8,7 @@ use eframe::egui;
 use egui_material_icons::icons::ICON_GRADIENT;
 use rust_i18n::t;
 
-use super::{control, menu, scroll, switch};
+use super::{control, menu, scroll};
 use crate::audio_settings::AudioSettings;
 use yinhe_editor_core::quantize::{QuantizePreset, presets_for_ppq};
 
@@ -81,7 +81,7 @@ fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool
     ui.horizontal(|ui| {
         ui.label(t!("menu.square_lock.enable"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if switch::switch(ui, &mut settings.square_note_lock).changed() {
+            if crate::ui_kit::compat::switch_compact(ui, &mut settings.square_note_lock).changed() {
                 changed = true;
             }
         });

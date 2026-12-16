@@ -18,7 +18,7 @@ fn paint(ui: &mut egui::Ui, label: bool, enabled: &mut bool) -> egui::Rect {
     let rect = ui.max_rect();
     if label {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            crate::widgets::checkbox::checkbox(ui, enabled, "Pitch");
+            crate::ui_kit::compat::checkbox(ui, enabled, "Pitch");
         });
     } else {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -45,6 +45,8 @@ fn filter_layout_trial() {
         for width in [320., 440., 553.5] {
             let checked = std::cell::Cell::new(false);
             let mut harness = egui_kittest::Harness::builder()
+                // 复选框对勾用 Material Icons 字体；本试验只验证布局几何，不比较字形。
+                .allow_missing_glyphs()
                 .with_pixels_per_point(scale)
                 .with_size(egui::vec2(width + 40., 180.))
                 .build_ui(|ui| {

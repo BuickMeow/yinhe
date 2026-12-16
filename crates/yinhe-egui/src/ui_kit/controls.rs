@@ -1609,4 +1609,91 @@ mod tests {
             *h.state()
         );
     }
+
+    /// 多选值集合归纳：空 = 未选，全 = 已选，介于两者之间 = 混合态。
+    fn mixed_state(checked_count: usize, total: usize) -> (bool, bool) {
+        if total == 0 {
+            return (false, false);
+        }
+        (
+            checked_count == total,
+            checked_count > 0 && checked_count < total,
+        )
+    }
+
+    #[test]
+    fn mixed_state_distinguishes_empty_partial_and_full() {
+        assert_eq!(mixed_state(0, 0), (false, false));
+        assert_eq!(mixed_state(0, 3), (false, false));
+        assert_eq!(mixed_state(2, 3), (false, true));
+        assert_eq!(mixed_state(3, 3), (true, false));
+    }
+
+    #[test]
+    fn mixed_checkbox_click_toggles_once() {
+        let mut first = true;
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(240.0, 80.0))
+            .build_ui_state(
+                move |ui, checked: &mut bool| {
+                    if std::mem::take(&mut first) {
+                        return;
+                    }
+                    let tokens = Tokens::active(ui.ctx());
+                    checkbox_mixed(ui, &tokens, checked, true, "部分", true);
+                },
+                false,
+            );
+        harness.step();
+        harness.step();
+        let node = harness.get_by_role(egui::Role::CheckBox);
+        node.click();
+        harness.step();
+        assert!(*harness.state(), "点击混合态复选框应只翻转一次");
+    }
+
+    /// 回归：聚焦开关后按 Space 只能翻转一次。
+    ///
+    /// egui 会把聚焦可点击控件的 Space/Enter 合成为 `FAKE_PRIMARY_CLICKED`，
+    /// `resp.clicked()` 已经包含它；如果组件再手动翻一次，两次切换会抵消。
+    #[test]
+    fn switch_space_toggles_exactly_once() {
+        let ctx = egui::Context::default();
+        let mut checked = false;
+        let mut switch_id = None;
+        let run =
+            |events: Vec<egui::Event>, checked: &mut bool, switch_id: &mut Option<egui::Id>| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(200.0, 100.0),
+                    )),
+                    ..Default::default()
+                };
+                input.events = events;
+                ctx.run_ui(input, |ui| {
+                    let resp = crate::ui_kit::compat::switch(ui, checked);
+                    *switch_id = Some(resp.id);
+                })
+                .drop_without_applying_deltas();
+            };
+
+        run(Vec::new(), &mut checked, &mut switch_id);
+        let id = switch_id.expect("switch 应返回 Response");
+        ctx.memory_mut(|m| m.request_focus(id));
+        run(
+            vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &mut checked,
+            &mut switch_id,
+        );
+
+        assert!(checked, "Space 应只切换一次，不能翻回 false");
+    }
 }
