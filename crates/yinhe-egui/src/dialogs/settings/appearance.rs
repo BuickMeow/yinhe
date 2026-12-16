@@ -549,4 +549,31 @@ mod tests {
             });
         h.run();
     }
+
+    /// 矮窗下左侧分类导航必须可滚动并点到最后一个分类（不能只验右侧正文滚动）。
+    #[test]
+    fn settings_sidebar_scrolls_to_last_category_at_small_height() {
+        let last = crate::dialogs::settings::CATEGORY_KEYS.len() - 1;
+        let last_label = t!(crate::dialogs::settings::CATEGORY_KEYS[last]).to_string();
+        let mut h = settings_harness_tab(840.0, 240.0, 0);
+        h.run();
+        // 鼠标滚轮落在左侧导航区。
+        wheel(&mut h, egui::pos2(88.0, 160.0), -600.0);
+        wheel(&mut h, egui::pos2(88.0, 160.0), -600.0);
+        let shown = text_shapes(&h, &last_label).into_iter().any(|(x, _, y)| {
+            x >= 0.0 && x < 176.0 && y >= 32.0 && y <= 240.0
+        });
+        assert!(
+            shown,
+            "矮窗侧栏滚动后仍未显示最后一个分类 {last_label}：{:?}",
+            text_shapes(&h, &last_label)
+        );
+        h.get_by_label(&last_label).click();
+        h.run();
+        assert_eq!(
+            h.state().settings.ui_session.settings_tab,
+            last,
+            "点击最后一个分类应切换到对应设置页"
+        );
+    }
 }

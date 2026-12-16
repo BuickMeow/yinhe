@@ -124,38 +124,73 @@ fn draw_sidebar(
         tokens.palette.text_3,
     );
 
-    let mut y = search_rect.max.y + tokens.px(8.0);
-    for (group_key, cats) in crate::dialogs::settings::CATEGORY_GROUPS.iter() {
-        let title = t!(*group_key).to_string();
-        let title_g = typography::layout_no_wrap(
-            ui.painter(),
-            tokens,
-            TypeStyle::SectionKicker,
-            tokens.palette.text_3,
-            &title,
-        );
-        let title_h = tokens.px(18.0);
-        ui.painter().galley(
-            egui::pos2(x + tokens.px(10.0), y + (title_h - title_g.size().y) * 0.5),
-            title_g,
-            tokens.palette.text_3,
-        );
-        y += title_h;
-        for &cat in *cats {
-            let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, tokens.px(27.0)));
-            let label = t!(crate::dialogs::settings::CATEGORY_KEYS[cat]).to_string();
-            let active = cat == active_tab;
-            let resp = slot_ui(ui, rect, egui::Layout::top_down(egui::Align::Min), |ui| {
-                components::nav_item_sized(ui, tokens, NAV_ICONS[cat], &label, active, 27.0)
-            });
-            if resp.clicked() && !active {
-                settings.ui_session.settings_tab = cat;
-                *changed = true;
-            }
-            y += tokens.px(27.0);
-        }
-        y += tokens.px(4.0);
+    // 分类导航独立纵向滚动：矮窗或大字号下仍能滚到并点击最后一个分类；
+    // 搜索框固定在顶部不随导航滚动。
+    let nav_rect = egui::Rect::from_min_max(
+        egui::pos2(x, search_rect.max.y + tokens.px(8.0)),
+        egui::pos2(base.max.x - tokens.px(10.0), base.max.y),
+    );
+    if nav_rect.width() <= 0.0 || nav_rect.height() <= 0.0 {
+        return;
     }
+    let nav_clip = nav_rect.intersect(ui.clip_rect());
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(nav_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(nav_clip);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            egui::ScrollArea::vertical()
+                .id_salt("settings_nav_scroll")
+                .auto_shrink([false; 2])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    for (group_key, cats) in crate::dialogs::settings::CATEGORY_GROUPS.iter() {
+                        let title = t!(*group_key).to_string();
+                        let title_g = typography::layout_no_wrap(
+                            ui.painter(),
+                            tokens,
+                            TypeStyle::SectionKicker,
+                            tokens.palette.text_3,
+                            &title,
+                        );
+                        let title_h = tokens.px(18.0);
+                        let width = ui.available_width().max(1.0);
+                        let (title_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(width, title_h),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().galley(
+                            egui::pos2(
+                                title_rect.min.x + tokens.px(10.0),
+                                title_rect.center().y - title_g.size().y * 0.5,
+                            ),
+                            title_g,
+                            tokens.palette.text_3,
+                        );
+                        for &cat in *cats {
+                            let label =
+                                t!(crate::dialogs::settings::CATEGORY_KEYS[cat]).to_string();
+                            let active = cat == active_tab;
+                            let resp = components::nav_item_sized(
+                                ui,
+                                tokens,
+                                NAV_ICONS[cat],
+                                &label,
+                                active,
+                                27.0,
+                            );
+                            if resp.clicked() && !active {
+                                settings.ui_session.settings_tab = cat;
+                                *changed = true;
+                            }
+                        }
+                        ui.add_space(tokens.px(4.0));
+                    }
+                });
+        },
+    );
 }
 
 /// 绘制设置窗口：纯函数窗口槽位 + UI Kit 侧栏，右侧统一嵌入既有分类内容函数
