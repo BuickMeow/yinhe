@@ -382,9 +382,10 @@ fn bound_row(
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
     let left = egui::Rect::from_min_max(
         rect.min,
-        egui::pos2(rect.min.x + tokens.px(100.0), rect.max.y),
+        egui::pos2(rect.min.x + tokens.px(92.0), rect.max.y),
     );
-    let range_w = tokens.px(184.0);
+    // 范围区要容纳两个数字框、中间的 "~" 与列间距，数值（如 10000、0.000）不能压到加减按钮。
+    let range_w = tokens.px(272.0);
     let right = egui::Rect::from_min_max(egui::pos2(rect.max.x - range_w, rect.min.y), rect.max);
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -422,7 +423,7 @@ fn range_number(
     name: &str,
 ) -> bool {
     let before = *value;
-    let resp = controls::number_field_i64(ui, tokens, value, min..=max, 1, 76.0, name, enabled);
+    let resp = controls::number_field_i64(ui, tokens, value, min..=max, 1, 124.0, name, enabled);
     resp.changed() && *value != before
 }
 
@@ -566,7 +567,7 @@ fn show_automation_section(ui: &mut egui::Ui, tokens: &Tokens, state: &mut Filte
         &mut state.automation_value_enabled,
         |ui, tokens, enabled| {
             let mut hi = state.automation_value_hi;
-            let w = 76.0;
+            let w = 124.0;
             let r = controls::number_field_f32(
                 ui,
                 tokens,
@@ -781,6 +782,88 @@ mod tests {
                 assert!(expanded[1] > base[1], "展开自动化目标后应增加高度");
             })
             .run();
+    }
+
+    #[test]
+    fn filter_number_text_stays_inside_spin_button() {
+        use egui_kittest::kittest::Queryable as _;
+        let state = std::cell::RefCell::new(FilterDialogState {
+            key_enabled: true,
+            key_lo: 0,
+            key_hi: 127,
+            track_enabled: true,
+            track_lo: 0,
+            track_hi: 1,
+            velocity_enabled: true,
+            velocity_lo: 1,
+            velocity_hi: 127,
+            gate_enabled: true,
+            gate_lo: 1,
+            gate_hi: 100_000,
+            ..Default::default()
+        });
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(440.0, 460.0))
+            .build_ui(|ui| {
+                let tokens = Tokens::active(ui.ctx());
+                show_note_section(ui, &tokens, &mut state.borrow_mut(), 1);
+            });
+        harness.run();
+        let tokens = Tokens::active(&harness.ctx);
+        let spins: Vec<egui::Rect> = harness
+            .query_all_by_role(egui::Role::SpinButton)
+            .map(|node| node.rect())
+            .collect();
+        assert_eq!(spins.len(), 8, "四行范围各有两个数值框");
+        let fields: Vec<egui::Rect> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == tokens.palette.surface_2 && r.rect.height() >= 18.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        let btn_w = tokens.px(30.0);
+        for spin in &spins {
+            let field = fields
+                .iter()
+                .find(|f| f.contains(spin.center()))
+                .unwrap_or_else(|| panic!("数值控件应位于数字框背景内：spin={spin:?}"));
+            assert!(
+                spin.min.x >= field.min.x + btn_w - 0.5 && spin.max.x <= field.max.x - btn_w + 0.5,
+                "数值区侵入加减按钮：spin={spin:?} field={field:?}"
+            );
+        }
+        let texts: Vec<egui::Rect> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == "100000" => {
+                    let pos = t.pos;
+                    Some(egui::Rect::from_min_size(pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!texts.is_empty(), "应绘制 gate 最大值 100000");
+        for shape in texts {
+            let owner = spins
+                .iter()
+                .find(|r| shape.center().y >= r.min.y - 1.0 && shape.center().y <= r.max.y + 1.0)
+                .expect("数值文字应位于某个数值框所在行");
+            assert!(
+                shape.min.x >= owner.min.x - 0.5 && shape.max.x <= owner.max.x + 0.5,
+                "数值 100000 超出数值区：text={shape:?} spin={owner:?}"
+            );
+        }
     }
 }
 
