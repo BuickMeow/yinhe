@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use super::control;
+use crate::ui_kit::layout::{Padding, SlotRow};
 
 /// 菜单/弹窗行内文字的统一内边距：左=右=上=下≈(行高-正文字高)/2。
 ///
@@ -209,53 +210,94 @@ impl egui::Widget for MenuItemButton {
         let visuals = ui.style().interact_selectable(&response, self.selected);
         let rounding = egui::CornerRadius::same(scale(4.0).round() as u8);
 
-        if self.selected {
-            // 选中仅填充，无描边，避免出现一圈边框的错觉
-            ui.painter().rect_filled(rect, rounding, visuals.bg_fill);
-        } else if response.hovered() {
-            ui.painter().rect_filled(rect, rounding, visuals.bg_fill);
-        } else if response.has_focus() {
-            ui.painter()
-                .rect_stroke(rect, rounding, visuals.fg_stroke, egui::StrokeKind::Inside);
+        {
+            let painter = ui.painter();
+            if self.selected {
+                // 选中仅填充，无描边，避免出现一圈边框的错觉
+                painter.rect_filled(rect, rounding, visuals.bg_fill);
+            } else if response.hovered() {
+                painter.rect_filled(rect, rounding, visuals.bg_fill);
+            } else if response.has_focus() {
+                painter.rect_stroke(rect, rounding, visuals.fg_stroke, egui::StrokeKind::Inside);
+            }
         }
 
         // 主文本左对齐，快捷键右对齐；gap 4 比原版 8 更紧凑（24高+4间隙=28步长）
+        // 列几何交给 SlotRow：主文本占弹性列，快捷键占按实测宽度的内容列。
         let wrap = self.wrap.unwrap_or(egui::TextWrapMode::Truncate);
-        if let Some(shortcut) = self.shortcut {
-            let gap = scale(4.0);
-            // 先测量快捷键实际宽度，再把剩余空间留给主文本，避免固定 80 导致主文本被截断
-            let shortcut_galley = shortcut.into_galley(
+        let padding = Padding {
+            left: h_pad,
+            right: h_pad,
+            ..Padding::default()
+        };
+        let text_color = visuals.text_color();
+        let row = SlotRow::new().height(height).padding(padding);
+        let shortcut = self.shortcut.map(|shortcut| {
+            shortcut.into_galley(
                 ui,
                 Some(egui::TextWrapMode::Truncate),
                 120.0,
                 egui::TextStyle::Button,
-            );
-            let shortcut_w = shortcut_galley.size().x;
-            let main_available = (rect.width() - 2.0 * h_pad - gap - shortcut_w).max(0.0);
-            let main_galley =
-                self.text
-                    .into_galley(ui, Some(wrap), main_available, egui::TextStyle::Button);
-            let main_pos = egui::pos2(
-                rect.min.x + h_pad,
-                rect.center().y - main_galley.size().y * 0.5,
-            );
-            let shortcut_pos = egui::pos2(
-                rect.max.x - h_pad - shortcut_galley.size().x,
-                rect.center().y - shortcut_galley.size().y * 0.5,
-            );
-            ui.painter()
-                .galley(main_pos, main_galley, visuals.text_color());
-            // 快捷键用弱化色
-            let weak_color = ui.visuals().weak_text_color();
-            ui.painter()
-                .galley(shortcut_pos, shortcut_galley, weak_color);
-        } else {
-            let available_w = (rect.width() - 2.0 * h_pad).max(0.0);
-            let galley =
-                self.text
-                    .into_galley(ui, Some(wrap), available_w, egui::TextStyle::Button);
-            let text_pos = egui::pos2(rect.min.x + h_pad, rect.center().y - galley.size().y * 0.5);
-            ui.painter().galley(text_pos, galley, visuals.text_color());
+            )
+        });
+        match shortcut {
+            Some(shortcut_galley) => {
+                let gap = scale(4.0);
+                let row = row.fraction(1.0).content().gap(gap);
+                let shortcut_w = shortcut_galley.size().x;
+                let weak_color = ui.visuals().weak_text_color();
+                row.show_in_rect(ui, rect, &[0.0, shortcut_w], |cells| {
+                    let Some(main_slot) = cells.slot_rect(0) else {
+                        return;
+                    };
+                    let galley = self.text.into_galley(
+                        cells.ui_ref(),
+                        Some(wrap),
+                        main_slot.width(),
+                        egui::TextStyle::Button,
+                    );
+                    let painter = cells.painter();
+                    let center_y = main_slot.center().y;
+                    painter.galley(
+                        egui::pos2(main_slot.min.x, center_y - galley.size().y * 0.5),
+                        galley,
+                        text_color,
+                    );
+                    if let Some(shortcut_slot) = cells.slot_rect(1) {
+                        painter.galley(
+                            egui::pos2(
+                                shortcut_slot.min.x,
+                                center_y - shortcut_galley.size().y * 0.5,
+                            ),
+                            shortcut_galley,
+                            weak_color,
+                        );
+                    }
+                });
+            }
+            None => {
+                let row = row.fraction(1.0);
+                row.show_in_rect(ui, rect, &[], |cells| {
+                    let Some(main_slot) = cells.slot_rect(0) else {
+                        return;
+                    };
+                    let galley = self.text.into_galley(
+                        cells.ui_ref(),
+                        Some(wrap),
+                        main_slot.width(),
+                        egui::TextStyle::Button,
+                    );
+                    let painter = cells.painter();
+                    painter.galley(
+                        egui::pos2(
+                            main_slot.min.x,
+                            main_slot.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        text_color,
+                    );
+                });
+            }
         }
 
         response
@@ -316,6 +358,49 @@ mod tests {
             (text_pos.x - rect.left() - expected).abs() < 0.2,
             "文字左边距应为 {expected}，实际 {}",
             text_pos.x - rect.left()
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    /// 带快捷键的菜单项在窄行内仍按槽位分列：主文本截断在弹性列内，
+    /// 快捷键右对齐且不越出行矩形。
+    #[test]
+    fn shortcut_menu_item_keeps_columns_inside_narrow_row() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_to_ctx(&ctx);
+        let mut rect = egui::Rect::NOTHING;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(120.0);
+            rect = ui
+                .add(menu_item_button(ui, false, "Long Menu Item").shortcut_text("Ctrl+Shift+S"))
+                .rect;
+        });
+        let mut main = None;
+        let mut shortcut = None;
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                match t.galley.text() {
+                    "Long Menu Item" => main = Some((t.pos, t.galley.size())),
+                    "Ctrl+Shift+S" => shortcut = Some((t.pos, t.galley.size())),
+                    _ => {}
+                }
+            }
+        }
+        let (main_pos, main_size) = main.expect("应绘制主文本");
+        let (shortcut_pos, shortcut_size) = shortcut.expect("应绘制快捷键");
+        let pad = item_pad(&ctx, rect.height());
+        assert!(
+            main_pos.x >= rect.min.x + pad - 0.2,
+            "主文本应从左边距起排: {main_pos:?} rect={rect:?}"
+        );
+        assert!(
+            (shortcut_pos.x + shortcut_size.x - (rect.max.x - pad)).abs() < 0.5,
+            "快捷键应贴右边距: {shortcut_pos:?} w={shortcut_size:?} rect={rect:?}"
+        );
+        assert!(
+            main_pos.x + main_size.x <= shortcut_pos.x + 0.5,
+            "主文本不应压到快捷键列: main={main_size:?} shortcut_at={}",
+            shortcut_pos.x
         );
         output.drop_without_applying_deltas();
     }
