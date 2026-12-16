@@ -269,20 +269,29 @@ impl SlotRow {
         measures: &[f32],
         add: impl FnOnce(&mut SlotCells<'_>) -> R,
     ) -> R {
-        let start = ui.next_widget_position();
         let width = ui.available_width().max(1.0);
-        let outer = Rect::from_min_size(start, egui::vec2(width, self.height));
-        let resolved = self.resolve_rect(outer, measures);
-        let response = ui.allocate_rect(outer, Sense::hover());
-        let painter = ui.painter().clone();
-        let mut cells = SlotCells {
-            ui,
-            slots: resolved.slots,
-            outer,
-            response: Some(response),
-            painter,
-        };
-        add(&mut cells)
+        // 通过 `allocate_ui_with_layout` 申请整行矩形，而不是由 `next_widget_position`
+        // 推算起点：父级若是右到左/居中布局，游标位置不在左上角，直接构造外矩形会把整行
+        // 推到父级之外。先按 LTR 申请子 UI，子 UI 的 max_rect 才是真正的整行矩形。
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, self.height),
+            Layout::left_to_right(Align::Min),
+            |ui| {
+                let outer = ui.max_rect();
+                let resolved = self.resolve_rect(outer, measures);
+                let response = ui.allocate_rect(outer, Sense::hover());
+                let painter = ui.painter().clone();
+                let mut cells = SlotCells {
+                    ui,
+                    slots: resolved.slots,
+                    outer,
+                    response: Some(response),
+                    painter,
+                };
+                add(&mut cells)
+            },
+        )
+        .inner
     }
 
     /// 在调用方已分配的矩形内解析槽位并渲染（用于整行可点击/自绘背景的列表行）。
@@ -795,6 +804,60 @@ mod tests {
             !clicked.get(),
             "相邻槽位内的点击命中了越界子控件（裁剪未参与命中隔离）"
         );
+    }
+
+    /// 槽位行在右到左子容器里也必须占满自己的行矩形，不能按父级游标推算到右/外侧。
+    #[test]
+    fn slot_row_show_stays_inside_right_to_left_parent() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        type Log = Rc<RefCell<Vec<(Rect, Rect, Rect)>>>;
+        let out: Log = Default::default();
+        let out_c = out.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(240.0, 120.0))
+            .build_ui(move |ui| {
+                out_c.borrow_mut().clear();
+                let row = SlotRow::new()
+                    .fraction(1.0)
+                    .fixed(60.0)
+                    .gap(6.0)
+                    .height(20.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(200.0, 20.0),
+                    egui::Layout::right_to_left(Align::Center),
+                    |ui| {
+                        let parent = ui.max_rect();
+                        row.show(ui, &[], |cells| {
+                            let slot0 = cells.slot_rect(0).expect("slot 0");
+                            let slot1 = cells.slot_rect(1).expect("slot 1");
+                            out_c.borrow_mut().push((parent, slot0, slot1));
+                            cells.child_centered(0, |ui| {
+                                ui.label("port");
+                            });
+                            cells.child_centered(1, |ui| {
+                                ui.label("ch");
+                            });
+                        });
+                    },
+                );
+            });
+        harness.run();
+        let log = out.borrow();
+        let (parent, slot0, slot1) = log.first().expect("记录槽位");
+        for (i, slot) in [slot0, slot1].iter().enumerate() {
+            assert!(
+                slot.min.x >= parent.min.x - 0.5 && slot.max.x <= parent.max.x + 0.5,
+                "槽位 {i} 越出右到左父容器：slot={slot:?} parent={parent:?}"
+            );
+            assert!(
+                slot.min.y >= parent.min.y - 0.5 && slot.max.y <= parent.max.y + 0.5,
+                "槽位 {i} 纵向越出父容器：slot={slot:?} parent={parent:?}"
+            );
+        }
+        assert!(approx(slot0.width(), 134.0), "slot0={slot0:?}");
+        assert!(approx(slot1.width(), 60.0), "slot1={slot1:?}");
     }
 
     /// 槽位子 UI 的裁剪区被收紧到槽位，但弹窗判断展开方向所需的外层可见区域
