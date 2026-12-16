@@ -1092,7 +1092,7 @@ pub(crate) fn combo_popup(
 ) -> Option<()> {
     let popup_margin = resp.ctx.global_style().spacing.menu_margin;
     let inner_w = (width - (popup_margin.left + popup_margin.right) as f32).max(1.0);
-    let clip = ui.clip_rect();
+    let clip = crate::ui_kit::layout::ambient_clip_rect(ui);
     let space_below = (clip.max.y - resp.rect.max.y).max(0.0);
     let space_above = (resp.rect.min.y - clip.min.y).max(0.0);
     let open_up = space_above > space_below;

@@ -30,6 +30,21 @@ impl Padding {
     }
 }
 
+fn ambient_clip_id() -> egui::Id {
+    egui::Id::unique("yinhe_slot_row_ambient_clip")
+}
+
+/// 当前 UI 所在容器在槽位裁剪之前的可见裁剪矩形。
+///
+/// 槽位子 UI 会把 `clip_rect` 收紧到自己的槽位，避免子控件越界污染邻槽；但弹窗
+/// （如下拉框）判断上下展开方向时应看父容器/窗口的可见区域，而不是一行高的槽位。
+/// 进入槽位子 UI 前记录外层裁剪区，子 UI 内通过本函数取回，嵌套槽位也保持最外层可见区域。
+pub(crate) fn ambient_clip_rect(ui: &Ui) -> Rect {
+    ui.ctx()
+        .data(|d| d.get_temp::<Rect>(ambient_clip_id()))
+        .unwrap_or_else(|| ui.clip_rect())
+}
+
 /// 槽位列轨道：决定一行内某列的宽度来源。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SlotTrack {
@@ -368,7 +383,24 @@ impl SlotCells<'_> {
             .ui
             .new_child(UiBuilder::new().max_rect(slot).layout(layout));
         child.set_clip_rect(slot.intersect(self.ui.clip_rect()));
+        let prev_ambient = self
+            .ui
+            .ctx()
+            .data(|d| d.get_temp::<Rect>(ambient_clip_id()));
+        let ambient = prev_ambient.unwrap_or_else(|| self.ui.clip_rect());
+        self.ui
+            .ctx()
+            .data_mut(|d| d.insert_temp(ambient_clip_id(), ambient));
         let out = add(&mut child);
+        if let Some(prev) = prev_ambient {
+            self.ui.ctx().data_mut(|d| {
+                d.insert_temp(ambient_clip_id(), prev);
+            });
+        } else {
+            self.ui.ctx().data_mut(|d| {
+                d.remove::<Rect>(ambient_clip_id());
+            });
+        }
         let used = child.min_rect();
         if check_overflow {
             debug_assert!(
@@ -763,5 +795,46 @@ mod tests {
             !clicked.get(),
             "相邻槽位内的点击命中了越界子控件（裁剪未参与命中隔离）"
         );
+    }
+
+    /// 槽位子 UI 的裁剪区被收紧到槽位，但弹窗判断展开方向所需的外层可见区域
+    /// 必须保持为进入槽位前的父容器裁剪区（嵌套槽位也保持最外层）。
+    #[test]
+    fn ambient_clip_rect_keeps_outer_visible_area_inside_slot_child() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let outer: Rc<Cell<Option<Rect>>> = Rc::new(Cell::new(None));
+        let captured: Rc<RefCell<Vec<Rect>>> = Default::default();
+        let outer_c = outer.clone();
+        let captured_c = captured.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 200.0))
+            .build_ui(move |ui| {
+                outer_c.set(Some(ui.clip_rect()));
+                captured_c.borrow_mut().clear();
+                let row = SlotRow::new().fraction(1.0).height(24.0);
+                row.show(ui, &[], |cells| {
+                    cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
+                        captured_c.borrow_mut().push(ambient_clip_rect(ui));
+                        let nested = SlotRow::new().fraction(1.0).height(16.0);
+                        nested.show(ui, &[], |cells| {
+                            cells.child_centered(0, |ui| {
+                                captured_c.borrow_mut().push(ambient_clip_rect(ui));
+                            });
+                        });
+                    });
+                });
+            });
+        harness.run();
+        let outer_clip = outer.get().expect("外层裁剪区");
+        let clips = captured.borrow();
+        assert_eq!(clips.len(), 2, "槽位子 UI 与嵌套槽位应各记录一次");
+        for clip in clips.iter() {
+            assert_eq!(
+                *clip, outer_clip,
+                "槽位内弹窗可见区域应保持进入槽位前的外层裁剪区"
+            );
+        }
     }
 }
