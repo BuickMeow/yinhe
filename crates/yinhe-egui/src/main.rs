@@ -32,6 +32,7 @@ mod scaling;
 mod selection;
 mod shortcuts;
 mod theme;
+mod ui_kit;
 mod version;
 mod view_interaction;
 mod welcome;

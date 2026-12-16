@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>UI Kit · Typography</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<link rel="stylesheet" href="../redesign.css">
+<link rel="stylesheet" href="kit.css">
+<style>html,body{width:760px;height:560px;}</style>
+<body>
+<div class="window kit-page">
+  <div class="kit-row" style="justify-content:space-between">
+    <div class="h1">Yinhe Studio UI Kit</div>
+    <div class="micro">Typography · 统一文字层级</div>
+  </div>
+  <div class="kit-card kit-col" style="gap:0;padding:4px 16px">
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">H1 · 18 / 26 · 650</div><div class="h1">录音室级工作区</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">H2 · 13 / 20 · 650</div><div class="h2">参数与分组标题</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">DialogTitle · 14 / 20 · 650</div><div class="dlg-title">新建音轨</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">InspectorTitle · 15 / 20 · 650</div><div style="font-size:15px;line-height:20px;font-weight:650;color:var(--text)">音轨属性</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">Body · 13 / 20 · 500</div><div style="font-size:13px;line-height:20px;color:var(--text)">当前采样率 48 kHz · 缓冲 256</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">Label · 12 / 18 · 500</div><div class="label">采样率与缓冲区</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">Caption · 12 / 18 · 500</div><div class="caption">说明：更改将在下次播放时生效</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0;border-bottom:1px solid var(--border)">
+      <div class="kit-spec">Micro · 11 / 16 · 500</div><div class="micro">Yinhe Studio 7.2.0 · 2026-12</div>
+    </div>
+    <div class="kit-row" style="padding:7px 0">
+      <div class="kit-spec">SectionKicker · 11 / 16 · 650</div><div class="section-kicker">PARAMETERS</div>
+    </div>
+  </div>
+  <div class="kit-card kit-row" style="gap:18px">
+    <span class="caption" style="color:var(--text)">主文字 text</span>
+    <span class="caption" style="color:var(--text-2)">次要 text-2</span>
+    <span class="caption" style="color:var(--text-3)">辅助 text-3</span>
+    <span class="caption" style="color:var(--accent)">强调 accent</span>
+  </div>
+</div>
+</body></html>

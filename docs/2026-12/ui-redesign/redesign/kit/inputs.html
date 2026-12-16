@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>UI Kit · Inputs</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<link rel="stylesheet" href="../redesign.css">
+<link rel="stylesheet" href="kit.css">
+<style>html,body{width:760px;height:440px;}</style>
+<body>
+<div class="window kit-page">
+  <div class="kit-row" style="justify-content:space-between">
+    <div class="h1">Inputs</div><div class="micro">输入 · 文本框 / 搜索 / 数字 / 下拉 / 滑块</div>
+  </div>
+  <div class="kit-card kit-col" style="gap:12px">
+    <div class="kit-field-row"><div class="kit-label">文本框</div><div class="input grow">Studio Grand</div><div class="input" style="width:150px;color:var(--text-3)">搜索音色</div></div>
+    <div class="kit-field-row"><div class="kit-label">聚焦</div><div class="input is-focus" style="width:240px">48 kHz</div><div class="input is-focus" style="width:150px">搜索设置</div></div>
+    <div class="kit-field-row"><div class="kit-label">搜索框</div><div class="search" style="width:240px"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xef7a;</span><span>按名称筛选</span></div><div class="kit-label" style="width:60px">禁用</div><div class="input kit-disabled" style="width:170px">不可编辑</div></div>
+    <div class="kit-field-row"><div class="kit-label">数字框</div>
+      <div class="number-stepper" style="width:210px"><div class="step-btn"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xe15b;</span></div><div class="value">48000</div><div class="step-btn"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xe145;</span></div></div>
+      <div class="combo" style="width:220px; padding:0 7px 0 11px"><span>Studio Grand</span><span class="chev">&#xe5cf;</span></div>
+    </div>
+    <div class="kit-field-row"><div class="kit-label">滑块</div><div class="kit-slider"></div><span class="caption">62%</span><div class="kit-label" style="width:56px">禁用</div><div class="kit-slider kit-disabled"></div></div>
+  </div>
+  <div class="caption">输入高度 32，圆角 8；搜索框 12px；聚焦使用 3px 柔色外环与 1px 强调色内描边。</div>
+</div>
+</body></html>

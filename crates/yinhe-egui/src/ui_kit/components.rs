@@ -1,0 +1,461 @@
+//! Yinhe UI Kit 复合组件：设置行、属性行、列表行、导航、弹窗标题/底栏等。
+
+use eframe::egui::{
+    self, Color32, CursorIcon, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+};
+use egui_material_icons::MaterialIcon;
+
+use super::controls::{self, ButtonKind};
+use super::tokens::{ColorRole, Tokens};
+use super::typography::{self, TypeStyle};
+
+/// 圆角卡片表面；padding 以 CSS 逻辑像素传入。
+pub(crate) fn card<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    fill: Color32,
+    radius: f32,
+    padding: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let mut frame = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(tokens.px(radius).round() as u8));
+    if padding > 0.0 {
+        let p = tokens.px(padding).round() as i8;
+        frame = frame.inner_margin(egui::Margin::same(p));
+    }
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width().max(1.0));
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        add(ui)
+    })
+}
+
+pub(crate) fn divider(ui: &mut Ui, tokens: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, tokens.palette.border);
+}
+
+fn row_copy(painter: &egui::Painter, tokens: &Tokens, title: &str, hint: &str, rect: egui::Rect) {
+    let title_galley =
+        typography::layout_no_wrap(painter, tokens, TypeStyle::Body, tokens.palette.text, title);
+    if hint.is_empty() {
+        let pos = egui::pos2(rect.min.x, rect.center().y - title_galley.size().y * 0.5);
+        painter.galley(pos, title_galley, tokens.palette.text);
+        return;
+    }
+    let hint_galley = typography::layout_no_wrap(
+        painter,
+        tokens,
+        TypeStyle::Label,
+        tokens.palette.text_2,
+        hint,
+    );
+    let title_h = tokens.px(20.0);
+    let gap = tokens.px(2.0);
+    let hint_h = tokens.px(18.0);
+    let total = title_h + gap + hint_h;
+    let top = rect.center().y - total * 0.5;
+    painter.galley(
+        egui::pos2(rect.min.x, top + (title_h - title_galley.size().y) * 0.5),
+        title_galley,
+        tokens.palette.text,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.min.x,
+            top + title_h + gap + (hint_h - hint_galley.size().y) * 0.5,
+        ),
+        hint_galley,
+        tokens.palette.text_2,
+    );
+}
+
+/// 设置式属性行（`.set-row`）：左标题+说明，右侧控件右对齐。
+pub(crate) fn settings_row<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    title: &str,
+    hint: &str,
+    first: bool,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let width = ui.available_width().max(1.0);
+    let height = if hint.is_empty() {
+        tokens.px(44.0)
+    } else {
+        tokens.px(64.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    if !first {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.min.y + 0.5,
+            Stroke::new(1.0, tokens.palette.border),
+        );
+    }
+    let pad_x = tokens.px(14.0);
+    let copy_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x + pad_x, rect.min.y),
+        egui::pos2(rect.max.x - tokens.px(120.0), rect.max.y),
+    );
+    row_copy(
+        ui.painter(),
+        tokens,
+        title,
+        hint,
+        egui::Rect::from_min_max(copy_rect.min, egui::pos2(copy_rect.max.x, rect.max.y)),
+    );
+    let inner = rect.shrink2(egui::vec2(pad_x, 0.0));
+    let response = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            add_control,
+        )
+        .inner;
+    egui::InnerResponse::new(response, resp)
+}
+
+/// 右栏 Inspector 属性行（`.inspector-row`）：标签 74 + 控件，行高 48。
+pub(crate) fn inspector_row<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    label: &str,
+    first: bool,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(48.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    if !first {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.min.y + 0.5,
+            Stroke::new(1.0, tokens.palette.border),
+        );
+    }
+    let pad_x = tokens.px(12.0);
+    let label_w = tokens.px(74.0);
+    let label_galley = typography::layout_no_wrap(
+        ui.painter(),
+        tokens,
+        TypeStyle::Label,
+        tokens.palette.text_2,
+        label,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.min.x + pad_x,
+            rect.center().y - label_galley.size().y * 0.5,
+        ),
+        label_galley,
+        tokens.palette.text_2,
+    );
+    let control_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x + pad_x + label_w + tokens.px(12.0), rect.min.y),
+        egui::pos2(rect.max.x - pad_x, rect.max.y),
+    );
+    let inner = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(control_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            add_control,
+        )
+        .inner;
+    egui::InnerResponse::new(inner, resp)
+}
+
+/// 列表卡片表面（`.list-card`）：surface、圆角 12、padding 6。
+pub(crate) fn list_card<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    card(ui, tokens, tokens.palette.surface, 12.0, 6.0, add)
+}
+
+/// 插件选择器列表行（`.list-row`）：36 高、圆角 8、左侧名称、右侧格式/附加信息。
+pub(crate) fn list_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    name: &str,
+    right: &str,
+    selected: bool,
+    enabled: bool,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(36.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    if enabled {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    resp.widget_info(|| {
+        WidgetInfo::selected(egui::Role::Button, enabled, selected, name.to_owned())
+    });
+    if ui.is_rect_visible(rect) {
+        let radius = tokens.px(8.0);
+        if selected {
+            ui.painter()
+                .rect_filled(rect, radius, tokens.palette.accent_soft);
+        } else if enabled && resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, radius, tokens.palette.surface_hover);
+        }
+        let pad_x = tokens.px(10.0);
+        let right_galley = typography::layout_no_wrap(
+            ui.painter(),
+            tokens,
+            TypeStyle::Micro,
+            tokens.palette.text_3,
+            right,
+        );
+        let name_max =
+            (rect.width() - pad_x * 2.0 - right_galley.size().x - tokens.px(10.0)).max(1.0);
+        let name_color = if enabled {
+            tokens.palette.text
+        } else {
+            tokens.color(ColorRole::Disabled)
+        };
+        let name_galley =
+            typography::layout_no_wrap(ui.painter(), tokens, TypeStyle::Body, name_color, name);
+        let name_pos = egui::pos2(
+            rect.min.x + pad_x,
+            rect.center().y - name_galley.size().y * 0.5,
+        );
+        let clip = egui::Rect::from_min_max(
+            egui::pos2(rect.min.x + pad_x, rect.min.y),
+            egui::pos2(rect.min.x + pad_x + name_max, rect.max.y),
+        );
+        ui.painter()
+            .with_clip_rect(clip)
+            .galley(name_pos, name_galley, name_color);
+        let right_color = if enabled {
+            tokens.palette.text_3
+        } else {
+            tokens.color(ColorRole::Disabled)
+        };
+        let right_galley =
+            typography::layout_no_wrap(ui.painter(), tokens, TypeStyle::Micro, right_color, right);
+        let right_pos = egui::pos2(
+            rect.max.x - pad_x - right_galley.size().x,
+            rect.center().y - right_galley.size().y * 0.5,
+        );
+        ui.painter().galley(right_pos, right_galley, right_color);
+    }
+    resp
+}
+
+/// 左侧设置/页面导航行（`.nav-item`）：选中强调底 + 左竖条。
+pub(crate) fn nav_item(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    icon: MaterialIcon,
+    label: &str,
+    active: bool,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(30.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, active, label.to_owned()));
+    if ui.is_rect_visible(rect) {
+        let radius = tokens.px(8.0);
+        if active {
+            ui.painter()
+                .rect_filled(rect, radius, tokens.palette.accent_soft);
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.min.x, rect.min.y + tokens.px(7.0)),
+                egui::vec2(tokens.px(3.0), rect.height() - tokens.px(14.0)),
+            );
+            ui.painter()
+                .rect_filled(bar, tokens.px(3.0), tokens.palette.accent);
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, radius, tokens.palette.surface_hover);
+        }
+        let pad_x = tokens.px(10.0);
+        let icon_color = if active {
+            tokens.palette.accent
+        } else {
+            tokens.palette.text_3
+        };
+        let icon_center = egui::pos2(rect.min.x + pad_x + tokens.px(8.5), rect.center().y);
+        ui.painter().text(
+            icon_center,
+            egui::Align2::CENTER_CENTER,
+            icon.codepoint,
+            egui::FontId::new(tokens.px(17.0), icon.font_family()),
+            icon_color,
+        );
+        let text_color = if active {
+            tokens.palette.text
+        } else {
+            tokens.palette.text_2
+        };
+        let galley = typography::layout_no_wrap(
+            ui.painter(),
+            tokens,
+            if active {
+                TypeStyle::Button
+            } else {
+                TypeStyle::NavItem
+            },
+            text_color,
+            label,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.min.x + pad_x + tokens.px(17.0) + tokens.px(10.0),
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            text_color,
+        );
+    }
+    resp
+}
+
+/// 弹窗标题栏（`.titlebar`）：38 高，居中标题与右侧关闭按钮。
+pub(crate) fn dialog_titlebar(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    title: &str,
+    draw_close: bool,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(38.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, 0.0, tokens.palette.bg_elevated);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.max.y - 0.5,
+            Stroke::new(1.0, tokens.palette.border),
+        );
+        let title_galley = typography::layout_no_wrap(
+            ui.painter(),
+            tokens,
+            TypeStyle::TitleBar,
+            tokens.palette.text_2,
+            title,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.center().x - title_galley.size().x * 0.5,
+                rect.center().y - title_galley.size().y * 0.5,
+            ),
+            title_galley,
+            tokens.palette.text_2,
+        );
+        if draw_close {
+            let close_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    rect.max.x - tokens.px(8.0) - tokens.px(28.0),
+                    rect.min.y + tokens.px(5.0),
+                ),
+                egui::vec2(tokens.px(28.0), tokens.px(28.0)),
+            );
+            ui.painter().text(
+                close_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                egui_material_icons::icons::ICON_CLOSE.codepoint,
+                egui::FontId::new(
+                    tokens.px(18.0),
+                    egui_material_icons::icons::ICON_CLOSE.font_family(),
+                ),
+                tokens.palette.text_3,
+            );
+        }
+    }
+    resp
+}
+
+/// 弹窗底栏（`.dialog-footer`）：右侧主操作 + 取消，左侧可选提示。
+pub(crate) fn dialog_footer(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    width: f32,
+    hint: Option<&str>,
+    primary_label: &str,
+    cancel_label: &str,
+    primary_enabled: bool,
+) -> (bool, bool) {
+    let w = width * tokens.factor;
+    let h = tokens.px(66.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, tokens.palette.bg);
+    if let Some(hint) = hint {
+        let _ = typography::paint_line(
+            ui.painter(),
+            tokens,
+            TypeStyle::Micro,
+            tokens.palette.text_3,
+            hint,
+            egui::Rect::from_min_max(
+                egui::pos2(rect.min.x + tokens.px(20.0), rect.min.y + tokens.px(16.0)),
+                egui::pos2(rect.max.x - tokens.px(20.0), rect.max.y - tokens.px(18.0)),
+            ),
+            false,
+        );
+    }
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x + tokens.px(20.0), rect.min.y + tokens.px(16.0)),
+        egui::pos2(
+            rect.max.x - tokens.px(20.0),
+            rect.min.y + tokens.px(16.0) + tokens.px(32.0),
+        ),
+    );
+    let mut primary = None;
+    let mut cancel = None;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+            let p = controls::button(
+                ui,
+                tokens,
+                primary_label,
+                ButtonKind::Primary,
+                primary_enabled,
+            );
+            let c = controls::button(ui, tokens, cancel_label, ButtonKind::Ghost, true);
+            primary = Some(p);
+            cancel = Some(c);
+        },
+    );
+    (
+        cancel.is_some_and(|r| r.clicked()),
+        primary.is_some_and(|r| r.clicked()),
+    )
+}
+
+/// 颜色样本（`.color-chip`）：30×30、圆角 8，可点击。
+pub(crate) fn color_swatch(ui: &mut Ui, tokens: &Tokens, color: egui::Color32) -> Response {
+    let size = tokens.px(30.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "颜色样本".to_owned()));
+    if ui.is_rect_visible(rect) {
+        let radius = tokens.px(8.0);
+        ui.painter().rect_filled(rect, radius, color);
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, tokens.palette.border_strong),
+            StrokeKind::Inside,
+        );
+    }
+    resp
+}

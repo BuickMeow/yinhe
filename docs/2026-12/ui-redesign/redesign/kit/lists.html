@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>UI Kit · Lists</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<link rel="stylesheet" href="../redesign.css">
+<link rel="stylesheet" href="kit.css">
+<style>html,body{width:760px;height:440px;}</style>
+<body>
+<div class="window kit-page">
+  <div class="kit-row" style="justify-content:space-between">
+    <div class="h1">Lists</div><div class="micro">列表 · 选中态 / 右列 / 省略</div>
+  </div>
+  <div class="kit-card kit-col" style="gap:12px">
+    <div class="label">插件列表</div>
+    <div class="list-card kit-col" style="gap:2px;padding:6px">
+      <div class="list-row selected"><span class="icon" style="font-family:'Material Symbols Filled';font-size:12px">&#xe521;</span><span class="grow">XSynth</span><span class="right">Yinhe</span></div>
+      <div class="list-row"><span class="grow">Surge XT</span><span class="right">CLAP</span></div>
+      <div class="list-row"><span class="grow">Vital</span><span class="right">VST3</span></div>
+      <div class="list-row"><span class="grow">Dexed</span><span class="right">VST3</span></div>
+      <div class="list-row"><span class="grow">Favorite Instrument 这是一条非常长的插件名称用于检查省略</span><span class="right">VST3</span></div>
+    </div>
+  </div>
+  <div class="kit-card kit-row" style="gap:10px;padding:12px 16px">
+    <div class="caption" style="color:var(--text-2)">说明：列表行高 36，左右 padding 10，圆角 8；选中使用 accent-soft 底色。</div>
+  </div>
+</div>
+</body></html>

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>UI Kit · Buttons</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<link rel="stylesheet" href="../redesign.css">
+<link rel="stylesheet" href="kit.css">
+<style>html,body{width:760px;height:380px;}</style>
+<body>
+<div class="window kit-page">
+  <div class="kit-row" style="justify-content:space-between">
+    <div class="h1">Buttons</div><div class="micro">按钮 · 标准 / 主次 / ghost / 危险 / 小号</div>
+  </div>
+  <div class="kit-card kit-col" style="gap:14px">
+    <div class="kit-row">
+      <div class="kit-label">常规</div>
+      <button class="btn primary">好</button>
+      <button class="btn">应用</button>
+      <button class="btn ghost">取消</button>
+      <button class="btn danger">删除</button>
+      <button class="btn small">重置</button>
+      <button class="btn icon-only" style="width:32px;padding:0"><span class="icon" style="font-size:18px">&#xe145;</span></button>
+    </div>
+    <div class="kit-row" style="opacity:.42">
+      <div class="kit-label">禁用</div>
+      <button class="btn primary">好</button>
+      <button class="btn">应用</button>
+      <button class="btn ghost">取消</button>
+      <button class="btn danger">删除</button>
+      <button class="btn icon-only" style="width:32px;padding:0"><span class="icon" style="font-family:'Material Symbols Filled';font-size:18px">&#xe145;</span></button>
+    </div>
+    <div class="kit-row">
+      <div class="kit-label">状态</div>
+      <button class="btn primary">悬浮</button>
+      <button class="btn">悬浮</button>
+      <button class="btn primary">按下</button>
+      <button class="btn">按下</button>
+      <button class="btn">聚焦</button>
+    </div>
+  </div>
+  <div class="caption">控件高度 32，圆角 8，最小宽 76；小号 28 高、圆角 7；图标按钮 32 方格。</div>
+</div>
+</body></html>

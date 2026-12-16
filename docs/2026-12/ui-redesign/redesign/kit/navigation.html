@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>UI Kit · Navigation</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<link rel="stylesheet" href="../redesign.css">
+<link rel="stylesheet" href="kit.css">
+<style>html,body{width:760px;height:480px;}</style>
+<body>
+<div class="window kit-page">
+  <div class="kit-row" style="justify-content:space-between">
+    <div class="h1">Navigation</div><div class="micro">导航 · 侧栏 / 分组 / 页签</div>
+  </div>
+  <div class="kit-row" style="align-items:stretch;gap:16px;flex:1;min-height:0">
+    <div class="kit-sidebar">
+      <div class="search"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xef7a;</span><span>搜索设置</span></div>
+      <div class="kit-nav-group">
+        <div class="kit-nav-title">外观</div>
+        <div class="nav-item active"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xe40a;</span>主题</div>
+        <div class="nav-item"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xe8b3;</span>外观</div>
+      </div>
+      <div class="kit-nav-group">
+        <div class="kit-nav-title">系统音频与 MIDI</div>
+        <div class="nav-item"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xe3c2;</span>音频</div>
+        <div class="nav-item"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xe310;</span>MIDI 导出</div>
+        <div class="nav-item"><span class="icon" style="font-family:'Material Symbols Filled';font-size:17px">&#xe405;</span>音色库</div>
+      </div>
+    </div>
+    <div class="kit-card kit-col" style="flex:1;gap:14px;padding:0;overflow:hidden">
+      <div class="panel-tabs" style="border-radius:var(--radius-lg) var(--radius-lg) 0 0">
+        <div class="panel-tab active">音轨</div>
+        <div class="panel-tab">通道</div>
+        <div class="panel-tab">事件</div>
+        <div class="panel-tab">图层</div>
+        <div class="panel-tab">历史</div>
+      </div>
+      <div class="kit-col" style="padding:16px;gap:16px">
+        <div class="inspector-head"><div class="track-avatar"><span class="icon" style="font-family:'Material Symbols Filled';font-size:19px">&#xe521;</span></div><div class="inspector-title-wrap"><div class="inspector-title">音轨 01</div><div class="inspector-sub">Solo · 通道 A01</div></div></div>
+        <div class="inspector-section">
+          <div class="inspector-card">
+            <div class="inspector-row"><div class="field-label">名称</div><div class="field-control"><div class="input" style="height:30px">Studio Piano</div></div></div>
+            <div class="inspector-row"><div class="field-label">颜色</div><div class="field-control"><span class="color-chip"></span><span class="color-code">#4A8EE2</span><button class="btn small">更改</button></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="caption">侧栏 188 宽，导航项 30 高、圆角 8；页签 28 高、圆角 7。</div>
+</div>
+</body></html>

@@ -30,11 +30,18 @@ use fontique::{
 /// UI 字重（当前固定 Medium）。
 pub(crate) const WEIGHT_MEDIUM: u16 = 500;
 
+/// Yinhe UI Kit 的命名字体家族：每个字重一个 `FontFamily::Name`，
+/// egui 本身没有按 text format 选字重的能力。
+pub(crate) const KIT_FAMILY_REGULAR: &str = "ui-regular";
+pub(crate) const KIT_FAMILY_MEDIUM: &str = "ui-medium";
+pub(crate) const KIT_FAMILY_SEMIBOLD: &str = "ui-semibold";
+
 /// 把系统字体注入 egui：主字体 + 按语言选的 CJK 字体 + 系统回退 + Material 图标。
 ///
 /// `weight` 为 UI 字重，`locale` 为 BCP-47 语言标签。
 pub(crate) fn install(ctx: &Context, weight: u16, locale: &str) {
     let mut defs = build(weight, locale);
+    add_kit_families(&mut defs, locale);
 
     // filled + outlined 两个字体家族（outlined 用于收藏 star 等空心图标）。
     for mut insert in [
@@ -98,6 +105,46 @@ pub(crate) fn build(weight: u16, locale: &str) -> FontDefinitions {
         }
     }
     fonts
+}
+
+/// 为 UI Kit 注册 Regular / Medium / Semibold 三个命名字体家族。
+///
+/// 保留原有 `Proportional`（仍为 Medium 主字体）不变，避免影响现有界面与测试；
+/// 新组件使用 named family 精确表达 CSS 设计稿的字重。
+fn add_kit_families(defs: &mut FontDefinitions, locale: &str) {
+    let base = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    // 跳过原 Proportional 的主字体与 CJK 项，保留 emoji / 符号等系统回退项。
+    let fallbacks: Vec<String> = base.into_iter().skip(2).collect();
+    let mut collection = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: true,
+    });
+    let mut cache = SourceCache::new(SourceCacheOptions::default());
+    let language = Language::parse(locale).ok();
+    for (family_name, weight) in [
+        (KIT_FAMILY_REGULAR, 400),
+        (KIT_FAMILY_MEDIUM, 500),
+        (KIT_FAMILY_SEMIBOLD, 600),
+    ] {
+        let mut list = Vec::new();
+        if let Some(font) = query_primary(&mut collection, &mut cache, weight) {
+            let key = format!("{family_name}-system");
+            insert(defs, &key, font);
+            list.push(key);
+        }
+        if let Some(font) = query_cjk(&mut collection, &mut cache, language.as_ref(), weight) {
+            let key = format!("{family_name}-cjk-{}", slug(&font.family));
+            insert(defs, &key, font);
+            list.push(key);
+        }
+        list.extend(fallbacks.iter().cloned());
+        defs.families
+            .insert(FontFamily::Name(family_name.into()), list);
+    }
 }
 
 struct Picked {

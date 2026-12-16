@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>UI Kit · Selection</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<link rel="stylesheet" href="../redesign.css">
+<link rel="stylesheet" href="kit.css">
+<style>html,body{width:760px;height:380px;}</style>
+<body>
+<div class="window kit-page">
+  <div class="kit-row" style="justify-content:space-between">
+    <div class="h1">Selection</div><div class="micro">选择 · 复选框 / 开关 / 分段</div>
+  </div>
+  <div class="kit-2col">
+    <div class="kit-card kit-col" style="gap:14px">
+      <div class="kit-row" style="gap:14px">
+        <span class="caption" style="display:flex;align-items:center;gap:8px"><span class="check-box"></span>跟随工程</span>
+        <span class="caption" style="display:flex;align-items:center;gap:8px"><span class="check-box on"><span class="icon" style="font-family:'Material Symbols Filled';font-size:13px">&#xe5ca;</span></span>导出音色</span>
+      </div>
+      <div class="kit-row" style="gap:14px">
+        <span class="caption" style="display:flex;align-items:center;gap:8px"><span class="check-box mixed"><span class="icon" style="font-family:'Material Symbols Filled';font-size:13px">&#xe15b;</span></span>部分选择</span>
+        <span class="caption kit-disabled" style="display:flex;align-items:center;gap:8px"><span class="check-box"></span>不可用</span>
+      </div>
+      <div class="kit-row" style="gap:16px">
+        <span class="switch"></span><span class="caption">关闭</span>
+        <span class="switch on"></span><span class="caption">开启</span>
+      </div>
+    </div>
+    <div class="kit-card kit-col" style="gap:14px">
+      <div class="label">布局模式</div>
+      <div class="segmented" style="width:100%">
+        <div class="segment active" style="flex:1">自动</div>
+        <div class="segment" style="flex:1">横向</div>
+        <div class="segment" style="flex:1">纵向</div>
+      </div>
+    </div>
+  </div>
+  <div class="caption">复选框 16×16、圆角 4；开关 38×22；分段外层 32 高、内段 24 高。</div>
+</div>
+</body></html>

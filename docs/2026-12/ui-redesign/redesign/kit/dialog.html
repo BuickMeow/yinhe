@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="utf-8">
+<title>UI Kit · Dialog</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'dark';</script>
+<link rel="stylesheet" href="../redesign.css">
+<link rel="stylesheet" href="kit.css">
+<style>html,body{width:760px;height:460px;}</style>
+<body>
+<div class="window kit-page" style="background:var(--bg-elevated)">
+  <div class="window kit-dialog" style="background:var(--bg);border-radius:12px;overflow:hidden">
+    <div class="titlebar">导出工程</div>
+    <div class="kit-dialog-body">
+      <div class="dlg-title">导出压缩 MIDI</div>
+      <div class="dlg-desc">将当前工程导出为 MIDI 文件，保留轨道、速度与时间签名。</div>
+      <div class="form-row"><div class="row-label">目标范围</div><div class="row-control"><div class="segmented" style="flex:1"><div class="segment active" style="flex:1">全部工程</div><div class="segment" style="flex:1">当前选区</div></div></div></div>
+      <div class="form-row"><div class="row-label">包含内容</div><div class="row-control"><span class="caption" style="display:flex;align-items:center;gap:8px"><span class="check-box on"><span class="icon" style="font-family:'Material Symbols Filled';font-size:13px">&#xe668;</span></span>写入歌曲信息</span><span class="caption" style="display:flex;align-items:center;gap:8px"><span class="check-box"></span>仅选中事件</span></div></div>
+      <div class="form-row"><div class="row-label">文件名</div><div class="row-control"><div class="input">Studio Session.mid</div></div></div>
+    </div>
+    <div class="kit-dialog-footer"><button class="btn ghost">取消</button><button class="btn primary">导出</button></div>
+  </div>
+</div>
+</body></html>
