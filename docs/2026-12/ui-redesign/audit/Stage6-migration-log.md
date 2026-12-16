@@ -49,6 +49,9 @@
 - 工程设置浮窗外壳：`dialogs/prop_panels.rs` 迁移 UI Kit 标题栏、背景、滚动体与 Ghost 取消 + Primary 保存底栏；保留草稿缓存/丢弃、commit_draft 与窗口关闭语义；内容仍由 `project_info::show` 提供（其依赖并行会话中的设置行 helper，待其稳定后统一迁移）；
   - `cargo test --no-run` 与 clippy 本文件无新增 warning。
 
+- 音色库列表 `dialogs/sf_list.rs`：行背景/文字/拖拽手柄/启用开关迁移到 UI Kit 令牌、字体与标准 Switch；保留多选、Shift 范围、拖拽排序、自动滚动、右键菜单与 40 高双行布局；
+  - 回归 `switch_click_toggles_enabled` 通过（仍在原坐标 x273 命中 UI Kit 开关）；4 项 sf_list 测试 passed。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

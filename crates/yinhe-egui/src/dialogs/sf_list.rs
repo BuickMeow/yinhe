@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use yinhe_editor_core::config::SfEntry;
 
+use crate::ui_kit::controls;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
 /// 行高（两行布局：第一行名称、第二行路径）。
 const ROW_H: f32 = 40.0;
 /// 拖拽指针贴近可视区边缘时的自动滚动速度（px/帧）。
@@ -71,87 +75,82 @@ pub fn sf_list(ui: &mut egui::Ui, entries: &mut Vec<SfEntry>, salt: &str) -> boo
             item_rects.push(row_rect);
 
             let is_selected = state.selected.contains(&i);
+            let tokens = Tokens::active(ui.ctx());
 
-            // ── 行背景：选中（含拖拽中，被拖行必在选中集合内）与音轨面板同款
-            // ROW_SELECTED_BG；hover 用统一悬浮增益 ──
+            // ── 行背景：选中（含拖拽中）使用 UI Kit accent_soft，hover 用 surface_hover ──
             if is_selected {
                 ui.painter()
-                    .rect_filled(row_rect, 0.0, crate::theme::selected_bg());
+                    .rect_filled(row_rect, tokens.px(8.0), tokens.palette.accent_soft);
             } else if ui.rect_contains_pointer(row_rect) {
-                ui.painter().rect_filled(
-                    row_rect,
-                    0.0,
-                    crate::theme::hover_color(crate::theme::app_bg()),
-                );
+                ui.painter()
+                    .rect_filled(row_rect, tokens.px(8.0), tokens.palette.surface_hover);
             }
 
             let row_id = ui.scope_id().with(("sf_row", i));
             let resp = ui.interact(row_rect, row_id, egui::Sense::click_and_drag());
 
-            // 选中行文字切白，与 tree/table 惯例一致
-            let name_color = if is_selected {
-                crate::theme::contrast_fg()
-            } else {
-                crate::theme::text_bright()
-            };
-            let label_color = if is_selected {
-                crate::theme::contrast_fg()
-            } else {
-                crate::theme::text_secondary()
-            };
+            let name_color = tokens.palette.text;
+            let label_color = tokens.palette.text_3;
 
             // ── 左侧拖拽手柄（Material 图标）──
             ui.painter().text(
                 egui::pos2(row_rect.min.x + 12.0, row_rect.center().y),
                 egui::Align2::CENTER_CENTER,
                 ICON_DRAG_INDICATOR.codepoint,
-                egui::FontId::new(crate::theme::ICON_FONT, ICON_DRAG_INDICATOR.font_family()),
+                egui::FontId::new(tokens.px(18.0), ICON_DRAG_INDICATOR.font_family()),
                 label_color,
             );
 
             // ── 名称 + 路径 ──
             let text_x = row_rect.min.x + 26.0;
-            ui.painter().text(
-                egui::pos2(text_x, row_rect.min.y + 10.0),
-                egui::Align2::LEFT_CENTER,
+            let text_max = (row_rect.max.x - tokens.px(8.0 + 38.0 + 10.0) - text_x).max(1.0);
+            let name_galley = typography::layout_truncated(
+                ui.painter(),
+                &tokens,
+                TypeStyle::Button,
+                name_color,
                 &entries[i].name,
-                egui::FontId::proportional(crate::theme::BODY_FONT),
+                text_max,
+            );
+            ui.painter().galley(
+                egui::pos2(text_x, row_rect.min.y + 10.0 - name_galley.size().y * 0.5),
+                name_galley,
                 name_color,
             );
-            ui.painter().text(
-                egui::pos2(text_x, row_rect.min.y + 28.0),
-                egui::Align2::LEFT_CENTER,
-                truncate_path(&entries[i].path),
-                egui::FontId::proportional(crate::scaling::scaled_font(
-                    ui.ctx(),
-                    crate::theme::BODY_FONT,
-                )),
+            let path_galley = typography::layout_truncated(
+                ui.painter(),
+                &tokens,
+                TypeStyle::Micro,
+                label_color,
+                &truncate_path(&entries[i].path),
+                text_max,
+            );
+            ui.painter().galley(
+                egui::pos2(text_x, row_rect.min.y + 28.0 - path_galley.size().y * 0.5),
+                path_galley,
                 label_color,
             );
 
-            // ── 右侧：自绘开关（替代复选框）──
-            let sw_w = crate::scaling::scaled_font(ui.ctx(), 38.0);
-            let sw_h = crate::scaling::scaled_font(ui.ctx(), 22.0);
+            // ── 右侧：UI Kit 开关（38×22）──
+            let sw_w = tokens.px(38.0);
+            let sw_h = tokens.px(22.0);
             let sw_rect = egui::Rect::from_min_size(
                 egui::pos2(
-                    row_rect.max.x - 8.0 - sw_w,
+                    row_rect.max.x - tokens.px(8.0) - sw_w,
                     row_rect.center().y - sw_h * 0.5,
                 ),
                 egui::vec2(sw_w, sw_h),
             );
-            // 每行的 ui.scope_id() 相同，push_id 保证开关的自动 id 唯一。
-            let sw_changed = ui
-                .push_id(("sf_sw", i), |ui| {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(sw_rect), |ui| {
-                        ui.name_inputs(entries[i].name.clone(), |ui| {
-                            crate::widgets::switch::switch(ui, &mut entries[i].enabled)
-                        })
-                    })
-                    .inner
-                })
-                .inner
-                .changed();
-            if sw_changed {
+            let enabled_before = entries[i].enabled;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(sw_rect), |ui| {
+                let mut on = enabled_before;
+                let resp = controls::switch(ui, &tokens, &mut on, entries[i].name.as_str(), true);
+                if resp.changed() {
+                    entries[i].enabled = on;
+                }
+                resp
+            });
+            if entries[i].enabled != enabled_before {
                 changed = true;
             }
 
@@ -257,7 +256,7 @@ pub fn sf_list(ui: &mut egui::Ui, entries: &mut Vec<SfEntry>, salt: &str) -> boo
                 let x2 = item_rects[0].right() - 4.0;
                 ui.painter().line_segment(
                     [egui::pos2(x1, y), egui::pos2(x2, y)],
-                    egui::Stroke::new(3.0, crate::theme::accent_active()),
+                    egui::Stroke::new(3.0, Tokens::active(ui.ctx()).palette.accent),
                 );
             }
 
