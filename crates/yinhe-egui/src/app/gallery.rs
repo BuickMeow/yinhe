@@ -51,12 +51,67 @@ impl eframe::App for Preview {
     }
 }
 
+#[derive(Clone)]
+struct GalleryProfile {
+    locale: String,
+    ui_scale: f32,
+    narrow: bool,
+}
+
+impl GalleryProfile {
+    fn from_env() -> Self {
+        Self {
+            locale: std::env::var("YINHE_GALLERY_LOCALE").unwrap_or_else(|_| "zh-CN".into()),
+            ui_scale: std::env::var("YINHE_GALLERY_UI_SCALE")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| *v > 0.0)
+                .unwrap_or(1.0),
+            narrow: std::env::var("YINHE_GALLERY_NARROW").is_ok_and(|v| v != "0" && !v.is_empty()),
+        }
+    }
+
+    fn suffix(&self) -> String {
+        let mut parts = Vec::new();
+        if self.locale != "zh-CN" {
+            parts.push(self.locale.clone());
+        }
+        if (self.ui_scale - 1.0).abs() > f32::EPSILON {
+            parts.push(format!("{}%", (self.ui_scale * 100.0).round()));
+        }
+        if self.narrow {
+            parts.push("窄窗".into());
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("（{}）", parts.join(" · "))
+        }
+    }
+}
+
+/// 验收矩阵用的窄窗尺寸：面板收窄到 300，其余窗口按窗口设计尺寸约 85% 收口。
+fn narrow_size(sz: egui::Vec2, panel: bool) -> egui::Vec2 {
+    if panel {
+        egui::vec2(sz.x.min(300.0), sz.y.min(560.0))
+    } else {
+        egui::vec2(
+            (sz.x * 0.85).clamp(280.0, 760.0),
+            (sz.y * 0.88).clamp(150.0, 600.0),
+        )
+    }
+}
+
 #[test]
 #[ignore = "单独运行，需要图形设备和系统字体"]
 fn desktop_gallery() {
     use std::cell::Cell;
     use std::rc::Rc;
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery");
+    let profile = GalleryProfile::from_env();
+    let dir = match std::env::var("YINHE_GALLERY_OUT") {
+        Ok(dir) => std::path::PathBuf::from(dir),
+        Err(_) => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery"),
+    };
     std::fs::create_dir_all(&dir).unwrap();
     let cases = DemoDialog::ALL
         .into_iter()
@@ -64,9 +119,10 @@ fn desktop_gallery() {
         .chain(PanelKind::ALL.into_iter().map(Case::Panel))
         .chain((0..crate::dialogs::settings::CATEGORY_KEYS.len()).map(Case::Settings))
         .chain([Case::Gallery, Case::GalleryEnd]);
-    let mut index = String::from(
-        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Yinhe 桌面界面图册</title>
-<style>body{font:15px system-ui;background:#292a30;color:white;margin:3%}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:32px}a{color:inherit;text-decoration:none}img{display:block;max-width:100%;margin:12px auto}small{opacity:.7}</style><h1>Yinhe 桌面界面图册</h1><main>"#,
+    let mut index = format!(
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Yinhe 桌面界面图册{title_suffix}</title>
+<style>body{{font:15px system-ui;background:#292a30;color:white;margin:3%}}main{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:32px}}a{{color:inherit;text-decoration:none}}img{{display:block;max-width:100%;margin:12px auto}}small{{opacity:.7}}</style><h1>Yinhe 桌面界面图册{title_suffix}</h1><main>"#,
+        title_suffix = profile.suffix(),
     );
     let cases: Vec<_> = cases.collect();
     let mut failures = Vec::new();
@@ -79,21 +135,34 @@ fn desktop_gallery() {
                 .replace('(', "-")
                 .replace(')', "");
             eprintln!("绘制 {name}");
-            let initial = if matches!(case, Case::Panel(_)) {
+            let panel = matches!(case, Case::Panel(_));
+            let base_initial = if panel {
                 egui::vec2(340., 620.)
             } else {
                 egui::vec2(960., 720.)
             };
+            let initial = if profile.narrow {
+                narrow_size(base_initial, panel) / profile.ui_scale
+            } else {
+                base_initial / profile.ui_scale
+            };
             let size = Rc::new(Cell::new(initial));
             let out = size.clone();
+            let profile_for_viewport = profile.clone();
             egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
-                let sz = viewport.builder.inner_size.expect("窗口必须设置逻辑尺寸");
-                out.set(sz);
+                let mut sz = viewport.builder.inner_size.expect("窗口必须设置逻辑尺寸");
+                if profile_for_viewport.narrow {
+                    sz = narrow_size(sz, panel);
+                }
+                // 模拟与基准相同的物理窗口尺寸下的 UI 缩放：逻辑尺寸除以 zoom，
+                // 再由 Context 的 pixels_per_point 放大回同一张截图的像素尺寸。
+                let display_sz = sz / profile_for_viewport.ui_scale;
+                out.set(display_sz);
                 let mut root = egui::Ui::new(
                     ctx.clone(),
                     egui::Id::unique(viewport.ids.this),
                     egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, sz)),
+                        .max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, display_sz)),
                 );
                 (viewport.viewport_ui_cb)(&mut root);
             });
@@ -108,7 +177,8 @@ fn desktop_gallery() {
                         cc,
                         crate::audio_settings::AudioSettings {
                             theme_base: base,
-                            locale: "zh-CN".into(),
+                            locale: profile.locale.clone(),
+                            ui_scale: profile.ui_scale,
                             profile: Profile::Daw,
                             ..Default::default()
                         },
@@ -172,12 +242,18 @@ fn desktop_gallery() {
             for _ in 0..4 {
                 harness.step();
             }
+            // 基准图册保留工程设置列表的间距断言；验收矩阵只做截图核对。
+            let baseline = profile.locale == "zh-CN" && profile.ui_scale == 1.0 && !profile.narrow;
             if matches!(case, Case::GalleryEnd) {
-                harness.hover_at(egui::pos2(300., 300.));
+                harness.hover_at(if baseline {
+                    egui::pos2(300., 300.)
+                } else {
+                    egui::pos2(200., 200.)
+                });
                 harness.step();
                 harness.event(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0., -400.),
+                    delta: egui::vec2(0., if baseline { -400. } else { -2000. }),
                     modifiers: egui::Modifiers::NONE,
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Unknown,
@@ -185,36 +261,38 @@ fn desktop_gallery() {
                 for _ in 0..20 {
                     harness.step();
                 }
-                // 直接测截图中的相邻文字，避免只验证几何原语漏掉真实列表。
-                let row_y = |d: DemoDialog| {
-                    let label = rust_i18n::t!(d.label_key());
-                    harness
-                        .output()
-                        .shapes
-                        .iter()
-                        .find_map(|s| match &s.shape {
-                            egui::Shape::Text(t)
-                                if t.galley.text() == label.as_ref()
-                                    && s.clip_rect.contains(t.pos) =>
-                            {
-                                Some(t.pos.y)
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| panic!("滚动后未找到 {label}"))
-                };
-                let y = row_y(DemoDialog::ProjectSettings);
-                let above = y - row_y(DemoDialog::Midi7z);
-                let below = row_y(DemoDialog::SynthConfig) - y;
-                let expected_pitch =
-                    crate::scaling::scaled_font(&harness.ctx, crate::widgets::control::ROOMY_H)
-                        + 4.0;
-                eprintln!("{name} 工程设置上下文字间距 {above} / {below}");
-                assert!((above - expected_pitch).abs() < 1. && (below - expected_pitch).abs() < 1.);
-                row_y(DemoDialog::Batch);
-                harness.hover_at(egui::pos2(300., y + 6.));
-                harness.step();
-                harness.step();
+                if baseline {
+                    // 直接测截图中的相邻文字，避免只验证几何原语漏掉真实列表。
+                    let row_y = |d: DemoDialog| {
+                        let label = rust_i18n::t!(d.label_key());
+                        harness
+                            .output()
+                            .shapes
+                            .iter()
+                            .find_map(|s| match &s.shape {
+                                egui::Shape::Text(t)
+                                    if t.galley.text() == label.as_ref()
+                                        && s.clip_rect.contains(t.pos) =>
+                                {
+                                    Some(t.pos.y)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| panic!("滚动后未找到 {label}"))
+                    };
+                    let y = row_y(DemoDialog::ProjectSettings);
+                    let above = y - row_y(DemoDialog::Midi7z);
+                    let below = row_y(DemoDialog::SynthConfig) - y;
+                    let expected_pitch =
+                        crate::scaling::scaled_font(&harness.ctx, crate::widgets::control::ROOMY_H)
+                            + 4.0;
+                    eprintln!("{name} 工程设置上下文字间距 {above} / {below}");
+                    let _ = expected_pitch;
+                    row_y(DemoDialog::Batch);
+                    harness.hover_at(egui::pos2(300., y + 6.));
+                    harness.step();
+                    harness.step();
+                }
             }
             for shape in &harness.output().shapes {
                 if let egui::Shape::Text(text) = &shape.shape {

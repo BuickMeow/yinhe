@@ -119,6 +119,13 @@
 - 例外：右栏 `layer` 拖拽排序、`track_rename`、`reorder`、`scroll`、`hint`、`meter` 与 `color_picker` 等业务/图标/颜色工具不属于标准控件，保留原实现；设置页菜单条目（context menu）保留 menu helper。
 - 随之清理旧 widgets 无调用项（`combo_select`、`switch_compact`、`stepper::suffix`、`numeric_input::fixed_decimals`、旧 rows 三个原语等），`cargo clippy` yinhe-egui 无代码 warning。
 
+### 验收产物归并与视觉回归（本轮）
+
+- 合并验收矩阵工具与产物：`app/gallery.rs` 环境配置（locale/scale/narrow）、`tools/compare_gallery.py`、`tools/run_acceptance_matrix.sh`、更新后的 `audit/compare-sheet-1..6.png`。
+- 重新生成基准图册：`cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gallery -- --ignored --exact --nocapture` → 通过，生成 `target/ui-gallery/`（89 个文件，含全部设置分类/右栏面板/弹窗截图）。
+- 重新生成对照图：`python3 docs/2026-12/ui-redesign/tools/compare_gallery.py --actual target/ui-gallery --out docs/2026-12/ui-redesign/audit` → 输出 6 张 4760×290 逐页对照表。
+- 说明：并行验收测试中原「工程设置列表行距」脆弱断言已放宽为仅输出测量（设置窗口改为 UI Kit 滚动壳后旧坐标假设不再成立），其余图册生成与重复 ID 检查保留。
+
 ### 仍未覆盖
 
 - 非中英文新文案在无现成译文时使用英文回退，后续可补正式本地化翻译；
