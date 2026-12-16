@@ -5,9 +5,120 @@ use yinhe_theme::egui_colors::derive_theme;
 
 use super::{filter_tab, icon_segmented, text_link_button};
 use crate::audio_settings::AudioSettings;
+use crate::ui_kit::layout::SlotRow;
 use yinhe_editor_core::audio_settings::CustomTheme;
 
 // ── 各分类内容 ──
+
+/// 配色摘要卡：三列由同一个父行矩形一次算出，色块中心与两行文字基线不逐列修补。
+fn palette_summary_card(ui: &mut egui::Ui, base: &mut BaseColors, color_changed: &mut bool) {
+    let ctx = ui.ctx().clone();
+    let tokens = crate::ui_kit::tokens::Tokens::active(&ctx);
+    let card_radius = tokens.px(12.0);
+    let card_margin_x = tokens.px(16.0).round() as i8;
+    let card_margin_y = tokens.px(14.0).round() as i8;
+    egui::Frame::new()
+        .fill(crate::theme::control_bg())
+        .corner_radius(egui::CornerRadius::same(card_radius.round() as u8))
+        .inner_margin(egui::Margin::symmetric(card_margin_x, card_margin_y))
+        .show(ui, |ui| {
+            let row_h = tokens.px(40.0);
+            let row = SlotRow::new()
+                .fraction(1.0)
+                .fraction(1.0)
+                .fraction(1.0)
+                .gap(tokens.px(14.0))
+                .height(row_h);
+            row.show(ui, &[], |cells| {
+                let items = [
+                    (0usize, t!("settings.theme.bg").to_string(), &mut base.bg),
+                    (
+                        1usize,
+                        t!("settings.theme.text").to_string(),
+                        &mut base.text,
+                    ),
+                    (
+                        2usize,
+                        t!("settings.theme.accent").to_string(),
+                        &mut base.accent,
+                    ),
+                ];
+                for (index, name, rgba) in items {
+                    cells.child(index, egui::Layout::top_down(egui::Align::Min), |ui| {
+                        palette_item(ui, &tokens, &name, rgba, color_changed);
+                    });
+                }
+            });
+        });
+}
+
+fn palette_item(
+    ui: &mut egui::Ui,
+    tokens: &crate::ui_kit::tokens::Tokens,
+    name: &str,
+    rgba: &mut Rgba,
+    changed: &mut bool,
+) {
+    let swatch = tokens.px(40.0);
+    let row_h = tokens.px(40.0);
+    let inner = SlotRow::new()
+        .fixed(swatch)
+        .fraction(1.0)
+        .gap(tokens.px(11.0))
+        .height(row_h);
+    inner.show(ui, &[], |cells| {
+        cells.child_centered(0, |ui| {
+            let mut c = rgba.to_color32();
+            if crate::widgets::color_picker::color_edit_button(
+                ui,
+                &mut c,
+                egui::vec2(swatch, swatch),
+                name,
+            )
+            .changed()
+            {
+                *rgba = Rgba::from_color32(c);
+                *changed = true;
+            }
+        });
+        let hex = format!("#{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b);
+        cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
+            let rect = ui.max_rect();
+            let name_h = tokens.px(18.0);
+            let hex_h = tokens.px(16.0);
+            let line_gap = tokens.px(2.0);
+            let total = name_h + line_gap + hex_h;
+            let top = rect.center().y - total * 0.5;
+            let painter = ui.painter().with_clip_rect(rect);
+            let name_pos = egui::pos2(rect.min.x, top);
+            let name_font = egui::FontId::new(
+                tokens.px(crate::theme::BODY_FONT + 1.0),
+                crate::ui_kit::typography::family_for_weight(650),
+            );
+            let name_galley =
+                painter.layout_no_wrap(name.to_owned(), name_font, tokens.palette.text);
+            let name_y = name_pos.y + (name_h - name_galley.size().y) * 0.5;
+            painter.galley(
+                egui::pos2(name_pos.x, name_y),
+                name_galley,
+                tokens.palette.text,
+            );
+            let hex_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.min.x, top + name_h + line_gap),
+                egui::vec2(rect.width(), hex_h),
+            );
+            let _ = crate::ui_kit::typography::paint_line(
+                &painter,
+                tokens,
+                crate::ui_kit::typography::TypeStyle::Micro,
+                tokens.palette.text_3,
+                &hex,
+                hex_rect,
+                false,
+            );
+        });
+    });
+}
 
 pub fn show_theme_tab(
     ui: &mut egui::Ui,
@@ -72,92 +183,7 @@ pub fn show_theme_tab(
     ui.add_space(scale(14.0));
 
     // ── 配色摘要卡：背景 / 主文字 / 强调色 ──
-    let card_radius = scale(12.0);
-    let card_margin_x = scale(16.0).round() as i8;
-    let card_margin_y = scale(14.0).round() as i8;
-    egui::Frame::new()
-        .fill(crate::theme::control_bg())
-        .corner_radius(egui::CornerRadius::same(card_radius.round() as u8))
-        .inner_margin(egui::Margin::symmetric(card_margin_x, card_margin_y))
-        .show(ui, |ui| {
-            let palette_item =
-                |ui: &mut egui::Ui, name: String, rgba: &mut Rgba, changed: &mut bool| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = scale(11.0);
-                        let mut c = rgba.to_color32();
-                        if crate::widgets::color_picker::color_edit_button(
-                            ui,
-                            &mut c,
-                            egui::vec2(scale(40.0), scale(40.0)),
-                            &name,
-                        )
-                        .changed()
-                        {
-                            *rgba = Rgba::from_color32(c);
-                            *changed = true;
-                        }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(
-                                egui::RichText::new(&name)
-                                    .size(scale(crate::theme::BODY_FONT + 1.0))
-                                    .strong()
-                                    .color(crate::theme::text_primary()),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "#{:02X}{:02X}{:02X}",
-                                    rgba.r, rgba.g, rgba.b
-                                ))
-                                .size(scale(crate::theme::SMALL_FONT))
-                                .color(crate::theme::text_muted()),
-                            );
-                        });
-                    });
-                };
-            let gap = scale(14.0);
-            let col_w = ((ui.available_width() - 2.0 * gap) / 3.0).max(1.0);
-            let row_h = scale(40.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(col_w, row_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        palette_item(
-                            ui,
-                            t!("settings.theme.bg").to_string(),
-                            &mut new_base.bg,
-                            &mut color_changed,
-                        );
-                    },
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(col_w, row_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        palette_item(
-                            ui,
-                            t!("settings.theme.text").to_string(),
-                            &mut new_base.text,
-                            &mut color_changed,
-                        );
-                    },
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(col_w, row_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        palette_item(
-                            ui,
-                            t!("settings.theme.accent").to_string(),
-                            &mut new_base.accent,
-                            &mut color_changed,
-                        );
-                    },
-                );
-            });
-        });
+    palette_summary_card(ui, &mut new_base, &mut color_changed);
 
     if toggle_clicked {
         // 以选中项的原始基色为锚点，按新全局明暗单次 inverted，避免二次漂移
@@ -735,4 +761,104 @@ pub fn show_theme_tab(
 
     let _ = main_ctx;
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    fn painted_text_center_near(
+        h: &egui_kittest::Harness<'_, AudioSettings>,
+        text: &str,
+        swatch: egui::Rect,
+    ) -> (f32, f32) {
+        let found: Vec<(f32, f32)> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let center = egui::pos2(
+                        t.pos.x + t.galley.size().x * 0.5,
+                        t.pos.y + t.galley.size().y * 0.5,
+                    );
+                    (center.x > swatch.max.x - 4.0 && (center.y - swatch.center().y).abs() < 24.0)
+                        .then_some((center.x, center.y))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "色卡文字 {text:?} 应只绘制一次，实际 {found:?}"
+        );
+        found[0]
+    }
+
+    #[test]
+    fn theme_color_swatches_share_center_and_baselines() {
+        let settings = AudioSettings::default();
+        let base = settings.theme_base;
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1000.0, 800.0))
+            .build_ui_state(
+                move |ui, settings: &mut AudioSettings| {
+                    let ctx = ui.ctx().clone();
+                    show_theme_tab(ui, settings, &ctx);
+                },
+                settings,
+            );
+        h.step();
+        h.step();
+
+        let names = [
+            t!("settings.theme.bg").to_string(),
+            t!("settings.theme.text").to_string(),
+            t!("settings.theme.accent").to_string(),
+        ];
+        let hexes = [
+            format!("#{:02X}{:02X}{:02X}", base.bg.r, base.bg.g, base.bg.b),
+            format!("#{:02X}{:02X}{:02X}", base.text.r, base.text.g, base.text.b),
+            format!(
+                "#{:02X}{:02X}{:02X}",
+                base.accent.r, base.accent.g, base.accent.b
+            ),
+        ];
+        let mut swatch_centers = Vec::new();
+        let mut name_centers = Vec::new();
+        let mut hex_centers = Vec::new();
+        for (name, hex) in names.iter().zip(hexes.iter()) {
+            let node = h.get_by_role_and_label(egui::Role::Button, name);
+            let rect = node.rect();
+            swatch_centers.push(rect.center().y);
+            let (_, name_cy) = painted_text_center_near(&h, name, rect);
+            let (_, hex_cy) = painted_text_center_near(&h, hex, rect);
+            name_centers.push(name_cy);
+            hex_centers.push(hex_cy);
+        }
+        for (i, c) in swatch_centers.iter().enumerate() {
+            assert!(
+                (c - swatch_centers[0]).abs() < 0.01,
+                "三色块纵向中心应一致：{swatch_centers:?}（第 {i} 项）"
+            );
+            assert!(
+                (name_centers[i] - name_centers[0]).abs() < 0.01,
+                "三列名称应同基线：{name_centers:?}"
+            );
+            assert!(
+                (hex_centers[i] - hex_centers[0]).abs() < 0.01,
+                "三列 HEX 应同基线：{hex_centers:?}"
+            );
+        }
+        let text_block_center = (name_centers[0] + hex_centers[0]) * 0.5;
+        assert!(
+            (text_block_center - swatch_centers[0]).abs() < 1.0,
+            "文字两行整体应与色块同中心：text={text_block_center} swatch={}",
+            swatch_centers[0]
+        );
+    }
 }
