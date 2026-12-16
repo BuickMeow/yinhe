@@ -1,8 +1,15 @@
 //! 槽位布局层：父容器一次解析每列矩形与行高并登记给父级，子控件只在所属槽位内绘制。
+//!
+//! 单位约定：
+//! - 设计基准尺寸（design unit）：设计稿里的 CSS px 基准值（如 24/32/74）；
+//! - egui 逻辑点（egui point）：`Tokens::px` 把设计基准乘字体缩放因子后的值，本层所有入参、返回矩形都用它；
+//! - 物理像素（physical pixel）：窗口 `pixels_per_point` 之后的值，只由渲染后端处理，本层不接触。
+//!
+//! 本层只承诺几何：无论容器多窄，解析出的槽位都不会越出容器矩形，且不重叠、顺序稳定。
 
 use eframe::egui::{self, Align, Layout, Rect, Sense, Ui, UiBuilder};
 
-/// 盒模型内边距，单位是 CSS 逻辑像素（调用方负责乘以 Tokens 的缩放）。
+/// 盒模型内边距，单位为 egui 逻辑点（调用方用 `Tokens::px` 从设计基准换算）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Padding {
     pub left: f32,
@@ -36,10 +43,11 @@ pub(crate) enum SlotTrack {
 
 /// 纯函数：给定可用总宽、列轨道、列间距和内容列测量值，算出每列宽度。
 ///
-/// 规则：
-/// - 固定列永不收缩；
-/// - 内容列超宽时按比例收缩到剩余空间，保证固定列与末尾列不越界；
-/// - 弹性列分配剩余空间，权重 <= 0 视为 0 宽。
+/// 规则（从高到低，任何情况下各列 + 间距之和都不超过 `usable`）：
+/// - 空间足够时固定列按原宽，内容列按测量值，弹性列分剩余空间（权重 <= 0 视为 0 宽）；
+/// - 剩余空间不足时内容列按比例收缩，固定列保持原宽；
+/// - 固定列本身超出可用宽度时全体固定列按比例收缩到可用宽度，内容/弹性列为 0；
+/// - 间距同样收在容器内：列多到间距都放不下时按 `usable / (n - 1)` 均分。
 pub(crate) fn resolve_widths(
     usable: f32,
     tracks: &[SlotTrack],
@@ -50,8 +58,14 @@ pub(crate) fn resolve_widths(
     if n == 0 {
         return Vec::new();
     }
-    let gaps = gap * (n.saturating_sub(1)) as f32;
-    let available = (usable - gaps).max(0.0);
+    let usable = usable.max(0.0);
+    let gap = gap.max(0.0);
+    let effective_gap = if n > 1 {
+        gap.min(usable / (n - 1) as f32)
+    } else {
+        0.0
+    };
+    let available = (usable - effective_gap * (n - 1) as f32).max(0.0);
     let fixed_sum: f32 = tracks
         .iter()
         .filter_map(|t| match t {
@@ -59,7 +73,22 @@ pub(crate) fn resolve_widths(
             _ => None,
         })
         .sum();
-    let remaining = (available - fixed_sum).max(0.0);
+    if fixed_sum > available {
+        // 固定列都放不下：只按比例压缩固定列，保证不越界（内容/弹性列为 0）。
+        let scale = if fixed_sum > 0.0 {
+            available / fixed_sum
+        } else {
+            0.0
+        };
+        return tracks
+            .iter()
+            .map(|t| match t {
+                SlotTrack::Fixed(w) => w.max(0.0) * scale,
+                SlotTrack::Content | SlotTrack::Fraction(_) => 0.0,
+            })
+            .collect();
+    }
+    let remaining = available - fixed_sum;
     let content_raw: Vec<Option<f32>> = tracks
         .iter()
         .enumerate()
@@ -126,7 +155,7 @@ impl ResolvedRow {
 
 /// 父到子槽位行：父容器一次算好每个子矩形，子控件只在自己的矩形里绘制和响应。
 ///
-/// 所有尺寸均为已缩放的物理像素（调用方用 `Tokens::px` 得到）。
+/// 入参尺寸为 egui 逻辑点（调用方用 `Tokens::px` 从设计基准换算得到），不是设备物理像素。
 #[derive(Clone, Debug)]
 pub(crate) struct SlotRow {
     tracks: Vec<SlotTrack>,
@@ -179,20 +208,29 @@ impl SlotRow {
     pub(crate) fn resolve_rect(&self, rect: Rect, measures: &[f32]) -> ResolvedRow {
         let inner = Rect::from_min_max(
             egui::pos2(
-                rect.min.x + self.padding.left,
-                rect.min.y + self.padding.top,
+                rect.min.x + self.padding.left.max(0.0),
+                rect.min.y + self.padding.top.max(0.0),
             ),
             egui::pos2(
-                (rect.max.x - self.padding.right).max(rect.min.x),
-                (rect.max.y - self.padding.bottom).max(rect.min.y),
+                (rect.max.x - self.padding.right.max(0.0)).max(rect.min.x),
+                (rect.max.y - self.padding.bottom.max(0.0)).max(rect.min.y),
             ),
         );
-        let widths = resolve_widths(inner.width(), &self.tracks, self.gap, measures);
+        let n = self.tracks.len();
+        let usable = inner.width().max(0.0);
+        let gap = self.gap.max(0.0);
+        // 与 resolve_widths 保持同一间距压缩规则，保证最后一个槽位不会越出 inner。
+        let effective_gap = if n > 1 {
+            gap.min(usable / (n - 1) as f32)
+        } else {
+            0.0
+        };
+        let widths = resolve_widths(usable, &self.tracks, gap, measures);
         let mut slots = Vec::with_capacity(widths.len());
         let mut x = inner.min.x;
         for (i, w) in widths.into_iter().enumerate() {
             if i > 0 {
-                x += self.gap;
+                x += effective_gap;
             }
             slots.push(Rect::from_min_size(
                 egui::pos2(x, inner.min.y),
@@ -422,5 +460,95 @@ mod tests {
         assert!(approx(rows[0].width(), 80.0));
         assert!(approx(rows[1].width(), 196.0));
         assert!(approx(rows[1].min.x - rows[0].max.x, 8.0));
+    }
+
+    #[test]
+    fn narrow_container_never_overflows_and_keeps_slot_order() {
+        let row = SlotRow::new()
+            .fixed(170.0)
+            .content()
+            .fixed(60.0)
+            .gap(8.0)
+            .height(24.0);
+        for usable in [0.0f32, 10.0, 40.0, 120.0, 200.0, 238.0, 246.0, 260.0, 400.0] {
+            let rect = Rect::from_min_size(egui::pos2(12.0, 5.0), egui::vec2(usable, 24.0));
+            let resolved = row.resolve_rect(rect, &[0.0, 80.0, 0.0]);
+            let slots = resolved.slots();
+            assert_eq!(slots.len(), 3, "usable={usable}");
+            for (i, slot) in slots.iter().enumerate() {
+                assert!(slot.width() >= -0.001, "usable={usable} slot{i}={slot:?}");
+                assert!(
+                    slot.min.x >= rect.min.x - 0.01 && slot.max.x <= rect.max.x + 0.01,
+                    "槽位越界 usable={usable} slot{i}={slot:?} row={rect:?}"
+                );
+                if i > 0 {
+                    assert!(
+                        slot.min.x >= slots[i - 1].max.x - 0.01,
+                        "槽位重叠 usable={usable} slots={slots:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_columns_shrink_proportionally_only_when_they_alone_do_not_fit() {
+        let tracks = [SlotTrack::Fixed(170.0), SlotTrack::Content, SlotTrack::Fixed(60.0)];
+        // 可用 = 244 - 16 = 228 < 230：只剩固定列也放不下，按比例压缩，内容列为 0。
+        let tight = resolve_widths(244.0, &tracks, 8.0, &[0.0, 50.0, 0.0]);
+        assert!(approx(tight[0] + tight[1] + tight[2], 228.0), "widths={tight:?}");
+        assert!(approx(tight[0] / tight[2], 170.0 / 60.0), "widths={tight:?}");
+        assert!(approx(tight[1], 0.0));
+
+        // 可用 = 262 - 16 = 246 >= 230：固定列原宽保留，内容列吃剩余 16。
+        let ok = resolve_widths(262.0, &tracks, 8.0, &[0.0, 50.0, 0.0]);
+        assert!(approx(ok[0], 170.0));
+        assert!(approx(ok[2], 60.0));
+        assert!(approx(ok[1], 16.0));
+
+        // 极窄时连间距也一起收在容器内。
+        let gap_only = resolve_widths(4.0, &tracks, 8.0, &[0.0, 50.0, 0.0]);
+        let sum = gap_only.iter().sum::<f32>() + (4.0 / 3.0) * 2.0;
+        assert!(sum <= 4.0 + 0.01, "widths={gap_only:?}");
+    }
+
+    #[test]
+    fn resolved_row_stays_inside_container_for_any_usable_width() {
+        let tracks = [
+            SlotTrack::Fixed(52.0),
+            SlotTrack::Content,
+            SlotTrack::Fraction(1.0),
+            SlotTrack::Fixed(24.0),
+        ];
+        let row = SlotRow::new()
+            .fixed(52.0)
+            .content()
+            .fraction(1.0)
+            .fixed(24.0)
+            .gap(8.0)
+            .height(22.0);
+        for usable in (0..=360).map(|w| w as f32 * 0.5) {
+            let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(usable, 22.0));
+            let resolved = row.resolve_rect(rect, &[0.0, 30.0, 0.0, 0.0]);
+            let slots = resolved.slots();
+            let mut expected_x = 0.0f32;
+            let effective_gap = if usable > 0.0 {
+                8.0f32.min(usable / 3.0)
+            } else {
+                0.0
+            };
+            for (i, slot) in slots.iter().enumerate() {
+                if i > 0 {
+                    expected_x += effective_gap;
+                }
+                assert!(approx(slot.min.x, expected_x), "usable={usable} slots={slots:?}");
+                assert!(slot.width() >= 0.0, "usable={usable} slots={slots:?}");
+                expected_x += slot.width();
+            }
+            assert!(
+                expected_x <= usable + 0.01,
+                "usable={usable} 越界：已用 {expected_x} tracks={tracks:?} slots={slots:?}"
+            );
+        }
     }
 }
