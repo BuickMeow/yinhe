@@ -74,6 +74,9 @@
 - 工程设置内容 `dialogs/project_info.rs`：迁移到 UI Kit：surface 分组卡片、settings_row（名称/艺术家动态列表/格式/元数据/封面/压缩/简介）、UI Kit 文本框/多行文本/数字框/Small 按钮；移除对并行会话 settings helper 与 row_divider 的依赖；保留草稿编辑、cover 选择/清除/错误、track/disc 值域与 commit_draft 全部语义；
   - 新增 `controls::text_area`（surface-2 多行输入框）；`cargo test --no-run` 与 clippy 本次改动文件无新增 warning。
 
+- 设置窗口所有分类与搜索：`settings_page.rs` 新增 `show_category_page`，与外观页共用 Taffy 槽位/UI Kit 侧栏（可切换全部 11 分类、搜索框绑定 settings_search），右侧嵌入既有 `show_search_results` 分类内容；`dialogs/settings.rs` 生产设置窗口所有路径改用 UI Kit 壳（外观/搜索空走专用外观页，其余走通用分类页），统一关闭按钮与 changed/save 语义；外观页对 840/720/600 适配回归保持通过。
+  - 验证：`cargo test -p yinhe-egui --bin yinhe-egui dialogs::settings -- --nocapture` 29 passed（含 10 分类 a11y）。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

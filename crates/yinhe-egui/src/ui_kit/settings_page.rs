@@ -201,6 +201,7 @@ fn draw_sidebar(
     tokens: &Tokens,
     settings: &mut AudioSettings,
     slots: &AppearanceSlots,
+    active_tab: usize,
     changed: &mut bool,
 ) {
     let base = slots.sidebar;
@@ -270,7 +271,7 @@ fn draw_sidebar(
         for &cat in *cats {
             let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, tokens.px(27.0)));
             let label = t!(crate::dialogs::settings::CATEGORY_KEYS[cat]).to_string();
-            let active = cat == 1;
+            let active = cat == active_tab;
             let resp = slot_ui(ui, rect, egui::Layout::top_down(egui::Align::Min), |ui| {
                 components::nav_item_sized(ui, tokens, NAV_ICONS[cat], &label, active, 27.0)
             });
@@ -306,7 +307,7 @@ pub(crate) fn show_appearance_page(
             components::dialog_titlebar(ui, tokens, &title, true);
         },
     );
-    draw_sidebar(ui, tokens, settings, &slots, &mut changed);
+    draw_sidebar(ui, tokens, settings, &slots, 1, &mut changed);
 
     let content_rect = slots.content;
     let header_rect = slots.header;
@@ -628,6 +629,69 @@ fn bool_row(
         })
     });
     resp.inner.changed()
+}
+
+/// 绘制除外观页以外的设置分类 / 搜索结果：Taffy 窗口槽位 + UI Kit 侧栏，
+/// 右侧嵌入既有分类内容函数，保留业务逻辑与并行会话的最新控件实现。
+pub(crate) fn show_category_page(
+    ui: &mut egui::Ui,
+    settings: &mut AudioSettings,
+    main_ctx: &egui::Context,
+    tokens: &Tokens,
+) -> bool {
+    let mut changed = false;
+    let window = ui.max_rect();
+    let Ok(slots) = compute_slots(window.width(), window.height()) else {
+        return false;
+    };
+    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+    let title = t!("settings.title").to_string();
+    slot_ui(
+        ui,
+        slots.titlebar,
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            components::dialog_titlebar(ui, tokens, &title, true);
+        },
+    );
+    let active_tab = settings.ui_session.settings_tab.min(
+        crate::dialogs::settings::CATEGORY_KEYS
+            .len()
+            .saturating_sub(1),
+    );
+    settings.ui_session.settings_tab = active_tab;
+    draw_sidebar(ui, tokens, settings, &slots, active_tab, &mut changed);
+
+    let content_inner = egui::Rect::from_min_max(
+        egui::pos2(
+            slots.content.min.x + tokens.px(24.0),
+            slots.content.min.y + tokens.px(20.0),
+        ),
+        egui::pos2(
+            slots.content.max.x - tokens.px(24.0),
+            slots.content.max.y - tokens.px(18.0),
+        ),
+    );
+    let clip = content_inner.intersect(window);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(content_inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(clip);
+            ui.set_width(content_inner.width().max(1.0));
+            egui::ScrollArea::vertical()
+                .id_salt("settings_kit_content_scroll")
+                .auto_shrink([false; 2])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().max(1.0));
+                    ui.spacing_mut().item_spacing.y = tokens.px(8.0);
+                    changed |=
+                        crate::dialogs::settings::show_search_results(ui, settings, main_ctx);
+                });
+        },
+    );
+    changed
 }
 
 #[cfg(test)]

@@ -315,49 +315,39 @@ pub(crate) fn show_viewport(
                         ..Default::default()
                     })
                     .show(vctx, |ui| {
+                        let tokens =
+                            crate::ui_kit::Tokens::new(&main_ctx, crate::theme::dark_mode());
                         let kit_appearance = s.ui_session.settings_tab == 1
                             && s.ui_session.settings_search.is_empty();
-                        if kit_appearance {
-                            let tokens =
-                                crate::ui_kit::Tokens::new(&main_ctx, crate::theme::dark_mode());
-                            let changed = crate::ui_kit::settings_page::show_appearance_page(
+                        let changed = if kit_appearance {
+                            crate::ui_kit::settings_page::show_appearance_page(
                                 ui, s, &main_ctx, &tokens,
-                            );
-                            let close_rect = egui::Rect::from_min_size(
-                                egui::pos2(
-                                    ui.max_rect().max.x - tokens.px(8.0) - tokens.px(28.0),
-                                    ui.max_rect().min.y + tokens.px(5.0),
-                                ),
-                                egui::vec2(tokens.px(28.0), tokens.px(28.0)),
-                            );
-                            if ui
-                                .interact(
-                                    close_rect,
-                                    ui.scope_id().with("settings_kit_close"),
-                                    egui::Sense::click(),
-                                )
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                            if changed {
-                                changed_cb.set(true);
-                                s.save();
-                            }
+                            )
                         } else {
-                            crate::chrome::dialog::title_bar(
-                                ui,
-                                t!("settings.title").as_ref(),
-                                &mut close,
-                                true,
-                            );
-                            crate::chrome::dialog::body_frame().show(ui, |ui| {
-                                let changed = show_content(ui, s, &main_ctx);
-                                if changed {
-                                    changed_cb.set(true);
-                                    s.save();
-                                }
-                            });
+                            crate::ui_kit::settings_page::show_category_page(
+                                ui, s, &main_ctx, &tokens,
+                            )
+                        };
+                        let close_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                ui.max_rect().max.x - tokens.px(8.0) - tokens.px(28.0),
+                                ui.max_rect().min.y + tokens.px(5.0),
+                            ),
+                            egui::vec2(tokens.px(28.0), tokens.px(28.0)),
+                        );
+                        if ui
+                            .interact(
+                                close_rect,
+                                ui.scope_id().with("settings_kit_close"),
+                                egui::Sense::click(),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                        if changed {
+                            changed_cb.set(true);
+                            s.save();
                         }
                     });
                 if close {
