@@ -38,52 +38,72 @@ pub(super) fn knob_row(ui: &mut egui::Ui, param: &DockParam, actions: &mut Vec<K
     let mut norm = param.current.unwrap_or(param.default).clamp(0.0, 1.0);
     let target = &param.target;
 
-    ui.horizontal(|ui| {
-        let resp = if param.centered {
-            crate::widgets::knob::knob_centered(ui, &mut norm, 28.0)
-        } else {
-            crate::widgets::knob::knob(ui, &mut norm, 28.0)
-        };
-        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.dock.knob"));
-        if resp.drag_started() {
-            actions.push(KnobAction::DragStart(target.clone()));
-        }
-        if resp.dragged() {
-            actions.push(KnobAction::Drag(target.clone(), norm));
-        }
-        if resp.drag_stopped() {
-            actions.push(KnobAction::DragStop(target.clone()));
-        }
+    // 旋钮固定 28，右侧两行文字。行高按字体实测的两行高度取，避免槽位越界断言。
+    let knob_d: f32 = 28.0;
+    let font = egui::FontId::proportional(crate::scaling::scaled_font(
+        ui.ctx(),
+        crate::theme::SMALL_FONT,
+    ));
+    let line_h = ui
+        .painter()
+        .layout_no_wrap("Hg".to_string(), font, crate::theme::text_primary())
+        .size()
+        .y;
+    let row_h = knob_d.max(line_h * 2.0 + ui.spacing().item_spacing.y);
+    let gap = ui.spacing().item_spacing.x;
 
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new(&param.name)
-                    .size(crate::theme::SMALL_FONT)
-                    .color(crate::theme::text_primary()),
-            );
-            let (text, color) = match param.current {
-                Some(v) => (
-                    crate::piano_view::automation_panel::format_display_value(&param.target, v),
-                    crate::theme::accent_active(),
-                ),
-                None => (
-                    format!(
-                        "{}（默认）",
-                        crate::piano_view::automation_panel::format_display_value(
-                            &param.target,
-                            param.default,
-                        )
+    crate::ui_kit::layout::SlotRow::new()
+        .fixed(knob_d)
+        .fraction(1.0)
+        .gap(gap)
+        .height(row_h)
+        .show(ui, &[], |cells| {
+            cells.child(0, egui::Layout::top_down(egui::Align::Center), |ui| {
+                let resp = if param.centered {
+                    crate::widgets::knob::knob_centered(ui, &mut norm, knob_d)
+                } else {
+                    crate::widgets::knob::knob(ui, &mut norm, knob_d)
+                };
+                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.dock.knob"));
+                if resp.drag_started() {
+                    actions.push(KnobAction::DragStart(target.clone()));
+                }
+                if resp.dragged() {
+                    actions.push(KnobAction::Drag(target.clone(), norm));
+                }
+                if resp.drag_stopped() {
+                    actions.push(KnobAction::DragStop(target.clone()));
+                }
+            });
+            cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.label(
+                    egui::RichText::new(&param.name)
+                        .size(crate::theme::SMALL_FONT)
+                        .color(crate::theme::text_primary()),
+                );
+                let (text, color) = match param.current {
+                    Some(v) => (
+                        crate::piano_view::automation_panel::format_display_value(&param.target, v),
+                        crate::theme::accent_active(),
                     ),
-                    crate::theme::text_muted(),
-                ),
-            };
-            ui.label(
-                egui::RichText::new(text)
-                    .size(crate::theme::SMALL_FONT)
-                    .color(color),
-            );
+                    None => (
+                        format!(
+                            "{}（默认）",
+                            crate::piano_view::automation_panel::format_display_value(
+                                &param.target,
+                                param.default,
+                            )
+                        ),
+                        crate::theme::text_muted(),
+                    ),
+                };
+                ui.label(
+                    egui::RichText::new(text)
+                        .size(crate::theme::SMALL_FONT)
+                        .color(color),
+                );
+            });
         });
-    });
     ui.add_space(6.0);
 }
 
