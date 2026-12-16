@@ -574,10 +574,12 @@ mod tests {
                     doc: yinhe_test_helpers::make_test_document(),
                     state: {
                         let doc = yinhe_test_helpers::make_test_document();
-                        let mut state = EventBrowserState::default();
-                        state.track_initialized = true;
-                        state.last_main_track = doc.edit.main_track();
-                        state.selected_track = None; // 全局事件：tempo/time sig 共 4 行
+                        let state = EventBrowserState {
+                            track_initialized: true,
+                            last_main_track: doc.edit.main_track(),
+                            selected_track: None,
+                            ..Default::default()
+                        }; // 全局事件：tempo/time sig 共 4 行
                         state
                     },
                 },

@@ -643,7 +643,8 @@ mod tests {
         use std::cell::Cell;
         use std::rc::Rc;
 
-        let slot_log: Rc<std::cell::RefCell<Vec<(Rect, Option<Rect>)>>> = Default::default();
+        type SlotPairLog = Rc<std::cell::RefCell<Vec<(Rect, Option<Rect>)>>>;
+        let slot_log: SlotPairLog = Default::default();
         let clicked = Rc::new(Cell::new(false));
         let log = slot_log.clone();
         let clicked_slot0 = clicked.clone();

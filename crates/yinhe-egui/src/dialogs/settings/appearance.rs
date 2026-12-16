@@ -561,7 +561,7 @@ mod tests {
         wheel(&mut h, egui::pos2(88.0, 160.0), -600.0);
         wheel(&mut h, egui::pos2(88.0, 160.0), -600.0);
         let shown = text_shapes(&h, &last_label).into_iter().any(|(x, _, y)| {
-            x >= 0.0 && x < 176.0 && y >= 32.0 && y <= 240.0
+            (0.0..176.0).contains(&x) && (32.0..=240.0).contains(&y)
         });
         assert!(
             shown,
