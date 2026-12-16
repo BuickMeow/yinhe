@@ -1,6 +1,10 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use crate::ui_kit::components;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
 pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, metal_size: u64) {
     let viewport_id = egui::ViewportId::from_hash_of("memory_breakdown_dialog");
     if !*open {
@@ -24,7 +28,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
     let refs: Vec<&str> = paragraphs.iter().map(String::as_str).collect();
     let size = crate::chrome::dialog::content_size_without_buttons(
         ctx,
-        320.,
+        330.,
         &refs,
         if enabled { visible_tags } else { 0 },
     );
@@ -45,109 +49,145 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, mem_mb: f64, m
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
+            let title = t!("dialog.memory.title").to_string();
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(
-                        ui,
-                        t!("dialog.memory.title").as_ref(),
-                        &mut close,
-                        true,
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    let show_close = cfg!(not(target_os = "macos"));
+                    let bar = components::dialog_titlebar(ui, &tokens, &title, show_close);
+                    if show_close {
+                        let close_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                bar.rect.max.x - tokens.px(8.0) - tokens.px(28.0),
+                                bar.rect.min.y + tokens.px(5.0),
+                            ),
+                            egui::vec2(tokens.px(28.0), tokens.px(28.0)),
+                        );
+                        let resp = ui.interact(
+                            close_rect,
+                            ui.scope_id().with("memory_close"),
+                            egui::Sense::click(),
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭".to_owned())
+                        });
+                        if resp.clicked() {
+                            close = true;
+                        }
+                    }
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            bar.rect.max.y + tokens.px(14.0),
+                        ),
+                        egui::pos2(window.max.x - tokens.px(20.0), window.max.y),
                     );
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false; 2])
-                            .show(ui, |ui| {
-                                let ctx = ui.ctx().clone();
-                                let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.add_space(8.0);
-                                let rss = format!("{:.1}", mem_mb);
-                                if yinhe_memtrace::enabled() {
-                                    crate::widgets::rows::list_card_pad(ui, 0.0, |ui| {
-                                        metric_row(
-                                            ui,
-                                            t!("dialog.memory.allocator").as_ref(),
-                                            &format!("{:.1}", snapshot.total_mb()),
-                                        );
-                                    });
-                                    ui.add_space(scale(8.0));
-                                } else {
-                                    crate::widgets::rows::list_card_pad(ui, 0.0, |ui| {
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(ui.available_width(), scale(40.0)),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.add_space(scale(12.0));
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(
-                                                            t!("dialog.memory.not_enabled")
-                                                                .as_ref(),
-                                                        )
-                                                        .size(scale(crate::theme::BODY_FONT))
-                                                        .color(crate::theme::text_secondary()),
-                                                    )
-                                                    .wrap(),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(scale(8.0));
-                                }
-                                crate::widgets::rows::list_card_pad(ui, 0.0, |ui| {
-                                    metric_row(ui, t!("dialog.memory.rss").as_ref(), &rss);
-                                    metric_row(
-                                        ui,
-                                        t!("dialog.memory.gpu").as_ref(),
-                                        &format!("{:.1}", snapshot.gpu_mb()),
-                                    );
-                                    #[cfg(target_os = "macos")]
-                                    {
-                                        metric_row(
-                                            ui,
-                                            t!("dialog.memory.metal").as_ref(),
-                                            &format!("{:.1}", metal_size as f64 / 1_048_576.0),
-                                        );
-                                    }
-                                });
-
-                                if yinhe_memtrace::enabled() {
-                                    ui.add_space(scale(10.0));
-                                    crate::widgets::rows::heading_row(
-                                        ui,
-                                        t!("dialog.memory.by_subsystem").as_ref(),
-                                    );
-                                    crate::widgets::rows::list_card_pad(ui, 0.0, |ui| {
-                                        for tag in yinhe_memtrace::AllocTag::ALL {
-                                            if tag == yinhe_memtrace::AllocTag::Unknown
-                                                && snapshot.get(tag) <= 0
-                                            {
-                                                continue;
-                                            }
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width().max(1.0));
+                                    ui.spacing_mut().item_spacing.y = tokens.px(10.0);
+                                    if enabled {
+                                        components::panel_card(ui, &tokens, 0.0, 0.0, |ui| {
                                             metric_row(
                                                 ui,
-                                                tag.name(),
-                                                &format!("{:.1} MB", snapshot.mb(tag)),
+                                                &tokens,
+                                                t!("dialog.memory.allocator").as_ref(),
+                                                &format!("{:.1}", snapshot.total_mb()),
+                                                false,
+                                            );
+                                        });
+                                    } else {
+                                        components::panel_card(ui, &tokens, 12.0, 10.0, |ui| {
+                                            let width = ui.available_width().max(1.0);
+                                            let _ = typography::text_wrapped(
+                                                ui,
+                                                &tokens,
+                                                TypeStyle::Caption,
+                                                tokens.palette.text_2,
+                                                t!("dialog.memory.not_enabled").as_ref(),
+                                                width,
+                                            );
+                                        });
+                                    }
+                                    components::panel_card(ui, &tokens, 0.0, 0.0, |ui| {
+                                        let rss = format!("{:.1}", mem_mb);
+                                        metric_row(
+                                            ui,
+                                            &tokens,
+                                            t!("dialog.memory.rss").as_ref(),
+                                            &rss,
+                                            true,
+                                        );
+                                        metric_row(
+                                            ui,
+                                            &tokens,
+                                            t!("dialog.memory.gpu").as_ref(),
+                                            &format!("{:.1}", snapshot.gpu_mb()),
+                                            cfg!(target_os = "macos"),
+                                        );
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            metric_row(
+                                                ui,
+                                                &tokens,
+                                                t!("dialog.memory.metal").as_ref(),
+                                                &format!("{:.1}", metal_size as f64 / 1_048_576.0),
+                                                false,
                                             );
                                         }
                                     });
-                                }
-
-                                ui.add_space(scale(10.0));
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(t!("dialog.memory.note").as_ref())
-                                            .size(scale(crate::theme::BODY_FONT))
-                                            .color(crate::theme::text_secondary()),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                    });
+                                    if enabled {
+                                        let _ = typography::text_colored(
+                                            ui,
+                                            &tokens,
+                                            TypeStyle::SectionKicker,
+                                            tokens.palette.text_3,
+                                            t!("dialog.memory.by_subsystem").as_ref(),
+                                        );
+                                        components::panel_card(ui, &tokens, 0.0, 0.0, |ui| {
+                                            let mut first = true;
+                                            for tag in yinhe_memtrace::AllocTag::ALL {
+                                                if tag == yinhe_memtrace::AllocTag::Unknown
+                                                    && snapshot.get(tag) <= 0
+                                                {
+                                                    continue;
+                                                }
+                                                metric_row(
+                                                    ui,
+                                                    &tokens,
+                                                    tag.name(),
+                                                    &format!("{:.1} MB", snapshot.mb(tag)),
+                                                    !first,
+                                                );
+                                                first = false;
+                                            }
+                                        });
+                                    }
+                                    let width = ui.available_width().max(1.0);
+                                    let _ = typography::text_wrapped(
+                                        ui,
+                                        &tokens,
+                                        TypeStyle::Caption,
+                                        tokens.palette.text_2,
+                                        t!("dialog.memory.note").as_ref(),
+                                        width,
+                                    );
+                                });
+                        },
+                    );
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -175,37 +215,58 @@ fn split_metric(template: &str, value: &str) -> (String, String) {
     (label.to_string(), value)
 }
 
-/// 指标行：卡片内 40 高行，左标签/右数值，行底细分隔线。
-fn metric_row(ui: &mut egui::Ui, template: &str, value: &str) {
+/// 指标行：卡片内 40 高行，左标签/右数值，可选行底细分隔线。
+fn metric_row(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    template: &str,
+    value: &str,
+    separator_above: bool,
+) {
     let (label, value) = split_metric(template, value);
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let row = ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), scale(40.0)),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add_space(scale(12.0));
-            ui.label(
-                egui::RichText::new(&label)
-                    .size(scale(crate::theme::SUB_TITLE_FONT))
-                    .color(crate::theme::text_primary()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(scale(12.0));
-                ui.label(
-                    egui::RichText::new(&value)
-                        .size(scale(crate::theme::SUB_TITLE_FONT))
-                        .color(crate::theme::text_primary()),
-                );
-            });
-        },
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(1.0), tokens.px(40.0)),
+        egui::Sense::hover(),
     );
-    let rect = row.response.rect;
-    ui.painter().hline(
-        rect.min.x + scale(12.0)..=rect.max.x - scale(12.0),
-        rect.max.y - 0.5,
-        egui::Stroke::new(1.0, crate::theme::line_fg().gamma_multiply(0.7)),
+    let pad_x = tokens.px(12.0);
+    let value_galley = ui.painter().layout_no_wrap(
+        value,
+        egui::FontId::new(tokens.px(13.0), typography::family_for_weight(650)),
+        tokens.palette.text,
     );
+    let value_w = value_galley.size().x;
+    let label_max = (rect.width() - pad_x * 2.0 - value_w - tokens.px(10.0)).max(1.0);
+    let label_galley = typography::layout_truncated(
+        ui.painter(),
+        tokens,
+        TypeStyle::Body,
+        tokens.palette.text,
+        &label,
+        label_max,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.min.x + pad_x,
+            rect.center().y - label_galley.size().y * 0.5,
+        ),
+        label_galley,
+        tokens.palette.text,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.max.x - pad_x - value_w,
+            rect.center().y - value_galley.size().y * 0.5,
+        ),
+        value_galley,
+        tokens.palette.text,
+    );
+    if separator_above {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.min.y + 0.5,
+            egui::Stroke::new(1.0, tokens.palette.border),
+        );
+    }
 }
 
 /// 内存窗口按实际段落估算高度；默认无 memtrace 时只包含静态摘要，避免大片留白。

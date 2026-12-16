@@ -25,6 +25,9 @@
 - 调式窗口：`dialogs/scale.rs` 迁移到 UI Kit：左对齐标题栏（支持双击最大化）、三列根音/音阶/迷你键盘卡片（12 列行高 26 以在 520 高窗口内保留选项）、名称说明、覆盖显示/工程事件复选框、右对齐取消/确定底栏；保留插入模式、覆盖/工程事件动作与窗口关闭语义；删除旧 `rows::option_row` / 旧列头绘制；
   - `components::list_row_sized` 支持紧凑列表行高；测试 `dialogs::scale::tests::scale_body_updates_selection_and_options` 通过（根音、音阶与两个复选框交互）。
 
+- 内存占用详情窗口：`dialogs/memory_breakdown.rs` 迁移到 UI Kit：居中标题栏、20 边距、surface 分组卡片（56 高说明卡、40 高指标行、分隔线）、Caption 注释；保留动态窗口高度、memtrace 开启后的分配器/子系统明细与关闭语义；
+  - 新增 `components::panel_card` 支持水平/垂直不同内边距；测试 `dialogs::memory_breakdown::tests` 2 passed。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

@@ -32,6 +32,28 @@ pub(crate) fn card<R>(
     })
 }
 
+/// 不透明分组卡片（`.set-group`）：surface 底、圆角 12、可分别指定水平/垂直内边距。
+pub(crate) fn panel_card<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    pad_x: f32,
+    pad_y: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    egui::Frame::new()
+        .fill(tokens.palette.surface)
+        .corner_radius(egui::CornerRadius::same(tokens.px(12.0).round() as u8))
+        .inner_margin(egui::Margin::symmetric(
+            tokens.px(pad_x).round() as i8,
+            tokens.px(pad_y).round() as i8,
+        ))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().max(1.0));
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            add(ui)
+        })
+}
+
 pub(crate) fn divider(ui: &mut Ui, tokens: &Tokens) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, tokens.palette.border);
