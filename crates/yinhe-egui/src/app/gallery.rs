@@ -262,37 +262,149 @@ fn desktop_gallery() {
                     harness.step();
                 }
                 if baseline {
-                    // 直接测截图中的相邻文字，避免只验证几何原语漏掉真实列表。
-                    let row_y = |d: DemoDialog| {
-                        let label = rust_i18n::t!(d.label_key());
+                    // 恢复邻行等距/绝对步长/累计偏差/悬停命中/末项可达断言。
+                    // 内容区 x 从侧栏右侧开始，避免匹配到侧栏同名导航项。
+                    use egui_kittest::kittest::Queryable;
+                    const CONTENT_X: f32 = 200.0;
+                    let label_of = |d: DemoDialog| rust_i18n::t!(d.label_key()).to_string();
+                    let text_rect = |label: &str| -> Option<(egui::Rect, egui::Rect)> {
+                        harness.output().shapes.iter().find_map(|s| match &s.shape {
+                            egui::Shape::Text(t)
+                                if t.galley.text() == label
+                                    && t.pos.x >= CONTENT_X
+                                    && s.clip_rect.contains(t.pos) =>
+                            {
+                                Some((
+                                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                                    s.clip_rect,
+                                ))
+                            }
+                            _ => None,
+                        })
+                    };
+                    let mut rows: Vec<(String, egui::Rect, egui::Rect)> = Vec::new();
+                    for d in DemoDialog::ALL {
+                        let label = label_of(d);
+                        if let Some((rect, clip)) = text_rect(&label) {
+                            // 末项完整可见：文字矩形完全落在裁剪矩形内。
+                            assert!(
+                                clip.contains_rect(rect),
+                                "{name}: {label} 文字被裁剪 rect={rect:?} clip={clip:?}"
+                            );
+                            rows.push((label, rect, clip));
+                        }
+                    }
+                    rows.sort_by(|a, b| a.1.center().y.total_cmp(&b.1.center().y));
+                    assert!(
+                        rows.len() >= 4,
+                        "{name}: 滚动后应至少有四行弹窗入口可见，实际 {rows:?}"
+                    );
+                    let batch = label_of(DemoDialog::Batch);
+                    assert!(
+                        rows.iter().any(|(label, _, _)| *label == batch),
+                        "{name}: 滚动到底后末项 {batch} 必须可见"
+                    );
+                    let expected_pitch = crate::scaling::scaled_font(
+                        &harness.ctx,
+                        crate::ui_kit::tokens::density::DIALOG_ROW_STEP,
+                    );
+                    let pitches: Vec<f32> = rows
+                        .windows(2)
+                        .map(|w| w[1].1.center().y - w[0].1.center().y)
+                        .collect();
+                    for (i, pitch) in pitches.iter().enumerate() {
+                        assert!(
+                            (pitch - expected_pitch).abs() <= 0.5,
+                            "{name}: 第 {i}->{} 行文字步长 {pitch:.1} 应为 {expected_pitch:.1}（rows={:?}）",
+                            i + 1,
+                            rows.iter()
+                                .map(|r| (&r.0, r.1.center().y))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    let cumulative = rows.last().map(|r| r.1.center().y).unwrap_or(0.0)
+                        - rows.first().map(|r| r.1.center().y).unwrap_or(0.0);
+                    let expected_total = expected_pitch * (rows.len() - 1) as f32;
+                    assert!(
+                        (cumulative - expected_total).abs() <= 0.75,
+                        "{name}: 首末累计偏差 {:.2} 超过容差（{cumulative:.1} vs {expected_total:.1}）",
+                        (cumulative - expected_total).abs()
+                    );
+                    // 行矩形（无障碍节点）与文字真实中心一致，行高为控件高 24。
+                    let control_h = crate::scaling::scaled_font(
+                        &harness.ctx,
+                        crate::ui_kit::tokens::density::CONTROL_H,
+                    );
+                    let mut target_rect = egui::Rect::NOTHING;
+                    for (label, rect, _) in &rows {
+                        let node = harness
+                            .query_all_by_role_and_label(egui::Role::Button, label)
+                            .find(|n| n.rect().min.x >= CONTENT_X)
+                            .unwrap_or_else(|| panic!("{name}: 找不到列表行 {label} 的按钮节点"));
+                        let row = node.rect();
+                        assert!(
+                            (row.height() - control_h).abs() <= 0.5,
+                            "{name}: {label} 行高 {:.1} 应为 {control_h:.1}",
+                            row.height()
+                        );
+                        assert!(
+                            (row.center().y - rect.center().y).abs() <= 0.5,
+                            "{name}: {label} 行中心 {:.1} 与文字中心 {:.1} 不一致",
+                            row.center().y,
+                            rect.center().y
+                        );
+                        assert!(
+                            row.min.x <= rect.min.x && rect.max.x <= row.max.x,
+                            "{name}: {label} 文字超出所在行矩形 row={row:?} text={rect:?}"
+                        );
+                        if *label == label_of(DemoDialog::ProjectSettings) {
+                            target_rect = row;
+                        }
+                    }
+                    assert!(target_rect.is_finite(), "{name}: 目标行工程设置应可见");
+                    // 移开指针后目标行无悬停底，悬停到行中心后出现整行悬停底。
+                    let row_bg = |harness: &egui_kittest::Harness<'_, Preview>| -> usize {
                         harness
                             .output()
                             .shapes
                             .iter()
-                            .find_map(|s| match &s.shape {
-                                egui::Shape::Text(t)
-                                    if t.galley.text() == label.as_ref()
-                                        && s.clip_rect.contains(t.pos) =>
-                                {
-                                    Some(t.pos.y)
+                            .filter(|s| match &s.shape {
+                                egui::Shape::Rect(r) => {
+                                    (r.rect.center().y - target_rect.center().y).abs() <= 1.0
+                                        && (r.rect.min.x - target_rect.min.x).abs() <= 1.0
+                                        && (r.rect.width() - target_rect.width()).abs() <= 1.0
+                                        && r.fill != egui::Color32::TRANSPARENT
                                 }
-                                _ => None,
+                                _ => false,
                             })
-                            .unwrap_or_else(|| panic!("滚动后未找到 {label}"))
+                            .count()
                     };
-                    let y = row_y(DemoDialog::ProjectSettings);
-                    let above = y - row_y(DemoDialog::Midi7z);
-                    let below = row_y(DemoDialog::SynthConfig) - y;
-                    let expected_pitch = crate::scaling::scaled_font(
-                        &harness.ctx,
-                        crate::ui_kit::tokens::density::DIALOG_ROW_STEP,
-                    ) + 4.0;
-                    eprintln!("{name} 工程设置上下文字间距 {above} / {below}");
-                    let _ = expected_pitch;
-                    row_y(DemoDialog::Batch);
-                    harness.hover_at(egui::pos2(300., y + 6.));
+                    harness.hover_at(egui::pos2(80.0, 700.0));
                     harness.step();
                     harness.step();
+                    let before_bg = row_bg(&harness);
+                    assert_eq!(before_bg, 0, "{name}: 指针不在行上时不应绘制悬停底");
+                    harness.hover_at(egui::pos2(
+                        target_rect.center().x.min(300.0),
+                        target_rect.center().y,
+                    ));
+                    harness.step();
+                    harness.step();
+                    assert_eq!(
+                        row_bg(&harness),
+                        1,
+                        "{name}: 悬停工程设置行中心应命中并绘制悬停底"
+                    );
+                    // 文字矩形与行矩形水平对齐（行文字中心在行内）。
+                    assert!(
+                        target_rect.contains(
+                            rows.iter()
+                                .find(|(l, _, _)| *l == label_of(DemoDialog::ProjectSettings))
+                                .map(|r| r.1.center())
+                                .unwrap_or(egui::Pos2::ZERO)
+                        ),
+                        "{name}: 工程设置文字中心应落在行矩形内"
+                    );
                 }
             }
             for shape in &harness.output().shapes {

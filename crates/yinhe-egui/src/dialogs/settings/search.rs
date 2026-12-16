@@ -100,6 +100,9 @@ pub(crate) fn is_demo_dialog_query(query: &str) -> bool {
 fn show_dialog_gallery(ui: &mut egui::Ui, main_ctx: &egui::Context) -> bool {
     use crate::dialogs::demo::DemoDialog;
     super::page_heading(ui, t!("settings.dialogs.title").as_ref(), "");
+    // D5 普通下拉/列表：控件高 24 + 行距 4 = 28 行步长，不继承设置分类的 8。
+    let tokens = crate::ui_kit::tokens::Tokens::active(ui.ctx());
+    ui.spacing_mut().item_spacing.y = tokens.px(4.0);
     for d in DemoDialog::ALL {
         let label = t!(d.label_key()).to_string();
         if ui
@@ -167,4 +170,58 @@ pub fn show_search_results(
         );
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 弹窗演示列表按 D5 普通下拉步长 28（控件 24 + 行距 4）排布，不受设置分类 8px 间距影响。
+    #[test]
+    fn dialog_gallery_rows_use_28px_pitch() {
+        let mut settings = AudioSettings::default();
+        settings.ui_session.settings_search = "dialogs".into();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(600.0, 500.0))
+            .build_ui_state(
+                |ui, settings: &mut AudioSettings| {
+                    let ctx = ui.ctx().clone();
+                    show_search_results(ui, settings, &ctx);
+                },
+                settings,
+            );
+        h.step();
+        h.step();
+        let labels: Vec<String> = crate::dialogs::demo::DemoDialog::ALL
+            .iter()
+            .map(|d| t!(d.label_key()).to_string())
+            .collect();
+        let mut ys: Vec<(f32, String)> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) if labels.iter().any(|l| l == text.galley.text()) => {
+                    Some((
+                        text.pos.y + text.galley.size().y * 0.5,
+                        text.galley.text().to_owned(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        ys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(ys.len() >= 4, "应至少绘制四行弹窗入口，实际 {ys:?}");
+        for pair in ys.windows(2) {
+            let pitch = pair[1].0 - pair[0].0;
+            assert!(
+                (pitch - 28.0).abs() <= 0.5,
+                "{} -> {} 行步长 {pitch:.1} 应为 28",
+                pair[0].1,
+                pair[1].1
+            );
+        }
+    }
 }
