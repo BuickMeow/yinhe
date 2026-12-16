@@ -104,6 +104,21 @@ impl GalleryProfile {
     }
 }
 
+/// 立即视口（弹窗、设置窗）按逻辑点向系统申请自己内容所需的尺寸。
+/// UI 缩放只提高像素密度（pixels_per_point），不会缩小视口申请到的逻辑区域；
+/// 因此离屏渲染必须按申请尺寸给根矩形，否则放大后的弹窗底部会被裁掉。
+fn viewport_render_size(
+    profile: &GalleryProfile,
+    requested: egui::Vec2,
+    panel: bool,
+) -> egui::Vec2 {
+    if profile.narrow {
+        narrow_size(requested, panel)
+    } else {
+        requested
+    }
+}
+
 /// 验收矩阵用的窄窗尺寸：面板收窄到 300，其余窗口按窗口设计尺寸约 85% 收口。
 fn narrow_size(sz: egui::Vec2, panel: bool) -> egui::Vec2 {
     if panel {
@@ -114,6 +129,34 @@ fn narrow_size(sz: egui::Vec2, panel: bool) -> egui::Vec2 {
             (sz.y * 0.88).clamp(150.0, 600.0),
         )
     }
+}
+
+#[test]
+fn scaled_viewport_keeps_requested_logical_size() {
+    let requested = egui::vec2(480.0, 364.0);
+    for scale in [1.0, 1.25, 1.5] {
+        let profile = GalleryProfile {
+            locale: "zh-CN".into(),
+            ui_scale: scale,
+            narrow: false,
+            three_panel: false,
+        };
+        assert_eq!(
+            viewport_render_size(&profile, requested, false),
+            requested,
+            "UI 缩放 {scale} 不应缩小弹窗按逻辑点申请的尺寸"
+        );
+    }
+    let narrow = GalleryProfile {
+        locale: "zh-CN".into(),
+        ui_scale: 1.25,
+        narrow: true,
+        three_panel: false,
+    };
+    assert_eq!(
+        viewport_render_size(&narrow, requested, false),
+        narrow_size(requested, false)
+    );
 }
 
 #[test]
@@ -165,13 +208,8 @@ fn desktop_gallery() {
             let profile_for_viewport = profile.clone();
             let three_panel = profile.three_panel;
             egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
-                let mut sz = viewport.builder.inner_size.expect("窗口必须设置逻辑尺寸");
-                if profile_for_viewport.narrow {
-                    sz = narrow_size(sz, panel);
-                }
-                // 模拟与基准相同的物理窗口尺寸下的 UI 缩放：逻辑尺寸除以 zoom，
-                // 再由 Context 的 pixels_per_point 放大回同一张截图的像素尺寸。
-                let display_sz = sz / profile_for_viewport.ui_scale;
+                let sz = viewport.builder.inner_size.expect("窗口必须设置逻辑尺寸");
+                let display_sz = viewport_render_size(&profile_for_viewport, sz, panel);
                 out.set(display_sz);
                 let mut root = egui::Ui::new(
                     ctx.clone(),
