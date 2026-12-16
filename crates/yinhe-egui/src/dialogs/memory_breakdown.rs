@@ -264,6 +264,8 @@ fn memory_paragraphs(
     metal_mb: f64,
 ) -> Vec<String> {
     let mut out = Vec::new();
+    #[cfg(not(target_os = "macos"))]
+    let _ = metal_mb;
     if enabled {
         out.push(t!("dialog.memory.allocator", n = format!("{total_mb:.1}")).to_string());
     } else {

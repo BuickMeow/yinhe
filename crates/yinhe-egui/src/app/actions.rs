@@ -101,6 +101,8 @@ impl App {
                         return false;
                     }
                 }
+                #[cfg(not(target_os = "macos"))]
+                let _ = i;
                 crate::shortcuts::matches_combo(c, modifiers, key)
             })
         };

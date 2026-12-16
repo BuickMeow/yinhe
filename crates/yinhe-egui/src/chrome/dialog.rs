@@ -1,8 +1,4 @@
 use eframe::egui;
-#[cfg(not(target_os = "macos"))]
-use egui_material_icons::icons::*;
-#[cfg(not(target_os = "macos"))]
-use rust_i18n::t;
 
 /// Bring a child viewport to the front if it already exists.
 ///

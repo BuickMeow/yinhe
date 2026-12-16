@@ -1145,14 +1145,16 @@ impl MixerRack {
     }
 }
 
-/// 关闭槽位当前插件的原生 view（CLAP/VST3 分派）。
-#[cfg(target_os = "macos")]
+/// 关闭槽位当前插件的原生 view（CLAP/VST3 分派）；非 macOS 无原生 GUI，空操作。
 pub(crate) fn close_plugin_view(rt: &mut SlotRuntime) {
+    #[cfg(target_os = "macos")]
     match rt.instance.as_mut() {
         Some(PluginInstance::Clap(inst)) => inst.close_gui(),
         Some(PluginInstance::Vst3 { instance, .. }) => instance.close_view(),
         Some(PluginInstance::Builtin { .. }) | None => {}
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = rt;
 }
 
 pub(crate) fn sync_chain<'a>(

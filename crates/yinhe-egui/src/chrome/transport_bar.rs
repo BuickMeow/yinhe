@@ -7,15 +7,18 @@ use yinhe_editor_core::profile::Cap;
 use crate::widgets::action_menu::pinned_action_buttons;
 
 use super::insert_actions::{InsertAction, show_insert_menu};
+#[cfg(any(target_os = "macos", test))]
+pub use super::transport_bar_actions::{EDIT_GROUPS, FILE_GROUPS, OPERATION_GROUPS};
 pub use super::transport_bar_actions::{
-    EDIT_GROUPS, EditAction, FILE_GROUPS, FileAction, OPERATION_ACTIONS, OPERATION_GROUPS,
-    TransportContext, TransportResponse,
+    EditAction, FileAction, OPERATION_ACTIONS, TransportContext, TransportResponse,
 };
 use super::transport_bar_actions::{PlayActions, PlayMenuAction};
 use super::transport_bar_menus::{
     show_edit_menu, show_file_menu, show_operation_menu, show_play_menu, show_view_menu,
 };
+#[cfg(target_os = "macos")]
 pub(crate) use super::transport_bar_recent::recent_display_name;
+#[cfg(target_os = "macos")]
 pub use crate::widgets::action_menu::PopupRow;
 
 #[cfg(test)]

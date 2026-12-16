@@ -565,14 +565,16 @@ impl InstrumentRack {
     }
 }
 
-/// 关闭槽位当前插件的原生 view（CLAP/VST3 分派）。
-#[cfg(target_os = "macos")]
+/// 关闭槽位当前插件的原生 view（CLAP/VST3 分派）；非 macOS 无原生 GUI，空操作。
 pub(crate) fn close_plugin_view(slot: &mut InstrumentSlot) {
+    #[cfg(target_os = "macos")]
     match slot.instance.as_mut() {
         Some(PluginInstance::Clap(inst)) => inst.close_gui(),
         Some(PluginInstance::Vst3 { instance, .. }) => instance.close_view(),
         Some(PluginInstance::Builtin { .. }) | None => {}
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = slot;
 }
 
 #[cfg(test)]
