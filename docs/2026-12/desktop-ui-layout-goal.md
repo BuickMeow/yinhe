@@ -137,6 +137,12 @@
 - [x] WP5 清理（77651796）
 - [x] 标题栏按平台分配控制区并统一居中（`c6855a67`）
 - [x] 移除 Taffy 依赖，槽位改纯函数（`f1918f3e`）
+- [x] 槽位行普及与重复实现收敛（基础设施：`0830cf45`–`e7dfa825`；本轮行级迁移：`9baff82b`、`e2488c6e`、`35bc32e2`、`d98b0c27`、`91c43baf`、`41c580f3`）
+  - 生产横向行全部走 `ui_kit::layout::SlotRow`；取色器数值行、状态栏指标、音色库工具栏、设备链旋钮行、键盘筛选条、MIDI 导入确认行已迁移
+  - 删除旧 combo / slider / text_input / inline_row 双实现；`widgets/grid` 横向辅助仅测试对照编译，生产只留纵向 `content_footer`
+  - 修复槽位在 RTL 容器占满、弹窗按外层裁剪区展开、按钮宽度公式复用导致的字体锁死锁
+  - 全量 `cargo test --bin yinhe-egui` 623 通过 / 5 既有 ignored；`cargo clippy --all-targets` 零警告；`cargo xtask app` 产出 `target/release/bundle/osx/Yinhe.app`
+  - 未做逐页截图对照（本轮为组件层收敛）；未覆盖：Android / iOS
 
 ## 9. 启动提示词
 
