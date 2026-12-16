@@ -11,6 +11,10 @@ use eframe::egui;
 use egui_material_icons::icons::{ICON_GRAPHIC_EQ, ICON_PIANO};
 use rust_i18n::t;
 
+use crate::ui_kit::components;
+use crate::ui_kit::controls;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 use yinhe_editor_core::NewTrackSpec;
 use yinhe_editor_core::channel_alloc;
 
@@ -94,8 +98,10 @@ pub(crate) enum NewTrackAction {
 /// 无边框（hover 只变背景）。
 const CARD_HEIGHT: f32 = 76.;
 
+#[allow(clippy::too_many_arguments)]
 fn kind_card(
     ui: &mut egui::Ui,
+    tokens: &Tokens,
     icon: &str,
     family: egui::FontFamily,
     label: &str,
@@ -103,73 +109,101 @@ fn kind_card(
     selected: bool,
     width: f32,
 ) -> bool {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(width, scale(CARD_HEIGHT)), egui::Sense::click());
-    let accent = crate::theme::accent_active();
-    let bg = if selected {
-        yinhe_theme::egui_colors::mix(crate::theme::control_bg(), accent, 0.14)
-    } else if resp.hovered() {
-        crate::theme::hover_color(crate::theme::control_bg())
-    } else {
-        crate::theme::control_bg()
-    };
-    let painter = ui.painter();
-    let radius = scale(10.0);
-    painter.rect_filled(rect, radius, bg);
-    let block_side = scale(36.0);
-    let block_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.min.x + scale(14.0), rect.center().y - block_side * 0.5),
-        egui::vec2(block_side, block_side),
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width, tokens.px(CARD_HEIGHT)),
+        egui::Sense::click(),
     );
-    if selected {
-        painter.rect_filled(block_rect, scale(9.0), accent);
-    } else {
-        painter.rect_filled(block_rect, scale(9.0), crate::theme::control_selected_bg());
-    }
-    let icon_color = if selected {
-        crate::theme::contrast_text(accent)
-    } else {
-        crate::theme::text_secondary()
-    };
-    painter.text(
-        block_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icon,
-        egui::FontId::new(scale(21.0), family),
-        icon_color,
-    );
-    let text_left = block_rect.max.x + scale(12.0);
-    painter.text(
-        egui::pos2(text_left, rect.center().y - scale(8.0)),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
-        crate::theme::text_primary(),
-    );
-    painter.text(
-        egui::pos2(text_left, rect.center().y + scale(8.0)),
-        egui::Align2::LEFT_CENTER,
-        desc,
-        egui::FontId::proportional(scale(crate::theme::SMALL_FONT)),
-        crate::theme::text_label(),
-    );
-    if selected {
-        let check = egui_material_icons::icons::ICON_CHECK;
-        painter.text(
-            egui::pos2(rect.max.x - scale(14.0), rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            check.codepoint,
-            egui::FontId::new(scale(16.0), check.font_family()),
-            accent,
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, label.to_owned())
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = if selected {
+            tokens.palette.accent_soft
+        } else if resp.hovered() {
+            tokens.palette.surface_hover
+        } else {
+            tokens.palette.surface
+        };
+        ui.painter().rect_filled(rect, tokens.px(10.0), bg);
+        let block_side = tokens.px(36.0);
+        let block_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                rect.min.x + tokens.px(14.0),
+                rect.center().y - block_side * 0.5,
+            ),
+            egui::vec2(block_side, block_side),
         );
+        let block_bg = if selected {
+            tokens.palette.accent
+        } else {
+            tokens.palette.surface_3
+        };
+        ui.painter()
+            .rect_filled(block_rect, tokens.px(9.0), block_bg);
+        let icon_color = if selected {
+            tokens.palette.on_accent
+        } else {
+            tokens.palette.text_2
+        };
+        ui.painter().text(
+            block_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::new(tokens.px(21.0), family),
+            icon_color,
+        );
+        let text_left = block_rect.max.x + tokens.px(12.0);
+        let max_w = (rect.max.x - tokens.px(30.0) - text_left).max(1.0);
+        let name_color = tokens.palette.text;
+        let name_galley = typography::layout_truncated(
+            ui.painter(),
+            tokens,
+            TypeStyle::Button,
+            name_color,
+            label,
+            max_w,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                text_left,
+                rect.center().y - tokens.px(8.0) - name_galley.size().y * 0.5,
+            ),
+            name_galley,
+            name_color,
+        );
+        let desc_color = if selected {
+            tokens.palette.text_2
+        } else {
+            tokens.palette.text_3
+        };
+        let desc_galley = typography::layout_truncated(
+            ui.painter(),
+            tokens,
+            TypeStyle::Micro,
+            desc_color,
+            desc,
+            max_w,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                text_left,
+                rect.center().y + tokens.px(8.0) - desc_galley.size().y * 0.5,
+            ),
+            desc_galley,
+            desc_color,
+        );
+        if selected {
+            let check = egui_material_icons::icons::ICON_CHECK;
+            ui.painter().text(
+                egui::pos2(rect.max.x - tokens.px(14.0), rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                check.codepoint,
+                egui::FontId::new(tokens.px(16.0), check.font_family()),
+                tokens.palette.accent,
+            );
+        }
     }
-    let resp = if resp.hovered() {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    };
     resp.clicked()
 }
 
@@ -277,13 +311,13 @@ pub(crate) fn show_viewport(
     };
     let rows = 2 + usize::from(daw && midi) + manual_rows;
     let mut size = crate::chrome::dialog::content_size(ctx, 440., &[], rows);
-    // 类型标题 + 卡片、卡片到表单的间距。切换分配方式当帧由滚动区兜住新增行。
     size[1] += CARD_HEIGHT + crate::scaling::scaled_font(ctx, 72.0);
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(&ctx_clone,
+        crate::chrome::dialog::centered_viewport_builder(
+            &ctx_clone,
             t!("dialog.new_track.title").as_ref(),
-            size,
+            [440.0, size[1]],
             false,
         ),
         move |vctx, _class| {
@@ -297,166 +331,205 @@ pub(crate) fn show_viewport(
                 *action_cb.borrow_mut() = Some(NewTrackAction::Cancel);
                 close = true;
             }
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
+            let title = t!("dialog.new_track.title").to_string();
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar_left(
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    let mut title_close = false;
+                    components::dialog_titlebar_left(
                         ui,
-                        t!("dialog.new_track.title").as_ref(),
-                        &mut close,
+                        &tokens,
+                        &title,
+                        "new_track",
                         false,
+                        &mut title_close,
                     );
-                    crate::chrome::dialog::body_frame()
-                        .show(ui, |ui| {
-                            // 分配方案：内容区算好后经 Rc cell 传给底部按钮区
-                            // （两个闭包不能同时借 state，按钮区只读方案不读 state）。
-                            let plan_rc: std::rc::Rc<std::cell::RefCell<Option<Plan>>> =
-                                std::rc::Rc::new(std::cell::RefCell::new(None));
-                            let plan_cb = plan_rc.clone();
-                            let instrument_rc: std::rc::Rc<std::cell::RefCell<Option<String>>> =
-                                std::rc::Rc::new(std::cell::RefCell::new(
-                                    state.instrument_id.clone(),
-                                ));
-                            let instrument_cb = instrument_rc.clone();
-                            let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                            crate::chrome::dialog::content_with_bottom_buttons(
-                                ui,
-                                btn_zone_h,
-                                |ui| {
-                                    egui::ScrollArea::vertical().auto_shrink([false,true]).show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 8.0;
-                                    let ctx = ui.ctx().clone();
-                                    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-                                    ui.add_space(2.0);
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(ui.available_width(), scale(18.0)),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                egui::RichText::new(t!("dialog.new_track.kind").as_ref())
-                                                    .size(scale(crate::theme::BODY_FONT))
-                                                    .color(crate::theme::text_secondary()),
-                                            );
-                                        },
+                    if title_close {
+                        *action_cb.borrow_mut() = Some(NewTrackAction::Cancel);
+                        close = true;
+                    }
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.min.y + tokens.px(38.0 + 14.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(66.0),
+                        ),
+                    );
+                    let plan_rc: std::rc::Rc<std::cell::RefCell<Option<Plan>>> =
+                        std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let plan_cb = plan_rc.clone();
+                    let instrument_rc: std::rc::Rc<std::cell::RefCell<Option<String>>> =
+                        std::rc::Rc::new(std::cell::RefCell::new(state.instrument_id.clone()));
+                    let instrument_cb = instrument_rc.clone();
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width().max(1.0));
+                                    ui.spacing_mut().item_spacing.y = tokens.px(8.0);
+                                    let _ = typography::text(
+                                        ui,
+                                        &tokens,
+                                        TypeStyle::SectionKicker,
+                                        t!("dialog.new_track.kind").as_ref(),
                                     );
-                                    let gap = scale(10.0);
+                                    let gap = tokens.px(10.0);
                                     let card_w = if daw {
                                         ((ui.available_width() - gap) * 0.5).max(1.0)
                                     } else {
                                         ui.available_width()
                                     };
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = gap;
-                                        if kind_card(
-                                            ui,
-                                            ICON_PIANO.codepoint,
-                                            ICON_PIANO.font_family(),
-                                            t!("dialog.new_track.kind.midi").as_ref(),
-                                            t!("dialog.new_track.kind.midi_desc").as_ref(),
-                                            state.kind == KindChoice::Midi,
-                                            card_w,
-                                        ) {
-                                            state.kind = KindChoice::Midi;
-                                        }
-                                        if daw
-                                            && kind_card(
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), tokens.px(CARD_HEIGHT)),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = gap;
+                                            if kind_card(
                                                 ui,
-                                                ICON_GRAPHIC_EQ.codepoint,
-                                                ICON_GRAPHIC_EQ.font_family(),
-                                                t!("dialog.new_track.kind.audio").as_ref(),
-                                                t!("dialog.new_track.kind.audio_desc").as_ref(),
-                                                state.kind == KindChoice::Audio,
+                                                &tokens,
+                                                ICON_PIANO.codepoint,
+                                                ICON_PIANO.font_family(),
+                                                t!("dialog.new_track.kind.midi").as_ref(),
+                                                t!("dialog.new_track.kind.midi_desc").as_ref(),
+                                                state.kind == KindChoice::Midi,
                                                 card_w,
-                                            )
-                                        {
-                                            state.kind = KindChoice::Audio;
-                                        }
-                                    });
-                                    ui.add_space(10.0);
+                                            ) {
+                                                state.kind = KindChoice::Midi;
+                                            }
+                                            if daw
+                                                && kind_card(
+                                                    ui,
+                                                    &tokens,
+                                                    ICON_GRAPHIC_EQ.codepoint,
+                                                    ICON_GRAPHIC_EQ.font_family(),
+                                                    t!("dialog.new_track.kind.audio").as_ref(),
+                                                    t!("dialog.new_track.kind.audio_desc").as_ref(),
+                                                    state.kind == KindChoice::Audio,
+                                                    card_w,
+                                                )
+                                            {
+                                                state.kind = KindChoice::Audio;
+                                            }
+                                        },
+                                    );
+                                    ui.add_space(tokens.px(10.0));
 
                                     // 乐器：仅 MIDI 轨；DAW 工作区列出扫描到的乐器插件
                                     // （与插件选择器同源），黑乐谱工作区只用内置音源。
                                     if daw && state.kind == KindChoice::Midi {
-                                        let mut options: Vec<(Option<String>, String)> =
-                                            vec![(
-                                                None,
-                                                t!("track.instrument_follow_midi").to_string(),
-                                            )];
-                                        for p in plugins.iter().filter(|p| {
-                                            p.is_instrument && p.error.is_none()
-                                        }) {
-                                            options.push((
-                                                Some(p.id.clone()),
-                                                p.display_name(),
-                                            ));
+                                        let mut options: Vec<(Option<String>, String)> = vec![(
+                                            None,
+                                            t!("track.instrument_follow_midi").to_string(),
+                                        )];
+                                        for p in plugins
+                                            .iter()
+                                            .filter(|p| p.is_instrument && p.error.is_none())
+                                        {
+                                            options.push((Some(p.id.clone()), p.display_name()));
                                         }
-                                        crate::widgets::rows::form_row(
+                                        let labels: Vec<String> = options
+                                            .iter()
+                                            .map(|(_, label)| label.clone())
+                                            .collect();
+                                        let label_refs: Vec<&str> =
+                                            labels.iter().map(String::as_str).collect();
+                                        let mut selected = state
+                                            .instrument_id
+                                            .as_ref()
+                                            .and_then(|id| {
+                                                options
+                                                    .iter()
+                                                    .position(|(pid, _)| pid.as_ref() == Some(id))
+                                            })
+                                            .unwrap_or(0);
+                                        let mut changed = false;
+                                        components::form_row(
                                             ui,
+                                            &tokens,
                                             t!("track.default_instrument").as_ref(),
                                             |ui| {
-                                                let mut sel = state.instrument_id.clone();
-                                                let w = ui.available_width().max(1.0);
-                                                if crate::widgets::combo::combo_select(
+                                                let full =
+                                                    (ui.available_width() / tokens.factor).max(1.0);
+                                                changed = controls::combo_box(
                                                     ui,
+                                                    &tokens,
+                                                    &mut selected,
+                                                    &label_refs,
+                                                    full,
                                                     "new_track_instrument",
-                                                    &mut sel,
-                                                    w,
-                                                    &options,
-                                                ) {
-                                                    state.instrument_id = sel.clone();
-                                                    *instrument_cb.borrow_mut() = sel;
-                                                }
+                                                    true,
+                                                );
                                             },
                                         );
+                                        if changed {
+                                            let next =
+                                                options[selected.min(options.len() - 1)].0.clone();
+                                            state.instrument_id = next.clone();
+                                            *instrument_cb.borrow_mut() = next;
+                                        }
                                     }
 
                                     // 数量：1..=64
-                                    crate::widgets::rows::form_row(
+                                    let mut count = state.count as i32;
+                                    let mut count_changed = false;
+                                    components::form_row(
                                         ui,
+                                        &tokens,
                                         t!("dialog.new_track.count").as_ref(),
                                         |ui| {
-                                            let w = ui.available_width();
-                                            crate::widgets::stepper::stepper(&mut state.count)
-                                                .range(1..=MAX_COUNT)
-                                                .step(1.0)
-                                                .width(w)
-                                                .show(ui);
+                                            let full =
+                                                (ui.available_width() / tokens.factor).max(1.0);
+                                            count_changed = controls::number_field(
+                                                ui,
+                                                &tokens,
+                                                &mut count,
+                                                1..=MAX_COUNT as i32,
+                                                1,
+                                                full,
+                                                t!("dialog.new_track.count").as_ref(),
+                                                true,
+                                            )
+                                            .changed();
                                         },
                                     );
+                                    if count_changed {
+                                        state.count = count.clamp(1, MAX_COUNT as i32) as usize;
+                                    }
 
                                     // 通道分配：自动 / 指定起点（互斥模式用分段切换）
-                                    crate::widgets::rows::form_row(
+                                    let auto = t!("dialog.new_track.assign.auto").to_string();
+                                    let manual = t!("dialog.new_track.assign.manual").to_string();
+                                    let seg_labels = [auto.as_str(), manual.as_str()];
+                                    let mut active =
+                                        usize::from(matches!(state.mode, AssignMode::Manual));
+                                    components::form_row(
                                         ui,
+                                        &tokens,
                                         t!("dialog.new_track.assign").as_ref(),
                                         |ui| {
-                                            let auto = t!("dialog.new_track.assign.auto").to_string();
-                                            let manual =
-                                                t!("dialog.new_track.assign.manual").to_string();
-                                            let labels = [auto.as_str(), manual.as_str()];
-                                            let active = usize::from(matches!(
-                                                state.mode,
-                                                AssignMode::Manual
-                                            ));
-                                            let ctx = ui.ctx().clone();
-                                            let seg_w = (ui.available_width()
-                                                - crate::scaling::scaled_font(&ctx, 4.0))
-                                                * 0.5;
-                                            if let Some(idx) = crate::widgets::segmented::segmented_pill(
+                                            if controls::segmented_control(
                                                 ui,
-                                                &labels,
-                                                Some(active),
-                                                seg_w,
-                                                crate::widgets::control::h(&ctx),
-                                                crate::scaling::scaled_font(
-                                                    &ctx,
-                                                    crate::theme::BODY_FONT,
-                                                ),
+                                                &tokens,
+                                                &seg_labels,
+                                                &mut active,
                                                 "new_track_assign_mode",
+                                                true,
                                             ) {
-                                                state.mode = if idx == 0 {
+                                                state.mode = if active == 0 {
                                                     AssignMode::Auto
                                                 } else {
                                                     AssignMode::Manual
@@ -469,146 +542,158 @@ pub(crate) fn show_viewport(
                                     if state.mode == AssignMode::Manual {
                                         match state.kind {
                                             KindChoice::Midi => {
-                                                crate::widgets::rows::form_row(
+                                                let ports: Vec<String> = (0..16u8)
+                                                    .map(|p| ((b'A' + p) as char).to_string())
+                                                    .collect();
+                                                let port_refs: Vec<&str> =
+                                                    ports.iter().map(String::as_str).collect();
+                                                let mut port = state.manual_port as usize;
+                                                let mut port_changed = false;
+                                                components::form_row(
                                                     ui,
+                                                    &tokens,
                                                     t!("dialog.new_track.port").as_ref(),
                                                     |ui| {
-                                                        let w = ui.available_width();
-                                                        crate::widgets::combo::combo_box(
+                                                        let full = (ui.available_width()
+                                                            / tokens.factor)
+                                                            .max(1.0);
+                                                        port_changed = controls::combo_box(
                                                             ui,
+                                                            &tokens,
+                                                            &mut port,
+                                                            &port_refs,
+                                                            full,
                                                             "new_track_port",
-                                                            ((b'A'
-                                                                + state.manual_port.min(15))
-                                                                as char)
-                                                                .to_string(),
-                                                            w,
-                                                            |ui| {
-                                                                for p in 0..16u8 {
-                                                                    if crate::widgets::combo::combo_item(
-                                                                        ui,
-                                                                        state.manual_port == p,
-                                                                        ((b'A' + p) as char)
-                                                                            .to_string(),
-                                                                    )
-                                                                    .clicked()
-                                                                    {
-                                                                        state.manual_port = p;
-                                                                    }
-                                                                }
-                                                            },
+                                                            true,
                                                         );
                                                     },
                                                 );
-                                                crate::widgets::rows::form_row(
+                                                if port_changed {
+                                                    state.manual_port = port.min(15) as u8;
+                                                }
+                                                let channels: Vec<String> =
+                                                    (1..=16u8).map(|c| c.to_string()).collect();
+                                                let channel_refs: Vec<&str> =
+                                                    channels.iter().map(String::as_str).collect();
+                                                let mut channel = state.manual_channel as usize;
+                                                let mut channel_changed = false;
+                                                components::form_row(
                                                     ui,
+                                                    &tokens,
                                                     t!("dialog.new_track.channel").as_ref(),
                                                     |ui| {
-                                                        let w = ui.available_width();
-                                                        crate::widgets::combo::combo_box(
+                                                        let full = (ui.available_width()
+                                                            / tokens.factor)
+                                                            .max(1.0);
+                                                        channel_changed = controls::combo_box(
                                                             ui,
+                                                            &tokens,
+                                                            &mut channel,
+                                                            &channel_refs,
+                                                            full,
                                                             "new_track_channel",
-                                                            format!(
-                                                                "{}",
-                                                                state.manual_channel + 1
-                                                            ),
-                                                            w,
-                                                            |ui| {
-                                                                for c in 0..16u8 {
-                                                                    if crate::widgets::combo::combo_item(
-                                                                        ui,
-                                                                        state.manual_channel == c,
-                                                                        format!("{}", c + 1),
-                                                                    )
-                                                                    .clicked()
-                                                                    {
-                                                                        state.manual_channel = c;
-                                                                    }
-                                                                }
-                                                            },
+                                                            true,
                                                         );
                                                     },
                                                 );
+                                                if channel_changed {
+                                                    state.manual_channel = channel.min(15) as u8;
+                                                }
                                             }
                                             KindChoice::Audio => {
-                                                crate::widgets::rows::form_row(
+                                                let mut start =
+                                                    state.manual_audio.clamp(1, 65536) as i32;
+                                                let mut changed = false;
+                                                components::form_row(
                                                     ui,
+                                                    &tokens,
                                                     t!("dialog.new_track.audio_start").as_ref(),
                                                     |ui| {
-                                                        let w = ui.available_width();
-                                                        ui.add(
-                                                            crate::widgets::numeric_input::decimal_drag_value(
-                                                                &mut state.manual_audio,
-                                                            )
-                                                            .range(1..=u16::MAX as usize + 1)
-                                                            .width(w),
-                                                        );
+                                                        let full = (ui.available_width()
+                                                            / tokens.factor)
+                                                            .max(1.0);
+                                                        changed = controls::number_field(
+                                                            ui,
+                                                            &tokens,
+                                                            &mut start,
+                                                            1..=65536,
+                                                            1,
+                                                            full,
+                                                            "Audio Start",
+                                                            true,
+                                                        )
+                                                        .changed();
                                                     },
                                                 );
+                                                if changed {
+                                                    state.manual_audio =
+                                                        start.clamp(1, 65536) as usize;
+                                                }
                                             }
                                         }
                                     }
 
                                     let plan = plan(state, tracks);
                                     if let Some(err) = &plan.error {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(err)
-                                                    .color(crate::theme::text_primary())
-                                                    .size(crate::scaling::scaled_font(
-                                                        ui.ctx(),
-                                                        crate::theme::SUB_TITLE_FONT,
-                                                    )),
-                                            )
-                                            .wrap(),
+                                        let width = ui.available_width().max(1.0);
+                                        let _ = typography::text_wrapped(
+                                            ui,
+                                            &tokens,
+                                            TypeStyle::Body,
+                                            tokens.palette.danger,
+                                            err,
+                                            width,
                                         );
                                     }
                                     *plan_cb.borrow_mut() = Some(plan);
-                                    });
-                                },
-                                |ui| {
-                                    use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
-                                    // 内容区同帧已算好方案，直接取用（不碰 state）。
-                                    let mut plan_cell = plan_rc.borrow_mut();
-                                    let can_confirm = plan_cell
-                                        .as_ref()
-                                        .is_some_and(|p| !p.specs.is_empty());
-                                    let cancel = t!("common.cancel");
-                                    let confirm = t!("common.confirm");
-                                    if let Some(idx) = dialog_button_row(
-                                        ui,
-                                        &[
-                                            DialogButton::ghost(cancel.as_ref()),
-                                            DialogButton::primary(confirm.as_ref())
-                                                .enabled(can_confirm),
-                                        ],
-                                    ) {
-                                        if idx == 0 {
-                                            *action_cb.borrow_mut() =
-                                                Some(NewTrackAction::Cancel);
-                                            close = true;
-                                        } else if let Some(p) = plan_cell.take() {
-                                            let instrument = instrument_rc
-                                                .borrow()
-                                                .as_ref()
-                                                .and_then(|id| {
-                                                    plugins.iter().find(|pl| {
-                                                        pl.id == *id
-                                                            && pl.is_instrument
-                                                            && pl.error.is_none()
-                                                    })
-                                                })
-                                                .cloned();
-                                            *action_cb.borrow_mut() =
-                                                Some(NewTrackAction::Confirm {
-                                                    specs: p.specs,
-                                                    instrument,
-                                                });
-                                            close = true;
-                                        }
-                                    }
-                                },
+                                });
+                        },
+                    );
+
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(window.min.x, window.max.y - tokens.px(66.0)),
+                        window.max,
+                    );
+                    let cancel = t!("common.cancel").to_string();
+                    let confirm = t!("common.confirm").to_string();
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            let mut plan_cell = plan_rc.borrow_mut();
+                            let can_confirm =
+                                plan_cell.as_ref().is_some_and(|p| !p.specs.is_empty());
+                            let (cancel_clicked, confirm_clicked) = components::dialog_footer(
+                                ui,
+                                &tokens,
+                                window.width() / tokens.factor,
+                                None,
+                                &confirm,
+                                &cancel,
+                                can_confirm,
                             );
-                        });
+                            if cancel_clicked {
+                                *action_cb.borrow_mut() = Some(NewTrackAction::Cancel);
+                                close = true;
+                            } else if confirm_clicked && let Some(p) = plan_cell.take() {
+                                let instrument = instrument_rc
+                                    .borrow()
+                                    .as_ref()
+                                    .and_then(|id| {
+                                        plugins.iter().find(|pl| {
+                                            pl.id == *id && pl.is_instrument && pl.error.is_none()
+                                        })
+                                    })
+                                    .cloned();
+                                *action_cb.borrow_mut() = Some(NewTrackAction::Confirm {
+                                    specs: p.specs,
+                                    instrument,
+                                });
+                                close = true;
+                            }
+                        },
+                    );
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

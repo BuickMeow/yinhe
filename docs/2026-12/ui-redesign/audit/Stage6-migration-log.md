@@ -58,6 +58,9 @@
 - 乐器参数窗口 `dialogs/instrument_params.rs`：迁移外壳与列表到 UI Kit：左对齐标题栏、Ghost 图标重置按钮、分类 list_row_sized、surface 参数卡片、令牌文字/分隔线；保留旋钮拖动、单参数/全部重置、音频 SetSynthParams 与分页状态；
   - 回归 `body_lays_out_every_control_inside_the_panel` 通过（所有参数与分类在窗口内且顺序正确）。
 
+- 新建音轨窗口 `dialogs/new_track.rs`：迁移到 UI Kit：左对齐标题栏、MIDI/音频类型卡片、form_row + ComboBox 默认乐器/端口/通道、数字框数量与音频起点、Segmented 自动/指定分配、错误提示、Ghost 取消 + Primary 确认底栏；保留黑乐谱仅 MIDI 限制、channel_alloc 方案计算、截断提示、乐器插件过滤与确认/取消动作；
+  - `cargo test --no-run` 与 clippy 本文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
