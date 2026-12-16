@@ -918,6 +918,34 @@ pub(crate) fn slider(
     resp
 }
 
+/// ComboBox 文字左内边距（缩放后）。
+pub(crate) const COMBO_TEXT_INSET_X: f32 = 11.0;
+/// ComboBox 右侧箭头保留区宽度（缩放后）：箭头中心距右边 14、图标宽 18，另留 2px 文字间隙。
+pub(crate) const COMBO_ARROW_RESERVE: f32 = 25.0;
+
+/// 按候选文案实测下拉自然宽度（物理像素，含内边距与箭头保留区，限制在可用宽度内）。
+/// 所有内容自适应下拉都走这一份计算，绘制端使用同一组水平度量常量。
+pub(crate) fn combo_natural_width<'a>(
+    ctx: &egui::Context,
+    tokens: &Tokens,
+    labels: impl IntoIterator<Item = &'a str>,
+    max_width: f32,
+) -> f32 {
+    let font = typography::font_id(tokens, TypeStyle::Body);
+    let mut max_text = 0.0f32;
+    for label in labels {
+        let w = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        });
+        max_text = max_text.max(w);
+    }
+    let chrome = tokens.px(COMBO_TEXT_INSET_X + COMBO_ARROW_RESERVE);
+    let natural = (max_text + chrome).max(tokens.px(64.0));
+    natural.min(max_width.max(tokens.px(64.0)))
+}
+
 pub(crate) fn combo_box(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -965,21 +993,20 @@ pub(crate) fn combo_box(
         } else {
             tokens.color(ColorRole::Disabled)
         };
-        let galley = typography::layout_no_wrap(
+        let text_w =
+            (rect.width() - tokens.px(COMBO_TEXT_INSET_X) - tokens.px(COMBO_ARROW_RESERVE))
+                .max(1.0);
+        let galley = typography::layout_truncated(
             ui.painter(),
             tokens,
             TypeStyle::Body,
             color,
             selected_label,
+            text_w,
         );
-        let text_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + tokens.px(11.0), rect.min.y),
-            egui::pos2(rect.max.x - tokens.px(32.0), rect.max.y),
-        );
-        let pos = egui::pos2(text_rect.min.x, rect.center().y - galley.size().y * 0.5);
-        ui.painter()
-            .with_clip_rect(text_rect)
-            .galley(pos, galley, color);
+        let text_left = rect.min.x + tokens.px(COMBO_TEXT_INSET_X);
+        let pos = egui::pos2(text_left, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(pos, galley, color);
         paint_icon(
             ui.painter(),
             tokens,

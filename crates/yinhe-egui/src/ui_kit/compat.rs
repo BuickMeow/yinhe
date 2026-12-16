@@ -228,7 +228,10 @@ pub(crate) fn combo_box(
             tokens.palette.surface_2
         };
         ui.painter().rect_filled(rect, radius, bg);
-        let text_w = (rect.width() - tokens.px(36.0)).max(1.0);
+        let text_w = (rect.width()
+            - tokens.px(super::controls::COMBO_TEXT_INSET_X)
+            - tokens.px(super::controls::COMBO_ARROW_RESERVE))
+        .max(1.0);
         let galley = typography::layout_truncated(
             ui.painter(),
             &tokens,
@@ -239,7 +242,7 @@ pub(crate) fn combo_box(
         );
         ui.painter().galley(
             egui::pos2(
-                rect.min.x + tokens.px(11.0),
+                rect.min.x + tokens.px(super::controls::COMBO_TEXT_INSET_X),
                 rect.center().y - galley.size().y * 0.5,
             ),
             galley,
@@ -638,6 +641,67 @@ mod tests {
         assert_eq!(
             stroked_backgrounds, 0,
             "弹窗不应再叠加描边，实际 {stroked_backgrounds} 个描边"
+        );
+    }
+
+    #[test]
+    fn combo_text_not_clipped() {
+        let labels = ["短选项", "这是一个很长的选项标签用于检查宽度", "中选项"];
+        let options: Vec<(usize, String)> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| (i, (*label).to_owned()))
+            .collect();
+        let label_refs = labels.to_vec();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(600.0, 120.0))
+            .build_ui_state(
+                move |ui, selected: &mut usize| {
+                    let width = crate::ui_kit::controls::combo_natural_width(
+                        ui.ctx(),
+                        &Tokens::active(ui.ctx()),
+                        label_refs.iter().copied(),
+                        ui.available_width(),
+                    );
+                    combo_select(ui, "compat_combo_width", selected, width, &options);
+                },
+                1usize,
+            );
+        h.step();
+        h.step();
+        let combo_rect = h
+            .get_by_role_and_label(egui::Role::ComboBox, labels[1])
+            .rect();
+        let text = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == labels[1] => {
+                    Some((t.pos.x, t.galley.size().x))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                let texts: Vec<String> = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                panic!("兼容层下拉完整文本未绘制（可能被截断）：{texts:?}")
+            });
+        let tokens = Tokens::active(&h.ctx);
+        let right_limit = combo_rect.max.x - tokens.px(25.0) + 0.5;
+        assert!(
+            text.0 + text.1 <= right_limit,
+            "兼容层下拉文字超出文字区：right={} limit={right_limit} combo={combo_rect:?}",
+            text.0 + text.1
         );
     }
 }

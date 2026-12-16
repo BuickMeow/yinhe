@@ -612,22 +612,8 @@ pub(crate) fn settings_search_box(
 
 /// 按候选文案实测下拉宽度（含左右内边距与右侧箭头），贴合设计稿的内容宽度。
 pub(crate) fn combo_width_for<'a>(ui: &egui::Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| scaled_font(&ctx, v);
-    let font = egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT));
-    let mut max_text = 0.0f32;
-    for label in labels {
-        let w = ui.fonts_mut(|f| {
-            f.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-                .size()
-                .x
-        });
-        max_text = max_text.max(w);
-    }
-    let pad_x = crate::widgets::control::pad_x(&ctx);
-    let icon_w = scale(18.0);
-    let natural = (max_text + pad_x * 2.0 + icon_w + scale(2.0)).max(scale(64.0));
-    natural.min(ui.available_width().max(scale(64.0)))
+    let tokens = crate::ui_kit::tokens::Tokens::active(ui.ctx());
+    crate::ui_kit::controls::combo_natural_width(ui.ctx(), &tokens, labels, ui.available_width())
 }
 
 /// 内容宽度自适应下拉（UI Kit ComboBox）。

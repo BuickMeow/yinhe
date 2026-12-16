@@ -384,3 +384,73 @@ mod a11y_tests {
         harness.check_accessibility();
     }
 }
+
+#[cfg(test)]
+mod combo_width_tests {
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    #[test]
+    fn combo_text_not_clipped() {
+        let labels = ["短选项", "这是一个很长的选项标签用于检查宽度", "中选项"];
+        let options: Vec<(usize, String)> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| (i, (*label).to_owned()))
+            .collect();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(600.0, 120.0))
+            .build_ui_state(
+                move |ui, selected: &mut usize| {
+                    settings_combo_select(ui, "combo_width_entry", selected, &options);
+                },
+                1usize,
+            );
+        h.step();
+        h.step();
+        let combo_rect = h
+            .get_by_role_and_label(egui::Role::ComboBox, labels[1])
+            .rect();
+        let text = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == labels[1] => {
+                    Some((t.pos.x, t.galley.size().x, clipped.clip_rect))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                let texts: Vec<String> = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                panic!("完整选中文本未绘制（可能被截断）：{texts:?}")
+            });
+        let tokens = crate::ui_kit::Tokens::active(&h.ctx);
+        let right_limit = combo_rect.max.x - tokens.px(25.0) + 0.5;
+        let text_right = text.0 + text.1;
+        assert!(
+            text_right <= right_limit,
+            "下拉文字超出文字区：right={text_right} limit={right_limit} combo={combo_rect:?}"
+        );
+        assert!(
+            text.2.max.x + 0.5 >= text_right,
+            "下拉文字被裁剪矩形截断：text_right={text_right} clip={:?}",
+            text.2
+        );
+        assert!(
+            combo_rect.width() > tokens.px(64.0),
+            "内容自适应宽度应大于最小宽度：{combo_rect:?}"
+        );
+    }
+}
