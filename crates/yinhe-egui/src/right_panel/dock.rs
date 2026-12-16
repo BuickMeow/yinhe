@@ -136,12 +136,17 @@ pub(crate) fn show(
         let g = &geoms[ci];
 
         // 内容区（先画，头覆盖其上无妨）。边距留给标签卡/内容，分割线不缩进。
-        ui.scope_builder(egui::UiBuilder::new().max_rect(g.content_inner), |ui| {
-            ui.set_clip_rect(g.content);
-            if let Some(kind) = col.active_kind() {
-                render_content(ui, kind, g.content_inner);
-            }
-        });
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(g.content_inner)
+                .id_salt(("rpanel_column", ci)),
+            |ui| {
+                ui.set_clip_rect(g.content);
+                if let Some(kind) = col.active_kind() {
+                    render_content(ui, kind, g.content_inner);
+                }
+            },
+        );
 
         // 选项卡头。
         paint_header(ui, g, col, ci, &mut drag, &mut changed, &mut tab_rects[ci]);
@@ -401,4 +406,102 @@ fn compute_drop(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 同一面板类型出现在多栏时，各栏滚动状态必须相互独立。
+    #[test]
+    fn identical_panel_kinds_keep_independent_scroll_state() {
+        let layout = RightPanelLayout {
+            columns: (0..3)
+                .map(|_| PanelColumn::single(PanelKind::Track))
+                .collect(),
+        };
+        let mut layout = layout;
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(340.0, 600.0))
+            .build_ui(move |ui| {
+                show(ui, ui.max_rect(), &mut layout, |ui, _kind, _rect| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("dock_test_scroll")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            for _ in 0..20 {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 24.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.label("单元格");
+                                    },
+                                );
+                            }
+                        });
+                });
+            });
+        h.run();
+
+        let rows = |h: &egui_kittest::Harness<'_, ()>| -> Vec<(f32, f32)> {
+            let mut out: Vec<(f32, f32)> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "单元格" => {
+                        Some((s.clip_rect.center().y, t.pos.y))
+                    }
+                    _ => None,
+                })
+                .collect();
+            out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            out
+        };
+        // 每栏取最上方可见行作为该栏滚动位置探针。
+        let first_rows = |pairs: Vec<(f32, f32)>| -> Vec<f32> {
+            let mut columns: Vec<(f32, f32)> = Vec::new();
+            for (cy, y) in pairs {
+                if let Some(last) = columns.last_mut()
+                    && (last.0 - cy).abs() < 1.0
+                {
+                    last.1 = last.1.min(y);
+                } else {
+                    columns.push((cy, y));
+                }
+            }
+            columns.into_iter().map(|(_, y)| y).collect()
+        };
+
+        let before = first_rows(rows(&h));
+        assert_eq!(before.len(), 3, "三栏应各渲染内容");
+
+        h.hover_at(egui::pos2(170.0, 300.0));
+        h.step();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        for _ in 0..8 {
+            h.step();
+        }
+
+        let after = first_rows(rows(&h));
+        assert_eq!(after.len(), 3);
+        let moved: Vec<f32> = before
+            .iter()
+            .zip(after.iter())
+            .map(|(b, a)| b - a)
+            .collect();
+        assert!(moved[1] > 10.0, "中栏应滚动，实际位移 {moved:?}");
+        assert!(
+            moved[0].abs() < 0.5 && moved[2].abs() < 0.5,
+            "邻栏不应随中栏滚动，位移 {moved:?}"
+        );
+    }
 }
