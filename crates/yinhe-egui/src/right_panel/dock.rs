@@ -12,10 +12,10 @@ use crate::theme;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
-/// 选项卡栏高度（比选项卡本身高，选项卡在其中垂直居中）。
-const TAB_BAR_H: f32 = 42.0;
-/// 选项卡本身高度。
-const TAB_H: f32 = 28.0;
+/// 选项卡栏高度：24px 选项卡 + 上下各 4px，紧凑但不拥挤。
+const TAB_BAR_H: f32 = 32.0;
+/// 选项卡本身高度（与标准控件高度一致）。
+const TAB_H: f32 = 24.0;
 /// 栏间分割线厚度（与项目其它分割线一致）。
 const SPLIT_H: f32 = theme::SPLIT_GAP;
 /// 判定「分裂出新栏」的边界命中带（上一行底端附近）。
@@ -411,6 +411,60 @@ fn compute_drop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 标签栏紧凑：32 高、24 高标签、上下各 4px，左右首标签距栏边 8。
+    #[test]
+    fn tab_bar_is_compact_and_tabs_are_centered() {
+        use egui_kittest::kittest::Queryable as _;
+
+        assert_eq!((TAB_BAR_H, TAB_H), (32.0, 24.0));
+        let mut layout = RightPanelLayout {
+            columns: vec![PanelColumn {
+                tabs: vec![PanelKind::Track, PanelKind::Channel],
+                active: 0,
+                height_weight: 1.0,
+            }],
+        };
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let origin_in = origin.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(340.0, 300.0))
+            .build_ui(move |ui| {
+                let rect = ui.max_rect();
+                origin_in.set(rect.min);
+                show(ui, rect, &mut layout, |_ui, _kind, _rect| {});
+            });
+        h.run();
+        let origin = origin.get();
+        let tabs: Vec<egui::Rect> = h
+            .query_all_by_role(egui::Role::Tab)
+            .map(|n| n.rect().translate(-origin.to_vec2()))
+            .collect();
+        assert_eq!(tabs.len(), 2, "应渲染两个标签: {tabs:?}");
+        for (i, r) in tabs.iter().enumerate() {
+            assert!(
+                (r.height() - TAB_H).abs() <= 0.5,
+                "第 {i} 个标签高应为 {TAB_H}，实际 {r:?}"
+            );
+            let expected_top = (TAB_BAR_H - TAB_H) * 0.5;
+            assert!(
+                (r.min.y - expected_top).abs() <= 0.5,
+                "第 {i} 个标签应垂直居中（顶边 {expected_top}），实际 {r:?}"
+            );
+        }
+        assert!(
+            (tabs[0].min.x - PAD_X).abs() <= 0.5,
+            "首标签距左缘应为 {PAD_X}，实际 {:?}",
+            tabs[0]
+        );
+        let gap = tabs[1].min.x - tabs[0].max.x;
+        assert!(
+            (gap - 4.0).abs() <= 0.5,
+            "标签间距应为 4，实际 {gap:.1}"
+        );
+    }
 
     /// 同一面板类型出现在多栏时，各栏滚动状态必须相互独立。
     #[test]
