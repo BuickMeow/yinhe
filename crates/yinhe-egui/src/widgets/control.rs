@@ -10,16 +10,12 @@ use eframe::egui;
 pub const CONTROL_H: f32 = crate::ui_kit::tokens::density::CONTROL_H;
 /// 标准控件圆角（与 `flat::FILLED_RADIUS` 一致）。
 pub const CONTROL_RADIUS: f32 = 6.0;
-/// 标准控件水平内边距。
-pub const CONTROL_PAD_X: f32 = 8.0;
 const ROOMY_RADIUS: f32 = 8.0;
-const ROOMY_PAD_X: f32 = 12.0;
 
 #[derive(Clone, Copy)]
 struct ControlStyle {
     h: f32,
     radius: f32,
-    pad_x: f32,
     borderless: bool,
 }
 
@@ -28,7 +24,6 @@ impl Default for ControlStyle {
         Self {
             h: CONTROL_H,
             radius: CONTROL_RADIUS,
-            pad_x: CONTROL_PAD_X,
             borderless: false,
         }
     }
@@ -71,7 +66,6 @@ pub fn roomy_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
         ControlStyle {
             h: crate::ui_kit::tokens::density::DIALOG_CONTROL_H,
             radius: ROOMY_RADIUS,
-            pad_x: ROOMY_PAD_X,
             borderless: true,
         },
         add,
@@ -85,7 +79,6 @@ pub fn compact_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R)
         ControlStyle {
             h: crate::ui_kit::tokens::density::COMPACT_CONTROL_H,
             radius: ROOMY_RADIUS,
-            pad_x: ROOMY_PAD_X,
             borderless: true,
         },
         add,
@@ -95,11 +88,6 @@ pub fn compact_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R)
 /// 随字体缩放的标准控件圆角。
 pub fn radius(ctx: &egui::Context) -> f32 {
     crate::scaling::scaled_font(ctx, style(ctx).radius)
-}
-
-/// 随字体缩放的标准控件水平内边距。
-pub fn pad_x(ctx: &egui::Context) -> f32 {
-    crate::scaling::scaled_font(ctx, style(ctx).pad_x)
 }
 
 /// 输入类控件底色：主界面沿用旧表面色，新设计作用域使用抬升的控件底色。
@@ -116,24 +104,6 @@ pub fn is_borderless(ctx: &egui::Context) -> bool {
     style(ctx).borderless
 }
 
-/// 三态底色：禁用 / 按下 / 悬停 / 常态。
-pub fn state_fill(
-    base: egui::Color32,
-    enabled: bool,
-    hovered: bool,
-    pressed: bool,
-) -> egui::Color32 {
-    if !enabled {
-        crate::theme::text_disabled().gamma_multiply(0.25)
-    } else if pressed {
-        crate::theme::pressed_color(base)
-    } else if hovered {
-        crate::theme::hover_color(base)
-    } else {
-        base
-    }
-}
-
 /// 控件描边：默认沿用旧界面描边，新设计作用域只保留焦点强调色。
 pub fn control_stroke(ctx: &egui::Context, enabled: bool, focused: bool) -> egui::Stroke {
     if focused && enabled {
@@ -144,19 +114,5 @@ pub fn control_stroke(ctx: &egui::Context, enabled: bool, focused: bool) -> egui
         egui::Stroke::new(1.0, crate::theme::line_fg().gamma_multiply(0.35))
     } else {
         egui::Stroke::new(1.0, crate::theme::line_fg())
-    }
-}
-
-/// 画标准控件底（圆角矩形填充 + 内描边）。`radius` 由 [`radius`] 提供以保证随字体缩放。
-pub fn paint_bg(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    radius: f32,
-    fill: egui::Color32,
-    stroke: egui::Stroke,
-) {
-    painter.rect_filled(rect, radius, fill);
-    if !stroke.is_empty() {
-        painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
     }
 }

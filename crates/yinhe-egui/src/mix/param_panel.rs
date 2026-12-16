@@ -237,7 +237,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                                     .size(scale(crate::theme::BODY_FONT))
                                     .color(crate::theme::text_label()),
                             );
-                            let search_resp = crate::widgets::text_input::control_text_input(
+                            let search_resp = crate::ui_kit::compat::control_text_input(
                                 ui,
                                 &mut panel.search,
                                 200.0,

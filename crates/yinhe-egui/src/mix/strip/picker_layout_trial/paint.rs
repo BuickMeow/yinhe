@@ -131,7 +131,7 @@ fn paint_search_input(ui: &mut egui::Ui, state: &mut TrialState, geo: &mut Geome
     frame_child(ui, rect, egui::Layout::top_down(egui::Align::Min), |ui| {
         let start = ui.next_widget_position();
         let width = ui.available_width().max(1.0);
-        let search_resp = crate::widgets::text_input::control_text_input(
+        let search_resp = crate::ui_kit::compat::control_text_input(
             ui,
             &mut state.filter,
             width,

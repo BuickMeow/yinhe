@@ -28,7 +28,6 @@ pub mod selection_actions;
 pub mod split_handle;
 pub(crate) mod square_lock;
 pub(crate) mod switch;
-pub(crate) mod text_input;
 pub mod time_ruler;
 pub mod timecode;
 pub mod toast;

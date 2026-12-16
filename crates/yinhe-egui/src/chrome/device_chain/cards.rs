@@ -521,7 +521,7 @@ pub(super) fn instrument_card(
                     .data_mut(|d| d.get_temp::<bool>(open_id))
                     .unwrap_or(false);
                 if open {
-                    let search_resp = crate::widgets::text_input::control_text_input(
+                    let search_resp = crate::ui_kit::compat::control_text_input(
                         ui,
                         search,
                         88.0,
