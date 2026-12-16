@@ -37,6 +37,9 @@
 - 自动保存恢复窗口：`dialogs/autosave_recovery.rs` 迁移到 UI Kit：左对齐标题栏、Caption 说明、surface 列表卡片（36 高文件名/时间只读行 + 24 高原文件路径、分隔线）、Danger 丢弃 / Primary 恢复底栏；保留最多 50 项、超出提示、关闭不处理与返回动作；
   - 新增 `components::list_info_row`；`cargo test --no-run` 与 clippy 本文件无新增 warning。
 
+- GPU 设备丢失提示窗口：`dialogs/gpu_device_lost.rs` 迁移到 UI Kit 标题栏、Body 消息/说明、Primary 退出底栏；保留不可关闭退出语义与返回 true 表示退出；
+  - `cargo test --no-run` 与 clippy 本文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

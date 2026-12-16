@@ -1,6 +1,11 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use crate::ui_kit::components;
+use crate::ui_kit::controls::{self, ButtonKind};
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
 /// 不可恢复的 GPU 硬件/驱动错误提示对话框。
 ///
 /// 触发条件（在 `App::show_dialogs` 中）：任一 `RenderContext::device_lost()`
@@ -43,43 +48,91 @@ pub(crate) fn show_viewport(ctx: &egui::Context) -> bool {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
+            let title = t!("dialog.gpu_lost.title").to_string();
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar_left(
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    components::dialog_titlebar_left(
                         ui,
-                        t!("dialog.gpu_lost.title").as_ref(),
-                        &mut close,
+                        &tokens,
+                        &title,
+                        "gpu_device_lost",
                         false,
+                        &mut close,
                     );
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                        crate::chrome::dialog::content_with_bottom_buttons(
-                            ui,
-                            btn_zone_h,
-                            |ui| {
-                                ui.add_space(8.0);
-                                ui.label(t!("dialog.gpu_lost.message").as_ref());
-                                ui.add_space(4.0);
-                                ui.label(t!("dialog.gpu_lost.action").as_ref());
-                            },
-                            |ui| {
-                                use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
-                                };
-                                let exit = t!("common.exit_app");
-                                if dialog_button_row(ui, &[DialogButton::primary(exit.as_ref())])
-                                    .is_some()
-                                {
-                                    close = true;
-                                    *exit_capture.borrow_mut() = true;
-                                }
-                            },
-                        );
-                    });
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.min.y + tokens.px(38.0 + 14.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(66.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            ui.set_width(ui.available_width().max(1.0));
+                            ui.spacing_mut().item_spacing.y = tokens.px(6.0);
+                            let width = ui.available_width().max(1.0);
+                            let _ = typography::text_wrapped(
+                                ui,
+                                &tokens,
+                                TypeStyle::Body,
+                                tokens.palette.text,
+                                t!("dialog.gpu_lost.message").as_ref(),
+                                width,
+                            );
+                            let _ = typography::text_wrapped(
+                                ui,
+                                &tokens,
+                                TypeStyle::Body,
+                                tokens.palette.text_2,
+                                t!("dialog.gpu_lost.action").as_ref(),
+                                width,
+                            );
+                        },
+                    );
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.max.y - tokens.px(50.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(18.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        |ui| {
+                            let exit = t!("common.exit_app");
+                            if controls::button(
+                                ui,
+                                &tokens,
+                                exit.as_ref(),
+                                ButtonKind::Primary,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                                *exit_capture.borrow_mut() = true;
+                            }
+                        },
+                    );
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
