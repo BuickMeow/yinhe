@@ -125,7 +125,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
                         .inner_margin(egui::Margin::same(0)),
                 )
                 .show(vctx, |ui| {
-                    components::dialog_titlebar_left(
+                    components::dialog_titlebar(
                         ui,
                         &tokens,
                         title.as_ref(),

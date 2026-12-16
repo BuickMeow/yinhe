@@ -230,6 +230,7 @@ pub(crate) fn show_category_page(
     settings: &mut AudioSettings,
     main_ctx: &egui::Context,
     tokens: &Tokens,
+    close: &mut bool,
 ) -> bool {
     let mut changed = false;
     let window = ui.max_rect();
@@ -243,7 +244,7 @@ pub(crate) fn show_category_page(
         slots.titlebar,
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
-            components::dialog_titlebar(ui, tokens, &title, true);
+            components::dialog_titlebar(ui, tokens, &title, "settings_titlebar", true, close);
         },
     );
     let active_tab = settings.ui_session.settings_tab.min(

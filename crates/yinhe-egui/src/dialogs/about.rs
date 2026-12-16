@@ -133,62 +133,6 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
     );
 }
 
-fn draw_title_bar(ui: &mut egui::Ui, tokens: &Tokens, title: &str, close: &mut bool) {
-    let rect = components::dialog_titlebar(ui, tokens, title, true).rect;
-    let drag_rect = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2(rect.max.x - tokens.px(38.0), rect.max.y),
-    );
-    let drag = ui.interact(
-        drag_rect,
-        ui.scope_id().with("about_title_drag"),
-        egui::Sense::click_and_drag(),
-    );
-    if drag.dragged_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
-    let close_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.max.x - tokens.px(8.0) - tokens.px(28.0),
-            rect.min.y + tokens.px(5.0),
-        ),
-        egui::vec2(tokens.px(28.0), tokens.px(28.0)),
-    );
-    let close_resp = ui.interact(
-        close_rect,
-        ui.scope_id().with("about_title_close"),
-        egui::Sense::click(),
-    );
-    if close_resp.clicked() {
-        *close = true;
-    }
-    ui.painter().text(
-        close_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        egui_material_icons::icons::ICON_CLOSE.codepoint,
-        egui::FontId::new(
-            tokens.px(18.0),
-            egui_material_icons::icons::ICON_CLOSE.font_family(),
-        ),
-        tokens.palette.text_3,
-    );
-    let g = typography::layout_no_wrap(
-        ui.painter(),
-        tokens,
-        TypeStyle::TitleBar,
-        tokens.palette.text_2,
-        title,
-    );
-    ui.painter().galley(
-        egui::pos2(
-            rect.center().x - g.size().x * 0.5,
-            rect.center().y - g.size().y * 0.5,
-        ),
-        g,
-        tokens.palette.text_2,
-    );
-}
-
 pub(crate) fn show_viewport(ctx: &egui::Context, show: &mut bool) {
     if !*show {
         return;
@@ -219,7 +163,14 @@ pub(crate) fn show_viewport(ctx: &egui::Context, show: &mut bool) {
                 )
                 .show(vctx, |ui| {
                     let mut title_close = false;
-                    draw_title_bar(ui, &tokens, title.as_ref(), &mut title_close);
+                    components::dialog_titlebar(
+                        ui,
+                        &tokens,
+                        title.as_ref(),
+                        "about_title",
+                        false,
+                        &mut title_close,
+                    );
                     if title_close {
                         *show = false;
                         hide_requested = true;

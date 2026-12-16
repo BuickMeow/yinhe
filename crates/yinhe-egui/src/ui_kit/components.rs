@@ -459,16 +459,92 @@ pub(crate) fn nav_item_sized(
     resp
 }
 
-/// 弹窗标题栏（`.titlebar`）：D5 统一 32 高，居中标题与右侧关闭按钮。
+/// 弹窗标题栏的平台布局结果（绘制与几何测试共用）。
+#[derive(Clone, Copy, Debug)]
+struct DialogTitleBarLayout {
+    title_center: egui::Pos2,
+    title_max_width: f32,
+    close_rect: Option<egui::Rect>,
+    drag_rect: egui::Rect,
+}
+
+/// 按平台侧别计算弹窗标题栏布局：标题在整条标题栏居中，左右按控制区避让。
+fn dialog_titlebar_layout(
+    rect: egui::Rect,
+    tokens: &Tokens,
+    side: crate::chrome::titlebar_layout::ControlSide,
+    fullscreen: bool,
+) -> DialogTitleBarLayout {
+    use crate::chrome::titlebar_layout::{
+        ControlSide, DIALOG_CLOSE_MARGIN, DIALOG_CLOSE_SIZE, TITLE_CONTROL_GAP, TitleBarInsets,
+    };
+    let insets = TitleBarInsets::dialog(side, fullscreen, tokens.factor);
+    let close_size = tokens.px(DIALOG_CLOSE_SIZE);
+    let close_rect = match side {
+        ControlSide::Right => Some(egui::Rect::from_min_size(
+            egui::pos2(
+                rect.max.x - tokens.px(DIALOG_CLOSE_MARGIN) - close_size,
+                rect.min.y + (rect.height() - close_size) * 0.5,
+            ),
+            egui::vec2(close_size, close_size),
+        )),
+        ControlSide::Left => None,
+    };
+    let drag_min_x = rect.min.x + insets.left;
+    let drag_max_x = match close_rect {
+        Some(close) => close.min.x - tokens.px(2.0),
+        None => rect.max.x,
+    };
+    let drag_rect = egui::Rect::from_min_max(
+        egui::pos2(drag_min_x.min(rect.max.x), rect.min.y),
+        egui::pos2(drag_max_x.max(drag_min_x), rect.max.y),
+    );
+    DialogTitleBarLayout {
+        title_center: rect.center(),
+        title_max_width: insets
+            .centered_title_max_width(rect.width(), tokens.px(TITLE_CONTROL_GAP)),
+        close_rect,
+        drag_rect,
+    }
+}
+
+/// 弹窗标题栏（`.titlebar`）：D5 统一 32 高，标题居中。
+/// macOS 左侧给系统红绿灯、不自绘关闭按钮；其它平台右侧自绘关闭按钮。
+/// 同时负责拖动、双击最大化与关闭按钮点击（`close` 置 true）。
 pub(crate) fn dialog_titlebar(
     ui: &mut Ui,
     tokens: &Tokens,
     title: &str,
-    draw_close: bool,
+    id_salt: &str,
+    allow_maximize: bool,
+    close: &mut bool,
+) -> Response {
+    dialog_titlebar_for_side(
+        ui,
+        tokens,
+        title,
+        id_salt,
+        allow_maximize,
+        close,
+        crate::chrome::titlebar_layout::ControlSide::current(),
+    )
+}
+
+fn dialog_titlebar_for_side(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    title: &str,
+    id_salt: &str,
+    allow_maximize: bool,
+    close: &mut bool,
+    side: crate::chrome::titlebar_layout::ControlSide,
 ) -> Response {
     let width = ui.available_width().max(1.0);
     let height = tokens.px(super::tokens::density::TITLE_BAR_H);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
+    let layout = dialog_titlebar_layout(rect, tokens, side, fullscreen);
+
     if ui.is_rect_visible(rect) {
         ui.painter()
             .rect_filled(rect, 0.0, tokens.palette.bg_elevated);
@@ -477,39 +553,75 @@ pub(crate) fn dialog_titlebar(
             rect.max.y - 0.5,
             Stroke::new(1.0, tokens.palette.border),
         );
-        let title_galley = typography::layout_no_wrap(
+        let title_galley = typography::layout_truncated(
             ui.painter(),
             tokens,
             TypeStyle::TitleBar,
             tokens.palette.text_2,
             title,
+            layout.title_max_width,
         );
         ui.painter().galley(
             egui::pos2(
-                rect.center().x - title_galley.size().x * 0.5,
-                rect.center().y - title_galley.size().y * 0.5,
+                layout.title_center.x - title_galley.size().x * 0.5,
+                layout.title_center.y - title_galley.size().y * 0.5,
             ),
             title_galley,
             tokens.palette.text_2,
         );
-        if draw_close {
-            let close_rect = egui::Rect::from_min_size(
-                egui::pos2(
-                    rect.max.x - tokens.px(8.0) - tokens.px(28.0),
-                    rect.min.y + (height - tokens.px(28.0)) * 0.5,
-                ),
-                egui::vec2(tokens.px(28.0), tokens.px(28.0)),
-            );
+    }
+
+    let drag = ui.interact(
+        layout.drag_rect,
+        ui.scope_id().with((id_salt, "drag")),
+        Sense::click_and_drag(),
+    );
+    if drag.dragged_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    if allow_maximize && drag.clicked_by(egui::PointerButton::Primary) {
+        const DOUBLE_CLICK_MS: f64 = 400.0;
+        let dbl_id = ui.scope_id().with((id_salt, "dbl"));
+        let now = ui.input(|i| i.time);
+        let last: f64 = ui.data_mut(|d| d.get_persisted(dbl_id)).unwrap_or(0.0);
+        if now - last < DOUBLE_CLICK_MS / 1000.0 {
+            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            ui.data_mut(|d| d.insert_persisted(dbl_id, 0.0));
+        } else {
+            ui.data_mut(|d| d.insert_persisted(dbl_id, now));
+        }
+    }
+
+    if let Some(close_rect) = layout.close_rect {
+        let close_resp = ui.interact(
+            close_rect,
+            ui.scope_id().with((id_salt, "close")),
+            Sense::click(),
+        );
+        let label = rust_i18n::t!("hint.title_bar.close").to_string();
+        close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+        if ui.is_rect_visible(close_rect) {
+            if close_resp.hovered() {
+                ui.painter()
+                    .rect_filled(close_rect, tokens.px(6.0), tokens.palette.surface_3);
+            }
+            let icon = egui_material_icons::icons::ICON_CLOSE;
             ui.painter().text(
                 close_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                egui_material_icons::icons::ICON_CLOSE.codepoint,
-                egui::FontId::new(
-                    tokens.px(18.0),
-                    egui_material_icons::icons::ICON_CLOSE.font_family(),
-                ),
-                tokens.palette.text_3,
+                icon.codepoint,
+                egui::FontId::new(tokens.px(18.0), icon.font_family()),
+                if close_resp.hovered() {
+                    tokens.palette.text
+                } else {
+                    tokens.palette.text_3
+                },
             );
+        }
+        if close_resp.clicked() {
+            *close = true;
         }
     }
     resp
@@ -576,142 +688,109 @@ pub(crate) fn dialog_footer(
     )
 }
 
-/// 左对齐标题栏（`.titlebar.left`）：D5 统一 32 高、左侧 DialogTitle、右侧关闭。
-/// 支持标题区域拖动窗口；`id_salt` 用于区分不同弹窗的交互 id。
-pub(crate) fn dialog_titlebar_left(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    title: &str,
-    id_salt: &str,
-    allow_maximize: bool,
-    close: &mut bool,
-) -> Response {
-    let width = ui.available_width().max(1.0);
-    let height = tokens.px(super::tokens::density::TITLE_BAR_H);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        ui.painter()
-            .rect_filled(rect, 0.0, tokens.palette.bg_elevated);
-        ui.painter().hline(
-            rect.x_range(),
-            rect.max.y - 0.5,
-            Stroke::new(1.0, tokens.palette.border),
-        );
-        let title_galley = typography::layout_truncated(
-            ui.painter(),
-            tokens,
-            TypeStyle::DialogTitle,
-            tokens.palette.text,
-            title,
-            (rect.width() - tokens.px(20.0) - tokens.px(44.0)).max(1.0),
-        );
-        ui.painter().galley(
-            egui::pos2(
-                rect.min.x + tokens.px(20.0),
-                rect.center().y - title_galley.size().y * 0.5,
-            ),
-            title_galley,
-            tokens.palette.text,
-        );
-    }
-    let close_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.max.x - tokens.px(8.0) - tokens.px(28.0),
-            rect.min.y + (height - tokens.px(28.0)) * 0.5,
-        ),
-        egui::vec2(tokens.px(28.0), tokens.px(28.0)),
-    );
-    let drag_rect = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2(close_rect.min.x - tokens.px(2.0), rect.max.y),
-    );
-    let drag = ui.interact(
-        drag_rect,
-        ui.scope_id().with((id_salt, "drag")),
-        Sense::click_and_drag(),
-    );
-    if drag.dragged_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
-    if allow_maximize && drag.clicked_by(egui::PointerButton::Primary) {
-        const DOUBLE_CLICK_MS: f64 = 400.0;
-        let dbl_id = ui.scope_id().with((id_salt, "dbl"));
-        let now = ui.input(|i| i.time);
-        let last: f64 = ui.data_mut(|d| d.get_persisted(dbl_id)).unwrap_or(0.0);
-        if now - last < DOUBLE_CLICK_MS / 1000.0 {
-            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            ui.data_mut(|d| d.insert_persisted(dbl_id, 0.0));
-        } else {
-            ui.data_mut(|d| d.insert_persisted(dbl_id, now));
-        }
-    }
-    let close_resp = ui.interact(
-        close_rect,
-        ui.scope_id().with((id_salt, "close")),
-        Sense::click(),
-    );
-    close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "关闭".to_owned()));
-    if ui.is_rect_visible(close_rect) {
-        if close_resp.hovered() {
-            ui.painter()
-                .rect_filled(close_rect, tokens.px(6.0), tokens.palette.surface_3);
-        }
-        let icon = egui_material_icons::icons::ICON_CLOSE;
-        ui.painter().text(
-            close_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon.codepoint,
-            egui::FontId::new(tokens.px(18.0), icon.font_family()),
-            if close_resp.hovered() {
-                tokens.palette.text
-            } else {
-                tokens.palette.text_3
-            },
-        );
-    }
-    if close_resp.clicked() {
-        *close = true;
-    }
-    resp
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chrome::titlebar_layout::ControlSide;
+    use egui_kittest::kittest::Queryable as _;
 
-    /// DTOKENS：左侧/居中子窗口标题栏统一 32 高。
-    #[test]
-    fn dialog_titlebar_height_unified_at_32() {
-        let heights = std::rc::Rc::new(std::cell::RefCell::new(Vec::<f32>::new()));
-        let out = heights.clone();
+    #[derive(Default)]
+    struct TitleBarState {
+        height: f32,
+        closed: bool,
+    }
+
+    fn harness_for_side(side: ControlSide) -> egui_kittest::Harness<'static, TitleBarState> {
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
-            .with_size(egui::vec2(360.0, 200.0))
-            .build_ui(move |ui| {
-                let tokens = Tokens::new(ui.ctx(), false);
-                let a = dialog_titlebar(ui, &tokens, "设置", true).rect.height();
-                let mut close = false;
-                let b = dialog_titlebar_left(ui, &tokens, "导出", "test_tb", false, &mut close)
-                    .rect
-                    .height();
-                let mut v = out.borrow_mut();
-                v.clear();
-                v.push(a);
-                v.push(b);
-            });
+            .with_size(egui::vec2(360.0, 120.0))
+            .build_ui_state(
+                move |ui, st: &mut TitleBarState| {
+                    let tokens = Tokens::new(ui.ctx(), true);
+                    let bar = dialog_titlebar_for_side(
+                        ui,
+                        &tokens,
+                        "设置",
+                        "test_tb",
+                        false,
+                        &mut st.closed,
+                        side,
+                    );
+                    st.height = bar.rect.height();
+                },
+                TitleBarState::default(),
+            );
         h.step();
         h.step();
-        let heights = heights.borrow();
-        let expected = 32.0;
-        assert_eq!(heights.len(), 2);
-        for height in heights.iter() {
+        h
+    }
+
+    /// DTOKENS：弹窗标题栏在 macOS（红绿灯左）与其它平台（关闭按钮右）统一 32 高。
+    #[test]
+    fn dialog_titlebar_height_unified_at_32() {
+        for side in [ControlSide::Left, ControlSide::Right] {
+            let h = harness_for_side(side);
+            let height = h.state().height;
             assert!(
-                (height - expected).abs() <= 0.5,
-                "子窗口标题栏应为 {expected}，实际 {height}"
+                (height - 32.0).abs() <= 0.5,
+                "{side:?} 子窗口标题栏应为 32，实际 {height}"
             );
         }
+    }
+
+    /// 标题在整条标题栏居中，不因红绿灯/关闭按钮偏移，也不侵入两侧控制区。
+    #[test]
+    fn dialog_titlebar_title_stays_centered() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let tokens = Tokens::new(&ctx, true);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(360.0, 32.0));
+        for side in [ControlSide::Left, ControlSide::Right] {
+            let layout = dialog_titlebar_layout(rect, &tokens, side, false);
+            assert_eq!(
+                layout.title_center.x,
+                rect.center().x,
+                "{side:?} 标题应居中"
+            );
+            let half = layout.title_max_width * 0.5;
+            let insets =
+                crate::chrome::titlebar_layout::TitleBarInsets::dialog(side, false, tokens.factor);
+            assert!(layout.title_center.x - half >= insets.left - 0.01);
+            if side == ControlSide::Right {
+                let close = layout.close_rect.expect("右侧平台应绘制关闭按钮");
+                assert!(layout.title_center.x + half <= close.min.x + 0.01);
+            } else {
+                assert!(layout.close_rect.is_none(), "macOS 不绘制自绘关闭按钮");
+                assert!(
+                    layout.drag_rect.min.x >= insets.left,
+                    "macOS 拖动区应避开左侧红绿灯：{:?}",
+                    layout.drag_rect
+                );
+            }
+        }
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+    }
+
+    /// macOS 红绿灯负责关闭，不额外绘制自绘关闭按钮；其它平台有关闭按钮且可点击。
+    #[test]
+    fn dialog_titlebar_close_button_only_on_right_side() {
+        let label = rust_i18n::t!("hint.title_bar.close").to_string();
+
+        let h = harness_for_side(ControlSide::Left);
+        assert!(
+            h.query_by_role_and_label(egui::Role::Button, &label)
+                .is_none(),
+            "macOS 不应再绘制重复的自绘关闭按钮"
+        );
+
+        let mut h = harness_for_side(ControlSide::Right);
+        let close = h.get_by_role_and_label(egui::Role::Button, &label).rect();
+        assert!(close.min.x > 360.0 - 48.0, "关闭按钮应贴右：{close:?}");
+        assert!(close.max.x <= 360.0 - 6.0, "关闭按钮应留右边距：{close:?}");
+        h.get_by_role_and_label(egui::Role::Button, &label).click();
+        h.run();
+        assert!(h.state().closed, "点击自绘关闭按钮应置 close");
     }
 }

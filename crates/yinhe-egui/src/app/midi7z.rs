@@ -279,7 +279,7 @@ impl App {
                             ..Default::default()
                         })
                         .show(vctx, |ui| {
-                            crate::chrome::dialog::title_bar_left(ui, &title_cb, &mut close, false);
+                            crate::chrome::dialog::title_bar(ui, &title_cb, &mut close, false);
                             crate::chrome::dialog::body_frame().show(ui, |ui| {
                                 let btn_zone_h =
                                     crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());

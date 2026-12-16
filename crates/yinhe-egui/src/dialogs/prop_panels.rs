@@ -66,7 +66,7 @@ pub(crate) fn show_project_settings_viewport(
                     let window = ui.max_rect();
                     ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
                     let mut title_close = false;
-                    components::dialog_titlebar_left(
+                    components::dialog_titlebar(
                         ui,
                         &tokens,
                         &title,

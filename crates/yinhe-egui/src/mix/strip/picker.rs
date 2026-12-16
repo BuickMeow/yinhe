@@ -277,98 +277,6 @@ fn plugin_kind_meta(p: &PluginEntry) -> String {
     format!("{kind} · {}", format_label(p.format))
 }
 
-fn picker_title_bar(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    title: &str,
-    allow_maximize: bool,
-    close: &mut bool,
-) {
-    let width = ui.available_width().max(1.0);
-    let height = tokens.px(crate::theme::TITLE_BAR_H);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, tokens.palette.bg_elevated);
-    painter.hline(
-        rect.x_range(),
-        rect.max.y - 0.5,
-        egui::Stroke::new(1.0, tokens.palette.border),
-    );
-    let title_galley = typography::layout_no_wrap(
-        painter,
-        tokens,
-        TypeStyle::TitleBar,
-        tokens.palette.text_2,
-        title,
-    );
-    painter.galley(
-        egui::pos2(
-            rect.center().x - title_galley.size().x * 0.5,
-            rect.center().y - title_galley.size().y * 0.5,
-        ),
-        title_galley,
-        tokens.palette.text_2,
-    );
-
-    let close_size = tokens.px(28.0);
-    let close_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.max.x - tokens.px(8.0) - close_size,
-            rect.min.y + tokens.px(5.0),
-        ),
-        egui::vec2(close_size, close_size),
-    );
-    let drag_rect = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2(close_rect.min.x - tokens.px(2.0), rect.max.y),
-    );
-    let drag = ui.interact(
-        drag_rect,
-        ui.scope_id().with("picker_kit_title_drag"),
-        egui::Sense::click_and_drag(),
-    );
-    if drag.dragged_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
-    if allow_maximize && drag.clicked_by(egui::PointerButton::Primary) {
-        const DOUBLE_CLICK_MS: f64 = 400.0;
-        let dbl_id = ui.scope_id().with("picker_kit_title_dbl");
-        let now = ui.input(|i| i.time);
-        let last: f64 = ui.data_mut(|d| d.get_persisted(dbl_id)).unwrap_or(0.0);
-        if now - last < DOUBLE_CLICK_MS / 1000.0 {
-            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            ui.data_mut(|d| d.insert_persisted(dbl_id, 0.0));
-        } else {
-            ui.data_mut(|d| d.insert_persisted(dbl_id, now));
-        }
-    }
-
-    let close_resp = ui.interact(
-        close_rect,
-        ui.scope_id().with("picker_kit_title_close"),
-        egui::Sense::click(),
-    );
-    if close_resp.hovered() {
-        painter.rect_filled(close_rect, tokens.px(6.0), tokens.palette.surface_3);
-    }
-    painter.text(
-        close_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        ICON_CLOSE.codepoint,
-        egui::FontId::new(tokens.px(18.0), ICON_CLOSE.font_family()),
-        if close_resp.hovered() {
-            tokens.palette.text
-        } else {
-            tokens.palette.text_3
-        },
-    );
-    if close_resp.clicked() {
-        *close = true;
-    }
-}
-
 fn picker_star_button(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -867,7 +775,14 @@ fn picker_window(
                     let window = ui.max_rect();
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                     ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
-                    picker_title_bar(ui, &tokens, title.as_ref(), true, &mut closed);
+                    components::dialog_titlebar(
+                        ui,
+                        &tokens,
+                        title.as_ref(),
+                        "picker_kit_title",
+                        true,
+                        &mut closed,
+                    );
                     let content = egui::Rect::from_min_max(
                         egui::pos2(
                             window.min.x,

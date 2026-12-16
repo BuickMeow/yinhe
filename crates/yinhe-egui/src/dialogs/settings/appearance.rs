@@ -212,7 +212,8 @@ mod tests {
                 move |ui, state: &mut State| {
                     let ctx = ui.ctx().clone();
                     let tokens = Tokens::new(&ctx, false);
-                    if show_category_page(ui, &mut state.settings, &ctx, &tokens) {
+                    let mut close = false;
+                    if show_category_page(ui, &mut state.settings, &ctx, &tokens, &mut close) {
                         state.changed_count += 1;
                     }
                 },

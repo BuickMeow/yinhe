@@ -215,11 +215,7 @@ pub(crate) fn show(
 
             // 空白区（标签右侧、窗口按钮左侧）：窗口拖动 + 双击最大化区域
             let blank_left = m.blank_left(*tab_scroll_offset, &tab_widths);
-            let blank_right = if cfg!(target_os = "macos") {
-                m.bar_rect.max.x
-            } else {
-                m.bar_rect.max.x - 138.0
-            };
+            let blank_right = m.bar_rect.max.x - m.right_inset;
             let in_blank_area = |pos: egui::Pos2| {
                 pos.x >= blank_left
                     && pos.x <= blank_right
@@ -321,7 +317,7 @@ pub(crate) fn show(
             // ── Window button rects (non-macOS) ──
             #[cfg(not(target_os = "macos"))]
             let win_btn_rects = {
-                let btn_w = 46.0;
+                let btn_w = crate::chrome::titlebar_layout::MAIN_BUTTON_W;
                 let btn_h = TITLE_BAR_HEIGHT;
                 let btn_y = m.bar_rect.min.y;
 

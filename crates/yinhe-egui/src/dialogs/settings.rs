@@ -129,25 +129,8 @@ pub(crate) fn show_viewport(
                         let tokens =
                             crate::ui_kit::Tokens::new(&main_ctx, crate::theme::dark_mode());
                         let changed = crate::ui_kit::settings_page::show_category_page(
-                            ui, s, &main_ctx, &tokens,
+                            ui, s, &main_ctx, &tokens, &mut close,
                         );
-                        let close_rect = egui::Rect::from_min_size(
-                            egui::pos2(
-                                ui.max_rect().max.x - tokens.px(8.0) - tokens.px(28.0),
-                                ui.max_rect().min.y + tokens.px(5.0),
-                            ),
-                            egui::vec2(tokens.px(28.0), tokens.px(28.0)),
-                        );
-                        if ui
-                            .interact(
-                                close_rect,
-                                ui.scope_id().with("settings_kit_close"),
-                                egui::Sense::click(),
-                            )
-                            .clicked()
-                        {
-                            close = true;
-                        }
                         if changed {
                             changed_cb.set(true);
                             s.save();

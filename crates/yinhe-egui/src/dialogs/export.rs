@@ -57,7 +57,7 @@ pub(crate) fn show_settings_viewport(
                 .show(vctx, |ui| {
                     let window = ui.max_rect();
                     ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
-                    components::dialog_titlebar_left(
+                    components::dialog_titlebar(
                         ui,
                         &tokens,
                         &title,

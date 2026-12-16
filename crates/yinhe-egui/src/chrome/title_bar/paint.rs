@@ -12,6 +12,8 @@ pub(super) struct BarMetrics {
     pub bar_rect: egui::Rect,
     /// macOS 左侧留给红绿灯的宽度（原生全屏时红绿灯隐藏，收回为普通内边距）。
     pub left_padding: f32,
+    /// 非 macOS 右侧留给自绘窗口按钮的宽度（macOS 为 0）。
+    pub right_inset: f32,
     pub tab_h: f32,
     pub tab_y: f32,
     pub tab_gap: f32,
@@ -28,15 +30,34 @@ impl BarMetrics {
     /// `fullscreen`：窗口是否处于 macOS 原生全屏（全屏到新桌面时系统红绿灯不显示，
     /// 无需为它留空）。
     pub(super) fn new(bar_rect: egui::Rect, fullscreen: bool) -> Self {
+        Self::with_side(
+            bar_rect,
+            fullscreen,
+            crate::chrome::titlebar_layout::ControlSide::current(),
+        )
+    }
+
+    /// 指定平台侧别的几何（测试里可分别覆盖 macOS 红绿灯与其它平台窗口按钮）。
+    pub(super) fn with_side(
+        bar_rect: egui::Rect,
+        fullscreen: bool,
+        side: crate::chrome::titlebar_layout::ControlSide,
+    ) -> Self {
         let tab_h = 24.0;
-        let reserve_traffic_lights = cfg!(target_os = "macos") && !fullscreen;
+        let insets = crate::chrome::titlebar_layout::TitleBarInsets::main(side, fullscreen);
         Self {
             bar_rect,
-            left_padding: if reserve_traffic_lights { 80.0 } else { 10.0 },
+            left_padding: insets.left,
+            right_inset: insets.right,
             tab_h,
             tab_y: bar_rect.center().y - tab_h / 2.0,
             tab_gap: 2.0,
         }
+    }
+
+    /// 标签可用宽度：扣掉左侧系统控制区与右侧自绘窗口按钮区。
+    pub(super) fn tabs_available_w(&self) -> f32 {
+        (self.bar_rect.width() - self.left_padding - self.right_inset).max(1.0)
     }
 
     /// 标签总宽度（含尾部间距，与原固定宽度公式一致）。
@@ -46,8 +67,7 @@ impl BarMetrics {
 
     /// 滚动偏移上限（标签溢出量）。
     pub(super) fn max_scroll_offset(&self, widths: &[f32]) -> f32 {
-        let available_w = self.bar_rect.width() - self.left_padding;
-        (self.tabs_width(widths) - available_w).max(0.0)
+        (self.tabs_width(widths) - self.tabs_available_w()).max(0.0)
     }
 
     /// 空白区左界（最后一个标签布局右端，不小于 left_padding）。
@@ -158,7 +178,7 @@ pub(super) fn paint_tabs(
         }
 
         let is_visible = tab_rect.max.x >= m.bar_rect.min.x + m.left_padding
-            && tab_rect.min.x <= m.bar_rect.max.x;
+            && tab_rect.min.x <= m.bar_rect.max.x - m.right_inset;
         if !is_visible {
             continue;
         }
@@ -385,7 +405,10 @@ pub(super) fn paint_drag_overlay(
     };
     if let Some(x) = tmp.insert_line_x(tab_rects) {
         // clamp 到标题栏可视区
-        let x_clamped = x.clamp(m.bar_rect.min.x + m.left_padding, m.bar_rect.max.x - 1.0);
+        let x_clamped = x.clamp(
+            m.bar_rect.min.x + m.left_padding,
+            (m.bar_rect.max.x - m.right_inset - 1.0).max(m.bar_rect.min.x + m.left_padding),
+        );
         let y1 = m.bar_rect.min.y + 4.0;
         let y2 = m.bar_rect.max.y - 4.0;
         painter.line_segment(
@@ -411,5 +434,29 @@ mod tests {
             assert_eq!(windowed.left_padding, 10.0);
         }
         assert_eq!(fullscreen.left_padding, 10.0);
+    }
+
+    /// 非 macOS 三个窗口按钮占右侧 138，标签滚动区不能滑到按钮下面；
+    /// macOS 右侧无自绘按钮，滚动区用满红绿灯右侧到窗口右缘。
+    #[test]
+    fn tabs_reserve_right_window_buttons_only_on_other_platforms() {
+        use crate::chrome::titlebar_layout::ControlSide;
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 32.0));
+        let other = BarMetrics::with_side(rect, false, ControlSide::Right);
+        assert_eq!(other.right_inset, 138.0);
+        assert_eq!(other.tabs_available_w(), 400.0 - 10.0 - 138.0);
+        let max_scroll = other.max_scroll_offset(&[500.0]);
+        let last_right = rect.min.x + other.left_padding + 500.0 - max_scroll;
+        // tabs_width 为每个标签附带一个 gap，滚到尽头时最后一个标签右缘停在
+        // 按钮区左侧一个 tab_gap 处，绝不进入右侧按钮区。
+        assert!(
+            (last_right - (rect.max.x - other.right_inset - other.tab_gap)).abs() <= 0.01,
+            "标签滚动右缘应停在按钮区左侧，实际 {last_right}"
+        );
+
+        let mac = BarMetrics::with_side(rect, false, ControlSide::Left);
+        assert_eq!(mac.left_padding, 80.0);
+        assert_eq!(mac.right_inset, 0.0);
+        assert_eq!(mac.tabs_available_w(), 400.0 - 80.0);
     }
 }

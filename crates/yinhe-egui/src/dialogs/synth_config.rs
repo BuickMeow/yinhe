@@ -79,25 +79,10 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                 .show(vctx, |ui| {
                     let window = ui.max_rect();
                     ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
-                    let bar = components::dialog_titlebar(ui, &tokens, &title, true);
-                    let close_rect = egui::Rect::from_min_size(
-                        egui::pos2(
-                            bar.rect.max.x - tokens.px(8.0) - tokens.px(28.0),
-                            bar.rect.min.y + tokens.px(5.0),
-                        ),
-                        egui::vec2(tokens.px(28.0), tokens.px(28.0)),
+                    let title_id = format!("synth_config_{channel}");
+                    let bar = components::dialog_titlebar(
+                        ui, &tokens, &title, &title_id, true, &mut close,
                     );
-                    let close_resp = ui.interact(
-                        close_rect,
-                        ui.scope_id().with(("synth_config_close", channel)),
-                        egui::Sense::click(),
-                    );
-                    close_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭".to_owned())
-                    });
-                    if close_resp.clicked() {
-                        close = true;
-                    }
                     let body = egui::Rect::from_min_max(
                         egui::pos2(
                             window.min.x + tokens.px(20.0),

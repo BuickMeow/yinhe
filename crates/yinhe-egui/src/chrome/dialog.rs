@@ -280,18 +280,80 @@ pub(crate) fn paint_close_button(
     );
 }
 
-/// 标题栏可拖拽区域：非 macOS 自绘 X 按钮占右侧 `TITLE_BAR_H` 宽，
-/// 拖拽/双击区域必须让出这块，否则后注册的拖拽 `interact` 会抢走关闭点击。
-fn dialog_drag_rect(bar_rect: egui::Rect, has_custom_close: bool) -> egui::Rect {
-    let max_x = if has_custom_close {
-        (bar_rect.max.x - crate::theme::TITLE_BAR_H).max(bar_rect.min.x)
-    } else {
-        bar_rect.max.x
+/// 旧式弹窗标题栏的平台布局结果（标题居中，左右按控制区避让）。
+struct LegacyTitleLayout {
+    title_center: egui::Pos2,
+    title_max_width: f32,
+    close_rect: Option<egui::Rect>,
+    drag_rect: egui::Rect,
+}
+
+fn legacy_title_layout(
+    bar_rect: egui::Rect,
+    side: crate::chrome::titlebar_layout::ControlSide,
+    fullscreen: bool,
+) -> LegacyTitleLayout {
+    use crate::chrome::titlebar_layout::{ControlSide, TITLE_CONTROL_GAP, TitleBarInsets};
+    let height = crate::theme::TITLE_BAR_H;
+    let left = TitleBarInsets::dialog(side, fullscreen, 1.0).left;
+    let close_rect = match side {
+        ControlSide::Right => Some(egui::Rect::from_min_size(
+            egui::pos2(bar_rect.max.x - height, bar_rect.min.y),
+            egui::vec2(height, height),
+        )),
+        ControlSide::Left => None,
     };
-    egui::Rect::from_min_max(
-        egui::pos2(bar_rect.min.x, bar_rect.min.y),
-        egui::pos2(max_x, bar_rect.min.y + crate::theme::TITLE_BAR_H),
-    )
+    let right_zone = match side {
+        ControlSide::Right => height,
+        ControlSide::Left => 0.0,
+    };
+    let drag_left = (bar_rect.min.x + left).min(bar_rect.max.x);
+    let drag_rect = egui::Rect::from_min_max(
+        egui::pos2(drag_left, bar_rect.min.y),
+        egui::pos2((bar_rect.max.x - right_zone).max(drag_left), bar_rect.max.y),
+    );
+    let insets = TitleBarInsets {
+        left,
+        right: right_zone,
+    };
+    LegacyTitleLayout {
+        title_center: bar_rect.center(),
+        title_max_width: insets.centered_title_max_width(bar_rect.width(), TITLE_CONTROL_GAP),
+        close_rect,
+        drag_rect,
+    }
+}
+
+/// 单行居中标题，超出可用宽度时从末尾截断并加省略号。
+fn legacy_title_galley(ui: &egui::Ui, title: &str, max_width: f32) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(crate::scaling::scaled_font(
+        ui.ctx(),
+        crate::theme::SUB_TITLE_FONT,
+    ));
+    let color = crate::theme::text_bright();
+    let full = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font.clone(), color);
+    if full.size().x <= max_width || title.is_empty() {
+        return full;
+    }
+    let chars: Vec<char> = title.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        let g = ui.painter().layout_no_wrap(candidate, font.clone(), color);
+        if g.size().x <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    ui.painter().layout_no_wrap(out, font, color)
 }
 
 /// Draw a custom title bar for a dialog window.
@@ -308,49 +370,39 @@ fn dialog_drag_rect(bar_rect: egui::Rect, has_custom_close: bool) -> egui::Rect 
 ///
 /// Sets `*close = true` when the close button is clicked.
 pub(crate) fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool, allow_maximize: bool) {
-    title_bar_impl(ui, title, close, allow_maximize, false);
+    title_bar_for_side(
+        ui,
+        title,
+        close,
+        allow_maximize,
+        crate::chrome::titlebar_layout::ControlSide::current(),
+    );
 }
 
-/// 新设计弹窗标题栏：左对齐标题，保持 32px 高度与关闭/拖拽语义。
-pub(crate) fn title_bar_left(
+fn title_bar_for_side(
     ui: &mut egui::Ui,
     title: &str,
     close: &mut bool,
     allow_maximize: bool,
+    side: crate::chrome::titlebar_layout::ControlSide,
 ) {
-    title_bar_impl(ui, title, close, allow_maximize, true);
-}
-
-fn title_bar_impl(
-    ui: &mut egui::Ui,
-    title: &str,
-    close: &mut bool,
-    allow_maximize: bool,
-    align_left: bool,
-) {
-    #[cfg(target_os = "macos")]
-    let _ = close;
-
     let height = crate::theme::TITLE_BAR_H;
     let bar_rect = ui.max_rect();
+    let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
+    let layout = legacy_title_layout(bar_rect, side, fullscreen);
 
     // 不画背景条：弹窗的 CentralPanel frame 已铺满 app_bg（叠两层是 bug）。
 
     // ── Close button (right side, non-macOS only) ──
-    #[cfg(not(target_os = "macos"))]
-    {
-        let close_rect = egui::Rect::from_min_size(
-            egui::pos2(bar_rect.max.x - height, bar_rect.min.y),
-            egui::vec2(height, height),
-        );
+    if let Some(close_rect) = layout.close_rect {
         let close_resp = ui.interact(
             close_rect,
             ui.scope_id().with("dialog_close"),
             egui::Sense::click(),
         );
-        crate::widgets::a11y::name_button(&close_resp, t!("hint.title_bar.close"));
+        crate::widgets::a11y::name_button(&close_resp, rust_i18n::t!("hint.title_bar.close"));
         paint_close_button(
-            &ui.painter(),
+            ui.painter(),
             close_rect,
             close_resp.hovered(),
             close_resp.is_pointer_button_down_on(),
@@ -360,38 +412,24 @@ fn title_bar_impl(
         }
     }
 
-    // ── Title (centered for settings/tools, left-aligned for dialogs) ──
-    if align_left {
-        ui.painter().text(
-            egui::pos2(bar_rect.min.x + 20.0, bar_rect.min.y + height / 2.0),
-            egui::Align2::LEFT_CENTER,
-            title,
-            egui::FontId::proportional(crate::scaling::scaled_font(
-                ui.ctx(),
-                crate::theme::SUB_TITLE_FONT + 1.0,
-            )),
-            crate::theme::text_primary(),
-        );
-    } else {
-        ui.painter().text(
-            egui::pos2(bar_rect.center().x, bar_rect.min.y + height / 2.0),
-            egui::Align2::CENTER_CENTER,
-            title,
-            egui::FontId::proportional(crate::scaling::scaled_font(
-                ui.ctx(),
-                crate::theme::SUB_TITLE_FONT,
-            )),
-            crate::theme::text_bright(),
-        );
-    }
+    // ── Title (centered, clears both control zones) ──
+    let galley = legacy_title_galley(ui, title, layout.title_max_width);
+    ui.painter().galley(
+        egui::pos2(
+            layout.title_center.x - galley.size().x * 0.5,
+            layout.title_center.y - galley.size().y * 0.5,
+        ),
+        galley,
+        crate::theme::text_bright(),
+    );
 
     // ── Drag region (both platforms) ──
     // 用固定 Id（非 next_auto_id），否则双击跨帧 Id 变化导致 double_clicked 永远为 false。
     // 非 macOS 的关闭按钮区域必须从拖拽矩形里扣掉：egui 命中测试对重叠控件取
     // 最后注册的那个，若拖拽区盖住关闭按钮，X 会悬停有反馈但点击被拖拽吞掉。
-    let drag_rect = dialog_drag_rect(bar_rect, cfg!(not(target_os = "macos")));
+    // macOS 的左侧红绿灯同样不参与我们的拖拽。
     let drag_resp = ui.interact(
-        drag_rect,
+        layout.drag_rect,
         ui.scope_id().with("dialog_title_drag"),
         egui::Sense::click_and_drag(),
     );
@@ -420,7 +458,8 @@ fn title_bar_impl(
 
 #[cfg(test)]
 mod raise_tests {
-    use super::{dialog_drag_rect, was_reopened};
+    use super::{legacy_title_layout, was_reopened};
+    use crate::chrome::titlebar_layout::{ControlSide, TRAFFIC_LIGHT_INSET};
 
     /// 连续声明 = 窗口仍开着，不能每帧抢焦点。
     #[test]
@@ -444,19 +483,26 @@ mod raise_tests {
     fn dialog_drag_rect_excludes_custom_close_button() {
         let h = crate::theme::TITLE_BAR_H;
         let bar = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(500.0, h));
-        let close =
-            egui::Rect::from_min_size(egui::pos2(bar.max.x - h, bar.min.y), egui::vec2(h, h));
-        let custom = dialog_drag_rect(bar, true);
+        let other = legacy_title_layout(bar, ControlSide::Right, false);
+        let close = other.close_rect.expect("非 macOS 应绘制自绘关闭按钮");
         assert!(
-            custom.max.x <= close.min.x && custom.intersect(close).area() == 0.0,
-            "自绘关闭按钮与拖拽区域重叠: custom={custom:?}, close={close:?}"
+            other.drag_rect.max.x <= close.min.x && other.drag_rect.intersect(close).area() == 0.0,
+            "自绘关闭按钮与拖拽区域重叠: drag={:?}, close={close:?}",
+            other.drag_rect
         );
-        assert_eq!(custom.max.x, bar.max.x - h);
+        assert_eq!(other.drag_rect.max.x, bar.max.x - h);
+        assert_eq!(other.title_center.x, bar.center().x);
 
-        // macOS 原生红绿灯不占用我们注册的关闭按钮，拖拽区域仍覆盖整条标题栏。
-        assert_eq!(
-            dialog_drag_rect(bar, false),
-            egui::Rect::from_min_max(bar.min, egui::pos2(bar.max.x, bar.min.y + h))
+        // macOS 原生红绿灯占左侧，拖拽区域从红绿灯右侧开始且不画自绘关闭按钮。
+        let mac = legacy_title_layout(bar, ControlSide::Left, false);
+        assert!(mac.close_rect.is_none());
+        assert_eq!(mac.title_center.x, bar.center().x);
+        assert_eq!(mac.drag_rect.min.x, bar.min.x + TRAFFIC_LIGHT_INSET);
+        assert_eq!(mac.drag_rect.max.x, bar.max.x);
+        assert!(
+            mac.title_max_width <= bar.width() - 2.0 * TRAFFIC_LIGHT_INSET,
+            "居中标题必须在红绿灯与右侧留白内：{}",
+            mac.title_max_width
         );
     }
 }
