@@ -394,6 +394,68 @@ pub(crate) fn list_info_row(
     resp
 }
 
+/// 单选列表行（`.list-row` 内 radio-dot）：36 高、圆角 8、整行可点。
+pub(crate) fn radio_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    selected: bool,
+    label: &str,
+    height_css: f32,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(height_css);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| {
+        WidgetInfo::selected(egui::Role::RadioButton, true, selected, label.to_owned())
+    });
+    if ui.is_rect_visible(rect) {
+        let radius = tokens.px(8.0);
+        if selected {
+            ui.painter()
+                .rect_filled(rect, radius, tokens.palette.accent_soft);
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, radius, tokens.palette.surface_hover);
+        }
+        let center = egui::pos2(rect.min.x + tokens.px(18.0), rect.center().y);
+        let outer = tokens.px(14.0) * 0.5;
+        ui.painter().circle_stroke(
+            center,
+            outer,
+            Stroke::new(
+                tokens.px(1.5),
+                if selected {
+                    tokens.palette.accent
+                } else {
+                    tokens.palette.border_strong
+                },
+            ),
+        );
+        if selected {
+            ui.painter()
+                .circle_filled(center, tokens.px(7.0) * 0.5, tokens.palette.accent);
+        }
+        let galley = typography::layout_truncated(
+            ui.painter(),
+            tokens,
+            TypeStyle::Body,
+            tokens.palette.text,
+            label,
+            (rect.width() - tokens.px(36.0) - tokens.px(10.0)).max(1.0),
+        );
+        ui.painter().galley(
+            egui::pos2(
+                center.x + tokens.px(18.0),
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            tokens.palette.text,
+        );
+    }
+    resp
+}
+
 /// 左侧设置/页面导航行（`.nav-item`）：选中强调底 + 左竖条。
 pub(crate) fn nav_item(
     ui: &mut Ui,

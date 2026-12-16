@@ -14,6 +14,10 @@ use yinhe_editor_core::audio_settings::FileDialogKind;
 use yinhe_editor_core::config::SfEntry;
 
 use crate::app::App;
+use crate::ui_kit::components;
+use crate::ui_kit::controls::{self, ButtonKind, ButtonSize};
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 配置窗口 id：每个源通道一个（可同时打开多个通道的配置）。
 pub(crate) fn viewport_id(channel: u8) -> egui::ViewportId {
@@ -65,95 +69,155 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, &title, &mut close, true);
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        // ── 模式选择：默认（全局） / 此通道专用 ──
-                        let use_global_label = t!("soundfont.use_global").to_string();
-                        let use_channel_label = t!("soundfont.use_channel").to_string();
-                        let mut switch_to_global = false;
-                        let mut switch_to_channel = false;
-                        crate::widgets::rows::list_card(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if mode_row(ui, use_global, use_global_label.as_ref()) {
-                                if !use_global {
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    let bar = components::dialog_titlebar(ui, &tokens, &title, true);
+                    let close_rect = egui::Rect::from_min_size(
+                        egui::pos2(
+                            bar.rect.max.x - tokens.px(8.0) - tokens.px(28.0),
+                            bar.rect.min.y + tokens.px(5.0),
+                        ),
+                        egui::vec2(tokens.px(28.0), tokens.px(28.0)),
+                    );
+                    let close_resp = ui.interact(
+                        close_rect,
+                        ui.scope_id().with(("synth_config_close", channel)),
+                        egui::Sense::click(),
+                    );
+                    close_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭".to_owned())
+                    });
+                    if close_resp.clicked() {
+                        close = true;
+                    }
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            bar.rect.max.y + tokens.px(14.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(18.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            ui.set_width(ui.available_width().max(1.0));
+                            ui.spacing_mut().item_spacing.y = tokens.px(10.0);
+                            let width = ui.available_width().max(1.0);
+
+                            // ── 模式选择：默认（全局） / 此通道专用 ──
+                            let use_global_label = t!("soundfont.use_global").to_string();
+                            let use_channel_label = t!("soundfont.use_channel").to_string();
+                            let mut switch_to_global = false;
+                            let mut switch_to_channel = false;
+                            components::panel_card(ui, &tokens, 6.0, 6.0, |ui| {
+                                ui.spacing_mut().item_spacing.y = tokens.px(2.0);
+                                if components::radio_row(
+                                    ui,
+                                    &tokens,
+                                    use_global,
+                                    &use_global_label,
+                                    36.0,
+                                )
+                                .clicked()
+                                    && !use_global
+                                {
                                     use_global = true;
                                     switch_to_global = true;
                                 }
-                            }
-                            if mode_row(ui, !use_global, use_channel_label.as_ref()) {
-                                if use_global {
+                                if components::radio_row(
+                                    ui,
+                                    &tokens,
+                                    !use_global,
+                                    &use_channel_label,
+                                    36.0,
+                                )
+                                .clicked()
+                                    && use_global
+                                {
                                     use_global = false;
                                     switch_to_channel = true;
                                 }
-                            }
-                        });
-                        if switch_to_global {
-                            overrides.retain(|(c, _)| *c != channel);
-                            *changed_rc.borrow_mut() = true;
-                        }
-                        if switch_to_channel {
-                            if !overrides.iter().any(|(c, _)| *c == channel) {
-                                overrides.push((channel, Vec::new()));
-                            }
-                            *changed_rc.borrow_mut() = true;
-                        }
-
-                        ui.add_space(crate::theme::GAP);
-                        let ctx = ui.ctx().clone();
-                        let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-
-                        if use_global {
-                            ui.label(
-                                egui::RichText::new(t!("soundfont.global_hint"))
-                                    .size(scale(crate::theme::BODY_FONT))
-                                    .color(crate::theme::text_secondary()),
-                            );
-                            ui.add_space(crate::theme::GAP_SM);
-                            ui.label(
-                                egui::RichText::new(t!("soundfont.global_current"))
-                                    .size(scale(crate::theme::SUB_TITLE_FONT))
-                                    .color(crate::theme::text_primary()),
-                            );
-                            ui.add_space(crate::theme::GAP_SM);
-                            crate::widgets::rows::list_card(ui, |ui| {
-                                ui.add_space(scale(8.0));
-                                if global_entries.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new(t!("soundfont.not_configured"))
-                                            .size(scale(crate::theme::BODY_FONT))
-                                            .color(crate::theme::text_secondary()),
-                                    );
-                                } else {
-                                    for e in &global_entries {
-                                        let color = if e.enabled {
-                                            crate::theme::text_primary()
-                                        } else {
-                                            crate::theme::text_disabled()
-                                        };
-                                        ui.label(
-                                            egui::RichText::new(&e.name)
-                                                .size(scale(crate::theme::BODY_FONT))
-                                                .color(color),
-                                        );
-                                    }
-                                }
-                                ui.add_space(scale(8.0));
                             });
-                            ui.add_space(crate::theme::GAP);
-                            ui.label(
-                                egui::RichText::new(t!("soundfont.edit_in_settings"))
-                                    .size(scale(crate::theme::BODY_FONT))
-                                    .color(crate::theme::text_secondary()),
-                            );
-                        } else {
-                            // 工具栏在列表上方（sf_list 的滚动区占满剩余高度）。
-                            ui.horizontal(|ui| {
+                            if switch_to_global {
+                                overrides.retain(|(c, _)| *c != channel);
+                                *changed_rc.borrow_mut() = true;
+                            }
+                            if switch_to_channel {
+                                if !overrides.iter().any(|(c, _)| *c == channel) {
+                                    overrides.push((channel, Vec::new()));
+                                }
+                                *changed_rc.borrow_mut() = true;
+                            }
+
+                            if use_global {
+                                let _ = typography::text_wrapped(
+                                    ui,
+                                    &tokens,
+                                    TypeStyle::Caption,
+                                    tokens.palette.text_2,
+                                    t!("soundfont.global_hint").as_ref(),
+                                    width,
+                                );
+                                ui.add_space(tokens.px(6.0));
+                                let _ = typography::text(
+                                    ui,
+                                    &tokens,
+                                    TypeStyle::H2,
+                                    t!("soundfont.global_current").as_ref(),
+                                );
+                                components::panel_card(ui, &tokens, 14.0, 14.0, |ui| {
+                                    if global_entries.is_empty() {
+                                        let _ = typography::text_wrapped(
+                                            ui,
+                                            &tokens,
+                                            TypeStyle::Caption,
+                                            tokens.palette.text_3,
+                                            t!("soundfont.not_configured").as_ref(),
+                                            ui.available_width(),
+                                        );
+                                    } else {
+                                        ui.spacing_mut().item_spacing.y = tokens.px(4.0);
+                                        for e in &global_entries {
+                                            let color = if e.enabled {
+                                                tokens.palette.text
+                                            } else {
+                                                tokens.palette.text_3
+                                            };
+                                            let galley = typography::layout_truncated(
+                                                ui.painter(),
+                                                &tokens,
+                                                TypeStyle::Body,
+                                                color,
+                                                &e.name,
+                                                ui.available_width(),
+                                            );
+                                            ui.painter().galley(ui.cursor().min, galley, color);
+                                            ui.add_space(tokens.px(20.0));
+                                        }
+                                    }
+                                });
+                                let _ = typography::text_wrapped(
+                                    ui,
+                                    &tokens,
+                                    TypeStyle::Caption,
+                                    tokens.palette.text_2,
+                                    t!("soundfont.edit_in_settings").as_ref(),
+                                    width,
+                                );
+                            } else {
                                 let entries = overrides
                                     .iter_mut()
                                     .find(|(c, _)| *c == channel)
@@ -161,55 +225,67 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                                 let Some(entries) = entries else {
                                     return;
                                 };
-                                if crate::widgets::flat::flat_button_filled_auto(
-                                    ui,
-                                    t!("soundfont.add").as_ref(),
-                                    true,
-                                )
-                                .clicked()
-                                    && let Some(paths) =
-                                        crate::file_dialog::with_dir(soundfont_dir.as_deref())
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(width, tokens.px(28.0)),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+                                        let add_label = t!("soundfont.add").to_string();
+                                        if controls::button_ex(
+                                            ui,
+                                            &tokens,
+                                            &add_label,
+                                            ButtonKind::Primary,
+                                            ButtonSize::Small,
+                                            None,
+                                            true,
+                                        )
+                                        .clicked()
+                                            && let Some(paths) = crate::file_dialog::with_dir(
+                                                soundfont_dir.as_deref(),
+                                            )
                                             .add_filter("SoundFont", &["sf2", "sfz"])
                                             .pick_files()
-                                {
-                                    for path in paths {
-                                        let name = path
-                                            .file_stem()
-                                            .and_then(|n| n.to_str())
-                                            .unwrap_or("SoundFont")
-                                            .to_string();
-                                        entries.push(SfEntry {
-                                            path: path.to_string_lossy().to_string(),
-                                            name,
-                                            enabled: true,
-                                        });
-                                    }
+                                        {
+                                            for path in paths {
+                                                let name = path
+                                                    .file_stem()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or("SoundFont")
+                                                    .to_string();
+                                                entries.push(SfEntry {
+                                                    path: path.to_string_lossy().to_string(),
+                                                    name,
+                                                    enabled: true,
+                                                });
+                                            }
+                                            *changed_rc.borrow_mut() = true;
+                                        }
+                                        let clear_label = t!("common.clear").to_string();
+                                        if controls::button_ex(
+                                            ui,
+                                            &tokens,
+                                            &clear_label,
+                                            ButtonKind::Ghost,
+                                            ButtonSize::Small,
+                                            None,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            entries.clear();
+                                            *changed_rc.borrow_mut() = true;
+                                        }
+                                    },
+                                );
+                                ui.add_space(tokens.px(2.0));
+                                let salt = format!("chan{channel}");
+                                if crate::dialogs::sf_list::sf_list(ui, entries, &salt) {
                                     *changed_rc.borrow_mut() = true;
                                 }
-                                if crate::widgets::flat::flat_button_filled_auto(
-                                    ui,
-                                    t!("common.clear").as_ref(),
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    entries.clear();
-                                    *changed_rc.borrow_mut() = true;
-                                }
-                            });
-                            ui.add_space(4.0);
-                            let salt = format!("chan{channel}");
-                            let entries = overrides
-                                .iter_mut()
-                                .find(|(c, _)| *c == channel)
-                                .map(|(_, e)| e);
-                            if let Some(entries) = entries
-                                && crate::dialogs::sf_list::sf_list(ui, entries, &salt)
-                            {
-                                *changed_rc.borrow_mut() = true;
                             }
-                        }
-                    });
+                        },
+                    );
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -231,43 +307,4 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
         app.mix_host.ui.synth_config_for = None;
     }
     changed
-}
-
-/// 模式单选行：圆点在左、文字在后，整行可点，选中行柔色强调底。
-fn mode_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let h = scale(36.0);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
-    let radius = scale(8.0);
-    if selected {
-        let tint = yinhe_theme::egui_colors::mix(
-            crate::theme::control_bg(),
-            crate::theme::accent_active(),
-            0.14,
-        );
-        ui.painter().rect_filled(rect, radius, tint);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            radius,
-            crate::theme::hover_color(crate::theme::control_bg()),
-        );
-    }
-    let r = crate::widgets::radio::radius(&ctx);
-    let center = egui::pos2(rect.min.x + scale(16.0) + r, rect.center().y);
-    crate::widgets::radio::paint_radio(ui.painter(), center, r, selected, resp.hovered());
-    ui.painter().text(
-        egui::pos2(center.x + r + scale(8.0), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(scale(crate::theme::BODY_FONT)),
-        crate::theme::text_primary(),
-    );
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label)
-    });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
 }
