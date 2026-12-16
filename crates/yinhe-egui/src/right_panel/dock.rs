@@ -9,17 +9,17 @@ use rust_i18n::t;
 use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLayout};
 
 use crate::theme;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 选项卡栏高度（比选项卡本身高，选项卡在其中垂直居中）。
-const TAB_BAR_H: f32 = 36.0;
+const TAB_BAR_H: f32 = 42.0;
 /// 选项卡本身高度。
 const TAB_H: f32 = 28.0;
 /// 栏间分割线厚度（与项目其它分割线一致）。
 const SPLIT_H: f32 = theme::SPLIT_GAP;
 /// 判定「分裂出新栏」的边界命中带（上一行底端附近）。
 const SPLIT_ZONE: f32 = 12.0;
-/// 选项卡文字左右内边距。
-const TAB_PAD: f32 = theme::PAD_X;
 /// 标签栏 / 内容区与栏边缘的水平边距（分割线不缩进）。
 const PAD_X: f32 = theme::PAD_X;
 /// 内容区上下边距。
@@ -180,10 +180,11 @@ pub(crate) fn show(
             match drop {
                 Some(DropTarget::Merge { column, insert }) => {
                     // 目标栏轻描边 + 插入位置竖线。
+                    let tokens = Tokens::active(ui.ctx());
                     ui.painter().rect_stroke(
                         geoms[column].header,
-                        3.0,
-                        egui::Stroke::new(1.0, theme::accent_active()),
+                        tokens.px(3.0),
+                        egui::Stroke::new(tokens.px(1.0), tokens.palette.accent),
                         egui::StrokeKind::Inside,
                     );
                     let x = insert_x(&geoms[column].header, &tab_rects[column], insert);
@@ -193,17 +194,18 @@ pub(crate) fn show(
                             egui::pos2(x, cy - TAB_H * 0.5),
                             egui::pos2(x, cy + TAB_H * 0.5),
                         ],
-                        egui::Stroke::new(2.0, theme::accent_active()),
+                        egui::Stroke::new(tokens.px(2.0), tokens.palette.accent),
                     );
                 }
                 Some(DropTarget::Split(at)) => {
                     let y = boundary_y(&geoms, content_rect, at);
+                    let tokens = Tokens::active(ui.ctx());
                     ui.painter().line_segment(
                         [
                             egui::pos2(content_rect.min.x, y),
                             egui::pos2(content_rect.max.x, y),
                         ],
-                        egui::Stroke::new(3.0, theme::accent_active()),
+                        egui::Stroke::new(tokens.px(3.0), tokens.palette.accent),
                     );
                 }
                 None => {}
@@ -247,39 +249,40 @@ fn paint_header(
     changed: &mut bool,
     chips: &mut Vec<egui::Rect>,
 ) {
-    // 头背景与底部细线：与内容区分层，保持低噪音。
-    ui.painter().rect_filled(g.header, 0.0, theme::control_bg());
+    let tokens = Tokens::active(ui.ctx());
+    ui.painter()
+        .rect_filled(g.header, 0.0, tokens.palette.bg_elevated);
     ui.painter().hline(
         g.header.x_range(),
         g.header.max.y - 0.5,
-        egui::Stroke::new(1.0, theme::line_fg().gamma_multiply(0.6)),
+        egui::Stroke::new(tokens.px(1.0), tokens.palette.border),
     );
 
-    // 面板区提示：悬停选项卡栏（控件 hover 会以高优先级覆盖）。
     if ui.rect_contains_pointer(g.header) {
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.tab_bar"));
     }
 
-    let font = egui::FontId::proportional(crate::scaling::scaled_font(ui.ctx(), theme::BODY_FONT));
-    let mut x = g.header.min.x + PAD_X;
+    let pad_x = tokens.px(PAD_X);
+    let tab_h = tokens.px(TAB_H);
+    let mut x = g.header.min.x + pad_x;
     for (ti, &kind) in col.tabs.iter().enumerate() {
         let label = tab_label(kind);
-        // 宽度按文字自适应：量出 galley 宽度 + 左右内边距。
-        let text_w = ui
-            .painter()
-            .layout_no_wrap(label.clone(), font.clone(), theme::text_secondary())
-            .size()
-            .x;
-        let remaining = g.header.max.x - PAD_X - x;
-        let tab_w = (text_w + TAB_PAD * 2.0).min(remaining.max(0.0));
-        if tab_w < 16.0 {
+        let galley = typography::layout_no_wrap(
+            ui.painter(),
+            &tokens,
+            TypeStyle::SmallButton,
+            tokens.palette.text_2,
+            &label,
+        );
+        let remaining = g.header.max.x - pad_x - x;
+        let tab_w = (galley.size().x + pad_x * 2.0).min(remaining.max(0.0));
+        if tab_w < tokens.px(16.0) {
             break;
         }
-        // 选项卡在栏内垂直居中（栏比选项卡高）。
-        let chip_y = g.header.center().y - TAB_H * 0.5;
-        let tab_rect = egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(tab_w, TAB_H));
+        let chip_y = g.header.center().y - tab_h * 0.5;
+        let tab_rect = egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(tab_w, tab_h));
         chips.push(tab_rect);
-        x += tab_w + 4.0;
+        x += tab_w + tokens.px(4.0);
 
         let selected = ti == col.active;
         let resp = ui.interact(
@@ -291,42 +294,48 @@ fn paint_header(
         crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", kind.label_key()));
         let hovered = resp.hovered();
 
-        // 选中 = 柔色强调底；hover 只抬底色。
+        let radius = tokens.px(7.0);
         if selected {
-            let tint =
-                yinhe_theme::egui_colors::mix(theme::control_bg(), theme::accent_active(), 0.16);
             ui.painter()
-                .rect_filled(tab_rect, egui::CornerRadius::same(7), tint);
+                .rect_filled(tab_rect, radius, tokens.palette.accent_soft);
         } else if hovered {
-            ui.painter().rect_filled(
-                tab_rect,
-                egui::CornerRadius::same(7),
-                theme::hover_color(theme::btn_bg()),
-            );
+            ui.painter()
+                .rect_filled(tab_rect, radius, tokens.palette.surface_hover);
         }
-
         let color = if selected {
-            theme::accent_active()
+            tokens.palette.accent
+        } else if hovered {
+            tokens.palette.text
         } else {
-            theme::text_secondary()
+            tokens.palette.text_3
         };
-        ui.painter().text(
-            tab_rect.center(),
-            egui::Align2::CENTER_CENTER,
+        let galley = typography::layout_no_wrap(
+            ui.painter(),
+            &tokens,
+            TypeStyle::SmallButton,
+            color,
             &label,
-            font.clone(),
+        );
+        ui.painter().galley(
+            egui::pos2(
+                tab_rect.center().x - galley.size().x * 0.5,
+                tab_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
             color,
         );
-
         if resp.has_focus() {
-            crate::widgets::a11y::paint_focus_ring(ui, tab_rect, 4.0);
+            ui.painter().rect_stroke(
+                tab_rect.expand(tokens.px(2.0)),
+                radius + tokens.px(2.0),
+                egui::Stroke::new(tokens.px(1.5), tokens.palette.accent_border),
+                egui::StrokeKind::Inside,
+            );
         }
-
         if resp.clicked() {
             col.active = ti;
             *changed = true;
         }
-        // 开始拖动。
         if resp.drag_started() {
             *drag = Some(DragTab { kind, drop: None });
         }
