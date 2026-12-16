@@ -41,7 +41,6 @@ pub(crate) const KIT_FAMILY_SEMIBOLD: &str = "ui-semibold";
 /// `weight` 为 UI 字重，`locale` 为 BCP-47 语言标签。
 pub(crate) fn install(ctx: &Context, weight: u16, locale: &str) {
     let mut defs = build(weight, locale);
-    add_kit_families(&mut defs, locale);
 
     // filled + outlined 两个字体家族（outlined 用于收藏 star 等空心图标）。
     for mut insert in [
@@ -60,6 +59,10 @@ pub(crate) fn install(ctx: &Context, weight: u16, locale: &str) {
         defs.font_data
             .insert(insert.name.clone(), Arc::new(insert.data));
     }
+
+    // 必须在图标字体进入 Proportional 回退列表之后再复制回退项，
+    // 这样 UI Kit 命名字体家族（ui-regular/medium/semibold）也能回退到图标字形。
+    add_kit_families(&mut defs, locale);
 
     ctx.set_fonts(defs);
 
@@ -356,6 +359,30 @@ mod tests {
         for locale in LOCALES {
             let _ = egui_system_font_provider::SystemFontProvider::new().with_locale(Some(locale));
         }
+    }
+
+    /// UI Kit 的命名字体家族必须能回退到 Material 图标字形，
+    /// 否则用 `TypeStyle` 渲染的图标码点会变成缺失字形（横杠/方框）。
+    #[test]
+    fn kit_families_include_material_icon_glyphs() {
+        let ctx = Context::default();
+        install(&ctx, WEIGHT_MEDIUM, "zh-CN");
+        let filled = egui_material_icons::icons::ICON_PLAY_ARROW;
+        let outlined = egui_material_icons::icons::ICON_STAR.outlined();
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            for family in [KIT_FAMILY_REGULAR, KIT_FAMILY_MEDIUM, KIT_FAMILY_SEMIBOLD] {
+                for icon in [filled, outlined] {
+                    let font = egui::FontId::new(16.0, FontFamily::Name(family.into()));
+                    let has = ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, icon.codepoint));
+                    assert!(
+                        has,
+                        "字体家族 {family} 缺少图标字形 {:?}（style={:?}）",
+                        icon.codepoint, icon.style
+                    );
+                }
+            }
+        });
+        output.textures_delta.clear();
     }
 
     /// CJK / 假名必须能布局出实际宽度，否则界面上会变成方框或空白。
