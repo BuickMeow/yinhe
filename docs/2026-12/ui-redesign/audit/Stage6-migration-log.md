@@ -80,12 +80,24 @@
 - 右栏停靠选项卡 `right_panel/dock.rs`：迁移到 UI Kit：42 高面板页签栏、SmallButton 字体、accent_soft 选中态、surface_hover 悬浮态、tokens border 底线、token 焦点环与拖动落点强调线；保留多栏停靠、页签点击/拖动合并/分裂、分割线权重拖动语义。`right_panel.rs` 面板底改为 tokens.bg_elevated 与设计 panel-screen 一致；
   - `cargo test` right_panel 相关 23 passed，clippy 本文件无新增 warning。
 
-### 待迁移
+### 已迁移（累计）
 
-- 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
-- 右栏 Channel / EventBrowser / Layers / History / Summary / Song / Selection 尚未迁移；
-- 其他弹窗（Filter/Scale/Insert*/Export*/ProjectSettings 等）尚未迁移；
-- 并行改动尚未合并清理，旧布局 helper 仍在使用中。
+- 弹窗/窗口：PluginPicker、About、Unsaved、ErrorModal、TapTempo、Scale、MemoryBreakdown、AudioDeviceSwitch、Batch 外壳、AutosaveRecovery、GpuDeviceLost、ExportSettings、Insert BPM/TimeSig/PC、ProjectSettings 外壳与内容、ArchivePicker/Password、Filter、AutomationPicker、InstrumentParams、SynthConfig、SfList、NewTrack 等。
+- 右栏：Track Inspector 主体（Document 绑定）、右栏停靠页签栏（dock）与面板底色。
+- 设置：外观专用 Taffy 页 + 全分类/搜索通用 UI Kit 壳；旧设置两列布局壳已删除。
+
+### 当前验证
+
+- `cargo fmt -p yinhe-egui -- --check`：通过。
+- `cargo test -p yinhe-egui --bin yinhe-egui -- --test-threads=4`：573 passed / 1 failed / 8 ignored。
+- 唯一失败为平行会话新增源码引用缺失 i18n key（约 106 个；尚未正式补全 15 语言文案）；不属于本轮 UI Kit 页面逻辑，未用自动占位文案污染 locale。
+- `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`。
+
+### 仍未覆盖 / 待并行会话合并
+
+- 设置各分类内部控件仍由平行会话中的设计稿改写提供（已放进 UI Kit/Taffy 壳）；右栏 Channel/EventBrowser/Layers/History/Summary/Song/Selection 内容仍使用平行会话未提交的设计稿改写，尚未逐项改为 UI Kit 组件；
+- 并行会话 i18n key 文案待补全；
+- 旧 widgets 助手部分仅测试使用或已无人调用，需随最终清理与测试迁移一起删除。
 
 ### 阶段 7 清理记录
 
