@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use egui_material_icons::icons::ICON_FORMAT_COLOR_RESET;
+use egui_material_icons::icons::{ICON_PIANO, ICON_RESTART_ALT};
 
 use yinhe_core::TrackAudioTarget;
 use yinhe_editor_core::document::Document;
@@ -16,7 +16,7 @@ use yinhe_types::ApGroupId;
 
 use rust_i18n::t;
 
-use crate::right_panel::panel_ui::{field_row, group_header, row_card, value_row};
+use crate::right_panel::panel_ui::{field_row, group_header, inspector_head, row_card, value_row};
 
 /// 固定标签列 + 只读值（`BODY_FONT` + `text_bright`）。
 fn field_value(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
@@ -63,32 +63,72 @@ fn show_track_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) ->
     let num_tracks = doc.data.model.tracks.len();
     let track_idx = track_idx.min(num_tracks - 1);
 
+    let is_conductor = Some(track_idx as u16) == doc.edit.track_cache.conductor_idx;
+    let title = if doc.data.model.tracks[track_idx].name.is_empty() {
+        t!("hint.track", n = track_idx).to_string()
+    } else {
+        doc.data.model.tracks[track_idx].name.clone()
+    };
+    let subtitle = if is_conductor {
+        t!("panel.track.subtitle_conductor").to_string()
+    } else {
+        track_subtitle(doc, track_idx)
+    };
+    inspector_head(ui, ICON_PIANO, &title, &subtitle);
+
     if show_conductor_fields(ui, doc, track_idx) {
         return out;
     }
 
+    group_header(ui, t!("panel.track.group_basic").as_ref());
     row_card(ui, |ui| show_name_row(ui, doc, track_idx));
 
     let kind = doc.data.model.tracks[track_idx].kind;
-    ui.add_space(crate::theme::GAP);
-    let mut routing_changed = false;
-    row_card(ui, |ui| {
-        if kind == yinhe_core::TrackKind::Midi {
-            show_midi_output(ui, doc, track_idx, &mut out);
-        } else if kind == yinhe_core::TrackKind::Audio {
-            routing_changed = show_audio_output(ui, doc, track_idx);
+    if matches!(
+        kind,
+        yinhe_core::TrackKind::Midi | yinhe_core::TrackKind::Audio
+    ) {
+        group_header(ui, t!("panel.track.group_routing").as_ref());
+        let mut routing_changed = false;
+        row_card(ui, |ui| {
+            if kind == yinhe_core::TrackKind::Midi {
+                show_midi_output(ui, doc, track_idx, &mut out);
+            } else {
+                routing_changed = show_audio_output(ui, doc, track_idx);
+            }
+        });
+        out.routing_changed |= routing_changed;
+        if out.routing_changed {
+            doc.data.bump_revision();
         }
-    });
-    out.routing_changed |= routing_changed;
-    if out.routing_changed {
-        doc.data.bump_revision();
     }
 
-    // ── 颜色（行高一致的小色块 + 重置）──
-    ui.add_space(crate::theme::GAP);
+    // ── 颜色（色块 + #HEX + 重置）──
+    group_header(ui, t!("panel.track.group_appearance").as_ref());
     row_card(ui, |ui| show_color_row(ui, doc, track_idx));
 
     out
+}
+
+/// 音轨头部副标题：真实轨道类型 / MIDI 通道或音频通道 / 音轨编号。
+fn track_subtitle(doc: &Document, track_idx: usize) -> String {
+    let track = &doc.data.model.tracks[track_idx];
+    match track.kind {
+        yinhe_core::TrackKind::Midi => {
+            let ch = u32::from(track.channel % 16) + 1;
+            t!("panel.track.subtitle_midi", ch = ch, track = track_idx).to_string()
+        }
+        yinhe_core::TrackKind::Audio => {
+            let ch = track.audio_channel.unwrap_or(0) as u32 + 1;
+            t!("panel.track.subtitle_audio", ch = ch, track = track_idx).to_string()
+        }
+        yinhe_core::TrackKind::Folder => {
+            t!("panel.track.subtitle_folder", track = track_idx).to_string()
+        }
+        yinhe_core::TrackKind::Master => {
+            t!("panel.track.subtitle_master", track = track_idx).to_string()
+        }
+    }
 }
 
 fn show_conductor_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) -> bool {
@@ -96,7 +136,7 @@ fn show_conductor_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize
         return false;
     }
     crate::right_panel::region_hint(ui, t!("hint.panel.info_conductor"));
-    group_header(ui, t!("track.conductor").as_ref());
+    ui.add_space(crate::theme::GAP);
     row_card(ui, |ui| {
         if !doc.data.model.meta.name.is_empty() {
             field_value(
@@ -381,32 +421,45 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
     field_row(ui, t!("track.color").as_ref(), |ui| {
         let cur = current_track_color(doc, track_idx);
         let stored_color = doc.data.model.tracks[track_idx].color;
-        // right_to_left：先放右侧的重置按钮，再放左侧的色块。
+        let color32 = crate::theme::rgba_to_color32((cur[0], cur[1], cur[2], cur[3]));
+        let hex = format!("#{:02X}{:02X}{:02X}", color32.r(), color32.g(), color32.b());
+        // right_to_left：右侧重置按钮 → #HEX → 左侧色块。
         let reset_btn = ui
             .push_id(("track_color_reset", track_idx), |ui| {
                 crate::widgets::flat::flat_button_filled_auto(
                     ui,
                     crate::widgets::icon_text::icon_text(
-                        ICON_FORMAT_COLOR_RESET,
-                        t!("track.reset_color").as_ref(),
+                        ICON_RESTART_ALT,
+                        t!("panel.track.reset_color").as_ref(),
                         crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT),
-                        crate::theme::text_primary(),
+                        crate::theme::text_secondary(),
                     ),
                     stored_color != yinhe_core::DEFAULT_TRACK_COLOR,
                 )
             })
             .inner;
         crate::widgets::hint::hover(ui.ctx(), &reset_btn, t!("hint.info.reset_color"));
-        ui.add_space(crate::theme::GAP_SM);
-        let mut srgba = crate::theme::rgba_to_color32((cur[0], cur[1], cur[2], cur[3]));
+        ui.add_space(crate::theme::GAP);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(hex)
+                    .size(crate::scaling::scaled_font(
+                        ui.ctx(),
+                        crate::theme::SMALL_FONT,
+                    ))
+                    .color(crate::theme::text_label())
+                    .extra_letter_spacing(crate::scaling::scaled_font(ui.ctx(), 0.33)),
+            )
+            .truncate(),
+        );
+        ui.add_space(crate::theme::GAP);
+        let mut srgba = color32;
+        let chip = crate::scaling::scaled_font(ui.ctx(), 28.0);
         // 色块即取色器按钮：点击一次直接展开调色板。
         let resp = crate::widgets::color_picker::color_edit_button(
             ui,
             &mut srgba,
-            egui::vec2(
-                36.0,
-                crate::scaling::scaled_font(ui.ctx(), crate::theme::ROW_H_COMPACT),
-            ),
+            egui::vec2(chip, chip),
             t!("hint.info.color").as_ref(),
         );
         crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.color"));

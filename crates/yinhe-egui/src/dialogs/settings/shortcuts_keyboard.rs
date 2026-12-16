@@ -260,16 +260,20 @@ fn draw_cap_at(
         let sticky = state.sticky_mod == Some(m);
         let active = pressed || sticky;
         let bg = if active {
-            crate::theme::accent_active().gamma_multiply(0.30)
+            yinhe_theme::egui_colors::mix(
+                crate::theme::btn_bg(),
+                crate::theme::accent_active(),
+                0.30,
+            )
         } else {
-            crate::theme::control_bg()
+            crate::theme::btn_bg()
         };
         let fg = if active {
             crate::theme::accent_active()
         } else {
             crate::theme::text_label()
         };
-        ui.painter().rect_filled(rect, 4.0, bg);
+        ui.painter().rect_filled(rect, 6.0, bg);
         if sticky {
             // 鼠标锁定态加一圈描边，与"正在按着"区分开。
             ui.painter().rect_stroke(
@@ -293,8 +297,7 @@ fn draw_cap_at(
 
     let Some(key) = cap.key else {
         // 装饰键（小键盘等）：画出来但不参与绑定。
-        ui.painter()
-            .rect_filled(rect, 4.0, crate::theme::control_bg());
+        ui.painter().rect_filled(rect, 6.0, crate::theme::btn_bg());
         paint_cap_label(ui, rect, cap.cap_label(), w, crate::theme::text_muted());
         if cap.full_label() != cap.cap_label() {
             resp.on_hover_text(cap.full_label());
@@ -315,16 +318,17 @@ fn draw_cap_at(
     let conflicts = conflicting_combos(&here);
     let selected = state.selected == Some(key);
 
+    let base_key_bg = crate::theme::btn_bg();
     let bg = if selected {
-        crate::theme::selected_bg()
+        yinhe_theme::egui_colors::mix(base_key_bg, crate::theme::accent_active(), 0.30)
     } else if !conflicts.is_empty() {
-        crate::theme::warning_gold().gamma_multiply(0.30)
+        yinhe_theme::egui_colors::mix(base_key_bg, crate::theme::warning_gold(), 0.28)
     } else if !here.is_empty() {
-        crate::theme::accent_active().gamma_multiply(0.22)
+        yinhe_theme::egui_colors::mix(base_key_bg, crate::theme::accent_active(), 0.22)
     } else if resp.hovered() {
-        crate::theme::hover_color(crate::theme::app_bg())
+        crate::theme::hover_color(base_key_bg)
     } else {
-        crate::theme::control_bg()
+        base_key_bg
     };
     let fg = if !conflicts.is_empty() {
         crate::theme::warning_gold()
@@ -333,7 +337,7 @@ fn draw_cap_at(
     } else {
         crate::theme::text_label()
     };
-    ui.painter().rect_filled(rect, 4.0, bg);
+    ui.painter().rect_filled(rect, 6.0, bg);
     paint_cap_label(ui, rect, cap.cap_label(), w, fg);
     // 有多个绑定时右下角画个小点，提示"这个键上不止一个"。
     if here.len() > 1 {

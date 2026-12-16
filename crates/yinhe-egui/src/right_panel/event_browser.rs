@@ -22,14 +22,23 @@ pub fn show_song(ui: &mut egui::Ui, doc: Option<&Document>) {
         return;
     };
     // 原 overview 只读统计已随树图移除；保留工程基本信息摘要。
+    crate::right_panel::panel_ui::group_header(ui, rust_i18n::t!("panel.song.kicker").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
-        crate::right_panel::panel_ui::value_row(ui, "PPQ", doc.data.model.meta.ppq.to_string());
-        crate::right_panel::panel_ui::value_row(
+        crate::right_panel::panel_ui::value_row_styled(
+            ui,
+            "PPQ",
+            doc.data.model.meta.ppq.to_string(),
+            crate::theme::BODY_FONT,
+            crate::theme::text_primary(),
+        );
+        crate::right_panel::panel_ui::value_row_styled(
             ui,
             "Tracks",
             doc.data.model.tracks.len().to_string(),
+            crate::theme::BODY_FONT,
+            crate::theme::text_primary(),
         );
-        crate::right_panel::panel_ui::value_row(
+        crate::right_panel::panel_ui::value_row_styled(
             ui,
             "Notes",
             doc.data
@@ -38,6 +47,8 @@ pub fn show_song(ui: &mut egui::Ui, doc: Option<&Document>) {
                 .iter()
                 .sum::<u32>()
                 .to_string(),
+            crate::theme::BODY_FONT,
+            crate::theme::text_primary(),
         );
     });
 }

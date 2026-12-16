@@ -1,8 +1,8 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use super::{ButtonTone, icon_text_button, set_card, set_row, set_separator, value_text};
 use crate::audio_settings::AudioSettings;
-use crate::dialogs::settings::{setting_card, setting_row};
 
 pub fn show_appearance_tab(
     ui: &mut egui::Ui,
@@ -10,26 +10,47 @@ pub fn show_appearance_tab(
     main_ctx: &egui::Context,
 ) -> bool {
     let mut changed = false;
-    super::page_heading(ui, t!("settings.appearance.heading").as_ref());
+    super::page_heading(
+        ui,
+        t!("settings.cat.appearance").as_ref(),
+        t!("settings.appearance.subtitle").as_ref(),
+    );
 
-    setting_card(ui, |ui| {
+    set_card(ui, |ui| {
         // DPI / 界面缩放——拖动中只更新滑块显示值，松手才真正应用：
         // 拖着一半就改 zoom 会让鼠标与控件错位乱窜。
-        setting_row(
+        set_row(
             ui,
-            t!("settings.appearance.ui_scale").as_ref(),
-            t!("settings.appearance.ui_scale_desc").as_ref(),
+            t!("settings.theme.ui_scale").as_ref(),
+            t!("settings.appearance.ui_scale_hint").as_ref(),
             |ui| {
                 let mut scale = ui
                     .data(|d| d.get_temp::<f32>(ui.scope_id().with("ui_scale_drag")))
                     .unwrap_or(settings.ui_scale);
+                // 右侧布局先加的在最右：重置 → 百分比 → 滑条，视觉上从左到右为「滑条、百分比、重置」。
+                if icon_text_button(
+                    ui,
+                    Some(egui_material_icons::icons::ICON_RESTART_ALT),
+                    t!("settings.appearance.reset").as_ref(),
+                    ButtonTone::Ghost,
+                    true,
+                )
+                .clicked()
+                {
+                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("ui_scale_drag")));
+                    settings.ui_scale = 1.0;
+                    crate::scaling::apply_ui_scale(main_ctx, 1.0);
+                    changed = true;
+                }
+                let percent = format!("{:.0}%", scale * 100.0);
+                value_text(ui, &percent, crate::scaling::scaled_font(ui.ctx(), 34.0));
                 let resp = crate::widgets::slider::control_slider(
                     ui,
                     &mut scale,
                     0.75..=2.0,
-                    220.0,
+                    crate::scaling::scaled_font(ui.ctx(), 170.0),
                     Some(0.05),
-                    true,
+                    false,
                 );
                 // 拖动中：暂存到临时数据，不动全局缩放。
                 if resp.dragged() {
@@ -45,37 +66,41 @@ pub fn show_appearance_tab(
                         changed = true;
                     }
                 }
-                if crate::widgets::flat::flat_button_filled_auto(
-                    ui,
-                    t!("settings.appearance.reset_scale").as_ref(),
-                    true,
-                )
-                .clicked()
-                {
-                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("ui_scale_drag")));
-                    settings.ui_scale = 1.0;
-                    crate::scaling::apply_ui_scale(main_ctx, 1.0);
-                    changed = true;
-                }
             },
         );
 
         // 字体大小——同上仅松手应用。
-        setting_row(
+        set_row(
             ui,
             t!("settings.appearance.font_scale").as_ref(),
-            t!("settings.appearance.font_scale_desc").as_ref(),
+            t!("settings.appearance.font_scale_hint").as_ref(),
             |ui| {
                 let mut fscale = ui
                     .data(|d| d.get_temp::<f32>(ui.scope_id().with("font_scale_drag")))
                     .unwrap_or(settings.font_scale);
+                if icon_text_button(
+                    ui,
+                    Some(egui_material_icons::icons::ICON_RESTART_ALT),
+                    t!("settings.appearance.reset").as_ref(),
+                    ButtonTone::Ghost,
+                    true,
+                )
+                .clicked()
+                {
+                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("font_scale_drag")));
+                    settings.font_scale = 1.0;
+                    crate::scaling::apply_font_scale(main_ctx, 1.0);
+                    changed = true;
+                }
+                let percent = format!("{:.0}%", fscale * 100.0);
+                value_text(ui, &percent, crate::scaling::scaled_font(ui.ctx(), 34.0));
                 let resp = crate::widgets::slider::control_slider(
                     ui,
                     &mut fscale,
                     0.75..=2.0,
-                    220.0,
+                    crate::scaling::scaled_font(ui.ctx(), 170.0),
                     Some(0.05),
-                    true,
+                    false,
                 );
                 if resp.dragged() {
                     ui.data_mut(|d| d.insert_temp(ui.scope_id().with("font_scale_drag"), fscale));
@@ -89,24 +114,13 @@ pub fn show_appearance_tab(
                         changed = true;
                     }
                 }
-                if crate::widgets::flat::flat_button_filled_auto(
-                    ui,
-                    t!("settings.appearance.reset_scale").as_ref(),
-                    true,
-                )
-                .clicked()
-                {
-                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("font_scale_drag")));
-                    settings.font_scale = 1.0;
-                    crate::scaling::apply_font_scale(main_ctx, 1.0);
-                    changed = true;
-                }
             },
         );
     });
 
-    // ── 渲染（全部是纯视觉选项，与"声音"无关）──
-    ui.add_space(crate::theme::GAP_SM);
+    set_separator(ui);
+
+    // ── 渲染（全部是纯视觉选项，与"声音"无关，设计稿与外观同页一组卡）──
     if crate::dialogs::settings::show_render_tab(ui, settings) {
         changed = true;
     }

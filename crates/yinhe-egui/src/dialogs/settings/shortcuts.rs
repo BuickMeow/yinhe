@@ -1,7 +1,12 @@
 use eframe::egui;
+use egui_material_icons::icons::{ICON_ADD, ICON_CLOSE};
 use rust_i18n::t;
 use yinhe_editor_core::shortcuts::{self, KeyCombo};
 
+use super::{
+    ButtonTone, icon_text_button, section_kicker, set_card_padded, set_separator,
+    square_icon_button,
+};
 use crate::audio_settings::AudioSettings;
 
 /// 文件类动作（11）。
@@ -114,9 +119,17 @@ pub(crate) fn action_groups() -> [(&'static str, &'static [&'static str]); 6] {
 pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     // 键盘常驻顶部（不是二级视图）：先按键盘扫一眼占用情况，
     // 下面的列表用来逐个动作精确配置。
-    super::page_heading(ui, t!("settings.shortcuts.title").as_ref());
-    let mut changed = super::setting_card(ui, |ui| super::shortcuts_keyboard::show(ui, settings));
-    ui.add_space(crate::theme::GAP_SM);
+    super::page_heading(
+        ui,
+        t!("settings.shortcuts.title").as_ref(),
+        t!("settings.shortcuts.subtitle").as_ref(),
+    );
+    let mut changed = set_card_padded(ui, 12.0, 12.0, |ui| {
+        section_kicker(ui, t!("settings.shortcuts.keyboard.title").as_ref());
+        ui.add_space(crate::scaling::scaled_font(ui.ctx(), 8.0));
+        super::shortcuts_keyboard::show(ui, settings)
+    });
+    set_separator(ui);
 
     let rec_id = egui::Id::unique("kb_recording_action");
     // 录制目标：(动作 id, 快捷键索引)；索引 == 列表长度表示追加新快捷键
@@ -177,12 +190,15 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
         "快捷键设置页的分组必须是 ALL_ACTION_IDS 的一个划分"
     );
 
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
     for (group_index, (group_key, ids)) in groups.into_iter().enumerate() {
         if group_index > 0 {
-            ui.add_space(crate::theme::GAP);
+            ui.add_space(scale(16.0));
         }
-        crate::widgets::rows::heading_row(ui, t!(group_key).as_ref());
-        super::setting_card(ui, |ui| {
+        section_kicker(ui, t!(group_key).as_ref());
+        ui.add_space(scale(6.0));
+        set_card_padded(ui, 0.0, 4.0, |ui| {
             for &id in ids {
                 let combos = settings.keybindings.get(id);
                 let add_idx = combos.len();
@@ -191,79 +207,43 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
                     .as_ref()
                     .is_some_and(|(a, idx)| a.as_str() == id && *idx == add_idx);
 
-                // 动作名 + 快捷键列：标签列由 StripBuilder 固定，后续缩进行不再手算 150px。
                 let label_key = crate::shortcuts::action_label_key(id);
-                crate::widgets::grid::fixed_row(ui, 8.0, 24.0, 150.0, |cells| {
-                    cells.cell(|ui| {
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(t!(label_key).as_ref()))
-                                    .selectable(false)
-                                    .wrap_mode(egui::TextWrapMode::Truncate),
-                            );
-                        });
-                    });
-                    cells.cell(|ui| {
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if let Some(first) = combos.first() {
-                                changed |= shortcut_combo_ui(
-                                    ui, rec_id, id, 0, first, &recording, settings,
-                                );
-                            }
-                            let add_btn = crate::widgets::flat::flat_button_filled_stroked(
-                                ui,
-                                egui::RichText::new("+").strong(),
-                                egui::vec2(24.0, 24.0),
-                                None,
-                                !is_adding,
-                            );
-                            if add_btn
-                                .on_hover_text(t!("settings.shortcuts.add").as_ref())
-                                .clicked()
-                            {
-                                ui.data_mut(|d| d.insert_temp(rec_id, (id.to_string(), add_idx)));
-                                settings.ui_session.shortcut_recording = true;
-                                ui.ctx().request_repaint();
-                            }
-                        });
-                    });
+                let label = t!(label_key).to_string();
+                let first = combos.first().cloned();
+                action_row(ui, &label, |ui| {
+                    if let Some(first_combo) = &first {
+                        changed |=
+                            shortcut_combo_ui(ui, rec_id, id, 0, first_combo, &recording, settings);
+                    }
+                    let add_btn = square_icon_button(
+                        ui,
+                        ICON_ADD,
+                        26.0,
+                        t!("settings.shortcuts.add").as_ref(),
+                        !is_adding,
+                    );
+                    if add_btn
+                        .on_hover_text(t!("settings.shortcuts.add").as_ref())
+                        .clicked()
+                    {
+                        ui.data_mut(|d| d.insert_temp(rec_id, (id.to_string(), add_idx)));
+                        settings.ui_session.shortcut_recording = true;
+                        ui.ctx().request_repaint();
+                    }
                 });
 
                 // 其余快捷键各占一行，标签列留空。
                 for (i, combo) in combos.iter().enumerate().skip(1) {
-                    crate::widgets::grid::fixed_row(ui, 8.0, 24.0, 150.0, |cells| {
-                        cells.cell(|_| {});
-                        cells.cell(|ui| {
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    changed |= shortcut_combo_ui(
-                                        ui, rec_id, id, i, combo, &recording, settings,
-                                    );
-                                },
-                            );
-                        });
+                    action_row(ui, "", |ui| {
+                        changed |=
+                            shortcut_combo_ui(ui, rec_id, id, i, combo, &recording, settings);
                     });
                 }
 
                 // 追加录制中：立即在下一行显示录制占位框（按完键后变为新快捷键）
                 if is_adding {
-                    crate::widgets::grid::fixed_row(ui, 8.0, 24.0, 150.0, |cells| {
-                        cells.cell(|_| {});
-                        cells.cell(|ui| {
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let _ = crate::widgets::flat::flat_button_filled_stroked(
-                                        ui,
-                                        t!("settings.shortcuts.recording").as_ref(),
-                                        egui::vec2(140.0, 24.0),
-                                        None,
-                                        true,
-                                    );
-                                },
-                            );
-                        });
+                    action_row(ui, "", |ui| {
+                        recording_chip(ui, t!("settings.shortcuts.recording").as_ref());
                     });
                 }
             }
@@ -271,31 +251,66 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
     }
 
     // ── 底部：恢复默认 ──
-    ui.add_space(crate::theme::GAP_SM);
-    crate::widgets::rows::inline_row(ui, |ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::flat::flat_button_filled_auto(
-                ui,
-                t!("settings.shortcuts.reset").as_ref(),
-                true,
-            )
-            .clicked()
-            {
-                settings.keybindings.reset_to_defaults();
-                // 同时取消进行中的录制，避免残留状态干扰
-                ui.data_mut(|d| d.remove::<(String, usize)>(rec_id));
-                settings.ui_session.shortcut_recording = false;
-                changed = true;
-            }
-        });
+    ui.add_space(scale(12.0));
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if icon_text_button(
+            ui,
+            None,
+            t!("settings.shortcuts.reset").as_ref(),
+            ButtonTone::Neutral,
+            true,
+        )
+        .clicked()
+        {
+            settings.keybindings.reset_to_defaults();
+            // 同时取消进行中的录制，避免残留状态干扰
+            ui.data_mut(|d| d.remove::<(String, usize)>(rec_id));
+            settings.ui_session.shortcut_recording = false;
+            changed = true;
+        }
     });
 
     changed
 }
 
-/// 单个快捷键行：录制按钮（点击重新录制）+ × 移除。
-/// 同一快捷键允许被多个动作绑定，不做冲突限制。
-/// 返回是否修改了设置。
+/// 动作行：36 高、左右 10 内边距，左侧动作名、右侧快捷键键帽与增删按钮。
+fn action_row(ui: &mut egui::Ui, title: &str, add_controls: impl FnOnce(&mut egui::Ui)) {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let h = scale(36.0);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
+    if ui.rect_contains_pointer(rect) {
+        ui.painter().rect_filled(
+            rect,
+            scale(8.0),
+            crate::theme::hover_color(crate::theme::control_bg()),
+        );
+    }
+    let inner = rect.shrink2(egui::vec2(scale(10.0), 0.0));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = scale(6.0);
+            add_controls(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if !title.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(title)
+                                .size(scale(crate::theme::SUB_TITLE_FONT))
+                                .color(crate::theme::text_primary()),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+        },
+    );
+}
+
 fn shortcut_combo_ui(
     ui: &mut egui::Ui,
     rec_id: egui::Id,
@@ -315,27 +330,18 @@ fn shortcut_combo_ui(
     } else {
         crate::shortcuts::display_combo(combo)
     };
-    if crate::widgets::flat::flat_button_filled_stroked(
-        ui,
-        btn_text,
-        egui::vec2(140.0, 24.0),
-        None,
-        true,
-    )
-    .clicked()
-        && !is_recording
-    {
+    if kbd_chip_button(ui, &btn_text, is_recording, true).clicked() && !is_recording {
         ui.data_mut(|d| d.insert_temp(rec_id, (action_id.to_string(), idx)));
         settings.ui_session.shortcut_recording = true;
         ui.ctx().request_repaint();
     }
 
     if !is_recording
-        && crate::widgets::flat::flat_button_filled_stroked(
+        && square_icon_button(
             ui,
-            egui::RichText::new("×").strong(),
-            egui::vec2(24.0, 24.0),
-            None,
+            ICON_CLOSE,
+            26.0,
+            t!("settings.shortcuts.clear").as_ref(),
             true,
         )
         .on_hover_text(t!("settings.shortcuts.clear").as_ref())
@@ -346,6 +352,114 @@ fn shortcut_combo_ui(
     }
 
     changed
+}
+
+/// 快捷键键帽按钮：surface-2 底、6 圆角、11 号字，点击进入录制。
+fn kbd_chip_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    recording: bool,
+    enabled: bool,
+) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let font_size = scale(crate::theme::SMALL_FONT);
+    let text_w = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(font_size),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+    });
+    let pad_x = scale(8.0);
+    let h = scale(26.0);
+    let width = (text_w + pad_x * 2.0).max(h);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), sense);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    if ui.is_rect_visible(rect) {
+        let radius = scale(6.0);
+        let base = if recording {
+            yinhe_theme::egui_colors::mix(
+                crate::theme::btn_bg(),
+                crate::theme::accent_active(),
+                0.16,
+            )
+        } else {
+            crate::theme::btn_bg()
+        };
+        let fill = if !enabled {
+            base
+        } else if resp.is_pointer_button_down_on() {
+            crate::theme::pressed_color(base)
+        } else if resp.hovered() {
+            crate::theme::hover_color(base)
+        } else {
+            base
+        };
+        ui.painter().rect_filled(rect, radius, fill);
+        let color = if recording {
+            crate::theme::accent_active()
+        } else if !enabled {
+            crate::theme::text_disabled()
+        } else if resp.hovered() {
+            crate::theme::text_primary()
+        } else {
+            crate::theme::text_secondary()
+        };
+        let galley = ui.painter().layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(font_size),
+            color,
+        );
+        ui.painter().with_clip_rect(rect).galley(
+            rect.center() - galley.size() * 0.5,
+            galley,
+            color,
+        );
+        if resp.has_focus() {
+            crate::widgets::a11y::paint_focus_ring(ui, rect, radius);
+        }
+    }
+    resp
+}
+
+fn recording_chip(ui: &mut egui::Ui, text: &str) {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let font_size = scale(crate::theme::SMALL_FONT);
+    let pad_x = scale(8.0);
+    let h = scale(26.0);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(font_size),
+        crate::theme::accent_active(),
+    );
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2((galley.size().x + pad_x * 2.0).max(h), h),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect_filled(
+        rect,
+        scale(6.0),
+        yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), crate::theme::accent_active(), 0.16),
+    );
+    ui.painter().with_clip_rect(rect).galley(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        crate::theme::accent_active(),
+    );
 }
 
 #[cfg(test)]

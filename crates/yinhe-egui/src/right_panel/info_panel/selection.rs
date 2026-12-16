@@ -5,6 +5,7 @@
 //! 赋值（`100`）、加减（`+2`/`-2`）、乘除（`x2`/`*2`/`/2`）、百分比（`20%`/`x.2`）、
 //! 链式（`x3/7`），语法见 `yinhe_editor_core::num_expr`。
 
+use crate::scaling::scaled_font;
 use eframe::egui;
 use rust_i18n::t;
 
@@ -123,7 +124,7 @@ pub(super) fn show_info(ui: &mut egui::Ui, doc: &Document) {
     } = d;
 
     // ── 渲染 ──
-    ui.add_space(crate::theme::GAP_SM);
+    crate::right_panel::panel_ui::group_header(ui, t!("panel.selection.box").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
         let pos_label = match view {
             SelView::Pr => t!("sel.pos_pr"),
@@ -153,6 +154,9 @@ pub(super) fn show_info(ui: &mut egui::Ui, doc: &Document) {
                 _ => "0".to_string(),
             },
         );
+    });
+    crate::right_panel::panel_ui::group_header(ui, t!("panel.selection.range").as_ref());
+    crate::right_panel::panel_ui::row_card(ui, |ui| {
         info_row(
             ui,
             t!("sel.tick_span"),
@@ -248,6 +252,9 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
         t1,
         ..
     } = d;
+
+    // 设计稿 `.dialog-body` gap 8：批次字段行间距 8（roomy 控件 32 + 8 = 40 节奏）。
+    ui.spacing_mut().item_spacing.y = crate::scaling::scaled_font(ui.ctx(), crate::theme::GAP);
 
     // ── 编辑区 ──
     match view {
@@ -356,7 +363,7 @@ pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
     }
 
     // ── 变速（时间跨度编辑，可 undo；音符/事件与选框一起缩放） ──
-    crate::right_panel::panel_ui::group_header(ui, t!("sel.tempo_title").as_ref());
+    tempo_heading(ui, t!("sel.tempo_title").as_ref());
     tempo_section(ui, doc, view, t0, t1);
 
     // ── 翻转（音符镜像；AM 锚点无 key 概念，不显示） ──
@@ -414,6 +421,26 @@ fn info_row(ui: &mut egui::Ui, label: impl Into<String>, value: impl Into<String
     crate::right_panel::panel_ui::value_row(ui, label, value);
 }
 
+/// 变速分组标题：13px 主文字（Dialog 设计稿的 h2）。
+fn tempo_heading(ui: &mut egui::Ui, text: &str) {
+    let ctx = ui.ctx().clone();
+    ui.add_space(crate::scaling::scaled_font(&ctx, crate::theme::GAP));
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), scaled_font(&ctx, 20.0)),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .size(scaled_font(&ctx, crate::theme::SUB_TITLE_FONT))
+                        .color(crate::theme::text_primary()),
+                )
+                .truncate(),
+            );
+        },
+    );
+}
+
 /// 表达式输入框的提示函数：输入非法时返回提示文本。
 type HintFn = dyn Fn(&str) -> Option<String>;
 
@@ -433,7 +460,7 @@ fn field_row(
     on_apply: impl FnOnce(Vec<NumOp>),
 ) {
     let label = label.into();
-    crate::right_panel::panel_ui::field_row(ui, &label, |ui| {
+    crate::widgets::rows::form_row(ui, &label, |ui| {
         let id = ui.scope_id().with(key);
         let buf_id = id.with("buf");
         let is_editing = ui.ctx().memory(|m| m.has_focus(id));
@@ -444,7 +471,7 @@ fn field_row(
         let resp = crate::widgets::text_input::control_text_input(
             ui,
             &mut text,
-            90.0,
+            ui.available_width().max(1.0),
             key,
             if uniform.is_none() { Some("—") } else { None },
         );
@@ -584,7 +611,7 @@ fn tempo_field(
 ) -> Option<u64> {
     let label = label.into();
     let mut result = None;
-    crate::right_panel::panel_ui::field_row(ui, &label, |ui| {
+    crate::widgets::rows::form_row(ui, &label, |ui| {
         let id = ui.scope_id().with(key);
         let buf_id = id.with("buf");
         let is_editing = ui.ctx().memory(|m| m.has_focus(id));
@@ -592,7 +619,13 @@ fn tempo_field(
         if !is_editing && text.is_empty() {
             text = display;
         }
-        let resp = crate::widgets::text_input::control_text_input(ui, &mut text, 90.0, key, None);
+        let resp = crate::widgets::text_input::control_text_input(
+            ui,
+            &mut text,
+            ui.available_width().max(1.0),
+            key,
+            None,
+        );
         crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.tempo_field"));
         ui.ctx().data_mut(|d| d.insert_temp(buf_id, text.clone()));
         let submit = resp.lost_focus()

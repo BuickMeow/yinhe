@@ -99,7 +99,7 @@ pub(crate) fn is_demo_dialog_query(query: &str) -> bool {
 
 fn show_dialog_gallery(ui: &mut egui::Ui, main_ctx: &egui::Context) -> bool {
     use crate::dialogs::demo::DemoDialog;
-    super::page_heading(ui, t!("settings.dialogs.title").as_ref());
+    super::page_heading(ui, t!("settings.dialogs.title").as_ref(), "");
     for d in DemoDialog::ALL {
         let label = t!(d.label_key()).to_string();
         if ui
@@ -139,7 +139,7 @@ pub fn show_search_results(
         };
     }
 
-    super::page_heading(ui, t!("settings.search_results").as_ref());
+    super::page_heading(ui, t!("settings.search_results").as_ref(), "");
     let mut matched = 0usize;
     for item in SETTING_ITEMS {
         if !item_matches(item, &query) {

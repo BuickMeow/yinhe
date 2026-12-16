@@ -1,18 +1,22 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use super::{note_card, set_card, set_row, set_separator, settings_combo_select};
 use crate::audio_settings::AudioSettings;
-use crate::dialogs::settings::{setting_card, setting_row};
 
 pub fn show_language_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    super::page_heading(ui, t!("settings.language").as_ref());
+    super::page_heading(
+        ui,
+        t!("settings.language").as_ref(),
+        t!("settings.language.subtitle").as_ref(),
+    );
 
-    setting_card(ui, |ui| {
-        setting_row(
+    set_card(ui, |ui| {
+        set_row(
             ui,
-            t!("settings.language").as_ref(),
-            t!("settings.language_desc").as_ref(),
+            t!("settings.language.title").as_ref(),
+            t!("settings.language.desc").as_ref(),
             |ui| {
                 let locales = [
                     ("zh-CN", "简体中文"),
@@ -33,14 +37,16 @@ pub fn show_language_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> boo
                 ];
                 let locale_opt: Vec<(String, String)> = locales
                     .iter()
-                    .map(|(c, n)| (c.to_string(), n.to_string()))
+                    .map(|(c, n)| {
+                        (
+                            c.to_string(),
+                            t!("settings.language.locale_format", name = *n, code = *c).to_string(),
+                        )
+                    })
                     .collect();
-                if crate::widgets::combo::combo_select_auto(
-                    ui,
-                    "locale_select",
-                    &mut settings.locale,
-                    &locale_opt,
-                ) {
+                let mut selected = settings.locale.clone();
+                if settings_combo_select(ui, "locale_select", &mut selected, &locale_opt) {
+                    settings.locale = selected;
                     rust_i18n::set_locale(&settings.locale);
                     // 按新语言重装系统字体（CJK 主字体随语言变化）。
                     crate::fonts::install(ui.ctx(), crate::fonts::WEIGHT_MEDIUM, &settings.locale);
@@ -49,6 +55,9 @@ pub fn show_language_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> boo
             },
         );
     });
+
+    set_separator(ui);
+    note_card(ui, t!("settings.language.note").as_ref());
 
     changed
 }

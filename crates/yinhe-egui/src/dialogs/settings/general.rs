@@ -1,23 +1,34 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use super::{ButtonTone, icon_text_button};
 use crate::audio_settings::AudioSettings;
-use crate::dialogs::settings::{setting_card, setting_row};
 
 pub fn show_general_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    super::page_heading(ui, t!("settings.cat.reset").as_ref());
+    super::page_heading(
+        ui,
+        t!("settings.cat.reset").as_ref(),
+        t!("settings.reset.subtitle").as_ref(),
+    );
 
-    setting_card(ui, |ui| {
-        setting_row(
-            ui,
-            t!("settings.factory_reset").as_ref(),
-            t!("settings.factory_reset_desc").as_ref(),
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+    let accent = crate::theme::danger_text_bright();
+    super::set_card_padded(ui, 16.0, 16.0, |ui| {
+        let width = ui.available_width();
+        let row_h = scale(40.0).max(crate::widgets::control::h(&ctx));
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, row_h),
+            egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
-                if crate::widgets::flat::flat_button_filled_stroked_danger(
+                ui.spacing_mut().item_spacing.x = scale(8.0);
+                if icon_text_button(
                     ui,
+                    None,
                     t!("settings.factory_reset").as_ref(),
-                    true,
+                    ButtonTone::Danger,
+                    false,
                 )
                 .clicked()
                 {
@@ -32,6 +43,51 @@ pub fn show_general_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
                     settings.ui_session.available_sample_rates = rates;
                     changed = true;
                 }
+                ui.add_space(scale(16.0));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let icon_side = scale(40.0);
+                    let (icon_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(icon_side, icon_side),
+                        egui::Sense::hover(),
+                    );
+                    let radius = scale(10.0);
+                    ui.painter().rect_filled(
+                        icon_rect,
+                        radius,
+                        yinhe_theme::egui_colors::mix(crate::theme::app_bg(), accent, 0.12),
+                    );
+                    let icon = egui_material_icons::icons::ICON_SETTINGS;
+                    ui.painter().text(
+                        icon_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        icon.codepoint,
+                        egui::FontId::new(scale(22.0), icon.font_family()),
+                        accent,
+                    );
+                    ui.add_space(scale(16.0));
+                    let copy_w = ui.available_width().max(1.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = scale(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(t!("settings.factory_reset").as_ref())
+                                    .size(scale(crate::theme::SUB_TITLE_FONT))
+                                    .strong()
+                                    .color(crate::theme::text_primary()),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(t!("settings.reset.hint").as_ref())
+                                    .size(scale(crate::theme::BODY_FONT))
+                                    .color(crate::theme::text_secondary()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    let _ = copy_w;
+                });
             },
         );
     });

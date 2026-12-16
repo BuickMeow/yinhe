@@ -1,26 +1,30 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use super::{set_card, set_row, set_separator, settings_combo_select};
 use crate::audio_settings::AudioSettings;
-use crate::dialogs::settings::{setting_card, setting_row};
 
 pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    super::page_heading(ui, t!("settings.midi_export.heading").as_ref());
+    super::page_heading(
+        ui,
+        t!("settings.midi_export.heading").as_ref(),
+        t!("settings.midi_export.subtitle").as_ref(),
+    );
 
-    setting_card(ui, |ui| {
+    set_card(ui, |ui| {
         // 导入编码与导出编码成对出现：同一个编码概念，用户不该去"语言"页找。
-        setting_row(
+        set_row(
             ui,
-            t!("settings.midi_import.encoding").as_ref(),
-            t!("settings.midi_import.encoding_desc").as_ref(),
+            t!("settings.midi_import.encoding_title").as_ref(),
+            t!("settings.midi_import.encoding_hint").as_ref(),
             |ui| {
                 let enc_opt: Vec<(yinhe_midi::MidiImportEncoding, String)> =
                     yinhe_midi::MidiImportEncoding::ALL
                         .iter()
                         .map(|&e| (e, e.label().to_string()))
                         .collect();
-                if crate::widgets::combo::combo_select_auto(
+                if settings_combo_select(
                     ui,
                     "midi_import_encoding",
                     &mut settings.file_tasks.midi_import_encoding,
@@ -31,17 +35,17 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             },
         );
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.midi_export.encoding").as_ref(),
-            t!("settings.midi_export.encoding_desc").as_ref(),
+            t!("settings.midi_export.encoding_title").as_ref(),
+            t!("settings.midi_export.encoding_hint").as_ref(),
             |ui| {
                 let enc_opt: Vec<(yinhe_midi::MidiImportEncoding, String)> =
                     yinhe_midi::MidiImportEncoding::ALL
                         .iter()
                         .map(|&e| (e, e.label().to_string()))
                         .collect();
-                if crate::widgets::combo::combo_select_auto(
+                if settings_combo_select(
                     ui,
                     "midi_export_encoding",
                     &mut settings.file_tasks.midi_export_encoding,
@@ -52,12 +56,12 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             },
         );
     });
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        setting_row(
+    set_separator(ui);
+    set_card(ui, |ui| {
+        set_row(
             ui,
-            t!("settings.midi_export.curve_interpolate").as_ref(),
-            t!("settings.midi_export.curve_interpolate_desc").as_ref(),
+            t!("settings.midi_export.curve_interpolate_title").as_ref(),
+            t!("settings.midi_export.curve_interpolate_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(
                     ui,
@@ -71,17 +75,17 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
         );
 
         if settings.file_tasks.midi_export_curve_interpolate {
-            setting_row(
+            set_row(
                 ui,
-                t!("settings.midi_export.curve_density").as_ref(),
-                t!("settings.midi_export.curve_density_desc").as_ref(),
+                t!("settings.midi_export.curve_density_title").as_ref(),
+                t!("settings.midi_export.curve_density_hint").as_ref(),
                 |ui| {
                     let mut density = settings.file_tasks.midi_export_curve_density as i32;
                     if crate::widgets::stepper::stepper(&mut density)
                         .range(1..=480)
                         .step(1.0)
                         .suffix(" tick")
-                        .width(140.0)
+                        .width(120.0)
                         .show(ui)
                         .changed()
                     {
@@ -92,10 +96,10 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             );
         }
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.midi_export.rpn_full").as_ref(),
-            t!("settings.midi_export.rpn_full_desc").as_ref(),
+            t!("settings.midi_export.rpn_full_title").as_ref(),
+            t!("settings.midi_export.rpn_full_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(ui, &mut settings.file_tasks.midi_export_rpn_full)
                     .changed()
@@ -105,10 +109,10 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             },
         );
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.midi_export.strip_empty").as_ref(),
-            t!("settings.midi_export.strip_empty_desc").as_ref(),
+            t!("settings.midi_export.strip_empty_title").as_ref(),
+            t!("settings.midi_export.strip_empty_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(
                     ui,
@@ -121,10 +125,10 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             },
         );
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.midi_export.dedup_overlaps").as_ref(),
-            t!("settings.midi_export.dedup_overlaps_desc").as_ref(),
+            t!("settings.midi_export.dedup_overlaps_title").as_ref(),
+            t!("settings.midi_export.dedup_overlaps_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(
                     ui,

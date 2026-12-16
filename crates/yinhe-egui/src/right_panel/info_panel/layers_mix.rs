@@ -41,10 +41,12 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
         doc.edit.track_locked.push(false);
     }
 
-    let row_h = crate::widgets::control::h(ui.ctx());
-    let pad_x = scaled_font(ui.ctx(), theme::PAD_X);
-    let icon_gap = scaled_font(ui.ctx(), 6.0);
+    let row_h = crate::right_panel::panel_ui::list_row_h(ui.ctx());
+    let pad_x = scaled_font(ui.ctx(), 10.0);
+    let text_gap = scaled_font(ui.ctx(), 10.0);
+    let icon_slot = scaled_font(ui.ctx(), 22.0);
 
+    crate::right_panel::panel_ui::group_header(ui, t!("panel.layers.kicker").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
         crate::widgets::scroll::rows_scroll_full(ui, "layers_mix_scroll", row_h, None, |ui| {
             for group in groups.iter_all() {
@@ -100,20 +102,22 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     egui::Sense::click(),
                 );
 
-                crate::widgets::rows::paint_list_state(ui, &resp, selected);
+                crate::right_panel::panel_ui::paint_row_state(ui, &resp, selected);
                 let resp = resp.on_hover_text(row_text.clone());
-                let text_right =
-                    rect.right() - scaled_font(ui.ctx(), 34.) - row_h * 0.5 - theme::GAP_SM;
+                let lock_x = rect.max.x - pad_x - icon_slot * 0.5;
+                let vis_x = lock_x - icon_slot;
+                let text_right = vis_x - icon_slot * 0.5 - scaled_font(ui.ctx(), theme::GAP_SM);
                 let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
 
-                // 左侧色块（通道色带 = 首轨色）。
+                // 左侧色块（通道色带 = 首轨色，6×20 圆角色条）。
+                let swatch_h = scaled_font(ui.ctx(), 20.0);
                 let swatch = egui::Rect::from_min_size(
-                    egui::pos2(rect.min.x + pad_x, rect.min.y + 3.0),
-                    egui::vec2(6.0, row_h - 6.0),
+                    egui::pos2(rect.min.x + pad_x, rect.center().y - swatch_h * 0.5),
+                    egui::vec2(scaled_font(ui.ctx(), 6.0), swatch_h),
                 );
                 ui.painter().rect_filled(
                     swatch,
-                    2.0,
+                    scaled_font(ui.ctx(), 3.0),
                     theme::rgba_to_color32((color[0], color[1], color[2], color[3])),
                 );
 
@@ -124,7 +128,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     theme::text_primary()
                 };
                 text_painter.text(
-                    egui::pos2(swatch.max.x + icon_gap, rect.center().y),
+                    egui::pos2(swatch.max.x + text_gap, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     &row_text,
                     egui::FontId::proportional(scaled_font(ui.ctx(), theme::BODY_FONT)),
@@ -137,8 +141,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
 
                 // 锁定。
                 let lock_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.max.x - scaled_font(ui.ctx(), 14.0), rect.center().y),
-                    egui::vec2(row_h, row_h),
+                    egui::pos2(lock_x, rect.center().y),
+                    egui::vec2(icon_slot, row_h),
                 );
                 let lock_resp = ui.interact(
                     lock_rect,
@@ -182,8 +186,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
 
                 // 可见。
                 let vis_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.max.x - scaled_font(ui.ctx(), 34.0), rect.center().y),
-                    egui::vec2(row_h, row_h),
+                    egui::pos2(vis_x, rect.center().y),
+                    egui::vec2(icon_slot, row_h),
                 );
                 let vis_resp = ui.interact(
                     vis_rect,
@@ -239,6 +243,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             }
         });
     });
+    ui.add_space(scaled_font(ui.ctx(), theme::GAP_SM));
+    crate::right_panel::panel_ui::caption(ui, t!("panel.layers.caption").as_ref());
 
     false
 }

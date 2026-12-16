@@ -1,8 +1,8 @@
 //! 右栏排版原语几何回归：组前留白、标题与首行间距、组内行距、值列右缘。
 //!
-//! 规范来源 `docs/2026-12/desktop-design-language.md`：
-//! 分组标题 13 / 行高 24 / 组前留 8；标题与第一行之间留 4；组内间隔 4；
-//! 标签列与值列分离。
+//! 规范来源 `docs/2026-12/ui-redesign/redesign/redesign.css`：
+//! 分组标题（section-kicker）11 / 行高 16 / 组前留 8；标题与第一行之间留 7；
+//! 组内间隔 4；标签列与值列分离。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -86,7 +86,7 @@ fn value_column_right_edge_is_shared() {
     }
 }
 
-/// 标题行高 24：标题底边与首行顶边之间留 4。
+/// 标题行高 16：标题底边与首行顶边之间留 7。
 #[test]
 fn header_row_height_and_gap() {
     let p = render(360.0, &["标签"]);
@@ -96,15 +96,15 @@ fn header_row_height_and_gap() {
         p.header.min.y - p.start_y
     );
     assert!(
-        (p.header.height() - 24.0).abs() <= 1.0,
-        "标题行高应为 24，实际 {:.1}",
+        (p.header.height() - 16.0).abs() <= 1.0,
+        "标题行高应为 16，实际 {:.1}",
         p.header.height()
     );
     let gap = p.controls[0].min.y - p.header.max.y;
-    // 标题与首行之间留 4。
+    // 标题与首行之间留 7（设计稿 inspector-section gap）。
     assert!(
-        (gap - 4.0).abs() <= 0.5,
-        "标题底边到首行控件顶边 {gap:.1} 应为 4"
+        (gap - 7.0).abs() <= 0.5,
+        "标题底边到首行控件顶边 {gap:.1} 应为 7"
     );
 }
 

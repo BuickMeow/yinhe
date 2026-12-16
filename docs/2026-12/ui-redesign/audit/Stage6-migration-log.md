@@ -94,11 +94,21 @@
 - 已删除约 1160 行旧 widgets 布局/测试代码；`cargo clippy -p yinhe-egui --bin yinhe-egui --tests` 中 yinhe-egui 代码无 warning（仅剩 Cargo manifest 的 embed-resource 未使用依赖 warning 与其它 crate 既有 lint）。
 - `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`。
 
-### 仍未覆盖 / 待并行会话合并
+### 并行会话改动合并与 UI Kit 接入（本轮）
 
-- 设置各分类内部控件仍由平行会话中的设计稿改写提供（已放进 UI Kit/Taffy 壳）；右栏 Channel/EventBrowser/Layers/History/Summary/Song/Selection 内容仍使用平行会话未提交的设计稿改写，尚未逐项改为 UI Kit 组件；
+- 合并并行会话已完成的设置分类页与右栏面板设计稿实现（`settings/*` 与 `right_panel/info_panel/*`、`event_browser/*`）；全部改动可与 `target/parallel-session-snapshot/2026-12-16-pre-uikit/` 快照对照恢复。
+- 设置侧：
+  - `dialogs/settings/layout.rs` 的卡片/提示卡/分隔线/设置行/分组标题/值文字/筛选页签/下拉/搜索/方形图标按钮改用 UI Kit `components`、`controls`、`Tokens`、`typography`；
+  - `settings.rs` 的 `page_heading` 改用 UI Kit H1/Caption。
+- 右栏侧：
+  - `right_panel/panel_ui.rs` 全部排版原语改用 UI Kit Tokens/typography：分组标题、字段行、只读值行、卡片、说明、inspector 头部、可选列表行、胶囊标签；
+  - 保留既有几何回归 23 项测试（行距 4、标题 16/组前 8/标题后 7、值列右对齐、窄面板不溢出）。
+- 未迁移的共享旧 widgets（combo/stepper/checkbox/switch 等）继续由设置分类与其它主界面共用；本轮不改变其主界面语义。
+
+### 仍未覆盖
+
 - 非中英文新文案在无现成译文时使用英文回退，后续可补正式本地化翻译；
-- 右栏内容并行会话未提交改动与 `settings/*`、`app/gallery.rs` 等仍在工作区，尚未合并。
+- `app/gallery.rs`、对比截图、`TODOS.md`、验收脚本等并行会话产物未混入 UI 代码提交。
 
 ### 阶段 7 清理记录
 

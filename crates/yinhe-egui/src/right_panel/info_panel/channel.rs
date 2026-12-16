@@ -8,6 +8,7 @@
 //! 多个通道则不显示，避免随机取一条轨道造成误导）。
 
 use eframe::egui;
+use egui_material_icons::icons::ICON_SPEAKER;
 use rust_i18n::t;
 
 use yinhe_editor_core::document::Document;
@@ -15,7 +16,7 @@ use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_mixer::StripParams;
 use yinhe_types::{ChannelId, ChannelSource, RackId, RackOutputMode};
 
-use crate::right_panel::panel_ui::{field_row, group_header, row_card, value_row};
+use crate::right_panel::panel_ui::{field_row, group_header, inspector_head, row_card, value_row};
 
 mod instrument;
 
@@ -114,12 +115,20 @@ fn show_channel(
     profile: Profile,
 ) -> ChannelInfoOut {
     let mut out = ChannelInfoOut::default();
+    let title = channel_title(doc, ch);
     let tracks = tracks_on_channel(doc, ch);
-    header(ui, channel_title(doc, ch), &tracks);
+    let kind = channel_kind_label(doc, ch);
+    let subtitle = if tracks.is_empty() {
+        kind
+    } else {
+        let count = t!("ca.tracks", n = tracks.len()).to_string();
+        t!("panel.channel.subtitle", count = count, kind = kind).to_string()
+    };
+    header(ui, title, subtitle);
 
     if profile.has(Cap::MixerStrip) {
+        group_header(ui, t!("panel.channel.strip").as_ref());
         let mut strip = doc.mixer.node_strip(ch);
-        ui.add_space(crate::theme::GAP_SM);
         let changed = row_card(ui, |ui| strip_controls(ui, &mut strip));
         if changed {
             doc.mixer_mut().set_node_strip(ch, strip);
@@ -128,62 +137,23 @@ fn show_channel(
     }
 
     if profile.has(Cap::MixerRouting) {
-        group_header(ui, t!("track.output").as_ref());
-        if row_card(ui, |ui| output_selector(ui, doc, ch)) {
+        group_header(ui, t!("panel.channel.routing").as_ref());
+        let global = midi_channel_of(doc, ch);
+        let mut changed = false;
+        row_card(ui, |ui| {
+            if output_selector(ui, doc, ch) {
+                changed = true;
+            }
+            if let Some(global) = global {
+                show_rack_output(ui, doc, global, per_track_supported, &mut out);
+            }
+        });
+        if changed {
             out.mixer_changed = true;
         }
     }
 
     if let Some(global) = midi_channel_of(doc, ch) {
-        if profile.has(Cap::MixerRouting) {
-            group_header(ui, t!("rack.output").as_ref());
-            let rack = RackId::from_midi_channel(global);
-            let plugin = !doc.mixer.rack_instruments(rack).is_empty();
-            row_card(ui, |ui| {
-                if plugin {
-                    value_row(
-                        ui,
-                        t!("rack.output.single").to_string(),
-                        "Main · 2ch".to_string(),
-                    );
-                } else if !per_track_supported {
-                    value_row(
-                        ui,
-                        t!("rack.output.shared").to_string(),
-                        t!("rack.output.requires_yinhe_cpu").to_string(),
-                    );
-                } else {
-                    let current = doc.rack_output_mode(global);
-                    let mut sel = usize::from(current == RackOutputMode::PerTrack);
-                    let options = [
-                        (0usize, t!("rack.output.shared").to_string()),
-                        (1usize, t!("rack.output.per_track").to_string()),
-                    ];
-                    let mut changed = false;
-                    field_row(ui, "", |ui| {
-                        changed = crate::widgets::combo::combo_select(
-                            ui,
-                            "rack_output_mode",
-                            &mut sel,
-                            ui.available_width().max(1.0),
-                            &options,
-                        );
-                    });
-                    if changed {
-                        let mode = if sel == 0 {
-                            RackOutputMode::Shared
-                        } else {
-                            RackOutputMode::PerTrack
-                        };
-                        if doc.set_rack_output_mode(global, mode) {
-                            out.model_changed = true;
-                            out.mixer_changed = true;
-                        }
-                    }
-                }
-            });
-        }
-
         if global < 16 {
             group_header(ui, t!("track.default_instrument").as_ref());
             let mut model_changed = false;
@@ -224,20 +194,20 @@ fn show_channel(
         }
     }
 
-    if profile.has(Cap::MixerSend) {
-        group_header(ui, t!("mix.sends").as_ref());
-        row_card(ui, |ui| show_channel_sends(ui, doc, ch));
-    }
-
-    if profile.has(Cap::PluginEffect) {
-        group_header(ui, t!("channel.inserts").as_ref());
+    if profile.has(Cap::MixerSend) || profile.has(Cap::PluginEffect) {
+        group_header(ui, t!("panel.channel.sends_inserts").as_ref());
         row_card(ui, |ui| {
-            show_inserts(
-                ui,
-                doc.mixer
-                    .channel_node(ch)
-                    .map(|node| node.inserts.as_slice()),
-            );
+            if profile.has(Cap::MixerSend) {
+                show_channel_sends(ui, doc, ch);
+            }
+            if profile.has(Cap::PluginEffect) {
+                show_inserts(
+                    ui,
+                    doc.mixer
+                        .channel_node(ch)
+                        .map(|node| node.inserts.as_slice()),
+                );
+            }
         });
     }
     out
@@ -248,8 +218,9 @@ fn show_master(ui: &mut egui::Ui, doc: &mut Document, profile: Profile) -> Chann
     if !profile.has(Cap::MixerView) {
         return out;
     }
-    header(ui, t!("mix.master").to_string(), &[]);
+    header(ui, t!("mix.master").to_string(), String::new());
 
+    group_header(ui, t!("panel.channel.strip").as_ref());
     let mut gain_db = crate::widgets::meter::gain_to_db(doc.mixer.master.gain);
     row_card(ui, |ui| {
         field_row(ui, t!("track.gain").as_ref(), |ui| {
@@ -274,16 +245,20 @@ fn show_master(ui: &mut egui::Ui, doc: &mut Document, profile: Profile) -> Chann
     out
 }
 
-fn header(ui: &mut egui::Ui, title: String, tracks: &[u16]) {
-    group_header(ui, &title);
-    if !tracks.is_empty() {
-        row_card(ui, |ui| {
-            value_row(
-                ui,
-                String::new(),
-                t!("ca.tracks", n = tracks.len()).to_string(),
-            );
-        });
+fn header(ui: &mut egui::Ui, title: String, subtitle: String) {
+    inspector_head(ui, ICON_SPEAKER, &title, &subtitle);
+}
+
+/// 通道副标题里的类型：AP / LC / 音频通道 / Master。
+fn channel_kind_label(doc: &Document, ch: ChannelId) -> String {
+    match ch {
+        ChannelId::Ap(_) => t!("track.output_ap").to_string(),
+        ChannelId::Master => t!("mix.master").to_string(),
+        ChannelId::Lc(_) => match doc.mixer.source_of(ch) {
+            Some(ChannelSource::Audio(ach)) => crate::mix::audio_label(ach),
+            Some(ChannelSource::Track(_)) | None => t!("track.output_lc").to_string(),
+            _ => t!("track.output_lc").to_string(),
+        },
     }
 }
 
@@ -308,11 +283,11 @@ fn strip_controls(ui: &mut egui::Ui, strip: &mut StripParams) -> bool {
                 .speed(0.01),
         );
     });
-    field_row(ui, t!("mix.mute").as_ref(), |ui| {
-        crate::widgets::switch::switch_compact(ui, &mut strip.mute);
-    });
-    field_row(ui, t!("mix.solo").as_ref(), |ui| {
+    field_row(ui, t!("panel.channel.mute_solo").as_ref(), |ui| {
+        // right_to_left：先放右侧独奏，再放左侧静音。
         crate::widgets::switch::switch_compact(ui, &mut strip.solo);
+        ui.add_space(crate::theme::GAP_SM);
+        crate::widgets::switch::switch_compact(ui, &mut strip.mute);
     });
     *strip != before
 }
@@ -362,7 +337,7 @@ fn output_selector(ui: &mut egui::Ui, doc: &mut Document, ch: ChannelId) -> bool
         .map(|i| i + 1)
         .unwrap_or(0);
     let mut changed = false;
-    field_row(ui, "", |ui| {
+    field_row(ui, t!("track.output").as_ref(), |ui| {
         if crate::widgets::combo::combo_select(
             ui,
             "channel_main_output",
@@ -386,6 +361,63 @@ fn output_selector(ui: &mut egui::Ui, doc: &mut Document, ch: ChannelId) -> bool
         return accepted;
     }
     false
+}
+
+/// 路由分组里的「Rack 输出」行：插件单输出 / 能力不足 / 共享/按轨下拉。
+fn show_rack_output(
+    ui: &mut egui::Ui,
+    doc: &mut Document,
+    global: u8,
+    per_track_supported: bool,
+    out: &mut ChannelInfoOut,
+) {
+    let rack = RackId::from_midi_channel(global);
+    let plugin = !doc.mixer.rack_instruments(rack).is_empty();
+    if plugin {
+        value_row(
+            ui,
+            t!("rack.output").as_ref(),
+            format!("{} · Main · 2ch", t!("rack.output.single")),
+        );
+    } else if !per_track_supported {
+        value_row(
+            ui,
+            t!("rack.output").as_ref(),
+            format!(
+                "{} · {}",
+                t!("rack.output.shared"),
+                t!("rack.output.requires_yinhe_cpu")
+            ),
+        );
+    } else {
+        let current = doc.rack_output_mode(global);
+        let mut sel = usize::from(current == RackOutputMode::PerTrack);
+        let options = [
+            (0usize, t!("rack.output.shared").to_string()),
+            (1usize, t!("rack.output.per_track").to_string()),
+        ];
+        let mut changed = false;
+        field_row(ui, t!("rack.output").as_ref(), |ui| {
+            changed = crate::widgets::combo::combo_select(
+                ui,
+                "rack_output_mode",
+                &mut sel,
+                ui.available_width().max(1.0),
+                &options,
+            );
+        });
+        if changed {
+            let mode = if sel == 0 {
+                RackOutputMode::Shared
+            } else {
+                RackOutputMode::PerTrack
+            };
+            if doc.set_rack_output_mode(global, mode) {
+                out.model_changed = true;
+                out.mixer_changed = true;
+            }
+        }
+    }
 }
 
 fn show_instrument_summary(ui: &mut egui::Ui, doc: &Document, ch: u8) {

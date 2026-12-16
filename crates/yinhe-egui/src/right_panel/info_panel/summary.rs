@@ -28,16 +28,21 @@ pub(crate) fn show_summary_panel(ui: &mut egui::Ui, doc: &Document) {
     let Some(ti) = doc.edit.track_cache.info.get(track_idx) else {
         return;
     };
+    crate::right_panel::panel_ui::group_header(ui, t!("panel.summary.kicker").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
-        crate::right_panel::panel_ui::value_row(
+        crate::right_panel::panel_ui::value_row_styled(
             ui,
             t!("track.note_count"),
             ti.note_count.to_string(),
+            18.0,
+            crate::theme::text_primary(),
         );
-        crate::right_panel::panel_ui::value_row(
+        crate::right_panel::panel_ui::value_row_styled(
             ui,
             t!("track.event_count"),
             ti.event_count.to_string(),
+            18.0,
+            crate::theme::text_primary(),
         );
         // pc_map 按模型的原始通道索引。指挥轨没有 MIDI 通道，显示编号 0 不能减一。
         if doc.edit.track_cache.conductor_idx != Some(track_idx as u16)
@@ -47,7 +52,13 @@ pub(crate) fn show_summary_panel(ui: &mut egui::Ui, doc: &Document) {
                 .pc_map
                 .get(&doc.data.model.tracks[track_idx].channel)
         {
-            crate::right_panel::panel_ui::value_row(ui, t!("track.program"), format!("PC {}", pc));
+            crate::right_panel::panel_ui::value_row_styled(
+                ui,
+                t!("track.program"),
+                format!("PC {}", pc),
+                crate::theme::BODY_FONT,
+                crate::theme::text_primary(),
+            );
         }
     });
 }

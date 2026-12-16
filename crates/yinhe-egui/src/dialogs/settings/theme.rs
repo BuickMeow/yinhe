@@ -3,6 +3,7 @@ use rust_i18n::t;
 use yinhe_theme::base::{BaseColors, FIXED_WARNING, Rgba};
 use yinhe_theme::egui_colors::derive_theme;
 
+use super::{filter_tab, icon_segmented, text_link_button};
 use crate::audio_settings::AudioSettings;
 use yinhe_editor_core::audio_settings::CustomTheme;
 
@@ -21,28 +22,46 @@ pub fn show_theme_tab(
     let mut color_changed = false;
     let is_dark = settings.theme_base.is_dark();
 
-    // ── 页头：18 号标题 + 右对齐亮/暗切换 ──
-    let to_light = t!("settings.theme.to_light").to_string();
-    let to_dark = t!("settings.theme.to_dark").to_string();
+    // ── 页头：18/26 标题 + 12 号副标题，右对齐带图标亮/暗分段 ──
+    let title = t!("settings.theme.heading").to_string();
+    let subtitle = t!("settings.theme.subtitle").to_string();
+    let light = t!("settings.theme.light").to_string();
+    let dark = t!("settings.theme.dark").to_string();
     let mut toggle_clicked = false;
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), scale(28.0)),
-        egui::Layout::left_to_right(egui::Align::Center),
+        egui::vec2(ui.available_width(), scale(46.0)),
+        egui::Layout::left_to_right(egui::Align::Min),
         |ui| {
-            ui.label(
-                egui::RichText::new(t!("settings.theme.heading").as_ref())
-                    .size(scale(crate::theme::SUB_TITLE_FONT + 5.0))
-                    .color(crate::theme::text_primary()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let labels = [to_light.as_str(), to_dark.as_str()];
-                if let Some(idx) = crate::widgets::segmented::segmented_pill(
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = scale(2.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&title)
+                            .size(scale(crate::theme::SUB_TITLE_FONT + 5.0))
+                            .strong()
+                            .color(crate::theme::text_primary()),
+                    )
+                    .truncate(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&subtitle)
+                            .size(scale(crate::theme::BODY_FONT))
+                            .color(crate::theme::text_secondary()),
+                    )
+                    .truncate(),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let items = [
+                    (egui_material_icons::icons::ICON_LIGHT_MODE, light.as_str()),
+                    (egui_material_icons::icons::ICON_DARK_MODE, dark.as_str()),
+                ];
+                if let Some(idx) = icon_segmented(
                     ui,
-                    &labels,
+                    &items,
                     Some(usize::from(is_dark)),
-                    scale(72.0),
                     crate::widgets::control::h(ui.ctx()),
-                    scale(crate::theme::BODY_FONT),
                     "theme_mode_segmented",
                 ) {
                     toggle_clicked = (idx == 1) != is_dark;
@@ -50,7 +69,7 @@ pub fn show_theme_tab(
             });
         },
     );
-    ui.add_space(crate::theme::GAP_SM);
+    ui.add_space(scale(14.0));
 
     // ── 配色摘要卡：背景 / 主文字 / 强调色 ──
     let card_radius = scale(12.0);
@@ -82,6 +101,7 @@ pub fn show_theme_tab(
                             ui.label(
                                 egui::RichText::new(&name)
                                     .size(scale(crate::theme::BODY_FONT + 1.0))
+                                    .strong()
                                     .color(crate::theme::text_primary()),
                             );
                             ui.label(
@@ -90,7 +110,7 @@ pub fn show_theme_tab(
                                     rgba.r, rgba.g, rgba.b
                                 ))
                                 .size(scale(crate::theme::SMALL_FONT))
-                                .color(crate::theme::text_secondary()),
+                                .color(crate::theme::text_muted()),
                             );
                         });
                     });
@@ -262,26 +282,64 @@ pub fn show_theme_tab(
     ordered.extend(rest);
     let global_is_dark = settings.theme_base.is_dark();
 
-    // ── 预设区标题 ──
+    // ── 预设区标题行：主题预设 + 数量，右侧筛选（全部/收藏/查看全部）──
+    let total_count = ordered.len();
+    let filter_id = ui.scope_id().with("theme_favorite_only");
+    let mut fav_only = ui.data(|d| d.get_temp::<bool>(filter_id)).unwrap_or(false);
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), scale(crate::theme::ROW_H_LIST)),
+        egui::vec2(ui.available_width(), scale(26.0)),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
+            ui.spacing_mut().item_spacing.x = scale(6.0);
             ui.label(
-                egui::RichText::new(t!("settings.theme.preset").as_ref())
+                egui::RichText::new(t!("settings.theme.presets_title").as_ref())
                     .size(scale(crate::theme::SUB_TITLE_FONT))
+                    .strong()
                     .color(crate::theme::text_primary()),
             );
+            ui.label(
+                egui::RichText::new(format!("{total_count}"))
+                    .size(scale(crate::theme::SMALL_FONT))
+                    .color(crate::theme::text_muted()),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(format!("{}", ordered.len()))
-                        .size(scale(crate::theme::SMALL_FONT))
-                        .color(crate::theme::text_secondary()),
-                );
+                ui.spacing_mut().item_spacing.x = scale(4.0);
+                let view_label = t!("settings.theme.view_all", n = total_count).to_string();
+                if text_link_button(
+                    ui,
+                    &view_label,
+                    egui_material_icons::icons::ICON_CHEVRON_RIGHT,
+                )
+                .clicked()
+                    && fav_only
+                {
+                    fav_only = false;
+                    ui.data_mut(|d| d.insert_temp(filter_id, false));
+                }
+                let fav_label = t!("settings.theme.filter_favorites").to_string();
+                if filter_tab(ui, &fav_label, fav_only).clicked() && !fav_only {
+                    fav_only = true;
+                    ui.data_mut(|d| d.insert_temp(filter_id, true));
+                }
+                let all_label = t!("settings.theme.filter_all").to_string();
+                if filter_tab(ui, &all_label, !fav_only).clicked() && fav_only {
+                    fav_only = false;
+                    ui.data_mut(|d| d.insert_temp(filter_id, false));
+                }
             });
         },
     );
-    ui.add_space(crate::theme::GAP_SM);
+    ui.add_space(scale(12.0));
+    if fav_only {
+        ordered.retain(|it| settings.favorite_themes.contains(&it.id_str));
+    }
+    if fav_only && ordered.is_empty() {
+        ui.label(
+            egui::RichText::new(t!("settings.theme.empty_favorites").as_ref())
+                .size(scale(crate::theme::BODY_FONT))
+                .color(crate::theme::text_muted()),
+        );
+    }
 
     // ── 网格渲染（自适应列数）+ 星标 + 右键菜单（所有卡片按全局明暗统一显示为深/浅）──
     let mut to_apply: Option<(BaseColors, String)> = None;

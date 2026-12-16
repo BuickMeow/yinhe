@@ -1,17 +1,17 @@
 use eframe::egui;
 use rust_i18n::t;
 
+use super::{set_card, set_row, settings_combo_select};
 use crate::audio_settings::{AudioSettings, VelocityFillMode};
-use crate::dialogs::settings::{setting_card, setting_row};
 
 pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
 
-    setting_card(ui, |ui| {
-        setting_row(
+    set_card(ui, |ui| {
+        set_row(
             ui,
             t!("settings.render.note_outline").as_ref(),
-            t!("settings.render.note_outline_desc").as_ref(),
+            t!("settings.render.note_outline_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(ui, &mut settings.note_outline).changed() {
                     changed = true;
@@ -19,10 +19,10 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             },
         );
 
-        setting_row(
+        set_row(
             ui,
             t!("settings.render.min_border_width").as_ref(),
-            t!("settings.render.min_border_width_desc").as_ref(),
+            t!("settings.render.min_border_width_hint").as_ref(),
             |ui| {
                 if crate::widgets::stepper::stepper(&mut settings.min_border_width)
                     .range(0.0..=5.0)
@@ -37,10 +37,10 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             },
         );
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.render.velocity_style").as_ref(),
-            t!("settings.render.velocity_style_desc").as_ref(),
+            t!("settings.render.velocity_style_title").as_ref(),
+            t!("settings.render.velocity_style_hint").as_ref(),
             |ui| {
                 let options = vec![
                     (
@@ -56,7 +56,7 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
                         t!("settings.render.velocity_style_color_fade").to_string(),
                     ),
                 ];
-                if crate::widgets::combo::combo_select_auto(
+                if settings_combo_select(
                     ui,
                     "velocity_fill_mode",
                     &mut settings.velocity_fill_mode,
@@ -66,13 +66,11 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
                 }
             },
         );
-    });
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        setting_row(
+
+        set_row(
             ui,
             t!("settings.render.gpu_cull").as_ref(),
-            t!("settings.render.gpu_cull_desc").as_ref(),
+            t!("settings.render.gpu_cull_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(ui, &mut settings.use_gpu_cull).changed() {
                     changed = true;
@@ -80,10 +78,10 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             },
         );
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.render.gray_other_tracks").as_ref(),
-            t!("settings.render.gray_other_tracks_desc").as_ref(),
+            t!("settings.render.gray_other_tracks_title").as_ref(),
+            t!("settings.render.gray_other_tracks_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(ui, &mut settings.gray_other_tracks).changed() {
                     changed = true;
@@ -91,10 +89,10 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
             },
         );
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.render.lod").as_ref(),
-            t!("settings.render.lod_desc").as_ref(),
+            t!("settings.render.lod_title").as_ref(),
+            t!("settings.render.lod_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(ui, &mut settings.lod_enabled).changed() {
                     changed = true;

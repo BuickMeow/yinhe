@@ -245,10 +245,12 @@ pub fn show_events(
 
     // ── 顶部：轨道选择 + 漏斗筛选 ──
     let row_h = crate::widgets::control::h(ui.ctx());
+    let gap = crate::scaling::scaled_font(ui.ctx(), crate::theme::GAP);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             let global_label = t!("event_browser.scope.global").to_string();
             let current = match state.selected_track {
                 Some(i) => doc
@@ -266,7 +268,8 @@ pub fn show_events(
                     .unwrap_or_else(|| format!("(track #{i})")),
                 None => global_label.clone(),
             };
-            let combo_w = (ui.available_width() - 36.0).clamp(80.0, 220.0);
+            let icon_w = row_h;
+            let combo_w = (ui.available_width() - icon_w - gap).max(40.0);
             crate::widgets::combo::combo_box(ui, "eb_track_scope", current, combo_w, |ui| {
                 if crate::widgets::combo::combo_item(
                     ui,
@@ -295,77 +298,78 @@ pub fn show_events(
                     }
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let active = !state.filter.is_all();
-                let color = if active {
-                    crate::theme::accent_active()
-                } else {
-                    crate::theme::text_primary()
-                };
-                let resp = crate::widgets::flat::flat_button_filled_ghost(
-                    ui,
-                    egui_material_icons::icons::ICON_FILTER
-                        .rich_text()
-                        .size(crate::theme::ICON_FONT_LG)
-                        .color(color),
-                    egui::vec2(24.0, row_h),
-                    active.then_some(crate::theme::selected_bg()),
-                    true,
-                );
-                crate::widgets::hint::hover(ui.ctx(), &resp, t!("event_browser.filter.title"));
-                egui::Popup::from_toggle_button_response(&resp)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.set_min_width(150.0);
-                        ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                        ui.label(t!("event_browser.filter.title"));
-                        let f = &mut state.filter;
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.notes,
-                            t!("event_browser.filter.notes"),
-                        );
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.automation,
-                            t!("event_browser.filter.automation"),
-                        );
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.pc,
-                            t!("event_browser.filter.pc"),
-                        );
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.text,
-                            t!("event_browser.filter.text"),
-                        );
-                        ui.separator();
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.tempo,
-                            t!("event_browser.filter.tempo"),
-                        );
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.time_sig,
-                            t!("event_browser.filter.timesig"),
-                        );
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.key_sig,
-                            t!("event_browser.filter.keysig"),
-                        );
-                        crate::widgets::checkbox::checkbox(
-                            ui,
-                            &mut f.markers,
-                            t!("event_browser.filter.markers"),
-                        );
-                    });
-            });
+            let active = !state.filter.is_all();
+            let color = if active {
+                crate::theme::accent_active()
+            } else {
+                crate::theme::text_secondary()
+            };
+            let resp = crate::widgets::flat::flat_button_filled_ghost(
+                ui,
+                egui_material_icons::icons::ICON_FILTER
+                    .rich_text()
+                    .size(crate::scaling::scaled_font(
+                        ui.ctx(),
+                        crate::theme::ICON_BTN_FONT,
+                    ))
+                    .color(color),
+                egui::vec2(icon_w, row_h),
+                active.then_some(crate::theme::selected_bg()),
+                true,
+            );
+            crate::widgets::hint::hover(ui.ctx(), &resp, t!("event_browser.filter.title"));
+            egui::Popup::from_toggle_button_response(&resp)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_min_width(150.0);
+                    ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
+                    ui.label(t!("event_browser.filter.title"));
+                    let f = &mut state.filter;
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.notes,
+                        t!("event_browser.filter.notes"),
+                    );
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.automation,
+                        t!("event_browser.filter.automation"),
+                    );
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.pc,
+                        t!("event_browser.filter.pc"),
+                    );
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.text,
+                        t!("event_browser.filter.text"),
+                    );
+                    ui.separator();
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.tempo,
+                        t!("event_browser.filter.tempo"),
+                    );
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.time_sig,
+                        t!("event_browser.filter.timesig"),
+                    );
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.key_sig,
+                        t!("event_browser.filter.keysig"),
+                    );
+                    crate::widgets::checkbox::checkbox(
+                        ui,
+                        &mut f.markers,
+                        t!("event_browser.filter.markers"),
+                    );
+                });
         },
     );
-    ui.add_space(4.0);
+    ui.add_space(crate::scaling::scaled_font(ui.ctx(), crate::theme::GAP_SM));
 
     let scope = state.selected_track;
     let filter = state.filter;
@@ -376,7 +380,9 @@ pub fn show_events(
             crate::widgets::hint::empty_hint(ui, t!("event_browser.empty_events").as_ref());
             return;
         }
-        let row_h = crate::widgets::control::h(ui.ctx());
+        let event_count = events.len();
+        let header_h = crate::widgets::control::h(ui.ctx());
+        let body_h = crate::right_panel::panel_ui::list_row_h(ui.ctx());
         let font = egui::FontId::proportional(crate::scaling::scaled_font(
             ui.ctx(),
             crate::theme::BODY_FONT,
@@ -384,14 +390,14 @@ pub fn show_events(
         crate::right_panel::panel_ui::row_card(ui, |ui| {
             let tb = TableBuilder::new(ui)
                 .id_salt("eb_unified")
-                .striped(true)
+                .striped(false)
                 .resizable(true)
                 .sense(egui::Sense::click())
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(96.0).at_least(70.0).clip(true))
-                .column(Column::initial(104.0).at_least(60.0).clip(true))
+                .column(Column::initial(54.0).at_least(46.0).clip(true))
+                .column(Column::initial(62.0).at_least(52.0).clip(true))
                 .column(Column::remainder().clip(true));
-            tb.header(row_h, |mut h| {
+            tb.header(header_h, |mut h| {
                 for (col_idx, label) in [
                     t!("event_browser.header.position").to_string(),
                     t!("event_browser.column.type").to_string(),
@@ -407,23 +413,15 @@ pub fn show_events(
                             egui::Layout::left_to_right(egui::Align::Center)
                         };
                         ui.with_layout(layout, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(label)
-                                        .size(crate::scaling::scaled_font(
-                                            ui.ctx(),
-                                            crate::theme::SMALL_FONT,
-                                        ))
-                                        .color(crate::theme::text_label()),
-                                )
-                                .truncate(),
-                            );
+                            let text =
+                                crate::right_panel::panel_ui::kicker_rich_text(ui.ctx(), &label);
+                            ui.add(egui::Label::new(text).truncate());
                         });
                     });
                 }
             })
             .body(|body| {
-                body.rows(row_h, events.len(), |mut row| {
+                body.rows(body_h, event_count, |mut row| {
                     let ev = &events[row.index()];
                     let (type_label, detail) = match &ev.kind {
                         EventKind::Note {
@@ -467,7 +465,7 @@ pub fn show_events(
                                 egui::Label::new(
                                     egui::RichText::new(bar_lookup.format(ev.tick))
                                         .size(font.size)
-                                        .color(crate::theme::text_label()),
+                                        .color(crate::theme::text_secondary()),
                                 )
                                 .truncate(),
                             );
@@ -488,7 +486,7 @@ pub fn show_events(
                             egui::Label::new(
                                 egui::RichText::new(detail)
                                     .size(font.size)
-                                    .color(crate::theme::text_bright()),
+                                    .color(crate::theme::text_secondary()),
                             )
                             .truncate(),
                         );
@@ -507,6 +505,11 @@ pub fn show_events(
                 });
             });
         });
+        ui.add_space(2.0);
+        crate::right_panel::panel_ui::caption(
+            ui,
+            t!("panel.event_browser.caption", n = event_count).as_ref(),
+        );
     });
     let req = clicked.lock().ok().and_then(|mut g| g.take());
     req.map(|(tick, note)| JumpRequest { tick, note })

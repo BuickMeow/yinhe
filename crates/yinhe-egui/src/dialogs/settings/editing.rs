@@ -2,15 +2,19 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::audio_settings::{OverlapBlockedBehavior, QuickDeleteMode};
 
+use super::{set_card, set_row, set_separator, settings_combo_select};
 use crate::audio_settings::AudioSettings;
-use crate::dialogs::settings::{setting_card, setting_row};
 
 pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    super::page_heading(ui, t!("settings.editing.heading").as_ref());
+    super::page_heading(
+        ui,
+        t!("settings.editing.heading").as_ref(),
+        t!("settings.editing.subtitle").as_ref(),
+    );
 
-    setting_card(ui, |ui| {
-        setting_row(
+    set_card(ui, |ui| {
+        set_row(
             ui,
             t!("settings.editing.allow_overlap").as_ref(),
             t!("settings.editing.allow_overlap_desc").as_ref(),
@@ -28,10 +32,10 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
         );
 
         if !settings.file_tasks.allow_overlapping_notes {
-            setting_row(
+            set_row(
                 ui,
-                t!("settings.editing.blocked_behavior").as_ref(),
-                t!("settings.editing.blocked_behavior_desc").as_ref(),
+                t!("settings.editing.blocked_behavior_title").as_ref(),
+                t!("settings.editing.blocked_behavior_hint").as_ref(),
                 |ui| {
                     let blocked_opt = vec![
                         (
@@ -47,7 +51,7 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
                             t!("pr_bar.blocked_keep").to_string(),
                         ),
                     ];
-                    if crate::widgets::combo::combo_select_auto(
+                    if settings_combo_select(
                         ui,
                         "blocked_behavior",
                         &mut settings.file_tasks.overlap_blocked_behavior,
@@ -59,12 +63,12 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
             );
         }
     });
-    ui.add_space(crate::theme::GAP_SM);
-    setting_card(ui, |ui| {
-        setting_row(
+    set_separator(ui);
+    set_card(ui, |ui| {
+        set_row(
             ui,
-            t!("settings.editing.clip_enabled").as_ref(),
-            t!("settings.editing.clip_enabled_desc").as_ref(),
+            t!("settings.editing.clip_title").as_ref(),
+            t!("settings.editing.clip_hint").as_ref(),
             |ui| {
                 if crate::widgets::switch::switch(ui, &mut settings.clip_enabled)
                     .on_hover_text(t!("settings.editing.clip_enabled_hint").as_ref())
@@ -75,10 +79,10 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
             },
         );
 
-        setting_row(
+        set_row(
             ui,
-            t!("settings.editing.quick_delete").as_ref(),
-            t!("settings.editing.quick_delete_desc").as_ref(),
+            t!("settings.editing.quick_delete_title").as_ref(),
+            t!("settings.editing.quick_delete_hint").as_ref(),
             |ui| {
                 let quick_opt = vec![
                     (
@@ -98,7 +102,7 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
                         t!("settings.editing.quick_delete.both").to_string(),
                     ),
                 ];
-                if crate::widgets::combo::combo_select_auto(
+                if settings_combo_select(
                     ui,
                     "quick_delete_mode",
                     &mut settings.quick_delete_mode,

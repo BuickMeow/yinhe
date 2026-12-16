@@ -11,6 +11,7 @@ mod files;
 mod general;
 mod keyboard_layout;
 mod language;
+mod layout;
 mod midi_export;
 mod render;
 mod saving;
@@ -49,10 +50,29 @@ pub use soundfont::show_soundfont_tab;
 #[allow(unused_imports)]
 pub use theme::show_theme_tab;
 
-/// 设置分类页标题：13 号主文字、行高 24，标题到首组 4。
-pub(crate) fn page_heading(ui: &mut egui::Ui, text: &str) {
-    crate::widgets::rows::page_title_row(ui, text);
-    ui.add_space(crate::theme::GAP_SM);
+pub(crate) use layout::{
+    ButtonTone, combo_width_for, filter_tab, icon_segmented, icon_text_button, note_card,
+    section_kicker, set_card, set_card_padded, set_row, set_row_plain, set_separator,
+    settings_combo_select, square_icon_button, text_link_button, value_text,
+};
+
+/// 设置分类页标题：UI Kit H1 + Caption 副标题，标题到内容 14。
+pub(crate) fn page_heading(ui: &mut egui::Ui, text: &str, subtitle: &str) {
+    let tokens = crate::ui_kit::Tokens::active(ui.ctx());
+    use crate::ui_kit::typography::{self, TypeStyle};
+    ui.set_width(ui.available_width().max(1.0));
+    let _ = typography::text(ui, &tokens, TypeStyle::H1, text);
+    if !subtitle.is_empty() {
+        ui.add_space(tokens.px(2.0));
+        let _ = typography::text_colored(
+            ui,
+            &tokens,
+            TypeStyle::Caption,
+            tokens.palette.text_2,
+            subtitle,
+        );
+    }
+    ui.add_space(tokens.px(14.0));
 }
 
 /// 返回 `(closed, changed)`：`closed` = 设置窗口已关闭；`changed` = 本帧有设置被改动
@@ -84,7 +104,7 @@ pub(crate) fn show_viewport(
         crate::chrome::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("settings.title").as_ref(),
-            [760.0, 620.0],
+            [840.0, 620.0],
             true,
         ),
         move |vctx, _class| {
