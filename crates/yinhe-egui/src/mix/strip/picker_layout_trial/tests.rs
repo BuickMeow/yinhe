@@ -1,6 +1,6 @@
 //! 布局对照、交互、生产探针、性能与截图测试。
 
-use super::taffy::taffy_slots;
+use super::slots::reference_slots;
 use super::*;
 use crate::mix::strip::PickerTab;
 use eframe::egui;
@@ -121,15 +121,15 @@ fn scenario_harness(
 }
 
 #[test]
-fn taffy_tree_matches_existing_columns_at_design_width() {
+fn reference_slots_match_existing_columns_at_design_width() {
     let ctx = egui::Context::default();
     setup_ctx(&ctx);
     for width in [680.0f32, 578.0, 900.0] {
         for scale in [1.0f32, 1.25, 1.5, 2.0] {
             let m = Metrics::new(&ctx);
             let height = 460.0;
-            let (slots, nodes) = taffy_slots(width, height, &m).expect("taffy");
-            assert_eq!(nodes, 16, "每帧 Taffy 节点数");
+            let (slots, nodes) = reference_slots(width, height, &m);
+            assert_eq!(nodes, 16, "每帧 Reference 节点数");
             if (width - 680.0).abs() < f32::EPSILON {
                 // 浏览器计算样式实际值（Dialog-PluginPicker.html，680x460，1x）：
                 // grid 内容列 x = [0,50], [62,460], [472,668]，列间距 12，右留白 12。
@@ -195,13 +195,12 @@ fn plugin_picker_layout_trial() {
                 Scenario::LongName,
                 Scenario::Many,
             ] {
-                let taffy = scenario_harness(Engine::Taffy, scenario, width, 460.0, scale);
+                let reference = scenario_harness(Engine::Reference, scenario, width, 460.0, scale);
                 let strip = scenario_harness(Engine::Strip, scenario, width, 460.0, scale);
-                let sg = taffy.state().geometry.clone();
+                let sg = reference.state().geometry.clone();
                 let pg = strip.state().geometry.clone();
-                // Taffy 分配给控件的矩形 vs 控件实际占用矩形：手工修正量。
-                let (slots, _) =
-                    taffy_slots(width, 460.0, &taffy.state().metrics).expect("Taffy 槽位");
+                // Reference 分配给控件的矩形 vs 控件实际占用矩形：手工修正量。
+                let (slots, _) = reference_slots(width, 460.0, &reference.state().metrics);
                 let actual_mismatch = [
                     ("tab0", sg.tabs[0], slots.tabs[0]),
                     ("tab1", sg.tabs[1], slots.tabs[1]),
@@ -218,7 +217,7 @@ fn plugin_picker_layout_trial() {
                     all_max_slot_mismatch = all_max_slot_mismatch.max(*d);
                     assert!(
                         *d <= 0.51,
-                        "{scenario:?} w={width} scale={scale} Taffy 控件实际矩形与分配槽位 {name} 偏差 {d}"
+                        "{scenario:?} w={width} scale={scale} Reference 控件实际矩形与分配槽位 {name} 偏差 {d}"
                     );
                 }
                 let deltas: Vec<(&str, f32)> = vec![
@@ -249,7 +248,7 @@ fn plugin_picker_layout_trial() {
                 for (name, delta) in &deltas {
                     assert!(
                         delta * scale <= 1.01,
-                        "{scenario:?} w={width} scale={scale} {name}: taffy={:?} strip={:?} 逻辑差 {delta} 物理差 {}",
+                        "{scenario:?} w={width} scale={scale} {name}: reference={:?} strip={:?} 逻辑差 {delta} 物理差 {}",
                         geo_rect(name, &sg),
                         geo_rect(name, &pg),
                         delta * scale
@@ -322,16 +321,16 @@ fn plugin_picker_layout_trial() {
                     Scenario::Many => {
                         let max_visible = 32;
                         assert!(
-                            taffy.state().created_items <= max_visible,
-                            "Taffy 列表创建了 {} 项",
-                            taffy.state().created_items
+                            reference.state().created_items <= max_visible,
+                            "Reference 列表创建了 {} 项",
+                            reference.state().created_items
                         );
                         assert!(
                             strip.state().created_items <= max_visible,
                             "Strip 列表创建了 {} 项",
                             strip.state().created_items
                         );
-                        assert!(taffy.state().taffy_nodes <= 24);
+                        assert!(reference.state().slot_nodes <= 24);
                     }
                     Scenario::LongName | Scenario::Typical => {
                         assert!(!sg.visible_items.is_empty());
@@ -341,7 +340,7 @@ fn plugin_picker_layout_trial() {
         }
     }
     eprintln!("plugin_picker layout max physical delta = {all_max_delta}");
-    eprintln!("Taffy 控件实际矩形 vs 分配槽位 max logical delta = {all_max_slot_mismatch}");
+    eprintln!("Reference 控件实际矩形 vs 分配槽位 max logical delta = {all_max_slot_mismatch}");
     for note in geometry_notes.iter().take(12) {
         eprintln!("  {note}");
     }
@@ -362,7 +361,7 @@ fn click_at(harness: &egui_kittest::Harness<'_, TrialState>, pos: egui::Pos2) {
 #[test]
 fn plugin_picker_interactions_trial() {
     use egui_kittest::kittest::Queryable as _;
-    for engine in [Engine::Taffy, Engine::Strip] {
+    for engine in [Engine::Reference, Engine::Strip] {
         // 搜索过滤：真实文本输入控件。
         let mut harness = scenario_harness(engine, Scenario::Typical, 680.0, 460.0, 1.0);
         let search = harness.get_by_role(egui::Role::TextInput);
@@ -859,17 +858,17 @@ fn frame_time_samples(
     }
     let values = samples.borrow().clone();
     let state = harness.state();
-    (values, state.created_items, state.taffy_nodes)
+    (values, state.created_items, state.slot_nodes)
 }
 
-fn taffy_kernel_samples(width: f32, height: f32, iters: usize) -> Vec<f64> {
+fn reference_kernel_samples(width: f32, height: f32, iters: usize) -> Vec<f64> {
     let ctx = egui::Context::default();
     setup_ctx(&ctx);
     let metrics = Metrics::new(&ctx);
     let mut out = Vec::with_capacity(iters);
     for _ in 0..iters {
         let start = std::time::Instant::now();
-        let (_, nodes) = taffy_slots(width, height, &metrics).expect("Taffy");
+        let (_, nodes) = reference_slots(width, height, &metrics);
         assert_eq!(nodes, 16);
         out.push(start.elapsed().as_secs_f64() * 1_000_000.0);
     }
@@ -878,21 +877,21 @@ fn taffy_kernel_samples(width: f32, height: f32, iters: usize) -> Vec<f64> {
 
 #[test]
 fn plugin_picker_layout_performance_probe() {
-    let mut kernel = taffy_kernel_samples(680.0, 460.0, 2000);
+    let mut kernel = reference_kernel_samples(680.0, 460.0, 2000);
     let (k50, k95) = summarize(&mut kernel);
     eprintln!(
-        "Taffy kernel (taffy_slots only): n={} p50={k50:.2}us p95={k95:.2}us nodes=16",
+        "Reference kernel (reference_slots only): n={} p50={k50:.2}us p95={k95:.2}us nodes=16",
         kernel.len()
     );
     for (scenario, iters) in [(Scenario::Typical, 300usize), (Scenario::Many, 100usize)] {
-        for engine in [Engine::Strip, Engine::Taffy] {
+        for engine in [Engine::Strip, Engine::Reference] {
             let (mut samples, created, nodes) =
                 frame_time_samples(engine, scenario, 680.0, 460.0, iters);
             let (p50, p95) = summarize(&mut samples);
             let min = samples.first().copied().unwrap_or(0.0);
             let max = samples.last().copied().unwrap_or(0.0);
             eprintln!(
-                "{scenario:?} {engine:?}: n={} p50={p50:.2}us p95={p95:.2}us min={min:.2} max={max:.2} created_visible_items={created} taffy_nodes={nodes}",
+                "{scenario:?} {engine:?}: n={} p50={p50:.2}us p95={p95:.2}us min={min:.2} max={max:.2} created_visible_items={created} slot_nodes={nodes}",
                 samples.len()
             );
             if scenario == Scenario::Many {
@@ -913,7 +912,7 @@ fn plugin_picker_trial_screenshots() {
         ("light", yinhe_theme::base::BaseColors::LIGHT),
     ] {
         for scenario in [Scenario::Typical, Scenario::LongName] {
-            for engine in [Engine::Strip, Engine::Taffy] {
+            for engine in [Engine::Strip, Engine::Reference] {
                 let (plugins, _, _) = scenario_data(scenario);
                 let dummy = egui::Context::default();
                 setup_ctx_with(&dummy, base);
@@ -955,7 +954,7 @@ fn plugin_picker_trial_screenshots() {
 #[test]
 #[ignore = "已知缺项：插件信息区长文本溢出；等待组件封装阶段修复，修复后转正"]
 fn plugin_picker_long_content_containment() {
-    for engine in [Engine::Strip, Engine::Taffy] {
+    for engine in [Engine::Strip, Engine::Reference] {
         let h = scenario_harness(engine, Scenario::LongName, 680.0, 460.0, 1.0);
         let geo = &h.state().geometry;
         let info = geo.info_col;

@@ -1,4 +1,4 @@
-//! PluginPicker 完整布局对照实验（Taffy 与现有 Strip/egui 流式布局）。
+//! PluginPicker 完整布局对照实验（独立槽位参考计算与现有 Strip/egui 流式布局）。
 //!
 //! 仅测试模块：不接入生产窗口，不改变 `picker.rs` 的任何默认行为。
 //! 两份原型共用同一套控件绘制、过滤/排序、可见项虚拟化与交互状态机，
@@ -9,7 +9,7 @@ use egui::Rect;
 use rust_i18n::t;
 
 mod paint;
-mod taffy;
+mod slots;
 mod tests;
 use super::PickerTab;
 use crate::mix::plugin_instance::PluginEntry;
@@ -75,7 +75,7 @@ impl Metrics {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Engine {
     Strip,
-    Taffy,
+    Reference,
 }
 
 #[derive(Clone, Debug)]
@@ -232,7 +232,7 @@ struct TrialState {
     closed: bool,
     favorite_toggled: bool,
     created_items: usize,
-    taffy_nodes: usize,
+    slot_nodes: usize,
     geometry: Geometry,
     metrics: Metrics,
 }
@@ -251,7 +251,7 @@ impl TrialState {
             closed: false,
             favorite_toggled: false,
             created_items: 0,
-            taffy_nodes: 0,
+            slot_nodes: 0,
             geometry: Geometry::default(),
             metrics: Metrics::new(ctx),
         }

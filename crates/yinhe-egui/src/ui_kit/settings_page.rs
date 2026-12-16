@@ -1,9 +1,8 @@
-//! 设置窗口布局：Taffy 计算窗口/标题栏/侧栏/内容区粗粒度矩形，
+//! 设置窗口布局：纯函数解析窗口/标题栏/侧栏/内容区粗粒度矩形，
 //! 右侧各分类统一进入 ScrollArea 渲染既有分类内容（外观与其他分类同一条路径）。
 
 use eframe::egui;
 use rust_i18n::t;
-use taffy::prelude::*;
 
 use crate::audio_settings::AudioSettings;
 
@@ -21,93 +20,29 @@ pub(crate) struct SettingsSlots {
     pub content: egui::Rect,
 }
 
-fn abs_rect(tree: &TaffyTree<()>, id: NodeId) -> Result<egui::Rect, taffy::TaffyError> {
-    let layout = tree.layout(id)?;
-    let mut x = layout.location.x;
-    let mut y = layout.location.y;
-    let mut cur = tree.parent(id);
-    while let Some(parent) = cur {
-        let l = tree.layout(parent)?;
-        x += l.location.x;
-        y += l.location.y;
-        cur = tree.parent(parent);
-    }
-    Ok(egui::Rect::from_min_size(
-        egui::pos2(x, y),
-        egui::vec2(layout.size.width, layout.size.height),
-    ))
-}
-
-pub(crate) fn compute_slots(width: f32, height: f32) -> Result<SettingsSlots, taffy::TaffyError> {
-    let mut tree = TaffyTree::<()>::new();
-    tree.disable_rounding();
-    let titlebar = tree.new_leaf(Style {
-        size: Size {
-            width: auto(),
-            height: length(crate::ui_kit::tokens::density::TITLE_BAR_H),
-        },
-        flex_shrink: 0.0,
-        ..Default::default()
-    })?;
-    let sidebar = tree.new_leaf(Style {
-        size: Size {
-            width: length(176.0),
-            height: auto(),
-        },
-        flex_shrink: 0.0,
-        ..Default::default()
-    })?;
-    let content = tree.new_leaf(Style {
-        size: Size {
-            width: auto(),
-            height: auto(),
-        },
-        flex_grow: 1.0,
-        flex_basis: zero(),
-        min_size: Size {
-            width: zero(),
-            height: zero(),
-        },
-        ..Default::default()
-    })?;
-    let body = tree.new_with_children(
-        Style {
-            size: Size {
-                width: auto(),
-                height: auto(),
-            },
-            flex_grow: 1.0,
-            flex_basis: zero(),
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::STRETCH,
-            min_size: Size {
-                width: zero(),
-                height: zero(),
-            },
-            ..Default::default()
-        },
-        &[sidebar, content],
-    )?;
-    let root = tree.new_with_children(
-        Style {
-            size: Size {
-                width: length(width),
-                height: length(height),
-            },
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::STRETCH,
-            ..Default::default()
-        },
-        &[titlebar, body],
-    )?;
-    tree.compute_layout(root, Size::MAX_CONTENT)?;
-    Ok(SettingsSlots {
+/// 解析设置窗口的四块槽位：标题栏固定 32 高，下方左 176 侧栏 + 右侧内容区。
+/// 与窗口尺寸线性相关，全部由纯函数计算，不依赖 DOM/约束树。
+pub(crate) fn compute_slots(width: f32, height: f32) -> SettingsSlots {
+    let window_w = width.max(0.0);
+    let window_h = height.max(0.0);
+    let titlebar_h = crate::ui_kit::tokens::density::TITLE_BAR_H.min(window_h);
+    let body_h = (window_h - titlebar_h).max(0.0);
+    let sidebar_w = 176.0_f32.min(window_w);
+    let titlebar =
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(window_w, titlebar_h));
+    let sidebar =
+        egui::Rect::from_min_size(egui::pos2(0.0, titlebar_h), egui::vec2(sidebar_w, body_h));
+    let content = egui::Rect::from_min_size(
+        egui::pos2(sidebar_w, titlebar_h),
+        egui::vec2((window_w - sidebar_w).max(0.0), body_h),
+    );
+    SettingsSlots {
         #[cfg(test)]
-        window: abs_rect(&tree, root)?,
-        titlebar: abs_rect(&tree, titlebar)?,
-        sidebar: abs_rect(&tree, sidebar)?,
-        content: abs_rect(&tree, content)?,
-    })
+        window: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(window_w, window_h)),
+        titlebar,
+        sidebar,
+        content,
+    }
 }
 
 fn slot_ui<R>(
@@ -223,7 +158,7 @@ fn draw_sidebar(
     }
 }
 
-/// 绘制设置窗口：Taffy 窗口槽位 + UI Kit 侧栏，右侧统一嵌入既有分类内容函数
+/// 绘制设置窗口：纯函数窗口槽位 + UI Kit 侧栏，右侧统一嵌入既有分类内容函数
 ///（外观页与搜索结果走同一条路径）。
 pub(crate) fn show_category_page(
     ui: &mut egui::Ui,
@@ -234,9 +169,7 @@ pub(crate) fn show_category_page(
 ) -> bool {
     let mut changed = false;
     let window = ui.max_rect();
-    let Ok(slots) = compute_slots(window.width(), window.height()) else {
-        return false;
-    };
+    let slots = compute_slots(window.width(), window.height());
     ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
     let title = t!("settings.title").to_string();
     slot_ui(
@@ -294,7 +227,7 @@ mod tests {
     #[test]
     fn settings_slots_adapt_to_width() {
         for width in [840.0f32, 720.0, 600.0] {
-            let slots = compute_slots(width, 620.0).expect("Taffy settings");
+            let slots = compute_slots(width, 620.0);
             assert_eq!(slots.window.width(), width);
             assert_eq!(
                 slots.titlebar.height(),

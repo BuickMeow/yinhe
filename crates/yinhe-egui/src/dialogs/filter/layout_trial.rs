@@ -1,43 +1,17 @@
 //! Dialog-Filter.html 的外层表单列。仅验证单行，不替换产品布局。
 use super::{drag_u32, egui};
-use taffy::prelude::*;
 
-fn flex_slots(width: f32) -> Result<[egui::Rect; 2], taffy::TaffyError> {
-    let mut tree = TaffyTree::<()>::new();
-    // 此处仍是逻辑点，物理像素由 egui 处理。
-    tree.disable_rounding();
-    let label = tree.new_leaf(Style {
-        flex_basis: length(82.),
-        flex_shrink: 0.,
-        ..Default::default()
-    })?;
-    let range = tree.new_leaf(Style {
-        flex_grow: 1.,
-        ..Default::default()
-    })?;
-    let root = tree.new_with_children(
-        Style {
-            size: Size {
-                width: length(width),
-                height: length(32.),
-            },
-            gap: Size {
-                width: length(12.),
-                height: zero(),
-            },
-            ..Default::default()
-        },
-        &[label, range],
-    )?;
-    tree.compute_layout(root, Size::MAX_CONTENT)?;
-    let slot = |id| -> Result<_, taffy::TaffyError> {
-        let l = tree.layout(id)?;
-        Ok(egui::Rect::from_min_size(
-            egui::pos2(l.location.x, l.location.y),
-            egui::vec2(l.size.width, l.size.height),
-        ))
-    };
-    Ok([slot(label)?, slot(range)?])
+/// 逻辑点计算：标签列固定 82、间距 12、数值列吃剩余宽度，行高 32。
+fn flex_slots(width: f32) -> [egui::Rect; 2] {
+    const LABEL_W: f32 = 82.0;
+    const GAP: f32 = 12.0;
+    const ROW_H: f32 = 32.0;
+    let range_x = LABEL_W + GAP;
+    let range_w = (width - range_x).max(0.0);
+    [
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(LABEL_W, ROW_H)),
+        egui::Rect::from_min_size(egui::pos2(range_x, 0.0), egui::vec2(range_w, ROW_H)),
+    ]
 }
 
 fn paint(ui: &mut egui::Ui, label: bool, enabled: &mut bool) -> egui::Rect {
@@ -77,7 +51,7 @@ fn filter_layout_trial() {
                     let (row, _) =
                         ui.allocate_exact_size(egui::vec2(width, 32.), egui::Sense::hover());
                     let mut enabled = checked.get();
-                    let slots = flex_slots(row.width()).expect("表单布局");
+                    let slots = flex_slots(row.width());
                     for (index, slot) in slots.iter().enumerate() {
                         let mut child = ui.new_child(
                             egui::UiBuilder::new().max_rect(slot.translate(row.min.to_vec2())),

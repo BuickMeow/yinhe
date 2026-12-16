@@ -1,6 +1,6 @@
 //! 两版原型的共用控件绘制与布局入口。
 
-use super::taffy::taffy_slots;
+use super::slots::reference_slots;
 use super::{Engine, Geometry, Metrics, PickerItem, TrialState, XSYNTH_ID, list_tops, scaled};
 use crate::mix::plugin_instance::PluginEntry;
 use crate::mix::strip::PickerTab;
@@ -672,11 +672,16 @@ fn paint_strip_root(ui: &mut egui::Ui, state: &mut TrialState, m: &Metrics, geo:
         });
 }
 
-fn paint_taffy_root(ui: &mut egui::Ui, state: &mut TrialState, m: &Metrics, geo: &mut Geometry) {
+fn paint_reference_root(
+    ui: &mut egui::Ui,
+    state: &mut TrialState,
+    m: &Metrics,
+    geo: &mut Geometry,
+) {
     let whole = ui.max_rect();
     geo.window = whole;
-    let (slots, nodes) = taffy_slots(whole.width(), whole.height(), m).expect("Taffy 布局");
-    state.taffy_nodes = nodes;
+    let (slots, nodes) = reference_slots(whole.width(), whole.height(), m);
+    state.slot_nodes = nodes;
     geo.body = slots.body;
     geo.tabbar = slots.tabbar;
     geo.middle = slots.middle;
@@ -716,7 +721,7 @@ impl TrialState {
         child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         match self.engine {
             Engine::Strip => paint_strip_root(&mut child, self, &m, &mut geo),
-            Engine::Taffy => paint_taffy_root(&mut child, self, &m, &mut geo),
+            Engine::Reference => paint_reference_root(&mut child, self, &m, &mut geo),
         }
         self.geometry = geo;
     }
