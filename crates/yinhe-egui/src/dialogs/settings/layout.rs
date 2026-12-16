@@ -164,23 +164,19 @@ pub(crate) enum ButtonTone {
     Danger,
 }
 
-/// 设计稿按钮：可选前置 Material 图标 + 文案、无边框、小号 28 / 标准 32 高。
-pub(crate) fn icon_text_button(
-    ui: &mut egui::Ui,
+/// 图标 + 文案按钮的布局作业：`icon_text_button` 与其槽位宽度测量共用。
+fn icon_text_button_job(
+    ctx: &egui::Context,
     icon: Option<MaterialIcon>,
     text: &str,
-    tone: ButtonTone,
     small: bool,
-) -> egui::Response {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| scaled_font(&ctx, v);
+) -> egui::text::LayoutJob {
+    let scale = |v: f32| scaled_font(ctx, v);
     let font_size = scale(if small {
         crate::theme::BODY_FONT
     } else {
         crate::theme::SUB_TITLE_FONT
     });
-    let h = scale(if small { 28.0 } else { 32.0 });
-    let pad_x = scale(if small { 10.0 } else { 14.0 });
     let gap = scale(if small { 5.0 } else { 6.0 });
     let icon_size = scale(if small { 15.0 } else { 16.0 });
 
@@ -222,8 +218,41 @@ pub(crate) fn icon_text_button(
             },
         );
     }
+    job
+}
+
+/// 图标按钮的自然宽度（含两侧内边距），供槽位列测量复用。
+pub(crate) fn icon_text_button_width(
+    ui: &egui::Ui,
+    icon: Option<MaterialIcon>,
+    text: &str,
+    small: bool,
+) -> f32 {
+    let ctx = ui.ctx();
+    let pad_x = scaled_font(ctx, if small { 10.0 } else { 14.0 });
+    let job = icon_text_button_job(ctx, icon, text, small);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let size = egui::vec2(galley.size().x + pad_x * 2.0, h);
+    galley.size().x + pad_x * 2.0
+}
+
+/// 设计稿按钮：可选前置 Material 图标 + 文案、无边框、小号 28 / 标准 32 高。
+pub(crate) fn icon_text_button(
+    ui: &mut egui::Ui,
+    icon: Option<MaterialIcon>,
+    text: &str,
+    tone: ButtonTone,
+    small: bool,
+) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let scale = |v: f32| scaled_font(&ctx, v);
+    let h = scale(if small { 28.0 } else { 32.0 });
+
+    let job = icon_text_button_job(&ctx, icon, text, small);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let size = egui::vec2(
+        galley.size().x + scale(if small { 10.0 } else { 14.0 }) * 2.0,
+        h,
+    );
     let enabled = ui.is_enabled();
     let sense = if enabled {
         egui::Sense::click()

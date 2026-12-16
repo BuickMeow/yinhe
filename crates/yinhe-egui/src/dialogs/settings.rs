@@ -51,9 +51,10 @@ pub use soundfont::show_soundfont_tab;
 pub use theme::show_theme_tab;
 
 pub(crate) use layout::{
-    ButtonTone, combo_width_for, filter_tab, icon_segmented, icon_text_button, note_card,
-    section_kicker, set_card, set_card_padded, set_row, set_row_plain, set_row_slot, set_separator,
-    settings_combo_select, square_icon_button, text_link_button, value_text,
+    ButtonTone, combo_width_for, filter_tab, icon_segmented, icon_text_button,
+    icon_text_button_width, note_card, section_kicker, set_card, set_card_padded, set_row,
+    set_row_plain, set_row_slot, set_separator, settings_combo_select, square_icon_button,
+    text_link_button, value_text,
 };
 
 /// 设置分类页标题：UI Kit H1 + Caption 副标题，标题到内容 14。
