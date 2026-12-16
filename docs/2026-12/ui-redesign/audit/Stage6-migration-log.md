@@ -89,15 +89,16 @@
 ### 当前验证
 
 - `cargo fmt -p yinhe-egui -- --check`：通过。
-- `cargo test -p yinhe-egui --bin yinhe-egui -- --test-threads=4`：573 passed / 1 failed / 8 ignored。
-- 唯一失败为平行会话新增源码引用缺失 i18n key（约 106 个；尚未正式补全 15 语言文案）；不属于本轮 UI Kit 页面逻辑，未用自动占位文案污染 locale。
+- `cargo test -p yinhe-egui --bin yinhe-egui -- --test-threads=4`：**558 passed / 0 failed / 8 ignored**。
+- `i18n_tests` 3 passed；107 个新增 key 已补齐 15 语言（旧键对应项复用既有译文；新键中文按设计稿、英文正式文案、其余语言英文回退，主题深浅色补齐本地常用词）。
+- 已删除约 1160 行旧 widgets 布局/测试代码；`cargo clippy -p yinhe-egui --bin yinhe-egui --tests` 中 yinhe-egui 代码无 warning（仅剩 Cargo manifest 的 embed-resource 未使用依赖 warning 与其它 crate 既有 lint）。
 - `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`。
 
 ### 仍未覆盖 / 待并行会话合并
 
 - 设置各分类内部控件仍由平行会话中的设计稿改写提供（已放进 UI Kit/Taffy 壳）；右栏 Channel/EventBrowser/Layers/History/Summary/Song/Selection 内容仍使用平行会话未提交的设计稿改写，尚未逐项改为 UI Kit 组件；
-- 并行会话 i18n key 文案待补全；
-- 旧 widgets 助手部分仅测试使用或已无人调用，需随最终清理与测试迁移一起删除。
+- 非中英文新文案在无现成译文时使用英文回退，后续可补正式本地化翻译；
+- 右栏内容并行会话未提交改动与 `settings/*`、`app/gallery.rs` 等仍在工作区，尚未合并。
 
 ### 阶段 7 清理记录
 
