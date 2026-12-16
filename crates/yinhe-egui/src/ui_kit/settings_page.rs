@@ -14,6 +14,7 @@ use super::{components, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SettingsSlots {
+    #[cfg(test)]
     pub window: egui::Rect,
     pub titlebar: egui::Rect,
     pub sidebar: egui::Rect,
@@ -101,6 +102,7 @@ pub(crate) fn compute_slots(width: f32, height: f32) -> Result<SettingsSlots, ta
     )?;
     tree.compute_layout(root, Size::MAX_CONTENT)?;
     Ok(SettingsSlots {
+        #[cfg(test)]
         window: abs_rect(&tree, root)?,
         titlebar: abs_rect(&tree, titlebar)?,
         sidebar: abs_rect(&tree, sidebar)?,

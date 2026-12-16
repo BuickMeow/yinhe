@@ -1,8 +1,6 @@
-//! Yinhe UI Kit 复合组件：设置行、属性行、列表行、导航、弹窗标题/底栏等。
+//! Yinhe UI Kit 复合组件：卡片、设置行、列表行、导航、弹窗标题/底栏等。
 
-use eframe::egui::{
-    self, Color32, CursorIcon, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
-};
+use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, WidgetInfo};
 use egui_material_icons::MaterialIcon;
 
 use super::controls::{self, ButtonKind};
@@ -52,11 +50,6 @@ pub(crate) fn panel_card<R>(
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             add(ui)
         })
-}
-
-pub(crate) fn divider(ui: &mut Ui, tokens: &Tokens) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, tokens.palette.border);
 }
 
 fn row_copy(painter: &egui::Painter, tokens: &Tokens, title: &str, hint: &str, rect: egui::Rect) {
@@ -187,65 +180,6 @@ pub(crate) fn form_row<R>(
         )
         .inner;
     egui::InnerResponse::new(inner, resp)
-}
-
-/// 右栏 Inspector 属性行（`.inspector-row`）：标签 74 + 控件，行高 48。
-pub(crate) fn inspector_row<R>(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    label: &str,
-    first: bool,
-    add_control: impl FnOnce(&mut Ui) -> R,
-) -> egui::InnerResponse<R> {
-    let width = ui.available_width().max(1.0);
-    let height = tokens.px(48.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    if !first {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.min.y + 0.5,
-            Stroke::new(1.0, tokens.palette.border),
-        );
-    }
-    let pad_x = tokens.px(12.0);
-    let label_w = tokens.px(74.0);
-    let label_galley = typography::layout_no_wrap(
-        ui.painter(),
-        tokens,
-        TypeStyle::Label,
-        tokens.palette.text_2,
-        label,
-    );
-    ui.painter().galley(
-        egui::pos2(
-            rect.min.x + pad_x,
-            rect.center().y - label_galley.size().y * 0.5,
-        ),
-        label_galley,
-        tokens.palette.text_2,
-    );
-    let control_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.min.x + pad_x + label_w + tokens.px(12.0), rect.min.y),
-        egui::pos2(rect.max.x - pad_x, rect.max.y),
-    );
-    let inner = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(control_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            add_control,
-        )
-        .inner;
-    egui::InnerResponse::new(inner, resp)
-}
-
-/// 列表卡片表面（`.list-card`）：surface、圆角 12、padding 6。
-pub(crate) fn list_card<R>(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    add: impl FnOnce(&mut Ui) -> R,
-) -> egui::InnerResponse<R> {
-    card(ui, tokens, tokens.palette.surface, 12.0, 6.0, add)
 }
 
 /// 插件选择器列表行（`.list-row`）：36 高、圆角 8、左侧名称、右侧格式/附加信息。
@@ -455,17 +389,6 @@ pub(crate) fn radio_row(
     resp
 }
 
-/// 左侧设置/页面导航行（`.nav-item`）：选中强调底 + 左竖条。
-pub(crate) fn nav_item(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    icon: MaterialIcon,
-    label: &str,
-    active: bool,
-) -> Response {
-    nav_item_sized(ui, tokens, icon, label, active, 30.0)
-}
-
 pub(crate) fn nav_item_sized(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -651,25 +574,6 @@ pub(crate) fn dialog_footer(
         cancel.is_some_and(|r| r.clicked()),
         primary.is_some_and(|r| r.clicked()),
     )
-}
-
-/// 颜色样本（`.color-chip`）：30×30、圆角 8，可点击。
-pub(crate) fn color_swatch(ui: &mut Ui, tokens: &Tokens, color: egui::Color32) -> Response {
-    let size = tokens.px(30.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "颜色样本".to_owned()));
-    if ui.is_rect_visible(rect) {
-        let radius = tokens.px(8.0);
-        ui.painter().rect_filled(rect, radius, color);
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, tokens.palette.border_strong),
-            StrokeKind::Inside,
-        );
-    }
-    resp
 }
 
 /// 左对齐标题栏（`.titlebar.left`）：D5 统一 32 高、左侧 DialogTitle、右侧关闭。

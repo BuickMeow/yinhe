@@ -78,26 +78,6 @@ pub(crate) fn flat_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) 
     )
 }
 
-pub(crate) fn flat_button_filled(
-    ui: &mut egui::Ui,
-    text: impl Into<egui::WidgetText>,
-    size: egui::Vec2,
-    _selected_bg: Option<Color32>,
-    enabled: bool,
-) -> Response {
-    let tokens = Tokens::active(ui.ctx());
-    let label = label_of(text);
-    ui_icon_button_like(
-        ui,
-        &tokens,
-        &label,
-        ButtonKind::Secondary,
-        ButtonSize::Normal,
-        Some(size.x / tokens.factor),
-        enabled,
-    )
-}
-
 pub(crate) fn flat_button_filled_ghost(
     ui: &mut egui::Ui,
     text: impl Into<egui::WidgetText>,
@@ -497,7 +477,6 @@ pub(crate) fn decimal_drag_value<'a, Num: egui::emath::Numeric>(
         speed: None,
         suffix: None,
         fixed_decimals: None,
-        width: None,
     }
 }
 
@@ -507,7 +486,6 @@ pub(crate) struct NumericDrag<'a, Num: egui::emath::Numeric> {
     speed: Option<f64>,
     suffix: Option<String>,
     fixed_decimals: Option<usize>,
-    width: Option<f32>,
 }
 
 impl<Num: egui::emath::Numeric> NumericDrag<'_, Num> {
@@ -527,17 +505,12 @@ impl<Num: egui::emath::Numeric> NumericDrag<'_, Num> {
         self.fixed_decimals = Some(n);
         self
     }
-    pub(crate) fn width(mut self, width: f32) -> Self {
-        self.width = Some(width);
-        self
-    }
 }
 
 impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
     fn ui(self, ui: &mut egui::Ui) -> Response {
         let tokens = Tokens::active(ui.ctx());
         let height = crate::widgets::control::h(ui.ctx());
-        let width = self.width.map(|w| w * tokens.factor);
         let mut dv = egui::DragValue::new(self.value);
         if let Some((lo, hi)) = self.range {
             dv = dv.range(lo..=hi);
@@ -558,11 +531,6 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
             .inner_margin(egui::Margin::symmetric(tokens.px(6.0).round() as i8, 0));
         let inner = frame.show(ui, |ui| {
             ui.set_max_height(height);
-            if let Some(w) = width {
-                let inner_w = (w - tokens.px(12.0)).max(1.0);
-                ui.set_min_width(inner_w);
-                ui.set_max_width(inner_w);
-            }
             ui.spacing_mut().interact_size.y = height;
             crate::widgets::numeric_input::apply_frameless_drag_visuals(ui);
             ui.visuals_mut().override_text_color = Some(tokens.palette.text);

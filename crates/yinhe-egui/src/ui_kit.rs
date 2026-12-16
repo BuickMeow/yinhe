@@ -1,18 +1,11 @@
-//! Yinhe UI Kit：对标桌面设计稿的统一设计令牌、排版、控件、布局与组件。
-//!
-//! 目前作为并行的新组件层存在，不改现有生产页面；页面迁移验收通过后再替换旧实现。
+//! Yinhe UI Kit：统一设计令牌、排版、控件、布局与组件。
 //! 所有尺寸以 CSS 逻辑像素为唯一来源，再经现有字体缩放比例统一缩放。
-//! 展示厅评审阶段生产页面尚未迁移，暂时关闭 dead_code；迁移完成后移除。
-#![allow(dead_code)]
 
 pub(crate) mod compat;
 pub(crate) mod components;
 pub(crate) mod controls;
-pub(crate) mod inspector_page;
 pub(crate) mod layout;
 pub(crate) mod settings_page;
-#[cfg(test)]
-pub(crate) mod showcase;
 pub(crate) mod tokens;
 pub(crate) mod typography;
 

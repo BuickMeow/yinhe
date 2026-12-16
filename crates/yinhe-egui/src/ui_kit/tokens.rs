@@ -23,9 +23,6 @@ pub(crate) struct Palette {
     pub on_accent: Color32,
     pub danger: Color32,
     pub warning: Color32,
-    pub success: Color32,
-    pub selected: Color32,
-    pub shadow: Color32,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -62,9 +59,6 @@ impl Palette {
             on_accent: rgb(11, 27, 41),
             danger: rgb(255, 107, 116),
             warning: rgb(242, 193, 78),
-            success: rgb(91, 211, 167),
-            selected: rgba_unmultiplied(103, 194, 255, 36),
-            shadow: rgba_unmultiplied(0, 0, 0, 140),
         }
     }
 
@@ -88,9 +82,6 @@ impl Palette {
             on_accent: rgb(255, 255, 255),
             danger: rgb(255, 107, 116),
             warning: rgb(242, 193, 78),
-            success: rgb(91, 211, 167),
-            selected: rgba_unmultiplied(29, 112, 232, 26),
-            shadow: rgba_unmultiplied(24, 34, 50, 41),
         }
     }
 }
@@ -103,13 +94,16 @@ pub(crate) mod density {
     pub(crate) const COMPACT_CONTROL_H: f32 = 20.0;
     /// 右侧属性栏/紧凑列表行步长。
     pub(crate) const COMPACT_ROW_STEP: f32 = 24.0;
-    /// 右侧属性栏分组间距。
+    /// 右侧属性栏分组间距（由布局测试与图册间距断言使用）。
+    #[cfg(test)]
     pub(crate) const COMPACT_GROUP_GAP: f32 = 8.0;
     /// 普通弹窗控件高度。
     pub(crate) const DIALOG_CONTROL_H: f32 = 24.0;
-    /// 普通弹窗行步长。
+    /// 普通弹窗行步长（由图册列表间距断言使用）。
+    #[cfg(test)]
     pub(crate) const DIALOG_ROW_STEP: f32 = 28.0;
-    /// 设置页控件高度。
+    /// 设置页控件高度（由密度测试使用）。
+    #[cfg(test)]
     pub(crate) const SETTINGS_CONTROL_H: f32 = 24.0;
     /// 设置页行步长。
     pub(crate) const SETTINGS_ROW_STEP: f32 = 32.0;
@@ -124,10 +118,6 @@ pub(crate) enum ColorRole {
     Text2,
     Text3,
     Accent,
-    OnAccent,
-    Danger,
-    Warning,
-    Success,
     Disabled,
 }
 
@@ -163,10 +153,6 @@ impl Tokens {
             ColorRole::Text2 => self.palette.text_2,
             ColorRole::Text3 => self.palette.text_3,
             ColorRole::Accent => self.palette.accent,
-            ColorRole::OnAccent => self.palette.on_accent,
-            ColorRole::Danger => self.palette.danger,
-            ColorRole::Warning => self.palette.warning,
-            ColorRole::Success => self.palette.success,
             ColorRole::Disabled => Color32::from_rgba_unmultiplied(
                 self.palette.text_3.r(),
                 self.palette.text_3.g(),
