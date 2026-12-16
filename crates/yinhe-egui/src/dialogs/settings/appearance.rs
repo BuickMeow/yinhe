@@ -1,10 +1,15 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use super::{ButtonTone, icon_text_button, set_card, set_row, set_separator, value_text};
+use super::{set_card, set_row_slot, set_separator, value_text};
 use crate::audio_settings::AudioSettings;
-use crate::ui_kit::controls;
+use crate::ui_kit::controls::{self, ButtonKind, ButtonSize};
+use crate::ui_kit::layout::SlotRow;
 use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
+const UI_SCALE_DRAG_ID: &str = "settings_appearance_ui_scale_drag";
+const FONT_SCALE_DRAG_ID: &str = "settings_appearance_font_scale_drag";
 
 pub fn show_appearance_tab(
     ui: &mut egui::Ui,
@@ -19,109 +24,26 @@ pub fn show_appearance_tab(
     );
 
     set_card(ui, |ui| {
-        // DPI / 界面缩放——拖动中只更新滑块显示值，松手才真正应用：
-        // 拖着一半就改 zoom 会让鼠标与控件错位乱窜。
-        set_row(
+        if scale_row(
             ui,
-            t!("settings.theme.ui_scale").as_ref(),
-            t!("settings.appearance.ui_scale_hint").as_ref(),
-            |ui| {
-                let mut scale = ui
-                    .data(|d| d.get_temp::<f32>(ui.scope_id().with("ui_scale_drag")))
-                    .unwrap_or(settings.ui_scale);
-                // 右侧布局先加的在最右：重置 → 百分比 → 滑条，视觉上从左到右为「滑条、百分比、重置」。
-                if icon_text_button(
-                    ui,
-                    Some(egui_material_icons::icons::ICON_RESTART_ALT),
-                    t!("settings.appearance.reset").as_ref(),
-                    ButtonTone::Ghost,
-                    true,
-                )
-                .clicked()
-                {
-                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("ui_scale_drag")));
-                    settings.ui_scale = 1.0;
-                    crate::scaling::apply_ui_scale(main_ctx, 1.0);
-                    changed = true;
-                }
-                let percent = format!("{:.0}%", scale * 100.0);
-                value_text(ui, &percent, crate::scaling::scaled_font(ui.ctx(), 34.0));
-                let tokens = Tokens::active(ui.ctx());
-                let resp = controls::slider(
-                    ui,
-                    &tokens,
-                    &mut scale,
-                    0.75..=2.0,
-                    170.0,
-                    t!("settings.theme.ui_scale").as_ref(),
-                    true,
-                );
-                // 拖动中：暂存到临时数据，不动全局缩放。
-                if resp.dragged() {
-                    ui.data_mut(|d| d.insert_temp(ui.scope_id().with("ui_scale_drag"), scale));
-                }
-                // 松手（或键盘/点击直接改值）：一次性提交。
-                let committed = resp.drag_stopped() || (resp.changed() && !resp.dragged());
-                if committed {
-                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("ui_scale_drag")));
-                    if (settings.ui_scale - scale).abs() > f32::EPSILON {
-                        settings.ui_scale = scale;
-                        crate::scaling::apply_ui_scale(main_ctx, scale);
-                        changed = true;
-                    }
-                }
-            },
-        );
-
-        // 字体大小——同上仅松手应用。
-        set_row(
+            settings,
+            main_ctx,
+            t!("settings.appearance.ui_scale").as_ref(),
+            UI_SCALE_DRAG_ID,
+            true,
+        ) {
+            changed = true;
+        }
+        if scale_row(
             ui,
+            settings,
+            main_ctx,
             t!("settings.appearance.font_scale").as_ref(),
-            t!("settings.appearance.font_scale_hint").as_ref(),
-            |ui| {
-                let mut fscale = ui
-                    .data(|d| d.get_temp::<f32>(ui.scope_id().with("font_scale_drag")))
-                    .unwrap_or(settings.font_scale);
-                if icon_text_button(
-                    ui,
-                    Some(egui_material_icons::icons::ICON_RESTART_ALT),
-                    t!("settings.appearance.reset").as_ref(),
-                    ButtonTone::Ghost,
-                    true,
-                )
-                .clicked()
-                {
-                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("font_scale_drag")));
-                    settings.font_scale = 1.0;
-                    crate::scaling::apply_font_scale(main_ctx, 1.0);
-                    changed = true;
-                }
-                let percent = format!("{:.0}%", fscale * 100.0);
-                value_text(ui, &percent, crate::scaling::scaled_font(ui.ctx(), 34.0));
-                let tokens = Tokens::active(ui.ctx());
-                let resp = controls::slider(
-                    ui,
-                    &tokens,
-                    &mut fscale,
-                    0.75..=2.0,
-                    170.0,
-                    t!("settings.appearance.font_scale").as_ref(),
-                    true,
-                );
-                if resp.dragged() {
-                    ui.data_mut(|d| d.insert_temp(ui.scope_id().with("font_scale_drag"), fscale));
-                }
-                let committed = resp.drag_stopped() || (resp.changed() && !resp.dragged());
-                if committed {
-                    ui.data_mut(|d| d.remove::<f32>(ui.scope_id().with("font_scale_drag")));
-                    if (settings.font_scale - fscale).abs() > f32::EPSILON {
-                        settings.font_scale = fscale;
-                        crate::scaling::apply_font_scale(main_ctx, fscale);
-                        changed = true;
-                    }
-                }
-            },
-        );
+            FONT_SCALE_DRAG_ID,
+            false,
+        ) {
+            changed = true;
+        }
     });
 
     set_separator(ui);
@@ -132,4 +54,385 @@ pub fn show_appearance_tab(
     }
 
     changed
+}
+
+/// 缩放行：父级槽位先算出「标题 | 滑道 170 | 百分比最大样本宽 | 重置 52」四个矩形，
+/// 拖动期间数值变化不会改变滑道与重置按钮位置；拖动只暂存，松手提交一次。
+fn scale_row(
+    ui: &mut egui::Ui,
+    settings: &mut AudioSettings,
+    main_ctx: &egui::Context,
+    title: &str,
+    drag_key: &str,
+    is_ui_scale: bool,
+) -> bool {
+    let tokens = Tokens::active(ui.ctx());
+    let gap = tokens.px(8.0);
+    let slider_w = tokens.px(170.0);
+    let reset_w = tokens.px(52.0);
+    // 百分比列按最宽可能值（999%）预留，而不是当前文字宽度。
+    let max_percent = typography::layout_no_wrap(
+        ui.painter(),
+        &tokens,
+        TypeStyle::Micro,
+        tokens.palette.text_3,
+        "999%",
+    )
+    .size()
+    .x
+    .ceil();
+    let control_w = slider_w + gap + max_percent + gap + reset_w;
+    let mut changed = false;
+
+    set_row_slot(ui, title, control_w, |ui| {
+        let drag_id = egui::Id::NULL.with(drag_key);
+        let current = if is_ui_scale {
+            settings.ui_scale
+        } else {
+            settings.font_scale
+        };
+        let mut value = ui.data(|d| d.get_temp::<f32>(drag_id)).unwrap_or(current);
+
+        let row = SlotRow::new()
+            .fixed(slider_w)
+            .content()
+            .fixed(reset_w)
+            .gap(gap)
+            .height(tokens.px(32.0));
+        let (slider, reset) = row.show(ui, &[0.0, max_percent, 0.0], |cells| {
+            let slider = cells
+                .child_centered(0, |ui| {
+                    controls::slider(ui, &tokens, &mut value, 0.75..=2.0, 170.0, title, true)
+                })
+                .expect("slider slot");
+            let percent = format!("{:.0}%", value * 100.0);
+            cells.child(1, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                value_text(ui, &percent, ui.available_width());
+            });
+            let reset = cells
+                .child_end(2, |ui| {
+                    controls::button_ex(
+                        ui,
+                        &tokens,
+                        t!("settings.appearance.reset").as_ref(),
+                        ButtonKind::Ghost,
+                        ButtonSize::Small,
+                        None,
+                        true,
+                    )
+                })
+                .expect("reset slot");
+            (slider, reset)
+        });
+
+        if slider.dragged() {
+            ui.data_mut(|d| d.insert_temp(drag_id, value));
+        }
+        let commit = slider.drag_stopped() || (slider.changed() && !slider.dragged());
+        if reset.clicked() {
+            ui.data_mut(|d| d.remove::<f32>(drag_id));
+            if is_ui_scale {
+                settings.ui_scale = 1.0;
+                crate::scaling::apply_ui_scale(main_ctx, 1.0);
+            } else {
+                settings.font_scale = 1.0;
+                crate::scaling::apply_font_scale(main_ctx, 1.0);
+            }
+            changed = true;
+        } else if commit {
+            ui.data_mut(|d| d.remove::<f32>(drag_id));
+            let field = if is_ui_scale {
+                &mut settings.ui_scale
+            } else {
+                &mut settings.font_scale
+            };
+            if (*field - value).abs() > f32::EPSILON {
+                *field = value;
+                if is_ui_scale {
+                    crate::scaling::apply_ui_scale(main_ctx, value);
+                } else {
+                    crate::scaling::apply_font_scale(main_ctx, value);
+                }
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+    use rust_i18n::t;
+
+    use super::*;
+    use crate::ui_kit::settings_page::show_category_page;
+
+    struct State {
+        settings: AudioSettings,
+        changed_count: usize,
+    }
+
+    fn settings_harness(width: f32, height: f32) -> egui_kittest::Harness<'static, State> {
+        let mut state = State {
+            settings: AudioSettings::default(),
+            changed_count: 0,
+        };
+        state.settings.ui_session.settings_tab = 1;
+        state.settings.ui_session.settings_search.clear();
+        egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(width, height))
+            .build_ui_state(
+                move |ui, state: &mut State| {
+                    let ctx = ui.ctx().clone();
+                    let tokens = Tokens::new(&ctx, false);
+                    if show_category_page(ui, &mut state.settings, &ctx, &tokens) {
+                        state.changed_count += 1;
+                    }
+                },
+                state,
+            )
+    }
+
+    fn wheel(h: &mut egui_kittest::Harness<'_, State>, pos: egui::Pos2, dy: f32) {
+        h.hover_at(pos);
+        h.step();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        for _ in 0..6 {
+            h.step();
+        }
+    }
+
+    fn text_shapes(h: &egui_kittest::Harness<'_, State>, text: &str) -> Vec<(f32, f32, f32)> {
+        let mut out: Vec<(f32, f32, f32)> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let size = t.galley.size();
+                    Some((t.pos.x, t.pos.x + size.x, t.pos.y))
+                }
+                _ => None,
+            })
+            .collect();
+        out.sort_by(|a, b| a.2.total_cmp(&b.2));
+        out
+    }
+
+    fn drag(h: &mut egui_kittest::Harness<'_, State>, from: egui::Pos2, to: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(from));
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.event(egui::Event::PointerMoved(to));
+        h.step();
+        h.step();
+    }
+
+    fn release(h: &mut egui_kittest::Harness<'_, State>, at: egui::Pos2) {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.step();
+    }
+
+    #[test]
+    fn appearance_page_scrolls_at_small_height() {
+        let mut h = settings_harness(840.0, 240.0);
+        h.run();
+        let title = t!("settings.appearance.ui_scale").into_owned();
+        let before = text_shapes(&h, &title)
+            .into_iter()
+            .find(|(_, _, y)| *y > 40.0 && *y < 240.0)
+            .expect("外观页应渲染缩放行标题");
+
+        // 在右侧内容区滚动，而不是侧栏。
+        wheel(&mut h, egui::pos2(520.0, 150.0), -600.0);
+
+        if let Some((_, _, after)) = text_shapes(&h, &title)
+            .into_iter()
+            .find(|(_, _, y)| *y > 40.0 && *y < 240.0)
+        {
+            assert!(
+                after < before.2 - 10.0,
+                "小高度下外观页应能滚动：标题 y {} -> {}",
+                before.2,
+                after
+            );
+        } // 已滚出可视区同样说明发生了滚动。
+    }
+
+    #[test]
+    fn dpi_slider_geometry_stable_across_value_digits() {
+        let mut h = settings_harness(840.0, 620.0);
+        h.run();
+        let slider_label = t!("settings.appearance.ui_scale").into_owned();
+        let reset_label = t!("settings.appearance.reset").into_owned();
+
+        let mut base_slider: Option<egui::Rect> = None;
+        let mut base_reset: Option<egui::Rect> = None;
+        let mut base_right: Option<f32> = None;
+        let mut base_font_slider: Option<egui::Rect> = None;
+        for (value, percent_text) in [
+            (0.99f32, "99%"),
+            (1.0, "100%"),
+            (1.11, "111%"),
+            (1.2, "120%"),
+        ] {
+            h.state_mut().settings.ui_scale = value;
+            h.step();
+            h.step();
+
+            let sliders: Vec<_> = h
+                .query_all_by_role_and_label(egui::Role::Slider, &slider_label)
+                .collect();
+            assert_eq!(sliders.len(), 1, "应只有一个界面缩放滑块");
+            let slider_rect = sliders[0].rect();
+
+            let resets: Vec<_> = h
+                .query_all_by_role_and_label(egui::Role::Button, &reset_label)
+                .collect();
+            assert_eq!(resets.len(), 2, "两个缩放行各有一个重置按钮");
+            let mut reset_rects: Vec<egui::Rect> = resets.iter().map(|n| n.rect()).collect();
+            reset_rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+            let reset_rect = reset_rects[0];
+
+            let shapes = text_shapes(&h, percent_text);
+            let percent = shapes
+                .into_iter()
+                .find(|(_, _, y)| (*y - slider_rect.center().y).abs() < 24.0)
+                .unwrap_or_else(|| panic!("应渲染当前百分比 {percent_text}"));
+
+            // 同列其它滑块（字体大小）也不应被第一行的数字宽度变化挤动。
+            let mut slider_rects: Vec<egui::Rect> = h
+                .query_all_by_role(egui::Role::Slider)
+                .map(|n| n.rect())
+                .collect();
+            slider_rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+            assert_eq!(slider_rects.len(), 2);
+            if let Some(font_rect) = base_font_slider {
+                assert!(
+                    (slider_rects[1].min.y - font_rect.min.y).abs() < 0.01
+                        && (slider_rects[1].min.x - font_rect.min.x).abs() < 0.01,
+                    "字体大小滑块不应移动"
+                );
+            } else {
+                base_font_slider = Some(slider_rects[1]);
+            }
+
+            match base_slider {
+                None => {
+                    base_slider = Some(slider_rect);
+                    base_reset = Some(reset_rect);
+                    base_right = Some(percent.1);
+                    // D5 设置行步长 32：两行滑块纵向步长一致。
+                    assert!(
+                        ((slider_rects[1].center().y - slider_rect.center().y) - 32.0).abs() < 0.51,
+                        "设置行步长应为 32，实际 {}",
+                        slider_rects[1].center().y - slider_rect.center().y
+                    );
+                }
+                Some(first) => {
+                    assert!(
+                        (first.min.x - slider_rect.min.x).abs() < 0.01
+                            && (first.max.x - slider_rect.max.x).abs() < 0.01
+                            && (first.min.y - slider_rect.min.y).abs() < 0.01,
+                        "百分比从 {percent_text} 变化时滑道不应移动：{first:?} -> {slider_rect:?}"
+                    );
+                    assert!(
+                        (base_reset.expect("reset baseline").min.x - reset_rect.min.x).abs() < 0.01,
+                        "重置按钮不应随数字宽度移动"
+                    );
+                    assert!(
+                        (base_right.expect("right baseline") - percent.1).abs() < 0.51,
+                        "百分比应右对齐在固定列内：右缘 {base_right:?} -> {}",
+                        percent.1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dpi_slider_commits_once_on_release() {
+        let mut h = settings_harness(840.0, 620.0);
+        h.run();
+        let slider_label = t!("settings.appearance.ui_scale").into_owned();
+        let rect = h
+            .get_by_role_and_label(egui::Role::Slider, &slider_label)
+            .rect();
+        let from = egui::pos2(rect.min.x + rect.width() * 0.2, rect.center().y);
+        let to = egui::pos2(rect.min.x + rect.width() * 0.6, rect.center().y);
+
+        drag(&mut h, from, to);
+        assert!(
+            (h.state().settings.ui_scale - 1.0).abs() < f32::EPSILON,
+            "拖动中不应改变全局缩放，实际 {}",
+            h.state().settings.ui_scale
+        );
+        assert_eq!(h.state().changed_count, 0, "拖动中不应提交变更");
+
+        release(&mut h, to);
+        let expected = 0.75 + (2.0 - 0.75) * 0.6;
+        assert!(
+            (h.state().settings.ui_scale - expected).abs() < 0.05,
+            "松手后应提交一次缩放，期望约 {expected}，实际 {}",
+            h.state().settings.ui_scale
+        );
+        assert_eq!(h.state().changed_count, 1, "松手只应提交一次");
+    }
+
+    #[test]
+    fn appearance_page_reachable_from_search_and_nav_identically() {
+        let mut h = settings_harness(840.0, 620.0);
+        h.run();
+        let slider_label = t!("settings.appearance.ui_scale").into_owned();
+        assert!(
+            h.query_all_by_role_and_label(egui::Role::Slider, &slider_label)
+                .next()
+                .is_some(),
+            "左侧导航进入应直接渲染外观页"
+        );
+
+        // 从搜索进入外观页：点击搜索结果后应清空搜索并落到同一外观页。
+        h.state_mut().settings.ui_session.settings_search = "界面缩放".into();
+        h.step();
+        h.step();
+        let item_label = format!(
+            "{}  ·  界面缩放",
+            t!(crate::dialogs::settings::CATEGORY_KEYS[1])
+        );
+        let item = h
+            .query_by_role_and_label(egui::Role::Button, &item_label)
+            .expect("搜索结果应包含外观 / 界面缩放");
+        item.click();
+        h.step();
+        h.step();
+        assert!(h.state().settings.ui_session.settings_search.is_empty());
+        assert_eq!(h.state().settings.ui_session.settings_tab, 1);
+        assert!(
+            h.query_all_by_role_and_label(egui::Role::Slider, &slider_label)
+                .next()
+                .is_some(),
+            "从搜索结果进入外观页后应渲染同一槽位滑块"
+        );
+    }
 }

@@ -10,6 +10,7 @@ use egui_material_icons::MaterialIcon;
 use crate::scaling::scaled_font;
 use crate::ui_kit::components;
 use crate::ui_kit::controls;
+use crate::ui_kit::layout::{Padding, SlotRow};
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
@@ -83,6 +84,44 @@ fn row_impl(ui: &mut egui::Ui, title: &str, hint: &str, add_control: impl FnOnce
             ui.spacing_mut().item_spacing.x = tokens.px(8.0);
             add_control(ui);
         });
+    });
+}
+
+/// D5 设置行（槽位版）：单行标题 + 固定宽度右侧控件列，步长 32，左右内边距 14。
+/// 右侧控件宽度在排布前确定，内部控件不再反向决定行内几何。
+pub(crate) fn set_row_slot(
+    ui: &mut egui::Ui,
+    title: &str,
+    control_width: f32,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
+    let tokens = Tokens::active(ui.ctx());
+    let row = SlotRow::new()
+        .fraction(1.0)
+        .fixed(control_width)
+        .gap(tokens.px(12.0))
+        .height(tokens.px(32.0))
+        .padding(Padding {
+            left: tokens.px(14.0),
+            right: tokens.px(14.0),
+            top: 0.0,
+            bottom: 0.0,
+        });
+    row.show(ui, &[], |cells| {
+        cells.child(0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let rect = ui.max_rect();
+            let galley = typography::layout_truncated(
+                ui.painter(),
+                &tokens,
+                TypeStyle::Body,
+                tokens.palette.text,
+                title,
+                rect.width(),
+            );
+            let pos = egui::pos2(rect.min.x, rect.center().y - galley.size().y * 0.5);
+            ui.painter().galley(pos, galley, tokens.palette.text);
+        });
+        cells.child(1, egui::Layout::top_down(egui::Align::Min), add_control);
     });
 }
 

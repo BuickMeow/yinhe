@@ -111,11 +111,9 @@ pub(crate) fn settings_row<R>(
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let width = ui.available_width().max(1.0);
-    let height = if hint.is_empty() {
-        tokens.px(44.0)
-    } else {
-        tokens.px(64.0)
-    };
+    // D5 设置页密度：行步长 32，单行标题；不再默认渲染第二行说明文字。
+    let _ = hint;
+    let height = tokens.px(32.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     if !first {
         ui.painter().hline(
@@ -130,7 +128,7 @@ pub(crate) fn settings_row<R>(
     let copy_max = (inner.width() - reserve - tokens.px(12.0)).max(tokens.px(80.0));
     let copy_rect =
         egui::Rect::from_min_max(inner.min, egui::pos2(inner.min.x + copy_max, inner.max.y));
-    row_copy(ui.painter(), tokens, title, hint, copy_rect);
+    row_copy(ui.painter(), tokens, title, "", copy_rect);
     let control_rect = egui::Rect::from_min_max(
         egui::pos2(copy_rect.max.x + tokens.px(12.0), inner.min.y),
         inner.max,

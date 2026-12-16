@@ -52,7 +52,7 @@ pub use theme::show_theme_tab;
 
 pub(crate) use layout::{
     ButtonTone, combo_width_for, filter_tab, icon_segmented, icon_text_button, note_card,
-    section_kicker, set_card, set_card_padded, set_row, set_row_plain, set_separator,
+    section_kicker, set_card, set_card_padded, set_row, set_row_plain, set_row_slot, set_separator,
     settings_combo_select, square_icon_button, text_link_button, value_text,
 };
 
@@ -128,17 +128,9 @@ pub(crate) fn show_viewport(
                     .show(vctx, |ui| {
                         let tokens =
                             crate::ui_kit::Tokens::new(&main_ctx, crate::theme::dark_mode());
-                        let kit_appearance = s.ui_session.settings_tab == 1
-                            && s.ui_session.settings_search.is_empty();
-                        let changed = if kit_appearance {
-                            crate::ui_kit::settings_page::show_appearance_page(
-                                ui, s, &main_ctx, &tokens,
-                            )
-                        } else {
-                            crate::ui_kit::settings_page::show_category_page(
-                                ui, s, &main_ctx, &tokens,
-                            )
-                        };
+                        let changed = crate::ui_kit::settings_page::show_category_page(
+                            ui, s, &main_ctx, &tokens,
+                        );
                         let close_rect = egui::Rect::from_min_size(
                             egui::pos2(
                                 ui.max_rect().max.x - tokens.px(8.0) - tokens.px(28.0),
