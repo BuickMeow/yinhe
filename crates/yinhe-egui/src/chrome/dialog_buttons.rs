@@ -8,6 +8,8 @@
 
 use eframe::egui;
 
+use crate::ui_kit::layout::SlotRow;
+
 /// 按钮高度（逻辑像素，随字体缩放）。
 pub(crate) const BTN_H: f32 = crate::ui_kit::tokens::density::DIALOG_CONTROL_H;
 /// 按钮最小宽度（逻辑像素，随字体缩放）。
@@ -96,22 +98,53 @@ pub(crate) fn dialog_button_row_responses(
 ) -> Vec<egui::Response> {
     let gap = crate::scaling::scaled_font(ui.ctx(), BTN_GAP);
     let h = crate::scaling::scaled_font(ui.ctx(), BTN_H);
-    let mut responses = Vec::with_capacity(buttons.len());
-    // 行高必须按按钮高分配：`ui.horizontal` 默认按 `interact_size.y`（0.37 为 20）开行，
-    // 30 高的按钮会溢出到行下方 12px；在 `bottom_up` 的底部按钮区里就会顶穿框的
-    // 内底边，使下边距≈0（而右边距正常）。这里显式按 BTN_H 分配。
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), h),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (idx, spec) in buttons.iter().enumerate().rev() {
-                responses.push((idx, dialog_button(ui, spec)));
-            }
-        },
-    );
-    responses.sort_by_key(|(idx, _)| *idx);
-    responses.into_iter().map(|(_, resp)| resp).collect()
+    let mut responses: Vec<Option<egui::Response>> = vec![None; buttons.len()];
+    // 行高按按钮高分配，右对齐由弹性占位列完成；按钮列宽按文案实测，
+    // 槽位与绘制共用同一宽度公式，避免 RTL 流式布局撑高或溢出。
+    let mut measures = Vec::with_capacity(buttons.len() + 1);
+    measures.push(0.0);
+    let mut row = SlotRow::new().fraction(1.0);
+    for spec in buttons {
+        measures.push(measure_button_width(ui, spec.text));
+        row = row.content();
+    }
+    let row = row.gap(gap).height(h);
+    row.show(ui, &measures, |cells| {
+        for (idx, spec) in buttons.iter().enumerate() {
+            let resp = cells
+                .child(
+                    idx + 1,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| dialog_button(ui, spec),
+                )
+                .unwrap_or_else(|| unreachable!("dialog_button_row: 按钮槽位必须存在"));
+            responses[idx] = Some(resp);
+        }
+    });
+    responses
+        .into_iter()
+        .map(|resp| resp.unwrap_or_else(|| unreachable!("dialog_button_row: 按钮响应缺失")))
+        .collect()
+}
+
+/// 按钮宽度统一公式：文案宽 + 两侧内边距，且不小于最小宽度。
+fn button_width_for_text(ui: &egui::Ui, text_w: f32) -> f32 {
+    let scale = |v: f32| crate::scaling::scaled_font(ui.ctx(), v);
+    (text_w + scale(BTN_PAD_X) * 2.0).max(scale(BTN_MIN_W))
+}
+
+/// 按按钮文案实测其分配宽度（供槽位行预先分配按钮列）。
+fn measure_button_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::FontId::proportional(crate::scaling::scaled_font(
+        ui.ctx(),
+        crate::theme::SUB_TITLE_FONT,
+    ));
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    button_width_for_text(ui, text_w)
 }
 
 /// 主按钮配色：完整对齐 transport bar 播放菜单选中项——
@@ -144,7 +177,7 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
         egui::FontId::proportional(scale(crate::theme::SUB_TITLE_FONT)),
         fg,
     );
-    let width = (galley.size().x + scale(BTN_PAD_X) * 2.0).max(scale(BTN_MIN_W));
+    let width = button_width_for_text(ui, galley.size().x);
     let sense = if spec.enabled {
         egui::Sense::click()
     } else {
