@@ -7,6 +7,7 @@
 
 pub(crate) mod components;
 pub(crate) mod controls;
+pub(crate) mod inspector_page;
 pub(crate) mod layout;
 pub(crate) mod settings_page;
 #[cfg(test)]
