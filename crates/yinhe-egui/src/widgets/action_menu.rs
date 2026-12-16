@@ -2,6 +2,8 @@ use eframe::egui;
 use egui_material_icons::icons::*;
 use rust_i18n::t;
 
+use crate::ui_kit::layout::{Padding, SlotRow};
+
 /// 菜单 popup 行的统一接口
 pub trait PopupRow: Copy {
     fn pinned_index(self) -> usize;
@@ -65,15 +67,10 @@ pub fn popup_menu_row(
 ) -> (egui::Response, Option<egui::Response>) {
     let row_h = super::control::h(ui.ctx());
     let row_w = ui.available_width();
-    let (row_rect, _) = ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::hover());
+    let (row_rect, row_hover) =
+        ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::hover());
 
     let has_pin = spec.pin.is_some();
-    let main_w = if has_pin {
-        row_w - PIN_W - MAIN_PIN_GAP
-    } else {
-        row_w
-    };
-    let main_rect = egui::Rect::from_min_size(row_rect.min, egui::vec2(main_w, row_h));
     let icon_color = spec.accent.unwrap_or_else(|| {
         if spec.enabled {
             crate::theme::text_bright()
@@ -81,76 +78,94 @@ pub fn popup_menu_row(
             crate::theme::text_disabled()
         }
     });
-    let main_btn = crate::widgets::menu::menu_item_button(
-        ui,
-        spec.selected,
-        crate::widgets::icon_text::icon_text(
-            spec.icon,
-            spec.label,
-            crate::theme::FILE_MENU_FONT,
-            icon_color,
-        ),
-    )
-    .min_size(egui::vec2(main_w, row_h))
-    .wrap_mode(egui::TextWrapMode::Truncate)
-    .shortcut_text(if spec.chevron {
-        ICON_CHEVRON_RIGHT
-            .rich_text()
-            .size(crate::theme::FILE_MENU_FONT)
-    } else {
-        egui::RichText::new(spec.shortcut.unwrap_or(""))
-    });
-    let main_resp = ui.put(main_rect, main_btn);
     // 菜单项悬停讲解（mode bar）：名称 + 快捷键；与走带栏图钉按钮（pinned_action_buttons
     // 用 label）一致，给每项一个讲解。
     let item_hint = match spec.shortcut {
         Some(s) if !s.is_empty() => format!("{} · {}", spec.label, s),
         _ => spec.label.to_string(),
     };
-    crate::widgets::hint::hover_popup(ui.ctx(), &main_resp, item_hint);
+    let row = if has_pin {
+        SlotRow::new()
+            .fraction(1.0)
+            .fixed(PIN_W)
+            .gap(MAIN_PIN_GAP)
+            .height(row_h)
+    } else {
+        SlotRow::new().fraction(1.0).height(row_h)
+    };
+    // 列几何交给 SlotRow：主菜单项占弹性列，图钉占右侧固定列。
+    let (main_resp, pin_resp) = row.show_in_rect(ui, row_rect, &[], |cells| {
+        let Some(main_rect) = cells.slot_rect(0) else {
+            return (None, None);
+        };
+        let main_w = main_rect.width();
+        let main_resp = cells.child(0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let main_btn = crate::widgets::menu::menu_item_button(
+                ui,
+                spec.selected,
+                crate::widgets::icon_text::icon_text(
+                    spec.icon,
+                    spec.label,
+                    crate::theme::FILE_MENU_FONT,
+                    icon_color,
+                ),
+            )
+            .min_size(egui::vec2(main_w, row_h))
+            .wrap_mode(egui::TextWrapMode::Truncate)
+            .shortcut_text(if spec.chevron {
+                ICON_CHEVRON_RIGHT
+                    .rich_text()
+                    .size(crate::theme::FILE_MENU_FONT)
+            } else {
+                egui::RichText::new(spec.shortcut.unwrap_or(""))
+            });
+            ui.add(main_btn)
+        });
+        if let Some(resp) = &main_resp {
+            crate::widgets::hint::hover_popup(cells.ui_ref().ctx(), resp, item_hint);
+        }
 
-    let mut pin_resp = None;
-    if let Some(is_pinned) = spec.pin {
-        let pin_rect = egui::Rect::from_min_size(
-            egui::pos2(row_rect.max.x - PIN_W, row_rect.min.y),
-            egui::vec2(PIN_W, row_h),
-        );
-        // 无背景，仅前景四态（与 mode_bar hover_button 一致），用 pin_index 固定 Id 避免错位
-        let pin_id = if let Some(idx) = spec.pin_index {
-            ui.scope_id().with(("pin", idx))
-        } else {
-            ui.scope_id().with("pin")
-        };
-        let resp = ui.interact(pin_rect, pin_id, egui::Sense::click());
-        crate::widgets::a11y::name_button(&resp, t!("hint.menu.pin"));
-        crate::widgets::hint::hover_popup(ui.ctx(), &resp, t!("hint.menu.pin"));
-        let pin_color = if is_pinned {
-            crate::theme::accent_active()
-        } else if resp.is_pointer_button_down_on() {
-            if crate::theme::dark_mode() {
-                crate::theme::text_primary()
+        let mut pin_resp = None;
+        if let (Some(is_pinned), Some(pin_rect)) = (spec.pin, cells.slot_rect(1)) {
+            let ui_ref = cells.ui_ref();
+            // 无背景，仅前景四态（与 mode_bar hover_button 一致），用 pin_index 固定 Id 避免错位
+            let pin_id = if let Some(idx) = spec.pin_index {
+                ui_ref.scope_id().with(("pin", idx))
             } else {
-                crate::theme::text_primary().gamma_multiply(0.88)
-            }
-        } else if resp.hovered() {
-            if crate::theme::dark_mode() {
-                crate::theme::contrast_fg()
+                ui_ref.scope_id().with("pin")
+            };
+            let resp = ui_ref.interact(pin_rect, pin_id, egui::Sense::click());
+            crate::widgets::a11y::name_button(&resp, t!("hint.menu.pin"));
+            crate::widgets::hint::hover_popup(ui_ref.ctx(), &resp, t!("hint.menu.pin"));
+            let pin_color = if is_pinned {
+                crate::theme::accent_active()
+            } else if resp.is_pointer_button_down_on() {
+                if crate::theme::dark_mode() {
+                    crate::theme::text_primary()
+                } else {
+                    crate::theme::text_primary().gamma_multiply(0.88)
+                }
+            } else if resp.hovered() {
+                if crate::theme::dark_mode() {
+                    crate::theme::contrast_fg()
+                } else {
+                    crate::theme::text_primary()
+                }
             } else {
-                crate::theme::text_primary()
-            }
-        } else {
-            crate::theme::text_disabled()
-        };
-        ui.painter().text(
-            pin_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            ICON_KEEP.codepoint.to_string(),
-            egui::FontId::new(crate::theme::FILE_MENU_FONT, ICON_KEEP.font_family()),
-            pin_color,
-        );
-        pin_resp = Some(resp);
-    }
-    (main_resp, pin_resp)
+                crate::theme::text_disabled()
+            };
+            ui_ref.painter().text(
+                pin_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                ICON_KEEP.codepoint.to_string(),
+                egui::FontId::new(crate::theme::FILE_MENU_FONT, ICON_KEEP.font_family()),
+                pin_color,
+            );
+            pin_resp = Some(resp);
+        }
+        (main_resp, pin_resp)
+    });
+    (main_resp.unwrap_or(row_hover), pin_resp)
 }
 
 pub fn measure_menu_width<T: PopupRow>(
@@ -318,13 +333,23 @@ fn show_group_title(ui: &mut egui::Ui, title: &str) {
         egui::Sense::hover(),
     );
     let pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
-    ui.painter().text(
-        egui::pos2(rect.min.x + pad, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        title,
-        egui::FontId::proportional(crate::theme::FILE_MENU_FONT - 1.0),
-        crate::theme::text_disabled(),
-    );
+    let row = SlotRow::new().fraction(1.0).height(row_h).padding(Padding {
+        left: pad,
+        right: pad,
+        ..Padding::default()
+    });
+    row.show_in_rect(ui, rect, &[], |cells| {
+        let Some(text_rect) = cells.slot_rect(0) else {
+            return;
+        };
+        cells.painter().text(
+            egui::pos2(text_rect.min.x, text_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(crate::theme::FILE_MENU_FONT - 1.0),
+            crate::theme::text_disabled(),
+        );
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

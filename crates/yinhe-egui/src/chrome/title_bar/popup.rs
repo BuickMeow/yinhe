@@ -16,11 +16,11 @@ use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 
 use super::TitleBarAction;
-use crate::ui_kit::layout::{Padding, SlotRow};
 use super::paint::BarMetrics;
 use crate::chrome::transport_bar_recent::{
     format_opened_at, recent_display_name, recent_file_icon,
 };
+use crate::ui_kit::layout::{Padding, SlotRow};
 
 /// popup 开关与锚点（跨帧，存 egui temp data）。
 #[derive(Clone, Copy, Default)]
@@ -290,10 +290,7 @@ fn row(ui: &mut egui::Ui, row_h: f32, spec: RowSpec<'_>) -> RowOutcome {
             egui::TextStyle::Button,
         );
         painter.galley(
-            egui::pos2(
-                text_rect.min.x,
-                center_y - galley.size().y * 0.5,
-            ),
+            egui::pos2(text_rect.min.x, center_y - galley.size().y * 0.5),
             galley,
             text_color,
         );
@@ -379,16 +376,26 @@ fn section_header(ui: &mut egui::Ui, row_h: f32, text: &str) {
         egui::Sense::hover(),
     );
     let h_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
-    ui.painter().text(
-        egui::pos2(rect.min.x + h_pad, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(crate::scaling::scaled_font(
-            ui.ctx(),
-            crate::theme::SMALL_FONT,
-        )),
-        crate::theme::text_label(),
-    );
+    let row = SlotRow::new().fraction(1.0).height(row_h).padding(Padding {
+        left: h_pad,
+        right: h_pad,
+        ..Padding::default()
+    });
+    row.show_in_rect(ui, rect, &[], |cells| {
+        let Some(text_rect) = cells.slot_rect(0) else {
+            return;
+        };
+        cells.painter().text(
+            egui::pos2(text_rect.min.x, text_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(crate::scaling::scaled_font(
+                cells.ui_ref().ctx(),
+                crate::theme::SMALL_FONT,
+            )),
+            crate::theme::text_label(),
+        );
+    });
 }
 
 /// 占位行（如最近列表为空时的弱化提示）。
@@ -398,16 +405,26 @@ fn placeholder_row(ui: &mut egui::Ui, row_h: f32, text: &str) {
         egui::Sense::hover(),
     );
     let h_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
-    ui.painter().text(
-        egui::pos2(rect.min.x + h_pad, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(crate::scaling::scaled_font(
-            ui.ctx(),
-            crate::theme::BODY_FONT,
-        )),
-        crate::theme::text_disabled(),
-    );
+    let row = SlotRow::new().fraction(1.0).height(row_h).padding(Padding {
+        left: h_pad,
+        right: h_pad,
+        ..Padding::default()
+    });
+    row.show_in_rect(ui, rect, &[], |cells| {
+        let Some(text_rect) = cells.slot_rect(0) else {
+            return;
+        };
+        cells.painter().text(
+            egui::pos2(text_rect.min.x, text_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(crate::scaling::scaled_font(
+                cells.ui_ref().ctx(),
+                crate::theme::BODY_FONT,
+            )),
+            crate::theme::text_disabled(),
+        );
+    });
 }
 
 /// popup 宽度：按最长行内容测量后 clamp（避免固定宽度截断或过宽）。
