@@ -174,11 +174,19 @@ mod tests {
     }
 
     fn settings_harness(width: f32, height: f32) -> egui_kittest::Harness<'static, State> {
+        settings_harness_tab(width, height, 1)
+    }
+
+    fn settings_harness_tab(
+        width: f32,
+        height: f32,
+        tab: usize,
+    ) -> egui_kittest::Harness<'static, State> {
         let mut state = State {
             settings: AudioSettings::default(),
             changed_count: 0,
         };
-        state.settings.ui_session.settings_tab = 1;
+        state.settings.ui_session.settings_tab = tab;
         state.settings.ui_session.settings_search.clear();
         egui_kittest::Harness::builder()
             .allow_missing_glyphs()
@@ -434,5 +442,65 @@ mod tests {
                 .is_some(),
             "从搜索结果进入外观页后应渲染同一槽位滑块"
         );
+    }
+
+    /// 全部分类在矮窗下都能滚到末尾，末尾再滚不再移动，内容不空白。
+    #[test]
+    fn settings_all_categories_scroll_to_end_at_small_height() {
+        let categories = crate::dialogs::settings::CATEGORY_KEYS.len();
+        let content_ys = |h: &egui_kittest::Harness<'_, State>| -> Vec<f32> {
+            let mut ys: Vec<f32> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.pos.x > 190.0 && s.clip_rect.contains(t.pos) => {
+                        Some((t.pos.y + t.galley.size().y * 0.5).round())
+                    }
+                    _ => None,
+                })
+                .collect();
+            ys.sort_by(f32::total_cmp);
+            ys.dedup();
+            ys
+        };
+        for tab in 0..categories {
+            let mut h = settings_harness_tab(840.0, 240.0, tab);
+            h.run();
+            let initial = content_ys(&h);
+            assert!(
+                !initial.is_empty(),
+                "分类 {tab} 首屏应渲染正文文本（不能空白）"
+            );
+            wheel(&mut h, egui::pos2(520.0, 150.0), -6000.0);
+            wheel(&mut h, egui::pos2(520.0, 150.0), -6000.0);
+            let end = content_ys(&h);
+            assert!(!end.is_empty(), "分类 {tab} 滚动到底后内容不应消失");
+            assert!(
+                end.iter().all(|y| *y >= 0.0 && *y <= 240.0),
+                "分类 {tab} 滚动到底后仍有文本越出窗口：{end:?}"
+            );
+            wheel(&mut h, egui::pos2(520.0, 150.0), -2000.0);
+            let again = content_ys(&h);
+            assert!(
+                again.len() == end.len()
+                    && again
+                        .iter()
+                        .zip(end.iter())
+                        .all(|(a, b)| (a - b).abs() <= 0.5),
+                "分类 {tab} 到达末尾后继续滚动仍移动：{end:?} -> {again:?}"
+            );
+            let moved = initial
+                .iter()
+                .zip(end.iter())
+                .any(|(a, b)| (a - b).abs() > 1.0)
+                || initial.len() != end.len();
+            if matches!(tab, 0 | 1 | 3 | 5 | 6 | 7 | 8 | 9) {
+                assert!(
+                    moved,
+                    "长分类 {tab} 在 240 高窗口下应可滚动，初始 {initial:?} 末尾 {end:?}"
+                );
+            }
+        }
     }
 }
