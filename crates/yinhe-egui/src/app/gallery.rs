@@ -16,21 +16,28 @@ enum Case {
     GalleryEnd,
 }
 
-struct Preview(App, Case);
+struct Preview(App, Case, bool);
 impl eframe::App for Preview {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let app = &mut self.0;
         let ctx = ui.ctx().clone();
         if let Case::Panel(kind) = self.1 {
             let rect = ui.max_rect();
+            let columns = if self.2 {
+                vec![
+                    PanelColumn::single(kind),
+                    PanelColumn::single(kind),
+                    PanelColumn::single(kind),
+                ]
+            } else {
+                vec![PanelColumn::single(kind)]
+            };
             crate::right_panel::show(
                 ui,
                 rect,
                 &mut rect.width(),
                 &mut Some(crate::right_panel::RightTab::Info),
-                &mut RightPanelLayout {
-                    columns: vec![PanelColumn::single(kind)],
-                },
+                &mut RightPanelLayout { columns },
                 false,
                 Profile::Daw,
                 app.docs.workspace_mut().documents.first_mut(),
@@ -56,6 +63,8 @@ struct GalleryProfile {
     locale: String,
     ui_scale: f32,
     narrow: bool,
+    /// 右栏面板用例按三分栏渲染（YINHE_GALLERY_PANELS=three）。
+    three_panel: bool,
 }
 
 impl GalleryProfile {
@@ -68,6 +77,8 @@ impl GalleryProfile {
                 .filter(|v| *v > 0.0)
                 .unwrap_or(1.0),
             narrow: std::env::var("YINHE_GALLERY_NARROW").is_ok_and(|v| v != "0" && !v.is_empty()),
+            three_panel: std::env::var("YINHE_GALLERY_PANELS")
+                .is_ok_and(|v| v.eq_ignore_ascii_case("three")),
         }
     }
 
@@ -81,6 +92,9 @@ impl GalleryProfile {
         }
         if self.narrow {
             parts.push("窄窗".into());
+        }
+        if self.three_panel {
+            parts.push("三分栏".into());
         }
         if parts.is_empty() {
             String::new()
@@ -149,6 +163,7 @@ fn desktop_gallery() {
             let size = Rc::new(Cell::new(initial));
             let out = size.clone();
             let profile_for_viewport = profile.clone();
+            let three_panel = profile.three_panel;
             egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
                 let mut sz = viewport.builder.inner_size.expect("窗口必须设置逻辑尺寸");
                 if profile_for_viewport.narrow {
@@ -236,7 +251,7 @@ fn desktop_gallery() {
                             session.settings_search = "dialogs".into();
                         }
                     }
-                    Preview(app, case)
+                    Preview(app, case, three_panel)
                 });
             harness.set_size(size.get());
             for _ in 0..4 {

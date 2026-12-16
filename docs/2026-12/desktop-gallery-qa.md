@@ -15,6 +15,15 @@ timeout 119 cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gall
 
 该用例显式忽略，普通测试不启动 GPU 图册。单独运行可以避免多测试并发修改本地化和主题。输出在构建目录，下一轮同名图片会覆盖。需要对比时先复制整份目录，记录提交号、系统、字体、缩放和显卡。测试失败可能留下旧索引或部分新图，移除场景也可能留下旧文件，按当轮成功生成的索引读取。
 
+## 验收矩阵开关
+
+以上命令默认生成中文、100% 缩放、单栏右栏、深浅两套的基准图册。验收矩阵通过环境变量切换，产物用 `YINHE_GALLERY_OUT` 指向独立目录（相对路径以 `crates/yinhe-egui` 为当前目录），避免覆盖基准：
+
+- `YINHE_GALLERY_LOCALE=en-US`：英文界面（任意 `locales/` 中的语言代码）。
+- `YINHE_GALLERY_UI_SCALE=1.25` / `1.5`：逻辑尺寸除以缩放再还原像素密度，模拟同物理窗口下的 UI 缩放。
+- `YINHE_GALLERY_NARROW=1`：右栏面板 300×560、弹窗约 85% 收口。
+- `YINHE_GALLERY_PANELS=three`：`PanelKind::ALL` 每个面板用例按右栏三分栏渲染（三块同类型面板纵向堆叠，窗口仍为 340×620），用于检查多栏密度与滚动隔离。
+
 ## 自动覆盖清单
 
 | 来源 | 每套主题 | 当前场景 |
