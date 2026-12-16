@@ -56,6 +56,9 @@ const ROOT_NAMES: [&str; 12] = [
     "C", "C#/Db", "D", "D#/Eb", "E", "F", "F#/Gb", "G", "G#/Ab", "A", "A#/Bb", "B",
 ];
 
+/// 事件表数据行高（逻辑像素）：比常规列表行 32 紧凑，便于同屏查看大量事件。
+pub(crate) const EVENT_ROW_H: f32 = 22.0;
+
 fn build_events(doc: &Document, scope: Option<u16>, filter: EventFilter) -> Vec<UnifiedEvent> {
     let model = &doc.data.model;
     let mut out = Vec::new();
@@ -378,15 +381,20 @@ pub fn show_events(
         }
         let event_count = events.len();
         let header_h = crate::widgets::control::h(ui.ctx());
-        let body_h = crate::right_panel::panel_ui::list_row_h(ui.ctx());
+        let body_h = crate::scaling::scaled_font(ui.ctx(), EVENT_ROW_H);
         let font = egui::FontId::proportional(crate::scaling::scaled_font(
             ui.ctx(),
             crate::theme::BODY_FONT,
         ));
         crate::right_panel::panel_ui::row_card(ui, |ui| {
+            // 事件表行高即数据行高：去掉 egui 表格默认的上下各 2px 单元格外边距。
+            ui.visuals_mut().table.cell_margin = egui::Margin::symmetric(
+                crate::ui_kit::tokens::Tokens::active(ui.ctx()).px(4.0).round() as i8,
+                0,
+            );
             let tb = TableBuilder::new(ui)
                 .id_salt("eb_unified")
-                .striped(false)
+                .striped(true)
                 .resizable(true)
                 .sense(egui::Sense::click())
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -530,5 +538,64 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e.kind, EventKind::Note { .. }))
         );
+    }
+
+    /// 事件表：数据行采用紧凑行高，且奇偶行绘制主题斑马纹。
+    #[test]
+    fn event_rows_use_compact_height_and_striped_fill() {
+        assert_eq!(EVENT_ROW_H, 22.0);
+        struct St {
+            doc: Document,
+            state: EventBrowserState,
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_context_setup(|ctx| {
+                crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+                crate::theme::apply_to_ctx(ctx);
+            })
+            .with_size(egui::vec2(340.0, 400.0))
+            .build_ui_state(
+                |ui, st: &mut St| {
+                    crate::widgets::control::compact_scope(ui, |ui| {
+                        let _ = show_events(ui, Some(&mut st.doc), &mut st.state);
+                    });
+                },
+                St {
+                    doc: yinhe_test_helpers::make_test_document(),
+                    state: {
+                        let doc = yinhe_test_helpers::make_test_document();
+                        let mut state = EventBrowserState::default();
+                        state.track_initialized = true;
+                        state.last_main_track = doc.edit.main_track();
+                        state.selected_track = None; // 全局事件：tempo/time sig 共 4 行
+                        state
+                    },
+                },
+            );
+        h.run();
+        let stripe = crate::theme::stripe_bg();
+        let stripes: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == stripe => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            stripes.len() >= 2,
+            "应至少绘制两行主题斑马纹，实际 {} 行",
+            stripes.len()
+        );
+        let row_h = crate::scaling::scaled_font(&h.ctx, EVENT_ROW_H);
+        for r in &stripes {
+            assert!(
+                (r.height() - row_h).abs() <= 1.0,
+                "斑马纹行高应贴合紧凑行高 {row_h}，实际 {r:?}"
+            );
+        }
     }
 }

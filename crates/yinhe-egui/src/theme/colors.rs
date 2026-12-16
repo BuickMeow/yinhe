@@ -171,6 +171,8 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
         visuals.ime_composition.inactive_underline_stroke =
             egui::Stroke::new(2.0, accent.linear_multiply(0.5));
         // 输入框/TextEdit 背景呼应主题（egui 默认灰色与主题不搭）
+        // 表格斑马纹跟随主题（事件表等数据密集列表）。
+        visuals.table.stripe_fill = Some(stripe_bg());
         visuals.extreme_bg_color = control_bg();
         // egui 原生控件（Button/ComboBox/Slider/Checkbox 等）三态统一：
         // inactive = btn_bg，hover/active 用统一增益；描边统一 line_fg
