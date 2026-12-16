@@ -40,6 +40,9 @@
 - GPU 设备丢失提示窗口：`dialogs/gpu_device_lost.rs` 迁移到 UI Kit 标题栏、Body 消息/说明、Primary 退出底栏；保留不可关闭退出语义与返回 true 表示退出；
   - `cargo test --no-run` 与 clippy 本文件无新增 warning。
 
+- 导出音频设置窗口：`dialogs/export.rs` 迁移到 UI Kit：左对齐标题栏、92 宽标签表单行、UI Kit ComboBox（位深度/采样率）、Checkbox 写入歌曲信息、Ghost 取消 + Primary 导出；保留位深度/采样率/元数据写回、跟随全局与 started 返回语义；
+  - 新增 `components::form_row`；`cargo test --no-run` 与 clippy 本次改动文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

@@ -146,6 +146,50 @@ pub(crate) fn settings_row<R>(
     egui::InnerResponse::new(response, resp)
 }
 
+/// 表单行（`.form-row`）：92 宽标签列 + 12 间距 + 右侧弹性控件区，最小高 32。
+pub(crate) fn form_row<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    label: &str,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let width = ui.available_width().max(1.0);
+    let height = tokens.px(32.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let pad_left = tokens.px(4.0);
+    let label_w = tokens.px(92.0);
+    let gap = tokens.px(12.0);
+    let label_galley = typography::layout_truncated(
+        ui.painter(),
+        tokens,
+        TypeStyle::Label,
+        tokens.palette.text_2,
+        label,
+        label_w,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.min.x + pad_left,
+            rect.center().y - label_galley.size().y * 0.5,
+        ),
+        label_galley,
+        tokens.palette.text_2,
+    );
+    let control_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x + pad_left + label_w + gap, rect.min.y),
+        rect.max,
+    );
+    let inner = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(control_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            add_control,
+        )
+        .inner;
+    egui::InnerResponse::new(inner, resp)
+}
+
 /// 右栏 Inspector 属性行（`.inspector-row`）：标签 74 + 控件，行高 48。
 pub(crate) fn inspector_row<R>(
     ui: &mut Ui,
