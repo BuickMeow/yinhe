@@ -288,6 +288,8 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
         );
         let minus = ui.interact(minus_rect, id.with("minus"), Sense::click());
         let plus = ui.interact(plus_rect, id.with("plus"), Sense::click());
+        crate::widgets::a11y::name_button(&minus, "-");
+        crate::widgets::a11y::name_button(&plus, "+");
         let enabled = ui.is_enabled();
         if enabled && minus.clicked() {
             *self.value = Num::from_f64(round(self.value.to_f64() - self.step).max(lo));

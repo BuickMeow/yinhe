@@ -8,7 +8,7 @@ use eframe::egui;
 use egui_material_icons::icons::ICON_GRADIENT;
 use rust_i18n::t;
 
-use super::{control, menu, scroll, stepper, switch};
+use super::{control, menu, scroll, switch};
 use crate::audio_settings::AudioSettings;
 use yinhe_editor_core::quantize::{QuantizePreset, presets_for_ppq};
 
@@ -127,7 +127,6 @@ fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool
     };
     let mut edited = ticks;
     let left_w = crate::scaling::scaled_font(ui.ctx(), 72.0);
-    let stepper_w = crate::scaling::scaled_font(ui.ctx(), 96.0);
     super::grid::fixed_row(ui, 4.0, row_h, left_w, |cells| {
         cells.cell(|ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -136,11 +135,11 @@ fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool
         });
         cells.cell(|ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                stepper::stepper(&mut edited)
+                crate::ui_kit::compat::stepper(&mut edited)
                     .range(1u32..=999_999)
                     .step(1.0)
                     .decimals(0)
-                    .width(stepper_w)
+                    .width(96.0)
                     .show(ui);
             });
         });

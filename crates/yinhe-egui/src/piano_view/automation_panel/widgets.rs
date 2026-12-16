@@ -194,7 +194,7 @@ pub(crate) fn show_target_combo(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    crate::widgets::stepper::stepper(&mut v)
+                                    crate::ui_kit::compat::stepper(&mut v)
                                         .range(0..=127)
                                         .step(1.0)
                                         .width(stepper_w)
@@ -221,7 +221,7 @@ pub(crate) fn show_target_combo(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    crate::widgets::stepper::stepper(&mut v)
+                                    crate::ui_kit::compat::stepper(&mut v)
                                         .range(0..=127)
                                         .step(1.0)
                                         .width(stepper_w)

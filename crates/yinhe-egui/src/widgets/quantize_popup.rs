@@ -74,7 +74,7 @@ pub fn show(
         if let QuantizePreset::Fraction(num, den) = current {
             let mut n = num;
             labeled_stepper(ui, t!("quantize.numerator").as_ref(), |ui| {
-                crate::widgets::stepper::stepper(&mut n)
+                crate::ui_kit::compat::stepper(&mut n)
                     .range(1u32..=9999)
                     .step(1.0)
                     .decimals(0)
@@ -83,7 +83,7 @@ pub fn show(
             });
             let mut d = den;
             labeled_stepper(ui, t!("quantize.denominator").as_ref(), |ui| {
-                crate::widgets::stepper::stepper(&mut d)
+                crate::ui_kit::compat::stepper(&mut d)
                     .range(1u32..=9999)
                     .step(1.0)
                     .decimals(0)
@@ -115,7 +115,7 @@ pub fn show(
         if let QuantizePreset::Absolute(n) = current {
             let mut val = n;
             labeled_stepper(ui, t!("quantize.custom_tick").as_ref(), |ui| {
-                crate::widgets::stepper::stepper(&mut val)
+                crate::ui_kit::compat::stepper(&mut val)
                     .range(1u32..=99999)
                     .step(1.0)
                     .decimals(0)
