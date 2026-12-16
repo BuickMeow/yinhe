@@ -448,34 +448,31 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
                 egui::pos2(rect.min.x + btn_w, rect.min.y),
                 egui::pos2(rect.max.x - btn_w, rect.max.y),
             );
-            let mid_resp = ui.scope_builder(
-                egui::UiBuilder::new().max_rect(mid_rect).layout(
-                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                ),
-                |mid_ui| {
-                    crate::widgets::numeric_input::apply_frameless_drag_visuals(mid_ui);
-                    mid_ui.visuals_mut().override_text_color = Some(if enabled {
-                        tokens.palette.text
-                    } else {
-                        tokens.color(ColorRole::Disabled)
-                    });
-                    mid_ui.spacing_mut().interact_size.y = h;
-                    let mut dv = egui::DragValue::new(self.value)
-                        .custom_parser(crate::widgets::numeric_input::decimal_parser)
-                        .speed(self.step);
-                    if let Some((lo, hi)) = self.range {
-                        dv = dv.range(lo..=hi);
-                    }
-                    if let Some(suffix) = &self.suffix {
-                        dv = dv.suffix(suffix.clone());
-                    }
-                    if let Some(decimals) = self.decimals {
-                        dv = dv.fixed_decimals(decimals);
-                    }
-                    mid_ui.add(dv)
-                },
-            );
-            if mid_resp.inner.changed() {
+            // 与 numeric_field_impl 相同：内部数值区不能回退父级水平游标。
+            let mut mid_ui = ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(
+                egui::Layout::centered_and_justified(egui::Direction::TopDown),
+            ));
+            crate::widgets::numeric_input::apply_frameless_drag_visuals(&mut mid_ui);
+            mid_ui.visuals_mut().override_text_color = Some(if enabled {
+                tokens.palette.text
+            } else {
+                tokens.color(ColorRole::Disabled)
+            });
+            mid_ui.spacing_mut().interact_size.y = h;
+            let mut dv = egui::DragValue::new(self.value)
+                .custom_parser(crate::widgets::numeric_input::decimal_parser)
+                .speed(self.step);
+            if let Some((lo, hi)) = self.range {
+                dv = dv.range(lo..=hi);
+            }
+            if let Some(suffix) = &self.suffix {
+                dv = dv.suffix(suffix.clone());
+            }
+            if let Some(decimals) = self.decimals {
+                dv = dv.fixed_decimals(decimals);
+            }
+            let mid_resp = mid_ui.add(dv);
+            if mid_resp.changed() {
                 resp.mark_changed();
             }
             if resp.has_focus() && enabled {
@@ -704,5 +701,35 @@ mod tests {
             "兼容层下拉文字超出文字区：right={} limit={right_limit} combo={combo_rect:?}",
             text.0 + text.1
         );
+    }
+
+    #[test]
+    fn stepper_keeps_row_cursor_after_itself() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(360.0, 60.0))
+            .build_ui(|ui| {
+                let tokens = Tokens::active(ui.ctx());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.px(10.0);
+                    let mut value = 4;
+                    let field = stepper(&mut value).range(1..=32).width(86.0).show(ui);
+                    let slash = crate::ui_kit::typography::text_colored(
+                        ui,
+                        &tokens,
+                        crate::ui_kit::typography::TypeStyle::H1,
+                        tokens.palette.text_2,
+                        "/",
+                    );
+                    assert!(
+                        slash.rect.min.x >= field.rect.max.x + tokens.px(10.0) - 0.5,
+                        "步进框后的控件被压回框内：field={:?} slash={:?}",
+                        field.rect,
+                        slash.rect
+                    );
+                });
+            });
+        h.run();
     }
 }

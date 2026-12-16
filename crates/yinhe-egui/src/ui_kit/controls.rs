@@ -1240,32 +1240,26 @@ fn numeric_field_impl<Num: egui::emath::Numeric>(
         }
     }
 
-    let dv_resp = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(mid_rect)
-                .layout(egui::Layout::centered_and_justified(
-                    egui::Direction::TopDown,
-                )),
-            |ui| {
-                crate::widgets::numeric_input::apply_frameless_drag_visuals(ui);
-                ui.visuals_mut().override_text_color = Some(if enabled {
-                    tokens.palette.text
-                } else {
-                    tokens.color(ColorRole::Disabled)
-                });
-                ui.spacing_mut().interact_size.y = h;
-                let mut dv = egui::DragValue::new(value)
-                    .custom_parser(crate::widgets::numeric_input::decimal_parser)
-                    .speed(step)
-                    .range(lo..=hi);
-                if let Some(decimals) = decimals {
-                    dv = dv.fixed_decimals(decimals);
-                }
-                ui.add_enabled(enabled, dv)
-            },
-        )
-        .inner;
+    // 用 new_child 而不是 scope_builder：父游标已由上方 allocate_exact_size 推进，
+    // scope_builder 会把水平布局的父游标回退到中间数值区的右缘，导致后续控件压进本控件。
+    let mut mid_ui = ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+    ));
+    crate::widgets::numeric_input::apply_frameless_drag_visuals(&mut mid_ui);
+    mid_ui.visuals_mut().override_text_color = Some(if enabled {
+        tokens.palette.text
+    } else {
+        tokens.color(ColorRole::Disabled)
+    });
+    mid_ui.spacing_mut().interact_size.y = h;
+    let mut dv = egui::DragValue::new(value)
+        .custom_parser(crate::widgets::numeric_input::decimal_parser)
+        .speed(step)
+        .range(lo..=hi);
+    if let Some(decimals) = decimals {
+        dv = dv.fixed_decimals(decimals);
+    }
+    let dv_resp = mid_ui.add_enabled(enabled, dv);
     if dv_resp.changed() {
         resp.mark_changed();
     }
@@ -1476,5 +1470,35 @@ mod tests {
         h.step();
         h.step();
         assert_eq!(*h.state(), 42, "整数框应支持点击后直接输入");
+    }
+
+    #[test]
+    fn numeric_field_keeps_row_cursor_after_itself() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(360.0, 60.0))
+            .build_ui(|ui| {
+                let tokens = Tokens::active(ui.ctx());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.px(10.0);
+                    let mut value = 4;
+                    let field = number_field(ui, &tokens, &mut value, 1..=32, 1, 86.0, "num", true);
+                    let slash = typography::text_colored(
+                        ui,
+                        &tokens,
+                        TypeStyle::H1,
+                        tokens.palette.text_2,
+                        "/",
+                    );
+                    assert!(
+                        slash.rect.min.x >= field.rect.max.x + tokens.px(10.0) - 0.5,
+                        "数字框后的控件被压回框内：field={:?} slash={:?}",
+                        field.rect,
+                        slash.rect
+                    );
+                });
+            });
+        h.run();
     }
 }
