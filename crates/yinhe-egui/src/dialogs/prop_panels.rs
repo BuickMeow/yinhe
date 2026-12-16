@@ -12,6 +12,8 @@ use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 
 use crate::dialogs::project_info::ProjectSettingsDraft;
+use crate::ui_kit::components;
+use crate::ui_kit::tokens::Tokens;
 
 /// 工程设置浮窗（内容排版对齐设置窗口）。
 pub(crate) fn show_project_settings_viewport(
@@ -52,59 +54,80 @@ pub(crate) fn show_project_settings_viewport(
             let mut save = false;
             let mut cancel = false;
 
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
+            let title = t!("dialog.project_settings.title").to_string();
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar_left(
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    let mut title_close = false;
+                    components::dialog_titlebar_left(
                         ui,
-                        t!("dialog.project_settings.title").as_ref(),
-                        &mut close,
+                        &tokens,
+                        &title,
+                        "project_settings",
                         true,
+                        &mut title_close,
                     );
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        ui.spacing_mut().interact_size.y = 24.0;
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        let btn_zone_h = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                        crate::chrome::dialog::content_with_bottom_buttons(
-                            ui,
-                            btn_zone_h,
-                            |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("project_settings_scroll")
-                                    .auto_shrink([false; 2])
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().interact_size.y = 24.0;
-                                        ui.spacing_mut().item_spacing.y = 4.0;
-                                        crate::dialogs::project_info::show(
-                                            ui, &mut draft, cover_dir,
-                                        );
-                                    });
-                            },
-                            |ui| {
-                                use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
-                                };
-                                let cancel_txt = t!("common.cancel");
-                                let save_txt = t!("common.save");
-                                if let Some(idx) = dialog_button_row(
-                                    ui,
-                                    &[
-                                        DialogButton::ghost(cancel_txt.as_ref()),
-                                        DialogButton::primary(save_txt.as_ref()),
-                                    ],
-                                ) {
-                                    if idx == 0 {
-                                        cancel = true;
-                                    } else {
-                                        save = true;
-                                    }
-                                }
-                            },
-                        );
-                    });
+                    if title_close {
+                        close = true;
+                    }
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.min.y + tokens.px(38.0 + 14.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(66.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("project_settings_scroll")
+                                .auto_shrink([false; 2])
+                                .show(ui, |ui| {
+                                    crate::dialogs::project_info::show(ui, &mut draft, cover_dir);
+                                });
+                        },
+                    );
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(window.min.x, window.max.y - tokens.px(66.0)),
+                        window.max,
+                    );
+                    let cancel_txt = t!("common.cancel").to_string();
+                    let save_txt = t!("common.save").to_string();
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            let (cancel_clicked, save_clicked) = components::dialog_footer(
+                                ui,
+                                &tokens,
+                                window.width() / tokens.factor,
+                                None,
+                                &save_txt,
+                                &cancel_txt,
+                                true,
+                            );
+                            if cancel_clicked {
+                                cancel = true;
+                            }
+                            if save_clicked {
+                                save = true;
+                            }
+                        },
+                    );
                 });
 
             // 存回草稿（下帧继续编辑）。

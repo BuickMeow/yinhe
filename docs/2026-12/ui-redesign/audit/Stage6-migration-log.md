@@ -46,6 +46,9 @@
 - 插入 BPM / 拍号 / 音色（PC）窗口：`dialogs/insert_event.rs` 迁移公共参数窗口壳与内容到 UI Kit：左对齐标题栏、Caption 位置/目标说明、form_row、UI Kit 数字框与拍号分母下拉、Ghost 取消 + Primary 确定底栏；保留三种状态动作与确认/取消/关窗语义；
   - `cargo test --no-run` 与 clippy 本文件无新增 warning；未单独改 BPM 拖动输入为步进按钮，后续如需拖动手感可再换专用控件。
 
+- 工程设置浮窗外壳：`dialogs/prop_panels.rs` 迁移 UI Kit 标题栏、背景、滚动体与 Ghost 取消 + Primary 保存底栏；保留草稿缓存/丢弃、commit_draft 与窗口关闭语义；内容仍由 `project_info::show` 提供（其依赖并行会话中的设置行 helper，待其稳定后统一迁移）；
+  - `cargo test --no-run` 与 clippy 本文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
