@@ -672,38 +672,49 @@ pub(crate) fn switch(
     resp.widget_info(|| {
         WidgetInfo::selected(egui::Role::CheckBox, enabled, *checked, name.to_owned())
     });
+    let mut toggled = false;
     if resp.clicked() && enabled {
         *checked = !*checked;
         resp.mark_changed();
+        toggled = true;
     }
     if ui.is_rect_visible(rect) {
+        // 复用旧开关的可打断动画：用户点击才播放，页面切值/列表复用 Id 时直接到位。
+        let how_on = crate::widgets::switch::animate_switch(ui.ctx(), resp.id, *checked, toggled);
         let radius = rect.height() * 0.5;
         let track = rect.shrink2(egui::vec2(tokens.px(1.0), tokens.px(1.0)));
         let track_radius = track.height() * 0.5;
-        let (fill, stroke) = if !enabled {
-            (
-                mix(tokens.palette.surface_3, tokens.palette.bg, 0.4),
-                Stroke::new(1.0, tokens.color(ColorRole::Disabled)),
+        let lerp_color = |a: Color32, b: Color32, t: f32| {
+            Color32::from_rgba_premultiplied(
+                egui::lerp(a.r() as f32..=b.r() as f32, t).round() as u8,
+                egui::lerp(a.g() as f32..=b.g() as f32, t).round() as u8,
+                egui::lerp(a.b() as f32..=b.b() as f32, t).round() as u8,
+                egui::lerp(a.a() as f32..=b.a() as f32, t).round() as u8,
             )
-        } else if *checked {
-            let fill = if resp.is_pointer_button_down_on() {
-                tokens.palette.accent_strong
-            } else if resp.hovered() {
-                mix(tokens.palette.accent, tokens.palette.text, 0.08)
-            } else {
-                tokens.palette.accent
-            };
-            (fill, Stroke::NONE)
-        } else if resp.hovered() {
-            (
-                tokens.palette.surface_hover,
-                Stroke::new(1.0, tokens.palette.border_strong),
-            )
+        };
+        let off_fill = if resp.hovered() {
+            tokens.palette.surface_hover
         } else {
-            (
-                tokens.palette.surface_3,
-                Stroke::new(1.0, tokens.palette.border_strong),
-            )
+            tokens.palette.surface_3
+        };
+        let on_fill = if resp.is_pointer_button_down_on() {
+            tokens.palette.accent_strong
+        } else if resp.hovered() {
+            mix(tokens.palette.accent, tokens.palette.text, 0.08)
+        } else {
+            tokens.palette.accent
+        };
+        let fill = if !enabled {
+            mix(tokens.palette.surface_3, tokens.palette.bg, 0.4)
+        } else {
+            lerp_color(off_fill, on_fill, how_on)
+        };
+        let stroke = if !enabled {
+            Stroke::new(1.0, tokens.color(ColorRole::Disabled))
+        } else if *checked {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, tokens.palette.border_strong)
         };
         ui.painter()
             .rect_filled(rect, radius, tokens.palette.surface_3);
@@ -713,21 +724,18 @@ pub(crate) fn switch(
                 .rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
         let thumb_size = tokens.px(16.0);
-        let thumb_x = if *checked {
-            rect.max.x - tokens.px(3.0) - thumb_size
-        } else {
-            rect.min.x + tokens.px(3.0)
-        };
+        let thumb_x = egui::lerp(
+            (rect.min.x + tokens.px(3.0))..=(rect.max.x - tokens.px(3.0) - thumb_size),
+            how_on,
+        );
         let thumb_rect = egui::Rect::from_min_size(
             egui::pos2(thumb_x, rect.center().y - thumb_size * 0.5),
             egui::vec2(thumb_size, thumb_size),
         );
         let thumb_color = if !enabled {
             tokens.color(ColorRole::Disabled)
-        } else if *checked {
-            tokens.palette.on_accent
         } else {
-            tokens.palette.text_2
+            lerp_color(tokens.palette.text_2, tokens.palette.on_accent, how_on)
         };
         ui.painter()
             .circle_filled(thumb_rect.center(), thumb_size * 0.5, thumb_color);
@@ -988,60 +996,54 @@ pub(crate) fn combo_box(
     let popup = egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .width(w)
-        .show(|ui| {
-            let frame = egui::Frame::new()
+        .frame(
+            egui::Frame::new()
                 .fill(tokens.palette.surface)
-                .stroke(Stroke::new(1.0, tokens.palette.border_strong))
                 .corner_radius(radius)
-                .inner_margin(egui::Margin::same(tokens.px(4.0).round() as i8));
-            frame.show(ui, |ui| {
-                ui.set_min_width((w - tokens.px(8.0)).max(1.0));
-                ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-                for (index, label) in options.iter().enumerate() {
-                    let row_w = (w - tokens.px(8.0)).max(1.0);
-                    let row_h = tokens.px(28.0);
-                    let (row_rect, row) =
-                        ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
-                    let is_selected = *selected == index;
-                    row.widget_info(|| {
-                        WidgetInfo::selected(
-                            egui::Role::Button,
-                            true,
-                            is_selected,
-                            (*label).to_owned(),
-                        )
-                    });
-                    let bg = if is_selected {
-                        tokens.palette.accent_soft
-                    } else if row.hovered() {
-                        tokens.palette.surface_hover
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    if bg != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(row_rect, tokens.px(6.0), bg);
-                    }
-                    let color = if is_selected {
-                        tokens.palette.accent
-                    } else {
-                        tokens.palette.text
-                    };
-                    let _ = typography::paint_line(
-                        ui.painter(),
-                        tokens,
-                        TypeStyle::Body,
-                        color,
-                        label,
-                        row_rect,
-                        false,
-                    );
-                    if row.clicked() {
-                        *selected = index;
-                        changed = true;
-                        ui.close();
-                    }
+                .inner_margin(egui::Margin::same(tokens.px(4.0).round() as i8)),
+        )
+        .show(|ui| {
+            ui.set_min_width((w - tokens.px(8.0)).max(1.0));
+            ui.spacing_mut().item_spacing.y = tokens.px(2.0);
+            for (index, label) in options.iter().enumerate() {
+                let row_w = (w - tokens.px(8.0)).max(1.0);
+                let row_h = tokens.px(28.0);
+                let (row_rect, row) =
+                    ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
+                let is_selected = *selected == index;
+                row.widget_info(|| {
+                    WidgetInfo::selected(egui::Role::Button, true, is_selected, (*label).to_owned())
+                });
+                let bg = if is_selected {
+                    tokens.palette.accent_soft
+                } else if row.hovered() {
+                    tokens.palette.surface_hover
+                } else {
+                    Color32::TRANSPARENT
+                };
+                if bg != Color32::TRANSPARENT {
+                    ui.painter().rect_filled(row_rect, tokens.px(6.0), bg);
                 }
-            });
+                let color = if is_selected {
+                    tokens.palette.accent
+                } else {
+                    tokens.palette.text
+                };
+                let _ = typography::paint_line(
+                    ui.painter(),
+                    tokens,
+                    TypeStyle::Body,
+                    color,
+                    label,
+                    row_rect,
+                    false,
+                );
+                if row.clicked() {
+                    *selected = index;
+                    changed = true;
+                    ui.close();
+                }
+            }
         });
     let _ = popup;
     changed
@@ -1076,6 +1078,7 @@ pub(crate) fn number_field(
 }
 
 /// 64 位整数步进框：用于 gate 等 u32 范围参数。
+/// 中间数值区使用无框 DragValue，支持点击输入与中文句号折算，不再是只能看不能改的纯绘制。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn number_field_i64(
     ui: &mut egui::Ui,
@@ -1087,13 +1090,102 @@ pub(crate) fn number_field_i64(
     name: &str,
     enabled: bool,
 ) -> Response {
+    numeric_field_impl(
+        ui,
+        tokens,
+        value,
+        (*range.start()) as f64..=(*range.end()) as f64,
+        step as f64,
+        None,
+        width,
+        name,
+        enabled,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn number_field_f32(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    step: f32,
+    decimals: usize,
+    width: f32,
+    name: &str,
+    enabled: bool,
+) -> Response {
+    numeric_field_impl(
+        ui,
+        tokens,
+        value,
+        f64::from(*range.start())..=f64::from(*range.end()),
+        f64::from(step),
+        Some(decimals),
+        width,
+        name,
+        enabled,
+    )
+}
+
+fn round_decimals(v: f64, decimals: Option<usize>) -> f64 {
+    match decimals {
+        Some(n) => {
+            let f = 10f64.powi(n as i32);
+            (v * f).round() / f
+        }
+        None => v.round(),
+    }
+}
+
+/// 步进数字框公共实现：外框/加减按钮由 Tokens 绘制，中间复用 `DragValue` 的
+/// 文本编辑、拖动与中文小数解析；外框只画一次，内部 DragValue 无框无双背景。
+#[allow(clippy::too_many_arguments)]
+fn numeric_field_impl<Num: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    value: &mut Num,
+    range: RangeInclusive<f64>,
+    step: f64,
+    decimals: Option<usize>,
+    width: f32,
+    name: &str,
+    enabled: bool,
+) -> Response {
     let w = width * tokens.factor;
     let h = tokens.px(32.0);
     let radius = tokens.px(8.0);
+    let lo = *range.start();
+    let hi = *range.end();
     let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
-    resp.widget_info(|| {
-        WidgetInfo::labeled(egui::Role::SpinButton, enabled, format!("{name}: {value}"))
-    });
+    let btn_w = tokens.px(30.0);
+    let minus_rect = egui::Rect::from_min_size(rect.min, egui::vec2(btn_w, h));
+    let plus_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.max.x - btn_w, rect.min.y),
+        egui::vec2(btn_w, h),
+    );
+    let mid_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x + btn_w, rect.min.y),
+        egui::pos2(rect.max.x - btn_w, rect.max.y),
+    );
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let minus = ui.interact(minus_rect, ui.scope_id().with((name, "minus")), sense);
+    let plus = ui.interact(plus_rect, ui.scope_id().with((name, "plus")), sense);
+    if enabled && minus.clicked() {
+        let next = round_decimals(value.to_f64() - step, decimals);
+        *value = Num::from_f64(next.clamp(lo, hi));
+        resp.mark_changed();
+    }
+    if enabled && plus.clicked() {
+        let next = round_decimals(value.to_f64() + step, decimals);
+        *value = Num::from_f64(next.clamp(lo, hi));
+        resp.mark_changed();
+    }
+
     if ui.is_rect_visible(rect) {
         let bg = if enabled {
             tokens.palette.surface_2
@@ -1101,38 +1193,6 @@ pub(crate) fn number_field_i64(
             mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
         };
         ui.painter().rect_filled(rect, radius, bg);
-        let btn_w = tokens.px(30.0);
-        let minus_rect = egui::Rect::from_min_size(rect.min, egui::vec2(btn_w, h));
-        let plus_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.max.x - btn_w, rect.min.y),
-            egui::vec2(btn_w, h),
-        );
-        let minus = ui.interact(
-            minus_rect,
-            ui.scope_id().with((name, "minus")),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        let plus = ui.interact(
-            plus_rect,
-            ui.scope_id().with((name, "plus")),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        if minus.clicked() && enabled {
-            *value = (*value - step).clamp(*range.start(), *range.end());
-            resp.mark_changed();
-        }
-        if plus.clicked() && enabled {
-            *value = (*value + step).clamp(*range.start(), *range.end());
-            resp.mark_changed();
-        }
         for (r, interaction, icon) in [
             (minus_rect, &minus, egui_material_icons::icons::ICON_REMOVE),
             (plus_rect, &plus, egui_material_icons::icons::ICON_ADD),
@@ -1150,136 +1210,189 @@ pub(crate) fn number_field_i64(
             };
             paint_icon(ui.painter(), tokens, icon, color, r.center(), 17.0);
         }
-        let value_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + btn_w, rect.min.y),
-            egui::pos2(rect.max.x - btn_w, rect.max.y),
-        );
-        let color = if enabled {
-            tokens.palette.text
-        } else {
-            tokens.color(ColorRole::Disabled)
-        };
-        let _ = typography::paint_line(
-            ui.painter(),
-            tokens,
-            TypeStyle::Button,
-            color,
-            &value.to_string(),
-            value_rect,
-            true,
-        );
-        if resp.has_focus() && enabled {
-            focus_ring(ui.painter(), rect, radius, tokens);
-        }
+    }
+
+    let dv_resp = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(mid_rect)
+                .layout(egui::Layout::centered_and_justified(
+                    egui::Direction::TopDown,
+                )),
+            |ui| {
+                crate::widgets::numeric_input::apply_frameless_drag_visuals(ui);
+                ui.visuals_mut().override_text_color = Some(if enabled {
+                    tokens.palette.text
+                } else {
+                    tokens.color(ColorRole::Disabled)
+                });
+                ui.spacing_mut().interact_size.y = h;
+                let mut dv = egui::DragValue::new(value)
+                    .custom_parser(crate::widgets::numeric_input::decimal_parser)
+                    .speed(step)
+                    .range(lo..=hi);
+                if let Some(decimals) = decimals {
+                    dv = dv.fixed_decimals(decimals);
+                }
+                ui.add_enabled(enabled, dv)
+            },
+        )
+        .inner;
+    if dv_resp.changed() {
+        resp.mark_changed();
+    }
+    let shown = match decimals {
+        Some(d) => format!("{name}: {:.*}", d, value.to_f64()),
+        None => format!("{name}: {}", value.to_f64().round() as i64),
+    };
+    dv_resp.widget_info(|| WidgetInfo::labeled(egui::Role::SpinButton, enabled, shown.clone()));
+    if enabled && (dv_resp.has_focus() || minus.has_focus() || plus.has_focus()) {
+        focus_ring(ui.painter(), rect, radius, tokens);
     }
     resp
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn number_field_f32(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    value: &mut f32,
-    range: RangeInclusive<f32>,
-    step: f32,
-    decimals: usize,
-    width: f32,
-    name: &str,
-    enabled: bool,
-) -> Response {
-    let w = width * tokens.factor;
-    let h = tokens.px(32.0);
-    let radius = tokens.px(8.0);
-    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
-    resp.widget_info(|| {
-        WidgetInfo::labeled(
-            egui::Role::SpinButton,
-            enabled,
-            format!("{name}: {value:.decimals$}"),
-        )
-    });
-    if ui.is_rect_visible(rect) {
-        let bg = if enabled {
-            tokens.palette.surface_2
-        } else {
-            mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
-        };
-        ui.painter().rect_filled(rect, radius, bg);
-        let btn_w = tokens.px(28.0);
-        let minus_rect = egui::Rect::from_min_size(rect.min, egui::vec2(btn_w, h));
-        let plus_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.max.x - btn_w, rect.min.y),
-            egui::vec2(btn_w, h),
-        );
-        let minus = ui.interact(
-            minus_rect,
-            ui.scope_id().with((name, "minus")),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        let plus = ui.interact(
-            plus_rect,
-            ui.scope_id().with((name, "plus")),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        if minus.clicked() && enabled {
-            let scale = 10f32.powi(decimals as i32);
-            let next = ((*value - step) * scale).round() / scale;
-            *value = next.clamp(*range.start(), *range.end());
-            resp.mark_changed();
-        }
-        if plus.clicked() && enabled {
-            let scale = 10f32.powi(decimals as i32);
-            let next = ((*value + step) * scale).round() / scale;
-            *value = next.clamp(*range.start(), *range.end());
-            resp.mark_changed();
-        }
-        for (r, hit, icon) in [
-            (minus_rect, &minus, egui_material_icons::icons::ICON_REMOVE),
-            (plus_rect, &plus, egui_material_icons::icons::ICON_ADD),
-        ] {
-            if hit.hovered() && enabled {
-                ui.painter()
-                    .rect_filled(r, tokens.px(6.0), tokens.palette.surface_3);
-            }
-            let color = if !enabled {
-                tokens.color(ColorRole::Disabled)
-            } else if hit.hovered() {
-                tokens.palette.text
-            } else {
-                tokens.palette.text_3
-            };
-            paint_icon(ui.painter(), tokens, icon, color, r.center(), 16.0);
-        }
-        let value_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + btn_w, rect.min.y),
-            egui::pos2(rect.max.x - btn_w, rect.max.y),
-        );
-        let color = if enabled {
-            tokens.palette.text
-        } else {
-            tokens.color(ColorRole::Disabled)
-        };
-        let text = format!("{value:.decimals$}");
-        let _ = typography::paint_line(
-            ui.painter(),
-            tokens,
-            TypeStyle::Button,
-            color,
-            &text,
-            value_rect,
-            true,
-        );
-        if resp.has_focus() && enabled {
-            focus_ring(ui.painter(), rect, radius, tokens);
-        }
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    fn thumb_xs(h: &egui_kittest::Harness<'_, bool>) -> Vec<f32> {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Circle(c) if (c.radius - 8.0).abs() < 1.0 => Some(c.center.x),
+                _ => None,
+            })
+            .collect()
     }
-    resp
+
+    #[test]
+    fn switch_animates_on_user_click_and_skips_on_programmatic_change() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_step_dt(1.0 / 60.0)
+            .with_size(egui::vec2(120.0, 60.0))
+            .build_ui_state(
+                |ui, checked: &mut bool| {
+                    let tokens = Tokens::new(ui.ctx(), false);
+                    switch(ui, &tokens, checked, "动画开关", true);
+                },
+                false,
+            );
+        h.step();
+        h.step();
+        let before = thumb_xs(&h);
+        assert_eq!(before.len(), 1, "应只绘制一个开关拇指");
+        let start_x = before[0];
+
+        // 程序化改值：页面切换/列表复用 Id，直接跳到目标不播动画。
+        *h.state_mut() = true;
+        h.step();
+        let jumped = thumb_xs(&h);
+        assert!(
+            jumped[0] > start_x + 5.0,
+            "非交互改值应立即到位，实际 {} -> {}",
+            start_x,
+            jumped[0]
+        );
+
+        // 重置为关，再用户点击：首帧必须仍在途中，随后动画到终点。
+        *h.state_mut() = false;
+        h.step();
+        h.step();
+        let off_x = thumb_xs(&h)[0];
+        h.get_by_role_and_label(egui::Role::CheckBox, "动画开关")
+            .click();
+        h.step();
+        h.step();
+        let mid_x = thumb_xs(&h)[0];
+        assert!(
+            mid_x > off_x + 0.1 && mid_x < jumped[0] - 0.5,
+            "点击后首帧应在动画途中：off={off_x} mid={mid_x} on={}",
+            jumped[0]
+        );
+        for _ in 0..30 {
+            h.step();
+        }
+        let end_x = thumb_xs(&h)[0];
+        assert!(
+            (end_x - jumped[0]).abs() < 1.0,
+            "动画结束应到达目标位置：{end_x} vs {}",
+            jumped[0]
+        );
+    }
+
+    #[test]
+    fn number_field_accepts_typed_text_including_chinese_period() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(240.0, 80.0))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    let tokens = Tokens::new(ui.ctx(), false);
+                    number_field_f32(
+                        ui,
+                        &tokens,
+                        value,
+                        0.0..=10.0,
+                        0.1,
+                        2,
+                        160.0,
+                        "最小边框宽度",
+                        true,
+                    );
+                },
+                1.5f32,
+            );
+        h.step();
+        h.step();
+        let spin = h
+            .query_all_by_role(egui::Role::SpinButton)
+            .next()
+            .expect("数字框应暴露 SpinButton");
+        spin.click();
+        h.step();
+        h.event(egui::Event::Text("2。5".into()));
+        h.key_press(egui::Key::Enter);
+        h.step();
+        h.step();
+        assert!(
+            (*h.state() - 2.5).abs() < 0.001,
+            "点击后输入中文句号小数应生效，实际 {}",
+            h.state()
+        );
+    }
+
+    #[test]
+    fn integer_field_accepts_typed_text() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(240.0, 80.0))
+            .build_ui_state(
+                |ui, value: &mut i64| {
+                    let tokens = Tokens::new(ui.ctx(), false);
+                    number_field_i64(ui, &tokens, value, 0..=999, 1, 160.0, "轨道号", true);
+                },
+                7i64,
+            );
+        h.step();
+        h.step();
+        let spin = h
+            .query_all_by_role(egui::Role::SpinButton)
+            .next()
+            .expect("整数框应暴露 SpinButton");
+        spin.click();
+        h.step();
+        h.event(egui::Event::Text("42".into()));
+        h.key_press(egui::Key::Enter);
+        h.step();
+        h.step();
+        assert_eq!(*h.state(), 42, "整数框应支持点击后直接输入");
+    }
 }

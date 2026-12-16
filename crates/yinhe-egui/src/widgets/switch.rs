@@ -21,7 +21,12 @@ const SWITCH_DURATION: f32 = 0.2;
 /// `animate = false` 表示本次值变化不是用户交互（例如切换设置页后同一屏幕
 /// 位置复用了同一个 egui Id 的开关，或列表增删导致行移位）：此时直接跳到
 /// 目标值，不播放过渡动画，避免"串台"的开关动画。
-fn animate_switch(ctx: &egui::Context, id: egui::Id, target: bool, animate: bool) -> f32 {
+pub(crate) fn animate_switch(
+    ctx: &egui::Context,
+    id: egui::Id,
+    target: bool,
+    animate: bool,
+) -> f32 {
     let target_f = if target { 1.0 } else { 0.0 };
     let now = ctx.input(|i| i.time);
     // 半帧外推，与 `egui::Context::animate_value` 保持一致，减少一帧延迟感

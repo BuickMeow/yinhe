@@ -264,17 +264,16 @@ pub(crate) fn combo_box(
     let popup = egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .width(width)
-        .show(|ui| {
-            let frame = egui::Frame::new()
+        .frame(
+            egui::Frame::new()
                 .fill(tokens.palette.surface)
-                .stroke(Stroke::new(tokens.px(1.0), tokens.palette.border_strong))
                 .corner_radius(radius)
-                .inner_margin(egui::Margin::same(tokens.px(4.0).round() as i8));
-            frame.show(ui, |ui| {
-                ui.set_min_width((width - tokens.px(8.0)).max(1.0));
-                ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-                add_contents(ui);
-            });
+                .inner_margin(egui::Margin::same(tokens.px(4.0).round() as i8)),
+        )
+        .show(|ui| {
+            ui.set_min_width((width - tokens.px(8.0)).max(1.0));
+            ui.spacing_mut().item_spacing.y = tokens.px(2.0);
+            add_contents(ui);
         });
     egui::InnerResponse::new(popup.map(|_| ()), resp)
 }
@@ -445,26 +444,34 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
                 egui::pos2(rect.min.x + btn_w, rect.min.y),
                 egui::pos2(rect.max.x - btn_w, rect.max.y),
             );
-            let mut mid_ui = ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(
-                egui::Layout::centered_and_justified(egui::Direction::TopDown),
-            ));
-            mid_ui.visuals_mut().override_text_color = Some(if enabled {
-                tokens.palette.text
-            } else {
-                tokens.color(ColorRole::Disabled)
-            });
-            mid_ui.spacing_mut().interact_size.y = h;
-            let mut dv = egui::DragValue::new(self.value).speed(self.step);
-            if let Some((lo, hi)) = self.range {
-                dv = dv.range(lo..=hi);
-            }
-            if let Some(suffix) = &self.suffix {
-                dv = dv.suffix(suffix.clone());
-            }
-            if let Some(decimals) = self.decimals {
-                dv = dv.fixed_decimals(decimals);
-            }
-            if mid_ui.add(dv).changed() {
+            let mid_resp = ui.scope_builder(
+                egui::UiBuilder::new().max_rect(mid_rect).layout(
+                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                ),
+                |mid_ui| {
+                    crate::widgets::numeric_input::apply_frameless_drag_visuals(mid_ui);
+                    mid_ui.visuals_mut().override_text_color = Some(if enabled {
+                        tokens.palette.text
+                    } else {
+                        tokens.color(ColorRole::Disabled)
+                    });
+                    mid_ui.spacing_mut().interact_size.y = h;
+                    let mut dv = egui::DragValue::new(self.value)
+                        .custom_parser(crate::widgets::numeric_input::decimal_parser)
+                        .speed(self.step);
+                    if let Some((lo, hi)) = self.range {
+                        dv = dv.range(lo..=hi);
+                    }
+                    if let Some(suffix) = &self.suffix {
+                        dv = dv.suffix(suffix.clone());
+                    }
+                    if let Some(decimals) = self.decimals {
+                        dv = dv.fixed_decimals(decimals);
+                    }
+                    mid_ui.add(dv)
+                },
+            );
+            if mid_resp.inner.changed() {
                 resp.mark_changed();
             }
             if resp.has_focus() && enabled {
@@ -543,6 +550,7 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
         if let Some(n) = self.fixed_decimals {
             dv = dv.fixed_decimals(n);
         }
+        dv = dv.custom_parser(crate::widgets::numeric_input::decimal_parser);
         let frame = egui::Frame::new()
             .fill(tokens.palette.surface_2)
             .corner_radius(tokens.px(8.0))
@@ -555,6 +563,7 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
                 ui.set_max_width(inner_w);
             }
             ui.spacing_mut().interact_size.y = height;
+            crate::widgets::numeric_input::apply_frameless_drag_visuals(ui);
             ui.visuals_mut().override_text_color = Some(tokens.palette.text);
             ui.add(dv)
         });
@@ -568,5 +577,67 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
             );
         }
         resp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    #[test]
+    fn combo_popup_has_single_background_and_no_extra_border() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(260.0, 180.0))
+            .build_ui_state(
+                |ui, selected: &mut usize| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let label = ["选项 A", "选项 B"][*selected];
+                    combo_box(ui, "combo_popup_test", label, 160.0, |ui| {
+                        for (index, text) in ["选项 A", "选项 B"].iter().enumerate() {
+                            if combo_item(ui, *selected == index, *text).clicked() {
+                                *selected = index;
+                            }
+                        }
+                    });
+                },
+                0usize,
+            );
+        h.step();
+        h.step();
+        h.get_by_role_and_label(egui::Role::ComboBox, "选项 A")
+            .click();
+        h.step();
+        h.step();
+        let item = h
+            .query_by_role_and_label(egui::Role::Button, "选项 B")
+            .expect("下拉弹窗应展开选项");
+        let popup_rect = item.rect();
+
+        let tokens = Tokens::active(&h.ctx);
+        let mut popup_backgrounds = 0usize;
+        let mut stroked_backgrounds = 0usize;
+        for clipped in &h.output().shapes {
+            if let egui::Shape::Rect(r) = &clipped.shape {
+                let overlaps = r.rect.intersects(popup_rect.expand(4.0));
+                if overlaps && r.fill == tokens.palette.surface {
+                    popup_backgrounds += 1;
+                    if r.stroke.width > 0.0 {
+                        stroked_backgrounds += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            popup_backgrounds, 1,
+            "弹窗应只有一层 surface 背景，实际 {popup_backgrounds} 层"
+        );
+        assert_eq!(
+            stroked_backgrounds, 0,
+            "弹窗不应再叠加描边，实际 {stroked_backgrounds} 个描边"
+        );
     }
 }
