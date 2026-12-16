@@ -478,6 +478,18 @@ mod tests {
         Box::leak(key.to_string().into_boxed_str())
     }
 
+    /// 真实指针坐标点击：验证标题栏绘制在内容之后时不会吞掉欢迎页按钮点击。
+    #[test]
+    fn pointer_click_on_new_project_button_returns_action() {
+        let mut h = harness(vec![]);
+        h.run();
+        let button = h
+            .get_by_label(leak_label(t!("file.new_project").as_ref()))
+            .rect();
+        crate::test_support::click_at(&mut h, button.center());
+        assert_eq!(h.state().action, Some(WelcomeAction::NewProject));
+    }
+
     #[test]
     fn new_project_button_returns_action() {
         let mut h = harness(vec![]);

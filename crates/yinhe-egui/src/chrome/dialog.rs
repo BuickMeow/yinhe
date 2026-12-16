@@ -390,9 +390,17 @@ fn title_bar_for_side(
     side: crate::chrome::titlebar_layout::ControlSide,
 ) {
     let height = crate::theme::TITLE_BAR_H;
-    let bar_rect = ui.max_rect();
+    let full_rect = ui.max_rect();
+    let bar_rect = egui::Rect::from_min_size(full_rect.min, egui::vec2(full_rect.width(), height));
     let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
     let layout = legacy_title_layout(bar_rect, side, fullscreen);
+    crate::widgets::a11y::node(
+        ui,
+        ui.scope_id().with("a11y_title_bar"),
+        egui::Role::TitleBar,
+        title,
+        bar_rect,
+    );
 
     // 不画背景条：弹窗的 CentralPanel frame 已铺满 app_bg（叠两层是 bug）。
 
@@ -527,5 +535,48 @@ mod raise_tests {
                 assert_eq!(close.max.y, panel.min.y + h);
             }
         }
+    }
+
+    /// 标题栏后面的内容按钮必须能用真实指针点击：标题栏拖动层只覆盖
+    /// 顶部 32 高，不能像整窗遮罩那样吞掉内容区点击。
+    #[test]
+    fn legacy_title_bar_keeps_content_pointer_clickable() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        #[derive(Default)]
+        struct St {
+            clicks: usize,
+            closed: bool,
+        }
+
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(620.0, 560.0))
+            .build_ui_state(
+                |ui, st: &mut St| {
+                    ui.add_space(80.0);
+                    if ui.button("Action").clicked() {
+                        st.clicks += 1;
+                    }
+                    crate::chrome::dialog::title_bar(ui, "Yinhe", &mut st.closed, false);
+                },
+                St::default(),
+            );
+        h.run();
+        let button = h.get_by_label("Action").rect();
+        crate::test_support::click_at(&mut h, button.center());
+        assert_eq!(h.state().clicks, 1, "标题栏不能吞掉内容区按钮的指针点击");
+
+        let bar = h.get_by_role_and_label(egui::Role::TitleBar, "Yinhe");
+        let bar_rect = bar.rect();
+        assert!(
+            (bar_rect.height() - crate::theme::TITLE_BAR_H).abs() < 0.5,
+            "TitleBar 语义节点只覆盖顶部 32 高：{bar_rect:?}"
+        );
+        assert!(
+            bar_rect.width() > 0.0,
+            "TitleBar 语义节点应覆盖整条：{bar_rect:?}"
+        );
     }
 }

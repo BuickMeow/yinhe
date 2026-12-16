@@ -544,6 +544,13 @@ fn dialog_titlebar_for_side(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
     let layout = dialog_titlebar_layout(rect, tokens, side, fullscreen);
+    crate::widgets::a11y::node(
+        ui,
+        ui.scope_id().with((id_salt, "a11y_title_bar")),
+        egui::Role::TitleBar,
+        title,
+        rect,
+    );
 
     if ui.is_rect_visible(rect) {
         ui.painter()
@@ -735,6 +742,24 @@ mod tests {
             assert!(
                 (height - 32.0).abs() <= 0.5,
                 "{side:?} 子窗口标题栏应为 32，实际 {height}"
+            );
+        }
+    }
+
+    /// 标题栏暴露 `TitleBar` 语义节点，读屏与 Agent 可按角色 + 标题找到窗口。
+    #[test]
+    fn dialog_titlebar_exposes_titlebar_role() {
+        for side in [ControlSide::Left, ControlSide::Right] {
+            let h = harness_for_side(side);
+            let bar = h.get_by_role_and_label(egui::Role::TitleBar, "设置");
+            let rect = bar.rect();
+            assert!(
+                (rect.height() - 32.0).abs() <= 0.5,
+                "{side:?} 标题栏节点应高 32：{rect:?}"
+            );
+            assert!(
+                rect.width() > 0.0,
+                "{side:?} 标题栏节点应覆盖整条：{rect:?}"
             );
         }
     }

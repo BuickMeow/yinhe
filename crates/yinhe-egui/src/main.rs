@@ -31,6 +31,8 @@ mod right_panel;
 mod scaling;
 mod selection;
 mod shortcuts;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod ui_kit;
 mod version;

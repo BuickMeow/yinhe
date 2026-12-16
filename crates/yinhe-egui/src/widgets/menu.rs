@@ -309,6 +309,46 @@ mod tests {
         }
     }
 
+    /// 右键菜单由真实右键指针打开，菜单项可由真实左键指针点击。
+    #[test]
+    fn context_menu_opens_on_right_click_and_item_accepts_pointer_click() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+
+        #[derive(Default)]
+        struct St {
+            rect: Option<egui::Rect>,
+            clicked: usize,
+        }
+
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(320.0, 200.0))
+            .build_ui_state(
+                |ui, st: &mut St| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(160.0, 80.0));
+                    st.rect = Some(rect);
+                    let resp =
+                        ui.interact(rect, ui.id().with("menu_test_area"), egui::Sense::click());
+                    context_menu(&resp, 180.0, |ui| {
+                        if ui.add(menu_item_button(ui, false, "Run")).clicked() {
+                            st.clicked += 1;
+                            ui.close();
+                        }
+                    });
+                },
+                St::default(),
+            );
+        h.run();
+        let area = h.state().rect.expect("测试区域矩形");
+        crate::test_support::right_click_at(&mut h, area.center());
+        assert!(h.query_by_label("Run").is_some(), "右键应打开上下文菜单");
+        let item = h.get_by_label("Run").rect();
+        crate::test_support::click_at(&mut h, item.center());
+        assert_eq!(h.state().clicked, 1, "左键点击菜单项应触发动作");
+    }
+
     /// 分隔线画在「下一行顶部 - 行距/2」的行间空隙中部。
     #[test]
     fn separator_line_sits_in_gap_between_rows() {
