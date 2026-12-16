@@ -177,3 +177,14 @@ cargo xtask app
 - release `.app` 实机逐页点击与滚动：未测（本轮为离屏 egui_kittest 真实控件事件与 594 项单测）。
 - 三分栏 150% 下右栏末行完整可达：仅由自动化测试覆盖单栏小高度与三栏滚动隔离，图册三分栏 150% 首屏只显示首行，实机滚动未测。
 - Android / iOS：未覆盖。
+
+## 9. 后续变更复验（标题栏按平台分配、移除 Taffy）
+
+- 变更提交：`c6855a67` 标题栏按平台分配控制区并统一居中；`f1918f3e` 移除 Taffy 依赖，槽位改纯函数。HEAD 已从 §1 的 `0c2fcc9c` 前进到 `f1918f3e`，§5 的 44 页待复核记录不因这两项提交自动变为已验收。
+- 命令与结果：
+  - `cargo test -p yinhe-egui --bin yinhe-egui`：`599 passed; 0 failed; 5 ignored`（22.97s）。
+  - `cargo clippy -p yinhe-egui --all-targets`：仅既有 manifest 警告（`embed-resource` 未用等），`yinhe-egui` 代码无新增警告；`cargo fmt -p yinhe-egui -- --check` 通过。
+  - 默认图册组 `zh-CN / 100% / 单栏`：`YINHE_GALLERY_OUT=target/ui-gallery-verify-c6855a67`，`test result: ok. 1 passed; 0 failed`（24.73s），88 张 PNG + `index.html`，无重复 ID 诊断。
+  - `cargo xtask app`：成功产出 `target/release/bundle/osx/Yinhe.app`。
+- 抽查：`Dark-Dialog-Filter.png`、`Dark-Settings-0.png` 标题居中；离屏环境按 macOS 视为左侧控制区，弹窗不绘右侧关闭按钮，标题避让左侧 80 逻辑点。其余 11 组矩阵未在本次重跑。
+- 仍未测：原生 macOS 红绿灯位置与点击、真实标题栏拖动/双击、多屏、真实 DPI、系统输入法、release `.app` 实机点击、Android/iOS。

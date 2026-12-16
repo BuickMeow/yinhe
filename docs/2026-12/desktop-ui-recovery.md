@@ -34,7 +34,7 @@
 |右栏组距越排越大|inspector_page.rs:191 设置纵向间距 18，draw_section 另加 7。既有 Track 图中三卡片相对旧设计稿顶部偏差约 18、34、50。待测具体贡献|仅父容器决定相邻项间距，子组不追加尾部空白。测相邻边界和末行累计误差，不以旧图的大行高为目标|
 |DPI、字号拖动时滑条移动|settings_page.rs:395、456 的百分比用 typography::text_colored，按 galley 实际宽度占位。右向左排版时先排重置和百分比再排滑条，预算 34 不代表实际保留 34。另一条 appearance.rs 已有定宽 value_text。controls.rs:867、883 指针按全宽映射，圆心却在两端限位|一次确定滑道、百分比、重置三个矩形。用当前字体测所有可能百分比最大宽度。指针和值共用同一有效滑道并保留抓取偏移。拖动只预览，释放提交一次。跨 99/100、109/110、199/200，正反慢拖、停住、端点、重置和字体缩放均测。提交前滑道两端及重置位置不变|
 |主题三色块阶梯错位|dialogs/settings/theme.rs:82–160 在 horizontal 中连续 allocate_ui_with_layout，再嵌 horizontal 和 vertical。请求 40 高不保证实际内容不增高。具体偏移来源待测|记录三次分配前后的 cursor、min_rect、色块中心、两行基线。一次分配整行，以同一 y 生成三列；色块共用中心线，两行文字分别共用基线。长翻译和非整数缩放复测，禁止每列手调 y|
-|macOS 红绿灯错位|settings_page.rs:51 写死 38，706 行测试锁定 38；chrome/dialog.rs 使用 32。其他子窗和原生按钮实际位置待测|让平台壳单独负责标题、拖动、系统按钮保留区与内容起点。用 macOS 真窗口截图核对，离屏图不可替代。保留其他窗口原有尺寸|
+|macOS 红绿灯错位|settings_page.rs:51 写死 38，706 行测试锁定 38；chrome/dialog.rs 使用 32。其他子窗和原生按钮实际位置待测|让平台壳单独负责标题、拖动、系统按钮保留区与内容起点。用 macOS 真窗口截图核对，离屏图不可替代。保留其他窗口原有尺寸（`c6855a67` 已按平台分配左右控制区、标题居中并统一 32；`titlebar_layout`、`dialog_titlebar_*` 离屏测试通过，真窗口红绿灯核对未测）|
 |搜索提示偏下|controls.rs:480–504 编辑器使用 inner，提示却从 inner.min 延伸到外框底边。typography::paint_line 按传入矩形中心绘制，提示中心下移了底部留白的一半|提示、编辑态和光标共用文字槽，图标与快捷键预留独立宽度。测空值、输入、清空后位置|
 |Popup 双底双框和下拉文字截断|compat.rs:264 在 Popup 内再画带描边的 Frame；本地 egui containers/popup.rs:654 默认已绘 Frame::popup。另有 controls.rs 的 combo_box。固定宽度和图标预算需逐入口测|一个 Popup 只有一层视觉外壳，遵守无新增边框规则。优先复用 widgets/combo.rs。先扣内边距和箭头，常用选项必须可读，长值提供完整文本访问。菜单宽度独立测量并限制在屏幕内，长列表可滚动|
 
@@ -49,7 +49,7 @@
 ## 布局契约与防回归
 
 1. 先测量文字和不可压缩控件，再一次计算所有兄弟的矩形，最后绘制与交互。读数变化不得改变相邻拖动目标。逻辑尺寸只缩放一次，边界由共同原点换算到物理像素。滚动、裁切、命中、选中背景必须使用同一份几何。
-2. 每层明确谁占位、谁负责间距、谁画背景、谁拥有滚动。不要把外层 item_spacing 传到内部输入组。外框、文字槽、可点击区、行步长分别测。局部布局可用 egui，复杂多列有实际收益才用 Taffy。它已经用于设置生产页，树算出的槽位不能代替 egui 的内容高度、焦点和滚动登记。无需新生态。
+2. 每层明确谁占位、谁负责间距、谁画背景、谁拥有滚动。不要把外层 item_spacing 传到内部输入组。外框、文字槽、可点击区、行步长分别测。局部布局可用 egui；复杂多列用纯函数槽位计算（`compute_slots`、`filter::layout_trial::flex_slots`、`picker_layout_trial::slots`）。Taffy 已在 `f1918f3e` 移除，不保留通用布局树；槽位不能代替 egui 的内容高度、焦点和滚动登记。无需新生态。
 3. app/gallery.rs:283–291 在 7d071f27 中删除间距断言，仅打印结果。先恢复邻行等距、依据批准规格的绝对步长、首末累计偏差、悬停命中及末项完整可达。用稳定 ID 和行矩形，另测真实文字中心。100/125/150/200% 下逐边与共同原点预期相差至多 1 个物理像素，允许分数缩放造成相邻行相差 1 个像素。不得通过放宽、忽略或改参考图消除失败。
 4. 先用真实生产入口制造失败，再修后复跑。记录事件、状态、控件矩形、内容高、视口高和滚动偏移；仅检查图片存在、控件调用数或测试总数不算验收。按 desktop-gallery-qa.md 和 desktop-ui-acceptance.md 留同状态深浅色、中文英文、窄窗、三分栏证据。旧图仅作参考，批准新的紧凑样板后再换基准。原生窗口未测必须写明。
 5. 只有一位执行者写共享控件和分发路径。每批独立提交、复核后再推广。记录原行为、红绿测试、实测偏差、未覆盖项和提交号。无需预先开发完整调试器或设计变量生成器。
@@ -64,7 +64,7 @@
 >
 > 每项先写能暴露原问题的生产入口回归测试，再改实现。遵守项目 fmt、定向 clippy、测试时限及中文提交规范。禁止降低断言、跳过失败、改基准自证通过。报告只给提交号、前后实测数据、截图路径、测试命令与结果、遗留风险。主对话负责独立复核和最终打包。若机器无法验证原生交互，明确标未测。
 
-## 恢复状态（2026-12-16，WP4/WP5 后）
+## 恢复状态（2026-12-17，标题栏与 Taffy 移除后）
 
 以下状态以实装提交与自动化测试为准；离屏结果不等于实机验收，实机项单列未测。
 
@@ -76,12 +76,12 @@
 | 右栏组距越排越大 | 已解决 | `a0862158`、`0b8132f7`；`track_panel_uses_d5_compact_density`；18px 间距与 7px 补白随样板删除 |
 | DPI、字号拖动时滑条移动 | 已解决 | `4d5759b0`、`c13b33f6`；`dpi_slider_geometry_stable_across_value_digits`、`dpi_slider_commits_once_on_release`、`reset_slot_fits_long_localized_labels` |
 | 主题三色块阶梯错位 | 已解决 | `b939292c`；`theme_color_swatches_share_center_and_baselines` |
-| macOS 红绿灯错位 | 部分解决 | 标题栏统一 32（`0b8132f7`），弹窗正文起点与标题栏一致（`18bbd789`）；原生红绿灯位置需实机截图核对，未测 |
+| macOS 红绿灯错位 | 部分解决（离屏） | 标题栏统一 32（`0b8132f7`），弹窗正文起点与标题栏一致（`18bbd789`），按平台分配控制区与标题居中（`c6855a67`）；`chrome/titlebar_layout.rs`、`ui_kit::components::tests::dialog_titlebar_*`、`tabs_reserve_right_window_buttons_only_on_other_platforms`；原生红绿灯位置与点击需实机截图核对，未测 |
 | 搜索提示偏下 | 已解决 | `7febc433`；`search_placeholder_centered_with_input_text` |
 | Popup 双底双框和下拉文字截断 | 已解决（离屏） | `9e55fd8c`、`020ca004`；`combo_popup_has_single_background_and_no_extra_border`、`combo_text_not_clipped` |
 | 原控件保留清单（switch 动画、数字输入与中文解析、stepper） | 已解决 | `9e55fd8c`、`81751025`、`53886f8c`；`switch_animates_on_user_click_and_skips_on_programmatic_change`、`number_field_accepts_typed_text_including_chinese_period`、`numeric_field_keeps_row_cursor_after_itself`、`stepper_keeps_row_cursor_after_itself` |
 | 布局契约：图册间距断言 | 已恢复 | `d8a5c77b`；`GalleryEnd` 基准组邻行等距、步长 28、累计偏差与末项可达断言 |
 | 图册矩阵与高 DPI 模拟 | 已修复 | `8e8fb388`（右栏三分栏）、`0c2fcc9c`（高 DPI 不再裁弹窗）；12 组矩阵记录见 `docs/2026-12/desktop-ui-acceptance-2026-12.md` |
-| 展示样板与重复实现清理 | 已解决 | `77651796`；删除 `ui_kit/inspector_page.rs`、`ui_kit/showcase.rs` 与无生产调用的布局/组件/compat/令牌项，移除 `#![allow(dead_code)]` |
+| 展示样板与重复实现清理 | 已解决 | `77651796`；删除 `ui_kit/inspector_page.rs`、`ui_kit/showcase.rs` 与无生产调用的布局/组件/compat/令牌项，移除 `#![allow(dead_code)]`；Taffy 依赖已移除（`f1918f3e`），设置页与布局试验改纯函数槽位 |
 | 44 页验收 | 待复核 / 未验收 | 执行者已完成结构、几何、交互、适配自查；视觉项缺同状态设计稿与叠图记未测，等待独立复核（见 `desktop-ui-acceptance-2026-12.md`） |
 | 实机场景：原生标题栏/红绿灯、多屏、真实 DPI、系统输入法、release `.app` 实机点击、Android/iOS | 未测 | 本轮仅离屏 egui_kittest 与图册；未实机点击 |
