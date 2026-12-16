@@ -1,0 +1,26 @@
+# 阶段 6 迁移记录（持续更新）
+
+## 2026-12-16
+
+### 已接线 / 迁移
+
+- 外观设置页：`dialogs/settings.rs` 外观分类且搜索为空时使用 Taffy + UI Kit 整页；搜索结果与其他分类保持原路径（提交 `40a6a235`）。
+- Track Inspector：`right_panel.rs` Track 选项卡非 conductor 已选轨时走 UI Kit 面板体，读取/回写 Document 名称、LC/AP 路由、颜色 undo（提交 `d94745db`）。
+- 关于窗口：`dialogs/about.rs` 视觉路径迁移到 UI Kit：
+  - titlebar 38、品牌 logo SVG、22px 前景标题、Micro 版本、180 宽分割线、Caption 作者/版权/技术栈、accent 链接和许可证；
+  - 保留独立 viewport、close_requested、标题栏拖动与关闭、logo URL 打开、scroll；
+  - 移除旧自绘文字/分割线路径，改为 `components::dialog_titlebar`、`Tokens` 与 `typography`。
+  - 测试：`dialogs::about::tests::render_about_smoke` 通过（离屏渲染非纯色）。
+
+### 待迁移
+
+- 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
+- 右栏 Channel / EventBrowser / Layers / History / Summary / Song / Selection 尚未迁移；
+- 其他弹窗（Filter/Scale/Insert*/Export*/ProjectSettings 等）尚未迁移；
+- 并行改动尚未合并清理，旧布局 helper 仍在使用中。
+
+### 阶段 7 清理记录
+
+- `picker.rs` 已移除无调用方 `default_selection()`（随阶段 3 提交）；
+- `about.rs` 旧内容绘制路径已在迁移时删除；
+- 其余旧布局待其页面迁移验收后删除。
