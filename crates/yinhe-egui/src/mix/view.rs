@@ -141,11 +141,15 @@ pub(crate) fn draw_mixer_body(
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
         |ui| {
             // 主体：左剩余（横向滚动通道条）+ 右固定 Master（贴面板右缘，无间隙）。
-            crate::widgets::grid::two_columns_right(ui, 0.0, strip::STRIP_WIDTH, |cells| {
-                cells.cell(|ui| {
+            let row = crate::ui_kit::layout::SlotRow::new()
+                .fraction(1.0)
+                .fixed(strip::STRIP_WIDTH)
+                .height(ui.available_height().max(1.0));
+            row.show(ui, &[], |cells| {
+                cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
                     draw_channel_strips(app, ui, idx, active, colors, layout, dt, actions);
                 });
-                cells.cell(|ui| {
+                cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
                     draw_master_strip(app, ui, idx, actions);
                 });
             });

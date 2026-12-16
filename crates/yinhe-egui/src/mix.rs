@@ -142,9 +142,17 @@ mod tests {
         let mut master = egui::Rect::NOTHING;
         ctx.run_ui(Default::default(), |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                crate::widgets::grid::two_columns_right(ui, 0.0, strip::STRIP_WIDTH, |cells| {
-                    cells.cell(|ui| channels = ui.max_rect());
-                    cells.cell(|ui| master = ui.max_rect());
+                let row = crate::ui_kit::layout::SlotRow::new()
+                    .fraction(1.0)
+                    .fixed(strip::STRIP_WIDTH)
+                    .height(ui.available_height().max(1.0));
+                row.show(ui, &[], |cells| {
+                    cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
+                        channels = ui.max_rect();
+                    });
+                    cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
+                        master = ui.max_rect();
+                    });
                 });
             });
         })

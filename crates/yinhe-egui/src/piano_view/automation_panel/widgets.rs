@@ -308,33 +308,37 @@ pub(crate) fn show_target_combo(
                             chosen = Some(SegmentShape::linear_curve());
                         }
                         ui.separator();
-                        let mut sizes = vec![egui_extras::Size::exact(
-                            crate::scaling::scaled_font(ui.ctx(), 52.0),
-                        )];
-                        sizes.extend(EASING_DIRECTIONS.iter().map(|_| {
-                            egui_extras::Size::exact(crate::scaling::scaled_font(ui.ctx(), 44.0))
-                        }));
+                        let mut row =
+                            SlotRow::new().fixed(crate::scaling::scaled_font(ui.ctx(), 52.0));
+                        for _ in EASING_DIRECTIONS {
+                            row = row.fixed(crate::scaling::scaled_font(ui.ctx(), 44.0));
+                        }
+                        let row = row.gap(2.0).height(18.0);
                         for family in EASING_FAMILIES {
-                            crate::widgets::grid::fixed_columns(ui, 2.0, 18.0, &sizes, |cells| {
-                                cells.cell(|ui| {
+                            row.show(ui, &[], |cells| {
+                                cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.label(family.label());
                                 });
-                                for direction in EASING_DIRECTIONS {
-                                    cells.cell(|ui| {
-                                        let Some(preset) = preset_of(family, direction) else {
-                                            return;
-                                        };
-                                        if ui
-                                            .add_sized(
-                                                [ui.available_width().max(1.0), 18.0],
-                                                egui::Button::new(direction.label())
-                                                    .selected(current == preset.curve),
-                                            )
-                                            .clicked()
-                                        {
-                                            chosen = Some(preset.curve);
-                                        }
-                                    });
+                                for (idx, direction) in EASING_DIRECTIONS.iter().enumerate() {
+                                    cells.child(
+                                        idx + 1,
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            let Some(preset) = preset_of(family, *direction) else {
+                                                return;
+                                            };
+                                            if ui
+                                                .add_sized(
+                                                    [ui.available_width().max(1.0), 18.0],
+                                                    egui::Button::new(direction.label())
+                                                        .selected(current == preset.curve),
+                                                )
+                                                .clicked()
+                                            {
+                                                chosen = Some(preset.curve);
+                                            }
+                                        },
+                                    );
                                 }
                             });
                         }

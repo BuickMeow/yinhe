@@ -487,14 +487,20 @@ fn draw_dock(ui: &mut egui::Ui, state: &DockState, search: &mut String) -> Vec<D
     } else {
         CARD_W
     };
-    crate::widgets::grid::two_columns(ui, 6.0, inst_w, |cells| {
-        cells.cell(|ui| {
-            draw_instrument_card(ui, state, search, &mut collapsed, &mut draw);
+    let dock_h = ui.available_height().max(1.0);
+    crate::ui_kit::layout::SlotRow::new()
+        .fixed(inst_w)
+        .fraction(1.0)
+        .gap(6.0)
+        .height(dock_h)
+        .show(ui, &[], |cells| {
+            cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
+                draw_instrument_card(ui, state, search, &mut collapsed, &mut draw);
+            });
+            cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
+                draw_effect_chain(ui, state, &mut collapsed, &mut draw);
+            });
         });
-        cells.cell(|ui| {
-            draw_effect_chain(ui, state, &mut collapsed, &mut draw);
-        });
-    });
     ui.data_mut(|d| d.insert_temp(collapse_id, collapsed));
 
     draw.into_actions()

@@ -390,16 +390,16 @@ pub(crate) fn param_row(
     } else {
         format!("{}/{}", p.module, p.name)
     };
-    let mut sizes = vec![
-        egui_extras::Size::exact(170.0),
-        egui_extras::Size::remainder(),
-        egui_extras::Size::exact(90.0),
-    ];
+    let mut tracks = crate::ui_kit::layout::SlotRow::new()
+        .fixed(170.0)
+        .fraction(1.0)
+        .fixed(90.0);
     if am_exists.is_some() {
-        sizes.push(egui_extras::Size::exact(24.0));
+        tracks = tracks.fixed(24.0);
     }
-    crate::widgets::grid::fixed_columns(ui, 4.0, row_h, &sizes, |cells| {
-        cells.cell(|ui| {
+    let row = tracks.gap(4.0).height(row_h);
+    row.show(ui, &[], |cells| {
+        cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.add_sized(
                 [ui.available_width(), row_h],
                 egui::Label::new(
@@ -413,7 +413,7 @@ pub(crate) fn param_row(
                 .truncate(),
             );
         });
-        cells.cell(|ui| {
+        cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
             let mut value = live;
             let slider = crate::ui_kit::compat::slider(
                 ui,
@@ -438,7 +438,7 @@ pub(crate) fn param_row(
                 editing.remove(&p.id);
             }
         });
-        cells.cell(|ui| {
+        cells.child(2, egui::Layout::top_down(egui::Align::Min), |ui| {
             let text = instance
                 .value_to_text(p.id, live)
                 .unwrap_or_else(|| format!("{live:.3}"));
@@ -456,7 +456,7 @@ pub(crate) fn param_row(
             );
         });
         if am_exists.is_some() {
-            cells.cell(|ui| {
+            cells.child(3, egui::Layout::top_down(egui::Align::Min), |ui| {
                 let exists = am_exists == Some(true);
                 let icon = egui_material_icons::icons::ICON_TIMELINE;
                 let color = if exists {

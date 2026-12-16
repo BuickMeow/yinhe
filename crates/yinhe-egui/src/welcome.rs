@@ -143,78 +143,84 @@ pub(crate) fn welcome_content(
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(col_rect), |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-        crate::widgets::grid::two_columns(ui, col_gap, left_w, |cells| {
-            cells.cell(|ui| {
-                // ── 左栏：三个垂直叠放的按钮 ──
-                if welcome_button(
-                    ui,
-                    t!("file.new_project").as_ref(),
-                    ICON_NOTE_ADD,
-                    true,
-                    left_w,
-                    BTN_H,
-                )
-                .clicked()
-                {
-                    action = Some(WelcomeAction::NewProject);
-                }
-                ui.add_space(scale(10.0));
-                if welcome_button(
-                    ui,
-                    t!("welcome.open_project").as_ref(),
-                    ICON_FOLDER_OPEN,
-                    false,
-                    left_w,
-                    BTN_H,
-                )
-                .clicked()
-                {
-                    action = Some(WelcomeAction::OpenProject);
-                }
-                ui.add_space(scale(10.0));
-                if welcome_button(
-                    ui,
-                    t!("file.settings").as_ref(),
-                    ICON_SETTINGS,
-                    false,
-                    left_w,
-                    BTN_H,
-                )
-                .clicked()
-                {
-                    action = Some(WelcomeAction::OpenSettings);
-                }
-            });
-            cells.cell(|ui| {
-                // ── 右栏：最近使用列表 ──
-                ui.label(
-                    egui::RichText::new(t!("menu.recent_files").to_string())
-                        .size(scale(crate::theme::SMALL_FONT))
-                        .color(crate::theme::text_label()),
-                );
-                ui.add_space(scale(6.0));
-                if recent.is_empty() {
+        let col_h = ui.available_height();
+        crate::ui_kit::layout::SlotRow::new()
+            .fixed(left_w)
+            .fraction(1.0)
+            .gap(col_gap)
+            .height(col_h)
+            .show(ui, &[], |cells| {
+                cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    // ── 左栏：三个垂直叠放的按钮 ──
+                    if welcome_button(
+                        ui,
+                        t!("file.new_project").as_ref(),
+                        ICON_NOTE_ADD,
+                        true,
+                        left_w,
+                        BTN_H,
+                    )
+                    .clicked()
+                    {
+                        action = Some(WelcomeAction::NewProject);
+                    }
+                    ui.add_space(scale(10.0));
+                    if welcome_button(
+                        ui,
+                        t!("welcome.open_project").as_ref(),
+                        ICON_FOLDER_OPEN,
+                        false,
+                        left_w,
+                        BTN_H,
+                    )
+                    .clicked()
+                    {
+                        action = Some(WelcomeAction::OpenProject);
+                    }
+                    ui.add_space(scale(10.0));
+                    if welcome_button(
+                        ui,
+                        t!("file.settings").as_ref(),
+                        ICON_SETTINGS,
+                        false,
+                        left_w,
+                        BTN_H,
+                    )
+                    .clicked()
+                    {
+                        action = Some(WelcomeAction::OpenSettings);
+                    }
+                });
+                cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    // ── 右栏：最近使用列表 ──
                     ui.label(
-                        egui::RichText::new(t!("welcome.no_recent").to_string())
-                            .size(scale(crate::theme::BODY_FONT))
-                            .color(crate::theme::text_disabled()),
+                        egui::RichText::new(t!("menu.recent_files").to_string())
+                            .size(scale(crate::theme::SMALL_FONT))
+                            .color(crate::theme::text_label()),
                     );
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("welcome_recent_scroll")
-                        .max_height(RECENT_MAX_H)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            for path in recent {
-                                if recent_row(ui, path, recent_times).clicked() {
-                                    action = Some(WelcomeAction::OpenRecent(path.clone()));
+                    ui.add_space(scale(6.0));
+                    if recent.is_empty() {
+                        ui.label(
+                            egui::RichText::new(t!("welcome.no_recent").to_string())
+                                .size(scale(crate::theme::BODY_FONT))
+                                .color(crate::theme::text_disabled()),
+                        );
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("welcome_recent_scroll")
+                            .max_height(RECENT_MAX_H)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for path in recent {
+                                    if recent_row(ui, path, recent_times).clicked() {
+                                        action = Some(WelcomeAction::OpenRecent(path.clone()));
+                                    }
                                 }
-                            }
-                        });
-                }
+                            });
+                    }
+                });
             });
-        });
     });
     action
 }
@@ -239,72 +245,80 @@ fn workspace_cards(ui: &mut egui::Ui, width: f32, profile: Profile) -> Option<Pr
     let icon_gap = crate::scaling::scaled_font(&ctx, 10.0);
     let mut chosen = None;
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for p in Profile::ALL {
-            let (label, icon) = match p {
-                Profile::Daw => (t!("menu.workspace.daw"), ICON_TUNE),
-                Profile::BlackMidi => (t!("menu.workspace.black_midi"), ICON_PIANO),
-            };
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref())
-            });
-            let selected = p == profile;
-            if ui.is_rect_visible(rect) {
-                let base = if selected {
-                    crate::theme::selected_bg()
-                } else {
-                    crate::theme::btn_bg()
-                };
-                let fill = if resp.is_pointer_button_down_on() {
-                    crate::theme::pressed_color(base)
-                } else if resp.hovered() {
-                    crate::theme::hover_color(base)
-                } else {
-                    base
-                };
-                ui.painter().rect_filled(rect, radius, fill);
+    crate::ui_kit::layout::SlotRow::new()
+        .fraction(1.0)
+        .fraction(1.0)
+        .gap(gap)
+        .height(card_h)
+        .show(ui, &[], |cells| {
+            for (idx, p) in Profile::ALL.into_iter().enumerate() {
+                cells.child(idx, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let (label, icon) = match p {
+                        Profile::Daw => (t!("menu.workspace.daw"), ICON_TUNE),
+                        Profile::BlackMidi => (t!("menu.workspace.black_midi"), ICON_PIANO),
+                    };
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref())
+                    });
+                    let selected = p == profile;
+                    if ui.is_rect_visible(rect) {
+                        let base = if selected {
+                            crate::theme::selected_bg()
+                        } else {
+                            crate::theme::btn_bg()
+                        };
+                        let fill = if resp.is_pointer_button_down_on() {
+                            crate::theme::pressed_color(base)
+                        } else if resp.hovered() {
+                            crate::theme::hover_color(base)
+                        } else {
+                            base
+                        };
+                        ui.painter().rect_filled(rect, radius, fill);
 
-                let fg = if selected {
-                    crate::theme::accent_active()
-                } else {
-                    crate::theme::text_primary()
-                };
-                let icon_font =
-                    egui::FontId::new(crate::scaling::scaled_font(&ctx, 26.0), icon.font_family());
-                let text_font = egui::FontId::proportional(crate::scaling::scaled_font(
-                    &ctx,
-                    crate::theme::SUB_TITLE_FONT,
-                ));
-                let icon_galley =
-                    ui.painter()
-                        .layout_no_wrap(icon.codepoint.to_string(), icon_font, fg);
-                let text_galley = ui
-                    .painter()
-                    .layout_no_wrap(label.to_string(), text_font, fg);
-                let icon_w = icon_galley.size().x;
-                let content_w = icon_w + icon_gap + text_galley.size().x;
-                let start = rect.center().x - content_w / 2.0;
-                let cy = rect.center().y;
-                ui.painter().galley(
-                    egui::pos2(start, cy - icon_galley.size().y / 2.0),
-                    icon_galley,
-                    fg,
-                );
-                ui.painter().galley(
-                    egui::pos2(start + icon_w + icon_gap, cy - text_galley.size().y / 2.0),
-                    text_galley,
-                    fg,
-                );
+                        let fg = if selected {
+                            crate::theme::accent_active()
+                        } else {
+                            crate::theme::text_primary()
+                        };
+                        let icon_font = egui::FontId::new(
+                            crate::scaling::scaled_font(&ctx, 26.0),
+                            icon.font_family(),
+                        );
+                        let text_font = egui::FontId::proportional(crate::scaling::scaled_font(
+                            &ctx,
+                            crate::theme::SUB_TITLE_FONT,
+                        ));
+                        let icon_galley =
+                            ui.painter()
+                                .layout_no_wrap(icon.codepoint.to_string(), icon_font, fg);
+                        let text_galley =
+                            ui.painter()
+                                .layout_no_wrap(label.to_string(), text_font, fg);
+                        let icon_w = icon_galley.size().x;
+                        let content_w = icon_w + icon_gap + text_galley.size().x;
+                        let start = rect.center().x - content_w / 2.0;
+                        let cy = rect.center().y;
+                        ui.painter().galley(
+                            egui::pos2(start, cy - icon_galley.size().y / 2.0),
+                            icon_galley,
+                            fg,
+                        );
+                        ui.painter().galley(
+                            egui::pos2(start + icon_w + icon_gap, cy - text_galley.size().y / 2.0),
+                            text_galley,
+                            fg,
+                        );
+                    }
+                    if resp.clicked() && !selected {
+                        chosen = Some(p);
+                    }
+                });
             }
-            if resp.clicked() && !selected {
-                chosen = Some(p);
-            }
-        }
-    });
+        });
     chosen
 }
 

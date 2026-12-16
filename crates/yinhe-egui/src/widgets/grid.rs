@@ -1,11 +1,8 @@
-//! 基于 `egui_extras::StripBuilder` 的网格容器原语。
+//! 纵向分段（内容 + 底栏）与测试对照用的旧横向网格辅助。
 //!
-//! 只负责“分配格子”，内容仍是普通 egui 流式布局：
-//! - 适合：窗口/对话框分栏、固定+剩余列、标题/内容/底栏分段；
-//! - 不适合：坐标画布（PR/AR/MIX）、内容驱动行高的表单行、拖拽/虚拟列表。
-//!
-//! `StripBuilder` 的 cell 不会随子内容增长，所以这里的 API 只暴露
-//! “固定 / 剩余”两类最常用语义，避免调用方误用成内容自适应布局。
+//! 生产横向列布局已统一到 [`crate::ui_kit::layout::SlotRow`]；本模块只保留：
+//! - `content_footer`：纵向「剩余内容 + 底部固定高」分段（SlotRow 只做横向行，不重复）；
+//! - 其余横向辅助仅在测试/布局对照试验中作为旧几何参照编译，生产构建不包含。
 
 use eframe::egui;
 use egui_extras::{Size, StripBuilder};
@@ -26,6 +23,7 @@ impl Cells<'_, '_> {
 /// `StripBuilder` 的 `to_lengths` 已经把 `item_spacing` 计入总量
 /// （`sum_non_remainder` 里含 `spacing * (len - 1)`），所以这里**不能**
 /// 再自己扣一遍间距——多扣会把整排压窄，所有列布局一起变形。
+#[cfg(test)]
 fn horizontal(
     ui: &mut egui::Ui,
     gap: f32,
@@ -59,7 +57,8 @@ fn vertical(
     ui.spacing_mut().item_spacing.y = prev;
 }
 
-/// 两列：左列固定宽，右列吃掉剩余宽度。
+/// 两列：左列固定宽，右列吃掉剩余宽度（仅测试／对照试验使用）。
+#[cfg(test)]
 pub(crate) fn two_columns(
     ui: &mut egui::Ui,
     gap: f32,
@@ -69,7 +68,8 @@ pub(crate) fn two_columns(
     horizontal(ui, gap, &[Size::exact(left_w), Size::remainder()], add);
 }
 
-/// 固定行高的任意列：`sizes` 定义每列宽度。用于表单行，避免横向 strip 吃满剩余高度。
+/// 固定行高的任意列：`sizes` 定义每列宽度（仅测试／对照试验使用）。
+#[cfg(test)]
 pub(crate) fn fixed_columns(
     ui: &mut egui::Ui,
     gap: f32,
@@ -88,18 +88,8 @@ pub(crate) fn fixed_columns(
     );
 }
 
-/// 两列：左剩余宽，右固定宽（贴右）。用于“端口填满 + 通道固定”等行。
-pub(crate) fn two_columns_right(
-    ui: &mut egui::Ui,
-    gap: f32,
-    right_w: f32,
-    add: impl for<'a, 'b> FnOnce(&mut Cells<'a, 'b>),
-) {
-    horizontal(ui, gap, &[Size::remainder(), Size::exact(right_w)], add);
-}
-
 /// 三列：左固定、中间剩余、右固定；仅布局对照测试使用。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn three_columns(
     ui: &mut egui::Ui,
     gap: f32,
@@ -113,33 +103,6 @@ pub(crate) fn three_columns(
         &[Size::exact(left_w), Size::remainder(), Size::exact(right_w)],
         add,
     );
-}
-
-/// 按权重分配列宽（WPF 的 `1*` / `2*` / `4*`）。
-///
-/// 先扣掉列间距，再按权重比例分配，避免 `Size::relative` 的总和与 gap 冲突。
-/// 权重必须为正数；全为 0 时退化为等分。
-pub(crate) fn weighted_columns(
-    ui: &mut egui::Ui,
-    gap: f32,
-    weights: &[f32],
-    add: impl for<'a, 'b> FnOnce(&mut Cells<'a, 'b>),
-) {
-    if weights.is_empty() {
-        return;
-    }
-    let total: f32 = weights.iter().map(|w| w.max(0.0)).sum();
-    let usable = (ui.available_width() - gap * weights.len().saturating_sub(1) as f32).max(0.0);
-    let unit = if total > 0.0 {
-        usable / total
-    } else {
-        usable / weights.len() as f32
-    };
-    let sizes: Vec<Size> = weights
-        .iter()
-        .map(|w| Size::exact(unit * w.max(0.0)))
-        .collect();
-    horizontal(ui, gap, &sizes, add);
 }
 
 /// 内容 + 底栏：内容占剩余高度，底栏固定高。

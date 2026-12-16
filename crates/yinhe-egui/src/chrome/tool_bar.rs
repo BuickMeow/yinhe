@@ -257,9 +257,14 @@ pub fn show_auto_buttons(
     );
     let mut toggle_requested = false;
     let mut add_requested = false;
+    let row = crate::ui_kit::layout::SlotRow::new()
+        .fraction(1.0)
+        .fraction(1.0)
+        .gap(gap)
+        .height(inner.height());
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        crate::widgets::grid::weighted_columns(ui, gap, &[1.0, 1.0], |cells| {
-            cells.cell(|ui| {
+        row.show(ui, &[], |cells| {
+            cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
                 let cell = ui.max_rect();
                 let toggle = icon_button_at(
                     ui,
@@ -274,7 +279,7 @@ pub fn show_auto_buttons(
                     toggle_requested = true;
                 }
             });
-            cells.cell(|ui| {
+            cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
                 let cell = ui.max_rect();
                 let add = icon_button_at(
                     ui,
