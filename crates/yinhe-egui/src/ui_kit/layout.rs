@@ -258,10 +258,12 @@ impl SlotRow {
         let width = ui.available_width().max(1.0);
         let outer = Rect::from_min_size(start, egui::vec2(width, self.height));
         let resolved = self.resolve_rect(outer, measures);
-        ui.allocate_rect(outer, Sense::hover());
+        let response = ui.allocate_rect(outer, Sense::hover());
         let mut cells = SlotCells {
             ui,
             slots: resolved.slots,
+            outer,
+            response,
         };
         add(&mut cells)
     }
@@ -277,12 +279,34 @@ impl Default for SlotRow {
 pub(crate) struct SlotCells<'a> {
     ui: &'a mut Ui,
     slots: Vec<Rect>,
+    outer: Rect,
+    response: egui::Response,
 }
 
 impl SlotCells<'_> {
     #[cfg(test)]
     pub(crate) fn rect(&self, index: usize) -> Option<Rect> {
         self.slots.get(index).copied()
+    }
+
+    /// 指定槽位的矩形（布局结果，不随子控件内容变化）。
+    pub(crate) fn slot_rect(&self, index: usize) -> Option<Rect> {
+        self.slots.get(index).copied()
+    }
+
+    /// 整行外矩形（含内边距，已登记给父级）。
+    pub(crate) fn row_rect(&self) -> Rect {
+        self.outer
+    }
+
+    /// 整行占位响应（hover 感知，供行组件返回 `InnerResponse`）。
+    pub(crate) fn row_response(&self) -> egui::Response {
+        self.response.clone()
+    }
+
+    /// 与整行同层的 painter（裁剪区与父级一致），用于行内文字/分隔线等直接绘制。
+    pub(crate) fn painter(&self) -> egui::Painter {
+        self.ui.painter().clone()
     }
 
     /// 在指定槽位内创建子 UI 并渲染；子 UI 的实际占用不得超出所分配矩形。

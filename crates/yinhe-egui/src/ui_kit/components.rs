@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, CursorIcon, Response, Sense, Stroke, Ui, Widge
 use egui_material_icons::MaterialIcon;
 
 use super::controls::{self, ButtonKind};
+use super::layout::{Padding, SlotRow};
 use super::tokens::{ColorRole, Tokens};
 use super::typography::{self, TypeStyle};
 
@@ -107,34 +108,44 @@ pub(crate) fn settings_row<R>(
     // D5 设置页密度：行步长 32，单行标题；不再默认渲染第二行说明文字。
     let _ = hint;
     let height = tokens.px(super::tokens::density::SETTINGS_ROW_STEP);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    if !first {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.min.y + 0.5,
-            Stroke::new(1.0, tokens.palette.border),
-        );
-    }
     let pad_x = tokens.px(14.0);
-    let inner = rect.shrink2(egui::vec2(pad_x, 0.0));
-    let reserve = tokens.px(280.0).min(inner.width() * 0.65);
-    let copy_max = (inner.width() - reserve - tokens.px(12.0)).max(tokens.px(80.0));
-    let copy_rect =
-        egui::Rect::from_min_max(inner.min, egui::pos2(inner.min.x + copy_max, inner.max.y));
-    row_copy(ui.painter(), tokens, title, "", copy_rect);
-    let control_rect = egui::Rect::from_min_max(
-        egui::pos2(copy_rect.max.x + tokens.px(12.0), inner.min.y),
-        inner.max,
-    );
-    let response = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(control_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            add_control,
-        )
-        .inner;
-    egui::InnerResponse::new(response, resp)
+    let inner_w = (width - pad_x * 2.0).max(0.0);
+    let reserve = tokens.px(280.0).min(inner_w * 0.65);
+    let row = SlotRow::new()
+        .fraction(1.0)
+        .fixed(reserve)
+        .gap(tokens.px(12.0))
+        .height(height)
+        .padding(Padding {
+            left: pad_x,
+            right: pad_x,
+            top: 0.0,
+            bottom: 0.0,
+        });
+    let (inner, resp) = row.show(ui, &[], |cells| {
+        let rect = cells.row_rect();
+        let painter = cells.painter();
+        if !first {
+            painter.hline(
+                rect.x_range(),
+                rect.min.y + 0.5,
+                Stroke::new(1.0, tokens.palette.border),
+            );
+        }
+        if let Some(copy_rect) = cells.slot_rect(0) {
+            row_copy(&painter, tokens, title, "", copy_rect);
+        }
+        drop(painter);
+        let inner = cells
+            .child(
+                1,
+                egui::Layout::right_to_left(egui::Align::Center),
+                add_control,
+            )
+            .unwrap_or_else(|| unreachable!("settings_row: 槽位 1 必须存在"));
+        (inner, cells.row_response())
+    });
+    egui::InnerResponse::new(inner, resp)
 }
 
 /// 表单行（`.form-row`）：92 宽标签列 + 12 间距 + 右侧弹性控件区，最小高 32。
@@ -144,41 +155,48 @@ pub(crate) fn form_row<R>(
     label: &str,
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    let width = ui.available_width().max(1.0);
     // 行步长 = 当前作用域控件高 + 4（紧凑 24、弹窗 28）。
     let height = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-    let pad_left = tokens.px(4.0);
-    let label_w = tokens.px(92.0);
-    let gap = tokens.px(12.0);
-    let label_galley = typography::layout_truncated(
-        ui.painter(),
-        tokens,
-        TypeStyle::Label,
-        tokens.palette.text_2,
-        label,
-        label_w,
-    );
-    ui.painter().galley(
-        egui::pos2(
-            rect.min.x + pad_left,
-            rect.center().y - label_galley.size().y * 0.5,
-        ),
-        label_galley,
-        tokens.palette.text_2,
-    );
-    let control_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.min.x + pad_left + label_w + gap, rect.min.y),
-        rect.max,
-    );
-    let inner = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(control_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            add_control,
-        )
-        .inner;
+    let row = SlotRow::new()
+        .fixed(tokens.px(92.0))
+        .fraction(1.0)
+        .gap(tokens.px(12.0))
+        .height(height)
+        .padding(Padding {
+            left: tokens.px(4.0),
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        });
+    let (inner, resp) = row.show(ui, &[], |cells| {
+        if let Some(label_rect) = cells.slot_rect(0) {
+            let painter = cells.painter();
+            let label_galley = typography::layout_truncated(
+                &painter,
+                tokens,
+                TypeStyle::Label,
+                tokens.palette.text_2,
+                label,
+                label_rect.width(),
+            );
+            painter.galley(
+                egui::pos2(
+                    label_rect.min.x,
+                    label_rect.center().y - label_galley.size().y * 0.5,
+                ),
+                label_galley,
+                tokens.palette.text_2,
+            );
+        }
+        let inner = cells
+            .child(
+                1,
+                egui::Layout::left_to_right(egui::Align::Center),
+                add_control,
+            )
+            .unwrap_or_else(|| unreachable!("form_row: 槽位 1 必须存在"));
+        (inner, cells.row_response())
+    });
     egui::InnerResponse::new(inner, resp)
 }
 

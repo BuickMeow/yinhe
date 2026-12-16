@@ -8,6 +8,7 @@
 
 use crate::scaling::scaled_font;
 use crate::ui_kit::components;
+use crate::ui_kit::layout::SlotRow;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 use eframe::egui;
@@ -47,26 +48,37 @@ pub(crate) fn field_row(ui: &mut egui::Ui, title: &str, add_control: impl FnOnce
     let tokens = Tokens::active(ui.ctx());
     let width = ui.available_width();
     let h = crate::widgets::control::h(ui.ctx());
-    let ltr = egui::Layout::left_to_right(egui::Align::Center);
-    let rtl = egui::Layout::right_to_left(egui::Align::Center);
-    ui.allocate_ui_with_layout(egui::vec2(width, h), ltr, |ui| {
-        ui.spacing_mut().item_spacing.x = tokens.px(12.0);
-        if !title.is_empty() {
-            let w = tokens.px(74.0).min(width * 0.4);
-            let label_font = typography::font_id(&tokens, TypeStyle::Label);
-            ui.allocate_ui_with_layout(egui::vec2(w, h), ltr, |ui| {
-                ui.set_min_width(w);
+    let gap = tokens.px(12.0);
+    let label_w = tokens.px(74.0).min(width * 0.4);
+    let label_font = typography::font_id(&tokens, TypeStyle::Label);
+    let label_color = tokens.palette.text_2;
+    let has_label = !title.is_empty();
+    // 槽位行：标签列宽固定，控件列吃剩余宽度并右对齐；空标签时控件独占整行。
+    let row = if has_label {
+        SlotRow::new()
+            .fixed(label_w)
+            .fraction(1.0)
+            .gap(gap)
+            .height(h)
+    } else {
+        SlotRow::new().fraction(1.0).height(h)
+    };
+    row.show(ui, &[], |cells| {
+        let control_slot = if has_label { 1 } else { 0 };
+        if has_label {
+            cells.child_centered(0, |ui| {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(title)
                             .font(label_font)
-                            .color(tokens.palette.text_2),
+                            .color(label_color),
                     )
                     .truncate(),
                 );
             });
         }
-        ui.with_layout(rtl, |ui| {
+        cells.child(control_slot, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             ui.push_id(raw_title, |ui| {
                 ui.name_inputs(title, add_control);
             });
@@ -129,11 +141,10 @@ pub(crate) fn value_row_styled(
 /// 内联行：把「文本 + 更高控件」放在同一条水平线上时使用。
 fn inline_row(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     let h = crate::widgets::control::h(ui.ctx());
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), h),
-        egui::Layout::left_to_right(egui::Align::Center),
-        add_contents,
-    );
+    let row = SlotRow::new().fraction(1.0).height(h);
+    row.show(ui, &[], |cells| {
+        cells.child_centered(0, add_contents);
+    });
 }
 
 /// 右栏字段卡片：UI Kit 表面色卡片（12px 圆角、6px 内边距、组内 4 间距）。
