@@ -869,11 +869,19 @@ pub(crate) fn slider(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
+    // 数值映射与拇指中心共用同一段有效行程 [min + r, max - r]：
+    // 指针在拇指中心上时数值与拇指严格 1:1，两端不再出现“数值在变、拇指不动”。
+    let thumb_r = tokens.px(9.0);
+    let (track_min, track_w) = if rect.width() > thumb_r * 2.0 {
+        (rect.min.x + thumb_r, rect.width() - thumb_r * 2.0)
+    } else {
+        (rect.min.x, rect.width().max(1.0))
+    };
     if enabled
         && (resp.dragged() || resp.clicked())
         && let Some(pos) = resp.interact_pointer_pos()
     {
-        let t = ((pos.x - rect.min.x) / w.max(1.0)).clamp(0.0, 1.0);
+        let t = ((pos.x - track_min) / track_w).clamp(0.0, 1.0);
         *value = (min + span * t).clamp(min, max);
         resp.mark_changed();
     }
@@ -887,9 +895,7 @@ pub(crate) fn slider(
             mix(tokens.palette.surface_3, tokens.palette.bg, 0.4)
         };
         ui.painter().rect_filled(rect, radius, track_fill);
-        let thumb_r = tokens.px(9.0);
-        let center_x =
-            (rect.min.x + norm * rect.width()).clamp(rect.min.x + thumb_r, rect.max.x - thumb_r);
+        let center_x = track_min + norm * track_w;
         let accent = if enabled {
             tokens.palette.accent
         } else {
@@ -1502,5 +1508,69 @@ mod tests {
                 });
             });
         h.run();
+    }
+
+    /// 滑块数值映射与拇指中心共用同一有效行程：指针停在拇指中心时数值严格对应，
+    /// 两端低速拖动不再出现数值变化而拇指不动。
+    #[test]
+    fn slider_value_and_thumb_share_effective_travel() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(240.0, 60.0))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    let tokens = Tokens::active(ui.ctx());
+                    slider(ui, &tokens, value, 0.0..=1.0, 170.0, "缩放", true);
+                },
+                0.5f32,
+            );
+        h.run();
+        let rect = h
+            .query_all_by_role(egui::Role::Slider)
+            .next()
+            .expect("滑块应可查询")
+            .rect();
+        let tokens = Tokens::active(&h.ctx);
+        let r = tokens.px(9.0);
+        let travel = rect.width() - r * 2.0;
+        let click = |h: &mut egui_kittest::Harness<'_, f32>, pos: egui::Pos2| {
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        };
+        // 拇指中心落在 25% 位置：数值应恰好是 0.25。
+        click(
+            &mut h,
+            egui::pos2(rect.min.x + r + travel * 0.25, rect.center().y),
+        );
+        assert!(
+            (*h.state() - 0.25).abs() < 0.005,
+            "拇指中心在 25% 时数值应为 0.25，实际 {}",
+            *h.state()
+        );
+        // 左端有效行程内（拇指左缘附近）仍能拖到最小值。
+        click(&mut h, egui::pos2(rect.min.x + 1.0, rect.center().y));
+        assert!((*h.state()).abs() < 0.001, "拖到最左应到最小值，实际 {}", *h.state());
+        // 右端有效行程内拖到最大值。
+        click(&mut h, egui::pos2(rect.max.x - 1.0, rect.center().y));
+        assert!(
+            (1.0 - *h.state()).abs() < 0.001,
+            "拖到最右应到最大值，实际 {}",
+            *h.state()
+        );
     }
 }
