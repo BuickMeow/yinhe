@@ -63,3 +63,25 @@
 > 后续按主对话逐批授权执行。第二批合并外观与搜索入口、恢复滚动、固定 DPI 和字号滑道、恢复 Popup 行距断言。第三批恢复原开关动画、数字编辑与中文解析，清理双重背景和 Popup，测组合框长文本。第四批做三分栏紧凑密度、主题三列同基线、搜索提示居中和原生标题栏。第五批核对中英、深浅色、缩放及剩余页面，删除已验证可替代的重复代码。每批以本方案相应章节为验收项，发现新回归立即记入失败清单。
 >
 > 每项先写能暴露原问题的生产入口回归测试，再改实现。遵守项目 fmt、定向 clippy、测试时限及中文提交规范。禁止降低断言、跳过失败、改基准自证通过。报告只给提交号、前后实测数据、截图路径、测试命令与结果、遗留风险。主对话负责独立复核和最终打包。若机器无法验证原生交互，明确标未测。
+
+## 恢复状态（2026-12-16，WP4/WP5 后）
+
+以下状态以实装提交与自动化测试为准；离屏结果不等于实机验收，实机项单列未测。
+
+| 条目 | 状态 | 提交 / 证据 |
+| --- | --- | --- |
+| 编辑语义被样板覆盖（右栏 UI Kit 分流、inspector_page 样板、设置外观分流） | 已解决 | `a0862158`、`4d5759b0`；`inspector_page.rs` 已随 `77651796` 删除；`right_panel::track_recovery_tests` 8 项、`appearance_page_reachable_from_search_and_nav_identically` |
+| 外观页无法滚动 | 已解决 | `4d5759b0`；`appearance_page_scrolls_at_small_height`、`settings_all_categories_scroll_to_end_at_small_height` |
+| 音轨属性不可滚动 | 已解决 | `a0862158`；`track_panel_scrolls_at_small_height_to_last_row`、`three_track_columns_scroll_independently`、`identical_panel_kinds_keep_independent_scroll_state` |
+| 右栏组距越排越大 | 已解决 | `a0862158`、`0b8132f7`；`track_panel_uses_d5_compact_density`；18px 间距与 7px 补白随样板删除 |
+| DPI、字号拖动时滑条移动 | 已解决 | `4d5759b0`、`c13b33f6`；`dpi_slider_geometry_stable_across_value_digits`、`dpi_slider_commits_once_on_release`、`reset_slot_fits_long_localized_labels` |
+| 主题三色块阶梯错位 | 已解决 | `b939292c`；`theme_color_swatches_share_center_and_baselines` |
+| macOS 红绿灯错位 | 部分解决 | 标题栏统一 32（`0b8132f7`），弹窗正文起点与标题栏一致（`18bbd789`）；原生红绿灯位置需实机截图核对，未测 |
+| 搜索提示偏下 | 已解决 | `7febc433`；`search_placeholder_centered_with_input_text` |
+| Popup 双底双框和下拉文字截断 | 已解决（离屏） | `9e55fd8c`、`020ca004`；`combo_popup_has_single_background_and_no_extra_border`、`combo_text_not_clipped` |
+| 原控件保留清单（switch 动画、数字输入与中文解析、stepper） | 已解决 | `9e55fd8c`、`81751025`、`53886f8c`；`switch_animates_on_user_click_and_skips_on_programmatic_change`、`number_field_accepts_typed_text_including_chinese_period`、`numeric_field_keeps_row_cursor_after_itself`、`stepper_keeps_row_cursor_after_itself` |
+| 布局契约：图册间距断言 | 已恢复 | `d8a5c77b`；`GalleryEnd` 基准组邻行等距、步长 28、累计偏差与末项可达断言 |
+| 图册矩阵与高 DPI 模拟 | 已修复 | `8e8fb388`（右栏三分栏）、`0c2fcc9c`（高 DPI 不再裁弹窗）；12 组矩阵记录见 `docs/2026-12/desktop-ui-acceptance-2026-12.md` |
+| 展示样板与重复实现清理 | 已解决 | `77651796`；删除 `ui_kit/inspector_page.rs`、`ui_kit/showcase.rs` 与无生产调用的布局/组件/compat/令牌项，移除 `#![allow(dead_code)]` |
+| 44 页验收 | 待复核 / 未验收 | 执行者已完成结构、几何、交互、适配自查；视觉项缺同状态设计稿与叠图记未测，等待独立复核（见 `desktop-ui-acceptance-2026-12.md`） |
+| 实机场景：原生标题栏/红绿灯、多屏、真实 DPI、系统输入法、release `.app` 实机点击、Android/iOS | 未测 | 本轮仅离屏 egui_kittest 与图册；未实机点击 |

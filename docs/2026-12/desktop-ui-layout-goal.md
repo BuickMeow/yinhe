@@ -134,7 +134,7 @@
 - [x] WP2 原 Widget 行为与 Popup（9e55fd8c）
 - [x] WP3 紧凑密度与几何细节（7febc433、b939292c、020ca004、0b8132f7）
 - [x] WP4 全量回归（图册 + 验收记录）（`0c2fcc9c`、`docs/2026-12/desktop-ui-acceptance-2026-12.md`）
-- [ ] WP5 清理
+- [x] WP5 清理（77651796）
 
 ## 9. 启动提示词
 
