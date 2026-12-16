@@ -846,18 +846,18 @@ pub(crate) fn segmented_control(
     changed
 }
 
-pub(crate) fn slider(
+pub(crate) fn slider<Num: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     tokens: &Tokens,
-    value: &mut f32,
-    range: RangeInclusive<f32>,
+    value: &mut Num,
+    range: RangeInclusive<Num>,
     width: f32,
     name: &str,
     enabled: bool,
 ) -> Response {
-    let min = *range.start();
-    let max = *range.end();
-    let span = (max - min).max(f32::EPSILON);
+    let min = range.start().to_f64();
+    let max = range.end().to_f64();
+    let span = (max - min).max(f64::EPSILON);
     let w = width * tokens.factor;
     let h = tokens.px(22.0);
     let sense = if enabled {
@@ -881,12 +881,57 @@ pub(crate) fn slider(
         && (resp.dragged() || resp.clicked())
         && let Some(pos) = resp.interact_pointer_pos()
     {
-        let t = ((pos.x - track_min) / track_w).clamp(0.0, 1.0);
-        *value = (min + span * t).clamp(min, max);
-        resp.mark_changed();
+        let t = ((pos.x - track_min) / track_w).clamp(0.0, 1.0) as f64;
+        let next = (min + span * t).clamp(min, max);
+        if next != value.to_f64() {
+            *value = Num::from_f64(next);
+            resp.mark_changed();
+        }
     }
-    let norm = ((*value - min) / span).clamp(0.0, 1.0);
-    resp.widget_info(|| WidgetInfo::slider(enabled, norm as f64, name.to_owned()));
+    // 键盘 / 读屏动作：与 egui 原生 Slider 一致（方向键、PageUp/Down、
+    // Home/End、AccessKit Increment/Decrement）。自绘 Slider 不接这些，
+    // 读屏的「增大/减小」手势和键盘用户都完全无效。
+    if enabled && resp.has_focus() && !resp.dragged() {
+        let step = span / 100.0;
+        let current = value.to_f64();
+        let mut delta = 0.0f64;
+        ui.input(|i| {
+            if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
+                delta += step;
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
+                delta -= step;
+            }
+            if i.key_pressed(egui::Key::PageUp) {
+                delta += step * 10.0;
+            }
+            if i.key_pressed(egui::Key::PageDown) {
+                delta -= step * 10.0;
+            }
+            if i.key_pressed(egui::Key::Home) {
+                delta = min - current;
+            }
+            if i.key_pressed(egui::Key::End) {
+                delta = max - current;
+            }
+            delta += i.num_accesskit_action_requests(resp.id, egui::accesskit::Action::Increment)
+                as f64
+                * step;
+            delta -= i.num_accesskit_action_requests(resp.id, egui::accesskit::Action::Decrement)
+                as f64
+                * step;
+        });
+        if delta != 0.0 {
+            let next = (current + delta).clamp(min, max);
+            if next != current {
+                *value = Num::from_f64(next);
+                resp.mark_changed();
+            }
+        }
+    }
+    let norm = ((value.to_f64() - min) / span).clamp(0.0, 1.0);
+    let norm_f = norm as f32;
+    resp.widget_info(|| WidgetInfo::slider(enabled, norm, name.to_owned()));
     if ui.is_rect_visible(rect) {
         let radius = h * 0.5;
         let track_fill = if enabled {
@@ -895,7 +940,7 @@ pub(crate) fn slider(
             mix(tokens.palette.surface_3, tokens.palette.bg, 0.4)
         };
         ui.painter().rect_filled(rect, radius, track_fill);
-        let center_x = track_min + norm * track_w;
+        let center_x = track_min + norm_f * track_w;
         let accent = if enabled {
             tokens.palette.accent
         } else {
@@ -1725,5 +1770,47 @@ mod tests {
         );
 
         assert!(checked, "Space 应只切换一次，不能翻回 false");
+    }
+
+    /// 回归：聚焦滑块后，方向键必须能按一步（量程/100）改值。
+    #[test]
+    fn arrow_key_changes_slider_value() {
+        let ctx = egui::Context::default();
+        let mut value = 0.5f32;
+        let mut id = None;
+        let run = |events: Vec<egui::Event>, value: &mut f32, id: &mut Option<egui::Id>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(300.0, 100.0),
+                )),
+                ..Default::default()
+            };
+            input.events = events;
+            ctx.run_ui(input, |ui| {
+                let tokens = Tokens::active(ui.ctx());
+                let resp = slider(ui, &tokens, value, 0.0..=1.0, 120.0, "测试滑块", true);
+                *id = Some(resp.id);
+            })
+            .drop_without_applying_deltas();
+        };
+
+        run(Vec::new(), &mut value, &mut id);
+        ctx.memory_mut(|m| m.request_focus(id.expect("slider id")));
+        run(
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &mut value,
+            &mut id,
+        );
+        assert!(
+            (value - 0.51).abs() < 1e-5,
+            "ArrowRight 应加一个默认步长（量程/100）: {value}"
+        );
     }
 }

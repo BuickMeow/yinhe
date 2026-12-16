@@ -401,18 +401,14 @@ pub(crate) fn param_row(
         });
         cells.cell(|ui| {
             let mut value = live;
-            let slider = ui
-                .add_enabled_ui(!p.read_only, |ui| {
-                    crate::widgets::slider::control_slider(
-                        ui,
-                        &mut value,
-                        p.min..=p.max,
-                        ui.available_width().max(1.0),
-                        None,
-                        false,
-                    )
-                })
-                .inner;
+            let slider = crate::ui_kit::compat::slider(
+                ui,
+                &mut value,
+                p.min..=p.max,
+                ui.available_width().max(1.0),
+                &label,
+                !p.read_only,
+            );
             crate::widgets::hint::hover(ui.ctx(), &slider, t!("hint.mix.param_slider"));
             if slider.changed() {
                 editing.insert(p.id, value);

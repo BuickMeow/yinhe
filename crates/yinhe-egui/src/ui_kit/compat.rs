@@ -231,6 +231,28 @@ pub(crate) fn setting_group_separator(ui: &mut egui::Ui) -> egui::Rect {
     rect
 }
 
+pub(crate) fn slider<Num: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut Num,
+    range: RangeInclusive<Num>,
+    width: f32,
+    name: &str,
+    enabled: bool,
+) -> Response {
+    let tokens = Tokens::active(ui.ctx());
+    // 兼容层既有调用方传的是已缩放后的 egui 逻辑点；`controls::slider` 接收设计基准宽度。
+    let design_w = width / tokens.factor;
+    controls::slider(
+        ui,
+        &tokens,
+        value,
+        range,
+        design_w,
+        name,
+        enabled && ui.is_enabled(),
+    )
+}
+
 pub(crate) fn stepper<Num: egui::emath::Numeric>(value: &mut Num) -> Stepper<'_, Num> {
     Stepper {
         value,

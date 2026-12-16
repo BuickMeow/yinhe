@@ -25,7 +25,6 @@ pub(crate) mod scroll;
 pub mod scrollbar;
 pub(crate) mod segmented;
 pub mod selection_actions;
-pub(crate) mod slider;
 pub mod split_handle;
 pub(crate) mod square_lock;
 pub(crate) mod switch;
