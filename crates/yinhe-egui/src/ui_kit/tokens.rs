@@ -39,6 +39,76 @@ const fn rgba_unmultiplied(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 }
 
 impl Palette {
+    /// 从当前主题派生 UI Kit 色板：新控件跟随主题切换（不再写死暗/亮两套色号）。
+    ///
+    /// 语义映射：背景/主文字/强调色直接取主题；表面层级按明暗方向混合主文字；
+    /// 描边与半透明强调底色由主文字/强调色带 alpha 派生。
+    pub(crate) fn from_theme(t: &yinhe_theme::egui_colors::Theme) -> Self {
+        use yinhe_theme::egui_colors::{contrast_text, mix};
+        let bg = t.app_bg;
+        let dark = t.dark_mode;
+        let mix_bg = |toward: Color32, k: f32| mix(bg, toward, k);
+        let bg_elevated = if dark {
+            mix_bg(t.text_primary, 0.02)
+        } else {
+            mix_bg(Color32::WHITE, 0.33)
+        };
+        let surface = if dark {
+            mix_bg(t.text_primary, 0.045)
+        } else {
+            Color32::WHITE
+        };
+        let surface_2 = if dark {
+            mix_bg(t.text_primary, 0.08)
+        } else {
+            mix_bg(Color32::BLACK, 0.035)
+        };
+        let surface_3 = if dark {
+            mix_bg(t.text_primary, 0.13)
+        } else {
+            mix_bg(Color32::BLACK, 0.075)
+        };
+        let surface_hover = if dark {
+            mix_bg(t.text_primary, 0.10)
+        } else {
+            mix_bg(Color32::BLACK, 0.03)
+        };
+        let text = t.text_primary;
+        let text_2 = if dark {
+            t.text_secondary
+        } else {
+            t.text_muted
+        };
+        let text_3 = if dark {
+            mix(t.text_muted, t.text_label, 0.55)
+        } else {
+            t.text_label
+        };
+        let accent = t.accent_active;
+        let accent_strong = mix(accent, Color32::BLACK, if dark { 0.12 } else { 0.10 });
+        let rgba = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+        Self {
+            bg,
+            bg_elevated,
+            surface,
+            surface_2,
+            surface_3,
+            surface_hover,
+            border: rgba(text, if dark { 17 } else { 20 }),
+            border_strong: rgba(text, if dark { 33 } else { 41 }),
+            text,
+            text_2,
+            text_3,
+            accent,
+            accent_strong,
+            accent_soft: rgba(accent, if dark { 36 } else { 26 }),
+            accent_border: rgba(accent, if dark { 140 } else { 133 }),
+            on_accent: contrast_text(accent),
+            danger: t.danger,
+            warning: t.warning_gold,
+        }
+    }
+
     pub(crate) fn dark() -> Self {
         Self {
             bg: rgb(25, 25, 28),
@@ -130,7 +200,11 @@ pub(crate) struct Tokens {
 
 impl Tokens {
     pub(crate) fn new(ctx: &eframe::egui::Context, dark: bool) -> Self {
-        let palette = if dark {
+        // 与当前主题同明暗时按主题派生（生产路径全部传 `theme::dark_mode()`）；
+        // 显式指定相反明暗仅用于测试/预览，回落到固定基础色板。
+        let palette = if dark == crate::theme::dark_mode() {
+            Palette::from_theme(&crate::theme::current())
+        } else if dark {
             Palette::dark()
         } else {
             Palette::light()
@@ -165,7 +239,33 @@ impl Tokens {
 
 #[cfg(test)]
 mod tests {
-    use super::density;
+    use super::*;
+    use yinhe_theme::base::BaseColors;
+
+    /// UI Kit 色板跟随当前主题预设（不再写死暗/亮两套色号）。
+    #[test]
+    fn tokens_follow_active_theme_preset() {
+        let ctx = eframe::egui::Context::default();
+        crate::theme::set_theme(BaseColors::DARK);
+        let dark = Tokens::new(&ctx, true).palette;
+        assert_eq!(dark.bg, crate::theme::app_bg());
+        assert_eq!(dark.accent, crate::theme::accent_active());
+        assert_eq!(dark.text, crate::theme::text_primary());
+
+        crate::theme::set_theme(BaseColors::DRACULA);
+        let preset = Tokens::new(&ctx, true).palette;
+        assert_eq!(preset.bg, crate::theme::app_bg());
+        assert_eq!(preset.accent, crate::theme::accent_active());
+        assert_ne!(preset.bg, dark.bg, "主题切换后色板背景应跟随");
+        assert_ne!(preset.surface, dark.surface, "主题切换后表面色应跟随");
+        assert_ne!(preset.accent, dark.accent, "主题切换后强调色应跟随");
+
+        // 显式指定与当前主题相反的模式时仍提供对应明暗的基础色板（测试/预览用）。
+        let light = Tokens::new(&ctx, false).palette;
+        assert_eq!(light.bg, Palette::light().bg);
+
+        crate::theme::set_theme(BaseColors::DARK);
+    }
 
     /// DTOKENS：D5 密度表的唯一来源，改规格必须先改这里并同步测试。
     #[test]

@@ -28,7 +28,7 @@ pub(crate) fn color_edit_button(
                 .stroke(if borderless {
                     Stroke::NONE
                 } else {
-                    Stroke::new(1.0, egui::Color32::from_gray(100))
+                    Stroke::new(1.0, crate::theme::line_fg())
                 })
                 .min_size(size)
                 .corner_radius(if borderless { 8.0 } else { 3.0 }),
@@ -123,7 +123,7 @@ fn sv_panel(ui: &mut egui::Ui, hsva: &mut Hsva) -> bool {
         ui.painter().rect_stroke(
             rect,
             0.0,
-            Stroke::new(1.0, egui::Color32::from_gray(80)),
+            Stroke::new(1.0, crate::theme::line_fg()),
             StrokeKind::Inside,
         );
         // 当前点标记（白圈黑边，明暗底都可见）
@@ -158,7 +158,7 @@ fn hue_bar(ui: &mut egui::Ui, hsva: &mut Hsva) -> bool {
         ui.painter().rect_stroke(
             rect,
             0.0,
-            Stroke::new(1.0, egui::Color32::from_gray(80)),
+            Stroke::new(1.0, crate::theme::line_fg()),
             StrokeKind::Inside,
         );
         let x = rect.min.x + hsva.h * rect.width();
