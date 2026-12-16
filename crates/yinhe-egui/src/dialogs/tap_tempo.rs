@@ -130,6 +130,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState
                         &tokens,
                         title.as_ref(),
                         "tap_tempo",
+                        false,
                         &mut close,
                     );
                     let window = ui.max_rect();

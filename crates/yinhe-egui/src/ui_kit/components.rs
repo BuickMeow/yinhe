@@ -192,8 +192,21 @@ pub(crate) fn list_row(
     selected: bool,
     enabled: bool,
 ) -> Response {
+    list_row_sized(ui, tokens, name, right, selected, enabled, 36.0)
+}
+
+/// 指定高度的列表行（调式等紧凑列表使用 26~30 逻辑像素）。
+pub(crate) fn list_row_sized(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    name: &str,
+    right: &str,
+    selected: bool,
+    enabled: bool,
+    height_css: f32,
+) -> Response {
     let width = ui.available_width().max(1.0);
-    let height = tokens.px(36.0);
+    let height = tokens.px(height_css);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -489,6 +502,7 @@ pub(crate) fn dialog_titlebar_left(
     tokens: &Tokens,
     title: &str,
     id_salt: &str,
+    allow_maximize: bool,
     close: &mut bool,
 ) -> Response {
     let width = ui.available_width().max(1.0);
@@ -537,6 +551,20 @@ pub(crate) fn dialog_titlebar_left(
     );
     if drag.dragged_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    if allow_maximize && drag.clicked_by(egui::PointerButton::Primary) {
+        const DOUBLE_CLICK_MS: f64 = 400.0;
+        let dbl_id = ui.scope_id().with((id_salt, "dbl"));
+        let now = ui.input(|i| i.time);
+        let last: f64 = ui.data_mut(|d| d.get_persisted(dbl_id)).unwrap_or(0.0);
+        if now - last < DOUBLE_CLICK_MS / 1000.0 {
+            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            ui.data_mut(|d| d.insert_persisted(dbl_id, 0.0));
+        } else {
+            ui.data_mut(|d| d.insert_persisted(dbl_id, now));
+        }
     }
     let close_resp = ui.interact(
         close_rect,

@@ -22,6 +22,9 @@
   - `components::dialog_titlebar_left` 抽为共享标题栏，尚未保存窗口同步复用，删除重复自绘；
   - 测试 `dialogs::tap_tempo::tests` 8 passed。
 
+- 调式窗口：`dialogs/scale.rs` 迁移到 UI Kit：左对齐标题栏（支持双击最大化）、三列根音/音阶/迷你键盘卡片（12 列行高 26 以在 520 高窗口内保留选项）、名称说明、覆盖显示/工程事件复选框、右对齐取消/确定底栏；保留插入模式、覆盖/工程事件动作与窗口关闭语义；删除旧 `rows::option_row` / 旧列头绘制；
+  - `components::list_row_sized` 支持紧凑列表行高；测试 `dialogs::scale::tests::scale_body_updates_selection_and_options` 通过（根音、音阶与两个复选框交互）。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

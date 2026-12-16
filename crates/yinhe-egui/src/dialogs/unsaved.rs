@@ -58,6 +58,7 @@ pub(crate) fn show_viewport(
                         &tokens,
                         t!("dialog.unsaved.title").as_ref(),
                         "unsaved",
+                        false,
                         &mut title_close,
                     );
                     if title_close {

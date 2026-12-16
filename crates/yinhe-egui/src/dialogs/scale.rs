@@ -10,11 +10,11 @@ use rust_i18n::t;
 
 use yinhe_types::{NOTE_NAMES, ScaleType};
 
-use crate::chrome::dialog::{
-    centered_viewport_builder, content_with_bottom_buttons, title_bar_left,
-};
-use crate::chrome::dialog_buttons::{DialogButton, btn_zone_h, dialog_button_row};
-use crate::widgets::rows;
+use crate::chrome::dialog::centered_viewport_builder;
+use crate::ui_kit::components;
+use crate::ui_kit::controls;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
 pub const VIEWPORT_ID: &str = "scale_dialog";
 
@@ -103,49 +103,62 @@ impl ScaleDialogState {
 
         ctx.show_viewport_immediate(
             viewport_id,
-            // 高度按内容实际高度收口（列表 260 + 名称/开关 + 按钮区），避免底部大片留白。
             centered_viewport_builder(ctx, title.as_ref(), [620.0, 520.0], true),
             |vctx, _class| {
                 if vctx.input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
+                let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
                 egui::CentralPanel::default()
-                    .frame(egui::Frame {
-                        fill: crate::theme::app_bg(),
-                        ..Default::default()
-                    })
+                    .frame(
+                        egui::Frame::new()
+                            .fill(tokens.palette.bg)
+                            .inner_margin(egui::Margin::same(0)),
+                    )
                     .show(vctx, |ui| {
+                        let window = ui.max_rect();
+                        ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
                         let mut title_close = false;
-                        title_bar_left(ui, title.as_ref(), &mut title_close, true);
+                        components::dialog_titlebar_left(
+                            ui,
+                            &tokens,
+                            title.as_ref(),
+                            "scale",
+                            true,
+                            &mut title_close,
+                        );
                         if title_close {
                             close = true;
                         }
-                        crate::chrome::dialog::body_frame().show(ui, |ui| {
-                            let zone = btn_zone_h(ui.ctx());
-                            content_with_bottom_buttons(
-                                ui,
-                                zone,
-                                |ui| {
-                                    ui.with_layout(
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            self.body(ui);
-                                        },
-                                    );
-                                },
-                                |ui| {
-                                    let cancel = t!("common.cancel");
-                                    let ok = t!("common.ok");
-                                    clicked = dialog_button_row(
-                                        ui,
-                                        &[
-                                            DialogButton::secondary(cancel.as_ref()),
-                                            DialogButton::primary(ok.as_ref()),
-                                        ],
-                                    );
-                                },
-                            );
-                        });
+                        self.body(ui, &tokens, window);
+                        let footer = egui::Rect::from_min_max(
+                            egui::pos2(window.min.x, window.max.y - tokens.px(66.0)),
+                            window.max,
+                        );
+                        let ok = t!("common.ok").to_string();
+                        let cancel = t!("common.cancel").to_string();
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(footer)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                            |ui| {
+                                let (cancel_clicked, ok_clicked) = components::dialog_footer(
+                                    ui,
+                                    &tokens,
+                                    window.width() / tokens.factor,
+                                    None,
+                                    &ok,
+                                    &cancel,
+                                    true,
+                                );
+                                if cancel_clicked {
+                                    clicked = Some(0);
+                                }
+                                if ok_clicked {
+                                    clicked = Some(1);
+                                }
+                            },
+                        );
                     });
                 if close || clicked.is_some() {
                     vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -180,161 +193,164 @@ impl ScaleDialogState {
         action
     }
 
-    /// 对话框主体：根音/音阶列表卡片 + 迷你钢琴卷帘预览卡片 + 名称 + 开关。
-    fn body(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.0;
+    /// 对话框主体：根音/音阶列表卡片 + 迷你钢琴预览卡片 + 名称 + 开关。
+    fn body(&mut self, ui: &mut egui::Ui, tokens: &Tokens, window: egui::Rect) {
+        let left = window.min.x + tokens.px(20.0);
+        let top = window.min.y + tokens.px(38.0 + 14.0);
+        let heading_h = tokens.px(16.0);
+        let heading_gap = tokens.px(4.0);
+        let row_h = 26.0;
+        let card_h = tokens.px(12.0 * row_h + 6.0);
+        let card_y = top + heading_h + heading_gap;
+        let gap_x = tokens.px(12.0);
+        let root_w = tokens.px(76.0);
+        let scale_w = tokens.px(172.0);
+        let preview_x = left + root_w + gap_x + scale_w + gap_x;
+        let preview_w = (window.max.x - tokens.px(20.0) - preview_x).max(1.0);
 
-        let row_h = scale(28.0);
-        let card_pad = 2.0;
-        let card_h = 12.0 * row_h + 2.0 * scale(card_pad);
-        let heading_h = scale(16.0);
-        let heading_gap = scale(4.0);
-        let columns_h = heading_h + heading_gap + card_h;
+        let root_rect =
+            egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(root_w, heading_h));
+        let scale_rect = egui::Rect::from_min_size(
+            egui::pos2(left + root_w + gap_x, top),
+            egui::vec2(scale_w, heading_h),
+        );
+        draw_heading(ui, tokens, root_rect, t!("timecode.root").as_ref());
+        draw_heading(ui, tokens, scale_rect, t!("timecode.scale").as_ref());
 
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), columns_h),
-            egui::Layout::top_down(egui::Align::Min),
+        let root_card =
+            egui::Rect::from_min_size(egui::pos2(left, card_y), egui::vec2(root_w, card_h));
+        let scale_card = egui::Rect::from_min_size(
+            egui::pos2(left + root_w + gap_x, card_y),
+            egui::vec2(scale_w, card_h),
+        );
+        let preview_card =
+            egui::Rect::from_min_size(egui::pos2(preview_x, card_y), egui::vec2(preview_w, card_h));
+
+        let mut chosen_root = None;
+        card_at(ui, tokens, root_card, 3.0, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("scale_root_list")
+                .max_height(card_h - tokens.px(6.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for root in 0..12u8 {
+                        let name = NOTE_NAMES[(root % 12) as usize];
+                        if components::list_row_sized(
+                            ui,
+                            tokens,
+                            name,
+                            "",
+                            root == self.root,
+                            true,
+                            row_h,
+                        )
+                        .clicked()
+                        {
+                            chosen_root = Some(root);
+                        }
+                    }
+                });
+        });
+        if let Some(root) = chosen_root {
+            self.root = root;
+        }
+
+        let mut chosen_scale = None;
+        card_at(ui, tokens, scale_card, 3.0, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("scale_name_list")
+                .max_height(card_h - tokens.px(6.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for &scale_type in ScaleType::ALL {
+                        if components::list_row_sized(
+                            ui,
+                            tokens,
+                            scale_type.english_name(),
+                            "",
+                            scale_type == self.scale,
+                            true,
+                            row_h,
+                        )
+                        .clicked()
+                        {
+                            chosen_scale = Some(scale_type);
+                        }
+                    }
+                });
+        });
+        if let Some(scale) = chosen_scale {
+            self.scale = scale;
+        }
+
+        card_at(ui, tokens, preview_card, 4.0, |ui| {
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), card_h - tokens.px(8.0)),
+                egui::Sense::hover(),
+            );
+            crate::piano_view::keyboard::paint_mini(
+                ui.painter(),
+                rect,
+                48, // C3
+                72, // C5
+                self.scale.pitch_classes(self.root),
+            );
+        });
+
+        let caption_y = card_y + card_h + tokens.px(12.0);
+        let caption = format!(
+            "{}: {} {}",
+            t!("timecode.keysig_name"),
+            NOTE_NAMES[(self.root % 12) as usize],
+            self.scale.english_name()
+        );
+        let caption_rect = egui::Rect::from_min_size(
+            egui::pos2(left + tokens.px(4.0), caption_y),
+            egui::vec2(
+                (window.max.x - tokens.px(20.0) - left).max(1.0),
+                tokens.px(18.0),
+            ),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(caption_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                crate::widgets::grid::fixed_columns(
+                let _ = typography::text_colored(
                     ui,
-                    scale(12.0),
-                    columns_h,
-                    &[
-                        egui_extras::Size::exact(scale(76.0)),
-                        egui_extras::Size::exact(scale(172.0)),
-                        egui_extras::Size::remainder(),
-                    ],
-                    |cells| {
-                        // 左列：根音
-                        cells.cell(|ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                micro_heading(ui, t!("timecode.root").as_ref(), heading_h);
-                                ui.add_space(heading_gap);
-                                rows::list_card_pad(ui, card_pad, |ui| {
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("scale_root_list")
-                                        .max_height((card_h - 2.0 * scale(card_pad)).max(1.0))
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            ui.spacing_mut().item_spacing.y = 0.0;
-                                            for root in 0..12u8 {
-                                                let selected = root == self.root;
-                                                if rows::option_row(
-                                                    ui,
-                                                    selected,
-                                                    NOTE_NAMES[(root % 12) as usize],
-                                                    row_h,
-                                                )
-                                                .clicked()
-                                                {
-                                                    self.root = root;
-                                                }
-                                            }
-                                        });
-                                });
-                            });
-                        });
-
-                        // 中列：音阶名
-                        cells.cell(|ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                micro_heading(ui, t!("timecode.scale").as_ref(), heading_h);
-                                ui.add_space(heading_gap);
-                                rows::list_card_pad(ui, card_pad, |ui| {
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("scale_name_list")
-                                        .max_height((card_h - 2.0 * scale(card_pad)).max(1.0))
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            ui.spacing_mut().item_spacing.y = 0.0;
-                                            for &scale_type in ScaleType::ALL {
-                                                let selected = scale_type == self.scale;
-                                                if rows::option_row(
-                                                    ui,
-                                                    selected,
-                                                    scale_type.english_name(),
-                                                    row_h,
-                                                )
-                                                .clicked()
-                                                {
-                                                    self.scale = scale_type;
-                                                }
-                                            }
-                                        });
-                                });
-                            });
-                        });
-
-                        // 右列：迷你钢琴卷帘（键盘 + 调内音音符条），随主题配色。
-                        cells.cell(|ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                micro_heading(ui, "", heading_h);
-                                ui.add_space(heading_gap);
-                                rows::list_card_pad(ui, 4.0, |ui| {
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(
-                                            ui.available_width(),
-                                            (card_h - 2.0 * scale(4.0)).max(1.0),
-                                        ),
-                                        egui::Sense::hover(),
-                                    );
-                                    crate::piano_view::keyboard::paint_mini(
-                                        ui.painter(),
-                                        rect,
-                                        48, // C3
-                                        72, // C5
-                                        self.scale.pitch_classes(self.root),
-                                    );
-                                });
-                            });
-                        });
-                    },
+                    tokens,
+                    TypeStyle::Caption,
+                    tokens.palette.text_2,
+                    &caption,
                 );
             },
         );
 
-        ui.add_space(scale(12.0));
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), scale(18.0)),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.add_space(scale(4.0));
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{}: {} {}",
-                        t!("timecode.keysig_name"),
-                        NOTE_NAMES[(self.root % 12) as usize],
-                        self.scale.english_name()
-                    ))
-                    .size(scale(crate::theme::BODY_FONT))
-                    .color(crate::theme::text_secondary()),
-                );
-            },
-        );
         // 插入模式只选调式，不涉及「覆盖显示 / 使用工程事件」。
         if self.insert_tick.is_none() {
-            ui.add_space(scale(8.0));
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), scale(32.0)),
-                egui::Layout::left_to_right(egui::Align::Center),
+            let checks_rect = egui::Rect::from_min_size(
+                egui::pos2(left + tokens.px(4.0), caption_y + tokens.px(30.0)),
+                egui::vec2(preview_w + root_w + scale_w + gap_x * 2.0, tokens.px(22.0)),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(checks_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = scale(16.0);
-                    ui.add_space(scale(4.0));
-                    crate::widgets::checkbox::checkbox_inline(
+                    ui.spacing_mut().item_spacing.x = tokens.px(16.0);
+                    controls::checkbox(
                         ui,
+                        tokens,
                         &mut self.override_on,
-                        t!("timecode.override"),
+                        t!("timecode.override").as_ref(),
+                        true,
                     );
-                    crate::widgets::checkbox::checkbox_inline(
+                    controls::checkbox(
                         ui,
+                        tokens,
                         &mut self.use_events,
-                        t!("timecode.use_events"),
+                        t!("timecode.use_events").as_ref(),
+                        true,
                     );
                 },
             );
@@ -342,22 +358,77 @@ impl ScaleDialogState {
     }
 }
 
-/// 列表列头：11 号次要文字，固定行高。
-fn micro_heading(ui: &mut egui::Ui, text: &str, height: f32) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), height),
-        egui::Layout::left_to_right(egui::Align::Center),
+fn draw_heading(ui: &mut egui::Ui, tokens: &Tokens, rect: egui::Rect, text: &str) {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
             if !text.is_empty() {
-                ui.label(
-                    egui::RichText::new(text)
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::SMALL_FONT,
-                        ))
-                        .color(crate::theme::text_label()),
+                let _ = typography::text_colored(
+                    ui,
+                    tokens,
+                    TypeStyle::Micro,
+                    tokens.palette.text_3,
+                    text,
                 );
             }
         },
     );
+}
+
+fn card_at<R>(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    rect: egui::Rect,
+    padding: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            let _ = components::card(ui, tokens, tokens.palette.surface, 12.0, padding, add);
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable as _;
+
+    #[test]
+    fn scale_body_updates_selection_and_options() {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            })
+            .with_size(egui::vec2(620.0, 520.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut ScaleDialogState| {
+                    let tokens = Tokens::new(ui.ctx(), true);
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    state.body(ui, &tokens, window);
+                },
+                ScaleDialogState::default(),
+            );
+        harness.step();
+        harness.get_by_label("D").click();
+        harness.step();
+        assert_eq!(harness.state().root, 2);
+        harness.get_by_label("Minor").click();
+        harness.step();
+        assert_eq!(harness.state().scale, ScaleType::NaturalMinor);
+        harness.get_by_label("覆盖显示").click();
+        harness.step();
+        assert!(!harness.state().override_on);
+        harness.get_by_label("工程事件").click();
+        harness.step();
+        assert!(!harness.state().use_events);
+    }
 }
