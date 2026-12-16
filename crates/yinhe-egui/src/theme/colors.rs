@@ -200,12 +200,27 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
         // Noninteractive 态（disabled 按钮等）背景也统一为 app_bg：
         // 缺省会回落到 egui 默认灰，与主题背景不一致（亮色主题下差异明显）
         visuals.widgets.noninteractive.weak_bg_fill = app_bg();
+        // 弹窗/菜单统一外观：主题描边 + 8px 圆角 + 轻阴影。
+        // egui 的 `Popup`、`Frame::menu`、`Frame::popup` 默认都读取这三个字段，
+        // 在这里设一次即可让所有弹窗共享同一套边框/圆角，不必逐处手写。
+        visuals.window_stroke = egui::Stroke::new(1.0, line);
+        visuals.menu_corner_radius = egui::CornerRadius::same(8);
+        visuals.window_corner_radius = egui::CornerRadius::same(8);
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(if dark_mode() { 96 } else { 32 }),
+        };
         visuals
     });
     ctx.all_styles_mut(|style| {
         // 全局关闭 Label 文字选择：历史记录/设置项等点击行时不会误拖选文字。
         // TextEdit 仍可正常选择输入内容（由 TextEdit 自己处理）。
         style.interaction.selectable_labels = false;
+        // 所有弹窗四边统一 8px 内边距（默认 6 过窄），左右/上下各自对称；
+        // 配合行内 `(行高-字高)/2` 的左右/上下对称边距 → 首行文字左=上=下。
+        style.spacing.menu_margin = egui::Margin::same(8);
     });
 }
 
@@ -227,6 +242,35 @@ mod tests {
             assert_eq!(conductor_color_f32()[3], 1.0);
         }
         // 恢复默认暗色，避免污染后续测试
+        set_theme(BaseColors::DARK);
+    }
+
+    /// 所有 popup 共用同一套主题外观：主题描边 + 统一圆角/阴影/对称内边距。
+    #[test]
+    fn apply_to_ctx_unifies_popup_frame_and_margins() {
+        for base in [BaseColors::DARK, BaseColors::LIGHT] {
+            set_theme(base);
+            let ctx = egui::Context::default();
+            apply_to_ctx(&ctx);
+            let style = ctx.global_style();
+            let stroke = style.visuals.window_stroke;
+            assert_eq!(stroke.width, 1.0, "弹窗描边宽度");
+            assert_eq!(stroke.color, line_fg(), "弹窗描边应跟随主题 line_fg");
+            assert_eq!(style.visuals.menu_corner_radius, egui::CornerRadius::same(8));
+            assert_eq!(style.visuals.window_corner_radius, egui::CornerRadius::same(8));
+            assert!(
+                style.visuals.popup_shadow.blur > 0 && style.visuals.popup_shadow.color.a() > 0,
+                "弹窗阴影应可见"
+            );
+            let margin = style.spacing.menu_margin;
+            assert_eq!(margin.left, margin.right, "弹窗左右内边距对称");
+            assert_eq!(margin.top, margin.bottom, "弹窗上下内边距对称");
+            assert!(
+                margin.left >= 8,
+                "弹窗内边距不应过窄，实际 {}",
+                margin.left
+            );
+        }
         set_theme(BaseColors::DARK);
     }
 

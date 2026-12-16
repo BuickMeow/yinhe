@@ -312,12 +312,14 @@ pub fn show_action_menu<T: PopupRow>(
 
 /// 分组副标题行：小号灰字、左缩进对齐条目文字（插入菜单等按类别分组的菜单用）。
 fn show_group_title(ui: &mut egui::Ui, title: &str) {
+    let row_h = crate::widgets::control::h(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), crate::widgets::control::h(ui.ctx())),
+        egui::vec2(ui.available_width(), row_h),
         egui::Sense::hover(),
     );
+    let pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
     ui.painter().text(
-        egui::pos2(rect.min.x + 10.0, rect.center().y),
+        egui::pos2(rect.min.x + pad, rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
         egui::FontId::proportional(crate::theme::FILE_MENU_FONT - 1.0),

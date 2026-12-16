@@ -257,8 +257,8 @@ fn row(ui: &mut egui::Ui, row_h: f32, spec: RowSpec<'_>) -> RowOutcome {
     }
 
     let icon_btn_w = scale(ICON_BTN_W);
-    // 左边距取与上下边距一致（与 MenuItemButton 同款公式）
-    let h_pad = ((row_h - scale(13.0)) * 0.5).clamp(scale(2.0), scale(6.0));
+    // 左边距取与上下边距一致（与 MenuItemButton 共用同一公式）
+    let h_pad = crate::widgets::menu::item_pad(&ctx, row_h);
     let text_w = (row_w - h_pad * 2.0 - icon_btn_w * 2.0).max(0.0);
     let job =
         crate::widgets::icon_text::icon_text(icon, label, crate::theme::FILE_MENU_FONT, text_color);
@@ -365,7 +365,7 @@ fn section_header(ui: &mut egui::Ui, row_h: f32, text: &str) {
         egui::vec2(ui.available_width(), row_h),
         egui::Sense::hover(),
     );
-    let h_pad = crate::scaling::scaled_font(ui.ctx(), 6.0);
+    let h_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
     ui.painter().text(
         egui::pos2(rect.min.x + h_pad, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -384,7 +384,7 @@ fn placeholder_row(ui: &mut egui::Ui, row_h: f32, text: &str) {
         egui::vec2(ui.available_width(), row_h),
         egui::Sense::hover(),
     );
-    let h_pad = crate::scaling::scaled_font(ui.ctx(), 6.0);
+    let h_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
     ui.painter().text(
         egui::pos2(rect.min.x + h_pad, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -418,8 +418,9 @@ fn measure_width(ctx: &egui::Context, documents: &[Document], recent: &[String])
             font,
         ));
     }
-    // 行左内边距 + 右侧两个图标按钮 + 菜单框内边距/滚动条
-    (content_w + scale(6.0) * 2.0 + scale(ICON_BTN_W) * 2.0 + scale(36.0))
+    // 行左内边距（与行内文字共用对称公式）+ 右侧两个图标按钮 + 菜单框内边距/滚动条
+    let item_pad = crate::widgets::menu::item_pad(ctx, crate::widgets::control::h(ctx));
+    (content_w + item_pad * 2.0 + scale(ICON_BTN_W) * 2.0 + scale(36.0))
         .clamp(scale(300.0), scale(520.0))
 }
 

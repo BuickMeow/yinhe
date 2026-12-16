@@ -166,18 +166,24 @@ pub(crate) fn combo_item(
         if bg != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, tokens.px(6.0), bg);
         }
+        let text_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
         let color = if selected {
             tokens.palette.accent
         } else {
             tokens.palette.text
         };
+        // 文字左缘与上下缘等距：在行内缩进 item_pad，与菜单项保持同一对称规则。
+        let text_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.min.x + text_pad, rect.min.y),
+            egui::pos2(rect.max.x - text_pad, rect.max.y),
+        );
         let _ = typography::paint_line(
             ui.painter(),
             &tokens,
             TypeStyle::Body,
             color,
             &label,
-            rect,
+            text_rect,
             false,
         );
     }
@@ -245,17 +251,14 @@ pub(crate) fn combo_box(
             );
         }
     }
+    // 弹窗外观统一走主题的 `Frame::popup`（主题描边/圆角/阴影/对称内边距）
+    let popup_margin = ui.spacing().menu_margin;
+    let inner_w = (width - (popup_margin.left + popup_margin.right) as f32).max(1.0);
     let popup = egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .width(width)
-        .frame(
-            egui::Frame::new()
-                .fill(tokens.palette.surface)
-                .corner_radius(radius)
-                .inner_margin(egui::Margin::same(tokens.px(4.0).round() as i8)),
-        )
         .show(|ui| {
-            ui.set_min_width((width - tokens.px(8.0)).max(1.0));
+            ui.set_min_width(inner_w);
             ui.spacing_mut().item_spacing.y = tokens.px(2.0);
             add_contents(ui);
         });
@@ -556,10 +559,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn combo_popup_has_single_background_and_no_extra_border() {
+    fn combo_popup_has_single_background_and_theme_border() {
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
+            .with_context_setup(crate::theme::apply_to_ctx)
             .with_size(egui::vec2(260.0, 180.0))
             .build_ui_state(
                 |ui, selected: &mut usize| {
@@ -586,27 +590,97 @@ mod tests {
             .expect("下拉弹窗应展开选项");
         let popup_rect = item.rect();
 
-        let tokens = Tokens::active(&h.ctx);
-        let mut popup_backgrounds = 0usize;
-        let mut stroked_backgrounds = 0usize;
-        for clipped in &h.output().shapes {
-            if let egui::Shape::Rect(r) = &clipped.shape {
-                let overlaps = r.rect.intersects(popup_rect.expand(4.0));
-                if overlaps && r.fill == tokens.palette.surface {
-                    popup_backgrounds += 1;
-                    if r.stroke.width > 0.0 {
-                        stroked_backgrounds += 1;
+        let expected_fill = crate::theme::app_bg();
+        let expected_stroke = h.ctx.global_style().visuals.window_stroke;
+        // 主题阴影会把背景+描边包进 `Shape::Vec`，递归平铺后再统计。
+        fn visit_rects(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32, egui::Stroke)>) {
+            match shape {
+                egui::Shape::Rect(r) => out.push((r.rect, r.fill, r.stroke)),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        visit_rects(shape, out);
                     }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        for clipped in &h.output().shapes {
+            visit_rects(&clipped.shape, &mut rects);
+        }
+        let mut popup_backgrounds = 0usize;
+        let mut theme_strokes = 0usize;
+        for (rect, fill, stroke) in &rects {
+            let overlaps = rect.intersects(popup_rect.expand(4.0));
+            if overlaps && *fill == expected_fill {
+                popup_backgrounds += 1;
+                if *stroke == expected_stroke {
+                    theme_strokes += 1;
                 }
             }
         }
         assert_eq!(
             popup_backgrounds, 1,
-            "弹窗应只有一层 surface 背景，实际 {popup_backgrounds} 层"
+            "弹窗应只有一层主题背景，实际 {popup_backgrounds} 层"
         );
         assert_eq!(
-            stroked_backgrounds, 0,
-            "弹窗不应再叠加描边，实际 {stroked_backgrounds} 个描边"
+            theme_strokes, 1,
+            "弹窗应有且仅有一圈主题描边，实际 {theme_strokes} 个"
+        );
+    }
+
+    /// 下拉弹窗行文字左内边距 = 菜单行内边距（左=上=下对称），不再贴弹窗左缘。
+    #[test]
+    fn combo_popup_item_text_uses_menu_symmetric_pad() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_context_setup(crate::theme::apply_to_ctx)
+            .with_size(egui::vec2(260.0, 180.0))
+            .build_ui_state(
+                |ui, selected: &mut usize| {
+                    let label = ["选项 A", "选项 B"][*selected];
+                    combo_box(ui, "combo_pad_test", label, 160.0, |ui| {
+                        for (index, text) in ["选项 A", "选项 B"].iter().enumerate() {
+                            if combo_item(ui, *selected == index, *text).clicked() {
+                                *selected = index;
+                            }
+                        }
+                    });
+                },
+                0usize,
+            );
+        h.step();
+        h.step();
+        h.get_by_role_and_label(egui::Role::ComboBox, "选项 A")
+            .click();
+        h.step();
+        h.step();
+        let item_rect = h
+            .query_by_role_and_label(egui::Role::Button, "选项 B")
+            .expect("下拉弹窗应展开选项")
+            .rect();
+        let expected_pad = crate::widgets::menu::item_pad(&h.ctx, item_rect.height());
+        assert!(expected_pad >= 6.0, "弹窗行文字内边距应至少 6px");
+        let text_pos = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == "选项 B"
+                        && t.pos.y >= item_rect.top()
+                        && t.pos.y <= item_rect.bottom() =>
+                {
+                    Some(t.pos)
+                }
+                _ => None,
+            })
+            .expect("应绘制选项 B 文本");
+        assert!(
+            (text_pos.x - item_rect.left() - expected_pad).abs() < 0.2,
+            "选项文字左边距应为 {expected_pad}（与上下对称），实际 {}",
+            text_pos.x - item_rect.left()
         );
     }
 

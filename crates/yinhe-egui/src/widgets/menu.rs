@@ -4,6 +4,16 @@ use eframe::egui;
 
 use super::control;
 
+/// 菜单/弹窗行内文字的统一内边距：左=右=上=下≈(行高-正文字高)/2。
+///
+/// 行高固定、文字在行内垂直居中，因此左右取同一个值即可让文字到行边的
+/// 上下左右间距一致（对称）。这是单行内部的纯几何计算，不依赖父容器
+/// 先量再摆的两趟布局；所有菜单/弹窗行共用此公式即可保持风格一致。
+pub(crate) fn item_pad(ctx: &egui::Context, row_h: f32) -> f32 {
+    let scale = |v: f32| crate::scaling::scaled_font(ctx, v);
+    ((row_h - scale(13.0)) * 0.5).clamp(scale(2.0), scale(8.0))
+}
+
 /// 菜单项按钮：铺满整行宽度 + 左对齐 + 左右边距≈上下边距。
 ///
 /// 高度 24 比 egui 原版 20 更松（22 仍偏挤），
@@ -181,11 +191,10 @@ impl egui::Widget for MenuItemButton {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         // 滚动区剩余高度只决定裁剪范围。压缩跨过视口底边的行会让后续行和命中区一起漂移。
         let height = self.height;
-        // 左边距≈上下边距：上下 = (height - 文字高)/2，左取相同值（24 高时 5.5），随字体缩放。
+        // 左边距≈上下边距：统一走 item_pad，随字体缩放。
         let ctx = ui.ctx().clone();
         let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-        let v_pad = ((height - scale(13.0)) * 0.5).clamp(scale(2.0), scale(6.0));
-        let h_pad = v_pad;
+        let h_pad = item_pad(&ctx, height);
         let desired_size = egui::vec2(self.width, height);
         let (rect, response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
         response.widget_info(|| {
@@ -281,6 +290,34 @@ mod tests {
                 .drop_without_applying_deltas();
             }
         }
+    }
+
+    /// 菜单项文字左边距与上下边距同源（item_pad），保持左=上=下对称。
+    #[test]
+    fn menu_item_text_uses_symmetric_pad() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_to_ctx(&ctx);
+        let mut rect = egui::Rect::NOTHING;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(160.0);
+            rect = ui.add(menu_item_button(ui, false, "Row")).rect;
+        });
+        let expected = item_pad(&ctx, rect.height());
+        assert!(expected >= 5.0, "菜单项文字内边距不应过小: {expected}");
+        let text_pos = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Row" => Some(t.pos),
+                _ => None,
+            })
+            .expect("应绘制菜单项文字");
+        assert!(
+            (text_pos.x - rect.left() - expected).abs() < 0.2,
+            "文字左边距应为 {expected}，实际 {}",
+            text_pos.x - rect.left()
+        );
+        output.drop_without_applying_deltas();
     }
 
     /// 分隔线只借用行间 4px 间距，不额外推进布局光标：

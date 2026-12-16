@@ -1021,21 +1021,19 @@ pub(crate) fn combo_box(
             18.0,
         );
     }
+    // 弹窗外观统一走主题的 `Frame::popup`（主题描边/圆角/阴影/对称内边距）
+    let popup_margin = ui.spacing().menu_margin;
+    let inner_w = (w - (popup_margin.left + popup_margin.right) as f32).max(1.0);
     let popup = egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .width(w)
-        .frame(
-            egui::Frame::new()
-                .fill(tokens.palette.surface)
-                .corner_radius(radius)
-                .inner_margin(egui::Margin::same(tokens.px(4.0).round() as i8)),
-        )
         .show(|ui| {
-            ui.set_min_width((w - tokens.px(8.0)).max(1.0));
+            ui.set_min_width(inner_w);
             ui.spacing_mut().item_spacing.y = tokens.px(2.0);
             let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
+            let row_w = inner_w;
+            let text_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
             for (index, label) in options.iter().enumerate() {
-                let row_w = (w - tokens.px(8.0)).max(1.0);
                 let (row_rect, row) =
                     ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
                 let is_selected = *selected == index;
@@ -1057,13 +1055,17 @@ pub(crate) fn combo_box(
                 } else {
                     tokens.palette.text
                 };
+                let text_rect = egui::Rect::from_min_max(
+                    egui::pos2(row_rect.min.x + text_pad, row_rect.min.y),
+                    egui::pos2(row_rect.max.x - text_pad, row_rect.max.y),
+                );
                 let _ = typography::paint_line(
                     ui.painter(),
                     tokens,
                     TypeStyle::Body,
                     color,
                     label,
-                    row_rect,
+                    text_rect,
                     false,
                 );
                 if row.clicked() {
