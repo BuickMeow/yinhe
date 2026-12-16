@@ -6,7 +6,9 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row_responses};
+use crate::ui_kit::controls::{self, ButtonKind};
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 use crate::widgets::toast::model::ErrorReport;
 
 /// 返回 true 表示用户确认并关闭了当前错误。
@@ -15,66 +17,82 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     let mut copy = false;
     let title = err.title.resolve();
     let message = err.message.resolve();
+    let tokens = Tokens::new(ctx, crate::theme::dark_mode());
 
     let modal = egui::Modal::new(egui::Id::unique("yinhe_error_modal"))
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::control_bg())
-                .corner_radius(egui::CornerRadius::same(14))
-                .inner_margin(egui::Margin::same(20)),
+                .fill(tokens.palette.surface)
+                .corner_radius(egui::CornerRadius::same(tokens.px(14.0).round() as u8))
+                .inner_margin(egui::Margin::same(tokens.px(20.0).round() as i8)),
         )
         .show(ctx, |ui| {
             let screen = ctx.input(|i| i.content_rect().size());
-            ui.set_width(420_f32.min((screen.x - 88.).max(1.)));
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&title)
-                        .size(crate::scaling::scaled_font(
-                            ctx,
-                            crate::theme::SUB_TITLE_FONT + 2.0,
-                        ))
-                        .color(crate::theme::text_primary()),
-                )
-                .selectable(false)
-                .wrap(),
+            let width = tokens.px(460.0).min((screen.x - tokens.px(88.0)).max(1.0));
+            ui.set_width(width);
+            let _ = typography::text_wrapped(
+                ui,
+                &tokens,
+                TypeStyle::InspectorTitle,
+                tokens.palette.text,
+                &title,
+                ui.available_width(),
             );
-            ui.add_space(8.0);
+            ui.add_space(tokens.px(8.0));
             egui::ScrollArea::vertical()
-                .max_height(260_f32.min(screen.y * 0.55))
+                .max_height((screen.y * 0.55).min(tokens.px(260.0)))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&message)
-                                .size(crate::scaling::scaled_font(ctx, crate::theme::BODY_FONT))
-                                .color(crate::theme::text_primary()),
+                                .font(typography::font_id(&tokens, TypeStyle::Body))
+                                .color(tokens.palette.text),
                         )
                         .selectable(true)
                         .wrap(),
                     );
                 });
-            ui.add_space(22.0);
+            ui.add_space(tokens.px(22.0));
 
             let copy_label = t!("common.copy").to_string();
             let ok_label = t!("common.ok").to_string();
-            let buttons = [
-                DialogButton::ghost(&copy_label),
-                DialogButton::primary(&ok_label),
-            ];
-            let responses = dialog_button_row_responses(ui, &buttons);
-            if responses.first().is_some_and(|resp| resp.clicked()) {
+            let mut copy_resp = None;
+            let mut ok_resp = None;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), tokens.px(32.0)),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.px(8.0);
+                    ok_resp = Some(controls::button(
+                        ui,
+                        &tokens,
+                        &ok_label,
+                        ButtonKind::Primary,
+                        true,
+                    ));
+                    copy_resp = Some(controls::button(
+                        ui,
+                        &tokens,
+                        &copy_label,
+                        ButtonKind::Ghost,
+                        true,
+                    ));
+                },
+            );
+            let copy_resp = copy_resp.expect("error modal copy button");
+            let ok_resp = ok_resp.expect("error modal ok button");
+            if copy_resp.clicked() {
                 copy = true;
             }
-            if responses.get(1).is_some_and(|resp| resp.clicked()) {
+            if ok_resp.clicked() {
                 close = true;
             }
 
             // 弹窗打开后把焦点送到「确定」；如果用户已经 Tab 到「复制」，
             // 任一按钮有焦点就不再抢。没有这一步，Tab 会从背后的主界面开始。
-            if !responses.iter().any(|resp| resp.has_focus())
-                && let Some(ok) = responses.get(1)
-            {
-                ok.request_focus();
+            if !copy_resp.has_focus() && !ok_resp.has_focus() {
+                ok_resp.request_focus();
             }
         });
 

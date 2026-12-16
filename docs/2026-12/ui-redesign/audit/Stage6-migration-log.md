@@ -15,6 +15,9 @@
 - 尚未保存确认窗口：`dialogs/unsaved.rs` 迁移到 UI Kit：左对齐标题栏 38、DialogTitle 正文、Caption 详情、底栏 left_discard / right_back+save、关闭与 Cancel 语义保留；
   - `cargo test --no-run` 通过，clippy 本文件无 warning。
 
+- 阻塞式错误弹窗：`dialogs/error_modal.rs` 迁移到 UI Kit：surface 容器圆角 14、padding 20、460 逻辑宽、InspectorTitle 15px 标题、可复制 Body 正文、右对齐 Ghost 复制 + Primary 确定；保留 AlertDialog / assertive live region、Esc、复制到剪贴板与初始焦点语义；
+  - 测试 `dialogs::error_modal::tests::error_modal_is_alert_and_focuses_ok` 通过。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；
