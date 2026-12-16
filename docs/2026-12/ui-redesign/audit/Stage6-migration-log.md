@@ -68,6 +68,9 @@
 - 归档选择与密码窗口 `dialogs/archive_picker.rs`：迁移到 UI Kit：左对齐标题栏、H2 来源、搜索框、surface 列表卡片与 36 高虚拟列表行、Micro 文件数 + Ghost 取消 / Primary 确认；密码提示使用 DialogTitle/Caption、UI Kit 密码输入框（TextEdit password）、Ghost 眼睛图标按钮与取消/确认底栏；保留异步扫描、过滤、双击加载、确认禁用、Enter/Esc 与密码状态写回；
   - 新增 `controls::password_field`（text_field_impl 复用 password 参数）；测试 archive_picker 3 passed，clippy 本文件无新增 warning。
 
+- 添加/插入自动化窗口 `dialogs/automation_picker.rs`：迁移到 UI Kit：左对齐标题栏、设备参数计数与搜索框、surface 单选卡片（UI Kit radio 圆点 + 数字步进器）、SectionKicker 分组、滚动设备列表、Ghost 取消 + Primary 添加/插入底栏；保留搜索过滤、自定义 CC/RPN 范围、设备参数单选、AddLane/InsertEvent 动作与关闭语义；
+  - 步进器避免使用会扩张父游标高度的 scope；geom 回归 `rows_share_pitch_and_left_edge` 通过；clippy 本文件无新增 warning。
+
 ### 待迁移
 
 - 设置其余分类/搜索页仍走旧 `show_content`（并行会话未提交改动保持原样）；

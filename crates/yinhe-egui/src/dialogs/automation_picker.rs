@@ -12,6 +12,11 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_types::AutomationTarget;
 
+use crate::ui_kit::components;
+use crate::ui_kit::controls;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
 /// 单选状态。
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Selection {
@@ -171,18 +176,17 @@ pub(crate) fn show_viewport(
     state: &mut AutomationPickerState,
 ) -> AutomationPickerAction {
     let viewport_id = egui::ViewportId::from_hash_of("automation_picker");
-    // 插入模式标题区分「添加 lane」；标题里的轨道名用收集条目时的上下文轨。
     let title = match &state.mode {
         AutomationPickerMode::AddLane => t!("dialog.automation.title", ch = state.title.as_str()),
         AutomationPickerMode::InsertEvent { .. } => {
             t!("dialog.automation.insert_title", ch = state.title.as_str())
         }
     };
-    // 主按钮文案（按模式）：添加 / 插入。
     let primary_label = match &state.mode {
         AutomationPickerMode::AddLane => t!("dialog.automation.add").to_string(),
         AutomationPickerMode::InsertEvent { .. } => t!("dialog.automation.insert").to_string(),
     };
+    let title = title.to_string();
     let mut action = AutomationPickerAction::None;
     let mut closed = false;
 
@@ -191,7 +195,7 @@ pub(crate) fn show_viewport(
         crate::chrome::dialog::centered_viewport_builder(
             ctx,
             title.as_ref(),
-            [510.0, 540.0],
+            [520.0, 520.0],
             false,
         ),
         |vctx, _class| {
@@ -199,39 +203,74 @@ pub(crate) fn show_viewport(
                 closed = true;
             }
             let mut close = closed;
+            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
             egui::CentralPanel::default()
-                .frame(egui::Frame {
-                    fill: crate::theme::app_bg(),
-                    ..Default::default()
-                })
+                .frame(
+                    egui::Frame::new()
+                        .fill(tokens.palette.bg)
+                        .inner_margin(egui::Margin::same(0)),
+                )
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar_left(ui, title.as_ref(), &mut close, false);
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
-                        if state.filter_dirty {
-                            state.rebuild_filter();
-                        }
-                        let btn_zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                        let mut clicked: Option<usize> = None;
-                        crate::chrome::dialog::content_with_bottom_buttons(
-                            ui,
-                            btn_zone,
-                            |ui| content(ui, state),
-                            |ui| {
-                                use crate::chrome::dialog_buttons::{
-                                    DialogButton, dialog_button_row,
-                                };
-                                clicked = dialog_button_row(
-                                    ui,
-                                    &[
-                                        DialogButton::secondary(t!("common.cancel").as_ref()),
-                                        DialogButton::primary(primary_label.as_ref()),
-                                    ],
-                                );
-                            },
-                        );
-                        match clicked {
-                            Some(0) => close = true,
-                            Some(1) => {
+                    let window = ui.max_rect();
+                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
+                    let mut title_close = false;
+                    components::dialog_titlebar_left(
+                        ui,
+                        &tokens,
+                        &title,
+                        "automation_picker",
+                        false,
+                        &mut title_close,
+                    );
+                    if title_close {
+                        close = true;
+                    }
+                    if state.filter_dirty {
+                        state.rebuild_filter();
+                    }
+                    let body = egui::Rect::from_min_max(
+                        egui::pos2(
+                            window.min.x + tokens.px(20.0),
+                            window.min.y + tokens.px(38.0 + 14.0),
+                        ),
+                        egui::pos2(
+                            window.max.x - tokens.px(20.0),
+                            window.max.y - tokens.px(66.0),
+                        ),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(body)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            ui.set_width(body.width().max(1.0));
+                            ui.spacing_mut().item_spacing.y = tokens.px(10.0);
+                            content(ui, &tokens, state);
+                        },
+                    );
+                    let footer = egui::Rect::from_min_max(
+                        egui::pos2(window.min.x, window.max.y - tokens.px(66.0)),
+                        window.max,
+                    );
+                    let cancel = t!("common.cancel").to_string();
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(footer)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            let (cancel_clicked, confirm_clicked) = components::dialog_footer(
+                                ui,
+                                &tokens,
+                                window.width() / tokens.factor,
+                                None,
+                                &primary_label,
+                                &cancel,
+                                true,
+                            );
+                            if cancel_clicked {
+                                close = true;
+                            }
+                            if confirm_clicked {
                                 if let Some(target) = state.selected_target() {
                                     action = match &state.mode {
                                         AutomationPickerMode::AddLane => {
@@ -252,9 +291,8 @@ pub(crate) fn show_viewport(
                                 }
                                 close = true;
                             }
-                            _ => {}
-                        }
-                    });
+                        },
+                    );
                 });
             if close {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -272,123 +310,166 @@ pub(crate) fn show_viewport(
 }
 
 /// 内容区：自定义 CC / 自定义 RPN 两行 + 设备参数单选列表。
-/// 行布局统一「目标在左、控件（步进器/单选）在右」；所有行放在同一个
-/// ScrollArea 里（自定义两行是第 0/1 行），保证各行同宽、圆点对齐。
-fn content(ui: &mut egui::Ui, state: &mut AutomationPickerState) {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let row_h = scale(36.0);
-    let pad = scale(10.0);
-    let label_size = scale(crate::theme::BODY_FONT);
-    ui.add_space(2.0);
+fn content(ui: &mut egui::Ui, tokens: &Tokens, state: &mut AutomationPickerState) {
+    let width = ui.available_width().max(1.0);
+    let row_h = tokens.px(36.0);
 
     // 设备自带参数：标题 + 搜索（固定，不随列表滚动）。
-    crate::widgets::rows::inline_row(ui, |ui| {
-        ui.label(
-            egui::RichText::new(format!(
-                "{} · {}",
-                state.device_name,
-                t!("dialog.automation.count", n = state.entries.len())
-            ))
-            .size(scale(crate::theme::BODY_FONT))
-            .color(crate::theme::text_secondary()),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::text_input::control_text_input(
-                ui,
-                &mut state.search,
-                scale(150.0),
-                "auto_picker_search",
-                Some(t!("mix.search").as_ref()),
-            )
-            .changed()
-            {
-                state.filter_dirty = true;
-            }
-        });
-    });
-    ui.add_space(crate::theme::GAP);
+    let (header_rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, tokens.px(32.0)), egui::Sense::hover());
+    let search_w = tokens.px(150.0);
+    let left_w = (header_rect.width() - search_w - tokens.px(10.0)).max(1.0);
+    let left_rect =
+        egui::Rect::from_min_size(header_rect.min, egui::vec2(left_w, header_rect.height()));
+    let right_rect = egui::Rect::from_min_size(
+        egui::pos2(header_rect.max.x - search_w, header_rect.min.y),
+        egui::vec2(search_w, header_rect.height()),
+    );
+    let header_text = format!(
+        "{} · {}",
+        state.device_name,
+        t!("dialog.automation.count", n = state.entries.len())
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            let galley = typography::layout_truncated(
+                ui.painter(),
+                tokens,
+                TypeStyle::Caption,
+                tokens.palette.text_2,
+                &header_text,
+                left_rect.width().max(1.0),
+            );
+            ui.painter().galley(
+                egui::pos2(
+                    left_rect.min.x,
+                    left_rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                tokens.palette.text_2,
+            );
+        },
+    );
+    let search_resp = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                controls::search_field(
+                    ui,
+                    tokens,
+                    &mut state.search,
+                    150.0,
+                    t!("mix.search").as_ref(),
+                    "auto_picker_search",
+                    true,
+                )
+            },
+        )
+        .inner;
+    if search_resp.changed() {
+        state.filter_dirty = true;
+    }
 
-    let cc_hint = t!("hint.pr.custom_cc");
-    let rpn_hint = t!("hint.pr.custom_rpn");
-    let cc_label = t!("arrange.custom_cc");
-    let rpn_label = t!("arrange.custom_rpn");
-    let custom_row_h = scale(40.0);
-
-    // 自定义 CC / RPN：同一张列表卡片，行高 40 承载步进器。
-    crate::widgets::rows::list_card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = scale(2.0);
+    let cc_hint = t!("hint.pr.custom_cc").to_string();
+    let rpn_hint = t!("hint.pr.custom_rpn").to_string();
+    let cc_label = t!("arrange.custom_cc").to_string();
+    let rpn_label = t!("arrange.custom_rpn").to_string();
+    components::panel_card(ui, tokens, 6.0, 6.0, |ui| {
+        ui.spacing_mut().item_spacing.y = tokens.px(2.0);
         if pick_row(
             ui,
             state.selection == Selection::CustomCc,
-            cc_label.as_ref(),
-            Some((&mut state.custom_cc, cc_hint.as_ref())),
-            custom_row_h,
-            pad,
-            label_size,
+            &cc_label,
+            Some((&mut state.custom_cc, &cc_hint)),
+            row_h,
+            tokens.px(10.0),
+            tokens.px(13.0),
         ) {
             state.selection = Selection::CustomCc;
         }
         if pick_row(
             ui,
             state.selection == Selection::CustomRpn,
-            rpn_label.as_ref(),
-            Some((&mut state.custom_rpn, rpn_hint.as_ref())),
-            custom_row_h,
-            pad,
-            label_size,
+            &rpn_label,
+            Some((&mut state.custom_rpn, &rpn_hint)),
+            row_h,
+            tokens.px(10.0),
+            tokens.px(13.0),
         ) {
             state.selection = Selection::CustomRpn;
         }
     });
 
-    ui.add_space(crate::theme::GAP_SM);
-    // 「常用」分组标题（非可选项）：其下为设备参数单选列表。
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), scale(16.0)),
-        egui::Layout::left_to_right(egui::Align::Center),
+    ui.add_space(tokens.px(2.0));
+    let (kicker_rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, tokens.px(16.0)), egui::Sense::hover());
+    let _ = typography::paint_line(
+        ui.painter(),
+        tokens,
+        TypeStyle::SectionKicker,
+        tokens.palette.text_3,
+        t!("arrange.common_cc").as_ref(),
+        egui::Rect::from_min_max(
+            egui::pos2(kicker_rect.min.x + tokens.px(4.0), kicker_rect.min.y),
+            kicker_rect.max,
+        ),
+        false,
+    );
+    ui.add_space(tokens.px(2.0));
+
+    let list_top = ui.cursor().min.y;
+    let list_h = (ui.max_rect().max.y - list_top).max(tokens.px(96.0));
+    let list_rect = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().min.x, list_top),
+        egui::vec2(width, list_h),
+    );
+    ui.allocate_rect(list_rect, egui::Sense::hover());
+    let inner_h = (list_h - tokens.px(12.0)).max(1.0);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(list_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
-            ui.add_space(scale(4.0));
-            ui.label(
-                egui::RichText::new(t!("arrange.common_cc"))
-                    .size(scale(crate::theme::SMALL_FONT))
-                    .color(crate::theme::text_label()),
-            );
+            components::panel_card(ui, tokens, 6.0, 6.0, |ui| {
+                ui.set_height(inner_h);
+                ui.set_min_height(inner_h);
+                egui::ScrollArea::vertical()
+                    .id_salt("automation_picker_list")
+                    .auto_shrink([false, false])
+                    .max_height(inner_h)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = tokens.px(2.0);
+                        let mut clicked: Option<usize> = None;
+                        for &pi in &state.filtered {
+                            let label = state.entries[pi].label.clone();
+                            if pick_row(
+                                ui,
+                                state.selection == Selection::Entry(pi),
+                                &label,
+                                None,
+                                row_h,
+                                tokens.px(10.0),
+                                tokens.px(13.0),
+                            ) {
+                                clicked = Some(pi);
+                            }
+                        }
+                        if let Some(pi) = clicked {
+                            state.selection = Selection::Entry(pi);
+                        }
+                    });
+            });
         },
     );
-    ui.add_space(crate::theme::GAP_SM);
-
-    crate::widgets::rows::list_card(ui, |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("automation_picker_list")
-            .auto_shrink([false, false])
-            .max_height(ui.available_height())
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = scale(2.0);
-                let mut clicked: Option<usize> = None;
-                for &pi in &state.filtered {
-                    let label = state.entries[pi].label.clone();
-                    if pick_row(
-                        ui,
-                        state.selection == Selection::Entry(pi),
-                        &label,
-                        None,
-                        row_h,
-                        pad,
-                        label_size,
-                    ) {
-                        clicked = Some(pi);
-                    }
-                }
-                if let Some(pi) = clicked {
-                    state.selection = Selection::Entry(pi);
-                }
-            });
-    });
 }
 
 /// 一行单选：单选圆点在左、名称居中偏左；可选步进器在右。
-/// 整行空白区域可点选中，步进器与圆点保留自身交互。
+/// 整行空白区域可点选中，步进器保留自身交互。
 fn pick_row(
     ui: &mut egui::Ui,
     selected: bool,
@@ -396,67 +477,81 @@ fn pick_row(
     stepper: Option<(&mut i32, &str)>,
     row_h: f32,
     pad: f32,
-    label_size: f32,
+    _label_size: f32,
 ) -> bool {
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let stepper_w = scale(96.0);
-    let radius = scale(8.0);
-    let outcome = ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), row_h),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            let row_rect = ui.max_rect();
-            let row_resp = ui.interact(
-                row_rect,
-                egui::Id::new((
-                    "auto_pick_row",
-                    row_rect.min.x.to_bits(),
-                    row_rect.min.y.to_bits(),
-                )),
-                egui::Sense::click(),
-            );
-            if selected {
-                let tint = yinhe_theme::egui_colors::mix(
-                    crate::theme::control_bg(),
-                    crate::theme::accent_active(),
-                    0.14,
-                );
-                ui.painter().rect_filled(row_rect, radius, tint);
-            } else if row_resp.hovered() {
-                ui.painter().rect_filled(
-                    row_rect,
-                    radius,
-                    crate::theme::hover_color(crate::theme::control_bg()),
-                );
-            }
-            ui.add_space(pad);
-            let radio = crate::widgets::radio::radio(ui, selected);
-            ui.add_space(scale(8.0));
-            ui.label(
-                egui::RichText::new(label)
-                    .size(label_size)
-                    .color(if selected {
-                        crate::theme::text_bright()
-                    } else {
-                        crate::theme::text_primary()
-                    }),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(pad);
-                if let Some((value, hint)) = stepper {
-                    let sr = crate::widgets::stepper::stepper(value)
-                        .range(0..=127)
-                        .step(1.0)
-                        .width(stepper_w)
-                        .show(ui);
-                    crate::widgets::hint::hover(ui.ctx(), &sr, hint);
-                }
-            });
-            radio.clicked() || row_resp.clicked()
-        },
-    );
-    outcome.inner
+    let tokens = Tokens::active(ui.ctx());
+    let width = ui.available_width().max(1.0);
+    let (row_rect, mut row_resp) =
+        ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
+    row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    row_resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label.to_owned())
+    });
+    let radius = tokens.px(8.0);
+    if ui.is_rect_visible(row_rect) {
+        if selected {
+            ui.painter()
+                .rect_filled(row_rect, radius, tokens.palette.accent_soft);
+        } else if row_resp.hovered() {
+            ui.painter()
+                .rect_filled(row_rect, radius, tokens.palette.surface_hover);
+        }
+        let radio_center = egui::pos2(row_rect.min.x + pad + tokens.px(7.0), row_rect.center().y);
+        ui.painter().circle_stroke(
+            radio_center,
+            tokens.px(7.0),
+            egui::Stroke::new(
+                tokens.px(1.5),
+                if selected {
+                    tokens.palette.accent
+                } else {
+                    tokens.palette.border_strong
+                },
+            ),
+        );
+        if selected {
+            ui.painter()
+                .circle_filled(radio_center, tokens.px(3.5), tokens.palette.accent);
+        }
+        let stepper_w = if stepper.is_some() {
+            tokens.px(96.0) + tokens.px(8.0)
+        } else {
+            0.0
+        };
+        let text_x = radio_center.x + tokens.px(14.0);
+        let text_max = (row_rect.max.x - pad - stepper_w - text_x).max(1.0);
+        let galley = typography::layout_truncated(
+            ui.painter(),
+            &tokens,
+            TypeStyle::Body,
+            tokens.palette.text,
+            label,
+            text_max,
+        );
+        ui.painter().galley(
+            egui::pos2(text_x, row_rect.center().y - galley.size().y * 0.5),
+            galley,
+            tokens.palette.text,
+        );
+    }
+    if let Some((value, hint)) = stepper {
+        let stepper_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                row_rect.max.x - pad - tokens.px(96.0),
+                row_rect.center().y - tokens.px(16.0),
+            ),
+            egui::vec2(tokens.px(96.0), tokens.px(32.0)),
+        );
+        let mut child_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(stepper_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let sr =
+            controls::number_field(&mut child_ui, &tokens, value, 0..=127, 1, 96.0, label, true);
+        let _ = sr.on_hover_text(hint);
+    }
+    row_resp.clicked()
 }
 
 #[cfg(test)]
