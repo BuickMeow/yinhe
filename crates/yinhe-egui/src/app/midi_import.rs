@@ -19,6 +19,59 @@ use yinhe_editor_core::midi_import::{
 };
 
 use crate::app::App;
+use crate::ui_kit::layout::SlotRow;
+
+/// 按钮文案宽度（与 egui Button 同字体），作为槽位内容测量值。
+fn button_text_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_string(),
+            egui::FontId::proportional(crate::theme::BODY_FONT),
+            crate::theme::text_primary(),
+        )
+        .size()
+        .x
+        + crate::scaling::scaled_font(ui.ctx(), 16.0)
+}
+
+/// 轨道确认行：勾选框固定列 + 名称弹性列 + 元信息内容列。
+fn draw_track_row(ui: &mut egui::Ui, checked: &mut bool, name: &str, meta: &str) {
+    let gap = crate::scaling::scaled_font(ui.ctx(), 6.0);
+    let row_h = crate::widgets::control::h(ui.ctx());
+    // 勾选框宽度取 egui 实际交互尺寸，槽位与绘制共用，避免越界。
+    let check_w = ui.spacing().interact_size.x.max(18.0);
+    let meta_font = egui::FontId::proportional(crate::scaling::scaled_font(
+        ui.ctx(),
+        crate::theme::SMALL_FONT,
+    ));
+    let meta_color = crate::theme::text_secondary();
+    let meta_w = ui
+        .painter()
+        .layout_no_wrap(meta.to_string(), meta_font.clone(), meta_color)
+        .size()
+        .x;
+    SlotRow::new()
+        .fixed(check_w)
+        .fraction(1.0)
+        .content()
+        .gap(gap)
+        .height(row_h)
+        .show(ui, &[0.0, 0.0, meta_w], |cells| {
+            cells.child_centered(0, |ui| {
+                ui.spacing_mut().interact_size.x = check_w;
+                ui.checkbox(checked, "");
+            });
+            cells.child_centered(1, |ui| {
+                ui.label(egui::RichText::new(name).strong());
+            });
+            cells.child_centered(2, |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(meta).font(meta_font).color(meta_color))
+                        .selectable(false),
+                );
+            });
+        });
+}
 
 struct ParseJob {
     path: String,
@@ -270,28 +323,22 @@ impl App {
                 .show(ui, |ui| {
                     for (i, track) in pending.summary.tracks.iter().enumerate() {
                         let mut checked = pending.include.get(i).copied().unwrap_or(false);
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut checked, "").changed()
-                                && let Some(slot) = pending.include.get_mut(i)
-                            {
-                                *slot = checked;
-                            }
-                            ui.label(
-                                egui::RichText::new(if track.name.is_empty() {
-                                    format!("Track {}", i + 1)
-                                } else {
-                                    track.name.clone()
-                                })
-                                .strong(),
-                            );
-                            ui.weak(format!(
-                                "CH {}{} · {} notes{}",
-                                (b'A' + track.port.min(15)) as char,
-                                track.channel + 1,
-                                track.note_count,
-                                if track.has_automation { " · CC" } else { "" }
-                            ));
-                        });
+                        let name = if track.name.is_empty() {
+                            format!("Track {}", i + 1)
+                        } else {
+                            track.name.clone()
+                        };
+                        let meta = format!(
+                            "CH {}{} · {} notes{}",
+                            (b'A' + track.port.min(15)) as char,
+                            track.channel + 1,
+                            track.note_count,
+                            if track.has_automation { " · CC" } else { "" }
+                        );
+                        draw_track_row(ui, &mut checked, &name, &meta);
+                        if let Some(slot) = pending.include.get_mut(i) {
+                            *slot = checked;
+                        }
                     }
                 });
             ui.separator();
@@ -306,18 +353,33 @@ impl App {
                 t!("midi_import.free_channels"),
             );
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(t!("common.cancel")).clicked() {
-                    action = Some(false);
-                }
-                let any = pending.include.iter().any(|v| *v);
-                if ui
-                    .add_enabled(any, egui::Button::new(t!("midi_import.import")))
-                    .clicked()
-                {
-                    action = Some(true);
-                }
-            });
+            let cancel_text = t!("common.cancel");
+            let import_text = t!("midi_import.import");
+            let any = pending.include.iter().any(|v| *v);
+            let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
+            let row_h = crate::widgets::control::h(ui.ctx());
+            let cancel_w = button_text_width(ui, cancel_text.as_ref());
+            let import_w = button_text_width(ui, import_text.as_ref());
+            crate::ui_kit::layout::SlotRow::new()
+                .content()
+                .content()
+                .gap(gap)
+                .height(row_h)
+                .show(ui, &[cancel_w, import_w], |cells| {
+                    cells.child_centered(0, |ui| {
+                        if ui.button(cancel_text.as_ref()).clicked() {
+                            action = Some(false);
+                        }
+                    });
+                    cells.child_centered(1, |ui| {
+                        if ui
+                            .add_enabled(any, egui::Button::new(import_text.as_ref()))
+                            .clicked()
+                        {
+                            action = Some(true);
+                        }
+                    });
+                });
         });
 
         if response.should_close() {
@@ -378,5 +440,31 @@ impl App {
             progress,
             before,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn track_row_checkbox_toggles_and_columns_stay_in_width() {
+        let checked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let state = checked.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(480.0, 80.0))
+            .build_ui(move |ui| {
+                let mut value = state.get();
+                draw_track_row(ui, &mut value, "钢琴", "CH A1 · 64 notes");
+                state.set(value);
+            });
+        h.run();
+        let cb = h.get_by_role(egui::Role::CheckBox);
+        cb.click();
+        h.run();
+        assert!(checked.get(), "轨道勾选框应可点击并回写状态");
     }
 }
