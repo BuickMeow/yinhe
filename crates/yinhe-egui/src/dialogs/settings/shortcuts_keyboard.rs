@@ -17,6 +17,7 @@ use yinhe_editor_core::shortcuts::{self as sc, KeyCombo};
 
 use super::keyboard_layout::{KeyCap, Modifier, ansi_layout, row_units};
 use crate::audio_settings::AudioSettings;
+use crate::ui_kit::layout::SlotRow;
 
 /// 一条绑定：动作 + 完整组合键。
 #[derive(Clone)]
@@ -430,13 +431,25 @@ fn draw_binding_list(
         .into_iter()
         .cloned()
         .collect();
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(crate::shortcuts::key_display(key))
-                .strong()
-                .color(crate::theme::text_bright()),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let row_h = crate::widgets::control::h(ui.ctx());
+    let gap = ui.spacing().item_spacing.x;
+    let row = SlotRow::new()
+        .fraction(1.0)
+        .fixed(72.0)
+        .gap(gap)
+        .height(row_h);
+    row.show(ui, &[], |cells| {
+        cells.child_centered(0, |ui| {
+            let _ = ui.add(
+                egui::Label::new(
+                    egui::RichText::new(crate::shortcuts::key_display(key))
+                        .strong()
+                        .color(crate::theme::text_bright()),
+                )
+                .truncate(),
+            );
+        });
+        cells.child(1, egui::Layout::left_to_right(egui::Align::Center), |ui| {
             // 「添加」= 给这个键新增一条绑定：先选动作，再录组合键。
             let adding = state.recording_action.is_some();
             if crate::ui_kit::compat::flat_button_filled_stroked(
@@ -479,17 +492,26 @@ fn draw_binding_list(
     }
 
     let conflicts = conflicting_combos(&here);
+    let row_h = crate::widgets::control::h(ui.ctx());
+    let gap = ui.spacing().item_spacing.x;
     for b in &here {
         let name = t!(crate::shortcuts::action_label_key(&b.action_id)).to_string();
         let combo = crate::shortcuts::display_combo(&b.combo);
         let is_conflict = conflicts.contains(&b.combo);
-        ui.horizontal(|ui| {
-            let mut text = egui::RichText::new(format!("{name} · {combo}"));
-            if is_conflict {
-                text = text.color(crate::theme::warning_gold());
-            }
-            ui.label(text);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let mut text = egui::RichText::new(format!("{name} · {combo}"));
+        if is_conflict {
+            text = text.color(crate::theme::warning_gold());
+        }
+        let row = SlotRow::new()
+            .fraction(1.0)
+            .fixed(24.0)
+            .gap(gap)
+            .height(row_h);
+        row.show(ui, &[], |cells| {
+            cells.child_centered(0, |ui| {
+                let _ = ui.add(egui::Label::new(text).truncate());
+            });
+            cells.child(1, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 // 删除这条绑定
                 if crate::ui_kit::compat::flat_button_filled_stroked(
                     ui,
