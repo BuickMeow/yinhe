@@ -5,12 +5,10 @@
 use eframe::egui;
 use rust_i18n::t;
 
-/// A compact "LABEL value" readout. Both label and value at `MODE_LABEL_FONT`.
-fn metric(ui: &mut egui::Ui, label: &str, value: &str) {
-    metric_with_value_sz(ui, label, value, crate::theme::MODE_LABEL_FONT);
-}
+use crate::ui_kit::layout::SlotRow;
 
-fn metric_with_value_sz(ui: &mut egui::Ui, label: &str, value: &str, value_sz: f32) {
+/// 指标标签：单列渲染，宽度由调用方按同一字体测量后交给槽位。
+fn metric_label(ui: &mut egui::Ui, label: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(label)
@@ -19,6 +17,10 @@ fn metric_with_value_sz(ui: &mut egui::Ui, label: &str, value: &str, value_sz: f
         )
         .selectable(false),
     );
+}
+
+/// 指标数值：单列渲染。
+fn metric_value(ui: &mut egui::Ui, value: &str, value_sz: f32) -> egui::Response {
     ui.add(
         egui::Label::new(
             egui::RichText::new(value)
@@ -26,30 +28,16 @@ fn metric_with_value_sz(ui: &mut egui::Ui, label: &str, value: &str, value_sz: f
                 .color(crate::theme::accent_active()),
         )
         .selectable(false),
-    );
+    )
 }
 
-/// Like [`metric`], but the value is clickable (e.g. to open a detail popup).
-/// Returns true when hovered (for the status-line hint).
-fn metric_clickable(ui: &mut egui::Ui, label: &str, value: &str, on_click: impl FnOnce()) -> bool {
-    metric_clickable_with_value_sz(ui, label, value, crate::theme::MODE_LABEL_FONT, on_click)
-}
-
-fn metric_clickable_with_value_sz(
+/// 可点击指标数值；返回 hovered 供状态行讲解使用。
+fn metric_value_clickable(
     ui: &mut egui::Ui,
-    label: &str,
     value: &str,
     value_sz: f32,
     on_click: impl FnOnce(),
 ) -> bool {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(label)
-                .size(crate::theme::MODE_LABEL_FONT)
-                .color(crate::theme::mode_bar_text()),
-        )
-        .selectable(false),
-    );
     let resp = ui.add(
         egui::Label::new(
             egui::RichText::new(value)
@@ -63,6 +51,18 @@ fn metric_clickable_with_value_sz(
         on_click();
     }
     resp.hovered()
+}
+
+/// 与 `metric_label` / `metric_value` 同字体的文本宽度，作为槽位内容测量值。
+fn metric_text_width(ui: &egui::Ui, text: &str, color: egui::Color32) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_string(),
+            egui::FontId::proportional(crate::theme::MODE_LABEL_FONT),
+            color,
+        )
+        .size()
+        .x
 }
 
 pub fn show(
@@ -93,30 +93,85 @@ pub fn show(
                     let hint_x = ui.cursor().min.x + 12.0;
                     let bar_center_y = ui.max_rect().center().y;
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            metric(ui, "CPU", &format!("{:.1}%", cpu_usage));
-                            ui.add_space(12.0);
-                            let ctx_clone = ui.ctx().clone();
-                            mem_hovered =
-                                metric_clickable(ui, "MEM", &format!("{:.1} MB", mem_mb), || {
-                                    *show_mem_breakdown = true;
-                                    crate::chrome::dialog::raise_viewport(
-                                        &ctx_clone,
-                                        egui::ViewportId::from_hash_of("memory_breakdown_dialog"),
-                                    );
-                                });
-                            ui.add_space(12.0);
-                            let lod_text = match lod_block {
-                                Some(block) => format!("{block}"),
-                                None => "0".to_string(),
-                            };
-                            metric_clickable(ui, "LOD", &lod_text, || {});
-                            ui.add_space(12.0);
-                            metric(ui, "FPS", &format!("{:.1}", fps));
+                    // 指标行：左侧弹性占位把指标贴右；每组「标签 + 数值」两列，
+                    // 组内间距由 gap 表达，组间用固定 12px 空列（沿用原 add_space(12)）。
+                    let lod_text = match lod_block {
+                        Some(block) => format!("{block}"),
+                        None => "0".to_string(),
+                    };
+                    let cpu_value = format!("{:.1}%", cpu_usage);
+                    let mem_value = format!("{:.1} MB", mem_mb);
+                    let fps_value = format!("{:.1}", fps);
+                    let label_color = crate::theme::mode_bar_text();
+                    let value_color = crate::theme::accent_active();
+                    let measures = [
+                        0.0,
+                        metric_text_width(ui, "CPU", label_color),
+                        metric_text_width(ui, &cpu_value, value_color),
+                        0.0,
+                        metric_text_width(ui, "MEM", label_color),
+                        metric_text_width(ui, &mem_value, value_color),
+                        0.0,
+                        metric_text_width(ui, "LOD", label_color),
+                        metric_text_width(ui, &lod_text, value_color),
+                        0.0,
+                        metric_text_width(ui, "FPS", label_color),
+                        metric_text_width(ui, &fps_value, value_color),
+                    ];
+                    SlotRow::new()
+                        .fraction(1.0)
+                        .content()
+                        .content()
+                        .fixed(12.0)
+                        .content()
+                        .content()
+                        .fixed(12.0)
+                        .content()
+                        .content()
+                        .fixed(12.0)
+                        .content()
+                        .content()
+                        .gap(4.0)
+                        .height(crate::theme::TITLE_BAR_H)
+                        .show(ui, &measures, |cells| {
+                            cells.child_centered(1, |ui| metric_label(ui, "CPU"));
+                            cells.child_centered(2, |ui| {
+                                metric_value(ui, &cpu_value, crate::theme::MODE_LABEL_FONT);
+                            });
+                            cells.child_centered(4, |ui| metric_label(ui, "MEM"));
+                            mem_hovered = cells
+                                .child_centered(5, |ui| {
+                                    let ctx_clone = ui.ctx().clone();
+                                    metric_value_clickable(
+                                        ui,
+                                        &mem_value,
+                                        crate::theme::MODE_LABEL_FONT,
+                                        || {
+                                            *show_mem_breakdown = true;
+                                            crate::chrome::dialog::raise_viewport(
+                                                &ctx_clone,
+                                                egui::ViewportId::from_hash_of(
+                                                    "memory_breakdown_dialog",
+                                                ),
+                                            );
+                                        },
+                                    )
+                                })
+                                .unwrap_or(false);
+                            cells.child_centered(7, |ui| metric_label(ui, "LOD"));
+                            cells.child_centered(8, |ui| {
+                                metric_value_clickable(
+                                    ui,
+                                    &lod_text,
+                                    crate::theme::MODE_LABEL_FONT,
+                                    || {},
+                                );
+                            });
+                            cells.child_centered(10, |ui| metric_label(ui, "FPS"));
+                            cells.child_centered(11, |ui| {
+                                metric_value(ui, &fps_value, crate::theme::MODE_LABEL_FONT);
+                            });
                         });
-                    });
 
                     // ── 讲解/状态文字：栏内空白处给区域提示，栏外沿用控件自身的讲解 ──
                     let over_bar = ui.input(|i| {
