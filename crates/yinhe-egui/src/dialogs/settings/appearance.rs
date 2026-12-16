@@ -56,6 +56,21 @@ pub fn show_appearance_tab(
     changed
 }
 
+/// 重置槽位宽度：保留 52 的设计下限，同时按当前语言文案实测宽度加上 Small 按钮
+/// 左右各 10 的内边距，避免英文（Reset）等较长文案超出槽位触发布局越界。
+fn reset_slot_width(tokens: &Tokens, painter: &egui::Painter, label: &str) -> f32 {
+    let text_w = typography::layout_no_wrap(
+        painter,
+        tokens,
+        TypeStyle::SmallButton,
+        tokens.palette.text_2,
+        label,
+    )
+    .size()
+    .x;
+    tokens.px(52.0).max(text_w + tokens.px(20.0)).ceil()
+}
+
 /// 缩放行：父级槽位先算出「标题 | 滑道 170 | 百分比最大样本宽 | 重置 52」四个矩形，
 /// 拖动期间数值变化不会改变滑道与重置按钮位置；拖动只暂存，松手提交一次。
 fn scale_row(
@@ -69,7 +84,8 @@ fn scale_row(
     let tokens = Tokens::active(ui.ctx());
     let gap = tokens.px(8.0);
     let slider_w = tokens.px(170.0);
-    let reset_w = tokens.px(52.0);
+    let reset_label = t!("settings.appearance.reset");
+    let reset_w = reset_slot_width(&tokens, ui.painter(), reset_label.as_ref());
     // 百分比列按最宽可能值（999%）预留，而不是当前文字宽度。
     let max_percent = typography::layout_no_wrap(
         ui.painter(),
@@ -114,7 +130,7 @@ fn scale_row(
                     controls::button_ex(
                         ui,
                         &tokens,
-                        t!("settings.appearance.reset").as_ref(),
+                        reset_label.as_ref(),
                         ButtonKind::Ghost,
                         ButtonSize::Small,
                         None,
@@ -502,5 +518,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn reset_slot_fits_long_localized_labels() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(240.0, 60.0))
+            .build_ui(|ui| {
+                let tokens = Tokens::active(ui.ctx());
+                for label in ["重置", "Reset", "Réinitialiser"] {
+                    let slot = reset_slot_width(&tokens, ui.painter(), label);
+                    let text_w = typography::layout_no_wrap(
+                        ui.painter(),
+                        &tokens,
+                        TypeStyle::SmallButton,
+                        tokens.palette.text_2,
+                        label,
+                    )
+                    .size()
+                    .x;
+                    let button_w = text_w + tokens.px(20.0);
+                    assert!(
+                        slot + 0.01 >= button_w,
+                        "{label}: 重置槽位宽 {slot} 小于按钮宽 {button_w}"
+                    );
+                }
+            });
+        h.run();
     }
 }
