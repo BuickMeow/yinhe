@@ -21,8 +21,44 @@ pub use crate::widgets::action_menu::PopupRow;
 #[path = "action_bar_tests.rs"]
 mod tests;
 
+/// 岛内图标间距（与播放栏岛内按钮间距一致）。
+const ISLAND_BTN_GAP: f32 = 2.0;
+/// 岛内按钮上下/左右内边距：(36 - 32) / 2。
+const ISLAND_BTN_PAD: f32 = (crate::theme::PLAYBACK_ISLAND_H - crate::theme::ICON_BTN_SIZE) * 0.5;
+
+/// 统计 pinned 数组里实际会渲染的按钮数（超出动作表的尾项忽略）。
+fn count_pinned(pins: &[bool], actions_len: usize) -> usize {
+    pins.iter().take(actions_len).filter(|p| **p).count()
+}
+
+/// pinned 动作岛宽度：count 个 32px 按钮 + 2px 间距 + 四周 2px 内边距。
+fn pinned_island_width(count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    count as f32 * crate::theme::ICON_BTN_SIZE
+        + (count as f32 - 1.0) * ISLAND_BTN_GAP
+        + ISLAND_BTN_PAD * 2.0
+}
+
+/// 播放栏同款岛容器：island_bg 填充 + 6px 圆角，无描边。
+fn island<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(crate::theme::island_bg())
+        .corner_radius(egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8))
+        .inner_margin(egui::Margin::same(ISLAND_BTN_PAD as i8))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = ISLAND_BTN_GAP;
+            add_contents(ui)
+        })
+        .inner
+}
+
 /// 快捷操作栏（原走带栏）：只承载用户 pinned 的菜单快捷动作、选区动作组与
 /// PR/AR 拖动模式选择器。全局菜单按钮已迁到标题栏左侧（`chrome::title_bar::menus`）。
+///
+/// 视觉与播放栏一致：内容按功能分组为岛（island_bg + 6px 圆角、36px 高、无描边），
+/// 整组贴右缘排列。
 pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarResponse {
     let has_active = ctx.doc.is_some();
     let selection_available = ctx.selection_available;
@@ -56,53 +92,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
             ui.spacing_mut().interact_size.y = 32.0;
 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                pinned_action_buttons(
-                    ui,
-                    "pinned_file",
-                    &FileAction::ALL,
-                    &ctx.settings.pinned_file_actions,
-                    has_active,
-                    false,
-                    ctx.file_loader.is_loading(),
-                    &mut hovered_hint,
-                    &mut pending_file_action,
-                );
-
-                pinned_action_buttons(
-                    ui,
-                    "pinned_edit",
-                    &EditAction::ALL,
-                    &ctx.settings.pinned_edit_actions,
-                    has_active,
-                    selection_available,
-                    false,
-                    &mut hovered_hint,
-                    &mut pending_edit_action,
-                );
-
-                pinned_action_buttons(
-                    ui,
-                    "pinned_operation",
-                    &OPERATION_ACTIONS,
-                    &ctx.settings.pinned_operation_actions,
-                    has_active,
-                    selection_available,
-                    false,
-                    &mut hovered_hint,
-                    &mut pending_edit_action,
-                );
-
-                pinned_action_buttons(
-                    ui,
-                    "pinned_insert",
-                    &InsertAction::ALL,
-                    &ctx.settings.pinned_insert_actions,
-                    has_active,
-                    false,
-                    false,
-                    &mut hovered_hint,
-                    &mut pending_insert_action,
-                );
+                // 整行间距显式管理：岛内 2px，岛间 4px（与播放栏一致），外层不再叠 item_spacing。
+                ui.spacing_mut().item_spacing.x = 0.0;
 
                 // 录音 / 写入自动化是 DAW 工作区独占（黑乐谱不提供）。
                 let show_recording = ctx.settings.profile.has(Cap::Recording);
@@ -147,18 +138,109 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                     .zip(play_btn_pins_all)
                     .filter(|(a, _)| show_recording || !a.recording_only())
                     .collect();
+
+                let pinned_count =
+                    count_pinned(&ctx.settings.pinned_file_actions, FileAction::ALL.len())
+                        + count_pinned(&ctx.settings.pinned_edit_actions, EditAction::ALL.len())
+                        + count_pinned(
+                            &ctx.settings.pinned_operation_actions,
+                            OPERATION_ACTIONS.len(),
+                        )
+                        + count_pinned(
+                            &ctx.settings.pinned_insert_actions,
+                            InsertAction::ALL.len(),
+                        )
+                        + play_btn_pins.iter().filter(|p| **p).count();
+
+                // 岛组整体贴右对齐：先量出所有岛宽与岛间距，再垫左侧空白。
+                let mut total_w = 0.0;
+                let mut island_count = 0usize;
+                if pinned_count > 0 {
+                    total_w += pinned_island_width(pinned_count);
+                    island_count += 1;
+                }
+                if has_active {
+                    total_w += crate::widgets::selection_actions::transport_buttons_width();
+                    total_w += crate::widgets::selection_actions::drag_mode_selector_width(
+                        ctx.pianoroll_active,
+                    );
+                    island_count += 2;
+                }
+                if island_count > 1 {
+                    total_w += crate::theme::ISLAND_GAP * (island_count - 1) as f32;
+                }
+                if total_w > 0.0 {
+                    let avail = ui.available_width();
+                    ui.add_space((avail - total_w).max(0.0));
+                }
+
                 let mut pending_play: Option<PlayMenuAction> = None;
-                pinned_action_buttons(
-                    ui,
-                    "pinned_play",
-                    &play_btn_actions,
-                    &play_btn_pins,
-                    has_active,
-                    false,
-                    false,
-                    &mut hovered_hint,
-                    &mut pending_play,
-                );
+                if pinned_count > 0 {
+                    island(ui, |ui| {
+                        pinned_action_buttons(
+                            ui,
+                            "pinned_file",
+                            &FileAction::ALL,
+                            &ctx.settings.pinned_file_actions,
+                            has_active,
+                            false,
+                            ctx.file_loader.is_loading(),
+                            &mut hovered_hint,
+                            &mut pending_file_action,
+                        );
+
+                        pinned_action_buttons(
+                            ui,
+                            "pinned_edit",
+                            &EditAction::ALL,
+                            &ctx.settings.pinned_edit_actions,
+                            has_active,
+                            selection_available,
+                            false,
+                            &mut hovered_hint,
+                            &mut pending_edit_action,
+                        );
+
+                        pinned_action_buttons(
+                            ui,
+                            "pinned_operation",
+                            &OPERATION_ACTIONS,
+                            &ctx.settings.pinned_operation_actions,
+                            has_active,
+                            selection_available,
+                            false,
+                            &mut hovered_hint,
+                            &mut pending_edit_action,
+                        );
+
+                        pinned_action_buttons(
+                            ui,
+                            "pinned_insert",
+                            &InsertAction::ALL,
+                            &ctx.settings.pinned_insert_actions,
+                            has_active,
+                            false,
+                            false,
+                            &mut hovered_hint,
+                            &mut pending_insert_action,
+                        );
+
+                        pinned_action_buttons(
+                            ui,
+                            "pinned_play",
+                            &play_btn_actions,
+                            &play_btn_pins,
+                            has_active,
+                            false,
+                            false,
+                            &mut hovered_hint,
+                            &mut pending_play,
+                        );
+                    });
+                    if has_active {
+                        ui.add_space(crate::theme::ISLAND_GAP);
+                    }
+                }
                 if let Some(action) = pending_play {
                     match action {
                         PlayMenuAction::PlayPause { playing } => {
@@ -184,10 +266,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
 
                 // ── 工具区已迁移到左侧工具栏（见 chrome::pr_toolbar）──
 
-                // ── 选择动作组 + PR 三联拖动模式选择器 ──
+                // ── 选择动作组 + PR 三联拖动模式选择器（各自一座岛，与播放栏同款）──
                 // （时间码已迁到底部播放栏，见 `chrome::playback_bar`）
                 if has_active {
-                    ui.add_space(8.0);
                     if let Some(action) = crate::widgets::selection_actions::show_transport_buttons(
                         ui,
                         ctx.selection_available,
@@ -195,14 +276,13 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                     ) {
                         selection_action = Some(action);
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(crate::theme::ISLAND_GAP);
                     crate::widgets::selection_actions::show_drag_mode_selector(
                         ui,
                         ctx.pianoroll_active,
                     );
                 }
             });
-
             bar_rect = ui.max_rect();
 
             const DOUBLE_CLICK_MS: f64 = 400.0;

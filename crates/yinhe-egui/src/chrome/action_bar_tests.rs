@@ -131,10 +131,13 @@ struct TbTestState {
     hidden_clicked: bool,
 }
 
-fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
+fn make_transport_harness_with_settings<'a>(
+    doc: Option<&'a Document>,
+    settings: AudioSettings,
+) -> Harness<'a, ()> {
     let mut file_loader = FileLoader::new(yinhe_editor_core::progress::new_shared());
     let mut follow_mode = FollowMode::None;
-    let mut settings = AudioSettings::default();
+    let mut settings = settings;
 
     let mut first_frame = true;
     Harness::builder()
@@ -166,8 +169,12 @@ fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
         )
 }
 
-/// 同 make_transport_harness，但在 transport bar 最右端空白区放一个
-/// 透明按钮（Button::new("").frame(false)）模拟"隐藏图标"——它渲染在
+fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
+    make_transport_harness_with_settings(doc, AudioSettings::default())
+}
+
+/// 同 make_transport_harness，但在左侧空白区放一个透明按钮
+/// （Button::new("").frame(false)）模拟"隐藏图标"——它渲染在
 /// transport bar 之后（hit test 顶层），是真实存在的交互 widget。
 fn make_harness_with_hidden_button<'a>(doc: Option<&'a Document>) -> Harness<'a, TbTestState> {
     let mut file_loader = FileLoader::new(yinhe_editor_core::progress::new_shared());
@@ -197,10 +204,10 @@ fn make_harness_with_hidden_button<'a>(doc: Option<&'a Document>) -> Harness<'a,
                     pianoroll_active: false,
                 };
                 show(ui, &mut ctx);
-                // 透明隐藏按钮：位于 x 1150..1174、y 8..32
+                // 透明隐藏按钮：位于左侧空白区 x 200..224、y 8..32
                 let hidden_btn = ui
                     .put(
-                        egui::Rect::from_min_size(egui::pos2(1150.0, 8.0), egui::vec2(24.0, 24.0)),
+                        egui::Rect::from_min_size(egui::pos2(200.0, 8.0), egui::vec2(24.0, 24.0)),
                         egui::Button::new("").frame(false),
                     )
                     .accessible_name("hidden test button");
@@ -319,7 +326,7 @@ fn has_command_state(h: &Harness<'_, TbTestState>, cmd: &egui::ViewportCommand) 
 fn double_click_blank_area_toggles_maximize() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_transport_harness(Some(&doc));
-    double_click_at(&mut h, egui::pos2(1160.0, 20.0), 1.0);
+    double_click_at(&mut h, egui::pos2(200.0, 20.0), 1.0);
     assert!(
         has_command(&h, &egui::ViewportCommand::Maximized(true)),
         "双击空白区应发送 Maximized 命令，实际命令: {:?}",
@@ -336,8 +343,8 @@ fn double_click_blank_area_toggles_maximize() {
 fn double_click_on_hidden_button_does_not_maximize() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_harness_with_hidden_button(Some(&doc));
-    // 隐藏按钮中心（x 1150..1174，y 8..32）
-    double_click_at_state(&mut h, egui::pos2(1162.0, 20.0), 1.0);
+    // 隐藏按钮中心（x 200..224，y 8..32）
+    double_click_at_state(&mut h, egui::pos2(212.0, 20.0), 1.0);
     assert!(
         !has_command_state(&h, &egui::ViewportCommand::Maximized(true)),
         "双击隐藏按钮不应触发最大化"
@@ -350,7 +357,7 @@ fn hidden_button_still_clickable() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_harness_with_hidden_button(Some(&doc));
     assert!(!h.state().hidden_clicked);
-    click_at_state(&mut h, egui::pos2(1162.0, 20.0), 1.0);
+    click_at_state(&mut h, egui::pos2(212.0, 20.0), 1.0);
     assert!(h.state().hidden_clicked, "隐藏按钮应响应单击");
 }
 
@@ -359,7 +366,7 @@ fn hidden_button_still_clickable() {
 fn single_click_blank_area_does_not_maximize() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_transport_harness(Some(&doc));
-    click_at(&mut h, egui::pos2(1160.0, 20.0), 1.0);
+    click_at(&mut h, egui::pos2(200.0, 20.0), 1.0);
     assert!(!has_command(&h, &egui::ViewportCommand::Maximized(true)));
 }
 
@@ -369,7 +376,7 @@ fn single_click_blank_area_does_not_maximize() {
 fn click_blank_area_does_not_start_drag() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_transport_harness(Some(&doc));
-    let pos = egui::pos2(1160.0, 20.0);
+    let pos = egui::pos2(200.0, 20.0);
     press_at(&mut h, pos, 3.0);
     assert!(
         !has_command(&h, &egui::ViewportCommand::StartDrag),
@@ -384,7 +391,7 @@ fn click_blank_area_does_not_start_drag() {
 fn drag_blank_area_starts_window_drag() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_transport_harness(Some(&doc));
-    let start = egui::pos2(1160.0, 20.0);
+    let start = egui::pos2(200.0, 20.0);
     press_at(&mut h, start, 2.0);
     assert!(!has_command(&h, &egui::ViewportCommand::StartDrag));
     // 移动 10px（超过 max_click_dist 默认 6px）→ 启动窗口拖动
@@ -405,7 +412,7 @@ fn drag_blank_area_starts_window_drag() {
 fn drag_on_hidden_button_does_not_start_drag() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_harness_with_hidden_button(Some(&doc));
-    let start = egui::pos2(1162.0, 20.0);
+    let start = egui::pos2(212.0, 20.0);
     press_at_state(&mut h, start, 2.0);
     event_at_state(
         &mut h,
@@ -475,5 +482,112 @@ fn selection_group_horizontal_padding_is_symmetric() {
         (frame.width() - 344.0).abs() <= 1.0,
         "组宽应保留 11 个按钮间距、只去掉最后一个之后的多余间距；实际 {}",
         frame.width()
+    );
+}
+
+/// 收集当前帧所有以 island_bg 填充的矩形（岛外框）。
+fn collect_islands(h: &Harness<'_, ()>) -> Vec<(egui::Rect, egui::CornerRadius, egui::Stroke)> {
+    let mut islands: Vec<_> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == crate::theme::island_bg() => {
+                Some((r.rect, r.corner_radius, r.stroke))
+            }
+            _ => None,
+        })
+        .collect();
+    islands.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
+    islands
+}
+
+/// 回归：快捷操作栏改为播放栏同款岛（island_bg + 6px 圆角、36px 高、无描边），
+/// 整组贴右缘（面板右边距 8px），岛间统一 4px。
+#[test]
+fn islands_follow_playback_style_and_align_right() {
+    let doc = yinhe_test_helpers::make_test_document();
+    let mut h = make_transport_harness(Some(&doc));
+    h.step();
+    h.step();
+
+    let islands = collect_islands(&h);
+    assert_eq!(
+        islands.len(),
+        2,
+        "默认工程应有两座岛（选择动作组 + 拖动模式组）：{islands:?}"
+    );
+    for (rect, corner_radius, stroke) in &islands {
+        assert!(
+            (rect.height() - crate::theme::PLAYBACK_ISLAND_H).abs() <= 0.01,
+            "岛高应与播放栏一致（36px）：{rect:?}"
+        );
+        assert_eq!(
+            *corner_radius,
+            egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8),
+            "岛圆角应与播放栏一致"
+        );
+        assert_eq!(stroke.width, 0.0, "岛不应带描边");
+    }
+    assert!(
+        (islands[0].0.width() - crate::widgets::selection_actions::transport_buttons_width()).abs()
+            <= 0.01,
+        "选择动作岛宽异常: {:?}",
+        islands[0].0
+    );
+    assert!(
+        (islands[1].0.width() - crate::widgets::selection_actions::drag_mode_selector_width(false))
+            .abs()
+            <= 0.01,
+        "拖动模式岛宽异常: {:?}",
+        islands[1].0
+    );
+    let gap = islands[1].0.min.x - islands[0].0.max.x;
+    assert!(
+        (gap - crate::theme::ISLAND_GAP).abs() <= 0.01,
+        "岛间距应为 4px：实际 {gap}"
+    );
+    assert!(
+        (islands[1].0.max.x - 1184.0).abs() <= 0.01,
+        "整组应贴右缘（kittest 根 UI 留 8px 边距，面板右边距 8px → 岛右缘 1184）：实际右缘 {}",
+        islands[1].0.max.x
+    );
+}
+
+/// 回归：pinned 快捷动作组须包进同一座岛，仍保持 2px 按钮间距并贴右排列。
+#[test]
+fn pinned_actions_render_in_own_island() {
+    let doc = yinhe_test_helpers::make_test_document();
+    let settings = AudioSettings {
+        pinned_play_pause: true,
+        pinned_stop: true,
+        ..Default::default()
+    };
+    let mut h = make_transport_harness_with_settings(Some(&doc), settings);
+    h.step();
+    h.step();
+
+    let islands = collect_islands(&h);
+    assert_eq!(
+        islands.len(),
+        3,
+        "开启两个 pinned 动作后应有三座岛（pinned + 选择动作 + 拖动模式）：{islands:?}"
+    );
+    assert!(
+        (islands[0].0.width() - (2.0 * crate::theme::ICON_BTN_SIZE + 2.0 + 4.0)).abs() <= 0.01,
+        "pinned 岛宽应为 2 个 32px 按钮 + 2px 间距 + 左右 2px 内边距：{:?}",
+        islands[0].0
+    );
+    for pair in islands.windows(2) {
+        let gap = pair[1].0.min.x - pair[0].0.max.x;
+        assert!(
+            (gap - crate::theme::ISLAND_GAP).abs() <= 0.01,
+            "岛间距应为 4px：实际 {gap}"
+        );
+    }
+    assert!(
+        (islands[2].0.max.x - 1184.0).abs() <= 0.01,
+        "整组应贴右缘（面板右边距 8px → 岛右缘 1184）：实际右缘 {}",
+        islands[2].0.max.x
     );
 }

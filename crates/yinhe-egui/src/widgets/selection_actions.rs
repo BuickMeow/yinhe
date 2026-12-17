@@ -149,15 +149,33 @@ const BTN_SPACING: f32 = 4.0;
 const TRANSPORT_GAP: f32 = 8.0;
 /// transport bar 选择动作组图标尺寸。
 const TRANSPORT_ICON_SIZE: f32 = 20.0;
-/// 两个 transport bar 分组的内容高度；加 2px 上下内边距 + 1px 描边 = 32px，
-/// 与菜单按钮 `ICON_BTN_SIZE` 对齐。
+/// 两个 transport bar 分组的内容高度；加 5px 上下内边距 = 36px，
+/// 与播放栏岛同高同圆角（`PLAYBACK_ISLAND_H` / `ISLAND_RADIUS`）。
 const GROUP_H: f32 = 26.0;
+/// 选择动作岛左右内边距：外缘到首/末图标的视觉留白。
+const TRANSPORT_PAD_X: f32 = 8.0;
+/// 选择动作岛上下内边距：(36 - 26) / 2。
+const TRANSPORT_PAD_Y: f32 = 5.0;
+/// 拖动模式岛四周内边距：宽高与播放栏单按钮岛同拍（26 + 5×2 = 36）。
+const MODE_ISLAND_PAD: f32 = 5.0;
 /// transport bar 工具组按钮尺寸：与内容高度一致，保证三联图标垂直居中。
 const MODE_BTN_SIZE: f32 = 26.0;
 /// transport bar 工具组图标尺寸。
 const MODE_ICON_SIZE: f32 = 20.0;
 
-/// transport bar 上的选择动作按钮组：带边框的常驻工具组。
+/// 选择动作组（岛）宽度：12 个 20px 图标 + 11 个 8px 间距 + 左右 8px 内边距。
+pub(crate) fn transport_buttons_width() -> f32 {
+    let count = SELECT_BAR_BUTTONS.len() as f32;
+    count * TRANSPORT_ICON_SIZE + (count - 1.0) * TRANSPORT_GAP + TRANSPORT_PAD_X * 2.0
+}
+
+/// 拖动模式选择器（岛）宽度：2/3 个 26px 按钮 + 2px 间距 + 四周 5px 内边距。
+pub(crate) fn drag_mode_selector_width(allow_gate: bool) -> f32 {
+    let count = if allow_gate { 3.0 } else { 2.0 };
+    count * MODE_BTN_SIZE + (count - 1.0) * 2.0 + MODE_ISLAND_PAD * 2.0
+}
+
+/// transport bar 上的选择动作按钮组：与播放栏同款岛（island_bg + 6px 圆角、36px 高，无描边）。
 ///
 /// `enabled == false`（无框选）时整组灰显且不可点。
 pub fn show_transport_buttons(
@@ -168,22 +186,19 @@ pub fn show_transport_buttons(
     let mut clicked = None;
     let mut grid_hovered = false;
     egui::Frame::new()
+        .fill(crate::theme::island_bg())
         .inner_margin(egui::Margin {
-            left: 4,
-            right: 4,
-            top: 2,
-            bottom: 2,
+            left: TRANSPORT_PAD_X as i8,
+            right: TRANSPORT_PAD_X as i8,
+            top: TRANSPORT_PAD_Y as i8,
+            bottom: TRANSPORT_PAD_Y as i8,
         })
-        .stroke(egui::Stroke::new(1.0, crate::theme::line_fg()))
-        .corner_radius(egui::CornerRadius::same(6))
+        .corner_radius(egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8))
         .show(ui, |ui| {
             ui.add_enabled_ui(enabled, |ui| {
                 ui.set_min_height(GROUP_H);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = TRANSPORT_GAP;
-                    // 图标本身贴边，补 3px 内衬；含 1px 描边 + 4px 外框后，
-                    // 左右视觉边距约 8px，与三联选择器（外框 + 按钮内 3px）一致。
-                    ui.add_space(3.0);
                     for (idx, &(icon, action)) in SELECT_BAR_BUTTONS.iter().enumerate() {
                         let font = egui::FontId::new(TRANSPORT_ICON_SIZE, icon.font_family());
                         let angle = bar_button_rotation(action);
@@ -222,7 +237,6 @@ pub fn show_transport_buttons(
                             ui.spacing_mut().item_spacing.x = 0.0;
                         }
                     }
-                    ui.add_space(3.0);
                 });
             });
         });
@@ -235,7 +249,7 @@ pub fn show_transport_buttons(
     clicked
 }
 
-/// transport bar 上的选择器：PR 为 Gate / Scale / Riff，AR 为 Scale / Riff。
+/// transport bar 上的选择器（岛样式，无描边）：PR 为 Gate / Scale / Riff，AR 为 Scale / Riff。
 pub fn show_drag_mode_selector(ui: &mut egui::Ui, allow_gate: bool) {
     let mut mode = load_drag_mode(ui.ctx());
     if !allow_gate && mode == SelectionDragMode::Gate {
@@ -249,14 +263,9 @@ pub fn show_drag_mode_selector(ui: &mut egui::Ui, allow_gate: bool) {
         &ar_modes
     };
     egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 4,
-            right: 4,
-            top: 2,
-            bottom: 2,
-        })
-        .stroke(egui::Stroke::new(1.0, crate::theme::line_fg()))
-        .corner_radius(egui::CornerRadius::same(6))
+        .fill(crate::theme::island_bg())
+        .inner_margin(egui::Margin::same(MODE_ISLAND_PAD as i8))
+        .corner_radius(egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8))
         .show(ui, |ui| {
             ui.set_min_height(GROUP_H);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
