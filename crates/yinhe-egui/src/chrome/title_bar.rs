@@ -109,11 +109,17 @@ pub(crate) fn show(
         .show(ui, |ui| {
             // macOS 原生全屏（新桌面）时系统红绿灯隐藏，收回为它预留的空间
             let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
-            let m = BarMetrics::new(ui.max_rect(), fullscreen);
+            // 菜单文字宽度随语言/字体缩放变化：先实测，再据此排布标题栏几何与菜单条。
+            let menu_widths = menus::button_widths(ui);
+            let m = BarMetrics::new(
+                ui.max_rect(),
+                fullscreen,
+                crate::chrome::titlebar_layout::menu_strip_width(&menu_widths),
+            );
             let painter = ui.painter().clone();
 
             // ── 左侧常驻菜单条（文件/编辑/操作/视图/插入/播放）──
-            menu = menus::show(ui, m.menu_rect, menu_ctx);
+            menu = menus::show(ui, m.menu_rect, &menu_widths, menu_ctx);
 
             // ── 中央标题按钮：歌名 - Yinhe / Yinhe ──
             let title_geom = paint::layout_title(ui, &painter, &m, documents, active_doc);
@@ -620,36 +626,50 @@ mod tests {
         egui::pos2(600.0, crate::theme::TITLE_BAR_H * 0.5)
     }
 
-    /// 空白区坐标（左侧菜单条之后、居中标题之前）。
+    /// 空白区坐标（左侧菜单条之后、居中标题之前）：文字菜单随语言变宽，
+    /// 取标题左缘外侧的宽裕空白点。
     fn blank_pos() -> egui::Pos2 {
-        egui::pos2(300.0, crate::theme::TITLE_BAR_H * 0.5)
+        egui::pos2(420.0, crate::theme::TITLE_BAR_H * 0.5)
     }
 
-    /// 标题栏左侧 6 个菜单按钮常驻显示且为紧凑正方形；菜单可展开并返回动作。
+    /// 标题栏左侧 6 个菜单为文字按钮：高度统一、宽度按当前语言实测，顺序不重叠；菜单可展开并返回动作。
     #[test]
-    fn title_menu_buttons_are_compact_squares_and_openable() {
+    fn title_menu_buttons_are_text_and_openable() {
         let docs = vec![yinhe_test_helpers::make_test_document()];
         let mut h = make_harness(&docs, &[]);
         h.run();
+        let mut prev_right = f32::NEG_INFINITY;
         for key in [
-            "hint.file_menu",
-            "hint.edit_menu",
-            "hint.operation_menu",
-            "hint.view_menu",
-            "hint.insert_menu",
-            "hint.play_menu",
+            "menu.file",
+            "menu.edit",
+            "menu.operation",
+            "menu.view",
+            "menu.insert",
+            "menu.playback",
         ] {
             let label = t!(key).to_string();
-            let rect = h.get_by_label_contains(&label).rect();
+            let rect = h.get_by_label(label.as_str()).rect();
+            let expected_w = crate::chrome::titlebar_layout::menu_button_width(&h.ctx, &label);
             assert!(
-                (rect.width() - 26.0).abs() < 0.5 && (rect.height() - 26.0).abs() < 0.5,
-                "{key} 菜单按钮应为 26×26 正方形，实际 {:?}",
+                (rect.height() - crate::chrome::titlebar_layout::MENU_BUTTON_H).abs() < 0.5,
+                "{key} 菜单按钮高度应为 {}，实际 {:?}",
+                crate::chrome::titlebar_layout::MENU_BUTTON_H,
                 rect.size()
             );
+            assert!(
+                (rect.width() - expected_w).abs() < 0.6,
+                "{key} 菜单按钮宽度应贴合实测文案宽（{expected_w}），实际 {:?}",
+                rect.size()
+            );
+            assert!(
+                rect.min.x >= prev_right - 0.01,
+                "{key} 菜单按钮与前一按钮重叠：prev_right={prev_right} rect={rect:?}"
+            );
+            prev_right = rect.max.x;
         }
         // 文件菜单点击展开（菜单项可见且可点击触发动作）。
-        let file_label = t!("hint.file_menu").to_string();
-        h.get_by_label_contains(&file_label).click();
+        let file_label = t!("menu.file").to_string();
+        h.get_by_label(file_label.as_str()).click();
         h.run();
         let new_label = t!("file.new_project").to_string();
         h.get_by_label_contains(&new_label).click();

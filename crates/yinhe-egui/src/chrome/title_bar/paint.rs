@@ -16,6 +16,8 @@ pub(super) struct BarMetrics {
     pub right_inset: f32,
     /// 标题栏左侧常驻菜单条矩形。
     pub menu_rect: egui::Rect,
+    /// 左侧菜单条实测宽度（随语言/字体缩放变化；标题避让使用）。
+    pub menu_strip_width: f32,
 }
 
 /// 标题按钮高度（居中于标题栏）。
@@ -28,11 +30,12 @@ const DIRTY_DOT_W: f32 = 14.0;
 impl BarMetrics {
     /// `fullscreen`：窗口是否处于 macOS 原生全屏（全屏到新桌面时系统红绿灯不显示，
     /// 无需为它留空）。
-    pub(super) fn new(bar_rect: egui::Rect, fullscreen: bool) -> Self {
+    pub(super) fn new(bar_rect: egui::Rect, fullscreen: bool, menu_strip_width: f32) -> Self {
         Self::with_side(
             bar_rect,
             fullscreen,
             crate::chrome::titlebar_layout::ControlSide::current(),
+            menu_strip_width,
         )
     }
 
@@ -41,17 +44,18 @@ impl BarMetrics {
         bar_rect: egui::Rect,
         fullscreen: bool,
         side: crate::chrome::titlebar_layout::ControlSide,
+        menu_strip_width: f32,
     ) -> Self {
         let insets = crate::chrome::titlebar_layout::TitleBarInsets::main(side, fullscreen);
         let menu_x = bar_rect.min.x + insets.left + crate::chrome::titlebar_layout::MENU_EDGE_PAD;
         let menu_rect = egui::Rect::from_min_size(
             egui::pos2(
                 menu_x,
-                bar_rect.center().y - crate::chrome::titlebar_layout::MENU_BUTTON_SIZE * 0.5,
+                bar_rect.center().y - crate::chrome::titlebar_layout::MENU_BUTTON_H * 0.5,
             ),
             egui::vec2(
-                crate::chrome::titlebar_layout::MENU_STRIP_W,
-                crate::chrome::titlebar_layout::MENU_BUTTON_SIZE,
+                menu_strip_width,
+                crate::chrome::titlebar_layout::MENU_BUTTON_H,
             ),
         );
         Self {
@@ -59,6 +63,7 @@ impl BarMetrics {
             left_padding: insets.left,
             right_inset: insets.right,
             menu_rect,
+            menu_strip_width,
         }
     }
 
@@ -72,7 +77,7 @@ impl BarMetrics {
         let gap = crate::chrome::titlebar_layout::TITLE_CONTROL_GAP;
         let left_occupied = self.left_padding
             + crate::chrome::titlebar_layout::MENU_EDGE_PAD
-            + crate::chrome::titlebar_layout::MENU_STRIP_W;
+            + self.menu_strip_width;
         (self.bar_rect.width() - 2.0 * (left_occupied.max(self.right_inset) + gap)).max(1.0)
     }
 }
@@ -226,8 +231,8 @@ mod tests {
     #[test]
     fn left_padding_follows_fullscreen() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 32.0));
-        let windowed = BarMetrics::new(rect, false);
-        let fullscreen = BarMetrics::new(rect, true);
+        let windowed = BarMetrics::new(rect, false, 200.0);
+        let fullscreen = BarMetrics::new(rect, true, 200.0);
         if cfg!(target_os = "macos") {
             assert_eq!(windowed.left_padding, 80.0);
         } else {
@@ -242,11 +247,11 @@ mod tests {
     fn content_reserves_right_buttons_only_on_other_platforms() {
         use crate::chrome::titlebar_layout::ControlSide;
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 32.0));
-        let other = BarMetrics::with_side(rect, false, ControlSide::Right);
+        let other = BarMetrics::with_side(rect, false, ControlSide::Right, 200.0);
         assert_eq!(other.right_inset, 230.0);
         assert_eq!(other.content_right(), 400.0 - 230.0);
 
-        let mac = BarMetrics::with_side(rect, false, ControlSide::Left);
+        let mac = BarMetrics::with_side(rect, false, ControlSide::Left, 200.0);
         assert_eq!(mac.left_padding, 80.0);
         assert_eq!(mac.right_inset, 92.0);
         assert_eq!(mac.content_right(), 400.0 - 92.0);

@@ -1,4 +1,4 @@
-//! 标题栏左侧常驻菜单条：文件 / 编辑 / 操作 / 视图 / 插入 / 播放。
+//! 标题栏左侧常驻菜单条：文件 / 编辑 / 操作 / 视图 / 插入 / 播放（文字按钮）。
 //!
 //! 菜单按钮在 macOS 上也常驻显示（自定义 popup 提供菜单行图钉等交互），
 //! macOS 原生菜单继续从同一份 `menu_actions` 动作定义构建。
@@ -6,7 +6,6 @@
 //! pinned/选区动作一起合并落地。
 
 use eframe::egui;
-use egui_material_icons::icons::*;
 use rust_i18n::t;
 
 use super::super::action_bar::ActionBarContext;
@@ -16,11 +15,28 @@ use super::super::menu_popups::{
     show_edit_menu, show_file_menu, show_operation_menu, show_play_menu, show_view_menu,
 };
 
+/// 六个常驻菜单的文案 key（与标题栏显示顺序一致）。
+const MENU_KEYS: [&str; crate::chrome::titlebar_layout::MENU_COUNT] = [
+    "menu.file",
+    "menu.edit",
+    "menu.operation",
+    "menu.view",
+    "menu.insert",
+    "menu.playback",
+];
+
+/// 按当前语言与字体缩放实测六个菜单文字按钮宽度。
+pub(super) fn button_widths(ui: &egui::Ui) -> [f32; crate::chrome::titlebar_layout::MENU_COUNT] {
+    MENU_KEYS
+        .map(|key| crate::chrome::titlebar_layout::menu_button_width(ui.ctx(), t!(key).as_ref()))
+}
+
 /// 标题栏左侧菜单按钮与弹层。返回值与 `ActionBarResponse` 同构，
 /// 供主循环与快捷操作栏响应合并。
 pub(super) fn show(
     ui: &mut egui::Ui,
     menu_rect: egui::Rect,
+    widths: &[f32; crate::chrome::titlebar_layout::MENU_COUNT],
     ctx: &mut ActionBarContext<'_>,
 ) -> ActionBarResponse {
     let mut response = ActionBarResponse::default();
@@ -38,13 +54,10 @@ pub(super) fn show(
     let ui = &mut strip_ui;
     {
         ui.spacing_mut().item_spacing.x = crate::chrome::titlebar_layout::MENU_BUTTON_GAP;
-        let btn_size = egui::vec2(
-            crate::chrome::titlebar_layout::MENU_BUTTON_SIZE,
-            crate::chrome::titlebar_layout::MENU_BUTTON_SIZE,
-        );
+        let btn_size =
+            |idx: usize| egui::vec2(widths[idx], crate::chrome::titlebar_layout::MENU_BUTTON_H);
 
-        let file_btn = menu_button(ui, "title_file_menu", ICON_DESCRIPTION, btn_size)
-            .accessible_name(t!("hint.file_menu"));
+        let file_btn = menu_button(ui, "title_file_menu", t!("menu.file").as_ref(), btn_size(0));
         crate::widgets::a11y::set_command_id(&file_btn, "menu.file");
         if file_btn.hovered() {
             let m = crate::chrome::mod_key();
@@ -59,8 +72,7 @@ pub(super) fn show(
             &mut response.pending_open_path,
         );
 
-        let edit_btn = menu_button(ui, "title_edit_menu", ICON_EDIT_SQUARE, btn_size)
-            .accessible_name(t!("hint.edit_menu"));
+        let edit_btn = menu_button(ui, "title_edit_menu", t!("menu.edit").as_ref(), btn_size(1));
         crate::widgets::a11y::set_command_id(&edit_btn, "menu.edit");
         if edit_btn.hovered() {
             hovered_hint = Some(t!("hint.edit_menu").to_string());
@@ -73,8 +85,12 @@ pub(super) fn show(
             &mut response.pending_edit_action,
         );
 
-        let operation_btn = menu_button(ui, "title_operation_menu", ICON_AUTO_FIX_HIGH, btn_size)
-            .accessible_name(t!("hint.operation_menu"));
+        let operation_btn = menu_button(
+            ui,
+            "title_operation_menu",
+            t!("menu.operation").as_ref(),
+            btn_size(2),
+        );
         crate::widgets::a11y::set_command_id(&operation_btn, "menu.operation");
         if operation_btn.hovered() {
             hovered_hint = Some(t!("hint.operation_menu").to_string());
@@ -87,8 +103,7 @@ pub(super) fn show(
             &mut response.pending_edit_action,
         );
 
-        let view_btn = menu_button(ui, "title_view_menu", ICON_VISIBILITY, btn_size)
-            .accessible_name(t!("hint.view_menu"));
+        let view_btn = menu_button(ui, "title_view_menu", t!("menu.view").as_ref(), btn_size(3));
         crate::widgets::a11y::set_command_id(&view_btn, "menu.view");
         if view_btn.hovered() {
             hovered_hint = Some(t!("hint.view_menu").to_string());
@@ -101,8 +116,12 @@ pub(super) fn show(
             &mut response.set_profile,
         );
 
-        let insert_btn = menu_button(ui, "title_insert_menu", ICON_ADD_CIRCLE, btn_size)
-            .accessible_name(t!("hint.insert_menu"));
+        let insert_btn = menu_button(
+            ui,
+            "title_insert_menu",
+            t!("menu.insert").as_ref(),
+            btn_size(4),
+        );
         crate::widgets::a11y::set_command_id(&insert_btn, "menu.insert");
         if insert_btn.hovered() {
             hovered_hint = Some(t!("hint.insert_menu").to_string());
@@ -115,8 +134,12 @@ pub(super) fn show(
             .doc
             .map(|d| d.edit.playback.is_playing())
             .unwrap_or(false);
-        let play_menu_btn = menu_button(ui, "title_play_menu", ICON_PLAY_CIRCLE, btn_size)
-            .accessible_name(t!("hint.play_menu"));
+        let play_menu_btn = menu_button(
+            ui,
+            "title_play_menu",
+            t!("menu.playback").as_ref(),
+            btn_size(5),
+        );
         crate::widgets::a11y::set_command_id(&play_menu_btn, "menu.play");
         if play_menu_btn.hovered() {
             hovered_hint = Some(t!("hint.play_menu").to_string());
@@ -144,18 +167,14 @@ pub(super) fn show(
     response
 }
 
-/// 标题栏菜单按钮：常态透明底（融进标题栏），仅悬停/按下给圆角底，不带下拉三角。
-fn menu_button(
-    ui: &mut egui::Ui,
-    id: &str,
-    icon: egui_material_icons::MaterialIcon,
-    btn_size: egui::Vec2,
-) -> egui::Response {
+/// 标题栏菜单文字按钮：常态透明底（融进标题栏），仅悬停/按下给圆角底，不带下拉三角。
+/// 宽度由调用方按当前语言实测传入，保证与标题避让使用的菜单条宽一致。
+fn menu_button(ui: &mut egui::Ui, id: &str, label: &str, btn_size: egui::Vec2) -> egui::Response {
     ui.push_id(id, |ui| {
         crate::widgets::flat::flat_button_filled_ghost(
             ui,
-            icon.rich_text()
-                .size(crate::theme::ICON_BTN_FONT)
+            egui::RichText::new(label)
+                .font(crate::chrome::titlebar_layout::menu_text_font(ui.ctx()))
                 .color(crate::theme::text_primary()),
             btn_size,
             None,

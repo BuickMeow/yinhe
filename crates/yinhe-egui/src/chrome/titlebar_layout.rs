@@ -105,17 +105,49 @@ pub(crate) fn main_right_controls(bar_rect: egui::Rect, side: ControlSide) -> Ma
         },
     }
 }
-/// 标题栏左侧菜单按钮尺寸（紧凑图标按钮，保证金高不突破 32px）。
-pub(crate) const MENU_BUTTON_SIZE: f32 = 26.0;
+/// 标题栏菜单文字按钮高度（保证金高不突破 32px）。
+pub(crate) const MENU_BUTTON_H: f32 = 26.0;
+/// 菜单文字按钮左右内边距。
+pub(crate) const MENU_BUTTON_PAD_X: f32 = 8.0;
 /// 菜单按钮间距。
 pub(crate) const MENU_BUTTON_GAP: f32 = 2.0;
 /// 标题栏左侧常驻菜单按钮数量（文件/编辑/操作/视图/插入/播放）。
-pub(crate) const MENU_BUTTON_COUNT: usize = 6;
+pub(crate) const MENU_COUNT: usize = 6;
 /// 菜单条与左侧控制区/内边距之间的留白。
 pub(crate) const MENU_EDGE_PAD: f32 = 4.0;
-/// 标题栏左侧菜单条总宽度（不含左侧红绿灯内边距）。
-pub(crate) const MENU_STRIP_W: f32 = MENU_BUTTON_SIZE * MENU_BUTTON_COUNT as f32
-    + MENU_BUTTON_GAP * (MENU_BUTTON_COUNT as f32 - 1.0);
+
+/// 标题栏菜单文字字体（随全局字体缩放）。
+pub(crate) fn menu_text_font(ctx: &egui::Context) -> egui::FontId {
+    egui::FontId::proportional(crate::scaling::scaled_font(
+        ctx,
+        crate::theme::SUB_TITLE_FONT,
+    ))
+}
+
+/// 单个菜单文字按钮宽度：按当前语言实测文字宽 + 左右内边距。
+/// 菜单渲染与标题避让共用该测量结果，避免两边宽度漂移。
+pub(crate) fn menu_button_width(ctx: &egui::Context, text: &str) -> f32 {
+    // 先取字体再进 fonts_mut 锁：menu_text_font 会读 ctx.style，锁内重入会死锁。
+    let font = menu_text_font(ctx);
+    let width = ctx.fonts_mut(|fonts| {
+        fonts
+            .layout(
+                text.to_owned(),
+                font,
+                egui::Color32::PLACEHOLDER,
+                f32::INFINITY,
+            )
+            .size()
+            .x
+    });
+    width + MENU_BUTTON_PAD_X * 2.0
+}
+
+/// 菜单条总宽度：各按钮宽度之和 + 按钮间距（不含左侧控制区与 `MENU_EDGE_PAD`）。
+pub(crate) fn menu_strip_width(button_widths: &[f32]) -> f32 {
+    button_widths.iter().sum::<f32>()
+        + MENU_BUTTON_GAP * button_widths.len().saturating_sub(1) as f32
+}
 
 /// 标题栏左右需要让给窗口控制区的宽度。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -270,12 +302,20 @@ mod tests {
 
     #[test]
     fn main_title_clears_menu_strip_and_window_buttons() {
-        for side in [ControlSide::Left, ControlSide::Right] {
-            for width in [680.0, 1200.0] {
+        let strip_w = menu_strip_width(&[42.0; MENU_COUNT]);
+        for (side, widths) in [
+            (ControlSide::Left, [900.0, 1200.0]),
+            (ControlSide::Right, [680.0, 1200.0]),
+        ] {
+            for width in widths {
                 let insets = TitleBarInsets::main(side, false);
-                let left_occupied = insets.left + MENU_EDGE_PAD + MENU_STRIP_W;
+                let left_occupied = insets.left + MENU_EDGE_PAD + strip_w;
                 let max_w =
                     (width - 2.0 * (left_occupied.max(insets.right) + TITLE_CONTROL_GAP)).max(1.0);
+                assert!(
+                    max_w > 100.0,
+                    "{side:?} width={width} 标题保留宽度过窄：max_w={max_w}"
+                );
                 let left = width * 0.5 - max_w * 0.5;
                 let right = width * 0.5 + max_w * 0.5;
                 assert!(
@@ -290,17 +330,24 @@ mod tests {
         }
     }
 
-    /// 窄窗口（680 宽）macOS 标题仍保持正宽度且不越过左侧菜单条与右侧图标。
+    /// 极窄窗口优先保留完整菜单条，标题被压缩到 1px，菜单条不压到右侧按钮区。
     #[test]
-    fn narrow_title_reserves_menu_strip_and_right_icons() {
+    fn narrow_title_yields_to_menu_strip() {
         let width = 680.0;
-        let insets = TitleBarInsets::main(ControlSide::Left, false);
-        let left_occupied = insets.left + MENU_EDGE_PAD + MENU_STRIP_W;
-        let max_w = (width - 2.0 * (left_occupied.max(insets.right) + TITLE_CONTROL_GAP)).max(1.0);
-        assert!(max_w > 100.0, "680 宽标题应保留可读宽度，实际 {max_w}");
-        let left = width * 0.5 - max_w * 0.5;
-        assert!(left >= left_occupied + TITLE_CONTROL_GAP - 0.01);
-        let right = width * 0.5 + max_w * 0.5;
-        assert!(right <= width - insets.right - TITLE_CONTROL_GAP + 0.01);
+        let strip_w = menu_strip_width(&[42.0; MENU_COUNT]);
+        for side in [ControlSide::Left, ControlSide::Right] {
+            let insets = TitleBarInsets::main(side, false);
+            let left_occupied = insets.left + MENU_EDGE_PAD + strip_w;
+            assert!(
+                left_occupied + TITLE_CONTROL_GAP <= width - insets.right,
+                "{side:?} 菜单条侵入右侧按钮区：left_occupied={left_occupied} right={}",
+                width - insets.right
+            );
+            let max_w =
+                (width - 2.0 * (left_occupied.max(insets.right) + TITLE_CONTROL_GAP)).max(1.0);
+            if side == ControlSide::Left {
+                assert_eq!(max_w, 1.0, "macOS 680 宽时应由菜单条优先，标题压缩");
+            }
+        }
     }
 }
