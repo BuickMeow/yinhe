@@ -13,6 +13,7 @@ use rust_i18n::t;
 
 use crate::chrome::recent_files::{format_opened_at, recent_display_name, recent_file_icon};
 use crate::ui_kit::layout::{Padding, SlotRow};
+use yinhe_editor_core::document::Document;
 use yinhe_editor_core::profile::Profile;
 
 /// 欢迎页动作（独立窗口 / 主界面占位共用）。
@@ -128,7 +129,41 @@ pub(crate) fn welcome_body(
     recent_times: &HashMap<String, i64>,
     profile: Profile,
 ) -> Option<WelcomeAction> {
-    // 两栏内容：左 = 操作按钮（垂直叠放），右 = 最近使用列表；整体垂直居中。
+    welcome_body_impl(ui, rect, recent, recent_times, profile, None)
+}
+
+/// 统一面板主体：在右侧栏「最近修改的文件」上方插入当前窗口已打开文档区。
+///
+/// 已打开文档与最近文件同属右栏列表，层级上位于工作区/操作按钮之下，
+/// 而不是独立占据面板最顶部。
+pub(crate) fn welcome_body_with_documents(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    recent: &[String],
+    recent_times: &HashMap<String, i64>,
+    profile: Profile,
+    documents: &[Document],
+    active_doc: Option<usize>,
+) -> Option<WelcomeAction> {
+    welcome_body_impl(
+        ui,
+        rect,
+        recent,
+        recent_times,
+        profile,
+        Some((documents, active_doc)),
+    )
+}
+
+fn welcome_body_impl(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    recent: &[String],
+    recent_times: &HashMap<String, i64>,
+    profile: Profile,
+    documents: Option<(&[Document], Option<usize>)>,
+) -> Option<WelcomeAction> {
+    // 两栏内容：左 = 操作按钮（垂直叠放），右 = 已打开文档 + 最近使用列表；整体垂直居中。
     let ctx = ui.ctx().clone();
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
     let btn_h = scale(BTN_H);
@@ -137,7 +172,8 @@ pub(crate) fn welcome_body(
     let total_w = (rect.width() - 48.0).clamp(left_w + col_gap + 200.0, TOTAL_COL_MAX_W);
 
     let list_h = recent_list_height(ui.ctx(), recent.len());
-    let right_h = scale(18.0) + scale(6.0) + list_h;
+    let doc_count = documents.map_or(0, |(docs, _)| docs.len());
+    let right_h = documents_block_height(&ctx, doc_count) + scale(18.0) + scale(6.0) + list_h;
     let left_h = btn_h * 3.0 + scale(20.0);
     // 顶部工作区卡片占满一整行，下面才是操作/最近两栏。
     let card_h = scale(WORKSPACE_CARD_H);
@@ -214,6 +250,39 @@ pub(crate) fn welcome_body(
                     }
                 });
                 cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    // ── 右栏上方：当前窗口已打开文档（统一面板专属）──
+                    if let Some((docs, active_doc)) = documents
+                        && !docs.is_empty()
+                    {
+                        let row_h = crate::widgets::control::h(&ctx);
+                        section_header(ui, row_h, &t!("title_bar.this_window"));
+                        for (idx, doc) in docs.iter().enumerate() {
+                            let hint = doc
+                                .file_path
+                                .clone()
+                                .unwrap_or_else(|| doc.file_name.clone());
+                            let out = list_row(
+                                ui,
+                                row_h,
+                                ("doc", idx),
+                                ListRowSpec {
+                                    icon: recent_file_icon(&doc.file_name),
+                                    label: &doc.file_name,
+                                    hint: &hint,
+                                    remove_hint: &t!("hint.title_bar.close"),
+                                    check_mark: active_doc == Some(idx),
+                                },
+                            );
+                            if out.clicked {
+                                action = Some(WelcomeAction::SwitchDocument(idx));
+                            } else if out.open_new {
+                                action = Some(WelcomeAction::DetachDocument(idx));
+                            } else if out.remove {
+                                action = Some(WelcomeAction::CloseDocument(idx));
+                            }
+                        }
+                        ui.add_space(scale(8.0));
+                    }
                     // ── 右栏：最近使用列表 ──
                     ui.label(
                         egui::RichText::new(t!("menu.recent_files").to_string())
@@ -282,14 +351,56 @@ pub(crate) fn welcome_body(
 
 /// 欢迎主体的建议高度（不含外留白）：供弹出统一面板时先分配紧凑矩形，
 /// 使 `welcome_body` 能在其中垂直居中且不产生额外空白。
-pub(crate) fn welcome_body_height(ctx: &egui::Context, recent_len: usize) -> f32 {
+/// `doc_count` 为右侧栏上方已打开文档行数（0 = 无该区）。
+pub(crate) fn welcome_body_height(ctx: &egui::Context, recent_len: usize, doc_count: usize) -> f32 {
     let scale = |v: f32| crate::scaling::scaled_font(ctx, v);
     let btn_h = scale(BTN_H);
     let left_h = btn_h * 3.0 + scale(20.0);
-    let right_h = scale(18.0) + scale(6.0) + recent_list_height(ctx, recent_len);
+    let right_h = documents_block_height(ctx, doc_count)
+        + scale(18.0)
+        + scale(6.0)
+        + recent_list_height(ctx, recent_len);
     let card_h = scale(WORKSPACE_CARD_H);
     let card_gap = scale(26.0);
     card_h + card_gap + left_h.max(right_h) + scale(28.0)
+}
+
+/// 统一面板右侧栏「当前窗口」区高度：小节标题行 + 文档行 + 与最近列表的间距。
+fn documents_block_height(ctx: &egui::Context, doc_count: usize) -> f32 {
+    if doc_count == 0 {
+        return 0.0;
+    }
+    let row_h = crate::widgets::control::h(ctx);
+    (doc_count as f32 + 1.0) * row_h + crate::scaling::scaled_font(ctx, 8.0)
+}
+
+/// 小节标题行（固定行高，与列表行同拍；统一面板右栏用）。
+fn section_header(ui: &mut egui::Ui, row_h: f32, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), row_h),
+        egui::Sense::hover(),
+    );
+    let h_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
+    let row = SlotRow::new().fraction(1.0).height(row_h).padding(Padding {
+        left: h_pad,
+        right: h_pad,
+        ..Padding::default()
+    });
+    row.show_in_rect(ui, rect, &[], |cells| {
+        let Some(text_rect) = cells.slot_rect(0) else {
+            return;
+        };
+        cells.painter().text(
+            egui::pos2(text_rect.min.x, text_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(crate::scaling::scaled_font(
+                cells.ui_ref().ctx(),
+                crate::theme::SMALL_FONT,
+            )),
+            crate::theme::text_label(),
+        );
+    });
 }
 
 /// 最近列表区高度估算（垂直居中用；实际行高由控件决定，近似即可）。

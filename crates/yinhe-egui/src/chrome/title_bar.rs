@@ -1081,4 +1081,44 @@ mod tests {
             "末尾最近行应在 popup 区域内（不滚动）：area={area:?} row={last_row:?}"
         );
     }
+
+    /// 欢迎页 popup 层级：工作区卡片 → 当前窗口文档 → 最近修改的文件，
+    /// 已打开文档不得再占整个面板的最顶部。
+    #[test]
+    fn popup_orders_open_docs_above_recent_files() {
+        let mut d0 = yinhe_test_helpers::make_test_document();
+        d0.file_name = "alpha.mid".to_string();
+        let recent = vec!["/tmp/song0.mid".to_string(), "/tmp/song1.mid".to_string()];
+        let docs = vec![d0];
+        let mut h = make_harness(&docs, &recent);
+        h.state_mut().active_doc = Some(0);
+        click_at(&mut h, title_center(), 2.0);
+        h.run();
+        assert!(popup_open(&h));
+
+        let card_label = t!("menu.workspace.daw").to_string();
+        let recent_label = t!("menu.recent_files").to_string();
+        let card = h.get_by_label_contains(&card_label).rect();
+        let recent_header = h.get_by_label(&recent_label).rect();
+        // 标题读屏节点也含歌名，取标题栏下方（popup 内）的文档行。
+        let doc_row = h
+            .get_all_by_label_contains("alpha.mid")
+            .map(|n| n.rect())
+            .filter(|r| r.min.y >= crate::theme::TITLE_BAR_H)
+            .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .expect("popup 内应有当前窗口文档行");
+        let recent_row = h.get_by_label_contains("song0").rect();
+        assert!(
+            card.max.y <= doc_row.min.y,
+            "当前窗口文档应位于工作区卡片下方：card={card:?} doc={doc_row:?}"
+        );
+        assert!(
+            doc_row.max.y <= recent_header.min.y,
+            "当前窗口文档应位于最近修改的文件上方：doc={doc_row:?} recent={recent_header:?}"
+        );
+        assert!(
+            recent_header.max.y <= recent_row.min.y,
+            "最近文件行应在最近修改的文件标题下方：header={recent_header:?} row={recent_row:?}"
+        );
+    }
 }

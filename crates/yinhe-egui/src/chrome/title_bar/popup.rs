@@ -1,5 +1,5 @@
-//! 标题栏统一面板：点击标题按钮弹出，上半部列出「已打开的歌曲」，
-//! 其余以欢迎页内容（工作区、新建/打开/设置、最近文件）为底。
+//! 标题栏统一面板：点击标题按钮弹出，以欢迎页内容（工作区、新建/打开/设置、
+//! 最近文件）为底；当前窗口已打开文档列在右栏「最近修改的文件」上方。
 //!
 //! - 是否打开存 egui temp data（[`PopupState`]），外部点击、Esc、拖拽由
 //!   父模块判定关闭。
@@ -8,13 +8,12 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use rust_i18n::t;
 
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::profile::Profile;
 
 use super::paint::BarMetrics;
-use crate::welcome::{self, ListRowSpec, WelcomeAction};
+use crate::welcome::{self, WelcomeAction};
 
 /// popup 开关（跨帧，存 egui temp data）。
 #[derive(Clone, Copy, Default)]
@@ -106,49 +105,22 @@ fn populate(
     action: &mut Option<WelcomeAction>,
     close: &mut bool,
 ) {
-    let row_h = crate::widgets::control::h(ui.ctx());
-    if !documents.is_empty() {
-        section_header(ui, row_h, &t!("title_bar.this_window"));
-        for (idx, doc) in documents.iter().enumerate() {
-            let hint = doc
-                .file_path
-                .clone()
-                .unwrap_or_else(|| doc.file_name.clone());
-            let out = welcome::list_row(
-                ui,
-                row_h,
-                ("doc", idx),
-                ListRowSpec {
-                    icon: crate::chrome::recent_files::recent_file_icon(&doc.file_name),
-                    label: &doc.file_name,
-                    hint: &hint,
-                    remove_hint: &t!("hint.title_bar.close"),
-                    check_mark: active_doc == Some(idx),
-                },
-            );
-            if out.clicked {
-                *action = Some(WelcomeAction::SwitchDocument(idx));
-                *close = true;
-            } else if out.open_new {
-                *action = Some(WelcomeAction::DetachDocument(idx));
-                *close = true;
-            } else if out.remove {
-                *action = Some(WelcomeAction::CloseDocument(idx));
-                *close = true;
-            }
-        }
-        crate::widgets::menu::separator(ui);
-        ui.add_space(crate::scaling::scaled_font(ui.ctx(), 8.0));
-    }
-
-    let body_h = welcome::welcome_body_height(ui.ctx(), recent.len());
+    let body_h = welcome::welcome_body_height(ui.ctx(), recent.len(), documents.len());
     let body = ui
         .allocate_ui_with_layout(
             egui::vec2(ui.available_width(), body_h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 let rect = ui.max_rect();
-                welcome::welcome_body(ui, rect, recent, recent_times, profile)
+                welcome::welcome_body_with_documents(
+                    ui,
+                    rect,
+                    recent,
+                    recent_times,
+                    profile,
+                    documents,
+                    active_doc,
+                )
             },
         )
         .inner;
@@ -156,36 +128,4 @@ fn populate(
         *action = Some(a);
         *close = true;
     }
-}
-
-/// 小节标题行（固定行高，与行同拍）。
-fn section_header(ui: &mut egui::Ui, row_h: f32, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_h),
-        egui::Sense::hover(),
-    );
-    let h_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
-    let row = crate::ui_kit::layout::SlotRow::new()
-        .fraction(1.0)
-        .height(row_h)
-        .padding(crate::ui_kit::layout::Padding {
-            left: h_pad,
-            right: h_pad,
-            ..crate::ui_kit::layout::Padding::default()
-        });
-    row.show_in_rect(ui, rect, &[], |cells| {
-        let Some(text_rect) = cells.slot_rect(0) else {
-            return;
-        };
-        cells.painter().text(
-            egui::pos2(text_rect.min.x, text_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            egui::FontId::proportional(crate::scaling::scaled_font(
-                cells.ui_ref().ctx(),
-                crate::theme::SMALL_FONT,
-            )),
-            crate::theme::text_label(),
-        );
-    });
 }
