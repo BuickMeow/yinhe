@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(fullscreen.left_padding, 10.0);
     }
 
-    /// 非 macOS 五个窗口按钮占右侧 230；macOS 右侧图钉/设置两个图标占 64；
+    /// 非 macOS 五个窗口按钮占右侧 230；macOS 右侧图钉/设置两个图标按同宽 46 占 92；
     /// 可用内容右界不进入右侧按钮区。
     #[test]
     fn content_reserves_right_buttons_only_on_other_platforms() {
@@ -248,7 +248,7 @@ mod tests {
 
         let mac = BarMetrics::with_side(rect, false, ControlSide::Left);
         assert_eq!(mac.left_padding, 80.0);
-        assert_eq!(mac.right_inset, 64.0);
-        assert_eq!(mac.content_right(), 400.0 - 64.0);
+        assert_eq!(mac.right_inset, 92.0);
+        assert_eq!(mac.content_right(), 400.0 - 92.0);
     }
 }

@@ -42,8 +42,9 @@ pub(crate) const MAIN_BUTTON_W: f32 = 46.0;
 pub(crate) const MAIN_WINDOW_BUTTON_COUNT: usize = 5;
 /// 主窗口非 macOS 五个自绘按钮总宽度。
 pub(crate) const MAIN_WINDOW_BUTTONS_W: f32 = MAIN_BUTTON_W * MAIN_WINDOW_BUTTON_COUNT as f32;
-/// macOS 右侧图标按钮（图钉/设置）单个命中区宽。
-pub(crate) const MAIN_ICON_BUTTON_W: f32 = 32.0;
+/// macOS 右侧图标按钮（图钉/设置）单个命中区宽：与非 macOS 五个
+/// 自绘按钮同宽（46），保证同为标题栏按钮时 hover 底块与命中区一致。
+pub(crate) const MAIN_ICON_BUTTON_W: f32 = MAIN_BUTTON_W;
 /// macOS 右侧图钉 + 设置两个图标按钮总宽度。
 pub(crate) const MAIN_ICON_BUTTONS_W: f32 = MAIN_ICON_BUTTON_W * 2.0;
 /// 主标题栏右侧按钮矩形（按命中区排布）。
@@ -208,13 +209,18 @@ mod tests {
             assert_eq!(r.height(), bar.height());
         }
 
-        // macOS 自左向右：图钉、设置，两个图标命中区贴右缘。
+        // macOS 自左向右：图钉、设置，两个图标命中区与非 macOS 窗口按钮同宽并贴右缘。
         let mac = main_right_controls(bar, ControlSide::Left);
         assert!(mac.window_buttons().is_none());
         assert_eq!(mac.settings.max.x, bar.max.x);
         assert_eq!(mac.pin.max.x, mac.settings.min.x);
         assert_eq!(mac.pin.min.x, bar.max.x - MAIN_ICON_BUTTONS_W);
         assert_eq!(mac.pin.width(), MAIN_ICON_BUTTON_W);
+        assert_eq!(mac.settings.width(), MAIN_ICON_BUTTON_W);
+        assert_eq!(
+            MAIN_ICON_BUTTON_W, MAIN_BUTTON_W,
+            "macOS 图标按钮应与窗口按钮同宽"
+        );
         assert_eq!(mac.settings.height(), bar.height());
         assert!(mac.contains(mac.pin.center()) && mac.contains(mac.settings.center()));
         assert!(!mac.contains(egui::pos2(mac.pin.min.x - 1.0, bar.center().y)));
