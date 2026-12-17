@@ -429,47 +429,85 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
         let stored_color = doc.data.model.tracks[track_idx].color;
         let color32 = crate::theme::rgba_to_color32((cur[0], cur[1], cur[2], cur[3]));
         let hex = format!("#{:02X}{:02X}{:02X}", color32.r(), color32.g(), color32.b());
-        // right_to_left：右侧重置按钮 → #HEX → 左侧色块。
-        let reset_btn = ui
-            .push_id(("track_color_reset", track_idx), |ui| {
-                crate::ui_kit::compat::flat_button_filled_auto(
-                    ui,
-                    crate::widgets::icon_text::icon_text(
-                        ICON_RESTART_ALT,
-                        t!("panel.track.reset_color").as_ref(),
-                        crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT),
-                        crate::theme::text_secondary(),
-                    ),
-                    stored_color != yinhe_core::DEFAULT_TRACK_COLOR,
-                )
-            })
-            .inner;
-        crate::widgets::hint::hover(ui.ctx(), &reset_btn, t!("hint.info.reset_color"));
-        ui.add_space(crate::theme::GAP);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(hex)
-                    .size(crate::scaling::scaled_font(
-                        ui.ctx(),
-                        crate::theme::SMALL_FONT,
-                    ))
-                    .color(crate::theme::text_label())
-                    .extra_letter_spacing(crate::scaling::scaled_font(ui.ctx(), 0.33)),
-            )
-            .truncate(),
+        // 尺寸需求：色块固定、重置按钮按内容实测宽，#HEX 吃剩余并可截断；
+        // 窄窗时由弹性 HEX 列吸收收缩，不再让三个固定宽度元素挤出控件槽。
+        let tokens = crate::ui_kit::tokens::Tokens::active(ui.ctx());
+        let reset_job = crate::widgets::icon_text::icon_text(
+            ICON_RESTART_ALT,
+            t!("panel.track.reset_color").as_ref(),
+            crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT),
+            crate::theme::text_secondary(),
         );
-        ui.add_space(crate::theme::GAP);
-        let mut srgba = color32;
+        let reset_w = ui.painter().layout_job(reset_job).size().x + tokens.px(20.0);
         let chip = crate::widgets::control::h(ui.ctx());
-        // 色块即取色器按钮：点击一次直接展开调色板。
-        let resp = crate::widgets::color_picker::color_edit_button(
-            ui,
-            &mut srgba,
-            egui::vec2(chip, chip),
-            t!("hint.info.color").as_ref(),
-        );
-        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.color"));
-        let changed = resp.changed();
+        let mut srgba = color32;
+        let mut reset_clicked = false;
+        let mut changed = false;
+        crate::ui_kit::layout::SlotRow::new()
+            .fixed(chip)
+            .fraction(1.0)
+            .fixed(reset_w)
+            .gap(tokens.px(crate::theme::GAP))
+            .height(chip)
+            .show(ui, &[], |cells| {
+                cells.child_centered(0, |ui| {
+                    // 色块即取色器按钮：点击一次直接展开调色板。
+                    let resp = crate::widgets::color_picker::color_edit_button(
+                        ui,
+                        &mut srgba,
+                        egui::vec2(chip, chip),
+                        t!("hint.info.color").as_ref(),
+                    );
+                    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.info.color"));
+                    if resp.changed() {
+                        changed = true;
+                    }
+                });
+                cells.child_centered(1, |ui| {
+                    // 窄槽（150%/窄窗下弹性列被压到近 0）时省略 HEX 辅助文字，
+                    // 避免不可见内容仍占据最小字形宽度而越出槽位。
+                    if ui.available_width() < tokens.px(40.0) {
+                        return;
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(hex)
+                                .size(crate::scaling::scaled_font(
+                                    ui.ctx(),
+                                    crate::theme::SMALL_FONT,
+                                ))
+                                .color(crate::theme::text_label())
+                                .extra_letter_spacing(crate::scaling::scaled_font(ui.ctx(), 0.33)),
+                        )
+                        .truncate(),
+                    );
+                });
+                cells.child_end(2, |ui| {
+                    // 按钮宽度服从父级槽位：窄窗/150% 下槽位收缩时按钮随之收缩，
+                    // 不因固定文字宽度反过来撑破槽位（极端窄时文字由按钮内部裁剪）。
+                    let btn_w = ui.available_width().max(1.0);
+                    let reset_btn = ui
+                        .push_id(("track_color_reset", track_idx), |ui| {
+                            crate::ui_kit::compat::flat_button_filled_ghost(
+                                ui,
+                                crate::widgets::icon_text::icon_text(
+                                    ICON_RESTART_ALT,
+                                    t!("panel.track.reset_color").as_ref(),
+                                    crate::scaling::scaled_font(ui.ctx(), crate::theme::BODY_FONT),
+                                    crate::theme::text_secondary(),
+                                ),
+                                egui::vec2(btn_w, chip),
+                                None,
+                                stored_color != yinhe_core::DEFAULT_TRACK_COLOR,
+                            )
+                        })
+                        .inner;
+                    crate::widgets::hint::hover(ui.ctx(), &reset_btn, t!("hint.info.reset_color"));
+                    if reset_btn.clicked() {
+                        reset_clicked = true;
+                    }
+                });
+            });
 
         let editing = changed;
         if editing && !was_editing {
@@ -484,7 +522,7 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
             ];
             apply_track_color(doc, track_idx, new);
         }
-        if reset_btn.clicked() {
+        if reset_clicked {
             undo_color = Some(reset_track_color(doc, track_idx));
         }
         if !editing && was_editing {

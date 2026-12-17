@@ -72,19 +72,30 @@ pub(crate) fn color_edit_button(
     let popup_id = ui.auto_id_with("color_picker_popup");
 
     let borderless = crate::widgets::control::is_borderless(ui.ctx());
-    let mut btn = ui
-        .add(
-            egui::Button::new("  ")
-                .fill(*color)
-                .stroke(if borderless {
-                    Stroke::NONE
-                } else {
-                    Stroke::new(1.0, crate::theme::line_fg())
-                })
-                .min_size(size)
-                .corner_radius(if borderless { 8.0 } else { 3.0 }),
-        )
-        .accessible_name(accessible_name);
+    // 纯色块自绘：尺寸严格等于 `size`（在窄槽里取可用宽度的最小值），
+    // 不走 egui Button 的 atom frame padding，避免色块在窄窗/缩放下撑破父级槽位。
+    let w = size.x.min(ui.available_width()).max(1.0);
+    let h = size.y;
+    let (rect, btn) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    let mut btn = btn.on_hover_cursor(egui::CursorIcon::PointingHand);
+    btn.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, accessible_name.to_owned())
+    });
+    if ui.is_rect_visible(rect) {
+        let radius = if borderless { 8.0 } else { 3.0 };
+        ui.painter().rect_filled(rect, radius, *color);
+        if !borderless {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, crate::theme::line_fg()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if btn.has_focus() {
+            crate::widgets::a11y::paint_focus_ring(ui, rect, radius);
+        }
+    }
 
     egui::Popup::from_toggle_button_response(&btn)
         .id(popup_id)
