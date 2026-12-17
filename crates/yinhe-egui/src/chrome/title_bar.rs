@@ -981,4 +981,31 @@ mod tests {
         release_at(&mut h, start + egui::vec2(10.0, 0.0), 2.15);
         assert_eq!(h.state().action, None);
     }
+
+    /// 菜单按钮常态透明底：不得再画圆角矩形底，也不得再画右下角下拉三角。
+    #[test]
+    fn title_menu_buttons_are_transparent_without_corner_triangle() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.run();
+        let btn_bg = crate::theme::btn_bg();
+        fn walk(shape: &egui::Shape, btn_bg: egui::Color32, fills: &mut usize, polys: &mut usize) {
+            match shape {
+                egui::Shape::Rect(r) if r.fill == btn_bg => *fills += 1,
+                egui::Shape::Path(p) if p.fill != egui::Color32::TRANSPARENT => *polys += 1,
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, btn_bg, fills, polys);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut fills, mut polys) = (0, 0);
+        for cs in &h.output().shapes {
+            walk(&cs.shape, btn_bg, &mut fills, &mut polys);
+        }
+        assert_eq!(fills, 0, "菜单按钮常态不应有 btn_bg 圆角底");
+        assert_eq!(polys, 0, "菜单按钮不应再画右下角三角");
+    }
 }

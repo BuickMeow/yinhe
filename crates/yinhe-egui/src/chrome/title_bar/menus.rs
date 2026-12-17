@@ -144,46 +144,23 @@ pub(super) fn show(
     response
 }
 
-/// 在按钮右下角画一个朝下的实心小三角（菜单标识）。
-/// 边长随控件缩放；不接触 rect 填充，仅叠加前景。
-fn draw_corner_triangle(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-    let s = (rect.height() * 0.16).clamp(3.0, 6.0);
-    let pad = s * 0.6;
-    let br = egui::pos2(rect.max.x - pad, rect.max.y - pad);
-    let p = [
-        egui::pos2(br.x - s, br.y),
-        egui::pos2(br.x, br.y),
-        egui::pos2(br.x, br.y - s),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        p.to_vec(),
-        color,
-        egui::Stroke::NONE,
-    ));
-}
-
+/// 标题栏菜单按钮：常态透明底（融进标题栏），仅悬停/按下给圆角底，不带下拉三角。
 fn menu_button(
     ui: &mut egui::Ui,
     id: &str,
     icon: egui_material_icons::MaterialIcon,
     btn_size: egui::Vec2,
 ) -> egui::Response {
-    let resp = ui
-        .push_id(id, |ui| {
-            crate::widgets::flat::flat_button_filled(
-                ui,
-                icon.rich_text()
-                    .size(crate::theme::ICON_BTN_FONT)
-                    .color(crate::theme::text_primary()),
-                btn_size,
-                None,
-                true,
-            )
-        })
-        .inner;
-    // 右下角三角：颜色取按钮此刻的图标色（hover/按下与图标一致），提示这是下拉菜单。
-    let tri_color =
-        crate::widgets::hover::hover_button_color(&resp, crate::theme::text_primary(), false);
-    draw_corner_triangle(ui.painter(), resp.rect, tri_color);
-    resp
+    ui.push_id(id, |ui| {
+        crate::widgets::flat::flat_button_filled_ghost(
+            ui,
+            icon.rich_text()
+                .size(crate::theme::ICON_BTN_FONT)
+                .color(crate::theme::text_primary()),
+            btn_size,
+            None,
+            true,
+        )
+    })
+    .inner
 }
