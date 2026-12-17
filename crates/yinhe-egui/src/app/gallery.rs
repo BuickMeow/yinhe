@@ -198,7 +198,18 @@ fn desktop_gallery() {
             } else {
                 egui::vec2(960., 720.)
             };
-            let initial = if profile.narrow {
+            // 面板用例直接渲染在 harness 根 UI，其逻辑宽度就是设计值（340），
+            // ui_scale 只提高像素密度、不缩小逻辑区域；不能像弹窗那样除以 scale，
+            // 否则会把面板挤成真实运行时不存在的极窄宽度，误报控件越界。
+            // 面板用例（含窄窗）渲染在 harness 根 UI，逻辑宽度就是设计值，
+            // ui_scale 只提高像素密度、不缩小逻辑区域；弹窗用例仍按 scale 收口。
+            let initial = if panel {
+                if profile.narrow {
+                    narrow_size(base_initial, panel)
+                } else {
+                    base_initial
+                }
+            } else if profile.narrow {
                 narrow_size(base_initial, panel) / profile.ui_scale
             } else {
                 base_initial / profile.ui_scale
