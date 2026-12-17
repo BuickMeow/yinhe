@@ -307,7 +307,6 @@ impl App {
                 float_mixer: audio_settings.layout.float_mixer.floating,
                 float_meter: audio_settings.layout.float_meter.floating,
                 float_arrange: audio_settings.layout.float_arrange.floating,
-                tab_scroll_offset: 0.0,
                 float_rects: view_state::FloatRects {
                     pianoroll: audio_settings
                         .layout

@@ -588,6 +588,7 @@ pub struct ActionBarContext<'a> {
     pub pianoroll_active: bool,
 }
 
+#[derive(Default)]
 pub struct ActionBarResponse {
     pub toggle_play: bool,
     pub pause_return: bool,
@@ -612,6 +613,30 @@ pub struct ActionBarResponse {
     /// 插入菜单点击（None = 未点击）。
     pub pending_insert_action: Option<super::insert_actions::InsertAction>,
     pub pending_open_path: Option<String>,
+}
+
+impl ActionBarResponse {
+    /// 合并标题栏菜单与快捷操作栏（pinned/选区）同帧产生的动作。
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.toggle_play |= other.toggle_play;
+        self.pause_return |= other.pause_return;
+        self.stop_play |= other.stop_play;
+        self.record_toggle |= other.record_toggle;
+        self.step_toggle |= other.step_toggle;
+        self.tap_tempo |= other.tap_tempo;
+        self.set_orientation = other.set_orientation.or(self.set_orientation);
+        self.set_profile = other.set_profile.or(self.set_profile);
+        self.set_automation_panels = other.set_automation_panels.or(self.set_automation_panels);
+        self.set_loop = other.set_loop.or(self.set_loop);
+        self.loop_selection |= other.loop_selection;
+        self.selection_action = other.selection_action.or(self.selection_action);
+        self.pending_file_action = other.pending_file_action.or(self.pending_file_action);
+        self.pending_edit_action = other.pending_edit_action.or(self.pending_edit_action);
+        self.pending_insert_action = other.pending_insert_action.or(self.pending_insert_action);
+        if other.pending_open_path.is_some() {
+            self.pending_open_path = other.pending_open_path;
+        }
+    }
 }
 
 /// 文件菜单分组（每组都有小标题；桌面 popup 显示标题，macOS 原生菜单只用分割线）。

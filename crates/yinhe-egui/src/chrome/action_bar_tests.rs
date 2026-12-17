@@ -314,56 +314,6 @@ fn has_command_state(h: &Harness<'_, TbTestState>, cmd: &egui::ViewportCommand) 
         .is_some_and(|o| o.commands.iter().any(|c| c == cmd))
 }
 
-/// 回归测试：transport bar 图标按钮必须严格正方形（32×32）。
-/// 此前菜单按钮用 `flat_button_sized`（min 尺寸），图标 galley 的左右 padding
-/// 大于上下，宽度被撑成 38，比高度 32 多 6px。
-#[test]
-fn transport_icon_buttons_are_square() {
-    let ctx = egui::Context::default();
-    ctx.add_font(egui_material_icons::font_insert());
-    ctx.run_ui(Default::default(), |_| {})
-        .drop_without_applying_deltas();
-    let target = crate::theme::TRANSPORT_BTN_SIZE;
-    let mut sizes: Vec<(&str, egui::Vec2)> = Vec::new();
-    let output = ctx.run_ui(Default::default(), |ui| {
-        let btn_size = egui::vec2(target, target);
-        for (name, icon) in [
-            ("file", ICON_DESCRIPTION),
-            ("edit", ICON_EDIT_SQUARE),
-            ("play", ICON_PLAY_CIRCLE),
-        ] {
-            let r = menu_button(ui, name, icon, btn_size);
-            sizes.push((name, r.rect.size()));
-        }
-        let pinned = crate::widgets::flat::flat_button_filled(
-            ui,
-            ICON_DESCRIPTION
-                .rich_text()
-                .size(crate::theme::TRANSPORT_BTN_FONT),
-            btn_size,
-            None,
-            true,
-        );
-        sizes.push(("pinned", pinned.rect.size()));
-    });
-    // 菜单按钮与图钉按钮常态都有底：绘制指令中应出现 btn_bg 填充
-    // （与 dialog 按钮统一样式）。
-    assert!(
-        output.shapes.iter().any(|cs| matches!(
-            &cs.shape,
-            egui::Shape::Rect(r) if r.fill == crate::theme::btn_bg()
-        )),
-        "菜单/图钉图标按钮应绘制 btn_bg 常态底色（风格与 dialog 按钮统一）"
-    );
-    output.drop_without_applying_deltas();
-    for (name, s) in &sizes {
-        assert!(
-            (s.x - target).abs() < 0.01 && (s.y - target).abs() < 0.01,
-            "{name} 图标按钮不是正方形: {s:?}（期望 {target}×{target}）"
-        );
-    }
-}
-
 /// 回归测试：双击 transport bar 真空白区域应发送最大化命令。
 #[test]
 fn double_click_blank_area_toggles_maximize() {
@@ -377,19 +327,6 @@ fn double_click_blank_area_toggles_maximize() {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map(|o| &o.commands)
-    );
-}
-
-/// 回归测试：双击按钮区域不得触发最大化。
-#[test]
-fn double_click_on_button_does_not_maximize() {
-    let doc = yinhe_test_helpers::make_test_document();
-    let mut h = make_transport_harness(Some(&doc));
-    // 最左侧按钮（文件菜单按钮）中心
-    double_click_at(&mut h, egui::pos2(24.0, 20.0), 1.0);
-    assert!(
-        !has_command(&h, &egui::ViewportCommand::Maximized(true)),
-        "双击按钮不应触发最大化"
     );
 }
 

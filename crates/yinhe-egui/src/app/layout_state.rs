@@ -10,8 +10,6 @@ pub(crate) struct LayoutHost {
     pub transport_panel_width: f32,
     /// AR 左右分栏宽度（px）。
     pub arr_split: f32,
-    /// 标题栏标签横向滚动偏移（px）。
-    pub tab_scroll_offset: f32,
 
     // ── 右栏 ──
     pub right_panel_width: f32,

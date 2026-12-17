@@ -1,21 +1,17 @@
 use eframe::egui;
-use egui_material_icons::icons::*;
 use rust_i18n::t;
 
 use yinhe_editor_core::profile::Cap;
 
 use crate::widgets::action_menu::pinned_action_buttons;
 
-use super::insert_actions::{InsertAction, show_insert_menu};
+use super::insert_actions::InsertAction;
 pub use super::menu_actions::{
     ActionBarContext, ActionBarResponse, EditAction, FileAction, OPERATION_ACTIONS,
 };
 #[cfg(any(target_os = "macos", test))]
 pub use super::menu_actions::{EDIT_GROUPS, FILE_GROUPS, OPERATION_GROUPS};
 use super::menu_actions::{PlayActions, PlayMenuAction};
-use super::menu_popups::{
-    show_edit_menu, show_file_menu, show_operation_menu, show_play_menu, show_view_menu,
-};
 #[cfg(target_os = "macos")]
 pub(crate) use super::recent_files::recent_display_name;
 #[cfg(target_os = "macos")]
@@ -25,6 +21,8 @@ pub use crate::widgets::action_menu::PopupRow;
 #[path = "action_bar_tests.rs"]
 mod tests;
 
+/// 快捷操作栏（原走带栏）：只承载用户 pinned 的菜单快捷动作、选区动作组与
+/// PR/AR 拖动模式选择器。全局菜单按钮已迁到标题栏左侧（`chrome::title_bar::menus`）。
 pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarResponse {
     let has_active = ctx.doc.is_some();
     let selection_available = ctx.selection_available;
@@ -33,10 +31,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
     let mut pending_file_action = None;
     let mut pending_edit_action = None;
     let mut pending_insert_action = None;
-    let mut pending_open_path = None;
-    let mut set_orientation = None;
-    let mut set_automation_panels = None;
-    let mut set_profile = None;
     let mut selection_action = None;
 
     let mut hovered_hint: Option<String> = None;
@@ -62,27 +56,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
             ui.spacing_mut().interact_size.y = 32.0;
 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let btn_size = egui::vec2(
-                    crate::theme::TRANSPORT_BTN_SIZE,
-                    crate::theme::TRANSPORT_BTN_SIZE,
-                );
-
-                let file_btn = menu_button(ui, "file_menu", ICON_DESCRIPTION, btn_size)
-                    .accessible_name(t!("hint.file_menu"));
-                crate::widgets::a11y::set_command_id(&file_btn, "menu.file");
-                if file_btn.hovered() {
-                    let m = crate::chrome::mod_key();
-                    hovered_hint = Some(format!("{} ({}N/{}O/{}S)", t!("hint.file_menu"), m, m, m));
-                }
-                show_file_menu(
-                    &file_btn,
-                    ctx.file_loader,
-                    has_active,
-                    ctx.settings,
-                    &mut pending_file_action,
-                    &mut pending_open_path,
-                );
-
                 pinned_action_buttons(
                     ui,
                     "pinned_file",
@@ -93,20 +66,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                     ctx.file_loader.is_loading(),
                     &mut hovered_hint,
                     &mut pending_file_action,
-                );
-
-                let edit_btn = menu_button(ui, "edit_menu", ICON_EDIT_SQUARE, btn_size)
-                    .accessible_name(t!("hint.edit_menu"));
-                crate::widgets::a11y::set_command_id(&edit_btn, "menu.edit");
-                if edit_btn.hovered() {
-                    hovered_hint = Some(t!("hint.edit_menu").to_string());
-                }
-                show_edit_menu(
-                    &edit_btn,
-                    has_active,
-                    selection_available,
-                    ctx.settings,
-                    &mut pending_edit_action,
                 );
 
                 pinned_action_buttons(
@@ -121,20 +80,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                     &mut pending_edit_action,
                 );
 
-                // ── 操作菜单：框选后的批量修改动作（从编辑菜单分离） ──
-                let operation_btn = menu_button(ui, "operation_menu", ICON_AUTO_FIX_HIGH, btn_size)
-                    .accessible_name(t!("hint.operation_menu"));
-                crate::widgets::a11y::set_command_id(&operation_btn, "menu.operation");
-                if operation_btn.hovered() {
-                    hovered_hint = Some(t!("hint.operation_menu").to_string());
-                }
-                show_operation_menu(
-                    &operation_btn,
-                    has_active,
-                    selection_available,
-                    ctx.settings,
-                    &mut pending_edit_action,
-                );
                 pinned_action_buttons(
                     ui,
                     "pinned_operation",
@@ -147,29 +92,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                     &mut pending_edit_action,
                 );
 
-                let view_btn = menu_button(ui, "view_menu", ICON_VISIBILITY, btn_size)
-                    .accessible_name(t!("hint.view_menu"));
-                crate::widgets::a11y::set_command_id(&view_btn, "menu.view");
-                if view_btn.hovered() {
-                    hovered_hint = Some(t!("hint.view_menu").to_string());
-                }
-                show_view_menu(
-                    &view_btn,
-                    ctx,
-                    &mut set_orientation,
-                    &mut set_automation_panels,
-                    &mut set_profile,
-                );
-
-                let insert_btn = menu_button(ui, "insert_menu", ICON_ADD_CIRCLE, btn_size)
-                    .accessible_name(t!("hint.insert_menu"));
-                crate::widgets::a11y::set_command_id(&insert_btn, "menu.insert");
-                if insert_btn.hovered() {
-                    hovered_hint = Some(t!("hint.insert_menu").to_string());
-                }
-                if let Some(action) = show_insert_menu(&insert_btn, has_active, ctx.settings) {
-                    pending_insert_action = Some(action);
-                }
                 pinned_action_buttons(
                     ui,
                     "pinned_insert",
@@ -182,27 +104,14 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                     &mut pending_insert_action,
                 );
 
-                let is_playing = ctx
-                    .doc
-                    .map(|d| d.edit.playback.is_playing())
-                    .unwrap_or(false);
-                let play_menu_btn = menu_button(ui, "play_menu", ICON_PLAY_CIRCLE, btn_size)
-                    .accessible_name(t!("hint.play_menu"));
-                crate::widgets::a11y::set_command_id(&play_menu_btn, "menu.play");
-                if play_menu_btn.hovered() {
-                    hovered_hint = Some(t!("hint.play_menu").to_string());
-                }
-                show_play_menu(&play_menu_btn, ctx, is_playing, &mut play_actions);
-
-                let loop_enabled = ctx
-                    .doc
-                    .map(|d| d.edit.playback.loop_enabled())
-                    .unwrap_or(false);
                 // 录音 / 写入自动化是 DAW 工作区独占（黑乐谱不提供）。
                 let show_recording = ctx.settings.profile.has(Cap::Recording);
                 let play_btn_actions_all: [PlayMenuAction; 8] = [
                     PlayMenuAction::PlayPause {
-                        playing: is_playing,
+                        playing: ctx
+                            .doc
+                            .map(|d| d.edit.playback.is_playing())
+                            .unwrap_or(false),
                     },
                     PlayMenuAction::Stop,
                     PlayMenuAction::Record {
@@ -216,7 +125,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                         enabled: ctx.settings.automation_write,
                     },
                     PlayMenuAction::Loop {
-                        enabled: loop_enabled,
+                        enabled: ctx
+                            .doc
+                            .map(|d| d.edit.playback.loop_enabled())
+                            .unwrap_or(false),
                     },
                     PlayMenuAction::LoopSelection,
                 ];
@@ -351,7 +263,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
             ui.data_mut(|d| d.insert_temp(drag_id, drag_started));
         });
 
-    // ── 悬停讲解行：控件提示 > 走带空白 > 面板（内边距）──
+    // ── 悬停讲解行：控件提示 > 快捷操作栏空白 > 面板（内边距）──
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     if let Some(hint) = hovered_hint {
         crate::widgets::hint::set(ui.ctx(), hint);
@@ -374,59 +286,15 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
         record_toggle: play_actions.record,
         step_toggle: play_actions.step,
         tap_tempo: play_actions.tap_tempo,
-        set_orientation,
-        set_automation_panels,
-        set_profile,
+        set_orientation: None,
+        set_profile: None,
+        set_automation_panels: None,
         set_loop: play_actions.set_loop,
         loop_selection: play_actions.loop_selection,
         selection_action,
         pending_file_action,
         pending_edit_action,
         pending_insert_action,
-        pending_open_path,
+        pending_open_path: None,
     }
-}
-
-/// 在 `rect` 右下角画一个朝下的实心小三角（菜单标识）。
-/// 边长随控件缩放；不接触 rect 填充，仅叠加前景。
-fn draw_corner_triangle(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-    let s = (rect.height() * 0.16).clamp(3.0, 6.0);
-    let pad = s * 0.6;
-    let br = egui::pos2(rect.max.x - pad, rect.max.y - pad);
-    let p = [
-        egui::pos2(br.x - s, br.y),
-        egui::pos2(br.x, br.y),
-        egui::pos2(br.x, br.y - s),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        p.to_vec(),
-        color,
-        egui::Stroke::NONE,
-    ));
-}
-
-fn menu_button(
-    ui: &mut egui::Ui,
-    id: &str,
-    icon: egui_material_icons::MaterialIcon,
-    btn_size: egui::Vec2,
-) -> egui::Response {
-    let resp = ui
-        .push_id(id, |ui| {
-            crate::widgets::flat::flat_button_filled(
-                ui,
-                icon.rich_text()
-                    .size(crate::theme::TRANSPORT_BTN_FONT)
-                    .color(crate::theme::text_primary()),
-                btn_size,
-                None,
-                true,
-            )
-        })
-        .inner;
-    // 右下角三角：颜色取按钮此刻的图标色（hover/按下与图标一致），提示这是下拉菜单。
-    let tri_color =
-        crate::widgets::hover::hover_button_color(&resp, crate::theme::text_primary(), false);
-    draw_corner_triangle(ui.painter(), resp.rect, tri_color);
-    resp
 }

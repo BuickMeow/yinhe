@@ -598,19 +598,40 @@ impl eframe::App for App {
         // ── 统一主题色：Visuals 基底跟随主题明/暗 + 窗口 NSAppearance 同步使 IME 候选窗深浅跟随 ──
         crate::theme::apply_to_ctx(ui.ctx());
 
-        // ── Custom title bar ──
-        let workspace = self.docs.workspace_mut();
-        let title_bar_action = title_bar::show(
-            ui,
-            &workspace.documents,
-            workspace.active_doc,
-            &mut self.layout.tab_scroll_offset,
-            &self.settings.audio().recent_files,
-            &self.settings.audio().recent_file_times,
-            &mut self.platform.notifications,
-            self.settings.audio().profile,
-        );
-        match title_bar_action {
+        // ── Custom title bar（含左侧常驻菜单条）──
+        let title_outcome = {
+            let workspace = self.docs.workspace();
+            let active_doc_for_title = workspace
+                .active_doc
+                .and_then(|idx| workspace.documents.get(idx));
+            let selection_available = active_doc_for_title.is_some_and(|d| {
+                !d.edit.sel_rect.effective_rects().is_empty()
+                    || !d.edit.arr_sel_rect.is_empty()
+                    || !d.edit.chan_ar_sel.is_empty()
+            }) || self.has_selected_automation_anchors()
+                || self.has_selected_ar_automation();
+            let mut menu_ctx = action_bar::ActionBarContext {
+                file_loader: &mut self.jobs.file_loader,
+                doc: active_doc_for_title,
+                follow_mode: &mut self.follow_mode,
+                settings: self.settings.audio_mut(),
+                is_recording: self.audio.midi_recording.is_some() || self.audio.recorder.is_some(),
+                step_input: self.audio.step_input,
+                orientation_vertical: active_doc_for_title
+                    .is_some_and(|d| d.edit.pianoroll_view.is_vertical()),
+                selection_available,
+                pianoroll_active: self.layout.show_pianoroll_in_arrange,
+            };
+            title_bar::show(
+                ui,
+                &workspace.documents,
+                workspace.active_doc,
+                &mut menu_ctx,
+                &mut self.platform.notifications,
+            )
+        };
+        let title_menu_response = title_outcome.menu;
+        match title_outcome.action {
             Some(title_bar::TitleBarAction::Welcome(action)) => {
                 self.handle_welcome_action(action, ui.ctx());
             }
@@ -721,7 +742,7 @@ impl eframe::App for App {
                 || !d.edit.chan_ar_sel.is_empty()
         }) || self.has_selected_automation_anchors()
             || self.has_selected_ar_automation();
-        let transport_response = action_bar::show(
+        let mut transport_response = action_bar::show(
             ui,
             &mut action_bar::ActionBarContext {
                 file_loader: &mut self.jobs.file_loader,
@@ -736,6 +757,8 @@ impl eframe::App for App {
                 pianoroll_active: self.layout.show_pianoroll_in_arrange,
             },
         );
+        // 标题栏菜单与快捷操作栏 pinned/选区动作同帧合并落地。
+        transport_response.merge(title_menu_response);
 
         // status_bar 的 MEM 数字：memtrace 开启时用分类追踪的堆内存，
         // 关闭时用系统 RSS（sys_monitor）。

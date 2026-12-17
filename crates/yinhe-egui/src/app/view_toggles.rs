@@ -189,7 +189,6 @@ mod tests {
         LayoutHost {
             transport_panel_width: 200.0,
             arr_split: 0.3,
-            tab_scroll_offset: 0.0,
             right_panel_width: 320.0,
             right_tab: None,
             right_panel_layout: Default::default(),

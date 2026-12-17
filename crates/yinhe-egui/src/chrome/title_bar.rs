@@ -9,6 +9,7 @@
 /// macOS 用系统红绿灯，整个模块不参与编译。
 #[cfg(not(target_os = "macos"))]
 mod buttons;
+mod menus;
 mod paint;
 mod popup;
 
@@ -17,14 +18,20 @@ use rust_i18n::t;
 
 use paint::BarMetrics;
 use yinhe_editor_core::document::Document;
-use yinhe_editor_core::profile::Profile;
 
+use super::action_bar::{ActionBarContext, ActionBarResponse};
 use crate::welcome::WelcomeAction;
 use crate::widgets::toast::Notifications;
 use crate::widgets::toast::model::ToastActionKind;
 
 /// 标题栏高度（32px，不随菜单/按钮迁移改变）。
 pub(crate) const TITLE_BAR_HEIGHT: f32 = crate::theme::TITLE_BAR_H;
+
+/// 标题栏一帧的渲染结果：菜单动作（与快捷操作栏合并落地）与统一面板/通知动作。
+pub(crate) struct TitleBarOutcome {
+    pub menu: ActionBarResponse,
+    pub action: Option<TitleBarAction>,
+}
 
 /// 标题栏渲染返回的动作；统一动作走 `App::handle_welcome_action`。
 pub(crate) enum TitleBarAction {
@@ -75,18 +82,15 @@ struct TitlePress {
 
 /// Draw the custom title bar at the top of the window.
 /// Returns an optional action for the caller to perform.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn show(
     ui: &mut egui::Ui,
     documents: &[Document],
     active_doc: Option<usize>,
-    _tab_scroll_offset: &mut f32,
-    recent: &[String],
-    recent_times: &std::collections::HashMap<String, i64>,
+    menu_ctx: &mut ActionBarContext<'_>,
     notifications: &mut Notifications,
-    profile: Profile,
-) -> Option<TitleBarAction> {
+) -> TitleBarOutcome {
     let mut action = None;
+    let mut menu = ActionBarResponse::default();
     egui::Panel::top("title_bar")
         .show_separator_line(false)
         .frame(egui::Frame {
@@ -100,6 +104,9 @@ pub(crate) fn show(
             let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
             let m = BarMetrics::new(ui.max_rect(), fullscreen);
             let painter = ui.painter().clone();
+
+            // ── 左侧常驻菜单条（文件/编辑/操作/视图/插入/播放）──
+            menu = menus::show(ui, m.menu_rect, menu_ctx);
 
             // ── 中央标题按钮：歌名 - Yinhe / Yinhe ──
             let title_geom = paint::layout_title(ui, &painter, &m, documents, active_doc);
@@ -171,6 +178,7 @@ pub(crate) fn show(
             // 空白区（标题按钮与窗口按钮之外、通知条之外）：窗口拖动 + 双击最大化
             let in_blank_area = |pos: egui::Pos2| {
                 m.bar_rect.contains(pos)
+                    && !m.menu_rect.contains(pos)
                     && !title_rect.contains(pos)
                     && !notif_rect.contains(pos)
                     && !win_btn_rects.iter().any(|r| r.contains(pos))
@@ -191,7 +199,9 @@ pub(crate) fn show(
                 && let Some(pos) = pointer_pos
                 && m.bar_rect.contains(pos)
             {
-                let kind = if title_rect.contains(pos) {
+                let kind = if m.menu_rect.contains(pos) {
+                    None
+                } else if title_rect.contains(pos) {
                     Some(PressKind::Title)
                 } else if let Some(idx) = win_btn_rects.iter().position(|r| r.contains(pos)) {
                     Some(PressKind::Window(idx))
@@ -360,9 +370,9 @@ pub(crate) fn show(
                     title_rect,
                     documents,
                     active_doc,
-                    recent,
-                    recent_times,
-                    profile,
+                    &menu_ctx.settings.recent_files,
+                    &menu_ctx.settings.recent_file_times,
+                    menu_ctx.settings.profile,
                 );
                 if out.close {
                     popup_state.open = false;
@@ -396,7 +406,7 @@ pub(crate) fn show(
             // Reserve space for title bar height
             ui.allocate_space(egui::vec2(0.0, TITLE_BAR_HEIGHT));
         });
-    action
+    TitleBarOutcome { menu, action }
 }
 
 /// 通知条上需要 App 执行的动作 → 标题栏动作。
@@ -411,9 +421,13 @@ fn deferred_action(kind: ToastActionKind) -> Option<TitleBarAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_settings::AudioSettings;
+    use crate::file_loader::FileLoader;
+    use crate::view_interaction::FollowMode;
     use crate::widgets::toast::ToastKind;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
+    use yinhe_editor_core::profile::Profile;
 
     /// 测试状态：active_doc / 最近一次 title bar 动作。
     #[derive(Default)]
@@ -425,6 +439,13 @@ mod tests {
 
     fn make_harness<'a>(documents: &'a [Document], recent: &'a [String]) -> Harness<'a, TbState> {
         let mut first_frame = true;
+        let mut file_loader = FileLoader::new(yinhe_editor_core::progress::new_shared());
+        let mut follow_mode = FollowMode::None;
+        let mut settings = AudioSettings {
+            recent_files: recent.to_vec(),
+            profile: Profile::Daw,
+            ..Default::default()
+        };
         Harness::builder()
             .allow_missing_glyphs()
             .with_size(egui::vec2(1200.0, 600.0))
@@ -434,18 +455,32 @@ mod tests {
                         ui.ctx().add_font(egui_material_icons::font_insert());
                         return;
                     }
-                    let times = std::collections::HashMap::new();
-                    let mut scroll = 0.0;
-                    if let Some(a) = show(
+                    let active_doc = st.active_doc.and_then(|i| documents.get(i));
+                    let mut menu_ctx = ActionBarContext {
+                        file_loader: &mut file_loader,
+                        doc: active_doc,
+                        follow_mode: &mut follow_mode,
+                        settings: &mut settings,
+                        is_recording: false,
+                        step_input: false,
+                        orientation_vertical: false,
+                        selection_available: false,
+                        pianoroll_active: false,
+                    };
+                    let outcome = show(
                         ui,
                         documents,
                         st.active_doc,
-                        &mut scroll,
-                        recent,
-                        &times,
+                        &mut menu_ctx,
                         &mut st.notifications,
-                        Profile::Daw,
-                    ) {
+                    );
+                    if let Some(fa) = outcome.menu.pending_file_action {
+                        st.action = Some(match fa {
+                            crate::chrome::menu_actions::FileAction::NewProject => "new_project",
+                            _ => "file_action",
+                        });
+                    }
+                    if let Some(a) = outcome.action {
                         // 模拟 App::handle_welcome_action 中会直接改状态的文档切换。
                         if let TitleBarAction::Welcome(WelcomeAction::SwitchDocument(idx)) = &a {
                             st.active_doc = Some(*idx);
@@ -531,9 +566,41 @@ mod tests {
         egui::pos2(600.0, crate::theme::TITLE_BAR_H * 0.5)
     }
 
-    /// 空白区坐标（窗口左侧，红绿灯/内边距之后、居中标题之前）。
+    /// 空白区坐标（左侧菜单条之后、居中标题之前）。
     fn blank_pos() -> egui::Pos2 {
-        egui::pos2(200.0, crate::theme::TITLE_BAR_H * 0.5)
+        egui::pos2(300.0, crate::theme::TITLE_BAR_H * 0.5)
+    }
+
+    /// 标题栏左侧 6 个菜单按钮常驻显示且为紧凑正方形；菜单可展开并返回动作。
+    #[test]
+    fn title_menu_buttons_are_compact_squares_and_openable() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.run();
+        for key in [
+            "hint.file_menu",
+            "hint.edit_menu",
+            "hint.operation_menu",
+            "hint.view_menu",
+            "hint.insert_menu",
+            "hint.play_menu",
+        ] {
+            let label = t!(key).to_string();
+            let rect = h.get_by_label_contains(&label).rect();
+            assert!(
+                (rect.width() - 26.0).abs() < 0.5 && (rect.height() - 26.0).abs() < 0.5,
+                "{key} 菜单按钮应为 26×26 正方形，实际 {:?}",
+                rect.size()
+            );
+        }
+        // 文件菜单点击展开（菜单项可见且可点击触发动作）。
+        let file_label = t!("hint.file_menu").to_string();
+        h.get_by_label_contains(&file_label).click();
+        h.run();
+        let new_label = t!("file.new_project").to_string();
+        h.get_by_label_contains(&new_label).click();
+        h.run();
+        assert_eq!(h.state().action, Some("new_project"));
     }
 
     /// 空白区按住拖动仍应启动窗口拖动。

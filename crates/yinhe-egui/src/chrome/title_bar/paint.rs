@@ -14,6 +14,8 @@ pub(super) struct BarMetrics {
     pub left_padding: f32,
     /// 非 macOS 右侧留给自绘窗口按钮的宽度（macOS 为 0）。
     pub right_inset: f32,
+    /// 标题栏左侧常驻菜单条矩形。
+    pub menu_rect: egui::Rect,
 }
 
 /// 标题按钮高度（居中于标题栏）。
@@ -41,10 +43,22 @@ impl BarMetrics {
         side: crate::chrome::titlebar_layout::ControlSide,
     ) -> Self {
         let insets = crate::chrome::titlebar_layout::TitleBarInsets::main(side, fullscreen);
+        let menu_x = bar_rect.min.x + insets.left + crate::chrome::titlebar_layout::MENU_EDGE_PAD;
+        let menu_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                menu_x,
+                bar_rect.center().y - crate::chrome::titlebar_layout::MENU_BUTTON_SIZE * 0.5,
+            ),
+            egui::vec2(
+                crate::chrome::titlebar_layout::MENU_STRIP_W,
+                crate::chrome::titlebar_layout::MENU_BUTTON_SIZE,
+            ),
+        );
         Self {
             bar_rect,
             left_padding: insets.left,
             right_inset: insets.right,
+            menu_rect,
         }
     }
 
@@ -53,10 +67,13 @@ impl BarMetrics {
         self.bar_rect.max.x - self.right_inset
     }
 
-    /// 居中标题按钮的最大可用宽度（同时避让左右控制区）。
+    /// 居中标题按钮的最大可用宽度（同时避让左侧菜单条与右侧控制区）。
     pub(super) fn title_max_width(&self) -> f32 {
         let gap = crate::chrome::titlebar_layout::TITLE_CONTROL_GAP;
-        (self.bar_rect.width() - 2.0 * (self.left_padding.max(self.right_inset) + gap)).max(1.0)
+        let left_occupied = self.left_padding
+            + crate::chrome::titlebar_layout::MENU_EDGE_PAD
+            + crate::chrome::titlebar_layout::MENU_STRIP_W;
+        (self.bar_rect.width() - 2.0 * (left_occupied.max(self.right_inset) + gap)).max(1.0)
     }
 }
 

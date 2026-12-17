@@ -40,6 +40,17 @@ pub(crate) const TITLE_CONTROL_GAP: f32 = 8.0;
 pub(crate) const MAIN_BUTTON_W: f32 = 46.0;
 /// 主窗口非 macOS 三个自绘按钮（关闭/最大化/最小化）的总宽度。
 pub(crate) const MAIN_WINDOW_BUTTONS_W: f32 = MAIN_BUTTON_W * 3.0;
+/// 标题栏左侧菜单按钮尺寸（紧凑图标按钮，保证金高不突破 32px）。
+pub(crate) const MENU_BUTTON_SIZE: f32 = 26.0;
+/// 菜单按钮间距。
+pub(crate) const MENU_BUTTON_GAP: f32 = 2.0;
+/// 标题栏左侧常驻菜单按钮数量（文件/编辑/操作/视图/插入/播放）。
+pub(crate) const MENU_BUTTON_COUNT: usize = 6;
+/// 菜单条与左侧控制区/内边距之间的留白。
+pub(crate) const MENU_EDGE_PAD: f32 = 4.0;
+/// 标题栏左侧菜单条总宽度（不含左侧红绿灯内边距）。
+pub(crate) const MENU_STRIP_W: f32 = MENU_BUTTON_SIZE * MENU_BUTTON_COUNT as f32
+    + MENU_BUTTON_GAP * (MENU_BUTTON_COUNT as f32 - 1.0);
 
 /// 标题栏左右需要让给窗口控制区的宽度。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,6 +159,26 @@ mod tests {
             assert!(
                 center + half <= width - insets.right - TITLE_CONTROL_GAP + 0.01,
                 "{side:?} 标题右缘侵入控制区：max_w={max_w} insets={insets:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn main_title_clears_menu_strip_and_window_buttons() {
+        for width in [680.0, 1200.0] {
+            let insets = TitleBarInsets::main(ControlSide::Right, false);
+            let left_occupied = insets.left + MENU_EDGE_PAD + MENU_STRIP_W;
+            let max_w =
+                (width - 2.0 * (left_occupied.max(insets.right) + TITLE_CONTROL_GAP)).max(1.0);
+            let left = width * 0.5 - max_w * 0.5;
+            let right = width * 0.5 + max_w * 0.5;
+            assert!(
+                left >= left_occupied + TITLE_CONTROL_GAP - 0.01,
+                "width={width} 标题侵入左侧菜单条：left={left} max_w={max_w}"
+            );
+            assert!(
+                right <= width - insets.right - TITLE_CONTROL_GAP + 0.01,
+                "width={width} 标题侵入右侧窗口按钮：right={right} max_w={max_w}"
             );
         }
     }
