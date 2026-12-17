@@ -10,6 +10,7 @@
 //! MIDI-native targets (`PitchBend` / `Rpn` / `Nrpn` / `CC`); values are
 //! normalized 0..1 over each target's binding max.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rayon::prelude::*;
@@ -282,7 +283,9 @@ pub fn parse_bytes_with_encoding(
             }
         });
         // 自动化事件 id 不落盘：解析后统一发号（会话内身份，选择集/undo 用）。
-        model.renumber_automation_ids();
+        // 保留同 lane 同 tick 的重复 CC/控制事件，保持原始 MIDI 控制事件流往返计数一致；
+        // 同 tick 的语义仍是后到值覆盖（事件顺序稳定保留）。
+        model.renumber_automation_ids_keep_duplicates();
         // loader 已经写入完整统计与有序桶，这里只需让缓存知道所有 key 变了；
         // 不再跑一次全量 rebuild（旧路径会多扫 1 亿音符）。
         model.refresh_tempo_map();
@@ -569,10 +572,6 @@ struct ActiveNote {
     key: u8,
     velocity: u8,
     start_tick: u32,
-    /// Composite (port << 4) | channel of the NoteOn — must match for NoteOff
-    /// to pair. Different channels in the same track produce independent
-    /// active-note stacks.
-    global_channel: u8,
 }
 
 /// RPN/NRPN 选择器模式（MIDI 共用同一组 Data Entry 寄存器，后选者生效）。
@@ -716,7 +715,10 @@ fn parse_track(
 
     let mut current_tick: u32 = 0;
     let mut current_port: u8 = 0;
-    let mut active_notes: Vec<ActiveNote> = Vec::new();
+    // (global_channel << 7 | key) -> 该通道该音高的 NoteOn 栈（LIFO 配对）。
+    // 不能用 Vec + swap_remove：删除其他 key 会把末尾元素搬到空洞，
+    // 破坏同音高重叠的音符相对顺序，导致 NoteOff 配错。
+    let mut active_notes: HashMap<u16, Vec<ActiveNote>> = HashMap::new();
     let mut first_global_channel: Option<u8> = None;
     // Track whether this track carries any MIDI message. Conductor-only tracks
     // (meta events only, typical of SMF format-1 track 0) are skipped — their
@@ -785,11 +787,11 @@ fn parse_track(
                                 on_notes(pending_report);
                                 pending_report = 0;
                             }
-                            active_notes.push(ActiveNote {
+                            let slot = (u16::from(global_ch) << 7) | u16::from(k);
+                            active_notes.entry(slot).or_default().push(ActiveNote {
                                 key: k,
                                 velocity: v,
                                 start_tick: current_tick,
-                                global_channel: global_ch,
                             });
                         } else {
                             // NoteOn with vel=0 == NoteOff
@@ -1047,20 +1049,22 @@ fn resolve_note_off(
     key: u8,
     global_ch: u8,
     end_tick: u32,
-    active: &mut Vec<ActiveNote>,
+    active: &mut HashMap<u16, Vec<ActiveNote>>,
     notes: &mut Vec<NoteEvent>,
 ) {
-    if let Some(idx) = active
-        .iter()
-        .rposition(|n| n.key == key && n.global_channel == global_ch)
-    {
-        let n = active.swap_remove(idx);
-        notes.push(NoteEvent {
-            id: 0, // 由 YinModel::load_track_notes 统一分配
-            start_tick: n.start_tick,
-            end_tick,
-            key: n.key,
-            velocity: n.velocity,
-        });
+    let slot = (u16::from(global_ch) << 7) | u16::from(key);
+    let pop = active.get_mut(&slot).and_then(|stack| stack.pop());
+    let Some(n) = pop else {
+        return;
+    };
+    if active.get(&slot).is_some_and(|stack| stack.is_empty()) {
+        active.remove(&slot);
     }
+    notes.push(NoteEvent {
+        id: 0, // 由 YinModel::load_track_notes 统一分配
+        start_tick: n.start_tick,
+        end_tick,
+        key: n.key,
+        velocity: n.velocity,
+    });
 }

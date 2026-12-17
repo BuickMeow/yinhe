@@ -57,7 +57,7 @@ impl LoadedProject {
         match ext.as_str() {
             "yin" => {
                 let (model, sf, _mapping, mixer, cover) =
-                    yinhe_yin::load_yin_with_sf_progress(path, |_| {})
+                    yinhe_yin::load_yin_with_sf_progress_preserve(path, |_| {}, true)
                         .map_err(map_yin_load_error)?;
                 let revision = util::hash_file(path)?;
                 let mut warnings = Vec::new();
@@ -117,6 +117,7 @@ impl LoadedProject {
                 SourceFormat::Midi => "full_midi_parse",
             },
             "elapsed_ms": self.load_elapsed.as_secs_f64() * 1000.0,
+            "revision": self.revision,
         })
     }
 }

@@ -78,7 +78,7 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"input","type":"path","required":true},
                 {"name":"-o/--output","type":"path","required":true},
                 {"name":"--encoding","type":"string","default":"utf8"},
-                {"name":"--rpn-mode","type":"full|compact","default":"full"},
+                {"name":"--rpn-mode","type":"compact|full","default":"compact","description":"compact 在 RPN LSB=0 时省略 CC38，更适合原始 MIDI 往返保真；full 兼容桌面默认"},
                 {"name":"--curve-interpolate","type":"flag","default":false},
                 {"name":"--curve-density","type":"u32 tick","default":1},
                 {"name":"--keep-empty-tracks","type":"flag","default":false,"description":"默认 strip_empty_tracks=true"},
@@ -110,12 +110,15 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"--include-muted","type":"flag","default":false,"description":"默认遵守 mute/solo"},
                 {"name":"--timeout-ms","type":"u64 ms","description":"渲染超时；超时取消并返回 render_error(kind=timeout)，清理临时文件"},
                 {"name":"--cancel-file","type":"path","description":"取消标志文件；出现后取消并返回 render_error(kind=cancelled)"},
-                {"name":"--approx","type":"flag","default":false,"description":"显式快速近似：跳过插件/insert/发送链/混音参数/音频轨/插件自动化并在 approximation.skipped_resources 列出；默认严格模式报 missing_resource"}
+                {"name":"--approx","type":"flag","default":false,"description":"显式快速近似：跳过插件/insert/发送链/混音参数/音频轨/插件自动化并在 approximation.skipped_resources 列出；默认严格模式报 missing_resource"},
+                {"name":"--gain-db","type":"f64 dB","default":0,"description":"渲染前线性增益（10^(dB/20)），在削波/归一化前应用"},
+                {"name":"--normalize","type":"flag","default":false,"description":"峰值归一化到约 0 dBFS（目标 0.999999，避免 16/24-bit 削波）"}
             ]),
             json!([
                 "yinhe-cli render song.mid --soundfont piano.sf2 -o full.wav",
                 "yinhe-cli render song.yin --from 958080 --to 965760 --tail-ms 500 -o preview.wav",
-                "yinhe-cli render song.yin --timeout-ms 30000 --cancel-file /tmp/cancel -o out.wav"
+                "yinhe-cli render song.yin --timeout-ms 30000 --cancel-file /tmp/cancel -o out.wav",
+                "yinhe-cli render song.mid --soundfont piano.sfz --gain-db -6 --bit-depth 32f -o headroom.wav"
             ]),
         ),
         command(
@@ -240,7 +243,8 @@ pub fn run_capabilities() -> CliResult<Value> {
             "preroll_default": "render_from_tick_0_discard_before_from",
             "strict_unsupported_policy": "默认严格模式：插件/insert/发送链/混音条参数/混音自动化/音频轨/插件参数自动化返回 missing_resource 并列出具体资源",
             "approx_mode": "必须显式 --approx；跳过内容在 approximation.skipped_resources 与 warnings 中列出",
-            "timeout_cancel": "render 支持 --timeout-ms 与 --cancel-file；session render 透传 timeout_ms/cancel_file/approx，失败不污染后续请求",
+            "timeout_cancel": "render 支持 --timeout-ms 与 --cancel-file；session render 透传 timeout_ms/cancel_file/approx/gain_db/normalize，失败不污染后续请求",
+            "gain_normalize": "--gain-db 默认 0；--normalize 可选峰值归一化；32f 不削波保留 >1.0 浮点样本；结果报告 pre_clip_peak_abs/dbfs、clipped_samples、full_scale_samples、output_peak_abs",
             "plugins_loaded": false,
             "mixer_effects_applied": false,
             "audio_clips_rendered": false,

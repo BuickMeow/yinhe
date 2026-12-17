@@ -131,7 +131,7 @@ pub fn merge_tracks_by_port_channel(model: &mut YinModel) -> TrackMergeReport {
     model.sync_automation_lane_tracks();
     model.rebuild();
     model.init_clips_from_notes();
-    model.renumber_automation_ids();
+    model.renumber_automation_ids_keep_duplicates();
 
     TrackMergeReport {
         tracks_before,

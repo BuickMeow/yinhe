@@ -1819,3 +1819,235 @@ fn render_timeout_cancel_and_plugin_resource_acceptance() {
     assert_eq!(err["error"]["code"], "missing_resource");
     assert!(!no_sf.exists());
 }
+
+// ---------- 追加：渲染增益/归一化/削波统计与 CC 流往返回归 ----------
+
+fn raw_cc_counts(bytes: &[u8]) -> std::collections::BTreeMap<u8, u64> {
+    let smf = midly::Smf::parse(bytes).unwrap();
+    let mut counts = std::collections::BTreeMap::new();
+    for track in &smf.tracks {
+        for ev in track {
+            if let midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::Controller { controller, .. },
+                ..
+            } = ev.kind
+            {
+                *counts.entry(controller.as_int()).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
+#[test]
+fn render_gain_normalize_and_clip_stats_acceptance() {
+    let tmp = TempDir::new().unwrap();
+    let mid = write_fixture(tmp.path());
+    let sfz = write_tone_sfz(tmp.path());
+
+    let loud = tmp.path().join("loud.wav");
+    let res = run_ok(&[
+        "render",
+        &s(&mid),
+        "--soundfont",
+        &s(&sfz),
+        "--from",
+        "0",
+        "--to",
+        "480",
+        "--tail-ms",
+        "100",
+        "--gain-db",
+        "60",
+        "-o",
+        &s(&loud),
+    ]);
+    let ai = &res["result"]["audio"];
+    assert_eq!(ai["gain_db"], 60.0);
+    assert_eq!(ai["normalized"], false);
+    assert_eq!(ai["clipping_applied"], true);
+    assert!(ai["pre_clip_peak_abs"].as_f64().unwrap() > 1.0);
+    assert!(ai["gain_applied_peak_abs"].as_f64().unwrap() > 1.0);
+    assert!(ai["clipped_samples"].as_u64().unwrap() > 0);
+    assert!(ai["full_scale_samples"].as_u64().unwrap() > 0);
+    assert!(ai["post_clip_peak_abs"].as_f64().unwrap() <= 1.0);
+    assert!(ai["peak_abs"].as_f64().unwrap() <= 1.0);
+    assert!(ai["pre_clip_peak_dbfs"].as_f64().unwrap() > 0.0);
+
+    // 归一化消除削波，输出峰值约 1.0（目标 0.999999）
+    let norm = tmp.path().join("norm.wav");
+    let norm_res = run_ok(&[
+        "render",
+        &s(&mid),
+        "--soundfont",
+        &s(&sfz),
+        "--from",
+        "0",
+        "--to",
+        "480",
+        "--tail-ms",
+        "100",
+        "--gain-db",
+        "60",
+        "--normalize",
+        "-o",
+        &s(&norm),
+    ]);
+    let ni = &norm_res["result"]["audio"];
+    assert_eq!(ni["normalized"], true);
+    assert_eq!(ni["clipped_samples"], 0);
+    assert_eq!(ni["full_scale_samples"], 0);
+    assert!(ni["normalization_gain_linear"].as_f64().unwrap() < 1.0);
+    assert!(ni["normalization_gain_db"].as_f64().unwrap() < 0.0);
+    let peak = ni["post_clip_peak_abs"].as_f64().unwrap();
+    assert!(
+        (peak - 0.999999).abs() < 2e-5,
+        "归一化峰值应接近目标: {peak}"
+    );
+    assert!(ni["pre_clip_peak_abs"].as_f64().unwrap() <= 1.0);
+    assert!(norm.exists());
+
+    // 32-bit float 不削波，保留 >1.0 的浮点样本
+    let f32_out = tmp.path().join("loud32.wav");
+    let f32_res = run_ok(&[
+        "render",
+        &s(&mid),
+        "--soundfont",
+        &s(&sfz),
+        "--from",
+        "0",
+        "--to",
+        "480",
+        "--tail-ms",
+        "100",
+        "--gain-db",
+        "60",
+        "--bit-depth",
+        "32f",
+        "-o",
+        &s(&f32_out),
+    ]);
+    let fi = &f32_res["result"]["audio"];
+    assert_eq!(fi["bit_depth"], "32f");
+    assert_eq!(fi["clipping_applied"], false);
+    assert!(fi["clipped_samples"].as_u64().unwrap() > 0);
+    assert!(fi["post_clip_peak_abs"].as_f64().unwrap() > 1.0);
+    let mut reader = hound::WavReader::open(&f32_out).unwrap();
+    assert_eq!(reader.spec().sample_format, hound::SampleFormat::Float);
+    let max_sample = reader
+        .samples::<f32>()
+        .map(|v| v.unwrap().abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_sample > 1.0,
+        "32f 应保留超过 0 dBFS 的样本: {max_sample}"
+    );
+
+    // 负增益降低削波前峰值
+    let quiet = tmp.path().join("quiet.wav");
+    let quiet_res = run_ok(&[
+        "render",
+        &s(&mid),
+        "--soundfont",
+        &s(&sfz),
+        "--from",
+        "0",
+        "--to",
+        "480",
+        "--tail-ms",
+        "100",
+        "--gain-db",
+        "-12",
+        "-o",
+        &s(&quiet),
+    ]);
+    let qi = &quiet_res["result"]["audio"];
+    assert_eq!(qi["clipped_samples"], 0);
+    assert_eq!(qi["full_scale_samples"], 0);
+    assert!(qi["gain_applied_peak_abs"].as_f64().unwrap() < 1.0);
+}
+
+#[test]
+fn midi_cc_stream_roundtrip_acceptance() {
+    // 同 tick 重复 CC73/74 + 无 CC38 的 RPN CC6 序列，跟踪真实作品回归。
+    let t0 = vec![(0, meta_name("CC Flow")), (0, tempo(120))];
+    let e1 = vec![
+        (0, note_on(0, 60, 100)),
+        (480, note_off(0, 60)),
+        (100, cc(0, 73, 64)),
+        (100, cc(0, 73, 80)),
+        (100, cc(0, 74, 10)),
+        (100, cc(0, 74, 127)),
+        (200, cc(0, 101, 0)),
+        (200, cc(0, 100, 0)),
+        (200, cc(0, 6, 12)),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let mid = tmp.path().join("cc_flow.mid");
+    std::fs::write(&mid, smf(vec![t0, e1], 480)).unwrap();
+    let orig_counts = raw_cc_counts(&std::fs::read(&mid).unwrap());
+    assert_eq!(orig_counts[&73], 2);
+    assert_eq!(orig_counts[&74], 2);
+    assert_eq!(orig_counts.get(&38), None);
+
+    let yin = tmp.path().join("cc_flow.yin");
+    run_ok(&["import-midi", &s(&mid), "-o", &s(&yin)]);
+    let q = run_ok(&[
+        "query",
+        &s(&yin),
+        "--from",
+        "0",
+        "--to",
+        "1000",
+        "--kind",
+        "cc,rpn",
+        "--cc",
+        "73,74",
+        "--limit",
+        "20",
+    ]);
+    assert_eq!(q["result"]["counts"]["cc_events"], 4);
+    assert_eq!(
+        q["result"]["stats"]["cc"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["count"].as_u64().unwrap())
+            .sum::<u64>(),
+        4
+    );
+
+    let rt = tmp.path().join("cc_flow_rt.mid");
+    let exp = run_ok(&["export-midi", &s(&yin), "-o", &s(&rt)]);
+    assert_eq!(
+        exp["result"]["roundtrip_verification"]["ok"], true,
+        "{:#}",
+        exp["result"]["roundtrip_verification"]
+    );
+    assert_eq!(exp["result"]["options"]["rpn_full"]["value"], false);
+    let rt_counts = raw_cc_counts(&std::fs::read(&rt).unwrap());
+    assert_eq!(rt_counts[&73], 2, "同 tick 重复 CC73 应保留: {rt_counts:?}");
+    assert_eq!(rt_counts[&74], 2, "同 tick 重复 CC74 应保留: {rt_counts:?}");
+    assert_eq!(
+        rt_counts.get(&38),
+        None,
+        "默认 compact RPN 不应新增 CC38: {rt_counts:?}"
+    );
+    assert_eq!(rt_counts[&6], 1);
+    assert_eq!(rt_counts[&100], 1);
+    assert_eq!(rt_counts[&101], 1);
+
+    let full = tmp.path().join("cc_flow_full.mid");
+    run_ok(&[
+        "export-midi",
+        &s(&yin),
+        "--rpn-mode",
+        "full",
+        "-o",
+        &s(&full),
+    ]);
+    let full_counts = raw_cc_counts(&std::fs::read(&full).unwrap());
+    assert_eq!(full_counts[&38], 1, "full 模式仍显式发送 CC38=0");
+    assert_eq!(full_counts[&73], 2);
+    assert_eq!(full_counts[&74], 2);
+}

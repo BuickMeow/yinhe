@@ -450,6 +450,7 @@ fn handle_request(
                 ("encoding", "--encoding"),
                 ("timeout_ms", "--timeout-ms"),
                 ("cancel_file", "--cancel-file"),
+                ("gain_db", "--gain-db"),
             ];
             for (key, flag) in numeric_keys {
                 if let Some(v) = field(&req, &[key]) {
@@ -467,6 +468,9 @@ fn handle_request(
             }
             if field_bool(&req, &["approx", "fast_approx"], false) {
                 tokens.push("--approx".to_string());
+            }
+            if field_bool(&req, &["normalize"], false) {
+                tokens.push("--normalize".to_string());
             }
             let start = Instant::now();
             let render_outcome = render::run_render(&tokens);

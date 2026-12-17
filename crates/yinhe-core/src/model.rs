@@ -1576,6 +1576,31 @@ impl YinModel {
         self.next_automation_id = next.max(1);
     }
 
+    /// 与 [`Self::renumber_automation_ids`] 相同地排序并分配 id，但**不删除**
+    /// 同一 lane 同 tick 的重复事件（CLI 原始 MIDI→工程→MIDI 往返保真用）。
+    ///
+    /// 稳定排序保留同 tick 原始到达顺序；供明确需要保留原始 CC 事件流的路径调用。
+    pub fn renumber_automation_ids_keep_duplicates(&mut self) {
+        let mut next = 1u32;
+        let mut assign = |lane: &mut yinhe_types::AutomationLane| {
+            if !lane.events.is_sorted_by_key(|e| e.tick) {
+                lane.events.sort_by_key(|e| e.tick);
+            }
+            for evt in &mut lane.events {
+                evt.id = next;
+                next = next.wrapping_add(1);
+            }
+        };
+        assign(&mut Arc::make_mut(&mut self.conductor).tempo);
+        for track in &mut self.tracks {
+            let track = Arc::make_mut(track);
+            for lane in &mut track.automation_lanes {
+                assign(lane);
+            }
+        }
+        self.next_automation_id = next.max(1);
+    }
+
     /// `.yin` v10 → v11：把旧工程的内置 `ChannelInstrument` 参数 lane
     /// （Pitch Bend / RPN 0,1,2 / 内置 CC）收敛为原生 MIDI target，并把旧
     /// RPN0（半音 0..127 归一化）重新编码为 14-bit 原始值；重复 target
@@ -2931,6 +2956,47 @@ mod tests {
         assert_eq!(events[0].tick, 10);
         assert_eq!(events[0].value, 0.75);
         assert_eq!(events[1].tick, 20);
+    }
+
+    /// keep_duplicates 版本保留同 lane 同 tick 的全部事件并稳定排序。
+    #[test]
+    fn renumber_automation_keep_duplicates_preserves_same_tick_order() {
+        let mut t = TrackData::new(0, 0);
+        t.automation_lanes = vec![AutomationLane {
+            target: AutomationTarget::CC { controller: 73 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 0,
+                    tick: 10,
+                    value: 0.25,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 0,
+                    tick: 10,
+                    value: 0.75,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 0,
+                    tick: 20,
+                    value: 0.5,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        }];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(t)],
+            ..Default::default()
+        };
+        model.renumber_automation_ids_keep_duplicates();
+        let events = &model.tracks[0].automation_lanes[0].events;
+        assert_eq!(events.len(), 3);
+        assert_eq!((events[0].tick, events[0].value), (10, 0.25));
+        assert_eq!((events[1].tick, events[1].value), (10, 0.75));
+        assert_eq!((events[2].tick, events[2].value), (20, 0.5));
+        assert!(events.iter().all(|e| e.id != 0));
     }
 
     /// v10 迁移：旧 Param PB/RPN0 转原生 target 并合并同名 lane；

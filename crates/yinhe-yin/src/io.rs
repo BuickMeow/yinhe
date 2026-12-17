@@ -332,6 +332,7 @@ pub fn save_yin_with_files_progress(
 fn load_yin_bytes_inner(
     bytes: &[u8],
     on_progress: &mut dyn FnMut(YinProgress),
+    preserve_automation_duplicates: bool,
 ) -> Result<(YinModel, ProjectFile, MappingFile, Option<MixerParams>), YinError> {
     let (version, sections) = unpack(bytes)?;
     let mixer = sections.mixer.as_deref().and_then(decode_mixer_section);
@@ -473,7 +474,11 @@ fn load_yin_bytes_inner(
         model.migrate_v10_automation_targets();
     }
     // 自动化事件 id 不落盘：加载后统一发号（会话内身份，选择集/undo 用）。
-    model.renumber_automation_ids();
+    if preserve_automation_duplicates {
+        model.renumber_automation_ids_keep_duplicates();
+    } else {
+        model.renumber_automation_ids();
+    }
     // loader 已写回完整统计与有序桶，只需刷新 tempo map 并让缓存消费者
     // 知道所有 key 都换了内容；不再全量重扫/排序。
     model.refresh_tempo_map();
@@ -493,7 +498,7 @@ fn load_yin_bytes_inner(
 
 /// Parse `.yin` bytes into a `YinModel` (SoundFont state, if any, is dropped).
 pub fn load_yin_bytes(bytes: &[u8]) -> Result<YinModel, YinError> {
-    let (model, _project, _mapping, _mixer) = load_yin_bytes_inner(bytes, &mut |_| {})?;
+    let (model, _project, _mapping, _mixer) = load_yin_bytes_inner(bytes, &mut |_| {}, false)?;
     Ok(model)
 }
 
@@ -504,7 +509,7 @@ pub fn load_yin_bytes(bytes: &[u8]) -> Result<YinModel, YinError> {
 pub fn load_yin_bytes_with_sf(
     bytes: &[u8],
 ) -> Result<(YinModel, ProjectSoundFonts, MappingFile), YinError> {
-    let (model, project, mapping, _mixer) = load_yin_bytes_inner(bytes, &mut |_| {})?;
+    let (model, project, mapping, _mixer) = load_yin_bytes_inner(bytes, &mut |_| {}, false)?;
     let sf = ProjectSoundFonts {
         overrides: project.sf_channel_overrides,
     };
@@ -538,8 +543,19 @@ pub fn load_yin_with_sf_progress(
     path: impl AsRef<Path>,
     mut on_progress: impl FnMut(YinProgress) + Send,
 ) -> Result<LoadedYin, YinError> {
+    load_yin_with_sf_progress_preserve(path, &mut on_progress, false)
+}
+
+/// 同 [`load_yin_with_sf_progress`]，但可选择保留同一自动化 lane 同 tick 的
+/// 重复事件（CLI 往返保真用）；普通桌面加载保持去重不变量。
+pub fn load_yin_with_sf_progress_preserve(
+    path: impl AsRef<Path>,
+    mut on_progress: impl FnMut(YinProgress) + Send,
+    preserve_automation_duplicates: bool,
+) -> Result<LoadedYin, YinError> {
     let bytes = std::fs::read(path.as_ref())?;
-    let (model, project, mapping, mixer) = load_yin_bytes_inner(&bytes, &mut on_progress)?;
+    let (model, project, mapping, mixer) =
+        load_yin_bytes_inner(&bytes, &mut on_progress, preserve_automation_duplicates)?;
     let sf = ProjectSoundFonts {
         overrides: project.sf_channel_overrides,
     };

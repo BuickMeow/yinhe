@@ -1,6 +1,7 @@
 //! C 工单：无头离线 WAV 渲染（不依赖音频输出设备）。
 
 use std::collections::BTreeMap;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -37,6 +38,82 @@ fn temp_beside(output: &Path) -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+fn raw_temp_beside(tmp: &Path) -> PathBuf {
+    let mut os = tmp.as_os_str().to_os_string();
+    os.push(".f32raw");
+    PathBuf::from(os)
+}
+
+fn write_stereo_sample(
+    writer: &mut WavWriter<BufWriter<std::fs::File>>,
+    bit_depth: BitDepth,
+    l: f32,
+    r: f32,
+) -> Result<(), String> {
+    match bit_depth {
+        BitDepth::Bit16 => {
+            writer
+                .write_sample((l.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+                .map_err(|e| e.to_string())?;
+            writer
+                .write_sample((r.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+                .map_err(|e| e.to_string())?;
+        }
+        BitDepth::Bit24 => {
+            writer
+                .write_sample((l.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32)
+                .map_err(|e| e.to_string())?;
+            writer
+                .write_sample((r.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32)
+                .map_err(|e| e.to_string())?;
+        }
+        BitDepth::Bit32Float => {
+            writer.write_sample(l).map_err(|e| e.to_string())?;
+            writer.write_sample(r).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// 捕获区间所有帧（预滚丢弃 from 之前），把每个帧的交错前样本交给 emit。
+#[allow(clippy::too_many_arguments)]
+fn render_capture(
+    synth: &mut CpuSynth,
+    buffers: &mut [yinhe_mixer::ChannelBuffers],
+    capture_end: u64,
+    from_sample: u64,
+    cancel: &dyn Fn() -> bool,
+    gain_linear: f64,
+    mut emit: impl FnMut(f32, f32) -> Result<(), String>,
+) -> Result<u64, String> {
+    const CANCELLED_SENTINEL: &str = "__YINHE_RENDER_CANCELLED__";
+    let mut frames = 0u64;
+    while synth.sample_position() < capture_end {
+        if cancel() {
+            return Err(CANCELLED_SENTINEL.to_string());
+        }
+        let sample_start = synth.sample_position();
+        synth.render_range(buffers, 0, BLOCK_FRAMES);
+        let block_end = sample_start + BLOCK_FRAMES as u64;
+        if block_end <= from_sample || sample_start >= capture_end {
+            continue;
+        }
+        let start_i = from_sample.saturating_sub(sample_start) as usize;
+        let end_i = (capture_end.min(block_end) - sample_start) as usize;
+        for i in start_i..end_i {
+            let mut l = 0.0f64;
+            let mut r = 0.0f64;
+            for buf in buffers.iter() {
+                l += f64::from(buf.left[i]);
+                r += f64::from(buf.right[i]);
+            }
+            emit((l * gain_linear) as f32, (r * gain_linear) as f32)?;
+            frames += 1;
+        }
+    }
+    Ok(frames)
 }
 
 pub fn tick_to_sample(tick: u32, model: &YinModel, sample_rate: u32) -> u64 {
@@ -533,6 +610,8 @@ struct RenderOptions {
     timeout_ms: Option<u64>,
     cancel_file: Option<PathBuf>,
     approx: bool,
+    gain_db: f64,
+    normalize: bool,
 }
 
 pub fn run_render(tokens: &[String]) -> CliResult<Value> {
@@ -552,6 +631,8 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
         OptionDef::value("encoding", &[]),
         OptionDef::value("timeout-ms", &[]),
         OptionDef::value("cancel-file", &[]),
+        OptionDef::value("gain-db", &[]),
+        OptionDef::flag("normalize", &[]),
         OptionDef::flag("approx", &["--fast-approx", "--approx-mode"]),
         OptionDef::flag("include-muted", &[]),
         OptionDef::flag("help", &["-h"]),
@@ -559,7 +640,7 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
     let args = ParsedArgs::parse(tokens, &schema)?;
     if args.flag("help") {
         return Ok(
-            json!({ "usage": "yinhe-cli render <song.mid|song.yin> --soundfont <sf2|sfz> -o <out.wav> [--from TICK] [--to TICK] [--tail-ms 2000] [--sample-rate 48000] [--bit-depth 16|24|32f] [--max-voices N] [--key-voice-limit N] [--ignore-velocity 1] [--automation-density 1] [--interpolation linear|nearest|cubic] [--include-muted] [--timeout-ms N] [--cancel-file PATH] [--approx]" }),
+            json!({ "usage": "yinhe-cli render <song.mid|song.yin> --soundfont <sf2|sfz> -o <out.wav> [--from TICK] [--to TICK] [--tail-ms 2000] [--sample-rate 48000] [--bit-depth 16|24|32f] [--max-voices N] [--key-voice-limit N] [--ignore-velocity 1] [--automation-density 1] [--interpolation linear|nearest|cubic] [--include-muted] [--timeout-ms N] [--cancel-file PATH] [--approx] [--gain-db DB] [--normalize]" }),
         );
     }
     args.expect_positional_count(1)?;
@@ -665,6 +746,19 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
     };
     let cancel_file = args.get("cancel-file").map(PathBuf::from);
     let approx = args.flag("approx");
+    let gain_db = match args.get("gain-db") {
+        Some(v) => {
+            let d = v
+                .parse::<f64>()
+                .map_err(|_| CliError::argument(format!("--gain-db 不是有效数字: {v}")))?;
+            if !d.is_finite() {
+                return Err(CliError::argument("--gain-db 必须是有限数字"));
+            }
+            d
+        }
+        None => 0.0,
+    };
+    let normalize = args.flag("normalize");
     let opts = RenderOptions {
         from,
         to,
@@ -682,6 +776,8 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
         timeout_ms,
         cancel_file,
         approx,
+        gain_db,
+        normalize,
     };
     util::ensure_new_output(output, Some(input))?;
     let tmp = temp_beside(output);
@@ -716,6 +812,7 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
         Err(RecvTimeoutError::Timeout) => {
             cancel.store(true, Ordering::Relaxed);
             let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(raw_temp_beside(&tmp));
             let _ = std::fs::remove_file(output);
             // 不 join 卡在音色库解析里的工作线程；主进程即将退出会回收线程。
             Err(CliError::with_details(
@@ -735,6 +832,7 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
         Err(RecvTimeoutError::Disconnected) => {
             let _ = handle.join();
             let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(raw_temp_beside(&tmp));
             let _ = std::fs::remove_file(output);
             Err(CliError::render("渲染线程意外终止"))
         }
@@ -1164,16 +1262,6 @@ fn render_impl(
     if is_cancelled() {
         return Err(cancel_error());
     }
-    let mut writer = match WavWriter::create(tmp, spec) {
-        Ok(w) => w,
-        Err(e) => {
-            let _ = std::fs::remove_file(tmp);
-            return Err(CliError::render(format!(
-                "无法创建临时 WAV {}: {e}",
-                tmp.display()
-            )));
-        }
-    };
     let buffer_count = usize::from(built.max_note_channel) + 1;
     let mut buffers: Vec<yinhe_mixer::ChannelBuffers> = (0..buffer_count.max(1))
         .map(|_| yinhe_mixer::ChannelBuffers {
@@ -1183,77 +1271,235 @@ fn render_impl(
         .collect();
     let kills_before = yinhe_synth::cpu_synth::KEY_VOICE_LIMIT_KILLS.swap(0, Ordering::Relaxed);
     let render_start = std::time::Instant::now();
-    let mut frames_written: u64 = 0;
-    let mut peak_abs: f32 = 0.0;
-    let mut sum_sq: f64 = 0.0;
+    let gain_linear = 10f64.powf(opts.gain_db / 20.0);
+    let raw_tmp = raw_temp_beside(tmp);
     const CANCELLED_SENTINEL: &str = "__YINHE_RENDER_CANCELLED__";
-    let render_result: Result<(), String> = (|| {
-        while synth.sample_position() < capture_end {
-            if is_cancelled() {
-                return Err(CANCELLED_SENTINEL.to_string());
+    let is_float = matches!(opts.bit_depth, BitDepth::Bit32Float);
+    let clipping_applied = !is_float;
+
+    struct RenderStats {
+        frames_written: u64,
+        gain_applied_peak: f32,
+        pre_clip_peak: f32,
+        post_clip_peak: f32,
+        output_sum_sq: f64,
+        clipped_samples: u64,
+        full_scale_samples: u64,
+        normalization_gain: f64,
+    }
+
+    let mut stats = RenderStats {
+        frames_written: 0,
+        gain_applied_peak: 0.0,
+        pre_clip_peak: 0.0,
+        post_clip_peak: 0.0,
+        output_sum_sq: 0.0,
+        clipped_samples: 0,
+        full_scale_samples: 0,
+        normalization_gain: 1.0,
+    };
+
+    if !opts.normalize {
+        let mut writer = match WavWriter::create(tmp, spec) {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = std::fs::remove_file(tmp);
+                return Err(CliError::render(format!(
+                    "无法创建临时 WAV {}: {e}",
+                    tmp.display()
+                )));
             }
-            let sample_start = synth.sample_position();
-            synth.render_range(&mut buffers, 0, BLOCK_FRAMES);
-            let block_end = sample_start + BLOCK_FRAMES as u64;
-            if block_end <= from_sample || sample_start >= capture_end {
-                continue;
-            }
-            let start_i = from_sample.saturating_sub(sample_start) as usize;
-            let end_i = (capture_end.min(block_end) - sample_start) as usize;
-            for i in start_i..end_i {
-                let mut l = 0.0f32;
-                let mut r = 0.0f32;
-                for buf in &buffers {
-                    l += buf.left[i];
-                    r += buf.right[i];
+        };
+        let render_result = render_capture(
+            &mut synth,
+            &mut buffers,
+            capture_end,
+            from_sample,
+            &is_cancelled,
+            gain_linear,
+            |l, r| {
+                let pre_peak = l.abs().max(r.abs());
+                stats.gain_applied_peak = stats.gain_applied_peak.max(pre_peak);
+                stats.pre_clip_peak = stats.pre_clip_peak.max(pre_peak);
+                if l.abs() > 1.0 {
+                    stats.clipped_samples += 1;
                 }
-                l = l.clamp(-1.0, 1.0);
-                r = r.clamp(-1.0, 1.0);
-                peak_abs = peak_abs.max(l.abs()).max(r.abs());
-                sum_sq += f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r);
-                match opts.bit_depth {
-                    BitDepth::Bit16 => {
-                        writer
-                            .write_sample((l * 32767.0).round() as i16)
-                            .map_err(|e| e.to_string())?;
-                        writer
-                            .write_sample((r * 32767.0).round() as i16)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    BitDepth::Bit24 => {
-                        writer
-                            .write_sample((l * 8_388_607.0).round() as i32)
-                            .map_err(|e| e.to_string())?;
-                        writer
-                            .write_sample((r * 8_388_607.0).round() as i32)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    BitDepth::Bit32Float => {
-                        writer.write_sample(l).map_err(|e| e.to_string())?;
-                        writer.write_sample(r).map_err(|e| e.to_string())?;
-                    }
+                if r.abs() > 1.0 {
+                    stats.clipped_samples += 1;
                 }
-                frames_written += 1;
+                let out_l = if is_float { l } else { l.clamp(-1.0, 1.0) };
+                let out_r = if is_float { r } else { r.clamp(-1.0, 1.0) };
+                if out_l.abs() >= 1.0 {
+                    stats.full_scale_samples += 1;
+                }
+                if out_r.abs() >= 1.0 {
+                    stats.full_scale_samples += 1;
+                }
+                stats.post_clip_peak = stats.post_clip_peak.max(out_l.abs()).max(out_r.abs());
+                stats.output_sum_sq +=
+                    f64::from(out_l) * f64::from(out_l) + f64::from(out_r) * f64::from(out_r);
+                write_stereo_sample(&mut writer, opts.bit_depth, out_l, out_r)
+            },
+        );
+        match render_result {
+            Ok(frames) => stats.frames_written = frames,
+            Err(e) => {
+                drop(writer);
+                let _ = std::fs::remove_file(tmp);
+                if e == CANCELLED_SENTINEL {
+                    return Err(cancel_error());
+                }
+                return Err(CliError::render(format!("渲染/写 WAV 失败: {e}")));
             }
         }
-        Ok(())
-    })();
-    if let Err(e) = render_result {
-        drop(writer);
-        let _ = std::fs::remove_file(tmp);
-        if e == CANCELLED_SENTINEL {
+        if is_cancelled() {
+            drop(writer);
+            let _ = std::fs::remove_file(tmp);
             return Err(cancel_error());
         }
-        return Err(CliError::render(format!("渲染/写 WAV 失败: {e}")));
-    }
-    if is_cancelled() {
-        drop(writer);
-        let _ = std::fs::remove_file(tmp);
-        return Err(cancel_error());
-    }
-    if let Err(e) = writer.finalize() {
-        let _ = std::fs::remove_file(tmp);
-        return Err(CliError::render(format!("完成 WAV 失败: {e}")));
+        if let Err(e) = writer.finalize() {
+            let _ = std::fs::remove_file(tmp);
+            return Err(CliError::render(format!("完成 WAV 失败: {e}")));
+        }
+    } else {
+        // 归一化：第一遍写 f32 原始样本并测峰值，第二遍按峰值缩放写最终 WAV。
+        let mut raw = match std::fs::File::create(&raw_tmp) {
+            Ok(f) => BufWriter::new(f),
+            Err(e) => {
+                let _ = std::fs::remove_file(&raw_tmp);
+                return Err(CliError::render(format!("无法创建归一化临时文件: {e}")));
+            }
+        };
+        let mut pre_normalize_peak: f32 = 0.0;
+        let render_result = render_capture(
+            &mut synth,
+            &mut buffers,
+            capture_end,
+            from_sample,
+            &is_cancelled,
+            gain_linear,
+            |l, r| {
+                pre_normalize_peak = pre_normalize_peak.max(l.abs()).max(r.abs());
+                raw.write_all(&l.to_le_bytes()).map_err(|e| e.to_string())?;
+                raw.write_all(&r.to_le_bytes()).map_err(|e| e.to_string())?;
+                Ok(())
+            },
+        );
+        if let Err(e) = render_result {
+            drop(raw);
+            let _ = std::fs::remove_file(&raw_tmp);
+            let _ = std::fs::remove_file(tmp);
+            if e == CANCELLED_SENTINEL {
+                return Err(cancel_error());
+            }
+            return Err(CliError::render(format!("渲染/写临时样本失败: {e}")));
+        }
+        if let Err(e) = raw.flush() {
+            let _ = std::fs::remove_file(&raw_tmp);
+            return Err(CliError::render(format!("刷新临时样本失败: {e}")));
+        }
+        drop(raw);
+        stats.gain_applied_peak = pre_normalize_peak;
+        let norm_gain = if pre_normalize_peak > 0.0 {
+            (1.0 - 1e-6) / f64::from(pre_normalize_peak)
+        } else {
+            1.0
+        };
+        stats.normalization_gain = norm_gain;
+        let mut reader = match std::fs::File::open(&raw_tmp) {
+            Ok(f) => BufReader::new(f),
+            Err(e) => {
+                let _ = std::fs::remove_file(&raw_tmp);
+                return Err(CliError::render(format!("打开归一化临时文件失败: {e}")));
+            }
+        };
+        let mut writer = match WavWriter::create(tmp, spec) {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = std::fs::remove_file(&raw_tmp);
+                let _ = std::fs::remove_file(tmp);
+                return Err(CliError::render(format!(
+                    "无法创建临时 WAV {}: {e}",
+                    tmp.display()
+                )));
+            }
+        };
+        let mut bytes = [0u8; 8 * 4096];
+        let mut carry = Vec::new();
+        let mut pass_result: Result<(), String> = Ok(());
+        loop {
+            if is_cancelled() {
+                pass_result = Err(CANCELLED_SENTINEL.to_string());
+                break;
+            }
+            match reader.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut data = std::mem::take(&mut carry);
+                    data.extend_from_slice(&bytes[..n]);
+                    let usable = data.len() / 8 * 8;
+                    for frame in data[..usable].as_chunks::<8>().0 {
+                        let l0 = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+                        let r0 = f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+                        let l = (f64::from(l0) * norm_gain) as f32;
+                        let r = (f64::from(r0) * norm_gain) as f32;
+                        let pre_peak = l.abs().max(r.abs());
+                        stats.pre_clip_peak = stats.pre_clip_peak.max(pre_peak);
+                        if l.abs() > 1.0 {
+                            stats.clipped_samples += 1;
+                        }
+                        if r.abs() > 1.0 {
+                            stats.clipped_samples += 1;
+                        }
+                        let out_l = if is_float { l } else { l.clamp(-1.0, 1.0) };
+                        let out_r = if is_float { r } else { r.clamp(-1.0, 1.0) };
+                        if out_l.abs() >= 1.0 {
+                            stats.full_scale_samples += 1;
+                        }
+                        if out_r.abs() >= 1.0 {
+                            stats.full_scale_samples += 1;
+                        }
+                        stats.post_clip_peak =
+                            stats.post_clip_peak.max(out_l.abs()).max(out_r.abs());
+                        stats.output_sum_sq += f64::from(out_l) * f64::from(out_l)
+                            + f64::from(out_r) * f64::from(out_r);
+                        if let Err(e) =
+                            write_stereo_sample(&mut writer, opts.bit_depth, out_l, out_r)
+                        {
+                            pass_result = Err(e);
+                            break;
+                        }
+                        stats.frames_written += 1;
+                    }
+                    if pass_result.is_err() {
+                        break;
+                    }
+                    carry = data[usable..].to_vec();
+                }
+                Err(e) => {
+                    pass_result = Err(e.to_string());
+                    break;
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&raw_tmp);
+        if let Err(e) = pass_result {
+            drop(writer);
+            let _ = std::fs::remove_file(tmp);
+            if e == CANCELLED_SENTINEL {
+                return Err(cancel_error());
+            }
+            return Err(CliError::render(format!("归一化写 WAV 失败: {e}")));
+        }
+        if is_cancelled() {
+            drop(writer);
+            let _ = std::fs::remove_file(tmp);
+            return Err(cancel_error());
+        }
+        if let Err(e) = writer.finalize() {
+            let _ = std::fs::remove_file(tmp);
+            return Err(CliError::render(format!("完成 WAV 失败: {e}")));
+        }
     }
     if is_cancelled() {
         let _ = std::fs::remove_file(tmp);
@@ -1263,6 +1509,9 @@ fn render_impl(
         let _ = std::fs::remove_file(tmp);
         return Err(CliError::render(format!("发布 WAV 输出失败: {e}")));
     }
+    let frames_written = stats.frames_written;
+    let peak_abs = stats.post_clip_peak;
+    let sum_sq = stats.output_sum_sq;
     let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
     let kills_after = yinhe_synth::cpu_synth::KEY_VOICE_LIMIT_KILLS.load(Ordering::Relaxed);
     let output_bytes = std::fs::metadata(&opts.output)
@@ -1356,7 +1605,24 @@ fn render_impl(
             "expected_frames": expected_frames,
             "duration_seconds": frames_written as f64 / f64::from(opts.sample_rate),
             "peak_abs": peak_abs,
+            "output_peak_abs": peak_abs,
+            "post_clip_peak_abs": stats.post_clip_peak,
+            "pre_clip_peak_abs": stats.pre_clip_peak,
+            "pre_clip_peak_dbfs": if stats.pre_clip_peak > 0.0 { Some(20.0 * f64::from(stats.pre_clip_peak).log10()) } else { None },
+            "gain_applied_peak_abs": stats.gain_applied_peak,
+            "gain_db": opts.gain_db,
+            "gain_linear": gain_linear,
+            "normalized": opts.normalize,
+            "normalization_gain_linear": stats.normalization_gain,
+            "normalization_gain_db": if opts.normalize && stats.normalization_gain > 0.0 { 20.0 * stats.normalization_gain.log10() } else { 0.0 },
+            "normalization_target_peak": if opts.normalize { json!(1.0 - 1e-6) } else { Value::Null },
+            "clipping_applied": clipping_applied,
+            "clipped_samples": stats.clipped_samples,
+            "full_scale_samples": stats.full_scale_samples,
+            "total_samples": frames_written.saturating_mul(2),
+            "clipped_sample_ratio": if frames_written > 0 { stats.clipped_samples as f64 / (frames_written as f64 * 2.0) } else { 0.0 },
             "rms": rms,
+            "rms_dbfs": if rms > 0.0 { Some(20.0 * rms.log10()) } else { None },
         },
         "soundfonts": {
             "source": sf_source,
@@ -1375,6 +1641,8 @@ fn render_impl(
             "midi_only_automation": true,
             "plugins_loaded": false,
             "approx": opts.approx,
+            "gain_db": opts.gain_db,
+            "normalize": opts.normalize,
         },
         "controls": {
             "timeout_ms": opts.timeout_ms,

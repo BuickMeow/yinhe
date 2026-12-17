@@ -238,7 +238,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
     let args = ParsedArgs::parse(tokens, &schema)?;
     if args.flag("help") {
         return Ok(
-            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode full|compact] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--solo-only] [--merge-tracks] [--no-verify]" }),
+            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode compact|full] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--solo-only] [--merge-tracks] [--no-verify]" }),
         );
     }
     args.expect_positional_count(1)?;
@@ -251,7 +251,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
         Some(v) => util::parse_encoding(v)?,
         None => yinhe_midi::MidiImportEncoding::Utf8,
     };
-    let rpn_mode = args.get("rpn-mode").unwrap_or("full");
+    let rpn_mode = args.get("rpn-mode").unwrap_or("compact");
     if !matches!(rpn_mode, "full" | "compact") {
         return Err(CliError::argument(format!(
             "--rpn-mode 只支持 full 或 compact: {rpn_mode}"
@@ -448,7 +448,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
         },
         "options": {
             "encoding": { "value": util::encoding_name(encoding), "default": "utf8" },
-            "rpn_full": { "value": opts.rpn_full, "default": true, "description": "full 发送 CC101/100+CC6+CC38；compact 在 LSB=0 时省略 CC38" },
+            "rpn_full": { "value": opts.rpn_full, "default": false, "description": "compact（默认）在 LSB=0 时省略 CC38，减少与原始 MIDI 的 CC 计数差异；full 始终发送 CC101/100+CC6+CC38" },
             "curve_interpolate": { "value": opts.curve_interpolate, "default": false, "description": "Linear/Curve 自动化段是否插值补事件" },
             "curve_density": { "value": opts.curve_density, "default": 1, "unit": "tick" },
             "strip_empty_tracks": { "value": opts.strip_empty_tracks, "default": true, "description": "--keep-empty-tracks 可关闭" },
@@ -804,11 +804,26 @@ fn verify_roundtrip(
     );
     if expected.notes != actual.notes {
         ok = false;
+        let first_diff = expected
+            .notes
+            .iter()
+            .zip(actual.notes.iter())
+            .enumerate()
+            .find(|(_, (a, b))| a != b)
+            .map(|(i, (a, b))| {
+                json!({
+                    "sorted_index": i,
+                    "expected_tuple": a,
+                    "actual_tuple": b,
+                    "tuple_fields": ["port","channel","key","start_tick","end_tick","velocity"],
+                })
+            });
         differences.push(json!({
             "field": "notes_semantic",
             "expected_count": expected.notes.len(),
             "actual_count": actual.notes.len(),
             "description": "按 (port, channel, key, start, end, velocity) 排序后的音符语义列表不同",
+            "first_difference": first_diff,
             "first_expected": expected.notes.first(),
             "first_actual": actual.notes.first(),
         }));

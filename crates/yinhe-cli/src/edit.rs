@@ -335,7 +335,7 @@ pub fn execute_job(
         }));
     }
     model.rebuild();
-    model.renumber_automation_ids();
+    model.renumber_automation_ids_keep_duplicates();
     let after_tracks = snapshot_track_stats(&model);
     let per_track_diffs = build_track_diffs(&model, &before_tracks, &after_tracks, &ctx.diff);
     let summary_before = model_overview(&before_tracks, &loaded.model);

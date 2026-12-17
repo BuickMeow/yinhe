@@ -1584,3 +1584,44 @@ fn tick0_aux_events_precede_note_on() {
     assert_eq!(t.program_change[0].program, 42);
     assert_eq!(parsed.track_note_count.iter().sum::<u32>(), 1);
 }
+
+/// 回归：同 key 重叠音符的 LIFO 配对不能被其他 key 的关音打乱。
+/// 旧实现用 Vec + swap_remove，删除其他 key 时把栈顶同音高音符搬到前面，
+/// 导致后续 NoteOff 配到错误的起音。
+#[test]
+fn overlapping_same_key_lifo_survives_other_key_off() {
+    fn smf_with_events(events: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"MThd");
+        data.extend_from_slice(&6u32.to_be_bytes());
+        data.extend_from_slice(&[0, 0, 0, 1, 1, 0xE0]);
+        let mut track = Vec::new();
+        track.extend_from_slice(events);
+        track.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+        data.extend_from_slice(b"MTrk");
+        data.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        data.extend_from_slice(&track);
+        data
+    }
+    // tick0 On key40 (X), tick1 On key38 (A), tick2 On key38 (B),
+    // tick3 Off key40 (X), tick4 Off key38 (应关 B), tick5 Off key38 (应关 A)
+    let events: &[u8] = &[
+        0x00, 0x91, 40, 100, // X start=0
+        0x01, 0x91, 38, 90, // A start=1
+        0x01, 0x91, 38, 80, // B start=2
+        0x01, 0x81, 40, 0, // X off at 3
+        0x01, 0x91, 38, 0, // B off at 4
+        0x01, 0x91, 38, 0, // A off at 5
+    ];
+    let model = parse_bytes(&smf_with_events(events)).expect("parse");
+    let mut notes: Vec<(u32, u32, u8)> = model.notes[38]
+        .iter()
+        .map(|n| (n.start_tick, n.end_tick, n.velocity))
+        .collect();
+    notes.sort_unstable();
+    assert_eq!(
+        notes,
+        vec![(1, 5, 90), (2, 4, 80)],
+        "LIFO 应把 2 起音配给 4 关音；实际 {notes:?}"
+    );
+}
