@@ -165,24 +165,6 @@ impl App {
         // ── About window ──
         crate::dialogs::about::show_viewport(&ctx, &mut self.show_about);
 
-        // ── Welcome window（文件菜单「欢迎页面」打开的独立窗口）──
-        // 与启动阶段的欢迎窗口同款（同一 viewport id；两个场景互斥不会同时出现）。
-        // 关闭普通窗口 = 收起页面（不像启动向导场景那样退出应用）。
-        if self.show_welcome_page {
-            let (closed, action) = crate::welcome::show_window(
-                &ctx,
-                &self.settings.audio().recent_files,
-                &self.settings.audio().recent_file_times,
-                self.settings.audio().profile,
-            );
-            if closed {
-                self.show_welcome_page = false;
-            }
-            if let Some(action) = action {
-                self.handle_welcome_action(action, &ctx);
-            }
-        }
-
         // ── Settings dialog ──
         let prev_allow = self.settings.audio_mut().file_tasks.allow_overlapping_notes;
         let prev_behavior = self

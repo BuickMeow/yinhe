@@ -79,8 +79,6 @@ impl App {
         if self.prune_missing_recent_file(path) {
             return;
         }
-        // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
-        self.show_welcome_page = false;
         self.jobs.file_loader.load_path(
             path.to_string(),
             self.settings.audio_mut().file_tasks.midi_import_encoding,
@@ -106,9 +104,9 @@ impl App {
         true
     }
 
-    /// 执行欢迎页动作（独立欢迎窗口 / 主界面无工程占位共用入口）。
+    /// 执行欢迎与统一面板动作（启动欢迎窗口 / 主界面无工程占位 / 标题栏统一面板共用入口）。
     ///
-    /// 映射到现有文件动作与最近文件逻辑，保证与菜单/走带栏入口行为一致。
+    /// 映射到现有文件动作与文档/最近文件逻辑，保证与菜单/快捷操作栏入口行为一致。
     pub(crate) fn handle_welcome_action(
         &mut self,
         action: crate::welcome::WelcomeAction,
@@ -116,18 +114,56 @@ impl App {
     ) {
         use crate::welcome::WelcomeAction;
         match action {
-            // 新建 / 打开 / 最近：目标动作内部会关闭欢迎页面（进入编辑语义）。
+            // 新建 / 打开 / 最近：目标动作内部会关闭统一面板（进入编辑语义）。
             WelcomeAction::NewProject => {
                 self.handle_file_action(action_bar::FileAction::NewProject, ctx);
             }
             WelcomeAction::OpenProject => {
                 self.handle_file_action(action_bar::FileAction::Open, ctx);
             }
-            WelcomeAction::OpenRecent(path) => self.open_recent_file(&path),
+            WelcomeAction::OpenRecent(path) => {
+                crate::chrome::title_bar::close_launcher(ctx);
+                self.open_recent_file(&path);
+            }
             WelcomeAction::OpenSettings => {
                 self.handle_file_action(action_bar::FileAction::Settings, ctx);
             }
             WelcomeAction::SetProfile(profile) => self.switch_profile(profile, ctx),
+            WelcomeAction::SwitchDocument(idx) => {
+                if idx < self.docs.workspace().documents.len() {
+                    self.docs.workspace_mut().active_doc = Some(idx);
+                }
+            }
+            WelcomeAction::CloseDocument(idx) => {
+                let doc_id = self
+                    .docs
+                    .workspace()
+                    .documents
+                    .get(idx)
+                    .map(|d| (d.doc_id, d.is_dirty()));
+                if let Some((doc_id, dirty)) = doc_id {
+                    if dirty {
+                        self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(doc_id));
+                        crate::chrome::dialog::raise_viewport(
+                            ctx,
+                            egui::ViewportId::from_hash_of("unsaved_dialog"),
+                        );
+                    } else {
+                        self.close_document(idx);
+                    }
+                }
+            }
+            WelcomeAction::DetachDocument(idx) => {
+                self.detach_tab_to_new_window(idx);
+            }
+            WelcomeAction::RemoveRecent(path) => {
+                self.settings.audio_mut().remove_recent_file(&path);
+                self.settings.audio_mut().save();
+            }
+            WelcomeAction::OpenRecentInNewWindow(path) => {
+                crate::chrome::title_bar::close_launcher(ctx);
+                self.open_recent_in_new_window(&path);
+            }
         }
     }
 
@@ -135,11 +171,12 @@ impl App {
     fn execute_file_action(&mut self, action: action_bar::FileAction, ctx: &egui::Context) {
         match action {
             action_bar::FileAction::NewProject => {
+                crate::chrome::title_bar::close_launcher(ctx);
                 self.new_project();
             }
             action_bar::FileAction::Open => {
-                // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
-                self.show_welcome_page = false;
+                // 打开意图是"进入编辑"，关闭可能显示中的统一面板。
+                crate::chrome::title_bar::close_launcher(ctx);
                 self.jobs.file_loader.pick_file(
                     self.settings.audio_mut().file_tasks.midi_import_encoding,
                     self.settings.audio_mut(),
@@ -195,9 +232,8 @@ impl App {
                 );
             }
             action_bar::FileAction::Welcome => {
-                // 打开独立欢迎窗口（与启动欢迎窗口同款）；已打开时拉到前台。
-                self.show_welcome_page = true;
-                crate::chrome::dialog::raise_viewport(ctx, crate::welcome::viewport_id());
+                // 主窗口存在时打开标题栏统一面板（不再另开独立欢迎窗口）。
+                crate::chrome::title_bar::open_launcher(ctx);
             }
             action_bar::FileAction::About => {
                 self.show_about = true;

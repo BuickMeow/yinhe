@@ -603,54 +603,16 @@ impl eframe::App for App {
         let title_bar_action = title_bar::show(
             ui,
             &workspace.documents,
-            &mut workspace.active_doc,
+            workspace.active_doc,
             &mut self.layout.tab_scroll_offset,
             &self.settings.audio().recent_files,
             &self.settings.audio().recent_file_times,
             &mut self.platform.notifications,
+            self.settings.audio().profile,
         );
         match title_bar_action {
-            Some(title_bar::TitleBarAction::CloseDocument(idx)) => {
-                if self
-                    .docs
-                    .workspace_mut()
-                    .documents
-                    .get(idx)
-                    .is_some_and(|d| d.is_dirty())
-                {
-                    self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(
-                        self.docs.workspace_mut().documents[idx].doc_id,
-                    ));
-                    // 把 unsaved 弹窗拉到主窗口前台（用户点击 tab 关闭按钮是主动
-                    // 操作，应该立刻看到弹窗）
-                    crate::chrome::dialog::raise_viewport(
-                        ui.ctx(),
-                        egui::ViewportId::from_hash_of("unsaved_dialog"),
-                    );
-                } else {
-                    self.close_document(idx);
-                }
-            }
-            Some(title_bar::TitleBarAction::DetachTab(idx)) => {
-                // 脏文档也直接 detach：临时保存包含未保存内容，不丢数据，不弹确认
-                self.detach_tab_to_new_window(idx);
-            }
-            Some(title_bar::TitleBarAction::OpenRecent(path)) => {
-                self.open_recent_file(&path);
-            }
-            Some(title_bar::TitleBarAction::RemoveRecent(path)) => {
-                self.settings.audio_mut().remove_recent_file(&path);
-                self.settings.audio_mut().save();
-            }
-            Some(title_bar::TitleBarAction::OpenRecentInNewWindow(path)) => {
-                self.open_recent_in_new_window(&path);
-            }
-            Some(title_bar::TitleBarAction::OpenFile) => {
-                self.handle_file_action(action_bar::FileAction::Open, ui.ctx());
-            }
-            Some(title_bar::TitleBarAction::OpenWelcome) => {
-                // 应用名「Yinhe」点击：打开欢迎窗口（与菜单「欢迎页面」同一入口）
-                self.handle_file_action(action_bar::FileAction::Welcome, ui.ctx());
+            Some(title_bar::TitleBarAction::Welcome(action)) => {
+                self.handle_welcome_action(action, ui.ctx());
             }
             Some(title_bar::TitleBarAction::ResetAudio) => {
                 // 音频失败通知上的「重置音频」：设备已消失则回退默认设备并重连

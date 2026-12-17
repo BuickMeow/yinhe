@@ -156,9 +156,6 @@ pub struct App {
     pub(crate) show_mem_breakdown: bool,
 
     // ── 欢迎页面 / 关于窗口 ──
-    /// 独立欢迎窗口显示中（文件菜单「欢迎页面」打开，与启动欢迎窗口同款；
-    /// 关闭窗口只收起页面，不退出应用）。
-    pub(crate) show_welcome_page: bool,
     /// 关于窗口是否打开。
     pub(crate) show_about: bool,
 
@@ -384,7 +381,6 @@ impl App {
             fps: 0.0,
 
             show_mem_breakdown: false,
-            show_welcome_page: false,
             show_about: false,
 
             event_browser_state: crate::right_panel::event_browser::EventBrowserState::default(),
@@ -457,8 +453,6 @@ impl App {
     /// `execute_file_action::NewProject` 与 `execute_pending_file_action::NewProject`
     /// 共用此实现，避免两处重复 push + setup 代码。
     pub(crate) fn new_project(&mut self) {
-        // 欢迎页面显示中：新建意图是"进入编辑"，关闭页面。
-        self.show_welcome_page = false;
         let mut doc = Document::empty_new_project();
         doc.sync_track_caches_with_conductor_color(crate::theme::conductor_color_f32());
         self.docs.workspace_mut().documents.push(doc);

@@ -80,33 +80,6 @@ pub(crate) fn node(
     });
 }
 
-/// 带选中状态的只读语义节点（标题栏文档 tab 等）。
-pub(crate) fn node_selected(
-    ui: &egui::Ui,
-    id: egui::Id,
-    role: egui::Role,
-    label: impl Into<String>,
-    rect: egui::Rect,
-    selected: bool,
-) {
-    let label = label.into();
-    ui.ctx().accesskit_node_builder(id, |node| {
-        node.set_role(role);
-        node.set_label(label);
-        node.set_bounds(egui::accesskit::Rect {
-            x0: rect.min.x.into(),
-            y0: rect.min.y.into(),
-            x1: rect.max.x.into(),
-            y1: rect.max.y.into(),
-        });
-        node.set_toggled(if selected {
-            egui::accesskit::Toggled::True
-        } else {
-            egui::accesskit::Toggled::False
-        });
-    });
-}
-
 /// 给自绘输入控件（旋钮等滑块）注册可读名称。
 pub(crate) fn name_slider(resp: &egui::Response, name: impl Into<String>) {
     let name = name.into();
