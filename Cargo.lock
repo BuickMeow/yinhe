@@ -7618,6 +7618,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "yinhe-cli"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "image",
+ "memmap2",
+ "midly",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "yinhe-core",
+ "yinhe-midi",
+ "yinhe-mixer",
+ "yinhe-synth",
+ "yinhe-types",
+ "yinhe-yin",
+]
+
+[[package]]
 name = "yinhe-core"
 version = "0.1.0"
 dependencies = [

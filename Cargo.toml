@@ -9,6 +9,7 @@ members = [
     "crates/yinhe-archive",
     "crates/yinhe-wgpu",
     "crates/yinhe-audio",
+    "crates/yinhe-cli",
     "crates/yinhe-synth",
     "crates/yinhe-dsp",
     "crates/yinhe-editor-core",

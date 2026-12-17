@@ -1,0 +1,32 @@
+[package]
+name = "yinhe-cli"
+version.workspace = true
+license.workspace = true
+edition = "2024"
+
+[features]
+memtrace = []
+
+[[bin]]
+name = "yinhe-cli"
+path = "src/main.rs"
+
+[dependencies]
+yinhe-core = { path = "../yinhe-core" }
+yinhe-types = { path = "../yinhe-types" }
+yinhe-yin = { path = "../yinhe-yin" }
+yinhe-midi = { path = "../yinhe-midi" }
+yinhe-synth = { path = "../yinhe-synth" }
+yinhe-mixer = { path = "../yinhe-mixer" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+hound = "3.5"
+image = { workspace = true }
+midly = { workspace = true }
+sysinfo = { workspace = true }
+memmap2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
