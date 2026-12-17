@@ -68,6 +68,7 @@ impl MainRightControls {
     }
 
     /// 非 macOS 的三个窗口按钮（关闭/最大化/最小化）；macOS 为 `None`。
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn window_buttons(&self) -> Option<(egui::Rect, egui::Rect, egui::Rect)> {
         Some((self.close?, self.maximize?, self.minimize?))
     }
