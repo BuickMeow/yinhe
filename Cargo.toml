@@ -1,5 +1,5 @@
 [workspace]
-default-members = ["crates/yinhe-egui"]
+default-members = ["crates/yinhe-egui", "crates/yinhe-cli"]
 members = [
     "crates/yinhe-types",
     "crates/yinhe-core",
