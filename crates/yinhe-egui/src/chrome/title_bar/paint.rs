@@ -234,19 +234,19 @@ mod tests {
         assert_eq!(fullscreen.left_padding, 10.0);
     }
 
-    /// 非 macOS 窗口按钮占右侧 138，可用内容右界不进入按钮区；
-    /// macOS 右侧无自绘按钮，内容右界到窗口右缘。
+    /// 非 macOS 五个窗口按钮占右侧 230；macOS 右侧图钉/设置两个图标占 64；
+    /// 可用内容右界不进入右侧按钮区。
     #[test]
-    fn content_reserves_right_window_buttons_only_on_other_platforms() {
+    fn content_reserves_right_buttons_only_on_other_platforms() {
         use crate::chrome::titlebar_layout::ControlSide;
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 32.0));
         let other = BarMetrics::with_side(rect, false, ControlSide::Right);
-        assert_eq!(other.right_inset, 138.0);
-        assert_eq!(other.content_right(), 400.0 - 138.0);
+        assert_eq!(other.right_inset, 230.0);
+        assert_eq!(other.content_right(), 400.0 - 230.0);
 
         let mac = BarMetrics::with_side(rect, false, ControlSide::Left);
         assert_eq!(mac.left_padding, 80.0);
-        assert_eq!(mac.right_inset, 0.0);
-        assert_eq!(mac.content_right(), 400.0);
+        assert_eq!(mac.right_inset, 64.0);
+        assert_eq!(mac.content_right(), 400.0 - 64.0);
     }
 }

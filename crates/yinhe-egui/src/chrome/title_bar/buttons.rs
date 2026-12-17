@@ -1,9 +1,61 @@
-//! 非 macOS 平台的窗口控制按钮（关闭/最大化/最小化）绘制。
+//! 标题栏右侧按钮绘制：图钉/设置图标按钮（全平台）与非 macOS 的窗口控制按钮。
 //! 点击判定由 title_bar 的手动 press/release 状态机负责，这里只画外观。
 
 use eframe::egui;
+use egui::Align2;
+use egui_material_icons::icons::{ICON_PUSH_PIN, ICON_SETTINGS};
+
+/// 绘制图钉与设置两个图标按钮。
+///
+/// 图钉激活态用强调色，未激活为次文字色；设置按钮始终次文字色。
+pub(crate) fn paint_icon_buttons(
+    ui: &egui::Ui,
+    pin_rect: egui::Rect,
+    pin_active: bool,
+    settings_rect: egui::Rect,
+) {
+    let pointer = ui.input(|i| i.pointer.hover_pos()).unwrap_or_default();
+    let down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+    paint_icon_button(ui, pin_rect, ICON_PUSH_PIN, pin_active, pointer, down);
+    paint_icon_button(ui, settings_rect, ICON_SETTINGS, false, pointer, down);
+}
+
+fn paint_icon_button(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    icon: egui_material_icons::MaterialIcon,
+    active: bool,
+    pointer: egui::Pos2,
+    down: bool,
+) {
+    let hovered = rect.contains(pointer);
+    let pressed = hovered && down;
+    let bg = if pressed {
+        crate::theme::pressed_color(crate::theme::app_bg())
+    } else if hovered {
+        crate::theme::hover_color(crate::theme::app_bg())
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 0.0, bg);
+    let color = if active {
+        crate::theme::accent_active()
+    } else if pressed || hovered {
+        crate::theme::contrast_fg()
+    } else {
+        crate::theme::text_label()
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icon.codepoint,
+        egui::FontId::new(crate::theme::ICON_BTN_FONT, icon.font_family()),
+        color,
+    );
+}
 
 /// Paint the three window control buttons (close, maximize, minimize) for non-macOS platforms.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn paint_window_buttons(
     ui: &egui::Ui,
     rects: &(egui::Rect, egui::Rect, egui::Rect),

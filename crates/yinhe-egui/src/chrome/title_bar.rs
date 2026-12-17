@@ -5,9 +5,8 @@
 //! egui interact widget——ui.interact 的 hit-test 兜底会在按钮附近把
 //! 拖拽归属抢走，导致误触发窗口移动或吞掉点击（action_bar 同款问题）。
 
-/// 非 macOS 平台的窗口控制按钮（关闭/最大化/最小化）绘制模块；
-/// macOS 用系统红绿灯，整个模块不参与编译。
-#[cfg(not(target_os = "macos"))]
+/// 标题栏右侧按钮（图钉/设置/窗口控制）绘制模块；
+/// macOS 窗口控制使用系统红绿灯，仅图钉/设置参与绘制。
 mod buttons;
 mod menus;
 mod paint;
@@ -38,6 +37,10 @@ pub(crate) enum TitleBarAction {
     Welcome(WelcomeAction),
     /// 通知条上的「重置音频」：重置输出设备并重连引擎
     ResetAudio,
+    /// 切换应用级窗口置顶（会话内有效，子窗口继承）
+    ToggleWindowPin,
+    /// 打开设置对话框（与文件菜单同一个入口）
+    OpenSettings,
 }
 
 /// 打开标题栏统一面板（文件菜单「欢迎页面」与标题按钮共用入口）。
@@ -66,8 +69,11 @@ pub(crate) fn close_launcher(ctx: &egui::Context) {
 #[derive(Clone, Copy)]
 enum PressKind {
     Title,
-    /// 非 macOS 自绘窗口按钮（0 = 关闭，1 = 最大化，2 = 最小化）。
-    Window(usize),
+    Pin,
+    Settings,
+    WindowClose,
+    WindowMaximize,
+    WindowMinimize,
     Blank,
 }
 
@@ -87,6 +93,7 @@ pub(crate) fn show(
     documents: &[Document],
     active_doc: Option<usize>,
     menu_ctx: &mut ActionBarContext<'_>,
+    window_pinned: bool,
     notifications: &mut Notifications,
 ) -> TitleBarOutcome {
     let mut action = None;
@@ -152,36 +159,19 @@ pub(crate) fn show(
                 crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.title_bar"));
             }
 
-            // ── 非 macOS 窗口按钮矩形 ──
-            #[cfg(not(target_os = "macos"))]
-            let win_btn_rects = {
-                let btn_w = crate::chrome::titlebar_layout::MAIN_BUTTON_W;
-                let btn_h = TITLE_BAR_HEIGHT;
-                let btn_y = m.bar_rect.min.y;
-                let c = egui::Rect::from_min_size(
-                    egui::pos2(m.bar_rect.max.x - btn_w, btn_y),
-                    egui::vec2(btn_w, btn_h),
-                );
-                let mx = egui::Rect::from_min_size(
-                    egui::pos2(c.min.x - btn_w, btn_y),
-                    egui::vec2(btn_w, btn_h),
-                );
-                let mn = egui::Rect::from_min_size(
-                    egui::pos2(mx.min.x - btn_w, btn_y),
-                    egui::vec2(btn_w, btn_h),
-                );
-                (c, mx, mn)
-            };
-            #[cfg(target_os = "macos")]
-            let win_btn_rects: [egui::Rect; 0] = [];
+            // ── 右侧按钮矩形（图钉/设置/非 macOS 窗口按钮）──
+            let right_controls = crate::chrome::titlebar_layout::main_right_controls(
+                m.bar_rect,
+                crate::chrome::titlebar_layout::ControlSide::current(),
+            );
 
-            // 空白区（标题按钮与窗口按钮之外、通知条之外）：窗口拖动 + 双击最大化
+            // 空白区（菜单/标题/通知/右侧按钮之外）：窗口拖动 + 双击最大化
             let in_blank_area = |pos: egui::Pos2| {
                 m.bar_rect.contains(pos)
                     && !m.menu_rect.contains(pos)
                     && !title_rect.contains(pos)
                     && !notif_rect.contains(pos)
-                    && !win_btn_rects.iter().any(|r| r.contains(pos))
+                    && !right_controls.contains(pos)
             };
 
             let press_id = ui.scope_id().with("title_bar_press");
@@ -203,8 +193,16 @@ pub(crate) fn show(
                     None
                 } else if title_rect.contains(pos) {
                     Some(PressKind::Title)
-                } else if let Some(idx) = win_btn_rects.iter().position(|r| r.contains(pos)) {
-                    Some(PressKind::Window(idx))
+                } else if right_controls.settings.contains(pos) {
+                    Some(PressKind::Settings)
+                } else if right_controls.pin.contains(pos) {
+                    Some(PressKind::Pin)
+                } else if right_controls.close.is_some_and(|r| r.contains(pos)) {
+                    Some(PressKind::WindowClose)
+                } else if right_controls.maximize.is_some_and(|r| r.contains(pos)) {
+                    Some(PressKind::WindowMaximize)
+                } else if right_controls.minimize.is_some_and(|r| r.contains(pos)) {
+                    Some(PressKind::WindowMinimize)
                 } else if in_blank_area(pos) {
                     Some(PressKind::Blank)
                 } else {
@@ -252,58 +250,93 @@ pub(crate) fn show(
                             popup_toggled = true;
                         }
                     }
-                    PressKind::Window(idx) => {
-                        #[cfg(not(target_os = "macos"))]
-                        if win_btn_rects[idx].contains(release) {
-                            match idx {
-                                0 => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                                1 => {
-                                    let maximized =
-                                        ui.input(|i| i.viewport().maximized.unwrap_or(false));
-                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(
-                                        !maximized,
-                                    ));
-                                }
-                                2 => ui
-                                    .ctx()
-                                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                                _ => {}
-                            }
+                    PressKind::Pin => {
+                        if right_controls.pin.contains(release) {
+                            action = Some(TitleBarAction::ToggleWindowPin);
                         }
-                        #[cfg(target_os = "macos")]
-                        let _ = idx;
+                    }
+                    PressKind::Settings => {
+                        if right_controls.settings.contains(release) {
+                            action = Some(TitleBarAction::OpenSettings);
+                        }
+                    }
+                    PressKind::WindowClose => {
+                        if right_controls.close.is_some_and(|r| r.contains(release)) {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    PressKind::WindowMaximize => {
+                        if right_controls.maximize.is_some_and(|r| r.contains(release)) {
+                            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                    }
+                    PressKind::WindowMinimize => {
+                        if right_controls.minimize.is_some_and(|r| r.contains(release)) {
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
                     }
                     PressKind::Blank => {}
                 }
             }
 
-            // ── 绘制标题与窗口按钮 ──
+            // ── 绘制标题、右侧图钉/设置与窗口按钮 ──
             paint::paint_title(&painter, ui, &title_geom);
+            buttons::paint_icon_buttons(
+                ui,
+                right_controls.pin,
+                window_pinned,
+                right_controls.settings,
+            );
+            let pin_label = if window_pinned {
+                t!("hint.title_bar.unpin")
+            } else {
+                t!("hint.title_bar.pin")
+            };
+            crate::widgets::a11y::node_button(
+                ui,
+                ui.make_persistent_id("a11y_title_pin"),
+                pin_label,
+                right_controls.pin,
+                "titlebar.pin",
+            );
+            crate::widgets::a11y::node_button(
+                ui,
+                ui.make_persistent_id("a11y_title_settings"),
+                t!("hint.title_bar.settings"),
+                right_controls.settings,
+                "titlebar.settings",
+            );
             #[cfg(not(target_os = "macos"))]
             {
+                let win_btn_rects = right_controls
+                    .window_buttons()
+                    .expect("非 macOS 标题栏应有三个窗口按钮");
                 let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
                 buttons::paint_window_buttons(ui, &win_btn_rects, maximized);
                 // 手绘窗口按钮也要能被读屏找到；macOS 用系统红绿灯，不需要。
-                crate::widgets::a11y::node(
+                crate::widgets::a11y::node_button(
                     ui,
                     ui.make_persistent_id("a11y_win_close"),
-                    egui::Role::Button,
                     t!("hint.title_bar.win_close"),
                     win_btn_rects.0,
+                    "window.close",
                 );
-                crate::widgets::a11y::node(
+                crate::widgets::a11y::node_button(
                     ui,
                     ui.make_persistent_id("a11y_win_max"),
-                    egui::Role::Button,
                     t!("hint.title_bar.win_max"),
                     win_btn_rects.1,
+                    "window.maximize",
                 );
-                crate::widgets::a11y::node(
+                crate::widgets::a11y::node_button(
                     ui,
                     ui.make_persistent_id("a11y_win_min"),
-                    egui::Role::Button,
                     t!("hint.title_bar.win_min"),
                     win_btn_rects.2,
+                    "window.minimize",
                 );
             }
 
@@ -328,7 +361,22 @@ pub(crate) fn show(
 
             // ── 悬停讲解行（手动指针追踪；高优先级覆盖面板提示）──
             if let Some(pos) = pointer_pos {
-                if title_rect.contains(pos) && press.as_ref().is_none_or(|p| !p.win_drag_sent) {
+                if right_controls.pin.contains(pos) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    crate::widgets::hint::set(
+                        ui.ctx(),
+                        if window_pinned {
+                            t!("hint.title_bar.unpin")
+                        } else {
+                            t!("hint.title_bar.pin")
+                        },
+                    );
+                } else if right_controls.settings.contains(pos) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    crate::widgets::hint::set(ui.ctx(), t!("hint.title_bar.settings"));
+                } else if title_rect.contains(pos)
+                    && press.as_ref().is_none_or(|p| !p.win_drag_sent)
+                {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     crate::widgets::hint::set(ui.ctx(), t!("hint.title_bar.app_title"));
                 } else if in_blank_area(pos) {
@@ -346,12 +394,14 @@ pub(crate) fn show(
                 }
             }
             #[cfg(not(target_os = "macos"))]
-            if let Some(pos) = pointer_pos {
-                if win_btn_rects.0.contains(pos) {
+            if let Some(pos) = pointer_pos
+                && let Some((close, maximize, minimize)) = right_controls.window_buttons()
+            {
+                if close.contains(pos) {
                     crate::widgets::hint::set(ui.ctx(), t!("hint.title_bar.win_close"));
-                } else if win_btn_rects.1.contains(pos) {
+                } else if maximize.contains(pos) {
                     crate::widgets::hint::set(ui.ctx(), t!("hint.title_bar.win_max"));
-                } else if win_btn_rects.2.contains(pos) {
+                } else if minimize.contains(pos) {
                     crate::widgets::hint::set(ui.ctx(), t!("hint.title_bar.win_min"));
                 }
             }
@@ -429,11 +479,12 @@ mod tests {
     use egui_kittest::kittest::Queryable as _;
     use yinhe_editor_core::profile::Profile;
 
-    /// 测试状态：active_doc / 最近一次 title bar 动作。
+    /// 测试状态：active_doc / 最近一次 title bar 动作 / 置顶状态。
     #[derive(Default)]
     struct TbState {
         action: Option<&'static str>,
         active_doc: Option<usize>,
+        pinned: bool,
         notifications: Notifications,
     }
 
@@ -472,6 +523,7 @@ mod tests {
                         documents,
                         st.active_doc,
                         &mut menu_ctx,
+                        st.pinned,
                         &mut st.notifications,
                     );
                     if let Some(fa) = outcome.menu.pending_file_action {
@@ -503,6 +555,8 @@ mod tests {
                             }
                             TitleBarAction::Welcome(WelcomeAction::SetProfile(_)) => "set_profile",
                             TitleBarAction::ResetAudio => "reset_audio",
+                            TitleBarAction::ToggleWindowPin => "toggle_pin",
+                            TitleBarAction::OpenSettings => "open_settings",
                         });
                     }
                 },
@@ -769,7 +823,12 @@ mod tests {
             click_at(&mut h, title_center(), 2.0);
             h.run();
             let label = t!(key).to_string();
-            h.get_by_label_contains(&label).click();
+            // 标题栏右侧也有同名「设置」按钮；此处只点面板内的按钮。
+            let node = h
+                .get_all_by_label_contains(&label)
+                .find(|n| n.rect().min.y >= crate::theme::TITLE_BAR_H)
+                .unwrap_or_else(|| panic!("面板内应找到按钮 {key}"));
+            node.click();
             h.run();
             assert_eq!(
                 h.state().action,
@@ -864,5 +923,62 @@ mod tests {
         h.get_by_label_contains("重置音频").click();
         h.run();
         assert_eq!(h.state().action, Some("reset_audio"));
+    }
+
+    /// 右侧图钉按钮：点击返回 ToggleWindowPin，且不会误触发窗口拖动。
+    #[test]
+    fn click_pin_button_emits_toggle_pin() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.run();
+        let label = t!("hint.title_bar.pin").to_string();
+        let rect = h.get_by_label_contains(&label).rect();
+        click_at(&mut h, rect.center(), 2.0);
+        assert_eq!(h.state().action, Some("toggle_pin"));
+        assert!(!has_command(&h, &egui::ViewportCommand::StartDrag));
+    }
+
+    /// 已置顶时图钉节点显示「取消置顶」，点击仍返回切换动作。
+    #[test]
+    fn pinned_state_uses_unpin_label_and_toggles() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.state_mut().pinned = true;
+        h.run();
+        let label = t!("hint.title_bar.unpin").to_string();
+        let rect = h.get_by_label_contains(&label).rect();
+        click_at(&mut h, rect.center(), 2.0);
+        assert_eq!(h.state().action, Some("toggle_pin"));
+    }
+
+    /// 设置按钮：点击返回 OpenSettings（与文件菜单同一个动作入口）。
+    #[test]
+    fn click_settings_button_emits_open_settings() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.run();
+        let label = t!("hint.title_bar.settings").to_string();
+        let rect = h.get_by_label_contains(&label).rect();
+        click_at(&mut h, rect.center(), 2.0);
+        assert_eq!(h.state().action, Some("open_settings"));
+    }
+
+    /// 在图钉按钮上按住拖动不得启动窗口拖动，也不应误触发切换。
+    #[test]
+    fn drag_on_pin_does_not_start_window_drag() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.run();
+        let label = t!("hint.title_bar.pin").to_string();
+        let start = h.get_by_label_contains(&label).rect().center();
+        press_at(&mut h, start, 2.0);
+        event_at(
+            &mut h,
+            2.1,
+            egui::Event::PointerMoved(start + egui::vec2(10.0, 0.0)),
+        );
+        assert!(!has_command(&h, &egui::ViewportCommand::StartDrag));
+        release_at(&mut h, start + egui::vec2(10.0, 0.0), 2.15);
+        assert_eq!(h.state().action, None);
     }
 }

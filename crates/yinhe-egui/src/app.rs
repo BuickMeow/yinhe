@@ -141,6 +141,8 @@ pub struct App {
     pub(crate) settings: hosts::SettingsHost,
     /// 布局拖拽结束帧置位，帧末统一写盘（拖拽中不写，避免每帧刷盘）。
     pub(crate) layout_needs_save: bool,
+    /// 应用级窗口置顶（会话级，不写工程/设置；子窗口继承同一层级）。
+    pub(crate) window_pinned: bool,
     /// Tracks the last applied MIDI encoding to detect changes.
     pub(crate) last_midi_encoding: yinhe_midi::MidiImportEncoding,
     /// Tracks the last applied automation density to detect changes.
@@ -372,6 +374,7 @@ impl App {
 
             settings: hosts::SettingsHost::new(audio_settings),
             layout_needs_save: false,
+            window_pinned: false,
             last_midi_encoding: yinhe_midi::MidiImportEncoding::Utf8,
             last_automation_density,
             last_conductor_color: crate::theme::conductor_color_f32(),

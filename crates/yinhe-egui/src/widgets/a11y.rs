@@ -80,6 +80,21 @@ pub(crate) fn node(
     });
 }
 
+/// 手绘按钮语义节点 + 稳定 automation id（读屏/Agent 可按命令 id 定位）。
+pub(crate) fn node_button(
+    ui: &egui::Ui,
+    id: egui::Id,
+    label: impl Into<String>,
+    rect: egui::Rect,
+    command_id: &str,
+) {
+    node(ui, id, egui::Role::Button, label, rect);
+    if !command_id.is_empty() {
+        ui.ctx()
+            .accesskit_node_builder(id, |node| node.set_author_id(command_id));
+    }
+}
+
 /// 给自绘输入控件（旋钮等滑块）注册可读名称。
 pub(crate) fn name_slider(resp: &egui::Response, name: impl Into<String>) {
     let name = name.into();

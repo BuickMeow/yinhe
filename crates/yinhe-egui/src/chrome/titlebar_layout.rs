@@ -38,8 +38,71 @@ pub(crate) const DIALOG_CLOSE_ZONE: f32 = 44.0;
 pub(crate) const TITLE_CONTROL_GAP: f32 = 8.0;
 /// 主窗口非 macOS 单个自绘按钮宽。
 pub(crate) const MAIN_BUTTON_W: f32 = 46.0;
-/// 主窗口非 macOS 三个自绘按钮（关闭/最大化/最小化）的总宽度。
-pub(crate) const MAIN_WINDOW_BUTTONS_W: f32 = MAIN_BUTTON_W * 3.0;
+/// 主窗口非 macOS 自绘按钮数量（关闭/最大化/最小化/图钉/设置）。
+pub(crate) const MAIN_WINDOW_BUTTON_COUNT: usize = 5;
+/// 主窗口非 macOS 五个自绘按钮总宽度。
+pub(crate) const MAIN_WINDOW_BUTTONS_W: f32 = MAIN_BUTTON_W * MAIN_WINDOW_BUTTON_COUNT as f32;
+/// macOS 右侧图标按钮（图钉/设置）单个命中区宽。
+pub(crate) const MAIN_ICON_BUTTON_W: f32 = 32.0;
+/// macOS 右侧图钉 + 设置两个图标按钮总宽度。
+pub(crate) const MAIN_ICON_BUTTONS_W: f32 = MAIN_ICON_BUTTON_W * 2.0;
+/// 主标题栏右侧按钮矩形（按命中区排布）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MainRightControls {
+    pub settings: egui::Rect,
+    pub pin: egui::Rect,
+    pub minimize: Option<egui::Rect>,
+    pub maximize: Option<egui::Rect>,
+    pub close: Option<egui::Rect>,
+}
+
+impl MainRightControls {
+    /// 指针是否落在任一右侧按钮上（空白拖动区必须排除这些区域）。
+    pub(crate) fn contains(&self, pos: egui::Pos2) -> bool {
+        self.settings.contains(pos)
+            || self.pin.contains(pos)
+            || [self.minimize, self.maximize, self.close]
+                .into_iter()
+                .flatten()
+                .any(|r| r.contains(pos))
+    }
+
+    /// 非 macOS 的三个窗口按钮（关闭/最大化/最小化）；macOS 为 `None`。
+    pub(crate) fn window_buttons(&self) -> Option<(egui::Rect, egui::Rect, egui::Rect)> {
+        Some((self.close?, self.maximize?, self.minimize?))
+    }
+}
+
+/// 按平台排布主标题栏右侧按钮（贴右缘，等宽命中区，高为标题栏高）。
+///
+/// - 非 macOS 自右向左：关闭、最大化、最小化、图钉、设置；
+/// - macOS 自左向右：图钉、设置。
+pub(crate) fn main_right_controls(bar_rect: egui::Rect, side: ControlSide) -> MainRightControls {
+    let rect_from_right = |w: f32, idx: usize| {
+        let max_x = bar_rect.max.x - w * idx as f32;
+        let min_x = max_x - w;
+        egui::Rect::from_min_max(
+            egui::pos2(min_x, bar_rect.min.y),
+            egui::pos2(max_x, bar_rect.max.y),
+        )
+    };
+    match side {
+        ControlSide::Left => MainRightControls {
+            pin: rect_from_right(MAIN_ICON_BUTTON_W, 1),
+            settings: rect_from_right(MAIN_ICON_BUTTON_W, 0),
+            minimize: None,
+            maximize: None,
+            close: None,
+        },
+        ControlSide::Right => MainRightControls {
+            close: Some(rect_from_right(MAIN_BUTTON_W, 0)),
+            maximize: Some(rect_from_right(MAIN_BUTTON_W, 1)),
+            minimize: Some(rect_from_right(MAIN_BUTTON_W, 2)),
+            pin: rect_from_right(MAIN_BUTTON_W, 3),
+            settings: rect_from_right(MAIN_BUTTON_W, 4),
+        },
+    }
+}
 /// 标题栏左侧菜单按钮尺寸（紧凑图标按钮，保证金高不突破 32px）。
 pub(crate) const MENU_BUTTON_SIZE: f32 = 26.0;
 /// 菜单按钮间距。
@@ -69,7 +132,7 @@ impl TitleBarInsets {
                 } else {
                     TRAFFIC_LIGHT_INSET
                 },
-                right: 0.0,
+                right: MAIN_ICON_BUTTONS_W,
             },
             ControlSide::Right => Self {
                 left: CONTENT_PAD,
@@ -110,15 +173,47 @@ mod tests {
     fn main_insets_follow_platform_side() {
         let mac = TitleBarInsets::main(ControlSide::Left, false);
         assert_eq!(mac.left, TRAFFIC_LIGHT_INSET);
-        assert_eq!(mac.right, 0.0);
+        assert_eq!(mac.right, MAIN_ICON_BUTTONS_W);
 
         let mac_full = TitleBarInsets::main(ControlSide::Left, true);
         assert_eq!(mac_full.left, CONTENT_PAD);
-        assert_eq!(mac_full.right, 0.0);
+        assert_eq!(mac_full.right, MAIN_ICON_BUTTONS_W);
 
         let other = TitleBarInsets::main(ControlSide::Right, false);
         assert_eq!(other.left, CONTENT_PAD);
         assert_eq!(other.right, MAIN_WINDOW_BUTTONS_W);
+    }
+
+    #[test]
+    fn main_right_controls_follow_platform_order_and_tile_to_edge() {
+        let bar = egui::Rect::from_min_size(egui::pos2(100.0, 10.0), egui::vec2(1000.0, 32.0));
+
+        // 非 macOS 自左向右：设置、图钉、最小化、最大化、关闭。
+        let right = main_right_controls(bar, ControlSide::Right);
+        let (close, maximize, minimize) = right.window_buttons().expect("非 macOS 有窗口按钮");
+        assert!(right.close.is_some() && right.maximize.is_some() && right.minimize.is_some());
+        assert_eq!(close.max.x, bar.max.x);
+        assert_eq!(close.width(), MAIN_BUTTON_W);
+        assert_eq!(maximize.max.x, close.min.x);
+        assert_eq!(minimize.max.x, maximize.min.x);
+        assert_eq!(right.pin.max.x, minimize.min.x);
+        assert_eq!(right.settings.max.x, right.pin.min.x);
+        assert_eq!(right.settings.min.x, bar.max.x - MAIN_WINDOW_BUTTONS_W);
+        for r in [right.settings, right.pin, minimize, maximize, close] {
+            assert_eq!(r.min.y, bar.min.y);
+            assert_eq!(r.max.y, bar.max.y);
+        }
+
+        // macOS 自左向右：图钉、设置，两个图标命中区贴右缘。
+        let mac = main_right_controls(bar, ControlSide::Left);
+        assert!(mac.window_buttons().is_none());
+        assert_eq!(mac.settings.max.x, bar.max.x);
+        assert_eq!(mac.pin.max.x, mac.settings.min.x);
+        assert_eq!(mac.pin.min.x, bar.max.x - MAIN_ICON_BUTTONS_W);
+        assert_eq!(mac.pin.width(), MAIN_ICON_BUTTON_W);
+        assert_eq!(mac.settings.height(), bar.height());
+        assert!(mac.contains(mac.pin.center()) && mac.contains(mac.settings.center()));
+        assert!(!mac.contains(egui::pos2(mac.pin.min.x - 1.0, bar.center().y)));
     }
 
     #[test]
@@ -165,21 +260,37 @@ mod tests {
 
     #[test]
     fn main_title_clears_menu_strip_and_window_buttons() {
-        for width in [680.0, 1200.0] {
-            let insets = TitleBarInsets::main(ControlSide::Right, false);
-            let left_occupied = insets.left + MENU_EDGE_PAD + MENU_STRIP_W;
-            let max_w =
-                (width - 2.0 * (left_occupied.max(insets.right) + TITLE_CONTROL_GAP)).max(1.0);
-            let left = width * 0.5 - max_w * 0.5;
-            let right = width * 0.5 + max_w * 0.5;
-            assert!(
-                left >= left_occupied + TITLE_CONTROL_GAP - 0.01,
-                "width={width} 标题侵入左侧菜单条：left={left} max_w={max_w}"
-            );
-            assert!(
-                right <= width - insets.right - TITLE_CONTROL_GAP + 0.01,
-                "width={width} 标题侵入右侧窗口按钮：right={right} max_w={max_w}"
-            );
+        for side in [ControlSide::Left, ControlSide::Right] {
+            for width in [680.0, 1200.0] {
+                let insets = TitleBarInsets::main(side, false);
+                let left_occupied = insets.left + MENU_EDGE_PAD + MENU_STRIP_W;
+                let max_w =
+                    (width - 2.0 * (left_occupied.max(insets.right) + TITLE_CONTROL_GAP)).max(1.0);
+                let left = width * 0.5 - max_w * 0.5;
+                let right = width * 0.5 + max_w * 0.5;
+                assert!(
+                    left >= left_occupied + TITLE_CONTROL_GAP - 0.01,
+                    "{side:?} width={width} 标题侵入左侧菜单条：left={left} max_w={max_w}"
+                );
+                assert!(
+                    right <= width - insets.right - TITLE_CONTROL_GAP + 0.01,
+                    "{side:?} width={width} 标题侵入右侧按钮区：right={right} max_w={max_w}"
+                );
+            }
         }
+    }
+
+    /// 窄窗口（680 宽）macOS 标题仍保持正宽度且不越过左侧菜单条与右侧图标。
+    #[test]
+    fn narrow_title_reserves_menu_strip_and_right_icons() {
+        let width = 680.0;
+        let insets = TitleBarInsets::main(ControlSide::Left, false);
+        let left_occupied = insets.left + MENU_EDGE_PAD + MENU_STRIP_W;
+        let max_w = (width - 2.0 * (left_occupied.max(insets.right) + TITLE_CONTROL_GAP)).max(1.0);
+        assert!(max_w > 100.0, "680 宽标题应保留可读宽度，实际 {max_w}");
+        let left = width * 0.5 - max_w * 0.5;
+        assert!(left >= left_occupied + TITLE_CONTROL_GAP - 0.01);
+        let right = width * 0.5 + max_w * 0.5;
+        assert!(right <= width - insets.right - TITLE_CONTROL_GAP + 0.01);
     }
 }

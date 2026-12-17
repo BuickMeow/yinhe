@@ -64,6 +64,47 @@ pub(crate) fn close_viewport(ctx: &egui::Context, id: egui::ViewportId) {
     mark_viewport_closed(ctx, id);
 }
 
+/// 应用级会话置顶状态：仅当前进程会话有效，不写工程/设置。
+fn pinned_id() -> egui::Id {
+    egui::Id::unique("yinhe.window_pinned")
+}
+
+/// 当前是否处于应用级置顶（子窗口 builder 继承该层级）。
+pub(crate) fn window_pinned(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(pinned_id()))
+        .unwrap_or(false)
+}
+
+/// 同步应用级置顶：主窗口立即发 `WindowLevel`，子窗口由各自 builder
+/// 每帧读取同一状态自动跟进（egui 对 builder 变更下发命令）。
+pub(crate) fn sync_window_pinned(ctx: &egui::Context, pinned: bool) {
+    let changed = ctx.data_mut(|d| {
+        let prev = d.get_temp::<bool>(pinned_id()).unwrap_or(false);
+        if prev != pinned {
+            d.insert_temp(pinned_id(), pinned);
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        let level = if pinned {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+    }
+}
+
+fn inherited_window_level(ctx: &egui::Context) -> egui::WindowLevel {
+    if window_pinned(ctx) {
+        egui::WindowLevel::AlwaysOnTop
+    } else {
+        egui::WindowLevel::Normal
+    }
+}
+
 /// 以主窗口中心为锚点创建对话框窗口（首次打开时居中于主窗口）。
 ///
 /// 浮动面板有自己持久化的位置，仍用 [`viewport_builder`] + `with_position`；
@@ -84,7 +125,7 @@ pub(crate) fn centered_viewport_builder(
         size[0] = size[0].min((screen.x - 2. * EDGE as f32).max(1.));
         size[1] = size[1].min((screen.y - 2. * crate::theme::TITLE_BAR_H).max(1.));
     }
-    let mut vb = viewport_builder(title, size, resizable);
+    let mut vb = viewport_builder(ctx, title, size, resizable);
     if let Some(parent) = ctx.input(|i| i.viewport().outer_rect.or(i.viewport().inner_rect)) {
         let pos = parent.center() - egui::vec2(size[0], size[1]) * 0.5;
         vb = vb.with_position(pos);
@@ -169,7 +210,9 @@ pub(crate) fn body_frame() -> egui::Frame {
     })
 }
 
+/// 统一子窗口 builder：无边框自定义标题栏样式 + 继承应用级置顶层级。
 pub(crate) fn viewport_builder(
+    ctx: &egui::Context,
     title: &str,
     size: [f32; 2],
     resizable: bool,
@@ -177,7 +220,8 @@ pub(crate) fn viewport_builder(
     let mut vb = egui::ViewportBuilder::default()
         .with_title(title)
         .with_inner_size(size)
-        .with_resizable(resizable);
+        .with_resizable(resizable)
+        .with_window_level(inherited_window_level(ctx));
 
     #[cfg(target_os = "macos")]
     {
@@ -573,6 +617,32 @@ mod raise_tests {
         assert!(
             bar_rect.width() > 0.0,
             "TitleBar 语义节点应覆盖整条：{bar_rect:?}"
+        );
+    }
+
+    /// 应用级置顶：子窗口 builder 继承 AlwaysOnTop，取消后回 Normal。
+    #[test]
+    fn viewport_builder_inherits_window_pin_level() {
+        let ctx = egui::Context::default();
+        assert!(!super::window_pinned(&ctx));
+        assert_eq!(
+            super::viewport_builder(&ctx, "t", [200.0, 100.0], false).window_level,
+            Some(egui::WindowLevel::Normal)
+        );
+        super::sync_window_pinned(&ctx, true);
+        assert!(super::window_pinned(&ctx));
+        assert_eq!(
+            super::viewport_builder(&ctx, "t", [200.0, 100.0], false).window_level,
+            Some(egui::WindowLevel::AlwaysOnTop)
+        );
+        assert_eq!(
+            super::centered_viewport_builder(&ctx, "t", [200.0, 100.0], false).window_level,
+            Some(egui::WindowLevel::AlwaysOnTop)
+        );
+        super::sync_window_pinned(&ctx, false);
+        assert_eq!(
+            super::viewport_builder(&ctx, "t", [200.0, 100.0], false).window_level,
+            Some(egui::WindowLevel::Normal)
         );
     }
 }

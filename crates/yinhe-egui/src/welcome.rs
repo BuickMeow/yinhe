@@ -82,7 +82,7 @@ pub(crate) fn show_window(
     let mut closed = false;
     let action = ctx.show_viewport_immediate(
         viewport_id(),
-        crate::chrome::dialog::viewport_builder("Yinhe", [620.0, 560.0], false),
+        crate::chrome::dialog::viewport_builder(ctx, "Yinhe", [620.0, 560.0], false),
         |ui, _class| {
             // 子窗口深浅与主窗口同步（与设置窗口一致）。
             crate::theme::apply_to_ctx(ui.ctx());

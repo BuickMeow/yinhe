@@ -195,4 +195,11 @@ impl App {
 
         actions
     }
+
+    /// 切换应用级窗口置顶：主窗口立即生效，子窗口由共同 builder 下一帧继承。
+    pub(crate) fn toggle_window_pinned(&mut self, ctx: &egui::Context) {
+        self.window_pinned = !self.window_pinned;
+        crate::chrome::dialog::sync_window_pinned(ctx, self.window_pinned);
+        ctx.request_repaint();
+    }
 }

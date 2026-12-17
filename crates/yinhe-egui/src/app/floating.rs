@@ -440,7 +440,7 @@ impl App {
 /// 恢复上次位置（窗口坐标即显示器坐标，原样恢复；拔屏后由系统收回主显示器），
 /// 可缩放、可最大化。
 fn float_window_builder(
-    _ctx: &egui::Context,
+    ctx: &egui::Context,
     title: &str,
     stored: Option<egui::Rect>,
     default_size: egui::Vec2,
@@ -449,7 +449,7 @@ fn float_window_builder(
         Some(r) => (r.size(), Some(r.min)),
         None => (default_size, None),
     };
-    let mut vb = crate::chrome::dialog::viewport_builder(title, [size.x, size.y], true)
+    let mut vb = crate::chrome::dialog::viewport_builder(ctx, title, [size.x, size.y], true)
         .with_min_inner_size([360.0, 200.0]);
     if let Some(pos) = pos {
         vb = vb.with_position(pos);

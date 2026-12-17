@@ -627,6 +627,7 @@ impl eframe::App for App {
                 &workspace.documents,
                 workspace.active_doc,
                 &mut menu_ctx,
+                self.window_pinned,
                 &mut self.platform.notifications,
             )
         };
@@ -638,6 +639,12 @@ impl eframe::App for App {
             Some(title_bar::TitleBarAction::ResetAudio) => {
                 // 音频失败通知上的「重置音频」：设备已消失则回退默认设备并重连
                 self.reset_audio_output_and_retry();
+            }
+            Some(title_bar::TitleBarAction::ToggleWindowPin) => {
+                self.toggle_window_pinned(ui.ctx());
+            }
+            Some(title_bar::TitleBarAction::OpenSettings) => {
+                self.handle_file_action(action_bar::FileAction::Settings, ui.ctx());
             }
             None => {}
         }
