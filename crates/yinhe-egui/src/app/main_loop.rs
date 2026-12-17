@@ -118,6 +118,21 @@ impl eframe::App for App {
             return;
         }
 
+        // 主窗口最小尺寸：保证主流屏幕半屏/四分之一屏可放下，同时给最窄的
+        // 多栏布局留出可操作空间。随字体缩放等比放大（逻辑点），不受 UI zoom
+        // 影响（zoom 由 pixels_per_point 在窗口系统层处理）。只在进入主界面时设一次。
+        let min_key = egui::Id::unique("main_window_min_inner_size_set");
+        if !ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(min_key).unwrap_or(false))
+        {
+            let f = crate::scaling::scaled_font(ui.ctx(), 1.0).clamp(1.0, 2.0);
+            let min_size = [680.0 * f, 400.0 * f];
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min_size.into()));
+            ui.ctx().data_mut(|d| d.insert_temp(min_key, true));
+        }
+
         let perf_on = yinhe_memtrace::perf_probe::enabled();
         let _ui_total_start = if perf_on {
             Some(std::time::Instant::now())
