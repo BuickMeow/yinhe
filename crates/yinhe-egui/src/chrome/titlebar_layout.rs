@@ -200,9 +200,12 @@ mod tests {
         assert_eq!(right.pin.max.x, minimize.min.x);
         assert_eq!(right.settings.max.x, right.pin.min.x);
         assert_eq!(right.settings.min.x, bar.max.x - MAIN_WINDOW_BUTTONS_W);
+        // 图钉/设置与关闭/最大化/最小化五个按钮命中区完全同宽同高（46×标题栏高）。
         for r in [right.settings, right.pin, minimize, maximize, close] {
             assert_eq!(r.min.y, bar.min.y);
             assert_eq!(r.max.y, bar.max.y);
+            assert_eq!(r.width(), MAIN_BUTTON_W, "五个按钮命中区宽度应一致");
+            assert_eq!(r.height(), bar.height());
         }
 
         // macOS 自左向右：图钉、设置，两个图标命中区贴右缘。
