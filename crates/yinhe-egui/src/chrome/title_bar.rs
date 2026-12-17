@@ -1008,4 +1008,50 @@ mod tests {
         assert_eq!(fills, 0, "菜单按钮常态不应有 btn_bg 圆角底");
         assert_eq!(polys, 0, "菜单按钮不应再画右下角三角");
     }
+
+    /// 标题 `歌名 - Yinhe` 必须跟随主题主/次文字色，不能因预排版写死白色。
+    #[test]
+    fn title_text_uses_theme_primary_and_secondary_colors() {
+        let mut d0 = yinhe_test_helpers::make_test_document();
+        d0.file_name = "alpha.mid".to_string();
+        let docs = vec![d0];
+        let mut h = make_harness(&docs, &[]);
+        h.state_mut().active_doc = Some(0);
+        h.run();
+        let mut name_color = None;
+        let mut suffix_color = None;
+        fn walk(
+            shape: &egui::Shape,
+            name: &mut Option<egui::Color32>,
+            suffix: &mut Option<egui::Color32>,
+        ) {
+            match shape {
+                egui::Shape::Text(t) => match t.galley.text() {
+                    "alpha.mid" => *name = Some(t.fallback_color),
+                    " - Yinhe" => *suffix = Some(t.fallback_color),
+                    _ => {}
+                },
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, name, suffix);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &h.output().shapes {
+            walk(&cs.shape, &mut name_color, &mut suffix_color);
+        }
+        assert_eq!(
+            name_color,
+            Some(crate::theme::text_primary()),
+            "歌名应使用主文字色"
+        );
+        assert_eq!(
+            suffix_color,
+            Some(crate::theme::text_secondary()),
+            " - Yinhe 应使用次文字色"
+        );
+        assert_ne!(suffix_color, Some(egui::Color32::WHITE));
+    }
 }

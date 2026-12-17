@@ -115,7 +115,7 @@ pub(super) fn layout_title(
 
     let measure = |text: &str| {
         painter
-            .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE)
+            .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
             .size()
             .x
     };
@@ -160,7 +160,9 @@ pub(super) fn layout_title(
         .into_iter()
         .map(|(text, primary)| {
             (
-                painter.layout_no_wrap(text, font.clone(), egui::Color32::WHITE),
+                // 占位色：实际颜色由 paint_title 按主题主/次文字色在绘制时回填，
+                // 不能在预排版时写死颜色（否则主题切换与次文字色都不会生效）。
+                painter.layout_no_wrap(text, font.clone(), egui::Color32::PLACEHOLDER),
                 primary,
             )
         })
