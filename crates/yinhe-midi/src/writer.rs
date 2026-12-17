@@ -538,6 +538,14 @@ fn write_note_track<W: Write>(
             break;
         }
 
+        // 同 tick 的非音符事件（MidiPort/TrackName 之外的控制事件、Program Change、
+        // CC/弯音等）必须先于音符写入：否则 tick 0 的 NoteOn 会落在 MidiPort meta
+        // 之前，解析端按旧端口配对而丢失音符；Program Change/CC 也应在同刻起音前生效。
+        while aux.get(aux_pos).map(|e| e.0) == Some(tick) {
+            buf.push(tick, &aux[aux_pos].1);
+            aux_pos += 1;
+        }
+
         // 归并同 tick 的 NoteOn / NoteOff：下标小者先写；同一下标 On 先于 Off。
         loop {
             let next_on = notes
@@ -597,11 +605,6 @@ fn write_note_track<W: Write>(
                     });
                 }
             }
-        }
-
-        while aux.get(aux_pos).map(|e| e.0) == Some(tick) {
-            buf.push(tick, &aux[aux_pos].1);
-            aux_pos += 1;
         }
 
         if *written - last_report >= PROGRESS_NOTE_INTERVAL {
@@ -720,6 +723,23 @@ fn build_aux_events<'a>(
     let ch = u4::new(channel & 0x0F);
     let mut events: Vec<(u32, TrackEventKind<'a>)> = Vec::new();
 
+    // 端口/颜色/通道前缀 meta 先于同 tick 的控制与音符事件写入。
+    if port != 0 {
+        events.push((
+            0,
+            TrackEventKind::Meta(MetaMessage::MidiPort(midly::num::u7::new(port & 0x7F))),
+        ));
+    }
+    if let Some(payload) = color_payload {
+        events.push((0, TrackEventKind::Meta(MetaMessage::Unknown(0x0A, payload))));
+    }
+    if let Some(ch) = track.channel_prefix {
+        events.push((
+            0,
+            TrackEventKind::Meta(MetaMessage::MidiChannel(midly::num::u4::new(ch & 0x0F))),
+        ));
+    }
+
     for lane in &track.automation_lanes {
         if opts.midi_only_automation && !lane.target.is_midi_native() {
             continue;
@@ -782,22 +802,6 @@ fn build_aux_events<'a>(
                     program: u7::new(ev.program & 0x7F),
                 },
             },
-        ));
-    }
-
-    if port != 0 {
-        events.push((
-            0,
-            TrackEventKind::Meta(MetaMessage::MidiPort(midly::num::u7::new(port & 0x7F))),
-        ));
-    }
-    if let Some(payload) = color_payload {
-        events.push((0, TrackEventKind::Meta(MetaMessage::Unknown(0x0A, payload))));
-    }
-    if let Some(ch) = track.channel_prefix {
-        events.push((
-            0,
-            TrackEventKind::Meta(MetaMessage::MidiChannel(midly::num::u4::new(ch & 0x0F))),
         ));
     }
 

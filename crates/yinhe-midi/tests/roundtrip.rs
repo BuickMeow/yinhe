@@ -1517,3 +1517,70 @@ fn midi_only_export_keeps_native_pitch_bend_and_rpn() {
             .any(|l| l.target == AutomationTarget::Rpn { parameter: 0 })
     );
 }
+
+/// 回归：tick 0 的 MidiPort / Program Change 必须先于同 tick NoteOn 写入。
+/// 旧实现先写音符再写 aux，导致端口 meta 落在 NoteOn 之后，解析往返时
+/// NoteOn 用默认 port 配对、NoteOff 用新 port 配对而丢失音符。
+#[test]
+fn tick0_aux_events_precede_note_on() {
+    let mut track = TrackData::new(1, 0);
+    track.name = "Port B".to_string();
+    track.program_change = vec![PcEvent {
+        tick: 0,
+        program: 42,
+        bank_msb: 0xFF,
+        bank_lsb: 0xFF,
+    }];
+    let mut model = YinModel {
+        conductor: Arc::new(empty_conductor()),
+        tracks: vec![Arc::new(track)],
+        meta: ProjectMeta {
+            ppq: 480,
+            ..ProjectMeta::default()
+        },
+        ..Default::default()
+    };
+    model.load_track_notes(vec![vec![NoteEvent {
+        id: 0,
+        start_tick: 0,
+        end_tick: 480,
+        key: 60,
+        velocity: 100,
+    }]]);
+
+    let bytes = write_to_bytes(&model).unwrap();
+    let smf = midly::Smf::parse(&bytes).unwrap();
+    let mut sequence = Vec::new();
+    for ev in &smf.tracks[1] {
+        match ev.kind {
+            midly::TrackEventKind::Meta(midly::MetaMessage::MidiPort(p)) if p.as_int() == 1 => {
+                sequence.push("port")
+            }
+            midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::ProgramChange { program },
+                ..
+            } if program.as_int() == 42 => sequence.push("pc"),
+            midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::NoteOn { vel, .. },
+                ..
+            } if vel.as_int() > 0 => sequence.push("note_on"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        &sequence[..3],
+        &["port", "pc", "note_on"],
+        "tick 0 顺序应为 MidiPort -> Program Change -> NoteOn: {sequence:?}"
+    );
+
+    let parsed = parse_bytes(&bytes).unwrap();
+    let t = parsed
+        .tracks
+        .iter()
+        .find(|t| t.name == "Port B")
+        .expect("导出轨应保留端口/Program Change");
+    assert_eq!(t.port, 1);
+    assert_eq!(t.channel, 0);
+    assert_eq!(t.program_change[0].program, 42);
+    assert_eq!(parsed.track_note_count.iter().sum::<u32>(), 1);
+}
