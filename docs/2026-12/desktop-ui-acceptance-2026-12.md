@@ -188,3 +188,21 @@ cargo xtask app
   - `cargo xtask app`：成功产出 `target/release/bundle/osx/Yinhe.app`。
 - 抽查：`Dark-Dialog-Filter.png`、`Dark-Settings-0.png` 标题居中；离屏环境按 macOS 视为左侧控制区，弹窗不绘右侧关闭按钮，标题避让左侧 80 逻辑点。其余 11 组矩阵未在本次重跑。
 - 仍未测：原生 macOS 红绿灯位置与点击、真实标题栏拖动/双击、多屏、真实 DPI、系统输入法、release `.app` 实机点击、Android/iOS。
+
+## 10. 后续变更复验（顶部栏/欢迎合并/标题栏菜单/图钉与设置/多语言补齐）
+
+- 变更提交：`df5e30c8` 顶部栏模块中性命名；`9e769d69` 统一欢迎与文档入口；`93a2dfc0` 标题栏左侧常驻菜单条与快捷操作栏合并；`416d3a3a` 标题栏图钉与设置按钮并让子窗口继承置顶；`a65517e3` 设置页与繁简未翻译文案；`a44a4484` 快捷操作栏命名与提示文案清理。HEAD 已前进到 `a44a4484`，§5 的 44 页待复核记录不因这些提交自动变为已验收。
+- 命令与结果：
+  - `cargo fmt -p yinhe-egui -p yinhe-theme`、`cargo clippy -p yinhe-egui -p yinhe-theme --tests`：零警告。
+  - `cargo test -p yinhe-egui`：`634 passed; 0 failed; 6 ignored`（27.27s）；`cargo test -p yinhe-theme` 通过（0 个单元测试/仅文档测试）。
+  - 默认图册组 `zh-CN / 100% / 单栏`：`YINHE_GALLERY_OUT=... cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gallery -- --ignored --exact --nocapture`，`test result: ok. 1 passed; 0 failed`（25.88s），88 张 PNG + `index.html`。其余 11 组矩阵未在本次重跑。
+- 抽查/自动化覆盖：
+  - 标题栏 kittest：`click_pin_button_emits_toggle_pin`、`pinned_state_uses_unpin_label_and_toggles`、`click_settings_button_emits_open_settings`、`drag_on_pin_does_not_start_window_drag`、`title_menu_buttons_are_compact_squares_and_openable`、`launcher_welcome_buttons_emit_actions`、`drag_blank_area_starts_window_drag`；几何测试覆盖 macOS 右侧 64、非 macOS 右侧 230、窄窗标题避让菜单条与右侧按钮。
+  - `viewport_builder_inherits_window_pin_level` 覆盖子窗口继承应用级置顶层级。
+  - i18n：15 个 locale 键集合一致、源码引用键存在、hint 键无孤立；`track_panel_uses_d5_compact_density` 改用 `t!` 读取分组标题，避免非英语言下失败。
+  - 设置页补齐 24 个全语言英文键、渲染力度 11 键，以及 zh-CN/zh-TW/zh-HK 的面板/机架/冻结提示文案。
+- 仍未测（按验收规则不自动计入通过）：
+  - §5 的 44 页视觉与同状态设计稿对照结论不变（仍为待复核/未验收），本轮只重跑默认组图册确认无回归，未重跑 125%/150%/英文/窄窗矩阵。
+  - release `.app` 实机：macOS 红绿灯与标题栏菜单点击、图钉置顶后子窗口在主窗之上的层级、全屏/切换桌面、拖动/双击最大化、多屏、真实 DPI、系统输入法未测。
+  - Windows/Linux 五按钮顺序与命中、置顶层级、拖动/双击行为未测（当前环境仅 macOS）。
+  - Android / iOS 未覆盖。
