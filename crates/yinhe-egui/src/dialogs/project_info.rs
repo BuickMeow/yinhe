@@ -170,12 +170,13 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                     true,
                 );
             });
-            components::settings_row(
+            components::settings_row_sized(
                 ui,
                 &tokens,
                 t!("project.artist_websites").as_ref(),
                 t!("project.artist_websites_desc").as_ref(),
                 false,
+                44.0,
                 |ui| {
                     let _ = controls::text_area(
                         ui,
@@ -189,12 +190,13 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                     );
                 },
             );
-            components::settings_row(
+            components::settings_row_sized(
                 ui,
                 &tokens,
                 t!("project.artist_bio").as_ref(),
                 t!("project.artist_bio_desc").as_ref(),
                 false,
+                52.0,
                 |ui| {
                     let _ = controls::text_area(
                         ui,
@@ -437,12 +439,13 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                 );
             },
         );
-        components::settings_row(
+        components::settings_row_sized(
             ui,
             &tokens,
             t!("project.description").as_ref(),
             t!("project.description_desc").as_ref(),
             false,
+            60.0,
             |ui| {
                 let _ = controls::text_area(
                     ui,

@@ -96,6 +96,10 @@ fn row_copy(painter: &egui::Painter, tokens: &Tokens, title: &str, hint: &str, r
 }
 
 /// 设置式属性行（`.set-row`）：左标题+说明，右侧控件右对齐。
+///
+/// 行高为 D5 密度 32。若右侧控件更高（多行文本等），调用方须改用
+/// `settings_row_sized` 显式声明高度需求，由父级一次性裁决行高；
+/// 不能靠子控件自己撑开，否则会触发槽位越界断言。
 pub(crate) fn settings_row<R>(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -104,10 +108,35 @@ pub(crate) fn settings_row<R>(
     first: bool,
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    settings_row_sized(
+        ui,
+        tokens,
+        title,
+        hint,
+        first,
+        super::tokens::density::SETTINGS_ROW_STEP,
+        add_control,
+    )
+}
+
+/// 带高度需求的设置式属性行：`height_css` 是右侧控件的 CSS 基准高度。
+///
+/// 高度契约：调用方在排布前声明控件所需高度（尺寸需求描述），父级取
+/// `max(SETTINGS_ROW_STEP, height_css)` 一次性把整行高度登记给父容器，
+/// 子控件只在分配到的槽位内绘制，`SlotCells` 越界断言保持有效。
+pub(crate) fn settings_row_sized<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    title: &str,
+    hint: &str,
+    first: bool,
+    height_css: f32,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
     let width = ui.available_width().max(1.0);
-    // D5 设置页密度：行步长 32，单行标题；不再默认渲染第二行说明文字。
+    // D5 设置页密度：单行标题；说明文字不在此渲染。
     let _ = hint;
-    let height = tokens.px(super::tokens::density::SETTINGS_ROW_STEP);
+    let height = tokens.px(height_css.max(super::tokens::density::SETTINGS_ROW_STEP));
     let pad_x = tokens.px(14.0);
     let inner_w = (width - pad_x * 2.0).max(0.0);
     let reserve = tokens.px(280.0).min(inner_w * 0.65);
@@ -900,5 +929,74 @@ mod tests {
         h.get_by_role_and_label(egui::Role::Button, &label).click();
         h.run();
         assert!(h.state().closed, "点击自绘关闭按钮应置 close");
+    }
+
+    /// 高度契约：高控件须用 `settings_row_sized` 声明高度，父级一次性裁决整行高度，
+    /// text_area 在分配槽内绘制不越界（越界断言保持有效且能通过）。
+    #[test]
+    fn settings_row_sized_keeps_tall_text_area_inside_slot() {
+        #[derive(Default)]
+        struct State {
+            text: String,
+            tall_top: f32,
+            normal_top: f32,
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui_state(
+                move |ui, st: &mut State| {
+                    let tokens = Tokens::new(ui.ctx(), true);
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    settings_row_sized(ui, &tokens, "描述", "", true, 60.0, |ui| {
+                        st.tall_top = ui.max_rect().min.y;
+                        let _ = controls::text_area(
+                            ui,
+                            &tokens,
+                            &mut st.text,
+                            220.0,
+                            60.0,
+                            "",
+                            "contract_desc",
+                            true,
+                        );
+                    });
+                    settings_row(ui, &tokens, "名称", "", false, |ui| {
+                        st.normal_top = ui.max_rect().min.y;
+                        ui.label("value");
+                    });
+                },
+                State::default(),
+            );
+        harness.run();
+        let st = harness.state();
+        let step = st.normal_top - st.tall_top;
+        let expected = Tokens::new(&harness.ctx, true).px(60.0);
+        assert!(
+            (step - expected).abs() <= 0.5,
+            "高控件行高 {step} 应由父级裁决为 {expected}"
+        );
+    }
+
+    /// 断言保持有效：标准 32 高 `settings_row` 里放 60 高控件仍须触发槽位越界断言，
+    /// 证明高度契约没有被放宽、健康检查仍在。
+    #[test]
+    #[should_panic(expected = "SlotCells[1]")]
+    fn settings_row_assertion_still_catches_oversized_child() {
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(600.0, 200.0))
+            .build_ui(move |ui| {
+                let tokens = Tokens::new(ui.ctx(), true);
+                settings_row(ui, &tokens, "标题", "", true, |ui| {
+                    ui.allocate_exact_size(
+                        egui::vec2(220.0 * tokens.factor, 60.0 * tokens.factor),
+                        egui::Sense::hover(),
+                    );
+                });
+            });
+        harness.run();
     }
 }

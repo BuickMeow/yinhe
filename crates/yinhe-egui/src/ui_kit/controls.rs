@@ -366,6 +366,9 @@ pub(crate) fn text_area(
     let mut te = egui::TextEdit::multiline(text)
         .frame(egui::Frame::NONE)
         .desired_width(inner.width().max(1.0))
+        // 高度完全由调用方传入的 `height` 决定（尺寸需求描述），
+        // 不让 TextEdit 的默认 4 行下限反过来撑大父级槽位。
+        .desired_rows(1)
         .text_color(if enabled {
             tokens.palette.text
         } else {
