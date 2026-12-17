@@ -66,7 +66,8 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"input","type":"path","required":true},
                 {"name":"-o/--output","type":"path","required":true,"description":"输出 .yin；拒绝覆盖输入或已存在文件"},
                 {"name":"--encoding","type":"string","default":"utf8"},
-                {"name":"--channel-mode","type":"keep|allocate-free","default":"keep","description":"保留源路由或为每条导入轨分配唯一全局通道"}
+                {"name":"--channel-mode","type":"keep|allocate-free","default":"keep","description":"保留源路由或为每条导入轨分配唯一全局通道"},
+                {"name":"--merge-tracks","type":"flag","default":false,"description":"按 port/channel 合并同组 MIDI 轨（音符/自动化/PC/歌词/和弦）"}
             ]),
             json!(["yinhe-cli import-midi song.mid -o song.yin"]),
         ),
@@ -85,6 +86,7 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"--midi-only-automation","type":"flag","default":false},
                 {"name":"--skip-muted","type":"flag","default":false},
                 {"name":"--solo-only","type":"flag","default":false},
+                {"name":"--merge-tracks","type":"flag","default":false,"description":"先按 port/channel 合并 MIDI 轨再导出"},
                 {"name":"--no-verify","type":"flag","default":false}
             ]),
             json!(["yinhe-cli export-midi song.yin -o roundtrip.mid"]),
@@ -105,11 +107,15 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"--ignore-velocity","type":"u8","default":1},
                 {"name":"--automation-density","type":"u32 tick","default":1},
                 {"name":"--interpolation","type":"nearest|linear|cubic","default":"linear"},
-                {"name":"--include-muted","type":"flag","default":false,"description":"默认遵守 mute/solo"}
+                {"name":"--include-muted","type":"flag","default":false,"description":"默认遵守 mute/solo"},
+                {"name":"--timeout-ms","type":"u64 ms","description":"渲染超时；超时取消并返回 render_error(kind=timeout)，清理临时文件"},
+                {"name":"--cancel-file","type":"path","description":"取消标志文件；出现后取消并返回 render_error(kind=cancelled)"},
+                {"name":"--approx","type":"flag","default":false,"description":"显式快速近似：跳过插件/insert/发送链/混音参数/音频轨/插件自动化并在 approximation.skipped_resources 列出；默认严格模式报 missing_resource"}
             ]),
             json!([
                 "yinhe-cli render song.mid --soundfont piano.sf2 -o full.wav",
-                "yinhe-cli render song.yin --from 958080 --to 965760 --tail-ms 500 -o preview.wav"
+                "yinhe-cli render song.yin --from 958080 --to 965760 --tail-ms 500 -o preview.wav",
+                "yinhe-cli render song.yin --timeout-ms 30000 --cancel-file /tmp/cancel -o out.wav"
             ]),
         ),
         command(
@@ -232,7 +238,9 @@ pub fn run_capabilities() -> CliResult<Value> {
             "default_sample_rate": 48000,
             "default_bit_depth": "16",
             "preroll_default": "render_from_tick_0_discard_before_from",
-            "timeout_cancel": "one-shot CLI 由外部进程超时/终止取消；session 可通过关闭进程取消，未提供进程内渲染取消标志",
+            "strict_unsupported_policy": "默认严格模式：插件/insert/发送链/混音条参数/混音自动化/音频轨/插件参数自动化返回 missing_resource 并列出具体资源",
+            "approx_mode": "必须显式 --approx；跳过内容在 approximation.skipped_resources 与 warnings 中列出",
+            "timeout_cancel": "render 支持 --timeout-ms 与 --cancel-file；session render 透传 timeout_ms/cancel_file/approx，失败不污染后续请求",
             "plugins_loaded": false,
             "mixer_effects_applied": false,
             "audio_clips_rendered": false,
@@ -247,7 +255,7 @@ pub fn run_capabilities() -> CliResult<Value> {
             "default_query_limit": 0,
             "full_load": true,
             "large_projects": "首版完整加载后单次扫描统计，不物化全曲音符副本；不保证按小节随机访问压缩帧",
-            "unsupported": ["audio_track_render","vst3_clap_plugin_render","mixer_insert_render","waterfall_snapshot","clip_loop_expansion"],
+            "unsupported": ["strict_audio_track_render","strict_vst3_clap_plugin_render","strict_mixer_insert_render","waterfall_snapshot","clip_loop_expansion"],
         },
         "task_format": task_format,
         "examples": {
@@ -264,6 +272,8 @@ pub fn run_capabilities() -> CliResult<Value> {
                 ]
             },
             "snapshot": "yinhe-cli snapshot song.yin --view roll --from 958080 --to 965760 --width 1600 --height 800 -o roll.png",
+            "merge_tracks": "yinhe-cli import-midi song.mid --merge-tracks -o merged.yin",
+            "render_approx": "yinhe-cli render song.yin --soundfont piano.sf2 --approx -o approx.wav",
         },
         "protocol_output": {
             "success": {"protocol":"yinhe-cli/1","ok":true,"result":"object","warnings":["string"]},

@@ -36,12 +36,13 @@ pub fn run_import_midi(tokens: &[String]) -> CliResult<Value> {
         OptionDef::value("output", &["-o"]),
         OptionDef::value("encoding", &[]),
         OptionDef::value("channel-mode", &[]),
+        OptionDef::flag("merge-tracks", &[]),
         OptionDef::flag("help", &["-h"]),
     ];
     let args = ParsedArgs::parse(tokens, &schema)?;
     if args.flag("help") {
         return Ok(
-            json!({ "usage": "yinhe-cli import-midi <song.mid> -o <song.yin> [--encoding utf8] [--channel-mode keep|allocate-free]" }),
+            json!({ "usage": "yinhe-cli import-midi <song.mid> -o <song.yin> [--encoding utf8] [--channel-mode keep|allocate-free] [--merge-tracks]" }),
         );
     }
     args.expect_positional_count(1)?;
@@ -82,6 +83,12 @@ pub fn run_import_midi(tokens: &[String]) -> CliResult<Value> {
     let raw_stats = midi_scan::scan_smf_path(input)?;
     let mut model = yinhe_midi::parse_file_with_encoding(input, encoding, |_| {})
         .map_err(crate::source::map_midi_load_error)?;
+    let merge_enabled = args.flag("merge-tracks");
+    let merge_report = if merge_enabled {
+        Some(crate::track_merge::merge_tracks_by_port_channel(&mut model).to_json())
+    } else {
+        None
+    };
     if channel_mode == "allocate-free" {
         allocate_free_channels(&mut model);
     }
@@ -146,9 +153,10 @@ pub fn run_import_midi(tokens: &[String]) -> CliResult<Value> {
                 "description": "keep 保留源端口/通道；allocate-free 为每条导入轨分配唯一全局通道（0..255）",
             },
             "track_merge": {
-                "value": "none",
+                "value": if merge_enabled { "same-port-channel" } else { "none" },
                 "default": "none",
-                "description": "每个非 conductor 的 SMF 音轨分别成为一条音轨；同端口/通道共享实际路由，但不物理合并轨道",
+                "option": "--merge-tracks",
+                "description": "默认每轨独立；--merge-tracks 将同 port/channel 的 MIDI 轨合并到首轨并合并音符/自动化/PC/歌词/和弦",
             },
             "mute_solo": {
                 "value": "cleared",
@@ -161,6 +169,7 @@ pub fn run_import_midi(tokens: &[String]) -> CliResult<Value> {
                 "description": "SMF MIDI Port meta 写入 port（0 起），通道写入 channel（0 起）",
             },
         },
+        "track_merge_report": merge_report,
         "stats": {
             "ppq": model.meta.ppq,
             "tracks": model.tracks.len(),
@@ -222,13 +231,14 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
         OptionDef::flag("midi-only-automation", &[]),
         OptionDef::flag("skip-muted", &[]),
         OptionDef::flag("solo-only", &[]),
+        OptionDef::flag("merge-tracks", &[]),
         OptionDef::flag("no-verify", &[]),
         OptionDef::flag("help", &["-h"]),
     ];
     let args = ParsedArgs::parse(tokens, &schema)?;
     if args.flag("help") {
         return Ok(
-            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode full|compact] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--solo-only] [--no-verify]" }),
+            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode full|compact] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--solo-only] [--merge-tracks] [--no-verify]" }),
         );
     }
     args.expect_positional_count(1)?;
@@ -265,6 +275,12 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
     if skip_muted || solo_only {
         filter_tracks_for_export(&mut model_owned, skip_muted, solo_only);
     }
+    let merge_enabled = args.flag("merge-tracks");
+    let merge_report = if merge_enabled {
+        Some(crate::track_merge::merge_tracks_by_port_channel(&mut model_owned).to_json())
+    } else {
+        None
+    };
     let model = &model_owned;
     let opts = yinhe_midi::MidiExportOptions {
         encoding,
@@ -441,10 +457,11 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
             "skip_muted": { "value": skip_muted, "default": false },
             "solo_only": { "value": solo_only, "default": false },
             "ports": { "value": "preserve_source_route", "default": "preserve_source_route", "description": "AP 轨保留源 port/channel；OwnLc 独立轨按桌面导出规则分配 Port A 空闲通道" },
-            "track_merge": { "value": "none", "default": "none", "description": "每轨写一个 SMF MTrk，不做物理合并" },
+            "track_merge": { "value": if merge_enabled { "same-port-channel" } else { "none" }, "default": "none", "option": "--merge-tracks", "description": "默认每轨写一个 SMF MTrk；--merge-tracks 先按 port/channel 合并 MIDI 轨再导出" },
             "note_off_encoding": "NoteOn velocity 0（SMF 允许，与 NoteOff 等义）",
             "same_tick_off_retrigger_order": "同一 tick 先 NoteOff 旧音再 NoteOn 新音；解析端同 tick 以 LIFO 配对",
         },
+        "track_merge_report": merge_report,
         "stats": {
             "tracks_total": model.tracks.len(),
             "notes": model.note_count,

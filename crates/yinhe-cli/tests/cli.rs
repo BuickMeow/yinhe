@@ -1389,10 +1389,433 @@ fn capabilities_and_protocol_acceptance() {
     ] {
         assert!(commands.contains(&expected), "缺失命令 {expected}");
     }
+    let render_cmd = r["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "render")
+        .unwrap();
+    let render_arg_names: Vec<&str> = render_cmd["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["name"].as_str())
+        .collect();
+    for flag in ["--timeout-ms", "--cancel-file", "--approx"] {
+        assert!(
+            render_arg_names.contains(&flag),
+            "render capabilities 缺少 {flag}"
+        );
+    }
+    let import_cmd = r["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "import-midi")
+        .unwrap();
+    assert!(
+        import_cmd["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["name"] == "--merge-tracks")
+    );
+    let export_cmd = r["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "export-midi")
+        .unwrap();
+    assert!(
+        export_cmd["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["name"] == "--merge-tracks")
+    );
+    assert!(
+        r["render_backend"]["timeout_cancel"]
+            .as_str()
+            .unwrap()
+            .contains("--timeout-ms")
+    );
     let err = run_err(&["unknown-command"]);
     assert_eq!(err["error"]["code"], "argument_error");
     let err = run_err(&["summary", "--unknown", "x"]);
     assert_eq!(err["error"]["code"], "argument_error");
     let ver = run_ok(&["--version"]);
     assert_eq!(ver["result"]["protocol"], "yinhe-cli/1");
+}
+
+// ---------- 追加：B 轨道合并可执行选项 ----------
+
+fn fork_channel_smf() -> Vec<u8> {
+    let t0 = vec![(0, meta_name("Fork")), (0, tempo(120)), (0, time_sig())];
+    let a = vec![
+        (0, port_meta(0)),
+        (0, note_on(0, 60, 100)),
+        (480, note_off(0, 60)),
+        (0, cc(0, 7, 90)),
+    ];
+    let b = vec![
+        (0, port_meta(0)),
+        (0, note_on(0, 62, 90)),
+        (480, note_off(0, 62)),
+        (10, pc(0, 12)),
+    ];
+    smf(vec![t0, a, b], 480)
+}
+
+#[test]
+fn track_merge_option_acceptance() {
+    let tmp = TempDir::new().unwrap();
+    let mid = tmp.path().join("fork.mid");
+    std::fs::write(&mid, fork_channel_smf()).unwrap();
+
+    let plain = tmp.path().join("plain.yin");
+    let plain_res = run_ok(&["import-midi", &s(&mid), "-o", &s(&plain)]);
+    assert_eq!(
+        plain_res["result"]["options"]["track_merge"]["value"],
+        "none"
+    );
+    assert_eq!(
+        plain_res["result"]["stats"]["tracks"], 3,
+        "Master + 两条同通道 MIDI 轨"
+    );
+    let plain_sum = run_ok(&["summary", &s(&plain)]);
+    let plain_tracks = plain_sum["result"]["tracks"].as_array().unwrap();
+    let plain_midi: Vec<_> = plain_tracks
+        .iter()
+        .filter(|t| t["kind"] == "midi")
+        .collect();
+    assert_eq!(plain_midi.len(), 2);
+    assert_eq!(plain_sum["result"]["notes"]["stored_notes"], 2);
+
+    let merged = tmp.path().join("merged.yin");
+    let merged_res = run_ok(&["import-midi", &s(&mid), "--merge-tracks", "-o", &s(&merged)]);
+    assert_eq!(
+        merged_res["result"]["options"]["track_merge"]["value"],
+        "same-port-channel"
+    );
+    assert_eq!(merged_res["result"]["stats"]["tracks"], 2);
+    assert_eq!(merged_res["result"]["stats"]["notes"], 2);
+    assert_eq!(
+        merged_res["result"]["track_merge_report"]["merged_track_count"],
+        1
+    );
+    let merged_groups = merged_res["result"]["track_merge_report"]["merged_groups"]
+        .as_array()
+        .unwrap();
+    assert_eq!(merged_groups.len(), 1);
+    assert_eq!(merged_groups[0]["port"], 0);
+    assert_eq!(merged_groups[0]["channel"], 0);
+    assert_eq!(merged_groups[0]["merged"].as_array().unwrap().len(), 1);
+    let merged_sum = run_ok(&["summary", &s(&merged)]);
+    let merged_tracks = merged_sum["result"]["tracks"].as_array().unwrap();
+    let merged_midi: Vec<_> = merged_tracks
+        .iter()
+        .filter(|t| t["kind"] == "midi")
+        .collect();
+    assert_eq!(merged_midi.len(), 1);
+    assert_eq!(merged_midi[0]["notes"], 2);
+    assert_eq!(merged_midi[0]["port"], 0);
+    assert_eq!(merged_midi[0]["channel"], 0);
+    assert_eq!(merged_sum["result"]["notes"]["stored_notes"], 2);
+    assert_eq!(merged_sum["result"]["overview"]["notes_in_clips"], 2);
+    let mq = run_ok(&[
+        "query",
+        &s(&merged),
+        "--from",
+        "0",
+        "--to",
+        "1000",
+        "--kind",
+        "notes,cc,program_change",
+        "--limit",
+        "10",
+    ]);
+    assert_eq!(mq["result"]["counts"]["notes"], 2);
+    assert_eq!(mq["result"]["counts"]["cc_events"], 1);
+    assert_eq!(mq["result"]["counts"]["program_changes"], 1);
+
+    // 导出 --merge-tracks：把同通道两条轨合并成一个 MTrk，语义校验仍通过
+    let rt_plain = tmp.path().join("rt_plain.mid");
+    run_ok(&["export-midi", &s(&plain), "-o", &s(&rt_plain)]);
+    let rt_plain_sum = run_ok(&["summary", &s(&rt_plain)]);
+    assert_eq!(
+        rt_plain_sum["result"]["tracks"].as_array().unwrap().len(),
+        3
+    );
+
+    let rt_merged = tmp.path().join("rt_merged.mid");
+    let exp = run_ok(&[
+        "export-midi",
+        &s(&plain),
+        "--merge-tracks",
+        "-o",
+        &s(&rt_merged),
+    ]);
+    assert_eq!(
+        exp["result"]["options"]["track_merge"]["value"],
+        "same-port-channel"
+    );
+    assert_eq!(exp["result"]["track_merge_report"]["merged_track_count"], 1);
+    assert_eq!(exp["result"]["roundtrip_verification"]["ok"], true);
+    let rt_merged_sum = run_ok(&["summary", &s(&rt_merged)]);
+    assert_eq!(
+        rt_merged_sum["result"]["tracks"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(rt_merged_sum["result"]["notes"]["stored_notes"], 2);
+    let q = run_ok(&[
+        "query",
+        &s(&rt_merged),
+        "--from",
+        "0",
+        "--to",
+        "1000",
+        "--kind",
+        "notes,cc,program_change",
+        "--limit",
+        "10",
+    ]);
+    assert_eq!(q["result"]["counts"]["notes"], 2);
+    assert_eq!(q["result"]["counts"]["cc_events"], 1);
+    assert_eq!(q["result"]["counts"]["program_changes"], 1);
+}
+
+// ---------- 追加：C 超时、取消与严格资源检查 / 显式近似 ----------
+
+fn save_yin_with_mixer(
+    path: &Path,
+    model: &yinhe_core::YinModel,
+    mixer: &yinhe_mixer::MixerParams,
+) {
+    let project = yinhe_yin::ProjectFile::from_meta(&model.meta);
+    let mapping = yinhe_yin::MappingFile::from_tracks(&model.tracks);
+    yinhe_yin::save_yin_with_files(model, path, &project, &mapping, Some(mixer)).unwrap();
+}
+
+fn small_note_model() -> yinhe_core::YinModel {
+    let mut model = yinhe_core::YinModel::default();
+    let mut master = yinhe_core::TrackData::new(0, 0);
+    master.name = "Master".into();
+    master.kind = yinhe_core::TrackKind::Master;
+    let mut track = yinhe_core::TrackData::new(0, 0);
+    track.name = "Lead".into();
+    model.tracks.push(std::sync::Arc::new(master));
+    model.tracks.push(std::sync::Arc::new(track));
+    model.load_track_notes(vec![
+        vec![],
+        vec![yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 100,
+        }],
+    ]);
+    model.rebuild();
+    model
+}
+
+#[test]
+fn render_timeout_cancel_and_plugin_resource_acceptance() {
+    let tmp = TempDir::new().unwrap();
+    let mid = write_fixture(tmp.path());
+    let sfz = write_tone_sfz(tmp.path());
+
+    // 超时：返回结构化 render_error(kind=timeout)，不发布输出、不留临时 WAV
+    let out_timeout = tmp.path().join("timeout.wav");
+    let err = run_err(&[
+        "render",
+        &s(&mid),
+        "--soundfont",
+        &s(&sfz),
+        "--timeout-ms",
+        "1",
+        "-o",
+        &s(&out_timeout),
+    ]);
+    assert_eq!(err["error"]["code"], "render_error");
+    assert_eq!(err["error"]["kind"], "timeout");
+    assert!(!out_timeout.exists());
+    let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".timeout.wav."))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "超时后不得留下临时文件: {leftovers:?}"
+    );
+
+    // 取消标志文件：立即返回 cancelled，不发布输出
+    let cancel_flag = tmp.path().join("cancel.flag");
+    std::fs::write(&cancel_flag, b"cancel").unwrap();
+    let out_cancel = tmp.path().join("cancelled.wav");
+    let err = run_err(&[
+        "render",
+        &s(&mid),
+        "--soundfont",
+        &s(&sfz),
+        "--cancel-file",
+        &s(&cancel_flag),
+        "-o",
+        &s(&out_cancel),
+    ]);
+    assert_eq!(err["error"]["code"], "render_error");
+    assert_eq!(err["error"]["kind"], "cancelled");
+    assert!(!out_cancel.exists());
+
+    // session 透传 timeout_ms / cancel_file，失败不污染后续请求
+    let sess_cancel = tmp.path().join("sess_cancel.flag");
+    std::fs::write(&sess_cancel, b"cancel").unwrap();
+    let sess_out = tmp.path().join("sess_cancel.wav");
+    let requests = [
+        json!({"id":1,"op":"open","path":s(&mid)}),
+        json!({"id":2,"op":"render","output":s(&sess_out),"soundfont":s(&sfz),"cancel_file":s(&sess_cancel)}),
+        json!({"id":3,"op":"ping"}),
+    ];
+    let mut child = Command::new(bin())
+        .arg("session")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for req in &requests {
+            writeln!(stdin, "{}", serde_json::to_string(req).unwrap()).unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1]["ok"], false);
+    assert_eq!(lines[1]["error"]["code"], "render_error");
+    assert_eq!(lines[1]["error"]["kind"], "cancelled");
+    assert_eq!(lines[2]["ok"], true);
+    assert!(!sess_out.exists());
+
+    // 构造含插件乐器/insert/非默认推子/发送链的工程：默认严格模式失败并列出资源
+    let model = small_note_model();
+    let mut mixer = yinhe_mixer::MixerParams::default();
+    mixer.ensure_len();
+    mixer.racks[0].instruments.push(yinhe_mixer::InsertRef {
+        uid: 1,
+        plugin_path: PathBuf::from("/tmp/missing-example-synth.clap"),
+        plugin_id: "com.example.synth".into(),
+        name: "Missing Synth".into(),
+        format: yinhe_mixer::PluginFormat::Clap,
+        bypassed: false,
+        state: None,
+    });
+    mixer.master.inserts.push(yinhe_mixer::InsertRef {
+        uid: 0,
+        plugin_path: PathBuf::new(),
+        plugin_id: "builtin.echo".into(),
+        name: "Builtin Echo".into(),
+        format: yinhe_mixer::PluginFormat::Builtin,
+        bypassed: false,
+        state: None,
+    });
+    let node_id = yinhe_types::ChannelId::lc(yinhe_types::LogicalChannelId(256));
+    let mut node = yinhe_mixer::MixerNode::new(node_id, yinhe_types::ChannelSource::Track(1));
+    node.strip.gain = 0.5;
+    mixer.nodes.push(node);
+    mixer.channel_sends.push(yinhe_mixer::ChannelSend::new(
+        node_id,
+        yinhe_types::ChannelId::Master,
+        0.5,
+        false,
+    ));
+    let plugin_yin = tmp.path().join("plugin.yin");
+    save_yin_with_mixer(&plugin_yin, &model, &mixer);
+
+    let strict_out = tmp.path().join("strict.wav");
+    let err = run_err(&[
+        "render",
+        &s(&plugin_yin),
+        "--soundfont",
+        &s(&sfz),
+        "-o",
+        &s(&strict_out),
+    ]);
+    assert_eq!(err["error"]["code"], "missing_resource");
+    assert!(!strict_out.exists());
+    let resources = err["error"]["resources"].as_array().unwrap();
+    let kinds: Vec<&str> = resources
+        .iter()
+        .filter_map(|r| r["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"plugin_instrument"), "{kinds:?}");
+    assert!(kinds.contains(&"mixer_insert"), "{kinds:?}");
+    assert!(kinds.contains(&"mixer_strip"), "{kinds:?}");
+    assert!(kinds.contains(&"mixer_send_chain"), "{kinds:?}");
+    let synth = resources
+        .iter()
+        .find(|r| r["kind"] == "plugin_instrument")
+        .unwrap();
+    assert_eq!(synth["plugin_path"], "/tmp/missing-example-synth.clap");
+    assert_eq!(synth["exists"], false);
+    assert_eq!(synth["name"], "Missing Synth");
+
+    // 显式 --approx 才允许跳过，并在结果中列出被跳过资源
+    let approx_out = tmp.path().join("approx.wav");
+    let approx = run_ok(&[
+        "render",
+        &s(&plugin_yin),
+        "--soundfont",
+        &s(&sfz),
+        "--approx",
+        "-o",
+        &s(&approx_out),
+    ]);
+    assert_eq!(approx["result"]["approximation"]["enabled"], true);
+    assert_eq!(approx["result"]["settings"]["approx"], true);
+    let skipped = approx["result"]["approximation"]["skipped_resources"]
+        .as_array()
+        .unwrap();
+    assert!(skipped.len() >= 4);
+    assert!(approx_out.exists());
+    let warnings = approx["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("--approx"))
+    );
+
+    // 普通的默认 passthrough 混音台（默认推子/0dB Master 发送、无插件）不应误报
+    let mut plain_mixer = yinhe_mixer::MixerParams::default();
+    plain_mixer.ensure_len();
+    let node_id = yinhe_types::ChannelId::lc(yinhe_types::LogicalChannelId(256));
+    let node = yinhe_mixer::MixerNode::new(node_id, yinhe_types::ChannelSource::Track(1));
+    plain_mixer.nodes.push(node);
+    plain_mixer.ensure_master_sends();
+    let plain_yin = tmp.path().join("plain_mixer.yin");
+    save_yin_with_mixer(&plain_yin, &model, &plain_mixer);
+    let plain_out = tmp.path().join("plain_mixer.wav");
+    let plain = run_ok(&[
+        "render",
+        &s(&plain_yin),
+        "--soundfont",
+        &s(&sfz),
+        "-o",
+        &s(&plain_out),
+    ]);
+    assert_eq!(plain["result"]["approximation"]["enabled"], false);
+    assert!(plain_out.exists());
+
+    // 缺音色库在 --approx 下仍然失败，不能把缺失音源当成功
+    let no_sf = tmp.path().join("approx_nosf.wav");
+    let err = run_err(&["render", &s(&plugin_yin), "--approx", "-o", &s(&no_sf)]);
+    assert_eq!(err["error"]["code"], "missing_resource");
+    assert!(!no_sf.exists());
 }

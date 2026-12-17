@@ -12,6 +12,7 @@ mod selection;
 mod session;
 mod snapshot;
 mod source;
+mod track_merge;
 mod util;
 
 use std::io::Write;

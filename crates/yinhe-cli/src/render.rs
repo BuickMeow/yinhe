@@ -2,14 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde_json::{Value, json};
 use yinhe_core::YinModel;
+use yinhe_mixer::{ChannelSend, InsertRef, MixerNode, MixerParams};
 use yinhe_synth::{ControlEvent, CpuSynth, SynthEvent};
-use yinhe_types::Interpolation;
 use yinhe_types::automation::{MidiBinding, builtin_param};
+use yinhe_types::{ChannelId, Interpolation};
 
 use crate::args::{OptionDef, ParsedArgs, parse_u32_arg, parse_u64_str};
 use crate::error::{CliError, CliResult};
@@ -89,6 +93,7 @@ struct BuiltEvents {
     control_events: u64,
     skipped_unsupported_lane_events: u64,
     unsupported_lane_targets: Vec<String>,
+    unsupported_lane_counts: BTreeMap<String, u64>,
     max_note_channel: u8,
     active_channels: Vec<u8>,
     notes_considered: u64,
@@ -135,7 +140,7 @@ fn emit_target_events(
     target: &yinhe_types::AutomationTarget,
     value: f32,
     unsupported: &mut u64,
-    unsupported_targets: &mut Vec<String>,
+    unsupported_targets: &mut BTreeMap<String, u64>,
 ) {
     let sample = tick_to_sample(tick, model, sample_rate);
     match target {
@@ -190,9 +195,7 @@ fn emit_target_events(
             let Some(info) = builtin_param(device, *id) else {
                 *unsupported += 1;
                 let t = format!("Param {:?}", device);
-                if !unsupported_targets.contains(&t) {
-                    unsupported_targets.push(t);
-                }
+                *unsupported_targets.entry(t).or_default() += 1;
                 return;
             };
             match info.midi {
@@ -235,9 +238,7 @@ fn emit_target_events(
         other => {
             *unsupported += 1;
             let t = format!("{other:?}");
-            if !unsupported_targets.contains(&t) {
-                unsupported_targets.push(t);
-            }
+            *unsupported_targets.entry(t).or_default() += 1;
         }
     }
 }
@@ -255,7 +256,7 @@ fn build_events(
     let mut pending: Vec<Pending> = Vec::new();
     let mut order = 0u64;
     let mut unsupported = 0u64;
-    let mut unsupported_targets = Vec::new();
+    let mut unsupported_targets: BTreeMap<String, u64> = BTreeMap::new();
 
     // 1) 鼓通道模式声明：GM 默认 + 通道默认乐器 + 轨内 Bank Select 声明。
     let mut declarations: Vec<(u8, bool)> = Vec::new();
@@ -505,7 +506,8 @@ fn build_events(
         note_events,
         control_events,
         skipped_unsupported_lane_events: unsupported,
-        unsupported_lane_targets: unsupported_targets,
+        unsupported_lane_targets: unsupported_targets.keys().cloned().collect(),
+        unsupported_lane_counts: unsupported_targets,
         max_note_channel,
         active_channels,
         notes_considered,
@@ -513,6 +515,7 @@ fn build_events(
     }
 }
 
+#[derive(Clone)]
 struct RenderOptions {
     from: Option<u32>,
     to: Option<u32>,
@@ -527,6 +530,9 @@ struct RenderOptions {
     automation_density: u32,
     interpolation: Interpolation,
     include_muted: bool,
+    timeout_ms: Option<u64>,
+    cancel_file: Option<PathBuf>,
+    approx: bool,
 }
 
 pub fn run_render(tokens: &[String]) -> CliResult<Value> {
@@ -544,13 +550,16 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
         OptionDef::value("automation-density", &[]),
         OptionDef::value("interpolation", &[]),
         OptionDef::value("encoding", &[]),
+        OptionDef::value("timeout-ms", &[]),
+        OptionDef::value("cancel-file", &[]),
+        OptionDef::flag("approx", &["--fast-approx", "--approx-mode"]),
         OptionDef::flag("include-muted", &[]),
         OptionDef::flag("help", &["-h"]),
     ];
     let args = ParsedArgs::parse(tokens, &schema)?;
     if args.flag("help") {
         return Ok(
-            json!({ "usage": "yinhe-cli render <song.mid|song.yin> --soundfont <sf2|sfz> -o <out.wav> [--from TICK] [--to TICK] [--tail-ms 2000] [--sample-rate 48000] [--bit-depth 16|24|32f] [--max-voices N] [--key-voice-limit N] [--ignore-velocity 1] [--automation-density 1] [--interpolation linear|nearest|cubic] [--include-muted]" }),
+            json!({ "usage": "yinhe-cli render <song.mid|song.yin> --soundfont <sf2|sfz> -o <out.wav> [--from TICK] [--to TICK] [--tail-ms 2000] [--sample-rate 48000] [--bit-depth 16|24|32f] [--max-voices N] [--key-voice-limit N] [--ignore-velocity 1] [--automation-density 1] [--interpolation linear|nearest|cubic] [--include-muted] [--timeout-ms N] [--cancel-file PATH] [--approx]" }),
         );
     }
     args.expect_positional_count(1)?;
@@ -644,6 +653,18 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
         Some(v) => util::parse_encoding(v)?,
         None => yinhe_midi::MidiImportEncoding::Utf8,
     };
+    let timeout_ms = match args.get("timeout-ms") {
+        Some(v) => {
+            let n = parse_u64_str("timeout-ms", v)?;
+            if n == 0 {
+                return Err(CliError::argument("--timeout-ms 必须大于 0"));
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    let cancel_file = args.get("cancel-file").map(PathBuf::from);
+    let approx = args.flag("approx");
     let opts = RenderOptions {
         from,
         to,
@@ -658,9 +679,66 @@ pub fn run_render(tokens: &[String]) -> CliResult<Value> {
         automation_density,
         interpolation,
         include_muted: args.flag("include-muted"),
+        timeout_ms,
+        cancel_file,
+        approx,
     };
     util::ensure_new_output(output, Some(input))?;
-    render_impl(input, encoding, &opts)
+    let tmp = temp_beside(output);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let worker_opts = opts.clone();
+    let worker_cancel = Arc::clone(&cancel);
+    let input_owned = input.to_path_buf();
+    let tmp_worker = tmp.clone();
+    let handle = std::thread::Builder::new()
+        .name("yinhe-cli-render".into())
+        .spawn(move || {
+            let result = render_impl(
+                &input_owned,
+                encoding,
+                &worker_opts,
+                &worker_cancel,
+                &tmp_worker,
+            );
+            let _ = tx.send(result);
+        })
+        .map_err(|e| CliError::render(format!("无法启动渲染线程: {e}")))?;
+    let received = match opts.timeout_ms {
+        Some(ms) => rx.recv_timeout(Duration::from_millis(ms)),
+        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    };
+    match received {
+        Ok(result) => {
+            let _ = handle.join();
+            result
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            cancel.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(output);
+            // 不 join 卡在音色库解析里的工作线程；主进程即将退出会回收线程。
+            Err(CliError::with_details(
+                "render_error",
+                format!(
+                    "渲染超时（--timeout-ms {} ms）",
+                    opts.timeout_ms.unwrap_or(0)
+                ),
+                json!({
+                    "kind": "timeout",
+                    "timeout_ms": opts.timeout_ms,
+                    "temp_cleaned": !tmp.exists(),
+                    "output_exists": output.exists(),
+                }),
+            ))
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            let _ = handle.join();
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(output);
+            Err(CliError::render("渲染线程意外终止"))
+        }
+    }
 }
 
 fn soundfont_kind(path: &Path) -> &'static str {
@@ -692,13 +770,185 @@ fn resolve_sf_path(raw: &str, project_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+fn insert_resource(kind: &str, insert: &InsertRef, context: Value) -> Value {
+    let path_str = insert.plugin_path.display().to_string();
+    let exists = if path_str.is_empty() {
+        Value::Null
+    } else {
+        json!(insert.plugin_path.exists())
+    };
+    json!({
+        "kind": kind,
+        "format": format!("{:?}", insert.format).to_lowercase(),
+        "plugin_path": path_str,
+        "plugin_id": insert.plugin_id,
+        "name": insert.name,
+        "bypassed": insert.bypassed,
+        "exists": exists,
+        "context": context,
+        "reason": "无头 CLI 渲染未加载该插件/insert 效果器链，不能保证包含其历史与效果",
+    })
+}
+
+fn collect_mixer_node_resources(node: &MixerNode, resources: &mut Vec<Value>, role: &str) {
+    for insert in &node.inserts {
+        if insert.bypassed {
+            continue;
+        }
+        resources.push(insert_resource(
+            "mixer_insert",
+            insert,
+            json!({ "node": format!("{:?}", node.id), "role": role }),
+        ));
+    }
+    if node.output.is_some() {
+        resources.push(json!({
+            "kind": "mixer_routing",
+            "node": format!("{:?}", node.id),
+            "role": role,
+            "output": format!("{:?}", node.output),
+            "reason": "自定义通道输出路由需要混音台处理图，CLI 直接叠加通道未实现",
+        }));
+    }
+    let strip = &node.strip;
+    if (strip.gain - 1.0).abs() > 1e-6 || strip.pan.abs() > 1e-6 || strip.mute || strip.solo {
+        resources.push(json!({
+            "kind": "mixer_strip",
+            "node": format!("{:?}", node.id),
+            "role": role,
+            "gain": strip.gain,
+            "pan": strip.pan,
+            "mute": strip.mute,
+            "solo": strip.solo,
+            "reason": "通道条推子/声像/静音/独奏未在 CLI 离线渲染中应用",
+        }));
+    }
+    if !node.automation.is_empty() {
+        resources.push(json!({
+            "kind": "mixer_automation",
+            "node": format!("{:?}", node.id),
+            "role": role,
+            "lanes": node.automation.len(),
+            "events": node.automation.iter().map(|l| l.events.len()).sum::<usize>(),
+            "reason": "混音台自动化未在 CLI 离线渲染中应用",
+        }));
+    }
+    if let Some(freeze) = &node.freeze {
+        resources.push(json!({
+            "kind": "frozen_audio",
+            "node": format!("{:?}", node.id),
+            "role": role,
+            "source": freeze.source,
+            "frames": freeze.frames,
+            "sample_rate": freeze.sample_rate,
+            "reason": "冻结音频替换需要混音台/音频素材解码，CLI 离线渲染未实现",
+        }));
+    }
+}
+
+fn collect_render_resources(
+    model: &YinModel,
+    mixer: Option<&MixerParams>,
+    built: &BuiltEvents,
+) -> Vec<Value> {
+    let mut resources = Vec::new();
+    if let Some(mixer) = mixer {
+        for rack in &mixer.racks {
+            for insert in &rack.instruments {
+                if insert.bypassed {
+                    continue;
+                }
+                resources.push(insert_resource(
+                    "plugin_instrument",
+                    insert,
+                    json!({ "rack": format!("{:?}", rack.id) }),
+                ));
+            }
+        }
+        let mut sends_by_source: BTreeMap<ChannelId, Vec<&ChannelSend>> = BTreeMap::new();
+        for send in &mixer.channel_sends {
+            sends_by_source.entry(send.source).or_default().push(send);
+        }
+        for (source, sends) in sends_by_source {
+            let default_passthrough = sends.len() == 1
+                && sends[0].target == ChannelId::Master
+                && (sends[0].amount - 1.0).abs() < 1e-6
+                && !sends[0].pre_fader;
+            if default_passthrough {
+                continue;
+            }
+            resources.push(json!({
+                "kind": "mixer_send_chain",
+                "source": format!("{source:?}"),
+                "sends": sends.iter().map(|s| json!({
+                    "target": format!("{:?}", s.target),
+                    "amount": s.amount,
+                    "pre_fader": s.pre_fader,
+                })).collect::<Vec<_>>(),
+                "reason": "非默认发送链/前推子发送需要混音台处理图，CLI 直接叠加通道未实现",
+            }));
+        }
+        for node in &mixer.nodes {
+            collect_mixer_node_resources(node, &mut resources, "channel");
+        }
+        collect_mixer_node_resources(&mixer.master, &mut resources, "master");
+    }
+    let mut audio_tracks = Vec::new();
+    let mut audio_clips = 0usize;
+    for track in &model.tracks {
+        if !track.audio_clips.is_empty() {
+            audio_clips += track.audio_clips.len();
+            audio_tracks.push(json!({
+                "uuid": track.uuid,
+                "name": track.name,
+                "audio_channel": track.audio_channel,
+                "clips": track.audio_clips.len(),
+            }));
+        }
+    }
+    if audio_clips > 0 {
+        resources.push(json!({
+            "kind": "audio_track_clips",
+            "clips": audio_clips,
+            "audio_sources": model.audio_sources.len(),
+            "tracks": audio_tracks,
+            "reason": "CLI 离线渲染仅渲染内置音源 MIDI 轨，不混入/解码音频轨；音频轨依赖混音台与素材",
+        }));
+    }
+    for (target, events) in &built.unsupported_lane_counts {
+        resources.push(json!({
+            "kind": "automation_target",
+            "target": target,
+            "events": events,
+            "reason": "该混音/插件参数自动化目标无法由无头内置合成器直接执行",
+        }));
+    }
+    resources
+}
+
+fn cancel_error() -> CliError {
+    CliError::with_details("render_error", "渲染已取消", json!({ "kind": "cancelled" }))
+}
+
 fn render_impl(
     input: &Path,
     encoding: yinhe_midi::MidiImportEncoding,
     opts: &RenderOptions,
+    cancel: &Arc<AtomicBool>,
+    tmp: &Path,
 ) -> CliResult<Value> {
+    let is_cancelled = || {
+        cancel.load(Ordering::Relaxed)
+            || opts.cancel_file.as_ref().is_some_and(|path| path.exists())
+    };
+    if is_cancelled() {
+        return Err(cancel_error());
+    }
     let load_start = std::time::Instant::now();
     let loaded = LoadedProject::load(input, encoding)?;
+    if is_cancelled() {
+        return Err(cancel_error());
+    }
     let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
     let model = &loaded.model;
     let end_tick_default = util::content_end_tick(model);
@@ -736,6 +986,9 @@ fn render_impl(
         opts.ignore_velocity,
         opts.automation_density,
     );
+    if is_cancelled() {
+        return Err(cancel_error());
+    }
 
     // 活跃通道 = 有轨道音符/控制事件的 MIDI 通道 + 已加载通道默认乐器的通道
     let mut active_channels = built.active_channels.clone();
@@ -830,11 +1083,23 @@ fn render_impl(
             }));
         }
     }
+    let skipped_resources = collect_render_resources(model, loaded.mixer.as_ref(), &built);
+    if !opts.approx && !skipped_resources.is_empty() {
+        let mut resources = skipped_resources.clone();
+        resources.extend(sf_missing.iter().cloned());
+        return Err(CliError::missing_resource(
+            "工程依赖无头渲染未支持的插件/效果器/混音链、自动化或音频轨；不会静默跳过。请用桌面版渲染，或显式传 --approx 快速近似",
+            Value::Array(resources),
+        ));
+    }
     if !sf_missing.is_empty() && !active_channels.is_empty() {
         return Err(CliError::missing_resource(
             "缺少渲染所需音色库资源；不会静默替换为其他音源",
             Value::Array(sf_missing),
         ));
+    }
+    if is_cancelled() {
+        return Err(cancel_error());
     }
 
     // 构建并启动 CpuSynth（纯 CPU，无窗口/无音频设备）。
@@ -866,6 +1131,9 @@ fn render_impl(
         }
     }
     let sf_load_ms = sf_load_start.elapsed().as_secs_f64() * 1000.0;
+    if is_cancelled() {
+        return Err(cancel_error());
+    }
     synth.load_events(built.events.clone());
 
     // 渲染到临时 WAV；全曲预滚（从 tick 0 开始），丢弃 from 之前的帧。
@@ -893,11 +1161,13 @@ fn render_impl(
         bits_per_sample: bits,
         sample_format: format,
     };
-    let tmp = temp_beside(&opts.output);
-    let mut writer = match WavWriter::create(&tmp, spec) {
+    if is_cancelled() {
+        return Err(cancel_error());
+    }
+    let mut writer = match WavWriter::create(tmp, spec) {
         Ok(w) => w,
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(tmp);
             return Err(CliError::render(format!(
                 "无法创建临时 WAV {}: {e}",
                 tmp.display()
@@ -916,8 +1186,12 @@ fn render_impl(
     let mut frames_written: u64 = 0;
     let mut peak_abs: f32 = 0.0;
     let mut sum_sq: f64 = 0.0;
+    const CANCELLED_SENTINEL: &str = "__YINHE_RENDER_CANCELLED__";
     let render_result: Result<(), String> = (|| {
         while synth.sample_position() < capture_end {
+            if is_cancelled() {
+                return Err(CANCELLED_SENTINEL.to_string());
+            }
             let sample_start = synth.sample_position();
             synth.render_range(&mut buffers, 0, BLOCK_FRAMES);
             let block_end = sample_start + BLOCK_FRAMES as u64;
@@ -966,15 +1240,27 @@ fn render_impl(
     })();
     if let Err(e) = render_result {
         drop(writer);
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp);
+        if e == CANCELLED_SENTINEL {
+            return Err(cancel_error());
+        }
         return Err(CliError::render(format!("渲染/写 WAV 失败: {e}")));
     }
+    if is_cancelled() {
+        drop(writer);
+        let _ = std::fs::remove_file(tmp);
+        return Err(cancel_error());
+    }
     if let Err(e) = writer.finalize() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp);
         return Err(CliError::render(format!("完成 WAV 失败: {e}")));
     }
-    if let Err(e) = std::fs::rename(&tmp, &opts.output) {
-        let _ = std::fs::remove_file(&tmp);
+    if is_cancelled() {
+        let _ = std::fs::remove_file(tmp);
+        return Err(cancel_error());
+    }
+    if let Err(e) = std::fs::rename(tmp, &opts.output) {
+        let _ = std::fs::remove_file(tmp);
         return Err(CliError::render(format!("发布 WAV 输出失败: {e}")));
     }
     let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
@@ -1006,19 +1292,32 @@ fn render_impl(
             built.notes_considered, opts.ignore_velocity
         ));
     }
-    if built.skipped_unsupported_lane_events > 0 {
+    if opts.approx && !skipped_resources.is_empty() {
         warnings.push(format!(
-            "{} 条混音/插件参数自动化事件未参与离线渲染（仅内置音源 MIDI 自动化）",
+            "--approx 快速近似模式显式启用了跳过：{} 项插件/混音链/音频/自动化资源未参与离线渲染",
+            skipped_resources.len()
+        ));
+    }
+    if opts.approx && built.skipped_unsupported_lane_events > 0 {
+        warnings.push(format!(
+            "--approx 跳过 {} 条混音/插件参数自动化事件（仅内置音源 MIDI 自动化）",
             built.skipped_unsupported_lane_events
         ));
     }
     let audio_clips: usize = model.tracks.iter().map(|t| t.audio_clips.len()).sum();
     let audio_sources = model.audio_sources.len();
-    if audio_clips > 0 || audio_sources > 0 {
+    if opts.approx && (audio_clips > 0 || audio_sources > 0) {
         warnings.push(format!(
-            "工程包含 {audio_sources} 个音频素材 / {audio_clips} 个音频片段，CLI 离线渲染仅渲染内置音源 MIDI 轨，未混入音频轨"
+            "--approx 跳过音频轨：工程含 {audio_sources} 个音频素材 / {audio_clips} 个音频片段，只渲染内置音源 MIDI 轨"
         ));
     }
+    let approximation = json!({
+        "enabled": opts.approx,
+        "mode": if opts.approx { "fast_approx_explicit" } else { "strict" },
+        "skipped_resources": if opts.approx { json!(skipped_resources) } else { json!([]) },
+        "strict_default": "默认严格模式遇到插件/insert/发送链/混音参数/音频轨/插件自动化会返回 missing_resource，不静默跳过",
+        "note": if opts.approx { "--approx 显式请求快速近似，报告列出所有被跳过的具体资源" } else { "严格模式未跳过任何插件/混音链资源" },
+    });
     Ok(json!({
         "output": {
             "path": opts.output.display().to_string(),
@@ -1038,7 +1337,8 @@ fn render_impl(
             "preroll": {
                 "mode": "render_from_tick_0_discard_before_from",
                 "preroll_frames": from_sample,
-                "correctness": "包含片段起点前持续音、踏板、CC、弯音、Program Change 与自动化历史；首版从曲首预滚并丢弃前段",
+                "correctness": "从曲首预滚：包含片段起点前持续音、踏板、CC、弯音、Program Change、自动化历史与内置 CpuSynth/SFZ 效果器历史；首版丢弃前段",
+                "unsupported_history_policy": "插件乐器/insert/发送链历史不会静默忽略：默认 strict 报 missing_resource，显式 --approx 时才跳过并在 approximation.skipped_resources 列出",
             },
             "tail_ms": opts.tail_ms,
             "tail_frames": tail_frames,
@@ -1074,7 +1374,16 @@ fn render_impl(
             "include_muted": opts.include_muted,
             "midi_only_automation": true,
             "plugins_loaded": false,
+            "approx": opts.approx,
         },
+        "controls": {
+            "timeout_ms": opts.timeout_ms,
+            "cancel_file": opts.cancel_file.as_ref().map(|p| p.display().to_string()),
+            "cancelled": false,
+            "timeout_policy": "超时后取消标志置位、清理临时 WAV/未发布输出并返回 render_error(kind=timeout)",
+            "cancel_policy": "cancel_file 出现或会话取消请求置位后返回 render_error(kind=cancelled)，不发布半成品",
+        },
+        "approximation": approximation,
         "events": {
             "note_events": built.note_events,
             "control_events": built.control_events,
@@ -1095,8 +1404,8 @@ fn render_impl(
             "audio_tracks": model.tracks.iter().filter(|t| t.kind == yinhe_core::TrackKind::Audio).map(|t| json!({"uuid": t.uuid, "name": t.name})).collect::<Vec<_>>(),
             "unsupported_automation_events": built.skipped_unsupported_lane_events,
             "unsupported_automation_targets": built.unsupported_lane_targets,
-            "plugins": "CLI 离线渲染只加载内置 CpuSynth，不加载 CLAP/VST3 乐器或效果插件；依赖插件的工程请用桌面版渲染",
-            "mixer_effects": "CLI 离线渲染直接使用 CpuSynth 通道合成，不应用混音台 insert/推子/发送链",
+            "plugins": "CLI 离线渲染只加载内置 CpuSynth；CLAP/VST3 插件默认严格模式报 missing_resource，--approx 才显式跳过并列出",
+            "mixer_effects": "混音台非默认推子/发送链/insert/自动化默认严格模式报 missing_resource，--approx 才显式跳过并列出",
         },
         "timing": {
             "load_ms": load_ms,

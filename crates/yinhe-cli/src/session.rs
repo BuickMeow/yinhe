@@ -448,6 +448,8 @@ fn handle_request(
                 ("automation_density", "--automation-density"),
                 ("interpolation", "--interpolation"),
                 ("encoding", "--encoding"),
+                ("timeout_ms", "--timeout-ms"),
+                ("cancel_file", "--cancel-file"),
             ];
             for (key, flag) in numeric_keys {
                 if let Some(v) = field(&req, &[key]) {
@@ -462,6 +464,9 @@ fn handle_request(
             }
             if field_bool(&req, &["include_muted"], false) {
                 tokens.push("--include-muted".to_string());
+            }
+            if field_bool(&req, &["approx", "fast_approx"], false) {
+                tokens.push("--approx".to_string());
             }
             let start = Instant::now();
             let render_outcome = render::run_render(&tokens);
