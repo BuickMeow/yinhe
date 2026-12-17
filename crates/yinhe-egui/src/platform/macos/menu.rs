@@ -88,9 +88,9 @@ pub(super) trait MenuActionFrom {
     fn to_menu_action(self) -> MenuAction;
 }
 
-impl MenuActionFrom for crate::chrome::transport_bar::FileAction {
+impl MenuActionFrom for crate::chrome::action_bar::FileAction {
     fn to_menu_action(self) -> MenuAction {
-        use crate::chrome::transport_bar::FileAction;
+        use crate::chrome::action_bar::FileAction;
         match self {
             FileAction::NewProject => MenuAction::NewProject,
             FileAction::Open => MenuAction::Open,
@@ -111,9 +111,9 @@ impl MenuActionFrom for crate::chrome::transport_bar::FileAction {
     }
 }
 
-impl MenuActionFrom for crate::chrome::transport_bar::EditAction {
+impl MenuActionFrom for crate::chrome::action_bar::EditAction {
     fn to_menu_action(self) -> MenuAction {
-        use crate::chrome::transport_bar::EditAction;
+        use crate::chrome::action_bar::EditAction;
         match self {
             EditAction::Undo => MenuAction::Undo,
             EditAction::Redo => MenuAction::Redo,
@@ -157,7 +157,7 @@ pub(super) fn build_action_submenu<A>(
     default_kb: &Keybindings,
 ) -> muda::Result<Submenu>
 where
-    A: Copy + MenuActionFrom + crate::chrome::transport_bar::PopupRow,
+    A: Copy + MenuActionFrom + crate::chrome::action_bar::PopupRow,
 {
     let mut rows: Vec<(&'static str, Box<dyn MenuText>)> = Vec::new();
     for (gi, group) in groups.iter().enumerate() {
@@ -235,7 +235,7 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
         &mut map,
         &mut items,
         "menu.file",
-        &crate::chrome::transport_bar::FILE_GROUPS[..4],
+        &crate::chrome::action_bar::FILE_GROUPS[..4],
         &default_kb,
     )?;
     let recent_submenu = Submenu::new(t!("menu.recent_files"), false);
@@ -245,7 +245,7 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
         &mut map,
         &mut items,
         "menu.edit",
-        &crate::chrome::transport_bar::EDIT_GROUPS,
+        &crate::chrome::action_bar::EDIT_GROUPS,
         &default_kb,
     )?;
     // 轨道编组不在 EditAction 里（它是上下文动作），单独挂到编辑菜单末尾。
@@ -265,7 +265,7 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
         &mut map,
         &mut items,
         "menu.operation",
-        &crate::chrome::transport_bar::OPERATION_GROUPS,
+        &crate::chrome::action_bar::OPERATION_GROUPS,
         &default_kb,
     )?;
 

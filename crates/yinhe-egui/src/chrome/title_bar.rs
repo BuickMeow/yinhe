@@ -3,7 +3,7 @@
 //!
 //! 交互全部用手动指针追踪（TitlePress / TitleDrag 跨帧状态），不注册
 //! egui interact widget——ui.interact 的 hit-test 兜底会在标签附近把
-//! 拖拽归属抢走，导致误触发窗口移动或吞掉点击（transport_bar 同款问题）。
+//! 拖拽归属抢走，导致误触发窗口移动或吞掉点击（action_bar 同款问题）。
 
 /// 非 macOS 平台的窗口控制按钮（关闭/最大化/最小化）绘制模块；
 /// macOS 用系统红绿灯，整个模块不参与编译。
@@ -262,7 +262,7 @@ pub(crate) fn show(
             // 空白区按下后移动超过点击阈值 → 启动系统窗口拖动（每按只发一次）。
             // 手动指针追踪，不用 ui.interact(Sense::drag)：interact 的 hit-test
             // 兜底（find_closest / interact_radius）会在标签附近把拖拽归属抢走，
-            // 导致在标签上按下拖动误移动窗口（transport_bar 同款问题的同款解法）。
+            // 导致在标签上按下拖动误移动窗口（action_bar 同款问题的同款解法）。
             if let Some(p) = press.as_mut()
                 && p.idx.is_none()
                 && !p.win_drag_sent

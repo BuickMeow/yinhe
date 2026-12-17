@@ -274,24 +274,20 @@ impl App {
                 MenuAction::Exit => self.jobs.should_exit = true,
                 MenuAction::NewProject => {
                     self.handle_file_action(
-                        crate::chrome::transport_bar::FileAction::NewProject,
+                        crate::chrome::action_bar::FileAction::NewProject,
                         ui.ctx(),
                     );
                     chosen = true;
                 }
                 MenuAction::Open => {
-                    self.handle_file_action(
-                        crate::chrome::transport_bar::FileAction::Open,
-                        ui.ctx(),
-                    );
+                    self.handle_file_action(crate::chrome::action_bar::FileAction::Open, ui.ctx());
                     chosen = self.jobs.file_loader.is_loading();
                 }
-                MenuAction::Settings => self.handle_file_action(
-                    crate::chrome::transport_bar::FileAction::Settings,
-                    ui.ctx(),
-                ),
-                MenuAction::About => self
-                    .handle_file_action(crate::chrome::transport_bar::FileAction::About, ui.ctx()),
+                MenuAction::Settings => self
+                    .handle_file_action(crate::chrome::action_bar::FileAction::Settings, ui.ctx()),
+                MenuAction::About => {
+                    self.handle_file_action(crate::chrome::action_bar::FileAction::About, ui.ctx())
+                }
                 MenuAction::OpenRecent(path) => {
                     self.open_recent_file(&path);
                     chosen = self.jobs.file_loader.is_loading();

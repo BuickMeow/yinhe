@@ -34,7 +34,7 @@ pub(super) fn refresh_recent_submenu(files: &[String]) {
         native.recent_submenu.set_enabled(!files.is_empty());
         for path in files {
             let item = MenuItem::new(
-                crate::chrome::transport_bar::recent_display_name(path),
+                crate::chrome::action_bar::recent_display_name(path),
                 true,
                 None,
             );

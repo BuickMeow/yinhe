@@ -4,9 +4,9 @@ use rust_i18n::t;
 use crate::app::{App, PendingFileAction};
 use crate::chrome::title_bar;
 
+use crate::chrome::action_bar;
 use crate::chrome::playback_bar;
 use crate::chrome::status_bar;
-use crate::chrome::transport_bar;
 use yinhe_editor_core::profile::Cap;
 
 // ── Panic-safe take guard ──
@@ -342,112 +342,112 @@ impl eframe::App for App {
                 continue;
             }
             let file_action = match action {
-                MenuAction::NewProject => transport_bar::FileAction::NewProject,
-                MenuAction::Open => transport_bar::FileAction::Open,
-                MenuAction::ImportAudio => transport_bar::FileAction::ImportAudio,
-                MenuAction::ImportMidi => transport_bar::FileAction::ImportMidi,
-                MenuAction::Welcome => transport_bar::FileAction::Welcome,
-                MenuAction::Save => transport_bar::FileAction::Save,
-                MenuAction::SaveAs => transport_bar::FileAction::SaveAs,
-                MenuAction::CloseDocument => transport_bar::FileAction::CloseDocument,
-                MenuAction::ExportAudio => transport_bar::FileAction::ExportAudio,
-                MenuAction::ExportMidi => transport_bar::FileAction::ExportMidi,
-                MenuAction::ExportMidi7z => transport_bar::FileAction::ExportMidi7z,
-                MenuAction::ProjectSettings => transport_bar::FileAction::ProjectSettings,
+                MenuAction::NewProject => action_bar::FileAction::NewProject,
+                MenuAction::Open => action_bar::FileAction::Open,
+                MenuAction::ImportAudio => action_bar::FileAction::ImportAudio,
+                MenuAction::ImportMidi => action_bar::FileAction::ImportMidi,
+                MenuAction::Welcome => action_bar::FileAction::Welcome,
+                MenuAction::Save => action_bar::FileAction::Save,
+                MenuAction::SaveAs => action_bar::FileAction::SaveAs,
+                MenuAction::CloseDocument => action_bar::FileAction::CloseDocument,
+                MenuAction::ExportAudio => action_bar::FileAction::ExportAudio,
+                MenuAction::ExportMidi => action_bar::FileAction::ExportMidi,
+                MenuAction::ExportMidi7z => action_bar::FileAction::ExportMidi7z,
+                MenuAction::ProjectSettings => action_bar::FileAction::ProjectSettings,
                 MenuAction::Undo => {
-                    self.handle_edit_action(transport_bar::EditAction::Undo);
+                    self.handle_edit_action(action_bar::EditAction::Undo);
                     continue;
                 }
                 MenuAction::Redo => {
-                    self.handle_edit_action(transport_bar::EditAction::Redo);
+                    self.handle_edit_action(action_bar::EditAction::Redo);
                     continue;
                 }
                 MenuAction::Cut => {
-                    self.handle_edit_action(transport_bar::EditAction::Cut);
+                    self.handle_edit_action(action_bar::EditAction::Cut);
                     continue;
                 }
                 MenuAction::Copy => {
-                    self.handle_edit_action(transport_bar::EditAction::Copy);
+                    self.handle_edit_action(action_bar::EditAction::Copy);
                     continue;
                 }
                 MenuAction::Paste => {
-                    self.handle_edit_action(transport_bar::EditAction::Paste);
+                    self.handle_edit_action(action_bar::EditAction::Paste);
                     continue;
                 }
                 MenuAction::PasteAtOriginal => {
-                    self.handle_edit_action(transport_bar::EditAction::PasteAtOriginal);
+                    self.handle_edit_action(action_bar::EditAction::PasteAtOriginal);
                     continue;
                 }
                 MenuAction::PasteFlipped => {
-                    self.handle_edit_action(transport_bar::EditAction::PasteFlipped);
+                    self.handle_edit_action(action_bar::EditAction::PasteFlipped);
                     continue;
                 }
                 MenuAction::SelectAll => {
-                    self.handle_edit_action(transport_bar::EditAction::SelectAll);
+                    self.handle_edit_action(action_bar::EditAction::SelectAll);
                     continue;
                 }
                 MenuAction::SelectNotesOnly => {
-                    self.handle_edit_action(transport_bar::EditAction::SelectNotesOnly);
+                    self.handle_edit_action(action_bar::EditAction::SelectNotesOnly);
                     continue;
                 }
                 MenuAction::FilterSelection => {
-                    self.handle_edit_action(transport_bar::EditAction::FilterSelection);
+                    self.handle_edit_action(action_bar::EditAction::FilterSelection);
                     continue;
                 }
                 MenuAction::Duplicate => {
-                    self.handle_edit_action(transport_bar::EditAction::Duplicate);
+                    self.handle_edit_action(action_bar::EditAction::Duplicate);
                     continue;
                 }
                 MenuAction::Delete => {
-                    self.handle_edit_action(transport_bar::EditAction::Delete);
+                    self.handle_edit_action(action_bar::EditAction::Delete);
                     continue;
                 }
                 MenuAction::TransposeUp => {
-                    self.handle_edit_action(transport_bar::EditAction::TransposeUp);
+                    self.handle_edit_action(action_bar::EditAction::TransposeUp);
                     continue;
                 }
                 MenuAction::TransposeDown => {
-                    self.handle_edit_action(transport_bar::EditAction::TransposeDown);
+                    self.handle_edit_action(action_bar::EditAction::TransposeDown);
                     continue;
                 }
                 MenuAction::DedupWithinTrack => {
-                    self.handle_edit_action(transport_bar::EditAction::DedupWithinTrack);
+                    self.handle_edit_action(action_bar::EditAction::DedupWithinTrack);
                     continue;
                 }
                 MenuAction::DedupAcrossTracks => {
-                    self.handle_edit_action(transport_bar::EditAction::DedupAcrossTracks);
+                    self.handle_edit_action(action_bar::EditAction::DedupAcrossTracks);
                     continue;
                 }
                 MenuAction::Humanize => {
-                    self.handle_edit_action(transport_bar::EditAction::Humanize);
+                    self.handle_edit_action(action_bar::EditAction::Humanize);
                     continue;
                 }
                 MenuAction::FillGaps => {
-                    self.handle_edit_action(transport_bar::EditAction::FillGaps);
+                    self.handle_edit_action(action_bar::EditAction::FillGaps);
                     continue;
                 }
                 MenuAction::MergeNotes => {
-                    self.handle_edit_action(transport_bar::EditAction::MergeNotes);
+                    self.handle_edit_action(action_bar::EditAction::MergeNotes);
                     continue;
                 }
                 MenuAction::LengthDouble => {
-                    self.handle_edit_action(transport_bar::EditAction::LengthDouble);
+                    self.handle_edit_action(action_bar::EditAction::LengthDouble);
                     continue;
                 }
                 MenuAction::LengthHalf => {
-                    self.handle_edit_action(transport_bar::EditAction::LengthHalf);
+                    self.handle_edit_action(action_bar::EditAction::LengthHalf);
                     continue;
                 }
                 MenuAction::FlipHorizontal => {
-                    self.handle_edit_action(transport_bar::EditAction::FlipHorizontal);
+                    self.handle_edit_action(action_bar::EditAction::FlipHorizontal);
                     continue;
                 }
                 MenuAction::FlipVertical => {
-                    self.handle_edit_action(transport_bar::EditAction::FlipVertical);
+                    self.handle_edit_action(action_bar::EditAction::FlipVertical);
                     continue;
                 }
                 MenuAction::GridSplit => {
-                    self.handle_edit_action(transport_bar::EditAction::GridSplit);
+                    self.handle_edit_action(action_bar::EditAction::GridSplit);
                     continue;
                 }
                 MenuAction::TrackGroup => {
@@ -532,10 +532,10 @@ impl eframe::App for App {
                 }
                 MenuAction::About => {
                     // 自定义关于窗口（替代 macOS 系统标准关于面板）。
-                    self.handle_file_action(transport_bar::FileAction::About, ui.ctx());
+                    self.handle_file_action(action_bar::FileAction::About, ui.ctx());
                     continue;
                 }
-                MenuAction::Exit => transport_bar::FileAction::Exit,
+                MenuAction::Exit => action_bar::FileAction::Exit,
                 // 系统级动作（Hide 等）已在平台层就地处理，不会到达这里
                 MenuAction::Hide | MenuAction::HideOthers | MenuAction::ShowAll => continue,
             };
@@ -646,11 +646,11 @@ impl eframe::App for App {
                 self.open_recent_in_new_window(&path);
             }
             Some(title_bar::TitleBarAction::OpenFile) => {
-                self.handle_file_action(transport_bar::FileAction::Open, ui.ctx());
+                self.handle_file_action(action_bar::FileAction::Open, ui.ctx());
             }
             Some(title_bar::TitleBarAction::OpenWelcome) => {
                 // 应用名「Yinhe」点击：打开欢迎窗口（与菜单「欢迎页面」同一入口）
-                self.handle_file_action(transport_bar::FileAction::Welcome, ui.ctx());
+                self.handle_file_action(action_bar::FileAction::Welcome, ui.ctx());
             }
             Some(title_bar::TitleBarAction::ResetAudio) => {
                 // 音频失败通知上的「重置音频」：设备已消失则回退默认设备并重连
@@ -759,9 +759,9 @@ impl eframe::App for App {
                 || !d.edit.chan_ar_sel.is_empty()
         }) || self.has_selected_automation_anchors()
             || self.has_selected_ar_automation();
-        let transport_response = transport_bar::show(
+        let transport_response = action_bar::show(
             ui,
-            &mut transport_bar::TransportContext {
+            &mut action_bar::ActionBarContext {
                 file_loader: &mut self.jobs.file_loader,
                 doc: active_doc,
                 follow_mode: &mut self.follow_mode,

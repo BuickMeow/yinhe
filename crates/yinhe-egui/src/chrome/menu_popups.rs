@@ -3,10 +3,10 @@ use crate::file_loader::FileLoader;
 use crate::widgets::action_menu::{ActionMenuExtra, MenuGroup, show_action_menu};
 use eframe::egui;
 
-use super::transport_bar_actions::{
+use super::menu_actions::{
     EDIT_GROUPS, EditAction, FILE_GROUPS, FileAction, OPERATION_GROUPS, PlayActions, PlayMenuAction,
 };
-use super::transport_bar_recent::{recent_files_section, recent_parent_width};
+use super::recent_files::{recent_files_section, recent_parent_width};
 use crate::view_interaction::FollowMode;
 use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_types::Orientation;
@@ -123,7 +123,7 @@ pub fn show_operation_menu(
 
 pub fn show_play_menu(
     button: &egui::Response,
-    ctx: &mut super::transport_bar_actions::TransportContext<'_>,
+    ctx: &mut super::menu_actions::ActionBarContext<'_>,
     is_playing: bool,
     actions: &mut PlayActions,
 ) {
@@ -218,15 +218,15 @@ pub fn show_play_menu(
 
 /// 视图菜单：跟随档（单选）｜钢琴卷帘方向（单选）｜自动化面板显隐。
 /// 点击结果：跟随直接写 `ctx.follow_mode`；方向与面板开关经 out 参数
-/// 交回 `transport_bar::show` 打包进 `TransportResponse`。
+/// 交回 `action_bar::show` 打包进 `ActionBarResponse`。
 pub fn show_view_menu(
     button: &egui::Response,
-    ctx: &mut super::transport_bar_actions::TransportContext<'_>,
+    ctx: &mut super::menu_actions::ActionBarContext<'_>,
     set_orientation: &mut Option<yinhe_types::Orientation>,
     set_automation_panels: &mut Option<bool>,
     set_profile: &mut Option<Profile>,
 ) {
-    use super::transport_bar_actions::{ViewAction, ViewAction as V};
+    use super::menu_actions::{ViewAction, ViewAction as V};
     let has_active = ctx.doc.is_some();
     let loading = ctx.file_loader.is_loading();
     let vertical = ctx.orientation_vertical;

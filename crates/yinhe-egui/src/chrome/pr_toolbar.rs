@@ -344,7 +344,7 @@ fn tool_button(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.hovered()
-        .then(|| crate::chrome::transport_bar_actions::tool_hint(tool))
+        .then(|| crate::chrome::menu_actions::tool_hint(tool))
 }
 
 /// 溢出「…」按钮：点击弹出子悬浮栏放剩余工具。

@@ -284,7 +284,7 @@ pub(crate) fn show_scrollbars(
                 egui::pos2(rect.min.x, sb_y),
                 egui::pos2(rect.min.x + kb_w, rect.max.y),
             );
-            crate::chrome::tool_bar::show_auto_buttons(ui, auto_rect, show_panels, panels);
+            crate::chrome::pr_toolbar::show_auto_buttons(ui, auto_rect, show_panels, panels);
         }
 
         // 滚动条滚轮缩放：水平滚动条滚轮 = x 轴缩放；垂直滚动条滚轮 = y 轴缩放

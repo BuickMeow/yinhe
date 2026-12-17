@@ -573,7 +573,7 @@ pub struct PlayActions {
 
 /// 传输栏上下文与响应
 #[allow(dead_code)]
-pub struct TransportContext<'a> {
+pub struct ActionBarContext<'a> {
     pub file_loader: &'a mut crate::file_loader::FileLoader,
     pub doc: Option<&'a yinhe_editor_core::document::Document>,
     pub follow_mode: &'a mut crate::view_interaction::FollowMode,
@@ -588,7 +588,7 @@ pub struct TransportContext<'a> {
     pub pianoroll_active: bool,
 }
 
-pub struct TransportResponse {
+pub struct ActionBarResponse {
     pub toggle_play: bool,
     pub pause_return: bool,
     pub stop_play: bool,

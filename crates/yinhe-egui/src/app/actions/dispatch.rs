@@ -3,7 +3,7 @@
 use rust_i18n::t;
 
 use crate::app::App;
-use crate::chrome::transport_bar;
+use crate::chrome::action_bar;
 
 impl App {
     /// 上下文动作（右键菜单可达，用户可自行分配快捷键）。
@@ -166,9 +166,9 @@ impl App {
     /// 网格切割）统一转发 `handle_selection_action`，避免两套实现漂移；
     /// copy/cut 在自动化锚点选中时作用于锚点；
     /// paste 按剪贴板内容类型分派（见 paste_clipboard）。
-    pub(crate) fn handle_edit_action(&mut self, action: transport_bar::EditAction) {
+    pub(crate) fn handle_edit_action(&mut self, action: action_bar::EditAction) {
         use crate::widgets::selection_actions::SelectionAction as S;
-        use transport_bar::EditAction as A;
+        use action_bar::EditAction as A;
         let route_to_automation = self.has_selected_automation_anchors();
         match action {
             A::Undo => self.undo(),

@@ -4,7 +4,7 @@ use crate::widgets::toast::model::toast_text;
 use eframe::egui;
 
 use crate::app::{App, PendingFileAction};
-use crate::chrome::transport_bar;
+use crate::chrome::action_bar;
 use yinhe_editor_core::profile::Cap;
 
 /// 退出保存队列的推进结果。
@@ -22,23 +22,23 @@ impl App {
     /// Checks for unsaved changes before destructive actions (New, Open, Close, Exit).
     pub(crate) fn handle_file_action(
         &mut self,
-        action: transport_bar::FileAction,
+        action: action_bar::FileAction,
         ctx: &egui::Context,
     ) {
         // Actions that never need the unsaved dialog
         match action {
-            transport_bar::FileAction::Save
-            | transport_bar::FileAction::SaveAs
-            | transport_bar::FileAction::ExportMidi
-            | transport_bar::FileAction::ExportMidi7z
-            | transport_bar::FileAction::ExportAudio
-            | transport_bar::FileAction::Settings
-            | transport_bar::FileAction::ProjectSettings
-            | transport_bar::FileAction::ImportAudio
-            | transport_bar::FileAction::ImportMidi
-            | transport_bar::FileAction::Welcome
-            | transport_bar::FileAction::About
-            | transport_bar::FileAction::Open => {
+            action_bar::FileAction::Save
+            | action_bar::FileAction::SaveAs
+            | action_bar::FileAction::ExportMidi
+            | action_bar::FileAction::ExportMidi7z
+            | action_bar::FileAction::ExportAudio
+            | action_bar::FileAction::Settings
+            | action_bar::FileAction::ProjectSettings
+            | action_bar::FileAction::ImportAudio
+            | action_bar::FileAction::ImportMidi
+            | action_bar::FileAction::Welcome
+            | action_bar::FileAction::About
+            | action_bar::FileAction::Open => {
                 self.execute_file_action(action, ctx);
                 return;
             }
@@ -50,11 +50,11 @@ impl App {
             && self.docs.workspace_mut().documents[idx].is_dirty()
         {
             let pending = match action {
-                transport_bar::FileAction::NewProject => PendingFileAction::NewProject,
-                transport_bar::FileAction::CloseDocument => PendingFileAction::CloseDocument(
+                action_bar::FileAction::NewProject => PendingFileAction::NewProject,
+                action_bar::FileAction::CloseDocument => PendingFileAction::CloseDocument(
                     self.docs.workspace_mut().documents[idx].doc_id,
                 ),
-                transport_bar::FileAction::Exit => PendingFileAction::Exit,
+                action_bar::FileAction::Exit => PendingFileAction::Exit,
                 _ => unreachable!(), // filtered above
             };
             self.jobs.pending_unsaved = Some(pending);
@@ -118,26 +118,26 @@ impl App {
         match action {
             // 新建 / 打开 / 最近：目标动作内部会关闭欢迎页面（进入编辑语义）。
             WelcomeAction::NewProject => {
-                self.handle_file_action(transport_bar::FileAction::NewProject, ctx);
+                self.handle_file_action(action_bar::FileAction::NewProject, ctx);
             }
             WelcomeAction::OpenProject => {
-                self.handle_file_action(transport_bar::FileAction::Open, ctx);
+                self.handle_file_action(action_bar::FileAction::Open, ctx);
             }
             WelcomeAction::OpenRecent(path) => self.open_recent_file(&path),
             WelcomeAction::OpenSettings => {
-                self.handle_file_action(transport_bar::FileAction::Settings, ctx);
+                self.handle_file_action(action_bar::FileAction::Settings, ctx);
             }
             WelcomeAction::SetProfile(profile) => self.switch_profile(profile, ctx),
         }
     }
 
     /// Execute a file action immediately without checking for unsaved changes.
-    fn execute_file_action(&mut self, action: transport_bar::FileAction, ctx: &egui::Context) {
+    fn execute_file_action(&mut self, action: action_bar::FileAction, ctx: &egui::Context) {
         match action {
-            transport_bar::FileAction::NewProject => {
+            action_bar::FileAction::NewProject => {
                 self.new_project();
             }
-            transport_bar::FileAction::Open => {
+            action_bar::FileAction::Open => {
                 // 打开意图是"进入编辑"，关闭可能显示中的欢迎页面。
                 self.show_welcome_page = false;
                 self.jobs.file_loader.pick_file(
@@ -145,7 +145,7 @@ impl App {
                     self.settings.audio_mut(),
                 );
             }
-            transport_bar::FileAction::ImportAudio => {
+            action_bar::FileAction::ImportAudio => {
                 if !self.cap(Cap::AudioTrack) {
                     self.platform
                         .notifications
@@ -154,10 +154,10 @@ impl App {
                 }
                 self.import_audio_dialog();
             }
-            transport_bar::FileAction::ImportMidi => {
+            action_bar::FileAction::ImportMidi => {
                 self.import_midi_dialog(ctx);
             }
-            transport_bar::FileAction::Save => {
+            action_bar::FileAction::Save => {
                 if let Some(idx) = self.docs.workspace_mut().active_doc {
                     let path = self.docs.workspace_mut().documents[idx].file_path.clone();
                     if let Some(path) = path {
@@ -167,43 +167,43 @@ impl App {
                     }
                 }
             }
-            transport_bar::FileAction::SaveAs => {
+            action_bar::FileAction::SaveAs => {
                 self.save_as_dialog();
             }
-            transport_bar::FileAction::CloseDocument => {
+            action_bar::FileAction::CloseDocument => {
                 if let Some(idx) = self.docs.workspace_mut().active_doc {
                     self.close_document(idx);
                 }
             }
-            transport_bar::FileAction::ExportMidi => {
+            action_bar::FileAction::ExportMidi => {
                 self.export_midi_dialog();
             }
-            transport_bar::FileAction::ExportMidi7z => {
+            action_bar::FileAction::ExportMidi7z => {
                 self.export_midi_archive_dialog();
             }
-            transport_bar::FileAction::ExportAudio => {
+            action_bar::FileAction::ExportAudio => {
                 self.export_audio_dialog(ctx);
             }
-            transport_bar::FileAction::Exit => {
+            action_bar::FileAction::Exit => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            transport_bar::FileAction::Settings => {
+            action_bar::FileAction::Settings => {
                 self.settings.audio_mut().ui_session.show_settings = true;
                 crate::chrome::dialog::raise_viewport(
                     ctx,
                     egui::ViewportId::from_hash_of("settings_dialog"),
                 );
             }
-            transport_bar::FileAction::Welcome => {
+            action_bar::FileAction::Welcome => {
                 // 打开独立欢迎窗口（与启动欢迎窗口同款）；已打开时拉到前台。
                 self.show_welcome_page = true;
                 crate::chrome::dialog::raise_viewport(ctx, crate::welcome::viewport_id());
             }
-            transport_bar::FileAction::About => {
+            action_bar::FileAction::About => {
                 self.show_about = true;
                 crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::about::viewport_id());
             }
-            transport_bar::FileAction::ProjectSettings => {
+            action_bar::FileAction::ProjectSettings => {
                 self.set_float_panel(ctx, Some(crate::right_panel::FloatPanel::ProjectSettings));
             }
         }

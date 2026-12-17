@@ -196,7 +196,7 @@ pub fn set_app_nap_enabled(enabled: bool) {
 
 /// 禁用系统标题栏区域的背景拖动（macOS：content view 的
 /// `mouseDownCanMoveWindow` → NO）；非 macOS 平台为空操作。
-/// 窗口拖动由 title_bar / transport_bar 的手动 StartDrag 追踪负责。
+/// 窗口拖动由 title_bar / action_bar 的手动 StartDrag 追踪负责。
 pub fn disable_background_window_drag(frame: &eframe::Frame) {
     disable_background_window_drag_inner(frame);
 }

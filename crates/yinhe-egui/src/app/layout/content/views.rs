@@ -305,7 +305,7 @@ impl App {
                 })
                 .unwrap_or_else(|| "--".to_string());
             let clip_enabled = self.settings.audio().clip_enabled;
-            if crate::chrome::tool_bar::show(
+            if crate::chrome::pr_toolbar::show(
                 ui,
                 tool_rect,
                 &mut self.active_tool,

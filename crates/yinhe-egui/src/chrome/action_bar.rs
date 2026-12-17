@@ -7,25 +7,25 @@ use yinhe_editor_core::profile::Cap;
 use crate::widgets::action_menu::pinned_action_buttons;
 
 use super::insert_actions::{InsertAction, show_insert_menu};
-#[cfg(any(target_os = "macos", test))]
-pub use super::transport_bar_actions::{EDIT_GROUPS, FILE_GROUPS, OPERATION_GROUPS};
-pub use super::transport_bar_actions::{
-    EditAction, FileAction, OPERATION_ACTIONS, TransportContext, TransportResponse,
+pub use super::menu_actions::{
+    ActionBarContext, ActionBarResponse, EditAction, FileAction, OPERATION_ACTIONS,
 };
-use super::transport_bar_actions::{PlayActions, PlayMenuAction};
-use super::transport_bar_menus::{
+#[cfg(any(target_os = "macos", test))]
+pub use super::menu_actions::{EDIT_GROUPS, FILE_GROUPS, OPERATION_GROUPS};
+use super::menu_actions::{PlayActions, PlayMenuAction};
+use super::menu_popups::{
     show_edit_menu, show_file_menu, show_operation_menu, show_play_menu, show_view_menu,
 };
 #[cfg(target_os = "macos")]
-pub(crate) use super::transport_bar_recent::recent_display_name;
+pub(crate) use super::recent_files::recent_display_name;
 #[cfg(target_os = "macos")]
 pub use crate::widgets::action_menu::PopupRow;
 
 #[cfg(test)]
-#[path = "transport_bar_tests.rs"]
+#[path = "action_bar_tests.rs"]
 mod tests;
 
-pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportResponse {
+pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarResponse {
     let has_active = ctx.doc.is_some();
     let selection_available = ctx.selection_available;
 
@@ -270,7 +270,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
                     }
                 }
 
-                // ── 工具区已迁移到左侧工具栏（见 chrome::tool_bar）──
+                // ── 工具区已迁移到左侧工具栏（见 chrome::pr_toolbar）──
 
                 // ── 选择动作组 + PR 三联拖动模式选择器 ──
                 // （时间码已迁到底部播放栏，见 `chrome::playback_bar`）
@@ -367,7 +367,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut TransportContext<'_>) -> TransportRespo
         ctx.settings.save();
     }
 
-    TransportResponse {
+    ActionBarResponse {
         toggle_play: play_actions.toggle_play,
         pause_return: play_actions.pause_return,
         stop_play: play_actions.stop_play,

@@ -140,7 +140,10 @@ fn event_browser_and_toolbar_texts_use_i18n() {
             "right_panel/event_browser.rs",
             &["\"PPQ\"", "\"Tracks\"", "\"Notes\"", "\\u{ff08}\\u{672a}"],
         ),
-        ("chrome/tool_bar.rs", &["\"CLIP\"", "\"SONG\"", "\"Scale\""]),
+        (
+            "chrome/pr_toolbar.rs",
+            &["\"CLIP\"", "\"SONG\"", "\"Scale\""],
+        ),
         (
             "widgets/quantize_button.rs",
             &["\"AUTO\".to_string()", "\"OFF\".to_string()"],

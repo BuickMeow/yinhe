@@ -11,7 +11,7 @@ use eframe::egui;
 use egui_material_icons::icons::*;
 use rust_i18n::t;
 
-use crate::chrome::transport_bar_recent::{format_opened_at, recent_display_name};
+use crate::chrome::recent_files::{format_opened_at, recent_display_name};
 use yinhe_editor_core::profile::Profile;
 
 /// 欢迎页动作（独立窗口 / 主界面占位共用）。
@@ -378,7 +378,7 @@ fn welcome_button(
 fn recent_row(ui: &mut egui::Ui, path: &str, times: &HashMap<String, i64>) -> egui::Response {
     let name = recent_display_name(path);
     let job = crate::widgets::icon_text::icon_text(
-        crate::chrome::transport_bar_recent::recent_file_icon(path),
+        crate::chrome::recent_files::recent_file_icon(path),
         name,
         crate::theme::FILE_MENU_FONT,
         crate::theme::text_primary(),

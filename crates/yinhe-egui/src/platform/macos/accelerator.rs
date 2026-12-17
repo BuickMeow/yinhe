@@ -4,7 +4,7 @@ use yinhe_editor_core::shortcuts::{self as sc, Keybindings};
 
 /// 菜单项翻译 key → 快捷键动作 id
 pub(super) fn menu_action_id(label_key: &str) -> Option<&'static str> {
-    use crate::chrome::transport_bar::{EditAction, FileAction};
+    use crate::chrome::action_bar::{EditAction, FileAction};
     if let Some(a) = FileAction::ALL.iter().find(|a| a.label_key() == label_key) {
         return Some(a.action_id());
     }

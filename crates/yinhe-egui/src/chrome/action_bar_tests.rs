@@ -1,6 +1,6 @@
 use super::*;
 use crate::audio_settings::AudioSettings;
-use crate::chrome::transport_bar_actions::ViewAction;
+use crate::chrome::menu_actions::ViewAction;
 use crate::file_loader::FileLoader;
 use crate::view_interaction::FollowMode;
 use crate::widgets::action_menu::{MenuGroup, PopupRowSpec, measure_menu_width, popup_menu_row};
@@ -149,7 +149,7 @@ fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
                     ui.ctx().add_font(egui_material_icons::font_insert());
                     return;
                 }
-                let mut ctx = TransportContext {
+                let mut ctx = ActionBarContext {
                     file_loader: &mut file_loader,
                     doc,
                     follow_mode: &mut follow_mode,
@@ -185,7 +185,7 @@ fn make_harness_with_hidden_button<'a>(doc: Option<&'a Document>) -> Harness<'a,
                     ui.ctx().add_font(egui_material_icons::font_insert());
                     return;
                 }
-                let mut ctx = TransportContext {
+                let mut ctx = ActionBarContext {
                     file_loader: &mut file_loader,
                     doc,
                     follow_mode: &mut follow_mode,

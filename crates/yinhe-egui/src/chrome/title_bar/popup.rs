@@ -17,9 +17,7 @@ use yinhe_editor_core::document::Document;
 
 use super::TitleBarAction;
 use super::paint::BarMetrics;
-use crate::chrome::transport_bar_recent::{
-    format_opened_at, recent_display_name, recent_file_icon,
-};
+use crate::chrome::recent_files::{format_opened_at, recent_display_name, recent_file_icon};
 use crate::ui_kit::layout::{Padding, SlotRow};
 
 /// popup 开关与锚点（跨帧，存 egui temp data）。

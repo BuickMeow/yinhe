@@ -1,19 +1,19 @@
+pub mod action_bar;
 pub mod device_chain;
 pub mod dialog;
 pub mod dialog_buttons;
 #[cfg(test)]
 mod dialog_layout_tests;
 pub mod insert_actions;
+pub mod menu_actions;
+pub mod menu_popups;
 pub mod meter_panel;
 pub mod playback_bar;
+pub mod pr_toolbar;
+pub mod recent_files;
 pub mod status_bar;
 pub mod title_bar;
 pub mod titlebar_layout;
-pub mod tool_bar;
-pub mod transport_bar;
-pub mod transport_bar_actions;
-pub mod transport_bar_menus;
-pub mod transport_bar_recent;
 
 /// 平台主修饰键：macOS 用 ⌘，其他平台用 Ctrl+。
 pub(crate) fn mod_key() -> &'static str {
