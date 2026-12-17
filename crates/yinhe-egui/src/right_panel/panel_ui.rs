@@ -43,11 +43,24 @@ pub(crate) fn kicker_rich_text(ctx: &egui::Context, text: &str) -> egui::RichTex
 
 /// 右栏字段行：固定 74px 标签列 + 12px 间距 + 右侧控件列（控件贴右）。
 pub(crate) fn field_row(ui: &mut egui::Ui, title: &str, add_control: impl FnOnce(&mut egui::Ui)) {
+    field_row_sized(ui, title, 0.0, add_control);
+}
+
+/// 带高度需求的字段行：`min_h` 为右侧控件的额外高度需求（逻辑点）。
+///
+/// 父级行高取 `max(control::h, min_h)` 一次性裁决，子控件不得反向撑开槽位；
+/// 用于右侧是自定义大字号文本等高于标准控件的内容。
+pub(crate) fn field_row_sized(
+    ui: &mut egui::Ui,
+    title: &str,
+    min_h: f32,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
     let raw_title = title;
     let title = title.trim_end_matches([':', '：', ' ']);
     let tokens = Tokens::active(ui.ctx());
     let width = ui.available_width();
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::widgets::control::h(ui.ctx()).max(min_h);
     let gap = tokens.px(12.0);
     let label_w = tokens.px(74.0).min(width * 0.4);
     let label_font = typography::font_id(&tokens, TypeStyle::Label);
@@ -127,17 +140,17 @@ pub(crate) fn value_row_styled(
         });
         return;
     }
-    field_row(ui, &label, |ui| {
+    // 尺寸需求：自定义字号的行高由字体测量得出，交给父级裁决整行高度，
+    // 不让大字号 Label 反过来撑破标准 20px 控件高的槽位。
+    let value_font = egui::FontId::new(tokens.px(font_size), typography::family_for_weight(500));
+    let value_h = ui
+        .painter()
+        .layout_no_wrap(value.clone(), value_font.clone(), color)
+        .size()
+        .y;
+    field_row_sized(ui, &label, value_h, |ui| {
         ui.add(
-            egui::Label::new(
-                egui::RichText::new(value)
-                    .font(egui::FontId::new(
-                        tokens.px(font_size),
-                        typography::family_for_weight(500),
-                    ))
-                    .color(color),
-            )
-            .truncate(),
+            egui::Label::new(egui::RichText::new(value).font(value_font).color(color)).truncate(),
         );
     });
 }
