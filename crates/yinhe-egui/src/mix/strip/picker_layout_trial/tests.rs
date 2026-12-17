@@ -951,6 +951,127 @@ fn plugin_picker_trial_screenshots() {
     }
 }
 
+/// 生产入口回归：不经原型，直接走 `App::show_global_overlays` 打开真实 PluginPicker，
+/// 验证搜索、收藏、键盘选择与取消语义。
+///
+/// `App` 初始化需要 wgpu 后端（RenderContext），与 desktop_gallery 同理单独运行，
+/// 避免常规测试并发下多个 GPU 上下文与语言/主题切换互相干扰。
+#[test]
+#[ignore = "需要 wgpu 后端，单独运行（同 desktop_gallery）"]
+fn plugin_picker_production_entry_regression() {
+    use egui_kittest::kittest::Queryable as _;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let size = Rc::new(Cell::new(egui::vec2(680.0, 460.0)));
+    let size_out = size.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let sz = viewport.builder.inner_size.expect("窗口必须设置逻辑尺寸");
+        size_out.set(sz);
+        let mut root = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::unique(viewport.ids.this),
+            egui::UiBuilder::new().max_rect(Rect::from_min_size(egui::Pos2::ZERO, sz)),
+        );
+        (viewport.viewport_ui_cb)(&mut root);
+    });
+    let mut harness = egui_kittest::Harness::builder()
+        .wgpu()
+        .with_size(egui::vec2(680.0, 460.0))
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_eframe(|cc| {
+            cc.egui_ctx.set_embed_viewports(false);
+            let mut app = crate::app::App::with_settings(
+                cc,
+                crate::audio_settings::AudioSettings {
+                    theme_base: yinhe_theme::base::BaseColors::DARK,
+                    locale: "zh-CN".into(),
+                    ui_scale: 1.0,
+                    profile: yinhe_editor_core::profile::Profile::Daw,
+                    ..Default::default()
+                },
+            );
+            crate::theme::apply_to_ctx(&cc.egui_ctx);
+            app.new_project();
+            app.mix_host.ui.scanned = Some(typical_plugins());
+            app.mix_host.ui.picker_filter.clear();
+            app.mix_host.ui.picker_fav_only = false;
+            app.mix_host.ui.picker_selected = None;
+            app.mix_host.ui.instrument_picker_for = Some(0);
+            ProductionPickerPreview(app)
+        });
+    harness.set_size(size.get());
+    for _ in 0..6 {
+        harness.step();
+    }
+
+    // 搜索：真实 TextEdit 把过滤写回生产 App 状态。
+    let search = harness.get_by_role(egui::Role::TextInput);
+    search.click();
+    harness.step();
+    harness.event(egui::Event::Text("vital".into()));
+    harness.step();
+    assert_eq!(
+        harness.state().0.mix_host.ui.picker_filter,
+        "vital",
+        "生产入口搜索应写回过滤状态"
+    );
+
+    // 收藏筛选：星标按钮切换生产状态。
+    harness.state_mut().0.mix_host.ui.picker_filter.clear();
+    harness.step();
+    let star_label = t!("hint.mix.picker_fav_filter").to_string();
+    harness
+        .get_by_role_and_label(egui::Role::Button, &star_label)
+        .click();
+    harness.step();
+    assert!(
+        harness.state().0.mix_host.ui.picker_fav_only,
+        "收藏筛选应开启"
+    );
+    harness
+        .get_by_role_and_label(egui::Role::Button, &star_label)
+        .click();
+    harness.step();
+    assert!(
+        !harness.state().0.mix_host.ui.picker_fav_only,
+        "收藏筛选应关闭"
+    );
+
+    // 键盘选择：Space 选中聚焦项并写回生产状态。
+    harness.state_mut().0.mix_host.ui.picker_selected = None;
+    harness.step();
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Dexed")
+        .focus();
+    harness.step();
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    assert_eq!(
+        harness.state().0.mix_host.ui.picker_selected.as_deref(),
+        Some("dexed"),
+        "Space 应选中聚焦插件"
+    );
+
+    // 取消：关闭选择器并清空生产入口标记。
+    let cancel_label = t!("mix.picker_cancel").to_string();
+    harness
+        .get_by_role_and_label(egui::Role::Button, &cancel_label)
+        .click();
+    harness.step();
+    assert!(
+        harness
+            .state()
+            .0
+            .mix_host
+            .ui
+            .instrument_picker_for
+            .is_none(),
+        "取消应关闭生产 PluginPicker"
+    );
+}
+
 #[test]
 #[ignore = "已知缺项：插件信息区长文本溢出；等待组件封装阶段修复，修复后转正"]
 fn plugin_picker_long_content_containment() {
