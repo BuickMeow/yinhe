@@ -86,6 +86,18 @@ fn default_auto_save_interval_secs() -> u64 {
     300
 }
 
+/// 默认钉住的操作菜单动作：与原快捷操作栏 12 个选区动作一致
+/// （`EditAction::pinned_index`：Delete 11 / Duplicate 10 / TransposeUp 12 /
+/// TransposeDown 13 / LengthHalf 20 / LengthDouble 19 / FlipHorizontal 21 /
+/// FlipVertical 22 / Humanize 16 / FillGaps 17 / MergeNotes 18 / GridSplit 23）。
+fn default_pinned_operation_actions() -> Vec<bool> {
+    let mut pins = vec![false; PINNED_OPERATION_ACTIONS_LEN];
+    for idx in [11usize, 10, 12, 13, 20, 19, 21, 22, 16, 17, 18, 23] {
+        pins[idx] = true;
+    }
+    pins
+}
+
 fn default_record_monitor() -> bool {
     true
 }
@@ -355,7 +367,7 @@ impl Default for AudioSettings {
             pinned_file_actions: vec![false; PINNED_FILE_ACTIONS_LEN],
             pinned_edit_actions: vec![false; PINNED_EDIT_ACTIONS_LEN],
             pinned_insert_actions: vec![false; PINNED_INSERT_ACTIONS_LEN],
-            pinned_operation_actions: vec![false; PINNED_OPERATION_ACTIONS_LEN],
+            pinned_operation_actions: default_pinned_operation_actions(),
             pinned_play_pause: false,
             pinned_stop: false,
             pinned_record: false,

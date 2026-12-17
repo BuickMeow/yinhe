@@ -101,23 +101,6 @@ pub fn store_drag_mode(ctx: &egui::Context, mode: SelectionDragMode) {
 /// 浮动工具条按钮：`(icon, action)`。
 pub type BarButton = (MaterialIcon, SelectionAction);
 
-/// 选择工具的浮动条按钮（删除/复制/移调/变速/翻转/人性化/填缝/合并/网格切割）。
-/// 图标旋转由 [`bar_button_rotation`] 决定（如 DOWNLOAD 倒置 180° 表示升八度）。
-pub const SELECT_BAR_BUTTONS: [BarButton; 12] = [
-    (ICON_DELETE, SelectionAction::Delete),
-    (ICON_CONTENT_COPY, SelectionAction::Duplicate),
-    (ICON_DOWNLOAD, SelectionAction::TransposeUp),
-    (ICON_DOWNLOAD, SelectionAction::TransposeDown),
-    (ICON_DOWNLOAD, SelectionAction::LengthHalf),
-    (ICON_UPLOAD, SelectionAction::LengthDouble),
-    (ICON_FLIP, SelectionAction::FlipHorizontal),
-    (ICON_FLIP, SelectionAction::FlipVertical),
-    (ICON_PERSON, SelectionAction::Humanize),
-    (ICON_COMPARE_ARROWS, SelectionAction::FillGaps),
-    (ICON_LINE_STYLE, SelectionAction::MergeNotes),
-    (ICON_GRID_ON, SelectionAction::GridConfirm),
-];
-
 /// 图标旋转角（弧度）。0 = 不旋转。
 /// - 升八度：DOWNLOAD 倒置 180°；
 /// - 变速 ×2：UPLOAD 顺时针 90°；
@@ -145,17 +128,6 @@ const H_PAD: f32 = 8.0;
 const V_PAD: f32 = 6.0;
 /// Spacing between buttons.
 const BTN_SPACING: f32 = 4.0;
-/// transport bar 选择动作组内按钮间距。
-const TRANSPORT_GAP: f32 = 8.0;
-/// transport bar 选择动作组图标尺寸。
-const TRANSPORT_ICON_SIZE: f32 = 20.0;
-/// 两个 transport bar 分组的内容高度；加 5px 上下内边距 = 36px，
-/// 与播放栏岛同高同圆角（`PLAYBACK_ISLAND_H` / `ISLAND_RADIUS`）。
-const GROUP_H: f32 = 26.0;
-/// 选择动作岛左右内边距：外缘到首/末图标的视觉留白。
-const TRANSPORT_PAD_X: f32 = 8.0;
-/// 选择动作岛上下内边距：(36 - 26) / 2。
-const TRANSPORT_PAD_Y: f32 = 5.0;
 /// 拖动模式岛四周内边距：宽高与播放栏单按钮岛同拍（26 + 5×2 = 36）。
 pub(crate) const MODE_ISLAND_PAD: f32 = 5.0;
 /// transport bar 工具组按钮尺寸：与内容高度一致，保证三联图标垂直居中。
@@ -163,90 +135,10 @@ const MODE_BTN_SIZE: f32 = 26.0;
 /// transport bar 工具组图标尺寸。
 const MODE_ICON_SIZE: f32 = 20.0;
 
-/// 选择动作组（岛）宽度：12 个 20px 图标 + 11 个 8px 间距 + 左右 8px 内边距。
-pub(crate) fn transport_buttons_width() -> f32 {
-    let count = SELECT_BAR_BUTTONS.len() as f32;
-    count * TRANSPORT_ICON_SIZE + (count - 1.0) * TRANSPORT_GAP + TRANSPORT_PAD_X * 2.0
-}
-
 /// 拖动模式选择器（岛）宽度：2/3 个 26px 按钮 + 2px 间距 + 四周 5px 内边距。
 pub(crate) fn drag_mode_selector_width(allow_gate: bool) -> f32 {
     let count = if allow_gate { 3.0 } else { 2.0 };
     count * MODE_BTN_SIZE + (count - 1.0) * 2.0 + MODE_ISLAND_PAD * 2.0
-}
-
-/// transport bar 上的选择动作按钮组：与播放栏同款岛（island_bg + 6px 圆角、36px 高，无描边）。
-///
-/// `enabled == false`（无框选）时整组灰显且不可点。
-pub fn show_transport_buttons(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    hovered_hint: &mut Option<String>,
-) -> Option<SelectionAction> {
-    let mut clicked = None;
-    let mut grid_hovered = false;
-    egui::Frame::new()
-        .fill(crate::theme::island_bg())
-        .inner_margin(egui::Margin {
-            left: TRANSPORT_PAD_X as i8,
-            right: TRANSPORT_PAD_X as i8,
-            top: TRANSPORT_PAD_Y as i8,
-            bottom: TRANSPORT_PAD_Y as i8,
-        })
-        .corner_radius(egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8))
-        .show(ui, |ui| {
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.set_min_height(GROUP_H);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = TRANSPORT_GAP;
-                    for (idx, &(icon, action)) in SELECT_BAR_BUTTONS.iter().enumerate() {
-                        let font = egui::FontId::new(TRANSPORT_ICON_SIZE, icon.font_family());
-                        let angle = bar_button_rotation(action);
-                        let resp = if angle == 0.0 {
-                            crate::widgets::hover::hover_button(
-                                ui,
-                                icon.codepoint,
-                                font,
-                                crate::theme::text_label(),
-                                false,
-                                action_hint(action).as_str(),
-                            )
-                        } else {
-                            crate::widgets::hover::hover_button_rotated(
-                                ui,
-                                icon.codepoint,
-                                font,
-                                crate::theme::text_label(),
-                                false,
-                                angle,
-                                action_hint(action).as_str(),
-                            )
-                        };
-                        if resp.clicked() {
-                            clicked = Some(action);
-                        }
-                        if resp.hovered() {
-                            *hovered_hint = Some(action_hint(action));
-                            if action == SelectionAction::GridConfirm {
-                                grid_hovered = true;
-                            }
-                        }
-                        // 倒数第二个按钮画完后清零：最后一个按钮前面的 8px
-                        // 已经由上一个按钮的 advance 加好，只去掉它后面的自动间距。
-                        if idx + 2 == SELECT_BAR_BUTTONS.len() {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                        }
-                    }
-                });
-            });
-        });
-    ui.data_mut(|d| {
-        d.insert_temp(
-            egui::Id::unique(GRID_PREVIEW_HOVER_ID),
-            enabled && grid_hovered,
-        )
-    });
-    clicked
 }
 
 /// 拖动模式选择器内容（由播放栏岛容器包裹，调用方负责岛底与左右内边距）：
@@ -353,6 +245,13 @@ pub fn bar_rect(
 /// 网格切割悬停标志（egui temp data）：为 true 时钢琴卷帘把当前选框
 /// 切换成「网格预览」（强调色选框 + 量化网格线）。
 pub const GRID_PREVIEW_HOVER_ID: &str = "pr_grid_preview_hover";
+
+/// 写入/清除网格切割悬停预览标志（快捷操作栏的网格切割图钉悬停时置 true）。
+pub fn set_grid_preview_hover(ctx: &egui::Context, hovered: bool) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(GRID_PREVIEW_HOVER_ID), hovered);
+    });
+}
 
 /// Show a vertical floating action bar to the right of the selection box.
 ///
@@ -473,7 +372,7 @@ pub fn show(
     }
 
     // 胶囊在选框绘制之后调用；这里写入标记，下一帧选框切成网格预览。
-    ui.data_mut(|d| d.insert_temp(egui::Id::unique(GRID_PREVIEW_HOVER_ID), grid_hovered));
+    set_grid_preview_hover(ui.ctx(), grid_hovered);
 
     result
 }
@@ -505,18 +404,6 @@ mod tests {
         assert!(bar.is_none(), "bar should be clipped at right edge");
     }
 
-    /// 选择工具胶囊要能竖排放下全部 12 个按钮，且不超出内容区。
-    #[test]
-    fn selection_capsule_fits_twelve_buttons() {
-        let sel = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 50.0));
-        let bar = bar_rect(content(), sel, SELECT_BAR_BUTTONS.len()).expect("胶囊应可见");
-        assert!(
-            bar.height() >= 300.0,
-            "12 个 22px 按钮的胶囊高度异常: {bar:?}"
-        );
-        assert!(bar.max.y <= content().max.y, "胶囊超出内容区底部: {bar:?}");
-    }
-
     #[test]
     fn bar_rect_wide_content() {
         let wide = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(2000.0, 600.0));
@@ -525,19 +412,27 @@ mod tests {
         assert!(bar.is_some());
     }
 
-    /// 选择按钮表：动作不重复（防复制粘贴时漏改），且每个动作都有讲解文案来源。
-    /// 新按钮追加末尾，数量变化时此测试会提醒同步提示文案。
+    /// 每个选择动作都必须有非空讲解文案（缺失 key 会回退为 key 本身，也非空；
+    /// 真正的 key 完整性由 i18n_tests 覆盖）。
     #[test]
-    fn select_bar_buttons_are_unique() {
-        assert_eq!(SELECT_BAR_BUTTONS.len(), 12);
-        for (i, &(_, a)) in SELECT_BAR_BUTTONS.iter().enumerate() {
-            for &(_, b) in &SELECT_BAR_BUTTONS[i + 1..] {
-                assert_ne!(a, b, "动作重复绑定: {a:?}");
-            }
-        }
-        // 讲解行必须能取到非空文案（缺失 key 会回退为 key 本身，也非空；
-        // 真正的 key 完整性由 i18n_tests 覆盖）。
-        for &(_, action) in SELECT_BAR_BUTTONS.iter() {
+    fn selection_action_hints_are_nonempty() {
+        let actions = [
+            SelectionAction::Delete,
+            SelectionAction::Duplicate,
+            SelectionAction::TransposeUp,
+            SelectionAction::TransposeDown,
+            SelectionAction::FlipHorizontal,
+            SelectionAction::FlipVertical,
+            SelectionAction::LengthDouble,
+            SelectionAction::LengthHalf,
+            SelectionAction::Humanize,
+            SelectionAction::FillGaps,
+            SelectionAction::MergeNotes,
+            SelectionAction::GridConfirm,
+            SelectionAction::LineConfirm,
+            SelectionAction::ScissorsConfirm,
+        ];
+        for action in actions {
             assert!(!action_hint(action).is_empty(), "缺少讲解文案: {action:?}");
         }
     }

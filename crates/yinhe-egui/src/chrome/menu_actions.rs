@@ -582,10 +582,8 @@ pub struct ActionBarContext<'a> {
     pub settings: &'a mut crate::audio_settings::AudioSettings,
     /// 当前文档 PR 是否为纵向瀑布流（只读，切换由 main_loop 落地到文档视口）。
     pub orientation_vertical: bool,
-    /// 当前是否存在 PR 框选（决定选择动作按钮是否可用；None 文档 = false）。
+    /// 当前是否存在 PR 框选（决定操作/编辑动作是否可用；None 文档 = false）。
     pub selection_available: bool,
-    /// 当前以 PR 为主视图：选择器提供 Gate/Scale/Riff；AR 只提供 Scale/Riff。
-    pub pianoroll_active: bool,
 }
 
 #[derive(Default)]
@@ -606,8 +604,6 @@ pub struct ActionBarResponse {
     pub set_loop: Option<bool>,
     /// 循环区间设为当前选区。
     pub loop_selection: bool,
-    /// transport bar 上选择动作按钮的点击（None = 未点击）。
-    pub selection_action: Option<crate::widgets::selection_actions::SelectionAction>,
     pub pending_file_action: Option<FileAction>,
     pub pending_edit_action: Option<EditAction>,
     /// 插入菜单点击（None = 未点击）。
@@ -629,7 +625,6 @@ impl ActionBarResponse {
         self.set_automation_panels = other.set_automation_panels.or(self.set_automation_panels);
         self.set_loop = other.set_loop.or(self.set_loop);
         self.loop_selection |= other.loop_selection;
-        self.selection_action = other.selection_action.or(self.selection_action);
         self.pending_file_action = other.pending_file_action.or(self.pending_file_action);
         self.pending_edit_action = other.pending_edit_action.or(self.pending_edit_action);
         self.pending_insert_action = other.pending_insert_action.or(self.pending_insert_action);
@@ -703,24 +698,6 @@ pub const EDIT_GROUPS: [MenuGroup<'static, EditAction>; 3] = [
             EditAction::FilterSelection,
         ],
     ),
-];
-
-/// 操作菜单动作（框选后可批量使用），顺序即 transport bar 图钉按钮顺序。
-pub const OPERATION_ACTIONS: [EditAction; 14] = [
-    EditAction::Delete,
-    EditAction::Duplicate,
-    EditAction::TransposeUp,
-    EditAction::TransposeDown,
-    EditAction::LengthHalf,
-    EditAction::LengthDouble,
-    EditAction::FlipHorizontal,
-    EditAction::FlipVertical,
-    EditAction::Humanize,
-    EditAction::FillGaps,
-    EditAction::MergeNotes,
-    EditAction::GridSplit,
-    EditAction::DedupWithinTrack,
-    EditAction::DedupAcrossTracks,
 ];
 
 /// 操作菜单分组：基础｜变换｜清理｜去重。
@@ -798,10 +775,58 @@ mod tests {
             crate::chrome::insert_actions::InsertAction::ALL.len()
         );
         assert!(
-            s.pinned_operation_actions.len() >= OPERATION_ACTIONS.len(),
-            "pinned_operation_actions({}) < OPERATION_ACTIONS({})",
+            s.pinned_operation_actions.len() >= EditAction::ALL.len(),
+            "pinned_operation_actions({}) < EditAction::ALL({})",
             s.pinned_operation_actions.len(),
-            OPERATION_ACTIONS.len()
+            EditAction::ALL.len()
+        );
+    }
+
+    /// 默认配置钉住原快捷操作栏的 12 个选区动作（不钉住去重两项），其余菜单无默认图钉。
+    #[test]
+    fn default_settings_pin_legacy_twelve_operations() {
+        let s = crate::audio_settings::AudioSettings::default();
+        let expected = [
+            EditAction::Delete,
+            EditAction::Duplicate,
+            EditAction::TransposeUp,
+            EditAction::TransposeDown,
+            EditAction::LengthHalf,
+            EditAction::LengthDouble,
+            EditAction::FlipHorizontal,
+            EditAction::FlipVertical,
+            EditAction::Humanize,
+            EditAction::FillGaps,
+            EditAction::MergeNotes,
+            EditAction::GridSplit,
+        ];
+        let pinned: Vec<EditAction> = OPERATION_GROUPS
+            .iter()
+            .flat_map(|g| g.items.iter().copied())
+            .filter(|a| {
+                s.pinned_operation_actions
+                    .get(a.pinned_index())
+                    .copied()
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(pinned, expected);
+        assert_eq!(
+            s.pinned_operation_actions.iter().filter(|p| **p).count(),
+            12
+        );
+        assert!(s.pinned_file_actions.iter().all(|p| !*p));
+        assert!(s.pinned_edit_actions.iter().all(|p| !*p));
+        assert!(s.pinned_insert_actions.iter().all(|p| !*p));
+        assert!(
+            !s.pinned_play_pause
+                && !s.pinned_stop
+                && !s.pinned_record
+                && !s.pinned_step_input
+                && !s.pinned_tap_tempo
+                && !s.pinned_automation_write
+                && !s.pinned_loop
+                && !s.pinned_loop_selection
         );
     }
 }

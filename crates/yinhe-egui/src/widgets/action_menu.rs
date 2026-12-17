@@ -352,6 +352,9 @@ fn show_group_title(ui: &mut egui::Ui, title: &str) {
     });
 }
 
+/// 按图钉数组渲染已钉住的菜单动作；返回网格切割按钮是否悬停（供 PR 网格预览）。
+///
+/// `pinned` 按 `action.pinned_index()` 索引，与菜单图钉写入的索引一致（与 `actions` 顺序无关）。
 #[allow(clippy::too_many_arguments)]
 pub fn pinned_action_buttons<T: PopupRow>(
     ui: &mut egui::Ui,
@@ -363,10 +366,12 @@ pub fn pinned_action_buttons<T: PopupRow>(
     loading: bool,
     hovered_hint: &mut Option<String>,
     pending: &mut Option<T>,
-) {
+) -> bool {
     let btn_size = egui::vec2(crate::theme::ICON_BTN_SIZE, crate::theme::ICON_BTN_SIZE);
-    for (idx, &action) in actions.iter().enumerate() {
-        if !pinned.get(idx).copied().unwrap_or(false) {
+    let mut grid_hovered = false;
+    for &action in actions {
+        let pin_idx = action.pinned_index();
+        if !pinned.get(pin_idx).copied().unwrap_or(false) {
             continue;
         }
         let enabled = action.is_enabled(has_active, loading)
@@ -387,7 +392,7 @@ pub fn pinned_action_buttons<T: PopupRow>(
                 .unwrap_or(crate::theme::selected_bg())
         });
         let resp = ui
-            .push_id((id_prefix, action.pinned_index()), |ui| {
+            .push_id((id_prefix, pin_idx), |ui| {
                 crate::widgets::flat::flat_button_filled(
                     ui,
                     icon.rich_text()
@@ -406,6 +411,10 @@ pub fn pinned_action_buttons<T: PopupRow>(
         }
         if resp.hovered() {
             *hovered_hint = Some(t!(action.label_key()).to_string());
+            if action.action_id() == yinhe_editor_core::shortcuts::ACTION_GRID_SPLIT {
+                grid_hovered = true;
+            }
         }
     }
+    grid_hovered
 }

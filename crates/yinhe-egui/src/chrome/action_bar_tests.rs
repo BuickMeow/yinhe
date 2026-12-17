@@ -124,6 +124,7 @@ fn play_menu_rows_have_consistent_spacing() {
 // ─────────────────────────────────────────────────────────────
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 /// 测试状态：记录隐藏按钮（模拟 transport bar 上的透明图标）是否被点击。
 #[derive(Default)]
@@ -161,7 +162,6 @@ fn make_transport_harness_with_settings<'a>(
                     step_input: false,
                     orientation_vertical: false,
                     selection_available: false,
-                    pianoroll_active: false,
                 };
                 show(ui, &mut ctx);
             },
@@ -171,6 +171,49 @@ fn make_transport_harness_with_settings<'a>(
 
 fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
     make_transport_harness_with_settings(doc, AudioSettings::default())
+}
+
+/// 清空默认 12 个操作图钉，得到“没有任何钉住动作”的设置。
+fn settings_without_pins() -> AudioSettings {
+    let mut settings = AudioSettings::default();
+    settings.pinned_operation_actions.fill(false);
+    settings
+}
+
+/// 渲染标题栏空位 + 快捷操作栏后，返回主内容区可用的上沿 y。
+fn render_main_top(settings: AudioSettings) -> f32 {
+    let mut file_loader = FileLoader::new(yinhe_editor_core::progress::new_shared());
+    let mut follow_mode = FollowMode::None;
+    let mut settings = settings;
+    let mut first_frame = true;
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1200.0, 200.0))
+        .build_ui_state(
+            move |ui, top: &mut f32| {
+                if first_frame {
+                    first_frame = false;
+                    ui.ctx().add_font(egui_material_icons::font_insert());
+                    return;
+                }
+                let mut ctx = ActionBarContext {
+                    file_loader: &mut file_loader,
+                    doc: None,
+                    follow_mode: &mut follow_mode,
+                    settings: &mut settings,
+                    is_recording: false,
+                    step_input: false,
+                    orientation_vertical: false,
+                    selection_available: false,
+                };
+                let _ = show(ui, &mut ctx);
+                *top = ui.available_rect_before_wrap().min.y;
+            },
+            0.0f32,
+        );
+    h.step();
+    h.step();
+    *h.state()
 }
 
 /// 同 make_transport_harness，但在左侧空白区放一个透明按钮
@@ -201,7 +244,6 @@ fn make_harness_with_hidden_button<'a>(doc: Option<&'a Document>) -> Harness<'a,
                     step_input: false,
                     orientation_vertical: false,
                     selection_available: false,
-                    pianoroll_active: false,
                 };
                 show(ui, &mut ctx);
                 // 透明隐藏按钮：位于左侧空白区 x 200..224、y 8..32
@@ -426,12 +468,9 @@ fn drag_on_hidden_button_does_not_start_drag() {
     release_at_state(&mut h, start + egui::vec2(10.0, 0.0), 2.15);
 }
 
-/// 回归：选择动作组左右视觉边距必须对称。
-///
-/// egui 在最后一个按钮之后会自动再 advance 一次 `item_spacing`，旧实现又在
-/// 末尾补了 3px，导致右侧比左侧多 8px。这里用实际绘制的图标位置约束。
+/// 回归：操作图钉岛左右视觉边距必须对称（首图标删除、末图标网格切割）。
 #[test]
-fn selection_group_horizontal_padding_is_symmetric() {
+fn operation_island_horizontal_padding_is_symmetric() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut h = make_transport_harness(Some(&doc));
     h.step();
@@ -468,7 +507,7 @@ fn selection_group_horizontal_padding_is_symmetric() {
     for cs in &h.output().shapes {
         walk(&cs.shape, &mut frame, &mut first, &mut last);
     }
-    let frame = frame.expect("应绘制选择动作组外框");
+    let frame = frame.expect("应绘制操作图钉岛外框");
     let (first_x, _) = first.expect("应绘制首个动作图标");
     let (last_x, last_w) = last.expect("应绘制最后一个动作图标");
     let left = first_x - frame.min.x;
@@ -477,10 +516,10 @@ fn selection_group_horizontal_padding_is_symmetric() {
         (left - right).abs() <= 1.0,
         "左右边距应一致：left={left}, right={right}, frame={frame:?}"
     );
-    // 12 个 20px 图标 + 11 个 8px 间距 + 左右各 8px。
+    // 默认 12 个 32px 按钮 + 11 个 2px 间距 + 左右各 2px 内边距。
     assert!(
-        (frame.width() - 344.0).abs() <= 1.0,
-        "组宽应保留 11 个按钮间距、只去掉最后一个之后的多余间距；实际 {}",
+        (frame.width() - pinned_island_width(12)).abs() <= 1.0,
+        "操作岛宽应为 12 按钮 + 间距 + 内边距；实际 {}",
         frame.width()
     );
 }
@@ -503,7 +542,7 @@ fn collect_islands(h: &Harness<'_, ()>) -> Vec<(egui::Rect, egui::CornerRadius, 
 }
 
 /// 回归：快捷操作栏改为播放栏同款岛（island_bg + 6px 圆角、36px 高、无描边），
-/// 整组贴右缘（面板右边距 8px）；拖动模式已迁到播放栏，默认只剩选择动作组。
+/// 默认设置钉住原 12 个操作动作，因此只显示一座操作岛并贴右缘。
 #[test]
 fn islands_follow_playback_style_and_align_right() {
     let doc = yinhe_test_helpers::make_test_document();
@@ -515,7 +554,7 @@ fn islands_follow_playback_style_and_align_right() {
     assert_eq!(
         islands.len(),
         1,
-        "默认工程应只有选择动作组一座岛：{islands:?}"
+        "默认设置应只有钉住操作动作的一座岛：{islands:?}"
     );
     for (rect, corner_radius, stroke) in &islands {
         assert!(
@@ -530,9 +569,8 @@ fn islands_follow_playback_style_and_align_right() {
         assert_eq!(stroke.width, 0.0, "岛不应带描边");
     }
     assert!(
-        (islands[0].0.width() - crate::widgets::selection_actions::transport_buttons_width()).abs()
-            <= 0.01,
-        "选择动作岛宽异常: {:?}",
+        (islands[0].0.width() - pinned_island_width(12)).abs() <= 0.01,
+        "操作岛应含默认 12 个 32px 按钮：{:?}",
         islands[0].0
     );
     assert!(
@@ -542,15 +580,17 @@ fn islands_follow_playback_style_and_align_right() {
     );
 }
 
-/// 回归：pinned 快捷动作组须包进同一座岛，仍保持 2px 按钮间距并贴右排列。
+/// 回归：图钉动作按来源菜单分岛（文件/编辑/操作/播放），岛间 4px，整组贴右排列。
 #[test]
-fn pinned_actions_render_in_own_island() {
+fn pinned_actions_group_by_menu_and_align_right() {
     let doc = yinhe_test_helpers::make_test_document();
-    let settings = AudioSettings {
+    let mut settings = AudioSettings {
         pinned_play_pause: true,
         pinned_stop: true,
         ..Default::default()
     };
+    settings.pinned_file_actions[FileAction::Save.pinned_index()] = true;
+    settings.pinned_edit_actions[EditAction::Undo.pinned_index()] = true;
     let mut h = make_transport_harness_with_settings(Some(&doc), settings);
     h.step();
     h.step();
@@ -558,14 +598,16 @@ fn pinned_actions_render_in_own_island() {
     let islands = collect_islands(&h);
     assert_eq!(
         islands.len(),
-        2,
-        "开启两个 pinned 动作后应有两座岛（pinned + 选择动作）：{islands:?}"
+        4,
+        "应显示文件/编辑/操作/播放四座岛：{islands:?}"
     );
-    assert!(
-        (islands[0].0.width() - (2.0 * crate::theme::ICON_BTN_SIZE + 2.0 + 4.0)).abs() <= 0.01,
-        "pinned 岛宽应为 2 个 32px 按钮 + 2px 间距 + 左右 2px 内边距：{:?}",
-        islands[0].0
-    );
+    let expected_counts = [1usize, 1, 12, 2];
+    for ((rect, _, _), count) in islands.iter().zip(expected_counts) {
+        assert!(
+            (rect.width() - pinned_island_width(count)).abs() <= 0.01,
+            "{count} 按钮岛宽异常：{rect:?}"
+        );
+    }
     for pair in islands.windows(2) {
         let gap = pair[1].0.min.x - pair[0].0.max.x;
         assert!(
@@ -574,8 +616,71 @@ fn pinned_actions_render_in_own_island() {
         );
     }
     assert!(
-        (islands[1].0.max.x - 1184.0).abs() <= 0.01,
+        (islands[3].0.max.x - 1184.0).abs() <= 0.01,
         "整组应贴右缘（面板右边距 8px → 岛右缘 1184）：实际右缘 {}",
-        islands[1].0.max.x
+        islands[3].0.max.x
     );
+}
+
+/// 回归：图钉按 `pinned_index()` 查表，而不是动作表枚举下标；黑乐谱不显示录音图钉。
+#[test]
+fn pinned_lookup_uses_pinned_index_and_filters_recording_only() {
+    let doc = yinhe_test_helpers::make_test_document();
+    let mut settings = settings_without_pins();
+    settings.pinned_file_actions[FileAction::ImportMidi.pinned_index()] = true;
+    settings.pinned_play_pause = true;
+    settings.pinned_loop = true;
+    settings.pinned_record = true;
+    settings.profile = yinhe_editor_core::profile::Profile::BlackMidi;
+    let mut h = make_transport_harness_with_settings(Some(&doc), settings);
+    h.step();
+    h.step();
+
+    assert!(
+        h.query_by_label(t!("file.import_midi").as_ref()).is_some(),
+        "pinned_index=13 应渲染导入 MIDI，而不是 FILE Array 下标 13 的退出"
+    );
+    assert!(
+        h.query_by_label(t!("shortcuts.play_toggle").as_ref())
+            .is_some(),
+        "播放/暂停图钉应渲染"
+    );
+    assert!(
+        h.query_by_label(t!("menu.loop").as_ref()).is_some(),
+        "循环图钉（pinned_index=6）应渲染"
+    );
+    assert!(
+        h.query_by_label(t!("menu.record").as_ref()).is_none(),
+        "黑乐谱不显示录音图钉"
+    );
+}
+
+/// 没有任何钉住动作时整栏消失、主区域上沿扩大；只有 DAW 可见的录音图钉不算有内容。
+#[test]
+fn empty_action_bar_hides_panel_and_grows_main_area() {
+    let with_bar = render_main_top(AudioSettings::default());
+    let without_bar = render_main_top(settings_without_pins());
+    assert!(
+        without_bar < with_bar,
+        "无图钉时应不占顶部面板：with={with_bar} without={without_bar}"
+    );
+    assert!(
+        (with_bar - without_bar - crate::theme::ACTION_BAR_H).abs() <= 0.5,
+        "隐藏后主区域上沿应恰好回收快捷操作栏高度 {}：with={with_bar} without={without_bar}",
+        crate::theme::ACTION_BAR_H
+    );
+    assert!(
+        !has_any_pinned(&settings_without_pins()),
+        "清空图钉后不应认为有钉住动作"
+    );
+    let mut non_daw = settings_without_pins();
+    non_daw.pinned_record = true;
+    non_daw.profile = yinhe_editor_core::profile::Profile::BlackMidi;
+    assert!(
+        !has_any_pinned(&non_daw),
+        "黑乐谱的录音图钉不可见，不应撑出操作栏"
+    );
+    let mut daw = settings_without_pins();
+    daw.pinned_record = true;
+    assert!(has_any_pinned(&daw), "DAW 可见的录音图钉应撑出操作栏");
 }

@@ -522,7 +522,6 @@ mod tests {
                         step_input: false,
                         orientation_vertical: false,
                         selection_available: false,
-                        pianoroll_active: false,
                     };
                     let outcome = show(
                         ui,

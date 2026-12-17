@@ -52,29 +52,6 @@ pub(crate) fn hover_button_sized(
     )
 }
 
-/// 与 `hover_button` 相同，但文字/图标绕按钮中心旋转 `angle` 弧度。
-/// 用于同一按钮表达两个方向状态（如方向图标旋转 90° 表示纵向瀑布流）。
-pub(crate) fn hover_button_rotated(
-    ui: &mut egui::Ui,
-    text: &str,
-    font_id: egui::FontId,
-    inactive_color: egui::Color32,
-    is_active: bool,
-    angle: f32,
-    accessible_name: &str,
-) -> egui::Response {
-    hover_button_impl(
-        ui,
-        text,
-        font_id,
-        inactive_color,
-        is_active,
-        angle,
-        accessible_name,
-        None,
-    )
-}
-
 /// 与 `hover_button` 相同，但点击区固定为 `size` 且文字/图标绕中心旋转 `angle`。
 #[allow(clippy::too_many_arguments)] // 自绘按钮参数透传
 pub(crate) fn hover_button_sized_rotated(
