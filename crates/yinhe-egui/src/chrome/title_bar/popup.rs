@@ -64,6 +64,7 @@ pub(super) fn show(
     let area = egui::Area::new(state_id().with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(x, m.bar_rect.max.y + 4.0))
+        .default_size(egui::vec2(width + 32.0, max_h + 32.0))
         .constrain(true)
         .show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {

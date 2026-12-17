@@ -1054,4 +1054,31 @@ mod tests {
         );
         assert_ne!(suffix_color, Some(egui::Color32::WHITE));
     }
+
+    /// 欢迎页 popup 内容不超过屏幕可用高度时不得被 Area 默认 400px 父高度压出滚动。
+    #[test]
+    fn welcome_popup_shows_all_recent_rows_without_scrolling() {
+        let mut d0 = yinhe_test_helpers::make_test_document();
+        d0.file_name = "alpha.mid".to_string();
+        let recent: Vec<String> = (0..10).map(|i| format!("/tmp/song{i}.mid")).collect();
+        let docs = vec![d0];
+        let mut h = make_harness(&docs, &recent);
+        h.run();
+        click_at(&mut h, title_center(), 2.0);
+        h.run();
+        assert!(popup_open(&h), "点击标题应打开欢迎页 popup");
+        let area = h
+            .ctx
+            .memory(|m| m.area_rect(popup::state_id().with("area")))
+            .expect("popup 应有 Area 矩形");
+        let last_row = h.get_by_label_contains("song9").rect();
+        assert!(
+            area.height() > 400.0,
+            "popup 高度不应被 Area 默认父高度 400 卡住：area={area:?}"
+        );
+        assert!(
+            area.min.y <= last_row.min.y && last_row.max.y <= area.max.y,
+            "末尾最近行应在 popup 区域内（不滚动）：area={area:?} row={last_row:?}"
+        );
+    }
 }
