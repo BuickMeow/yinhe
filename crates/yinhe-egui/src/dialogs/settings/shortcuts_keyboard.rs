@@ -18,6 +18,8 @@ use yinhe_editor_core::shortcuts::{self as sc, KeyCombo};
 use super::keyboard_layout::{KeyCap, Modifier, ansi_layout, row_units};
 use crate::audio_settings::AudioSettings;
 use crate::ui_kit::layout::SlotRow;
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 一条绑定：动作 + 完整组合键。
 #[derive(Clone)]
@@ -83,11 +85,29 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         ui.add_space(6.0);
         let label = format!("{} +", m.label());
         let clear_text = t!("settings.shortcuts.keyboard.clear_filter");
+        // 高度契约：按钮实际高为 control::h，父级据此裁决整行高度，
+        // 不用固定 18（未缩放）让按钮反过来撑破槽位。
+        let filter_h = crate::widgets::control::h(ui.ctx());
+        let tokens = Tokens::active(ui.ctx());
+        // 宽度同样由父级裁决：内容列测量值与按钮实际宽度共用同一 CSS 基准，
+        // 避免 measure 与按钮各算一套导致溢出或窄到看不见。
+        let clear_w_css = (ui
+            .painter()
+            .layout_no_wrap(
+                clear_text.as_ref().to_owned(),
+                typography::font_id(&tokens, TypeStyle::Button),
+                tokens.palette.text_2,
+            )
+            .size()
+            .x
+            / tokens.factor
+            + 28.0)
+            .max(76.0);
         SlotRow::new()
             .content()
             .content()
-            .gap(6.0)
-            .height(18.0)
+            .gap(tokens.px(6.0))
+            .height(filter_h)
             .show(
                 ui,
                 &[
@@ -99,7 +119,7 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                         )
                         .size()
                         .x,
-                    96.0,
+                    tokens.px(clear_w_css),
                 ],
                 |cells| {
                     cells.child_centered(0, |ui| {
@@ -109,7 +129,7 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                         if crate::ui_kit::compat::flat_button_filled_ghost(
                             ui,
                             clear_text.as_ref(),
-                            egui::vec2(0.0, 18.0),
+                            egui::vec2(clear_w_css * tokens.factor, filter_h),
                             None,
                             true,
                         )

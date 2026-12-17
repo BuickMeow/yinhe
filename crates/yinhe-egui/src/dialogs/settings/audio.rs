@@ -369,17 +369,22 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                     changed = true;
                 }
                 if settings.max_voices == 0 {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} {})",
-                            t!("settings.audio.max_voices_auto").as_ref(),
-                            yinhe_types::DEFAULT_MAX_VOICES
-                        ))
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::BODY_FONT,
-                        ))
-                        .color(crate::theme::text_secondary()),
+                    // 尺寸需求服从父级：right_to_left 槽里先放了固定宽 stepper，
+                    // 提示文案必须截断到剩余宽度，否则英文长翻译会左溢控制列。
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "{} {})",
+                                t!("settings.audio.max_voices_auto").as_ref(),
+                                yinhe_types::DEFAULT_MAX_VOICES
+                            ))
+                            .size(crate::scaling::scaled_font(
+                                ui.ctx(),
+                                crate::theme::BODY_FONT,
+                            ))
+                            .color(crate::theme::text_secondary()),
+                        )
+                        .truncate(),
                     );
                 }
             },

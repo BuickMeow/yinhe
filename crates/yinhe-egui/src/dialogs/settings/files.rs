@@ -122,7 +122,9 @@ pub fn show_files_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                     settings.dialog_dirs.remove(&kind);
                     changed = true;
                 }
-                let path_w = crate::scaling::scaled_font(ui.ctx(), 180.0);
+                // 宽度契约：路径文本吃控制列的剩余宽度，而不是固定 180，
+                // 否则两枚按钮 + 间距 + 180 会超过 settings_row 的控制列 reserve。
+                let path_w = ui.available_width().max(1.0);
                 match settings.dialog_dir(kind) {
                     Some(dir) => {
                         path_text(ui, dir, path_w, Some(dir));
