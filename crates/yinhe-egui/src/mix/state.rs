@@ -18,7 +18,7 @@ pub(crate) struct MixUiState {
     pub(crate) smoothed: Vec<MeterState>,
     pub(crate) smoothed_master: MeterState,
     /// 本帧总输出电平显示值 `((level L,R), (hold L,R))`：main_loop 每帧只更新
-    /// 一次（[`update_master_meter`]），混音台 master 条与走带栏时间码表共用，
+    /// 一次（[`update_master_meter`]），混音台 master 条与播放栏时间码表共用，
     /// 避免同一帧两次衰减。
     pub(crate) master_display: ((f32, f32), (f32, f32)),
     /// 每轨电平表弹道状态（索引 = 音轨；仅播放时有值）。

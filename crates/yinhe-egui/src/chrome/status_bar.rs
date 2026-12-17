@@ -12,8 +12,8 @@ fn metric_label(ui: &mut egui::Ui, label: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(label)
-                .size(crate::theme::MODE_LABEL_FONT)
-                .color(crate::theme::mode_bar_text()),
+                .size(crate::theme::STATUS_LABEL_FONT)
+                .color(crate::theme::status_bar_text()),
         )
         .selectable(false),
     );
@@ -58,7 +58,7 @@ fn metric_text_width(ui: &egui::Ui, text: &str, color: egui::Color32) -> f32 {
     ui.painter()
         .layout_no_wrap(
             text.to_string(),
-            egui::FontId::proportional(crate::theme::MODE_LABEL_FONT),
+            egui::FontId::proportional(crate::theme::STATUS_LABEL_FONT),
             color,
         )
         .size()
@@ -102,7 +102,7 @@ pub fn show(
                     let cpu_value = format!("{:.1}%", cpu_usage);
                     let mem_value = format!("{:.1} MB", mem_mb);
                     let fps_value = format!("{:.1}", fps);
-                    let label_color = crate::theme::mode_bar_text();
+                    let label_color = crate::theme::status_bar_text();
                     let value_color = crate::theme::accent_active();
                     let measures = [
                         0.0,
@@ -136,7 +136,7 @@ pub fn show(
                         .show(ui, &measures, |cells| {
                             cells.child_centered(1, |ui| metric_label(ui, "CPU"));
                             cells.child_centered(2, |ui| {
-                                metric_value(ui, &cpu_value, crate::theme::MODE_LABEL_FONT);
+                                metric_value(ui, &cpu_value, crate::theme::STATUS_LABEL_FONT);
                             });
                             cells.child_centered(4, |ui| metric_label(ui, "MEM"));
                             mem_hovered = cells
@@ -145,7 +145,7 @@ pub fn show(
                                     metric_value_clickable(
                                         ui,
                                         &mem_value,
-                                        crate::theme::MODE_LABEL_FONT,
+                                        crate::theme::STATUS_LABEL_FONT,
                                         || {
                                             *show_mem_breakdown = true;
                                             crate::chrome::dialog::raise_viewport(
@@ -163,13 +163,13 @@ pub fn show(
                                 metric_value_clickable(
                                     ui,
                                     &lod_text,
-                                    crate::theme::MODE_LABEL_FONT,
+                                    crate::theme::STATUS_LABEL_FONT,
                                     || {},
                                 );
                             });
                             cells.child_centered(10, |ui| metric_label(ui, "FPS"));
                             cells.child_centered(11, |ui| {
-                                metric_value(ui, &fps_value, crate::theme::MODE_LABEL_FONT);
+                                metric_value(ui, &fps_value, crate::theme::STATUS_LABEL_FONT);
                             });
                         });
 
@@ -191,8 +191,8 @@ pub fn show(
                             egui::pos2(hint_x, bar_center_y),
                             egui::Align2::LEFT_CENTER,
                             text,
-                            egui::FontId::proportional(crate::theme::MODE_LABEL_FONT),
-                            crate::theme::mode_bar_text(),
+                            egui::FontId::proportional(crate::theme::STATUS_LABEL_FONT),
+                            crate::theme::status_bar_text(),
                         );
                     }
                 },

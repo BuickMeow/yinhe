@@ -173,7 +173,7 @@ fn menu_button(
             crate::widgets::flat::flat_button_filled(
                 ui,
                 icon.rich_text()
-                    .size(crate::theme::TRANSPORT_BTN_FONT)
+                    .size(crate::theme::ICON_BTN_FONT)
                     .color(crate::theme::text_primary()),
                 btn_size,
                 None,

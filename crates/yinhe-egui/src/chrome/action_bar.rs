@@ -36,11 +36,11 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
     let mut hovered_hint: Option<String> = None;
     let mut bar_rect = egui::Rect::NOTHING;
 
-    let panel = egui::Panel::top("transport_bar")
+    let panel = egui::Panel::top("action_bar")
         .show_separator_line(false)
         // 固定高度：首帧字体度量/控件高度未稳定时，若按内容自适应会让面板高度
         // 在两帧间跳动（内容区忽高忽低，wgpu 纹理边缘露出一条黑边）。
-        .exact_size(crate::theme::TRANSPORT_BAR_H)
+        .exact_size(crate::theme::ACTION_BAR_H)
         .frame(egui::Frame {
             fill: crate::theme::workspace_bg(),
             inner_margin: egui::Margin {
@@ -206,7 +206,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
             bar_rect = ui.max_rect();
 
             const DOUBLE_CLICK_MS: f64 = 400.0;
-            let dbl_id = ui.scope_id().with("transport_bar_dbl_click");
+            let dbl_id = ui.scope_id().with("action_bar_dbl_click");
             if ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary))
                 && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
             {
@@ -268,9 +268,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
     if let Some(hint) = hovered_hint {
         crate::widgets::hint::set(ui.ctx(), hint);
     } else if pointer_pos.is_some_and(|p| bar_rect.contains(p)) {
-        crate::widgets::hint::set(ui.ctx(), t!("hint.transport_blank"));
+        crate::widgets::hint::set(ui.ctx(), t!("hint.action_blank"));
     } else if pointer_pos.is_some_and(|p| panel.response.rect.contains(p)) {
-        crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.transport_bar"));
+        crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.action_bar"));
     }
 
     // 「写入自动化」开关：直接落 settings（无需经 response 往返）。

@@ -17,8 +17,8 @@ pub(crate) fn smoothed_peak(
     (s.level(), s.hold())
 }
 
-/// 更新总输出电平弹道（每帧一次，main_loop 在走带栏之前调用）。结果存入
-/// [`MixUiState::master_display`]，供混音台 master 条与走带栏时间码表复用。
+/// 更新总输出电平弹道（每帧一次，main_loop 在快捷操作栏之前调用）。结果存入
+/// [`MixUiState::master_display`]，供混音台 master 条与播放栏时间码表复用。
 pub(crate) fn update_master_meter(app: &mut App, dt: f32) -> ((f32, f32), (f32, f32)) {
     let raw = app
         .audio
@@ -33,7 +33,7 @@ pub(crate) fn update_master_meter(app: &mut App, dt: f32) -> ((f32, f32), (f32, 
     app.mix_host.ui.master_display
 }
 
-/// 更新每轨电平表弹道（每帧一次，main_loop 在走带栏/编排视图之前调用）。
+/// 更新每轨电平表弹道（每帧一次，main_loop 在快捷操作栏/编排视图之前调用）。
 /// 读数来自引擎（仅播放时非零），结果存入 [`MixUiState::track_display`]。
 pub(crate) fn update_track_meters(app: &mut App, dt: f32) {
     let n = app

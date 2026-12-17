@@ -150,7 +150,7 @@ const TRANSPORT_GAP: f32 = 8.0;
 /// transport bar 选择动作组图标尺寸。
 const TRANSPORT_ICON_SIZE: f32 = 20.0;
 /// 两个 transport bar 分组的内容高度；加 2px 上下内边距 + 1px 描边 = 32px，
-/// 与菜单按钮 `TRANSPORT_BTN_SIZE` 对齐。
+/// 与菜单按钮 `ICON_BTN_SIZE` 对齐。
 const GROUP_H: f32 = 26.0;
 /// transport bar 工具组按钮尺寸：与内容高度一致，保证三联图标垂直居中。
 const MODE_BTN_SIZE: f32 = 26.0;

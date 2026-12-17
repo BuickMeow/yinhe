@@ -78,7 +78,7 @@ pub fn popup_menu_row(
             crate::theme::text_disabled()
         }
     });
-    // 菜单项悬停讲解（mode bar）：名称 + 快捷键；与走带栏图钉按钮（pinned_action_buttons
+    // 菜单项悬停讲解（状态栏）：名称 + 快捷键；与快捷操作栏图钉按钮（pinned_action_buttons
     // 用 label）一致，给每项一个讲解。
     let item_hint = match spec.shortcut {
         Some(s) if !s.is_empty() => format!("{} · {}", spec.label, s),
@@ -128,7 +128,7 @@ pub fn popup_menu_row(
         let mut pin_resp = None;
         if let (Some(is_pinned), Some(pin_rect)) = (spec.pin, cells.slot_rect(1)) {
             let ui_ref = cells.ui_ref();
-            // 无背景，仅前景四态（与 mode_bar hover_button 一致），用 pin_index 固定 Id 避免错位
+            // 无背景，仅前景四态（与状态栏按钮一致），用 pin_index 固定 Id 避免错位
             let pin_id = if let Some(idx) = spec.pin_index {
                 ui_ref.scope_id().with(("pin", idx))
             } else {
@@ -364,10 +364,7 @@ pub fn pinned_action_buttons<T: PopupRow>(
     hovered_hint: &mut Option<String>,
     pending: &mut Option<T>,
 ) {
-    let btn_size = egui::vec2(
-        crate::theme::TRANSPORT_BTN_SIZE,
-        crate::theme::TRANSPORT_BTN_SIZE,
-    );
+    let btn_size = egui::vec2(crate::theme::ICON_BTN_SIZE, crate::theme::ICON_BTN_SIZE);
     for (idx, &action) in actions.iter().enumerate() {
         if !pinned.get(idx).copied().unwrap_or(false) {
             continue;
@@ -394,7 +391,7 @@ pub fn pinned_action_buttons<T: PopupRow>(
                 crate::widgets::flat::flat_button_filled(
                     ui,
                     icon.rich_text()
-                        .size(crate::theme::TRANSPORT_BTN_FONT)
+                        .size(crate::theme::ICON_BTN_FONT)
                         .color(color),
                     btn_size,
                     sel_bg,

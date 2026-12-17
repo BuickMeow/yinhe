@@ -12,9 +12,9 @@ pub const SPLIT_GAP: f32 = 2.0;
 pub const SPLIT_HANDLE_W: f32 = 2.0;
 /// 岛之间的间距（AR/PR/属性栏）；这个间隙本身就是拖拽区域，不再放分割条控件。
 pub const ISLAND_GAP: f32 = 4.0;
-/// 岛容器的圆角半径。内容贴边绘制；与 transport bar 菜单按钮（flat 按钮 6px）一致。
+/// 岛容器的圆角半径。内容贴边绘制；与快捷操作栏按钮（flat 按钮 6px）一致。
 pub const ISLAND_RADIUS: f32 = 6.0;
-/// 靠窗口边缘的留白：主视图/右栏岛、playback bar、transport/status bar 共用。
+/// 靠窗口边缘的留白：主视图/右栏岛、播放栏、快捷操作栏/状态栏共用。
 pub const WINDOW_EDGE_PAD: f32 = 8.0;
 /// 岛外描边宽度 = 间隙的一半：相邻两岛的描边正好拼满 4px 间隙，
 /// 圆角处描边沿圆弧走，不会像矩形填缝那样张开成楔形。
@@ -25,7 +25,7 @@ pub const CONTENT_OPACITY: f32 = 0.7;
 // ── 字号体系 ──
 // 所有 UI 字号集中于此。高 DPI 铺垫：未来支持高分屏时在此统一乘缩放因子，
 // 避免散落的魔法数字。部分常量同值但语义不同（主题系统可独立调色/调字）。
-pub const MODE_LABEL_FONT: f32 = 10.5; // 模式栏讲解行/性能数字（超小字）
+pub const STATUS_LABEL_FONT: f32 = 10.5; // 状态栏讲解行/性能数字（超小字）
 pub const SMALL_LABEL_FONT: f32 = 10.0; // 最弱提示（路径/计数/标尺刻度）
 pub const SMALL_FONT: f32 = 11.0; // 表格/字段标签/小按钮
 pub const BODY_FONT: f32 = 12.0; // 正文/字段值/事件标题
@@ -34,29 +34,28 @@ pub const ICON_FONT_SM: f32 = 12.0; // 小图标（关闭按钮）
 pub const SUB_TITLE_FONT: f32 = 13.0; // 子标题/对话框标题
 pub const ICON_FONT: f32 = 14.0; // 常规图标
 pub const ICON_FONT_LG: f32 = 16.0; // 大图标（密码可见性等）
-pub const ICON_BTN_FONT: f32 = 18.0; // 图标按钮（transport/轨道 + 等）
-pub const TRANSPORT_BTN_SIZE: f32 = 32.0;
-pub const TRANSPORT_BTN_FONT: f32 = ICON_BTN_FONT;
-/// 底部播放控制栏高度（mode bar 上方、岛外）：与走带栏同高。
-pub const PLAYBACK_BAR_H: f32 = TRANSPORT_BAR_H;
-/// 底部播放控制栏的岛高度：走带栏按钮 32 + 上下各 2。
-pub const PLAYBACK_ISLAND_H: f32 = TRANSPORT_BTN_SIZE + 4.0;
-/// 底部播放控制栏图标字号（比走带栏的 18 略大）。
+pub const ICON_BTN_FONT: f32 = 18.0; // 图标按钮（快捷操作栏/播放栏/轨道 + 等）
+pub const ICON_BTN_SIZE: f32 = 32.0;
+/// 底部播放控制栏高度（状态栏上方、岛外）：与快捷操作栏同高。
+pub const PLAYBACK_BAR_H: f32 = ACTION_BAR_H;
+/// 底部播放控制栏的岛高度：按钮 32 + 上下各 2。
+pub const PLAYBACK_ISLAND_H: f32 = ICON_BTN_SIZE + 4.0;
+/// 底部播放控制栏图标字号（比快捷操作栏的 18 略大）。
 pub const PLAYBACK_ICON_FONT: f32 = 20.0;
 /// 左侧工具栏宽度（单列竖排图标，Photoshop 风格）。
-/// 与 transport bar 的高度一致（时间码 RECT_H 36 + 底边距 8），使左侧竖条与顶部走带栏等厚。
+/// 与快捷操作栏的高度一致（时间码 RECT_H 36 + 底边距 8），使左侧竖条与顶部快捷操作栏等厚。
 pub const TOOL_BAR_W: f32 = 44.0;
 /// PR 顶部工具栏高度（px）。
 pub const PR_TOOL_BAR_H: f32 = 30.0;
-/// PR 顶部工具栏按钮边长（px）：比 transport 的 32 略小。
+/// PR 顶部工具栏按钮边长（px）：比快捷操作栏的 32 略小。
 pub const PR_TOOL_BTN_SIZE: f32 = 28.0;
 /// PR 顶部工具栏图标字号：比原来的 18 略小。
 pub const PR_TOOL_BTN_FONT: f32 = 16.0;
-/// 时间码字号（底部播放栏；比走带栏读数大一号）。
+/// 时间码字号（底部播放栏；比快捷操作栏读数大一号）。
 pub const TIMECODE_FONT: f32 = 16.0;
 
-/// 传输栏固定高度：按钮 32 / 时间码 36 + 底部 8px 边距。
-pub const TRANSPORT_BAR_H: f32 = 44.0;
+/// 快捷操作栏固定高度：按钮 32 / 时间码 36 + 底部 8px 边距。
+pub const ACTION_BAR_H: f32 = 44.0;
 pub const FILE_MENU_FONT: f32 = 14.0;
 
 // ── Layout defaults ──

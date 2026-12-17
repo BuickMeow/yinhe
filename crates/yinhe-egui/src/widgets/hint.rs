@@ -11,7 +11,7 @@ pub(crate) fn empty_hint(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-// ── 统一悬停提示（mode bar 左侧讲解行）──
+// ── 统一悬停提示（状态栏左侧讲解行）──
 //
 // 主窗口内所有控件的悬停提示都写入同一个 ctx 数据槽；每帧末 `commit` 把本帧
 // 写入值快照为 `shown` 并清空槽；`status_bar` 读取 `shown`（上一帧末快照）渲染。

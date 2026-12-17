@@ -1,4 +1,4 @@
-//! 走带栏时间码直接输入（BPM / 拍号 / PPQ）。
+//! 播放栏时间码直接输入（BPM / 拍号 / PPQ）。
 
 use eframe::egui;
 use rust_i18n::t;
@@ -6,7 +6,7 @@ use rust_i18n::t;
 use crate::app::App;
 
 impl App {
-    /// 应用时间码编辑事件（transport bar 三列直接输入）。
+    /// 应用时间码编辑事件（播放栏三列直接输入）。
     pub(crate) fn apply_timecode_events(
         &mut self,
         ctx: &egui::Context,

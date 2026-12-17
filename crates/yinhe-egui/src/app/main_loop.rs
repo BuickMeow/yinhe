@@ -776,8 +776,8 @@ impl eframe::App for App {
         };
 
         // ── 底部两栏（egui 的 bottom Panel：先画的贴最底）──
-        // mode bar 在最底，播放控制栏在它上方、岛外；两栏都先画完，
-        // 下面的动作块才能把走带栏 / 播放栏 / 快捷键 / 原生菜单的点击一次合并落地。
+        // 状态栏在最底，播放控制栏在它上方、岛外；两栏都先画完，
+        // 下面的动作块才能把快捷操作栏 / 播放栏 / 标题栏菜单 / 快捷键 / 原生菜单的点击一次合并落地。
         status_bar::show(
             ui,
             self.sys_monitor.cpu_usage,
@@ -825,7 +825,7 @@ impl eframe::App for App {
             self.layout_needs_save = true;
         }
 
-        // ── 底部播放控制栏（常驻；时间码已从顶部走带栏迁到这里）──
+        // ── 底部播放控制栏（常驻；时间码已从顶部快捷操作栏迁到这里）──
         let playback_view = playback_bar::PlaybackViewState {
             show_arrange: self.layout.show_arrange,
             show_pianoroll: self.layout.show_pianoroll_in_arrange,
@@ -1048,7 +1048,7 @@ impl eframe::App for App {
         );
 
         // ── 右栏布局占位（必须先于 dock）──
-        // 右栏优先级高于 dock：右栏占右侧整条（走带栏下沿→底栏上沿），
+        // 右栏优先级高于 dock：右栏占右侧整条（快捷操作栏下沿→底栏上沿），
         // dock 只能在右栏左侧展开（与 PR 同规则）。
         let right_panel_rect = self.right_panel_placeholder(ui);
 
@@ -1082,7 +1082,7 @@ impl eframe::App for App {
             self.platform.notifications.pop_error();
         }
 
-        // ── 帧末提交统一悬停提示（写入值快照给下一帧 mode bar 渲染）──
+        // ── 帧末提交统一悬停提示（写入值快照给下一帧状态栏渲染）──
         crate::widgets::hint::commit(ui.ctx());
 
         // ── 混音台编辑 undo 合并提交（指针空闲时；拖动全程一条 undo）──

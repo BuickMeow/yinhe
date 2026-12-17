@@ -37,7 +37,7 @@ const VALUE_H: f32 = 20.0;
 const LABEL_H: f32 = 12.0;
 /// 时间码行总高度 = 读数行 + 标签行。
 const ROW_H: f32 = VALUE_H + LABEL_H;
-/// 标签小字字号（用按钮灰 `mode_bar_text()`，比读数小）。
+/// 标签小字字号（用按钮灰 `status_bar_text()`，比读数小）。
 const LABEL_FONT: f32 = 10.0;
 /// 五个字段的小字标签（行业通用记号，不随语言翻译；与读数一一对应）。
 const FIELD_LABELS: [&str; 5] = ["TEMPO", "TIME SIG", "PPQ", "MEA.BEAT.TICK", "MM:SS.mmm"];
@@ -462,7 +462,7 @@ pub fn show_timecode_display(
     }
 
     // ── 下排小字标签：与读数槽一一对齐、水平居中，用按钮灰 ──
-    let label_color = crate::theme::mode_bar_text();
+    let label_color = crate::theme::status_bar_text();
     let label_font = egui::FontId::proportional(LABEL_FONT);
     let label_rect = egui::Rect::from_min_size(
         egui::pos2(rect.min.x, rect.min.y + VALUE_H),

@@ -48,7 +48,7 @@ impl App {
         doc.edit.event_rows_pr.sync_loop(enabled);
     }
 
-    /// 播放菜单/走带栏/快捷键：切换循环开关。
+    /// 播放菜单/快捷操作栏/快捷键：切换循环开关。
     pub(crate) fn toggle_loop(&mut self) {
         let enabled = self
             .docs

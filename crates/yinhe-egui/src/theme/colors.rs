@@ -58,7 +58,7 @@ theme_getters! {
     text_muted => text_muted,
     text_label => text_label,
     text_disabled => text_disabled,
-    mode_bar_text => mode_bar_text,
+    status_bar_text => status_bar_text,
     accent_active => accent_active,
     accent_soft => accent_soft,
     selected_bg => selected_bg,

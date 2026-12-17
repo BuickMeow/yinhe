@@ -1,4 +1,4 @@
-//! 底部常驻播放控制栏：状态栏上方、岛外，占满整宽，与走带栏同高。
+//! 底部常驻播放控制栏：状态栏上方、岛外，占满整宽，与快捷操作栏同高。
 //!
 //! 从左到右：左岛（视图/面板开关：走带 / 钢琴卷帘 / 混音台 / 设备链 / 主输出表，
 //! 按工作区能力显示）｜走带动作（播放/暂停、停止、循环、录音）｜写入自动化｜
@@ -6,7 +6,7 @@
 //! 岛与主工作区同色同圆角；悬停视图按钮可把视图泊出为独立窗口。
 //!
 //! 本栏只读上下文、只产生动作（[`PlaybackBarResponse`]），落地全部在
-//! `main_loop`：与顶部走带栏 / 快捷键 / macOS 原生菜单的动作合并后统一处理。
+//! `main_loop`：与顶部快捷操作栏 / 标题栏菜单 / 快捷键 / macOS 原生菜单的动作合并后统一处理。
 
 use eframe::egui;
 use egui_material_icons::icons::*;
@@ -122,7 +122,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
     let mut resp = PlaybackBarResponse::default();
     let has_active = ctx.doc.is_some();
     let loop_enabled = ctx.doc.is_some_and(|d| d.edit.playback.loop_enabled());
-    let text_color = crate::theme::mode_bar_text();
+    let text_color = crate::theme::status_bar_text();
     let gap = crate::theme::ISLAND_GAP;
 
     // 左岛：视图/面板开关（按能力显示）。
@@ -483,14 +483,12 @@ fn is_view_switch(s: ViewSwitch) -> bool {
 /// 放 `n` 个图标按钮时岛内的左右内边距。
 /// 统一按「与高度同余」的 2px 规则（单按钮岛即 36×36 正方形），多按钮岛同款内边距。
 fn button_island_pad_x(_n: usize) -> f32 {
-    ((crate::theme::PLAYBACK_ISLAND_H - crate::theme::TRANSPORT_BTN_SIZE) * 0.5).max(0.0)
+    ((crate::theme::PLAYBACK_ISLAND_H - crate::theme::ICON_BTN_SIZE) * 0.5).max(0.0)
 }
 
 /// 放 `n` 个图标按钮的岛宽。
 fn buttons_island_width(n: usize) -> f32 {
-    n as f32 * crate::theme::TRANSPORT_BTN_SIZE
-        + (n - 1) as f32 * BTN_GAP
-        + button_island_pad_x(n) * 2.0
+    n as f32 * crate::theme::ICON_BTN_SIZE + (n - 1) as f32 * BTN_GAP + button_island_pad_x(n) * 2.0
 }
 
 /// 播放栏里的一座岛：与主工作区各岛同色同圆角，内容在岛内垂直居中。
@@ -521,7 +519,7 @@ fn icon_button(
     accessible_name: &str,
     hint: impl Into<String>,
 ) -> egui::Response {
-    let size = crate::theme::TRANSPORT_BTN_SIZE;
+    let size = crate::theme::ICON_BTN_SIZE;
     let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
     let resp = crate::widgets::hover::hover_button_sized(
         ui,
@@ -544,7 +542,7 @@ fn label_button(
     inactive_color: egui::Color32,
     is_active: bool,
 ) -> egui::Response {
-    let size = crate::theme::TRANSPORT_BTN_SIZE;
+    let size = crate::theme::ICON_BTN_SIZE;
     // 三位数（128/256）要在 32px 命中区内留出间距；字号比播放栏图标小两号。
     let font = egui::FontId::proportional(crate::theme::ICON_FONT_LG);
     crate::widgets::hover::hover_button_sized(
@@ -566,7 +564,7 @@ fn view_icon_button(
     is_active: bool,
     hint: &str,
 ) -> egui::Response {
-    let size = crate::theme::TRANSPORT_BTN_SIZE;
+    let size = crate::theme::ICON_BTN_SIZE;
     let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
     let resp = if rotated {
         crate::widgets::hover::hover_button_sized_rotated(
@@ -574,7 +572,7 @@ fn view_icon_button(
             icon.codepoint,
             font,
             egui::vec2(size, size),
-            crate::theme::mode_bar_text(),
+            crate::theme::status_bar_text(),
             is_active,
             -std::f32::consts::FRAC_PI_2,
             hint,
@@ -585,7 +583,7 @@ fn view_icon_button(
             icon.codepoint,
             font,
             egui::vec2(size, size),
-            crate::theme::mode_bar_text(),
+            crate::theme::status_bar_text(),
             is_active,
             hint,
         )
@@ -1084,7 +1082,7 @@ mod tests {
             .iter()
             .map(|l| h.get_by_label(l.as_str()).rect())
             .collect();
-        let btn = crate::theme::TRANSPORT_BTN_SIZE;
+        let btn = crate::theme::ICON_BTN_SIZE;
         for (label, rect) in labels.iter().zip(&rects) {
             assert!(
                 (rect.width() - btn).abs() < 0.01 && (rect.height() - btn).abs() < 0.01,
@@ -1188,7 +1186,7 @@ mod tests {
         h.step();
 
         let labels = ["TEMPO", "TIME SIG", "PPQ", "MEA.BEAT.TICK", "MM:SS.mmm"];
-        let gray = crate::theme::mode_bar_text();
+        let gray = crate::theme::status_bar_text();
         // 读数行底部：用 BPM 输入框下缘作参照，标签应整体在其下方。
         let value_bottom = h
             .get_by_label(t!("hint.timecode.bpm").as_ref())

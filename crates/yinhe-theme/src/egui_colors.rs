@@ -42,7 +42,7 @@ pub struct Theme {
     pub text_disabled: Color32,
     /// 最浅的装饰性文字色（水印级：底图标等"只一点点可见"的元素）。
     pub text_faint: Color32,
-    pub mode_bar_text: Color32,
+    pub status_bar_text: Color32,
     // ── 强调 / 选中 / hover ──
     pub accent_active: Color32,
     /// 稍淡的强调色（背景混强调色 50%）：用于需要比 `selected_bg` 更醒目的
@@ -227,7 +227,7 @@ pub fn derive_theme(base: crate::base::BaseColors) -> Theme {
         text_label,
         text_disabled,
         text_faint,
-        mode_bar_text: text_label,
+        status_bar_text: text_label,
         accent_active: accent,
         accent_soft,
         selected_bg,

@@ -1,7 +1,7 @@
 //! 混音台左侧竖排工具栏（PR 面板工具条同款）：扫描插件。
 //!
 //! 取代原混音台顶部条：两个操作按钮移入左侧竖条常驻；「N 个效果器」等扫描状态
-//! 文本不再常驻显示，改为悬停「扫描插件」时在 mode bar 讲解行展示
+//! 文本不再常驻显示，改为悬停「扫描插件」时在状态栏讲解行展示
 //! （扫描中进度 / 上次扫描到的乐器与效果器数量 / 失败包数）。机架最近一次
 //! 加载/激活错误也改为悬停竖条时展示，避免常驻占位。
 
@@ -15,10 +15,7 @@ use crate::app::App;
 
 /// 在给定矩形内渲染混音台左侧工具栏（由 mix 面板左缘扣出的竖条）。
 pub(crate) fn show(app: &App, ui: &mut egui::Ui, rect: egui::Rect, actions: &mut Vec<MixAction>) {
-    let btn_size = egui::vec2(
-        crate::theme::TRANSPORT_BTN_SIZE,
-        crate::theme::TRANSPORT_BTN_SIZE,
-    );
+    let btn_size = egui::vec2(crate::theme::ICON_BTN_SIZE, crate::theme::ICON_BTN_SIZE);
     let mut hovered_hint: Option<String> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -112,7 +109,7 @@ pub(crate) fn icon_button(
         crate::widgets::flat::flat_button_filled_ghost(
             ui,
             icon.rich_text()
-                .size(crate::theme::TRANSPORT_BTN_FONT)
+                .size(crate::theme::ICON_BTN_FONT)
                 .color(color),
             size,
             sel_bg,

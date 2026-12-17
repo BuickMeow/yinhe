@@ -49,7 +49,7 @@ pub(in crate::app) struct LayoutInfo {
     pub arr_rect: egui::Rect,
     pub piano_rect: egui::Rect,
     pub mixer_rect: egui::Rect,
-    /// 右栏完整矩形（含左侧岛间 gap 与右缘留白；从走带栏下沿到底栏上沿，dock 不截断它）。
+    /// 右栏完整矩形（含左侧岛间 gap 与右缘留白；从快捷操作栏下沿到底栏上沿，dock 不截断它）。
     /// 右栏未打开时为 [`egui::Rect::NOTHING`]。
     pub right_panel_rect: egui::Rect,
 }

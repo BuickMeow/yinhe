@@ -421,7 +421,11 @@ fn track_panel_uses_d5_compact_density() {
             card.height()
         );
     }
-    for (header, prev_card) in [("Routing", cards[0]), ("Appearance", cards[1])] {
+    let headers = [
+        (t!("panel.track.group_routing").into_owned(), cards[0]),
+        (t!("panel.track.group_appearance").into_owned(), cards[1]),
+    ];
+    for (header, prev_card) in headers {
         let center_y = h
             .output()
             .shapes
