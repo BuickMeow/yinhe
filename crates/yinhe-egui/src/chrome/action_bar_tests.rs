@@ -503,7 +503,7 @@ fn collect_islands(h: &Harness<'_, ()>) -> Vec<(egui::Rect, egui::CornerRadius, 
 }
 
 /// 回归：快捷操作栏改为播放栏同款岛（island_bg + 6px 圆角、36px 高、无描边），
-/// 整组贴右缘（面板右边距 8px），岛间统一 4px。
+/// 整组贴右缘（面板右边距 8px）；拖动模式已迁到播放栏，默认只剩选择动作组。
 #[test]
 fn islands_follow_playback_style_and_align_right() {
     let doc = yinhe_test_helpers::make_test_document();
@@ -514,8 +514,8 @@ fn islands_follow_playback_style_and_align_right() {
     let islands = collect_islands(&h);
     assert_eq!(
         islands.len(),
-        2,
-        "默认工程应有两座岛（选择动作组 + 拖动模式组）：{islands:?}"
+        1,
+        "默认工程应只有选择动作组一座岛：{islands:?}"
     );
     for (rect, corner_radius, stroke) in &islands {
         assert!(
@@ -536,21 +536,9 @@ fn islands_follow_playback_style_and_align_right() {
         islands[0].0
     );
     assert!(
-        (islands[1].0.width() - crate::widgets::selection_actions::drag_mode_selector_width(false))
-            .abs()
-            <= 0.01,
-        "拖动模式岛宽异常: {:?}",
-        islands[1].0
-    );
-    let gap = islands[1].0.min.x - islands[0].0.max.x;
-    assert!(
-        (gap - crate::theme::ISLAND_GAP).abs() <= 0.01,
-        "岛间距应为 4px：实际 {gap}"
-    );
-    assert!(
-        (islands[1].0.max.x - 1184.0).abs() <= 0.01,
+        (islands[0].0.max.x - 1184.0).abs() <= 0.01,
         "整组应贴右缘（kittest 根 UI 留 8px 边距，面板右边距 8px → 岛右缘 1184）：实际右缘 {}",
-        islands[1].0.max.x
+        islands[0].0.max.x
     );
 }
 
@@ -570,8 +558,8 @@ fn pinned_actions_render_in_own_island() {
     let islands = collect_islands(&h);
     assert_eq!(
         islands.len(),
-        3,
-        "开启两个 pinned 动作后应有三座岛（pinned + 选择动作 + 拖动模式）：{islands:?}"
+        2,
+        "开启两个 pinned 动作后应有两座岛（pinned + 选择动作）：{islands:?}"
     );
     assert!(
         (islands[0].0.width() - (2.0 * crate::theme::ICON_BTN_SIZE + 2.0 + 4.0)).abs() <= 0.01,
@@ -586,8 +574,8 @@ fn pinned_actions_render_in_own_island() {
         );
     }
     assert!(
-        (islands[2].0.max.x - 1184.0).abs() <= 0.01,
+        (islands[1].0.max.x - 1184.0).abs() <= 0.01,
         "整组应贴右缘（面板右边距 8px → 岛右缘 1184）：实际右缘 {}",
-        islands[2].0.max.x
+        islands[1].0.max.x
     );
 }

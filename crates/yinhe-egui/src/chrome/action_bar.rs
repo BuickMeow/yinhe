@@ -161,10 +161,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                 }
                 if has_active {
                     total_w += crate::widgets::selection_actions::transport_buttons_width();
-                    total_w += crate::widgets::selection_actions::drag_mode_selector_width(
-                        ctx.pianoroll_active,
-                    );
-                    island_count += 2;
+                    island_count += 1;
                 }
                 if island_count > 1 {
                     total_w += crate::theme::ISLAND_GAP * (island_count - 1) as f32;
@@ -266,21 +263,16 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
 
                 // ── 工具区已迁移到左侧工具栏（见 chrome::pr_toolbar）──
 
-                // ── 选择动作组 + PR 三联拖动模式选择器（各自一座岛，与播放栏同款）──
-                // （时间码已迁到底部播放栏，见 `chrome::playback_bar`）
-                if has_active {
-                    if let Some(action) = crate::widgets::selection_actions::show_transport_buttons(
+                // ── 选择动作组（岛样式，与播放栏同款）──
+                // （时间码与拖动模式选择器已迁到底部播放栏，见 `chrome::playback_bar`）
+                if has_active
+                    && let Some(action) = crate::widgets::selection_actions::show_transport_buttons(
                         ui,
                         ctx.selection_available,
                         &mut hovered_hint,
-                    ) {
-                        selection_action = Some(action);
-                    }
-                    ui.add_space(crate::theme::ISLAND_GAP);
-                    crate::widgets::selection_actions::show_drag_mode_selector(
-                        ui,
-                        ctx.pianoroll_active,
-                    );
+                    )
+                {
+                    selection_action = Some(action);
                 }
             });
             bar_rect = ui.max_rect();

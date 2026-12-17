@@ -157,7 +157,7 @@ const TRANSPORT_PAD_X: f32 = 8.0;
 /// 选择动作岛上下内边距：(36 - 26) / 2。
 const TRANSPORT_PAD_Y: f32 = 5.0;
 /// 拖动模式岛四周内边距：宽高与播放栏单按钮岛同拍（26 + 5×2 = 36）。
-const MODE_ISLAND_PAD: f32 = 5.0;
+pub(crate) const MODE_ISLAND_PAD: f32 = 5.0;
 /// transport bar 工具组按钮尺寸：与内容高度一致，保证三联图标垂直居中。
 const MODE_BTN_SIZE: f32 = 26.0;
 /// transport bar 工具组图标尺寸。
@@ -249,7 +249,8 @@ pub fn show_transport_buttons(
     clicked
 }
 
-/// transport bar 上的选择器（岛样式，无描边）：PR 为 Gate / Scale / Riff，AR 为 Scale / Riff。
+/// 拖动模式选择器内容（由播放栏岛容器包裹，调用方负责岛底与左右内边距）：
+/// PR 为 Gate / Scale / Riff，AR 为 Scale / Riff。
 pub fn show_drag_mode_selector(ui: &mut egui::Ui, allow_gate: bool) {
     let mut mode = load_drag_mode(ui.ctx());
     if !allow_gate && mode == SelectionDragMode::Gate {
@@ -262,57 +263,44 @@ pub fn show_drag_mode_selector(ui: &mut egui::Ui, allow_gate: bool) {
     } else {
         &ar_modes
     };
-    egui::Frame::new()
-        .fill(crate::theme::island_bg())
-        .inner_margin(egui::Margin::same(MODE_ISLAND_PAD as i8))
-        .corner_radius(egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8))
-        .show(ui, |ui| {
-            ui.set_min_height(GROUP_H);
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (idx, m) in modes.iter().copied().enumerate() {
-                    let active = m == mode;
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(MODE_BTN_SIZE, MODE_BTN_SIZE),
-                        egui::Sense::click(),
-                    );
-                    crate::widgets::a11y::name_button(&resp, m.hint());
-                    if active {
-                        ui.painter()
-                            .rect_filled(rect, 4.0, crate::theme::control_selected_bg());
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(
-                            rect,
-                            4.0,
-                            crate::theme::hover_color(crate::theme::app_bg()),
-                        );
-                    }
-                    let color = if active {
-                        crate::theme::accent_active()
-                    } else {
-                        crate::theme::text_primary()
-                    };
-                    let icon = m.icon();
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        icon.codepoint,
-                        egui::FontId::new(MODE_ICON_SIZE, icon.font_family()),
-                        color,
-                    );
-                    if resp.hovered() {
-                        crate::widgets::hint::set(ui.ctx(), m.hint());
-                    }
-                    if resp.clicked() {
-                        mode = m;
-                    }
-                    // 同上：倒数第二个画完后清零，保留最后一个按钮前的 2px。
-                    if idx + 2 == modes.len() {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                    }
-                }
-            });
-        });
+    ui.spacing_mut().item_spacing.x = 0.0;
+    for (idx, m) in modes.iter().copied().enumerate() {
+        if idx > 0 {
+            ui.add_space(2.0);
+        }
+        let active = m == mode;
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(MODE_BTN_SIZE, MODE_BTN_SIZE),
+            egui::Sense::click(),
+        );
+        crate::widgets::a11y::name_button(&resp, m.hint());
+        if active {
+            ui.painter()
+                .rect_filled(rect, 4.0, crate::theme::control_selected_bg());
+        } else if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, 4.0, crate::theme::hover_color(crate::theme::app_bg()));
+        }
+        let color = if active {
+            crate::theme::accent_active()
+        } else {
+            crate::theme::text_primary()
+        };
+        let icon = m.icon();
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon.codepoint,
+            egui::FontId::new(MODE_ICON_SIZE, icon.font_family()),
+            color,
+        );
+        if resp.hovered() {
+            crate::widgets::hint::set(ui.ctx(), m.hint());
+        }
+        if resp.clicked() {
+            mode = m;
+        }
+    }
     store_drag_mode(ui.ctx(), mode);
 }
 

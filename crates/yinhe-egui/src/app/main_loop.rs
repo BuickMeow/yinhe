@@ -857,6 +857,7 @@ impl eframe::App for App {
                 view: &playback_view,
                 profile: self.profile(),
                 right_tab: self.layout.right_tab,
+                pianoroll_active: self.layout.show_pianoroll_in_arrange,
             },
         );
         if let Some((switch, on)) = playback_response.set_view {
