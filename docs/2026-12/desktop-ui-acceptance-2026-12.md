@@ -227,3 +227,4 @@ cargo xtask app
 
 - 计数补充：演示弹窗由 23 增至 26 页，默认组每主题由 44 增至 47 场景（94 张 PNG）；新增 3 页均记未验收，不计入通过数。
 - 仍未测：三页的生成图册仅覆盖默认组，125%/150%/英文/窄窗未重跑；真实鼠标/键盘点击、焦点循环、Esc/关闭按钮、release `.app` 实机未测；同状态设计稿与叠图未产出；Android/iOS 未覆盖。
+- 后续变更：`ce385ed1` 增加离线会话整曲渲染；`715a30f9` 预检阻止离线路径不支持的插件/冻结；`f7223963` 将「合成音频」确认接入后台读取、预检与 WAV 渲染，并把 15 语言确认按钮改为「读取并导出」。2026-12-18 重跑默认图册：`YINHE_GALLERY_OUT="$PWD/target/ui-gallery-partition-session" cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gallery -- --ignored --exact --nocapture` 为 `1 passed`、25.71s，输出 94 张 PNG + `index.html`；`Dark/Light-Dialog-ComposeExportConfirm.png` 仍为 560×380。页面结论仍为未验收：只有默认 `zh-CN`/100%/单栏图册，缺同状态对照与 125%/150%/英文/窄窗、实机点击与听感；新增 `app::song_session::tests::extracted_sources_roundtrip_and_render_combined_wav` 验证提取来源保存重开、预检通过和合成 WAV 非静音，不替代 UI 验收。
