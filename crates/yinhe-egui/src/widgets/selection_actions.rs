@@ -128,12 +128,12 @@ const H_PAD: f32 = 8.0;
 const V_PAD: f32 = 6.0;
 /// Spacing between buttons.
 const BTN_SPACING: f32 = 4.0;
-/// 拖动模式岛四周内边距：宽高与播放栏单按钮岛同拍（26 + 5×2 = 36）。
-pub(crate) const MODE_ISLAND_PAD: f32 = 5.0;
-/// transport bar 工具组按钮尺寸：与内容高度一致，保证三联图标垂直居中。
-const MODE_BTN_SIZE: f32 = 26.0;
+/// 拖动模式岛四周内边距：与播放栏单按钮岛同拍（32 + 2×2 = 36）。
+pub(crate) const MODE_ISLAND_PAD: f32 = 2.0;
+/// 工具组按钮尺寸：与播放栏键数（88/128/256）按钮完全一致，选中底同大。
+const MODE_BTN_SIZE: f32 = crate::theme::ICON_BTN_SIZE;
 /// transport bar 工具组图标尺寸。
-const MODE_ICON_SIZE: f32 = 20.0;
+const MODE_ICON_SIZE: f32 = 22.0;
 
 /// 拖动模式选择器（岛）宽度：2/3 个 26px 按钮 + 2px 间距 + 四周 5px 内边距。
 pub(crate) fn drag_mode_selector_width(allow_gate: bool) -> f32 {
