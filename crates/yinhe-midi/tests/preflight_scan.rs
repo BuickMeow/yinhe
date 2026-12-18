@@ -1,8 +1,10 @@
 //! 超大 MIDI 预检：原始轨目录扫描 + 选中轨转换。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use yinhe_midi::{
     MidiError, MidiImportEncoding, parse_bytes, parse_bytes_with_track_selection, scan_bytes,
-    scan_bytes_with_encoding,
+    scan_bytes_with_encoding, scan_bytes_with_encoding_cancel,
 };
 use yinhe_types::AutomationTarget;
 
@@ -318,4 +320,27 @@ fn selection_length_mismatch_is_an_error() {
             actual: 1
         }
     ));
+}
+
+#[test]
+fn scan_can_be_cancelled_between_tracks_and_before_start() {
+    let data = make_smf(
+        1,
+        480,
+        &[conductor_track(), lead_track(), empty_meta_track()],
+    );
+    let cancel = AtomicBool::new(false);
+    let err =
+        scan_bytes_with_encoding_cancel(&data, MidiImportEncoding::Utf8, &cancel, |progress| {
+            if progress.current_track >= 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap_err();
+    assert!(matches!(err, MidiError::Cancelled));
+
+    let cancel = AtomicBool::new(true);
+    let err = scan_bytes_with_encoding_cancel(&data, MidiImportEncoding::Utf8, &cancel, |_| {})
+        .unwrap_err();
+    assert!(matches!(err, MidiError::Cancelled));
 }

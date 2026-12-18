@@ -149,7 +149,8 @@ pub fn map_midi_load_error(e: yinhe_midi::MidiError) -> CliError {
         MidiError::Parse(err) => CliError::unsupported_format(format!("MIDI 格式错误: {err}")),
         MidiError::TooManyTracks { .. }
         | MidiError::OutputExists { .. }
-        | MidiError::InvalidTrackSelection { .. } => CliError::read(e.to_string()),
+        | MidiError::InvalidTrackSelection { .. }
+        | MidiError::Cancelled => CliError::read(e.to_string()),
     }
 }
 

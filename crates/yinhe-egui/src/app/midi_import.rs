@@ -5,7 +5,7 @@
 
 use crate::widgets::toast::model::toast_text;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 
 use eframe::egui;
@@ -99,6 +99,7 @@ struct ScanJob {
     path: String,
     rx: mpsc::Receiver<Result<Box<yinhe_midi::MidiTrackCatalog>, String>>,
     progress: Arc<AtomicU32>,
+    cancel: Arc<AtomicBool>,
 }
 
 struct PendingImport {
@@ -151,6 +152,8 @@ impl App {
         let path_str = path.display().to_string();
         let encoding = self.settings.audio_mut().file_tasks.midi_import_encoding;
         let progress = Arc::new(AtomicU32::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_for_thread = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         let worker_path = path_str.clone();
         let p = Arc::clone(&progress);
@@ -158,12 +161,17 @@ impl App {
             .name("yinhe-midi-import-scan".into())
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
-                let result = yinhe_midi::scan_file_with_encoding(&worker_path, encoding, |pr| {
-                    p.store(
-                        (pr.fraction.clamp(0.0, 1.0) * 1000.0) as u32,
-                        Ordering::Relaxed,
-                    );
-                });
+                let result = yinhe_midi::scan_file_with_encoding_cancel(
+                    &worker_path,
+                    encoding,
+                    cancel_for_thread.as_ref(),
+                    |pr| {
+                        p.store(
+                            (pr.fraction.clamp(0.0, 1.0) * 1000.0) as u32,
+                            Ordering::Relaxed,
+                        );
+                    },
+                );
                 let _ = tx.send(result.map(Box::new).map_err(|e| e.to_string()));
             });
         if spawn.is_err() {
@@ -177,12 +185,14 @@ impl App {
             path: path_str,
             rx,
             progress,
+            cancel,
         });
     }
 
     /// 每帧轮询解析/合并结果。
     pub(crate) fn poll_midi_import(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.jobs.midi_import.scan {
+            let cancel = Arc::clone(&job.cancel);
             match job.rx.try_recv() {
                 Ok(Ok(catalog)) => {
                     let include = catalog
@@ -200,7 +210,9 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     self.jobs.midi_import.scan = None;
-                    self.show_error(toast_text!("midi_import.failed"), e);
+                    if !cancel.load(Ordering::Relaxed) {
+                        self.show_error(toast_text!("midi_import.failed"), e);
+                    }
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.jobs.midi_import.scan = None;
@@ -294,16 +306,26 @@ impl App {
     pub(crate) fn show_midi_import_ui(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.jobs.midi_import.scan {
             let f = frac(&job.progress);
+            let path = job.path.clone();
+            let cancel = Arc::clone(&job.cancel);
+            let mut cancel_clicked = false;
             egui::Modal::new(egui::Id::unique("midi_import_parsing")).show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.heading(t!("midi_import.scanning"));
-                ui.label(&job.path);
+                ui.label(&path);
                 ui.add(
                     egui::ProgressBar::new(f)
                         .show_percentage()
                         .desired_width(320.0),
                 );
+                if ui.button(t!("common.cancel").as_ref()).clicked() {
+                    cancel_clicked = true;
+                }
             });
+            if cancel_clicked {
+                cancel.store(true, Ordering::Relaxed);
+                self.jobs.midi_import.scan = None;
+            }
             return;
         }
 

@@ -324,8 +324,14 @@ impl FileLoader {
         let pause = self.pause.clone();
         std::thread::spawn(move || {
             progress::set_stage(&progress, 0, StageStatus::Active);
-            let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
-            let result = yinhe_midi::scan_file_with_encoding(&path_for_thread, encoding, cb);
+            let cb =
+                Self::midi_progress_callback(tx.clone(), Arc::clone(&cancel_for_thread), pause);
+            let result = yinhe_midi::scan_file_with_encoding_cancel(
+                &path_for_thread,
+                encoding,
+                cancel_for_thread.as_ref(),
+                cb,
+            );
             Self::report_midi_catalog_result(result, tx, progress);
         });
         self.midi_loader = Some(MidiLoader {
@@ -618,9 +624,18 @@ impl FileLoader {
             progress::set_stage(&progress, 0, StageStatus::Active);
             let result = match archive.read_file(&entry_name) {
                 Ok(data) => {
-                    let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
+                    let cb = Self::midi_progress_callback(
+                        tx.clone(),
+                        Arc::clone(&cancel_for_thread),
+                        pause,
+                    );
                     yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
-                        yinhe_midi::scan_bytes_with_encoding(&data, encoding, cb)
+                        yinhe_midi::scan_bytes_with_encoding_cancel(
+                            &data,
+                            encoding,
+                            cancel_for_thread.as_ref(),
+                            cb,
+                        )
                     })
                 }
                 Err(e) => Err(yinhe_midi::MidiError::Io(std::io::Error::other(

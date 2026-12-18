@@ -12,4 +12,6 @@ pub enum MidiError {
     OutputExists { path: String },
     #[error("MIDI 轨选择数量不匹配：期望 {expected} 条，收到 {actual} 条")]
     InvalidTrackSelection { expected: usize, actual: usize },
+    #[error("MIDI 扫描已取消")]
+    Cancelled,
 }

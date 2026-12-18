@@ -13,7 +13,8 @@ pub use error::MidiError;
 pub use parser::{
     LoadProgress, MidiTrackCatalog, MidiTrackCatalogEntry, parse_bytes, parse_bytes_with_encoding,
     parse_bytes_with_track_selection, parse_file_with_encoding, parse_file_with_track_selection,
-    parse_path, scan_bytes, scan_bytes_with_encoding, scan_file_with_encoding,
+    parse_path, scan_bytes, scan_bytes_with_encoding, scan_bytes_with_encoding_cancel,
+    scan_file_with_encoding, scan_file_with_encoding_cancel,
 };
 pub use writer::{
     MAX_CONTENT_TRACKS_PER_VOLUME, MidiExportOptions, MidiExportProgress, MidiExportStage,

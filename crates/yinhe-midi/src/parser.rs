@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
@@ -117,10 +118,28 @@ pub fn scan_file_with_encoding(
     encoding: MidiImportEncoding,
     progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<MidiTrackCatalog, MidiError> {
-    let path = path.as_ref();
+    scan_file_internal(path.as_ref(), encoding, None, progress)
+}
+
+/// 同 [`scan_file_with_encoding`]，可在扫描过程中置位 `cancel` 中止。
+pub fn scan_file_with_encoding_cancel(
+    path: impl AsRef<Path>,
+    encoding: MidiImportEncoding,
+    cancel: &AtomicBool,
+    progress: impl FnMut(LoadProgress) + Send,
+) -> Result<MidiTrackCatalog, MidiError> {
+    scan_file_internal(path.as_ref(), encoding, Some(cancel), progress)
+}
+
+fn scan_file_internal(
+    path: &Path,
+    encoding: MidiImportEncoding,
+    cancel: Option<&AtomicBool>,
+    progress: impl FnMut(LoadProgress) + Send,
+) -> Result<MidiTrackCatalog, MidiError> {
     yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
         open_midi_file_bytes(path, |bytes| {
-            scan_bytes_with_encoding(bytes, encoding, progress)
+            scan_bytes_internal(bytes, encoding, cancel, progress)
         })
     })
 }
@@ -134,9 +153,32 @@ pub fn scan_bytes(data: &[u8]) -> Result<MidiTrackCatalog, MidiError> {
 pub fn scan_bytes_with_encoding(
     data: &[u8],
     encoding: MidiImportEncoding,
+    progress: impl FnMut(LoadProgress) + Send,
+) -> Result<MidiTrackCatalog, MidiError> {
+    scan_bytes_internal(data, encoding, None, progress)
+}
+
+/// 同 [`scan_bytes_with_encoding`]，可在扫描过程中置位 `cancel` 中止。
+pub fn scan_bytes_with_encoding_cancel(
+    data: &[u8],
+    encoding: MidiImportEncoding,
+    cancel: &AtomicBool,
+    progress: impl FnMut(LoadProgress) + Send,
+) -> Result<MidiTrackCatalog, MidiError> {
+    scan_bytes_internal(data, encoding, Some(cancel), progress)
+}
+
+fn scan_bytes_internal(
+    data: &[u8],
+    encoding: MidiImportEncoding,
+    cancel: Option<&AtomicBool>,
     mut progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<MidiTrackCatalog, MidiError> {
+    let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
     yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         progress(LoadProgress {
             current_track: 0,
             total_tracks: 0,
@@ -148,6 +190,9 @@ pub fn scan_bytes_with_encoding(
         let ppq = timing_ppq(&header);
         let track_events: Vec<midly::EventIter> = track_iter.collect::<Result<Vec<_>, _>>()?;
         let total_tracks = track_events.len();
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
 
         let mut tempo_events: Vec<AutomationEvent> = Vec::new();
         let mut time_sig: Vec<TimeSigEvent> = Vec::new();
@@ -161,6 +206,9 @@ pub fn scan_bytes_with_encoding(
         let mut total_audible = 0u64;
 
         for (track_idx, events) in track_events.into_iter().enumerate() {
+            if cancelled() {
+                return Err(MidiError::Cancelled);
+            }
             let mut tick: u32 = 0;
             let mut current_port: u8 = 0;
             let mut first_global_channel: Option<u8> = None;
@@ -169,8 +217,13 @@ pub fn scan_bytes_with_encoding(
             let mut note_count = 0u64;
             let mut audible_note_count = 0u64;
             let mut has_automation = false;
+            let mut events_seen = 0u32;
 
             for ev in events {
+                events_seen = events_seen.wrapping_add(1);
+                if events_seen & 0x3FF == 0 && cancelled() {
+                    return Err(MidiError::Cancelled);
+                }
                 let ev = ev?;
                 tick += ev.delta.as_int();
                 match ev.kind {
