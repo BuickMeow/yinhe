@@ -488,7 +488,7 @@ pub fn show_events(
                             egui::Label::new(
                                 egui::RichText::new(type_label)
                                     .size(font.size)
-                                    .color(crate::theme::text_primary()),
+                                    .color(crate::theme::text_secondary()),
                             )
                             .truncate(),
                         );
