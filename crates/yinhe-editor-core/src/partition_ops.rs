@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use yinhe_core::{
     AudioSource, ConductorData, NoteEvent, ProjectMeta, TrackData, TrackKind, YinModel,
@@ -44,6 +45,7 @@ pub enum PartitionOpError {
     MissingAudioSource { source_index: usize, uuid: String },
     TooManyTracks { count: usize, max: usize },
     NoteCountExhausted,
+    Cancelled,
 }
 
 impl fmt::Display for PartitionOpError {
@@ -66,6 +68,7 @@ impl fmt::Display for PartitionOpError {
                 write!(f, "合并后共 {count} 条轨道，超过单工程上限 {max}")
             }
             Self::NoteCountExhausted => write!(f, "合并后的音符总数超过 u32 编号容量"),
+            Self::Cancelled => write!(f, "操作已取消"),
         }
     }
 }
@@ -159,9 +162,27 @@ pub fn merge_partitions(
     sources: &[PartitionSourceRef<'_>],
     options: MergeOptions,
 ) -> Result<YinModel, PartitionOpError> {
+    merge_partitions_with_control(sources, options, |_| {}, None)
+}
+
+/// 带进度、可取消的显式合并；`on_progress` 回调 0.0..1.0 总体进度。
+///
+/// 取消在轨复制、每个 key 桶扫描之间和最终重建之前检查；已完成的局部模型会被丢弃。
+pub fn merge_partitions_with_control(
+    sources: &[PartitionSourceRef<'_>],
+    options: MergeOptions,
+    mut on_progress: impl FnMut(f32),
+    cancel: Option<&AtomicBool>,
+) -> Result<YinModel, PartitionOpError> {
+    let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
     let Some(first) = sources.first() else {
         return Err(PartitionOpError::NoSources);
     };
+    on_progress(0.0);
+    if is_cancelled() {
+        return Err(PartitionOpError::Cancelled);
+    }
+    let source_count = sources.len() as f32;
     let base_ppq = first.model.meta.ppq.max(1);
     let base_conductor = (*first.model.conductor).clone();
     let base_conductor_fp = conductor_fingerprint(&base_conductor);
@@ -202,6 +223,12 @@ pub fn merge_partitions(
     track_notes.push(Vec::new());
 
     for (source_index, source_ref) in sources.iter().enumerate() {
+        if is_cancelled() {
+            return Err(PartitionOpError::Cancelled);
+        }
+        let source_span = 1.0 / source_count;
+        let source_base = source_index as f32 / source_count;
+        on_progress(source_base);
         let src = source_ref.model;
         let src_ppq = src.meta.ppq.max(1);
         let offset = source_ref.alignment_origin;
@@ -259,7 +286,11 @@ pub fn merge_partitions(
         }
 
         let mut track_map: HashMap<usize, usize> = HashMap::with_capacity(selected_indices.len());
+        on_progress(source_base + source_span * 0.05);
         for old_idx in selected_indices {
+            if is_cancelled() {
+                return Err(PartitionOpError::Cancelled);
+            }
             let mut new_track = src.tracks[old_idx].as_ref().clone();
             new_track.uuid = uuid::Uuid::new_v4().to_string();
             new_track.notes.clear();
@@ -339,8 +370,12 @@ pub fn merge_partitions(
             any_content_track = true;
         }
 
+        on_progress(source_base + source_span * 0.10);
         // 音符按 key 桶逐个扫描；只复制映射到新轨号的音符并重新分配 id。
         for key in 0..KEY_COUNT {
+            if is_cancelled() {
+                return Err(PartitionOpError::Cancelled);
+            }
             for note in src.notes[key].iter() {
                 let Some(&new_track) = track_map.get(&(note.track as usize)) else {
                     continue;
@@ -367,12 +402,22 @@ pub fn merge_partitions(
                 });
                 max_tick = max_tick.max(end_tick as u64);
             }
+            if key % 4 == 3 || key == KEY_COUNT - 1 {
+                on_progress(
+                    source_base
+                        + source_span * (0.10 + 0.88 * ((key + 1) as f32 / KEY_COUNT as f32)),
+                );
+            }
         }
     }
 
     if !any_content_track {
         return Err(PartitionOpError::EmptySelection);
     }
+    if is_cancelled() {
+        return Err(PartitionOpError::Cancelled);
+    }
+    on_progress(0.99);
 
     let total_notes: u64 = track_notes.iter().map(|notes| notes.len() as u64).sum();
     if total_notes >= u64::from(u32::MAX) {
@@ -399,6 +444,10 @@ pub fn merge_partitions(
     out.renumber_automation_ids();
     out.next_clip_id = next_clip_id.max(1);
     out.next_audio_clip_id = next_audio_clip_id.max(1);
+    if is_cancelled() {
+        return Err(PartitionOpError::Cancelled);
+    }
+    on_progress(1.0);
     Ok(out)
 }
 
@@ -703,6 +752,49 @@ mod tests {
                 }
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn merge_control_reports_progress_and_cancels() {
+        let mut a = model_with_tracks(2);
+        set_notes(
+            &mut a,
+            vec![
+                vec![source_note(60, 0, 480)],
+                vec![source_note(64, 480, 960)],
+            ],
+        );
+        let refs = [PartitionSourceRef {
+            model: &a,
+            selected_tracks: None,
+            alignment_origin: 0,
+        }];
+        let cancel = AtomicBool::new(true);
+        assert!(matches!(
+            merge_partitions_with_control(&refs, MergeOptions::default(), |_| {}, Some(&cancel)),
+            Err(PartitionOpError::Cancelled)
+        ));
+
+        let cancel = AtomicBool::new(false);
+        let mut samples = Vec::new();
+        let out = merge_partitions_with_control(
+            &refs,
+            MergeOptions::default(),
+            |p| samples.push(p),
+            Some(&cancel),
+        )
+        .unwrap();
+        assert_eq!(out.note_count, 2);
+        assert_eq!(samples.first().copied(), Some(0.0));
+        assert_eq!(samples.last().copied(), Some(1.0));
+        assert!(
+            samples.windows(2).all(|w| w[1] >= w[0]),
+            "合并进度必须单调：{samples:?}"
+        );
+        assert!(
+            samples.iter().any(|&p| p > 0.0 && p < 1.0),
+            "应报告中间进度：{samples:?}"
         );
     }
 

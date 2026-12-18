@@ -1608,3 +1608,6 @@ song_session.compose_blocked: "A source is missing or changed; compose export is
 dialog.compose_export.title: "Compose Export from Session Sources"
 dialog.compose_export.summary: "Temporarily reading %{n} sources without changing the loaded set or history."
 dialog.compose_export.confirm: "Read and Export"
+toast.composing_export: "Composing Export"
+toast.composing_done: "Sources Merged"
+toast.compose_export_failed: "Compose Export Failed"

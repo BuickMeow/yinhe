@@ -62,6 +62,8 @@ pub(crate) struct JobCenter {
     pub midi_export: crate::app::export_state::MidiExportState,
     /// 分卷导出预检确认（等待用户确认/取消）。
     pub midi_split_pending: Option<crate::app::export_state::PendingMidiSplitExport>,
+    /// 从会话来源合成导出的后台读取/合并任务。
+    pub compose_export: crate::app::export_state::ComposeExportState,
 
     // ── 异步 PPQ 重采样 ──
     pub rescale: RescaleState,
@@ -87,6 +89,7 @@ impl JobCenter {
             freeze: crate::app::export_state::FreezeState::new(),
             midi_export: crate::app::export_state::MidiExportState::new(),
             midi_split_pending: None,
+            compose_export: crate::app::export_state::ComposeExportState::new(),
             rescale: RescaleState::new(),
         }
     }

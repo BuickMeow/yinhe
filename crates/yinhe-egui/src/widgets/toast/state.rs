@@ -19,6 +19,7 @@ pub const RESCALE_PROGRESS_ID: u64 = 0x5253434C; // "RSCL"
 pub const FREEZE_PROGRESS_ID: u64 = 0x46525A45; // "FRZE"
 pub const ENGINE_PROGRESS_ID: u64 = 0x454E474E; // "ENGN"
 pub const ARCHIVE_PROGRESS_ID: u64 = 0x41524348; // "ARCH"
+pub const COMPOSE_EXPORT_PROGRESS_ID: u64 = 0x434F4D50; // "COMP"
 
 /// 错误队列上限：阻塞窗口逐条确认，异常情况下也不能无限堆积。
 const MAX_ERRORS: usize = 32;

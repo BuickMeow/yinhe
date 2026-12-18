@@ -32,6 +32,57 @@ pub(crate) struct ExportState {
     pub tags: Option<(String, yinhe_core::SongInfo)>,
 }
 
+/// 后台“从会话来源合成导出”的最终输出上下文：来源合并完成后才进入 MIDI 导出。
+pub(crate) struct ComposeExportPending {
+    pub session_name: String,
+    pub opts: yinhe_midi::MidiExportOptions,
+    pub path: std::path::PathBuf,
+}
+
+/// 后台读取/合并会话来源的状态（进度、取消与结果通道）。
+pub(crate) struct ComposeExportState {
+    pub rx: Option<std::sync::mpsc::Receiver<Result<yinhe_core::YinModel, String>>>,
+    pub progress: Arc<Mutex<f32>>,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub pending: Option<ComposeExportPending>,
+}
+
+impl ComposeExportState {
+    pub fn new() -> Self {
+        Self {
+            rx: None,
+            progress: Arc::new(Mutex::new(0.0)),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending: None,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.rx.is_some()
+    }
+}
+
+/// 会话合成导出进度数据源（支持取消；不提供暂停）。
+pub(crate) struct ComposeExportToastSource {
+    pub progress: Arc<Mutex<f32>>,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ProgressSource for ComposeExportToastSource {
+    fn title(&self) -> String {
+        rust_i18n::t!("toast.composing_export").to_string()
+    }
+    fn fraction(&self) -> f32 {
+        self.progress
+            .lock()
+            .map(|p| p.clamp(0.0, 1.0))
+            .unwrap_or(0.0)
+    }
+    fn cancel(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        Some(self.cancel.clone())
+    }
+}
+
 impl ExportState {
     pub fn new() -> Self {
         Self {
