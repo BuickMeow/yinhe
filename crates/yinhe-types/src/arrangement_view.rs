@@ -41,7 +41,7 @@ impl Default for ArrangementView {
                 scroll_y: 0.0,
                 left_panel_width: 0.0,
                 dirty: true,
-                track_panel_row_height: 40.0,
+                track_panel_row_height: 32.0,
                 track_panel_scroll_y: 0.0,
                 follow_target: None,
                 follow_anim_start: 0.0,
@@ -240,16 +240,16 @@ mod tests {
     /// 细微连续输入不跳档，累积到阈值才跳一档（触控板微操作回归）。
     #[test]
     fn zoom_lane_height_accumulates_small_inputs() {
-        let mut v = ArrangementView::default(); // 40px
+        let mut v = ArrangementView::default(); // 32px
         // 5 次 1%：1.051 < 1.1，不跳档
         for _ in 0..5 {
             v.zoom_lane_height(0.0, 1.01);
         }
-        assert_eq!(v.lane_height(), 40.0);
+        assert_eq!(v.lane_height(), 32.0);
         // 再 6%：累积 1.114 ≥ 1.1 → 跳一档
         v.zoom_lane_height(0.0, 1.06);
         let after_one = v.lane_height();
-        assert!(after_one > 40.0);
+        assert!(after_one > 32.0);
         // 单次滚轮 1.1 恰好再跳一档
         v.zoom_lane_height(0.0, 1.1);
         let after_two = v.lane_height();
