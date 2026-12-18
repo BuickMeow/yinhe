@@ -15,6 +15,7 @@ pub mod follow;
 pub mod history;
 pub mod midi_7z;
 pub mod midi_import;
+pub mod multi_project_midi;
 pub mod num_expr;
 pub mod paths;
 pub mod pen;
