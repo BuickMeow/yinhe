@@ -16,6 +16,7 @@ pub mod history;
 pub mod midi_7z;
 pub mod midi_import;
 pub mod num_expr;
+pub mod partition_ops;
 pub mod paths;
 pub mod pen;
 pub mod playback;
