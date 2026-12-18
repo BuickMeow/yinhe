@@ -126,7 +126,8 @@ impl Palette {
         Self {
             bg: rgb(240, 240, 244),
             bg_elevated: rgb(245, 245, 248),
-            surface: rgb(255, 255, 255),
+            // 亮色基础色板也不留纯白卡片（与 from_theme 的亮色表面方向一致）。
+            surface: rgb(250, 250, 253),
             surface_2: rgb(232, 232, 236),
             surface_3: rgb(222, 222, 227),
             surface_hover: rgb(233, 233, 238),
@@ -253,6 +254,7 @@ mod tests {
         // 显式指定与当前主题相反的模式时仍提供对应明暗的基础色板（测试/预览用）。
         let light = Tokens::new(&ctx, false).palette;
         assert_eq!(light.bg, Palette::light().bg);
+        assert_ne!(light.surface, Color32::WHITE, "亮色预览色板也不应是纯白");
 
         // 回归：亮色卡片不能写死纯白，且不同亮色预设的表面色应彼此不同。
         let mut light_surfaces = Vec::new();
