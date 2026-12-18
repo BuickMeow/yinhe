@@ -246,6 +246,10 @@ pub struct AudioSettings {
     pub locale: String,
     pub theme_base: yinhe_theme::base::BaseColors,
     pub theme_preset: String,
+    /// 新主题配置（OKLCH 连续明度/染色/对比度/强调色/画布明度）。
+    /// `None` 仅为旧配置文件未迁移时的回落：按 `theme_base` 派生。
+    #[serde(default)]
+    pub theme_config: Option<yinhe_theme::ThemeConfig>,
     #[serde(default)]
     pub custom_themes: Vec<CustomTheme>,
     #[serde(default)]
@@ -349,7 +353,8 @@ impl Default for AudioSettings {
             use_gpu_cull: false,
             locale: "zh-CN".to_string(),
             theme_base: yinhe_theme::base::BaseColors::DARK,
-            theme_preset: "ink-wash".to_string(),
+            theme_preset: "graphite".to_string(),
+            theme_config: Some(yinhe_theme::ThemeConfig::GRAPHITE),
             custom_themes: Vec::new(),
             favorite_themes: Vec::new(),
             favorite_plugins: Vec::new(),
@@ -387,6 +392,12 @@ impl Default for AudioSettings {
 }
 
 impl AudioSettings {
+    /// 当前生效的主题配置：新配置优先；旧配置回落到 `theme_base` 迁移。
+    pub fn active_theme_config(&self) -> yinhe_theme::ThemeConfig {
+        self.theme_config
+            .unwrap_or_else(|| yinhe_theme::ThemeConfig::from_base(self.theme_base))
+    }
+
     /// 每键活跃 voice 上限（0 编码为无限制 None）。
     pub fn key_voice_limit_option(&self) -> Option<usize> {
         (self.key_voice_limit != 0).then_some(self.key_voice_limit as usize)
@@ -649,5 +660,98 @@ mod file_task_config_tests {
             s.file_tasks.allow_overlapping_notes,
             d.allow_overlapping_notes
         );
+    }
+}
+
+/// 旧配置迁移：补齐 `theme_config` 与自定义主题的 `config`，并把旧默认预设名映射到新预设（幂等）。
+pub(crate) fn migrate_legacy_theme(s: &mut AudioSettings) {
+    if s.theme_preset == "ink-wash" {
+        s.theme_preset = "graphite".to_string();
+    }
+    if s.favorite_themes.iter().any(|n| n == "ink-wash") {
+        for name in &mut s.favorite_themes {
+            if name == "ink-wash" {
+                *name = "graphite".to_string();
+            }
+        }
+    }
+    if s.theme_config.is_none() {
+        // 旧预设名能对应到新 7 预设时直接采用预设配置（如默认 ink-wash → graphite），
+        // 其余（旧版其余预设名、自定义 id）从旧 base 迁移以保留原外观。
+        s.theme_config = Some(
+            yinhe_theme::ThemeConfig::preset_by_name(&s.theme_preset)
+                .unwrap_or_else(|| yinhe_theme::ThemeConfig::from_base(s.theme_base)),
+        );
+    }
+    for ct in &mut s.custom_themes {
+        if ct.config.is_none() {
+            ct.config = Some(yinhe_theme::ThemeConfig::from_base(ct.base));
+        }
+    }
+}
+
+#[cfg(test)]
+mod theme_migration_tests {
+    use super::*;
+    use yinhe_theme::ThemeConfig;
+    use yinhe_theme::base::BaseColors;
+
+    #[test]
+    fn old_save_without_theme_config_migrates_default_preset() {
+        let mut s = AudioSettings {
+            theme_config: None,
+            theme_preset: "ink-wash".to_string(),
+            theme_base: BaseColors::DARK,
+            ..AudioSettings::default()
+        };
+        s.custom_themes.push(CustomTheme {
+            id: 7,
+            name: "自定义 7".to_string(),
+            base: BaseColors::LIGHT_WARM,
+            config: None,
+        });
+        migrate_legacy_theme(&mut s);
+        assert_eq!(s.theme_preset, "graphite");
+        assert_eq!(s.theme_config, Some(ThemeConfig::GRAPHITE));
+        assert_eq!(
+            s.custom_themes[0].config,
+            Some(ThemeConfig::from_base(BaseColors::LIGHT_WARM))
+        );
+        // 幂等：再跑一次不改变已迁移配置
+        let before = s.theme_config;
+        migrate_legacy_theme(&mut s);
+        assert_eq!(s.theme_config, before);
+    }
+
+    #[test]
+    fn old_unknown_preset_keeps_colors_from_theme_base() {
+        let mut s = AudioSettings {
+            theme_config: None,
+            theme_preset: "rice-paper".to_string(),
+            theme_base: BaseColors::LIGHT_WARM,
+            ..AudioSettings::default()
+        };
+        migrate_legacy_theme(&mut s);
+        assert_eq!(s.theme_preset, "rice-paper");
+        assert_eq!(
+            s.theme_config,
+            Some(ThemeConfig::from_base(BaseColors::LIGHT_WARM))
+        );
+    }
+
+    #[test]
+    fn legacy_json_without_theme_config_loads_and_migrates() {
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize");
+        let obj = v.as_object_mut().expect("object");
+        obj.remove("theme_config");
+        obj.insert("theme_preset".to_string(), serde_json::json!("ink-wash"));
+        let mut s: AudioSettings = serde_json::from_value(v).expect("old save loads");
+        assert!(s.theme_config.is_none());
+        assert_eq!(
+            s.active_theme_config(),
+            ThemeConfig::from_base(s.theme_base)
+        );
+        migrate_legacy_theme(&mut s);
+        assert_eq!(s.active_theme_config(), ThemeConfig::GRAPHITE);
     }
 }

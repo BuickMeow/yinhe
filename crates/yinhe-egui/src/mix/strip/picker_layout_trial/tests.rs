@@ -646,6 +646,7 @@ fn production_screenshot(
                 cc,
                 crate::audio_settings::AudioSettings {
                     theme_base: theme,
+                    theme_config: None,
                     locale: "zh-CN".into(),
                     ui_scale: 1.0,
                     profile: yinhe_editor_core::profile::Profile::Daw,

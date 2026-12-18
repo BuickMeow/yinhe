@@ -242,7 +242,7 @@ impl App {
         let jobs = jobs::JobCenter::new();
 
         // 主题初始化（读取设置的标准色）+ 窗口/IME 深浅同步
-        crate::theme::set_theme(audio_settings.theme_base);
+        crate::theme::set_theme_config(&audio_settings.active_theme_config());
         cc.egui_ctx.set_theme(if crate::theme::dark_mode() {
             egui::ThemePreference::Dark
         } else {

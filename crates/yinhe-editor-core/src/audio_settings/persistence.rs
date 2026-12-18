@@ -64,6 +64,7 @@ impl AudioSettings {
                         }
                         s.theme_base.danger = yinhe_theme::base::FIXED_DANGER;
                         s.theme_base.warning = yinhe_theme::base::FIXED_WARNING;
+                        super::migrate_legacy_theme(&mut s);
                         migrate_legacy_view_switches(&json, &mut s);
                         return s;
                     }

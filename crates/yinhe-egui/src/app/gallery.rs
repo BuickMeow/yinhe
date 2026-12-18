@@ -241,6 +241,7 @@ fn desktop_gallery() {
                         cc,
                         crate::audio_settings::AudioSettings {
                             theme_base: base,
+                            theme_config: None,
                             locale: profile.locale.clone(),
                             ui_scale: profile.ui_scale,
                             profile: Profile::Daw,

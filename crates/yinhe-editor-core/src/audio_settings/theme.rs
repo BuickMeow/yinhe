@@ -44,5 +44,9 @@ pub struct CustomTheme {
     #[serde(deserialize_with = "deserialize_id")]
     pub id: u64,
     pub name: String,
+    /// 旧配置字段：仅当 `config` 缺失时用于迁移（`ThemeConfig::from_base`）。
     pub base: yinhe_theme::base::BaseColors,
+    /// 新主题配置（OKLCH 连续参数）；旧自定义主题加载时由 `base` 迁移填充。
+    #[serde(default)]
+    pub config: Option<yinhe_theme::ThemeConfig>,
 }
