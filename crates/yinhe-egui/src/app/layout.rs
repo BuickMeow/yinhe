@@ -22,19 +22,37 @@ pub(in crate::app) fn show_right_panel_placeholder(ui: &mut egui::Ui, total_w: f
         .rect
 }
 
-/// 主内容区（AR/PR/MIX 岛）矩形：左右外缘留白 8px；右栏打开时右缘直接接到右栏 gap。
+/// `Panel::left` 占位：扣出左栏区域并返回其矩形（含左缘 8px 留白与岛间 gap）。
+pub(in crate::app) fn show_left_panel_placeholder(ui: &mut egui::Ui, total_w: f32) -> egui::Rect {
+    egui::Panel::left("left_panel_area")
+        .exact_size(total_w)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+        .show(ui, |_| {})
+        .response
+        .rect
+}
+
+/// 主内容区（AR/PR/MIX 岛）矩形：左右外缘留白 8px；左/右栏打开时对应外缘直接接到栏 gap。
 pub(in crate::app) fn main_remaining_rect(
     workspace: egui::Rect,
+    left_panel_open: bool,
     right_panel_open: bool,
 ) -> egui::Rect {
     let pad = crate::theme::WINDOW_EDGE_PAD;
+    let left = if left_panel_open {
+        workspace.min.x
+    } else {
+        workspace.min.x + pad
+    };
     let right = if right_panel_open {
         workspace.max.x
     } else {
         workspace.max.x - pad
     };
     egui::Rect::from_min_max(
-        egui::pos2(workspace.min.x + pad, workspace.min.y),
+        egui::pos2(left, workspace.min.y),
         egui::pos2(right, workspace.max.y),
     )
 }
@@ -52,6 +70,8 @@ pub(in crate::app) struct LayoutInfo {
     /// 右栏完整矩形（含左侧岛间 gap 与右缘留白；从快捷操作栏下沿到底栏上沿，dock 不截断它）。
     /// 右栏未打开时为 [`egui::Rect::NOTHING`]。
     pub right_panel_rect: egui::Rect,
+    /// 左栏完整矩形（含左缘留白与右侧岛间 gap）。左栏未打开时为 [`egui::Rect::NOTHING`]。
+    pub left_panel_rect: egui::Rect,
 }
 
 /// 底部面板自上而下的高度分配结果。
@@ -151,19 +171,43 @@ impl App {
         show_right_panel_placeholder(ui, total_w)
     }
 
-    /// 主内容区几何。`right_panel_rect` 由 `right_panel_placeholder`（Panel::right
-    /// 占位）返回，`ui` 的可用区已扣除右栏与 dock，因此这里不再重复扣减。
+    /// 左栏总宽（= 左栏岛宽 + 岛间 gap）；未打开时返回 0。
+    pub(in crate::app) fn left_panel_total_width(&mut self, avail_w: f32) -> f32 {
+        if !self.layout.left_panel_open {
+            return 0.0;
+        }
+        let pad = crate::theme::ISLAND_GAP + crate::theme::WINDOW_EDGE_PAD;
+        let min_total = crate::theme::RIGHT_PANEL_MIN_WIDTH + pad;
+        let max_w = (avail_w * 0.45).max(min_total);
+        let pw = (self.layout.left_panel_width + pad).clamp(min_total, max_w);
+        self.layout.left_panel_width = (pw - pad).max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+        pw
+    }
+
+    /// 左栏布局占位：只做可用区扣减（不绘制内容），必须在 dock 之前调用。
+    pub(in crate::app) fn left_panel_placeholder(&mut self, ui: &mut egui::Ui) -> egui::Rect {
+        if !self.layout.left_panel_open {
+            return egui::Rect::NOTHING;
+        }
+        let total_w = self.left_panel_total_width(ui.available_width());
+        show_left_panel_placeholder(ui, total_w)
+    }
+
+    /// 主内容区几何。`left_panel_rect` / `right_panel_rect` 由占位函数返回，
+    /// `ui` 的可用区已扣除左右栏与 dock，因此这里不再重复扣减。
     pub(in crate::app) fn compute_layout(
         &mut self,
         ui: &mut egui::Ui,
+        left_panel_rect: egui::Rect,
         right_panel_rect: egui::Rect,
     ) -> LayoutInfo {
         let workspace_rect = ui.available_rect_before_wrap();
         // 顶部/底部与 Transport Bar / Mode Bar 贴齐；左右外缘留白看齐 playback bar
         // （WINDOW_EDGE_PAD）。右栏打开时，Panel::right 已扣掉「gap + 岛宽 + 右缘留白」，
         // workspace 右缘就是右栏岛左侧 gap 的起点，所以主视图直接吃满到 workspace 右缘。
+        let left_open = left_panel_rect.is_positive();
         let right_open = right_panel_rect.is_positive();
-        let remaining = main_remaining_rect(workspace_rect, right_open);
+        let remaining = main_remaining_rect(workspace_rect, left_open, right_open);
 
         let has_doc = self.docs.workspace_mut().active_doc.is_some();
         // 三个视图各自独立开关；底部面板自上而下：钢琴卷帘、混音台。
@@ -235,6 +279,7 @@ impl App {
             piano_rect,
             mixer_rect,
             right_panel_rect,
+            left_panel_rect,
         }
     }
 
@@ -390,7 +435,7 @@ mod tests {
         let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 700.0));
 
         // 无右栏：主视图左右各 8px。
-        let no_panel = main_remaining_rect(full, false);
+        let no_panel = main_remaining_rect(full, false, false);
         assert!((no_panel.min.x - edge).abs() < 0.01);
         assert!((full.max.x - no_panel.max.x - edge).abs() < 0.01);
 
@@ -399,7 +444,7 @@ mod tests {
         let panel_total = right_island_w + gap + edge;
         let workspace_after_panel =
             egui::Rect::from_min_max(full.min, egui::pos2(w - panel_total, full.max.y));
-        let main = main_remaining_rect(workspace_after_panel, true);
+        let main = main_remaining_rect(workspace_after_panel, false, true);
         let panel_full =
             egui::Rect::from_min_max(egui::pos2(w - panel_total, 0.0), egui::pos2(w, 700.0));
         let right_island = egui::Rect::from_min_max(

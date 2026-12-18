@@ -854,6 +854,7 @@ impl eframe::App for App {
                 master_meter,
                 view: &playback_view,
                 profile: self.profile(),
+                left_panel_open: self.layout.left_panel_open,
                 right_tab: self.layout.right_tab,
                 pianoroll_active: self.layout.show_pianoroll_in_arrange,
             },
@@ -867,7 +868,11 @@ impl eframe::App for App {
         if let Some(count) = playback_response.set_key_count {
             self.set_pr_key_count(count);
         }
-        if playback_response.toggle_right_info {
+        if playback_response.toggle_left_panel {
+            self.layout.left_panel_open = !self.layout.left_panel_open;
+            self.layout_needs_save = true;
+        }
+        if playback_response.toggle_right_panel {
             self.layout.right_tab =
                 if self.layout.right_tab == Some(crate::right_panel::RightTab::Info) {
                     None
@@ -1041,9 +1046,10 @@ impl eframe::App for App {
             crate::theme::workspace_bg(),
         );
 
-        // ── 右栏布局占位（必须先于 dock）──
-        // 右栏优先级高于 dock：右栏占右侧整条（快捷操作栏下沿→底栏上沿），
-        // dock 只能在右栏左侧展开（与 PR 同规则）。
+        // ── 左右栏布局占位（必须先于 dock）──
+        // 侧栏优先级高于 dock：占满对应侧整条（快捷操作栏下沿→底栏上沿），
+        // dock 只能在两侧栏之间展开（与 PR 同规则）。
+        let left_panel_rect = self.left_panel_placeholder(ui);
         let right_panel_rect = self.right_panel_placeholder(ui);
 
         // ── Bottom device dock（三视图通用；Panel::bottom 自动扣减可用区）──
@@ -1056,7 +1062,7 @@ impl eframe::App for App {
         }
 
         // ── Main content area ──
-        let layout = self.compute_layout(ui, right_panel_rect);
+        let layout = self.compute_layout(ui, left_panel_rect, right_panel_rect);
         self.show_main_content(ui, &layout);
         self.show_panels_and_overlays(ui, &layout);
         // ── 浮动面板窗口（PR / 设备链 / 混音台泊出）──

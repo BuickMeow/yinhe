@@ -131,6 +131,17 @@ impl Default for RightPanelLayout {
     }
 }
 
+/// 左栏默认布局：图层 / 事件浏览器 / 历史记录 三栏纵向堆叠。
+pub fn default_left_layout() -> RightPanelLayout {
+    RightPanelLayout {
+        columns: vec![
+            PanelColumn::single(PanelKind::Layers),
+            PanelColumn::single(PanelKind::EventBrowser),
+            PanelColumn::single(PanelKind::History),
+        ],
+    }
+}
+
 impl RightPanelLayout {
     /// 是否任意栏包含该选项卡。
     pub fn contains(&self, kind: PanelKind) -> bool {

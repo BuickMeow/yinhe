@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::right_panel_layout::RightPanelLayout;
+use crate::right_panel_layout::{RightPanelLayout, default_left_layout};
 
 /// 单个底部面板的「浮动窗口」状态（跨会话持久化）。
 ///
@@ -113,6 +113,12 @@ pub struct LayoutSettings {
     pub meter_modules: Vec<MeterModuleSlot>,
     /// 右栏多栏选项卡布局。
     pub right_panel_layout: RightPanelLayout,
+    /// 左栏宽度（px）。
+    pub left_panel_width: f32,
+    /// 左栏是否展开。
+    pub left_panel_open: bool,
+    /// 左栏多栏选项卡布局（默认图层/事件/历史）。
+    pub left_panel_layout: RightPanelLayout,
 }
 
 /// `mix_height_auto` 的 serde 默认值：旧配置文件没有该字段时默认开启自动高度。
@@ -155,6 +161,9 @@ impl Default for LayoutSettings {
             float_meter: FloatPanelState::default(),
             meter_modules: default_meter_modules(),
             right_panel_layout: RightPanelLayout::default(),
+            left_panel_width: 260.0,
+            left_panel_open: false,
+            left_panel_layout: default_left_layout(),
         }
     }
 }

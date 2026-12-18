@@ -16,6 +16,11 @@ pub(crate) struct LayoutHost {
     pub right_tab: Option<crate::right_panel::RightTab>,
     /// 右栏多栏选项卡布局（跨会话持久化到 LayoutSettings）。
     pub right_panel_layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
+    // ── 左栏 ──
+    pub left_panel_width: f32,
+    pub left_panel_open: bool,
+    /// 左栏多栏选项卡布局（默认图层/事件/历史）。
+    pub left_panel_layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
     pub info_content: Option<crate::right_panel::InfoContent>,
     /// 浮动属性面板（独立视口子窗口）。与侧栏 Info 内容互斥切换，见 set_float_panel。
     pub float_panel: Option<crate::right_panel::FloatPanel>,

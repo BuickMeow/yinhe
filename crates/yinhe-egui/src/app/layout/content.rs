@@ -234,6 +234,97 @@ impl App {
         ui: &mut egui::Ui,
         layout: &LayoutInfo,
     ) {
+        // Left panel（rect 来自 Panel::left 占位：整条，dock 不截断）
+        if layout.left_panel_rect.is_positive() {
+            let full = layout.left_panel_rect;
+            let gap = crate::theme::ISLAND_GAP;
+            let edge = crate::theme::WINDOW_EDGE_PAD;
+            let left_rect = egui::Rect::from_min_max(
+                egui::pos2(full.min.x + edge, full.min.y),
+                egui::pos2(full.max.x - gap, full.max.y),
+            );
+            let gap_rect = egui::Rect::from_min_max(
+                egui::pos2(left_rect.max.x, layout.remaining.min.y),
+                egui::pos2(layout.remaining.min.x, layout.remaining.max.y),
+            );
+            let gap_resp = ui.interact(
+                gap_rect,
+                ui.scope_id().with("__left_island_gap__"),
+                egui::Sense::drag(),
+            );
+            if gap_resp.hovered() || gap_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.left_split"));
+            if gap_resp.dragged() {
+                let pad = gap + edge;
+                let max_w = ((ui.ctx().viewport_rect().width() * 0.45) - pad)
+                    .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+                self.layout.left_panel_width = (self.layout.left_panel_width
+                    + gap_resp.drag_delta().x)
+                    .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
+            }
+            if gap_resp.drag_stopped() || gap_resp.double_clicked() {
+                if gap_resp.double_clicked() {
+                    self.layout.left_panel_width = LayoutSettings::default().left_panel_width;
+                }
+                self.layout_needs_save = true;
+            }
+            ui.painter()
+                .rect_filled(full, 0.0, crate::theme::workspace_bg());
+            ui.painter()
+                .rect_filled(left_rect, 0.0, crate::theme::island_bg());
+            let profile = self.profile();
+            let is_mix = self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
+            let doc = self
+                .docs
+                .workspace_mut()
+                .active_doc
+                .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
+            let (
+                changed,
+                jump_request,
+                history_jump,
+                width_drag_ended,
+                _mixer_changed,
+                _routing_changed,
+                _synth_config,
+            ) = ui
+                .push_id("left_panel_island", |ui| {
+                    crate::right_panel::show_left(
+                        ui,
+                        left_rect,
+                        &mut self.layout.left_panel_layout,
+                        is_mix,
+                        profile,
+                        doc,
+                        self.audio.state.handle.as_ref(),
+                        &mut self.event_browser_state,
+                        &mut self.layout.info_content,
+                        self.automation_drag_ghost,
+                    )
+                })
+                .inner;
+            ui.painter().rect_stroke(
+                left_rect,
+                crate::theme::ISLAND_RADIUS,
+                egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+                egui::StrokeKind::Outside,
+            );
+            if changed {
+                self.notify_audio_model_changed();
+            }
+            if width_drag_ended {
+                self.layout_needs_save = true;
+            }
+            if let Some(req) = jump_request {
+                self.handle_jump_request(req, layout);
+            }
+            if let Some(target) = history_jump {
+                self.jump_history_to(target);
+            }
+        }
+
         // Right panel（rect 来自 Panel::right 占位：整条，dock 不截断）
         if self.layout.right_tab.is_some() {
             let full = layout.right_panel_rect;
@@ -435,6 +526,9 @@ impl App {
             rect: self.layout.float_rects.meter.map(floating::rect_to_arr),
         };
         l.right_panel_layout = self.layout.right_panel_layout.clone();
+        l.left_panel_width = self.layout.left_panel_width;
+        l.left_panel_open = self.layout.left_panel_open;
+        l.left_panel_layout = self.layout.left_panel_layout.clone();
         if self.layout_needs_save {
             self.settings.audio_mut().save();
             self.layout_needs_save = false;
@@ -468,6 +562,9 @@ impl App {
         self.layout.float_rects.arrange = l.float_arrange.rect.map(floating::arr_to_rect);
         self.layout.float_rects.meter = l.float_meter.rect.map(floating::arr_to_rect);
         self.layout.right_panel_layout = l.right_panel_layout;
+        self.layout.left_panel_width = l.left_panel_width;
+        self.layout.left_panel_open = l.left_panel_open;
+        self.layout.left_panel_layout = l.left_panel_layout;
         // 布局恢复守卫：任何来源的配置都不能让主区域一个视图都没有。
         if !self.layout.any_view() {
             self.layout.show_arrange = true;

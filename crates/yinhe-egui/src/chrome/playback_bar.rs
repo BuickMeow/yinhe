@@ -3,7 +3,7 @@
 //! 从左到右：左岛（视图/面板开关：走带 / 钢琴卷帘 / 混音台 / 设备链 / 主输出表，
 //! 按工作区能力显示）｜走带动作（播放/暂停、停止、循环、录音）｜写入自动化｜
 //! 单行时间码｜选框拖动模式（PR 为 Gate/Scale/Riff，AR 为 Scale/Riff）｜
-//! 播放行为开关（「暂停回到起点」、跟随档位）｜键数（88/128/256）｜右岛（信息面板按钮）。
+//! 播放行为开关（「暂停回到起点」、跟随档位）｜键数（88/128/256）｜右岛（左栏 / 右栏开关）。
 //! 岛与主工作区同色同圆角；悬停视图按钮可把视图泊出为独立窗口。
 //!
 //! 本栏只读上下文、只产生动作（[`PlaybackBarResponse`]），落地全部在
@@ -85,6 +85,8 @@ pub struct PlaybackBarContext<'a> {
     /// 视图/面板开关状态。
     pub view: &'a PlaybackViewState,
     pub profile: Profile,
+    /// 左栏是否展开。
+    pub left_panel_open: bool,
     pub right_tab: Option<RightTab>,
     /// 当前以 PR 为主视图：拖动模式选择器提供 Gate/Scale/Riff；AR 只提供 Scale/Riff。
     pub pianoroll_active: bool,
@@ -108,8 +110,10 @@ pub struct PlaybackBarResponse {
     pub timecode_events: Vec<TimecodeEvent>,
     /// 视图/面板开关请求（Some = 设为该值）。
     pub set_view: Option<(ViewSwitch, bool)>,
-    /// 信息按钮：切到/收起右栏 Info 标签页。
-    pub toggle_right_info: bool,
+    /// 左栏按钮：展开/收起左栏。
+    pub toggle_left_panel: bool,
+    /// 右栏按钮：展开/收起右栏。
+    pub toggle_right_panel: bool,
     /// 键数（88/128/256）切换。
     pub set_key_count: Option<u16>,
     /// 气泡泊出/收回请求（true = 泊出 / false = 收回）。
@@ -137,7 +141,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
         left_count += 1; // 主输出表
     }
     let w_left = buttons_island_width(left_count);
-    let w_right = buttons_island_width(1);
+    let w_right = buttons_island_width(2);
     // 气泡按钮本帧信息（闭包内收集，面板外消费）。
     let mut bubble_buttons: Vec<PanelButtonInfo> = Vec::new();
 
@@ -466,22 +470,43 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         });
                     });
 
-                    // ── 右岛：信息按钮，贴窗口右缘 ──
+                    // ── 右岛：左栏 / 右栏开关，贴窗口右缘 ──
                     let right_space = (avail - (center_left + total) - w_right).max(gap);
                     ui.add_space(right_space);
                     island(ui, w_right, |ui| {
-                        ui.add_space(button_island_pad_x(1));
-                        let active = ctx.right_tab == Some(RightTab::Info);
+                        ui.add_space(button_island_pad_x(2));
+                        let left_icon = if ctx.left_panel_open {
+                            ICON_LEFT_PANEL_CLOSE
+                        } else {
+                            ICON_LEFT_PANEL_OPEN
+                        };
                         let r = icon_button(
                             ui,
-                            ICON_INFO,
+                            left_icon,
                             text_color,
-                            active,
-                            t!("hint.right_info").as_ref(),
-                            t!("hint.right_info"),
+                            ctx.left_panel_open,
+                            t!("hint.left_panel").as_ref(),
+                            t!("hint.left_panel"),
                         );
                         if r.clicked() {
-                            resp.toggle_right_info = true;
+                            resp.toggle_left_panel = true;
+                        }
+                        ui.add_space(BTN_GAP);
+                        let right_icon = if ctx.right_tab.is_some() {
+                            ICON_RIGHT_PANEL_CLOSE
+                        } else {
+                            ICON_RIGHT_PANEL_OPEN
+                        };
+                        let r = icon_button(
+                            ui,
+                            right_icon,
+                            text_color,
+                            ctx.right_tab.is_some(),
+                            t!("hint.right_panel").as_ref(),
+                            t!("hint.right_panel"),
+                        );
+                        if r.clicked() {
+                            resp.toggle_right_panel = true;
                         }
                     });
                 },
@@ -905,6 +930,7 @@ mod tests {
                             master_meter: ((0.0, 0.0), (0.0, 0.0)),
                             view: &view,
                             profile,
+                            left_panel_open: false,
                             right_tab: None,
                             pianoroll_active: false,
                         },
@@ -917,6 +943,7 @@ mod tests {
     /// 视图岛测试状态：可变的视图快照 + 右栏标签。
     struct ViewBarState {
         view: PlaybackViewState,
+        left_panel_open: bool,
         right_tab: Option<crate::right_panel::RightTab>,
         last: Option<PlaybackBarResponse>,
     }
@@ -950,6 +977,7 @@ mod tests {
                             master_meter: ((0.0, 0.0), (0.0, 0.0)),
                             view: &view,
                             profile,
+                            left_panel_open: state.left_panel_open,
                             right_tab: state.right_tab,
                             pianoroll_active: false,
                         },
@@ -957,6 +985,7 @@ mod tests {
                 },
                 ViewBarState {
                     view,
+                    left_panel_open: false,
                     right_tab,
                     last: None,
                 },
@@ -1291,14 +1320,13 @@ mod tests {
                 "岛高应统一：{rect:?}"
             );
         }
-        // 单按钮岛（写入自动化 = islands[2]，右信息 = islands[7]）必须是正方形。
-        for idx in [2usize, 7usize] {
-            let rect = islands[idx];
-            assert!(
-                (rect.width() - rect.height()).abs() < 0.01,
-                "单按钮岛 {idx} 应为正方形：{rect:?}"
-            );
-        }
+        // 单按钮岛（写入自动化 = islands[2]）必须是正方形。
+        let single_idx = 2usize;
+        let single_rect = islands[single_idx];
+        assert!(
+            (single_rect.width() - single_rect.height()).abs() < 0.01,
+            "单按钮岛 {single_idx} 应为正方形：{single_rect:?}"
+        );
         // 拖动模式岛（islands[4]）宽按 AR 两档按钮（Scale/Riff）计算。
         assert!(
             (islands[4].width()
@@ -1386,6 +1414,7 @@ mod tests {
                                 ..Default::default()
                             },
                             profile: Profile::Daw,
+                            left_panel_open: false,
                             right_tab: None,
                             pianoroll_active: false,
                         },
@@ -1568,6 +1597,7 @@ mod tests {
                             master_meter: ((0.0, 0.0), (0.0, 0.0)),
                             view: &view,
                             profile: Profile::Daw,
+                            left_panel_open: false,
                             right_tab: None,
                             pianoroll_active: false,
                         },
@@ -1673,9 +1703,9 @@ mod tests {
         );
     }
 
-    /// 信息按钮：激活态跟随右栏标签，点击请求切换。
+    /// 左右栏按钮：激活态跟随面板开关，点击请求切换。
     #[test]
-    fn info_button_toggles_right_info() {
+    fn panel_buttons_toggle_left_and_right_panels() {
         let mut h = make_view_harness(
             Profile::Daw,
             PlaybackViewState {
@@ -1686,8 +1716,10 @@ mod tests {
         );
         h.step();
         h.step();
-        click_label(&mut h, t!("hint.right_info").as_ref(), 1.0);
-        assert!(h.state().last.as_ref().unwrap().toggle_right_info);
+        click_label(&mut h, t!("hint.left_panel").as_ref(), 1.0);
+        assert!(h.state().last.as_ref().unwrap().toggle_left_panel);
+        click_label(&mut h, t!("hint.right_panel").as_ref(), 2.0);
+        assert!(h.state().last.as_ref().unwrap().toggle_right_panel);
 
         let mut h = make_view_harness(
             Profile::Daw,
@@ -1699,8 +1731,8 @@ mod tests {
         );
         h.step();
         h.step();
-        click_label(&mut h, t!("hint.right_info").as_ref(), 1.0);
-        assert!(h.state().last.as_ref().unwrap().toggle_right_info);
+        click_label(&mut h, t!("hint.right_panel").as_ref(), 1.0);
+        assert!(h.state().last.as_ref().unwrap().toggle_right_panel);
     }
 
     /// 浮动气泡状态机：悬停延迟显示；右键固定；Esc 关闭。

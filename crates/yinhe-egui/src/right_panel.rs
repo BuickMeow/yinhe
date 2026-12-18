@@ -77,7 +77,7 @@ pub fn show(
     // MIX 视图：图层选项卡显示通道级图层（MIX 图层）。
     is_mix: bool,
     profile: Profile,
-    mut doc: Option<&mut Document>,
+    doc: Option<&mut Document>,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
     event_browser_state: &mut event_browser::EventBrowserState,
     info_content: &mut Option<InfoContent>,
@@ -91,6 +91,7 @@ pub fn show(
     bool,
     Option<u8>,
 ) {
+    let _ = right_panel_width;
     let Some(tab) = *right_tab else {
         return (false, None, None, false, false, false, None);
     };
@@ -128,15 +129,90 @@ pub fn show(
         ui.data_mut(|d| d.insert_temp(content_focus_id, content_tag));
     }
 
-    // 状态栏讲解行：悬停右栏面板本身（控件提示由各控件以高优先级覆盖）
-    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
-        crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.right_panel"));
+    show_layout(
+        ui,
+        rect,
+        layout,
+        is_mix,
+        profile,
+        doc,
+        audio,
+        event_browser_state,
+        info_content,
+        automation_drag_ghost,
+        Some(t!("hint.panel.right_panel").as_ref()),
+    )
+}
+
+/// 左栏渲染入口：与右栏共用同一套停靠/内容渲染，只是默认标签不同且不做焦点跳转。
+#[allow(clippy::too_many_arguments)]
+pub fn show_left(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    layout: &mut RightPanelLayout,
+    is_mix: bool,
+    profile: Profile,
+    doc: Option<&mut Document>,
+    audio: Option<&yinhe_audio::CpalAudioHandle>,
+    event_browser_state: &mut event_browser::EventBrowserState,
+    info_content: &mut Option<InfoContent>,
+    automation_drag_ghost: Option<(u32, f32)>,
+) -> (
+    bool,
+    Option<event_browser::JumpRequest>,
+    Option<usize>,
+    bool,
+    bool,
+    bool,
+    Option<u8>,
+) {
+    show_layout(
+        ui,
+        rect,
+        layout,
+        is_mix,
+        profile,
+        doc,
+        audio,
+        event_browser_state,
+        info_content,
+        automation_drag_ghost,
+        Some(t!("hint.panel.left_panel").as_ref()),
+    )
+}
+
+/// 侧栏（左/右共用）实际内容渲染。
+#[allow(clippy::too_many_arguments)]
+fn show_layout(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    layout: &mut RightPanelLayout,
+    is_mix: bool,
+    profile: Profile,
+    mut doc: Option<&mut Document>,
+    audio: Option<&yinhe_audio::CpalAudioHandle>,
+    event_browser_state: &mut event_browser::EventBrowserState,
+    info_content: &mut Option<InfoContent>,
+    automation_drag_ghost: Option<(u32, f32)>,
+    region_hint: Option<&str>,
+) -> (
+    bool,
+    Option<event_browser::JumpRequest>,
+    Option<usize>,
+    bool,
+    bool,
+    bool,
+    Option<u8>,
+) {
+    // 状态栏讲解行：悬停侧栏面板本身（控件提示由各控件以高优先级覆盖）
+    if let Some(text) = region_hint
+        && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
+    {
+        crate::widgets::hint::set_region(ui.ctx(), text);
     }
 
-    // 岛间 gap 的拖拽由 App::show_panels_and_overlays 统一处理；这里只画内容。
-    let _ = right_panel_width;
-    let width_drag_ended = false;
     let content_rect = rect;
+    let width_drag_ended = false;
 
     let mut port_changed = false;
     let mut routing_changed = false;
