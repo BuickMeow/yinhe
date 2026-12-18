@@ -6,6 +6,8 @@
 //! sorted by tick. RPN/NRPN lanes expand to their CC selector sequences.
 
 use std::io::{BufWriter, Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use midly::num::{u4, u7, u24};
 use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
@@ -129,13 +131,56 @@ pub fn write_to_file_with_progress(
     model: &YinModel,
     path: impl AsRef<std::path::Path>,
     opts: &MidiExportOptions,
-    progress: impl FnMut(MidiExportProgress),
+    mut progress: impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
-    let file = std::fs::File::create(path.as_ref())?;
-    let mut out = BufWriter::new(file);
-    write_to_writer_with_progress(model, opts, &mut out, progress)?;
-    out.flush()?;
-    Ok(())
+    let path = path.as_ref();
+    // 先完成索引、过滤和轨数校验，再创建临时文件：超限或预检失败时不得
+    // 覆盖已有成品，也不得留下空文件。
+    let prepared = prepare_export(model, opts, &mut progress)?;
+    let tmp_path = temp_output_path(path)?;
+    let result = (|| -> Result<(), MidiError> {
+        let file = std::fs::File::create(&tmp_path)?;
+        let mut out = BufWriter::new(file);
+        write_prepared(model, prepared, opts, &mut out, &mut progress)?;
+        out.flush()?;
+        drop(out);
+        // 写完整后再替换目标；导出中途失败由下方清理临时文件。
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => Ok(()),
+            #[cfg(windows)]
+            Err(_) if path.is_file() => {
+                std::fs::remove_file(path)?;
+                std::fs::rename(&tmp_path, path)?;
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+static NEXT_EXPORT_TMP: AtomicU64 = AtomicU64::new(0);
+
+fn temp_output_path(path: &Path) -> Result<PathBuf, MidiError> {
+    let name = path.file_name().ok_or_else(|| {
+        MidiError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "导出路径缺少文件名",
+        ))
+    })?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(format!(
+        ".{}.{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id(),
+        NEXT_EXPORT_TMP.fetch_add(1, Ordering::Relaxed)
+    )))
 }
 
 /// 流式导出的通用 writer 版本（测试可用 `Cursor<Vec<u8>>`）。
@@ -154,9 +199,84 @@ pub fn write_to_writer_with_progress<W: Write>(
     out: &mut W,
     mut progress: impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
-    let ppq = model.meta.ppq;
+    let prepared = prepare_export(model, opts, &mut progress)?;
+    write_prepared(model, prepared, opts, out, &mut progress)
+}
+
+/// Type 1 导出固定写出的独立指挥轨数。
+const CONDUCTOR_TRACK_COUNT: usize = 1;
+/// SMF 文件头 `ntrks` 为 u16，最多只能写 65,535 条 MTrk。
+const MAX_MTRK_COUNT: usize = u16::MAX as usize;
+
+/// 按实际内容轨数（已过滤 Folder/Audio/空轨）校验 SMF MTrk 总数。
+///
+/// 总数 = 1 条独立指挥轨 + `content_tracks`；超过 u16 上限时返回
+/// [`MidiError::TooManyTracks`]，禁止窄化回绕成损坏文件头。
+fn checked_ntrks(content_tracks: usize) -> Result<u16, MidiError> {
+    let total = CONDUCTOR_TRACK_COUNT.saturating_add(content_tracks);
+    if total > MAX_MTRK_COUNT {
+        return Err(MidiError::TooManyTracks {
+            total,
+            max: MAX_MTRK_COUNT,
+        });
+    }
+    Ok(total as u16)
+}
+
+fn count_exported_tracks(included: &[bool]) -> usize {
+    included.iter().filter(|&&included| included).count()
+}
+
+/// 单轨是否写出为内容轨：Folder/Audio 恒不写；启用空轨过滤时，
+/// 无音符、无自动化、无 Program Change、无歌词的空轨不写。
+fn track_is_exported(track: &TrackData, has_notes: bool, opts: &MidiExportOptions) -> bool {
+    if matches!(
+        track.kind,
+        yinhe_core::TrackKind::Folder | yinhe_core::TrackKind::Audio
+    ) {
+        return false;
+    }
+    !opts.strip_empty_tracks
+        || has_notes
+        || !track.automation_lanes.is_empty()
+        || !track.program_change.is_empty()
+        || !track.lyrics.is_empty()
+}
+
+fn exported_tracks(
+    model: &YinModel,
+    per_track_notes: &[Vec<NoteRef>],
+    opts: &MidiExportOptions,
+) -> Vec<bool> {
+    model
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let has_notes = per_track_notes
+                .get(i)
+                .is_some_and(|notes| !notes.is_empty());
+            track_is_exported(t, has_notes, opts)
+        })
+        .collect()
+}
+
+/// 写文件头前完成的导出准备：音符索引、去重、轨道过滤与轨数校验。
+struct PreparedExport {
+    per_track_notes: Vec<Vec<NoteRef>>,
+    included: Vec<bool>,
+    ntrks: u16,
+    notes_total: u64,
+    total_tracks: usize,
+}
+
+fn prepare_export(
+    model: &YinModel,
+    opts: &MidiExportOptions,
+    progress: &mut impl FnMut(MidiExportProgress),
+) -> Result<PreparedExport, MidiError> {
     let total_tracks = model.tracks.len();
-    let mut per_track_notes = build_note_index(model, total_tracks, &mut progress);
+    let mut per_track_notes = build_note_index(model, total_tracks, &mut *progress);
     // 索引阶段用 `model.note_count` 作总数为上界；收集完再以实际入轨数校正
     // （极少见：音符的 track 越界会被丢弃）。取两者较大值，保证进度不回退。
     let actual_notes: u64 = per_track_notes.iter().map(|v| v.len() as u64).sum();
@@ -194,6 +314,32 @@ pub fn write_to_writer_with_progress<W: Write>(
         }
     }
 
+    let included = exported_tracks(model, &per_track_notes, opts);
+    let ntrks = checked_ntrks(count_exported_tracks(&included))?;
+    Ok(PreparedExport {
+        per_track_notes,
+        included,
+        ntrks,
+        notes_total,
+        total_tracks,
+    })
+}
+
+fn write_prepared<W: Write>(
+    model: &YinModel,
+    prepared: PreparedExport,
+    opts: &MidiExportOptions,
+    out: &mut W,
+    progress: &mut impl FnMut(MidiExportProgress),
+) -> Result<(), MidiError> {
+    let PreparedExport {
+        mut per_track_notes,
+        included,
+        ntrks,
+        notes_total,
+        total_tracks,
+    } = prepared;
+    let ppq = model.meta.ppq;
     let color_payloads: Vec<Option<Vec<u8>>> = model
         .tracks
         .iter()
@@ -215,34 +361,11 @@ pub fn write_to_writer_with_progress<W: Write>(
         })
         .collect();
 
-    let included: Vec<bool> = model
-        .tracks
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            // Folder / Audio 不写 SMF；Master 通常是空的，但保留其上的
-            // 异常音符以免旧工程数据在导出时丢失。
-            if matches!(
-                t.kind,
-                yinhe_core::TrackKind::Folder | yinhe_core::TrackKind::Audio
-            ) {
-                return false;
-            }
-            let notes = &per_track_notes[i];
-            !opts.strip_empty_tracks
-                || !(notes.is_empty()
-                    && t.automation_lanes.is_empty()
-                    && t.program_change.is_empty()
-                    && t.lyrics.is_empty())
-        })
-        .collect();
-    let ntrks = 1 + included.iter().filter(|x| **x).count();
-
     // SMF 头（format 1）。逐轨写 `MTrk`，mem 里只有当前轨的字节缓冲。
     out.write_all(b"MThd")?;
     out.write_all(&6u32.to_be_bytes())?;
     out.write_all(&1u16.to_be_bytes())?;
-    out.write_all(&(ntrks as u16).to_be_bytes())?;
+    out.write_all(&ntrks.to_be_bytes())?;
     out.write_all(&(ppq.min(0x7FFF) as u16).to_be_bytes())?;
 
     let mut conductor = EventBuf::new();
@@ -282,7 +405,7 @@ pub fn write_to_writer_with_progress<W: Write>(
             total_tracks,
             export_channels[i].0,
             export_channels[i].1,
-            &mut progress,
+            &mut *progress,
         )?;
     }
     // 空轨被 strip 掉时 notes_total 已是实际总数；这里保证进度能到 100%。
@@ -1100,5 +1223,271 @@ fn push_meta(out: &mut Vec<u8>, meta: &MetaMessage<'_>) {
         }
         MetaMessage::SequencerSpecific(data) => write_msg(out, 0x7F, data),
         MetaMessage::Unknown(type_byte, data) => write_msg(out, *type_byte, data),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use yinhe_core::{NoteEvent, PcEvent, ProjectMeta, TrackKind};
+    use yinhe_types::LyricsEvent;
+
+    fn track(kind: TrackKind) -> TrackData {
+        let mut t = TrackData::new(0, 0);
+        t.kind = kind;
+        t
+    }
+
+    fn lane() -> AutomationLane {
+        AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: Vec::new(),
+        }
+    }
+
+    fn model_with_repeated_empty_midi(count: usize) -> YinModel {
+        let track = Arc::new(track(TrackKind::Midi));
+        YinModel {
+            tracks: vec![track; count],
+            meta: ProjectMeta {
+                ppq: 480,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn opts_keep_empty() -> MidiExportOptions {
+        MidiExportOptions {
+            strip_empty_tracks: false,
+            ..MidiExportOptions::default()
+        }
+    }
+
+    fn header_ntrks(bytes: &[u8]) -> u16 {
+        assert_eq!(&bytes[0..4], b"MThd");
+        u16::from_be_bytes([bytes[10], bytes[11]])
+    }
+
+    #[test]
+    fn checked_ntrks_enforces_smf_u16_limit() {
+        assert_eq!(checked_ntrks(0).unwrap(), 1);
+        assert_eq!(checked_ntrks(65_534).unwrap(), u16::MAX);
+        for (content_tracks, expected_total) in [(65_535usize, 65_536usize), (65_536, 65_537)] {
+            match checked_ntrks(content_tracks) {
+                Err(MidiError::TooManyTracks { total, max }) => {
+                    assert_eq!(total, expected_total);
+                    assert_eq!(max, 65_535);
+                }
+                other => panic!(
+                    "expected TooManyTracks for {content_tracks} content tracks, got {other:?}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn track_is_exported_filters_kind_and_empty_content() {
+        let opts = MidiExportOptions::default();
+
+        let mut folder = track(TrackKind::Folder);
+        folder.automation_lanes.push(lane());
+        assert!(!track_is_exported(&folder, true, &opts));
+
+        let mut audio = track(TrackKind::Audio);
+        audio.program_change.push(PcEvent {
+            tick: 0,
+            program: 1,
+            bank_msb: 0xFF,
+            bank_lsb: 0xFF,
+        });
+        assert!(!track_is_exported(&audio, true, &opts));
+
+        let empty_midi = track(TrackKind::Midi);
+        assert!(!track_is_exported(&empty_midi, false, &opts));
+        assert!(track_is_exported(&empty_midi, true, &opts));
+
+        let mut lane_midi = track(TrackKind::Midi);
+        lane_midi.automation_lanes.push(lane());
+        assert!(track_is_exported(&lane_midi, false, &opts));
+
+        let mut pc_midi = track(TrackKind::Midi);
+        pc_midi.program_change.push(PcEvent {
+            tick: 0,
+            program: 1,
+            bank_msb: 0xFF,
+            bank_lsb: 0xFF,
+        });
+        assert!(track_is_exported(&pc_midi, false, &opts));
+
+        let mut lyrics_midi = track(TrackKind::Midi);
+        lyrics_midi.lyrics.push(LyricsEvent {
+            tick: 0,
+            text: "la".to_string(),
+        });
+        assert!(track_is_exported(&lyrics_midi, false, &opts));
+
+        let empty_master = track(TrackKind::Master);
+        assert!(!track_is_exported(&empty_master, false, &opts));
+        assert!(track_is_exported(&empty_master, true, &opts));
+
+        let mut lane_master = track(TrackKind::Master);
+        lane_master.automation_lanes.push(lane());
+        assert!(track_is_exported(&lane_master, false, &opts));
+
+        let keep_empty = opts_keep_empty();
+        assert!(track_is_exported(&empty_midi, false, &keep_empty));
+        assert!(track_is_exported(&empty_master, false, &keep_empty));
+        assert!(!track_is_exported(&folder, true, &keep_empty));
+        assert!(!track_is_exported(&audio, true, &keep_empty));
+
+        let included: Vec<bool> = [
+            &folder,
+            &audio,
+            &empty_midi,
+            &lane_midi,
+            &pc_midi,
+            &lyrics_midi,
+            &empty_master,
+            &lane_master,
+        ]
+        .iter()
+        .map(|t| track_is_exported(t, false, &opts))
+        .collect();
+        assert_eq!(count_exported_tracks(&included), 4);
+        assert_eq!(checked_ntrks(count_exported_tracks(&included)).unwrap(), 5);
+    }
+
+    #[test]
+    fn filters_folder_audio_and_empty_tracks_in_smf_header() {
+        let mut folder = track(TrackKind::Folder);
+        folder.automation_lanes.push(lane());
+        let mut audio = track(TrackKind::Audio);
+        audio.automation_lanes.push(lane());
+        let empty_midi = track(TrackKind::Midi);
+        let mut lane_midi = track(TrackKind::Midi);
+        lane_midi.automation_lanes.push(lane());
+        let mut pc_midi = track(TrackKind::Midi);
+        pc_midi.program_change.push(PcEvent {
+            tick: 0,
+            program: 1,
+            bank_msb: 0xFF,
+            bank_lsb: 0xFF,
+        });
+        let mut lyrics_midi = track(TrackKind::Midi);
+        lyrics_midi.lyrics.push(LyricsEvent {
+            tick: 0,
+            text: "la".to_string(),
+        });
+        let note_midi = track(TrackKind::Midi);
+        let empty_master = track(TrackKind::Master);
+        let mut lane_master = track(TrackKind::Master);
+        lane_master.automation_lanes.push(lane());
+
+        let mut model = YinModel {
+            tracks: vec![
+                Arc::new(folder),
+                Arc::new(audio),
+                Arc::new(empty_midi),
+                Arc::new(lane_midi),
+                Arc::new(pc_midi),
+                Arc::new(lyrics_midi),
+                Arc::new(note_midi),
+                Arc::new(empty_master),
+                Arc::new(lane_master),
+            ],
+            meta: ProjectMeta {
+                ppq: 480,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        let mut notes_per_track = vec![Vec::new(); model.tracks.len()];
+        notes_per_track[6].push(NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 100,
+        });
+        model.load_track_notes(notes_per_track);
+
+        let bytes = write_with_options(&model, &MidiExportOptions::default()).unwrap();
+        assert_eq!(header_ntrks(&bytes), 6);
+        assert_eq!(midly::Smf::parse(&bytes).unwrap().tracks.len(), 6);
+
+        let bytes = write_with_options(&model, &opts_keep_empty()).unwrap();
+        assert_eq!(header_ntrks(&bytes), 8);
+        assert_eq!(midly::Smf::parse(&bytes).unwrap().tracks.len(), 8);
+    }
+
+    #[test]
+    fn exports_65534_content_tracks_with_conductor() {
+        let model = model_with_repeated_empty_midi(65_534);
+        let bytes = write_with_options(&model, &opts_keep_empty()).unwrap();
+        assert_eq!(header_ntrks(&bytes), u16::MAX);
+        assert_eq!(midly::Smf::parse(&bytes).unwrap().tracks.len(), 65_535);
+    }
+
+    #[test]
+    fn rejects_65535_content_tracks_without_touching_output() {
+        let model = model_with_repeated_empty_midi(65_535);
+        let opts = opts_keep_empty();
+
+        match write_with_options(&model, &opts) {
+            Err(MidiError::TooManyTracks { total, max }) => {
+                assert_eq!(total, 65_536);
+                assert_eq!(max, 65_535);
+            }
+            other => panic!("expected TooManyTracks, got {other:?}"),
+        }
+
+        let mut cursor = Cursor::new(Vec::new());
+        let err = write_to_writer(&model, &opts, &mut cursor).unwrap_err();
+        assert!(matches!(err, MidiError::TooManyTracks { .. }));
+        assert!(cursor.get_ref().is_empty(), "超限时不得写出任何文件头字节");
+
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.mid");
+        std::fs::write(&existing, b"original").unwrap();
+        let err = write_to_file_with_progress(&model, &existing, &opts, |_| {}).unwrap_err();
+        assert!(matches!(err, MidiError::TooManyTracks { .. }));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+
+        let missing = dir.path().join("missing.mid");
+        let err = write_to_file(&model, &missing, &opts).unwrap_err();
+        assert!(matches!(err, MidiError::TooManyTracks { .. }));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn replaces_existing_output_and_cleans_failed_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("out.mid");
+        std::fs::write(&target, b"old").unwrap();
+
+        let model = model_with_repeated_empty_midi(1);
+        write_to_file(&model, &target, &MidiExportOptions::default()).unwrap();
+        let bytes = std::fs::read(&target).unwrap();
+        assert!(midly::Smf::parse(&bytes).is_ok());
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "成功后不得残留临时文件"
+        );
+
+        let dir_target = dir.path().join("as_dir");
+        std::fs::create_dir(&dir_target).unwrap();
+        let err = write_to_file(&model, &dir_target, &MidiExportOptions::default()).unwrap_err();
+        assert!(matches!(err, MidiError::Io(_)));
+        assert!(dir_target.is_dir());
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "写盘失败后必须清理临时文件"
+        );
     }
 }
