@@ -1,10 +1,9 @@
-//! 主题标准色（用户可调）与派生主题。
+//! 旧版主题标准色（`BaseColors`）与固定语义色。
 //!
-//! 设计目标：用户只改 5 个标准色（`BaseColors` 的 bg/text/accent/selection/border），
-//! `derive_theme` 纯函数计算全部派生色（文字灰阶 6 档 + 状态/语义色），即可得到
-//! 一套完整主题（见 `egui_colors::Theme`）。danger/warning 为固定语义色
-//! （`FIXED_DANGER`/`FIXED_WARNING`），不随主题可调。无 egui feature 时只提供
-//! 纯数据（`Rgba`/`BaseColors`，供设置持久化）。
+//! 完整主题由 [`crate::config::ThemeConfig`] 经 [`crate::resolve::ResolvedTheme`] 派生；
+//! `BaseColors` 现在只承担旧配置持久化与 `ThemeConfig::from_base` 迁移。
+//! 其中 bg / accent 的 OKLCH 明度、色相、染色与彩度会被迁移；text / selection / border
+//! 不再参与新派生。danger/warning 为固定语义色（`FIXED_DANGER`/`FIXED_WARNING`）。
 
 mod presets;
 
@@ -46,7 +45,7 @@ impl Rgba {
         }
     }
 
-    /// 相对亮度（Rec.601），与 egui 侧 derive_theme 同一把尺子。
+    /// Rec.601 感知亮度（旧诊断/测试用；极性判断请用 `color::relative_luminance`）。
     pub fn luminance(self) -> f32 {
         (0.299 * self.r as f32 + 0.587 * self.g as f32 + 0.114 * self.b as f32) / 255.0
     }
@@ -94,9 +93,9 @@ pub struct BaseColors {
 }
 
 impl BaseColors {
-    /// 当前背景是否为暗色（与 `derive_theme` 的 `dark_mode` 同尺子：bg 亮度 ≤0.5）。
+    /// 当前背景是否为暗基底：与全系统同一判据（白字/黑字谁对比度高，`base.is_dark()` 为真表示亮墨色胜出）。
     pub fn is_dark(&self) -> bool {
-        self.bg.luminance() <= 0.5
+        crate::color::light_ink_wins(crate::color::relative_luminance(self.bg))
     }
 
     /// 互换背景与文字以得到对向明暗方案（每家族双 accent：强调色随目标明暗微调）。
@@ -107,7 +106,7 @@ impl BaseColors {
     pub fn inverted(&self) -> Self {
         let new_bg = self.text;
         let new_text = self.bg;
-        let new_is_dark = new_bg.luminance() <= 0.5;
+        let new_is_dark = crate::color::light_ink_wins(crate::color::relative_luminance(new_bg));
         let new_accent = if new_is_dark {
             // 深底：强调色提亮 14%（暗色主题中浅色 accent 更通透）
             self.accent.mix(Rgba::new(255, 255, 255, 255), 0.14)

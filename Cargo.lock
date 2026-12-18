@@ -7881,6 +7881,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "serde",
+ "serde_json",
  "yinhe-types",
 ]
 

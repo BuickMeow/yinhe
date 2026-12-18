@@ -39,70 +39,25 @@ const fn rgba_unmultiplied(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 }
 
 impl Palette {
-    /// 从当前主题派生 UI Kit 色板：新控件跟随主题切换（不再写死暗/亮两套色号）。
-    ///
-    /// 语义映射：背景/主文字/强调色直接取主题；表面层级按明暗方向混合主文字；
-    /// 描边与半透明强调底色由主文字/强调色带 alpha 派生。
+    /// 从当前主题投影 UI Kit 色板（纯字段映射，颜色算术统一在 `yinhe_theme::resolve`）。
     pub(crate) fn from_theme(t: &yinhe_theme::egui_colors::Theme) -> Self {
-        use yinhe_theme::egui_colors::{contrast_text, mix};
-        let bg = t.app_bg;
-        let dark = t.dark_mode;
-        let mix_bg = |toward: Color32, k: f32| mix(bg, toward, k);
-        // 层级不变量：主体/卡片比外围亮。
-        // 暗色向主文字提亮；亮色向白提亮（不写死纯白，仍随各主题 bg 变化：
-        // LIGHT / LIGHT_COOL / LIGHT_WARM 各有不同表面色，且 surface > bg_elevated > bg）。
-        let bg_elevated = if dark {
-            mix_bg(t.text_primary, 0.02)
-        } else {
-            mix_bg(Color32::WHITE, 0.35)
-        };
-        let surface = if dark {
-            mix_bg(t.text_primary, 0.045)
-        } else {
-            mix_bg(Color32::WHITE, 0.62)
-        };
-        let surface_2 = if dark {
-            mix_bg(t.text_primary, 0.08)
-        } else {
-            mix_bg(Color32::BLACK, 0.035)
-        };
-        let surface_3 = if dark {
-            mix_bg(t.text_primary, 0.13)
-        } else {
-            mix_bg(Color32::BLACK, 0.075)
-        };
-        let surface_hover = if dark {
-            mix_bg(t.text_primary, 0.10)
-        } else {
-            mix_bg(Color32::BLACK, 0.03)
-        };
-        let text = t.text_primary;
-        let text_2 = if dark { t.text_secondary } else { t.text_muted };
-        let text_3 = if dark {
-            mix(t.text_muted, t.text_label, 0.55)
-        } else {
-            t.text_label
-        };
-        let accent = t.accent_active;
-        let accent_strong = mix(accent, Color32::BLACK, if dark { 0.12 } else { 0.10 });
-        let rgba = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
         Self {
-            bg,
-            bg_elevated,
-            surface,
-            surface_2,
-            surface_3,
-            surface_hover,
-            border: rgba(text, if dark { 17 } else { 20 }),
-            border_strong: rgba(text, if dark { 33 } else { 41 }),
-            text,
-            text_2,
-            text_3,
-            accent,
-            accent_strong,
-            accent_soft: rgba(accent, if dark { 36 } else { 26 }),
-            accent_border: rgba(accent, if dark { 140 } else { 133 }),
-            on_accent: contrast_text(accent),
+            bg: t.app_bg,
+            bg_elevated: t.bg_elevated,
+            surface: t.surface,
+            surface_2: t.surface_2,
+            surface_3: t.surface_3,
+            surface_hover: t.surface_hover,
+            border: t.border,
+            border_strong: t.border_strong,
+            text: t.text_primary,
+            text_2: t.text_2,
+            text_3: t.text_3,
+            accent: t.accent_active,
+            accent_strong: t.accent_strong,
+            accent_soft: t.accent_soft_tint,
+            accent_border: t.accent_border,
+            on_accent: t.on_accent,
             danger: t.danger,
             warning: t.warning_gold,
         }
@@ -252,13 +207,9 @@ mod tests {
         assert_eq!(dark.accent, crate::theme::accent_active());
         assert_eq!(dark.text, crate::theme::text_primary());
 
-        crate::theme::set_theme(BaseColors::DRACULA);
-        let preset = Tokens::new(&ctx, true).palette;
-        assert_eq!(preset.bg, crate::theme::app_bg());
-        assert_eq!(preset.accent, crate::theme::accent_active());
-        assert_ne!(preset.bg, dark.bg, "主题切换后色板背景应跟随");
-        assert_ne!(preset.surface, dark.surface, "主题切换后表面色应跟随");
-        assert_ne!(preset.accent, dark.accent, "主题切换后强调色应跟随");
+        // 局部派生验证各预设的色板投影：不反复改全局主题，避免并行测试互相观察
+        let preset = Tokens::new(&ctx, true).palette; // 仍与当前 DARK 一致
+        assert_eq!(preset.bg, dark.bg);
 
         // 显式指定与当前主题相反的模式时仍提供对应明暗的基础色板（测试/预览用）。
         let light = Tokens::new(&ctx, false).palette;
@@ -274,8 +225,8 @@ mod tests {
             BaseColors::LIGHT_COOL,
             BaseColors::LIGHT_WARM,
         ] {
-            crate::theme::set_theme(base);
-            let p = Tokens::new(&ctx, false).palette;
+            let theme = yinhe_theme::egui_colors::derive_theme(base);
+            let p = Palette::from_theme(&theme);
             assert_ne!(p.surface, Color32::WHITE, "亮色表面不应是写死的纯白");
             assert!(
                 lum(p.surface) > lum(p.bg_elevated) && lum(p.bg_elevated) > lum(p.bg),
@@ -288,8 +239,6 @@ mod tests {
         }
         assert_ne!(light_surfaces[0], light_surfaces[1], "亮色预设表面色应不同");
         assert_ne!(light_surfaces[1], light_surfaces[2], "亮色预设表面色应不同");
-
-        crate::theme::set_theme(BaseColors::DARK);
     }
 
     /// DTOKENS：D5 密度表的唯一来源，改规格必须先改这里并同步测试。

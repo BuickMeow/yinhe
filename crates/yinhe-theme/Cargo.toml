@@ -11,3 +11,6 @@ egui = ["dep:egui"]
 egui = { workspace = true, optional = true }
 serde = { workspace = true }
 yinhe-types = { path = "../yinhe-types" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

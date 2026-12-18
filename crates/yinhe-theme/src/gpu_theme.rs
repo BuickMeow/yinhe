@@ -18,51 +18,34 @@ pub struct GpuTheme {
 }
 
 impl GpuTheme {
-    /// 从标准色派生 GPU 渲染颜色（与 egui 侧 derive_theme 同源）。
+    /// 从旧标准色迁移（内部经 `ThemeConfig::from_base` 走统一解析器，不再本地判明暗）。
     pub fn from_base(base: crate::base::BaseColors) -> Self {
-        let bg = [
-            base.bg.r as f32 / 255.0,
-            base.bg.g as f32 / 255.0,
-            base.bg.b as f32 / 255.0,
-        ];
-        let text = [
-            base.text.r as f32 / 255.0,
-            base.text.g as f32 / 255.0,
-            base.text.b as f32 / 255.0,
-        ];
-        // 背景与文字按比例混合：暗主题提亮、亮主题压暗，方向自动正确
-        let mix = |t: f32| {
-            (
-                bg[0] + (text[0] - bg[0]) * t,
-                bg[1] + (text[1] - bg[1]) * t,
-                bg[2] + (text[2] - bg[2]) * t,
-            )
-        };
-        // 键盘两套 token：暗色保持柔和基线（白键=亮端 78%、黑键=暗端 8%）；
-        // 亮色下白键贴近背景（亮端 97%，与周围一样亮）、黑键明显提浅
-        // （暗端 20% 处，中深灰）——亮色不刺眼、白键不显脏。
-        let dark = (bg[0] + bg[1] + bg[2]) / 3.0 <= 0.5;
-        let dark_end = if dark { bg } else { text };
-        let light_end = if dark { text } else { bg };
-        let tone = |t: f32| {
-            (
-                dark_end[0] + (light_end[0] - dark_end[0]) * t,
-                dark_end[1] + (light_end[1] - dark_end[1]) * t,
-                dark_end[2] + (light_end[2] - dark_end[2]) * t,
-            )
-        };
+        Self::from_resolved(&crate::config::ThemeConfig::from_base(base).resolve())
+    }
+
+    /// 从统一解析结果投影：key_white/key_black/center_line 来自独立明度的画布子主题，
+    /// `dark_mode` 为画布极性（与界面极性同一判据，不再由 RGB 均值反推）。
+    pub fn from_resolved(res: &crate::resolve::ResolvedTheme) -> Self {
+        let rgb =
+            |c: crate::base::Rgba| (c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0);
+        let cl = res.center_line;
         Self {
-            dark_mode: dark,
-            key_white: if dark { tone(0.78) } else { tone(0.97) },
-            key_black: if dark { tone(0.08) } else { tone(0.20) },
-            center_line: (mix(0.28).0, mix(0.28).1, mix(0.28).2, 0.6),
+            dark_mode: res.canvas_dark,
+            key_white: rgb(res.key_white),
+            key_black: rgb(res.key_black),
+            center_line: (
+                cl.r as f32 / 255.0,
+                cl.g as f32 / 255.0,
+                cl.b as f32 / 255.0,
+                cl.a as f32 / 255.0,
+            ),
         }
     }
 }
 
 impl Default for GpuTheme {
     fn default() -> Self {
-        Self::from_base(crate::base::BaseColors::DARK)
+        Self::from_resolved(&crate::config::ThemeConfig::GRAPHITE.resolve())
     }
 }
 
@@ -158,5 +141,30 @@ mod tests {
             let t = GpuTheme::from_base(base);
             assert_eq!(t.dark_mode, base.is_dark(), "preset={base:?}");
         }
+    }
+
+    /// 回归：`#709070` 这类中灰偏绿底色，旧 GPU 实现用 RGB 均值 (0.481) 判暗、
+    /// egui 用 Rec.601 (0.513) 判亮导致两套方向相反。现在 GPU 与解析器同源。
+    #[test]
+    fn gray_green_borderline_matches_resolved_polarity() {
+        let base = crate::base::BaseColors {
+            bg: crate::base::Rgba::new(112, 144, 112, 255),
+            text: crate::base::Rgba::new(230, 230, 230, 255),
+            accent: crate::base::Rgba::new(100, 180, 255, 255),
+            selection: crate::base::Rgba::new(60, 70, 60, 255),
+            danger: crate::base::FIXED_DANGER,
+            border: crate::base::Rgba::new(90, 100, 90, 255),
+            warning: crate::base::FIXED_WARNING,
+        };
+        let resolved = crate::config::ThemeConfig::from_base(base).resolve();
+        let gpu = GpuTheme::from_base(base);
+        assert_eq!(gpu.dark_mode, resolved.dark_mode);
+        assert_eq!(gpu.dark_mode, base.is_dark(), "极性一致");
+        // 该底色 WCAG 相对亮度偏亮：应选暗墨色（light 基底）
+        assert!(
+            !gpu.dark_mode,
+            "Y={}",
+            crate::color::relative_luminance(base.bg)
+        );
     }
 }

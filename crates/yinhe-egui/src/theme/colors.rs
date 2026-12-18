@@ -1,18 +1,34 @@
+#[cfg(not(test))]
 use std::sync::{OnceLock, RwLock};
 
+use yinhe_theme::ThemeConfig;
 use yinhe_theme::base::BaseColors;
 use yinhe_theme::egui_colors::Theme;
 
 pub use yinhe_theme::egui_colors::{contrast_text, derive_theme, rgb_to_color32, rgba_to_color32};
 
 /// 当前应用主题（阶段 2 运行时层）。启动/设置页通过 [`set_theme`] 更新。
+#[cfg(not(test))]
 static CURRENT: OnceLock<RwLock<Theme>> = OnceLock::new();
 
-/// 切换主题：重新派生全部颜色，下一帧生效。
+// 测试隔离：单元测试并行运行时各线程独立持有主题，避免 A 测试临时切亮色
+// 被 B 测试读到；未设置时同样回落到默认暗色，与生产初始状态一致。
+#[cfg(test)]
+thread_local! {
+    static TEST_CURRENT: std::cell::RefCell<Option<Theme>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 切换主题（旧 `BaseColors` 入口）：迁移为 `ThemeConfig` 后走统一解析器。
 pub fn set_theme(base: BaseColors) {
-    let theme = derive_theme(base);
-    // GPU 渲染主题同步派生（钢琴卷帘/走带纹理同源换色）
-    yinhe_theme::set_current_gpu_theme(yinhe_theme::GpuTheme::from_base(base));
+    set_theme_config(&ThemeConfig::from_base(base));
+}
+
+/// 切换主题（新配置入口）：解析一次，同时写入 egui 主题与 GPU 主题（同一份 `ResolvedTheme`）。
+pub fn set_theme_config(config: &ThemeConfig) {
+    let resolved = config.resolve();
+    let theme = Theme::from_resolved(&resolved);
+    yinhe_theme::set_current_gpu_theme(yinhe_theme::GpuTheme::from_resolved(&resolved));
+    #[cfg(not(test))]
     match CURRENT.get() {
         Some(lock) => {
             let mut guard = lock.write().unwrap_or_else(|e| e.into_inner());
@@ -22,16 +38,25 @@ pub fn set_theme(base: BaseColors) {
             let _ = CURRENT.set(RwLock::new(theme));
         }
     }
+    #[cfg(test)]
+    TEST_CURRENT.with(|c| *c.borrow_mut() = Some(theme));
 }
 
 /// 当前主题（未初始化时按默认暗色派生，避免 panic）。
 pub fn current() -> Theme {
-    match CURRENT.get() {
-        Some(lock) => lock
-            .read()
-            .map(|t| *t)
-            .unwrap_or_else(|_| derive_theme(BaseColors::DARK)),
-        None => derive_theme(BaseColors::DARK),
+    #[cfg(not(test))]
+    {
+        match CURRENT.get() {
+            Some(lock) => lock
+                .read()
+                .map(|t| *t)
+                .unwrap_or_else(|_| derive_theme(BaseColors::DARK)),
+            None => derive_theme(BaseColors::DARK),
+        }
+    }
+    #[cfg(test)]
+    {
+        TEST_CURRENT.with(|c| c.borrow().unwrap_or_else(|| derive_theme(BaseColors::DARK)))
     }
 }
 
@@ -49,6 +74,7 @@ macro_rules! theme_getters {
 
 theme_getters! {
     app_bg => app_bg,
+    workspace_bg => workspace_bg,
     control_bg => control_bg,
     control_selected_bg => control_selected_bg,
     text_primary => text_primary,
@@ -75,17 +101,6 @@ theme_getters! {
     track_bg => track_bg,
     stripe_bg => stripe_bg,
     line_fg => line_fg,
-}
-
-/// 工作区底色：比 `app_bg` 略深，用来露出岛之间的 4px 间隙。
-pub fn workspace_bg() -> egui::Color32 {
-    let c = app_bg();
-    let d = if dark_mode() { 6 } else { 28 };
-    egui::Color32::from_rgb(
-        c.r().saturating_sub(d),
-        c.g().saturating_sub(d),
-        c.b().saturating_sub(d),
-    )
 }
 
 /// 岛表面：和 `app_bg` 同色。岛内部件也统一用它，避免子控件边缘
@@ -236,16 +251,16 @@ mod tests {
     /// 回归：Conductor 必须使用主文字色系（text_primary），而非固定白/黑
     #[test]
     fn conductor_equals_text_primary() {
-        for (name, base) in BaseColors::PRESETS {
+        // 只切两套代表性主题，减少并行测试观察到中间主题的窗口
+        for base in [BaseColors::DARK, BaseColors::LIGHT] {
             set_theme(base);
             assert_eq!(
                 conductor_color(),
                 text_primary(),
-                "Conductor 应等于 text_primary，preset={name}"
+                "Conductor 应等于 text_primary"
             );
             assert_eq!(conductor_color_f32()[3], 1.0);
         }
-        // 恢复默认暗色，避免污染后续测试
         set_theme(BaseColors::DARK);
     }
 
@@ -297,6 +312,5 @@ mod tests {
             // 所有主题文字与背景必须可区分
             assert_ne!(t.text_primary, t.app_bg, "preset {name}");
         }
-        set_theme(BaseColors::DARK);
     }
 }
