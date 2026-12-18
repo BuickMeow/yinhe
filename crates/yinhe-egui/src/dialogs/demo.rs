@@ -38,6 +38,7 @@ pub(crate) enum DemoDialog {
     SongSession,
     MidiSplitConfirm,
     ComposeExportConfirm,
+    ComposeAudioConfirm,
     MidiImportScan,
     MidiOpenSelect,
     TrackAnalysisRunning,
@@ -46,7 +47,7 @@ pub(crate) enum DemoDialog {
 }
 
 impl DemoDialog {
-    pub(crate) const ALL: [Self; 30] = [
+    pub(crate) const ALL: [Self; 31] = [
         Self::About,
         Self::Memory,
         Self::ErrorModal,
@@ -72,6 +73,7 @@ impl DemoDialog {
         Self::SongSession,
         Self::MidiSplitConfirm,
         Self::ComposeExportConfirm,
+        Self::ComposeAudioConfirm,
         Self::MidiImportScan,
         Self::MidiOpenSelect,
         Self::TrackAnalysisRunning,
@@ -107,6 +109,7 @@ impl DemoDialog {
             Self::SongSession => "file.song_session",
             Self::MidiSplitConfirm => "dialog.midi_split.title",
             Self::ComposeExportConfirm => "dialog.compose_export.title",
+            Self::ComposeAudioConfirm => "dialog.compose_audio.title",
             Self::MidiImportScan => "midi_import.scanning",
             Self::MidiOpenSelect => "midi_import.title",
             Self::TrackAnalysisRunning => "track_analysis.running",
@@ -352,36 +355,16 @@ impl crate::app::App {
                     crate::dialogs::midi_split_confirm::viewport_id(),
                 );
             }
-            DemoDialog::ComposeExportConfirm => {
-                self.song_sessions.pending_compose =
-                    Some(crate::app::song_session_host::PendingComposeExport {
-                        session_id: "demo-compose".to_string(),
-                        session_name: "作品".to_string(),
-                        targets: crate::app::song_session_host::ComposeTarget::Midi,
-                        sources: vec![
-                            crate::app::song_session_host::ComposeSource {
-                                path: "/demo/音乐.yin".to_string(),
-                                display_name: "音乐".to_string(),
-                                alignment_origin: 0,
-                            },
-                            crate::app::song_session_host::ComposeSource {
-                                path: "/demo/音符画-A.yin".to_string(),
-                                display_name: "音符画 A".to_string(),
-                                alignment_origin: 0,
-                            },
-                            crate::app::song_session_host::ComposeSource {
-                                path: "/demo/FX.yin".to_string(),
-                                display_name: "FX".to_string(),
-                                alignment_origin: 0,
-                            },
-                        ],
-                        audio_stems: false,
-                    });
-                crate::chrome::dialog::raise_viewport(
-                    ctx,
-                    crate::dialogs::song_compose_confirm::viewport_id(),
-                );
-            }
+            DemoDialog::ComposeExportConfirm => self.open_compose_demo(
+                ctx,
+                crate::app::song_session_host::ComposeTarget::Midi,
+                false,
+            ),
+            DemoDialog::ComposeAudioConfirm => self.open_compose_demo(
+                ctx,
+                crate::app::song_session_host::ComposeTarget::Audio,
+                false,
+            ),
             DemoDialog::MidiImportScan => self.open_midi_import_scan_demo(),
             DemoDialog::MidiOpenSelect => self.open_midi_open_select_demo(),
             DemoDialog::TrackAnalysisRunning => self.open_track_analysis_running_demo(),
@@ -391,6 +374,43 @@ impl crate::app::App {
                 crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::batch::viewport_id());
             }
         }
+    }
+
+    /// 合成导出演示：MIDI 目标与音频目标共用同一确认窗口，音频默认整曲总混。
+    fn open_compose_demo(
+        &mut self,
+        ctx: &egui::Context,
+        target: crate::app::song_session_host::ComposeTarget,
+        audio_stems: bool,
+    ) {
+        use crate::app::song_session_host::{ComposeSource, PendingComposeExport};
+        self.song_sessions.pending_compose = Some(PendingComposeExport {
+            session_id: "demo-compose".to_string(),
+            session_name: "作品".to_string(),
+            targets: target,
+            sources: vec![
+                ComposeSource {
+                    path: "/demo/音乐.yin".to_string(),
+                    display_name: "音乐".to_string(),
+                    alignment_origin: 0,
+                },
+                ComposeSource {
+                    path: "/demo/音符画-A.yin".to_string(),
+                    display_name: "音符画 A".to_string(),
+                    alignment_origin: 0,
+                },
+                ComposeSource {
+                    path: "/demo/FX.yin".to_string(),
+                    display_name: "FX".to_string(),
+                    alignment_origin: 0,
+                },
+            ],
+            audio_stems,
+        });
+        crate::chrome::dialog::raise_viewport(
+            ctx,
+            crate::dialogs::song_compose_confirm::viewport_id(),
+        );
     }
 }
 
