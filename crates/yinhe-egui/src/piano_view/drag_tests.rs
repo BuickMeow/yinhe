@@ -2584,3 +2584,163 @@ fn hit_test_note_uses_shared_window_and_scope() {
         .is_none()
     );
 }
+
+/// 亿级工程组拖性能探针（手动运行）：
+/// `YIN_PR_PERF_MODEL=/path/to/start.yin cargo test --release -p yinhe-egui perf_scale_group_drag_large_model -- --ignored --nocapture`
+#[test]
+#[ignore = "需要 YIN_PR_PERF_MODEL 指向大型 .yin/.mid 工程"]
+fn perf_scale_group_drag_large_model() {
+    use std::time::Instant;
+    let Ok(path) = std::env::var("YIN_PR_PERF_MODEL") else {
+        eprintln!("未设置 YIN_PR_PERF_MODEL，跳过");
+        return;
+    };
+    let t0 = Instant::now();
+    let model = if path.ends_with(".yin") {
+        yinhe_yin::load_yin(&path).expect("加载 .yin 失败")
+    } else {
+        yinhe_midi::parse_path(&path).expect("解析 .mid 失败")
+    };
+    println!(
+        "[drag-perf] load={:?} notes={} tracks={} tick_length={}",
+        t0.elapsed(),
+        model.note_count,
+        model.tracks.len(),
+        model.tick_length
+    );
+    let mut lo = 255u8;
+    let mut hi = 0u8;
+    for key in 0..yinhe_types::KEY_COUNT {
+        if !model.notes[key].is_empty() {
+            lo = lo.min(key as u8);
+            hi = hi.max(key as u8);
+        }
+    }
+    let count = if hi > 127 {
+        256
+    } else if lo >= 21 && hi <= 108 {
+        88
+    } else {
+        128
+    };
+    let layout = yinhe_types::PitchLayout::new(
+        count,
+        yinhe_types::WorkingScale::C_MAJOR,
+        yinhe_types::ScaleViewMode::Scale,
+    );
+    // 选一个中间音域（C3..C5，不跨满键盘，才能按级上移 1 行）和全曲 tick。
+    let sel_lo = 48u8;
+    let sel_hi = 72u8;
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    view.key_height = 10.0;
+    view.base.pixels_per_tick = 5.0;
+    view.layout = layout.clone();
+    view.base.scroll_y = 0.0;
+    // 找到 50000 tick 内的第一个音符起音，把视口滚到它附近。
+    let mut sample_tick = None;
+    'find: for key in sel_lo..=sel_hi {
+        if let Some(n) = model.notes[key as usize].range(0, 50_000).next() {
+            sample_tick = Some(n.start_tick);
+            break 'find;
+        }
+    }
+    let sample_tick = sample_tick.unwrap_or(0);
+    view.base.scroll_x = ((sample_tick as f32 * view.base.pixels_per_tick) - 200.0).max(0.0);
+
+    let max_tick = (model.tick_length as u64 + 1).min(u32::MAX as u64) as u32;
+    let keys = layout.editable_keys();
+    let mut selected = yinhe_core::Selection::default();
+    selected.set_editable_keys(Some(keys));
+    selected.add_rect_track_keys(0, max_tick, sel_lo, sel_hi, 0, u16::MAX, Some(keys));
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, max_tick as f64, sel_lo, sel_hi), false);
+    let mut cursor_tick: Option<f64> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
+    let mut note_resize_delta = None;
+    let mut scale_delta = None;
+    let mut riff = None;
+    let ctx = egui::Context::default();
+    let press = egui::pos2(240.0, 380.0);
+    let drag = egui::pos2(240.0, 370.0); // 上移一行（key_height=10）
+    let mut run = |raw| {
+        let t = Instant::now();
+        let out = run_sel_frame_full(
+            &ctx,
+            raw,
+            &mut view,
+            &model,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut scale_delta,
+            &mut riff,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        );
+        (
+            t.elapsed(),
+            out.ghost_count,
+            out.hidden_count,
+            out.previews.len(),
+        )
+    };
+    let range_key_notes: usize = (sel_lo..=sel_hi)
+        .map(|k| model.notes[k as usize].len())
+        .sum();
+    let t_press = run(press_event(press));
+    let t_drag = run(drag_event(drag));
+    let mut steady_total = std::time::Duration::ZERO;
+    for _ in 0..20 {
+        steady_total += run(drag_event(drag)).0;
+    }
+    let t_drag_steady = steady_total / 20;
+    let t_release = run(release_event(drag));
+    let delta = note_drag_delta.expect("应产生拖动提交");
+    let yinhe_types::PitchShift::Rows { delta_rows, .. } = delta.pitch else {
+        panic!("音阶模式应按行移动");
+    };
+    println!(
+        "[drag-perf] range_key_notes={range_key_notes} press={:?} ghosts={} hidden={} previews={} | drag_first={:?} ghosts={} hidden={} previews={} | drag_steady_avg={:?} | release={:?} ghosts={} hidden={} previews={} | delta_rows={delta_rows}",
+        t_press.0,
+        t_press.1,
+        t_press.2,
+        t_press.3,
+        t_drag.0,
+        t_drag.1,
+        t_drag.2,
+        t_drag.3,
+        t_drag_steady,
+        t_release.0,
+        t_release.1,
+        t_release.2,
+        t_release.3,
+    );
+    assert_eq!(delta_rows, 1);
+
+    // 对比基准：旧组拖路径在按下时全量收集选中音符 + 每帧遍历全量列表。
+    let old_start = Instant::now();
+    let old_notes = crate::selection::drag::collect_selected_notes(
+        &selected,
+        Some(&model),
+        &[true],
+        &std::collections::HashSet::new(),
+        &[],
+    );
+    let old_collect = old_start.elapsed();
+    let old_len = old_notes.len();
+    let old_frame_start = Instant::now();
+    let mut old_visible_velocity = 0usize;
+    for info in old_notes.iter() {
+        if info.velocity > 1 {
+            old_visible_velocity += 1;
+        }
+    }
+    let old_frame_scan = old_frame_start.elapsed();
+    drop(old_notes);
+    println!(
+        "[drag-perf-old] collect={old_collect:?} old_selected_notes={old_len} single_frame_scan={old_frame_scan:?} audible={old_visible_velocity}"
+    );
+}

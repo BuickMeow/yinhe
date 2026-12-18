@@ -9,8 +9,8 @@ use yinhe_types::TimeSigEvent;
 use super::hit::hit_test_note;
 use super::state::{EdgeGestureState, SelDragFrameState};
 use crate::selection::drag::{
-    SelectionEdge, collect_selected_notes, collect_selected_notes_in_range, main_cross_x_y,
-    main_px_to_tick_dir, selection_edge_hit,
+    SelectionEdge, collect_selected_notes, collect_selected_notes_in_range,
+    collect_selected_notes_in_rect_range, main_cross_x_y, main_px_to_tick_dir, selection_edge_hit,
 };
 use crate::widgets::selection_actions::{SelectionDragMode, load_drag_mode};
 
@@ -192,21 +192,20 @@ pub(crate) fn sel_press(
                     let alt = ui.input(|i| i.modifiers.alt);
                     state.note_drag_origin = Some((tick, key, alt));
                     sel_rect.start_drag();
-                    state.drag_notes = Some(std::sync::Arc::new(collect_selected_notes(
-                        selected,
-                        midi,
-                        track_visible,
-                        track_selected,
-                        track_locked,
-                    )));
+                    // 不在按下时全量收集选中音符：组拖每帧只按当前视口收集可见音符，
+                    // 避免 1 亿全选时按下/拖动扫描并分配 GB 级列表。
+                    state.drag_notes = None;
                     let layout = view.layout.clone();
                     let row_range = if layout.mode == yinhe_types::ScaleViewMode::Scale {
                         let mut min_row = u16::MAX;
                         let mut max_row = 0u16;
                         let mut any = false;
-                        if let Some(notes) = state.drag_notes.as_ref() {
-                            for info in notes.iter() {
-                                if let Some(row) = layout.key_to_row(u16::from(info.key)) {
+                        for (idx, &(_, _, kl, kh, _, _)) in selected.rects.iter().enumerate() {
+                            for key in layout.visible_keys_in(kl, kh) {
+                                if !selected.key_allowed(idx, key as u8) {
+                                    continue;
+                                }
+                                if let Some(row) = layout.key_to_row(key) {
                                     any = true;
                                     min_row = min_row.min(row);
                                     max_row = max_row.max(row);
@@ -227,11 +226,29 @@ pub(crate) fn sel_press(
                             state.preview_last_dk,
                         )
                     });
-                    // 点击选中音符出声：立即预览整组（dk=0，与移动时同组预览一致）。
+                    // 点击选中音符出声：立即预览当前可见的选中音符（dk=0）。
                     // 先剔除哑音（vel ≤ 1），精确力度阈值过滤在 `send_note_previews`。
-                    if let Some(notes) = state.drag_notes.as_ref() {
-                        state.preview_reqs = notes
-                            .iter()
+                    let main_len = view.main_axis_len(content_rect.width(), content_rect.height());
+                    let (tick_lo_f, tick_hi_f) = view.visible_main_range(main_len);
+                    let tick_lo = tick_lo_f.max(0.0).floor().min(u32::MAX as f64) as u32;
+                    let tick_hi = tick_hi_f.max(0.0).ceil().min(u32::MAX as f64) as u32;
+                    let cross_len =
+                        view.cross_axis_len(content_rect.width(), content_rect.height());
+                    let (key_lo, key_hi) = view.visible_cross_range(cross_len);
+                    if tick_lo < tick_hi && key_lo <= key_hi {
+                        let visible_notes = collect_selected_notes_in_rect_range(
+                            selected,
+                            midi,
+                            track_visible,
+                            track_selected,
+                            track_locked,
+                            tick_lo,
+                            tick_hi,
+                            key_lo,
+                            key_hi,
+                        );
+                        state.preview_reqs = visible_notes
+                            .into_iter()
                             .filter(|info| info.velocity > 1)
                             .map(|info| {
                                 crate::piano_view::PreviewReq::Note(

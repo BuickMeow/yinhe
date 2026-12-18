@@ -122,6 +122,11 @@ pub(crate) fn sel_drag_frame(
         sel_rect,
         note_drag_delta,
         &pointer,
+        midi,
+        selected,
+        track_visible,
+        track_selected,
+        track_locked,
     );
     sel_resize_frame(
         ui,

@@ -284,6 +284,84 @@ pub fn collect_selected_notes_in_range(
     out
 }
 
+/// 只收集给定 tick × key 可见窗口内的选中音符（视口裁剪的组拖/预览用）。
+///
+/// 与全量 [`collect_selected_notes`] 不同：不会扫描选区内其余音符或整曲，
+/// 每个可见 key 先合并选区矩形的 tick 区间再做桶内范围查询，避免重叠选框
+/// 重复命中，也避免输入/输出按全选规模分配。过滤语义与全量版本一致。
+#[allow(clippy::too_many_arguments)]
+pub fn collect_selected_notes_in_rect_range(
+    selected: &yinhe_core::Selection,
+    midi: Option<&dyn NoteSource>,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
+    tick_lo: u32,
+    tick_hi: u32,
+    key_lo: u8,
+    key_hi: u8,
+) -> Vec<CollectedNote> {
+    let Some(midi) = midi else {
+        return Vec::new();
+    };
+    if tick_lo >= tick_hi || key_lo > key_hi {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut intervals: Vec<(u32, u32)> = Vec::new();
+    for key in key_lo..=key_hi {
+        intervals.clear();
+        for (idx, &(ts, te, kl, kh, _, _)) in selected.rects.iter().enumerate() {
+            if key >= kl
+                && key <= kh
+                && selected.key_allowed(idx, key)
+                && ts < tick_hi
+                && te > tick_lo
+            {
+                intervals.push((ts.max(tick_lo), te.min(tick_hi)));
+            }
+        }
+        if intervals.is_empty() {
+            continue;
+        }
+        intervals.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(intervals.len());
+        for &(lo, hi) in intervals.iter() {
+            if lo >= hi {
+                continue;
+            }
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        for (ts, te) in merged {
+            for n in midi.key_notes_in_range(key, ts, te) {
+                if !selected.accepts_note(n, key) {
+                    continue;
+                }
+                if !track_selected.is_empty() && !track_selected.contains(&n.track) {
+                    continue;
+                }
+                if !track_visible.get(n.track as usize).copied().unwrap_or(true) {
+                    continue;
+                }
+                if track_locked.get(n.track as usize).copied().unwrap_or(false) {
+                    continue;
+                }
+                out.push(CollectedNote {
+                    track: n.track,
+                    start_tick: n.start_tick,
+                    end_tick: n.end_tick,
+                    key,
+                    velocity: n.velocity,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// PR 工具的轨道作用范围：track_selected（空 = 全部轨道，否则 min..=max）。
 pub fn pr_track_range(track_selected: &std::collections::HashSet<u16>) -> (u16, u16) {
     let lo = track_selected.iter().min().copied().unwrap_or(0);

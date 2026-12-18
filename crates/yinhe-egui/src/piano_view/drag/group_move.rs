@@ -7,11 +7,13 @@
 use eframe::egui;
 
 use yinhe_editor_core::quantize::QuantizePreset;
-use yinhe_types::{PitchLayout, PitchShift, ScaleViewMode, TimeSigEvent};
+use yinhe_types::{NoteSource, PitchLayout, PitchShift, ScaleViewMode, TimeSigEvent};
 
 use super::interact::{clamped_local, drag_scroll_and_clamp};
 use super::state::SelDragFrameState;
-use crate::selection::drag::{main_cross_x_y, main_px_to_tick_dir};
+use crate::selection::drag::{
+    collect_selected_notes_in_rect_range, main_cross_x_y, main_px_to_tick_dir,
+};
 
 /// 当前指针位置对应的音高变换（冻结布局 + 整组行范围约束）。
 fn pitch_for_drag(
@@ -54,6 +56,151 @@ fn pitch_for_drag(
     }
 }
 
+/// 可见音符收集参数（组拖每帧只扫描视口内可见的选中音符）。
+struct DragCollect<'a> {
+    midi: Option<&'a dyn NoteSource>,
+    selected: &'a yinhe_core::Selection,
+    track_visible: &'a [bool],
+    track_selected: &'a std::collections::HashSet<u16>,
+    track_locked: &'a [bool],
+}
+
+/// 可见 ghost / hidden / 试听候选批次。
+type VisibleDragBatch = (
+    Vec<(u32, u32, u8, u16)>,
+    Vec<(u16, u32, u8)>,
+    Vec<(u8, u16, u32, u32, u8)>,
+);
+
+/// 按当前视口与音高变换收集可见 ghost / hidden / 试听候选。
+fn collect_visible_drag(
+    view: &yinhe_types::PianoRollView,
+    layout: &PitchLayout,
+    pitch: &PitchShift,
+    dt: i64,
+    alt: bool,
+    content_rect: egui::Rect,
+    ctx: &DragCollect<'_>,
+) -> VisibleDragBatch {
+    let main_len = view.main_axis_len(content_rect.width(), content_rect.height());
+    let (tick_lo_f, tick_hi_f) = view.visible_main_range(main_len);
+    let tick_lo_f = tick_lo_f.max(0.0);
+    let tick_hi_f = tick_hi_f.max(tick_lo_f);
+    let tick_lo = (tick_lo_f.floor().min(u32::MAX as f64)) as u32;
+    let tick_hi = (tick_hi_f.ceil().min(u32::MAX as f64)) as u32;
+    let cross_len = view.cross_axis_len(content_rect.width(), content_rect.height());
+    let (key_lo, key_hi) = view.visible_cross_range(cross_len);
+    if tick_lo >= tick_hi || key_lo > key_hi {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+
+    let mut ghosts = Vec::new();
+    let mut hidden = Vec::new();
+    let mut previews = Vec::new();
+
+    // 原位置可见音符：非 Alt 模式隐藏原音符。
+    if !alt {
+        let originals = collect_selected_notes_in_rect_range(
+            ctx.selected,
+            ctx.midi,
+            ctx.track_visible,
+            ctx.track_selected,
+            ctx.track_locked,
+            tick_lo,
+            tick_hi,
+            key_lo,
+            key_hi,
+        );
+        for info in originals {
+            if (info.start_tick as f64) < tick_hi_f && (info.end_tick as f64) > tick_lo_f {
+                hidden.push((info.track, info.start_tick, info.key));
+            }
+        }
+    }
+
+    // 目标位置可见的源音符范围 = 目标可见窗口按变换反推。
+    let dom_lo = layout.start as i32;
+    let dom_hi = layout.end() as i32;
+    let (src_key_lo, src_key_hi) = match pitch {
+        PitchShift::Semitones(d) => {
+            let raw_lo = i32::from(key_lo) - d;
+            let raw_hi = i32::from(key_hi) - d;
+            if raw_hi < dom_lo || raw_lo > dom_hi {
+                return (ghosts, hidden, previews);
+            }
+            let lo = raw_lo.clamp(dom_lo, dom_hi) as u8;
+            let hi = raw_hi.clamp(dom_lo, dom_hi) as u8;
+            (lo.min(hi), lo.max(hi))
+        }
+        PitchShift::Rows {
+            layout: l,
+            delta_rows,
+        } => {
+            let Some(r0) = l.key_to_row(u16::from(key_lo)) else {
+                return (ghosts, hidden, previews);
+            };
+            let Some(r1) = l.key_to_row(u16::from(key_hi)) else {
+                return (ghosts, hidden, previews);
+            };
+            let max_row = l.row_count() as i32 - 1;
+            let (r_lo, r_hi) = (r0 as i32, r1 as i32);
+            let (r_lo, r_hi) = (r_lo.min(r_hi), r_lo.max(r_hi));
+            let s_lo = r_lo - *delta_rows;
+            let s_hi = r_hi - *delta_rows;
+            if s_hi < 0 || s_lo > max_row {
+                return (ghosts, hidden, previews);
+            }
+            let Some(k0) = l.row_to_key(s_lo.clamp(0, max_row) as u16) else {
+                return (ghosts, hidden, previews);
+            };
+            let Some(k1) = l.row_to_key(s_hi.clamp(0, max_row) as u16) else {
+                return (ghosts, hidden, previews);
+            };
+            (k0.min(k1) as u8, k0.max(k1) as u8)
+        }
+    };
+
+    // 源 tick 窗口：目标可见区间按 -dt 平移。
+    let src_lo = (i64::from(tick_lo) - dt).max(0);
+    let src_hi = (i64::from(tick_hi) - dt).max(0);
+    if src_hi <= src_lo {
+        return (ghosts, hidden, previews);
+    }
+    let source_notes = collect_selected_notes_in_rect_range(
+        ctx.selected,
+        ctx.midi,
+        ctx.track_visible,
+        ctx.track_selected,
+        ctx.track_locked,
+        src_lo.min(i64::from(u32::MAX)) as u32,
+        src_hi.min(i64::from(u32::MAX)) as u32,
+        src_key_lo,
+        src_key_hi,
+    );
+    for info in source_notes {
+        let new_tick_i = i64::from(info.start_tick) + dt;
+        if new_tick_i < 0 || new_tick_i > i64::from(u32::MAX) {
+            continue;
+        }
+        let new_tick = new_tick_i as u32;
+        let new_key = pitch.map_key(info.key);
+        let length = info.end_tick - info.start_tick;
+        let new_end = new_tick.saturating_add(length);
+        if new_key < key_lo
+            || new_key > key_hi
+            || (new_tick as f64) >= tick_hi_f
+            || (new_end as f64) <= tick_lo_f
+        {
+            continue;
+        }
+        ghosts.push((new_tick, new_end, new_key, info.track));
+        if info.velocity > 1 {
+            previews.push((new_key, info.track, new_tick, length, info.velocity));
+        }
+    }
+    (ghosts, hidden, previews)
+}
+
 /// 选区整体移动状态机（note_drag）：拖拽中更新 ghost/预览/选框，
 /// release 提交 delta（普通移动与 Alt 复制共用 `note_drag_delta` 通道）。
 #[allow(clippy::too_many_arguments)]
@@ -71,16 +218,26 @@ pub(crate) fn note_drag_frame(
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
     pointer: &egui::PointerState,
+    midi: Option<&dyn NoteSource>,
+    selected: &yinhe_core::Selection,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
 ) {
     // Note drag: use pre-computed data for ghost/hidden, store delta only on release
-    if let Some((origin_tick, origin_key, alt)) = state.note_drag_origin
-        && let Some(ref notes) = state.drag_notes
-    {
+    if let Some((origin_tick, origin_key, alt)) = state.note_drag_origin {
         let layout = state
             .note_drag_layout
             .clone()
             .unwrap_or_else(|| view.layout.clone());
         let row_range = state.note_drag_row_range;
+        let collect_ctx = DragCollect {
+            midi,
+            selected,
+            track_visible,
+            track_selected,
+            track_locked,
+        };
         if pointer.primary_down()
             && !pointer.primary_pressed()
             && let Some(pos) = pointer.hover_pos()
@@ -110,59 +267,28 @@ pub(crate) fn note_drag_frame(
                 state.note_drag_had_moved = true;
             }
 
-            // O(N) — just apply transform to pre-computed data, no midi lookup.
-            // 视口裁剪：视口外的 ghost/hidden 不影响渲染，不构建
-            //（全选拖拽每帧从 GB 级降到可见音符数）。每帧重建，滚动后
-            // 新进入视口的音符在当帧即被纳入。
-            // Alt（复制模式）：原音符保留可见，不 push hidden_notes。
-            let main_len = view.main_axis_len(content_rect.width(), content_rect.height());
-            let (tick_lo, tick_hi) = view.visible_main_range(main_len);
-            let cross_len = view.cross_axis_len(content_rect.width(), content_rect.height());
-            let (key_lo, key_hi) = view.visible_cross_range(cross_len);
-            for info in notes.iter() {
-                let new_tick = (info.start_tick as i64 + dt).max(0) as u32;
-                let new_key = pitch.map_key(info.key);
-                let length = info.end_tick - info.start_tick;
-                let new_end = new_tick + length;
-                if new_key >= key_lo
-                    && new_key <= key_hi
-                    && (new_tick as f64) < tick_hi
-                    && (new_end as f64) > tick_lo
-                {
-                    state
-                        .ghost_notes
-                        .push((new_tick, new_end, new_key, info.track));
-                }
-                if !alt
-                    && info.key >= key_lo
-                    && info.key <= key_hi
-                    && (info.start_tick as f64) < tick_hi
-                    && (info.end_tick as f64) > tick_lo
-                {
-                    state
-                        .hidden_notes
-                        .push((info.track, info.start_tick, info.key));
-                }
-            }
+            let (ghosts, hidden, visible_previews) =
+                collect_visible_drag(view, &layout, &pitch, dt, alt, content_rect, &collect_ctx);
+            state.ghost_notes.extend(ghosts);
+            state.hidden_notes.extend(hidden);
 
             sel_rect.update_drag_pitch(dt, &pitch);
 
-            // 音符听觉预览：每变化一个音级/半音触发一次整组选中音符。
-            // 哑音（vel ≤ 1）不参与预览：精确力度阈值过滤在 `send_note_previews`，
-            // 这里先剔除 99% 以上的隐藏音符，避免全选拖拽构建 GB 级预览列表。
+            // 音符听觉预览：每变化一个音级/半音触发一次可见音符整组试听，
+            // 沿用原试听通道/力度/时长规则；只构建可见窗口，避免全选拖动
+            // 每帧扫描/物化整首。
             let amount = pitch.amount();
-            if amount != state.preview_last_dk || (!pitch.is_zero() && state.preview_last_dk == 0) {
+            if amount != state.preview_last_dk {
                 state.preview_last_dk = amount;
-                state.preview_reqs = notes
-                    .iter()
-                    .filter(|info| info.velocity > 1)
-                    .map(|info| {
+                state.preview_reqs = visible_previews
+                    .into_iter()
+                    .map(|(key, track, target_tick, duration_ticks, velocity)| {
                         crate::piano_view::PreviewReq::Note(crate::piano_view::NotePreview {
-                            track: info.track,
-                            key: pitch.map_key(info.key),
-                            velocity: Some(info.velocity),
-                            target_tick: (info.start_tick as i64 + dt).max(0) as u32,
-                            duration_ticks: info.end_tick - info.start_tick,
+                            track,
+                            key,
+                            velocity: Some(velocity),
+                            target_tick,
+                            duration_ticks,
                         })
                     })
                     .collect();
@@ -219,38 +345,19 @@ pub(crate) fn note_drag_frame(
                     alt,
                 });
                 sel_rect.update_drag_pitch(dt, &pitch);
-                let has_notes = !notes.is_empty();
-                if has_notes {
-                    let main_len = view.main_axis_len(content_rect.width(), content_rect.height());
-                    let (tick_lo, tick_hi) = view.visible_main_range(main_len);
-                    let cross_len =
-                        view.cross_axis_len(content_rect.width(), content_rect.height());
-                    let (key_lo, key_hi) = view.visible_cross_range(cross_len);
-                    for info in notes.iter() {
-                        let new_tick = (info.start_tick as i64 + dt).max(0) as u32;
-                        let new_key = pitch.map_key(info.key);
-                        let length = info.end_tick - info.start_tick;
-                        let new_end = new_tick + length;
-                        if new_key >= key_lo
-                            && new_key <= key_hi
-                            && (new_tick as f64) < tick_hi
-                            && (new_end as f64) > tick_lo
-                        {
-                            state
-                                .ghost_notes
-                                .push((new_tick, new_end, new_key, info.track));
-                        }
-                        if !alt
-                            && info.key >= key_lo
-                            && info.key <= key_hi
-                            && (info.start_tick as f64) < tick_hi
-                            && (info.end_tick as f64) > tick_lo
-                        {
-                            state
-                                .hidden_notes
-                                .push((info.track, info.start_tick, info.key));
-                        }
-                    }
+                let (ghosts, hidden, _previews) = collect_visible_drag(
+                    view,
+                    &layout,
+                    &pitch,
+                    dt,
+                    alt,
+                    content_rect,
+                    &collect_ctx,
+                );
+                let had_visible = !ghosts.is_empty() || !hidden.is_empty();
+                state.ghost_notes.extend(ghosts);
+                state.hidden_notes.extend(hidden);
+                if had_visible {
                     state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
                 }
                 sel_rect.end_drag();
