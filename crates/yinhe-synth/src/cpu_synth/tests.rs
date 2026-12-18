@@ -919,6 +919,55 @@ fn per_track_output_routes_to_separate_buffers() {
     assert!(sum1 > 0.0, "track 1 应写入 buffer 1");
 }
 
+/// 每轨 LC 输出到独立 dense 通道时，活跃位图必须标记实际输出通道，
+/// 否则混音台空闲通道跳过会把共享通道置活跃、把每轨 LC 当静音跳过。
+#[test]
+fn routed_track_marks_output_dense_channel_active() {
+    let mut synth = two_hat_layers(0);
+    synth.set_track_output_dense(vec![u32::MAX, 2]);
+    synth.send_event(SynthEvent::NoteOn {
+        track: 1,
+        sample: 0,
+        channel: 0,
+        key: 42,
+        velocity: 100,
+        end_sample: 48_000,
+    });
+    let mut bufs = buffers(512);
+    synth.render_to_mixer(&mut bufs);
+    synth.refresh_channel_mask();
+    let mask = *synth.channel_mask();
+    assert!(
+        mask[0] & (1 << 2) != 0,
+        "应标记每轨 LC 输出通道 2：{mask:?}"
+    );
+    assert_eq!(mask[0] & 1, 0, "共享通道 0 未写出，不应标记：{mask:?}");
+}
+
+/// 块内结束的 voice 也要按每轨 LC 输出通道标记（retain 路径）。
+#[test]
+fn routed_track_marks_output_dense_when_voice_ends_in_block() {
+    let mut synth = two_hat_layers(0);
+    synth.set_track_output_dense(vec![u32::MAX, 2]);
+    synth.send_event(SynthEvent::NoteOn {
+        track: 1,
+        sample: 0,
+        channel: 0,
+        key: 42,
+        velocity: 100,
+        end_sample: 10,
+    });
+    let mut bufs = buffers(48_000);
+    synth.render_to_mixer(&mut bufs);
+    assert_eq!(synth.voice_count(), 0, "音符应在块内结束");
+    let mask = *synth.channel_mask();
+    assert!(
+        mask[0] & (1 << 2) != 0,
+        "块内结束的声部也应标记每轨 LC 输出通道 2：{mask:?}"
+    );
+    assert_eq!(mask[0] & 1, 0, "共享通道 0 未写出，不应标记：{mask:?}");
+}
+
 /// CC121 Reset All Controllers 必须保留 SFZ `<control> set_ccN=v` 默认值。
 ///
 /// Starry Studio Grand 用 `set_cc14=127` + `xfin_locc14=0` 把 CC14 当音量开关；

@@ -418,7 +418,16 @@ impl CpuSynth {
             if v.finished() {
                 continue;
             }
-            let c = v.channel as usize;
+            let routed = self
+                .track_output_dense
+                .get(v.track as usize)
+                .copied()
+                .unwrap_or(u32::MAX);
+            let c = if routed != u32::MAX {
+                routed as usize
+            } else {
+                v.channel as usize
+            };
             if c < MAX_CHANNELS {
                 self.channel_mask[c / 64] |= 1u64 << (c % 64);
             }
@@ -440,6 +449,20 @@ impl CpuSynth {
     /// 只有内置音源支持按轨拆分；外部单输出插件仍走共享通道。
     pub fn set_track_output_dense(&mut self, map: Vec<u32>) {
         self.track_output_dense = map;
+    }
+
+    /// 轨道实际写出到的 dense 通道（每轨 LC 优先，否则共享 MIDI 通道）。
+    fn output_dense_for(&self, track: usize, shared_channel: usize) -> usize {
+        let routed = self
+            .track_output_dense
+            .get(track)
+            .copied()
+            .unwrap_or(u32::MAX);
+        if routed != u32::MAX {
+            routed as usize
+        } else {
+            shared_channel
+        }
     }
 
     /// 某轨上一块的峰值 L/R（0 = 无发声）。AR 每轨电平表用。
@@ -649,7 +672,16 @@ impl CpuSynth {
                 // 最后一个声部也可能在这里消失，重建时已找不到这个键。
                 self.key_indices[Self::key_slot(v.channel, v.key)].clear();
                 lifetime.record(v.lifetime_frames(voice_end), sample_rate, v.killed);
-                let c = v.channel as usize;
+                let routed = self
+                    .track_output_dense
+                    .get(v.track as usize)
+                    .copied()
+                    .unwrap_or(u32::MAX);
+                let c = if routed != u32::MAX {
+                    routed as usize
+                } else {
+                    v.channel as usize
+                };
                 if c < MAX_CHANNELS {
                     died[c / 64] |= 1u64 << (c % 64);
                 }
@@ -799,16 +831,7 @@ impl CpuSynth {
         for slot in 0..k {
             let track = self.slot_track[slot] as usize;
             let ch = self.track_channel[track] as usize;
-            let routed = self
-                .track_output_dense
-                .get(track)
-                .copied()
-                .unwrap_or(u32::MAX);
-            let dest = if routed != u32::MAX {
-                routed as usize
-            } else {
-                ch
-            };
+            let dest = self.output_dense_for(track, ch);
             let base = slot * frames * 6;
             let block = &mut self.track_mix[base..base + frames * 6];
             let send_present = has_effect_send(block);
@@ -880,16 +903,7 @@ impl CpuSynth {
                 state.process(&mut self.fx_zero, frames);
             }
             let ch = self.track_channel.get(track).copied().unwrap_or(u8::MAX) as usize;
-            let routed = self
-                .track_output_dense
-                .get(track)
-                .copied()
-                .unwrap_or(u32::MAX);
-            let dest = if routed != u32::MAX {
-                routed as usize
-            } else {
-                ch
-            };
+            let dest = self.output_dense_for(track, ch);
             if dest < channels {
                 let buf = buffers[dest].borrow_mut();
                 for i in 0..frames {
