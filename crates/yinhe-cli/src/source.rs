@@ -147,6 +147,9 @@ pub fn map_midi_load_error(e: yinhe_midi::MidiError) -> CliError {
     match e {
         MidiError::Io(io) => CliError::read(format!("读取 MIDI 失败: {io}")),
         MidiError::Parse(err) => CliError::unsupported_format(format!("MIDI 格式错误: {err}")),
+        MidiError::TooManyTracks { .. } | MidiError::OutputExists { .. } => {
+            CliError::read(e.to_string())
+        }
     }
 }
 
