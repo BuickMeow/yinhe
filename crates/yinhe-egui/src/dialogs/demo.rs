@@ -375,6 +375,7 @@ impl crate::app::App {
                                 alignment_origin: 0,
                             },
                         ],
+                        audio_stems: false,
                     });
                 crate::chrome::dialog::raise_viewport(
                     ctx,

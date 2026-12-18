@@ -4,7 +4,7 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::audio_export_preflight::{
     SessionAudioExportMode, SessionAudioExportOptions, SessionAudioSource,
-    preflight_session_audio_export,
+    SessionAudioStemBoundary, preflight_session_audio_export,
 };
 use yinhe_editor_core::audio_settings::FileDialogKind;
 use yinhe_editor_core::document::Document;
@@ -482,6 +482,7 @@ impl App {
                     alignment_origin: source.alignment_origin,
                 })
                 .collect(),
+            audio_stems: false,
         };
         self.song_sessions.pending_compose = Some(pending);
         crate::chrome::dialog::raise_viewport(
@@ -546,6 +547,7 @@ impl App {
             return;
         }
         let target = pending.targets;
+        let audio_stems = pending.audio_stems;
         let mut audio_cfg = None;
         let (opts, path) = match target {
             ComposeTarget::Midi => {
@@ -724,12 +726,19 @@ impl App {
                                         alignment_origin: *alignment_origin,
                                     })
                                     .collect();
+                                let mode = if audio_stems {
+                                    SessionAudioExportMode::Stems
+                                } else {
+                                    SessionAudioExportMode::WholeMix
+                                };
                                 let preflight = preflight_session_audio_export(
-                                    SessionAudioExportMode::WholeMix,
+                                    mode,
                                     &refs,
                                     &SessionAudioExportOptions {
                                         shared_mixer_verified: true,
                                         renderer_available: true,
+                                        stems_boundary: audio_stems
+                                            .then_some(SessionAudioStemBoundary::SourceMix),
                                         ..Default::default()
                                     },
                                 );
@@ -782,9 +791,39 @@ impl App {
                                 drop(docs);
                                 let path = path_for_thread
                                     .ok_or_else(|| "缺少音频输出路径".to_string())?;
-                                let p_cb = std::sync::Arc::clone(&progress_thread);
-                                let cancel_cb = std::sync::Arc::clone(&cancel_thread);
-                                let rendered =
+                                let rendered = if audio_stems {
+                                    let stem_paths: Vec<std::path::PathBuf> =
+                                        (0..offline_sources.len())
+                                            .map(|index| {
+                                                compose_stem_path(
+                                                    &path,
+                                                    index,
+                                                    offline_sources.len(),
+                                                )
+                                            })
+                                            .collect();
+                                    let p_cb = std::sync::Arc::clone(&progress_thread);
+                                    let cancel_cb = std::sync::Arc::clone(&cancel_thread);
+                                    yinhe_audio::offline_render::render_session_stems_to_wav(
+                                        &offline_sources,
+                                        &stem_paths,
+                                        yinhe_audio::offline_render::OfflineAudioRenderOptions {
+                                            sample_rate,
+                                            bit_depth:
+                                                yinhe_audio::export::WavBitDepth::Bit32Float,
+                                        },
+                                        move |fraction| {
+                                            if let Ok(mut p) = p_cb.lock() {
+                                                *p = load_weight
+                                                    + fraction.clamp(0.0, 1.0)
+                                                        * (1.0 - load_weight);
+                                            }
+                                        },
+                                        cancel_cb,
+                                    )
+                                } else {
+                                    let p_cb = std::sync::Arc::clone(&progress_thread);
+                                    let cancel_cb = std::sync::Arc::clone(&cancel_thread);
                                     yinhe_audio::offline_render::render_session_mix_to_wav(
                                         &offline_sources,
                                         &path,
@@ -800,7 +839,8 @@ impl App {
                                             }
                                         },
                                         cancel_cb,
-                                    );
+                                    )
+                                };
                                 match rendered {
                                     Ok(()) => Ok(
                                         crate::app::export_state::ComposeExportSuccess::AudioDone,
@@ -1341,8 +1381,10 @@ impl App {
         }
 
         // 合成导出确认窗口（确认后才临时读取来源）。
-        let pending_compose = self.song_sessions.pending_compose.clone();
-        match crate::dialogs::song_compose_confirm::show_viewport(ctx, pending_compose.as_ref()) {
+        match crate::dialogs::song_compose_confirm::show_viewport(
+            ctx,
+            self.song_sessions.pending_compose.as_mut(),
+        ) {
             crate::dialogs::song_compose_confirm::Action::None => {}
             crate::dialogs::song_compose_confirm::Action::Cancel => {
                 self.song_sessions.pending_compose = None;
@@ -1366,10 +1408,38 @@ impl App {
     }
 }
 
+/// 按来源分轨文件名：`<basename>.stem001.wav` 起，按来源顺序从 001 编号。
+fn compose_stem_path(base: &std::path::Path, index: usize, total: usize) -> std::path::PathBuf {
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("audio");
+    let width = total.max(1).to_string().len().max(3);
+    base.with_file_name(format!("{stem}.stem{:0width$}.wav", index + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use yinhe_editor_core::song_session::SongSessionRecord;
+
+    #[test]
+    fn compose_stem_paths_are_derived_from_base_with_fixed_width() {
+        let base = std::path::Path::new("/tmp/作品.wav");
+        assert_eq!(
+            compose_stem_path(base, 0, 2),
+            std::path::PathBuf::from("/tmp/作品.stem001.wav")
+        );
+        assert_eq!(
+            compose_stem_path(base, 9, 12),
+            std::path::PathBuf::from("/tmp/作品.stem010.wav")
+        );
+        assert_eq!(
+            compose_stem_path(std::path::Path::new("/tmp/noext"), 0, 1),
+            std::path::PathBuf::from("/tmp/noext.stem001.wav")
+        );
+    }
 
     #[test]
     fn pending_record_helpers_are_pure() {

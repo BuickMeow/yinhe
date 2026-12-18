@@ -27,6 +27,15 @@ pub struct SessionAudioSource<'a> {
     pub alignment_origin: u32,
 }
 
+/// 受控离线分轨导出的明确边界与效果器位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionAudioStemBoundary {
+    /// 按来源输出各来源的主输出分轨：每轨经过来源自身混音台（推子/声像/
+    /// 来源内发送与自动化），不含跨来源最终汇总与限幅器；所有分轨等长并
+    /// 按对齐起点补静音，原始浮点相加后再应用一次最终限幅等于整曲总混。
+    SourceMix,
+}
+
 /// 预检选项；除明确验证过的能力外默认关闭。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionAudioExportOptions {
@@ -39,8 +48,8 @@ pub struct SessionAudioExportOptions {
     pub shared_mixer_verified: bool,
     /// 已接入并验证跨来源后台离线音频渲染器。
     pub renderer_available: bool,
-    /// 已明确并验证分轨按什么边界（Track/分区/总线）及效果器位置。
-    pub stems_verified: bool,
+    /// 分轨输出必须显式选择已验证边界；None 继续阻止 Stems。
+    pub stems_boundary: Option<SessionAudioStemBoundary>,
 }
 
 /// 阻止导出的具体原因；界面逐条展示，不能只给模糊失败。
@@ -332,7 +341,7 @@ pub fn preflight_session_audio_export(
     if sources.len() > 1 && !options.shared_mixer_verified {
         blockers.push(SessionAudioBlocker::SharedMixerUnverified);
     }
-    if mode == SessionAudioExportMode::Stems && !options.stems_verified {
+    if mode == SessionAudioExportMode::Stems && options.stems_boundary.is_none() {
         blockers.push(SessionAudioBlocker::StemsUndefined);
     }
     if !options.renderer_available {
@@ -404,7 +413,7 @@ mod tests {
             allow_shared_audio_routing: false,
             shared_mixer_verified: true,
             renderer_available: true,
-            stems_verified: true,
+            stems_boundary: Some(SessionAudioStemBoundary::SourceMix),
         }
     }
 
@@ -587,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn stems_mode_requires_explicit_bus_definition() {
+    fn stems_mode_requires_explicit_boundary_and_passes_when_defined() {
         let default_mixer = MixerParams::default();
         let mut a = base_model();
         push_track(&mut a, midi_track(0, 0));
@@ -602,11 +611,23 @@ mod tests {
             &SessionAudioExportOptions {
                 shared_mixer_verified: true,
                 renderer_available: true,
-                stems_verified: false,
+                stems_boundary: None,
                 ..Default::default()
             },
         );
         assert_eq!(p.blockers, vec![SessionAudioBlocker::StemsUndefined]);
+
+        let p = preflight_session_audio_export(
+            SessionAudioExportMode::Stems,
+            &refs,
+            &SessionAudioExportOptions {
+                shared_mixer_verified: true,
+                renderer_available: true,
+                stems_boundary: Some(SessionAudioStemBoundary::SourceMix),
+                ..Default::default()
+            },
+        );
+        assert!(p.passes(), "显式按来源分轨边界应通过：{}", p.blocker_text());
     }
 
     #[test]

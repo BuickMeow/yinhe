@@ -53,4 +53,6 @@ pub(crate) struct PendingComposeExport {
     pub session_name: String,
     pub targets: ComposeTarget,
     pub sources: Vec<ComposeSource>,
+    /// 音频目标：false = 整曲总混，true = 按来源分轨（不含最终限幅）。
+    pub audio_stems: bool,
 }

@@ -20,13 +20,19 @@ pub(crate) enum Action {
     Cancel,
 }
 
-pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingComposeExport>) -> Action {
+pub(crate) fn show_viewport(
+    ctx: &egui::Context,
+    pending: Option<&mut PendingComposeExport>,
+) -> Action {
     let Some(pending) = pending else {
         return Action::None;
     };
     let viewport_id = viewport_id();
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
     let is_audio = pending.targets == crate::app::song_session_host::ComposeTarget::Audio;
+    let source_count = pending.sources.len();
+    let sources = pending.sources.clone();
+    let mut audio_stems = pending.audio_stems;
     let title = if is_audio {
         t!("dialog.compose_audio.title").to_string()
     } else {
@@ -43,7 +49,11 @@ pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingCompose
         crate::chrome::dialog::centered_viewport_builder(
             ctx,
             title.as_ref(),
-            [560.0, 380.0],
+            if is_audio {
+                [560.0, 430.0]
+            } else {
+                [560.0, 380.0]
+            },
             false,
         ),
         |vctx, _class| {
@@ -96,8 +106,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingCompose
                             ui.set_width(ui.available_width().max(1.0));
                             ui.spacing_mut().item_spacing.y = tokens.px(8.0);
                             let summary =
-                                t!("dialog.compose_export.summary", n = pending.sources.len())
-                                    .to_string();
+                                t!("dialog.compose_export.summary", n = source_count).to_string();
                             let _ = typography::text_wrapped(
                                 ui,
                                 &tokens,
@@ -106,6 +115,20 @@ pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingCompose
                                 &summary,
                                 ui.available_width().max(1.0),
                             );
+                            if is_audio {
+                                ui.horizontal(|ui| {
+                                    ui.radio_value(
+                                        &mut audio_stems,
+                                        false,
+                                        t!("dialog.compose_audio.mode_mix").as_ref(),
+                                    );
+                                    ui.radio_value(
+                                        &mut audio_stems,
+                                        true,
+                                        t!("dialog.compose_audio.mode_stems").as_ref(),
+                                    );
+                                });
+                            }
                             let list_h = ui.available_height().max(tokens.px(80.0));
                             let list_rect = egui::Rect::from_min_size(
                                 ui.cursor().min,
@@ -132,7 +155,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingCompose
                                                     ui.set_width(ui.available_width());
                                                     ui.spacing_mut().item_spacing.y =
                                                         tokens.px(4.0);
-                                                    for source in &pending.sources {
+                                                    for source in &sources {
                                                         ui.allocate_ui_with_layout(
                                                             egui::vec2(
                                                                 ui.available_width(),
@@ -247,5 +270,6 @@ pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingCompose
             }
         },
     );
+    pending.audio_stems = audio_stems;
     action
 }
