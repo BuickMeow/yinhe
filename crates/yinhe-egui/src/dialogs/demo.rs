@@ -35,11 +35,14 @@ pub(crate) enum DemoDialog {
     InstrumentParams,
     PluginPicker,
     ErrorModal,
+    SongSession,
+    MidiSplitConfirm,
+    ComposeExportConfirm,
     Batch,
 }
 
 impl DemoDialog {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::About,
         Self::Memory,
         Self::ErrorModal,
@@ -62,6 +65,9 @@ impl DemoDialog {
         Self::SynthConfig,
         Self::InstrumentParams,
         Self::PluginPicker,
+        Self::SongSession,
+        Self::MidiSplitConfirm,
+        Self::ComposeExportConfirm,
         Self::Batch,
     ];
 
@@ -90,6 +96,9 @@ impl DemoDialog {
             Self::SynthConfig => "soundfont.title",
             Self::InstrumentParams => "synth_params.title",
             Self::PluginPicker => "mix.picker_title",
+            Self::SongSession => "file.song_session",
+            Self::MidiSplitConfirm => "dialog.midi_split.title",
+            Self::ComposeExportConfirm => "dialog.compose_export.title",
             Self::Batch => "panel.tab.batch",
         }
     }
@@ -243,6 +252,121 @@ impl crate::app::App {
                 {
                     self.mix_host.ui.instrument_picker_for = Some(0);
                 }
+            }
+            DemoDialog::SongSession => {
+                use yinhe_editor_core::song_session::{
+                    SongSession, SongSourceKind, SongSourceRecord, SongSourceSummary,
+                    SongTimelineSnapshot,
+                };
+                let mut session = SongSession::new("作品", SongTimelineSnapshot::default());
+                let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+                let demo_path = |rel: &str| manifest_dir.join(rel).to_string_lossy().into_owned();
+                let demos = [
+                    ("音乐", demo_path("../../Cargo.toml"), 128u32, 0u32),
+                    (
+                        "音符画 A",
+                        demo_path("../../docs/2026-12/spec-partitioned-song.md"),
+                        1000,
+                        0,
+                    ),
+                    ("音符画 B", demo_path("../../AGENTS.md"), 1000, 0),
+                    ("FX", demo_path("../../Cargo.lock"), 16, 0),
+                ];
+                let mut instance_ids = Vec::new();
+                for (i, (name, path, tracks, origin)) in demos.into_iter().enumerate() {
+                    let instance_id = format!("demo-session-{i}");
+                    instance_ids.push(instance_id.clone());
+                    let _ = session.add_source_record(SongSourceRecord {
+                        instance_id,
+                        path,
+                        display_name: name.to_string(),
+                        kind: SongSourceKind::Yin,
+                        alignment_origin: origin,
+                        expected_modified_unix: None,
+                        expected_size_bytes: None,
+                        summary: SongSourceSummary {
+                            track_count: Some(tracks),
+                            note_count: None,
+                            duration_ticks: None,
+                            ppq: Some(480),
+                        },
+                    });
+                }
+                let _ = session.mark_loaded(&instance_ids[0], 100);
+                let _ = session.mark_loaded(&instance_ids[1], 101);
+                let _ = session.activate(&instance_ids[0]);
+                self.song_sessions.session = Some(session);
+                self.song_sessions.name_draft = "作品".to_string();
+                self.song_sessions.pending_compose = None;
+                self.song_sessions.pending_unload = None;
+                self.song_sessions.dialog_open = true;
+                crate::chrome::dialog::raise_viewport(
+                    ctx,
+                    crate::dialogs::song_session::viewport_id(),
+                );
+            }
+            DemoDialog::MidiSplitConfirm => {
+                let volumes = vec![
+                    yinhe_midi::MidiVolumeOutput {
+                        index: 1,
+                        path: std::path::PathBuf::from("/demo/作品.part001.mid"),
+                        content_tracks: 65_534,
+                        content_track_start: 0,
+                        content_track_end: 65_534,
+                    },
+                    yinhe_midi::MidiVolumeOutput {
+                        index: 2,
+                        path: std::path::PathBuf::from("/demo/作品.part002.mid"),
+                        content_tracks: 1,
+                        content_track_start: 65_534,
+                        content_track_end: 65_535,
+                    },
+                ];
+                self.jobs.midi_split_pending =
+                    Some(crate::app::export_state::PendingMidiSplitExport {
+                        model: std::sync::Arc::new(yinhe_core::YinModel::default()),
+                        opts: yinhe_midi::MidiExportOptions::default(),
+                        base_path: std::path::PathBuf::from("/demo/作品.mid"),
+                        plan: yinhe_midi::MidiVolumePlan {
+                            content_tracks: 65_535,
+                            total_mtrks: 65_536,
+                            needs_split: true,
+                            volumes,
+                            conflicts: Vec::new(),
+                        },
+                    });
+                crate::chrome::dialog::raise_viewport(
+                    ctx,
+                    crate::dialogs::midi_split_confirm::viewport_id(),
+                );
+            }
+            DemoDialog::ComposeExportConfirm => {
+                self.song_sessions.pending_compose =
+                    Some(crate::app::song_session_host::PendingComposeExport {
+                        session_id: "demo-compose".to_string(),
+                        session_name: "作品".to_string(),
+                        sources: vec![
+                            crate::app::song_session_host::ComposeSource {
+                                path: "/demo/音乐.yin".to_string(),
+                                display_name: "音乐".to_string(),
+                                alignment_origin: 0,
+                            },
+                            crate::app::song_session_host::ComposeSource {
+                                path: "/demo/音符画-A.yin".to_string(),
+                                display_name: "音符画 A".to_string(),
+                                alignment_origin: 0,
+                            },
+                            crate::app::song_session_host::ComposeSource {
+                                path: "/demo/FX.yin".to_string(),
+                                display_name: "FX".to_string(),
+                                alignment_origin: 0,
+                            },
+                        ],
+                    });
+                crate::chrome::dialog::raise_viewport(
+                    ctx,
+                    crate::dialogs::song_compose_confirm::viewport_id(),
+                );
             }
             DemoDialog::Batch => {
                 self.dialogs.batch_open = true;
