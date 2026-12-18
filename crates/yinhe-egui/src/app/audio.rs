@@ -99,46 +99,37 @@ impl App {
         &self,
         doc: &yinhe_editor_core::document::Document,
     ) -> Vec<(u8, Vec<String>)> {
-        let layout = yinhe_audio::channels_for_model(&doc.data.model);
         let global = &self.settings.audio().global_sf_config;
-        let project = &doc.edit.project_sf;
-
         let global_paths: Vec<String> = global
             .entries
             .iter()
             .filter(|e| e.enabled)
             .map(|e| e.path.clone())
             .collect();
+        let project_overrides: Vec<(u8, Vec<String>)> = doc
+            .edit
+            .project_sf
+            .overrides
+            .iter()
+            .map(|(channel, entries)| {
+                (
+                    *channel,
+                    entries
+                        .iter()
+                        .filter(|e| e.enabled)
+                        .map(|e| e.path.clone())
+                        .collect(),
+                )
+            })
+            .collect();
         let builtin = yinhe_editor_core::config::builtin_soundfont_path()
             .map(|p| p.to_string_lossy().to_string());
-
-        let mut result: Vec<(u8, Vec<String>)> = Vec::new();
-        // 注意：`num_channels().min(256) as u8` 在 256 时会截断为 0（全空）。
-        let channel_count = layout.num_channels().min(256);
-        for ch_raw in 0..channel_count {
-            let ch = ch_raw as u8;
-            if !layout.is_active(ch as usize) {
-                continue;
-            }
-            // 通道覆盖优先；无覆盖用全局。
-            let paths: Vec<String> = match project.overrides.iter().find(|(c, _)| *c == ch) {
-                Some((_, entries)) => entries
-                    .iter()
-                    .filter(|e| e.enabled)
-                    .map(|e| e.path.clone())
-                    .collect(),
-                None => global_paths.clone(),
-            };
-            // 都为空：内置 fallback；仍然为空则下发**空路径**条目——引擎据此清空
-            // 该通道槽位（静音 + 释放旧库），而不是保留上一次的音色库。
-            let paths = if paths.is_empty() {
-                builtin.iter().cloned().collect()
-            } else {
-                paths
-            };
-            result.push((ch, paths));
-        }
-        result
+        yinhe_audio::offline_render::resolve_model_sf_configs(
+            &doc.data.model,
+            &project_overrides,
+            &global_paths,
+            builtin.as_deref(),
+        )
     }
 
     /// Rebuild the audio engine if the active document changed or audio was dropped.

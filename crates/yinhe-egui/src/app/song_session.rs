@@ -7,10 +7,12 @@ use yinhe_editor_core::audio_export_preflight::{
     preflight_session_audio_export,
 };
 use yinhe_editor_core::audio_settings::FileDialogKind;
+use yinhe_editor_core::document::Document;
 use yinhe_editor_core::partition_ops::{
     MergeOptions, PartitionOpError, PartitionSourceRef, extract_tracks, merge_partitions,
     merge_partitions_with_control,
 };
+use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::song_session::{
     SongSession, SongSourceStatus, SongTimelineSnapshot, SourceDiskState, absolute_path,
     source_disk_state,
@@ -508,14 +510,43 @@ impl App {
         Some(path)
     }
 
+    fn pick_audio_export_path(&mut self, default_name: &str) -> Option<std::path::PathBuf> {
+        let dir = self
+            .settings
+            .audio()
+            .dialog_dir(FileDialogKind::ExportAudio)
+            .map(str::to_string);
+        let file_name = if default_name.to_ascii_lowercase().ends_with(".wav") {
+            default_name.to_string()
+        } else {
+            format!("{default_name}.wav")
+        };
+        let path = crate::file_dialog::with_dir(dir.as_deref())
+            .add_filter("WAV", &["wav"])
+            .set_file_name(&file_name)
+            .save_file()?;
+        Some(
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+            {
+                path
+            } else {
+                path.with_extension("wav")
+            },
+        )
+    }
+
     /// 用户确认后才在后台线程读取会话来源；MIDI 目标合并后接 MIDI 分卷预检，
-    /// 音频目标先做跨来源预检并明确阻止未验证语义的模式。
+    /// 音频目标完成预检后按受控离线整曲路径渲染 WAV，未验证语义仍明确阻止。
     /// 只读文件，不改会话加载状态、历史或任何 `.yin`。
     fn start_compose_export(&mut self, pending: PendingComposeExport) {
         if self.jobs.compose_export.is_running() {
             return;
         }
         let target = pending.targets;
+        let mut audio_cfg = None;
         let (opts, path) = match target {
             ComposeTarget::Midi => {
                 let default_name = if pending.session_name.trim().is_empty() {
@@ -528,10 +559,38 @@ impl App {
                 };
                 (Some(self.current_midi_export_options()), Some(path))
             }
-            ComposeTarget::Audio => (None, None),
+            ComposeTarget::Audio => {
+                let default_name = if pending.session_name.trim().is_empty() {
+                    "audio".to_string()
+                } else {
+                    pending.session_name.trim().to_string()
+                };
+                let Some(path) = self.pick_audio_export_path(&default_name) else {
+                    return;
+                };
+                let bit_depth = self.jobs.export.bit_depth;
+                let sample_rate = {
+                    let configured = self.settings.audio().sample_rate;
+                    if configured > 0 { configured } else { 48_000 }
+                };
+                let global_sf_paths: Vec<String> = self
+                    .settings
+                    .audio()
+                    .global_sf_config
+                    .entries
+                    .iter()
+                    .filter(|e| e.enabled)
+                    .map(|e| e.path.clone())
+                    .collect();
+                let builtin_sf = yinhe_editor_core::config::builtin_soundfont_path()
+                    .map(|p| p.to_string_lossy().to_string());
+                audio_cfg = Some((bit_depth, sample_rate, global_sf_paths, builtin_sf));
+                (None, Some(path))
+            }
         };
         let session_name = pending.session_name.clone();
         let sources = pending.sources.clone();
+        let path_for_thread = path.clone();
         let progress = std::sync::Arc::new(std::sync::Mutex::new(0.0f32));
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let progress_thread = std::sync::Arc::clone(&progress);
@@ -546,12 +605,19 @@ impl App {
                         use std::sync::atomic::Ordering;
                         let total_sources = sources.len().max(1) as f32;
                         let load_weight = if target == ComposeTarget::Audio {
-                            0.9
+                            0.6
                         } else {
                             0.7
                         };
-                        let mut models: Vec<(yinhe_core::YinModel, u32)> =
+                        let mut midi_sources: Vec<(yinhe_core::YinModel, u32)> =
                             Vec::with_capacity(sources.len());
+                        let mut loaded_audio: Vec<(
+                            yinhe_core::YinModel,
+                            yinhe_yin::ProjectSoundFonts,
+                            yinhe_yin::MappingFile,
+                            Option<yinhe_mixer::MixerParams>,
+                            u32,
+                        )> = Vec::with_capacity(sources.len());
                         for (idx, source) in sources.iter().enumerate() {
                             if cancel_thread.load(Ordering::Relaxed) {
                                 return Err(PartitionOpError::Cancelled.to_string());
@@ -573,8 +639,18 @@ impl App {
                                 return Err(PartitionOpError::Cancelled.to_string());
                             }
                             match loaded {
-                                Ok((model, _sf, _mapping, _mixer, _cover)) => {
-                                    models.push((model, source.alignment_origin));
+                                Ok((model, sf, mapping, mixer, _cover)) => {
+                                    if target == ComposeTarget::Audio {
+                                        loaded_audio.push((
+                                            model,
+                                            sf,
+                                            mapping,
+                                            mixer,
+                                            source.alignment_origin,
+                                        ));
+                                    } else {
+                                        midi_sources.push((model, source.alignment_origin));
+                                    }
                                 }
                                 Err(e) => return Err(e.to_string()),
                             }
@@ -584,7 +660,7 @@ impl App {
                         }
                         match target {
                             ComposeTarget::Midi => {
-                                let refs: Vec<PartitionSourceRef<'_>> = models
+                                let refs: Vec<PartitionSourceRef<'_>> = midi_sources
                                     .iter()
                                     .map(|(model, alignment_origin)| PartitionSourceRef {
                                         model,
@@ -616,24 +692,124 @@ impl App {
                                 }
                             }
                             ComposeTarget::Audio => {
-                                let refs: Vec<SessionAudioSource<'_>> = models
-                                    .iter()
-                                    .map(|(model, alignment_origin)| SessionAudioSource {
+                                let (bit_depth, sample_rate, global_sf_paths, builtin_sf) =
+                                    audio_cfg.ok_or_else(|| "缺少音频导出参数".to_string())?;
+                                let mut docs: Vec<(Document, u32)> =
+                                    Vec::with_capacity(loaded_audio.len());
+                                for (idx, (model, sf, mapping, mixer, alignment_origin)) in
+                                    loaded_audio.into_iter().enumerate()
+                                {
+                                    let project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
+                                    let path = sources
+                                        .get(idx)
+                                        .map(|s| s.path.as_str())
+                                        .unwrap_or_default();
+                                    let mut doc = Document::from_model(
+                                        path,
                                         model,
+                                        QuantizePreset::default(),
+                                        QuantizePreset::default(),
+                                        project_file,
+                                        mapping,
+                                        mixer,
+                                    )?;
+                                    doc.apply_sf_overrides(&sf.overrides);
+                                    docs.push((doc, alignment_origin));
+                                }
+                                let refs: Vec<SessionAudioSource<'_>> = docs
+                                    .iter()
+                                    .map(|(doc, alignment_origin)| SessionAudioSource {
+                                        model: &doc.data.model,
+                                        mixer: &doc.mixer,
                                         alignment_origin: *alignment_origin,
                                     })
                                     .collect();
                                 let preflight = preflight_session_audio_export(
                                     SessionAudioExportMode::WholeMix,
                                     &refs,
-                                    &SessionAudioExportOptions::default(),
+                                    &SessionAudioExportOptions {
+                                        shared_mixer_verified: true,
+                                        renderer_available: true,
+                                        ..Default::default()
+                                    },
                                 );
-                                if let Ok(mut p) = progress_thread.lock() {
-                                    *p = 1.0;
+                                if !preflight.passes() {
+                                    if let Ok(mut p) = progress_thread.lock() {
+                                        *p = 1.0;
+                                    }
+                                    return Ok(
+                                        crate::app::export_state::ComposeExportSuccess::AudioBlocked(
+                                            preflight,
+                                        ),
+                                    );
                                 }
-                                Ok(crate::app::export_state::ComposeExportSuccess::Audio(
-                                    preflight,
-                                ))
+                                let offline_sources: Vec<
+                                    yinhe_audio::offline_render::OfflineAudioSource,
+                                > = docs
+                                    .iter()
+                                    .map(|(doc, alignment_origin)| {
+                                        let overrides: Vec<(u8, Vec<String>)> = doc
+                                            .edit
+                                            .project_sf
+                                            .overrides
+                                            .iter()
+                                            .map(|(channel, entries)| {
+                                                (
+                                                    *channel,
+                                                    entries
+                                                        .iter()
+                                                        .filter(|e| e.enabled)
+                                                        .map(|e| e.path.clone())
+                                                        .collect(),
+                                                )
+                                            })
+                                            .collect();
+                                        let sf_configs =
+                                            yinhe_audio::offline_render::resolve_model_sf_configs(
+                                                &doc.data.model,
+                                                &overrides,
+                                                &global_sf_paths,
+                                                builtin_sf.as_deref(),
+                                            );
+                                        yinhe_audio::offline_render::OfflineAudioSource {
+                                            model: std::sync::Arc::clone(&doc.data.model),
+                                            mixer: doc.mixer.clone(),
+                                            sf_configs,
+                                            alignment_origin: *alignment_origin,
+                                        }
+                                    })
+                                    .collect();
+                                drop(docs);
+                                let path = path_for_thread
+                                    .ok_or_else(|| "缺少音频输出路径".to_string())?;
+                                let p_cb = std::sync::Arc::clone(&progress_thread);
+                                let cancel_cb = std::sync::Arc::clone(&cancel_thread);
+                                let rendered =
+                                    yinhe_audio::offline_render::render_session_mix_to_wav(
+                                        &offline_sources,
+                                        &path,
+                                        yinhe_audio::offline_render::OfflineAudioRenderOptions {
+                                            sample_rate,
+                                            bit_depth,
+                                        },
+                                        move |fraction| {
+                                            if let Ok(mut p) = p_cb.lock() {
+                                                *p = load_weight
+                                                    + fraction.clamp(0.0, 1.0)
+                                                        * (1.0 - load_weight);
+                                            }
+                                        },
+                                        cancel_cb,
+                                    );
+                                match rendered {
+                                    Ok(()) => Ok(
+                                        crate::app::export_state::ComposeExportSuccess::AudioDone,
+                                    ),
+                                    Err(yinhe_audio::export::ExportError::Cancelled) => {
+                                        Err(PartitionOpError::Cancelled.to_string())
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                }
                             }
                         }
                     })();
@@ -658,7 +834,7 @@ impl App {
     }
 
     /// 轮询后台合成导出：不阻塞主线程，提供进度/取消。
-    /// MIDI 目标完成后接分卷预检；音频目标输出预检阻止项或提示未接入渲染。
+    /// MIDI 目标完成后接分卷预检；音频目标输出预检阻止项或完成通知。
     pub(crate) fn poll_compose_export(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.jobs.compose_export.rx.take() else {
             return;
@@ -725,17 +901,23 @@ impl App {
                             })
                             .unwrap_or_else(|| fname.clone());
                         match success {
-                            crate::app::export_state::ComposeExportSuccess::Audio(preflight) => {
-                                let msg = if preflight.passes() {
-                                    "跨来源音频渲染入口尚未接入，无法输出音频".to_string()
-                                } else {
-                                    preflight.blocker_text()
-                                };
+                            crate::app::export_state::ComposeExportSuccess::AudioBlocked(
+                                preflight,
+                            ) => {
                                 self.platform.notifications.finish_progress(
                                     id,
                                     crate::widgets::toast::ProgressOutcome::Failed,
                                     toast_text!("toast.compose_audio_blocked"),
-                                    msg,
+                                    preflight.blocker_text(),
+                                    None,
+                                );
+                            }
+                            crate::app::export_state::ComposeExportSuccess::AudioDone => {
+                                self.platform.notifications.finish_progress(
+                                    id,
+                                    crate::widgets::toast::ProgressOutcome::Completed,
+                                    toast_text!("toast.export_done"),
+                                    display_name,
                                     None,
                                 );
                             }
@@ -792,7 +974,7 @@ impl App {
                             );
                         } else {
                             let title = if is_audio {
-                                toast_text!("toast.compose_audio_blocked")
+                                toast_text!("toast.export_failed")
                             } else {
                                 toast_text!("toast.compose_export_failed")
                             };
@@ -822,7 +1004,7 @@ impl App {
                     id,
                     crate::widgets::toast::ProgressOutcome::Failed,
                     if was_audio {
-                        toast_text!("toast.compose_audio_blocked")
+                        toast_text!("toast.export_failed")
                     } else {
                         toast_text!("toast.compose_export_failed")
                     },
@@ -1194,5 +1376,171 @@ mod tests {
         let mut record = SongSessionRecord::new("测试", SongTimelineSnapshot::default());
         record.sources.clear();
         assert!(yinhe_editor_core::song_session::validate_session_record(&record).is_ok());
+    }
+
+    #[test]
+    fn extracted_sources_roundtrip_and_render_combined_wav() {
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        use yinhe_audio::export::WavBitDepth;
+        use yinhe_audio::offline_render::{
+            OfflineAudioRenderOptions, OfflineAudioSource, render_session_mix_to_wav,
+            resolve_model_sf_configs,
+        };
+        use yinhe_core::NoteEvent;
+        use yinhe_editor_core::audio_export_preflight::{
+            SessionAudioExportMode, SessionAudioExportOptions, SessionAudioSource,
+            preflight_session_audio_export,
+        };
+        use yinhe_editor_core::partition_ops::extract_tracks;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "yinhe-session-audio-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_bytes =
+            yinhe_audio::encode_wav_bytes(&vec![0.25f32; 4_800], &vec![0.25f32; 4_800], 48_000)
+                .unwrap();
+        std::fs::write(dir.join("tone.wav"), wav_bytes).unwrap();
+        let sfz = dir.join("tone.sfz");
+        std::fs::write(&sfz, "<region>\nsample=tone.wav key=60\n").unwrap();
+
+        let mut base = Document::empty();
+        {
+            let model = Arc::make_mut(&mut base.data.model);
+            let track_count = model.tracks.len();
+            assert!(track_count >= 3);
+            let mut per_track = vec![Vec::new(); track_count];
+            per_track[1].push(NoteEvent {
+                id: 1,
+                start_tick: 0,
+                end_tick: 480,
+                key: 60,
+                velocity: 100,
+            });
+            per_track[2].push(NoteEvent {
+                id: 2,
+                start_tick: 0,
+                end_tick: 480,
+                key: 64,
+                velocity: 100,
+            });
+            model.load_track_notes(per_track);
+            model.rebuild();
+        }
+
+        let mut paths = Vec::new();
+        for track in [1u16, 2u16] {
+            let model = extract_tracks(&base.data.model, &BTreeSet::from([track])).unwrap();
+            let path = dir.join(format!("source-{track}.yin"));
+            let project = yinhe_yin::ProjectFile::from_meta(&model.meta);
+            let mapping = yinhe_yin::MappingFile::from_tracks(&model.tracks);
+            yinhe_yin::save_yin_with_files(&model, &path, &project, &mapping, Some(&base.mixer))
+                .unwrap();
+            paths.push(path);
+        }
+
+        let mut docs = Vec::new();
+        for path in &paths {
+            let (model, sf, mapping, mixer, _cover) =
+                yinhe_yin::load_yin_with_sf_progress(path, |_| {}).unwrap();
+            let project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
+            let mut doc = Document::from_model(
+                path.to_string_lossy().as_ref(),
+                model,
+                QuantizePreset::default(),
+                QuantizePreset::default(),
+                project_file,
+                mapping,
+                mixer,
+            )
+            .unwrap();
+            doc.apply_sf_overrides(&sf.overrides);
+            docs.push(doc);
+        }
+
+        let refs: Vec<SessionAudioSource<'_>> = docs
+            .iter()
+            .map(|doc| SessionAudioSource {
+                model: &doc.data.model,
+                mixer: &doc.mixer,
+                alignment_origin: 0,
+            })
+            .collect();
+        let preflight = preflight_session_audio_export(
+            SessionAudioExportMode::WholeMix,
+            &refs,
+            &SessionAudioExportOptions {
+                shared_mixer_verified: true,
+                renderer_available: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            preflight.passes(),
+            "独立路由来源应通过预检：{}",
+            preflight.blocker_text()
+        );
+
+        let sfz_str = sfz.to_string_lossy().to_string();
+        let offline_sources: Vec<OfflineAudioSource> = docs
+            .iter()
+            .map(|doc| {
+                let overrides: Vec<(u8, Vec<String>)> = doc
+                    .edit
+                    .project_sf
+                    .overrides
+                    .iter()
+                    .map(|(channel, entries)| {
+                        (
+                            *channel,
+                            entries
+                                .iter()
+                                .filter(|e| e.enabled)
+                                .map(|e| e.path.clone())
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                OfflineAudioSource {
+                    model: Arc::clone(&doc.data.model),
+                    mixer: doc.mixer.clone(),
+                    sf_configs: resolve_model_sf_configs(
+                        &doc.data.model,
+                        &overrides,
+                        std::slice::from_ref(&sfz_str),
+                        None,
+                    ),
+                    alignment_origin: 0,
+                }
+            })
+            .collect();
+        let out = dir.join("mix.wav");
+        render_session_mix_to_wav(
+            &offline_sources,
+            &out,
+            OfflineAudioRenderOptions {
+                sample_rate: 48_000,
+                bit_depth: WavBitDepth::Bit16,
+            },
+            |_| {},
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .unwrap();
+        let decoded = yinhe_audio::decode_audio(&std::fs::read(&out).unwrap(), 48_000).unwrap();
+        let peak = decoded
+            .left
+            .iter()
+            .chain(decoded.right.iter())
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(decoded.frames > 1_000);
+        assert!(peak > 0.01, "合成 WAV 应含两来源内容：peak={peak}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

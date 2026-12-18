@@ -34,7 +34,8 @@ pub(crate) struct ExportState {
 
 pub(crate) enum ComposeExportSuccess {
     Midi(Box<yinhe_core::YinModel>),
-    Audio(yinhe_editor_core::audio_export_preflight::SessionAudioExportPreflight),
+    AudioBlocked(yinhe_editor_core::audio_export_preflight::SessionAudioExportPreflight),
+    AudioDone,
 }
 
 /// 后台“从会话来源合成导出”的最终输出上下文：来源合并完成后才进入 MIDI 导出。
