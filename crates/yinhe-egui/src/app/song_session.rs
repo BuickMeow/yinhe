@@ -2,6 +2,10 @@
 
 use eframe::egui;
 use rust_i18n::t;
+use yinhe_editor_core::audio_export_preflight::{
+    SessionAudioExportMode, SessionAudioExportOptions, SessionAudioSource,
+    preflight_session_audio_export,
+};
 use yinhe_editor_core::audio_settings::FileDialogKind;
 use yinhe_editor_core::partition_ops::{
     MergeOptions, PartitionOpError, PartitionSourceRef, extract_tracks, merge_partitions,
@@ -16,7 +20,7 @@ use yinhe_mixer::MixerParams;
 use crate::app::App;
 use crate::app::PendingFileAction;
 use crate::app::song_session_host::{
-    ComposeSource, PendingComposeExport, PendingSessionLoad, PendingSessionUnload,
+    ComposeSource, ComposeTarget, PendingComposeExport, PendingSessionLoad, PendingSessionUnload,
 };
 use crate::dialogs::song_session::{Action, HistoryRow, SourceRow, UnloadAction};
 use crate::widgets::toast::model::toast_text;
@@ -434,7 +438,7 @@ impl App {
     }
 
     /// 校验所有来源仍可用，生成“合成导出”确认快照（不读取音符）。
-    fn request_compose_export(&mut self, ctx: &egui::Context) {
+    fn request_compose_export(&mut self, ctx: &egui::Context, target: ComposeTarget) {
         if self.jobs.compose_export.is_running()
             || self.jobs.is_midi_exporting()
             || self.jobs.midi_split_pending.is_some()
@@ -466,6 +470,7 @@ impl App {
         let pending = PendingComposeExport {
             session_id: session.record.session_id.clone(),
             session_name: session.record.name.clone(),
+            targets: target,
             sources: session
                 .sources()
                 .iter()
@@ -503,21 +508,28 @@ impl App {
         Some(path)
     }
 
-    /// 用户确认后才在后台线程读取会话来源并临时合并，再走现有 MIDI 导出预检。
+    /// 用户确认后才在后台线程读取会话来源；MIDI 目标合并后接 MIDI 分卷预检，
+    /// 音频目标先做跨来源预检并明确阻止未验证语义的模式。
     /// 只读文件，不改会话加载状态、历史或任何 `.yin`。
     fn start_compose_export(&mut self, pending: PendingComposeExport) {
         if self.jobs.compose_export.is_running() {
             return;
         }
-        let default_name = if pending.session_name.trim().is_empty() {
-            t!("song_session.default_name").to_string()
-        } else {
-            pending.session_name.clone()
+        let target = pending.targets;
+        let (opts, path) = match target {
+            ComposeTarget::Midi => {
+                let default_name = if pending.session_name.trim().is_empty() {
+                    t!("song_session.default_name").to_string()
+                } else {
+                    pending.session_name.clone()
+                };
+                let Some(path) = self.pick_midi_export_path(&default_name) else {
+                    return;
+                };
+                (Some(self.current_midi_export_options()), Some(path))
+            }
+            ComposeTarget::Audio => (None, None),
         };
-        let Some(path) = self.pick_midi_export_path(&default_name) else {
-            return;
-        };
-        let opts = self.current_midi_export_options();
         let session_name = pending.session_name.clone();
         let sources = pending.sources.clone();
         let progress = std::sync::Arc::new(std::sync::Mutex::new(0.0f32));
@@ -529,68 +541,102 @@ impl App {
             .name("yinhe-compose-export".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                let result = (|| -> Result<yinhe_core::YinModel, String> {
-                    use std::sync::atomic::Ordering;
-                    let total_sources = sources.len().max(1) as f32;
-                    let mut models: Vec<(yinhe_core::YinModel, u32)> =
-                        Vec::with_capacity(sources.len());
-                    for (idx, source) in sources.iter().enumerate() {
+                let result =
+                    (|| -> Result<crate::app::export_state::ComposeExportSuccess, String> {
+                        use std::sync::atomic::Ordering;
+                        let total_sources = sources.len().max(1) as f32;
+                        let load_weight = if target == ComposeTarget::Audio {
+                            0.9
+                        } else {
+                            0.7
+                        };
+                        let mut models: Vec<(yinhe_core::YinModel, u32)> =
+                            Vec::with_capacity(sources.len());
+                        for (idx, source) in sources.iter().enumerate() {
+                            if cancel_thread.load(Ordering::Relaxed) {
+                                return Err(PartitionOpError::Cancelled.to_string());
+                            }
+                            let span = load_weight / total_sources;
+                            let base = idx as f32 * span;
+                            let p_cb = std::sync::Arc::clone(&progress_thread);
+                            let cancel_cb = std::sync::Arc::clone(&cancel_thread);
+                            let loaded =
+                                yinhe_yin::load_yin_with_sf_progress(&source.path, move |prog| {
+                                    if cancel_cb.load(Ordering::Relaxed) {
+                                        return;
+                                    }
+                                    if let Ok(mut p) = p_cb.lock() {
+                                        *p = base + span * prog.fraction.clamp(0.0, 1.0);
+                                    }
+                                });
+                            if cancel_thread.load(Ordering::Relaxed) {
+                                return Err(PartitionOpError::Cancelled.to_string());
+                            }
+                            match loaded {
+                                Ok((model, _sf, _mapping, _mixer, _cover)) => {
+                                    models.push((model, source.alignment_origin));
+                                }
+                                Err(e) => return Err(e.to_string()),
+                            }
+                        }
                         if cancel_thread.load(Ordering::Relaxed) {
                             return Err(PartitionOpError::Cancelled.to_string());
                         }
-                        let span = 0.7 / total_sources;
-                        let base = idx as f32 * span;
-                        let p_cb = std::sync::Arc::clone(&progress_thread);
-                        let cancel_cb = std::sync::Arc::clone(&cancel_thread);
-                        let loaded =
-                            yinhe_yin::load_yin_with_sf_progress(&source.path, move |prog| {
-                                if cancel_cb.load(Ordering::Relaxed) {
-                                    return;
+                        match target {
+                            ComposeTarget::Midi => {
+                                let refs: Vec<PartitionSourceRef<'_>> = models
+                                    .iter()
+                                    .map(|(model, alignment_origin)| PartitionSourceRef {
+                                        model,
+                                        selected_tracks: None,
+                                        alignment_origin: *alignment_origin,
+                                    })
+                                    .collect();
+                                let p_cb = std::sync::Arc::clone(&progress_thread);
+                                let merged = merge_partitions_with_control(
+                                    &refs,
+                                    MergeOptions::default(),
+                                    move |f| {
+                                        if let Ok(mut p) = p_cb.lock() {
+                                            *p = 0.7 + f.clamp(0.0, 1.0) * 0.3;
+                                        }
+                                    },
+                                    Some(cancel_thread.as_ref()),
+                                );
+                                match merged {
+                                    Ok(model) => {
+                                        Ok(crate::app::export_state::ComposeExportSuccess::Midi(
+                                            Box::new(model),
+                                        ))
+                                    }
+                                    Err(PartitionOpError::Cancelled) => {
+                                        Err(PartitionOpError::Cancelled.to_string())
+                                    }
+                                    Err(e) => Err(e.to_string()),
                                 }
-                                if let Ok(mut p) = p_cb.lock() {
-                                    *p = base + span * prog.fraction.clamp(0.0, 1.0);
+                            }
+                            ComposeTarget::Audio => {
+                                let refs: Vec<SessionAudioSource<'_>> = models
+                                    .iter()
+                                    .map(|(model, alignment_origin)| SessionAudioSource {
+                                        model,
+                                        alignment_origin: *alignment_origin,
+                                    })
+                                    .collect();
+                                let preflight = preflight_session_audio_export(
+                                    SessionAudioExportMode::WholeMix,
+                                    &refs,
+                                    &SessionAudioExportOptions::default(),
+                                );
+                                if let Ok(mut p) = progress_thread.lock() {
+                                    *p = 1.0;
                                 }
-                            });
-                        if cancel_thread.load(Ordering::Relaxed) {
-                            return Err(PartitionOpError::Cancelled.to_string());
-                        }
-                        match loaded {
-                            Ok((model, _sf, _mapping, _mixer, _cover)) => {
-                                models.push((model, source.alignment_origin));
+                                Ok(crate::app::export_state::ComposeExportSuccess::Audio(
+                                    preflight,
+                                ))
                             }
-                            Err(e) => return Err(e.to_string()),
                         }
-                    }
-                    if cancel_thread.load(Ordering::Relaxed) {
-                        return Err(PartitionOpError::Cancelled.to_string());
-                    }
-                    let refs: Vec<PartitionSourceRef<'_>> = models
-                        .iter()
-                        .map(|(model, alignment_origin)| PartitionSourceRef {
-                            model,
-                            selected_tracks: None,
-                            alignment_origin: *alignment_origin,
-                        })
-                        .collect();
-                    let p_cb = std::sync::Arc::clone(&progress_thread);
-                    let merged = merge_partitions_with_control(
-                        &refs,
-                        MergeOptions::default(),
-                        move |f| {
-                            if let Ok(mut p) = p_cb.lock() {
-                                *p = 0.7 + f.clamp(0.0, 1.0) * 0.3;
-                            }
-                        },
-                        Some(cancel_thread.as_ref()),
-                    );
-                    match merged {
-                        Ok(model) => Ok(model),
-                        Err(PartitionOpError::Cancelled) => {
-                            Err(PartitionOpError::Cancelled.to_string())
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                })();
+                    })();
                 let _ = tx.send(result);
             });
         if let Err(e) = spawned {
@@ -604,13 +650,15 @@ impl App {
         self.jobs.compose_export.cancel = cancel;
         self.jobs.compose_export.pending = Some(crate::app::export_state::ComposeExportPending {
             session_name,
+            target,
             opts,
             path,
         });
         self.jobs.compose_export.rx = Some(rx);
     }
 
-    /// 轮询后台合成导出：不阻塞主线程，提供进度/取消，完成后接 MIDI 分卷预检。
+    /// 轮询后台合成导出：不阻塞主线程，提供进度/取消。
+    /// MIDI 目标完成后接分卷预检；音频目标输出预检阻止项或提示未接入渲染。
     pub(crate) fn poll_compose_export(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.jobs.compose_export.rx.take() else {
             return;
@@ -633,15 +681,29 @@ impl App {
             .compose_export
             .pending
             .as_ref()
-            .and_then(|p| p.path.file_name())
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string();
+            .map(|p| {
+                p.path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        if p.session_name.trim().is_empty() {
+                            "audio.wav".to_string()
+                        } else {
+                            format!("{}.wav", p.session_name.trim())
+                        }
+                    })
+            })
+            .unwrap_or_default();
         match rx.try_recv() {
             Ok(result) => {
                 let pending = self.jobs.compose_export.pending.take();
+                let is_audio = pending
+                    .as_ref()
+                    .is_some_and(|p| p.target == ComposeTarget::Audio);
                 match result {
-                    Ok(mut model) => {
+                    Ok(success) => {
                         if cancelled {
                             self.platform.notifications.finish_progress(
                                 id,
@@ -662,40 +724,61 @@ impl App {
                                 }
                             })
                             .unwrap_or_else(|| fname.clone());
-                        self.platform.notifications.finish_progress(
-                            id,
-                            crate::widgets::toast::ProgressOutcome::Completed,
-                            toast_text!("toast.composing_done"),
-                            display_name,
-                            None,
-                        );
-                        let Some(pending) = pending else {
-                            return;
-                        };
-                        if !pending.session_name.trim().is_empty() {
-                            model.meta.name = pending.session_name.trim().to_string();
-                        }
-                        let plan =
-                            yinhe_midi::plan_midi_volumes(&model, &pending.opts, &pending.path);
-                        if plan.needs_split {
-                            self.jobs.midi_split_pending =
-                                Some(crate::app::export_state::PendingMidiSplitExport {
-                                    model: std::sync::Arc::new(model),
-                                    opts: pending.opts,
-                                    base_path: pending.path,
-                                    plan,
-                                });
-                            crate::chrome::dialog::raise_viewport(
-                                ctx,
-                                crate::dialogs::midi_split_confirm::viewport_id(),
-                            );
-                        } else {
-                            self.start_midi_export(
-                                std::sync::Arc::new(model),
-                                pending.opts,
-                                pending.path,
-                                true,
-                            );
+                        match success {
+                            crate::app::export_state::ComposeExportSuccess::Audio(preflight) => {
+                                let msg = if preflight.passes() {
+                                    "跨来源音频渲染入口尚未接入，无法输出音频".to_string()
+                                } else {
+                                    preflight.blocker_text()
+                                };
+                                self.platform.notifications.finish_progress(
+                                    id,
+                                    crate::widgets::toast::ProgressOutcome::Failed,
+                                    toast_text!("toast.compose_audio_blocked"),
+                                    msg,
+                                    None,
+                                );
+                            }
+                            crate::app::export_state::ComposeExportSuccess::Midi(mut model) => {
+                                self.platform.notifications.finish_progress(
+                                    id,
+                                    crate::widgets::toast::ProgressOutcome::Completed,
+                                    toast_text!("toast.composing_done"),
+                                    display_name,
+                                    None,
+                                );
+                                let Some(pending) = pending else {
+                                    return;
+                                };
+                                let (Some(opts), Some(path)) = (pending.opts, pending.path) else {
+                                    return;
+                                };
+                                if !pending.session_name.trim().is_empty() {
+                                    model.meta.name = pending.session_name.trim().to_string();
+                                }
+                                let model = *model;
+                                let plan = yinhe_midi::plan_midi_volumes(&model, &opts, &path);
+                                if plan.needs_split {
+                                    self.jobs.midi_split_pending =
+                                        Some(crate::app::export_state::PendingMidiSplitExport {
+                                            model: std::sync::Arc::new(model),
+                                            opts,
+                                            base_path: path,
+                                            plan,
+                                        });
+                                    crate::chrome::dialog::raise_viewport(
+                                        ctx,
+                                        crate::dialogs::midi_split_confirm::viewport_id(),
+                                    );
+                                } else {
+                                    self.start_midi_export(
+                                        std::sync::Arc::new(model),
+                                        opts,
+                                        path,
+                                        true,
+                                    );
+                                }
+                            }
                         }
                     }
                     Err(msg) => {
@@ -708,10 +791,15 @@ impl App {
                                 None,
                             );
                         } else {
+                            let title = if is_audio {
+                                toast_text!("toast.compose_audio_blocked")
+                            } else {
+                                toast_text!("toast.compose_export_failed")
+                            };
                             self.platform.notifications.finish_progress(
                                 id,
                                 crate::widgets::toast::ProgressOutcome::Failed,
-                                toast_text!("toast.compose_export_failed"),
+                                title,
                                 msg,
                                 None,
                             );
@@ -724,11 +812,20 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.jobs.compose_export.pending = None;
+                let was_audio = self
+                    .jobs
+                    .compose_export
+                    .pending
+                    .take()
+                    .is_some_and(|p| p.target == ComposeTarget::Audio);
                 self.platform.notifications.finish_progress(
                     id,
                     crate::widgets::toast::ProgressOutcome::Failed,
-                    toast_text!("toast.compose_export_failed"),
+                    if was_audio {
+                        toast_text!("toast.compose_audio_blocked")
+                    } else {
+                        toast_text!("toast.compose_export_failed")
+                    },
                     toast_text!("toast.export_thread_exited"),
                     None,
                 );
@@ -1031,7 +1128,13 @@ impl App {
                 if name_changed {
                     self.persist_song_session();
                 }
-                self.request_compose_export(ctx);
+                self.request_compose_export(ctx, ComposeTarget::Midi);
+            }
+            Action::ComposeAudio => {
+                if name_changed {
+                    self.persist_song_session();
+                }
+                self.request_compose_export(ctx, ComposeTarget::Audio);
             }
         }
 

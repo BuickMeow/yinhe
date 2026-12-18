@@ -54,6 +54,7 @@ pub(crate) enum Action {
     MergeSources,
     SaveSelectedTracks,
     ComposeExport,
+    ComposeAudio,
 }
 
 fn status_key(disk: SourceDiskState) -> &'static str {
@@ -616,6 +617,21 @@ pub(crate) fn show_viewport(
                                 action = Action::Close;
                             }
                             if session_name.is_some() {
+                                let audio_label =
+                                    t!("song_session.compose_audio").to_string();
+                                if controls::button_ex(
+                                    ui,
+                                    &tokens,
+                                    audio_label.as_str(),
+                                    ButtonKind::Secondary,
+                                    ButtonSize::Normal,
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    action = Action::ComposeAudio;
+                                }
                                 let compose_label =
                                     t!("song_session.compose_export").to_string();
                                 if controls::button_ex(

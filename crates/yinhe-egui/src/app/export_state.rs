@@ -32,16 +32,22 @@ pub(crate) struct ExportState {
     pub tags: Option<(String, yinhe_core::SongInfo)>,
 }
 
+pub(crate) enum ComposeExportSuccess {
+    Midi(Box<yinhe_core::YinModel>),
+    Audio(yinhe_editor_core::audio_export_preflight::SessionAudioExportPreflight),
+}
+
 /// 后台“从会话来源合成导出”的最终输出上下文：来源合并完成后才进入 MIDI 导出。
 pub(crate) struct ComposeExportPending {
     pub session_name: String,
-    pub opts: yinhe_midi::MidiExportOptions,
-    pub path: std::path::PathBuf,
+    pub target: crate::app::song_session_host::ComposeTarget,
+    pub opts: Option<yinhe_midi::MidiExportOptions>,
+    pub path: Option<std::path::PathBuf>,
 }
 
 /// 后台读取/合并会话来源的状态（进度、取消与结果通道）。
 pub(crate) struct ComposeExportState {
-    pub rx: Option<std::sync::mpsc::Receiver<Result<yinhe_core::YinModel, String>>>,
+    pub rx: Option<std::sync::mpsc::Receiver<Result<ComposeExportSuccess, String>>>,
     pub progress: Arc<Mutex<f32>>,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     pub pending: Option<ComposeExportPending>,

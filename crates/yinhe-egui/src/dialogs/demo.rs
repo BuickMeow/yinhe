@@ -345,6 +345,7 @@ impl crate::app::App {
                     Some(crate::app::song_session_host::PendingComposeExport {
                         session_id: "demo-compose".to_string(),
                         session_name: "作品".to_string(),
+                        targets: crate::app::song_session_host::ComposeTarget::Midi,
                         sources: vec![
                             crate::app::song_session_host::ComposeSource {
                                 path: "/demo/音乐.yin".to_string(),

@@ -39,10 +39,18 @@ pub(crate) struct ComposeSource {
     pub alignment_origin: u32,
 }
 
+/// 会话合成导出的目标类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComposeTarget {
+    Midi,
+    Audio,
+}
+
 /// 合成导出确认时的来源快照：之后只读这些路径，不改会话加载状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingComposeExport {
     pub session_id: String,
     pub session_name: String,
+    pub targets: ComposeTarget,
     pub sources: Vec<ComposeSource>,
 }

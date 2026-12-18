@@ -26,7 +26,17 @@ pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingCompose
     };
     let viewport_id = viewport_id();
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
-    let title = t!("dialog.compose_export.title").to_string();
+    let is_audio = pending.targets == crate::app::song_session_host::ComposeTarget::Audio;
+    let title = if is_audio {
+        t!("dialog.compose_audio.title").to_string()
+    } else {
+        t!("dialog.compose_export.title").to_string()
+    };
+    let confirm_label = if is_audio {
+        t!("dialog.compose_audio.confirm").to_string()
+    } else {
+        t!("dialog.compose_export.confirm").to_string()
+    };
     let mut action = Action::None;
     ctx.show_viewport_immediate(
         viewport_id,
@@ -201,7 +211,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, pending: Option<&PendingCompose
                             if controls::button_ex(
                                 ui,
                                 &tokens,
-                                t!("dialog.compose_export.confirm").as_ref(),
+                                confirm_label.as_str(),
                                 ButtonKind::Primary,
                                 ButtonSize::Normal,
                                 None,
