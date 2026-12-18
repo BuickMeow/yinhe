@@ -307,7 +307,7 @@ impl SongSession {
     }
 
     /// 从历史记录恢复会话；加载状态从零开始（零加载浏览）。
-    pub fn from_record(record: SongSessionRecord) -> Result<Self, SongSessionError> {
+    pub fn from_record(mut record: SongSessionRecord) -> Result<Self, SongSessionError> {
         if record.session_id.trim().is_empty() {
             return Err(SongSessionError::InvalidRecord(
                 "session_id 为空".to_string(),
@@ -333,6 +333,9 @@ impl SongSession {
                 )));
             }
         }
+        // 重新打开历史记录时是零加载浏览：旧活动目标尚未挂接文档，
+        // 不能直接沿用，避免把无效目标当可编辑。
+        record.active_instance_id = None;
         Ok(Self {
             record,
             loaded: HashMap::new(),
@@ -762,13 +765,16 @@ mod tests {
         write_minimal_yin(&path, "P", 1);
         let mut session = SongSession::new("作品", SongTimelineSnapshot::default());
         session.add_source(&path).unwrap();
-        let record = session.snapshot_record();
+        let mut record = session.snapshot_record();
+        // 历史里即使记了上次活动来源，重开也必须回到零加载、无活动目标。
+        record.active_instance_id = record.sources.first().map(|s| s.instance_id.clone());
         let json = serde_json::to_string(&record).unwrap();
         let loaded: SongSessionRecord = serde_json::from_str(&json).unwrap();
         validate_session_record(&loaded).expect("合法历史记录");
         let restored = SongSession::from_record(loaded).unwrap();
         assert_eq!(restored.sources().len(), 1);
         assert_eq!(restored.active_doc_id(), None);
+        assert_eq!(restored.active_instance_id(), None);
 
         let mut bad = record.clone();
         bad.sources[0].path = "relative.yin".to_string();
