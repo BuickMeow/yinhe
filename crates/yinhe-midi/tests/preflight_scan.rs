@@ -3,8 +3,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use yinhe_midi::{
-    MidiError, MidiImportEncoding, parse_bytes, parse_bytes_with_track_selection, scan_bytes,
-    scan_bytes_with_encoding, scan_bytes_with_encoding_cancel,
+    MidiError, MidiImportEncoding, parse_bytes, parse_bytes_with_track_selection,
+    parse_bytes_with_track_selection_cancel, parse_file_with_track_selection,
+    parse_file_with_track_selection_cancel, scan_bytes, scan_bytes_with_encoding,
+    scan_bytes_with_encoding_cancel,
 };
 use yinhe_types::AutomationTarget;
 
@@ -343,4 +345,121 @@ fn scan_can_be_cancelled_between_tracks_and_before_start() {
     let err = scan_bytes_with_encoding_cancel(&data, MidiImportEncoding::Utf8, &cancel, |_| {})
         .unwrap_err();
     assert!(matches!(err, MidiError::Cancelled));
+}
+
+fn dense_selected_track(note_count: u32) -> Vec<Ev> {
+    let mut events = vec![Ev::text_meta(0, 0x03, "Dense")];
+    for i in 0..note_count {
+        let key = (i % 128) as u8;
+        events.push(Ev::new(0, &[0x90, key, 100]));
+        events.push(Ev::new(1, &[0x80, key, 0]));
+    }
+    events.push(Ev::end());
+    events
+}
+
+#[test]
+fn selection_cancel_before_start_and_during_mid_track_conversion() {
+    let data = two_content_tracks_with_conductor();
+    let cancel = AtomicBool::new(true);
+    let mut progress_calls = 0usize;
+    let err = parse_bytes_with_track_selection_cancel(
+        &data,
+        MidiImportEncoding::Utf8,
+        &[false, true, false],
+        &cancel,
+        |_| progress_calls += 1,
+    )
+    .unwrap_err();
+    assert!(matches!(err, MidiError::Cancelled));
+    assert_eq!(progress_calls, 0, "启动前已取消不应发布进度");
+
+    // 70,000 个 NoteOn 会在解析第一遍中途触发 65,536 进度批次；在回调里取消，
+    // 选中轨转换必须在事件循环内硬中止，不能等到整轨解析完或进入模型汇总。
+    let data = make_smf(1, 480, &[conductor_track(), dense_selected_track(70_000)]);
+    let cancel = AtomicBool::new(false);
+    let mut max_fraction = 0.0f32;
+    let err = parse_bytes_with_track_selection_cancel(
+        &data,
+        MidiImportEncoding::Utf8,
+        &[false, true],
+        &cancel,
+        |progress| {
+            max_fraction = max_fraction.max(progress.fraction);
+            if progress.notes_done >= 65_536 && progress.fraction < 0.80 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, MidiError::Cancelled));
+    assert!(
+        max_fraction < 0.80,
+        "取消后不应完成整轨解析/模型汇总：max_fraction={max_fraction}"
+    );
+}
+
+#[test]
+fn selection_cancel_during_model_assembly_discards_partial_model() {
+    let data = two_content_tracks_with_conductor();
+    let cancel = AtomicBool::new(false);
+    let mut max_fraction = 0.0f32;
+    let err = parse_bytes_with_track_selection_cancel(
+        &data,
+        MidiImportEncoding::Utf8,
+        &[false, true, true],
+        &cancel,
+        |progress| {
+            max_fraction = max_fraction.max(progress.fraction);
+            // 0.80 之前是轨解析；NoteLoader 按桶写回模型时进入 0.80..0.95。
+            if progress.fraction > 0.8001 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, MidiError::Cancelled));
+    assert!(
+        max_fraction > 0.80 && max_fraction < 1.0,
+        "取消应命中模型汇总阶段且在完成前停止：max_fraction={max_fraction}"
+    );
+
+    // 取消的半成品不得污染下一次转换：同一输入重新解析应完整成功。
+    let model = parse_bytes_with_track_selection(
+        &data,
+        MidiImportEncoding::Utf8,
+        &[false, true, true],
+        |_| {},
+    )
+    .expect("取消后重新解析应成功");
+    assert_eq!(model.tracks.len(), 3);
+    assert_eq!(model.note_count, 2);
+}
+
+#[test]
+fn file_selection_cancel_uses_same_hard_abort() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cancel.mid");
+    std::fs::write(&path, two_content_tracks_with_conductor()).unwrap();
+    let cancel = AtomicBool::new(true);
+    let err = parse_file_with_track_selection_cancel(
+        &path,
+        MidiImportEncoding::Utf8,
+        &[false, true, false],
+        &cancel,
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(matches!(err, MidiError::Cancelled));
+
+    let model = parse_file_with_track_selection(
+        &path,
+        MidiImportEncoding::Utf8,
+        &[false, true, false],
+        |_| {},
+    )
+    .expect("同路径正常转换应成功");
+    assert_eq!(model.tracks.len(), 2);
+    assert_eq!(model.notes[60].len(), 1);
+    assert!(model.notes[64].is_empty(), "未选中的 B 不应进入模型");
 }

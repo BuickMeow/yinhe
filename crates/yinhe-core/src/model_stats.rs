@@ -765,7 +765,24 @@ impl NoteLoader {
     ///
     /// 排序本身是单次库调用，无法在桶内分片；因此以桶为采样点，
     /// 但 done/total 始终是真实音符数，不是 key 下标。
-    pub fn finish_with_progress(mut self, model: &mut YinModel, mut on_notes: impl FnMut(u64)) {
+    pub fn finish_with_progress(self, model: &mut YinModel, on_notes: impl FnMut(u64)) {
+        let _ = self.finish_with_progress_checked(model, || false, on_notes);
+    }
+
+    /// 可在桶边界取消的 [`finish_with_progress`](Self::finish_with_progress)：
+    /// `should_cancel` 为真时尽快停止并返回 `false`，完成全部写回返回 `true`。
+    ///
+    /// 取消发生在已排序桶写回前后，失败时 `model` 可能只写入了部分音符桶，
+    /// 调用方必须丢弃该半成品；单个桶的排序本身不可中断，取消在桶边界生效。
+    pub fn finish_with_progress_checked(
+        mut self,
+        model: &mut YinModel,
+        mut should_cancel: impl FnMut() -> bool,
+        mut on_notes: impl FnMut(u64),
+    ) -> bool {
+        if should_cancel() {
+            return false;
+        }
         if self.max_id_seen.saturating_add(1) > self.next_note_id {
             self.next_note_id = self.max_id_seen.saturating_add(1);
         }
@@ -774,14 +791,23 @@ impl NoteLoader {
         let total = self.note_count;
         let mut done = 0u64;
         for key in 0..KEY_COUNT {
+            if should_cancel() {
+                return false;
+            }
             let mut v = std::mem::take(&mut self.key_notes[key]);
             // 加载路径统一在此排序（乱序输入），随后按 65536 切块。
             // 同 start_tick 的音符顺序不影响音乐/渲染；不稳定排序避免为
             // 数千万音符再申请一份 O(N) 的稳定排序临时缓冲。
             done += v.len() as u64;
             v.sort_unstable_by_key(|n| n.start_tick);
+            if should_cancel() {
+                return false;
+            }
             model.notes[key] = Arc::new(NoteBucket::from_sorted(v));
             on_notes(done.min(u64::from(total)));
+        }
+        if should_cancel() {
+            return false;
         }
         model.note_count = self.note_count;
         model.tick_length = self.max_tick;
@@ -805,5 +831,6 @@ impl NoteLoader {
             .collect();
         model.init_clips_from_bounds(&bounds);
         model.sync_next_clip_id();
+        true
     }
 }

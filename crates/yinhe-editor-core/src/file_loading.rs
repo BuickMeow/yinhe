@@ -375,10 +375,18 @@ impl FileLoader {
             let result = match archive {
                 Some(archive) => match archive.read_file(&path_for_thread) {
                     Ok(data) => {
-                        let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
+                        let cb = Self::midi_progress_callback(
+                            tx.clone(),
+                            Arc::clone(&cancel_for_thread),
+                            pause,
+                        );
                         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
-                            yinhe_midi::parse_bytes_with_track_selection(
-                                &data, encoding, &selected, cb,
+                            yinhe_midi::parse_bytes_with_track_selection_cancel(
+                                &data,
+                                encoding,
+                                &selected,
+                                cancel_for_thread.as_ref(),
+                                cb,
                             )
                         })
                     }
@@ -387,11 +395,16 @@ impl FileLoader {
                     ))),
                 },
                 None => {
-                    let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
-                    yinhe_midi::parse_file_with_track_selection(
+                    let cb = Self::midi_progress_callback(
+                        tx.clone(),
+                        Arc::clone(&cancel_for_thread),
+                        pause,
+                    );
+                    yinhe_midi::parse_file_with_track_selection_cancel(
                         &path_for_thread,
                         encoding,
                         &selected,
+                        cancel_for_thread.as_ref(),
                         cb,
                     )
                 }
@@ -482,6 +495,11 @@ impl FileLoader {
                                     },
                                 ));
                             }
+                            Err(yinhe_midi::MidiError::Cancelled) => {
+                                progress::set_visible(&self.load_progress, false);
+                                tracing::info!("MIDI scan cancelled");
+                                return LoadResult::NotReady;
+                            }
                             Err(e) => {
                                 tracing::error!("Failed to scan MIDI: {}", e);
                                 return LoadResult::MidiLoadError(e.to_string());
@@ -498,6 +516,11 @@ impl FileLoader {
                                 archive_path,
                                 model: Box::new(model),
                             };
+                        }
+                        Err(yinhe_midi::MidiError::Cancelled) => {
+                            progress::set_visible(&self.load_progress, false);
+                            tracing::info!("MIDI conversion cancelled");
+                            return LoadResult::NotReady;
                         }
                         Err(e) => {
                             tracing::error!("Failed to load MIDI: {}", e);
@@ -722,6 +745,42 @@ mod tests {
         data
     }
 
+    fn smf_with_many_note_pairs(note_count: u32) -> Vec<u8> {
+        fn track(body: &[u8]) -> Vec<u8> {
+            let mut out = b"MTrk".to_vec();
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        let mut conductor = Vec::new();
+        conductor.extend_from_slice(&var_len(0));
+        conductor.extend_from_slice(&[0xFF, 0x03, 3, b'S', b'o', b'n']);
+        conductor.extend_from_slice(&var_len(0));
+        conductor.extend_from_slice(&[0xFF, 0x2F, 0x00]);
+
+        let mut dense = Vec::new();
+        dense.extend_from_slice(&var_len(0));
+        dense.extend_from_slice(&[0xFF, 0x03, 5, b'D', b'e', b'n', b's', b'e']);
+        for i in 0..note_count {
+            let key = (i % 128) as u8;
+            dense.extend_from_slice(&var_len(0));
+            dense.extend_from_slice(&[0x90, key, 100]);
+            dense.extend_from_slice(&var_len(1));
+            dense.extend_from_slice(&[0x80, key, 0]);
+        }
+        dense.extend_from_slice(&var_len(0));
+        dense.extend_from_slice(&[0xFF, 0x2F, 0x00]);
+
+        let mut data = b"MThd".to_vec();
+        data.extend_from_slice(&6u32.to_be_bytes());
+        data.extend_from_slice(&1u16.to_be_bytes());
+        data.extend_from_slice(&2u16.to_be_bytes());
+        data.extend_from_slice(&480u16.to_be_bytes());
+        data.extend_from_slice(&track(&conductor));
+        data.extend_from_slice(&track(&dense));
+        data
+    }
+
     fn unique_temp_dir(name: &str) -> PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -857,6 +916,48 @@ mod tests {
         assert_eq!(model.tracks[1].name, "B");
         assert_eq!(model.notes[64].len(), 1);
         assert_eq!(model.notes[60].len(), 0, "未选中的 A 不能进入模型");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelling_selected_track_conversion_clears_loader_without_model_or_error() {
+        let dir = unique_temp_dir("selection-cancel");
+        let path = dir.join("dense.mid");
+        std::fs::write(&path, smf_with_many_note_pairs(120_000)).unwrap();
+        let mut loader = FileLoader::new(progress::new_shared(), labels());
+        assert!(loader.start_midi_selection(
+            path.to_string_lossy().to_string(),
+            None,
+            None,
+            MidiImportEncoding::Utf8,
+            &[false, true],
+        ));
+        let flag = loader.cancel_flag().expect("选轨转换应暴露取消标志");
+        flag.store(true, Ordering::Relaxed);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match loader.poll_loading() {
+                LoadResult::NotReady => {
+                    if !loader.is_loading() {
+                        break;
+                    }
+                }
+                LoadResult::ModelLoaded { .. } => {
+                    panic!("选轨转换取消后不能发布半成品模型");
+                }
+                LoadResult::MidiLoadError(msg) => {
+                    panic!("取消应静默收尾，不应报加载错误：{msg}");
+                }
+                _ => panic!("选轨转换取消不应产生其他加载结果"),
+            }
+            assert!(Instant::now() < deadline, "取消后后台转换未及时退出");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            !loader.load_progress().lock().unwrap().visible,
+            "取消后加载进度应隐藏"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

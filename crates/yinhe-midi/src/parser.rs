@@ -81,6 +81,10 @@ pub struct MidiTrackCatalog {
     pub artists: Vec<String>,
 }
 
+fn cancel_requested(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
 fn open_midi_file_bytes<T>(
     path: &Path,
     run: impl FnOnce(&[u8]) -> Result<T, MidiError>,
@@ -174,7 +178,7 @@ fn scan_bytes_internal(
     cancel: Option<&AtomicBool>,
     mut progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<MidiTrackCatalog, MidiError> {
-    let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    let cancelled = || cancel_requested(cancel);
     yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
         if cancelled() {
             return Err(MidiError::Cancelled);
@@ -378,7 +382,7 @@ pub fn parse_file_with_encoding(
     encoding: MidiImportEncoding,
     progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<YinModel, MidiError> {
-    parse_file_internal(path.as_ref(), encoding, None, progress)
+    parse_file_internal(path.as_ref(), encoding, None, None, progress)
 }
 
 /// 只转换选中的原始 MTrk（索引对应 [`MidiTrackCatalog::tracks`] 的 raw_index）。
@@ -391,18 +395,38 @@ pub fn parse_file_with_track_selection(
     selected: &[bool],
     progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<YinModel, MidiError> {
-    parse_file_internal(path.as_ref(), encoding, Some(selected), progress)
+    parse_file_internal(path.as_ref(), encoding, Some(selected), None, progress)
+}
+
+/// 同 [`parse_file_with_track_selection`]，可在解析/汇总过程中置位 `cancel` 中止。
+///
+/// 取消命中返回 [`MidiError::Cancelled`]，不发布半成品模型。
+pub fn parse_file_with_track_selection_cancel(
+    path: impl AsRef<Path>,
+    encoding: MidiImportEncoding,
+    selected: &[bool],
+    cancel: &AtomicBool,
+    progress: impl FnMut(LoadProgress) + Send,
+) -> Result<YinModel, MidiError> {
+    parse_file_internal(
+        path.as_ref(),
+        encoding,
+        Some(selected),
+        Some(cancel),
+        progress,
+    )
 }
 
 fn parse_file_internal(
     path: &Path,
     encoding: MidiImportEncoding,
     selection: Option<&[bool]>,
+    cancel: Option<&AtomicBool>,
     progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<YinModel, MidiError> {
     yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
         open_midi_file_bytes(path, |bytes| {
-            parse_bytes_internal(bytes, encoding, selection, progress)
+            parse_bytes_internal(bytes, encoding, selection, cancel, progress)
         })
     })
 }
@@ -418,7 +442,7 @@ pub fn parse_bytes_with_encoding(
     encoding: MidiImportEncoding,
     progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<YinModel, MidiError> {
-    parse_bytes_internal(data, encoding, None, progress)
+    parse_bytes_internal(data, encoding, None, None, progress)
 }
 
 /// 从 .mid 字节只转换选中的原始 MTrk（索引对应 [`MidiTrackCatalog::tracks`]）。
@@ -428,16 +452,34 @@ pub fn parse_bytes_with_track_selection(
     selected: &[bool],
     progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<YinModel, MidiError> {
-    parse_bytes_internal(data, encoding, Some(selected), progress)
+    parse_bytes_internal(data, encoding, Some(selected), None, progress)
+}
+
+/// 同 [`parse_bytes_with_track_selection`]，可在解析/汇总过程中置位 `cancel` 中止。
+///
+/// 取消命中返回 [`MidiError::Cancelled`]，不发布半成品模型。
+pub fn parse_bytes_with_track_selection_cancel(
+    data: &[u8],
+    encoding: MidiImportEncoding,
+    selected: &[bool],
+    cancel: &AtomicBool,
+    progress: impl FnMut(LoadProgress) + Send,
+) -> Result<YinModel, MidiError> {
+    parse_bytes_internal(data, encoding, Some(selected), Some(cancel), progress)
 }
 
 fn parse_bytes_internal(
     data: &[u8],
     encoding: MidiImportEncoding,
     selection: Option<&[bool]>,
+    cancel: Option<&AtomicBool>,
     mut progress: impl FnMut(LoadProgress) + Send,
 ) -> Result<YinModel, MidiError> {
+    let cancelled = || cancel_requested(cancel);
     yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         progress(LoadProgress {
             current_track: 0,
             total_tracks: 0,
@@ -447,8 +489,17 @@ fn parse_bytes_internal(
         });
         let (header, track_iter) = midly::parse(data)?;
         let ticks_per_beat = timing_ppq(&header);
-        let track_events: Vec<midly::EventIter> = track_iter.collect::<Result<Vec<_>, _>>()?;
+        let mut track_events: Vec<midly::EventIter> = Vec::new();
+        for track in track_iter {
+            if cancelled() {
+                return Err(MidiError::Cancelled);
+            }
+            track_events.push(track?);
+        }
         let total_raw_tracks = track_events.len();
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         if let Some(sel) = selection
             && sel.len() != total_raw_tracks
         {
@@ -463,7 +514,10 @@ fn parse_bytes_internal(
         // Pass 1: conductor/meta + selected note counts + global RPN state replay.
         // 未选中的轨也扫描控制事件，保持跨轨同通道 RPN/NRPN 选择器状态与
         // 同 tick 轨序语义；只是不为其分配音符统计或 TrackData。
-        let collected = collect_conductor(&track_events, encoding, selection)?;
+        let collected = collect_conductor(&track_events, encoding, selection, cancel)?;
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         let conductor = collected.conductor;
         let cond_meta = collected.meta;
         let per_key_count = collected.per_key_count;
@@ -474,6 +528,9 @@ fn parse_bytes_internal(
             .collect();
         let selected_total_tracks = selected_indices.len();
         let notes_total: u64 = per_track_count.iter().map(|&n| n as u64).sum();
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         progress(LoadProgress {
             current_track: 0,
             total_tracks: selected_total_tracks,
@@ -481,13 +538,20 @@ fn parse_bytes_internal(
             notes_total,
             fraction: 0.05,
         });
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
 
         // Pass 2: only selected raw tracks are materialized as TrackData, in
         // parallel batches while preserving their original raw-track order.
-        let selected_events: Vec<(usize, midly::EventIter)> = selected_indices
-            .iter()
-            .map(|&idx| (idx, track_events[idx].clone()))
-            .collect();
+        let mut selected_events: Vec<(usize, midly::EventIter)> =
+            Vec::with_capacity(selected_total_tracks);
+        for &idx in &selected_indices {
+            if cancelled() {
+                return Err(MidiError::Cancelled);
+            }
+            selected_events.push((idx, track_events[idx].clone()));
+        }
         let done = std::sync::atomic::AtomicUsize::new(0);
         let notes_done = std::sync::atomic::AtomicU64::new(0);
         let progress = std::sync::Mutex::new(progress);
@@ -496,10 +560,16 @@ fn parse_bytes_internal(
         let mut tracks: Vec<TrackData> = Vec::with_capacity(selected_total_tracks);
         let batch_tracks = rayon::current_num_threads().max(1);
         for batch in selected_events.chunks(batch_tracks) {
+            if cancelled() {
+                return Err(MidiError::Cancelled);
+            }
             let parsed: Vec<Option<TrackData>> = batch
                 .to_vec()
                 .into_par_iter()
                 .map(|(raw_idx, events)| {
+                    if cancelled() {
+                        return Err(MidiError::Cancelled);
+                    }
                     let expected = per_track_count.get(raw_idx).copied().unwrap_or(0) as usize;
                     let decisions = rpn_decisions.get(raw_idx).map(Vec::as_slice).unwrap_or(&[]);
                     let r = parse_track(
@@ -508,6 +578,7 @@ fn parse_bytes_internal(
                         encoding,
                         expected,
                         decisions,
+                        cancel,
                         &mut |batch: u64| {
                             let d = notes_done
                                 .fetch_add(batch, std::sync::atomic::Ordering::Relaxed)
@@ -524,6 +595,10 @@ fn parse_bytes_internal(
                             }
                         },
                     );
+                    let track = r?;
+                    if cancelled() {
+                        return Err(MidiError::Cancelled);
+                    }
                     let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if let Ok(mut p) = progress.lock() {
                         let ratio = (notes_done.load(std::sync::atomic::Ordering::Relaxed) as f32
@@ -539,11 +614,17 @@ fn parse_bytes_internal(
                             fraction: 0.05 + ratio * 0.75,
                         });
                     }
-                    r
+                    Ok(track)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if cancelled() {
+                return Err(MidiError::Cancelled);
+            }
 
             for mut td in parsed.into_iter().flatten() {
+                if cancelled() {
+                    return Err(MidiError::Cancelled);
+                }
                 if td.name.is_empty() {
                     td.name = format!("Track {}", tracks.len() + 1);
                 }
@@ -553,7 +634,10 @@ fn parse_bytes_internal(
                 }
                 let notes = std::mem::take(&mut td.notes);
                 tracks.push(td);
-                for note in notes {
+                for (fed, note) in notes.into_iter().enumerate() {
+                    if fed & 0xFFF == 0 && cancelled() {
+                        return Err(MidiError::Cancelled);
+                    }
                     loader.feed(
                         note.key,
                         track_idx,
@@ -566,6 +650,9 @@ fn parse_bytes_internal(
             }
         }
 
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         if let Ok(mut p) = progress.lock() {
             p(LoadProgress {
                 current_track: done.load(std::sync::atomic::Ordering::Relaxed),
@@ -574,6 +661,9 @@ fn parse_bytes_internal(
                 notes_total,
                 fraction: 0.80,
             });
+        }
+        if cancelled() {
+            return Err(MidiError::Cancelled);
         }
 
         let artists: Vec<ArtistRef> = cond_meta
@@ -601,7 +691,7 @@ fn parse_bytes_internal(
             meta,
             ..Default::default()
         };
-        loader.finish_with_progress(&mut model, |done_notes| {
+        let finished = loader.finish_with_progress_checked(&mut model, &cancelled, |done_notes| {
             let ratio = (done_notes as f32 / notes_total.max(1) as f32).min(1.0);
             if let Ok(mut p) = progress.lock() {
                 p(LoadProgress {
@@ -613,6 +703,9 @@ fn parse_bytes_internal(
                 });
             }
         });
+        if !finished || cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         model.renumber_automation_ids_keep_duplicates();
         model.refresh_tempo_map();
         model.bump_all_note_revisions();
@@ -621,6 +714,9 @@ fn parse_bytes_internal(
             model.rebuild_stats_only();
         }
 
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         yinhe_memtrace::purge_free_pages();
 
         if let Ok(mut p) = progress.lock() {
@@ -683,7 +779,12 @@ fn collect_conductor(
     track_events: &[midly::EventIter],
     encoding: MidiImportEncoding,
     selection: Option<&[bool]>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<ConductorPass, MidiError> {
+    let cancelled = || cancel_requested(cancel);
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
     let mut tempo_events: Vec<AutomationEvent> = Vec::new();
     let mut time_sig: Vec<TimeSigEvent> = Vec::new();
     let mut key_sig: Vec<yinhe_types::KeySigEvent> = Vec::new();
@@ -701,12 +802,20 @@ fn collect_conductor(
     let mut rpn_decisions: Vec<Vec<Option<RpnDecision>>> = vec![Vec::new(); track_events.len()];
 
     for (track_idx, events_src) in track_events.iter().enumerate() {
+        if cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         let selected = selection.is_none_or(|sel| sel.get(track_idx).copied().unwrap_or(false));
         let events = events_src.clone();
         let mut tick: u32 = 0;
         let mut current_port: u8 = 0;
         let mut rpn_seq: u32 = 0;
+        let mut events_seen = 0u32;
         for ev in events {
+            events_seen = events_seen.wrapping_add(1);
+            if events_seen & 0x3FF == 0 && cancelled() {
+                return Err(MidiError::Cancelled);
+            }
             let ev = ev?;
             tick += ev.delta.as_int();
             match ev.kind {
@@ -806,17 +915,28 @@ fn collect_conductor(
         }
     }
 
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
     dedup_conductor_keep_last(&mut tempo_events, |e| e.tick);
     dedup_conductor_keep_last(&mut time_sig, |e| e.tick);
     dedup_conductor_keep_last(&mut key_sig, |e| e.tick);
     markers.sort_by_key(|e| e.tick);
     lyrics.sort_by_key(|e| e.tick);
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
 
     // 全局重放 RPN/NRPN 选择与 Data Entry：先按绝对 tick、再按轨序（同 tick
     // 跨轨时以轨顺序作为确定性先后）处理，跨轨同通道共享选择器状态。
     rpn_events.sort_by_key(|e| (e.tick, e.track_idx, e.seq));
     let mut channel_rpn = [ChannelRpnState::default(); 256];
+    let mut rpn_seen = 0u32;
     for ev in rpn_events {
+        rpn_seen = rpn_seen.wrapping_add(1);
+        if rpn_seen & 0x3FF == 0 && cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         let state = &mut channel_rpn[usize::from(ev.global_ch)];
         match ev.cc {
             98..=101 => apply_rpn_selector(state, ev.cc, ev.value),
@@ -830,6 +950,9 @@ fn collect_conductor(
             }
             _ => {}
         }
+    }
+    if cancelled() {
+        return Err(MidiError::Cancelled);
     }
 
     Ok(ConductorPass {
@@ -1026,8 +1149,13 @@ fn parse_track(
     encoding: MidiImportEncoding,
     expected_notes: usize,
     rpn_decisions: &[Option<RpnDecision>],
+    cancel: Option<&AtomicBool>,
     on_notes: &mut dyn FnMut(u64),
 ) -> Result<Option<TrackData>, MidiError> {
+    let cancelled = || cancel_requested(cancel);
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
     let mut pending_report = 0u64;
     let mut td = TrackData::new(0, 0);
     td.uuid = uuid::Uuid::new_v4().to_string();
@@ -1060,8 +1188,13 @@ fn parse_track(
     // Key = (target_variant, controller_or_parameter).
     // We use a Vec<(AutomationTarget, AutomationEvent)> and sort at the end.
     let mut auto_events: Vec<(AutomationTarget, AutomationEvent)> = Vec::new();
+    let mut events_seen = 0u32;
 
     for ev in events {
+        events_seen = events_seen.wrapping_add(1);
+        if events_seen & 0x3FF == 0 && cancelled() {
+            return Err(MidiError::Cancelled);
+        }
         let ev = ev?;
         current_tick += ev.delta.as_int();
         match ev.kind {
@@ -1231,6 +1364,9 @@ fn parse_track(
         }
     }
 
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
     if pending_report > 0 {
         on_notes(pending_report);
     }
@@ -1289,6 +1425,9 @@ fn parse_track(
     //   4. velocity 降序
     // 平级音符的相对顺序不影响音乐内容；用不稳定排序避免几千万音符时
     // 稳定排序申请 O(N) 的临时缓冲（黑乐谱单轨可达数百 MB）。
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
     td.notes.sort_unstable_by(|a, b| {
         a.start_tick
             .cmp(&b.start_tick)
@@ -1296,6 +1435,9 @@ fn parse_track(
             .then_with(|| b.end_tick.cmp(&a.end_tick))
             .then_with(|| b.velocity.cmp(&a.velocity))
     });
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
 
     td.program_change.sort_by_key(|e| e.tick);
 
@@ -1305,6 +1447,9 @@ fn parse_track(
 
     td.automation_lanes = group_automation_events(auto_events, td.port, td.channel, track_idx);
 
+    if cancelled() {
+        return Err(MidiError::Cancelled);
+    }
     if pending_report > 0 {
         on_notes(pending_report);
     }
