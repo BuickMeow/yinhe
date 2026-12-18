@@ -10,4 +10,6 @@ pub enum MidiError {
     TooManyTracks { total: usize, max: usize },
     #[error("输出文件已存在: {path}")]
     OutputExists { path: String },
+    #[error("MIDI 轨选择数量不匹配：期望 {expected} 条，收到 {actual} 条")]
+    InvalidTrackSelection { expected: usize, actual: usize },
 }
