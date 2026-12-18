@@ -46,7 +46,6 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
     let text_gap = scaled_font(ui.ctx(), 10.0);
     let icon_slot = scaled_font(ui.ctx(), 22.0);
 
-    crate::right_panel::panel_ui::group_header(ui, t!("panel.layers.kicker").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
         crate::widgets::scroll::rows_scroll_full(ui, "layers_mix_scroll", row_h, None, |ui| {
             for group in groups.iter_all() {
@@ -243,8 +242,6 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             }
         });
     });
-    ui.add_space(scaled_font(ui.ctx(), theme::GAP_SM));
-    crate::right_panel::panel_ui::caption(ui, t!("panel.layers.caption").as_ref());
 
     false
 }

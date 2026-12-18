@@ -28,7 +28,6 @@ pub(crate) fn show_summary_panel(ui: &mut egui::Ui, doc: &Document) {
     let Some(ti) = doc.edit.track_cache.info.get(track_idx) else {
         return;
     };
-    crate::right_panel::panel_ui::group_header(ui, t!("panel.summary.kicker").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
         crate::right_panel::panel_ui::value_row_styled(
             ui,

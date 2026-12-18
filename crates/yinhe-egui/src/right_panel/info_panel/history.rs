@@ -24,7 +24,6 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document) -> Option<usize> {
     let future = doc.redo_labels();
     let past_len = past.len();
 
-    crate::right_panel::panel_ui::group_header(ui, rust_i18n::t!("panel.history.kicker").as_ref());
     if past.is_empty() && future.is_empty() {
         crate::widgets::hint::empty_hint(ui, rust_i18n::t!("panel.history_empty").as_ref());
         return None;

@@ -18,8 +18,6 @@ pub fn show_song(ui: &mut egui::Ui, doc: Option<&Document>) {
         crate::widgets::hint::empty_hint(ui, rust_i18n::t!("common.no_document").as_ref());
         return;
     };
-    // 原 overview 只读统计已随树图移除；保留工程基本信息摘要。
-    crate::right_panel::panel_ui::group_header(ui, rust_i18n::t!("panel.song.kicker").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
         crate::right_panel::panel_ui::value_row_styled(
             ui,

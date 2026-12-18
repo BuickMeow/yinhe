@@ -6,7 +6,6 @@
 
 use eframe::egui;
 use egui_material_icons::icons::{ICON_LOCK, ICON_LOCK_OPEN, ICON_VISIBILITY, ICON_VISIBILITY_OFF};
-use rust_i18n::t;
 
 use yinhe_editor_core::document::Document;
 
@@ -51,7 +50,6 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
     let mut item_rects: Vec<egui::Rect> = Vec::with_capacity(num_tracks);
     let mut structural_changed = false;
 
-    crate::right_panel::panel_ui::group_header(ui, t!("panel.layers.kicker").as_ref());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
         crate::widgets::scroll::rows_scroll_full(ui, "layers_scroll", row_h, None, |ui| {
             for i in 0..num_tracks {
@@ -371,8 +369,6 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
             }
         });
     });
-    ui.add_space(scaled_font(ui.ctx(), theme::GAP_SM));
-    crate::right_panel::panel_ui::caption(ui, t!("panel.layers.caption").as_ref());
 
     ui.ctx().data_mut(|d| d.insert_temp(drag_id, drag));
     structural_changed
