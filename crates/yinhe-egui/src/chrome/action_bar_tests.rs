@@ -684,3 +684,66 @@ fn empty_action_bar_hides_panel_and_grows_main_area() {
     daw.pinned_record = true;
     assert!(has_any_pinned(&daw), "DAW 可见的录音图钉应撑出操作栏");
 }
+
+/// 回归：图钉图标用回旧快捷栏字形（不是改版后的箭头/展开图标），
+/// 配色与播放栏播放/停止/循环一致：常态 status_bar_text 灰、20px 字号。
+#[test]
+fn pinned_icons_use_legacy_glyphs_and_playback_style() {
+    use egui_material_icons::icons::*;
+
+    let doc = yinhe_test_helpers::make_test_document();
+    let mut h = make_transport_harness(Some(&doc));
+    h.step();
+    h.step();
+    let mut texts: Vec<(String, Option<egui::Color32>, egui::Vec2)> = Vec::new();
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, Option<egui::Color32>, egui::Vec2)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_owned(),
+                t.override_text_color,
+                t.galley.size(),
+            )),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    walk(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for cs in &h.output().shapes {
+        walk(&cs.shape, &mut texts);
+    }
+    for glyph in [
+        ICON_DELETE.codepoint,
+        ICON_CONTENT_COPY.codepoint,
+        ICON_DOWNLOAD.codepoint,
+        ICON_UPLOAD.codepoint,
+        ICON_FLIP.codepoint,
+        ICON_PERSON.codepoint,
+        ICON_COMPARE_ARROWS.codepoint,
+        ICON_LINE_STYLE.codepoint,
+        ICON_GRID_ON.codepoint,
+    ] {
+        assert!(
+            texts.iter().any(|(t, _, _)| t == glyph),
+            "图钉图标 {glyph} 应使用旧快捷栏字形"
+        );
+    }
+    assert!(
+        !texts
+            .iter()
+            .any(|(t, _, _)| t == ICON_ARROW_UPWARD.codepoint || t == ICON_EXPAND.codepoint),
+        "不应再出现改版后的移调/变速图标"
+    );
+    // 20px 图标字形的 galley 高度约 24（旧 18px 约 22）。
+    let icon_h = texts
+        .iter()
+        .find(|(t, _, _)| t == ICON_DELETE.codepoint)
+        .map(|(_, _, size)| size.y)
+        .expect("删除图标应已绘制");
+    assert!(
+        (icon_h - 24.0).abs() <= 1.0,
+        "图标应按播放栏 20px 字号渲染，实际 galley 高 {icon_h}"
+    );
+}

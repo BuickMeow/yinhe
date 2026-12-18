@@ -19,31 +19,6 @@ pub(crate) fn flat_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) 
     )
 }
 
-/// 无边框按钮（固定尺寸 + 常态底色；transport 菜单/图钉图标按钮用）。
-/// 底色风格与 `dialog_buttons` 统一：常态 `btn_bg`，hover/pressed 在这之上派生；
-/// `selected_bg = Some` 时优先显示选中底（图钉选中态）。
-pub(crate) fn flat_button_filled(
-    ui: &mut egui::Ui,
-    text: impl Into<egui::WidgetText>,
-    size: egui::Vec2,
-    selected_bg: Option<egui::Color32>,
-    enabled: bool,
-) -> egui::Response {
-    flat_button_ex(
-        ui,
-        text,
-        Some(size),
-        selected_bg,
-        enabled,
-        true,
-        Some(crate::theme::btn_bg()),
-        FILLED_RADIUS,
-        false,
-        None,
-        None,
-    )
-}
-
 /// 同 [`flat_button_filled`]，但**常态透明底**：hover/pressed 仍从 `btn_bg` 派生，
 /// `selected_bg = Some` 时优先显示选中底。用于左侧工具栏（默认融进背景）。
 pub(crate) fn flat_button_filled_ghost(

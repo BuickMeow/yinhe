@@ -293,17 +293,17 @@ impl EditAction {
             EditAction::SelectAll => ICON_SELECT_ALL,
             EditAction::SelectNotesOnly => ICON_MUSIC_NOTE,
             EditAction::FilterSelection => ICON_FILTER_ALT,
-            EditAction::Duplicate => ICON_COPY_ALL,
+            EditAction::Duplicate => ICON_CONTENT_COPY,
             EditAction::Delete => ICON_DELETE,
-            EditAction::TransposeUp => ICON_ARROW_UPWARD,
-            EditAction::TransposeDown => ICON_ARROW_DOWNWARD,
+            EditAction::TransposeUp => ICON_DOWNLOAD,
+            EditAction::TransposeDown => ICON_DOWNLOAD,
             EditAction::DedupWithinTrack => ICON_STACK_OFF,
             EditAction::DedupAcrossTracks => ICON_STACK_OFF,
             EditAction::Humanize => ICON_PERSON,
             EditAction::FillGaps => ICON_COMPARE_ARROWS,
             EditAction::MergeNotes => ICON_LINE_STYLE,
-            EditAction::LengthDouble => ICON_EXPAND,
-            EditAction::LengthHalf => ICON_COMPRESS,
+            EditAction::LengthDouble => ICON_UPLOAD,
+            EditAction::LengthHalf => ICON_DOWNLOAD,
             EditAction::FlipHorizontal => ICON_FLIP,
             EditAction::FlipVertical => ICON_FLIP,
             EditAction::GridSplit => ICON_GRID_ON,
@@ -328,6 +328,18 @@ impl PopupRow for EditAction {
     }
     fn icon(self) -> egui_material_icons::MaterialIcon {
         self.icon()
+    }
+    /// 沿用旧快捷栏的旋转语义：DOWNLOAD 倒置为升八度、UPLOAD/DOWNLOAD 转 90° 为变速、
+    /// FLIP 转 90° 为垂直翻转；菜单与图钉按钮共用。
+    fn icon_rotation(self) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        match self {
+            EditAction::TransposeUp => PI,
+            EditAction::LengthDouble | EditAction::LengthHalf | EditAction::FlipVertical => {
+                FRAC_PI_2
+            }
+            _ => 0.0,
+        }
     }
     fn label_key(self) -> &'static str {
         self.label_key()

@@ -1,5 +1,8 @@
 use eframe::egui;
 
+/// 选中态底色的圆角（播放栏/拖动模式/图钉按钮共用）。
+const SELECTED_RADIUS: f32 = 4.0;
+
 /// 无背景图标/文字按钮（单一绘制）。
 ///
 /// 与旧 Label + hover_highlight 双层的区别：这里先 interact 拿到 hover 状态，
@@ -25,6 +28,7 @@ pub(crate) fn hover_button(
         0.0,
         accessible_name,
         None,
+        None,
     )
 }
 
@@ -49,6 +53,33 @@ pub(crate) fn hover_button_sized(
         0.0,
         accessible_name,
         Some(size),
+        None,
+    )
+}
+
+/// 与 [`hover_button_sized`] 同款四态，但选中时额外画一层淡底（"选中框"）。
+/// 播放栏键数图钉、工具栏选中按钮共用，避免各自重复画底。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hover_button_sized_with_bg(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_id: egui::FontId,
+    size: egui::Vec2,
+    inactive_color: egui::Color32,
+    is_active: bool,
+    selected_bg: egui::Color32,
+    accessible_name: &str,
+) -> egui::Response {
+    hover_button_impl(
+        ui,
+        text,
+        font_id,
+        inactive_color,
+        is_active,
+        0.0,
+        accessible_name,
+        Some(size),
+        Some(selected_bg),
     )
 }
 
@@ -73,6 +104,33 @@ pub(crate) fn hover_button_sized_rotated(
         angle,
         accessible_name,
         Some(size),
+        None,
+    )
+}
+
+/// 与 [`hover_button_sized_rotated`] 同款，但选中时画淡底（图钉按钮的旋转图标用）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hover_button_sized_rotated_with_bg(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_id: egui::FontId,
+    size: egui::Vec2,
+    inactive_color: egui::Color32,
+    is_active: bool,
+    angle: f32,
+    selected_bg: egui::Color32,
+    accessible_name: &str,
+) -> egui::Response {
+    hover_button_impl(
+        ui,
+        text,
+        font_id,
+        inactive_color,
+        is_active,
+        angle,
+        accessible_name,
+        Some(size),
+        Some(selected_bg),
     )
 }
 
@@ -113,6 +171,7 @@ fn hover_button_impl(
     angle: f32,
     accessible_name: &str,
     fixed_size: Option<egui::Vec2>,
+    selected_bg: Option<egui::Color32>,
 ) -> egui::Response {
     // 用 PLACEHOLDER 排版：glyph 不带固定色，绘制时由 TextShape 的 fallback
     // 颜色统一着色（旋转分支与自绘组合按钮复用该 galley 时不会残留白色）。
@@ -132,6 +191,11 @@ fn hover_button_impl(
     } else {
         crate::theme::text_disabled()
     };
+    if let Some(bg) = selected_bg.filter(|_| is_active && enabled)
+        && bg != egui::Color32::TRANSPARENT
+    {
+        ui.painter().rect_filled(rect, SELECTED_RADIUS, bg);
+    }
     if angle == 0.0 {
         ui.painter().text(
             rect.center(),

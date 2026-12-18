@@ -9,6 +9,10 @@ pub trait PopupRow: Copy {
     fn pinned_index(self) -> usize;
     fn action_id(self) -> &'static str;
     fn icon(self) -> egui_material_icons::MaterialIcon;
+    /// 图标旋转角（弧度）。同一字形表达两个方向时用（升八度/变速/垂直翻转）。
+    fn icon_rotation(self) -> f32 {
+        0.0
+    }
     fn label_key(self) -> &'static str;
     fn is_enabled(self, has_active: bool, loading: bool) -> bool;
     /// 是否需要存在选择（PR 框选 / AR 框选 / 自动化锚点等）才可执行；
@@ -73,7 +77,7 @@ pub fn popup_menu_row(
     let has_pin = spec.pin.is_some();
     let icon_color = spec.accent.unwrap_or_else(|| {
         if spec.enabled {
-            crate::theme::text_bright()
+            crate::theme::status_bar_text()
         } else {
             crate::theme::text_disabled()
         }
@@ -377,31 +381,50 @@ pub fn pinned_action_buttons<T: PopupRow>(
         let enabled = action.is_enabled(has_active, loading)
             && (!action.needs_selection() || selection_available);
         let icon = action.icon();
-        let color = action.icon_accent().unwrap_or_else(|| {
-            if enabled {
-                crate::theme::text_primary()
-            } else {
-                crate::theme::text_disabled()
-            }
-        });
+        let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
+        let base_color = action
+            .icon_accent()
+            .unwrap_or(crate::theme::status_bar_text());
         let selected = action.is_selected();
-        let sel_bg = selected.then(|| {
+        let sel_bg = if selected {
             action
                 .icon_accent()
                 .map(|c| c.gamma_multiply(0.18))
-                .unwrap_or(crate::theme::selected_bg())
-        });
+                .unwrap_or(crate::theme::control_selected_bg())
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let label = t!(action.label_key());
+        let rotation = action.icon_rotation();
         let resp = ui
             .push_id((id_prefix, pin_idx), |ui| {
-                crate::widgets::flat::flat_button_filled(
-                    ui,
-                    icon.rich_text()
-                        .size(crate::theme::ICON_BTN_FONT)
-                        .color(color),
-                    btn_size,
-                    sel_bg,
-                    enabled,
-                )
+                ui.add_enabled_ui(enabled, |ui| {
+                    if rotation.abs() > f32::EPSILON {
+                        crate::widgets::hover::hover_button_sized_rotated_with_bg(
+                            ui,
+                            icon.codepoint,
+                            font,
+                            btn_size,
+                            base_color,
+                            selected,
+                            rotation,
+                            sel_bg,
+                            label.as_ref(),
+                        )
+                    } else {
+                        crate::widgets::hover::hover_button_sized_with_bg(
+                            ui,
+                            icon.codepoint,
+                            font,
+                            btn_size,
+                            base_color,
+                            selected,
+                            sel_bg,
+                            label.as_ref(),
+                        )
+                    }
+                })
+                .inner
             })
             .inner;
         crate::widgets::a11y::name_button(&resp, t!(action.label_key()));
