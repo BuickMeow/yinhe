@@ -203,10 +203,11 @@ fn push_midi_source(map: &mut HashMap<(u8, u8), Vec<usize>>, key: (u8, u8), sour
 /// 旁通槽位不参与处理，不阻止。
 fn unsupported_offline_mixer_features(mixer: &MixerParams) -> Vec<&'static str> {
     let mut features = Vec::new();
-    let has_inserts = mixer.master.inserts.iter().any(|i| !i.bypassed)
-        || mixer.nodes().any(|n| n.inserts.iter().any(|i| !i.bypassed));
-    if has_inserts {
-        features.push("insert 插件链");
+    if mixer.master.inserts.iter().any(|i| !i.bypassed) {
+        features.push("主输出 insert（总线处理）");
+    }
+    if mixer.nodes().any(|n| n.inserts.iter().any(|i| !i.bypassed)) {
+        features.push("通道 insert（含侧链处理）");
     }
     if mixer
         .racks
@@ -668,7 +669,7 @@ mod tests {
             assert!(p.blockers.iter().any(|b| matches!(
                 b,
                 SessionAudioBlocker::UnsupportedOfflineMixer { source_index: 0, features }
-                    if features.contains("insert") && features.contains("乐器插件") && features.contains("冻结音频")
+                    if features.contains("主输出 insert") && features.contains("乐器插件") && features.contains("冻结音频")
             )));
             assert!(!p.passes());
         }
@@ -688,5 +689,130 @@ mod tests {
             &opts_all_verified(),
         );
         assert!(p.passes(), "旁通插件不应阻止：{}", p.blocker_text());
+    }
+
+    #[test]
+    fn shared_mixer_sidechain_bus_compressor_and_unverified_mixer_stay_blocked() {
+        use yinhe_mixer::{InsertRef, PluginFormat};
+
+        let mut a = base_model();
+        let mut b = base_model();
+        push_track(&mut a, midi_track(0, 0));
+        push_track(&mut b, midi_track(0, 1));
+        let mut mixer_a = MixerParams::default();
+        let mut mixer_b = MixerParams::default();
+        mixer_a.ensure_len();
+        mixer_b.ensure_len();
+        // 总线压缩（Master insert）与非 Master 节点侧链处理（AP 节点 insert），即使显式允许共享路由也不能绕过。
+        mixer_a.master.inserts.push(InsertRef {
+            plugin_id: "bus-compressor".into(),
+            name: "Bus Compressor".into(),
+            format: PluginFormat::Builtin,
+            ..Default::default()
+        });
+        mixer_b.ensure_ap(1);
+        let ap_b = mixer_b.ap_channel_id(1).expect("ap node B");
+        mixer_b
+            .node_mut(ap_b)
+            .expect("ap node B")
+            .inserts
+            .push(InsertRef {
+                plugin_id: "sidechain-compressor".into(),
+                name: "Sidechain Compressor".into(),
+                format: PluginFormat::Clap,
+                ..Default::default()
+            });
+        let refs = [
+            SessionAudioSource {
+                model: &a,
+                mixer: &mixer_a,
+                alignment_origin: 0,
+            },
+            SessionAudioSource {
+                model: &b,
+                mixer: &mixer_b,
+                alignment_origin: 0,
+            },
+        ];
+        let explicit = SessionAudioExportOptions {
+            allow_shared_midi_routing: true,
+            allow_shared_audio_routing: true,
+            ..opts_all_verified()
+        };
+        for mode in [
+            SessionAudioExportMode::WholeMix,
+            SessionAudioExportMode::Stems,
+        ] {
+            let p = preflight_session_audio_export(mode, &refs, &explicit);
+            assert!(!p.passes(), "{mode:?} 仍须阻止未验证插件/侧链/总线处理");
+            assert!(p.blockers.iter().any(|b| matches!(
+                b,
+                SessionAudioBlocker::UnsupportedOfflineMixer { source_index: 0, features }
+                    if features.contains("主输出 insert（总线处理）")
+            )));
+            assert!(p.blockers.iter().any(|b| matches!(
+                b,
+                SessionAudioBlocker::UnsupportedOfflineMixer { source_index: 1, features }
+                    if features.contains("通道 insert（含侧链处理）")
+            )));
+        }
+
+        // 未声明共享混音台已验证时，孤立路由的多来源也阻止（整曲/分轨）。
+        let mut clean_a = MixerParams::default();
+        let mut clean_b = MixerParams::default();
+        clean_a.ensure_len();
+        clean_b.ensure_len();
+        let clean_refs = [
+            SessionAudioSource {
+                model: &a,
+                mixer: &clean_a,
+                alignment_origin: 0,
+            },
+            SessionAudioSource {
+                model: &b,
+                mixer: &clean_b,
+                alignment_origin: 0,
+            },
+        ];
+        let unverified = SessionAudioExportOptions {
+            shared_mixer_verified: false,
+            renderer_available: true,
+            stems_boundary: Some(SessionAudioStemBoundary::SourceMix),
+            ..Default::default()
+        };
+        for mode in [
+            SessionAudioExportMode::WholeMix,
+            SessionAudioExportMode::Stems,
+        ] {
+            let p = preflight_session_audio_export(mode, &clean_refs, &unverified);
+            assert!(p.is_blocked_by(&SessionAudioBlocker::SharedMixerUnverified));
+        }
+
+        // 旁通总线/侧链 insert 后，相同配置可回到已验证隔离路径。
+        mixer_a.master.inserts[0].bypassed = true;
+        mixer_b.node_mut(ap_b).expect("ap node B").inserts[0].bypassed = true;
+        let refs = [
+            SessionAudioSource {
+                model: &a,
+                mixer: &mixer_a,
+                alignment_origin: 0,
+            },
+            SessionAudioSource {
+                model: &b,
+                mixer: &mixer_b,
+                alignment_origin: 0,
+            },
+        ];
+        for mode in [
+            SessionAudioExportMode::WholeMix,
+            SessionAudioExportMode::Stems,
+        ] {
+            let p = preflight_session_audio_export(mode, &refs, &explicit);
+            assert!(
+                p.passes(),
+                "{mode:?} 旁通插槽不应阻止：{}",
+                p.blocker_text()
+            );
+        }
     }
 }
