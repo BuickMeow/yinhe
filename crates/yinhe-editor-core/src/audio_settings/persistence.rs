@@ -62,6 +62,16 @@ impl AudioSettings {
                                 before_len - s.recent_files.len()
                             );
                         }
+                        let before_sessions = s.song_sessions.len();
+                        s.song_sessions.retain(|record| {
+                            crate::song_session::validate_session_record(record).is_ok()
+                        });
+                        if s.song_sessions.len() != before_sessions {
+                            tracing::info!(
+                                "清理 song_sessions 无效记录 {} 条",
+                                before_sessions - s.song_sessions.len()
+                            );
+                        }
                         s.theme_base.danger = yinhe_theme::base::FIXED_DANGER;
                         s.theme_base.warning = yinhe_theme::base::FIXED_WARNING;
                         super::migrate_legacy_theme(&mut s);
@@ -113,6 +123,33 @@ impl AudioSettings {
         self.recent_file_times.remove(path);
     }
 
+    /// 把曲目会话条目放入本地历史记录（按 session_id 去重，最近在前）。
+    /// 只改应用本地设置，不写入任何 `.yin`。
+    pub fn remember_song_session(
+        &mut self,
+        record: crate::song_session::SongSessionRecord,
+    ) -> bool {
+        self.song_sessions
+            .retain(|s| s.session_id != record.session_id);
+        self.song_sessions.insert(0, record);
+        self.song_sessions
+            .truncate(crate::song_session::SONG_SESSION_HISTORY_LIMIT);
+        true
+    }
+
+    pub fn remove_song_session(&mut self, session_id: &str) {
+        self.song_sessions.retain(|s| s.session_id != session_id);
+    }
+
+    pub fn song_session(
+        &self,
+        session_id: &str,
+    ) -> Option<&crate::song_session::SongSessionRecord> {
+        self.song_sessions
+            .iter()
+            .find(|s| s.session_id == session_id)
+    }
+
     pub fn available_devices(&self) -> &[String] {
         &self.ui_session.available_devices
     }
@@ -152,6 +189,44 @@ mod tests {
         assert!(!s.push_recent_file("/tmp/5.yin"));
         s.remove_recent_file("/tmp/5.yin");
         assert!(!s.recent_files.iter().any(|p| p == "/tmp/5.yin"));
+    }
+
+    /// 曲目会话历史：按 session_id 去重、最近在前、截断上限、可移除；
+    /// 空来源/有效来源记录都能原样 JSON 序列化（不含工程文件格式）。
+    #[test]
+    fn song_sessions_history_dedup_cap_and_remove() {
+        use crate::song_session::{
+            SONG_SESSION_HISTORY_LIMIT, SongSessionRecord, SongTimelineSnapshot,
+        };
+        let mut s = AudioSettings::default();
+        let mut first_id = String::new();
+        for i in 0..(SONG_SESSION_HISTORY_LIMIT + 3) {
+            let mut record =
+                SongSessionRecord::new(format!("曲目 {i}"), SongTimelineSnapshot::default());
+            record.session_id = format!("session-{i}");
+            if i == 0 {
+                first_id = record.session_id.clone();
+            }
+            assert!(s.remember_song_session(record));
+        }
+        assert_eq!(s.song_sessions.len(), SONG_SESSION_HISTORY_LIMIT);
+        assert_eq!(s.song_sessions[0].session_id, "session-22");
+        assert!(s.song_session(&first_id).is_none());
+        // 重复 session_id 只更新并提到最前，不产生重复条目。
+        let mut updated = SongSessionRecord::new("曲目 22 改名", SongTimelineSnapshot::default());
+        updated.session_id = "session-22".into();
+        assert!(s.remember_song_session(updated));
+        assert_eq!(
+            s.song_sessions
+                .iter()
+                .filter(|r| r.session_id == "session-22")
+                .count(),
+            1
+        );
+        assert_eq!(s.song_sessions[0].name, "曲目 22 改名");
+        s.remove_song_session("session-22");
+        assert!(s.song_session("session-22").is_none());
+        let _ = serde_json::to_string(&s).expect("设置可序列化");
     }
 
     /// 旧配置（没有 show_arrange 字段）的 show_mixer_panel 不算显式打开；

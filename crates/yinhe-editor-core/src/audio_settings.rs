@@ -66,7 +66,7 @@ pub const RECENT_FILES_LIMIT: usize = 10;
 /// 文件菜单图钉数组长度：必须与 egui 层 `FileAction::ALL.len()` 保持一致
 /// （egui 层的 `pinned_arrays_cover_all_actions` 测试防漏改；
 /// 旧配置加载时自动扩容，见 `persistence::load`）。
-pub const PINNED_FILE_ACTIONS_LEN: usize = 15;
+pub const PINNED_FILE_ACTIONS_LEN: usize = 16;
 /// 编辑菜单图钉数组长度：必须与 `EditAction::ALL.len()` 保持一致。
 pub const PINNED_EDIT_ACTIONS_LEN: usize = 24;
 /// 插入菜单图钉数组长度：必须与 `InsertAction::ALL.len()` 保持一致。
@@ -318,6 +318,10 @@ pub struct AudioSettings {
     /// 各类文件对话框的默认起始目录；空 = 跟随系统上次打开的目录。
     #[serde(default)]
     pub dialog_dirs: std::collections::HashMap<FileDialogKind, String>,
+    /// 本地曲目会话历史：多份独立 `.yin` 的实时拼接记录，不是工程文件，
+    /// 不随分区文件交付。来源只保存路径、指纹和摘要，不保存音符。
+    #[serde(default)]
+    pub song_sessions: Vec<crate::song_session::SongSessionRecord>,
     /// 「最近修改的文件」各自上次打开时间（Unix 秒）。旧配置无此项 → 空，
     /// 这些旧记录在讲解里只显示路径、不显示时间。
     #[serde(default)]
@@ -385,6 +389,7 @@ impl Default for AudioSettings {
             pause_return_to_start: false,
             recent_files: Vec::new(),
             dialog_dirs: std::collections::HashMap::new(),
+            song_sessions: Vec::new(),
             recent_file_times: std::collections::HashMap::new(),
             ui_session: SettingsUiSession::default(),
         }
