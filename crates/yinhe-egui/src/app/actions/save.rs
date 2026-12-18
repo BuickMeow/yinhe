@@ -144,6 +144,27 @@ impl App {
         }
     }
 
+    /// 当前 MIDI 导出选项（普通导出与合并多工程导出共用）。
+    pub(crate) fn current_midi_export_options(&self) -> yinhe_midi::MidiExportOptions {
+        yinhe_midi::MidiExportOptions {
+            encoding: self.settings.audio().file_tasks.midi_export_encoding,
+            rpn_full: self.settings.audio().file_tasks.midi_export_rpn_full,
+            curve_interpolate: self
+                .settings
+                .audio()
+                .file_tasks
+                .midi_export_curve_interpolate,
+            curve_density: self.settings.audio().file_tasks.midi_export_curve_density,
+            strip_empty_tracks: self
+                .settings
+                .audio()
+                .file_tasks
+                .midi_export_strip_empty_tracks,
+            dedup_overlaps: self.settings.audio().file_tasks.midi_export_dedup_overlaps,
+            midi_only_automation: self.midi_only_automation(),
+        }
+    }
+
     pub(super) fn export_midi_dialog(&mut self) {
         if self.jobs.is_midi_exporting() {
             return;
@@ -163,39 +184,13 @@ impl App {
                 return;
             };
             let path_str = path.to_string_lossy().to_string();
-            let (model, opts) = {
-                let doc = &self.docs.workspace_mut().documents[idx];
-                (
-                    std::sync::Arc::clone(&doc.data.model),
-                    yinhe_midi::MidiExportOptions {
-                        encoding: self.settings.audio_mut().file_tasks.midi_export_encoding,
-                        rpn_full: self.settings.audio_mut().file_tasks.midi_export_rpn_full,
-                        curve_interpolate: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_curve_interpolate,
-                        curve_density: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_curve_density,
-                        strip_empty_tracks: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_strip_empty_tracks,
-                        dedup_overlaps: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_dedup_overlaps,
-                        midi_only_automation: self.midi_only_automation(),
-                    },
-                )
-            };
+            let model = std::sync::Arc::clone(&self.docs.workspace().documents[idx].data.model);
+            let opts = self.current_midi_export_options();
             let live = std::sync::Arc::new(std::sync::Mutex::new(
-                crate::app::export_state::MidiExportLive { progress: None },
+                crate::app::export_state::MidiExportLive {
+                    progress: None,
+                    fraction: None,
+                },
             ));
             self.jobs.midi_export.live = std::sync::Arc::clone(&live);
             self.jobs.midi_export.path = path_str;
@@ -231,6 +226,113 @@ impl App {
             } else {
                 self.warn_midi_mix_automation_losses(idx);
             }
+        }
+    }
+
+    /// 文件菜单「合并导出 MIDI…」：手动多选独立 `.yin`，按选择顺序在内存中
+    /// 拼成临时模型后由后台线程写出一份 `.mid`；不修改源工程或当前文档。
+    pub(super) fn export_midi_merge_dialog(&mut self) {
+        if self.jobs.is_midi_exporting() {
+            return;
+        }
+        let Some(files) =
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::Open)
+                .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
+                .pick_files()
+        else {
+            return;
+        };
+        if files.is_empty() {
+            return;
+        }
+        let default_name = files
+            .first()
+            .and_then(|path| path.file_stem())
+            .and_then(|stem| stem.to_str())
+            .map(|stem| format!("{stem}.mid"))
+            .unwrap_or_else(|| "merged.mid".to_string());
+        let Some(path) =
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportMidi)
+                .add_filter("MIDI", &["mid", "midi"])
+                .set_file_name(&default_name)
+                .save_file()
+        else {
+            return;
+        };
+        let mut path_str = path.to_string_lossy().to_string();
+        if !path_str.ends_with(".mid") && !path_str.ends_with(".midi") {
+            path_str.push_str(".mid");
+        }
+        let paths: Vec<String> = files
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let opts = self.current_midi_export_options();
+        let live = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::app::export_state::MidiExportLive {
+                progress: None,
+                fraction: Some(0.0),
+            },
+        ));
+        self.jobs.midi_export.live = std::sync::Arc::clone(&live);
+        self.jobs.midi_export.path = path_str.clone();
+        let (tx, rx) = mpsc::channel();
+        self.jobs.midi_export.rx = Some(rx);
+        self.jobs.midi_export.running = true;
+        let path_buf = std::path::PathBuf::from(path_str);
+        let pause = self.jobs.midi_export.pause.clone();
+        pause.store(false, std::sync::atomic::Ordering::Relaxed);
+        let spawned = std::thread::Builder::new()
+            .name("midi-merge-export".into())
+            .spawn(move || {
+                let wait_pause = || {
+                    while pause.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                };
+                let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
+                    let merged =
+                        yinhe_editor_core::multi_project_midi::load_and_merge_yin_files_for_midi(
+                            &paths,
+                            |fraction| {
+                                wait_pause();
+                                if let Ok(mut live) = live.lock() {
+                                    live.fraction = Some(fraction.clamp(0.0, 1.0) * 0.35);
+                                }
+                            },
+                        )
+                        .map_err(|error| error.to_string())?;
+                    wait_pause();
+                    let result = yinhe_midi::write_to_file_with_progress(
+                        &merged,
+                        &path_buf,
+                        &opts,
+                        |progress| {
+                            wait_pause();
+                            if let Ok(mut live) = live.lock() {
+                                live.progress = Some(progress);
+                                live.fraction =
+                                    Some(0.35 + 0.65 * progress.fraction().clamp(0.0, 1.0));
+                            }
+                        },
+                    )
+                    .map_err(|error| error.to_string());
+                    if result.is_ok()
+                        && let Ok(mut live) = live.lock()
+                    {
+                        live.fraction = Some(1.0);
+                    }
+                    result
+                });
+                let _ = tx.send(result);
+            });
+        if let Err(e) = spawned {
+            self.jobs.midi_export.running = false;
+            self.jobs.midi_export.rx = None;
+            self.platform.notifications.error(
+                toast_text!("toast.midi_export_failed"),
+                toast_text!("toast.export_thread_start_failed", e = e),
+            );
         }
     }
 

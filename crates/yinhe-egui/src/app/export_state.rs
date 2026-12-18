@@ -170,13 +170,18 @@ pub(crate) struct MidiExportState {
 
 pub(crate) struct MidiExportLive {
     pub progress: Option<yinhe_midi::MidiExportProgress>,
+    /// 合并导出在读取/合并阶段或合并后的总进度覆盖（None = 用 progress）。
+    pub fraction: Option<f32>,
 }
 
 impl MidiExportState {
     pub fn new() -> Self {
         Self {
             running: false,
-            live: Arc::new(Mutex::new(MidiExportLive { progress: None })),
+            live: Arc::new(Mutex::new(MidiExportLive {
+                progress: None,
+                fraction: None,
+            })),
             rx: None,
             path: String::new(),
             pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -190,19 +195,19 @@ pub(crate) struct MidiExportToastSource {
     pub pause: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl MidiExportToastSource {
-    fn snapshot(&self) -> Option<yinhe_midi::MidiExportProgress> {
-        self.live.lock().ok().and_then(|l| l.progress)
-    }
-}
-
 impl ProgressSource for MidiExportToastSource {
     fn title(&self) -> String {
         rust_i18n::t!("toast.exporting_midi").to_string()
     }
 
     fn fraction(&self) -> f32 {
-        self.snapshot().map(|p| p.fraction()).unwrap_or(0.0)
+        if let Ok(live) = self.live.lock() {
+            if let Some(fraction) = live.fraction {
+                return fraction.clamp(0.0, 1.0);
+            }
+            return live.progress.map(|p| p.fraction()).unwrap_or(0.0);
+        }
+        0.0
     }
 
     fn cancel(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
@@ -220,7 +225,10 @@ mod midi_export_tests {
 
     #[test]
     fn midi_toast_pulls_live_progress() {
-        let live = Arc::new(Mutex::new(MidiExportLive { progress: None }));
+        let live = Arc::new(Mutex::new(MidiExportLive {
+            progress: None,
+            fraction: None,
+        }));
         let src = MidiExportToastSource {
             live: Arc::clone(&live),
             pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -243,6 +251,11 @@ mod midi_export_tests {
             track_index: 1,
             total_tracks: 4,
         });
+        assert!((src.fraction() - 0.75).abs() < 1e-6);
+
+        live.lock().expect("lock").fraction = Some(0.33);
+        assert!((src.fraction() - 0.33).abs() < 1e-6);
+        live.lock().expect("lock").fraction = None;
         assert!((src.fraction() - 0.75).abs() < 1e-6);
     }
 }

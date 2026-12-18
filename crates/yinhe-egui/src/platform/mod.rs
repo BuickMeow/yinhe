@@ -19,6 +19,7 @@ pub enum MenuAction {
     ExportAudio,
     ExportMidi,
     ExportMidi7z,
+    ExportMidiMerge,
     Undo,
     Redo,
     Cut,

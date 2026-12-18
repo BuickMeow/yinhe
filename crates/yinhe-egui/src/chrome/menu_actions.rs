@@ -22,6 +22,8 @@ pub enum FileAction {
     ExportMidi,
     /// 导出压缩 MIDI（.7z，LZMA2）。
     ExportMidi7z,
+    /// 合并导出 MIDI：手动多选 `.yin` 按顺序拼接导出。
+    ExportMidiMerge,
     ProjectSettings,
     Settings,
     Exit,
@@ -30,7 +32,7 @@ pub enum FileAction {
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 15] = [
+    pub const ALL: [FileAction; 16] = [
         FileAction::NewProject,
         FileAction::Open,
         FileAction::ImportAudio,
@@ -42,6 +44,7 @@ impl FileAction {
         FileAction::ExportAudio,
         FileAction::ExportMidi,
         FileAction::ExportMidi7z,
+        FileAction::ExportMidiMerge,
         FileAction::ProjectSettings,
         FileAction::Settings,
         FileAction::Exit,
@@ -67,6 +70,7 @@ impl FileAction {
             // 新增项追加索引，保证旧 pin 持久化数据不错位。
             FileAction::ImportMidi => 13,
             FileAction::ExportMidi7z => 14,
+            FileAction::ExportMidiMerge => 15,
         }
     }
 
@@ -87,7 +91,8 @@ impl FileAction {
             FileAction::Welcome
             | FileAction::About
             | FileAction::ImportMidi
-            | FileAction::ExportMidi7z => "",
+            | FileAction::ExportMidi7z
+            | FileAction::ExportMidiMerge => "",
         }
     }
 
@@ -104,6 +109,7 @@ impl FileAction {
             FileAction::ExportAudio => ICON_AUDIO_FILE,
             FileAction::ExportMidi => ICON_MUSIC_NOTE,
             FileAction::ExportMidi7z => ICON_ARCHIVE,
+            FileAction::ExportMidiMerge => ICON_MERGE,
             FileAction::ProjectSettings => ICON_TUNE,
             FileAction::Settings => ICON_SETTINGS,
             FileAction::Exit => ICON_EXIT_TO_APP,
@@ -117,13 +123,17 @@ impl FileAction {
             FileAction::About => "menu.about",
             FileAction::ImportMidi => "file.import_midi",
             FileAction::ExportMidi7z => "file.export_midi_7z",
+            FileAction::ExportMidiMerge => "file.export_midi_merge",
             _ => crate::shortcuts::action_label_key(self.action_id()),
         }
     }
 
     fn is_enabled(self, has_active: bool, loading: bool) -> bool {
         match self {
-            FileAction::NewProject | FileAction::Open | FileAction::ImportAudio => !loading,
+            FileAction::NewProject
+            | FileAction::Open
+            | FileAction::ImportAudio
+            | FileAction::ExportMidiMerge => !loading,
             FileAction::ImportMidi => has_active && !loading,
             // 欢迎页面/关于/设置/退出：任何时候都可用。
             FileAction::Welcome | FileAction::About | FileAction::Settings | FileAction::Exit => {
@@ -675,6 +685,7 @@ pub const FILE_GROUPS: [MenuGroup<'static, FileAction>; 5] = [
         &[
             FileAction::ExportAudio,
             FileAction::ExportMidi,
+            FileAction::ExportMidiMerge,
             FileAction::ExportMidi7z,
         ],
     ),
@@ -792,6 +803,27 @@ mod tests {
             s.pinned_operation_actions.len(),
             EditAction::ALL.len()
         );
+    }
+
+    #[test]
+    fn file_merge_export_is_pinned_and_grouped_once() {
+        let action = FileAction::ExportMidiMerge;
+        assert_eq!(action.pinned_index(), 15);
+        assert_eq!(action.label_key(), "file.export_midi_merge");
+        assert_eq!(action.action_id(), "");
+        assert_eq!(
+            FILE_GROUPS
+                .iter()
+                .flat_map(|g| g.items.iter().copied())
+                .filter(|a| *a == action)
+                .count(),
+            1
+        );
+        let mut indices: Vec<usize> = FileAction::ALL.iter().map(|a| a.pinned_index()).collect();
+        indices.sort_unstable();
+        assert_eq!(indices, (0..FileAction::ALL.len()).collect::<Vec<_>>());
+        assert!(action.is_enabled(false, false));
+        assert!(!action.is_enabled(true, true));
     }
 
     /// 默认配置钉住原快捷操作栏的 12 个选区动作（不钉住去重两项），其余菜单无默认图钉。

@@ -353,6 +353,7 @@ impl eframe::App for App {
                 MenuAction::ExportAudio => action_bar::FileAction::ExportAudio,
                 MenuAction::ExportMidi => action_bar::FileAction::ExportMidi,
                 MenuAction::ExportMidi7z => action_bar::FileAction::ExportMidi7z,
+                MenuAction::ExportMidiMerge => action_bar::FileAction::ExportMidiMerge,
                 MenuAction::ProjectSettings => action_bar::FileAction::ProjectSettings,
                 MenuAction::Undo => {
                     self.handle_edit_action(action_bar::EditAction::Undo);
