@@ -134,7 +134,7 @@ fn copy_cell(
 impl Document {
     /// Duplicate all selected notes. Returns an `UndoAction` if any notes were duplicated.
     pub fn duplicate_selected(&mut self) -> Option<UndoAction> {
-        self.duplicate_impl(0, 0, true)
+        self.duplicate_impl(0, &yinhe_types::PitchShift::Semitones(0), true)
     }
 
     /// Duplicate selected notes and offset the copies by `(delta_ticks, delta_keys)`.
@@ -146,7 +146,19 @@ impl Document {
         delta_ticks: i64,
         delta_keys: i32,
     ) -> Option<UndoAction> {
-        self.duplicate_impl(delta_ticks, delta_keys, false)
+        self.duplicate_selected_to_pitch(
+            delta_ticks,
+            &yinhe_types::PitchShift::Semitones(delta_keys),
+        )
+    }
+
+    /// Alt 拖动复制：按统一音高变换复制（半音或音阶行），选区跟随副本。
+    pub fn duplicate_selected_to_pitch(
+        &mut self,
+        delta_ticks: i64,
+        pitch: &yinhe_types::PitchShift,
+    ) -> Option<UndoAction> {
+        self.duplicate_impl(delta_ticks, pitch, false)
     }
 
     /// PR Riff：横向按 `extent_ticks`、纵向按 `extent_keys` 延伸到选区外。
@@ -325,7 +337,7 @@ impl Document {
     fn duplicate_impl(
         &mut self,
         delta_ticks: i64,
-        delta_keys: i32,
+        pitch: &yinhe_types::PitchShift,
         auto_span: bool,
     ) -> Option<UndoAction> {
         if self.edit.selected.is_empty() {
@@ -336,7 +348,7 @@ impl Document {
             let model = &self.data.model;
 
             // 自动偏移（duplicate_selected）：取选区跨度（流式，不物化）。
-            let (delta_ticks, delta_keys) = if auto_span {
+            let (delta_ticks, pitch) = if auto_span {
                 let mut min_start = u32::MAX;
                 let mut max_end = 0u32;
                 batch_ops::for_each_selected(model, &self.edit.selected, |n, _| {
@@ -346,16 +358,16 @@ impl Document {
                 if min_start == u32::MAX {
                     return None;
                 }
-                ((((max_end - min_start).max(1)) as i64), 0)
+                let time_shift = ((max_end - min_start).max(1)) as i64;
+                (time_shift, yinhe_types::PitchShift::Semitones(0).clone())
             } else {
-                (delta_ticks, delta_keys)
+                (delta_ticks, pitch.clone())
             };
 
             let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
                 std::collections::HashMap::new();
             batch_ops::for_each_selected(model, &self.edit.selected, |note, old_key| {
-                let new_key =
-                    ((old_key as i32) + delta_keys).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
+                let new_key = pitch.map_key(old_key);
                 let new_start = (note.start_tick as i64 + delta_ticks).max(0) as u32;
                 let length = note.end_tick - note.start_tick;
                 // 「允许新重叠音符」关闭：副本与操作前已有音符重叠 → 跳过该副本。
@@ -403,7 +415,7 @@ impl Document {
             if auto_span {
                 self.edit.offset_sel_ticks(delta_ticks);
             } else {
-                self.edit.selected.offset(delta_ticks, delta_keys);
+                self.edit.selected.offset_pitch(delta_ticks, &pitch);
             }
             let mut copy_ids = yinhe_types::NoteBitsetBuilder::new();
             for (n, _) in &after {

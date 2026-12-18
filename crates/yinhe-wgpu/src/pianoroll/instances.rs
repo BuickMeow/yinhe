@@ -307,7 +307,12 @@ pub fn build_notes(
     // padding required, regardless of note length.
     let range = Some((tick_start.max(0.0), tick_end));
 
-    let results: Vec<Vec<NoteInstance>> = (key_lo..=key_hi)
+    let visible_keys: Vec<u8> = view
+        .layout
+        .visible_keys_in(key_lo, key_hi)
+        .map(|k| k as u8)
+        .collect();
+    let results: Vec<Vec<NoteInstance>> = visible_keys
         .into_par_iter()
         .filter_map(|key| {
             stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
@@ -360,7 +365,12 @@ pub fn build_summary_notes(
     let scan_hi = ((tick_end / block_f).ceil() + 1.0) * block_f;
     let scan = Some((scan_lo, scan_hi));
 
-    let results: Vec<Vec<NoteInstance>> = (key_lo..=key_hi)
+    let visible_keys: Vec<u8> = view
+        .layout
+        .visible_keys_in(key_lo, key_hi)
+        .map(|k| k as u8)
+        .collect();
+    let results: Vec<Vec<NoteInstance>> = visible_keys
         .into_par_iter()
         .filter_map(|key| {
             stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
@@ -549,7 +559,7 @@ mod tests {
             main_size: 0.0,
 
             orientation: yinhe_types::Orientation::Horizontal,
-            layout: yinhe_types::KeyLayout::default(),
+            layout: yinhe_types::PitchLayout::default(),
             scope_ticks: None,
             scope_viewport_w: 0.0,
             square_lock_ticks: None,
@@ -898,6 +908,56 @@ mod tests {
             vec![1, 2, 0],
             "未选中(1)在下；选中组轨道号大的先画，0 最后(最上)"
         );
+    }
+
+    /// 音阶模式：CPU 直接绘制与 LOD 摘要都不构建隐藏调外音键的实例。
+    #[test]
+    fn test_build_notes_skips_hidden_scale_keys() {
+        let midi = make_midi(vec![
+            (60, 0, 480, 0, 100),
+            (61, 0, 480, 0, 100),
+            (62, 0, 480, 0, 100),
+        ]);
+        let mut view = make_view();
+        view.base.scroll_y = 0.0;
+        view.key_height = 12.0;
+        view.layout = yinhe_types::PitchLayout::new(
+            128,
+            yinhe_types::WorkingScale::C_MAJOR,
+            yinhe_types::ScaleViewMode::Scale,
+        );
+        let hidden = std::collections::HashSet::new();
+        let selected = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        build_notes(
+            &mut out,
+            800.0,
+            500.0,
+            &midi,
+            &view,
+            &hidden,
+            &[true],
+            &selected,
+            None,
+        );
+        let mut keys: Vec<u8> = out.iter().map(|n| n.key()).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec![60, 62], "隐藏的 C#4(61) 不得生成实例");
+
+        let mut summary = Vec::new();
+        build_summary_notes(
+            &mut summary,
+            800.0,
+            500.0,
+            &midi,
+            &view,
+            &hidden,
+            &[true],
+            10,
+        );
+        let mut summary_keys: Vec<u8> = summary.iter().map(|n| n.key()).collect();
+        summary_keys.sort_unstable();
+        assert_eq!(summary_keys, vec![60, 62], "LOD 摘要同样跳过隐藏键");
     }
 }
 

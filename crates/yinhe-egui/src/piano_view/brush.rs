@@ -128,7 +128,23 @@ pub(crate) fn brush_frame(
         let clamped = pos.clamp(music_rect.min, music_rect.max);
         let (idx, key) = cell_at(view, clamped);
         if let Some(last) = s.last {
-            for_each_cell(last, (idx, key), |i, k| s.add(k, cell_start(i, interval)));
+            if view.layout.mode == yinhe_types::ScaleViewMode::Scale {
+                // 音阶模式：轨道行坐标做 Bresenham，避免跨过隐藏半音写入调外音。
+                let row_of =
+                    |k: u8| -> i64 { view.layout.key_to_row(u16::from(k)).unwrap_or(0) as i64 };
+                let key_of_row = |row: i64| -> u8 {
+                    let max_row = view.layout.row_count().saturating_sub(1) as i64;
+                    let row = row.clamp(0, max_row) as u16;
+                    view.layout.row_to_key(row).unwrap_or(view.layout.start) as u8
+                };
+                for_each_cell(
+                    (last.0, row_of(last.1) as u8),
+                    (idx, row_of(key) as u8),
+                    |i, row| s.add(key_of_row(i64::from(row)), cell_start(i, interval)),
+                );
+            } else {
+                for_each_cell(last, (idx, key), |i, k| s.add(k, cell_start(i, interval)));
+            }
         } else {
             s.add(key, cell_start(idx, interval));
         }

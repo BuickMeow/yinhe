@@ -6,6 +6,24 @@ use yinhe_types::{AutomationLane, AutomationPanelView, VelocityEdit};
 
 use crate::widgets::selection_actions::SelectionAction;
 
+/// 选区/单音符拖动提交的音高变换与 tick 位移。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteDragDelta {
+    pub delta_ticks: i64,
+    pub pitch: yinhe_types::PitchShift,
+    pub alt: bool,
+}
+
+impl NoteDragDelta {
+    pub fn chromatic(delta_ticks: i64, delta_keys: i32, alt: bool) -> Self {
+        Self {
+            delta_ticks,
+            pitch: yinhe_types::PitchShift::Semitones(delta_keys),
+            alt,
+        }
+    }
+}
+
 /// 钢琴卷帘视图对外发出的事件。
 pub enum PianoViewEvent {
     SelectionAction(SelectionAction),
@@ -108,7 +126,7 @@ pub struct PianoViewFeedback<'a> {
     pub info_content: &'a mut Option<crate::right_panel::InfoContent>,
     pub right_tab: &'a mut Option<crate::right_panel::RightTab>,
     pub automation_drag_ghost: &'a mut Option<(u32, f32)>,
-    pub note_drag_delta: &'a mut Option<(i64, i32, bool)>,
+    pub note_drag_delta: &'a mut Option<NoteDragDelta>,
     pub pencil_note_drag: &'a mut Option<yinhe_types::PencilNoteDrag>,
     /// 选框边缘拖动伸缩：(side, delta_ticks)。dt 按量化对齐。
     pub note_resize_delta: &'a mut Option<(yinhe_editor_core::ResizeSide, i64)>,

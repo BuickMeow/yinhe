@@ -72,69 +72,37 @@ struct Uniforms {
     ghost_dy: f32,
     key_count: u32,
     key_offset: u32,
-    fold_enabled: u32,
-    fold_root: u32,
-    fold_mask: u32,
-    fold_thin: f32,
+    row_count: u32,
+    layout_hash: u32,
+    layout_pad0: u32,
+    layout_pad1: f32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
     fold_pad3: f32,
+    // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
+    row_map: array<vec4<u32>, 64>,
 }
 
-// ── PR 音高行几何（256 键 + 调式折叠）──
-// 与 cull.wgsl / CPU `PianoRollView` 同一套公式。
-fn pr_in_scale(pc: u32) -> bool {
-    return (u.fold_mask & (1u << pc)) != 0u;
-}
+// ── PR 音高行几何（统一查表：CPU PitchLayout 生成，每行等高 1 单位）──
+const HIDDEN_ROW: u32 = 0xFFFFFFFFu;
 
-fn pr_units_before(key: u32) -> f32 {
-    if (u.fold_enabled == 0u) {
-        return f32(key);
-    }
-    let pc = key % 12u;
-    let oct = key / 12u;
-    let n_in = countOneBits(u.fold_mask);
-    let n_out = 12u - n_in;
-    let per_oct = f32(n_in) + f32(n_out) * u.fold_thin;
-    let in_before = f32(countOneBits(u.fold_mask & ((1u << pc) - 1u)));
-    let out_before = f32(pc) - in_before;
-    return f32(oct) * per_oct + in_before + out_before * u.fold_thin;
-}
-
-fn pr_row(key: u32) -> vec2<f32> {
-    let lo = pr_units_before(key);
-    if (u.fold_enabled == 0u) {
-        return vec2<f32>(lo, lo + 1.0);
-    }
-    let h = select(u.fold_thin, 1.0, pr_in_scale(key % 12u));
-    return vec2<f32>(lo, lo + h);
-}
-
-fn pr_total_units() -> f32 {
-    if (u.fold_enabled == 0u) {
-        return f32(u.key_count);
-    }
-    return pr_units_before(u.key_offset + u.key_count) - pr_units_before(u.key_offset);
+fn pr_key_row(key: u32) -> u32 {
+    return u.row_map[key >> 2u][key & 3u];
 }
 
 fn pr_key_px(key: u32) -> vec2<f32> {
-    let base = pr_units_before(u.key_offset);
-    let r = pr_row(key);
-    let rel_lo = r.x - base;
-    let h_units = r.y - r.x;
-    let total = pr_total_units();
-    let h_px = max(h_units * u.key_height, 1.0);
-    if u.orientation == 1u {
-        // 纵向瀑布流：音高沿 X，key 0 在左（与键盘 key_to_cross_px 同向），
-        // x = rel * key_height - scroll_x。不能用横向的 total 反转公式，
-        // 否则音高会镜像且被时间滚动量 scroll_y 带偏 → 斜移。
-        let left = rel_lo * u.key_height - u.scroll_x;
+    let row = pr_key_row(key);
+    if (row == HIDDEN_ROW) {
+        return vec2<f32>(-1.0e9, 0.0);
+    }
+    let h_px = u.key_height;
+    if (u.orientation == 1u) {
+        let left = f32(row) * u.key_height - u.scroll_x;
         return vec2<f32>(left, h_px);
     }
-    // 横向：音高沿 Y，key 0 在底部（top-down），y = total*kh - scroll_y - rel*kh。
-    let bottom = total * u.key_height - u.scroll_y;
-    let top = bottom - (rel_lo + h_units) * u.key_height;
+    let total = f32(u.row_count) * u.key_height;
+    let top = total - u.scroll_y - (f32(row) + 1.0) * u.key_height;
     return vec2<f32>(top, h_px);
 }
 
@@ -220,6 +188,7 @@ fn in_selection_rects(start_tick: u32, key: u32, track: u32) -> bool {
         let b = selection.rects[i * 2u + 1u];
         if start_tick >= a.x && start_tick < a.y
             && key >= a.z && key <= a.w
+            && (b.z & (1u << (key % 12u))) != 0u
             && track >= b.x && track <= b.y {
             return true;
         }

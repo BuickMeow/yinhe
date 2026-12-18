@@ -317,13 +317,18 @@ impl Document {
         let (tpb, num, den, events) = pr_bar_line_data(&self.data.model);
         let bar = Some((tpb, num, den, events.as_slice()));
         let velocity = self.edit.default_velocity(track);
+        let layout = self.edit.pianoroll_view.layout.clone();
         let notes: Vec<NoteEvent> = crate::pen::note_slots(&path, quantize, ppq, bar)
             .into_iter()
             .map(|(key, start, end)| NoteEvent {
                 id: 0,
                 start_tick: start,
                 end_tick: end,
-                key,
+                key: if layout.mode == yinhe_types::ScaleViewMode::Scale {
+                    layout.nearest_visible_key(u16::from(key)) as u8
+                } else {
+                    key
+                },
                 velocity,
             })
             .collect();

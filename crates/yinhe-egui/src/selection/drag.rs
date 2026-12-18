@@ -319,34 +319,59 @@ pub fn add_pr_selection_rect(
     track_selected: &std::collections::HashSet<u16>,
     midi: Option<&dyn NoteSource>,
     track_locked: &[bool],
+    editable_keys: Option<yinhe_types::KeySet>,
 ) {
     // 无锁定信息（长度 0）时保持原有「全轨范围」语义。
     if track_locked.is_empty() {
         if let Some(t) = pr_single_track(track_selected) {
-            selected.add_rect_track(t_start, t_end, key_lo, key_hi, t, t);
+            selected.add_rect_track_keys(t_start, t_end, key_lo, key_hi, t, t, editable_keys);
         } else if track_selected.is_empty() {
-            selected.add_rect_track(t_start, t_end, key_lo, key_hi, 0, u16::MAX);
+            selected.add_rect_track_keys(
+                t_start,
+                t_end,
+                key_lo,
+                key_hi,
+                0,
+                u16::MAX,
+                editable_keys,
+            );
         } else {
             for &t in track_selected {
-                selected.add_rect_track(t_start, t_end, key_lo, key_hi, t, t);
+                selected.add_rect_track_keys(t_start, t_end, key_lo, key_hi, t, t, editable_keys);
             }
         }
     } else {
         let locked = |t: u16| track_locked.get(t as usize).copied().unwrap_or(false);
         if let Some(t) = pr_single_track(track_selected) {
             if !locked(t) {
-                selected.add_rect_track(t_start, t_end, key_lo, key_hi, t, t);
+                selected.add_rect_track_keys(t_start, t_end, key_lo, key_hi, t, t, editable_keys);
             }
         } else if track_selected.is_empty() {
             for t in 0..track_locked.len() as u16 {
                 if !locked(t) {
-                    selected.add_rect_track(t_start, t_end, key_lo, key_hi, t, t);
+                    selected.add_rect_track_keys(
+                        t_start,
+                        t_end,
+                        key_lo,
+                        key_hi,
+                        t,
+                        t,
+                        editable_keys,
+                    );
                 }
             }
         } else {
             for &t in track_selected {
                 if !locked(t) {
-                    selected.add_rect_track(t_start, t_end, key_lo, key_hi, t, t);
+                    selected.add_rect_track_keys(
+                        t_start,
+                        t_end,
+                        key_lo,
+                        key_hi,
+                        t,
+                        t,
+                        editable_keys,
+                    );
                 }
             }
         }
@@ -470,6 +495,7 @@ mod tests {
             &Default::default(),
             Some(&midi),
             &[true, false],
+            None,
         );
         let notes =
             collect_selected_notes(&sel, Some(&midi), &[true, true], &Default::default(), &[]);
@@ -534,20 +560,25 @@ mod tests {
         );
     }
 
-    /// 88 键 + SCALE 折叠下，选框的副轴边界必须与 key 行实际位置一致。
+    /// 88 键 + 音阶模式下，选框副轴边界与可见行一致，隐藏键不占行。
     #[test]
-    fn selection_rect_respects_fold_and_88_key_start() {
-        let mut layout = yinhe_types::KeyLayout::for_key_count(88);
-        layout.fold_mask = 0b1010_1011_0101; // C 大调
+    fn selection_rect_respects_scale_and_88_key_start() {
+        let layout = yinhe_types::PitchLayout::new(
+            88,
+            yinhe_types::WorkingScale::C_MAJOR,
+            yinhe_types::ScaleViewMode::Scale,
+        );
         let view = yinhe_types::PianoRollView {
             layout,
             key_height: 10.0,
             ..Default::default()
         };
+        // C4(60) 与 E4(64) 可见，中间 C#/D# 隐藏。
         let rect = music_sel_to_pixel_rect(&view, 0.0, 100.0, 60, 64);
         let top = view.key_to_cross_px(64);
-        let bottom = view.key_to_cross_px(60) + view.layout.row_units(60) * view.key_height;
+        let bottom = view.key_to_cross_px(60) + view.key_height;
         assert_eq!(rect.min.y, top.min(bottom));
         assert_eq!(rect.max.y, top.max(bottom));
+        assert!((rect.height() - 3.0 * view.key_height).abs() < 0.01);
     }
 }

@@ -25,7 +25,7 @@ pub(crate) fn single_note_move_frame(
     midi: Option<&dyn yinhe_types::NoteSource>,
     selected: &mut yinhe_core::Selection,
     vertical: bool,
-    note_drag_delta: &mut Option<(i64, i32, bool)>,
+    note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
     pencil_note_drag: &mut Option<yinhe_types::PencilNoteDrag>,
     pointer: &egui::PointerState,
 ) {
@@ -147,7 +147,8 @@ pub(crate) fn single_note_move_frame(
                     // （duplicate_selected_to 复制后选区跟随副本，便于连续 Alt+拖动）。
                     selected.clear();
                     selected.add_rect_track(orig_start, orig_end, orig_key, orig_key, trk, trk);
-                    *note_drag_delta = Some((dt, dk, true));
+                    *note_drag_delta =
+                        Some(crate::piano_view::NoteDragDelta::chromatic(dt, dk, true));
                     // Keep ghost alive on the release frame
                     let new_start = (orig_start as i64 + dt).max(0) as u32;
                     let new_key =

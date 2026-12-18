@@ -271,14 +271,19 @@ impl SummaryLevel {
         dispatch_args: &TrackedBuffer,
         tick_start: u32,
         tick_end: u32,
+        uniforms: &crate::vertex::Uniforms,
     ) {
         let mut info = [0u32; KEY_COUNT * 64];
         for key in 0..KEY_COUNT {
             let slot = key * 64;
-            let (c_lo, c_hi) = self.bucket_indexes[key]
-                .as_ref()
-                .and_then(|idx| idx.visible_chunk_range(tick_start, tick_end))
-                .unwrap_or((0, 0));
+            let (c_lo, c_hi) = if uniforms.pr_key_hidden(key as u8) {
+                (0, 0)
+            } else {
+                self.bucket_indexes[key]
+                    .as_ref()
+                    .and_then(|idx| idx.visible_chunk_range(tick_start, tick_end))
+                    .unwrap_or((0, 0))
+            };
             let chunks = c_hi - c_lo;
             self.frame_chunks[key] = chunks;
             info[slot] = chunks.min(65535);

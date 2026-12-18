@@ -75,13 +75,42 @@ impl App {
     }
 
     /// Transpose selected notes by `semitones` (e.g. +12 for up an octave, -12 for down).
+    /// 明确标注半音/八度的命令保持原有单位；若结果可能超出当前音阶，展开高亮展示。
     pub(crate) fn transpose_selected_notes(&mut self, semitones: i8) {
         let label = if semitones >= 0 {
             t!("undo.transpose_up")
         } else {
             t!("undo.transpose_down")
         };
-        self.with_undo(label.as_ref(), |doc| doc.transpose_selected(semitones));
+        let changed = self
+            .with_undo_result(label.as_ref(), |doc| {
+                doc.transpose_selected(semitones).map(|a| (a, ()))
+            })
+            .is_some();
+        if !changed {
+            return;
+        }
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        if doc.edit.scale_view_mode != yinhe_types::ScaleViewMode::Scale
+            || doc.edit.selected.is_empty()
+        {
+            return;
+        }
+        let layout = &doc.edit.pianoroll_view.layout;
+        let shift = semitones.rem_euclid(12) as u16;
+        let mask = layout.working.pitch_classes();
+        let mut rotated = 0u16;
+        for pc in 0..12u16 {
+            if mask & (1u16 << pc) != 0 {
+                rotated |= 1u16 << ((pc + shift) % 12);
+            }
+        }
+        if rotated != mask {
+            doc.edit.scale_expand_latched = true;
+        }
     }
 
     /// Flip selected notes horizontally (tick) or vertically (key).

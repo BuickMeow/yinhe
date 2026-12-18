@@ -12,7 +12,6 @@ use yinhe_types::{NOTE_NAMES, ScaleType};
 
 use crate::chrome::dialog::centered_viewport_builder;
 use crate::ui_kit::components;
-use crate::ui_kit::controls;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
@@ -25,10 +24,6 @@ pub struct ScaleDialogState {
     pub just_opened: bool,
     root: u8,
     scale: ScaleType,
-    /// 覆盖显示（勾选 = 用当前选择覆盖工程事件）。
-    override_on: bool,
-    /// 使用工程事件（未覆盖时读工程调号事件）。
-    use_events: bool,
     /// 插入菜单模式：Some(tick) = 确认后返回插入动作（不写覆盖、隐藏开关）。
     insert_tick: Option<u32>,
 }
@@ -40,8 +35,6 @@ impl Default for ScaleDialogState {
             just_opened: false,
             root: 0,
             scale: ScaleType::Major,
-            override_on: true,
-            use_events: true,
             insert_tick: None,
         }
     }
@@ -50,10 +43,10 @@ impl Default for ScaleDialogState {
 /// 对话框本帧的结果。
 pub enum ScaleAction {
     None,
-    /// 确定：写回覆盖值 / 是否用工程事件。
+    /// 确定：选定工作调式（主音 + 音阶）。
     Confirm {
-        r#override: Option<(u8, ScaleType)>,
-        use_events: bool,
+        root: u8,
+        scale: ScaleType,
     },
     /// 插入菜单模式确认：在 tick 处插入调号事件。
     InsertEvent {
@@ -67,19 +60,12 @@ pub enum ScaleAction {
 
 impl ScaleDialogState {
     /// 打开对话框，并以当前调式初始化选择。
-    pub fn open_at(
-        &mut self,
-        current: Option<(u8, ScaleType)>,
-        override_on: bool,
-        use_events: bool,
-    ) {
+    pub fn open_at(&mut self, current: Option<(u8, ScaleType)>) {
         self.open = true;
         self.just_opened = true;
         let (root, scale) = current.unwrap_or((0, ScaleType::Major));
         self.root = root % 12;
         self.scale = scale;
-        self.override_on = override_on;
-        self.use_events = use_events;
         self.insert_tick = None;
     }
 
@@ -176,8 +162,8 @@ impl ScaleDialogState {
                         scale: self.scale,
                     },
                     None => ScaleAction::Confirm {
-                        r#override: self.override_on.then_some((self.root, self.scale)),
-                        use_events: self.use_events,
+                        root: self.root,
+                        scale: self.scale,
                     },
                 };
             }
@@ -325,36 +311,6 @@ impl ScaleDialogState {
                 );
             },
         );
-
-        // 插入模式只选调式，不涉及「覆盖显示 / 使用工程事件」。
-        if self.insert_tick.is_none() {
-            let checks_rect = egui::Rect::from_min_size(
-                egui::pos2(left + tokens.px(4.0), caption_y + tokens.px(30.0)),
-                egui::vec2(preview_w + root_w + scale_w + gap_x * 2.0, tokens.px(22.0)),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(checks_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens.px(16.0);
-                    controls::checkbox(
-                        ui,
-                        tokens,
-                        &mut self.override_on,
-                        t!("timecode.override").as_ref(),
-                        true,
-                    );
-                    controls::checkbox(
-                        ui,
-                        tokens,
-                        &mut self.use_events,
-                        t!("timecode.use_events").as_ref(),
-                        true,
-                    );
-                },
-            );
-        }
     }
 }
 
@@ -424,11 +380,5 @@ mod tests {
         harness.get_by_label("Minor").click();
         harness.step();
         assert_eq!(harness.state().scale, ScaleType::NaturalMinor);
-        harness.get_by_label("覆盖显示").click();
-        harness.step();
-        assert!(!harness.state().override_on);
-        harness.get_by_label("工程事件").click();
-        harness.step();
-        assert!(!harness.state().use_events);
     }
 }

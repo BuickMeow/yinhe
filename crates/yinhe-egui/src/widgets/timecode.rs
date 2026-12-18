@@ -87,21 +87,14 @@ fn timecode_font() -> egui::FontId {
     egui::FontId::proportional(crate::theme::TIMECODE_FONT)
 }
 
-/// 当前显示调式：覆盖优先于工程事件；两者都关 = None。
-pub(crate) fn current_key_sig(doc: &Document) -> Option<(u8, ScaleType)> {
-    if let Some(ov) = doc.edit.key_sig_override {
-        return Some(ov);
-    }
-    if !doc.edit.key_sig_use_events {
-        return None;
-    }
+/// 当前光标处的真实工程调号（最后一个生效事件；首个事件前/无事件 = C 大调）。
+pub(crate) fn project_key_sig(doc: &Document) -> (u8, ScaleType) {
     let tick = doc.edit.cursor_tick.unwrap_or(0.0) as u32;
     let events = &doc.data.model.conductor.key_sig;
     let idx = events.partition_point(|e| e.tick <= tick);
     idx.checked_sub(1)
         .map(|i| (events[i].root, events[i].scale))
-        // 工程无调号事件 / 光标在首个事件前：MIDI 默认 C 大调
-        .or(Some((0, ScaleType::Major)))
+        .unwrap_or((0, ScaleType::Major))
 }
 
 /// 文本宽度（普通比例字体）。槽宽按参考上限文本量一次，当前读数只做绘制、

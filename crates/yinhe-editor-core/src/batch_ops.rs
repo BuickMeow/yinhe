@@ -37,8 +37,13 @@ pub fn remove_selected(model: &mut YinModel, selection: &Selection) -> Vec<(Note
     let explicit = selection.has_explicit_members();
     let has_bounds = selection.filter.has_note_bounds();
 
-    for &(tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) in &selection.rects {
+    for (rect_idx, &(tick_start, tick_end, key_lo, key_hi, track_lo, track_hi)) in
+        selection.rects.iter().enumerate()
+    {
         for key in key_lo..=key_hi {
+            if !selection.key_allowed(rect_idx, key) {
+                continue;
+            }
             let k = key as usize;
             let bucket = Arc::make_mut(&mut model.notes[k]);
             // Fast path: 矩形态 + 全轨 + 无属性边界 → contiguous span drain.
@@ -157,8 +162,13 @@ pub fn update_selected_in_place(
 ///
 /// 与 `collect_selected(...).is_empty()` 等价，但 1.64 亿选区下不物化 3GB。
 pub fn any_selected(model: &YinModel, selection: &Selection) -> bool {
-    for &(tick_start, tick_end, key_lo, key_hi, _track_lo, _track_hi) in &selection.rects {
+    for (rect_idx, &(tick_start, tick_end, key_lo, key_hi, _track_lo, _track_hi)) in
+        selection.rects.iter().enumerate()
+    {
         for key in key_lo..=key_hi {
+            if !selection.key_allowed(rect_idx, key) {
+                continue;
+            }
             let k = key as usize;
             for n in model.notes[k].range(tick_start, tick_end) {
                 if selection.accepts_note(n, key) {
@@ -397,6 +407,7 @@ pub fn summarize_selected(model: &YinModel, selection: &Selection) -> SelectedNo
     // 全选快路径：矩形态 + 无属性边界 + 单个 rect 覆盖全部 key/track 与全部 tick
     let full = !explicit
         && !has_bounds
+        && !selection.has_key_restriction()
         && selection.rects.iter().any(|&(ts, te, kl, kh, tl, th)| {
             kl == 0
                 && kh == MAX_KEY
@@ -410,8 +421,11 @@ pub fn summarize_selected(model: &YinModel, selection: &Selection) -> SelectedNo
         ..Default::default()
     };
     let mut first = true;
-    'outer: for &(ts, te, kl, kh, _tl, _th) in &selection.rects {
+    'outer: for (rect_idx, &(ts, te, kl, kh, _tl, _th)) in selection.rects.iter().enumerate() {
         for key in kl..=kh {
+            if !selection.key_allowed(rect_idx, key) {
+                continue;
+            }
             let k = key as usize;
             for n in model.notes[k].range(ts, te) {
                 if !selection.accepts_note(n, key) {

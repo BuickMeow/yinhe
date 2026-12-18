@@ -65,7 +65,7 @@ pub(crate) fn hit_test_note(
     let raw_tick = main_px_to_tick_dir(view, main_px).max(0.0) as u32;
     // 纵向行判定与轨道作用域留在端上；tick 窗口与「最近的候选」由 core 统一。
     let row_top = view.key_to_cross_px(key);
-    let row_h = view.layout.row_units(u16::from(key)) * view.key_height;
+    let row_h = view.key_height;
     let in_row = cross_px >= row_top && cross_px <= row_top + row_h;
     let (note, _) = yinhe_core::best_note_hit(
         midi,
@@ -205,6 +205,7 @@ pub(crate) fn handle_double_click_create(
 }
 
 /// 选框区域内是否至少有一个音符（数据层面，track 范围限定）。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn rect_has_notes(
     midi: Option<&dyn yinhe_types::NoteSource>,
     t_start: u32,
@@ -213,9 +214,13 @@ pub(crate) fn rect_has_notes(
     key_hi: u8,
     track_lo: u16,
     track_hi: u16,
+    editable_keys: Option<yinhe_types::KeySet>,
 ) -> bool {
     let Some(midi) = midi else { return false };
     (key_lo..=key_hi).any(|key| {
+        if editable_keys.is_some_and(|ks| !ks.contains(key)) {
+            return false;
+        }
         midi.key_notes_in_range(key, t_start, t_end)
             .any(|n| n.track >= track_lo && n.track <= track_hi && n.start_tick >= t_start)
     })

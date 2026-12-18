@@ -148,7 +148,7 @@ impl crate::app::App {
             }
             DemoDialog::TapTempo => self.open_tap_tempo_dialog(ctx),
             DemoDialog::Filter => self.open_filter_dialog(),
-            DemoDialog::Scale => self.dialogs.scale.open_at(None, true, true),
+            DemoDialog::Scale => self.dialogs.scale.open_at(None),
             DemoDialog::InsertBpm => {
                 self.dialogs.insert_bpm.open(0, 120.0, "1.1.0".to_string());
             }

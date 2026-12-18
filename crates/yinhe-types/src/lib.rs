@@ -5,7 +5,6 @@ pub mod arrangement_view;
 pub mod automation;
 pub mod automation_panel_view;
 pub mod event_rows;
-pub mod fold;
 pub mod gm;
 mod hash;
 pub mod hidden_notes;
@@ -19,6 +18,7 @@ pub mod note_summary;
 pub mod palette;
 pub mod pc_event;
 pub mod piano_roll_view;
+pub mod pitch_layout;
 mod source;
 pub mod synth;
 pub mod synth_params;
@@ -37,7 +37,6 @@ pub use automation::{
 };
 pub use automation_panel_view::{AnchorSelRect, AutomationPanelView};
 pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
-pub use fold::{KeyLayout, PIANO88_START, THIN_RATIO};
 pub use hash::*;
 pub use hidden_notes::{HiddenFilter, HiddenNotes, HiddenNotesBuilder};
 pub use metadata::{ChordEvent, KeySigEvent, LyricsEvent, MarkerEvent, ScaleType, from_midi_sf_mi};
@@ -52,6 +51,9 @@ pub use note_summary::{KeySummary, NoteSummary};
 pub use palette::TRACK_PALETTE;
 pub use pc_event::PcEvent;
 pub use piano_roll_view::{Orientation, PianoRollView};
+pub use pitch_layout::{
+    HIDDEN_ROW, KeySet, PIANO88_START, PitchLayout, PitchShift, ScaleViewMode, WorkingScale,
+};
 pub use source::NoteSource;
 pub use synth::Interpolation;
 pub use synth_params::{

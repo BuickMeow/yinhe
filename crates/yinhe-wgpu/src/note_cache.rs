@@ -126,6 +126,7 @@ pub struct NoteLayerCache {
     last_plan: Option<NoteWindow>,
     last_window: Option<NoteWindow>,
     last_summary: Option<u32>,
+    last_layout_hash: Option<u64>,
     source_tag: u64,
     /// 区分 PR/AR 等不同消费方，避免切换视图时 layer 缓存键碰撞。
     layer_tag: u64,
@@ -140,6 +141,7 @@ impl NoteLayerCache {
             last_plan: None,
             last_window: None,
             last_summary: None,
+            last_layout_hash: None,
             source_tag: 0,
             layer_tag,
         }
@@ -172,6 +174,7 @@ impl NoteLayerCache {
             self.flat.clear();
             self.last_window = None;
             self.last_summary = None;
+            self.last_layout_hash = None;
             self.cache_key = 0;
             self.source_tag = p.source_tag;
         }
@@ -214,8 +217,17 @@ impl NoteLayerCache {
             0
         };
 
+        // 当前布局可见键（Scale 模式跳过隐藏键桶，原始层与 LOD 同步）。
+        let visible_keys: Vec<u8> = p
+            .view
+            .layout
+            .visible_keys_in(window.key_lo, window.key_hi)
+            .map(|k| k as u8)
+            .collect();
+        let layout_hash = p.view.layout.geometry_hash();
+
         let mut rebuilt = false;
-        for key in window.key_lo..=window.key_hi {
+        for &key in &visible_keys {
             let revision = p.note_revisions.get(key as usize).copied().unwrap_or(0);
             let up_to_date = self.buckets[key as usize].as_ref().is_some_and(|b| {
                 b.tick_start == window.tick_start
@@ -267,11 +279,14 @@ impl NoteLayerCache {
             rebuilt = true;
         }
 
-        let layout_changed = self.last_window != Some(window) || self.last_summary != summary_block;
+        let layout_changed = self.last_window != Some(window)
+            || self.last_summary != summary_block
+            || self.last_layout_hash != Some(layout_hash);
         if rebuilt || layout_changed {
             self.flat.clear();
-            let buckets = (window.key_lo..=window.key_hi)
-                .filter_map(|key| self.buckets[key as usize].as_ref());
+            let buckets = visible_keys
+                .iter()
+                .filter_map(|&key| self.buckets[key as usize].as_ref());
             self.flat
                 .reserve_exact(buckets.clone().map(|b| b.instances.len()).sum());
             for bucket in buckets {
@@ -279,6 +294,7 @@ impl NoteLayerCache {
             }
             self.last_window = Some(window);
             self.last_summary = summary_block;
+            self.last_layout_hash = Some(layout_hash);
         }
 
         let key_count = usize::from(window.key_hi.saturating_sub(window.key_lo)) + 1;
@@ -295,6 +311,7 @@ impl NoteLayerCache {
         parts.push(hidden_hash);
         parts.push(selection_hash);
         parts.push(track_selected_hash);
+        parts.push(layout_hash);
         for key in window.key_lo..=window.key_hi {
             parts.push(p.note_revisions.get(key as usize).copied().unwrap_or(0));
         }

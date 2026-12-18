@@ -840,16 +840,12 @@ impl App {
             ScaleAction::InsertEvent { tick, root, scale } => {
                 self.confirm_insert_key_sig(tick, root, scale);
             }
-            ScaleAction::Confirm {
-                r#override,
-                use_events,
-            } => {
+            ScaleAction::Confirm { root, scale } => {
                 let Some(idx) = self.docs.workspace_mut().active_doc else {
                     return;
                 };
                 let edit = &mut self.docs.workspace_mut().documents[idx].edit;
-                edit.key_sig_override = r#override;
-                edit.key_sig_use_events = use_events;
+                edit.working_scale = Some((root, scale));
             }
             ScaleAction::None | ScaleAction::Cancel => {}
         }

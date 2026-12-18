@@ -1,7 +1,7 @@
 use eframe::egui;
 use egui_material_icons::icons::ICON_CHECK;
 
-use yinhe_types::{KeySigEvent, PianoRollView, TimeSigEvent};
+use yinhe_types::{PianoRollView, TimeSigEvent};
 
 use super::types::RULER_H;
 use crate::widgets::selection_actions::{BarButton, SelectionAction};
@@ -40,7 +40,6 @@ pub(crate) fn draw_overlays(
     theme: &yinhe_theme::GpuTheme,
     kh: f32,
     kb_w: f32,
-    key_sig_events: &[KeySigEvent],
     content_opacity: f32,
     midi: Option<&dyn yinhe_types::NoteSource>,
     tpb: Option<u32>,
@@ -70,17 +69,8 @@ pub(crate) fn draw_overlays(
     // ── Background（app_bg 一层，不透明不叠加；条纹/色块自行叠上）──
     painter.rect_filled(content_rect, 0.0, crate::theme::island_bg());
 
-    // ── Scale background + 八度横线（调号驱动的调内/调外/根音条带）──
-    // bg::paint
-    super::bg::paint(
-        painter,
-        content_rect,
-        kb_w,
-        kh,
-        view,
-        key_sig_events,
-        content_opacity,
-    );
+    // ── 背景：工作调式/显示模式色带 + 八度或主音分组线 ──
+    super::bg::paint(painter, content_rect, kb_w, kh, view, content_opacity);
 
     // ── Grid lines (drawn by egui before wgpu texture) ──
     // 代替原 wgpu grid layer，与 time_ruler 共用 MIN_SPACING 阈值。
@@ -806,17 +796,10 @@ fn paint_rect_grid(
     if hi <= lo {
         return;
     }
-    // 副轴覆盖范围：横向 key_hi 在上（小 y），纵向 key_lo 在左。
-    let (cross0, cross1) = if view.is_vertical() {
-        (
-            view.key_to_cross_px(key_lo),
-            view.key_to_cross_px(key_hi) + view.key_height,
-        )
-    } else {
-        (
-            view.key_to_cross_px(key_hi),
-            view.key_to_cross_px(key_lo) + view.key_height,
-        )
+    // 副轴覆盖范围：只覆盖可见（非隐藏）行，与选框/音阶键盘一致。
+    let (cross0, cross1) = {
+        let (a, b) = view.keys_to_cross_span(key_lo, key_hi);
+        (a.min(b), a.max(b))
     };
     let stroke = egui::Stroke::new(1.0, crate::theme::accent_active().gamma_multiply(0.55));
     let interval_f = interval as f64;

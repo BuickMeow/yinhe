@@ -78,7 +78,7 @@ pub(crate) fn handle_sel_marquee(
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     total_ticks: f64,
     cursor_tick: &mut Option<f64>,
-    note_drag_delta: &Option<(i64, i32, bool)>,
+    note_drag_delta: &Option<crate::piano_view::NoteDragDelta>,
     note_resize_delta: &Option<(yinhe_editor_core::ResizeSide, i64)>,
     selection_scale_delta: &Option<u64>,
     riff_repeat: &Option<(i64, i64)>,
@@ -123,6 +123,7 @@ pub(crate) fn handle_sel_marquee(
         )
     {
         let (track_lo, track_hi) = crate::selection::drag::pr_track_range(track_selected);
+        let editable = Some(view.layout.editable_keys());
         let auto_vertical = !vertical
             && !super::hit::rect_has_notes(
                 midi,
@@ -132,9 +133,12 @@ pub(crate) fn handle_sel_marquee(
                 result.key_hi,
                 track_lo,
                 track_hi,
+                editable,
             );
         let (key_lo, key_hi) = if vertical || auto_vertical {
-            (0, 127)
+            let first = view.layout.start.min(255) as u8;
+            let last = view.layout.end().min(255) as u8;
+            (first, last)
         } else {
             (result.key_lo, result.key_hi)
         };
@@ -147,6 +151,7 @@ pub(crate) fn handle_sel_marquee(
             track_selected,
             midi,
             track_locked,
+            editable,
         );
         sel_rect.push_rect(
             (result.t_start, result.t_end, key_lo, key_hi),

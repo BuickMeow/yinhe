@@ -1,4 +1,4 @@
-use crate::fold::KeyLayout;
+use crate::pitch_layout::{PitchLayout, ScaleViewMode, WorkingScale};
 use crate::{PIXELS_PER_TICK_MAX, PIXELS_PER_TICK_MIN, TimelineViewBase};
 
 /// PR 纵向缩放的离散档：8px 一档，最大 64px。
@@ -57,8 +57,8 @@ pub struct PianoRollView {
     /// 音符自上而下落，键盘在底部 = 当前时刻），换算需要视口高度。
     /// `clamp_scroll` 每帧写入。
     pub main_size: f32,
-    /// 音高轴布局：键数（88/128/256）、起始键、调式折叠掩码。
-    pub layout: KeyLayout,
+    /// 音高轴布局：键数（88/128/256）、起始键、工作调式与显示模式。
+    pub layout: PitchLayout,
     /// CLIP 模式的时间范围 `(start_tick, end_tick)`；None = SONG 模式。
     pub scope_ticks: Option<(f64, f64)>,
     /// 设置 scope 时的 PR 视口宽度（含键盘列），用于立即夹紧缩放/滚动。
@@ -89,7 +89,7 @@ impl Default for PianoRollView {
             viewport_h: 0.0,
             main_size: 0.0,
             orientation: Orientation::Horizontal,
-            layout: KeyLayout::default(),
+            layout: PitchLayout::default(),
             scope_ticks: None,
             scope_viewport_w: 0.0,
             square_lock_ticks: None,
@@ -247,7 +247,7 @@ impl PianoRollView {
         if cross <= 0.0 || !self.key_height.is_finite() || !self.base.pixels_per_tick.is_finite() {
             return None;
         }
-        let count = self.layout.count.max(1) as f32;
+        let count = self.layout.row_count().max(1) as f32;
         let kh_lo = (cross / count).max(0.0);
         let kh_hi = (cross / 12.0).max(kh_lo);
         let lo = PIXELS_PER_TICK_MIN.max(kh_lo / ticks);
@@ -432,13 +432,16 @@ impl PianoRollView {
     /// 42..=59。统一取两个键整行的 min/max，横向/纵向都不会少边界行。
     pub fn keys_to_cross_span(&self, key_lo: u8, key_hi: u8) -> (f32, f32) {
         let (k0, k1) = (key_lo.min(key_hi), key_lo.max(key_hi));
-        let row = |key: u8| {
-            let start = self.key_to_cross_px(key);
-            let end = start + self.layout.row_units(u16::from(key)) * self.key_height;
-            (start, end)
+        let mut visible = self.layout.visible_keys_in(k0, k1);
+        let Some(first) = visible.next() else {
+            return (0.0, 0.0);
         };
-        let (a0, a1) = row(k0);
-        let (b0, b1) = row(k1);
+        let last = visible.next_back().unwrap_or(first);
+        let kh = self.key_height;
+        let a0 = self.key_to_cross_px(first as u8);
+        let a1 = a0 + kh;
+        let b0 = self.key_to_cross_px(last as u8);
+        let b1 = b0 + kh;
         (a0.min(a1).min(b0).min(b1), a0.max(a1).max(b0).max(b1))
     }
 
@@ -449,9 +452,8 @@ impl PianoRollView {
         match self.orientation {
             Orientation::Horizontal => self.key_to_y(key),
             Orientation::Vertical => {
-                let base = self.layout.units_before(self.layout.start);
-                let rel = self.layout.units_before(key as u16) - base;
-                rel * self.key_height - self.base.scroll_x
+                self.layout
+                    .key_to_x(key as u16, self.key_height, self.base.scroll_x)
             }
         }
     }
@@ -460,18 +462,13 @@ impl PianoRollView {
     #[inline]
     pub fn cross_px_to_key(&self, px: f32) -> u8 {
         match self.orientation {
-            Orientation::Horizontal => self.y_to_key(px),
+            Orientation::Horizontal => {
+                self.layout
+                    .y_to_key(px, self.key_height, self.base.scroll_y) as u8
+            }
             Orientation::Vertical => {
-                let base = self.layout.units_before(self.layout.start);
-                let units = (px + self.base.scroll_x) / self.key_height + base;
-                let mut out = self.layout.start;
-                for key in self.layout.start..=self.layout.end() {
-                    if self.layout.units_before(key.saturating_add(1)) > units {
-                        return key as u8;
-                    }
-                    out = key;
-                }
-                out as u8
+                self.layout
+                    .x_to_key(px, self.key_height, self.base.scroll_x) as u8
             }
         }
     }
@@ -494,41 +491,33 @@ impl PianoRollView {
 
     /// 副轴可见 key 范围（含 1 键 padding，用于粗剔除）。
     pub fn visible_cross_range(&self, cross_size: f32) -> (u8, u8) {
-        match self.orientation {
+        let rows = self.layout.row_count();
+        if rows == 0 {
+            return (0, 0);
+        }
+        let last = rows - 1;
+        let kh = self.key_height.max(f32::EPSILON);
+        let (lo_row, hi_row) = match self.orientation {
             Orientation::Horizontal => {
-                let top = self.y_to_key(0.0);
-                let bottom = self.y_to_key(cross_size);
-                let (lo, hi) = (bottom.min(top), top.max(bottom));
-                self.clamp_key_range(lo, hi)
+                let top = self.layout.y_to_key(0.0, kh, self.base.scroll_y);
+                let bottom = self.layout.y_to_key(cross_size, kh, self.base.scroll_y);
+                let r0 = self.layout.key_to_row(top).unwrap_or(0);
+                let r1 = self.layout.key_to_row(bottom).unwrap_or(last);
+                let (a, b) = (r0.min(r1), r0.max(r1));
+                (a.saturating_sub(1), (b + 1).min(last))
             }
             Orientation::Vertical => {
-                // 纵向按行单位换算（折叠后行高不等），两端各留 1 行 padding。
-                let start = self.layout.start as f32;
-                let end = self.layout.end() as f32;
-                let lo = (self.base.scroll_x / self.key_height)
-                    .floor()
-                    .clamp(0.0, end - start)
-                    + start
-                    - 1.0;
-                let hi = ((self.base.scroll_x + cross_size) / self.key_height)
-                    .ceil()
-                    .clamp(0.0, end - start)
-                    + start;
-                let lo = (lo.clamp(start, end)) as u8;
-                let hi = (hi.clamp(start, end)) as u8;
-                (lo, hi)
+                // 纵向按行单位换算（每行等高），与键盘/背景共享同一几何。
+                let lo_units = self.base.scroll_x / kh;
+                let hi_units = (self.base.scroll_x + cross_size) / kh;
+                let a = ((lo_units.floor() as i64) - 1).clamp(0, last as i64) as u16;
+                let b = (hi_units.ceil() as i64).clamp(0, last as i64) as u16;
+                (a.min(b), a.max(b))
             }
-        }
-    }
-
-    /// 把音高范围限制到布局域并左右各留 1 键 padding。
-    fn clamp_key_range(&self, lo: u8, hi: u8) -> (u8, u8) {
-        let first = self.layout.start.min(255) as u8;
-        let last = self.layout.end().min(255) as u8;
-        (
-            lo.saturating_sub(1).clamp(first, last),
-            hi.saturating_add(1).clamp(first, last),
-        )
+        };
+        let lo = self.layout.row_to_key(lo_row).unwrap_or(self.layout.start);
+        let hi = self.layout.row_to_key(hi_row).unwrap_or(self.layout.start);
+        ((lo as u8), (hi as u8))
     }
 
     /// 首次进入时的纵向缩放：让副轴一屏显示 `keys` 个键并居中。
@@ -548,7 +537,7 @@ impl PianoRollView {
     /// 副轴上围绕 `px` 缩放（音高缩放）。`cross_size` 为副轴视口长度。
     pub fn zoom_cross_around(&mut self, px: f32, factor: f32, cross_size: f32) {
         // 相对缩放：最小 = 全部键一屏（缩小极限），最大 = 12 键一屏（放大极限）。
-        let min_kh = (cross_size / self.layout.count.max(1) as f32).max(0.0);
+        let min_kh = (cross_size / self.layout.row_count().max(1) as f32).max(0.0);
         let max_kh = (cross_size / 12.0).max(min_kh);
         let old = self.key_height;
         self.key_height = (self.key_height * factor).clamp(min_kh, max_kh);
@@ -575,7 +564,7 @@ impl PianoRollView {
         *accum = 1.0;
         // 最小档 = 一屏全部键（随视口变化）；最大档仍是固定 64px。
         // 每一档乘/除固定比例（几何级数），缩放手感在对数尺度上均匀。
-        let min_h = (cross_size / self.layout.count.max(1) as f32).max(0.001);
+        let min_h = (cross_size / self.layout.row_count().max(1) as f32).max(0.001);
         let max_h = KEY_HEIGHT_MAX.max(min_h);
         let old = self.key_height;
         let Some(grid) = crate::log_zoom::LogZoomGrid::new(min_h, max_h, KEY_HEIGHT_ZOOM_RATIO)
@@ -606,17 +595,20 @@ impl PianoRollView {
     /// change the visual output — adding a new field here is mandatory
     /// when it affects rendering.
     pub fn render_hash(&self) -> u64 {
-        crate::hash::hash_f32s(&[
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for v in [
             self.base.pixels_per_tick,
             self.base.scroll_x,
             self.base.scroll_y,
             self.base.left_panel_width,
             self.key_height,
             self.orientation as u8 as f32,
-            self.layout.start as f32,
-            self.layout.count as f32,
-            self.layout.fold_mask as f32,
-        ])
+        ] {
+            v.to_bits().hash(&mut h);
+        }
+        self.layout.geometry_hash().hash(&mut h);
+        h.finish()
     }
 
     /// Clamp scroll so the view doesn't go out of bounds.
@@ -639,7 +631,7 @@ impl PianoRollView {
             if self.viewport_h > 0.0 && cross_size != self.viewport_h {
                 let ratio = cross_size / self.viewport_h;
                 self.key_height = (self.key_height * ratio).clamp(
-                    cross_size / self.layout.count.max(1) as f32,
+                    cross_size / self.layout.row_count().max(1) as f32,
                     cross_size / 12.0,
                 );
                 let s = self.cross_scroll();
@@ -748,23 +740,103 @@ impl PianoRollView {
         }
     }
 
-    /// 切换键数（88/128/256）并关闭折叠，把滚动夹回新范围。
+    /// 切换键数（88/128/256），保留工作调式与显示模式，按视口中心锚定。
     pub fn set_key_count(&mut self, count: u16) {
-        if self.layout.count == count && self.layout.start == KeyLayout::for_key_count(count).start
-        {
+        if self.layout.count == count {
             return;
         }
-        self.layout = KeyLayout::for_key_count(count);
-        self.base.dirty = true;
+        let next = PitchLayout::new(count, self.layout.working, self.layout.mode);
+        self.apply_layout(next, None);
     }
 
-    /// 开启/关闭调式折叠。`mask` = 0 表示关闭。
-    pub fn set_fold(&mut self, mask: u16) {
-        if self.layout.fold_mask == mask {
+    /// 切换工作调式 / 显示模式，构造新布局并按锚点保持行高与指针音高。
+    /// `anchor_cross_px` 是副轴内容区像素位置（None = 视口中心）。
+    /// 返回是否发生了布局变化。
+    pub fn set_scale_layout(
+        &mut self,
+        working: WorkingScale,
+        mode: ScaleViewMode,
+        anchor_cross_px: Option<f32>,
+    ) -> bool {
+        if self.layout.working == working && self.layout.mode == mode {
+            return false;
+        }
+        let next = PitchLayout::new(self.layout.count, working, mode);
+        self.apply_layout(next, anchor_cross_px);
+        true
+    }
+
+    /// 应用一个新布局：保持行高与时间轴，按锚点像素保留指针下音高及行内位置；
+    /// 锚点音在目标布局隐藏时取最近可见键（等距取低音），最后约束副轴滚动。
+    pub fn apply_layout(&mut self, new_layout: PitchLayout, anchor_cross_px: Option<f32>) {
+        if self.layout == new_layout {
             return;
         }
-        self.layout.fold_mask = mask;
+        let old = std::mem::replace(&mut self.layout, new_layout);
         self.base.dirty = true;
+        if old.same_geometry(&self.layout) {
+            return;
+        }
+        let cross_size = self.viewport_h;
+        let kh = self.key_height;
+        if cross_size <= 0.0 || kh <= 0.0 {
+            return;
+        }
+        let px = anchor_cross_px
+            .unwrap_or(cross_size * 0.5)
+            .clamp(0.0, cross_size);
+        let (anchor_key, frac) = match self.orientation {
+            Orientation::Horizontal => {
+                let rows = old.row_count();
+                if rows == 0 {
+                    return;
+                }
+                let u = (rows as f32 * kh - self.base.scroll_y - px) / kh;
+                let (row, frac) = if u <= 0.0 {
+                    (0u16, 0.0)
+                } else if u >= rows as f32 {
+                    (rows - 1, 1.0)
+                } else {
+                    let r = u.floor() as u16;
+                    (r, u - r as f32)
+                };
+                (old.row_to_key(row).unwrap_or(old.start), frac)
+            }
+            Orientation::Vertical => {
+                let rows = old.row_count();
+                if rows == 0 {
+                    return;
+                }
+                let u = (px + self.base.scroll_x) / kh;
+                let (row, frac) = if u <= 0.0 {
+                    (0u16, 0.0)
+                } else if u >= rows as f32 {
+                    (rows - 1, 1.0)
+                } else {
+                    let r = u.floor() as u16;
+                    (r, u - r as f32)
+                };
+                (old.row_to_key(row).unwrap_or(old.start), frac)
+            }
+        };
+        let target_key = if self.layout.is_visible_key(anchor_key) {
+            anchor_key
+        } else {
+            self.layout.nearest_visible_key(anchor_key)
+        };
+        let Some(new_row) = self.layout.key_to_row(target_key) else {
+            return;
+        };
+        match self.orientation {
+            Orientation::Horizontal => {
+                let u_new = new_row as f32 + frac;
+                self.base.scroll_y = (self.layout.row_count() as f32 - u_new) * kh - px;
+            }
+            Orientation::Vertical => {
+                self.base.scroll_x = (new_row as f32 + frac) * kh - px;
+            }
+        }
+        self.clamp_cross_scroll(cross_size);
     }
 }
 
@@ -790,7 +862,7 @@ mod tests {
             viewport_h: 0.0,
             main_size: 0.0,
             orientation: Orientation::Horizontal,
-            layout: KeyLayout::default(),
+            layout: PitchLayout::default(),
             scope_ticks: None,
             scope_viewport_w: 0.0,
             square_lock_ticks: None,
@@ -801,6 +873,140 @@ mod tests {
         let mut v = make_view();
         v.orientation = Orientation::Vertical;
         v
+    }
+
+    // ── 音阶布局锚点/可见范围回归 ──
+
+    #[test]
+    fn apply_layout_preserves_pointer_anchor_horizontal() {
+        let mut v = PianoRollView {
+            key_height: 10.0,
+            viewport_h: 600.0,
+            ..Default::default()
+        };
+        // 指针停在 key 60 行中心 y=300（key_to_y(60)=295）。
+        v.base.scroll_y = 670.0 - 295.0;
+        assert_eq!(v.key_to_y(60), 295.0);
+        let scale = PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale);
+        v.apply_layout(scale, Some(300.0));
+        assert_eq!(v.layout.mode, ScaleViewMode::Scale);
+        assert_eq!(v.key_height, 10.0, "保持行高");
+        assert!((v.key_to_y(60) - 295.0).abs() < 0.01, "C4 光标行内位置保持");
+        assert!((v.key_to_y(60) + 5.0 - 300.0).abs() < 0.01);
+        assert_eq!(v.y_to_key(300.0), 60);
+    }
+
+    #[test]
+    fn apply_layout_anchors_hidden_key_to_nearest_lower_tie() {
+        let mut v = PianoRollView {
+            key_height: 10.0,
+            viewport_h: 300.0,
+            ..Default::default()
+        };
+        // 指针停在 C#4(61) 行中心 y=200。
+        v.base.scroll_y = (128.0 - 1.0 - 61.0) * 10.0 - (200.0 - 5.0);
+        assert!((v.key_to_y(61) + 5.0 - 200.0).abs() < 0.01);
+        let scale = PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale);
+        v.apply_layout(scale, Some(200.0));
+        // C#4 等距 C4/D4 -> 取低音 C4，保持行内位置（行中心仍在 200）。
+        assert!((v.key_to_y(60) + 5.0 - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn apply_layout_preserves_pointer_anchor_vertical() {
+        let mut v = PianoRollView {
+            key_height: 10.0,
+            viewport_h: 300.0,
+            orientation: Orientation::Vertical,
+            ..Default::default()
+        };
+        v.base.scroll_x = 500.0;
+        assert!((v.key_to_cross_px(60) + 5.0 - 105.0).abs() < 0.01);
+        let scale = PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale);
+        v.apply_layout(scale, Some(105.0));
+        assert!((v.key_to_cross_px(60) + 5.0 - 105.0).abs() < 0.01);
+        assert_eq!(v.cross_px_to_key(105.0), 60);
+    }
+
+    #[test]
+    fn same_geometry_switch_keeps_scroll_exactly() {
+        let mut v = PianoRollView {
+            key_height: 10.0,
+            viewport_h: 600.0,
+            ..Default::default()
+        };
+        v.base.scroll_y = 123.0;
+        let before = v.base.scroll_y;
+        let highlight = PitchLayout::new(
+            128,
+            WorkingScale {
+                root: 9,
+                scale: crate::ScaleType::NaturalMinor,
+            },
+            ScaleViewMode::Highlight,
+        );
+        v.apply_layout(highlight, Some(300.0));
+        assert_eq!(v.base.scroll_y, before, "同几何换调式/高亮不挪视口");
+        assert_eq!(v.layout.working.root, 9);
+    }
+
+    #[test]
+    fn set_key_count_keeps_scale_mode_and_working() {
+        let mut v = PianoRollView {
+            viewport_h: 500.0,
+            key_height: 12.0,
+            ..Default::default()
+        };
+        let working = WorkingScale {
+            root: 2,
+            scale: crate::ScaleType::Major,
+        };
+        v.set_scale_layout(working, ScaleViewMode::Scale, None);
+        v.set_key_count(88);
+        assert_eq!(v.layout.count, 88);
+        assert_eq!(v.layout.start, crate::PIANO88_START);
+        assert_eq!(v.layout.mode, ScaleViewMode::Scale);
+        assert_eq!(v.layout.working, working);
+        assert!(v.layout.is_visible_key(62));
+        assert!(!v.layout.is_visible_key(63)); // D#4 不在 D 大调
+        assert!(v.cross_scroll_val() <= (v.total_key_height() - v.viewport_h).max(0.0) + 0.01);
+    }
+
+    #[test]
+    fn visible_cross_range_returns_real_visible_keys_not_rows() {
+        let mut v = PianoRollView {
+            key_height: 10.0,
+            orientation: Orientation::Vertical,
+            layout: PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale),
+            ..Default::default()
+        };
+        v.base.scroll_x = 0.0;
+        let (lo, hi) = v.visible_cross_range(120.0);
+        assert_eq!(lo, 0, "可见首键是真实 key 0");
+        // 第 12 行（0 起）是 A0=21，不是行号 12。
+        assert_eq!(hi, 21);
+        assert!(v.layout.is_visible_key(u16::from(hi)));
+        assert!(!v.layout.is_visible_key(u16::from(hi) - 1));
+    }
+
+    #[test]
+    fn pitch_shift_rows_maps_c_major_chord() {
+        let layout = PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale);
+        let shift = |rows| crate::PitchShift::Rows {
+            layout: layout.clone(),
+            delta_rows: rows,
+        };
+        let map = |s: &crate::PitchShift, keys: [u8; 3]| keys.map(|k| s.map_key(k));
+        assert_eq!(map(&shift(0), [60, 64, 67]), [60, 64, 67]);
+        assert_eq!(map(&shift(1), [60, 64, 67]), [62, 65, 69]); // D F A
+        assert_eq!(map(&shift(2), [60, 64, 67]), [64, 67, 71]); // E G B
+        assert_eq!(map(&shift(3), [60, 64, 67]), [65, 69, 72]); // F A C
+        assert_eq!(map(&shift(6), [60, 64, 67]), [71, 74, 77]); // B D F
+        assert_eq!(shift(1).offset_key_range(60, 67), (62, 69));
+        assert_eq!(shift(-1).offset_key_range(60, 67), (59, 65));
+        // 隐藏键不参与行映射，is_exact 为 false。
+        assert!(!shift(1).is_exact(61));
+        assert!(shift(1).is_exact(60));
     }
 
     #[test]

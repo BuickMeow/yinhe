@@ -212,7 +212,7 @@ pub struct PrGeom {
     scroll_x: f32,
     scroll_y: f32,
     kh: f32,
-    layout: yinhe_types::KeyLayout,
+    layout: yinhe_types::PitchLayout,
     kbw: f32,
 }
 
@@ -223,7 +223,7 @@ impl PrGeom {
             scroll_x: view.base.scroll_x,
             scroll_y: view.base.scroll_y,
             kh: view.key_height.max(0.001),
-            layout: view.layout,
+            layout: view.layout.clone(),
             kbw: view.keyboard_width(),
         }
     }

@@ -162,11 +162,25 @@ pub struct EditState {
     pub chan_ar_expanded_midi: Vec<bool>,
     /// 通道 AR：音频通道展开状态（按 audio_channel 索引）。
     pub chan_ar_expanded_audio: Vec<bool>,
-    /// 调式覆盖显示（时间码第三列）：Some 时优先于工程 key_sig 事件。
-    /// 仅覆盖显示，不改工程数据；不落盘。
-    pub key_sig_override: Option<(u8, yinhe_types::ScaleType)>,
-    /// 调式显示是否采用工程内 key_sig 事件（时间码第三列）。
-    pub key_sig_use_events: bool,
+    /// PR 作曲显示模式：全部 / 高亮 / 音阶。仅影响编辑视图，不落盘、不改工程数据。
+    pub scale_view_mode: yinhe_types::ScaleViewMode,
+    /// PR 工作调式（主音 + 音阶）。None = 尚未采样；首次渲染时采样当前光标处工程调号。
+    pub working_scale: Option<(u8, yinhe_types::ScaleType)>,
+    /// 音阶模式下按住临时展开快捷键（瞬态）。
+    pub scale_expand_held: bool,
+    /// 音阶模式下 ♯ 锁存展开（瞬态，切换基础模式时清零）。
+    pub scale_expand_latched: bool,
+    /// 临时展开前的视口快照，用于松开且未滚动/缩放时恢复原视口。
+    pub scale_expand_restore: Option<ScaleExpandRestore>,
+}
+
+/// 临时展开的视口快照：展开前后 key_height 与副轴滚动。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleExpandRestore {
+    pub before_key_height: f32,
+    pub before_cross_scroll: f32,
+    pub expanded_key_height: f32,
+    pub expanded_cross_scroll: f32,
 }
 
 impl Default for EditState {
@@ -212,8 +226,11 @@ impl Default for EditState {
             arrange_view: yinhe_types::ArrangementView::default(),
             chan_ar_expanded_midi: Vec::new(),
             chan_ar_expanded_audio: Vec::new(),
-            key_sig_override: None,
-            key_sig_use_events: true,
+            scale_view_mode: yinhe_types::ScaleViewMode::Chromatic,
+            working_scale: None,
+            scale_expand_held: false,
+            scale_expand_latched: false,
+            scale_expand_restore: None,
         }
     }
 }

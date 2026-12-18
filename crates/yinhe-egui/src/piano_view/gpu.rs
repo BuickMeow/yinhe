@@ -142,6 +142,9 @@ pub(crate) fn upload_and_prepare(
         pianoroll.ensure_layers(1);
         pianoroll.upload_note_layer(0, 0, |out| {
             for &(start_tick, end_tick, key, track) in ghost_notes {
+                if !view.layout.is_visible_key(u16::from(key)) {
+                    continue;
+                }
                 yinhe_wgpu::build_ghost_note(
                     out,
                     start_tick,
@@ -154,6 +157,9 @@ pub(crate) fn upload_and_prepare(
             }
             // 右键擦除深色预览：始终按选中态叠加。
             for &(start_tick, end_tick, key, track) in erase_preview {
+                if !view.layout.is_visible_key(u16::from(key)) {
+                    continue;
+                }
                 yinhe_wgpu::build_ghost_note(out, start_tick, end_tick, key, track, true, &theme);
             }
         });
@@ -199,6 +205,9 @@ pub(crate) fn upload_and_prepare(
         };
         let mut ghost_instances = Vec::new();
         for &(start_tick, end_tick, key, track) in ghost_notes {
+            if !view.layout.is_visible_key(u16::from(key)) {
+                continue;
+            }
             yinhe_wgpu::build_ghost_note(
                 &mut ghost_instances,
                 start_tick,
@@ -211,6 +220,9 @@ pub(crate) fn upload_and_prepare(
         }
         // 右键擦除深色预览：始终按选中态叠加。
         for &(start_tick, end_tick, key, track) in erase_preview {
+            if !view.layout.is_visible_key(u16::from(key)) {
+                continue;
+            }
             yinhe_wgpu::build_ghost_note(
                 &mut ghost_instances,
                 start_tick,

@@ -24,8 +24,32 @@ pub fn build_selection_uniform(selected: &yinhe_core::Selection) -> SelectionUni
     };
     for (i, rect) in selected.rects.iter().enumerate().take(MAX_SEL_RECTS) {
         let (tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) = *rect;
-        sel_uniform.rects[i * 2] = [tick_start, tick_end, key_lo as u32, key_hi as u32];
-        sel_uniform.rects[i * 2 + 1] = [track_lo as u32, track_hi as u32, 0, 0];
+        // 选区键限制（音阶隐藏键/框选固化键集）编码成「有效键范围 + 音级掩码」：
+        // shader 只读矩形 + 掩码即可与 CPU 判定一致。b.z = 12 位音级掩码（0xFFF = 全）。
+        let (eff_lo, eff_hi, pc_mask) = match selected.rect_allowed_keys(i) {
+            None => (key_lo, key_hi, 0x0FFF_u32),
+            Some(keys) => {
+                let mut lo = 255u8;
+                let mut hi = 0u8;
+                let mut mask = 0u32;
+                let mut any = false;
+                for key in key_lo..=key_hi {
+                    if keys.contains(key) {
+                        any = true;
+                        lo = lo.min(key);
+                        hi = hi.max(key);
+                        mask |= 1u32 << (key % 12);
+                    }
+                }
+                if any {
+                    (lo, hi, mask)
+                } else {
+                    (key_lo, key_hi, 0)
+                }
+            }
+        };
+        sel_uniform.rects[i * 2] = [tick_start, tick_end, eff_lo as u32, eff_hi as u32];
+        sel_uniform.rects[i * 2 + 1] = [track_lo as u32, track_hi as u32, pc_mask, 0];
     }
     sel_uniform
 }
@@ -118,18 +142,15 @@ pub fn build_render_job(
         exclude_mask: 0,
         // 力度淡化/选中高对比方向：随当前主题暗亮翻转（GPU 主题全局同步）。
         dark_theme: u32::from(yinhe_theme::current_gpu_theme().dark_mode),
-        // 音高范围与调式折叠（PR）。
+        // 音高范围与统一布局表（PR）：GPU 只查表，不再计算折叠公式。
         key_count: view.layout.count as u32,
         key_offset: view.layout.start as u32,
-        fold_enabled: u32::from(view.layout.fold_on()),
-        fold_root: 0,
-        fold_mask: view.layout.fold_mask as u32,
-        fold_thin: yinhe_types::THIN_RATIO,
         // 力度显示方式：0=底部向上，1=从左向右，2=深浅颜色。
         velocity_fill_mode,
         // ghost 动画偏移由移动端渲染前写入（build_render_job 默认 0）。
         ..Default::default()
     };
+    uniforms.set_pitch_layout(&view.layout);
     fill_selection_filter(&mut uniforms, &selected.filter);
 
     // Grid lines 已迁移到 egui（widgets::grid_lines），wgpu 只负责 notes 层。
@@ -144,5 +165,32 @@ pub fn build_render_job(
         selection: sel_uniform,
         exclude_table: Vec::new(),
         build_time,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 选区键限制编码为「有效键范围 + 12 位音级掩码」，隐藏键不被 GPU 高亮。
+    #[test]
+    fn selection_uniform_encodes_hidden_key_mask() {
+        let layout = yinhe_types::PitchLayout::new(
+            128,
+            yinhe_types::WorkingScale::C_MAJOR,
+            yinhe_types::ScaleViewMode::Scale,
+        );
+        let keys = layout.editable_keys();
+        let mut sel = yinhe_core::Selection::default();
+        sel.set_editable_keys(Some(keys));
+        sel.add_rect_track_keys(0, 100, 60, 62, 0, 0, Some(keys));
+        let uniform = build_selection_uniform(&sel);
+        let a = uniform.rects[0];
+        let b = uniform.rects[1];
+        assert_eq!((a[2], a[3]), (60, 62));
+        let mask = b[2];
+        assert!(mask & (1 << 0) != 0, "C 在掩码内");
+        assert!(mask & (1 << 2) != 0, "D 在掩码内");
+        assert!(mask & (1 << 1) == 0, "C# 被掩码排除");
     }
 }

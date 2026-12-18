@@ -1,25 +1,18 @@
-//! Pianoroll 背景绘制：调式色块 + 八度分隔线。
+//! Pianoroll 背景绘制：工作调式色块 + 分组线。
 //!
 //! 与 `widgets/grid_lines` 的职责区分：
 //! - `grid_lines` 画**竖向时间轴网格**（小节/拍/sub-beat），pianoroll 和 arrangement 共用
-//! - 本模块画**横向 key 轴背景**（调内/调外/根音条带 + 八度分隔线），pianoroll 专属
-//! - 纵向（瀑布流）视角下，key 轴沿 x 排布、时间轴沿 y 排布，色带/八度线随之转置
+//! - 本模块画**横向 key 轴背景**（全部/高亮/音阶三种显示模式），pianoroll 专属
+//! - 纵向（瀑布流）视角下，key 轴沿 x 排布、时间轴沿 y 排布，色带/分组线随之转置
+//!
+//! 背景只读取当前 PR 布局（`PianoRollView::layout`），不再按工程调号事件沿时间分段；
+//! 工程调号仍由时间标尺/时间线显示。
 
 use eframe::egui;
 
-use yinhe_types::{KeySigEvent, Orientation, PianoRollView};
+use yinhe_types::{Orientation, PianoRollView, ScaleViewMode};
 
-/// 绘制调式背景 + 八度分隔线。
-///
-/// 横向（默认）：按可见 tick 范围沿 x 轴分段渲染，key 行沿 y 轴：
-/// - 第一个调号事件**之前**的区间：无调号模式（黑键行色带，无根音高亮）
-/// - 每个调号事件生效区间：调内/调外音统一用黑白键条纹（黑键行条纹色、白键行背景色），
-///   仅根音行用 `PR_ROOT_NOTE` 深蓝高亮
-/// - 工程无任何调号事件：全部走无调号模式
-/// - 八度线 = C 顶部横线
-///
-/// 纵向（瀑布流）：时间轴沿 y（tick0 在顶部、向下增大），key 列沿 x（key0 最左）；
-/// 分段/条纹/根音逻辑与横向一致，仅坐标转置，八度线 = C 左缘竖线。
+/// 绘制 PR 背景（工作调式 + 八度/主音分组线）。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn paint(
     painter: &egui::Painter,
@@ -27,232 +20,166 @@ pub fn paint(
     kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    key_sig_events: &[KeySigEvent],
     content_opacity: f32,
 ) {
+    match view.layout.mode {
+        ScaleViewMode::Chromatic => paint_chromatic(painter, content_rect, kb_w, kh, view),
+        ScaleViewMode::Highlight => {
+            paint_highlight(painter, content_rect, kb_w, kh, view, content_opacity)
+        }
+        ScaleViewMode::Scale => paint_scale(painter, content_rect, kb_w, kh, view, content_opacity),
+    }
+    match view.layout.mode {
+        ScaleViewMode::Scale => paint_root_lines(painter, content_rect, kb_w, kh, view),
+        ScaleViewMode::Chromatic | ScaleViewMode::Highlight => {
+            paint_octave_lines(painter, content_rect, kb_w, kh, view)
+        }
+    }
+}
+
+/// 某个可见键在内容区中的整行矩形；不在可见视口内或隐藏时返回 None。
+fn row_rect(
+    content_rect: egui::Rect,
+    kb_w: f32,
+    kh: f32,
+    view: &PianoRollView,
+    key: u16,
+) -> Option<egui::Rect> {
+    if !view.layout.is_visible_key(key) {
+        return None;
+    }
+    let cross = view.key_to_cross_px(key as u8);
     match view.orientation() {
-        Orientation::Horizontal => paint_horizontal(
-            painter,
-            content_rect,
-            kb_w,
-            kh,
-            view,
-            key_sig_events,
-            content_opacity,
-        ),
-        Orientation::Vertical => paint_vertical(
-            painter,
-            content_rect,
-            kb_w,
-            kh,
-            view,
-            key_sig_events,
-            content_opacity,
-        ),
+        Orientation::Horizontal => {
+            let y = content_rect.min.y + cross;
+            if y + kh < content_rect.min.y || y > content_rect.max.y {
+                return None;
+            }
+            let left = content_rect.min.x + kb_w;
+            Some(egui::Rect::from_min_size(
+                egui::pos2(left, y),
+                egui::vec2((content_rect.max.x - left).max(0.0), kh),
+            ))
+        }
+        Orientation::Vertical => {
+            let x = content_rect.min.x + cross;
+            if x + kh < content_rect.min.x || x > content_rect.max.x {
+                return None;
+            }
+            Some(egui::Rect::from_min_size(
+                egui::pos2(x, content_rect.min.y),
+                egui::vec2(kh, content_rect.height()),
+            ))
+        }
     }
 }
 
-/// 横向（默认）背景：保留原逐像素公式，content_rect 含键盘列，时间轴 x 起点 = `content_rect.min.x + kb_w`。
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn paint_horizontal(
+fn fill_row(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    if rect.width() > 0.0 && rect.height() > 0.0 && color.a() > 0 {
+        painter.rect_filled(rect, 0.0, color);
+    }
+}
+
+/// 全部模式：标准半音键盘的黑键条纹底纹。
+fn paint_chromatic(
     painter: &egui::Painter,
     content_rect: egui::Rect,
     kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    key_sig_events: &[KeySigEvent],
-    content_opacity: f32,
 ) {
-    let (tick_start, tick_end) = view.visible_tick_range(content_rect.width());
-    let tick_start = tick_start.max(0.0);
-    let tick_end = tick_end.max(tick_start);
-
-    match key_sig_events.first() {
-        None => {
-            paint_black_key_rows(painter, content_rect, kb_w, kh, view, tick_start, tick_end);
+    let bk_color = crate::theme::stripe_bg();
+    for key in view.layout.visible_keys() {
+        if !yinhe_types::is_black_key(key as u8) {
+            continue;
         }
-        Some(first) => {
-            let first_tick = first.tick as f64;
-            // 第一个调号事件之前的区间：无调号模式
-            if tick_start < first_tick {
-                paint_black_key_rows(
-                    painter,
-                    content_rect,
-                    kb_w,
-                    kh,
-                    view,
-                    tick_start,
-                    first_tick.min(tick_end),
-                );
-            }
-            // 第一个调号事件起：调式分段
-            if tick_end > first_tick {
-                paint_scale_background(
-                    painter,
-                    content_rect,
-                    kb_w,
-                    kh,
-                    view,
-                    key_sig_events,
-                    content_opacity,
-                );
-            }
+        if let Some(rect) = row_rect(content_rect, kb_w, kh, view, key) {
+            fill_row(painter, rect, bk_color);
         }
     }
-    paint_octave_lines(painter, content_rect, kb_w, view);
 }
 
-/// 按调号区间渲染 piano roll 背景条带（横向）。
-///
-/// 调用方保证 `key_sig_events` 非空且按 tick 有序（模型层 set/insert 后均 sort）。
-/// 渲染从 `max(tick_start, 第一个调号事件 tick)` 开始——之前的区间由调用方用
-/// 无调号模式绘制。
-fn paint_scale_background(
+/// 高亮模式：完整半音行，调内行轻高亮、主音行更明显，黑键保留条纹。
+fn paint_highlight(
     painter: &egui::Painter,
     content_rect: egui::Rect,
     kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    key_sig_events: &[KeySigEvent],
     content_opacity: f32,
 ) {
-    let content_left = content_rect.min.x + kb_w;
-    let h = content_rect.height();
-    let (key_lo, key_hi) = view.visible_cross_range(h);
-
-    // 按 tick 区间渲染
-    let (tick_start, tick_end) = view.visible_tick_range(content_rect.width());
-    let tick_start = tick_start.max(0.0);
-    let tick_end = tick_end.max(tick_start);
-
-    // 调内/调外音统一用黑白键条纹（黑键行条纹色、白键行背景色）；根音行用蓝色高亮
     let bk_color = crate::theme::stripe_bg();
     let root_color = crate::theme::selected_bg().gamma_multiply(content_opacity);
-    let ppt = view.base.pixels_per_tick;
-    let scroll_x = view.base.scroll_x;
-
-    // 第一个调号事件之前的区间不归这里画，段起点从 first.tick 起算
-    let first_tick = key_sig_events[0].tick as f64;
-    let mut seg_start = tick_start.max(first_tick);
-
-    // 找到 seg_start 之前最后一个调号（当前生效的调号）
-    let mut start_idx = 0usize;
-    for (i, ev) in key_sig_events.iter().enumerate() {
-        if (ev.tick as f64) <= seg_start {
-            start_idx = i;
-        } else {
-            break;
-        }
-    }
-
-    // 遍历可见调号区间
-    let mut idx = start_idx;
-    loop {
-        let root = key_sig_events[idx].root;
-        let seg_end = if idx + 1 < key_sig_events.len() {
-            (key_sig_events[idx + 1].tick as f64).min(tick_end)
-        } else {
-            tick_end
+    let scale_color = crate::theme::selected_bg().gamma_multiply(content_opacity * 0.24);
+    for key in view.layout.visible_keys() {
+        let Some(rect) = row_rect(content_rect, kb_w, kh, view, key) else {
+            continue;
         };
-
-        if seg_start < tick_end && seg_end > tick_start {
-            // 区间 x 范围（clamp 到 content 区域）
-            let x_start = (content_left + seg_start as f32 * ppt - scroll_x).max(content_left);
-            let x_end = (content_left + seg_end as f32 * ppt - scroll_x).min(content_rect.max.x);
-            let seg_w = x_end - x_start;
-
-            if seg_w > 0.0 {
-                for key in key_lo..=key_hi {
-                    let pc = key % 12;
-                    let color = if pc == root {
-                        root_color // 根音高亮
-                    } else if yinhe_types::is_black_key(key) {
-                        bk_color // 黑键行条纹（调内/调外统一）
-                    } else {
-                        continue; // 白键行 = 背景色
-                    };
-                    let row_h = (view.layout.row_units(key as u16) * kh).max(1.0);
-                    let screen_y = content_rect.min.y + view.key_to_y(key);
-                    if screen_y + row_h < content_rect.min.y || screen_y > content_rect.max.y {
-                        continue;
-                    }
-                    painter.rect_filled(
-                        egui::Rect::from_min_size(
-                            egui::pos2(x_start, screen_y),
-                            egui::vec2(seg_w, row_h),
-                        ),
-                        0.0,
-                        color,
-                    );
-                }
-            }
-        }
-
-        if seg_end >= tick_end || idx + 1 >= key_sig_events.len() {
-            break;
-        }
-        seg_start = seg_end;
-        idx += 1;
+        let color = if view.layout.is_root(key) {
+            root_color
+        } else if view.layout.in_scale(key) {
+            scale_color
+        } else if yinhe_types::is_black_key(key as u8) {
+            bk_color
+        } else {
+            continue;
+        };
+        fill_row(painter, rect, color);
     }
 }
 
-/// 无调号时的标准钢琴布局：画黑键行色带（无根音蓝色）（横向）。
-///
-/// 仅画 `[seg_start, seg_end)` tick 区间对应的 x 范围（clamp 到可见区域）。
-/// 用于"工程无调号"或"第一个调号事件之前"的区间。
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn paint_black_key_rows(
+/// 音阶模式：每行等高，只保留调内行；主音行高亮，其余行用极轻分隔线区分。
+fn paint_scale(
     painter: &egui::Painter,
     content_rect: egui::Rect,
     kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    seg_start: f64,
-    seg_end: f64,
+    content_opacity: f32,
 ) {
-    let content_left = content_rect.min.x + kb_w;
-    let h = content_rect.height();
-    let (key_lo, key_hi) = view.visible_cross_range(h);
-
-    // 区间 x 范围（clamp 到 content 区域）
-    let ppt = view.base.pixels_per_tick;
-    let scroll_x = view.base.scroll_x;
-    let x_start = (content_left + seg_start as f32 * ppt - scroll_x).max(content_left);
-    let x_end = (content_left + seg_end as f32 * ppt - scroll_x).min(content_rect.max.x);
-    let seg_w = x_end - x_start;
-    if seg_w <= 0.0 {
-        return;
-    }
-
-    let bk_color = crate::theme::stripe_bg();
-    for key in key_lo..=key_hi {
-        if !yinhe_types::is_black_key(key) {
+    let root_color = crate::theme::selected_bg().gamma_multiply(content_opacity);
+    let separator = crate::theme::line_fg().gamma_multiply(0.28);
+    for key in view.layout.visible_keys() {
+        let Some(rect) = row_rect(content_rect, kb_w, kh, view, key) else {
             continue;
+        };
+        if view.layout.is_root(key) {
+            fill_row(painter, rect, root_color);
         }
-        let row_h = (view.layout.row_units(key as u16) * kh).max(1.0);
-        let screen_y = content_rect.min.y + view.key_to_y(key);
-        if screen_y + row_h < content_rect.min.y || screen_y > content_rect.max.y {
-            continue;
+        // 行间细分隔线（不抢音符视觉）。
+        match view.orientation() {
+            Orientation::Horizontal => {
+                painter.hline(
+                    egui::Rangef::new(rect.min.x, rect.max.x),
+                    rect.min.y,
+                    egui::Stroke::new(1.0, separator),
+                );
+            }
+            Orientation::Vertical => {
+                painter.vline(
+                    rect.min.x,
+                    egui::Rangef::new(rect.min.y, rect.max.y),
+                    egui::Stroke::new(1.0, separator),
+                );
+            }
         }
-        painter.rect_filled(
-            egui::Rect::from_min_size(egui::pos2(x_start, screen_y), egui::vec2(seg_w, row_h)),
-            0.0,
-            bk_color,
-        );
     }
 }
 
-/// 最高键的外缘（横向 = 顶边 y；纵向 = 右边缘 x），相对内容区左上角。
-///
-/// 八度线只画在每个 C 的 B/C 界线上；最后一键（如 128 键时的 G9）之后没有 C，
-/// 需要额外收一条线，否则画布最上方/最右方是敞口的。
+/// 最高键（最后一行）的外缘（横向 = 顶边 y；纵向 = 右边缘 x），相对内容区左上角。
 pub(super) fn top_key_edge(view: &PianoRollView) -> f32 {
-    let top = view.layout.end() as u8;
+    let rows = view.layout.row_count();
+    let Some(last_row) = rows.checked_sub(1) else {
+        return 0.0;
+    };
+    let top = view
+        .layout
+        .row_to_key(last_row)
+        .unwrap_or(view.layout.end()) as u8;
     if view.is_vertical() {
-        let row_w = (view.layout.row_units(top as u16) * view.key_height).max(1.0);
-        view.key_to_cross_px(top) + row_w
+        view.key_to_cross_px(top) + view.key_height
     } else {
-        view.key_to_y(top)
+        view.key_to_cross_px(top)
     }
 }
 
@@ -264,15 +191,16 @@ pub(super) fn octave_line_cross_px(view: &PianoRollView, key: u16) -> f32 {
     if view.is_vertical() {
         view.key_to_cross_px(key as u8)
     } else {
-        view.key_to_y(key as u8) + view.layout.row_units(key) * view.key_height
+        view.key_to_y(key as u8) + view.key_height
     }
 }
 
-/// 绘制八度横线（每个 C 位置一条细线）（横向）。
+/// 绘制八度线（每个 C 的底缘/左缘，全部/高亮模式）。
 fn paint_octave_lines(
     painter: &egui::Painter,
     content_rect: egui::Rect,
     kb_w: f32,
+    _kh: f32,
     view: &PianoRollView,
 ) {
     let octave_line = crate::theme::line_fg();
@@ -283,271 +211,146 @@ fn paint_octave_lines(
         if key_idx < start {
             continue;
         }
-        let key = key_idx as u8;
-        // 八度线画在 C 的底缘（B/C 之间），而不是 C 的顶缘（C/C# 之间）。
-        let screen_y = content_rect.min.y + octave_line_cross_px(view, key as u16);
-        if screen_y < content_rect.min.y || screen_y > content_rect.max.y {
+        let key = key_idx as u16;
+        if !view.layout.is_visible_key(key) {
             continue;
         }
-        painter.line_segment(
-            [
-                egui::pos2(content_left, screen_y),
-                egui::pos2(content_rect.max.x, screen_y),
-            ],
-            egui::Stroke::new(1.0, octave_line),
-        );
+        let cross = octave_line_cross_px(view, key);
+        match view.orientation() {
+            Orientation::Horizontal => {
+                let screen_y = content_rect.min.y + cross;
+                if screen_y < content_rect.min.y || screen_y > content_rect.max.y {
+                    continue;
+                }
+                painter.line_segment(
+                    [
+                        egui::pos2(content_left, screen_y),
+                        egui::pos2(content_rect.max.x, screen_y),
+                    ],
+                    egui::Stroke::new(1.0, octave_line),
+                );
+            }
+            Orientation::Vertical => {
+                let screen_x = content_rect.min.x + cross;
+                if screen_x < content_rect.min.x || screen_x > content_rect.max.x {
+                    continue;
+                }
+                painter.line_segment(
+                    [
+                        egui::pos2(screen_x, content_rect.min.y),
+                        egui::pos2(screen_x, content_rect.max.y),
+                    ],
+                    egui::Stroke::new(1.0, octave_line),
+                );
+            }
+        }
     }
     // 最高键的外缘也收一条线（128 键时 = G9 顶部），代表最后一个键。
-    let top_y = content_rect.min.y + top_key_edge(view);
-    if top_y >= content_rect.min.y && top_y <= content_rect.max.y {
-        painter.line_segment(
-            [
-                egui::pos2(content_left, top_y),
-                egui::pos2(content_rect.max.x, top_y),
-            ],
-            egui::Stroke::new(1.0, octave_line),
-        );
-    }
-}
-
-// ── 纵向（瀑布流）：时间轴沿 y（tick0 顶部、向下增大），音高沿 x（key0 左、key127 右）──
-
-/// 纵向背景主体：content_rect 即音乐区（无键盘列）。
-/// 可见 key 列与可见 tick 区间只求一次，供无调号段与调号分段共用。
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn paint_vertical(
-    painter: &egui::Painter,
-    content_rect: egui::Rect,
-    _kb_w: f32,
-    kh: f32,
-    view: &PianoRollView,
-    key_sig_events: &[KeySigEvent],
-    content_opacity: f32,
-) {
-    let (key_lo, key_hi) = view.visible_cross_range(content_rect.width());
-    let (tick_start, tick_end) = view.visible_main_range(content_rect.height());
-    let tick_start = tick_start.max(0.0);
-    let tick_end = tick_end.max(tick_start);
-
-    match key_sig_events.first() {
-        None => {
-            paint_black_key_rows_v(
-                painter,
-                content_rect,
-                kh,
-                view,
-                key_lo,
-                key_hi,
-                tick_start,
-                tick_end,
-            );
-        }
-        Some(first) => {
-            let first_tick = first.tick as f64;
-            // 第一个调号事件之前的区间：无调号模式
-            if tick_start < first_tick {
-                paint_black_key_rows_v(
-                    painter,
-                    content_rect,
-                    kh,
-                    view,
-                    key_lo,
-                    key_hi,
-                    tick_start,
-                    first_tick.min(tick_end),
+    let top = top_key_edge(view);
+    match view.orientation() {
+        Orientation::Horizontal => {
+            let top_y = content_rect.min.y + top;
+            if top_y >= content_rect.min.y && top_y <= content_rect.max.y {
+                painter.line_segment(
+                    [
+                        egui::pos2(content_left, top_y),
+                        egui::pos2(content_rect.max.x, top_y),
+                    ],
+                    egui::Stroke::new(1.0, octave_line),
                 );
             }
-            // 第一个调号事件起：调式分段
-            if tick_end > first_tick {
-                paint_scale_background_v(
-                    painter,
-                    content_rect,
-                    kh,
-                    view,
-                    key_lo,
-                    key_hi,
-                    key_sig_events,
-                    tick_start,
-                    tick_end,
-                    content_opacity,
+        }
+        Orientation::Vertical => {
+            let top_x = content_rect.min.x + top;
+            if top_x >= content_rect.min.x && top_x <= content_rect.max.x {
+                painter.line_segment(
+                    [
+                        egui::pos2(top_x, content_rect.min.y),
+                        egui::pos2(top_x, content_rect.max.y),
+                    ],
+                    egui::Stroke::new(1.0, octave_line),
                 );
             }
         }
     }
-    paint_octave_lines_v(painter, content_rect, view);
 }
 
-/// 按调号区间渲染纵向色带：每个可见 key 是竖列（x，宽 kh），tick 区间沿 y（高度为主轴像素差）。
-///
-/// 调用方保证 `key_sig_events` 非空且按 tick 有序。段起点从 `max(tick_start, first.tick)` 起算，
-/// 之前的区间由调用方用无调号模式绘制。
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn paint_scale_background_v(
+/// 音阶模式的分组线：以工作调式主音为每组音阶的视觉分界。
+fn paint_root_lines(
     painter: &egui::Painter,
     content_rect: egui::Rect,
+    kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    key_lo: u8,
-    key_hi: u8,
-    key_sig_events: &[KeySigEvent],
-    tick_start: f64,
-    tick_end: f64,
-    content_opacity: f32,
 ) {
-    let bk_color = crate::theme::stripe_bg();
-    let root_color = crate::theme::selected_bg().gamma_multiply(content_opacity);
-
-    // 第一个调号事件之前的区间不归这里画，段起点从 first.tick 起算
-    let first_tick = key_sig_events[0].tick as f64;
-    let mut seg_start = tick_start.max(first_tick);
-
-    // 找到 seg_start 之前最后一个调号（当前生效的调号）
-    let mut start_idx = 0usize;
-    for (i, ev) in key_sig_events.iter().enumerate() {
-        if (ev.tick as f64) <= seg_start {
-            start_idx = i;
-        } else {
-            break;
+    let line_color = crate::theme::line_fg();
+    let content_left = content_rect.min.x + kb_w;
+    for key in view.layout.visible_keys() {
+        if !view.layout.is_root(key) {
+            continue;
         }
-    }
-
-    // 遍历可见调号区间
-    let mut idx = start_idx;
-    loop {
-        let root = key_sig_events[idx].root;
-        let seg_end = if idx + 1 < key_sig_events.len() {
-            (key_sig_events[idx + 1].tick as f64).min(tick_end)
-        } else {
-            tick_end
-        };
-
-        if seg_start < tick_end && seg_end > tick_start {
-            // 区间 y 范围（时间轴反转：seg_start 在下、seg_end 在上；取 min/max 再 clamp）
-            let y_a = content_rect.min.y + view.tick_to_main_px(seg_start);
-            let y_b = content_rect.min.y + view.tick_to_main_px(seg_end);
-            let y_start = y_a.min(y_b).max(content_rect.min.y);
-            let y_end = y_a.max(y_b).min(content_rect.max.y);
-            let seg_h = y_end - y_start;
-
-            if seg_h > 0.0 {
-                for key in key_lo..=key_hi {
-                    let pc = key % 12;
-                    let color = if pc == root {
-                        root_color // 根音高亮
-                    } else if yinhe_types::is_black_key(key) {
-                        bk_color // 黑键列条纹（调内/调外统一）
-                    } else {
-                        continue; // 白键列 = 背景色
-                    };
-                    let row_w = (view.layout.row_units(key as u16) * kh).max(1.0);
-                    let x = content_rect.min.x + view.key_to_cross_px(key);
-                    if x + row_w < content_rect.min.x || x > content_rect.max.x {
-                        continue;
-                    }
-                    painter.rect_filled(
-                        egui::Rect::from_min_size(egui::pos2(x, y_start), egui::vec2(row_w, seg_h)),
-                        0.0,
-                        color,
-                    );
+        match view.orientation() {
+            Orientation::Horizontal => {
+                let screen_y = content_rect.min.y + view.key_to_cross_px(key as u8) + kh;
+                if screen_y < content_rect.min.y || screen_y > content_rect.max.y {
+                    continue;
                 }
+                painter.line_segment(
+                    [
+                        egui::pos2(content_left, screen_y),
+                        egui::pos2(content_rect.max.x, screen_y),
+                    ],
+                    egui::Stroke::new(1.0, line_color),
+                );
+            }
+            Orientation::Vertical => {
+                let screen_x = content_rect.min.x + view.key_to_cross_px(key as u8);
+                if screen_x < content_rect.min.x || screen_x > content_rect.max.x {
+                    continue;
+                }
+                painter.line_segment(
+                    [
+                        egui::pos2(screen_x, content_rect.min.y),
+                        egui::pos2(screen_x, content_rect.max.y),
+                    ],
+                    egui::Stroke::new(1.0, line_color),
+                );
             }
         }
-
-        if seg_end >= tick_end || idx + 1 >= key_sig_events.len() {
-            break;
-        }
-        seg_start = seg_end;
-        idx += 1;
     }
-}
-
-/// 无调号时的纵向黑键列色带（无根音蓝色）。
-///
-/// 仅画 `[seg_start, seg_end)` tick 区间对应的 y 范围（clamp 到可见区域）。
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn paint_black_key_rows_v(
-    painter: &egui::Painter,
-    content_rect: egui::Rect,
-    kh: f32,
-    view: &PianoRollView,
-    key_lo: u8,
-    key_hi: u8,
-    seg_start: f64,
-    seg_end: f64,
-) {
-    if seg_end <= seg_start {
-        return;
-    }
-    // 区间 y 范围（时间轴反转：seg_start 在下、seg_end 在上；取 min/max 再 clamp）
-    let y_a = content_rect.min.y + view.tick_to_main_px(seg_start);
-    let y_b = content_rect.min.y + view.tick_to_main_px(seg_end);
-    let y_start = y_a.min(y_b).max(content_rect.min.y);
-    let y_end = y_a.max(y_b).min(content_rect.max.y);
-    let seg_h = y_end - y_start;
-    if seg_h <= 0.0 {
-        return;
-    }
-
-    let bk_color = crate::theme::stripe_bg();
-    for key in key_lo..=key_hi {
-        if !yinhe_types::is_black_key(key) {
-            continue;
+    let top = top_key_edge(view);
+    match view.orientation() {
+        Orientation::Horizontal => {
+            let top_y = content_rect.min.y + top;
+            if top_y >= content_rect.min.y && top_y <= content_rect.max.y {
+                painter.line_segment(
+                    [
+                        egui::pos2(content_left, top_y),
+                        egui::pos2(content_rect.max.x, top_y),
+                    ],
+                    egui::Stroke::new(1.0, line_color),
+                );
+            }
         }
-        let row_w = (view.layout.row_units(key as u16) * kh).max(1.0);
-        let x = content_rect.min.x + view.key_to_cross_px(key);
-        if x + row_w < content_rect.min.x || x > content_rect.max.x {
-            continue;
+        Orientation::Vertical => {
+            let top_x = content_rect.min.x + top;
+            if top_x >= content_rect.min.x && top_x <= content_rect.max.x {
+                painter.line_segment(
+                    [
+                        egui::pos2(top_x, content_rect.min.y),
+                        egui::pos2(top_x, content_rect.max.y),
+                    ],
+                    egui::Stroke::new(1.0, line_color),
+                );
+            }
         }
-        painter.rect_filled(
-            egui::Rect::from_min_size(egui::pos2(x, y_start), egui::vec2(row_w, seg_h)),
-            0.0,
-            bk_color,
-        );
-    }
-}
-
-/// 绘制八度竖线（每个 C 左缘一条细线，从顶部画到底部）（纵向）。
-///
-/// 纵向低音在左：B 在 C 左边，两者分界线是 C 的左缘，不是右缘（C/C#）。
-fn paint_octave_lines_v(painter: &egui::Painter, content_rect: egui::Rect, view: &PianoRollView) {
-    let octave_line = crate::theme::line_fg();
-    let start = view.layout.start as usize;
-    let end = view.layout.end() as usize;
-    for key_idx in (0..=end).step_by(12) {
-        if key_idx < start {
-            continue;
-        }
-        let key = key_idx as u8;
-        // 八度线画在 C 的左缘（B/C 之间），与键盘 gutter 的八度线一致。
-        let x = content_rect.min.x + octave_line_cross_px(view, key as u16);
-        if x < content_rect.min.x || x > content_rect.max.x {
-            continue;
-        }
-        painter.line_segment(
-            [
-                egui::pos2(x, content_rect.min.y),
-                egui::pos2(x, content_rect.max.y),
-            ],
-            egui::Stroke::new(1.0, octave_line),
-        );
-    }
-    // 最高键的外缘也收一条线（纵向时是最右键的右缘），代表最后一个键。
-    let top_x = content_rect.min.x + top_key_edge(view);
-    if top_x >= content_rect.min.x && top_x <= content_rect.max.x {
-        painter.line_segment(
-            [
-                egui::pos2(top_x, content_rect.min.y),
-                egui::pos2(top_x, content_rect.max.y),
-            ],
-            egui::Stroke::new(1.0, octave_line),
-        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yinhe_types::Orientation;
+    use yinhe_types::{Orientation, PianoRollView, ScaleViewMode, WorkingScale};
 
     /// 最高键的外缘：128 键滚到顶时是 G9 顶边（横向 = 内容区 y=0），纵向是最右键的右缘。
     #[test]
@@ -599,5 +402,20 @@ mod tests {
         );
         // 旧错误位置：C 的右缘 = 130px（C/C# 之间）。
         assert!((c0_left - 130.0).abs() > 5.0);
+    }
+
+    #[test]
+    fn scale_top_edge_uses_last_visible_row() {
+        let mut view = PianoRollView {
+            key_height: 10.0,
+            ..Default::default()
+        };
+        view.layout =
+            yinhe_types::PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale);
+        // C 大调 128 键最后一行是 key 127，总行数 75；横向顶边在 0。
+        assert_eq!(view.layout.row_count(), 75);
+        assert_eq!(top_key_edge(&view), 0.0);
+        view.orientation = Orientation::Vertical;
+        assert_eq!(top_key_edge(&view), 750.0);
     }
 }

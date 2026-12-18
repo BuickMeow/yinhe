@@ -220,7 +220,6 @@ impl App {
             Vec::new();
         let mut velocity_edits: Vec<(yinhe_types::VelocityEdit, u32)> = Vec::new();
 
-        let mut open_scale_dialog = false;
         // 和弦指示器 / AUTO 量化的解析结果：都依赖文档只读状态，
         // 在拿到可变 guard 之前算好，避免和后面的 `ReplaceGuard` 借用冲突。
         let (chord, quantize_auto_resolved) = {
@@ -283,7 +282,7 @@ impl App {
                 egui::Rect::from_min_max(egui::pos2(pr_rect.min.x, tool_rect.max.y), pr_rect.max);
 
             let mut event = None;
-            let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+            let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
             let mut pencil_note_drag: Option<crate::piano_view::PencilNoteDrag> = None;
             let mut note_resize_delta: Option<(crate::piano_view::ResizeSide, i64)> = None;
             let mut selection_scale_delta: Option<u64> = None;
@@ -292,26 +291,48 @@ impl App {
             let mut selection_velocity_delta: Option<i16> = None;
             let mut velocity_ghost_notes: Vec<crate::piano_view::VelocityGhostNote> = Vec::new();
             let mut preview_reqs: Vec<crate::piano_view::PreviewReq> = Vec::new();
-            // 顶部工具栏（需要文档视图状态：键数 / Scale / 调式选择）。
-            let key_sig = crate::widgets::timecode::current_key_sig(doc);
-            let fold_mask = key_sig.map(|(root, scale)| scale.pitch_classes(root));
-            let scale_label = key_sig
-                .map(|(root, scale)| {
-                    format!(
-                        "{} {}",
-                        yinhe_types::NOTE_NAMES[(root % 12) as usize],
-                        scale.english_name()
-                    )
-                })
-                .unwrap_or_else(|| "--".to_string());
+            // 顶部工具栏（工作调式/显示模式 + 视图状态）。
+            let project_tuple = crate::widgets::timecode::project_key_sig(doc);
+            let project_key = yinhe_types::WorkingScale {
+                root: project_tuple.0 % 12,
+                scale: project_tuple.1,
+            };
+            // 未手选/未采样时（全部模式）跟随当前光标工程调号；
+            // 首次进入高亮/音阶或手动选调时采样并固定，此后不自动换轴。
+            let mut working = match doc.edit.working_scale {
+                Some((root, scale)) => yinhe_types::WorkingScale {
+                    root: root % 12,
+                    scale,
+                },
+                None => project_key,
+            };
+            let working_before = working;
+            let expand_allowed = !ui.ctx().text_edit_focused()
+                && !self.settings.audio().ui_session.show_settings
+                && !self.settings.audio().ui_session.shortcut_recording;
+            let focused = ui.input(|i| i.focused);
+            let expand_held = if !focused || !expand_allowed {
+                false
+            } else {
+                let kb = &self.settings.audio().keybindings;
+                let combos = kb.get(yinhe_editor_core::shortcuts::ACTION_PR_SCALE_EXPAND);
+                ui.input(|i| combos.iter().any(|c| crate::shortcuts::combo_down(c, i)))
+            };
+            doc.edit.scale_expand_held = focused && expand_held;
+            if !focused {
+                doc.edit.scale_expand_latched = false;
+            }
             let clip_enabled = self.settings.audio().clip_enabled;
-            if crate::chrome::pr_toolbar::show(
+            let working_choice = crate::chrome::pr_toolbar::show(
                 ui,
                 tool_rect,
                 &mut self.active_tool,
                 &mut doc.edit.pianoroll_view,
-                fold_mask,
-                &scale_label,
+                &mut working,
+                project_key,
+                &mut doc.edit.scale_view_mode,
+                &mut doc.edit.scale_expand_latched,
+                expand_held,
                 &mut doc.edit.pr_clip_mode,
                 clip_enabled,
                 chord.as_deref(),
@@ -320,9 +341,23 @@ impl App {
                 quantize_auto_resolved,
                 doc.data.model.meta.ppq,
                 self.settings.audio_mut(),
-            ) {
-                open_scale_dialog = true;
+            );
+            if working != working_before || working_choice {
+                doc.edit.working_scale = Some((working.root, working.scale));
+            } else if doc.edit.scale_view_mode != yinhe_types::ScaleViewMode::Chromatic
+                && doc.edit.working_scale.is_none()
+            {
+                doc.edit.working_scale = Some((project_key.root, project_key.scale));
+                working = project_key;
             }
+            let base_mode = doc.edit.scale_view_mode;
+            let effective_mode = if base_mode == yinhe_types::ScaleViewMode::Scale
+                && (expand_held || doc.edit.scale_expand_latched)
+            {
+                yinhe_types::ScaleViewMode::Highlight
+            } else {
+                base_mode
+            };
             ui.scope_builder(egui::UiBuilder::new().max_rect(piano_rect), |ui| {
                 let _piano_total_start = if yinhe_memtrace::perf_probe::enabled() {
                     Some(std::time::Instant::now())
@@ -531,7 +566,6 @@ impl App {
                     pr_quantize,
                     tpb,
                     Some((tpb, ts_num, ts_den, &ts_events)),
-                    &doc.data.model.conductor.key_sig,
                     &mut self.piano_last_cursor_tick,
                     follow_mode,
                     &self.active_tool,
@@ -557,6 +591,12 @@ impl App {
                     default_gate,
                     square_lock_ticks,
                     &mut self.piano_square_prev,
+                    Some(piano_view::ScaleTarget {
+                        working,
+                        mode: effective_mode,
+                        base_mode,
+                        expand_restore: &mut doc.edit.scale_expand_restore,
+                    }),
                 );
                 if let Some(t0) = _piano_total_start {
                     yinhe_memtrace::perf_probe::record_piano_total(t0.elapsed());
@@ -578,14 +618,6 @@ impl App {
         let queued_menu = crate::arrange::context_menu::take_queued_actions(ui.ctx());
         if !queued_menu.is_empty() {
             self.apply_timeline_menu_actions(ui.ctx(), queued_menu);
-        }
-
-        if open_scale_dialog {
-            let doc = &self.docs.workspace_mut().documents[idx];
-            let cur = crate::widgets::timecode::current_key_sig(doc);
-            let override_on = doc.edit.key_sig_override.is_some();
-            let use_events = doc.edit.key_sig_use_events;
-            self.dialogs.scale.open_at(cur, override_on, use_events);
         }
 
         // 音符听觉预览（铅笔新建/拖拽、选框拖拽触发）。
@@ -653,7 +685,16 @@ impl App {
                         return;
                     };
                     let mut sel = yinhe_core::Selection::default();
-                    sel.add_rect_track(t_start, t_end, key_lo, key_hi, track_lo, track_hi);
+                    let fixed = {
+                        let layout = &self.docs.workspace_mut().documents[idx]
+                            .edit
+                            .pianoroll_view
+                            .layout;
+                        Some(layout.editable_keys())
+                    };
+                    sel.add_rect_track_keys(
+                        t_start, t_end, key_lo, key_hi, track_lo, track_hi, fixed,
+                    );
                     self.docs.workspace_mut().documents[idx].edit.selected = sel;
                     self.with_undo(t!("undo.eraser_delete").as_ref(), |doc| {
                         doc.delete_selected()

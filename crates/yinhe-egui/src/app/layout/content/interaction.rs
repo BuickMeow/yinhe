@@ -184,8 +184,11 @@ impl App {
         view.base.dirty = true;
     }
 
-    pub(super) fn handle_note_drag(&mut self, note_drag_delta: Option<(i64, i32, bool)>) {
-        if let Some((delta_ticks, delta_keys, alt)) = note_drag_delta {
+    pub(super) fn handle_note_drag(
+        &mut self,
+        note_drag_delta: Option<crate::piano_view::NoteDragDelta>,
+    ) {
+        if let Some(delta) = note_drag_delta {
             let Some(idx) = self.docs.workspace_mut().active_doc else {
                 return;
             };
@@ -196,14 +199,14 @@ impl App {
             if let Some(rects) = doc.edit.sel_rect.take_before_last_commit() {
                 before.sel_rect.rects = rects;
             }
-            let (action, label) = if alt {
+            let (action, label) = if delta.alt {
                 (
-                    doc.duplicate_selected_to(delta_ticks, delta_keys),
+                    doc.duplicate_selected_to_pitch(delta.delta_ticks, &delta.pitch),
                     t!("undo.duplicate_move").to_string(),
                 )
             } else {
                 (
-                    doc.move_selected_notes(delta_ticks, delta_keys),
+                    doc.move_selected_notes_pitch(delta.delta_ticks, &delta.pitch),
                     t!("undo.move_notes").to_string(),
                 )
             };

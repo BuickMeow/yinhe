@@ -34,6 +34,10 @@ pub(crate) struct EdgeGestureState {
 pub(crate) struct SelDragFrameState {
     /// 选区整体移动：(origin_tick, origin_key, alt)。None = 未在移动。
     pub(crate) note_drag_origin: Option<(f64, f64, bool)>,
+    /// 组拖开始时冻结的布局（音阶模式按行位移，手势期间不变）。
+    pub(crate) note_drag_layout: Option<yinhe_types::PitchLayout>,
+    /// 组拖选中音符的行范围 `(min_row, max_row)`，用于整组位移边界约束。
+    pub(crate) note_drag_row_range: Option<(i32, i32)>,
     /// 拖拽中预计算的选中音符（选区移动/选区缩放共用，press 时构建一次）。
     /// `Arc` 存储：状态经 egui persisted data 跨帧保存，而 `get_persisted`
     /// 返回 clone——全选拖拽时 Vec 每帧 clone 是 GB 级开销，Arc 化后 O(1)。
@@ -98,6 +102,12 @@ impl SelDragFrameState {
             note_drag_origin: ui
                 .data_mut(|d| d.get_persisted(ui.scope_id().with("note_drag_origin")))
                 .unwrap_or(None),
+            note_drag_layout: ui
+                .data_mut(|d| d.get_persisted(ui.scope_id().with("note_drag_layout")))
+                .unwrap_or(None),
+            note_drag_row_range: ui
+                .data_mut(|d| d.get_persisted(ui.scope_id().with("note_drag_row_range")))
+                .unwrap_or(None),
             drag_notes: ui
                 .data_mut(|d| d.get_persisted(ui.scope_id().with("drag_notes")))
                 .unwrap_or(None),
@@ -139,6 +149,8 @@ impl SelDragFrameState {
         // 解构出各状态字段的可变引用，避免闭包整体 move `self`。
         let Self {
             note_drag_origin,
+            note_drag_layout,
+            note_drag_row_range,
             drag_notes,
             note_drag_had_moved,
             sel_resize_state,
@@ -154,6 +166,18 @@ impl SelDragFrameState {
             d.insert_persisted(
                 ui.scope_id().with("note_drag_origin"),
                 note_drag_origin.take(),
+            )
+        });
+        ui.data_mut(|d| {
+            d.insert_persisted(
+                ui.scope_id().with("note_drag_layout"),
+                note_drag_layout.take(),
+            )
+        });
+        ui.data_mut(|d| {
+            d.insert_persisted(
+                ui.scope_id().with("note_drag_row_range"),
+                *note_drag_row_range,
             )
         });
         ui.data_mut(|d| d.insert_persisted(ui.scope_id().with("drag_notes"), drag_notes.take()));
@@ -208,6 +232,8 @@ impl SelDragFrameState {
         if self.note_drag_origin.is_some() && !pointer.primary_down() && !pointer.primary_released()
         {
             self.note_drag_origin = None;
+            self.note_drag_layout = None;
+            self.note_drag_row_range = None;
             self.drag_notes = None;
             self.note_drag_had_moved = false;
             sel_rect.cancel_drag();

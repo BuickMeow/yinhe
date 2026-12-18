@@ -745,59 +745,47 @@ impl InstanceRenderer {
         if u.mode != 1 || u.key_height <= 0.0 {
             return (0, 127);
         }
-        let layout = yinhe_types::KeyLayout {
-            start: u.key_offset as u16,
-            count: u.key_count.max(1) as u16,
-            fold_mask: if u.fold_enabled == 0 {
-                0
-            } else {
-                u.fold_mask as u16
-            },
-        };
-        let first = layout.start;
-        let last = layout.end();
-        if u.orientation == 1 {
-            // 纵向瀑布流：音高轴沿 X。按行单位反查可见键，注意折叠后行高不等。
-            let kh = u.key_height;
-            let lo_units = u.scroll_x / kh;
-            let hi_units = (u.scroll_x + u.width) / kh;
-            let mut lo = first;
-            let mut hi = last;
-            for key in first..=last {
-                let b = layout.units_before(key.saturating_add(1));
-                if b > lo_units {
-                    lo = key;
-                    break;
-                }
-            }
-            for key in (first..=last).rev() {
-                let a = layout.units_before(key);
-                if a < hi_units {
-                    hi = key;
-                    break;
-                }
-            }
-            let lo = lo.saturating_sub(1).max(first);
-            let hi = hi.saturating_add(1).min(last);
-            return (lo as u8, hi as u8);
+        let first = (u.key_offset.min(255)) as u8;
+        let last = ((u.key_offset + u.key_count.saturating_sub(1)).min(255)) as u8;
+        if last < first {
+            return (first, first);
         }
-        // 横向：逐键比较行区间与视口（256 键线性扫描，代价可忽略）。
-        let mut lo = last;
-        let mut hi = first;
+        let rows = u.row_count.max(1) as f32;
+        let kh = u.key_height;
+        let mut lo: Option<u8> = None;
+        let mut hi: Option<u8> = None;
         for key in first..=last {
-            let top = layout.key_to_y(key, u.key_height, u.scroll_y);
-            let h = layout.row_units(key) * u.key_height;
-            if top + h >= 0.0 && top <= u.height {
-                lo = lo.min(key);
-                hi = hi.max(key);
+            let row_u32 = u.key_row(key);
+            if row_u32 == crate::vertex::HIDDEN_LAYOUT_ROW {
+                continue;
+            }
+            let row = row_u32 as f32;
+            let visible = if u.orientation == 1 {
+                let left = row * kh - u.scroll_x;
+                left + kh >= 0.0 && left <= u.width
+            } else {
+                let top = (rows - 1.0 - row) * kh - u.scroll_y;
+                top + kh >= 0.0 && top <= u.height
+            };
+            if visible {
+                lo = Some(lo.map_or(key, |v: u8| v.min(key)));
+                hi = Some(hi.map_or(key, |v: u8| v.max(key)));
             }
         }
-        if lo > hi {
-            return (first as u8, first as u8);
-        }
-        let lo = lo.saturating_sub(1).max(first);
-        let hi = hi.saturating_add(1).min(last);
-        (lo as u8, hi as u8)
+        let Some((lo, hi)) = lo.zip(hi) else {
+            return (first, first);
+        };
+        // 向上下各扩一个「可见键」作为粗剔除 padding（跳过隐藏键）。
+        let pad_lo = (first..=lo)
+            .rev()
+            .find(|&k| !u.pr_key_hidden(k) && k < lo)
+            .unwrap_or(lo)
+            .max(first);
+        let pad_hi = (hi..=last)
+            .find(|&k| !u.pr_key_hidden(k) && k > hi)
+            .unwrap_or(hi)
+            .min(last);
+        (pad_lo, pad_hi)
     }
 
     /// GPU compute cull draw: dispatch cull pass, then draw layers.
@@ -862,6 +850,7 @@ impl InstanceRenderer {
                     key_lo,
                     key_hi,
                     level,
+                    &uniforms,
                 );
                 let ghost = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note);
                 if let Some(ghost) = ghost {
@@ -893,6 +882,7 @@ impl InstanceRenderer {
                 &self.render.index_buffer,
                 key_lo,
                 key_hi,
+                &uniforms,
             );
             let ghost = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note);
             if let Some(ghost) = ghost {
@@ -936,6 +926,7 @@ impl InstanceRenderer {
             &self.render.index_buffer,
             key_lo,
             key_hi,
+            &uniforms,
         );
 
         let ghost = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note);

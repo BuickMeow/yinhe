@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use yinhe_core::{NoteEvent, Selection, TrackData, YinModel};
-use yinhe_types::{KEY_COUNT, KeyLayout, Note, PianoRollView, TimelineViewBase};
+use yinhe_types::{KEY_COUNT, Note, PianoRollView, PitchLayout, TimelineViewBase};
 use yinhe_wgpu::{
     NoteCacheParams, NoteLayerCache, SUMMARY_BLOCK_TICKS, build_all_notes, build_summary,
 };
@@ -261,7 +261,7 @@ fn cache_view(scroll_y: f32) -> PianoRollView {
             follow_anim_elapsed: 0.0,
         },
         key_height: 10.0,
-        layout: KeyLayout::for_key_count(256),
+        layout: PitchLayout::for_key_count(256),
         ..Default::default()
     }
 }

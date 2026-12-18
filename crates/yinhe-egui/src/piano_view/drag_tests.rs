@@ -22,7 +22,7 @@ fn test_view() -> yinhe_types::PianoRollView {
         viewport_h: 0.0,
         main_size: 0.0,
         orientation: yinhe_types::Orientation::Horizontal,
-        layout: yinhe_types::KeyLayout::default(),
+        layout: yinhe_types::PitchLayout::default(),
         scope_ticks: None,
         scope_viewport_w: 0.0,
         square_lock_ticks: None,
@@ -76,7 +76,7 @@ fn run_sel_frame(
     midi: &dyn yinhe_types::NoteSource,
     selected: &mut yinhe_core::Selection,
     cursor_tick: &mut Option<f64>,
-    note_drag_delta: &mut Option<(i64, i32, bool)>,
+    note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
     note_resize_delta: &mut Option<(yinhe_editor_core::ResizeSide, i64)>,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     track_selected: &std::collections::HashSet<u16>,
@@ -129,7 +129,7 @@ fn run_sel_frame_full(
     midi: &dyn yinhe_types::NoteSource,
     selected: &mut yinhe_core::Selection,
     cursor_tick: &mut Option<f64>,
-    note_drag_delta: &mut Option<(i64, i32, bool)>,
+    note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
     note_resize_delta: &mut Option<(yinhe_editor_core::ResizeSide, i64)>,
     selection_scale_delta: &mut Option<u64>,
     riff_repeat: &mut Option<(i64, i64)>,
@@ -249,7 +249,7 @@ fn release_after_note_move_does_not_move_playhead() {
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     sel_rect.push_rect((0.0, 480.0, 100, 100), false);
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // 音符中间按下 → 拖到 tick 360（1/16 网格：间隔 120）→ 松开。
@@ -297,10 +297,111 @@ fn release_after_note_move_does_not_move_playhead() {
 
     assert_eq!(
         note_drag_delta,
-        Some((120, 0, false)),
+        Some(crate::piano_view::NoteDragDelta::chromatic(120, 0, false)),
         "音符应移动 +120 tick"
     );
     assert_eq!(cursor_tick, None, "移动后松开不得把 playhead 跳到释放位置");
+}
+
+/// 音阶模式组拖：C E G 上移 1 行得到 D F A；高亮模式仍按半音拖到 D F# A。
+#[test]
+fn scale_mode_group_drag_uses_rows_while_highlight_uses_semitones() {
+    let layout = yinhe_types::PitchLayout::new(
+        128,
+        yinhe_types::WorkingScale::C_MAJOR,
+        yinhe_types::ScaleViewMode::Scale,
+    );
+    let midi = make_midi(vec![
+        (60, 0, 480, 0, 100),
+        (64, 0, 480, 0, 100),
+        (67, 0, 480, 0, 100),
+    ]);
+    let run = |layout: yinhe_types::PitchLayout, drag_y: f32| {
+        let ctx = egui::Context::default();
+        let mut view = test_view();
+        view.viewport_h = 600.0;
+        view.layout = layout.clone();
+        // 让 C4 行中心 y=395：音阶 row35 在顶部滚动 0；高亮 row60 需要 scroll_y=280。
+        view.base.scroll_y = if layout.mode == yinhe_types::ScaleViewMode::Highlight {
+            280.0
+        } else {
+            0.0
+        };
+        let mut selected = yinhe_core::Selection::default();
+        selected.set_editable_keys(Some(layout.editable_keys()));
+        selected.add_rect_track_keys(0, 480, 60, 67, 0, 0, Some(layout.editable_keys()));
+        let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+        sel_rect.push_rect((0.0, 480.0, 60, 67), false);
+        let mut cursor_tick: Option<f64> = None;
+        let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
+        let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
+        let press = egui::pos2(240.0, 395.0);
+        let drag = egui::pos2(240.0, drag_y);
+        let _ = run_sel_frame(
+            &ctx,
+            press_event(press),
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        );
+        let _ = run_sel_frame(
+            &ctx,
+            drag_event(drag),
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        );
+        let _ = run_sel_frame(
+            &ctx,
+            release_event(drag),
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        );
+        (note_drag_delta, sel_rect.rects.clone())
+    };
+
+    let (delta, rects) = run(layout.clone(), 385.0);
+    let delta = delta.expect("应产生拖动提交");
+    assert_eq!(delta.delta_ticks, 0);
+    match delta.pitch {
+        yinhe_types::PitchShift::Rows {
+            delta_rows,
+            layout: l,
+        } => {
+            assert_eq!(delta_rows, 1);
+            assert_eq!(l, layout);
+        }
+        other => panic!("音阶模式应按行移动，实际 {other:?}"),
+    }
+    assert_eq!(rects, vec![(0.0, 480.0, 62, 69)], "选框随行移动覆盖 D..A");
+
+    let highlight = yinhe_types::PitchLayout::new(
+        128,
+        yinhe_types::WorkingScale::C_MAJOR,
+        yinhe_types::ScaleViewMode::Highlight,
+    );
+    let (delta, _) = run(highlight, 375.0);
+    let delta = delta.expect("高亮模式应产生拖动提交");
+    assert_eq!(delta.pitch, yinhe_types::PitchShift::Semitones(2));
 }
 
 /// 回归测试：拖动选框右缘（按当前三联模式）时不得再拉起第二个 marquee。
@@ -347,7 +448,7 @@ fn selection_edge_drag_does_not_add_second_rect() {
         let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
         sel_rect.push_rect((0.0, 480.0, 100, 110), false);
         let mut cursor_tick: Option<f64> = None;
-        let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+        let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
         let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
         let mut selection_scale_delta: Option<u64> = None;
         let mut riff_repeat: Option<(i64, i64)> = None;
@@ -417,7 +518,7 @@ fn riff_drag_previews_expanded_selection_live() {
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     sel_rect.push_rect((0.0, 480.0, 100, 110), false);
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
     let mut selection_scale_delta: Option<u64> = None;
     let mut riff_repeat: Option<(i64, i64)> = None;
@@ -483,7 +584,7 @@ fn click_note_selects_it_without_move() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     let pos = egui::pos2(240.0, 275.0);
@@ -527,7 +628,7 @@ fn double_click_creates_note() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // 双击位置：tick 360（1/16 网格 480×4/16=120 的网格点）、key 90 → y = (127-90)*10 + 5 = 375。
@@ -610,7 +711,7 @@ fn double_click_on_existing_note_does_not_create() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // 音符 (tick 300..330, key 90)：中心点 (315, 375)。
@@ -683,7 +784,7 @@ fn double_click_without_selection_creates_nothing() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     let pos = egui::pos2(300.0, 375.0);
@@ -755,7 +856,7 @@ fn empty_marquee_becomes_vertical_selection() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // key 85 → y=(127-85)*10=420；key 95 → y=(127-95)*10=320。
@@ -829,7 +930,7 @@ fn vertical_marquee_drag_locks_key() {
     // 自动生成的垂直选框（全键 0..127，tick 0..480）——空区域框选场景。
     sel_rect.push_rect((0.0, 480.0, 0, 127), true);
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // key 89 → y=(127-89)*10=380：选框内按下，拖到 y=480（key 79，即向下 10 键）。
@@ -877,7 +978,7 @@ fn vertical_marquee_drag_locks_key() {
 
     assert_eq!(
         note_drag_delta,
-        Some((120, 0, false)),
+        Some(crate::piano_view::NoteDragDelta::chromatic(120, 0, false)),
         "垂直选框只能水平移动，dk 必须为 0"
     );
     assert_eq!(
@@ -900,7 +1001,7 @@ fn manual_full_key_marquee_can_move_vertically() {
     // 手动全键选框（0..127，无自动垂直标记）。
     sel_rect.push_rect((0.0, 480.0, 0, 127), false);
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // key 89 → y=(127-89)*10=380：选框内按下，拖到 y=480（key 79，向下 10 键）。
@@ -948,7 +1049,7 @@ fn manual_full_key_marquee_can_move_vertically() {
 
     assert_eq!(
         note_drag_delta,
-        Some((120, -10, false)),
+        Some(crate::piano_view::NoteDragDelta::chromatic(120, -10, false)),
         "手动全键选框应保留上下移动权利"
     );
     assert_eq!(
@@ -969,7 +1070,7 @@ fn marquee_with_notes_stays_rectangular() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // key 85..95 区域框选（key 90 音符在内）。
@@ -1034,7 +1135,7 @@ fn select_tool_resizes_single_note_without_selection() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     let press = egui::pos2(330.0, 375.0);
@@ -1107,7 +1208,7 @@ fn select_tool_resizes_single_note_left_edge() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     let press = egui::pos2(300.0, 375.0);
@@ -1178,7 +1279,7 @@ fn select_tool_moves_nothing_without_selected_track() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     let press = egui::pos2(315.0, 375.0);
@@ -1241,7 +1342,7 @@ fn select_tool_moves_single_note_without_selection() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // press tick 315 → snap 360；release tick 435 → snap 480：dt = +120。
@@ -1316,7 +1417,7 @@ fn marquee_respects_track_selected() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // 框选 tick 50..250、key 85..95 区域（两个音符都在内）。
@@ -1381,7 +1482,7 @@ fn select_tool_alt_copies_single_note() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     let mods = egui::Modifiers {
@@ -1447,7 +1548,7 @@ fn select_tool_alt_copies_single_note() {
     // 不得走铅笔移动通道（PencilNoteDrag）。
     assert_eq!(
         note_drag_delta,
-        Some((120, 0, true)),
+        Some(crate::piano_view::NoteDragDelta::chromatic(120, 0, true)),
         "Alt 单音符拖动应走复制通道 (dt=120, dk=0, alt=true)"
     );
     assert!(pencil_drag.is_none(), "Alt 复制不得走铅笔移动通道");
@@ -1919,7 +2020,7 @@ fn marquee_members_not_hijacked_by_bystanders_after_move() {
     let mut selected = yinhe_core::Selection::default();
     let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
     let mut cursor_tick: Option<f64> = None;
-    let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
     let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
 
     // 从空白（tick 10）拖到 tick 250：选框 [0,240) 覆盖 A，press 点不命中音符。
@@ -2154,7 +2255,7 @@ fn note_move_free_within_one_quantize_then_latches() {
         let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
         sel_rect.push_rect((0.0, 480.0, 100, 110), false);
         let mut cursor_tick: Option<f64> = None;
-        let mut note_drag_delta: Option<(i64, i32, bool)> = None;
+        let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
         let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
         let mut selection_scale_delta: Option<u64> = None;
         let mut riff_repeat: Option<(i64, i64)> = None;
@@ -2187,13 +2288,17 @@ fn note_move_free_within_one_quantize_then_latches() {
 
     // 60px < 120 tick 一格：自由移动 60 tick。
     let (delta, rects) = run(&[egui::pos2(160.0, 200.0)]);
-    assert_eq!(delta, Some((60, 0, false)), "一格内应自由跟手");
+    assert_eq!(
+        delta,
+        Some(crate::piano_view::NoteDragDelta::chromatic(60, 0, false)),
+        "一格内应自由跟手"
+    );
     assert_eq!(rects, vec![(60.0, 540.0, 100, 110)], "选框也应自由移动");
 
     // 先拉出 150px（越过一格），再缩回 160px：锁存量化的 0 tick。
     let (delta, rects) = run(&[egui::pos2(250.0, 200.0), egui::pos2(160.0, 200.0)]);
     assert_eq!(
-        delta.map(|(dt, _, _)| dt),
+        delta.map(|d| d.delta_ticks),
         Some(0),
         "越过一格后缩回，仍应量化"
     );

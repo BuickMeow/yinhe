@@ -1,14 +1,14 @@
-//! Pianoroll 键盘绘制（白键/黑键 + C 音名标注）。
+//! Pianoroll 键盘绘制（黑键/白键 + 音名标注；音阶模式为等高音级平键）。
 //!
 //! 与 `bg` 的职责区分：`bg` 画 music 区背景，本模块画键盘条。
-//! - 横向（默认）：键盘在左列，键沿 y 轴排布（key127 顶、key0 底）。
-//!   键盘列再分左右两半：右半是真实琴键，左半只画 C 音名与八度线。
-//! - 纵向（瀑布流）：键盘在底部横条，键沿 x 轴排布（key0 最左、key127 最右）。
+//! - 横向（默认）：键盘在左列，键沿 y 轴排布（高音在上、低音在下）。
+//!   键盘列再分左右两半：右半是真实琴键，左半只画音名与分组线。
+//! - 纵向（瀑布流）：键盘在底部横条，键沿 x 轴排布（低音在左、高音在右）。
 
 use eframe::egui;
 
 use yinhe_theme::GpuTheme;
-use yinhe_types::{KEY_COUNT, PianoRollView};
+use yinhe_types::{KEY_COUNT, PianoRollView, ScaleViewMode, WorkingScale};
 
 /// 横向键盘里「音名栏」占键盘宽度的比例（左半）。
 const LABEL_GUTTER_RATIO: f32 = 0.5;
@@ -31,14 +31,7 @@ impl KeyHighlights<'_> {
     }
 }
 
-/// 绘制 pianoroll 键盘条（白键在下层，黑键在上层，C 位置标注音名）。
-///
-/// - `keyboard_rect`：键盘条矩形的屏幕坐标。横向 = 左列（宽 `kb_w`），纵向 = 底部横条（高 `kb_w`）。
-/// - `kb_w`：键盘厚度（横向 = 宽，纵向 = 高）
-/// - `kh`：单键尺寸（横向 = 键高，纵向 = 键宽）
-/// - `playing_keys`：正在演奏的键（按播放头位置点亮）
-/// - `select`：当前 PR 选框覆盖的音高范围（闭区间），半透明高亮显示
-/// - 键位置统一用 `view.key_to_cross_px(key)`（相对键盘条起点）计算。
+/// 绘制 pianoroll 键盘条。
 pub fn paint(
     painter: &egui::Painter,
     keyboard_rect: egui::Rect,
@@ -48,10 +41,21 @@ pub fn paint(
     theme: &GpuTheme,
     highlights: KeyHighlights<'_>,
 ) {
-    if view.is_vertical() {
-        paint_vertical(painter, keyboard_rect, kb_w, kh, view, theme, highlights);
-    } else {
-        paint_horizontal(painter, keyboard_rect, kb_w, kh, view, theme, highlights);
+    match view.layout.mode {
+        ScaleViewMode::Scale => {
+            if view.is_vertical() {
+                paint_scale_vertical(painter, keyboard_rect, kb_w, kh, view, highlights);
+            } else {
+                paint_scale_horizontal(painter, keyboard_rect, kb_w, kh, view, highlights);
+            }
+        }
+        ScaleViewMode::Chromatic | ScaleViewMode::Highlight => {
+            if view.is_vertical() {
+                paint_vertical(painter, keyboard_rect, kb_w, kh, view, theme, highlights);
+            } else {
+                paint_horizontal(painter, keyboard_rect, kb_w, kh, view, theme, highlights);
+            }
+        }
     }
 }
 
@@ -151,10 +155,6 @@ fn key_row_y(keyboard_rect: egui::Rect, view: &PianoRollView, key: u8) -> f32 {
     keyboard_rect.min.y + view.key_to_cross_px(key)
 }
 
-fn visible_row(screen_y: f32, keyboard_rect: egui::Rect, kh: f32) -> bool {
-    screen_y + kh >= keyboard_rect.min.y && screen_y <= keyboard_rect.max.y
-}
-
 /// 单个琴键的可视矩形：横向按主轴 y，纵向按主轴 x；`keys_area` 是琴键半区。
 fn key_face_rect(
     horizontal: bool,
@@ -164,74 +164,50 @@ fn key_face_rect(
     view: &PianoRollView,
     key: u8,
 ) -> Option<egui::Rect> {
-    if (key as u16) < view.layout.start || (key as u16) > view.layout.end() {
+    if !view.layout.is_visible_key(key as u16) {
         return None;
     }
-    let row = (view.layout.row_units(key as u16) * kh).max(1.0);
     if horizontal {
         let y = keyboard_rect.min.y + view.key_to_cross_px(key);
-        if y + row < keyboard_rect.min.y || y > keyboard_rect.max.y {
+        if y + kh < keyboard_rect.min.y || y > keyboard_rect.max.y {
             return None;
         }
         Some(egui::Rect::from_min_size(
             egui::pos2(keys_area.min.x, y),
-            egui::vec2(keys_area.width(), row),
+            egui::vec2(keys_area.width(), kh),
         ))
     } else {
         let x = keyboard_rect.min.x + view.key_to_cross_px(key);
-        if x + row < keyboard_rect.min.x || x > keyboard_rect.max.x {
+        if x + kh < keyboard_rect.min.x || x > keyboard_rect.max.x {
             return None;
         }
         Some(egui::Rect::from_min_size(
             egui::pos2(x, keys_area.min.y),
-            egui::vec2(row, keys_area.height()),
+            egui::vec2(kh, keys_area.height()),
         ))
     }
 }
 
-/// 黑白键 + 音域/演奏高亮的公共绘制（横向/纵向共用）。
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn paint_key_faces(
+fn overlay_color(tint: egui::Color32, alpha: f32) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        tint.r(),
+        tint.g(),
+        tint.b(),
+        (f32::from(tint.a()) * alpha) as u8,
+    )
+}
+
+fn paint_highlights(
     painter: &egui::Painter,
     keyboard_rect: egui::Rect,
     keys_area: egui::Rect,
     kh: f32,
     view: &PianoRollView,
-    theme: &GpuTheme,
     highlights: KeyHighlights<'_>,
     horizontal: bool,
 ) {
-    let stroke_color = crate::theme::rgb_to_color32(theme.key_black);
-    let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 2.0), stroke_color);
-    // 白键先画、黑键后画。
-    for black in [false, true] {
-        for idx in 0..KEY_COUNT {
-            let key = idx as u8;
-            if yinhe_types::is_black_key(key) != black {
-                continue;
-            }
-            let Some(key_rect) = key_face_rect(horizontal, keyboard_rect, keys_area, kh, view, key)
-            else {
-                continue;
-            };
-            let fill = if black {
-                crate::theme::rgb_to_color32(theme.key_black)
-            } else {
-                crate::theme::rgb_to_color32(theme.key_white)
-            };
-            painter.rect_filled(key_rect, 0.0, fill);
-            painter.rect_stroke(key_rect, 0.0, stroke, egui::StrokeKind::Inside);
-        }
-    }
-
     let sel_bg = crate::theme::selected_bg();
-    // 半透明覆盖：保留黑白键本身底色，仍能辨认键位。
-    let sel_overlay = egui::Color32::from_rgba_unmultiplied(
-        sel_bg.r(),
-        sel_bg.g(),
-        sel_bg.b(),
-        (f32::from(sel_bg.a()) * 0.4) as u8,
-    );
+    let sel_overlay = overlay_color(sel_bg, 0.4);
     for (idx, &playing) in highlights.playing.iter().enumerate() {
         let key = idx as u8;
         let Some(key_rect) = key_face_rect(horizontal, keyboard_rect, keys_area, kh, view, key)
@@ -249,6 +225,60 @@ fn paint_key_faces(
             painter.rect_filled(key_rect, 0.0, highlights.playing_color(track));
         }
     }
+}
+
+/// 黑白键 + 音域/演奏高亮的公共绘制（全部/高亮模式的横向/纵向共用）。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+fn paint_key_faces(
+    painter: &egui::Painter,
+    keyboard_rect: egui::Rect,
+    keys_area: egui::Rect,
+    kh: f32,
+    view: &PianoRollView,
+    theme: &GpuTheme,
+    highlights: KeyHighlights<'_>,
+    horizontal: bool,
+) {
+    let stroke_color = crate::theme::rgb_to_color32(theme.key_black);
+    let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 2.0), stroke_color);
+    let scale_overlay = overlay_color(crate::theme::selected_bg(), 0.28);
+    let root_overlay = overlay_color(crate::theme::selected_bg(), 0.62);
+    // 白键先画、黑键后画。
+    for black in [false, true] {
+        for idx in 0..KEY_COUNT {
+            let key = idx as u8;
+            if yinhe_types::is_black_key(key) != black {
+                continue;
+            }
+            let Some(key_rect) = key_face_rect(horizontal, keyboard_rect, keys_area, kh, view, key)
+            else {
+                continue;
+            };
+            let fill = if black {
+                crate::theme::rgb_to_color32(theme.key_black)
+            } else {
+                crate::theme::rgb_to_color32(theme.key_white)
+            };
+            painter.rect_filled(key_rect, 0.0, fill);
+            if view.layout.mode == ScaleViewMode::Highlight {
+                if view.layout.is_root(key as u16) {
+                    painter.rect_filled(key_rect, 0.0, root_overlay);
+                } else if view.layout.in_scale(key as u16) {
+                    painter.rect_filled(key_rect, 0.0, scale_overlay);
+                }
+            }
+            painter.rect_stroke(key_rect, 0.0, stroke, egui::StrokeKind::Inside);
+        }
+    }
+    paint_highlights(
+        painter,
+        keyboard_rect,
+        keys_area,
+        kh,
+        view,
+        highlights,
+        horizontal,
+    );
 }
 
 /// 横向键盘（左列）：音名栏（左半）+ 琴键（右半）。
@@ -275,9 +305,11 @@ fn paint_horizontal(
     let line_color = crate::theme::line_fg();
     for idx in (0..KEY_COUNT).step_by(12) {
         let key = idx as u8;
-        let row_h = (view.layout.row_units(key as u16) * kh).max(1.0);
+        if !view.layout.is_visible_key(key as u16) {
+            continue;
+        }
         let screen_y = key_row_y(keyboard_rect, view, key);
-        if !visible_row(screen_y, keyboard_rect, row_h) {
+        if screen_y + kh < keyboard_rect.min.y || screen_y > keyboard_rect.max.y {
             continue;
         }
         // 八度线画在 C 的底缘（B/C 之间），而不是 C 的顶缘（C/C# 之间）。
@@ -289,7 +321,7 @@ fn paint_horizontal(
         );
         let octave = key as i32 / 12 - 1;
         painter.text(
-            egui::pos2(gutter.center().x, screen_y + row_h / 2.0),
+            egui::pos2(gutter.center().x, screen_y + kh / 2.0),
             egui::Align2::CENTER_CENTER,
             format!("C{octave}"),
             font.clone(),
@@ -323,7 +355,7 @@ fn paint_horizontal(
 
 /// 纵向键盘（底部横条）：键 x = `keyboard_rect.min.x + key_to_cross_px(key)`，键宽 `kh`、键长 `kb_w`。
 ///
-/// 音名沿键中心旋转竖排（-90°），key0 最左 → key127 最右。
+/// 音名沿键中心旋转竖排（-90°），低音在左 → 高音在右。
 fn paint_vertical(
     painter: &egui::Painter,
     keyboard_rect: egui::Rect,
@@ -345,12 +377,11 @@ fn paint_vertical(
     let line_color = crate::theme::line_fg();
     for idx in (0..KEY_COUNT).step_by(12) {
         let key = idx as u8;
-        if (key as u16) < view.layout.start || (key as u16) > view.layout.end() {
+        if !view.layout.is_visible_key(key as u16) {
             continue;
         }
-        let row_w = (view.layout.row_units(key as u16) * kh).max(1.0);
         let x = keyboard_rect.min.x + view.key_to_cross_px(key);
-        if x + row_w < keyboard_rect.min.x || x > keyboard_rect.max.x {
+        if x + kh < keyboard_rect.min.x || x > keyboard_rect.max.x {
             continue;
         }
         // 纵向低音在左：八度线画在 C 的左缘（B/C 之间），与内容区八度线同位置。
@@ -366,7 +397,7 @@ fn paint_vertical(
             painter.layout_no_wrap(label, gutter_font.clone(), crate::theme::text_disabled());
         painter.add(
             egui::epaint::TextShape::new(
-                egui::pos2(x + row_w / 2.0, gutter.center().y),
+                egui::pos2(x + kh / 2.0, gutter.center().y),
                 galley,
                 crate::theme::text_disabled(),
             )
@@ -390,6 +421,241 @@ fn paint_vertical(
         false,
     );
 }
+
+// ── 音阶模式：等高音级平键 ─────────────────────────────────────────────────
+
+/// 音级序号（从主音起 1..=n）；非调内音返回 0。
+fn degree_of(working: WorkingScale, key: u16) -> u8 {
+    let pc = (key % 12) as u8;
+    let root = working.root % 12;
+    let intervals = working.scale.intervals();
+    let mut cur = root;
+    for (i, &iv) in intervals.iter().enumerate() {
+        if cur == pc {
+            return (i + 1) as u8;
+        }
+        cur = (cur + iv) % 12;
+    }
+    0
+}
+
+fn scale_key_color(view: &PianoRollView, key: u16, theme: &GpuTheme) -> egui::Color32 {
+    if view.layout.is_root(key) {
+        crate::theme::selected_bg()
+    } else {
+        crate::theme::rgb_to_color32(theme.key_white)
+    }
+}
+
+/// 音阶横向键盘：等高平键 + 音级序号 + 主音分界。
+fn paint_scale_horizontal(
+    painter: &egui::Painter,
+    keyboard_rect: egui::Rect,
+    kb_w: f32,
+    kh: f32,
+    view: &PianoRollView,
+    highlights: KeyHighlights<'_>,
+) {
+    let theme = yinhe_theme::current_gpu_theme();
+    let gutter_w = kb_w * LABEL_GUTTER_RATIO;
+    let keys_x = keyboard_rect.min.x + gutter_w;
+    let keys_w = (kb_w - gutter_w).max(0.0);
+    let keys_area = egui::Rect::from_min_size(
+        egui::pos2(keys_x, keyboard_rect.min.y),
+        egui::vec2(keys_w, keyboard_rect.height()),
+    );
+    let gutter = egui::Rect::from_min_max(
+        egui::pos2(keyboard_rect.min.x, keyboard_rect.min.y),
+        egui::pos2(keys_x, keyboard_rect.max.y),
+    );
+    painter.rect_filled(gutter, 0.0, crate::theme::island_bg());
+
+    let line_color = crate::theme::line_fg();
+    let separator = line_color.gamma_multiply(0.35);
+    let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 1.5), line_color);
+    let label_font = egui::FontId::proportional((kh * 0.5).clamp(7.0, 13.0));
+    let degree_font = egui::FontId::proportional((kh * 0.48).clamp(7.0, 12.0));
+    let show_names = kh >= 9.0;
+
+    for key in view.layout.visible_keys() {
+        let Some(rect) = key_face_rect(true, keyboard_rect, keys_area, kh, view, key as u8) else {
+            continue;
+        };
+        let root = view.layout.is_root(key);
+        painter.rect_filled(rect, 0.0, scale_key_color(view, key, &theme));
+        painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+
+        // 音级序号写在琴键内；主音使用强调色。
+        let degree = degree_of(view.layout.working, key);
+        if degree > 0 && kh >= 7.0 {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                degree.to_string(),
+                degree_font.clone(),
+                if root {
+                    crate::theme::accent_active()
+                } else {
+                    crate::theme::text_primary()
+                },
+            );
+        }
+        // 音名/八度写在 gutter：低缩放时优先保留主音位置和八度信息。
+        if show_names || root {
+            let octave = key as i32 / 12 - 1;
+            let name = format!("{}{}", yinhe_types::NOTE_NAMES[(key % 12) as usize], octave);
+            painter.text(
+                egui::pos2(gutter.center().x, rect.center().y),
+                egui::Align2::CENTER_CENTER,
+                name,
+                label_font.clone(),
+                if root {
+                    crate::theme::text_primary()
+                } else {
+                    crate::theme::text_disabled()
+                },
+            );
+        }
+        // 主音分组线 + 行分隔线。
+        let bottom_y = rect.max.y;
+        if root {
+            painter.hline(
+                egui::Rangef::new(gutter.min.x, keyboard_rect.max.x),
+                bottom_y,
+                egui::Stroke::new(1.0, line_color),
+            );
+        } else {
+            painter.hline(
+                egui::Rangef::new(gutter.min.x, gutter.max.x),
+                bottom_y,
+                egui::Stroke::new(1.0, separator),
+            );
+        }
+    }
+    // 最上一行外缘。
+    let top_y = keyboard_rect.min.y + super::bg::top_key_edge(view);
+    if top_y >= keyboard_rect.min.y && top_y <= keyboard_rect.max.y {
+        painter.hline(
+            egui::Rangef::new(gutter.min.x, gutter.max.x),
+            top_y,
+            egui::Stroke::new(1.0, line_color),
+        );
+    }
+
+    paint_highlights(
+        painter,
+        keyboard_rect,
+        keys_area,
+        kh,
+        view,
+        highlights,
+        true,
+    );
+}
+
+/// 音阶纵向键盘：等高平键，低音在左、高音在右。
+fn paint_scale_vertical(
+    painter: &egui::Painter,
+    keyboard_rect: egui::Rect,
+    kb_w: f32,
+    kh: f32,
+    view: &PianoRollView,
+    highlights: KeyHighlights<'_>,
+) {
+    let theme = yinhe_theme::current_gpu_theme();
+    let gutter_h = kb_w * LABEL_GUTTER_RATIO;
+    let keys_h = (kb_w - gutter_h).max(0.0);
+    let keys_area =
+        egui::Rect::from_min_size(keyboard_rect.min, egui::vec2(keyboard_rect.width(), keys_h));
+    let gutter = egui::Rect::from_min_max(
+        egui::pos2(keyboard_rect.min.x, keyboard_rect.min.y + keys_h),
+        keyboard_rect.max,
+    );
+    painter.rect_filled(gutter, 0.0, crate::theme::island_bg());
+
+    let line_color = crate::theme::line_fg();
+    let separator = line_color.gamma_multiply(0.35);
+    let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 1.5), line_color);
+    let label_font = egui::FontId::proportional((kh * 0.5).clamp(7.0, 13.0));
+    let degree_font = egui::FontId::proportional((kh * 0.48).clamp(7.0, 12.0));
+    let show_names = kh >= 10.0;
+
+    for key in view.layout.visible_keys() {
+        let Some(rect) = key_face_rect(false, keyboard_rect, keys_area, kh, view, key as u8) else {
+            continue;
+        };
+        let root = view.layout.is_root(key);
+        painter.rect_filled(rect, 0.0, scale_key_color(view, key, &theme));
+        painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+
+        let degree = degree_of(view.layout.working, key);
+        if degree > 0 && kh >= 8.0 {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                degree.to_string(),
+                degree_font.clone(),
+                if root {
+                    crate::theme::accent_active()
+                } else {
+                    crate::theme::text_primary()
+                },
+            );
+        }
+        if show_names || root {
+            let octave = key as i32 / 12 - 1;
+            let name = format!("{}{}", yinhe_types::NOTE_NAMES[(key % 12) as usize], octave);
+            let color = if root {
+                crate::theme::text_primary()
+            } else {
+                crate::theme::text_disabled()
+            };
+            let galley = painter.layout_no_wrap(name, label_font.clone(), color);
+            painter.add(
+                egui::epaint::TextShape::new(
+                    egui::pos2(rect.center().x, gutter.center().y),
+                    galley,
+                    color,
+                )
+                .with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, egui::Align2::CENTER_CENTER),
+            );
+        }
+        // 主音分组线 + 行分隔线（低音在左：主音线在左缘）。
+        if root {
+            painter.vline(
+                rect.min.x,
+                gutter.y_range(),
+                egui::Stroke::new(1.0, line_color),
+            );
+            painter.vline(
+                rect.min.x,
+                keys_area.y_range(),
+                egui::Stroke::new(1.0, line_color),
+            );
+        } else {
+            painter.vline(
+                rect.min.x,
+                gutter.y_range(),
+                egui::Stroke::new(1.0, separator),
+            );
+        }
+    }
+    let top_x = keyboard_rect.min.x + super::bg::top_key_edge(view);
+    if top_x >= keyboard_rect.min.x && top_x <= keyboard_rect.max.x {
+        painter.vline(top_x, gutter.y_range(), egui::Stroke::new(1.0, line_color));
+    }
+
+    paint_highlights(
+        painter,
+        keyboard_rect,
+        keys_area,
+        kh,
+        view,
+        highlights,
+        false,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +682,17 @@ mod tests {
         assert_eq!(hidden[64], None);
         let out_of_range = playing_keys_at(&midi, 500.0, &[true, true], (0, 60));
         assert_eq!(out_of_range[64], None);
+    }
+
+    #[test]
+    fn degree_numbers_follow_working_scale() {
+        let d_major = WorkingScale {
+            root: 2,
+            scale: yinhe_types::ScaleType::Major,
+        };
+        assert_eq!(degree_of(d_major, 62), 1); // D
+        assert_eq!(degree_of(d_major, 64), 2); // E
+        assert_eq!(degree_of(d_major, 66), 3); // F#
+        assert_eq!(degree_of(d_major, 61), 7); // C# 是 D 大调第 7 级
     }
 }

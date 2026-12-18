@@ -30,10 +30,16 @@ impl Document {
         self.edit
             .sel_rect
             .push_rect((t0, t1, key_lo, key_hi), false);
+        let fixed = self.selection_key_restriction();
         self.edit.selected.clear_rects();
         self.edit
             .selected
-            .add_rect_track(start, end, key_lo, key_hi, track_lo, track_hi);
+            .add_rect_track_keys(start, end, key_lo, key_hi, track_lo, track_hi, fixed);
+    }
+
+    /// 当前 PR 布局下需要固化到框选矩形上的键集合（键域 ∩ 当前可见音阶键）。
+    fn selection_key_restriction(&self) -> Option<yinhe_types::KeySet> {
+        Some(self.edit.pianoroll_view.layout.editable_keys())
     }
 
     /// Select all notes in the currently selected track(s) for Piano Roll.
@@ -74,6 +80,7 @@ impl Document {
         tracks.sort_unstable();
         tracks.dedup();
 
+        let fixed = self.selection_key_restriction();
         self.edit.selected.clear();
         let mut run_start: Option<u16> = None;
         let mut run_end = 0u16;
@@ -81,9 +88,15 @@ impl Document {
             match run_start {
                 Some(_) if track_idx == run_end.saturating_add(1) => run_end = track_idx,
                 Some(start) => {
-                    self.edit
-                        .selected
-                        .add_rect_track(0, max_end + 1, 0, MAX_KEY, start, run_end);
+                    self.edit.selected.add_rect_track_keys(
+                        0,
+                        max_end + 1,
+                        0,
+                        MAX_KEY,
+                        start,
+                        run_end,
+                        fixed,
+                    );
                     run_start = Some(track_idx);
                     run_end = track_idx;
                 }
@@ -94,9 +107,15 @@ impl Document {
             }
         }
         if let Some(start) = run_start {
-            self.edit
-                .selected
-                .add_rect_track(0, max_end + 1, 0, MAX_KEY, start, run_end);
+            self.edit.selected.add_rect_track_keys(
+                0,
+                max_end + 1,
+                0,
+                MAX_KEY,
+                start,
+                run_end,
+                fixed,
+            );
         }
 
         // Update visual sel_rect to show full range (PR uses f64 ticks).
@@ -130,10 +149,22 @@ impl Document {
             return;
         }
         let (lo, hi) = (key_lo.min(key_hi), key_lo.max(key_hi));
+        let layout = &self.edit.pianoroll_view.layout;
+        let mut ks = yinhe_types::KeySet::EMPTY;
+        for k in layout.visible_keys_in(lo, hi) {
+            ks.insert(k as u8);
+        }
+        let fixed = Some(ks);
         self.edit.selected.clear();
-        self.edit
-            .selected
-            .add_rect_track(0, max_end.saturating_add(1), lo, hi, track, track);
+        self.edit.selected.add_rect_track_keys(
+            0,
+            max_end.saturating_add(1),
+            lo,
+            hi,
+            track,
+            track,
+            fixed,
+        );
         // 键盘音域选框覆盖全曲：视觉上与「全选」一致，但只命中这一条轨。
         self.edit.sel_rect.rects = vec![(0.0, max_end as f64 + 1.0, lo, hi)];
         self.edit.sel_rect.auto_vertical = vec![false];

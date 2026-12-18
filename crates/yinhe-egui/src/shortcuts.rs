@@ -331,6 +331,19 @@ pub fn display_combo(combo: &KeyCombo) -> String {
     }
 }
 
+/// 当前帧该组合的键是否处于按住状态（用于临时展开等按住型动作）。
+pub fn combo_down(combo: &KeyCombo, input: &egui::InputState) -> bool {
+    let Some(k) = str_to_key(&combo.key) else {
+        return false;
+    };
+    let m = input.modifiers;
+    let command = m.command || m.ctrl;
+    (input.key_down(k) || input.key_pressed(k))
+        && command == combo.command
+        && m.shift == combo.shift
+        && m.alt == combo.alt
+}
+
 /// 本帧按下的键是否匹配该组合（用于键盘事件匹配）。
 pub fn matches_combo(combo: &KeyCombo, modifiers: Modifiers, key: Key) -> bool {
     let Some(k) = str_to_key(&combo.key) else {
@@ -439,6 +452,7 @@ pub fn action_label_key(action_id: &str) -> &'static str {
         sc::ACTION_TOOL_ERASER => "shortcuts.tool_eraser",
         sc::ACTION_TOOL_LINE => "shortcuts.tool_line",
         sc::ACTION_TOOL_BRUSH => "shortcuts.tool_brush",
+        sc::ACTION_PR_SCALE_EXPAND => "shortcuts.pr_scale_expand",
         // 轨道操作（菜单可达，默认无快捷键）
         sc::ACTION_TRACK_ADD_BELOW => "arrange.add_below",
         sc::ACTION_TRACK_ADD_ABOVE => "arrange.add_above",

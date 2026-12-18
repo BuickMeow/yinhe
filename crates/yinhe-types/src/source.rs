@@ -47,7 +47,7 @@ pub trait NoteSource: Sync {
     }
 
     /// AR 每条轨道 lane 的纵向音域键数：常规 128，含扩展音域（key ≥ 128）
-    /// 音符时为 256。PR 使用自己的 `KeyLayout`，不读这个值。
+    /// 音符时为 256。PR 使用自己的 `PitchLayout`，不读这个值。
     fn display_key_count(&self) -> u16 {
         128
     }

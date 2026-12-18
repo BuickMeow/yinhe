@@ -22,6 +22,10 @@ pub(crate) fn culling_relevant_eq(a: &Uniforms, b: &Uniforms) -> bool {
         && a.mode == b.mode
         && a.lane_height == b.lane_height
         && a.orientation == b.orientation
+        && a.key_count == b.key_count
+        && a.key_offset == b.key_offset
+        && a.row_count == b.row_count
+        && a.layout_hash == b.layout_hash
 }
 /// Viewport tick range the cull shader may consider visible, computed with
 /// the same f32 math as `cull.wgsl` plus a margin of one pixel + 2 ticks, so
@@ -786,11 +790,16 @@ impl CullState {
         let mut info = [0u32; KEY_COUNT * 64];
         for key in 0..KEY_COUNT {
             let slot = key * 64;
-            // visible_chunk_range 返回 (c_lo, c_hi) 区间，chunk 数 = c_hi - c_lo。
-            let (c_lo, c_hi) = self.bucket_indexes[key]
-                .as_ref()
-                .and_then(|idx| idx.visible_chunk_range(tick_start, tick_end))
-                .unwrap_or((0, 0));
+            // 当前 PR 布局隐藏的键不参与剔除与绘制（跳过隐藏桶）。
+            let (c_lo, c_hi) = if uniforms.pr_key_hidden(key as u8) {
+                (0, 0)
+            } else {
+                // visible_chunk_range 返回 (c_lo, c_hi) 区间，chunk 数 = c_hi - c_lo。
+                self.bucket_indexes[key]
+                    .as_ref()
+                    .and_then(|idx| idx.visible_chunk_range(tick_start, tick_end))
+                    .unwrap_or((0, 0))
+            };
             let chunk_count = c_hi - c_lo;
             info[slot] = chunk_count.min(65535);
             info[slot + 1] = chunk_count.div_ceil(65535);
@@ -827,6 +836,9 @@ impl CullState {
         };
         cull_pass.set_pipeline(pipeline);
         for key in key_lo..=key_hi {
+            if uniforms.pr_key_hidden(key) {
+                continue;
+            }
             let Some(bg) = &self.per_key_bind_groups[key as usize] else {
                 continue;
             };
@@ -958,6 +970,7 @@ impl CullState {
     /// Per-key bind group (@group(1)) is set before each key's draw so the
     /// vertex shader can indirect-read that key's `all_instances` from the
     /// 4-byte visible index. 4 顶点 + 共享 index buffer（顶点 -33%）。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
     pub(crate) fn draw_visible_notes(
         &self,
         pass: &mut RenderPass<'_>,
@@ -966,11 +979,15 @@ impl CullState {
         index_buffer: &Buffer,
         key_lo: u8,
         key_hi: u8,
+        uniforms: &Uniforms,
     ) {
         pass.set_pipeline(note_pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(index_buffer.slice(..), IndexFormat::Uint32);
         for key in key_lo..=key_hi {
+            if uniforms.pr_key_hidden(key) {
+                continue;
+            }
             let Some(vis_buf) = &self.per_key_visible_buffers[key as usize] else {
                 continue;
             };
@@ -1006,6 +1023,7 @@ impl CullState {
     /// 安全性：`multi_draw_indexed_indirect` 要求 `INDIRECT_EXECUTION`
     /// downlevel flag；而本路径的 cull dispatch（`dispatch_workgroups_indirect`）
     /// 本身已要求该 flag，故不需要额外能力探测。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
     pub(crate) fn draw_visible_notes_indirect(
         &self,
         pass: &mut RenderPass<'_>,
@@ -1014,11 +1032,15 @@ impl CullState {
         index_buffer: &Buffer,
         key_lo: u8,
         key_hi: u8,
+        uniforms: &Uniforms,
     ) {
         pass.set_pipeline(note_pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(index_buffer.slice(..), IndexFormat::Uint32);
         for key in key_lo..=key_hi {
+            if uniforms.pr_key_hidden(key) {
+                continue;
+            }
             let Some(vis_buf) = &self.per_key_visible_buffers[key as usize] else {
                 continue;
             };
@@ -1171,7 +1193,13 @@ impl CullState {
             return false;
         };
         let (tick_start, tick_end) = visible_tick_range(uniforms);
-        summary.write_dispatch_info(queue, &self.dispatch_args_buffer, tick_start, tick_end);
+        summary.write_dispatch_info(
+            queue,
+            &self.dispatch_args_buffer,
+            tick_start,
+            tick_end,
+            uniforms,
+        );
 
         let mut cull_pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("summary_cull"),
@@ -1182,6 +1210,9 @@ impl CullState {
         };
         cull_pass.set_pipeline(pipeline);
         for key in key_lo..=key_hi {
+            if uniforms.pr_key_hidden(key) {
+                continue;
+            }
             let Some(bg) = &summary.per_key_bind_groups[key as usize] else {
                 continue;
             };
@@ -1216,6 +1247,7 @@ impl CullState {
         key_lo: u8,
         key_hi: u8,
         level: usize,
+        uniforms: &Uniforms,
     ) {
         let Some(summary) = self.summary_levels.get(level) else {
             return;
@@ -1224,6 +1256,9 @@ impl CullState {
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(index_buffer.slice(..), IndexFormat::Uint32);
         for key in key_lo..=key_hi {
+            if uniforms.pr_key_hidden(key) {
+                continue;
+            }
             let Some(vis_buf) = &summary.per_key_visible_buffers[key as usize] else {
                 continue;
             };

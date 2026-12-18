@@ -238,6 +238,14 @@ pub enum UndoAction {
         delta_ticks: i64,
         delta_keys: i32,
     },
+    /// 音阶模式按行平移的操作式 undo：与 `MoveNotes` 同构，
+    /// 记录手势开始时的布局快照与行差，切调后仍可反向重放。
+    MoveNotesRows {
+        selection: Selection,
+        delta_ticks: i64,
+        layout: yinhe_types::PitchLayout,
+        delta_rows: i32,
+    },
     /// AR 拖动（tick + track 平移）的操作式 undo：与 `MoveNotes` 同构，
     /// 额外支持整轨平移（音符 `track` 字段原地改，不换桶）。
     /// 前提：无 tick clamp、无轨道夹取/跳过 conductor、无目标重叠——
@@ -486,6 +494,24 @@ impl UndoAction {
                     selection,
                     delta_ticks: -delta_ticks,
                     delta_keys: -delta_keys,
+                }
+            }
+            UndoAction::MoveNotesRows {
+                mut selection,
+                delta_ticks,
+                layout,
+                delta_rows,
+            } => {
+                let pitch = yinhe_types::PitchShift::Rows {
+                    layout: layout.clone(),
+                    delta_rows,
+                };
+                selection.offset_pitch(delta_ticks, &pitch);
+                UndoAction::MoveNotesRows {
+                    selection,
+                    delta_ticks: -delta_ticks,
+                    layout,
+                    delta_rows: -delta_rows,
                 }
             }
             UndoAction::ArrangeMoveNotes {

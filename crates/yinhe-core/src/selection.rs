@@ -15,7 +15,9 @@
 
 use std::sync::Arc;
 
-use yinhe_types::{AutomationEvent, AutomationTarget, HiddenFilter, MAX_KEY, Note, NoteSource};
+use yinhe_types::{
+    AutomationEvent, AutomationTarget, HiddenFilter, KeySet, MAX_KEY, Note, NoteSource, PitchShift,
+};
 
 use crate::NoteBitset;
 
@@ -115,6 +117,13 @@ impl SelectionFilter {
     }
 }
 
+/// PR 可编辑键约束：当前视图键集 + 每矩形框选时固化的键集。
+#[derive(Clone, Debug, Default)]
+struct KeyFilterState {
+    current: Option<KeySet>,
+    rect_keys: Vec<Option<KeySet>>,
+}
+
 /// Unified selection model for notes.
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
@@ -127,6 +136,8 @@ pub struct Selection {
     /// `Some` = 成员态：命中以位图为准，`rects` 退化为扫描范围/选框显示；
     /// `None` = 矩形态：全选 / AR 轨道选择 / 临时删除指令等按矩形判定。
     members: Option<NoteBitset>,
+    /// PR 视图可编辑键集合与每矩形固化键集（装箱以保持 Selection 紧凑）。
+    key_filter: Option<Box<KeyFilterState>>,
     /// `rects[..materialized_rects]` 已采样进成员位图。`add_rect*` 只追加
     /// 矩形（不动该计数），`materialize_pending` 采样未物化部分并推进；
     /// 这样"全选（矩形态）+ shift 加选"不会丢掉旧范围。
@@ -151,16 +162,82 @@ impl Selection {
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
+        self.key_filter = None;
     }
 
     /// Clear only the rectangles, keeping the attribute filter.
     /// Used by操作式 undo 重建选择集时（filter 属于"筛选器"状态，不随操作回滚）。
     pub fn clear_rects(&mut self) {
         self.rects.clear();
+        if let Some(st) = self.key_filter.as_deref_mut() {
+            st.rect_keys.clear();
+        }
         self.members = None;
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
+    }
+
+    /// 同步当前 PR 视图可编辑键集合（`None` = 不限制）。
+    pub fn set_editable_keys(&mut self, keys: Option<KeySet>) {
+        match keys {
+            Some(keys) => {
+                let st = self
+                    .key_filter
+                    .get_or_insert_with(|| Box::new(KeyFilterState::default()));
+                st.current = Some(keys);
+            }
+            None => {
+                if let Some(st) = self.key_filter.as_deref_mut() {
+                    st.current = None;
+                }
+            }
+        }
+    }
+
+    /// 该键在当前可编辑键集合内（未设置限制时恒 true）。
+    pub fn key_editable(&self, key: u8) -> bool {
+        self.key_filter
+            .as_deref()
+            .and_then(|s| s.current)
+            .is_none_or(|ks| ks.contains(key))
+    }
+
+    /// 某矩形在某键上是否允许（矩形固化键集 ∩ 当前可编辑键集）。
+    pub fn key_allowed(&self, rect_idx: usize, key: u8) -> bool {
+        if let Some(st) = self.key_filter.as_deref() {
+            if let Some(cur) = &st.current
+                && !cur.contains(key)
+            {
+                return false;
+            }
+            if let Some(Some(fixed)) = st.rect_keys.get(rect_idx)
+                && !fixed.contains(key)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 矩形 `idx` 的生效键集合（用于 GPU 选区 uniform 的键域/音级掩码）。
+    /// 返回 `None` 表示该矩形不限制键。
+    pub fn rect_allowed_keys(&self, idx: usize) -> Option<KeySet> {
+        let st = self.key_filter.as_deref()?;
+        let fixed = st.rect_keys.get(idx).copied().flatten();
+        match (fixed, st.current) {
+            (Some(a), Some(b)) => Some(a.intersect(&b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// 选区是否存在键限制（当前可编辑键集或矩形固化键集）。
+    pub fn has_key_restriction(&self) -> bool {
+        self.key_filter
+            .as_deref()
+            .is_some_and(|s| s.current.is_some() || s.rect_keys.iter().any(|k| k.is_some()))
     }
 
     /// 是否处于成员态（框选物化后）。
@@ -198,15 +275,20 @@ impl Selection {
         let pending_from = self.materialized_rects;
         // 新选区最常见的状态是 members=None：用 builder 一次分配、O(1) 置位、
         // 最后只取一次版本号。已有成员时只能逐位合并（新增 rect 通常很少）。
+        let allowed: Vec<Option<KeySet>> = (pending_from..self.rects.len())
+            .map(|idx| self.rect_allowed_keys(idx))
+            .collect();
         let mut builder = self
             .members
             .is_none()
             .then(yinhe_types::NoteBitsetBuilder::new);
         let mut existing = self.members.as_mut();
-        for &(tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) in
-            self.rects.iter().skip(pending_from)
-        {
+        for (pending_i, idx) in (pending_from..self.rects.len()).enumerate() {
+            let (tick_start, tick_end, key_lo, key_hi, track_lo, track_hi) = self.rects[idx];
             for key in key_lo..=key_hi {
+                if allowed[pending_i].is_some_and(|ks| !ks.contains(key)) {
+                    continue;
+                }
                 for n in source.key_notes_in_range(key, tick_start, tick_end) {
                     // `key_notes_in_range` 左边界按 max_note_len 保守外扩，需精确过滤。
                     if n.start_tick < tick_start || n.start_tick >= tick_end {
@@ -348,6 +430,10 @@ impl Selection {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.rects.hash(&mut h);
+        if let Some(st) = self.key_filter.as_deref() {
+            st.current.hash(&mut h);
+            st.rect_keys.hash(&mut h);
+        }
         self.filter.key.hash(&mut h);
         self.filter.track.hash(&mut h);
         self.filter.velocity.hash(&mut h);
@@ -377,7 +463,38 @@ impl Selection {
         track_lo: u16,
         track_hi: u16,
     ) {
+        self.add_rect_track_keys(
+            tick_start, tick_end, key_lo, key_hi, track_lo, track_hi, None,
+        );
+    }
+
+    /// 追加矩形，并固化当次框选的可编辑键集合。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_rect_track_keys(
+        &mut self,
+        tick_start: u32,
+        tick_end: u32,
+        key_lo: u8,
+        key_hi: u8,
+        track_lo: u16,
+        track_hi: u16,
+        keys: Option<KeySet>,
+    ) {
         if tick_end > tick_start {
+            if keys.is_some() {
+                let st = self
+                    .key_filter
+                    .get_or_insert_with(|| Box::new(KeyFilterState::default()));
+                while st.rect_keys.len() < self.rects.len() {
+                    st.rect_keys.push(None);
+                }
+                st.rect_keys.push(keys);
+            } else if let Some(st) = self.key_filter.as_deref_mut() {
+                while st.rect_keys.len() < self.rects.len() {
+                    st.rect_keys.push(None);
+                }
+                st.rect_keys.push(None);
+            }
             self.rects
                 .push((tick_start, tick_end, key_lo, key_hi, track_lo, track_hi));
         }
@@ -388,14 +505,22 @@ impl Selection {
     /// 纯矩形判定（成员态也走矩形）——选框绘制/hit-test/Android 等几何
     /// 场景专用。编辑路径请用 [`Selection::accepts_note`]，它优先成员位图。
     pub fn contains(&self, track: u16, start_tick: u32, key: u8) -> bool {
-        self.rects.iter().any(|&(ts, te, kl, kh, tl, th)| {
-            track >= tl
-                && track <= th
-                && key >= kl
-                && key <= kh
-                && start_tick >= ts
-                && start_tick < te
-        })
+        self.rects
+            .iter()
+            .enumerate()
+            .any(|(i, &(ts, te, kl, kh, tl, th))| {
+                track >= tl
+                    && track <= th
+                    && key >= kl
+                    && key <= kh
+                    && start_tick >= ts
+                    && start_tick < te
+                    && self
+                        .key_filter
+                        .as_deref()
+                        .and_then(|st| st.rect_keys.get(i).copied().flatten())
+                        .is_none_or(|ks| ks.contains(key))
+            })
     }
 
     /// 按 key 合并各 rect 的 tick 区间（升序、并集），供流式遍历去重。
@@ -406,9 +531,11 @@ impl Selection {
     pub fn merged_tick_ranges_by_key(&self) -> [Vec<(u32, u32)>; yinhe_types::KEY_COUNT] {
         let mut by_key: [Vec<(u32, u32)>; yinhe_types::KEY_COUNT] =
             std::array::from_fn(|_| Vec::new());
-        for &(ts, te, kl, kh, _, _) in &self.rects {
+        for (idx, &(ts, te, kl, kh, _, _)) in self.rects.iter().enumerate() {
             for key in kl..=kh {
-                by_key[key as usize].push((ts, te));
+                if self.key_allowed(idx, key) {
+                    by_key[key as usize].push((ts, te));
+                }
             }
         }
         for ranges in &mut by_key {
@@ -430,6 +557,9 @@ impl Selection {
 
     /// Full note acceptance: 成员态查位图，矩形态查矩形；再叠加属性筛选。
     pub fn accepts_note(&self, note: &Note, key: u8) -> bool {
+        if !self.key_editable(key) {
+            return false;
+        }
         let hit = match &self.members {
             Some(bits) => bits.contains(note.id),
             None => self.contains(note.track, note.start_tick, key),
@@ -463,12 +593,16 @@ impl Selection {
     /// Clamps key to [0, MAX_KEY], tick to >= 0. Track range unchanged.
     /// Attribute filter touched by neither ticks nor keys.
     pub fn offset(&mut self, delta_ticks: i64, delta_keys: i32) {
+        self.offset_pitch(delta_ticks, &PitchShift::Semitones(delta_keys));
+    }
+
+    /// 按音高变换平移所有矩形（半音或按音阶行）。
+    pub fn offset_pitch(&mut self, delta_ticks: i64, pitch: &PitchShift) {
         for rect in &mut self.rects {
             let (ts, te, kl, kh, tl, th) = *rect;
             let new_ts = (ts as i64 + delta_ticks).max(0) as u32;
             let new_te = (te as i64 + delta_ticks).max(0) as u32;
-            let new_kl = (kl as i32 + delta_keys).clamp(0, MAX_KEY as i32) as u8;
-            let new_kh = (kh as i32 + delta_keys).clamp(0, MAX_KEY as i32) as u8;
+            let (new_kl, new_kh) = pitch.offset_key_range(kl, kh);
             if new_te > new_ts {
                 *rect = (new_ts, new_te, new_kl, new_kh, tl, th);
             }
@@ -510,12 +644,29 @@ impl Selection {
         delta_tracks: i32,
         track_max: i32,
     ) -> Selection {
+        self.dest_overlap_selection_pitch(
+            delta_ticks,
+            &PitchShift::Semitones(delta_keys),
+            delta_tracks,
+            track_max,
+        )
+    }
+
+    /// 按音高变换平移后的落点选区（成员位图丢弃，仅几何范围）。
+    pub fn dest_overlap_selection_pitch(
+        &self,
+        delta_ticks: i64,
+        pitch: &PitchShift,
+        delta_tracks: i32,
+        track_max: i32,
+    ) -> Selection {
         let mut dest = self.clone();
         for r in &mut dest.rects {
             r.0 = (r.0 as i64 + delta_ticks).max(0) as u32;
             r.1 = (r.1 as i64 + delta_ticks).max(0) as u32;
-            r.2 = (r.2 as i32 + delta_keys).clamp(0, MAX_KEY as i32) as u8;
-            r.3 = (r.3 as i32 + delta_keys).clamp(0, MAX_KEY as i32) as u8;
+            let (kl, kh) = pitch.offset_key_range(r.2, r.3);
+            r.2 = kl;
+            r.3 = kh;
             r.4 = (r.4 as i32 + delta_tracks).clamp(0, track_max) as u16;
             r.5 = (r.5 as i32 + delta_tracks).clamp(0, track_max) as u16;
         }
@@ -537,6 +688,7 @@ impl Selection {
                 .any(|q| q.0 == r.0 && q.1 == r.1 && q.2 == r.2 && q.3 == r.3)
         });
         if self.rects.len() != before {
+            self.key_filter = None;
             self.members = None;
             self.materialized_rects = 0;
             self.automation_members = None;
@@ -558,6 +710,7 @@ impl Selection {
                     .any(|q| q.0 == r.0 && q.1 == r.1 && q.2 == r.4 && q.3 == r.5))
         });
         if self.rects.len() != before {
+            self.key_filter = None;
             self.members = None;
             self.materialized_rects = 0;
             self.automation_members = None;
@@ -969,5 +1122,64 @@ mod tests {
         let quiet = note_id(3, 150, 190, 10, 0);
         sel.set_members([quiet.id]);
         assert!(!sel.accepts_in_rects(&quiet, 60));
+    }
+
+    /// 音阶隐藏键：矩形固化键集与当前可编辑键集共同过滤成员/扫描。
+    #[test]
+    fn hidden_keys_filtered_by_editable_and_fixed_keys() {
+        let n_c = note_id(1, 0, 100, 100, 0);
+        let n_cs = note_id(2, 0, 100, 100, 0);
+        let n_d = note_id(3, 0, 100, 100, 0);
+        let source = MockSource::new(&[(60, n_c), (61, n_cs), (62, n_d)]);
+        let layout = yinhe_types::PitchLayout::new(
+            128,
+            yinhe_types::WorkingScale::C_MAJOR,
+            yinhe_types::ScaleViewMode::Scale,
+        );
+        let keys = layout.editable_keys();
+        assert!(keys.contains(60) && !keys.contains(61) && keys.contains(62));
+
+        let mut sel = Selection::default();
+        sel.set_editable_keys(Some(keys));
+        sel.add_rect_track_keys(0, 100, 60, 62, 0, 0, Some(keys));
+        sel.materialize_pending(&source);
+        assert_eq!(sel.explicit_member_count(), Some(2), "C# 不进入成员位图");
+        assert!(!sel.accepts_note(&n_cs, 61));
+        assert!(!sel.contains(0, 0, 61), "矩形固化的键集过滤隐藏键");
+        assert!(sel.accepts_note(&n_c, 60) && sel.accepts_note(&n_d, 62));
+
+        // 合并扫描范围不包含隐藏键的桶。
+        let ranges = sel.merged_tick_ranges_by_key();
+        assert!(ranges[61].is_empty());
+        assert!(!ranges[60].is_empty() && !ranges[62].is_empty());
+
+        // 展开高亮（不限制当前键）：旧框仍受固化键集约束，不吸入新成员。
+        sel.set_editable_keys(None);
+        assert!(!sel.accepts_note(&n_cs, 61));
+        assert!(sel.accepts_note(&n_c, 60));
+
+        // 反向：成员位图里本来含隐藏键时，音阶可编辑键集在操作前过滤它。
+        sel.set_members([n_c.id, n_cs.id, n_d.id]);
+        sel.set_editable_keys(Some(keys));
+        assert!(sel.accepts_note(&n_c, 60));
+        assert!(!sel.accepts_note(&n_cs, 61), "隐藏成员不参与操作");
+        assert!(sel.accepts_note(&n_d, 62));
+    }
+
+    #[test]
+    fn rect_allowed_keys_encodes_gpu_mask_intersection() {
+        let layout = yinhe_types::PitchLayout::new(
+            128,
+            yinhe_types::WorkingScale::C_MAJOR,
+            yinhe_types::ScaleViewMode::Scale,
+        );
+        let keys = layout.editable_keys();
+        let mut sel = Selection::default();
+        sel.add_rect_track_keys(0, 100, 60, 62, 0, 0, Some(keys));
+        sel.set_editable_keys(Some(keys));
+        let allowed = sel.rect_allowed_keys(0).expect("受限键集");
+        assert!(allowed.contains(60) && !allowed.contains(61) && allowed.contains(62));
+        // Key 63 不在矩形范围但属于可编辑键集；GPU builder 会再与矩形范围相交。
+        assert!(allowed.contains(64));
     }
 }

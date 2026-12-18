@@ -1,5 +1,5 @@
 /// Uniforms passed to the vertex / fragment shader.
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Uniforms {
     pub width: f32,
@@ -50,15 +50,13 @@ pub struct Uniforms {
     pub key_count: u32,
     pub key_offset: u32,
 
-    // ── 调式折叠（Scale folding）──
-    /// 0 = 关闭；1 = 开启。开启时音高行按调内音展开、调外音压成细条。
-    pub fold_enabled: u32,
-    /// 折叠根音（0..11）。
-    pub fold_root: u32,
-    /// 12 位音级掩码（bit i = pc i 在调内）。
-    pub fold_mask: u32,
-    /// 调外音行高（相对调内一行的比例，0..1）。
-    pub fold_thin: f32,
+    // ── PR 音高布局（PitchLayout 查表，不再在 shader 里计算折叠公式）──
+    /// 当前布局的行数（每行等高 1 单位）。
+    pub row_count: u32,
+    /// 布局身份哈希（渲染/剔除缓存失效用）。
+    pub layout_hash: u32,
+    pub layout_pad0: u32,
+    pub layout_pad1: f32,
     /// PR 力度显示方式：0=底部向上填充，1=从左向右填充，2=深浅颜色。
     /// 编码见 `yinhe_editor_core::audio_settings::VelocityFillMode::shader_code`。
     pub velocity_fill_mode: u32,
@@ -68,18 +66,57 @@ pub struct Uniforms {
     /// AM gate 横线宽度（屏幕物理像素）。
     pub velocity_line_width: f32,
     pub fold_pad3: f32,
+    /// 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = `HIDDEN_ROW`）。
+    pub row_map: [[u32; 4]; 64],
 }
 
 impl Default for Uniforms {
     fn default() -> Self {
         let mut u: Self = bytemuck::Zeroable::zeroed();
-        // 测试与旧调用默认 PR 使用标准 128 键。
+        // 测试与旧调用默认 PR 使用标准 128 键（行表 = 键号恒等映射）。
         u.key_count = 128;
-        u.fold_thin = crate::FOLD_THIN;
+        u.row_count = 128;
+        for key in 0..256u16 {
+            let row = if key < 128 {
+                u32::from(key)
+            } else {
+                HIDDEN_LAYOUT_ROW
+            };
+            u.row_map[(key >> 2) as usize][(key & 3) as usize] = row;
+        }
         // 桌面默认：圆点直径 8px，gate 线 1px。移动端在 P1 覆盖为更大半径。
         u.velocity_marker_radius = 4.0;
         u.velocity_line_width = 1.0;
         u
+    }
+}
+
+/// `row_map` 中的隐藏键哨兵（没有可见行）。
+pub const HIDDEN_LAYOUT_ROW: u32 = u32::MAX;
+
+impl Uniforms {
+    /// PR 键 `key` 对应的等比行号；隐藏键返回 [`HIDDEN_LAYOUT_ROW`]。
+    #[inline]
+    pub fn key_row(&self, key: u8) -> u32 {
+        self.row_map[(key >> 2) as usize][(key & 3) as usize]
+    }
+
+    /// 该键在当前 PR 布局中是否可见。非 PR 模式（mode != 1）不做隐藏判断。
+    #[inline]
+    pub fn pr_key_hidden(&self, key: u8) -> bool {
+        self.mode == 1 && self.key_row(key) == HIDDEN_LAYOUT_ROW
+    }
+
+    /// 写入一份 PR 音高布局的行表并返回几何身份哈希（仅几何变化才失效剔除/缓存）。
+    pub fn set_pitch_layout(&mut self, layout: &yinhe_types::PitchLayout) -> u32 {
+        self.row_count = layout.row_count() as u32;
+        for key in 0..256u16 {
+            let row = layout.key_to_row(key).map_or(HIDDEN_LAYOUT_ROW, u32::from);
+            self.row_map[(key >> 2) as usize][(key & 3) as usize] = row;
+        }
+        let hash = layout.geometry_hash() as u32;
+        self.layout_hash = hash;
+        hash
     }
 }
 
@@ -510,10 +547,10 @@ mod tests {
 mod uniform_layout_tests {
     use super::Uniforms;
 
-    /// WGSL `Uniforms` 现有 36 个 4 字节字段（含 256 键 / 折叠参数）；
+    /// WGSL `Uniforms` 基础字段 144 字节 + 256 键行表 `row_map`（64×vec4<u32> = 1024 字节）；
     /// uniform struct 必须 16 字节对齐。改字段时如果忘记同步 shader，这里会先失败。
     #[test]
     fn uniform_size_matches_shader() {
-        assert_eq!(std::mem::size_of::<Uniforms>(), 144);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 144 + 1024);
     }
 }

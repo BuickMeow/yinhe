@@ -88,9 +88,33 @@ impl App {
                     .edit
                     .track_selected
                     .clone();
-                self.with_undo_result(t!("undo.paste").as_ref(), |doc| {
+                // 粘贴保留真实 MIDI 音高；若包含当前音阶模式隐藏的调外音，
+                // 落点后展开高亮展示结果（不隐式改音）。
+                let out_of_scale = {
+                    let doc = &self.docs.workspace_mut().documents[idx];
+                    let layout = &doc.edit.pianoroll_view.layout;
+                    if doc.edit.scale_view_mode == yinhe_types::ScaleViewMode::Scale
+                        && layout.mode == yinhe_types::ScaleViewMode::Scale
+                    {
+                        let mut found = false;
+                        cb.for_each_note(|_, key| {
+                            if !layout.is_visible_key(u16::from(key)) {
+                                found = true;
+                            }
+                        });
+                        found
+                    } else {
+                        false
+                    }
+                };
+                let result = self.with_undo_result(t!("undo.paste").as_ref(), |doc| {
                     doc.paste_notes(cb, effective_cursor, &track_selected, mode)
-                })
+                });
+                if result.is_some() && out_of_scale {
+                    let doc = &mut self.docs.workspace_mut().documents[idx];
+                    doc.edit.scale_expand_latched = true;
+                }
+                result
             }
             ClipboardContent::Automation(cb) => self
                 .paste_automation_clipboard(cb, mode, effective_cursor)

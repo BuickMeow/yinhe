@@ -60,7 +60,7 @@ fn cull_ignores_stale_notes_beyond_count() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -136,7 +136,7 @@ fn cull_track_mask_filters_hidden_tracks() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -228,7 +228,7 @@ fn cull_output_order_is_deterministic() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -311,7 +311,7 @@ fn check_track_partition(selected: u16) {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -607,7 +607,7 @@ fn cull_end_to_end_multi_key() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -713,7 +713,7 @@ fn cull_real_midi_vs_cpu() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -761,7 +761,7 @@ fn cull_real_midi_vs_cpu() {
             },
             scope_ticks: None,
             scope_viewport_w: 0.0,
-            layout: yinhe_types::KeyLayout::default(),
+            layout: yinhe_types::PitchLayout::default(),
             square_lock_ticks: None,
         };
         let hidden = std::collections::HashSet::new();
@@ -912,7 +912,7 @@ fn cull_scroll_sequence_updates() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -1025,7 +1025,7 @@ fn cull_real_midi_sequence() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -1218,7 +1218,7 @@ fn cull_mid_song_exact_per_key() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -1405,7 +1405,7 @@ fn cull_real_large_midi_relative_viewport() {
         let mut cull = CullState::new(&device);
         let uniform_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("test_uniform"),
-            size: 256,
+            size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1565,7 +1565,7 @@ fn cull_multi_frame_interaction_sequence() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -2062,7 +2062,7 @@ fn cull_render_pixel_check() {
             },
             scope_ticks: None,
             scope_viewport_w: 0.0,
-            layout: yinhe_types::KeyLayout::default(),
+            layout: yinhe_types::PitchLayout::default(),
             square_lock_ticks: None,
         };
         let job = crate::pianoroll::build_render_job(
@@ -2266,7 +2266,7 @@ fn cull_visible_buffer_content_check() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -2323,7 +2323,7 @@ fn cull_visible_buffer_content_check() {
         },
         scope_ticks: None,
         scope_viewport_w: 0.0,
-        layout: yinhe_types::KeyLayout::default(),
+        layout: yinhe_types::PitchLayout::default(),
         square_lock_ticks: None,
     };
     let mut cpu_instances = Vec::new();
@@ -2554,7 +2554,7 @@ fn cull_draw_c_lo_nonzero_minimal() {
             },
             scope_ticks: None,
             scope_viewport_w: 0.0,
-            layout: yinhe_types::KeyLayout::default(),
+            layout: yinhe_types::PitchLayout::default(),
             square_lock_ticks: None,
         };
         let job = crate::pianoroll::build_render_job(
@@ -2817,7 +2817,7 @@ fn note_boundary_no_gap_large_tick() {
             },
             scope_ticks: None,
             scope_viewport_w: 0.0,
-            layout: yinhe_types::KeyLayout::default(),
+            layout: yinhe_types::PitchLayout::default(),
             square_lock_ticks: None,
         };
         let job = crate::pianoroll::build_render_job(
@@ -3046,7 +3046,7 @@ fn cull_bench_vs_cpu_start_mid() {
                 },
                 scope_ticks: None,
                 scope_viewport_w: 0.0,
-                layout: yinhe_types::KeyLayout::default(),
+                layout: yinhe_types::PitchLayout::default(),
                 square_lock_ticks: None,
             };
 
@@ -3205,7 +3205,7 @@ fn cull_arr_mode_lane_height_vs_cpu() {
     let mut cull = CullState::new(&device);
     let uniform_buffer = device.create_buffer(&BufferDescriptor {
         label: Some("test_uniform"),
-        size: 256,
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });

@@ -1,4 +1,4 @@
-use yinhe_types::MAX_KEY;
+use yinhe_types::PitchShift;
 
 /// 选框拖拽时拖动哪条边
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub struct SelRectState {
     /// 与 rects 平行的标记：是否为框选空白区自动生成的全键选框
     pub auto_vertical: Vec<bool>,
     drag_origins: Vec<(f64, f64, u8, u8)>,
-    drag_delta: Option<(i64, i32)>,
+    drag_delta: Option<(i64, PitchShift)>,
     resize_origins: Vec<(f64, f64, u8, u8)>,
     resize_side: Option<ResizeSide>,
     resize_dt: Option<i64>,
@@ -31,13 +31,14 @@ pub struct SelRectState {
 }
 
 impl SelRectState {
-    fn offset_rect(rect: (f64, f64, u8, u8), dt: i64, dk: i32) -> (f64, f64, u8, u8) {
+    fn offset_rect(rect: (f64, f64, u8, u8), dt: i64, pitch: &PitchShift) -> (f64, f64, u8, u8) {
         let (t0, t1, kl, kh) = rect;
+        let (new_kl, new_kh) = pitch.offset_key_range(kl, kh);
         (
-            t0 + dt as f64,
-            t1 + dt as f64,
-            (kl as i32 + dk).clamp(0, MAX_KEY as i32) as u8,
-            (kh as i32 + dk).clamp(0, MAX_KEY as i32) as u8,
+            (t0 + dt as f64).max(0.0),
+            (t1 + dt as f64).max(0.0),
+            new_kl,
+            new_kh,
         )
     }
 
@@ -70,10 +71,10 @@ impl SelRectState {
     pub fn effective_rects(&self) -> Vec<(f64, f64, u8, u8)> {
         if let Some(preview) = &self.preview_rects {
             preview.clone()
-        } else if let Some((dt, dk)) = self.drag_delta {
+        } else if let Some((dt, pitch)) = &self.drag_delta {
             self.drag_origins
                 .iter()
-                .map(|&r| Self::offset_rect(r, dt, dk))
+                .map(|&r| Self::offset_rect(r, *dt, pitch))
                 .collect()
         } else if let (Some(side), Some(dt)) = (self.resize_side, self.resize_dt) {
             self.resize_origins
@@ -131,16 +132,21 @@ impl SelRectState {
     }
 
     pub fn update_drag(&mut self, dt: i64, dk: i32) {
-        self.drag_delta = Some((dt, dk));
+        self.drag_delta = Some((dt, PitchShift::Semitones(dk)));
+    }
+
+    /// 按音高变换（半音或音阶行）更新拖动预览。
+    pub fn update_drag_pitch(&mut self, dt: i64, pitch: &PitchShift) {
+        self.drag_delta = Some((dt, pitch.clone()));
     }
 
     pub fn end_drag(&mut self) {
-        if let Some((dt, dk)) = self.drag_delta {
+        if let Some((dt, pitch)) = self.drag_delta.take() {
             self.before_last_commit = Some(self.rects.clone());
             self.rects = self
                 .drag_origins
                 .iter()
-                .map(|&r| Self::offset_rect(r, dt, dk))
+                .map(|&r| Self::offset_rect(r, dt, &pitch))
                 .collect();
         }
         self.drag_origins.clear();

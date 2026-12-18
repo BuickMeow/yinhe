@@ -348,7 +348,7 @@ mod tests {
             viewport_h: 0.0,
             main_size: 0.0,
             orientation: yinhe_types::Orientation::Horizontal,
-            layout: yinhe_types::KeyLayout::default(),
+            layout: yinhe_types::PitchLayout::default(),
             scope_ticks: None,
             scope_viewport_w: 0.0,
             square_lock_ticks: None,

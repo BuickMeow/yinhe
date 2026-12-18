@@ -23,6 +23,9 @@ pub struct VelocitySelection<'a> {
 
 impl VelocitySelection<'_> {
     pub fn accepts(&self, note: &yinhe_types::Note, key: u8) -> bool {
+        if !self.selected.key_editable(key) {
+            return false;
+        }
         if !self.selected.is_empty() && !self.selected.accepts_note(note, key) {
             return false;
         }

@@ -59,8 +59,8 @@ const OPERATION_ACTIONS: [&str; 12] = [
 /// 播放类动作（2）。
 const PLAY_ACTIONS: [&str; 2] = [shortcuts::ACTION_TOGGLE_PLAY, shortcuts::ACTION_STOP];
 
-/// 工具切换动作（8）。
-const TOOL_ACTIONS: [&str; 8] = [
+/// 工具切换动作（9，含音阶模式临时展开）。
+const TOOL_ACTIONS: [&str; 9] = [
     shortcuts::ACTION_TOOL_SELECT,
     shortcuts::ACTION_TOOL_SELECT_VERTICAL,
     shortcuts::ACTION_TOOL_PAN,
@@ -69,6 +69,7 @@ const TOOL_ACTIONS: [&str; 8] = [
     shortcuts::ACTION_TOOL_ERASER,
     shortcuts::ACTION_TOOL_LINE,
     shortcuts::ACTION_TOOL_BRUSH,
+    shortcuts::ACTION_PR_SCALE_EXPAND,
 ];
 
 /// 轨道 / 音频 / 事件操作（右键菜单可达，默认不分配快捷键）。

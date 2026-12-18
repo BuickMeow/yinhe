@@ -17,7 +17,10 @@ use crate::widgets::segmented::{
 };
 use crate::widgets::tools_panel::{ALL_TOOLS, Tool};
 use yinhe_editor_core::quantize::QuantizePreset;
-use yinhe_types::{AutomationPanelView, Orientation, PianoRollView};
+use yinhe_types::{
+    AutomationPanelView, NOTE_NAMES, Orientation, PianoRollView, ScaleType, ScaleViewMode,
+    WorkingScale,
+};
 
 /// 右侧分段开关的字体与最小段宽。
 /// 这些量同时用于绘制与宽度预留，避免两处数字漂移导致按钮溢出右缘。
@@ -25,22 +28,27 @@ const ORIENT_SEG_MIN_W: f32 = 26.0;
 const ORIENT_ICON_FONT: f32 = 14.0;
 const SCOPE_SEG_MIN_W: f32 = 42.0;
 const SCOPE_SEG_FONT: f32 = 10.5;
-const SCALE_SEG_MIN_W: f32 = 48.0;
+const SCALE_SEG_MIN_W: f32 = 40.0;
 const SCALE_SEG_FONT: f32 = 11.0;
 const SCALE_LABEL_MIN_W: f32 = 60.0;
+const SCALE_EXPAND_W: f32 = 24.0;
+const SCALE_POPUP_W: f32 = 226.0;
 
 /// 顶部横向工具栏（由 PR 布局扣出的整条顶部带）。
 ///
-/// 右侧常驻视图开关：方向、CLIP/SONG、调式折叠（Scale）与调式名。
-/// `fold_mask` = 当前调号对应的 12 位音级掩码；`None` = 无调式信息（折叠禁用）。
+/// 右侧常驻视图开关：方向、CLIP/SONG、显示模式（全部/高亮/音阶）、临时展开 ♯、
+/// 工作调式选择器与方形锁定/AUTO/和弦。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn show(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     active_tool: &mut Tool,
     view: &mut PianoRollView,
-    fold_mask: Option<u16>,
-    scale_label: &str,
+    working: &mut WorkingScale,
+    project_key: WorkingScale,
+    scale_mode: &mut ScaleViewMode,
+    scale_expand_latched: &mut bool,
+    scale_expand_held: bool,
     clip_mode: &mut bool,
     clip_enabled: bool,
     chord: Option<&str>,
@@ -50,7 +58,12 @@ pub fn show(
     ppq: u32,
     settings: &mut AudioSettings,
 ) -> bool {
-    let mut open_scale_dialog = false;
+    let mut working_choice = false;
+    let scale_label = format!(
+        "{} {}",
+        NOTE_NAMES[(working.root % 12) as usize],
+        working.scale.english_name()
+    );
     let btn_size = egui::vec2(
         crate::theme::PR_TOOL_BTN_SIZE,
         crate::theme::PR_TOOL_BTN_SIZE,
@@ -74,8 +87,14 @@ pub fn show(
         } else {
             0.0
         };
-        let right_reserve =
-            right_group_width(ui, scale_label, clip_enabled, chord_w, spacing_x, pad_x);
+        let right_reserve = right_group_width(
+            ui,
+            &scale_label,
+            clip_enabled,
+            chord_w,
+            spacing_x,
+            pad_x,
+        );
         let avail = (rect.width() - pad_x * 2.0 - right_reserve).max(0.0);
         let fit = (((avail + spacing_x) / slot).floor() as usize).max(1);
         let n_visible = if fit >= ALL_TOOLS.len() {
@@ -148,47 +167,220 @@ pub fn show(
                     *clip_mode = false;
                 }
 
-                // Scale 开关（单段胶囊，矮按钮）。
-                let fold_on = view.layout.fold_mask != 0;
-                let scale_toggle_label = t!("timecode.scale");
-                if segmented(
+                // 显示模式：全部 / 高亮 / 音阶（三段互斥）。
+                let all_label = t!("pr.scale_mode.all");
+                let highlight_label = t!("pr.scale_mode.highlight");
+                let scale_word = t!("pr.scale_mode.scale");
+                let effective_mode = if *scale_mode == ScaleViewMode::Scale
+                    && (*scale_expand_latched || scale_expand_held)
+                {
+                    ScaleViewMode::Highlight
+                } else {
+                    *scale_mode
+                };
+                let active_mode_idx = match effective_mode {
+                    ScaleViewMode::Chromatic => 0,
+                    ScaleViewMode::Highlight => 1,
+                    ScaleViewMode::Scale => 2,
+                };
+                if let Some(i) = segmented(
                     ui,
-                    &[scale_toggle_label.as_ref()],
-                    fold_on.then_some(0),
+                    &[
+                        all_label.as_ref(),
+                        highlight_label.as_ref(),
+                        scale_word.as_ref(),
+                    ],
+                    Some(active_mode_idx),
                     SCALE_SEG_MIN_W,
                     h,
                     SCALE_SEG_FONT,
-                    "pr_scale",
-                )
-                .is_some()
-                {
-                    if fold_on {
-                        view.set_fold(0);
-                    } else if let Some(mask) = fold_mask {
-                        view.set_fold(mask);
-                    }
-                } else if fold_on
-                    && let Some(mask) = fold_mask
-                    && view.layout.fold_mask != mask
-                {
-                    // 调号变化时跟随（覆盖事件/手动调式都生效）。
-                    view.set_fold(mask);
+                    "pr_scale_mode",
+                ) {
+                    *scale_mode = match i {
+                        0 => ScaleViewMode::Chromatic,
+                        1 => ScaleViewMode::Highlight,
+                        _ => ScaleViewMode::Scale,
+                    };
+                    *scale_expand_latched = false;
                 }
 
-                // 调式（根音 + 音阶）显示按钮（单段胶囊，矮按钮），点击打开音阶对话框。
-                if segmented(
-                    ui,
-                    &[scale_label],
-                    Some(0),
-                    SCALE_LABEL_MIN_W,
-                    h,
-                    SCALE_SEG_FONT,
-                    "pr_scale_select",
-                )
-                .is_some()
+                // 音阶模式下临时展开 ♯（锁存，再点返回音阶）。
+                if *scale_mode == ScaleViewMode::Scale
+                    && segmented(
+                        ui,
+                        &["#"],
+                        effective_mode
+                            .eq(&ScaleViewMode::Highlight)
+                            .then_some(0),
+                        SCALE_EXPAND_W,
+                        h,
+                        SCALE_SEG_FONT,
+                        "pr_scale_expand",
+                    )
+                    .is_some()
                 {
-                    open_scale_dialog = true;
+                    *scale_expand_latched = !*scale_expand_latched;
                 }
+
+                // 工作调式选择器：点击就地展开主音 + 音阶面板，选择即应用并固定。
+                let label_w = segment_label_width(ui, &scale_label, SCALE_SEG_FONT, SCALE_LABEL_MIN_W);
+                let scale_resp = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(format!("{scale_label} ▾"))
+                            .size(SCALE_SEG_FONT)
+                            .color(crate::theme::accent_active()),
+                    )
+                    .min_size(egui::vec2(label_w, h))
+                    .corner_radius(3)
+                    .fill(crate::theme::selected_bg()),
+                );
+                if scale_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let popup_id = ui.scope_id().with("pr_scale_popup_state");
+                let mut popup = ui
+                    .data(|d| d.get_temp::<ScalePopupState>(popup_id))
+                    .unwrap_or_default();
+                if scale_resp.clicked() {
+                    if popup.open {
+                        popup.open = false;
+                        popup.snapshot = None;
+                    } else {
+                        popup.open = true;
+                        popup.snapshot = Some(*working);
+                    }
+                }
+                let mut adopt_clicked = false;
+                if popup.open {
+                    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if esc {
+                        if let Some(snap) = popup.snapshot.take() {
+                            *working = snap;
+                        }
+                        popup.open = false;
+                    } else if ui.input(|i| i.pointer.any_pressed())
+                        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                        && !popup.popup_rect.contains(pos)
+                        && !scale_resp.rect.contains(pos)
+                    {
+                        popup.open = false;
+                        popup.snapshot = None;
+                    }
+                }
+                if popup.open {
+                    let popup_w = SCALE_POPUP_W * tokens_factor(ui);
+                    let max_x = (ui.ctx().content_rect().max.x - popup_w - 6.0).max(6.0);
+                    let popup_pos = egui::pos2(
+                        (scale_resp.rect.right() - popup_w).clamp(6.0, max_x),
+                        scale_resp.rect.bottom() + 4.0,
+                    );
+                    let area = egui::Area::new(popup_id.with("area"))
+                        .order(egui::Order::Foreground)
+                        .movable(false)
+                        .fixed_pos(popup_pos)
+                        .default_size(egui::vec2(
+                            SCALE_POPUP_W * tokens_factor(ui),
+                            280.0,
+                        ))
+                        .show(ui.ctx(), |ui| {
+                            egui::Frame::new()
+                                .fill(crate::theme::island_bg())
+                                .corner_radius(8)
+                                .inner_margin(egui::Margin::same(8))
+                                .show(ui, |ui| {
+                                    let tokens = crate::ui_kit::tokens::Tokens::new(
+                                        ui.ctx(),
+                                        crate::theme::dark_mode(),
+                                    );
+                                    ui.set_width(SCALE_POPUP_W * tokens.factor - 16.0);
+                                    ui.horizontal(|ui| {
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(54.0, 220.0),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_width(54.0);
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("pr_scale_popup_roots")
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        for root in 0..12u8 {
+                                                            if crate::ui_kit::components::list_row_sized(
+                                                                ui,
+                                                                &tokens,
+                                                                NOTE_NAMES[(root % 12) as usize],
+                                                                "",
+                                                                root == working.root,
+                                                                true,
+                                                                24.0,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                working.root = root;
+                                                                working_choice = true;
+                                                            }
+                                                        }
+                                                    });
+                                            },
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(140.0, 220.0),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_width(140.0);
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("pr_scale_popup_scales")
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        for &sc in ScaleType::ALL {
+                                                            if crate::ui_kit::components::list_row_sized(
+                                                                ui,
+                                                                &tokens,
+                                                                sc.english_name(),
+                                                                "",
+                                                                sc == working.scale,
+                                                                true,
+                                                                24.0,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                working.scale = sc;
+                                                                working_choice = true;
+                                                            }
+                                                        }
+                                                    });
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    if crate::ui_kit::components::list_row_sized(
+                                        ui,
+                                        &tokens,
+                                        t!("pr.scale.adopt_project_key").as_ref(),
+                                        "",
+                                        false,
+                                        true,
+                                        24.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        adopt_clicked = true;
+                                    }
+                                });
+                        });
+                    popup.popup_rect = area.response.rect;
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        popup.open = false;
+                        popup.snapshot = None;
+                    }
+                }
+                if adopt_clicked {
+                    *working = project_key;
+                    working_choice = true;
+                    popup.open = false;
+                    popup.snapshot = None;
+                }
+                ui.data_mut(|d| d.insert_temp(popup_id, popup));
 
                 // 方形比例锁定：调式名与 AUTO 之间的图标按钮，点击打开基准时值弹窗。
                 crate::widgets::square_lock::show_toolbar(ui, settings, ppq);
@@ -231,7 +423,7 @@ pub fn show(
     } else if over_bar {
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.tool_bar"));
     }
-    open_scale_dialog
+    working_choice
 }
 
 /// 钢琴/滚动条交界处的两个宽按钮：左 = 显示自动化，右 = 新增自动化。
@@ -393,19 +585,25 @@ fn right_group_width(
     } else {
         0.0
     };
-    let scale_toggle_label = t!("timecode.scale");
+    let all_label = t!("pr.scale_mode.all");
+    let highlight_label = t!("pr.scale_mode.highlight");
+    let scale_word = t!("pr.scale_mode.scale");
     let scale_w = segmented_labels_width(
         ui,
-        &[scale_toggle_label.as_ref()],
+        &[
+            all_label.as_ref(),
+            highlight_label.as_ref(),
+            scale_word.as_ref(),
+        ],
         SCALE_SEG_FONT,
         SCALE_SEG_MIN_W,
-    );
-    let label_w = segment_label_width(ui, scale_label, SCALE_SEG_FONT, SCALE_LABEL_MIN_W);
+    ) + SCALE_EXPAND_W;
+    let label_w = segment_label_width(ui, scale_label, SCALE_SEG_FONT, SCALE_LABEL_MIN_W) + 8.0;
     let quantize_w = crate::widgets::quantize_button::TOOL_W;
     let square_w = crate::widgets::square_lock::BTN_W;
     // 组内间隔数 = 项数 - 1，额外留一格作为工具区与右侧分组之间的保底间距。
     let mut items = 2.0 + if clip_enabled { 1.0 } else { 0.0 } + 1.0;
-    items += 1.0;
+    items += 2.0;
     if chord_w > 0.0 {
         items += 1.0;
     }
@@ -470,6 +668,13 @@ mod tests {
         let mut tool = Tool::Select;
         let mut clip_mode = false;
         let mut settings = crate::audio_settings::AudioSettings::default();
+        let mut working = WorkingScale {
+            root: 0,
+            scale: ScaleType::Major,
+        };
+        let project_key = working;
+        let mut scale_mode = ScaleViewMode::Chromatic;
+        let mut expand_latched = false;
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 show(
@@ -477,8 +682,11 @@ mod tests {
                     rect,
                     &mut tool,
                     &mut view,
-                    Some(0xFFF),
-                    "C Major",
+                    &mut working,
+                    project_key,
+                    &mut scale_mode,
+                    &mut expand_latched,
+                    false,
                     &mut clip_mode,
                     true,
                     chord,
@@ -501,6 +709,178 @@ mod tests {
         }
         output.drop_without_applying_deltas();
         out
+    }
+
+    /// 调式选择器就地弹层：选择即应用并保持打开；Esc 还原打开前状态。
+    #[test]
+    fn scale_popup_applies_immediately_and_esc_restores() {
+        use egui_kittest::kittest::Queryable as _;
+        struct State {
+            view: PianoRollView,
+            tool: Tool,
+            clip_mode: bool,
+            settings: crate::audio_settings::AudioSettings,
+            working: WorkingScale,
+            project_key: WorkingScale,
+            scale_mode: ScaleViewMode,
+            expand_latched: bool,
+        }
+        let initial_working = WorkingScale {
+            root: 0,
+            scale: ScaleType::Major,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            })
+            .with_size(egui::vec2(1200.0, 600.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(1200.0, crate::theme::PR_TOOL_BAR_H),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                            egui::pos2(0.0, 0.0),
+                            egui::vec2(1200.0, 600.0),
+                        )),
+                        |ui| {
+                            show(
+                                ui,
+                                rect,
+                                &mut state.tool,
+                                &mut state.view,
+                                &mut state.working,
+                                state.project_key,
+                                &mut state.scale_mode,
+                                &mut state.expand_latched,
+                                false,
+                                &mut state.clip_mode,
+                                true,
+                                None,
+                                true,
+                                &mut QuantizePreset::Auto,
+                                QuantizePreset::Auto,
+                                480,
+                                &mut state.settings,
+                            );
+                        },
+                    );
+                },
+                State {
+                    view: PianoRollView::default(),
+                    tool: Tool::Select,
+                    clip_mode: false,
+                    settings: crate::audio_settings::AudioSettings::default(),
+                    working: initial_working,
+                    project_key: WorkingScale {
+                        root: 0,
+                        scale: ScaleType::Major,
+                    },
+                    scale_mode: ScaleViewMode::Chromatic,
+                    expand_latched: false,
+                },
+            );
+        harness.step();
+        // 点击调式名展开面板。
+        harness.get_by_label("C Major ▾").click();
+        harness.step();
+        harness.step();
+        // 选择 D：立即生效并固定，面板保持打开可继续选音阶。
+        harness.get_by_label("D").click();
+        harness.step();
+        assert_eq!(harness.state().working.root, 2, "选择 D 立即应用");
+        harness.get_by_label("Minor").click();
+        harness.step();
+        assert_eq!(harness.state().working.scale, ScaleType::NaturalMinor);
+        assert_eq!(
+            harness.state().scale_mode,
+            ScaleViewMode::Chromatic,
+            "选调不强制切模式"
+        );
+        // Esc 还原打开前状态。
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert_eq!(
+            harness.state().working,
+            initial_working,
+            "Esc 还原打开前状态"
+        );
+    }
+
+    /// 三档模式切换不强制选调，♯ 锁存展开复用高亮模式。
+    #[test]
+    fn scale_mode_segments_and_expand_toggle() {
+        use egui_kittest::kittest::Queryable as _;
+        struct State {
+            view: PianoRollView,
+            tool: Tool,
+            clip_mode: bool,
+            settings: crate::audio_settings::AudioSettings,
+            working: WorkingScale,
+            scale_mode: ScaleViewMode,
+            expand_latched: bool,
+        }
+        let working = WorkingScale {
+            root: 0,
+            scale: ScaleType::Major,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            })
+            .with_size(egui::vec2(1200.0, 200.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(1200.0, crate::theme::PR_TOOL_BAR_H),
+                    );
+                    show(
+                        ui,
+                        rect,
+                        &mut state.tool,
+                        &mut state.view,
+                        &mut state.working,
+                        working,
+                        &mut state.scale_mode,
+                        &mut state.expand_latched,
+                        false,
+                        &mut state.clip_mode,
+                        true,
+                        None,
+                        true,
+                        &mut QuantizePreset::Auto,
+                        QuantizePreset::Auto,
+                        480,
+                        &mut state.settings,
+                    );
+                },
+                State {
+                    view: PianoRollView::default(),
+                    tool: Tool::Select,
+                    clip_mode: false,
+                    settings: crate::audio_settings::AudioSettings::default(),
+                    working,
+                    scale_mode: ScaleViewMode::Chromatic,
+                    expand_latched: false,
+                },
+            );
+        harness.step();
+        harness.get_by_label(&t!("pr.scale_mode.scale")).click();
+        harness.step();
+        assert_eq!(harness.state().scale_mode, ScaleViewMode::Scale);
+        harness.get_by_label("#").click();
+        harness.step();
+        assert!(harness.state().expand_latched, "♯ 锁存展开");
+        harness.get_by_label("#").click();
+        harness.step();
+        assert!(!harness.state().expand_latched, "再点返回音阶");
     }
 
     /// 回归：右侧文字分段组不得互相压住，且必须完整落在工具栏内。
@@ -527,7 +907,7 @@ mod tests {
                     .map(|(_, r)| *r)
                     .unwrap_or_else(|| panic!("缺少文字 {needle}: {rects:?}"))
             };
-            let scale = find("C Major");
+            let scale = find("C Major ▾");
             // 右起顺序：和弦（最靠中间）→ AUTO → 调式名。
             let auto_text = format!("{} ▾", t!("quantize.auto_short"));
             let auto = find(&auto_text);
@@ -552,6 +932,28 @@ mod tests {
                     "「{text}」超出工具栏 (width={width}): {r:?}"
                 );
             }
+        }
+    }
+}
+
+/// 临时展开/弹出面板的简单缩放系数（跟随界面缩放，避免弹层过小）。
+fn tokens_factor(ui: &egui::Ui) -> f32 {
+    crate::ui_kit::tokens::Tokens::new(ui.ctx(), crate::theme::dark_mode()).factor
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScalePopupState {
+    open: bool,
+    snapshot: Option<WorkingScale>,
+    popup_rect: egui::Rect,
+}
+
+impl Default for ScalePopupState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            snapshot: None,
+            popup_rect: egui::Rect::NOTHING,
         }
     }
 }

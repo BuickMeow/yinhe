@@ -53,73 +53,43 @@ struct Uniforms {
     ghost_dy: f32,
     key_count: u32,
     key_offset: u32,
-    fold_enabled: u32,
-    fold_root: u32,
-    fold_mask: u32,
-    fold_thin: f32,
+    row_count: u32,
+    layout_hash: u32,
+    layout_pad0: u32,
+    layout_pad1: f32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
-    fold_pad1: f32,
-    fold_pad2: f32,
+    velocity_marker_radius: f32,
+    velocity_line_width: f32,
     fold_pad3: f32,
+    // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
+    row_map: array<vec4<u32>, 64>,
 };
 
-fn pr_in_scale(pc: u32) -> bool {
-    return (u.fold_mask & (1u << pc)) != 0u;
+const HIDDEN_ROW: u32 = 0xFFFFFFFFu;
+
+fn pr_key_row(key: u32) -> u32 {
+    return u.row_map[key >> 2u][key & 3u];
 }
 
-fn pr_units_before(key: u32) -> f32 {
-    if (u.fold_enabled == 0u) {
-        return f32(key);
-    }
-    let pc = key % 12u;
-    let oct = key / 12u;
-    let n_in = countOneBits(u.fold_mask);
-    let n_out = 12u - n_in;
-    let per_oct = f32(n_in) + f32(n_out) * u.fold_thin;
-    let in_before = f32(countOneBits(u.fold_mask & ((1u << pc) - 1u)));
-    let out_before = f32(pc) - in_before;
-    return f32(oct) * per_oct + in_before + out_before * u.fold_thin;
-}
-
-fn pr_row(key: u32) -> vec2<f32> {
-    let lo = pr_units_before(key);
-    if (u.fold_enabled == 0u) {
-        return vec2<f32>(lo, lo + 1.0);
-    }
-    let h = select(u.fold_thin, 1.0, pr_in_scale(key % 12u));
-    return vec2<f32>(lo, lo + h);
-}
-
-fn pr_total_units() -> f32 {
-    if (u.fold_enabled == 0u) {
-        return f32(u.key_count);
-    }
-    return pr_units_before(u.key_offset + u.key_count) - pr_units_before(u.key_offset);
-}
-
-/// PR 音高行底部像素 y（横向：`total*kh - scroll - rel*kh`）。
+/// PR 音高行底部像素 y（横向：`top + key_height`）。
 fn pr_key_bottom(key: u32) -> f32 {
-    let base = pr_units_before(u.key_offset);
-    let rel_lo = pr_units_before(key) - base;
-    // 音高轴滚动量随方向取：横向 = scroll_y，纵向 = scroll_x。
-    let pitch_scroll = select(u.scroll_y, u.scroll_x, u.orientation == 1u);
-    return (pr_total_units() * u.key_height - pitch_scroll) - rel_lo * u.key_height;
+    return pr_key_px(key).x + u.key_height;
 }
 
 /// PR 音高行 → `(top, height)` 像素（横向 y / 纵向 x）。
 fn pr_key_px(key: u32) -> vec2<f32> {
-    let base = pr_units_before(u.key_offset);
-    let r = pr_row(key);
-    let rel_lo = r.x - base;
-    let h_units = r.y - r.x;
-    let h_px = max(h_units * u.key_height, 1.0);
-    if u.orientation == 1u {
-        // 纵向：音高沿 X，key 0 在左，x = rel*kh - scroll_x（与键盘一致）。
-        let left = rel_lo * u.key_height - u.scroll_x;
+    let row = pr_key_row(key);
+    if (row == HIDDEN_ROW) {
+        return vec2<f32>(-1.0e9, 0.0);
+    }
+    let h_px = u.key_height;
+    if (u.orientation == 1u) {
+        let left = f32(row) * u.key_height - u.scroll_x;
         return vec2<f32>(left, h_px);
     }
-    let bottom = pr_key_bottom(key);
-    return vec2<f32>(bottom - h_units * u.key_height, h_px);
+    let total = f32(u.row_count) * u.key_height;
+    let top = total - u.scroll_y - (f32(row) + 1.0) * u.key_height;
+    return vec2<f32>(top, h_px);
 }
 
 

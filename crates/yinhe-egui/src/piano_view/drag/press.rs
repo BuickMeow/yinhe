@@ -199,6 +199,26 @@ pub(crate) fn sel_press(
                         track_selected,
                         track_locked,
                     )));
+                    let layout = view.layout.clone();
+                    let row_range = if layout.mode == yinhe_types::ScaleViewMode::Scale {
+                        let mut min_row = u16::MAX;
+                        let mut max_row = 0u16;
+                        let mut any = false;
+                        if let Some(notes) = state.drag_notes.as_ref() {
+                            for info in notes.iter() {
+                                if let Some(row) = layout.key_to_row(u16::from(info.key)) {
+                                    any = true;
+                                    min_row = min_row.min(row);
+                                    max_row = max_row.max(row);
+                                }
+                            }
+                        }
+                        any.then_some((i32::from(min_row), i32::from(max_row)))
+                    } else {
+                        None
+                    };
+                    state.note_drag_layout = Some(layout);
+                    state.note_drag_row_range = row_range;
                     state.preview_last_dk = 0;
                     state.note_drag_had_moved = false;
                     ui.data_mut(|d| {

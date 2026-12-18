@@ -17,17 +17,47 @@ impl Document {
     /// 几何平移类：默认操作式 undo（`MoveNotes`，O(1) 内存）；
     /// 若任何音符触发 tick/key 边界 clamp（越界回不来），回退副本制 `Notes`。
     pub fn move_selected_notes(&mut self, delta_ticks: i64, delta_keys: i32) -> Option<UndoAction> {
+        self.move_selected_notes_pitch(delta_ticks, &yinhe_types::PitchShift::Semitones(delta_keys))
+    }
+
+    /// 按音阶行等差移动（音阶模式组拖/AI 落点提交）；行差 0 退化为纯时间移动。
+    pub fn move_selected_notes_by_rows(
+        &mut self,
+        delta_ticks: i64,
+        layout: &yinhe_types::PitchLayout,
+        delta_rows: i32,
+    ) -> Option<UndoAction> {
+        if delta_rows == 0 {
+            return self
+                .move_selected_notes_pitch(delta_ticks, &yinhe_types::PitchShift::Semitones(0));
+        }
+        self.move_selected_notes_pitch(
+            delta_ticks,
+            &yinhe_types::PitchShift::Rows {
+                layout: layout.clone(),
+                delta_rows,
+            },
+        )
+    }
+
+    /// 统一音高变换的组移动提交：半音位移或按音阶行位移共用预览/冲突/撤销规则。
+    pub fn move_selected_notes_pitch(
+        &mut self,
+        delta_ticks: i64,
+        pitch: &yinhe_types::PitchShift,
+    ) -> Option<UndoAction> {
+        use yinhe_types::PitchShift;
         if self.edit.selected.is_empty() {
             return None;
         }
-        if delta_ticks == 0 && delta_keys == 0 {
+        if delta_ticks == 0 && pitch.is_zero() {
             return None;
         }
 
-        // ── 快速路径：同 key、无 clamp、目标无重叠 → 逐桶原地改 ──
+        // ── 快速路径：pitch 零位移（纯时间移动）、无 clamp、目标无重叠 → 逐桶原地改 ──
         // 判定全部流式只读（不物化）；任一不满足回退下方副本路径。
         // 1.64 亿全选移动的峰值从 ~6.5GB（remove+副本+insert）降到桶级。
-        if delta_keys == 0 {
+        if pitch.is_zero() {
             let selection_before = self.edit.selected.clone();
             let allow_overlap = self.edit.allow_overlapping_notes;
             let fast = {
@@ -45,7 +75,6 @@ impl Document {
                 } else if allow_overlap {
                     true
                 } else {
-                    // 目标区域是否有「不属于本次移动集合」的音符（否则撤销会误搬）。
                     let dest_sel =
                         selection_before.dest_overlap_selection(delta_ticks, 0, 0, i32::MAX);
                     !batch_ops::compute_dest_overlap(model, &dest_sel, Some(&selection_before))
@@ -53,8 +82,6 @@ impl Document {
             };
             if fast {
                 let model = Arc::make_mut(&mut self.data.model);
-                // 矩形态：顺手收集实际被移动的音符 id，提交后物化为精确成员集
-                //（否则移动后矩形覆盖落点路人 → 被误高亮）。
                 let needs_materialize = !selection_before.has_explicit_members();
                 let mut moved_ids = yinhe_types::NoteBitsetBuilder::new();
                 crate::batch_ops::update_selected_in_place(model, &selection_before, |n, _k| {
@@ -89,9 +116,8 @@ impl Document {
         // 若目标选框内已有音符，操作式 undo（按选框收集）在撤销时会把
         // 这些原本不在选区的 B 音符也一起平移回 A，造成“B 被搬到 A”的 bug。
         // 此时必须回退到副本制（NoteDelta），仅精确撤销被移动的音符。
-        // 必须在插入新音符前检测（此时模型仅含 B 等非选中音符）。
         let dest_sel =
-            selection_before.dest_overlap_selection(delta_ticks, delta_keys, 0, i32::MAX);
+            selection_before.dest_overlap_selection_pitch(delta_ticks, pitch, 0, i32::MAX);
         let has_dest_overlap = batch_ops::compute_dest_overlap(model, &dest_sel, None);
         let allow_overlap = self.edit.allow_overlapping_notes;
         let behavior = self.edit.overlap_blocked_behavior;
@@ -101,8 +127,7 @@ impl Document {
         // - DeleteOriginal：删除原音符（原消失，目标保留）
         // - ReplaceTarget：删除目标重叠音符并移动（原消失，目标被覆盖）
         for (note, old_key) in &originals {
-            let new_key =
-                ((*old_key as i32) + delta_keys).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
+            let new_key = pitch.map_key(*old_key);
             let new_tick = (note.start_tick as i64 + delta_ticks).max(0) as u32;
             let original = (*note, *old_key);
             // 「允许新重叠音符」关闭：目标位置与非本次移动的已有音符重叠
@@ -128,26 +153,32 @@ impl Document {
 
         // Offset selection rects to follow the moved notes.
         // 部分被拦时选区仍整体跟随移动手势（留在原处的音符可能脱出选区）。
-        self.edit.selected.offset(delta_ticks, delta_keys);
+        self.edit.selected.offset_pitch(delta_ticks, pitch);
         model.rebuild_dirty();
         self.data.bump_revision();
 
         // 操作式 undo 前提：无音符触发 tick/key clamp（undo 反向移动回
         // 原位置，原位置不触发新 clamp，对称性成立），且目标位置无重叠
         // 非选中音符（否则撤销会误搬 B），且无按 behavior 处理的阻拦/替换。
-        let clamp_free = originals.iter().all(|(n, k)| {
-            (n.start_tick as i64 + delta_ticks) >= 0
-                && (*k as i32 + delta_keys) >= 0
-                && (*k as i32 + delta_keys) <= yinhe_types::MAX_KEY as i32
-        });
+        let clamp_free = originals
+            .iter()
+            .all(|(n, k)| (n.start_tick as i64 + delta_ticks) >= 0 && pitch.is_exact(*k));
         let has_blocked_handling = tally.blocked_any
             || !tally.deleted_before.is_empty()
             || !tally.replaced_before.is_empty();
         if clamp_free && !has_blocked_handling && !has_dest_overlap {
-            Some(UndoAction::MoveNotes {
-                selection: selection_before,
-                delta_ticks,
-                delta_keys,
+            Some(match pitch {
+                PitchShift::Semitones(d) => UndoAction::MoveNotes {
+                    selection: selection_before,
+                    delta_ticks,
+                    delta_keys: *d,
+                },
+                PitchShift::Rows { layout, delta_rows } => UndoAction::MoveNotesRows {
+                    selection: selection_before,
+                    delta_ticks,
+                    layout: layout.clone(),
+                    delta_rows: *delta_rows,
+                },
             })
         } else if tally.blocked_any
             && matches!(

@@ -25,6 +25,20 @@ impl UndoAction {
                 delta_ticks,
                 delta_keys,
             } => apply_note_shift(doc, selection, *delta_ticks, *delta_keys),
+            UndoAction::MoveNotesRows {
+                selection,
+                delta_ticks,
+                layout,
+                delta_rows,
+            } => apply_note_shift_pitch(
+                doc,
+                selection,
+                *delta_ticks,
+                &yinhe_types::PitchShift::Rows {
+                    layout: layout.clone(),
+                    delta_rows: *delta_rows,
+                },
+            ),
             UndoAction::ArrangeMoveNotes {
                 selection,
                 delta_ticks,
@@ -324,10 +338,28 @@ pub(crate) fn apply_note_shift(
     delta_ticks: i64,
     delta_keys: i32,
 ) {
-    if delta_ticks == 0 && delta_keys == 0 {
+    apply_note_shift_pitch(
+        doc,
+        selection,
+        delta_ticks,
+        &yinhe_types::PitchShift::Semitones(delta_keys),
+    );
+}
+
+/// 操作式 undo 的统一音高变换版本（半音或按音阶行）。
+pub(crate) fn apply_note_shift_pitch(
+    doc: &mut Document,
+    selection: &Selection,
+    delta_ticks: i64,
+    pitch: &yinhe_types::PitchShift,
+) {
+    use yinhe_types::PitchShift;
+    if delta_ticks == 0 && pitch.is_zero() {
         return;
     }
     let model = Arc::make_mut(&mut doc.data.model);
+
+    let zero_pitch = pitch.is_zero();
 
     // 同 key 平移（最常见：拖动/整体 tick 平移）：逐桶原地改 + 失序桶重排。
     // 只深拷贝含选中音符的块，不需要 collect/remove/insert 的全量临时
@@ -335,7 +367,7 @@ pub(crate) fn apply_note_shift(
     //
     // 命中判定必须与 `for_each_selected` 等价：rects 提供 tick/key/track
     // 扫描范围（`accepts_note` 只判属性边界，不含 tick 范围）。
-    if delta_keys == 0 {
+    if zero_pitch {
         let any = crate::batch_ops::update_selected_in_place(model, selection, |n, _k| {
             let length = n.end_tick - n.start_tick;
             n.start_tick = (n.start_tick as i64 + delta_ticks).max(0) as u32;
@@ -354,7 +386,10 @@ pub(crate) fn apply_note_shift(
     }
     let mut new_by_key: HashMap<u8, Vec<Note>> = HashMap::new();
     for (note, old_key) in &originals {
-        let new_key = ((*old_key as i32) + delta_keys).clamp(0, MAX_KEY as i32) as u8;
+        let new_key = match pitch {
+            PitchShift::Semitones(d) => ((*old_key as i32) + d).clamp(0, MAX_KEY as i32) as u8,
+            _ => pitch.map_key(*old_key),
+        };
         let new_start = (note.start_tick as i64 + delta_ticks).max(0) as u32;
         let length = note.end_tick - note.start_tick;
         let moved = Note {

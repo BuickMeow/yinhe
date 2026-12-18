@@ -32,7 +32,7 @@ pub(crate) fn sel_drag_frame(
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     total_ticks: f64,
     cursor_tick: &mut Option<f64>,
-    note_drag_delta: &mut Option<(i64, i32, bool)>,
+    note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
     note_resize_delta: &mut Option<(ResizeSide, i64)>,
     selection_scale_delta: &mut Option<u64>,
     riff_repeat: &mut Option<(i64, i64)>,

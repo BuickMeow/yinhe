@@ -39,6 +39,14 @@ pub(crate) use tool::effective_tool;
 pub use types::*;
 pub(crate) use types::{NotePreview, PreviewReq};
 
+/// PR 工作调式/显示模式的同步目标（由视图每帧传入）。
+pub struct ScaleTarget<'a> {
+    pub working: yinhe_types::WorkingScale,
+    pub mode: yinhe_types::ScaleViewMode,
+    pub base_mode: yinhe_types::ScaleViewMode,
+    pub expand_restore: &'a mut Option<yinhe_editor_core::edit_state::ScaleExpandRestore>,
+}
+
 /// Display the pianoroll texture with zoom/pan interaction.
 ///
 /// When `auto_*` parameters are `Some`, automation panels are rendered between
@@ -79,7 +87,6 @@ pub fn show(
     quantize: QuantizePreset,
     ppq: u32,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
-    key_sig_events: &[yinhe_types::KeySigEvent],
     last_cursor_tick: &mut Option<f64>,
     follow_mode: &mut super::view_interaction::FollowMode,
     active_tool: &Tool,
@@ -110,6 +117,8 @@ pub fn show(
     square_lock_ticks: Option<u32>,
     // 方形锁定上一帧的 (pixels_per_tick, key_height)（调用方按文档保存）。
     square_prev: &mut Option<(f32, f32)>,
+    // PR 工作调式/显示模式同步目标。
+    scale_target: Option<ScaleTarget<'_>>,
 ) -> Option<PianoViewEvent> {
     // Sense::hover() — no drag ownership. All drag is handled by dedicated
     // ui.interact calls below, each inside its own push_id scope.
@@ -186,6 +195,14 @@ pub fn show(
     let ph = layout.ph;
     let total_ticks = layout.total_ticks;
     let panels_total_h = layout.panels_total_h;
+    // ── 工作调式/显示模式同步（手势期间冻结，布局变化后重夹滚动） ──
+    if let Some(target) = scale_target {
+        apply_scale_target(ui, view, content_rect, target);
+        view.clamp_scroll(w as f32, h as f32, total_ticks);
+    }
+    // 当前视图可编辑键集合同步给选区（键域 ∩ 音阶可见键）；
+    // 操作前再与它取交集，隐藏音/隐藏成员不参与任何编辑。
+    selected.set_editable_keys(Some(view.layout.editable_keys()));
     // 兼容旧局部变量命名，保持后续代码无需大改。
     let kb_w = view.keyboard_width();
     let content_h = (content_bottom - content_y).max(0.0);
@@ -435,7 +452,6 @@ pub fn show(
         &theme,
         kh,
         kb_w,
-        key_sig_events,
         content_opacity,
         midi,
         tpb,
@@ -534,8 +550,7 @@ pub fn show(
         let a = crate::selection::drag::tick_to_main_px_dir(view, hover.start_tick as f64);
         let b = crate::selection::drag::tick_to_main_px_dir(view, hover.end_tick as f64);
         let c = view.key_to_cross_px(hover.key);
-        let row_h = view.layout.row_units(u16::from(hover.key)) * view.key_height;
-        let local = crate::selection::drag::orient_rect(view, a, b, c, c + row_h);
+        let local = crate::selection::drag::orient_rect(view, a, b, c, c + view.key_height);
         let rect = local
             .translate(content_rect.min.to_vec2())
             .intersect(music_rect);
@@ -639,4 +654,87 @@ pub fn show(
         .or(pencil_event)
         .or(eraser_event)
         .or(brush_event)
+}
+
+/// 指针在内容区时返回副轴相对像素（横 = y、纵 = x）；画布外返回 None（锚定视口中心）。
+fn pointer_cross_anchor(
+    ui: &egui::Ui,
+    content_rect: egui::Rect,
+    view: &yinhe_types::PianoRollView,
+) -> Option<f32> {
+    let pos = ui.input(|i| i.pointer.hover_pos())?;
+    if !content_rect.contains(pos) {
+        return None;
+    }
+    Some(if view.is_vertical() {
+        pos.x - content_rect.min.x
+    } else {
+        pos.y - content_rect.min.y
+    })
+}
+
+/// 应用工作调式/模式切换与临时展开锚点恢复。
+fn apply_scale_target(
+    ui: &egui::Ui,
+    view: &mut yinhe_types::PianoRollView,
+    content_rect: egui::Rect,
+    target: ScaleTarget<'_>,
+) {
+    let gesture_active = ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
+    let layout_changed = view.layout.working != target.working || view.layout.mode != target.mode;
+    // 拖动/手势期间冻结布局（按键释放或模式切换延迟到手势结束）。
+    if gesture_active && layout_changed {
+        return;
+    }
+    let is_temp_expand = target.base_mode == yinhe_types::ScaleViewMode::Scale
+        && target.mode == yinhe_types::ScaleViewMode::Highlight;
+    if is_temp_expand {
+        if view.layout.mode == yinhe_types::ScaleViewMode::Scale {
+            let before_kh = view.key_height;
+            let before_scroll = view.cross_scroll_val();
+            let anchor = pointer_cross_anchor(ui, content_rect, view);
+            view.set_scale_layout(target.working, target.mode, anchor);
+            *target.expand_restore = Some(yinhe_editor_core::edit_state::ScaleExpandRestore {
+                before_key_height: before_kh,
+                before_cross_scroll: before_scroll,
+                expanded_key_height: view.key_height,
+                expanded_cross_scroll: view.cross_scroll_val(),
+            });
+        } else if view.layout.working != target.working || view.layout.mode != target.mode {
+            let anchor = pointer_cross_anchor(ui, content_rect, view);
+            view.set_scale_layout(target.working, target.mode, anchor);
+            if let Some(rest) = target.expand_restore.as_mut() {
+                rest.expanded_key_height = view.key_height;
+                rest.expanded_cross_scroll = view.cross_scroll_val();
+            }
+        }
+        return;
+    }
+    // 只有回到音阶模式才算临时展开放松；若切去了其他基础模式，按普通模式切换锚定。
+    if target.base_mode == yinhe_types::ScaleViewMode::Scale
+        && target.mode == yinhe_types::ScaleViewMode::Scale
+        && let Some(snap) = target.expand_restore.take()
+    {
+        if view.layout.working != target.working || view.layout.mode != target.mode {
+            let unchanged = (view.key_height - snap.expanded_key_height).abs() < 0.001
+                && (view.cross_scroll_val() - snap.expanded_cross_scroll).abs() < 0.001;
+            if unchanged {
+                let next =
+                    yinhe_types::PitchLayout::new(view.layout.count, target.working, target.mode);
+                view.apply_layout(next, None);
+                view.key_height = snap.before_key_height;
+                *view.cross_scroll() = snap.before_cross_scroll;
+                view.clamp_cross_scroll(view.viewport_h);
+            } else {
+                let anchor = pointer_cross_anchor(ui, content_rect, view);
+                view.set_scale_layout(target.working, target.mode, anchor);
+            }
+        }
+        return;
+    }
+    target.expand_restore.take();
+    if view.layout.working != target.working || view.layout.mode != target.mode {
+        let anchor = pointer_cross_anchor(ui, content_rect, view);
+        view.set_scale_layout(target.working, target.mode, anchor);
+    }
 }

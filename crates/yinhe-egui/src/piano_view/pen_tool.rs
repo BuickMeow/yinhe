@@ -61,7 +61,7 @@ enum PenHit {
 
 /// 单个 key 行的副轴中心像素（折叠时按 row_units 压缩）。
 fn row_center_px(view: &PianoRollView, key: u8) -> f32 {
-    view.key_to_cross_px(key) + view.layout.row_units(u16::from(key)) * view.key_height * 0.5
+    view.key_to_cross_px(key) + view.key_height * 0.5
 }
 
 /// key（f64）→ 副轴像素（行中心之间线性插值）。
