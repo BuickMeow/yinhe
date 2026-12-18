@@ -6,6 +6,8 @@
 //! sorted by tick. RPN/NRPN lanes expand to their CC selector sequences.
 
 use std::io::{BufWriter, Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use midly::num::{u4, u7, u24};
 use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
@@ -125,20 +127,54 @@ pub fn write_to_file(
 /// 流式导出到文件，并在扫描/写出过程中回调进度。
 ///
 /// 与 [`write_to_file`] 的输出逐字节一致，只是多了进度通知。
+/// 先在同目录写临时文件，全部成功后再原子替换目标；失败/取消不会留下半成品，
+/// 也不会破坏已有成品。
 pub fn write_to_file_with_progress(
     model: &YinModel,
     path: impl AsRef<std::path::Path>,
     opts: &MidiExportOptions,
+    progress: impl FnMut(MidiExportProgress),
+) -> Result<(), MidiError> {
+    write_prepared_to_target(model, opts, None, path.as_ref(), progress)
+}
+
+fn write_prepared_to_target(
+    model: &YinModel,
+    opts: &MidiExportOptions,
+    filter: Option<&[bool]>,
+    target: &Path,
     mut progress: impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
-    // 先完成索引、过滤和轨数校验，再创建文件：超限或预检失败时不得
-    // 覆盖已有成品，也不得留下空文件。
-    let prepared = prepare_export(model, opts, &mut progress)?;
-    let file = std::fs::File::create(path.as_ref())?;
-    let mut out = BufWriter::new(file);
-    write_prepared(model, prepared, opts, &mut out, &mut progress)?;
-    out.flush()?;
-    Ok(())
+    let prepared = prepare_export_filtered(model, opts, filter, &mut progress)?;
+    let tmp = temp_output_path(target);
+    let result = (|| -> Result<(), MidiError> {
+        let file = std::fs::File::create(&tmp)?;
+        let mut out = BufWriter::new(file);
+        write_prepared(model, prepared, opts, &mut out, &mut progress)?;
+        out.flush()?;
+        drop(out);
+        std::fs::rename(&tmp, target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+static NEXT_TMP_OUTPUT: AtomicU64 = AtomicU64::new(1);
+
+fn temp_output_path(target: &Path) -> PathBuf {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export.mid");
+    let seq = NEXT_TMP_OUTPUT.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()))
 }
 
 /// 流式导出的通用 writer 版本（测试可用 `Cursor<Vec<u8>>`）。
@@ -165,6 +201,187 @@ pub fn write_to_writer_with_progress<W: Write>(
 const CONDUCTOR_TRACK_COUNT: usize = 1;
 /// SMF 文件头 `ntrks` 为 u16，最多只能写 65,535 条 MTrk。
 const MAX_MTRK_COUNT: usize = u16::MAX as usize;
+/// 保留独立指挥轨时，每份文件最多写出的内容轨数。
+pub const MAX_CONTENT_TRACKS_PER_VOLUME: usize = MAX_MTRK_COUNT - CONDUCTOR_TRACK_COUNT;
+
+/// 自动分卷的一个输出文件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiVolumeOutput {
+    pub index: u32,
+    pub path: PathBuf,
+    pub content_tracks: usize,
+    /// 内容轨在过滤后顺序中的半开区间 `[start, end)`。
+    pub content_track_start: usize,
+    pub content_track_end: usize,
+}
+
+/// MIDI 导出预检/分卷计划；不写盘。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiVolumePlan {
+    pub content_tracks: usize,
+    pub total_mtrks: usize,
+    pub needs_split: bool,
+    pub volumes: Vec<MidiVolumeOutput>,
+    /// 已存在、需要用户确认覆盖的输出路径（按卷顺序）。
+    pub conflicts: Vec<PathBuf>,
+}
+
+fn include_as_filtered_included(
+    model: &YinModel,
+    opts: &MidiExportOptions,
+    filter: Option<&[bool]>,
+) -> Vec<bool> {
+    model
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, track)| {
+            let has_notes =
+                model.track_note_count.get(i).copied().unwrap_or(0) > 0 || !track.notes.is_empty();
+            track_is_exported(track, has_notes, opts)
+                && filter.is_none_or(|f| f.get(i).copied().unwrap_or(false))
+        })
+        .collect()
+}
+
+fn included_content_track_indices(model: &YinModel, opts: &MidiExportOptions) -> Vec<usize> {
+    include_as_filtered_included(model, opts, None)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, included)| included.then_some(i))
+        .collect()
+}
+
+/// 预检导出：统计实际会写出的内容轨数、分卷文件名和冲突，不读取音符、不写盘。
+pub fn plan_midi_volumes(
+    model: &YinModel,
+    opts: &MidiExportOptions,
+    base_path: &Path,
+) -> MidiVolumePlan {
+    let included = included_content_track_indices(model, opts);
+    let content_tracks = included.len();
+    let needs_split = content_tracks > MAX_CONTENT_TRACKS_PER_VOLUME;
+    let mut volumes = Vec::new();
+    if !needs_split {
+        volumes.push(MidiVolumeOutput {
+            index: 1,
+            path: base_path.to_path_buf(),
+            content_tracks,
+            content_track_start: 0,
+            content_track_end: content_tracks,
+        });
+    } else {
+        let parent = base_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let stem = base_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("export");
+        let ext = base_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("mid");
+        for (idx, chunk) in included.chunks(MAX_CONTENT_TRACKS_PER_VOLUME).enumerate() {
+            let start = idx * MAX_CONTENT_TRACKS_PER_VOLUME;
+            volumes.push(MidiVolumeOutput {
+                index: (idx + 1) as u32,
+                path: parent.join(format!("{stem}.part{:03}.{ext}", idx + 1)),
+                content_tracks: chunk.len(),
+                content_track_start: start,
+                content_track_end: start + chunk.len(),
+            });
+        }
+    }
+    let conflicts = volumes
+        .iter()
+        .filter(|v| v.path.exists())
+        .map(|v| v.path.clone())
+        .collect();
+    MidiVolumePlan {
+        content_tracks,
+        total_mtrks: CONDUCTOR_TRACK_COUNT.saturating_add(content_tracks),
+        needs_split,
+        volumes,
+        conflicts,
+    }
+}
+
+/// 按预检计划写出 MIDI：不超限时写单份，超限时自动分成多卷。
+///
+/// 默认不允许覆盖已存在的输出（返回 [`MidiError::OutputExists`]）；用户确认覆盖时传
+/// `overwrite_existing = true`。所有卷先写同目录临时文件，全部成功后再发布；
+/// 任一卷失败会清理临时文件，不留下貌似完整的结果。
+pub fn write_midi_volumes_with_progress(
+    model: &YinModel,
+    opts: &MidiExportOptions,
+    base_path: &Path,
+    overwrite_existing: bool,
+    mut progress: impl FnMut(MidiExportProgress),
+) -> Result<MidiVolumePlan, MidiError> {
+    let plan = plan_midi_volumes(model, opts, base_path);
+    if !overwrite_existing && let Some(path) = plan.conflicts.first() {
+        return Err(MidiError::OutputExists {
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    let included = included_content_track_indices(model, opts);
+    if included.len() != plan.content_tracks {
+        return Err(MidiError::Io(std::io::Error::other(
+            "MIDI 分卷预检与轨道统计不一致",
+        )));
+    }
+    if !plan.needs_split {
+        if let Some(volume) = plan.volumes.first() {
+            write_prepared_to_target(model, opts, None, &volume.path, &mut progress)?;
+        }
+        return Ok(plan);
+    }
+
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(plan.volumes.len());
+    let result = (|| -> Result<(), MidiError> {
+        for volume in &plan.volumes {
+            let chunk = &included[volume.content_track_start..volume.content_track_end];
+            let mut filter = vec![false; model.tracks.len()];
+            for &track_idx in chunk {
+                filter[track_idx] = true;
+            }
+            let prepared = prepare_export_filtered(model, opts, Some(&filter), &mut progress)?;
+            let tmp = temp_output_path(&volume.path);
+            let write_res = (|| -> Result<(), MidiError> {
+                let file = std::fs::File::create(&tmp)?;
+                let mut out = BufWriter::new(file);
+                write_prepared(model, prepared, opts, &mut out, &mut progress)?;
+                out.flush()?;
+                Ok(())
+            })();
+            if let Err(e) = write_res {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            staged.push((tmp, volume.path.clone()));
+        }
+        // 全部临时文件写完才发布；发布失败时清理尚未替换的临时文件。
+        for (tmp, target) in &staged {
+            if let Err(e) = std::fs::rename(tmp, target) {
+                for (leftover, _) in &staged {
+                    let _ = std::fs::remove_file(leftover);
+                }
+                return Err(MidiError::Io(e));
+            }
+        }
+        staged.clear();
+        Ok(())
+    })();
+    if result.is_err() {
+        for (tmp, _) in &staged {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+    result.map(|()| plan)
+}
 
 /// 按实际内容轨数（已过滤 Folder/Audio/空轨）校验 SMF MTrk 总数。
 ///
@@ -233,6 +450,15 @@ fn prepare_export(
     opts: &MidiExportOptions,
     progress: &mut impl FnMut(MidiExportProgress),
 ) -> Result<PreparedExport, MidiError> {
+    prepare_export_filtered(model, opts, None, progress)
+}
+
+fn prepare_export_filtered(
+    model: &YinModel,
+    opts: &MidiExportOptions,
+    filter: Option<&[bool]>,
+    progress: &mut impl FnMut(MidiExportProgress),
+) -> Result<PreparedExport, MidiError> {
     let total_tracks = model.tracks.len();
     let mut per_track_notes = build_note_index(model, total_tracks, &mut *progress);
     // 索引阶段用 `model.note_count` 作总数为上界；收集完再以实际入轨数校正
@@ -272,7 +498,12 @@ fn prepare_export(
         }
     }
 
-    let included = exported_tracks(model, &per_track_notes, opts);
+    let mut included = exported_tracks(model, &per_track_notes, opts);
+    if let Some(filter) = filter {
+        for (i, slot) in included.iter_mut().enumerate() {
+            *slot = *slot && filter.get(i).copied().unwrap_or(false);
+        }
+    }
     let ntrks = checked_ntrks(count_exported_tracks(&included))?;
     Ok(PreparedExport {
         per_track_notes,
@@ -1419,5 +1650,87 @@ mod tests {
         let err = write_to_file(&model, &missing, &opts).unwrap_err();
         assert!(matches!(err, MidiError::TooManyTracks { .. }));
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn volume_plan_boundaries_and_part_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("作品.mid");
+        let opts = opts_keep_empty();
+
+        let p = plan_midi_volumes(&model_with_repeated_empty_midi(65_534), &opts, &base);
+        assert_eq!(p.content_tracks, 65_534);
+        assert_eq!(p.total_mtrks, 65_535);
+        assert!(!p.needs_split);
+        assert_eq!(p.volumes.len(), 1);
+        assert_eq!(p.volumes[0].path, base);
+        assert_eq!(p.volumes[0].content_track_start, 0);
+        assert_eq!(p.volumes[0].content_track_end, 65_534);
+
+        let p = plan_midi_volumes(&model_with_repeated_empty_midi(65_535), &opts, &base);
+        assert_eq!(p.content_tracks, 65_535);
+        assert!(p.needs_split);
+        assert_eq!(p.volumes.len(), 2);
+        assert_eq!(p.volumes[0].path, dir.path().join("作品.part001.mid"));
+        assert_eq!(p.volumes[1].path, dir.path().join("作品.part002.mid"));
+        assert_eq!(p.volumes[0].content_tracks, 65_534);
+        assert_eq!(p.volumes[1].content_tracks, 1);
+        assert_eq!(p.volumes[0].content_track_start, 0);
+        assert_eq!(p.volumes[0].content_track_end, 65_534);
+        assert_eq!(p.volumes[1].content_track_start, 65_534);
+        assert_eq!(p.volumes[1].content_track_end, 65_535);
+
+        let p = plan_midi_volumes(&model_with_repeated_empty_midi(65_536), &opts, &base);
+        assert_eq!(p.volumes[0].content_tracks, 65_534);
+        assert_eq!(p.volumes[1].content_tracks, 2);
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn volume_plan_reports_conflicts_and_writer_requires_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("作品.mid");
+        let opts = opts_keep_empty();
+        let model = model_with_repeated_empty_midi(2);
+        std::fs::write(&base, b"existing").unwrap();
+        let plan = plan_midi_volumes(&model, &opts, &base);
+        assert_eq!(plan.conflicts, vec![base.clone()]);
+        assert!(matches!(
+            write_midi_volumes_with_progress(&model, &opts, &base, false, |_| {}),
+            Err(MidiError::OutputExists { .. })
+        ));
+        assert_eq!(std::fs::read(&base).unwrap(), b"existing");
+        let plan = write_midi_volumes_with_progress(&model, &opts, &base, true, |_| {}).unwrap();
+        assert_eq!(plan.volumes.len(), 1);
+        let bytes = std::fs::read(&base).unwrap();
+        assert_eq!(header_ntrks(&bytes), 3);
+        // 临时文件不残留。
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.ends_with(".tmp"), "残留临时文件 {name}");
+        }
+    }
+
+    #[test]
+    fn volume_writer_splits_65535_content_tracks_with_same_conductor_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("作品.mid");
+        let opts = opts_keep_empty();
+        let model = model_with_repeated_empty_midi(65_535);
+        let plan = write_midi_volumes_with_progress(&model, &opts, &base, false, |_| {}).unwrap();
+        assert_eq!(plan.volumes.len(), 2);
+        assert!(!base.exists());
+        let part1 = std::fs::read(&plan.volumes[0].path).unwrap();
+        let part2 = std::fs::read(&plan.volumes[1].path).unwrap();
+        assert_eq!(header_ntrks(&part1), u16::MAX);
+        assert_eq!(header_ntrks(&part2), 2);
+        assert_eq!(midly::Smf::parse(&part1).unwrap().tracks.len(), 65_535);
+        assert_eq!(midly::Smf::parse(&part2).unwrap().tracks.len(), 2);
+        // 两卷从同一时间基准写出：文件头 PPQ 相同。
+        assert_eq!(&part1[12..14], &part2[12..14]);
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.ends_with(".tmp"), "残留临时文件 {name}");
+        }
     }
 }
