@@ -56,7 +56,7 @@ jobs:
             local target="$1"
             shift
             local log="$RUNNER_TEMP/editor-tests-${target}.log"
-            timeout 120s cargo test --locked "$@" | tee "$log"
+            timeout 120s cargo test --locked "$@" 2>&1 | tee "$log"
             local results
             results=$(grep -Ec 'test result: ok\. [1-9][0-9]* passed' "$log")
             if [ "$results" -ne 1 ]; then
@@ -69,7 +69,7 @@ jobs:
           run_tests egui -p yinhe-egui --bin yinhe-egui -- app::actions:: app::clipboard_sync:: piano_view::automation_panel::velocity:: piano_view::drag::tests::
           run_tests mobile-core -p yinhe-mobile-core --lib
           run_tests document-edit -p yinhe-tests --test document_edit
-          run_tests save-reopen -p yinhe-tests --test yin_save_load_repro
+          run_tests save-reopen -p yinhe-tests --test yin_save_load_repro -- --nocapture
           if grep -q 'MISSING MIDI SAMPLE' "$RUNNER_TEMP/editor-tests-save-reopen.log"; then
             echo "::warning::真实 MIDI 样本缺失，real_midi_save_and_reopen_roundtrip 未执行"
             grep 'MISSING MIDI SAMPLE' "$RUNNER_TEMP/editor-tests-save-reopen.log"
