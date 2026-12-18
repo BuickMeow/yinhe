@@ -18,6 +18,7 @@ mod engine_state;
 pub mod export;
 pub mod freeze;
 mod instrument;
+pub mod offline_render;
 mod onsets;
 mod prepare_model;
 mod preview_engine;
