@@ -217,7 +217,7 @@ impl App {
                 }
             }
             action_bar::FileAction::ExportMidi => {
-                self.export_midi_dialog();
+                self.export_midi_dialog(ctx);
             }
             action_bar::FileAction::ExportMidi7z => {
                 self.export_midi_archive_dialog();

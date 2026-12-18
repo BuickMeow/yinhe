@@ -60,6 +60,8 @@ pub(crate) struct JobCenter {
 
     // ── 后台 MIDI 导出（独立于音频引擎）──
     pub midi_export: crate::app::export_state::MidiExportState,
+    /// 分卷导出预检确认（等待用户确认/取消）。
+    pub midi_split_pending: Option<crate::app::export_state::PendingMidiSplitExport>,
 
     // ── 异步 PPQ 重采样 ──
     pub rescale: RescaleState,
@@ -84,6 +86,7 @@ impl JobCenter {
             export: ExportState::new(),
             freeze: crate::app::export_state::FreezeState::new(),
             midi_export: crate::app::export_state::MidiExportState::new(),
+            midi_split_pending: None,
             rescale: RescaleState::new(),
         }
     }

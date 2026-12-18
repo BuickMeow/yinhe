@@ -144,8 +144,8 @@ impl App {
         }
     }
 
-    pub(super) fn export_midi_dialog(&mut self) {
-        if self.jobs.is_midi_exporting() {
+    pub(super) fn export_midi_dialog(&mut self, ctx: &egui::Context) {
+        if self.jobs.is_midi_exporting() || self.jobs.midi_split_pending.is_some() {
             return;
         }
         let default_name = if let Some(idx) = self.docs.workspace_mut().active_doc {
@@ -162,7 +162,6 @@ impl App {
             let Some(idx) = self.docs.workspace_mut().active_doc else {
                 return;
             };
-            let path_str = path.to_string_lossy().to_string();
             let (model, opts) = {
                 let doc = &self.docs.workspace_mut().documents[idx];
                 (
@@ -194,43 +193,80 @@ impl App {
                     },
                 )
             };
-            let live = std::sync::Arc::new(std::sync::Mutex::new(
-                crate::app::export_state::MidiExportLive { progress: None },
-            ));
-            self.jobs.midi_export.live = std::sync::Arc::clone(&live);
-            self.jobs.midi_export.path = path_str;
-            let (tx, rx) = mpsc::channel();
-            self.jobs.midi_export.rx = Some(rx);
-            self.jobs.midi_export.running = true;
-            let path_buf = path.clone();
-            let pause = self.jobs.midi_export.pause.clone();
-            pause.store(false, std::sync::atomic::Ordering::Relaxed);
-            let spawned = std::thread::Builder::new()
-                .name("midi-export".into())
-                .spawn(move || {
-                    let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
-                        yinhe_midi::write_to_file_with_progress(&model, &path_buf, &opts, |p| {
+            let plan = yinhe_midi::plan_midi_volumes(&model, &opts, &path);
+            if plan.needs_split {
+                self.warn_midi_mix_automation_losses(idx);
+                self.jobs.midi_split_pending =
+                    Some(crate::app::export_state::PendingMidiSplitExport {
+                        model,
+                        opts,
+                        base_path: path,
+                        plan,
+                    });
+                crate::chrome::dialog::raise_viewport(
+                    ctx,
+                    crate::dialogs::midi_split_confirm::viewport_id(),
+                );
+                return;
+            }
+            self.warn_midi_mix_automation_losses(idx);
+            // 单份路径来自系统另存对话框，用户已完成覆盖确认。
+            self.start_midi_export(model, opts, path, true);
+        }
+    }
+
+    /// 启动后台 MIDI 导出；`overwrite_existing` 仅由用户确认分卷覆盖时为 true。
+    ///
+    /// 超过每份 SMF 轨数上限时按 `write_midi_volumes_with_progress` 的预检计划自动分卷。
+    pub(crate) fn start_midi_export(
+        &mut self,
+        model: std::sync::Arc<yinhe_core::YinModel>,
+        opts: yinhe_midi::MidiExportOptions,
+        path: std::path::PathBuf,
+        overwrite_existing: bool,
+    ) {
+        let path_str = path.to_string_lossy().to_string();
+        let live = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::app::export_state::MidiExportLive { progress: None },
+        ));
+        self.jobs.midi_export.live = std::sync::Arc::clone(&live);
+        self.jobs.midi_export.path = path_str;
+        let (tx, rx) = mpsc::channel();
+        self.jobs.midi_export.rx = Some(rx);
+        self.jobs.midi_export.running = true;
+        let path_buf = path;
+        let pause = self.jobs.midi_export.pause.clone();
+        pause.store(false, std::sync::atomic::Ordering::Relaxed);
+        let spawned = std::thread::Builder::new()
+            .name("midi-export".into())
+            .spawn(move || {
+                let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
+                    yinhe_midi::write_midi_volumes_with_progress(
+                        &model,
+                        &opts,
+                        &path_buf,
+                        overwrite_existing,
+                        |p| {
                             while pause.load(std::sync::atomic::Ordering::Relaxed) {
                                 std::thread::sleep(std::time::Duration::from_millis(20));
                             }
                             if let Ok(mut l) = live.lock() {
                                 l.progress = Some(p);
                             }
-                        })
-                    })
-                    .map_err(|e| e.to_string());
-                    let _ = tx.send(result);
-                });
-            if let Err(e) = spawned {
-                self.jobs.midi_export.running = false;
-                self.jobs.midi_export.rx = None;
-                self.platform.notifications.error(
-                    toast_text!("toast.midi_export_failed"),
-                    toast_text!("toast.export_thread_start_failed", e = e),
-                );
-            } else {
-                self.warn_midi_mix_automation_losses(idx);
-            }
+                        },
+                    )
+                    .map(|_| ())
+                })
+                .map_err(|e| e.to_string());
+                let _ = tx.send(result);
+            });
+        if let Err(e) = spawned {
+            self.jobs.midi_export.running = false;
+            self.jobs.midi_export.rx = None;
+            self.platform.notifications.error(
+                toast_text!("toast.midi_export_failed"),
+                toast_text!("toast.export_thread_start_failed", e = e),
+            );
         }
     }
 

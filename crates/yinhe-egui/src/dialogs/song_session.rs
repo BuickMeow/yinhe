@@ -51,6 +51,8 @@ pub(crate) enum Action {
     Activate(String),
     RemoveSource(String),
     Relocate(String),
+    MergeSources,
+    SaveSelectedTracks,
 }
 
 fn status_key(disk: SourceDiskState) -> &'static str {
@@ -611,6 +613,37 @@ pub(crate) fn show_viewport(
                                 *open = false;
                                 hide_requested = true;
                                 action = Action::Close;
+                            }
+                            if session_name.is_some() {
+                                let merge_label = t!("song_session.merge_sources").to_string();
+                                if controls::button_ex(
+                                    ui,
+                                    &tokens,
+                                    merge_label.as_str(),
+                                    ButtonKind::Secondary,
+                                    ButtonSize::Normal,
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    action = Action::MergeSources;
+                                }
+                                let save_label =
+                                    t!("song_session.save_selected").to_string();
+                                if controls::button_ex(
+                                    ui,
+                                    &tokens,
+                                    save_label.as_str(),
+                                    ButtonKind::Secondary,
+                                    ButtonSize::Normal,
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    action = Action::SaveSelectedTracks;
+                                }
                             }
                             if session_name.is_none() {
                                 let new_label = t!("song_session.new").to_string();

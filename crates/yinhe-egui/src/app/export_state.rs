@@ -155,6 +155,15 @@ impl ProgressSource for FreezeToastSource {
 
 // ── MIDI 导出（后台线程 + 进度 toast）──
 
+/// MIDI 导出完成后等待用户在分卷确认窗口选择的一次导出。
+#[derive(Clone)]
+pub(crate) struct PendingMidiSplitExport {
+    pub model: Arc<yinhe_core::YinModel>,
+    pub opts: yinhe_midi::MidiExportOptions,
+    pub base_path: std::path::PathBuf,
+    pub plan: yinhe_midi::MidiVolumePlan,
+}
+
 /// 后台 MIDI 导出任务状态。MIDI 导出不碰音频引擎，可以独立于播放运行。
 pub(crate) struct MidiExportState {
     pub running: bool,

@@ -476,6 +476,23 @@ impl App {
         // ── 曲目会话管理与卸载确认 ──
         self.show_song_session_dialogs(&ctx);
 
+        // ── MIDI 分卷导出确认（超限或路径冲突）──
+        let pending_split = self.jobs.midi_split_pending.clone();
+        match crate::dialogs::midi_split_confirm::show_viewport(&ctx, pending_split.as_ref()) {
+            crate::dialogs::midi_split_confirm::Action::None => {}
+            crate::dialogs::midi_split_confirm::Action::Cancel => {
+                self.jobs.midi_split_pending = None;
+            }
+            crate::dialogs::midi_split_confirm::Action::Confirm => {
+                if let Some(pending) = self.jobs.midi_split_pending.take() {
+                    if let Some(idx) = self.docs.workspace().active_doc {
+                        self.warn_midi_mix_automation_losses(idx);
+                    }
+                    self.start_midi_export(pending.model, pending.opts, pending.base_path, true);
+                }
+            }
+        }
+
         // ── Export settings ──
         if crate::dialogs::export::show_settings_viewport(
             &ctx,

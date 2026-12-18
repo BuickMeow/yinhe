@@ -1587,3 +1587,12 @@ song_session.unload.dirty_message: "该分区有未保存修改。卸载后，�
 song_session.unload.confirm: "卸载"
 song_session.unload.save: "保存后卸载"
 song_session.unload.discard: "放弃修改并卸载"
+song_session.merge_sources: "合并已加载来源为新工程"
+song_session.save_selected: "另存选中轨为新工程"
+
+# ── MIDI split export ──
+dialog.midi_split.title: "MIDI 分卷导出"
+dialog.midi_split.summary: "将导出 %{n} 卷，共 %{tracks} 条内容轨。各卷共用同一指挥轨与时间原点。"
+dialog.midi_split.range: "内容轨 %{start}–%{end}"
+dialog.midi_split.exists: "文件已存在，将被覆盖"
+dialog.midi_split.confirm: "导出"

@@ -3,9 +3,13 @@
 use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::audio_settings::FileDialogKind;
+use yinhe_editor_core::partition_ops::{
+    MergeOptions, PartitionOpError, PartitionSourceRef, extract_tracks, merge_partitions,
+};
 use yinhe_editor_core::song_session::{
     SongSession, SongSourceStatus, SongTimelineSnapshot, SourceDiskState, absolute_path,
 };
+use yinhe_mixer::MixerParams;
 
 use crate::app::App;
 use crate::app::PendingFileAction;
@@ -357,6 +361,198 @@ impl App {
         }
     }
 
+    fn pick_partition_save_path(&mut self, default_name: &str) -> Option<std::path::PathBuf> {
+        let dir = self
+            .settings
+            .audio()
+            .dialog_dir(FileDialogKind::SaveProject)
+            .map(str::to_string);
+        let file_name = if default_name.ends_with(".yin") {
+            default_name.to_string()
+        } else {
+            format!("{default_name}.yin")
+        };
+        let path = crate::file_dialog::with_dir(dir.as_deref())
+            .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
+            .set_file_name(&file_name)
+            .save_file()?;
+        let mut path = path;
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_none_or(|e| !e.eq_ignore_ascii_case("yin"))
+        {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".yin");
+            path.set_file_name(name);
+        }
+        Some(path)
+    }
+
+    fn save_generated_partition(
+        &mut self,
+        mut model: yinhe_core::YinModel,
+        sf_overrides: Vec<yinhe_yin::SfChannelOverride>,
+        mixer: Option<MixerParams>,
+        path: &std::path::Path,
+    ) {
+        if let Some(stem) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            model.meta.name = stem.to_string();
+        }
+        let project = yinhe_yin::ProjectFile::from_meta_with_sf(&model.meta, sf_overrides);
+        let mut mapping = yinhe_yin::MappingFile::from_tracks(&model.tracks);
+        mapping.channel_instruments = model.channel_instruments.clone();
+        mapping.synth_params = model
+            .synth_params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.is_default())
+            .map(|(ch, p)| yinhe_yin::ChannelSynthParams {
+                channel: ch as u8,
+                params: *p,
+            })
+            .collect();
+        match yinhe_yin::save_yin_with_files(&model, path, &project, &mapping, mixer.as_ref()) {
+            Ok(()) => {
+                let path_str = path.to_string_lossy().to_string();
+                if self.settings.audio_mut().push_recent_file(&path_str) {
+                    self.settings.audio_mut().save();
+                }
+            }
+            Err(e) => {
+                self.show_error(toast_text!("toast.save_failed"), e.to_string());
+            }
+        }
+    }
+
+    /// 把当前活动分区的选中轨另存为独立 `.yin`；源工程保持不变。
+    fn save_selected_tracks_partition(&mut self) {
+        let Some(idx) = self.docs.workspace().active_doc else {
+            self.show_error(
+                toast_text!("toast.error_title"),
+                PartitionOpError::EmptySelection.to_string(),
+            );
+            return;
+        };
+        let (selected, default_name) = {
+            let Some(doc) = self.docs.workspace().documents.get(idx) else {
+                return;
+            };
+            (
+                doc.edit
+                    .track_selected
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<u16>>(),
+                format!("{}-选中轨", doc.file_name),
+            )
+        };
+        if selected.is_empty() {
+            self.show_error(
+                toast_text!("toast.error_title"),
+                PartitionOpError::EmptySelection.to_string(),
+            );
+            return;
+        }
+        let Some(path) = self.pick_partition_save_path(&default_name) else {
+            return;
+        };
+        let (model, sf, mixer) = {
+            let Some(doc) = self.docs.workspace().documents.get(idx) else {
+                return;
+            };
+            match extract_tracks(&doc.data.model, &selected) {
+                Ok(model) => (
+                    model,
+                    doc.data.project_file.sf_channel_overrides.clone(),
+                    Some(doc.mixer.clone()),
+                ),
+                Err(e) => {
+                    self.show_error(toast_text!("toast.error_title"), e.to_string());
+                    return;
+                }
+            }
+        };
+        self.save_generated_partition(model, sf, mixer, &path);
+    }
+
+    /// 把曲目会话里所有已加载来源合并成一个新的普通 `.yin`；原分区保持不变。
+    fn merge_loaded_sources_partition(&mut self) {
+        let Some(session) = self.song_sessions.session.as_ref() else {
+            return;
+        };
+        let loaded: Vec<(u64, u32)> = session
+            .sources()
+            .iter()
+            .filter_map(|source| {
+                session
+                    .loaded_doc_id(&source.instance_id)
+                    .map(|doc_id| (doc_id, source.alignment_origin))
+            })
+            .collect();
+        if loaded.is_empty() {
+            self.show_error(
+                toast_text!("toast.error_title"),
+                PartitionOpError::NoSources.to_string(),
+            );
+            return;
+        }
+        let default_name = if session.record.name.trim().is_empty() {
+            t!("song_session.default_name").to_string()
+        } else {
+            session.record.name.clone()
+        };
+        let Some(path) = self.pick_partition_save_path(&default_name) else {
+            return;
+        };
+        let (model, sf, mixer) = {
+            let docs = &self.docs.workspace().documents;
+            let mut refs = Vec::with_capacity(loaded.len());
+            let mut first_doc_idx = None;
+            for (doc_id, alignment_origin) in &loaded {
+                let Some(idx) = docs.iter().position(|d| d.doc_id == *doc_id) else {
+                    continue;
+                };
+                first_doc_idx.get_or_insert(idx);
+                refs.push(PartitionSourceRef {
+                    model: &docs[idx].data.model,
+                    selected_tracks: None,
+                    alignment_origin: *alignment_origin,
+                });
+            }
+            if refs.is_empty() {
+                drop(refs);
+                self.show_error(
+                    toast_text!("toast.error_title"),
+                    PartitionOpError::NoSources.to_string(),
+                );
+                return;
+            }
+            let model = match merge_partitions(&refs, MergeOptions::default()) {
+                Ok(model) => model,
+                Err(e) => {
+                    self.show_error(toast_text!("toast.error_title"), e.to_string());
+                    return;
+                }
+            };
+            let (sf, mixer) = first_doc_idx
+                .and_then(|i| docs.get(i))
+                .map(|doc| {
+                    (
+                        doc.data.project_file.sf_channel_overrides.clone(),
+                        Some(doc.mixer.clone()),
+                    )
+                })
+                .unwrap_or_default();
+            (model, sf, mixer)
+        };
+        self.save_generated_partition(model, sf, mixer, &path);
+    }
+
     /// 正常关闭标签或拖出新窗口后解除会话挂接（不删除会话来源记录）。
     pub(crate) fn detach_song_session_doc(&mut self, doc_id: u64) {
         let detached = self
@@ -512,6 +708,18 @@ impl App {
             }
             Action::RemoveSource(id) => self.remove_song_source(&id),
             Action::Relocate(id) => self.relocate_song_source_dialog(&id),
+            Action::MergeSources => {
+                if name_changed {
+                    self.persist_song_session();
+                }
+                self.merge_loaded_sources_partition();
+            }
+            Action::SaveSelectedTracks => {
+                if name_changed {
+                    self.persist_song_session();
+                }
+                self.save_selected_tracks_partition();
+            }
         }
 
         // 卸载确认窗口（独立于主会话窗口）。

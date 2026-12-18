@@ -1587,3 +1587,12 @@ song_session.unload.dirty_message: "This partition has unsaved changes. Unloadin
 song_session.unload.confirm: "Unload"
 song_session.unload.save: "Save and Unload"
 song_session.unload.discard: "Discard and Unload"
+song_session.merge_sources: "Merge Loaded Sources"
+song_session.save_selected: "Save Selected Tracks"
+
+# ── MIDI split export ──
+dialog.midi_split.title: "Split MIDI Export"
+dialog.midi_split.summary: "Exporting %{n} volumes with %{tracks} content tracks in total. Each volume shares the same conductor track and time origin."
+dialog.midi_split.range: "Content tracks %{start}–%{end}"
+dialog.midi_split.exists: "File exists and will be overwritten"
+dialog.midi_split.confirm: "Export"

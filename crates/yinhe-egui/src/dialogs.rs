@@ -12,6 +12,7 @@ pub mod gpu_device_lost;
 pub mod insert_event;
 pub mod instrument_params;
 pub mod memory_breakdown;
+pub mod midi_split_confirm;
 pub mod new_track;
 pub mod project_info;
 pub mod prop_panels;
