@@ -89,7 +89,7 @@ mod tests {
             scroll_y: 0.0,
             left_panel_width: 100.0,
             dirty: false,
-            track_panel_row_height: 32.0,
+            track_panel_row_height: 40.0,
             track_panel_scroll_y: 0.0,
             follow_target: None,
             follow_anim_start: 0.0,
