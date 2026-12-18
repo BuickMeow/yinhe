@@ -100,11 +100,8 @@ impl App {
                 egui::pos2(layout.arr_rect.max.x, below_top),
             );
             // 岛间隙本身就是拖拽区域：不画分割条控件，鼠标悬停时给 resize 光标。
-            let h_split_resp = ui.interact(
-                h_split_rect,
-                ui.scope_id().with("__h_split_island__"),
-                egui::Sense::drag(),
-            );
+            let h_split_resp =
+                crate::widgets::split_handle::gap(ui, "__h_split_island__", h_split_rect);
             if h_split_resp.hovered() || h_split_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
@@ -141,11 +138,8 @@ impl App {
                 egui::pos2(layout.piano_rect.min.x, layout.piano_rect.max.y),
                 egui::pos2(layout.piano_rect.max.x, layout.mixer_rect.min.y),
             );
-            let resp = ui.interact(
-                h_split_rect,
-                ui.scope_id().with("__pr_mix_split_island__"),
-                egui::Sense::drag(),
-            );
+            let resp =
+                crate::widgets::split_handle::gap(ui, "__pr_mix_split_island__", h_split_rect);
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
@@ -247,11 +241,7 @@ impl App {
                 egui::pos2(left_rect.max.x, layout.remaining.min.y),
                 egui::pos2(layout.remaining.min.x, layout.remaining.max.y),
             );
-            let gap_resp = ui.interact(
-                gap_rect,
-                ui.scope_id().with("__left_island_gap__"),
-                egui::Sense::drag(),
-            );
+            let gap_resp = crate::widgets::split_handle::gap(ui, "__left_island_gap__", gap_rect);
             if gap_resp.hovered() || gap_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
@@ -341,11 +331,7 @@ impl App {
                 egui::pos2(layout.remaining.max.x, layout.remaining.min.y),
                 egui::pos2(right_rect.min.x, layout.remaining.max.y),
             );
-            let gap_resp = ui.interact(
-                gap_rect,
-                ui.scope_id().with("__right_island_gap__"),
-                egui::Sense::drag(),
-            );
+            let gap_resp = crate::widgets::split_handle::gap(ui, "__right_island_gap__", gap_rect);
             if gap_resp.hovered() || gap_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }

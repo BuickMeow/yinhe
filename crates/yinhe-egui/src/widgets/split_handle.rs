@@ -7,6 +7,22 @@ use crate::theme;
 /// 易抓取，又不会像 egui 默认 `interact_radius` 那样扩到 ~5px 之外误触。
 const HIT_PAD: f32 = 4.0;
 
+/// 岛间隙拖拽区：可拖拽且可双击。
+///
+/// 必须用 `Sense::click_and_drag()`：只用 `Sense::drag()` 时 egui 不会产生
+/// `CLICKED` 标志，`Response::double_clicked()` 永远为 false。
+pub fn gap(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    rect: egui::Rect,
+) -> egui::Response {
+    ui.interact(
+        rect,
+        ui.scope_id().with(id_salt),
+        egui::Sense::click_and_drag(),
+    )
+}
+
 /// Paint and interact with a horizontal split handle.
 ///
 /// Returns the `Response` so the caller can inspect `dragged()`, `drag_delta()`, etc.
@@ -91,4 +107,54 @@ pub fn vertical(
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：岛间隙命中区必须能识别双击（仅 Sense::drag 时 double_clicked 永远为 false）。
+    #[test]
+    fn gap_detects_double_click() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_step_dt(1.0 / 60.0)
+            .with_size(egui::vec2(200.0, 100.0))
+            .build_ui_state(
+                |ui, state: &mut (bool, bool)| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(100.0, 20.0));
+                    let resp = gap(ui, "__gap_test__", rect);
+                    if resp.clicked() {
+                        state.0 = true;
+                    }
+                    if resp.double_clicked() {
+                        state.1 = true;
+                    }
+                },
+                (false, false),
+            );
+        h.step();
+        let pos = egui::pos2(70.0, 30.0);
+        h.event(egui::Event::PointerMoved(pos));
+        for _ in 0..2 {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        assert!(h.state().0, "间隙应能识别单击");
+        assert!(h.state().1, "间隙应能识别双击");
+    }
 }
