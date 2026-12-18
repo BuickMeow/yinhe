@@ -34,14 +34,14 @@ pub(crate) fn show_summary_panel(ui: &mut egui::Ui, doc: &Document) {
             ui,
             t!("track.note_count"),
             ti.note_count.to_string(),
-            18.0,
+            crate::theme::BODY_FONT,
             crate::theme::text_primary(),
         );
         crate::right_panel::panel_ui::value_row_styled(
             ui,
             t!("track.event_count"),
             ti.event_count.to_string(),
-            18.0,
+            crate::theme::BODY_FONT,
             crate::theme::text_primary(),
         );
         // pc_map 按模型的原始通道索引。指挥轨没有 MIDI 通道，显示编号 0 不能减一。
@@ -80,4 +80,49 @@ fn conductor_summary_has_no_program() {
         .build_ui(|ui| show_summary_panel(ui, &doc));
     h.run();
     assert!(h.query_by_label("PC 99").is_none());
+}
+
+#[test]
+fn summary_values_share_body_font_size() {
+    let mut doc = yinhe_test_helpers::make_test_document();
+    let num_tracks = doc.data.model.tracks.len();
+    let track = (0..num_tracks)
+        .find(|&i| Some(i as u16) != doc.edit.track_cache.conductor_idx)
+        .expect("需要一条非指挥轨");
+    doc.edit.track_selected.clear();
+    doc.edit.track_selected.insert(track as u16);
+    let channel = doc.data.model.tracks[track].channel;
+    doc.edit.track_cache.pc_map.insert(channel, 99);
+    let info = &doc.edit.track_cache.info[track];
+    let values = [
+        info.note_count.to_string(),
+        info.event_count.to_string(),
+        "PC 99".to_string(),
+    ];
+    let mut h = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui(|ui| show_summary_panel(ui, &doc));
+    h.run();
+    let mut heights = Vec::new();
+    fn collect(shape: &egui::Shape, values: &[String], heights: &mut Vec<f32>) {
+        match shape {
+            egui::Shape::Text(t) if values.iter().any(|v| v == t.galley.text()) => {
+                heights.push(t.galley.size().y);
+            }
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect(s, values, heights);
+                }
+            }
+            _ => {}
+        }
+    }
+    for cs in &h.output().shapes {
+        collect(&cs.shape, &values, &mut heights);
+    }
+    assert_eq!(heights.len(), 3, "三个统计值都应绘制：{heights:?}");
+    assert!(
+        heights.iter().all(|h| (h - heights[0]).abs() < 0.5),
+        "音轨统计数值字号应一致（BODY_FONT），实际高度 {heights:?}"
+    );
 }
