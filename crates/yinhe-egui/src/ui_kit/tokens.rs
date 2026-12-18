@@ -48,10 +48,19 @@ impl Palette {
         let bg = t.app_bg;
         let dark = t.dark_mode;
         let mix_bg = |toward: Color32, k: f32| mix(bg, toward, k);
-        // 亮色卡片不再写死纯白：按当前主题底色向主文字混合，
-        // LIGHT / LIGHT_COOL / LIGHT_WARM 各有不同表面色，切换主题时不再"没动"。
-        let bg_elevated = mix_bg(t.text_primary, if dark { 0.02 } else { 0.025 });
-        let surface = mix_bg(t.text_primary, if dark { 0.045 } else { 0.06 });
+        // 层级不变量：主体/卡片比外围亮。
+        // 暗色向主文字提亮；亮色向白提亮（不写死纯白，仍随各主题 bg 变化：
+        // LIGHT / LIGHT_COOL / LIGHT_WARM 各有不同表面色，且 surface > bg_elevated > bg）。
+        let bg_elevated = if dark {
+            mix_bg(t.text_primary, 0.02)
+        } else {
+            mix_bg(Color32::WHITE, 0.35)
+        };
+        let surface = if dark {
+            mix_bg(t.text_primary, 0.045)
+        } else {
+            mix_bg(Color32::WHITE, 0.62)
+        };
         let surface_2 = if dark {
             mix_bg(t.text_primary, 0.08)
         } else {
@@ -256,7 +265,9 @@ mod tests {
         assert_eq!(light.bg, Palette::light().bg);
         assert_ne!(light.surface, Color32::WHITE, "亮色预览色板也不应是纯白");
 
-        // 回归：亮色卡片不能写死纯白，且不同亮色预设的表面色应彼此不同。
+        // 回归：亮色卡片应比背景更亮（向白提亮），但仍是随主题底色的柔和白，
+        // 不写死纯白；不同亮色预设的表面色应彼此不同。
+        let lum = |c: Color32| 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
         let mut light_surfaces = Vec::new();
         for base in [
             BaseColors::LIGHT,
@@ -266,6 +277,13 @@ mod tests {
             crate::theme::set_theme(base);
             let p = Tokens::new(&ctx, false).palette;
             assert_ne!(p.surface, Color32::WHITE, "亮色表面不应是写死的纯白");
+            assert!(
+                lum(p.surface) > lum(p.bg_elevated) && lum(p.bg_elevated) > lum(p.bg),
+                "{base:?} 层级应为 surface({}) > bg_elevated({}) > bg({})",
+                lum(p.surface),
+                lum(p.bg_elevated),
+                lum(p.bg)
+            );
             light_surfaces.push(p.surface);
         }
         assert_ne!(light_surfaces[0], light_surfaces[1], "亮色预设表面色应不同");
