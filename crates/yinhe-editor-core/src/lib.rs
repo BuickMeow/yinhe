@@ -32,6 +32,7 @@ pub mod shortcuts;
 pub mod song_session;
 pub mod time_warp;
 pub mod track_activity;
+pub mod track_analysis;
 pub mod workspace;
 
 pub use clipboard::{
