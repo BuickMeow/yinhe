@@ -12,6 +12,7 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_core::YinModel;
 use yinhe_editor_core::audio_settings::FileDialogKind;
+use yinhe_editor_core::file_loading::MidiSelectionRequest;
 use yinhe_editor_core::history::EditSnapshot;
 use yinhe_editor_core::midi_import::{
     ImportChannelMode, MidiImportMerged, MidiImportOptions, merge_midi_into_model,
@@ -72,6 +73,28 @@ fn draw_track_row(ui: &mut egui::Ui, checked: &mut bool, name: &str, meta: &str)
         });
 }
 
+fn track_meta_text(
+    port: u8,
+    channel: u8,
+    note_count: u64,
+    audible_note_count: u64,
+    has_automation: bool,
+) -> String {
+    format!(
+        "CH {}{} · {} notes · >1 {}{}",
+        (b'A' + port.min(15)) as char,
+        channel + 1,
+        note_count,
+        audible_note_count,
+        if has_automation { " · CC" } else { "" }
+    )
+}
+
+struct OpenMidiPending {
+    request: Box<MidiSelectionRequest>,
+    include: Vec<bool>,
+}
+
 struct ScanJob {
     path: String,
     rx: mpsc::Receiver<Result<Box<yinhe_midi::MidiTrackCatalog>, String>>,
@@ -99,6 +122,13 @@ pub(crate) struct MidiImportState {
     scan: Option<ScanJob>,
     pending: Option<PendingImport>,
     apply: Option<ApplyJob>,
+    open_pending: Option<OpenMidiPending>,
+}
+
+impl MidiImportState {
+    pub(crate) fn has_open_midi_selection(&self) -> bool {
+        self.open_pending.is_some()
+    }
 }
 
 fn frac(progress: &AtomicU32) -> f32 {
@@ -344,13 +374,12 @@ impl App {
                         } else {
                             track.name.clone()
                         };
-                        let meta = format!(
-                            "CH {}{} · {} notes · >1 {}{}",
-                            (b'A' + track.port.min(15)) as char,
-                            track.channel + 1,
+                        let meta = track_meta_text(
+                            track.port,
+                            track.channel,
                             track.note_count,
                             track.audible_note_count,
-                            if track.has_automation { " · CC" } else { "" }
+                            track.has_automation,
                         );
                         draw_track_row(ui, &mut checked, &name, &meta);
                         if let Some(slot) = pending.include.get_mut(raw_index) {
@@ -414,6 +443,167 @@ impl App {
             Some(false) => self.jobs.midi_import.pending = None,
             None => {}
         }
+    }
+
+    /// 接收 File->Open / 压缩包内 `.mid` 的轨目录预检结果，进入选轨确认。
+    pub(crate) fn begin_open_midi_selection(&mut self, request: Box<MidiSelectionRequest>) {
+        let include = request
+            .catalog
+            .tracks
+            .iter()
+            .map(|track| track.has_midi_message)
+            .collect();
+        self.jobs.midi_import.open_pending = Some(OpenMidiPending { request, include });
+    }
+
+    /// 直接打开 MIDI（或压缩包内 `.mid`）的选轨确认框：确认后只转换选中轨。
+    pub(crate) fn show_open_midi_selection_ui(&mut self, ctx: &egui::Context) {
+        if self.jobs.midi_import.open_pending.is_none() {
+            return;
+        }
+        let mut action = None;
+        let response = egui::Modal::new(egui::Id::unique("midi_open_confirm")).show(ctx, |ui| {
+            let Some(pending) = self.jobs.midi_import.open_pending.as_mut() else {
+                return;
+            };
+            ui.set_width(560.0);
+            ui.heading(t!("midi_import.title"));
+            ui.label(&pending.request.path);
+            let content_track_count = pending
+                .request
+                .catalog
+                .tracks
+                .iter()
+                .filter(|track| track.has_midi_message)
+                .count();
+            ui.label(t!(
+                "midi_import.summary",
+                tracks = content_track_count,
+                notes = pending.request.catalog.note_count,
+                ppq = pending.request.catalog.ppq
+            ));
+            if pending.request.catalog.tempo_events > 0
+                || pending.request.catalog.time_sig_events > 0
+            {
+                ui.label(t!(
+                    "midi_import.open_conductor",
+                    tempo = pending.request.catalog.tempo_events,
+                    sig = pending.request.catalog.time_sig_events
+                ));
+            }
+            ui.separator();
+            ui.label(t!("midi_import.tracks"));
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for track in pending
+                        .request
+                        .catalog
+                        .tracks
+                        .iter()
+                        .filter(|track| track.has_midi_message)
+                    {
+                        let raw_index = track.raw_index;
+                        let mut checked = pending.include.get(raw_index).copied().unwrap_or(false);
+                        let name = if track.name.is_empty() {
+                            format!("Track {}", raw_index + 1)
+                        } else {
+                            track.name.clone()
+                        };
+                        let meta = track_meta_text(
+                            track.port,
+                            track.channel,
+                            track.note_count,
+                            track.audible_note_count,
+                            track.has_automation,
+                        );
+                        draw_track_row(ui, &mut checked, &name, &meta);
+                        if let Some(slot) = pending.include.get_mut(raw_index) {
+                            *slot = checked;
+                        }
+                    }
+                });
+            ui.separator();
+            let cancel_text = t!("common.cancel");
+            let open_text = t!("file.open");
+            let any = pending.request.catalog.tracks.iter().any(|track| {
+                track.has_midi_message
+                    && pending
+                        .include
+                        .get(track.raw_index)
+                        .copied()
+                        .unwrap_or(false)
+            });
+            let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
+            let row_h = crate::widgets::control::h(ui.ctx());
+            let cancel_w = button_text_width(ui, cancel_text.as_ref());
+            let open_w = button_text_width(ui, open_text.as_ref());
+            crate::ui_kit::layout::SlotRow::new()
+                .content()
+                .content()
+                .gap(gap)
+                .height(row_h)
+                .show(ui, &[cancel_w, open_w], |cells| {
+                    cells.child_centered(0, |ui| {
+                        if ui.button(cancel_text.as_ref()).clicked() {
+                            action = Some(false);
+                        }
+                    });
+                    cells.child_centered(1, |ui| {
+                        if ui
+                            .add_enabled(any, egui::Button::new(open_text.as_ref()))
+                            .clicked()
+                        {
+                            action = Some(true);
+                        }
+                    });
+                });
+        });
+        if response.should_close() {
+            action = Some(false);
+        }
+        match action {
+            Some(true) => self.confirm_open_midi_selection(),
+            Some(false) => self.cancel_open_midi_selection(),
+            None => {}
+        }
+    }
+
+    fn confirm_open_midi_selection(&mut self) {
+        let Some(pending) = self.jobs.midi_import.open_pending.take() else {
+            return;
+        };
+        let request = *pending.request;
+        let selected = pending.include;
+        if !self.jobs.file_loader.start_midi_selection(
+            request.path,
+            request.archive_path,
+            request.archive,
+            request.encoding,
+            &selected,
+        ) {
+            self.platform.notifications.finish_progress(
+                crate::widgets::toast::LOADING_PROGRESS_ID,
+                crate::widgets::toast::ProgressOutcome::Failed,
+                toast_text!("toast.open_failed"),
+                toast_text!("midi_import.failed"),
+                None,
+            );
+        }
+    }
+
+    fn cancel_open_midi_selection(&mut self) {
+        let Some(pending) = self.jobs.midi_import.open_pending.take() else {
+            return;
+        };
+        self.platform.notifications.finish_progress(
+            crate::widgets::toast::LOADING_PROGRESS_ID,
+            crate::widgets::toast::ProgressOutcome::Aborted,
+            toast_text!("toast.export_aborted"),
+            pending.request.path,
+            None,
+        );
     }
 
     fn start_midi_import_apply(&mut self) {

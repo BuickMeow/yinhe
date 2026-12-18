@@ -199,6 +199,18 @@ impl App {
                     );
                 }
             }
+            LoadResult::MidiSelectionNeeded(request) => {
+                self.begin_open_midi_selection(request);
+            }
+            LoadResult::MidiLoadError(msg) => {
+                self.platform.notifications.finish_progress(
+                    crate::widgets::toast::LOADING_PROGRESS_ID,
+                    crate::widgets::toast::ProgressOutcome::Failed,
+                    toast_text!("toast.open_failed"),
+                    msg,
+                    None,
+                );
+            }
             LoadResult::ArchiveError(msg) => {
                 self.platform.notifications.finish_progress(
                     crate::widgets::toast::LOADING_PROGRESS_ID,

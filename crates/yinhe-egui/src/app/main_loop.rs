@@ -1073,6 +1073,7 @@ impl eframe::App for App {
         crate::mix::show_global_overlays(self, ui.ctx());
         self.poll_midi_import(ui.ctx());
         self.show_midi_import_ui(ui.ctx());
+        self.show_open_midi_selection_ui(ui.ctx());
         self.poll_midi7z(ui.ctx());
         self.poll_compose_export(ui.ctx());
         self.show_midi7z_ui(ui.ctx());

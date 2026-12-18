@@ -218,7 +218,9 @@ impl App {
     ///
     /// 启动不再预置空白工程（`Workspace::empty`），所以只需判断文档为空。
     fn welcome_needed(&self) -> bool {
-        self.docs.workspace().documents.is_empty() && self.jobs.autosave.recovery.is_none()
+        self.docs.workspace().documents.is_empty()
+            && self.jobs.autosave.recovery.is_none()
+            && !self.jobs.midi_import.has_open_midi_selection()
     }
 
     /// 欢迎窗口阶段每帧：主窗口保持隐藏、独立欢迎窗口显示；

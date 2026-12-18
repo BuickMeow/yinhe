@@ -136,6 +136,20 @@ impl FileLoader {
         self.core.start_load_from_archive(archive, entry);
     }
 
+    /// File->Open / 压缩包内 `.mid` 预检后按选中轨开始后台转换。
+    pub fn start_midi_selection(
+        &mut self,
+        path: String,
+        archive_path: Option<String>,
+        archive: Option<yinhe_archive::Archive>,
+        encoding: MidiImportEncoding,
+        selected: &[bool],
+    ) -> bool {
+        yinhe_memtrace::perf_probe::begin_episode("load");
+        self.core
+            .start_midi_selection(path, archive_path, archive, encoding, selected)
+    }
+
     pub fn poll_loading(&mut self) -> LoadResult {
         use yinhe_editor_core::file_loading::LoadResult as Core;
         match self.core.poll_loading() {
@@ -176,6 +190,8 @@ impl FileLoader {
                 self.password_prompt = Some(PasswordPrompt::new(path, wrong_password));
                 LoadResult::NotReady
             }
+            Core::MidiSelectionNeeded(request) => LoadResult::MidiSelectionNeeded(request),
+            Core::MidiLoadError(msg) => LoadResult::MidiLoadError(msg),
             Core::ArchiveError(msg) => LoadResult::ArchiveError(msg),
             Core::NotReady => LoadResult::NotReady,
         }
