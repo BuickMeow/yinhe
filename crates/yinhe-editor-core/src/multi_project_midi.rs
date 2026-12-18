@@ -75,6 +75,10 @@ fn conductors_match(a: &ConductorData, b: &ConductorData) -> bool {
         && a.chord == b.chord
 }
 
+fn time_sig_denominator(exp: u8) -> u32 {
+    1u32.checked_shl(u32::from(exp)).unwrap_or(0)
+}
+
 fn max_event_tick(track: &TrackData) -> u32 {
     let mut max_tick = 0u32;
     for lane in &track.automation_lanes {
@@ -160,6 +164,26 @@ impl MultiProjectMidiBuilder {
                 .base_conductor
                 .as_deref()
                 .expect("基准 PPQ 与基准指挥数据同时初始化");
+            let base_meta = self
+                .base_meta
+                .as_ref()
+                .expect("基准 PPQ 与基准元数据同时初始化");
+            if model.meta.default_bpm.to_bits() != base_meta.default_bpm.to_bits()
+                || model.meta.default_time_sig != base_meta.default_time_sig
+            {
+                return Err(MultiProjectMidiError::TimelineConflict {
+                    path: path.to_string(),
+                    detail: format!(
+                        "默认速度/拍号 {:.3} BPM / {}/{} 与基准 {:.3} BPM / {}/{} 不一致",
+                        model.meta.default_bpm,
+                        model.meta.default_time_sig.0,
+                        time_sig_denominator(model.meta.default_time_sig.1),
+                        base_meta.default_bpm,
+                        base_meta.default_time_sig.0,
+                        time_sig_denominator(base_meta.default_time_sig.1),
+                    ),
+                });
+            }
             if !conductors_match(base, &model.conductor) {
                 return Err(MultiProjectMidiError::TimelineConflict {
                     path: path.to_string(),
@@ -486,6 +510,7 @@ mod tests {
         assert_eq!(merged.tracks[0].kind, TrackKind::Master);
         assert_eq!(merged.tracks[1].name, "Lead");
         assert_eq!(merged.tracks[2].name, "Bass");
+        assert_eq!((merged.tracks[1].port, merged.tracks[1].channel), (0, 0));
         assert_eq!((merged.tracks[2].port, merged.tracks[2].channel), (1, 5));
         assert_ne!(merged.tracks[1].uuid, merged.tracks[2].uuid);
         assert_eq!(merged.note_count, 2);
@@ -493,10 +518,14 @@ mod tests {
             merged.tracks[1].automation_lanes[0].track, 1,
             "来源 A 的自动化归属新轨 1"
         );
+        assert_eq!(merged.tracks[1].automation_lanes[0].events[0].tick, 120);
+        assert_eq!(merged.tracks[1].automation_lanes[0].events[0].value, 0.5);
         assert_eq!(
             merged.tracks[2].automation_lanes[0].track, 2,
             "来源 B 的自动化归属新轨 2"
         );
+        assert_eq!(merged.tracks[2].automation_lanes[0].events[0].tick, 240);
+        assert_eq!(merged.tracks[2].automation_lanes[0].events[0].value, 0.25);
         let n60 = merged.notes[60].iter().next().copied().unwrap();
         let n36 = merged.notes[36].iter().next().copied().unwrap();
         assert_eq!((n60.track, n60.start_tick, n60.end_tick), (1, 0, 480));
@@ -574,6 +603,32 @@ mod tests {
         builder.push_model("/a.yin", &a).unwrap();
         assert!(matches!(
             builder.push_model("/d.yin", &d).unwrap_err(),
+            MultiProjectMidiError::TimelineConflict { .. }
+        ));
+
+        // 原生指挥事件相同但工程默认速度/拍号兜底不同也阻止。
+        let mut e = model_with_tracks(
+            480,
+            vec![TrackData::new(0, 0)],
+            vec![vec![note(0, 120, 60)]],
+        );
+        e.meta.default_bpm = 140.0;
+        let mut builder = MultiProjectMidiBuilder::new();
+        builder.push_model("/a.yin", &a).unwrap();
+        assert!(matches!(
+            builder.push_model("/e.yin", &e).unwrap_err(),
+            MultiProjectMidiError::TimelineConflict { .. }
+        ));
+        let mut f = model_with_tracks(
+            480,
+            vec![TrackData::new(0, 0)],
+            vec![vec![note(0, 120, 60)]],
+        );
+        f.meta.default_time_sig = (3, 2);
+        let mut builder = MultiProjectMidiBuilder::new();
+        builder.push_model("/a.yin", &a).unwrap();
+        assert!(matches!(
+            builder.push_model("/f.yin", &f).unwrap_err(),
             MultiProjectMidiError::TimelineConflict { .. }
         ));
 
