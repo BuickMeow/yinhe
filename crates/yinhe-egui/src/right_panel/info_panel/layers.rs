@@ -14,6 +14,9 @@ use crate::scaling::scaled_font;
 use crate::theme;
 
 const ICON_SIZE: f32 = 16.0;
+/// 图层页行高：比右栏通用列表行（32px）更紧凑，只作用于本页，
+/// 不影响历史记录/图层混音等仍用 `list_row_h` 的列表。
+const LAYERS_ROW_H: f32 = 28.0;
 
 /// 显示图层列表。返回是否发生「音轨结构变化」（拖动排序），
 /// 调用方据此 drop 音频引擎以便下帧重建。
@@ -34,7 +37,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
     }
 
     let conductor_idx = doc.edit.track_cache.conductor_idx;
-    let row_h = crate::right_panel::panel_ui::list_row_h(ui.ctx());
+    let row_h = scaled_font(ui.ctx(), LAYERS_ROW_H);
     let pad_x = scaled_font(ui.ctx(), 10.0);
     let text_gap = scaled_font(ui.ctx(), 10.0);
     let icon_slot = scaled_font(ui.ctx(), 22.0);
@@ -399,4 +402,19 @@ fn apply_reorder(doc: &mut Document, indices: &[usize], insert_at: usize) -> boo
         before,
     );
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 图层页行高比右栏通用列表更紧凑；公共列表（历史记录等）不能跟着变。
+    #[test]
+    fn layers_row_height_is_page_local() {
+        let ctx = egui::Context::default();
+        assert!(
+            scaled_font(&ctx, LAYERS_ROW_H) + 1.0 < crate::right_panel::panel_ui::list_row_h(&ctx),
+            "图层页行高应小于通用列表行高"
+        );
+    }
 }
