@@ -146,7 +146,7 @@ pub(crate) fn render_panel_content(
             def_num,
             def_den,
             sig_events,
-            &crate::widgets::grid_lines::GridColors::pianoroll(),
+            &crate::widgets::grid_lines::GridColors::from_theme(),
             yinhe_types::Orientation::Horizontal,
         );
     }

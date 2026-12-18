@@ -97,11 +97,19 @@ theme_getters! {
     warning_gold => warning_gold,
     measure_label => measure_label,
     tick_label => tick_label,
-    grid_sub_beat => grid_sub_beat,
-    grid_tick => grid_tick,
     track_bg => track_bg,
     stripe_bg => stripe_bg,
     line_fg => line_fg,
+}
+
+/// 网格线明暗阶梯（索引见 [`crate::theme::GridLevel`]）。
+pub fn grid_colors() -> [egui::Color32; yinhe_theme::GridLevel::COUNT] {
+    current().grid
+}
+
+/// 单档网格线颜色。
+pub fn grid_color(level: yinhe_theme::GridLevel) -> egui::Color32 {
+    current().grid[level.index()]
 }
 
 /// 岛表面：和 `app_bg` 同色。岛内部件也统一用它，避免子控件边缘
@@ -199,17 +207,15 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
         visuals.widgets.hovered.weak_bg_fill = hover_color(app_bg());
         visuals.widgets.active.bg_fill = pressed_color(btn);
         visuals.widgets.active.weak_bg_fill = pressed_color(app_bg());
-        // 原生描边（输入框/下拉框/数值框/复选框等**输入类**控件需要边框）；
-        // 按钮/选项等纯操作控件不得带边框（悬停边框出现会让内容视觉位移），
-        // 一律用 `widgets::flat` 的无边框按钮，不依赖这里。
-        // 对勾（fg_stroke）用主文字色：与 btn_bg 同系的 line_fg 会导致对勾几乎不可见（见 widgets::checkbox）
+        // 控件一律无边框（按钮/分段/下拉/输入都靠填充明度区分，悬停只提亮填充）；
+        // 描边只留给浮层轮廓与结构分隔线，避免控件出现“硬框”。
         let line = line_fg();
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.5, text_primary());
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, line);
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, text_primary());
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, hover_color(line));
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5, text_primary());
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, pressed_color(line));
+        visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
         visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.5, text_disabled());
         // 原生控件文字统一用主题主文字色（egui 默认灰与主题不协调）
         visuals.override_text_color = Some(text_primary());

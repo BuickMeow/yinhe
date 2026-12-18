@@ -36,6 +36,8 @@ const TARGET_STATUS: f32 = 6.5;
 const TARGET_MEASURE: f32 = 7.0;
 const TARGET_TICK: f32 = 3.0;
 const TARGET_LINE: f32 = 1.6;
+/// 网格墨色目标对比度（比界面分隔线更强一档，给多级透明度留出衰减空间）。
+const TARGET_GRID: f32 = 2.0;
 const TARGET_ACCENT: f32 = 5.0;
 const TARGET_DANGER_TEXT: f32 = 4.5;
 const TARGET_DANGER_BRIGHT: f32 = 7.0;
@@ -49,6 +51,47 @@ const MAX_INK_CHROMA: f32 = 0.02;
 
 fn with_alpha(c: Rgba, a: u8) -> Rgba {
     Rgba::new(c.r, c.g, c.b, a)
+}
+
+/// 网格线明暗档位（0 = 小节最强，越大越细越淡；最低档仍保证最大缩放的
+/// 单 tick 线可辨认）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum GridLevel {
+    Measure = 0,
+    Half = 1,
+    Quarter = 2,
+    Eighth = 3,
+    Sixteenth = 4,
+    ThirtySecond = 5,
+    SixtyFourth = 6,
+    OneTwentyEighth = 7,
+    Tick = 8,
+}
+
+impl GridLevel {
+    pub const COUNT: usize = 9;
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Measure,
+        Self::Half,
+        Self::Quarter,
+        Self::Eighth,
+        Self::Sixteenth,
+        Self::ThirtySecond,
+        Self::SixtyFourth,
+        Self::OneTwentyEighth,
+        Self::Tick,
+    ];
+    /// 各档相对网格墨色的 alpha：单调递减，最低档（tick）仍高于背景可辨阈值。
+    pub const ALPHA: [u8; Self::COUNT] = [255, 214, 176, 143, 116, 94, 77, 64, 52];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn alpha(self) -> u8 {
+        Self::ALPHA[self.index()]
+    }
 }
 
 fn carrier_ys(carriers: &[Rgba], dark: bool) -> f32 {
@@ -137,9 +180,10 @@ fn derive_surfaces(cfg: &ThemeConfig, l_bg: f32) -> SurfaceDerivation {
         neutral_worst,
         scaled_target(cfg.contrast, TARGET_ACCENT, 4.5),
     );
-    let selected_bg = mix_oklab(layout.app_bg, accent, 0.30);
-    let control_selected_bg = mix_oklab(layout.app_bg, accent, 0.22);
-    let accent_soft = mix_oklab(layout.app_bg, accent, 0.50);
+    // 选中/强调底只保留少量强调色染色：大面积仍是中性表面，强调色留给文字/指示器。
+    let selected_bg = mix_oklab(layout.app_bg, accent, 0.20);
+    let control_selected_bg = mix_oklab(layout.app_bg, accent, 0.12);
+    let accent_soft = mix_oklab(layout.app_bg, accent, 0.32);
     let accent_strong = mix_oklab(accent, Rgba::new(0, 0, 0, 255), 0.12);
     let on_accent = contrast_text_rgba(accent);
     let contrast_fg = contrast_text_rgba(layout.app_bg);
@@ -315,8 +359,8 @@ pub struct ResolvedTheme {
     pub solo_active: Rgba,
 
     // ── 标尺 / 网格 ──
-    pub grid_sub_beat: Rgba,
-    pub grid_tick: Rgba,
+    /// 网格线明暗阶梯（索引见 [`GridLevel`]）。
+    pub grid: [Rgba; GridLevel::COUNT],
     pub marquee_fill_alpha: f32,
     pub marquee_stroke_alpha: f32,
 
@@ -371,8 +415,14 @@ impl ResolvedTheme {
             worst,
             scaled(TARGET_LINE),
         );
-        let grid_sub_beat = with_alpha(line_fg, 110);
-        let grid_tick = with_alpha(line_fg, 60);
+        let grid_ink = solve_ink(
+            hue,
+            (ink_c * 0.7).min(MAX_INK_CHROMA),
+            dark,
+            worst,
+            scaled(TARGET_GRID),
+        );
+        let grid = GridLevel::ALL.map(|level| with_alpha(grid_ink, level.alpha()));
 
         // 5) 边框 / 半透明强调色（RGB 取主文字/强调色，alpha 随极性两档）
         let border = with_alpha(text_primary, if dark { 17 } else { 20 });
@@ -481,8 +531,7 @@ impl ResolvedTheme {
             warning_gold,
             mute_active: FIXED_WARNING,
             solo_active: danger_text,
-            grid_sub_beat,
-            grid_tick,
+            grid,
             marquee_fill_alpha: 0.15,
             marquee_stroke_alpha: 0.40,
             key_white,

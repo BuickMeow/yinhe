@@ -318,7 +318,7 @@ fn draw_ruler_band(
             tpb,
             def_num,
             def_den,
-            false,
+            true,
         );
         let outcome = crate::widgets::time_ruler::interactive_ruler(
             ui,
@@ -378,7 +378,7 @@ fn draw_event_rows_band(
             tpb,
             def_num,
             def_den,
-            false,
+            true,
         );
         let rows = crate::widgets::event_rows::show(
             ui,
@@ -948,7 +948,7 @@ fn draw_corner_panels(ui: &mut egui::Ui, doc: &mut Document, arr_rect: egui::Rec
         tpb,
         sig_num,
         sig_den,
-        false,
+        true,
     );
     crate::widgets::event_rows::controls(
         ui,

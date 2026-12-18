@@ -104,15 +104,11 @@ pub fn is_borderless(ctx: &egui::Context) -> bool {
     style(ctx).borderless
 }
 
-/// 控件描边：默认沿用旧界面描边，新设计作用域只保留焦点强调色。
-pub fn control_stroke(ctx: &egui::Context, enabled: bool, focused: bool) -> egui::Stroke {
+/// 控件描边：常态一律无边框，只在键盘焦点时画强调色细环。
+pub fn control_stroke(_ctx: &egui::Context, enabled: bool, focused: bool) -> egui::Stroke {
     if focused && enabled {
         egui::Stroke::new(1.5, crate::theme::accent_active())
-    } else if style(ctx).borderless {
-        egui::Stroke::NONE
-    } else if !enabled {
-        egui::Stroke::new(1.0, crate::theme::line_fg().gamma_multiply(0.35))
     } else {
-        egui::Stroke::new(1.0, crate::theme::line_fg())
+        egui::Stroke::NONE
     }
 }

@@ -375,7 +375,10 @@ pub(super) fn add_column(ui: &mut egui::Ui, height: f32) -> egui::Response {
     painter.rect_stroke(
         rect,
         4.0,
-        egui::Stroke::new(1.0, crate::theme::grid_sub_beat()),
+        egui::Stroke::new(
+            1.0,
+            crate::theme::grid_color(crate::theme::GridLevel::Sixteenth),
+        ),
         egui::StrokeKind::Inside,
     );
     let add = egui_material_icons::icons::ICON_ADD;

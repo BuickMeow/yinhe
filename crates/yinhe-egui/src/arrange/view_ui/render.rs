@@ -75,7 +75,7 @@ pub(crate) fn draw_grid(
         def_num,
         def_den,
         sig_events,
-        &crate::widgets::grid_lines::GridColors::arrangement(),
+        &crate::widgets::grid_lines::GridColors::from_theme(),
         yinhe_types::Orientation::Horizontal,
     );
 }

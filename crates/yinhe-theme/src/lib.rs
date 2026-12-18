@@ -10,4 +10,4 @@ pub mod resolve;
 pub use automation_label::AutomationTargetLabel;
 pub use config::ThemeConfig;
 pub use gpu_theme::{GpuTheme, current_gpu_theme, set_current_gpu_theme};
-pub use resolve::ResolvedTheme;
+pub use resolve::{GridLevel, ResolvedTheme};

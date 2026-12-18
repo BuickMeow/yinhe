@@ -99,7 +99,7 @@ pub(crate) fn draw_overlays(
             def_num,
             def_den,
             sig_events,
-            &crate::widgets::grid_lines::GridColors::pianoroll(),
+            &crate::widgets::grid_lines::GridColors::from_theme(),
             view.orientation(),
         );
     }

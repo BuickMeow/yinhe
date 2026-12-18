@@ -49,7 +49,7 @@ impl ThemeConfig {
     pub const GRAPHITE: Self = Self {
         lightness: 0.20,
         tint_hue: 260.0,
-        tint_chroma: 0.007,
+        tint_chroma: 0.0,
         contrast: 1.0,
         accent_hue: 252.0,
         accent_chroma: 0.13,

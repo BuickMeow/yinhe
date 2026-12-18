@@ -1,49 +1,61 @@
 //! Timeline grid lines drawn by egui (replaces former wgpu grid layer).
 //!
-//! 与 `time_ruler` 共享同一套 segment 遍历骨架，网格线级别 = 标签的下一级：
-//! 合并小节标签 → 合并/2 小节线；每小节标签 → 四分音符线；beat 标签 → 十六分音符线。
+//! 与 `time_ruler` 共享同一套 segment 遍历骨架。网格按音乐层级分成 9 档明暗：
+//! 小节 → 二分音 → 四分音（拍）→ 1/8 → 1/16 → 1/32 → 1/64 → 1/128 → 单 tick，
+//! 同一色相透明度逐级递减；最大缩放时单 tick 线仍用有辨识度的最低档绘制。
 
-use crate::theme;
+use crate::theme::{self, GridLevel};
 use eframe::egui;
 use yinhe_types::{
-    Orientation, TimeSigEvent, TimelineViewBase, build_time_sig_segments, compute_measure_divisor,
-    measure_ticks,
+    Orientation, TimeSigEvent, TimelineViewBase, build_time_sig_segments, measure_ticks,
 };
 
-/// 线和标签共用的最小像素间距。与 `time_ruler::MIN_LABEL_SPACING` 保持一致。
-const MIN_SPACING: f32 = 38.0;
-const SUB_BEAT_DIV: u32 = 4;
-
-/// Grid 线颜色集。pianoroll / automation 共用 pr_*，arrangement 用 ar_*。
+/// Grid 线颜色集：9 档明暗阶梯（AR / PR / AM 共用同一套）。
 pub struct GridColors {
-    pub measure: egui::Color32,
-    pub beat: egui::Color32,
-    pub sub_beat: Option<egui::Color32>,
-    pub tick: Option<egui::Color32>,
+    pub levels: [egui::Color32; GridLevel::COUNT],
 }
 
 impl GridColors {
-    /// Pianoroll 配色（automation 也用这套）：同色相四档透明度，整体加深。
-    pub fn pianoroll() -> Self {
-        let base = theme::line_fg();
+    pub fn from_theme() -> Self {
         Self {
-            measure: base,
-            beat: egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 140),
-            sub_beat: Some(theme::grid_sub_beat()),
-            tick: Some(theme::grid_tick()),
+            levels: theme::grid_colors(),
         }
     }
+}
 
-    /// Arrangement 配色（无 sub_beat / tick 线）：小节不透明、四分音符半透明以区分。
-    pub fn arrangement() -> Self {
-        let base = theme::line_fg();
-        Self {
-            measure: base,
-            beat: egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 140),
-            sub_beat: None,
-            tick: None,
-        }
+/// 判定小节内相对 tick 所属的网格档位（越靠前越强）。
+///
+/// 1/2 档只在“半小节恰好落在拍边界”时成立（4/4、2/4、6/8 成立；3/4 不成立，
+/// 避免在拍中间画出半小节线）。
+pub(crate) fn grid_level(local: u32, ticks_per_measure: u32, ticks_per_beat: u32) -> GridLevel {
+    if local.is_multiple_of(ticks_per_measure) {
+        return GridLevel::Measure;
     }
+    let half = ticks_per_measure / 2;
+    if ticks_per_measure.is_multiple_of(2)
+        && local.is_multiple_of(half)
+        && local.is_multiple_of(ticks_per_beat)
+    {
+        return GridLevel::Half;
+    }
+    if local.is_multiple_of(ticks_per_beat) {
+        return GridLevel::Quarter;
+    }
+    let mut div = 2u32;
+    while div <= 32 && ticks_per_beat.is_multiple_of(div) {
+        let unit = ticks_per_beat / div;
+        if local.is_multiple_of(unit) {
+            return match div {
+                2 => GridLevel::Eighth,
+                4 => GridLevel::Sixteenth,
+                8 => GridLevel::ThirtySecond,
+                16 => GridLevel::SixtyFourth,
+                _ => GridLevel::OneTwentyEighth,
+            };
+        }
+        div *= 2;
+    }
+    GridLevel::Tick
 }
 
 /// 在 `rect` 范围内绘制时间轴网格竖线。
@@ -105,17 +117,7 @@ pub fn paint_grid_lines(
         Orientation::Vertical => (top, bottom),
     };
 
-    let ticks_per_sub = (tpb / SUB_BEAT_DIV).max(1);
     let segments = build_time_sig_segments(time_sig_events, default_num, default_den);
-
-    // 网格线 = 标签的下一级（与 time_ruler 的标签级别严格错开）：
-    // - 合并 measure 标签（2/4/8… 小节合并）→ 合并/2 小节线
-    //   例：4 小节标签 → 每 2 小节一条线（divisor 为 2 的幂，合并/2 恒为小节边界）
-    // - 每小节标签（不合并）→ 四分音符线（不依赖 MIN_SPACING，标尺有标签就有下一级线）
-    // - beat 标签（每拍间距 >= MIN_SPACING）→ 十六分音符线
-    // - sub 标签显示       → tick 线（仅最大缩放，MAX_PPU）
-    // - tick 标签显示       → 无下一级
-    const MAX_PPU: f32 = 10.0;
 
     for i in 0..segments.len() {
         let (seg_start, num, den) = segments[i];
@@ -128,21 +130,9 @@ pub fn paint_grid_lines(
         let ticks_per_measure = measure_ticks(tpb, num, den);
         let ticks_per_beat = (ticks_per_measure / num as u32).max(1);
 
-        // 网格级别判定（层级开关只用于挑选颜色；步长统一由 Auto 同源的
-        // `visible_grid_step` 给出，保证网格与自动量化永远一致）。
-        let merged = compute_measure_divisor(ticks_per_measure as f32 * ppu, MIN_SPACING) > 1;
-        let show_beat = !merged;
-        let show_sub =
-            colors.sub_beat.is_some() && show_beat && (ticks_per_beat as f32 * ppu) >= MIN_SPACING;
-        let show_tick = colors.tick.is_some() && show_sub && ppu >= MAX_PPU;
-        let step = yinhe_editor_core::quantize::visible_grid_step(
-            ppu,
-            tpb,
-            num,
-            den,
-            colors.sub_beat.is_some(),
-            colors.tick.is_some(),
-        );
+        // 步长统一由 Auto 同源的 `visible_grid_step` 给出，保证网格与自动量化
+        // 永远一致；具体每根线画哪一档由 `grid_level` 按层级决定。
+        let step = yinhe_editor_core::quantize::visible_grid_step(ppu, tpb, num, den, true, true);
 
         // 对齐到段内网格：变拍子段的 seg_start 通常不在全局 step 网格上，
         // 必须从 seg_start 开始按 local 对齐，否则段内 tick 全落在错误偏移，整屏无线。
@@ -163,69 +153,17 @@ pub fn paint_grid_lines(
             };
 
             if main_pos >= main_lo && main_pos <= main_hi {
-                let is_measure = local % ticks_per_measure == 0;
-                let beat_local = local % ticks_per_measure;
-                let is_beat_pos = beat_local.is_multiple_of(ticks_per_beat) && beat_local > 0;
-                let is_sub_pos = local % ticks_per_sub == 0;
-
-                if is_measure {
-                    // 小节线与其它层级同宽（1px），仅靠透明度区分层级，减少视觉重量。
-                    paint_line(
-                        painter,
-                        orientation,
-                        main_pos,
-                        cross_start,
-                        cross_end,
-                        1.0,
-                        colors.measure,
-                    );
-                } else if show_beat && is_beat_pos {
-                    paint_line(
-                        painter,
-                        orientation,
-                        main_pos,
-                        cross_start,
-                        cross_end,
-                        1.0,
-                        colors.beat,
-                    );
-                } else if show_sub
-                    && is_sub_pos
-                    && let Some(sub_color) = colors.sub_beat
-                {
-                    paint_line(
-                        painter,
-                        orientation,
-                        main_pos,
-                        cross_start,
-                        cross_end,
-                        1.0,
-                        sub_color,
-                    );
-                } else if show_tick && let Some(tick_color) = colors.tick {
-                    paint_line(
-                        painter,
-                        orientation,
-                        main_pos,
-                        cross_start,
-                        cross_end,
-                        1.0,
-                        tick_color,
-                    );
-                } else if show_sub {
-                    // 1/16 以下的惯性细分线（1/32、1/64…），用 tick 色。
-                    if let Some(tick_color) = colors.tick {
-                        paint_line(
-                            painter,
-                            orientation,
-                            main_pos,
-                            cross_start,
-                            cross_end,
-                            1.0,
-                            tick_color,
-                        );
-                    }
-                }
+                // 所有层级同宽（1px），仅靠透明度阶梯区分强弱，减少视觉重量。
+                let level = grid_level(local, ticks_per_measure, ticks_per_beat);
+                paint_line(
+                    painter,
+                    orientation,
+                    main_pos,
+                    cross_start,
+                    cross_end,
+                    1.0,
+                    colors.levels[level.index()],
+                );
             }
             tick += step;
         }
@@ -334,7 +272,7 @@ mod tests {
             numerator: 7,
             denominator: 3,
         }];
-        let xs = paint_and_collect(&base, rect, 480, 4, 2, &events, &GridColors::pianoroll());
+        let xs = paint_and_collect(&base, rect, 480, 4, 2, &events, &GridColors::from_theme());
         assert!(
             xs.len() >= 20,
             "屏幕内应有大量网格线，实际只有 {} 条: {:?}",
@@ -356,7 +294,7 @@ mod tests {
         // 每拍 480 * 0.02 = 9.6px < MIN_SPACING → 旧逻辑不画 beat 线。
         let base = make_base(0.02);
         let rect = egui::Rect::from_min_max(egui::pos2(60.0, 0.0), egui::pos2(1060.0, 50.0));
-        let xs = paint_and_collect(&base, rect, 480, 4, 2, &[], &GridColors::pianoroll());
+        let xs = paint_and_collect(&base, rect, 480, 4, 2, &[], &GridColors::from_theme());
         // 屏幕上应有 4 小节的 beat 线（每小节 4 条）+
         let measure_count = xs.iter().filter(|x| (*x % 1920.0).abs() < 1.0).count();
         let beat_count = xs
@@ -387,7 +325,7 @@ mod tests {
             numerator: 3,
             denominator: 2,
         }];
-        let xs = paint_and_collect(&base, rect, 480, 4, 2, &events, &GridColors::pianoroll());
+        let xs = paint_and_collect(&base, rect, 480, 4, 2, &events, &GridColors::from_theme());
         assert!(
             xs.len() >= 20,
             "屏幕跨越变拍点时应两侧都有网格线，实际 {} 条: {:?}",
@@ -414,7 +352,7 @@ mod tests {
         // 4 小节合并后 38.4px >= 38 → divisor=4，网格每 divisor/2=2 小节（3840 ticks）一条。
         let base = make_base(0.005);
         let rect = egui::Rect::from_min_max(egui::pos2(60.0, 0.0), egui::pos2(1060.0, 50.0));
-        let xs = paint_and_collect(&base, rect, 480, 4, 2, &[], &GridColors::pianoroll());
+        let xs = paint_and_collect(&base, rect, 480, 4, 2, &[], &GridColors::from_theme());
         assert!(xs.len() >= 10, "合并时网格线应正常存在: {xs:?}");
         assert!(
             xs.iter().all(|&x| on_grid(x, 1920.0)),
@@ -448,28 +386,61 @@ mod tests {
         assert!(base.pixels_per_tick <= 0.0);
     }
 
-    /// 验证 GridColors 配色档位：同色相四档透明度，整体加深。
+    /// 9 档配色必须同色相、alpha 严格递减，且最细 tick 档仍可辨认。
     #[test]
     fn test_grid_colors_distinct() {
-        let pr = GridColors::pianoroll();
-        let ar = GridColors::arrangement();
-        // measure 255/beat 140/sub 110/tick 60 同 RGB 不同 alpha（±1 舍入）
-        assert_ne!(pr.measure, pr.beat);
-        let [r1, g1, b1, _] = pr.measure.to_srgba_unmultiplied();
-        let [r2, g2, b2, _] = pr.beat.to_srgba_unmultiplied();
-        assert!((r1 as i16 - r2 as i16).abs() <= 2);
-        assert!((g1 as i16 - g2 as i16).abs() <= 2);
-        assert!((b1 as i16 - b2 as i16).abs() <= 2);
-        assert_eq!(pr.beat.a(), 140);
-        assert_eq!(pr.sub_beat.unwrap().a(), 110);
-        assert_eq!(pr.tick.unwrap().a(), 60);
-        assert!(ar.sub_beat.is_none());
-        assert!(ar.tick.is_none());
-        let [r1, g1, b1, _] = ar.measure.to_srgba_unmultiplied();
-        let [r2, g2, b2, _] = ar.beat.to_srgba_unmultiplied();
-        assert!((r1 as i16 - r2 as i16).abs() <= 2);
-        assert!((g1 as i16 - g2 as i16).abs() <= 2);
-        assert!((b1 as i16 - b2 as i16).abs() <= 2);
+        let colors = GridColors::from_theme();
+        let base = colors.levels[0].to_srgba_unmultiplied();
+        for i in 0..GridLevel::COUNT {
+            let c = colors.levels[i].to_srgba_unmultiplied();
+            for ch in 0..3 {
+                assert!(
+                    (i16::from(c[ch]) - i16::from(base[ch])).abs() <= 2,
+                    "第 {i} 档 RGB 应与基准同色相: {c:?} vs {base:?}"
+                );
+            }
+            if i > 0 {
+                let prev = colors.levels[i - 1].to_srgba_unmultiplied()[3];
+                assert!(c[3] < prev, "第 {i} 档应弱于上一档: {} vs {prev}", c[3]);
+            }
+        }
+        let tick_a = colors.levels[GridLevel::Tick.index()].to_srgba_unmultiplied()[3];
+        assert!(tick_a >= 48, "tick 档 alpha 过低: {tick_a}");
+    }
+
+    /// 网格档位判定覆盖全部层级（4/4、tpb=480）。
+    #[test]
+    fn test_grid_level_hierarchy() {
+        let m = 1920;
+        let b = 480;
+        assert_eq!(grid_level(0, m, b), GridLevel::Measure);
+        assert_eq!(grid_level(960, m, b), GridLevel::Half);
+        assert_eq!(grid_level(480, m, b), GridLevel::Quarter);
+        assert_eq!(grid_level(240, m, b), GridLevel::Eighth);
+        assert_eq!(grid_level(120, m, b), GridLevel::Sixteenth);
+        assert_eq!(grid_level(60, m, b), GridLevel::ThirtySecond);
+        assert_eq!(grid_level(30, m, b), GridLevel::SixtyFourth);
+        assert_eq!(grid_level(15, m, b), GridLevel::OneTwentyEighth);
+        assert_eq!(grid_level(1, m, b), GridLevel::Tick);
+        assert_eq!(grid_level(47, m, b), GridLevel::Tick);
+        // 3/4：半小节不落在拍上，不画 Half
+        assert_eq!(grid_level(720, 1440, 480), GridLevel::Eighth);
+        // 6/8：半小节恰落在第三拍（附点四分）上，保留 Half
+        assert_eq!(grid_level(720, 1440, 240), GridLevel::Half);
+    }
+
+    /// 最大缩放（ppu >= 10）时每个 tick 都有线，且 tick 档与 1/128 档可区分。
+    #[test]
+    fn test_grid_max_zoom_draws_every_tick() {
+        let base = make_base(10.0);
+        let rect = egui::Rect::from_min_max(egui::pos2(60.0, 0.0), egui::pos2(260.0, 50.0));
+        let xs = paint_and_collect(&base, rect, 480, 4, 2, &[], &GridColors::from_theme());
+        // 200px / 10px = 每 tick 一根线
+        let max_gap = xs.windows(2).map(|w| w[1] - w[0]).fold(0.0_f64, f64::max);
+        assert!(
+            max_gap <= 1.01,
+            "最大缩放应逐 tick 画线，最大间隔 {max_gap}"
+        );
     }
 
     /// 纵向（瀑布流）：网格线转置为横线，
@@ -498,7 +469,7 @@ mod tests {
             4,
             2,
             &[],
-            &GridColors::pianoroll(),
+            &GridColors::from_theme(),
             Orientation::Vertical,
         );
         // 收集横线中心 y（横线矩形高度 = 线宽 1/2px）。

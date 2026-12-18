@@ -541,12 +541,6 @@ fn welcome_button(
         let radius = crate::scaling::scaled_font(&ctx, 6.0);
         let painter = ui.painter();
         painter.rect_filled(rect, radius, fill);
-        painter.rect_stroke(
-            rect,
-            radius,
-            crate::widgets::control::control_stroke(ui.ctx(), true, false),
-            egui::StrokeKind::Inside,
-        );
         painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
     }
     resp

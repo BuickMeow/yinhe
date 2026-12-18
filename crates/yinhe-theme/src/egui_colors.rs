@@ -9,7 +9,7 @@ use egui::Color32;
 
 use crate::base::Rgba;
 use crate::config::ThemeConfig;
-use crate::resolve::ResolvedTheme;
+use crate::resolve::{GridLevel, ResolvedTheme};
 
 /// [f32;3] 元组（0..1，如 GpuTheme 字段）→ Color32（alpha=255）。
 pub fn rgb_to_color32(c: (f32, f32, f32)) -> Color32 {
@@ -92,9 +92,8 @@ pub struct Theme {
     // ── 标尺 / 网格线 ──
     pub measure_label: Color32,
     pub tick_label: Color32,
-    pub grid_sub_beat: Color32,
-    /// 网格 1tick 最浅档。
-    pub grid_tick: Color32,
+    /// 网格线明暗阶梯（索引见 [`GridLevel`]）。
+    pub grid: [Color32; GridLevel::COUNT],
     /// 标尺/滚动条轨道底色（比背景更暗）。
     pub track_bg: Color32,
     pub stripe_bg: Color32,
@@ -151,8 +150,7 @@ impl Theme {
             solo_active: c32(res.solo_active),
             measure_label: c32(res.measure_label),
             tick_label: c32(res.tick_label),
-            grid_sub_beat: c32(res.grid_sub_beat),
-            grid_tick: c32(res.grid_tick),
+            grid: res.grid.map(c32),
             track_bg: c32(res.track_bg),
             stripe_bg: c32(res.stripe_bg),
             line_fg: c32(res.line_fg),
@@ -291,17 +289,33 @@ mod tests {
     }
 
     #[test]
-    fn grid_lines_share_line_fg_rgb_with_alpha() {
+    fn grid_ladder_is_monotonic_and_visible() {
         for cfg in [ThemeConfig::GRAPHITE, ThemeConfig::PAPER] {
             let t = derive_theme_config(&cfg);
-            let [lr, lg, lb, _] = t.line_fg.to_srgba_unmultiplied();
-            let [r, g, b, a] = t.grid_sub_beat.to_srgba_unmultiplied();
-            assert!((r as i16 - lr as i16).abs() <= 3);
-            assert!((g as i16 - lg as i16).abs() <= 3);
-            assert!((b as i16 - lb as i16).abs() <= 3);
-            assert_eq!(a, 110);
-            let [_, _, _, a] = t.grid_tick.to_srgba_unmultiplied();
-            assert_eq!(a, 60);
+            let mut last_alpha = 255u8;
+            let base = t.grid[0].to_srgba_unmultiplied();
+            for (i, c) in t.grid.iter().enumerate() {
+                let [r, g, b, a] = c.to_srgba_unmultiplied();
+                assert_eq!([r, g, b], [base[0], base[1], base[2]], "阶梯 {i} 同色相");
+                assert!(a <= last_alpha, "阶梯 {i} alpha 应单调递减");
+                last_alpha = a;
+                if i + 1 < t.grid.len() {
+                    assert!(
+                        a > t.grid[i + 1].to_srgba_unmultiplied()[3],
+                        "阶梯 {i} 需可区分"
+                    );
+                }
+            }
+            let tick_a = t.grid[GridLevel::Tick.index()].to_srgba_unmultiplied()[3];
+            assert!(tick_a >= 48, "最细 tick 线 alpha 不能过低，实际 {tick_a}");
+            // 网格墨色强于旧 line_fg（给多级衰减留空间）
+            // `lum` 走 sRGB 相对亮度；最强档不透明，直接与底色算对比度
+            let old_c = crate::color::contrast_ratio_y(lum(t.line_fg), lum(t.app_bg));
+            let new_c = crate::color::contrast_ratio_y(lum(t.grid[0]), lum(t.app_bg));
+            assert!(
+                new_c > old_c + 0.2,
+                "网格最强档应强于旧线色: {new_c} vs {old_c}"
+            );
         }
     }
 
