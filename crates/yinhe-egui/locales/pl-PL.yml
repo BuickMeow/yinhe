@@ -80,6 +80,7 @@ file.export_midi: "Eksportuj MIDI"
 file.settings: "Ustawienia"
 file.exit: "Zakończ"
 file.project_settings: "Ustawienia projektu"
+file.analyze_tracks: "Track Analysis…"
 
 # ── macOS native menu ──
 menu.file: "Plik"
@@ -1307,6 +1308,20 @@ midi_import.empty: "No importable tracks"
 midi_import.thread_failed: "Failed to start background thread"
 midi_import.doc_closed: "Target document was closed"
 midi_import.no_doc: "No open document"
+
+
+# ── Track analysis ──
+track_analysis.title: "Track Analysis"
+track_analysis.running: "Analyzing current partition…"
+track_analysis.summary: "%{tracks} tracks / %{notes} notes / PPQ %{ppq}"
+track_analysis.row_meta: "%{notes} notes · %{density}/beat · gate %{min_gate}-%{max_gate} · vel %{min_vel}-%{max_vel} · key %{min_key}-%{max_key} · ctrl %{control}"
+track_analysis.stale: "The document changed during analysis; run it again"
+track_analysis.failed: "Track Analysis Failed"
+track_analysis.category.music: "Music"
+track_analysis.category.heavy_fx: "Heavy FX"
+track_analysis.category.note_art: "Note Art"
+track_analysis.category.mixed: "Mixed"
+track_analysis.category.unknown: "Unknown"
 
 # ── MIDI 7z export ──
 file.export_midi_7z: "Export Compressed MIDI…"

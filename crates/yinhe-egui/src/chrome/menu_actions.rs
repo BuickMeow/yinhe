@@ -24,6 +24,8 @@ pub enum FileAction {
     ExportMidi,
     /// 导出压缩 MIDI（.7z，LZMA2）。
     ExportMidi7z,
+    /// 当前分区按需轨道深度分析。
+    AnalyzeTracks,
     ProjectSettings,
     Settings,
     Exit,
@@ -32,7 +34,7 @@ pub enum FileAction {
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 16] = [
+    pub const ALL: [FileAction; 17] = [
         FileAction::NewProject,
         FileAction::Open,
         FileAction::SongSession,
@@ -45,6 +47,7 @@ impl FileAction {
         FileAction::ExportAudio,
         FileAction::ExportMidi,
         FileAction::ExportMidi7z,
+        FileAction::AnalyzeTracks,
         FileAction::ProjectSettings,
         FileAction::Settings,
         FileAction::Exit,
@@ -71,6 +74,7 @@ impl FileAction {
             FileAction::ImportMidi => 13,
             FileAction::ExportMidi7z => 14,
             FileAction::SongSession => 15,
+            FileAction::AnalyzeTracks => 16,
         }
     }
 
@@ -92,7 +96,8 @@ impl FileAction {
             | FileAction::About
             | FileAction::ImportMidi
             | FileAction::ExportMidi7z
-            | FileAction::SongSession => "",
+            | FileAction::SongSession
+            | FileAction::AnalyzeTracks => "",
         }
     }
 
@@ -110,6 +115,7 @@ impl FileAction {
             FileAction::ExportAudio => ICON_AUDIO_FILE,
             FileAction::ExportMidi => ICON_MUSIC_NOTE,
             FileAction::ExportMidi7z => ICON_ARCHIVE,
+            FileAction::AnalyzeTracks => ICON_ANALYTICS,
             FileAction::ProjectSettings => ICON_TUNE,
             FileAction::Settings => ICON_SETTINGS,
             FileAction::Exit => ICON_EXIT_TO_APP,
@@ -124,6 +130,7 @@ impl FileAction {
             FileAction::ImportMidi => "file.import_midi",
             FileAction::ExportMidi7z => "file.export_midi_7z",
             FileAction::SongSession => "file.song_session",
+            FileAction::AnalyzeTracks => "file.analyze_tracks",
             _ => crate::shortcuts::action_label_key(self.action_id()),
         }
     }
@@ -131,7 +138,7 @@ impl FileAction {
     fn is_enabled(self, has_active: bool, loading: bool) -> bool {
         match self {
             FileAction::NewProject | FileAction::Open | FileAction::ImportAudio => !loading,
-            FileAction::ImportMidi => has_active && !loading,
+            FileAction::ImportMidi | FileAction::AnalyzeTracks => has_active && !loading,
             // 欢迎页面/关于/设置/退出/曲目会话：任何时候都可用。
             FileAction::Welcome
             | FileAction::About
@@ -678,7 +685,7 @@ pub const FILE_GROUPS: [MenuGroup<'static, FileAction>; 5] = [
     ),
     MenuGroup::titled(
         "menu.file.group.project_settings",
-        &[FileAction::ProjectSettings],
+        &[FileAction::ProjectSettings, FileAction::AnalyzeTracks],
     ),
     MenuGroup::titled(
         "menu.file.group.export",

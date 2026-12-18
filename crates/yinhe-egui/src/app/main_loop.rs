@@ -355,6 +355,7 @@ impl eframe::App for App {
                 MenuAction::ExportMidi => action_bar::FileAction::ExportMidi,
                 MenuAction::ExportMidi7z => action_bar::FileAction::ExportMidi7z,
                 MenuAction::ProjectSettings => action_bar::FileAction::ProjectSettings,
+                MenuAction::AnalyzeTracks => action_bar::FileAction::AnalyzeTracks,
                 MenuAction::Undo => {
                     self.handle_edit_action(action_bar::EditAction::Undo);
                     continue;
@@ -1074,6 +1075,8 @@ impl eframe::App for App {
         self.poll_midi_import(ui.ctx());
         self.show_midi_import_ui(ui.ctx());
         self.show_open_midi_selection_ui(ui.ctx());
+        self.poll_track_analysis(ui.ctx());
+        self.show_track_analysis_ui(ui.ctx());
         self.poll_midi7z(ui.ctx());
         self.poll_compose_export(ui.ctx());
         self.show_midi7z_ui(ui.ctx());

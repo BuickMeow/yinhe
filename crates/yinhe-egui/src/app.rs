@@ -35,6 +35,7 @@ pub(crate) mod song_session;
 pub(crate) mod song_session_host;
 pub(crate) mod splash;
 pub(crate) mod startup;
+pub(crate) mod track_analysis;
 pub(crate) mod view_state;
 pub(crate) mod view_toggles;
 

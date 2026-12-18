@@ -80,6 +80,7 @@ file.export_midi: "匯出 MIDI"
 file.settings: "設定"
 file.exit: "結束"
 file.project_settings: "工程設定"
+file.analyze_tracks: "Track Analysis…"
 
 # ── macOS 原生菜单 ──
 menu.file: "檔案"
@@ -1307,6 +1308,20 @@ midi_import.empty: "没有可导入的音轨"
 midi_import.thread_failed: "后台线程创建失败"
 midi_import.doc_closed: "目标文档已关闭"
 midi_import.no_doc: "没有打开的文档"
+
+
+# ── Track analysis ──
+track_analysis.title: "Track Analysis"
+track_analysis.running: "Analyzing current partition…"
+track_analysis.summary: "%{tracks} tracks / %{notes} notes / PPQ %{ppq}"
+track_analysis.row_meta: "%{notes} notes · %{density}/beat · gate %{min_gate}-%{max_gate} · vel %{min_vel}-%{max_vel} · key %{min_key}-%{max_key} · ctrl %{control}"
+track_analysis.stale: "The document changed during analysis; run it again"
+track_analysis.failed: "Track Analysis Failed"
+track_analysis.category.music: "Music"
+track_analysis.category.heavy_fx: "Heavy FX"
+track_analysis.category.note_art: "Note Art"
+track_analysis.category.mixed: "Mixed"
+track_analysis.category.unknown: "Unknown"
 
 # ── MIDI 7z export ──
 file.export_midi_7z: "导出压缩 MIDI…"

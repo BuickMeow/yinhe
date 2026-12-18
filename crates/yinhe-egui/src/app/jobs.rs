@@ -65,6 +65,9 @@ pub(crate) struct JobCenter {
     /// 从会话来源合成导出的后台读取/合并任务。
     pub compose_export: crate::app::export_state::ComposeExportState,
 
+    /// 当前分区按需轨道深度分析。
+    pub track_analysis: crate::app::track_analysis::TrackAnalysisState,
+
     // ── 异步 PPQ 重采样 ──
     pub rescale: RescaleState,
 }
@@ -90,6 +93,7 @@ impl JobCenter {
             midi_export: crate::app::export_state::MidiExportState::new(),
             midi_split_pending: None,
             compose_export: crate::app::export_state::ComposeExportState::new(),
+            track_analysis: crate::app::track_analysis::TrackAnalysisState::new(),
             rescale: RescaleState::new(),
         }
     }

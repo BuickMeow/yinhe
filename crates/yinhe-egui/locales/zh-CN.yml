@@ -80,6 +80,7 @@ file.export_midi: "导出MIDI"
 file.settings: "设置"
 file.exit: "退出"
 file.project_settings: "工程设置"
+file.analyze_tracks: "轨道分析…"
 
 # ── macOS 原生菜单 ──
 menu.file: "文件"
@@ -1333,6 +1334,20 @@ midi_import.empty: "没有可导入的音轨"
 midi_import.thread_failed: "后台线程创建失败"
 midi_import.doc_closed: "目标文档已关闭"
 midi_import.no_doc: "没有打开的文档"
+
+
+# ── Track analysis ──
+track_analysis.title: "轨道分析"
+track_analysis.running: "正在分析当前分区…"
+track_analysis.summary: "%{tracks} 条轨 / %{notes} 音符 / PPQ %{ppq}"
+track_analysis.row_meta: "音符 %{notes} · %{density}/拍 · gate %{min_gate}-%{max_gate} · 力度 %{min_vel}-%{max_vel} · 音域 %{min_key}-%{max_key} · 控制 %{control}"
+track_analysis.stale: "分析期间文档已变更，请重新分析"
+track_analysis.failed: "轨道分析失败"
+track_analysis.category.music: "音乐"
+track_analysis.category.heavy_fx: "重负载 FX"
+track_analysis.category.note_art: "音符画"
+track_analysis.category.mixed: "混合"
+track_analysis.category.unknown: "未知"
 
 # ── MIDI 7z export ──
 file.export_midi_7z: "导出压缩 MIDI…"

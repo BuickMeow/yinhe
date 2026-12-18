@@ -34,6 +34,7 @@ impl App {
             | action_bar::FileAction::ExportAudio
             | action_bar::FileAction::Settings
             | action_bar::FileAction::ProjectSettings
+            | action_bar::FileAction::AnalyzeTracks
             | action_bar::FileAction::ImportAudio
             | action_bar::FileAction::ImportMidi
             | action_bar::FileAction::SongSession
@@ -245,6 +246,9 @@ impl App {
             }
             action_bar::FileAction::ProjectSettings => {
                 self.set_float_panel(ctx, Some(crate::right_panel::FloatPanel::ProjectSettings));
+            }
+            action_bar::FileAction::AnalyzeTracks => {
+                self.start_track_analysis(ctx);
             }
         }
     }

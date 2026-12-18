@@ -88,6 +88,8 @@ pub enum MenuAction {
     Settings,
     /// 文件菜单「工程设置…」，打开工程设置浮窗。
     ProjectSettings,
+    /// 文件菜单「轨道分析…」：按需分析当前分区。
+    AnalyzeTracks,
     /// App 菜单「退出」（⌘Q），走未保存检查流程。
     Exit,
     /// App 菜单「关于 Yinhe」：打开自定义关于窗口。
