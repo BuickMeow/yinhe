@@ -7,7 +7,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::track_analysis::{
-    PartitionTrackAnalysis, TrackAnalysisError, TrackCategory, analyze_partition_with_control,
+    PartitionTrackAnalysis, TrackAnalysisError, TrackAnalysisMetrics, TrackCategory,
+    analyze_partition_with_control,
 };
 
 use crate::app::App;
@@ -98,6 +99,69 @@ impl App {
         self.jobs.track_analysis.result = None;
         self.jobs.track_analysis.rx = Some(rx);
         ctx.request_repaint();
+    }
+
+    /// 图册演示：轨道分析后台进行中（含取消按钮）。
+    pub(crate) fn open_track_analysis_running_demo(&mut self) {
+        let (_tx, rx) = mpsc::channel();
+        self.jobs.track_analysis.rx = Some(rx);
+        self.jobs.track_analysis.progress = Arc::new(AtomicU32::new(470));
+        self.jobs.track_analysis.cancel = Arc::new(AtomicBool::new(false));
+        self.jobs.track_analysis.result = None;
+    }
+
+    /// 图册演示：轨道分析结果窗口（含五类建议与人工更正下拉）。
+    pub(crate) fn open_track_analysis_result_demo(&mut self) {
+        let make = |track_index: u16,
+                    name: &str,
+                    note_count: u64,
+                    audible_note_count: u64,
+                    density: f32,
+                    control_event_count: u64,
+                    suggestion: TrackCategory| TrackAnalysisMetrics {
+            track_index,
+            name: name.to_string(),
+            note_count,
+            audible_note_count,
+            min_gate_ticks: (note_count > 0).then_some(60),
+            max_gate_ticks: (note_count > 0).then_some(480),
+            average_gate_ticks: if note_count > 0 { 180.0 } else { 0.0 },
+            min_velocity: (note_count > 0).then_some(80),
+            max_velocity: (note_count > 0).then_some(120),
+            average_velocity: if note_count > 0 { 100.0 } else { 0.0 },
+            min_key: (note_count > 0).then_some(48),
+            max_key: (note_count > 0).then_some(84),
+            distinct_keys: if note_count > 0 { 24 } else { 0 },
+            onset_start_tick: (note_count > 0).then_some(0),
+            onset_end_tick: (note_count > 0).then_some(960),
+            notes_per_beat: density,
+            control_event_count,
+            suggestion,
+        };
+        let analysis = PartitionTrackAnalysis {
+            ppq: 480,
+            model_note_count: 128_128,
+            tracks: vec![
+                make(1, "钢琴", 1_024, 1_024, 4.0, 12, TrackCategory::Music),
+                make(2, "FX", 64, 64, 0.5, 480, TrackCategory::HeavyFx),
+                make(
+                    3,
+                    "音符画",
+                    126_976,
+                    126_976,
+                    64.0,
+                    0,
+                    TrackCategory::NoteArt,
+                ),
+                make(4, "混合", 64, 64, 8.0, 96, TrackCategory::Mixed),
+                make(5, "空轨", 0, 0, 0.0, 0, TrackCategory::Unknown),
+            ],
+        };
+        self.jobs.track_analysis.rx = None;
+        self.jobs.track_analysis.result = Some(AnalysisView {
+            overrides: vec![None; analysis.tracks.len()],
+            analysis,
+        });
     }
 
     pub(crate) fn poll_track_analysis(&mut self, ctx: &egui::Context) {

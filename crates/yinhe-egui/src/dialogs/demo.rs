@@ -38,11 +38,15 @@ pub(crate) enum DemoDialog {
     SongSession,
     MidiSplitConfirm,
     ComposeExportConfirm,
+    MidiImportScan,
+    MidiOpenSelect,
+    TrackAnalysisRunning,
+    TrackAnalysisResult,
     Batch,
 }
 
 impl DemoDialog {
-    pub(crate) const ALL: [Self; 26] = [
+    pub(crate) const ALL: [Self; 30] = [
         Self::About,
         Self::Memory,
         Self::ErrorModal,
@@ -68,6 +72,10 @@ impl DemoDialog {
         Self::SongSession,
         Self::MidiSplitConfirm,
         Self::ComposeExportConfirm,
+        Self::MidiImportScan,
+        Self::MidiOpenSelect,
+        Self::TrackAnalysisRunning,
+        Self::TrackAnalysisResult,
         Self::Batch,
     ];
 
@@ -99,6 +107,10 @@ impl DemoDialog {
             Self::SongSession => "file.song_session",
             Self::MidiSplitConfirm => "dialog.midi_split.title",
             Self::ComposeExportConfirm => "dialog.compose_export.title",
+            Self::MidiImportScan => "midi_import.scanning",
+            Self::MidiOpenSelect => "midi_import.title",
+            Self::TrackAnalysisRunning => "track_analysis.running",
+            Self::TrackAnalysisResult => "track_analysis.title",
             Self::Batch => "panel.tab.batch",
         }
     }
@@ -369,6 +381,10 @@ impl crate::app::App {
                     crate::dialogs::song_compose_confirm::viewport_id(),
                 );
             }
+            DemoDialog::MidiImportScan => self.open_midi_import_scan_demo(),
+            DemoDialog::MidiOpenSelect => self.open_midi_open_select_demo(),
+            DemoDialog::TrackAnalysisRunning => self.open_track_analysis_running_demo(),
+            DemoDialog::TrackAnalysisResult => self.open_track_analysis_result_demo(),
             DemoDialog::Batch => {
                 self.dialogs.batch_open = true;
                 crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::batch::viewport_id());

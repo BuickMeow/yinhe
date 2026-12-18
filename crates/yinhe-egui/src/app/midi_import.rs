@@ -628,6 +628,83 @@ impl App {
         );
     }
 
+    /// 图册演示：导入扫描进行中（含取消按钮）。
+    pub(crate) fn open_midi_import_scan_demo(&mut self) {
+        let (_tx, rx) = mpsc::channel();
+        self.jobs.midi_import.scan = Some(ScanJob {
+            path: "/demo/超大工程.mid".to_string(),
+            rx,
+            progress: Arc::new(AtomicU32::new(420)),
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+    }
+
+    /// 图册演示：File->Open / 归档 MIDI 的预检选轨确认框。
+    pub(crate) fn open_midi_open_select_demo(&mut self) {
+        use yinhe_midi::{MidiTrackCatalog, MidiTrackCatalogEntry};
+        let catalog = MidiTrackCatalog {
+            ppq: 480,
+            tracks: vec![
+                MidiTrackCatalogEntry {
+                    raw_index: 0,
+                    name: "Conductor".to_string(),
+                    port: 0,
+                    channel: 0,
+                    has_midi_message: false,
+                    note_count: 0,
+                    audible_note_count: 0,
+                    has_automation: false,
+                },
+                MidiTrackCatalogEntry {
+                    raw_index: 1,
+                    name: "钢琴".to_string(),
+                    port: 0,
+                    channel: 0,
+                    has_midi_message: true,
+                    note_count: 128_000,
+                    audible_note_count: 120_000,
+                    has_automation: true,
+                },
+                MidiTrackCatalogEntry {
+                    raw_index: 2,
+                    name: "音符画".to_string(),
+                    port: 0,
+                    channel: 1,
+                    has_midi_message: true,
+                    note_count: 60_000,
+                    audible_note_count: 60_000,
+                    has_automation: false,
+                },
+                MidiTrackCatalogEntry {
+                    raw_index: 3,
+                    name: "FX".to_string(),
+                    port: 0,
+                    channel: 2,
+                    has_midi_message: true,
+                    note_count: 64,
+                    audible_note_count: 64,
+                    has_automation: true,
+                },
+            ],
+            note_count: 188_064,
+            audible_note_count: 180_064,
+            tempo_events: 2,
+            time_sig_events: 1,
+            key_sig_events: 0,
+            marker_events: 1,
+            lyric_events: 0,
+            song_title: Some("Demo".to_string()),
+            artists: vec!["Demo".to_string()],
+        };
+        self.begin_open_midi_selection(Box::new(MidiSelectionRequest {
+            path: "/demo/作品.mid".to_string(),
+            archive_path: None,
+            archive: None,
+            catalog: Box::new(catalog),
+            encoding: yinhe_midi::MidiImportEncoding::Utf8,
+        }));
+    }
+
     fn start_midi_import_apply(&mut self) {
         let Some(pending) = self.jobs.midi_import.pending.take() else {
             return;

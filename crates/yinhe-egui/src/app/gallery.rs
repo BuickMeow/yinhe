@@ -52,6 +52,9 @@ impl eframe::App for Preview {
         app.show_dialogs(ui);
         app.show_unsaved_dialog(ui);
         app.show_midi7z_ui(&ctx);
+        app.show_midi_import_ui(&ctx);
+        app.show_open_midi_selection_ui(&ctx);
+        app.show_track_analysis_ui(&ctx);
         crate::mix::show_global_overlays(app, &ctx);
         if let Some(err) = app.platform.notifications.front_error().cloned() {
             crate::dialogs::error_modal::show(&ctx, &err);
@@ -319,7 +322,7 @@ fn desktop_gallery() {
                 harness.step();
                 harness.event(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0., if baseline { -400. } else { -2000. }),
+                    delta: egui::vec2(0., if baseline { -800. } else { -2000. }),
                     modifiers: egui::Modifiers::NONE,
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Unknown,
