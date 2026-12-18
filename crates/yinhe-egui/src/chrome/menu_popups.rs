@@ -34,6 +34,7 @@ pub fn show_file_menu(
     let mut project_items: Vec<FileAction> = Vec::with_capacity(3);
     project_items.push(FileAction::NewProject);
     project_items.push(FileAction::Open);
+    project_items.push(FileAction::SongSession);
     if settings.profile.has(Cap::AudioTrack) {
         project_items.push(FileAction::ImportAudio);
     }

@@ -346,6 +346,7 @@ impl eframe::App for App {
                 MenuAction::Open => action_bar::FileAction::Open,
                 MenuAction::ImportAudio => action_bar::FileAction::ImportAudio,
                 MenuAction::ImportMidi => action_bar::FileAction::ImportMidi,
+                MenuAction::SongSession => action_bar::FileAction::SongSession,
                 MenuAction::Welcome => action_bar::FileAction::Welcome,
                 MenuAction::Save => action_bar::FileAction::Save,
                 MenuAction::SaveAs => action_bar::FileAction::SaveAs,
@@ -578,6 +579,8 @@ impl eframe::App for App {
             if let Some(i) = self.docs.workspace_mut().active_doc {
                 self.ensure_active_profile_racks(i);
             }
+            // 会话活动目标跟随工作区当前文档；非会话文档不回退到其他分区。
+            self.sync_song_session_active_from_workspace();
         }
 
         // ── Conductor 颜色随主文字切换 + 刷新 AM 曲线 GPU（烘焙色需重建）──

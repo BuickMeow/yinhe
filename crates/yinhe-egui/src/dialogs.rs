@@ -19,6 +19,7 @@ pub mod save_overlay;
 pub mod scale;
 pub mod settings;
 pub mod sf_list;
+pub mod song_session;
 pub mod synth_config;
 pub mod system_monitor;
 pub mod tap_tempo;

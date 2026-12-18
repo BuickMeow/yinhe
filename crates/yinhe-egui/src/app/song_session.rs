@@ -1,0 +1,560 @@
+//! 曲目会话的 App 动作：历史记录、来源加载/卸载、活动目标同步与显式来源管理。
+
+use eframe::egui;
+use rust_i18n::t;
+use yinhe_editor_core::audio_settings::FileDialogKind;
+use yinhe_editor_core::song_session::{
+    SongSession, SongSourceStatus, SongTimelineSnapshot, SourceDiskState, absolute_path,
+};
+
+use crate::app::App;
+use crate::app::PendingFileAction;
+use crate::app::song_session_host::{PendingSessionLoad, PendingSessionUnload};
+use crate::dialogs::song_session::{Action, HistoryRow, SourceRow, UnloadAction};
+use crate::widgets::toast::model::toast_text;
+
+impl App {
+    /// 打开曲目会话管理窗口。
+    pub(crate) fn open_song_session_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(session) = &self.song_sessions.session {
+            self.song_sessions.name_draft = session.record.name.clone();
+        }
+        self.song_sessions.dialog_open = true;
+        crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::song_session::viewport_id());
+    }
+
+    fn persist_song_session(&mut self) {
+        let record = match self.song_sessions.session.as_mut() {
+            Some(session) => session.snapshot_record(),
+            None => return,
+        };
+        if self.settings.audio_mut().remember_song_session(record) {
+            self.settings.audio_mut().save();
+        }
+    }
+
+    fn create_song_session(&mut self) {
+        let name = t!("song_session.default_name").to_string();
+        let session = SongSession::new(name.clone(), SongTimelineSnapshot::default());
+        self.song_sessions.session = Some(session);
+        self.song_sessions.name_draft = name;
+        self.song_sessions.pending_load = None;
+        self.song_sessions.pending_unload = None;
+        self.persist_song_session();
+    }
+
+    fn open_song_session_from_history(&mut self, session_id: &str) {
+        let record = match self
+            .settings
+            .audio()
+            .song_sessions
+            .iter()
+            .find(|r| r.session_id == session_id)
+            .cloned()
+        {
+            Some(record) => record,
+            None => return,
+        };
+        match SongSession::from_record(record) {
+            Ok(session) => {
+                self.song_sessions.name_draft = session.record.name.clone();
+                self.song_sessions.session = Some(session);
+                self.song_sessions.pending_load = None;
+                self.song_sessions.pending_unload = None;
+                self.persist_song_session();
+            }
+            Err(e) => {
+                self.show_error(toast_text!("toast.error_title"), e.to_string());
+            }
+        }
+    }
+
+    fn add_song_sources_dialog(&mut self) {
+        let dir = self
+            .settings
+            .audio()
+            .dialog_dir(FileDialogKind::Open)
+            .map(str::to_string);
+        let picked = crate::file_dialog::with_dir(dir.as_deref())
+            .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
+            .pick_files();
+        let Some(paths) = picked else {
+            return;
+        };
+        let mut errors = Vec::new();
+        let added = {
+            let Some(session) = &mut self.song_sessions.session else {
+                return;
+            };
+            let before = session.sources().len();
+            for path in paths {
+                let path = match absolute_path(&path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        errors.push(e.to_string());
+                        continue;
+                    }
+                };
+                if let Err(e) = session.add_source(&path) {
+                    errors.push(e.to_string());
+                }
+            }
+            session.sources().len() > before
+        };
+        if added {
+            self.persist_song_session();
+        }
+        if !errors.is_empty() {
+            self.show_error(toast_text!("toast.error_title"), errors.join("\n"));
+        }
+    }
+
+    fn relocate_song_source_dialog(&mut self, instance_id: &str) {
+        let dir = self
+            .settings
+            .audio()
+            .dialog_dir(FileDialogKind::Open)
+            .map(str::to_string);
+        let Some(path) = crate::file_dialog::with_dir(dir.as_deref())
+            .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
+            .pick_file()
+        else {
+            return;
+        };
+        let path = match absolute_path(&path) {
+            Ok(p) => p,
+            Err(e) => {
+                self.show_error(toast_text!("toast.error_title"), e.to_string());
+                return;
+            }
+        };
+        let error = match self.song_sessions.session.as_mut() {
+            Some(session) => session.relocate_source(instance_id, &path).err(),
+            None => None,
+        };
+        if let Some(e) = error {
+            self.show_error(toast_text!("toast.error_title"), e.to_string());
+        } else {
+            self.persist_song_session();
+        }
+    }
+
+    /// 加载会话来源：已有同路径打开文档则直接挂接，否则交给后台加载。
+    fn load_song_source(&mut self, instance_id: &str) {
+        if self.jobs.file_loader.is_loading() {
+            return;
+        }
+        let (session_id, path) = {
+            let Some(session) = self.song_sessions.session.as_mut() else {
+                return;
+            };
+            match session.check_loadable(instance_id) {
+                Ok(source) => (session.record.session_id.clone(), source.path.clone()),
+                Err(e) => {
+                    self.show_error(toast_text!("toast.error_title"), e.to_string());
+                    return;
+                }
+            }
+        };
+        let open_doc = self
+            .docs
+            .workspace()
+            .documents
+            .iter()
+            .find(|d| d.file_path.as_deref() == Some(path.as_str()))
+            .map(|d| d.doc_id);
+        if let Some(doc_id) = open_doc {
+            self.attach_song_source(&session_id, instance_id, doc_id, true);
+            return;
+        }
+        self.song_sessions.pending_load = Some(PendingSessionLoad {
+            session_id: session_id.clone(),
+            instance_id: instance_id.to_string(),
+        });
+        self.jobs
+            .file_loader
+            .load_path(path, self.settings.audio().file_tasks.midi_import_encoding);
+    }
+
+    /// 后台加载完成或复用已有文档后，把文档挂到会话来源实例。
+    fn attach_song_source(
+        &mut self,
+        session_id: &str,
+        instance_id: &str,
+        doc_id: u64,
+        activate_workspace: bool,
+    ) {
+        let timeline = self.docs.workspace().index_of_doc(doc_id).map(|idx| {
+            SongTimelineSnapshot::from_model(&self.docs.workspace().documents[idx].data.model)
+        });
+        let mut err = None;
+        let active = {
+            let Some(session) = self.song_sessions.session.as_mut() else {
+                return;
+            };
+            if session.record.session_id != session_id {
+                return;
+            }
+            if session.loaded_count() == 0
+                && let Some(timeline) = timeline
+            {
+                session.record.timeline = timeline;
+            }
+            match session.mark_loaded(instance_id, doc_id) {
+                Ok(()) => {
+                    let _ = session.activate(instance_id);
+                    true
+                }
+                Err(e) => {
+                    err = Some(e);
+                    false
+                }
+            }
+        };
+        if let Some(e) = err {
+            self.show_error(toast_text!("toast.error_title"), e.to_string());
+            return;
+        }
+        if active {
+            if activate_workspace && let Some(idx) = self.docs.workspace().index_of_doc(doc_id) {
+                self.docs.workspace_mut().active_doc = Some(idx);
+            }
+            self.persist_song_session();
+        }
+    }
+
+    /// 后台加载完成后调用；返回是否确实挂接到当前会话来源。
+    pub(crate) fn finish_pending_session_load(&mut self, path: &str, doc_id: u64) -> bool {
+        let Some(pending) = self.song_sessions.pending_load.take() else {
+            return false;
+        };
+        let matches = self.song_sessions.session.as_ref().is_some_and(|session| {
+            session.record.session_id == pending.session_id
+                && session
+                    .source(&pending.instance_id)
+                    .is_some_and(|source| source.path == path)
+        });
+        if !matches {
+            return false;
+        }
+        self.attach_song_source(&pending.session_id, &pending.instance_id, doc_id, false);
+        true
+    }
+
+    fn activate_song_source(&mut self, instance_id: &str) {
+        let doc_id = match self.song_sessions.session.as_mut() {
+            Some(session) => match session.activate(instance_id) {
+                Ok(()) => session.active_doc_id(),
+                Err(e) => {
+                    self.show_error(toast_text!("toast.error_title"), e.to_string());
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(doc_id) = doc_id
+            && let Some(idx) = self.docs.workspace().index_of_doc(doc_id)
+        {
+            self.docs.workspace_mut().active_doc = Some(idx);
+            self.persist_song_session();
+        }
+    }
+
+    fn request_unload_song_source(&mut self, instance_id: &str) {
+        let Some(session) = self.song_sessions.session.as_ref() else {
+            return;
+        };
+        let session_id = session.record.session_id.clone();
+        let Some(doc_id) = session.loaded_doc_id(instance_id) else {
+            return;
+        };
+        let dirty = self
+            .docs
+            .workspace()
+            .index_of_doc(doc_id)
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .map(|d| d.is_dirty())
+            .unwrap_or(false);
+        self.song_sessions.pending_unload = Some(PendingSessionUnload {
+            session_id,
+            instance_id: instance_id.to_string(),
+            doc_id,
+            dirty,
+        });
+    }
+
+    /// 立即卸载（仅清理阶段或用户已明确放弃/保存完成后调用）。
+    fn unload_song_source_now(&mut self, pending: &PendingSessionUnload) {
+        let matches = self
+            .song_sessions
+            .session
+            .as_ref()
+            .is_some_and(|s| s.record.session_id == pending.session_id);
+        if !matches {
+            return;
+        }
+        if let Some(idx) = self.docs.workspace().index_of_doc(pending.doc_id) {
+            // close_document 会 teardown 音频并同步解除会话挂接（take_document 钩子）
+            self.close_document(idx);
+        }
+        if let Some(session) = self.song_sessions.session.as_mut() {
+            let _ = session.mark_unloaded(&pending.instance_id);
+        }
+        self.song_sessions.pending_unload = None;
+        self.persist_song_session();
+    }
+
+    fn save_and_unload_song_source(&mut self, pending: PendingSessionUnload) {
+        let Some(idx) = self.docs.workspace().index_of_doc(pending.doc_id) else {
+            self.unload_song_source_now(&pending);
+            return;
+        };
+        let dirty = self
+            .docs
+            .workspace()
+            .documents
+            .get(idx)
+            .map(|d| d.is_dirty())
+            .unwrap_or(false);
+        if !dirty {
+            self.unload_song_source_now(&pending);
+            return;
+        }
+        if self.jobs.is_saving() {
+            self.song_sessions.pending_unload = Some(pending);
+            return;
+        }
+        self.jobs.pending_unsaved = Some(PendingFileAction::UnloadSongSource {
+            session_id: pending.session_id.clone(),
+            instance_id: pending.instance_id.clone(),
+            doc_id: pending.doc_id,
+        });
+        let path = self
+            .docs
+            .workspace()
+            .documents
+            .get(idx)
+            .and_then(|d| d.file_path.clone());
+        match path {
+            Some(path) => self.save_project_async(idx, path),
+            None => {
+                if !self.save_as_dialog_for(idx) {
+                    self.jobs.pending_unsaved = None;
+                }
+            }
+        }
+    }
+
+    fn remove_song_source(&mut self, instance_id: &str) {
+        let error = match self.song_sessions.session.as_mut() {
+            Some(session) => session.remove_source(instance_id).err(),
+            None => None,
+        };
+        if let Some(e) = error {
+            self.show_error(toast_text!("toast.error_title"), e.to_string());
+        } else {
+            self.persist_song_session();
+        }
+    }
+
+    /// 正常关闭标签或拖出新窗口后解除会话挂接（不删除会话来源记录）。
+    pub(crate) fn detach_song_session_doc(&mut self, doc_id: u64) {
+        let detached = self
+            .song_sessions
+            .session
+            .as_mut()
+            .and_then(|session| session.unload_by_doc_id(doc_id));
+        if detached.is_some() {
+            self.persist_song_session();
+        }
+    }
+
+    /// 工作区切页时同步会话活动目标：只有已加载分区能被激活，不回退。
+    pub(crate) fn sync_song_session_active_from_workspace(&mut self) {
+        let Some(session) = self.song_sessions.session.as_mut() else {
+            return;
+        };
+        let active_doc_id = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|i| self.docs.workspace().documents.get(i))
+            .map(|d| d.doc_id);
+        let matching = active_doc_id.and_then(|doc_id| {
+            session
+                .sources()
+                .iter()
+                .find(|s| session.loaded_doc_id(&s.instance_id) == Some(doc_id))
+                .map(|s| s.instance_id.clone())
+        });
+        let changed = match matching {
+            Some(instance_id) => {
+                if session.active_instance_id() == Some(instance_id.as_str()) {
+                    false
+                } else {
+                    session.activate(&instance_id).is_ok()
+                }
+            }
+            None => {
+                let had = session.active_instance_id().is_some();
+                session.clear_active();
+                had
+            }
+        };
+        if changed {
+            self.persist_song_session();
+        }
+    }
+
+    pub(crate) fn show_song_session_dialogs(&mut self, ctx: &egui::Context) {
+        let mut open = self.song_sessions.dialog_open;
+        let session_name = self
+            .song_sessions
+            .session
+            .as_ref()
+            .map(|s| s.record.name.clone());
+        let mut name_draft = self.song_sessions.name_draft.clone();
+
+        let sources: Vec<SourceRow> = match self.song_sessions.session.as_ref() {
+            Some(session) => session
+                .sources()
+                .iter()
+                .map(|source| {
+                    let status = session.source_status(&source.instance_id);
+                    let (loaded, disk) = match status {
+                        Some(SongSourceStatus::Loaded { disk, .. }) => (true, disk),
+                        Some(SongSourceStatus::Unloaded { disk }) => (false, disk),
+                        None => (false, SourceDiskState::Missing),
+                    };
+                    SourceRow {
+                        instance_id: source.instance_id.clone(),
+                        name: source.display_name.clone(),
+                        loaded,
+                        active: session.active_instance_id() == Some(source.instance_id.as_str()),
+                        disk,
+                        track_count: source.summary.track_count,
+                    }
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+
+        let history: Vec<HistoryRow> = self
+            .settings
+            .audio()
+            .song_sessions
+            .iter()
+            .map(|record| HistoryRow {
+                session_id: record.session_id.clone(),
+                name: if record.name.trim().is_empty() {
+                    t!("song_session.default_name").to_string()
+                } else {
+                    record.name.clone()
+                },
+                detail: t!(
+                    "song_session.history_detail",
+                    n = record.sources.len(),
+                    time = crate::chrome::recent_files::format_opened_at(record.opened_at_unix)
+                )
+                .to_string(),
+            })
+            .collect();
+
+        let action = crate::dialogs::song_session::show_viewport(
+            ctx,
+            &mut open,
+            session_name.as_deref(),
+            &mut name_draft,
+            &sources,
+            &history,
+        );
+        self.song_sessions.dialog_open = open;
+        self.song_sessions.name_draft = name_draft.clone();
+
+        // 名称编辑先写回当前会话；仅在动作/关闭时落盘，避免逐字写设置。
+        let mut name_changed = false;
+        if let Some(session) = self.song_sessions.session.as_mut() {
+            let trimmed = name_draft.trim();
+            if !trimmed.is_empty() && session.record.name != trimmed {
+                session.record.name = trimmed.to_string();
+                name_changed = true;
+            }
+        }
+
+        match action {
+            Action::None => {}
+            Action::Close => {
+                if name_changed {
+                    self.persist_song_session();
+                }
+            }
+            Action::NewSession => self.create_song_session(),
+            Action::OpenHistory(id) => self.open_song_session_from_history(&id),
+            Action::RemoveHistory(id) => {
+                self.settings.audio_mut().remove_song_session(&id);
+                self.settings.audio_mut().save();
+            }
+            Action::AddSources => {
+                self.add_song_sources_dialog();
+            }
+            Action::Load(id) => self.load_song_source(&id),
+            Action::Unload(id) => {
+                if name_changed {
+                    self.persist_song_session();
+                }
+                self.request_unload_song_source(&id);
+            }
+            Action::Activate(id) => {
+                if name_changed {
+                    self.persist_song_session();
+                }
+                self.activate_song_source(&id);
+            }
+            Action::RemoveSource(id) => self.remove_song_source(&id),
+            Action::Relocate(id) => self.relocate_song_source_dialog(&id),
+        }
+
+        // 卸载确认窗口（独立于主会话窗口）。
+        let pending = self.song_sessions.pending_unload.clone();
+        match crate::dialogs::song_session::show_unload_viewport(ctx, pending.as_ref()) {
+            UnloadAction::None => {}
+            UnloadAction::Cancel => {
+                self.song_sessions.pending_unload = None;
+            }
+            UnloadAction::Unload | UnloadAction::DiscardAndUnload => {
+                if let Some(pending) = pending {
+                    self.unload_song_source_now(&pending);
+                }
+            }
+            UnloadAction::SaveAndUnload => {
+                if let Some(pending) = pending {
+                    self.song_sessions.pending_unload = None;
+                    self.save_and_unload_song_source(pending);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish_saved_unload(&mut self, session_id: &str, instance_id: &str, doc_id: u64) {
+        let pending = PendingSessionUnload {
+            session_id: session_id.to_string(),
+            instance_id: instance_id.to_string(),
+            doc_id,
+            dirty: false,
+        };
+        self.unload_song_source_now(&pending);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_editor_core::song_session::SongSessionRecord;
+
+    #[test]
+    fn pending_record_helpers_are_pure() {
+        let mut record = SongSessionRecord::new("测试", SongTimelineSnapshot::default());
+        record.sources.clear();
+        assert!(yinhe_editor_core::song_session::validate_session_record(&record).is_ok());
+    }
+}

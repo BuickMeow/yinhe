@@ -94,6 +94,7 @@ impl MenuActionFrom for crate::chrome::action_bar::FileAction {
         match self {
             FileAction::NewProject => MenuAction::NewProject,
             FileAction::Open => MenuAction::Open,
+            FileAction::SongSession => MenuAction::SongSession,
             FileAction::ImportAudio => MenuAction::ImportAudio,
             FileAction::ImportMidi => MenuAction::ImportMidi,
             FileAction::Welcome => MenuAction::Welcome,

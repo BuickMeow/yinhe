@@ -36,6 +36,7 @@ impl App {
             | action_bar::FileAction::ProjectSettings
             | action_bar::FileAction::ImportAudio
             | action_bar::FileAction::ImportMidi
+            | action_bar::FileAction::SongSession
             | action_bar::FileAction::Welcome
             | action_bar::FileAction::About
             | action_bar::FileAction::Open => {
@@ -194,6 +195,9 @@ impl App {
             action_bar::FileAction::ImportMidi => {
                 self.import_midi_dialog(ctx);
             }
+            action_bar::FileAction::SongSession => {
+                self.open_song_session_dialog(ctx);
+            }
             action_bar::FileAction::Save => {
                 if let Some(idx) = self.docs.workspace_mut().active_doc {
                     let path = self.docs.workspace_mut().documents[idx].file_path.clone();
@@ -259,6 +263,13 @@ impl App {
                     self.close_document(idx);
                 }
             }
+            PendingFileAction::UnloadSongSource {
+                session_id,
+                instance_id,
+                doc_id,
+            } => {
+                self.finish_saved_unload(&session_id, &instance_id, doc_id);
+            }
             PendingFileAction::Exit => {
                 // 退出 = 保存所有脏文档，而不是只保存当前活动文档（此前其余
                 // 脏标签会被直接丢弃）。逐个保存，每次保存完成后由 poll 再次
@@ -287,6 +298,13 @@ impl App {
                 if let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) {
                     self.close_document(idx);
                 }
+            }
+            PendingFileAction::UnloadSongSource {
+                session_id,
+                instance_id,
+                doc_id,
+            } => {
+                self.finish_saved_unload(&session_id, &instance_id, doc_id);
             }
             PendingFileAction::Exit => self.jobs.should_exit = true,
         }

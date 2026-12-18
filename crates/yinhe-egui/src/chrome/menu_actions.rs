@@ -10,6 +10,8 @@ use crate::widgets::action_menu::{MenuGroup, PopupRow};
 pub enum FileAction {
     NewProject,
     Open,
+    /// 曲目会话：把多份独立 `.yin` 实时拼接并按本地历史恢复。
+    SongSession,
     ImportAudio,
     /// 导入 MIDI 到当前工程末尾。
     ImportMidi,
@@ -30,9 +32,10 @@ pub enum FileAction {
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 15] = [
+    pub const ALL: [FileAction; 16] = [
         FileAction::NewProject,
         FileAction::Open,
+        FileAction::SongSession,
         FileAction::ImportAudio,
         FileAction::ImportMidi,
         FileAction::Welcome,
@@ -67,6 +70,7 @@ impl FileAction {
             // 新增项追加索引，保证旧 pin 持久化数据不错位。
             FileAction::ImportMidi => 13,
             FileAction::ExportMidi7z => 14,
+            FileAction::SongSession => 15,
         }
     }
 
@@ -87,7 +91,8 @@ impl FileAction {
             FileAction::Welcome
             | FileAction::About
             | FileAction::ImportMidi
-            | FileAction::ExportMidi7z => "",
+            | FileAction::ExportMidi7z
+            | FileAction::SongSession => "",
         }
     }
 
@@ -95,6 +100,7 @@ impl FileAction {
         match self {
             FileAction::NewProject => ICON_NOTE_ADD,
             FileAction::Open => ICON_FOLDER_OPEN,
+            FileAction::SongSession => ICON_QUEUE_MUSIC,
             FileAction::ImportAudio => ICON_AUDIO_FILE,
             FileAction::ImportMidi => ICON_NOTE_ADD,
             FileAction::Welcome => ICON_HOME,
@@ -117,6 +123,7 @@ impl FileAction {
             FileAction::About => "menu.about",
             FileAction::ImportMidi => "file.import_midi",
             FileAction::ExportMidi7z => "file.export_midi_7z",
+            FileAction::SongSession => "file.song_session",
             _ => crate::shortcuts::action_label_key(self.action_id()),
         }
     }
@@ -125,10 +132,12 @@ impl FileAction {
         match self {
             FileAction::NewProject | FileAction::Open | FileAction::ImportAudio => !loading,
             FileAction::ImportMidi => has_active && !loading,
-            // 欢迎页面/关于/设置/退出：任何时候都可用。
-            FileAction::Welcome | FileAction::About | FileAction::Settings | FileAction::Exit => {
-                true
-            }
+            // 欢迎页面/关于/设置/退出/曲目会话：任何时候都可用。
+            FileAction::Welcome
+            | FileAction::About
+            | FileAction::Settings
+            | FileAction::Exit
+            | FileAction::SongSession => true,
             FileAction::Save
             | FileAction::SaveAs
             | FileAction::CloseDocument
@@ -653,6 +662,7 @@ pub const FILE_GROUPS: [MenuGroup<'static, FileAction>; 5] = [
         &[
             FileAction::NewProject,
             FileAction::Open,
+            FileAction::SongSession,
             FileAction::ImportAudio,
             FileAction::ImportMidi,
             FileAction::Welcome,

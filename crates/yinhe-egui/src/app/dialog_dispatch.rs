@@ -473,6 +473,9 @@ impl App {
         // ── 属性浮动面板（音轨属性与侧栏互斥；工程设置仅浮窗）──
         self.show_float_panels(&ctx);
 
+        // ── 曲目会话管理与卸载确认 ──
+        self.show_song_session_dialogs(&ctx);
+
         // ── Export settings ──
         if crate::dialogs::export::show_settings_viewport(
             &ctx,
@@ -501,9 +504,10 @@ impl App {
                 // 保存**确认弹窗的目标文档**（关非 active 标签页时此前会保存
                 // 错文档并把目标直接关掉）；无目标信息时回退 active。
                 let idx = match &self.jobs.pending_unsaved {
-                    Some(crate::app::PendingFileAction::CloseDocument(id)) => {
-                        self.docs.workspace_mut().index_of_doc(*id)
-                    }
+                    Some(crate::app::PendingFileAction::CloseDocument(id))
+                    | Some(crate::app::PendingFileAction::UnloadSongSource {
+                        doc_id: id, ..
+                    }) => self.docs.workspace_mut().index_of_doc(*id),
                     _ => self.docs.workspace_mut().active_doc,
                 };
                 let Some(idx) = idx else { return };

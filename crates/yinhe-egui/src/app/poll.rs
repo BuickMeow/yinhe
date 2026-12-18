@@ -156,12 +156,15 @@ impl App {
                     // 同 ModelLoaded：先登记文档，音频就绪后再激活显示。
                     let replace_untitled = self.should_replace_initial_untitled();
                     let insert_idx = self.docs.workspace_mut().documents.len();
+                    let new_doc_id = doc.doc_id;
                     self.docs.workspace_mut().documents.push(doc);
                     yinhe_memtrace::perf_probe::mark_commit();
                     if let Some(entry) = restore {
                         self.apply_restore_to(insert_idx, &entry);
                     }
                     self.restore_profile_racks(insert_idx);
+                    // 曲目会话来源加载：文档登记后立即挂接会话（活动目标由后续激活步骤/显式切换维护）。
+                    self.finish_pending_session_load(&path, new_doc_id);
                     // 同 ModelLoaded：不在此 teardown，交给下一帧
                     // `rebuild_audio_if_needed`（优先 try_adopt_engine 复用引擎）。
                     // 打开成功 → 记录到「最近修改的文件」

@@ -31,6 +31,8 @@ pub(crate) mod plugin_automation;
 pub(crate) mod poll;
 pub(crate) mod render_host;
 pub(crate) mod rescale_state;
+pub(crate) mod song_session;
+pub(crate) mod song_session_host;
 pub(crate) mod splash;
 pub(crate) mod startup;
 pub(crate) mod view_state;
@@ -47,6 +49,12 @@ pub(crate) enum PendingFileAction {
     /// 关闭指定文档：存 `doc_id` 而不是下标，保存期间关闭别的页不会错位。
     CloseDocument(u64),
     Exit,
+    /// 保存后卸载曲目会话里的指定来源（文档身份在保存期间可能被重排）。
+    UnloadSongSource {
+        session_id: String,
+        instance_id: String,
+        doc_id: u64,
+    },
 }
 
 impl PendingFileAction {
@@ -57,6 +65,7 @@ impl PendingFileAction {
     pub(crate) fn follows_saved_doc(&self, doc_id: u64, saved_clean: bool) -> bool {
         match self {
             Self::CloseDocument(id) => *id == doc_id && saved_clean,
+            Self::UnloadSongSource { doc_id: id, .. } => *id == doc_id && saved_clean,
             Self::NewProject | Self::Exit => true,
         }
     }
@@ -157,9 +166,11 @@ pub struct App {
     // ── Memory breakdown popup state ──
     pub(crate) show_mem_breakdown: bool,
 
-    // ── 欢迎页面 / 关于窗口 ──
+    /// 欢迎页面 / 关于窗口 / 曲目会话管理
     /// 关于窗口是否打开。
     pub(crate) show_about: bool,
+    /// 曲目会话：多份独立 `.yin` 的实时拼接与本地历史。
+    pub(crate) song_sessions: song_session_host::SongSessionHost,
 
     // ── Event browser ──
     pub(crate) event_browser_state: crate::right_panel::event_browser::EventBrowserState,
@@ -387,6 +398,7 @@ impl App {
 
             show_mem_breakdown: false,
             show_about: false,
+            song_sessions: song_session_host::SongSessionHost::default(),
 
             event_browser_state: crate::right_panel::event_browser::EventBrowserState::default(),
 
@@ -532,6 +544,8 @@ impl App {
             // 强制下一帧走完整文档切换流程（prev 选框计数对齐、view dirty 标记）
             self.docs.workspace_mut().prev_active_doc = None;
         }
+        // 关闭标签/拖出新窗口都解除曲目会话挂接（不删除会话来源记录）。
+        self.detach_song_session_doc(doc.doc_id);
         yinhe_memtrace::purge_free_pages();
         (doc, mixer_rack, instrument_rack)
     }
@@ -693,6 +707,18 @@ mod pending_action_tests {
         assert!(!PendingFileAction::CloseDocument(7).follows_saved_doc(7, false));
         // 退出队列会重新扫描脏文档。
         assert!(PendingFileAction::Exit.follows_saved_doc(7, false));
+    }
+
+    #[test]
+    fn unload_after_save_only_follows_its_saved_document() {
+        let p = PendingFileAction::UnloadSongSource {
+            session_id: "s".into(),
+            instance_id: "i".into(),
+            doc_id: 7,
+        };
+        assert!(p.follows_saved_doc(7, true));
+        assert!(!p.follows_saved_doc(7, false));
+        assert!(!p.follows_saved_doc(9, true));
     }
 
     /// 保存完成只推进「同一个文档」的关闭请求。
