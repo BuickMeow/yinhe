@@ -8,12 +8,15 @@ use yinhe_editor_core::partition_ops::{
 };
 use yinhe_editor_core::song_session::{
     SongSession, SongSourceStatus, SongTimelineSnapshot, SourceDiskState, absolute_path,
+    source_disk_state,
 };
 use yinhe_mixer::MixerParams;
 
 use crate::app::App;
 use crate::app::PendingFileAction;
-use crate::app::song_session_host::{PendingSessionLoad, PendingSessionUnload};
+use crate::app::song_session_host::{
+    ComposeSource, PendingComposeExport, PendingSessionLoad, PendingSessionUnload,
+};
 use crate::dialogs::song_session::{Action, HistoryRow, SourceRow, UnloadAction};
 use crate::widgets::toast::model::toast_text;
 
@@ -429,6 +432,128 @@ impl App {
         }
     }
 
+    /// 校验所有来源仍可用，生成“合成导出”确认快照（不读取音符）。
+    fn request_compose_export(&mut self, ctx: &egui::Context) {
+        let Some(session) = self.song_sessions.session.as_ref() else {
+            return;
+        };
+        if session.sources().is_empty() {
+            self.show_error(
+                toast_text!("toast.error_title"),
+                PartitionOpError::NoSources.to_string(),
+            );
+            return;
+        }
+        for source in session.sources() {
+            if matches!(
+                source_disk_state(source),
+                SourceDiskState::Missing | SourceDiskState::Changed
+            ) {
+                self.show_error(
+                    toast_text!("toast.error_title"),
+                    t!("song_session.compose_blocked").to_string(),
+                );
+                return;
+            }
+        }
+        let pending = PendingComposeExport {
+            session_id: session.record.session_id.clone(),
+            session_name: session.record.name.clone(),
+            sources: session
+                .sources()
+                .iter()
+                .map(|source| ComposeSource {
+                    path: source.path.clone(),
+                    display_name: source.display_name.clone(),
+                    alignment_origin: source.alignment_origin,
+                })
+                .collect(),
+        };
+        self.song_sessions.pending_compose = Some(pending);
+        crate::chrome::dialog::raise_viewport(
+            ctx,
+            crate::dialogs::song_compose_confirm::viewport_id(),
+        );
+    }
+
+    fn pick_midi_export_path(&mut self, default_name: &str) -> Option<std::path::PathBuf> {
+        let dir = self
+            .settings
+            .audio()
+            .dialog_dir(FileDialogKind::ExportMidi)
+            .map(str::to_string);
+        let file_name = if default_name.to_ascii_lowercase().ends_with(".mid")
+            || default_name.to_ascii_lowercase().ends_with(".midi")
+        {
+            default_name.to_string()
+        } else {
+            format!("{default_name}.mid")
+        };
+        let path = crate::file_dialog::with_dir(dir.as_deref())
+            .add_filter("MIDI", &["mid", "midi"])
+            .set_file_name(&file_name)
+            .save_file()?;
+        Some(path)
+    }
+
+    /// 用户确认后才读取会话来源，临时合并并走现有 MIDI 导出预检。
+    /// 只读文件，不改会话加载状态、历史或任何 `.yin`。
+    fn execute_compose_export(&mut self, ctx: &egui::Context, pending: &PendingComposeExport) {
+        let mut models: Vec<(yinhe_core::YinModel, u32)> =
+            Vec::with_capacity(pending.sources.len());
+        for source in &pending.sources {
+            match yinhe_yin::load_yin(&source.path) {
+                Ok(model) => models.push((model, source.alignment_origin)),
+                Err(e) => {
+                    self.show_error(toast_text!("toast.open_failed"), e.to_string());
+                    return;
+                }
+            }
+        }
+        let refs: Vec<PartitionSourceRef<'_>> = models
+            .iter()
+            .map(|(model, alignment_origin)| PartitionSourceRef {
+                model,
+                selected_tracks: None,
+                alignment_origin: *alignment_origin,
+            })
+            .collect();
+        let mut model = match merge_partitions(&refs, MergeOptions::default()) {
+            Ok(model) => model,
+            Err(e) => {
+                self.show_error(toast_text!("toast.error_title"), e.to_string());
+                return;
+            }
+        };
+        if !pending.session_name.trim().is_empty() {
+            model.meta.name = pending.session_name.trim().to_string();
+        }
+        let default_name = if pending.session_name.trim().is_empty() {
+            t!("song_session.default_name").to_string()
+        } else {
+            pending.session_name.clone()
+        };
+        let Some(path) = self.pick_midi_export_path(&default_name) else {
+            return;
+        };
+        let opts = self.current_midi_export_options();
+        let plan = yinhe_midi::plan_midi_volumes(&model, &opts, &path);
+        if plan.needs_split {
+            self.jobs.midi_split_pending = Some(crate::app::export_state::PendingMidiSplitExport {
+                model: std::sync::Arc::new(model),
+                opts,
+                base_path: path,
+                plan,
+            });
+            crate::chrome::dialog::raise_viewport(
+                ctx,
+                crate::dialogs::midi_split_confirm::viewport_id(),
+            );
+        } else {
+            self.start_midi_export(std::sync::Arc::new(model), opts, path, true);
+        }
+    }
+
     /// 把当前活动分区的选中轨另存为独立 `.yin`；源工程保持不变。
     fn save_selected_tracks_partition(&mut self) {
         let Some(idx) = self.docs.workspace().active_doc else {
@@ -720,6 +845,12 @@ impl App {
                 }
                 self.save_selected_tracks_partition();
             }
+            Action::ComposeExport => {
+                if name_changed {
+                    self.persist_song_session();
+                }
+                self.request_compose_export(ctx);
+            }
         }
 
         // 卸载确认窗口（独立于主会话窗口）。
@@ -738,6 +869,20 @@ impl App {
                 if let Some(pending) = pending {
                     self.song_sessions.pending_unload = None;
                     self.save_and_unload_song_source(pending);
+                }
+            }
+        }
+
+        // 合成导出确认窗口（确认后才临时读取来源）。
+        let pending_compose = self.song_sessions.pending_compose.clone();
+        match crate::dialogs::song_compose_confirm::show_viewport(ctx, pending_compose.as_ref()) {
+            crate::dialogs::song_compose_confirm::Action::None => {}
+            crate::dialogs::song_compose_confirm::Action::Cancel => {
+                self.song_sessions.pending_compose = None;
+            }
+            crate::dialogs::song_compose_confirm::Action::Confirm => {
+                if let Some(pending) = self.song_sessions.pending_compose.take() {
+                    self.execute_compose_export(ctx, &pending);
                 }
             }
         }

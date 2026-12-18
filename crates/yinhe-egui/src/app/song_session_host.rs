@@ -12,6 +12,8 @@ pub(crate) struct SongSessionHost {
     pub pending_load: Option<PendingSessionLoad>,
     /// 等待用户确认卸载的来源（清理或脏文档）。
     pub pending_unload: Option<PendingSessionUnload>,
+    /// 等待用户确认“从会话来源合成导出”（不改变当前加载集合）。
+    pub pending_compose: Option<PendingComposeExport>,
     /// 对话框里尚未提交的会话名称草稿。
     pub name_draft: String,
 }
@@ -28,4 +30,19 @@ pub(crate) struct PendingSessionUnload {
     pub instance_id: String,
     pub doc_id: u64,
     pub dirty: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ComposeSource {
+    pub path: String,
+    pub display_name: String,
+    pub alignment_origin: u32,
+}
+
+/// 合成导出确认时的来源快照：之后只读这些路径，不改会话加载状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingComposeExport {
+    pub session_id: String,
+    pub session_name: String,
+    pub sources: Vec<ComposeSource>,
 }

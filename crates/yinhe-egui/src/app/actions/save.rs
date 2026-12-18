@@ -144,6 +144,20 @@ impl App {
         }
     }
 
+    /// 当前导出选项（按设置与工作区能力生成，供单文件与会话合成导出共用）。
+    pub(crate) fn current_midi_export_options(&self) -> yinhe_midi::MidiExportOptions {
+        let ft = &self.settings.audio().file_tasks;
+        yinhe_midi::MidiExportOptions {
+            encoding: ft.midi_export_encoding,
+            rpn_full: ft.midi_export_rpn_full,
+            curve_interpolate: ft.midi_export_curve_interpolate,
+            curve_density: ft.midi_export_curve_density,
+            strip_empty_tracks: ft.midi_export_strip_empty_tracks,
+            dedup_overlaps: ft.midi_export_dedup_overlaps,
+            midi_only_automation: self.midi_only_automation(),
+        }
+    }
+
     pub(super) fn export_midi_dialog(&mut self, ctx: &egui::Context) {
         if self.jobs.is_midi_exporting() || self.jobs.midi_split_pending.is_some() {
             return;
@@ -162,36 +176,10 @@ impl App {
             let Some(idx) = self.docs.workspace_mut().active_doc else {
                 return;
             };
-            let (model, opts) = {
+            let opts = self.current_midi_export_options();
+            let model = {
                 let doc = &self.docs.workspace_mut().documents[idx];
-                (
-                    std::sync::Arc::clone(&doc.data.model),
-                    yinhe_midi::MidiExportOptions {
-                        encoding: self.settings.audio_mut().file_tasks.midi_export_encoding,
-                        rpn_full: self.settings.audio_mut().file_tasks.midi_export_rpn_full,
-                        curve_interpolate: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_curve_interpolate,
-                        curve_density: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_curve_density,
-                        strip_empty_tracks: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_strip_empty_tracks,
-                        dedup_overlaps: self
-                            .settings
-                            .audio_mut()
-                            .file_tasks
-                            .midi_export_dedup_overlaps,
-                        midi_only_automation: self.midi_only_automation(),
-                    },
-                )
+                std::sync::Arc::clone(&doc.data.model)
             };
             let plan = yinhe_midi::plan_midi_volumes(&model, &opts, &path);
             if plan.needs_split {
