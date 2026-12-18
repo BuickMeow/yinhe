@@ -29,6 +29,8 @@ type YinLoadData = (
 /// Events sent from the background loading thread to the UI thread.
 pub enum MidiLoadEvent {
     Progress(LoadProgress),
+    /// 预检扫描完成：只回传原始轨目录与指挥数据，不构建全曲模型。
+    Catalog(Box<Result<yinhe_midi::MidiTrackCatalog, yinhe_midi::MidiError>>),
     Complete(Box<Result<YinModel, yinhe_midi::MidiError>>),
 }
 
@@ -54,6 +56,19 @@ pub struct MidiLoader {
     pub rx: mpsc::Receiver<MidiLoadEvent>,
     pub current_progress: Option<LoadProgress>,
     pub cancel: Arc<AtomicBool>,
+    /// 压缩包内 MIDI 时保留已打开的压缩包句柄（含密码），选中轨后再次读取。
+    pub archive: Option<yinhe_archive::Archive>,
+}
+
+/// File->Open / 压缩包内 `.mid` 预检扫描完成后，等待用户选轨再转换的请求。
+pub struct MidiSelectionRequest {
+    /// 文件路径，或压缩包内 entry 名。
+    pub path: String,
+    pub archive_path: Option<String>,
+    /// 压缩包内文件时保留句柄（含密码），确认选轨后重新读取该 entry。
+    pub archive: Option<yinhe_archive::Archive>,
+    pub catalog: Box<yinhe_midi::MidiTrackCatalog>,
+    pub encoding: MidiImportEncoding,
 }
 
 pub struct YinLoader {
@@ -77,6 +92,10 @@ pub enum LoadResult {
         archive_path: Option<String>,
         model: Box<YinModel>,
     },
+    /// 直接打开或压缩包内打开的 MIDI 已完成轨目录预检，等待 UI 确认要转换的原始轨。
+    MidiSelectionNeeded(Box<MidiSelectionRequest>),
+    /// MIDI 扫描或选中轨转换失败（由 UI 展示错误卡片）。
+    MidiLoadError(String),
     ModelFromYin {
         path: String,
         model: Box<YinModel>,
@@ -296,6 +315,7 @@ impl FileLoader {
     }
 
     fn start_midi(&mut self, path_str: String, encoding: MidiImportEncoding) {
+        self.import_encoding = encoding;
         let (tx, rx) = mpsc::channel();
         let path_for_thread = path_str.clone();
         let progress = self.load_progress.clone();
@@ -303,14 +323,10 @@ impl FileLoader {
         let cancel_for_thread = cancel.clone();
         let pause = self.pause.clone();
         std::thread::spawn(move || {
-            Self::parse_midi_file_and_report(
-                &path_for_thread,
-                encoding,
-                tx,
-                progress,
-                cancel_for_thread,
-                pause,
-            );
+            progress::set_stage(&progress, 0, StageStatus::Active);
+            let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
+            let result = yinhe_midi::scan_file_with_encoding(&path_for_thread, encoding, cb);
+            Self::report_midi_catalog_result(result, tx, progress);
         });
         self.midi_loader = Some(MidiLoader {
             path: path_str,
@@ -318,21 +334,81 @@ impl FileLoader {
             rx,
             current_progress: None,
             cancel,
+            archive: None,
         });
     }
 
-    /// Parse a MIDI file from disk (mmap) in the current thread and report progress/result.
-    fn parse_midi_file_and_report(
-        path: &str,
+    /// 预检扫描完成后由 UI 确认选轨，再在后台只转换选中的原始轨。
+    ///
+    /// `archive == Some` 时重新读取压缩包内 `path`（entry 名）并解析字节；
+    /// 否则按文件路径 mmap 解析。返回 `false` 表示当前已有加载任务。
+    pub fn start_midi_selection(
+        &mut self,
+        path: String,
+        archive_path: Option<String>,
+        archive: Option<yinhe_archive::Archive>,
         encoding: MidiImportEncoding,
+        selected: &[bool],
+    ) -> bool {
+        if self.is_loading() {
+            return false;
+        }
+        self.import_encoding = encoding;
+        let selected = selected.to_vec();
+        progress::set_visible(&self.load_progress, true);
+        self.pause.store(false, Ordering::Relaxed);
+        self.started_at = Some(Instant::now());
+        let (tx, rx) = mpsc::channel();
+        let path_for_thread = path.clone();
+        let progress = self.load_progress.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_for_thread = cancel.clone();
+        let pause = self.pause.clone();
+        std::thread::spawn(move || {
+            progress::set_stage(&progress, 0, StageStatus::Active);
+            let result = match archive {
+                Some(archive) => match archive.read_file(&path_for_thread) {
+                    Ok(data) => {
+                        let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
+                        yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
+                            yinhe_midi::parse_bytes_with_track_selection(
+                                &data, encoding, &selected, cb,
+                            )
+                        })
+                    }
+                    Err(e) => Err(yinhe_midi::MidiError::Io(std::io::Error::other(
+                        e.to_string(),
+                    ))),
+                },
+                None => {
+                    let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
+                    yinhe_midi::parse_file_with_track_selection(
+                        &path_for_thread,
+                        encoding,
+                        &selected,
+                        cb,
+                    )
+                }
+            };
+            Self::report_midi_result(result, tx, progress);
+        });
+        self.midi_loader = Some(MidiLoader {
+            path,
+            archive_path,
+            rx,
+            current_progress: None,
+            cancel,
+            archive: None,
+        });
+        true
+    }
+
+    fn midi_progress_callback(
         tx: mpsc::Sender<MidiLoadEvent>,
-        progress: SharedProgress,
         cancel: Arc<AtomicBool>,
         pause: Arc<AtomicBool>,
-    ) {
-        progress::set_stage(&progress, 0, StageStatus::Active);
-        let tx_inner = tx.clone();
-        let result = yinhe_midi::parse_file_with_encoding(path, encoding, |p| {
+    ) -> impl FnMut(LoadProgress) + Send {
+        move |p| {
             while pause.load(Ordering::Relaxed) {
                 if cancel.load(Ordering::Relaxed) {
                     return;
@@ -342,40 +418,22 @@ impl FileLoader {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let _ = tx_inner.send(MidiLoadEvent::Progress(p));
-        });
-        Self::report_midi_result(result, tx, progress);
+            let _ = tx.send(MidiLoadEvent::Progress(p));
+        }
     }
 
-    /// Parse MIDI bytes in the current thread and report progress/result via channel.
-    fn parse_midi_and_report(
-        data: Vec<u8>,
-        encoding: MidiImportEncoding,
+    /// stage 0 覆盖整个扫描/解析/转换，完成才标 Done。
+    fn report_midi_catalog_result(
+        result: Result<yinhe_midi::MidiTrackCatalog, yinhe_midi::MidiError>,
         tx: mpsc::Sender<MidiLoadEvent>,
         progress: SharedProgress,
-        cancel: Arc<AtomicBool>,
-        pause: Arc<AtomicBool>,
     ) {
-        progress::set_stage(&progress, 0, StageStatus::Active);
-        let tx_inner = tx.clone();
-        let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
-            yinhe_midi::parse_bytes_with_encoding(&data, encoding, |p| {
-                while pause.load(Ordering::Relaxed) {
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let _ = tx_inner.send(MidiLoadEvent::Progress(p));
-            })
-        });
-        Self::report_midi_result(result, tx, progress);
+        progress::set_stage(&progress, 0, StageStatus::Done);
+        progress::set_visible(&progress, false);
+        let _ = tx.send(MidiLoadEvent::Catalog(Box::new(result)));
     }
 
-    /// stage 0 覆盖整个解析（音轨并行解析 + 模型构建），完成才标 Done。
+    /// stage 0 覆盖整个解析/转换，完成才标 Done。
     fn report_midi_result(
         result: Result<YinModel, yinhe_midi::MidiError>,
         tx: mpsc::Sender<MidiLoadEvent>,
@@ -402,24 +460,44 @@ impl FileLoader {
                             format!("{}/{}", p.current_track, p.total_tracks),
                         );
                     }
-                    MidiLoadEvent::Complete(result) => {
+                    MidiLoadEvent::Catalog(result) => {
+                        let path = loader.path.clone();
+                        let archive_path = loader.archive_path.clone();
+                        progress::set_visible(&self.load_progress, false);
                         match *result {
-                            Ok(model) => {
-                                let path = loader.path.clone();
-                                let archive_path = loader.archive_path.clone();
-                                progress::set_visible(&self.load_progress, false);
-                                return LoadResult::ModelLoaded {
-                                    path,
-                                    archive_path,
-                                    model: Box::new(model),
-                                };
+                            Ok(catalog) => {
+                                return LoadResult::MidiSelectionNeeded(Box::new(
+                                    MidiSelectionRequest {
+                                        path,
+                                        archive_path,
+                                        archive: loader.archive.take(),
+                                        catalog: Box::new(catalog),
+                                        encoding: self.import_encoding,
+                                    },
+                                ));
                             }
                             Err(e) => {
-                                tracing::error!("Failed to load MIDI: {}", e);
+                                tracing::error!("Failed to scan MIDI: {}", e);
+                                return LoadResult::MidiLoadError(e.to_string());
                             }
                         }
-                        return LoadResult::NotReady;
                     }
+                    MidiLoadEvent::Complete(result) => match *result {
+                        Ok(model) => {
+                            let path = loader.path.clone();
+                            let archive_path = loader.archive_path.clone();
+                            progress::set_visible(&self.load_progress, false);
+                            return LoadResult::ModelLoaded {
+                                path,
+                                archive_path,
+                                model: Box::new(model),
+                            };
+                        }
+                        Err(e) => {
+                            tracing::error!("Failed to load MIDI: {}", e);
+                            return LoadResult::MidiLoadError(e.to_string());
+                        }
+                    },
                 }
             }
             self.midi_loader = Some(loader);
@@ -518,7 +596,7 @@ impl FileLoader {
         LoadResult::NotReady
     }
 
-    /// Start loading a MIDI file from an archive entry.
+    /// Start loading a MIDI file from an archive entry: 先只扫描轨目录预检。
     pub fn start_load_from_archive(
         &mut self,
         archive: yinhe_archive::Archive,
@@ -528,6 +606,7 @@ impl FileLoader {
         let progress = self.load_progress.clone();
         let archive_path_str = archive.path().to_string_lossy().to_string();
         let entry_name = entry.name.clone();
+        let archive_for_loader = archive.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_for_thread = cancel.clone();
         let pause = self.pause.clone();
@@ -536,16 +615,19 @@ impl FileLoader {
         self.pause.store(false, Ordering::Relaxed);
         self.started_at = Some(Instant::now());
         std::thread::spawn(move || {
-            let data = match archive.read_file(&entry_name) {
-                Ok(d) => d,
-                Err(e) => {
-                    let _ = tx.send(MidiLoadEvent::Complete(Box::new(Err(
-                        yinhe_midi::MidiError::Io(std::io::Error::other(e.to_string())),
-                    ))));
-                    return;
+            progress::set_stage(&progress, 0, StageStatus::Active);
+            let result = match archive.read_file(&entry_name) {
+                Ok(data) => {
+                    let cb = Self::midi_progress_callback(tx.clone(), cancel_for_thread, pause);
+                    yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
+                        yinhe_midi::scan_bytes_with_encoding(&data, encoding, cb)
+                    })
                 }
+                Err(e) => Err(yinhe_midi::MidiError::Io(std::io::Error::other(
+                    e.to_string(),
+                ))),
             };
-            Self::parse_midi_and_report(data, encoding, tx, progress, cancel_for_thread, pause);
+            Self::report_midi_catalog_result(result, tx, progress);
         });
         self.midi_loader = Some(MidiLoader {
             path: entry.name,
@@ -553,6 +635,213 @@ impl FileLoader {
             rx,
             current_progress: None,
             cancel,
+            archive: Some(archive_for_loader),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    fn labels() -> LoadStageLabels {
+        LoadStageLabels {
+            yin: String::new(),
+            archive: String::new(),
+            yin_decompress: String::new(),
+            yin_rebuild: String::new(),
+            yin_resort: String::new(),
+        }
+    }
+
+    fn var_len(mut value: u32) -> Vec<u8> {
+        let mut bytes = vec![(value & 0x7F) as u8];
+        value >>= 7;
+        while value > 0 {
+            bytes.push(((value & 0x7F) as u8) | 0x80);
+            value >>= 7;
+        }
+        bytes.reverse();
+        bytes
+    }
+
+    fn smf_with_two_note_tracks() -> Vec<u8> {
+        fn track(events: &[(u32, &[u8])]) -> Vec<u8> {
+            let mut body = Vec::new();
+            for (delta, bytes) in events {
+                body.extend_from_slice(&var_len(*delta));
+                body.extend_from_slice(bytes);
+            }
+            let mut out = b"MTrk".to_vec();
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(&body);
+            out
+        }
+        let t0 = track(&[
+            (0, &[0xFF, 0x03, 4, b'S', b'o', b'n', b'g']),
+            (0, &[0xFF, 0x2F, 0x00]),
+        ]);
+        let note_on: [u8; 3] = [0x90, 60, 100];
+        let t1 = track(&[
+            (0, &[0xFF, 0x03, 1, b'A']),
+            (0, &note_on),
+            (480, &[0x80, 60, 0]),
+            (0, &[0xFF, 0x2F, 0x00]),
+        ]);
+        let t2 = track(&[
+            (0, &[0xFF, 0x03, 1, b'B']),
+            (0, &[0x90, 64, 100]),
+            (480, &[0x80, 64, 0]),
+            (0, &[0xFF, 0x2F, 0x00]),
+        ]);
+        let mut data = b"MThd".to_vec();
+        data.extend_from_slice(&6u32.to_be_bytes());
+        data.extend_from_slice(&1u16.to_be_bytes());
+        data.extend_from_slice(&3u16.to_be_bytes());
+        data.extend_from_slice(&480u16.to_be_bytes());
+        data.extend_from_slice(&t0);
+        data.extend_from_slice(&t1);
+        data.extend_from_slice(&t2);
+        data
+    }
+
+    fn unique_temp_dir(name: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "yinhe-file-loading-{name}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn wait_for(
+        loader: &mut FileLoader,
+        mut pick: impl FnMut(LoadResult) -> Option<LoadResult>,
+    ) -> LoadResult {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let result = loader.poll_loading();
+            if let Some(ready) = pick(result) {
+                return ready;
+            }
+            if Instant::now() >= deadline {
+                panic!("等待文件加载结果超时");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn file_open_scans_catalog_before_converting_selected_track() {
+        let dir = unique_temp_dir("open");
+        let path = dir.join("song.mid");
+        std::fs::write(&path, smf_with_two_note_tracks()).unwrap();
+        let mut loader = FileLoader::new(progress::new_shared(), labels());
+        loader.load_path(path.to_string_lossy().to_string(), MidiImportEncoding::Utf8);
+        let request = match wait_for(&mut loader, |r| match r {
+            LoadResult::MidiSelectionNeeded(req) => Some(LoadResult::MidiSelectionNeeded(req)),
+            LoadResult::NotReady => None,
+            _ => panic!("扫描后应先返回 MidiSelectionNeeded，不能直接返回模型"),
+        }) {
+            LoadResult::MidiSelectionNeeded(req) => *req,
+            _ => unreachable!(),
+        };
+        assert_eq!(request.path, path.to_string_lossy());
+        assert!(request.archive.is_none());
+        assert_eq!(request.catalog.tracks.len(), 3);
+        assert_eq!(request.catalog.tracks[1].name, "A");
+        assert_eq!(request.catalog.tracks[1].note_count, 1);
+        assert_eq!(request.catalog.tracks[2].name, "B");
+
+        assert!(loader.start_midi_selection(
+            request.path,
+            request.archive_path,
+            request.archive,
+            request.encoding,
+            &[false, true, false],
+        ));
+        let model = match wait_for(&mut loader, |r| match r {
+            LoadResult::ModelLoaded { .. } => Some(r),
+            LoadResult::NotReady => None,
+            _ => panic!("选轨转换应返回 ModelLoaded"),
+        }) {
+            LoadResult::ModelLoaded { model, .. } => model,
+            _ => unreachable!(),
+        };
+        assert_eq!(model.tracks.len(), 2, "Master + 仅选中的 A");
+        assert_eq!(model.tracks[1].name, "A");
+        assert_eq!(model.notes[60].len(), 1);
+        assert_eq!(model.notes[64].len(), 0, "未选中的 B 不能进入模型");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_midi_scans_catalog_then_converts_selected_entry_tracks() {
+        let dir = unique_temp_dir("archive");
+        let zip_path = dir.join("pack.zip");
+        let midi = smf_with_two_note_tracks();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("sub/song.mid", options).unwrap();
+        zip.write_all(&midi).unwrap();
+        zip.finish().unwrap();
+
+        let mut loader = FileLoader::new(progress::new_shared(), labels());
+        loader.load_path(
+            zip_path.to_string_lossy().to_string(),
+            MidiImportEncoding::Utf8,
+        );
+        let request = match wait_for(&mut loader, |r| match r {
+            LoadResult::MidiSelectionNeeded(req) => Some(LoadResult::MidiSelectionNeeded(req)),
+            LoadResult::NotReady => None,
+            _ => panic!("压缩包内 MIDI 扫描后应先返回 MidiSelectionNeeded"),
+        }) {
+            LoadResult::MidiSelectionNeeded(req) => *req,
+            _ => unreachable!(),
+        };
+        assert_eq!(request.path, "sub/song.mid");
+        assert_eq!(
+            request.archive_path.as_deref(),
+            Some(zip_path.to_string_lossy().as_ref())
+        );
+        assert!(request.archive.is_some());
+        assert_eq!(request.catalog.tracks.len(), 3);
+
+        assert!(loader.start_midi_selection(
+            request.path,
+            request.archive_path,
+            request.archive,
+            request.encoding,
+            &[false, false, true],
+        ));
+        let (path, archive_path, model) = match wait_for(&mut loader, |r| match r {
+            LoadResult::ModelLoaded { .. } => Some(r),
+            LoadResult::NotReady => None,
+            _ => panic!("压缩包选轨转换应返回 ModelLoaded"),
+        }) {
+            LoadResult::ModelLoaded {
+                path,
+                archive_path,
+                model,
+            } => (path, archive_path, model),
+            _ => unreachable!(),
+        };
+        assert_eq!(path, "sub/song.mid");
+        assert_eq!(
+            archive_path.as_deref(),
+            Some(zip_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(model.tracks.len(), 2, "Master + 仅选中的 B");
+        assert_eq!(model.tracks[1].name, "B");
+        assert_eq!(model.notes[64].len(), 1);
+        assert_eq!(model.notes[60].len(), 0, "未选中的 A 不能进入模型");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
