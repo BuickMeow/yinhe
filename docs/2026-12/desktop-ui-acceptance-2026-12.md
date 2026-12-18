@@ -206,3 +206,24 @@ cargo xtask app
   - release `.app` 实机：macOS 红绿灯与标题栏菜单点击、图钉置顶后子窗口在主窗之上的层级、全屏/切换桌面、拖动/双击最大化、多屏、真实 DPI、系统输入法未测。
   - Windows/Linux 五按钮顺序与命中、置顶层级、拖动/双击行为未测（当前环境仅 macOS）。
   - Android / iOS 未覆盖。
+
+## 11. 后续变更复验（曲目会话/显式合并/MIDI 分卷）
+
+- 变更提交：`a71d246a` 曲目会话管理窗口；`b203e3a8` 会话合并与 MIDI 分卷确认；`967822bc` 合成导出确认；`fd6ca7ec` 合成导出后台读取与合并；`1a537a87` 三个新弹窗加入演示图册。实装 HEAD：`1a537a87c749820db9d94dccb33caecd59f16605e`。§5 原有 44 页结论不因此自动变化。
+- 新增演示弹窗（3 页）：`DemoDialog::SongSession`、`DemoDialog::MidiSplitConfirm`、`DemoDialog::ComposeExportConfirm`，位于「设置搜索 dialogs/演示列表底部」的 `Batch` 之前，既有末项滚动断言保持。
+- 数据与环境：本机 macOS arm64 / Metal 离屏图册；`zh-CN`、100% 缩放、单栏。会话演示准备 4 个来源（2 个已加载、1 个当前活动、2 个可加载）；分卷演示准备 2 卷（内容轨 1–65,534 / 65,535）；合成确认演示准备 3 个来源。
+- 命令与结果：
+  - `YINHE_GALLERY_OUT=target/ui-gallery-partition-session cargo test -p yinhe-egui --bin yinhe-egui app::gallery::desktop_gallery -- --ignored --exact --nocapture`：`test result: ok. 1 passed; 0 failed`，26.54s，输出 94 张 PNG + `index.html`（产物已移至根 `target/ui-gallery-partition-session/`），无 widget / ScrollArea 重复 ID 诊断失败。
+  - 新弹窗图片尺寸（深/浅两套一致）：`Dark/Light-Dialog-SongSession.png` 580×480；`Dark/Light-Dialog-MidiSplitConfirm.png` 580×400；`Dark/Light-Dialog-ComposeExportConfirm.png` 560×380。
+  - `cargo test -p yinhe-egui --bin yinhe-egui`：665 passed、0 failed、7 ignored（27.04s）。
+  - `cargo clippy -p yinhe-egui --all-targets`：无警告；`cargo test -p yinhe-egui --bin yinhe-egui dialogs::demo::tests::` 与 `dialogs::settings::search::tests::` 通过。
+- 页面自查（均无同状态设计稿对照，按规则整页为未验收、待复核）：
+
+| 页面 | 结构 | 几何 | 视觉 | 交互 | 适配 | 整页结论 | 备注 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Dialog-SongSession | 待复核 | 待复核 | 未测 | 未测 | 未测 | 未验收 | 深浅图抽查：名称输入、添加来源、4 来源状态行与底部四个操作按钮均在窗内，无裁切；未做真实点击/缩放手势与 125%/150%/窄窗 |
+| Dialog-MidiSplitConfirm | 待复核 | 待复核 | 未测 | 未测 | 未测 | 未验收 | 两卷文件名/内容轨范围与底部取消/导出完整；Esc/取消/确认交互未实测 |
+| Dialog-ComposeExportConfirm | 待复核 | 待复核 | 未测 | 未测 | 未测 | 未验收 | 三来源名称与路径、临时读取说明、底部取消/读取并导出完整；交互未实测 |
+
+- 计数补充：演示弹窗由 23 增至 26 页，默认组每主题由 44 增至 47 场景（94 张 PNG）；新增 3 页均记未验收，不计入通过数。
+- 仍未测：三页的生成图册仅覆盖默认组，125%/150%/英文/窄窗未重跑；真实鼠标/键盘点击、焦点循环、Esc/关闭按钮、release `.app` 实机未测；同状态设计稿与叠图未产出；Android/iOS 未覆盖。
