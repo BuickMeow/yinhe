@@ -30,9 +30,10 @@ pub use clip::{Clip, clip_at, clips_in_range, validate_clips};
 pub use events::NoteEvent;
 pub use model::DEFAULT_TRACK_COLOR;
 pub use model::{
-    ArtistRef, AudioClip, AudioSource, ChannelInstrument, ConductorData, CoverArt, ProjectMeta,
-    SongInfo, TrackAudioTarget, TrackCapabilities, TrackContent, TrackData, TrackInfo, TrackKind,
-    YinModel, clip_fade_gain, effective_fades, resolve_capable_track, resolve_track_content,
+    ArtistRef, AudioClip, AudioSource, ChannelInstrument, ConductorData, CoverArt, MAX_TRACK_SLOTS,
+    ProjectMeta, SongInfo, TrackAudioTarget, TrackCapabilities, TrackContent, TrackData, TrackInfo,
+    TrackKind, YinModel, clip_fade_gain, effective_fades, resolve_capable_track,
+    resolve_track_content,
 };
 pub use model_stats::{NoteLoader, RescaleProgress};
 pub use model_transform::remove_notes_by_id_range;

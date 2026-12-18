@@ -84,6 +84,13 @@ impl Document {
         mapping_file: MappingFile,
         mixer: Option<MixerParams>,
     ) -> Result<Self, String> {
+        if model.tracks.len() > yinhe_core::MAX_TRACK_SLOTS {
+            return Err(format!(
+                "轨道数 {} 超过单工程上限 {}，请另建分区",
+                model.tracks.len(),
+                yinhe_core::MAX_TRACK_SLOTS
+            ));
+        }
         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Ui, || {
             let file_name = std::path::Path::new(path)
                 .file_stem()

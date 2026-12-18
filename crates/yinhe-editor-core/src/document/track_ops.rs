@@ -158,7 +158,7 @@ impl Document {
     pub fn add_track(&mut self, after_idx: usize) -> Option<UndoAction> {
         let model = &self.data.model;
         let num_tracks = model.tracks.len();
-        if after_idx >= num_tracks {
+        if after_idx >= num_tracks || num_tracks >= yinhe_core::MAX_TRACK_SLOTS {
             return None;
         }
         // Don't allow adding after conductor if it would insert before conductor
@@ -475,7 +475,10 @@ impl Document {
     /// 递增（见 max_track_number）。通道分配规则（自动/手动顺延）由调用方用
     /// channel_alloc 的纯函数算好后写进 specs，这里只负责落地。
     pub fn add_tracks_batch(&mut self, specs: &[NewTrackSpec]) -> Option<UndoAction> {
-        if specs.is_empty() {
+        if specs.is_empty()
+            || self.data.model.tracks.len().saturating_add(specs.len())
+                > yinhe_core::MAX_TRACK_SLOTS
+        {
             return None;
         }
         let insert_idx = self.data.model.tracks.len();

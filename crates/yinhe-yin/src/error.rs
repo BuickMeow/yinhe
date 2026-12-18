@@ -14,6 +14,8 @@ pub enum YinError {
     Json(#[from] serde_json::Error),
     #[error("postcard error: {0}")]
     Postcard(#[from] postcard::Error),
+    #[error("轨道数 {count} 超过单工程上限 {max}，请另建分区")]
+    TooManyModelTracks { count: usize, max: usize },
 }
 
 /// 构造 InvalidData 错误（损坏的段数据统一入口）。

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use yinhe_core::{NoteLoader, ProjectMeta, TrackData, YinModel};
+use yinhe_core::{MAX_TRACK_SLOTS, NoteLoader, ProjectMeta, TrackData, YinModel};
 use yinhe_mixer::MixerParams;
 
 use crate::audio_section::{decode_audio_section, encode_audio_section};
@@ -218,6 +218,12 @@ fn save_yin_bytes_with_files_inner(
     mixer: Option<&MixerParams>,
     on_progress: &mut dyn FnMut(YinProgress),
 ) -> Result<Vec<u8>, YinError> {
+    if model.tracks.len() > MAX_TRACK_SLOTS {
+        return Err(YinError::TooManyModelTracks {
+            count: model.tracks.len(),
+            max: MAX_TRACK_SLOTS,
+        });
+    }
     let project_json = serde_json::to_vec_pretty(project)?;
     let mapping_json = serde_json::to_vec_pretty(mapping)?;
 
@@ -355,6 +361,12 @@ fn load_yin_bytes_inner(
     // 音轨的 port/channel/元数据取自 mapping（uuid 关联），
     // 不再依赖 mapping 的存储顺序——mapping 的 ports/channels 嵌套分组
     // 无法表达 model 的全局音轨顺序（同 port 音轨必须连续存放）。
+    if model_data.tracks.len() > MAX_TRACK_SLOTS {
+        return Err(YinError::TooManyModelTracks {
+            count: model_data.tracks.len(),
+            max: MAX_TRACK_SLOTS,
+        });
+    }
     let flat: Vec<(u8, u8, &crate::mapping::TrackMap)> = mapping.flat_tracks().collect();
     if flat.len() != model_data.tracks.len() {
         return Err(invalid_data(format!(
@@ -620,6 +632,22 @@ mod verify_tests {
         *corrupted.last_mut().unwrap() ^= 0xFF;
         std::fs::write(&path, &corrupted).unwrap();
         assert!(verify_written(&path, &bytes).is_err());
+    }
+
+    #[test]
+    fn rejects_saving_more_than_model_track_slots() {
+        let shared = Arc::new(TrackData::new(0, 0));
+        let model = YinModel {
+            tracks: vec![shared; yinhe_core::MAX_TRACK_SLOTS + 1],
+            ..Default::default()
+        };
+        match save_yin_bytes(&model) {
+            Err(YinError::TooManyModelTracks { count, max }) => {
+                assert_eq!(count, yinhe_core::MAX_TRACK_SLOTS + 1);
+                assert_eq!(max, yinhe_core::MAX_TRACK_SLOTS);
+            }
+            other => panic!("expected TooManyModelTracks, got {other:?}"),
+        }
     }
 
     /// 校验失败不能动原文件：原子写的失败路径必须保留旧内容。

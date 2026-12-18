@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn from_model_rejects_models_above_track_slot_limit() {
+    let shared = std::sync::Arc::new(yinhe_core::TrackData::new(0, 0));
+    let model = YinModel {
+        tracks: vec![shared; yinhe_core::MAX_TRACK_SLOTS + 1],
+        ..Default::default()
+    };
+    let result = Document::from_model(
+        "too-many.yin",
+        model,
+        crate::quantize::QuantizePreset::Auto,
+        crate::quantize::QuantizePreset::Auto,
+        yinhe_yin::ProjectFile::default(),
+        yinhe_yin::MappingFile::default(),
+        None,
+    );
+    assert!(result.is_err(), "超过轨道槽上限的模型必须拒绝打开");
+    let msg = result.err().unwrap_or_default();
+    assert!(msg.contains("另建分区"), "错误信息应提示另建分区: {msg}");
+}
+
+#[test]
 fn empty_creates_valid_document_with_conductor_and_16_tracks() {
     let doc = Document::empty();
     assert_eq!(doc.model().tracks.len(), 17);

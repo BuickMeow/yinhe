@@ -283,6 +283,10 @@ pub fn merge_midi_into_model(
     } else {
         vec![true; src.tracks.len()]
     };
+    let included_tracks = include.iter().filter(|&&v| v).count();
+    if dst.tracks.len().saturating_add(included_tracks) > yinhe_core::MAX_TRACK_SLOTS {
+        return None;
+    }
 
     let mut used_names: HashSet<String> = dst.tracks.iter().map(|t| t.name.clone()).collect();
     let mut used_channels: HashSet<u8> = dst.tracks.iter().map(|t| t.global_channel()).collect();

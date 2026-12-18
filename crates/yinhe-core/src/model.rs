@@ -66,6 +66,10 @@ impl Default for ConductorData {
 /// RGBA，alpha 默认不透明。
 pub const DEFAULT_TRACK_COLOR: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 
+/// 单模型最多占用的轨道槽：索引 0..=65,534，保留 u16::MAX 哨兵。
+/// 超限内容应另建分区工程，不在同一模型里窄化轨号。
+pub const MAX_TRACK_SLOTS: usize = u16::MAX as usize;
+
 /// 音轨可承载的内容种类（权限模型的唯一判定入口）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackContent {

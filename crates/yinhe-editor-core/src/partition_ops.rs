@@ -14,7 +14,7 @@ use yinhe_core::{
 use yinhe_types::KEY_COUNT;
 
 /// 单个独立模型建议最多占用的轨道槽（含 0 号 Master 指挥轨）。
-pub const MAX_MODEL_TRACK_SLOTS: usize = 65_535;
+pub const MAX_MODEL_TRACK_SLOTS: usize = yinhe_core::MAX_TRACK_SLOTS;
 
 /// 合并来源描述。
 #[derive(Clone, Copy)]
