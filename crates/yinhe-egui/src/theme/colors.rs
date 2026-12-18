@@ -7,7 +7,7 @@ use yinhe_theme::egui_colors::Theme;
 
 pub use yinhe_theme::egui_colors::{contrast_text, derive_theme, rgb_to_color32, rgba_to_color32};
 
-/// 当前应用主题（阶段 2 运行时层）。启动/设置页通过 [`set_theme`] 更新。
+/// 当前应用主题（阶段 2 运行时层）。启动/设置页通过 [`set_theme_config`] 更新。
 #[cfg(not(test))]
 static CURRENT: OnceLock<RwLock<Theme>> = OnceLock::new();
 
@@ -18,7 +18,8 @@ thread_local! {
     static TEST_CURRENT: std::cell::RefCell<Option<Theme>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 切换主题（旧 `BaseColors` 入口）：迁移为 `ThemeConfig` 后走统一解析器。
+/// 切换主题（旧 `BaseColors` 入口，仅测试用）：迁移为 `ThemeConfig` 后走统一解析器。
+#[cfg(test)]
 pub fn set_theme(base: BaseColors) {
     set_theme_config(&ThemeConfig::from_base(base));
 }
