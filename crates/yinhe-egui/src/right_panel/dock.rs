@@ -1,12 +1,14 @@
-//! 右栏多栏选项卡停靠布局的渲染与交互。
+//! 侧栏多栏选项卡停靠布局的渲染与交互（左右侧栏共用组件池）。
 //!
 //! 布局：若干栏垂直堆叠，每栏 = 选项卡头（横向）+ 内容区，栏间是可拖拽的
-//! 分割线。拖动选项卡可实现并入其它栏 / 在栏间分裂新栏。
+//! 分割线。拖动选项卡可在栏内重排 / 并入其它栏 / 分裂新栏，也可以跨左右
+//! 侧栏拖动（左右两侧面板不重复）。
 
 use eframe::egui;
 use egui_material_icons::icons::{
-    ICON_ACCOUNT_TREE, ICON_CHECKLIST, ICON_DASHBOARD, ICON_EVENT_NOTE, ICON_HISTORY, ICON_LAYERS,
-    ICON_MUSIC_NOTE, ICON_QUERY_STATS, ICON_SELECT_ALL, ICON_TUNE,
+    ICON_ACCOUNT_TREE, ICON_CHECKLIST, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_DASHBOARD,
+    ICON_EVENT_NOTE, ICON_HISTORY, ICON_LAYERS, ICON_MUSIC_NOTE, ICON_QUERY_STATS, ICON_SELECT_ALL,
+    ICON_TUNE,
 };
 use rust_i18n::t;
 
@@ -14,6 +16,7 @@ use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLa
 
 use crate::theme;
 use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 选项卡栏高度：与 PR 顶部工具栏一致（30px）。
 const TAB_BAR_H: f32 = theme::PR_TOOL_BAR_H;
@@ -23,6 +26,15 @@ const TAB_H: f32 = theme::PR_TOOL_BTN_SIZE;
 const TAB_ICON_FONT: f32 = theme::PR_TOOL_BTN_FONT;
 /// 相邻选项卡按钮的间距（与 PR 工具栏一致）。
 const TAB_GAP: f32 = 2.0;
+/// 选中标签展开后图标与标题文字之间的间距。
+const TAB_TITLE_GAP: f32 = 4.0;
+/// 选中标签展开/收起的动画时长（秒）。
+const TAB_ANIM_TIME: f32 = 0.16;
+/// 标签栏溢出时左右滚动按钮的宽高。
+const SCROLL_BTN_W: f32 = 22.0;
+const SCROLL_BTN_H: f32 = 24.0;
+/// 点击滚动按钮时每次移动可见标签区宽度的比例。
+const SCROLL_STEP_RATIO: f32 = 0.6;
 /// 栏间分割线厚度（与项目其它分割线一致）。
 const SPLIT_H: f32 = theme::SPLIT_GAP;
 /// 判定「分裂出新栏」的边界命中带（上一行底端附近）。
@@ -33,13 +45,22 @@ const PAD_X: f32 = theme::PAD_X;
 const PAD_Y: f32 = theme::PAD_Y;
 /// 每栏内容区最小高度（分配高度时的下限）。
 const COL_MIN_H: f32 = 60.0;
+/// 跨左右侧栏共用的拖动状态 Id（两侧 dock 读写同一个 Id）。
+const DRAG_MEM_ID: &str = "yinhe_side_dock_drag";
+
+/// 侧栏归属。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DockSide {
+    Left,
+    Right,
+}
 
 /// 拖动中的选项卡状态（持久化到 egui memory）。
 #[derive(Clone, Copy, Debug)]
 struct DragTab {
     kind: PanelKind,
-    /// 当前指针落点预览。
-    drop: Option<DropTarget>,
+    /// 拖动起点所在侧栏；落点在对侧时走跨侧栏移动。
+    origin: DockSide,
 }
 
 /// 拖动落点。
@@ -51,7 +72,7 @@ enum DropTarget {
     Split(usize),
 }
 
-/// 第 `at` 处分裂线的 y 坐标：上一行底端；`at == 0` 取右栏外顶部。
+/// 第 `at` 处分裂线的 y 坐标：上一行底端；`at == 0` 取侧栏外顶部。
 fn boundary_y(geoms: &[ColumnGeom], content_rect: egui::Rect, at: usize) -> f32 {
     if at == 0 {
         content_rect.min.y
@@ -106,12 +127,12 @@ fn compute_geoms(rect: egui::Rect, n: usize, weights: &[f32]) -> Vec<ColumnGeom>
     geoms
 }
 
-/// 选项卡标题文案（本地化；用作可访问名与悬停提示）。
+/// 选项卡标题文案（本地化；用作可访问名与展开后的标签标题）。
 fn tab_label(kind: PanelKind) -> String {
     rust_i18n::t!(kind.label_key()).to_string()
 }
 
-/// 每种面板的 Material 图标（所有标签统一用图标，不再显示文字）。
+/// 每种面板的 Material 图标。
 fn panel_icon(kind: PanelKind) -> egui_material_icons::MaterialIcon {
     match kind {
         PanelKind::Track => ICON_TUNE,
@@ -127,26 +148,53 @@ fn panel_icon(kind: PanelKind) -> egui_material_icons::MaterialIcon {
     }
 }
 
+/// 一个标签的渲染计划（宽度含展开动画）。
+struct TabPlan {
+    kind: PanelKind,
+    label: String,
+    icon: egui_material_icons::MaterialIcon,
+    selected: bool,
+    galley: std::sync::Arc<egui::Galley>,
+    color: egui::Color32,
+    width: f32,
+    rect: egui::Rect,
+}
+
+/// 栏间分割线双击重置：把分割线两侧的栏高权重恢复默认（1.0）。
+fn reset_column_split(layout: &mut RightPanelLayout, split: usize) -> bool {
+    if split + 1 >= layout.columns.len() {
+        return false;
+    }
+    let mut changed = false;
+    for idx in [split, split + 1] {
+        if (layout.columns[idx].height_weight - 1.0).abs() > f32::EPSILON {
+            layout.columns[idx].height_weight = 1.0;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// 渲染多栏布局。`render_content` 负责按选项卡类型渲染内容区。
 ///
+/// `layout` 是本侧布局，`other` 是对侧布局（跨侧栏拖动时把标签从对侧移入本侧）。
 /// 返回是否有布局变化（用于触发持久化保存）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show(
     ui: &mut egui::Ui,
     content_rect: egui::Rect,
+    side: DockSide,
     layout: &mut RightPanelLayout,
+    other: &mut RightPanelLayout,
     mut render_content: impl FnMut(&mut egui::Ui, PanelKind, egui::Rect),
 ) -> bool {
     let mut changed = false;
     let n = layout.columns.len();
-    if n == 0 {
-        return false;
-    }
     let weights: Vec<f32> = layout.columns.iter().map(|c| c.height_weight).collect();
     let geoms = compute_geoms(content_rect, n, &weights);
 
-    // 拖动状态。
-    let drag_id = ui.scope_id().with("rpanel_drag_tab");
+    // 拖动状态（左右侧栏共用同一个 Id，跨侧栏拖动才看得见彼此）。
+    let drag_id = egui::Id::unique(DRAG_MEM_ID);
     let mut drag: Option<DragTab> = ui.data_mut(|d| d.get_persisted(drag_id)).unwrap_or(None);
     let pointer = ui.input(|i| i.pointer.clone());
     let pointer_pos = pointer.hover_pos();
@@ -162,7 +210,7 @@ pub(crate) fn show(
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(g.content_inner)
-                .id_salt(("rpanel_column", ci)),
+                .id_salt(("rpanel_column", side, ci)),
             |ui| {
                 ui.set_clip_rect(g.content);
                 if let Some(kind) = col.active_kind() {
@@ -172,16 +220,26 @@ pub(crate) fn show(
         );
 
         // 选项卡头。
-        paint_header(ui, g, col, ci, &mut drag, &mut changed, &mut tab_rects[ci]);
+        paint_header(
+            ui,
+            g,
+            col,
+            ci,
+            side,
+            &mut drag,
+            &mut changed,
+            &mut tab_rects[ci],
+        );
     }
 
-    // ── 栏间分割线（拖动改权重） ──
+    // ── 栏间分割线（拖动改权重，双击还原） ──
     for (i, g) in geoms.iter().enumerate().take(n.saturating_sub(1)) {
         let handle_rect = egui::Rect::from_min_size(
             egui::pos2(content_rect.min.x, g.rect.max.y),
             egui::vec2(content_rect.width(), SPLIT_H),
         );
-        let resp = crate::widgets::split_handle::horizontal(ui, ("rpanel_split", i), handle_rect);
+        let resp =
+            crate::widgets::split_handle::horizontal(ui, ("rpanel_split", side, i), handle_rect);
         crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.panel.column_split"));
         if resp.dragged() {
             let dy = resp.drag_delta().y;
@@ -198,67 +256,44 @@ pub(crate) fn show(
             layout.columns[i + 1].height_weight = (b - dy * unit).max(0.05);
             changed = true;
         }
+        if resp.double_clicked() && reset_column_split(layout, i) {
+            changed = true;
+        }
     }
 
-    // ── 拖动落点预览 ──
-    if drag.is_some() {
-        if let Some(pos) = pointer_pos {
-            let drop = compute_drop(&geoms, content_rect, &tab_rects, pos);
-            // 只画合并/分裂高亮。
-            match drop {
-                Some(DropTarget::Merge { column, insert }) => {
-                    // 目标栏轻描边 + 插入位置竖线。
-                    let tokens = Tokens::active(ui.ctx());
-                    ui.painter().rect_stroke(
-                        geoms[column].header,
-                        tokens.px(3.0),
-                        egui::Stroke::new(tokens.px(1.0), tokens.palette.accent),
-                        egui::StrokeKind::Inside,
-                    );
-                    let x = insert_x(&geoms[column].header, &tab_rects[column], insert);
-                    let cy = geoms[column].header.center().y;
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(x, cy - TAB_H * 0.5),
-                            egui::pos2(x, cy + TAB_H * 0.5),
-                        ],
-                        egui::Stroke::new(tokens.px(2.0), tokens.palette.accent),
-                    );
-                }
-                Some(DropTarget::Split(at)) => {
-                    let y = boundary_y(&geoms, content_rect, at);
-                    let tokens = Tokens::active(ui.ctx());
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(content_rect.min.x, y),
-                            egui::pos2(content_rect.max.x, y),
-                        ],
-                        egui::Stroke::new(tokens.px(3.0), tokens.palette.accent),
-                    );
-                }
-                None => {}
-            }
-            if let Some(d) = drag.as_mut() {
-                d.drop = drop;
-            }
+    // ── 拖动落点预览与释放 ──
+    if let Some(d) = drag {
+        let in_self = pointer_pos.filter(|p| content_rect.contains(*p));
+        let drop = in_self.and_then(|pos| compute_drop(&geoms, content_rect, &tab_rects, pos));
+        if let Some(target) = drop {
+            paint_drop_preview(ui, &geoms, content_rect, &tab_rects, target);
         }
-
-        // 释放：应用落点。
-        if pointer.any_released() {
-            if let Some(d) = drag
-                && let Some(target) = d.drop
-            {
-                let kind = d.kind;
+        // 只有指针在本侧释放才由本侧处理落点；否则留给对侧 dock。
+        if pointer.any_released()
+            && in_self.is_some()
+            && let Some(target) = drop
+        {
+            let kind = d.kind;
+            if d.origin == side {
                 match target {
-                    DropTarget::Merge { column, insert } => layout.move_tab(kind, column, insert),
+                    DropTarget::Merge { column, insert } => {
+                        layout.move_tab(kind, column, insert);
+                    }
                     DropTarget::Split(at) => layout.split_new_column(kind, at),
                 }
-                changed = true;
+            } else {
+                match target {
+                    DropTarget::Merge { column, insert } => {
+                        layout.move_tab_from(other, kind, column, insert);
+                    }
+                    DropTarget::Split(at) => layout.split_new_column_from(other, kind, at),
+                }
             }
+            changed = true;
             drag = None;
         }
     }
-    // 失焦清理。
+    // 失焦 / 丢弃清理（释放帧留给接收侧处理，下一帧再清）。
     if drag.is_some() && !pointer.any_down() && !pointer.any_released() {
         drag = None;
     }
@@ -267,15 +302,61 @@ pub(crate) fn show(
     changed
 }
 
+/// 拖动落点预览：并入目标栏时描边标签栏 + 插入竖线；分裂时画横线。
+fn paint_drop_preview(
+    ui: &egui::Ui,
+    geoms: &[ColumnGeom],
+    content_rect: egui::Rect,
+    tab_rects: &[Vec<egui::Rect>],
+    target: DropTarget,
+) {
+    let tokens = Tokens::active(ui.ctx());
+    match target {
+        DropTarget::Merge { column, insert } => {
+            let Some(g) = geoms.get(column) else {
+                return;
+            };
+            ui.painter().rect_stroke(
+                g.header,
+                tokens.px(3.0),
+                egui::Stroke::new(tokens.px(1.0), tokens.palette.accent),
+                egui::StrokeKind::Inside,
+            );
+            let x = insert_x(&g.header, &tab_rects[column], insert);
+            let cy = g.header.center().y;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(x, cy - TAB_H * 0.5),
+                    egui::pos2(x, cy + TAB_H * 0.5),
+                ],
+                egui::Stroke::new(tokens.px(2.0), tokens.palette.accent),
+            );
+        }
+        DropTarget::Split(at) => {
+            let y = boundary_y(geoms, content_rect, at);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(content_rect.min.x, y),
+                    egui::pos2(content_rect.max.x, y),
+                ],
+                egui::Stroke::new(tokens.px(3.0), tokens.palette.accent),
+            );
+        }
+    }
+}
+
 /// 画一栏的选项卡头并处理点击/拖动；`chips` 收集本栏选项卡矩形。
 ///
-/// 样式对齐 PR 顶部工具栏：island 底 + 28px 方形图标按钮，选中用选中底 +
-/// 强调色图标，悬停只提亮填充，不加描边。
+/// 样式对齐 PR 顶部工具栏：island 底 + 方形图标按钮；选中标签展开成
+/// 「图标 + 标题」的胶囊（宽度动画），未选中仅显示图标；标签过多时在
+/// 右侧出现左右滚动按钮。
+#[allow(clippy::too_many_arguments)]
 fn paint_header(
     ui: &mut egui::Ui,
     g: &ColumnGeom,
     col: &mut PanelColumn,
     ci: usize,
+    side: DockSide,
     drag: &mut Option<DragTab>,
     changed: &mut bool,
     chips: &mut Vec<egui::Rect>,
@@ -289,70 +370,253 @@ fn paint_header(
 
     let pad_x = tokens.px(PAD_X);
     let tab_size = tokens.px(TAB_H);
+    let icon_size = tokens.px(TAB_ICON_FONT);
+    let icon_pad = (tab_size - icon_size) * 0.5;
     let gap = tokens.px(TAB_GAP);
-    let mut x = g.header.min.x + pad_x;
+    let title_gap = tokens.px(TAB_TITLE_GAP);
+    let label_offset = icon_pad + icon_size + title_gap;
+    let chip_y = g.header.center().y - tab_size * 0.5;
+
+    // 1) 先度量每个标签的展开宽度并取动画后的实际宽度。
+    let mut plans: Vec<TabPlan> = Vec::with_capacity(col.tabs.len());
     for (ti, &kind) in col.tabs.iter().enumerate() {
-        let remaining = g.header.max.x - pad_x - x;
-        if remaining < tab_size {
-            break;
-        }
-        let chip_y = g.header.center().y - tab_size * 0.5;
-        let tab_rect =
-            egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(tab_size, tab_size));
-        chips.push(tab_rect);
-        x += tab_size + gap;
-
-        let label = tab_label(kind);
         let selected = ti == col.active;
-        let resp = ui.interact(
-            tab_rect,
-            ui.scope_id().with(("rpanel_tab", ci, ti)),
-            egui::Sense::click_and_drag(),
-        );
-        crate::widgets::a11y::name_tab(&resp, label.clone(), selected);
-        crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", kind.label_key()));
-        let hovered = resp.hovered();
-
-        let radius = tokens.px(4.0);
-        if selected {
-            ui.painter()
-                .rect_filled(tab_rect, radius, theme::selected_bg());
-        } else if hovered {
-            ui.painter()
-                .rect_filled(tab_rect, radius, theme::hover_color(theme::island_bg()));
-        }
+        let label = tab_label(kind);
         let color = if selected {
             theme::accent_active()
         } else {
             theme::text_primary()
         };
-        let icon = panel_icon(kind);
-        ui.painter().text(
-            tab_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon.codepoint,
-            egui::FontId::new(tokens.px(TAB_ICON_FONT), icon.font_family()),
+        let galley =
+            typography::layout_no_wrap(ui.painter(), &tokens, TypeStyle::Label, color, &label);
+        let target_w = if selected {
+            tab_size + title_gap + galley.size().x
+        } else {
+            tab_size
+        };
+        let anim_id = egui::Id::unique(("rpanel_tab_width", side, ci, kind));
+        let width = ui
+            .ctx()
+            .animate_value_with_time(anim_id, target_w, TAB_ANIM_TIME)
+            .max(tab_size);
+        plans.push(TabPlan {
+            kind,
+            label,
+            icon: panel_icon(kind),
+            selected,
+            galley,
             color,
+            width,
+            rect: egui::Rect::ZERO,
+        });
+    }
+
+    // 2) 溢出判定与滚动状态。
+    let inner_left = g.header.min.x + pad_x;
+    let inner_right = g.header.max.x - pad_x;
+    let avail_w = (inner_right - inner_left).max(0.0);
+    let total_w =
+        plans.iter().map(|p| p.width).sum::<f32>() + gap * plans.len().saturating_sub(1) as f32;
+    let overflow = total_w > avail_w + 0.5;
+    let arrows_reserve = if overflow {
+        tokens.px(SCROLL_BTN_W) * 2.0 + tokens.px(2.0)
+    } else {
+        0.0
+    };
+    let tabs_right = inner_right - arrows_reserve;
+    let clip_w = (tabs_right - inner_left).max(0.0);
+
+    let scroll_id = egui::Id::unique(("rpanel_tab_scroll", side, ci, col.tabs.first().copied()));
+    let mut scroll_x: f32 = ui.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
+    let max_scroll = (total_w - clip_w).max(0.0);
+    scroll_x = scroll_x.clamp(0.0, max_scroll);
+
+    // 选中标签变化时才自动滚到可见范围，避免和用户手动滚动打架。
+    let active_mem_id = scroll_id.with("active");
+    let last_active: Option<usize> = ui.data(|d| d.get_temp(active_mem_id));
+    if last_active != Some(col.active) {
+        if let Some(sel_idx) = plans.iter().position(|p| p.selected) {
+            let before: f32 = plans[..sel_idx].iter().map(|p| p.width + gap).sum();
+            let sel_left = before;
+            let sel_right = sel_left + plans[sel_idx].width;
+            if sel_left < scroll_x {
+                scroll_x = sel_left;
+            } else if sel_right > scroll_x + clip_w {
+                scroll_x = (sel_right - clip_w).min(max_scroll);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(active_mem_id, col.active));
+    }
+    scroll_x = scroll_x.clamp(0.0, max_scroll);
+
+    // 3) 计算矩形。
+    let mut x = inner_left - scroll_x;
+    for plan in &mut plans {
+        plan.rect =
+            egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(plan.width, tab_size));
+        x += plan.width + gap;
+    }
+
+    let tabs_clip = egui::Rect::from_min_max(
+        egui::pos2(inner_left, g.header.min.y),
+        egui::pos2(tabs_right.max(inner_left), g.header.max.y),
+    );
+    let clip_painter = ui.painter().with_clip_rect(tabs_clip);
+
+    // 4) 绘制并交互每个标签。
+    for (ti, plan) in plans.iter().enumerate() {
+        chips.push(plan.rect);
+        let visible = plan.rect.intersect(tabs_clip);
+        if !visible.is_positive() {
+            continue;
+        }
+        let resp = ui.interact(
+            visible,
+            ui.scope_id().with(("rpanel_tab", side, ci, ti)),
+            egui::Sense::click_and_drag(),
         );
+        crate::widgets::a11y::name_tab(&resp, plan.label.clone(), plan.selected);
+        crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", plan.kind.label_key()));
+        let hovered = resp.hovered();
+
+        let radius = tokens.px(4.0);
+        if plan.selected {
+            clip_painter.rect_filled(plan.rect, radius, theme::selected_bg());
+        } else if hovered {
+            clip_painter.rect_filled(plan.rect, radius, theme::hover_color(theme::island_bg()));
+        }
+        let icon_center = egui::pos2(
+            plan.rect.min.x + icon_pad + icon_size * 0.5,
+            plan.rect.center().y,
+        );
+        clip_painter.text(
+            icon_center,
+            egui::Align2::CENTER_CENTER,
+            plan.icon.codepoint,
+            egui::FontId::new(icon_size, plan.icon.font_family()),
+            plan.color,
+        );
+        if plan.rect.width() > tab_size + 0.5 {
+            let pos = egui::pos2(
+                plan.rect.min.x + label_offset,
+                plan.rect.center().y - plan.galley.size().y * 0.5,
+            );
+            clip_painter.galley(pos, plan.galley.clone(), plan.color);
+        }
         if hovered {
-            crate::widgets::hint::set(ui.ctx(), label);
+            crate::widgets::hint::set(ui.ctx(), plan.label.clone());
         }
         if resp.has_focus() {
             ui.painter().rect_stroke(
-                tab_rect.expand(tokens.px(2.0)),
+                plan.rect.expand(tokens.px(2.0)),
                 radius + tokens.px(2.0),
                 egui::Stroke::new(tokens.px(1.5), tokens.palette.accent_border),
                 egui::StrokeKind::Inside,
             );
         }
-        if resp.clicked() {
+        if resp.clicked() && col.active != ti {
             col.active = ti;
             *changed = true;
         }
         if resp.drag_started() {
-            *drag = Some(DragTab { kind, drop: None });
+            *drag = Some(DragTab {
+                kind: plan.kind,
+                origin: side,
+            });
         }
     }
+
+    // 5) 溢出时显示左右滚动按钮。
+    if overflow {
+        let btn_w = tokens.px(SCROLL_BTN_W);
+        let btn_h = tokens.px(SCROLL_BTN_H);
+        let y = g.header.center().y - btn_h * 0.5;
+        let right_rect =
+            egui::Rect::from_min_size(egui::pos2(inner_right - btn_w, y), egui::vec2(btn_w, btn_h));
+        let left_rect = egui::Rect::from_min_size(
+            egui::pos2(right_rect.min.x - btn_w, y),
+            egui::vec2(btn_w, btn_h),
+        );
+        let step = (clip_w * SCROLL_STEP_RATIO).max(tokens.px(28.0));
+        let left_label = t!("hint.panel.tab_scroll_left").to_string();
+        let right_label = t!("hint.panel.tab_scroll_right").to_string();
+        let can_left = scroll_x > 0.5;
+        let can_right = scroll_x < max_scroll - 0.5;
+        let left_click = scroll_button(
+            ui,
+            &tokens,
+            left_rect,
+            ("rpanel_tab_scroll_left", side, ci),
+            ICON_CHEVRON_LEFT,
+            can_left,
+            &left_label,
+        );
+        let right_click = scroll_button(
+            ui,
+            &tokens,
+            right_rect,
+            ("rpanel_tab_scroll_right", side, ci),
+            ICON_CHEVRON_RIGHT,
+            can_right,
+            &right_label,
+        );
+        if left_click {
+            scroll_x = (scroll_x - step).max(0.0);
+            ui.ctx().request_repaint();
+        }
+        if right_click {
+            scroll_x = (scroll_x + step).min(max_scroll);
+            ui.ctx().request_repaint();
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(scroll_id, scroll_x));
+}
+
+/// 标签栏溢出时的左右滚动按钮；返回是否被点击。
+#[allow(clippy::too_many_arguments)]
+fn scroll_button(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    rect: egui::Rect,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    icon: egui_material_icons::MaterialIcon,
+    enabled: bool,
+    label: &str,
+) -> bool {
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(id_salt),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.to_owned()));
+    if ui.is_rect_visible(rect) {
+        if enabled && resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, tokens.px(4.0), theme::hover_color(theme::island_bg()));
+        }
+        let color = if !enabled {
+            theme::text_muted()
+        } else if resp.hovered() {
+            theme::text_primary()
+        } else {
+            theme::text_secondary()
+        };
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon.codepoint,
+            egui::FontId::new(tokens.px(TAB_ICON_FONT), icon.font_family()),
+            color,
+        );
+    }
+    if enabled && resp.hovered() {
+        crate::widgets::hint::set(ui.ctx(), label);
+    }
+    enabled && resp.clicked()
 }
 
 /// 插入位置竖线的 x：按 `insert` 落在相邻两 chip 之间（或首尾）。
@@ -370,8 +634,9 @@ fn insert_x(header: &egui::Rect, chips: &[egui::Rect], insert: usize) -> f32 {
 }
 
 /// 根据指针位置计算落点：
+/// - 空侧栏：任意位置都按分裂到顶部处理（可以接收跨侧栏拖入的标签）；
 /// - 指针停在某栏标签栏 → 并入该栏，并按 chip 中点求插入位置（优先）；
-/// - 否则落在「上一行底端」附近（第一行取右栏外顶部）→ 分裂出新栏；
+/// - 否则落在「上一行底端」附近（第一行取侧栏外顶部）→ 分裂出新栏；
 /// - 兜底：落在某栏内容区 → 追加到该栏末尾。
 fn compute_drop(
     geoms: &[ColumnGeom],
@@ -379,6 +644,9 @@ fn compute_drop(
     tab_rects: &[Vec<egui::Rect>],
     pos: egui::Pos2,
 ) -> Option<DropTarget> {
+    if geoms.is_empty() {
+        return content_rect.contains(pos).then_some(DropTarget::Split(0));
+    }
     // 1. 标签栏优先：移动到该栏并找插入位置。
     for (ci, g) in geoms.iter().enumerate() {
         if g.header.contains(pos) {
@@ -390,7 +658,7 @@ fn compute_drop(
         }
     }
 
-    // 2. 两栏中间：拖出标签栏后，落在上一行底端（第一行按右栏外顶部）。
+    // 2. 两栏中间：拖出标签栏后，落在上一行底端（第一行按侧栏外顶部）。
     let mut best: Option<(usize, f32)> = None;
     for at in 0..=geoms.len() {
         let d = (pos.y - boundary_y(geoms, content_rect, at)).abs();
@@ -420,7 +688,8 @@ fn compute_drop(
 mod tests {
     use super::*;
 
-    /// 标签栏对齐 PR 工具栏：30 高、28px 方形图标按钮，上下各 1px，间距 2。
+    /// 标签栏对齐 PR 工具栏：30 高、28px 方形图标按钮，上下各 1px，间距 2；
+    /// 选中的标签展开显示标题，未选中保持 28px 方形。
     #[test]
     fn tab_bar_is_compact_and_tabs_are_centered() {
         use egui_kittest::kittest::Queryable as _;
@@ -436,6 +705,7 @@ mod tests {
                 height_weight: 1.0,
             }],
         };
+        let mut other = RightPanelLayout::default();
         let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
         let origin_in = origin.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -445,7 +715,14 @@ mod tests {
             .build_ui(move |ui| {
                 let rect = ui.max_rect();
                 origin_in.set(rect.min);
-                show(ui, rect, &mut layout, |_ui, _kind, _rect| {});
+                show(
+                    ui,
+                    rect,
+                    DockSide::Right,
+                    &mut layout,
+                    &mut other,
+                    |_ui, _kind, _rect| {},
+                );
             });
         h.run();
         let origin = origin.get();
@@ -466,6 +743,16 @@ mod tests {
             );
         }
         assert!(
+            tabs[0].width() > TAB_H + 4.0,
+            "选中标签应展开显示标题：{:?}",
+            tabs[0]
+        );
+        assert!(
+            (tabs[1].width() - TAB_H).abs() <= 0.5,
+            "未选中标签应保持方形：{:?}",
+            tabs[1]
+        );
+        assert!(
             (tabs[0].min.x - PAD_X).abs() <= 0.5,
             "首标签距左缘应为 {PAD_X}，实际 {:?}",
             tabs[0]
@@ -474,6 +761,170 @@ mod tests {
         assert!(
             (gap - TAB_GAP).abs() <= 0.5,
             "标签间距应为 {TAB_GAP}，实际 {gap:.1}"
+        );
+    }
+
+    /// 点击其它标签：旧标签收缩、新标签展开，且宽度变化带动画。
+    #[test]
+    fn selected_tab_expands_with_animation() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let origin_in = origin.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_step_dt(1.0 / 60.0)
+            .with_size(egui::vec2(340.0, 300.0))
+            .build_ui_state(
+                move |ui, layout: &mut RightPanelLayout| {
+                    let rect = ui.max_rect();
+                    origin_in.set(rect.min);
+                    let mut other = RightPanelLayout::default();
+                    show(
+                        ui,
+                        rect,
+                        DockSide::Right,
+                        layout,
+                        &mut other,
+                        |_ui, _kind, _rect| {},
+                    );
+                },
+                RightPanelLayout {
+                    columns: vec![PanelColumn {
+                        tabs: vec![PanelKind::Track, PanelKind::Channel],
+                        active: 0,
+                        height_weight: 1.0,
+                    }],
+                },
+            );
+        h.run();
+        let origin = origin.get();
+        let tabs = |h: &egui_kittest::Harness<'_, RightPanelLayout>| -> Vec<egui::Rect> {
+            h.query_all_by_role(egui::Role::Tab)
+                .map(|n| n.rect().translate(-origin.to_vec2()))
+                .collect()
+        };
+        let before = tabs(&h);
+        assert!(before[0].width() > TAB_H + 4.0, "初始首标签展开");
+        assert!((before[1].width() - TAB_H).abs() <= 0.5, "初始次标签方形");
+
+        let pos = before[1].center();
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.step();
+        h.step();
+        let mid = tabs(&h);
+        assert!(
+            mid[1].width() > TAB_H + 0.1 && mid[1].width() < before[0].width() - 0.5,
+            "切换后首帧应在展开动画途中：{mid:?} active={}",
+            h.state().columns[0].active
+        );
+        for _ in 0..40 {
+            h.step();
+        }
+        let after = tabs(&h);
+        assert!(
+            (after[0].width() - TAB_H).abs() <= 0.5,
+            "旧选中标签应收起为方形：{:?}",
+            after[0]
+        );
+        assert!(
+            after[1].width() > TAB_H + 4.0,
+            "新选中标签应展开：{:?}",
+            after[1]
+        );
+    }
+
+    /// 标签过多时出现左右滚动按钮，点击可移动可见范围。
+    #[test]
+    fn overflowing_tab_bar_shows_scroll_buttons() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let layout = RightPanelLayout {
+            columns: vec![PanelColumn {
+                tabs: vec![
+                    PanelKind::Track,
+                    PanelKind::Channel,
+                    PanelKind::Summary,
+                    PanelKind::Song,
+                    PanelKind::Selection,
+                    PanelKind::Layers,
+                ],
+                active: 0,
+                height_weight: 1.0,
+            }],
+        };
+        let mut layout = layout;
+        let mut other = RightPanelLayout::default();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(220.0, 300.0))
+            .build_ui(move |ui| {
+                show(
+                    ui,
+                    ui.max_rect(),
+                    DockSide::Right,
+                    &mut layout,
+                    &mut other,
+                    |_ui, _kind, _rect| {},
+                );
+            });
+        h.run();
+        let right_label = t!("hint.panel.tab_scroll_right").to_string();
+        let left_label = t!("hint.panel.tab_scroll_left").to_string();
+        let tab_rects = |h: &egui_kittest::Harness<'_, ()>| -> Vec<egui::Rect> {
+            h.query_all_by_role(egui::Role::Tab)
+                .map(|n| n.rect())
+                .collect()
+        };
+        let before = tab_rects(&h);
+        let right_btn = h
+            .query_all_by_role_and_label(egui::Role::Button, &right_label)
+            .next()
+            .expect("溢出时应出现右滚动按钮");
+        let pos = right_btn.rect().center();
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.step();
+        let after = tab_rects(&h);
+        assert_ne!(
+            before, after,
+            "点击右滚动按钮后标签位置应改变：{before:?} -> {after:?}"
+        );
+        // 左滚动按钮存在且再次点击可往回移动。
+        assert!(
+            h.query_all_by_role_and_label(egui::Role::Button, &left_label)
+                .next()
+                .is_some(),
+            "应有关联的左滚动按钮"
         );
     }
 
@@ -486,27 +937,35 @@ mod tests {
                 .collect(),
         };
         let mut layout = layout;
+        let mut other = RightPanelLayout::default();
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .with_size(egui::vec2(340.0, 600.0))
             .build_ui(move |ui| {
-                show(ui, ui.max_rect(), &mut layout, |ui, _kind, _rect| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("dock_test_scroll")
-                        .auto_shrink([false; 2])
-                        .show(ui, |ui| {
-                            for _ in 0..20 {
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), 24.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.label("单元格");
-                                    },
-                                );
-                            }
-                        });
-                });
+                show(
+                    ui,
+                    ui.max_rect(),
+                    DockSide::Right,
+                    &mut layout,
+                    &mut other,
+                    |ui, _kind, _rect| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("dock_test_scroll")
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                for _ in 0..20 {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), 24.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label("单元格");
+                                        },
+                                    );
+                                }
+                            });
+                    },
+                );
             });
         h.run();
 
@@ -568,5 +1027,166 @@ mod tests {
             moved[0].abs() < 0.5 && moved[2].abs() < 0.5,
             "邻栏不应随中栏滚动，位移 {moved:?}"
         );
+    }
+
+    /// 共用组件池：把左栏标签拖到右栏后左栏移除、右栏接管，双方不重复。
+    #[test]
+    fn tab_can_be_dragged_across_side_panels() {
+        use egui_kittest::kittest::Queryable as _;
+
+        struct SideState {
+            left: RightPanelLayout,
+            right: RightPanelLayout,
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_step_dt(1.0 / 60.0)
+            .with_size(egui::vec2(440.0, 240.0))
+            .build_ui_state(
+                |ui, st: &mut SideState| {
+                    let left_rect =
+                        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(190.0, 230.0));
+                    let right_rect =
+                        egui::Rect::from_min_size(egui::pos2(240.0, 0.0), egui::vec2(190.0, 230.0));
+                    show(
+                        ui,
+                        left_rect,
+                        DockSide::Left,
+                        &mut st.left,
+                        &mut st.right,
+                        |_ui, _kind, _rect| {},
+                    );
+                    show(
+                        ui,
+                        right_rect,
+                        DockSide::Right,
+                        &mut st.right,
+                        &mut st.left,
+                        |_ui, _kind, _rect| {},
+                    );
+                },
+                SideState {
+                    left: yinhe_editor_core::right_panel_layout::default_left_layout(),
+                    right: RightPanelLayout::default(),
+                },
+            );
+        h.run();
+        let label = rust_i18n::t!(PanelKind::Layers.label_key()).to_string();
+        let start = h
+            .query_all_by_role_and_label(egui::Role::Tab, &label)
+            .next()
+            .expect("左栏应有图层面板标签")
+            .rect()
+            .center();
+        let target = egui::pos2(300.0, 15.0);
+        h.event(egui::Event::PointerMoved(start));
+        h.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            let pos = start + (target - start) * t;
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.step();
+        assert!(
+            !h.state().left.contains(PanelKind::Layers),
+            "拖走后左栏不应保留图层：{:?}",
+            h.state().left
+        );
+        assert!(
+            h.state().right.contains(PanelKind::Layers),
+            "右栏应接管图层：{:?}",
+            h.state().right
+        );
+        for kind in PanelKind::ALL {
+            let n = usize::from(h.state().left.contains(kind))
+                + usize::from(h.state().right.contains(kind));
+            assert_eq!(n, 1, "面板 {kind:?} 应恰好出现一次");
+        }
+
+        // 再拖回左栏：应回到左栏，右栏移除，仍然不重复。
+        h.step();
+        let back_start = h
+            .query_all_by_role_and_label(egui::Role::Tab, &label)
+            .next()
+            .expect("右栏应有拖动过去的图层标签")
+            .rect()
+            .center();
+        let back_target = egui::pos2(60.0, 15.0);
+        h.event(egui::Event::PointerMoved(back_start));
+        h.event(egui::Event::PointerButton {
+            pos: back_start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            let pos = back_start + (back_target - back_start) * t;
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton {
+            pos: back_target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.step();
+        assert!(
+            h.state().left.contains(PanelKind::Layers),
+            "拖回后左栏应有图层：{:?}",
+            h.state().left
+        );
+        assert!(
+            !h.state().right.contains(PanelKind::Layers),
+            "拖回后右栏不应保留图层：{:?}",
+            h.state().right
+        );
+        for kind in PanelKind::ALL {
+            let n = usize::from(h.state().left.contains(kind))
+                + usize::from(h.state().right.contains(kind));
+            assert_eq!(n, 1, "来回拖后面板 {kind:?} 应恰好出现一次");
+        }
+    }
+
+    #[test]
+    fn reset_column_split_restores_default_weights() {
+        let mut layout = RightPanelLayout {
+            columns: vec![
+                PanelColumn {
+                    tabs: vec![PanelKind::Track],
+                    active: 0,
+                    height_weight: 2.5,
+                },
+                PanelColumn {
+                    tabs: vec![PanelKind::Channel],
+                    active: 0,
+                    height_weight: 0.6,
+                },
+                PanelColumn::single(PanelKind::Summary),
+            ],
+        };
+        assert!(reset_column_split(&mut layout, 0));
+        assert_eq!(layout.columns[0].height_weight, 1.0);
+        assert_eq!(layout.columns[1].height_weight, 1.0);
+        assert_eq!(layout.columns[2].height_weight, 1.0);
+        assert!(!reset_column_split(&mut layout, 0));
     }
 }

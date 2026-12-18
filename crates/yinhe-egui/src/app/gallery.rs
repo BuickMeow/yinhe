@@ -38,6 +38,7 @@ impl eframe::App for Preview {
                 &mut rect.width(),
                 &mut Some(crate::right_panel::RightTab::Info),
                 &mut RightPanelLayout { columns },
+                &mut RightPanelLayout::default(),
                 false,
                 Profile::Daw,
                 app.docs.workspace_mut().documents.first_mut(),

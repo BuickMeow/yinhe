@@ -7,8 +7,16 @@ pub(crate) use yinhe_audio::{discover_sample_rates, list_input_devices, list_out
 /// Load AudioSettings and populate device lists from the system.
 pub(crate) fn load_audio_settings() -> AudioSettings {
     let mut settings = AudioSettings::load();
-    // 右栏布局迁移：旧配置缺少后来新增的选项卡（如「图层」）时补齐。
-    if settings.layout.right_panel_layout.ensure_all() {
+    // 侧栏布局迁移：旧版左右侧栏各自持有面板（可能重复），升级为共用组件池。
+    if settings.layout.side_pool_layout_version
+        < yinhe_editor_core::right_panel_layout::SIDE_POOL_SCHEMA_VERSION
+    {
+        yinhe_editor_core::right_panel_layout::migrate_side_pools(
+            &mut settings.layout.left_panel_layout,
+            &mut settings.layout.right_panel_layout,
+        );
+        settings.layout.side_pool_layout_version =
+            yinhe_editor_core::right_panel_layout::SIDE_POOL_SCHEMA_VERSION;
         settings.save();
     }
     // locale 名迁移：旧的非区域代码（en/ja/ko）统一为新格式，避免回退到中文。

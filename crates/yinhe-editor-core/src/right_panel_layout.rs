@@ -101,9 +101,14 @@ pub struct RightPanelLayout {
     pub columns: Vec<PanelColumn>,
 }
 
+/// 左右侧栏共用组件池的布局版本：0/缺省表示旧版左右独立布局（可能重复）。
+pub const SIDE_POOL_SCHEMA_VERSION: u8 = 1;
+
 impl Default for RightPanelLayout {
     fn default() -> Self {
-        // 默认：上[音轨属性,通道属性] / 中[事件,图层] / 下[历史记录,音轨统计,歌曲统计,选框统计]。
+        // 右栏默认：上[音轨属性,通道属性] / 下[音轨统计,歌曲统计,选框统计]。
+        // 图层/事件/历史记录归左栏默认布局（[`default_left_layout`]），
+        // 左右共用同一个组件池，每个面板只出现一次。
         Self {
             columns: vec![
                 PanelColumn {
@@ -112,17 +117,7 @@ impl Default for RightPanelLayout {
                     height_weight: 1.0,
                 },
                 PanelColumn {
-                    tabs: vec![PanelKind::EventBrowser, PanelKind::Layers],
-                    active: 0,
-                    height_weight: 1.0,
-                },
-                PanelColumn {
-                    tabs: vec![
-                        PanelKind::History,
-                        PanelKind::Summary,
-                        PanelKind::Song,
-                        PanelKind::Selection,
-                    ],
+                    tabs: vec![PanelKind::Summary, PanelKind::Song, PanelKind::Selection],
                     active: 0,
                     height_weight: 1.0,
                 },
@@ -140,6 +135,52 @@ pub fn default_left_layout() -> RightPanelLayout {
             PanelColumn::single(PanelKind::History),
         ],
     }
+}
+
+/// 把旧版左右独立侧栏布局迁移到共用组件池（v0 → v1）。
+///
+/// 旧版右栏默认包含全部面板，而左栏默认是「图层 / 事件 / 历史记录」，
+/// 两侧会出现重复。迁移后左栏统一为默认三栏，上述三个面板归左栏，
+/// 其余面板归右栏；每个面板只出现一次。返回是否有改动。
+pub fn migrate_side_pools(left: &mut RightPanelLayout, right: &mut RightPanelLayout) -> bool {
+    const LEFT_OWNED: [PanelKind; 3] = [
+        PanelKind::Layers,
+        PanelKind::EventBrowser,
+        PanelKind::History,
+    ];
+    let mut changed = false;
+    changed |= right.remove_retired_tabs();
+    // 左栏只允许拥有自己的默认面板；旧版自定义的左栏排列合法时保留，
+    // 缺面板 / 非法内容（例如已退役面板）时回落默认三栏。
+    let left_valid = !left.columns.is_empty()
+        && left
+            .columns
+            .iter()
+            .all(|c| !c.tabs.is_empty() && c.tabs.iter().all(|k| LEFT_OWNED.contains(k)));
+    if !left_valid {
+        *left = default_left_layout();
+        changed = true;
+    }
+    for kind in LEFT_OWNED {
+        changed |= left.ensure_kind(kind);
+    }
+    for kind in LEFT_OWNED {
+        if right.contains(kind) {
+            right.take_tab(kind);
+            changed = true;
+        }
+    }
+    // 右栏只补齐自己应有的面板（旧配置可能缺少后来新增的统计类标签）。
+    for kind in [
+        PanelKind::Track,
+        PanelKind::Channel,
+        PanelKind::Summary,
+        PanelKind::Song,
+        PanelKind::Selection,
+    ] {
+        changed |= right.ensure_kind(kind);
+    }
+    changed
 }
 
 impl RightPanelLayout {
@@ -181,30 +222,35 @@ impl RightPanelLayout {
         changed
     }
 
+    /// 补齐单个缺失的选项卡；返回是否新增。
+    fn ensure_kind(&mut self, kind: PanelKind) -> bool {
+        if self.contains(kind) {
+            return false;
+        }
+        match self.sibling_column(kind) {
+            Some(i) => self.move_tab(kind, i, usize::MAX),
+            None => {
+                let at = match kind {
+                    PanelKind::Track | PanelKind::Channel => 0,
+                    PanelKind::History
+                    | PanelKind::Summary
+                    | PanelKind::Song
+                    | PanelKind::Selection => self.columns.len(),
+                    _ => self.columns.len().min(1),
+                };
+                self.split_new_column(kind, at);
+            }
+        }
+        true
+    }
+
     /// 补齐缺失的选项卡（旧持久化布局迁移用）。返回是否有改动。
     ///
     /// 新增选项卡后，老配置里不会自动出现；补齐保证所有 [`PanelKind`] 都可访问。
     pub fn ensure_all(&mut self) -> bool {
         let mut changed = self.remove_retired_tabs();
         for kind in PanelKind::ALL {
-            if self.contains(kind) {
-                continue;
-            }
-            match self.sibling_column(kind) {
-                Some(i) => self.move_tab(kind, i, usize::MAX),
-                None => {
-                    let at = match kind {
-                        PanelKind::Track | PanelKind::Channel => 0,
-                        PanelKind::History
-                        | PanelKind::Summary
-                        | PanelKind::Song
-                        | PanelKind::Selection => self.columns.len(),
-                        _ => self.columns.len().min(1),
-                    };
-                    self.split_new_column(kind, at);
-                }
-            }
-            changed = true;
+            changed |= self.ensure_kind(kind);
         }
         changed
     }
@@ -228,8 +274,10 @@ impl RightPanelLayout {
     }
 
     /// 把某选项卡从所有栏移除；返回其原所属栏下标。
-    /// 移除后空栏被删除；保证至少剩 1 栏。
-    pub fn remove_tab(&mut self, kind: PanelKind) -> Option<usize> {
+    ///
+    /// 移除后空栏被删除；允许布局暂时为空（跨侧栏拖动把本侧最后一个面板
+    /// 带走时，本侧可以没有栏）。
+    fn take_tab(&mut self, kind: PanelKind) -> Option<usize> {
         let mut removed_from = None;
         for (i, col) in self.columns.iter_mut().enumerate() {
             if let Some(pos) = col.tabs.iter().position(|&k| k == kind) {
@@ -241,11 +289,23 @@ impl RightPanelLayout {
                 break;
             }
         }
-        self.columns.retain(|c| !c.tabs.is_empty());
-        if self.columns.is_empty() {
-            self.columns.push(PanelColumn::single(PanelKind::Track));
+        if removed_from.is_some() {
+            self.columns.retain(|c| !c.tabs.is_empty());
         }
         removed_from
+    }
+
+    /// 把 `kind` 插入指定栏（`column_idx` 越界落到末栏；没有栏时新建一栏）。
+    fn insert_tab(&mut self, kind: PanelKind, column_idx: usize, insert_idx: usize) {
+        if self.columns.is_empty() {
+            self.columns.push(PanelColumn::single(kind));
+            return;
+        }
+        let idx = column_idx.min(self.columns.len() - 1);
+        let col = &mut self.columns[idx];
+        let pos = insert_idx.min(col.tabs.len());
+        col.tabs.insert(pos, kind);
+        col.active = pos;
     }
 
     /// 把 `kind` 移到 `column_idx` 栏的 `insert_idx` 位置（同栏内即重排）。
@@ -272,31 +332,64 @@ impl RightPanelLayout {
                 column_idx = column_idx.saturating_sub(1);
             }
         }
-        self.remove_tab(kind);
-        let idx = column_idx.min(self.columns.len().saturating_sub(1));
-        if let Some(col) = self.columns.get_mut(idx) {
-            let pos = insert_idx.min(col.tabs.len());
-            col.tabs.insert(pos, kind);
-            col.active = pos;
-        } else {
-            self.columns.push(PanelColumn::single(kind));
-        }
+        self.take_tab(kind);
+        self.insert_tab(kind, column_idx, insert_idx);
     }
 
-    /// 在 `at` 处分裂出新栏，仅含 `kind`（若已存在于别处先移除）。
+    /// 在 `at` 处分裂出新栏，仅含 `kind`（若已存在于本布局别处先移除）。
     pub fn split_new_column(&mut self, kind: PanelKind, at: usize) {
-        self.remove_tab(kind);
+        let src = self.columns.iter().position(|c| c.tabs.contains(&kind));
+        let src_single = src.is_some_and(|i| self.columns[i].tabs.len() == 1);
+        self.take_tab(kind);
+        let at = if src_single
+            && let Some(i) = src
+            && i < at
+        {
+            at - 1
+        } else {
+            at
+        };
         let at = at.min(self.columns.len());
         self.columns.insert(at, PanelColumn::single(kind));
     }
 
-    /// 重新选中的选项卡（供 Ctrl/菜单快速定位）。
-    pub fn focus_tab(&mut self, kind: PanelKind) {
-        for _ in 0..self.columns.len() {
-            if self.set_active(kind) {
-                return;
-            }
-        }
+    /// 从另一侧布局取走 `kind`，并入本布局的 `column_idx` 栏 `insert_idx` 位置。
+    pub fn move_tab_from(
+        &mut self,
+        other: &mut RightPanelLayout,
+        kind: PanelKind,
+        column_idx: usize,
+        insert_idx: usize,
+    ) {
+        other.take_tab(kind);
+        self.insert_tab(kind, column_idx, insert_idx);
+    }
+
+    /// 从另一侧布局取走 `kind`，并在本布局 `at` 处新建一栏。
+    pub fn split_new_column_from(
+        &mut self,
+        other: &mut RightPanelLayout,
+        kind: PanelKind,
+        at: usize,
+    ) {
+        let src = other.columns.iter().position(|c| c.tabs.contains(&kind));
+        let src_single = src.is_some_and(|i| other.columns[i].tabs.len() == 1);
+        other.take_tab(kind);
+        let at = if src_single
+            && let Some(i) = src
+            && i < at
+        {
+            at - 1
+        } else {
+            at
+        };
+        let at = at.min(self.columns.len());
+        self.columns.insert(at, PanelColumn::single(kind));
+    }
+
+    /// 重新选中的选项卡（供 Ctrl/菜单快速定位），返回是否在本布局找到并选中。
+    pub fn focus_tab(&mut self, kind: PanelKind) -> bool {
+        self.set_active(kind)
     }
 
     fn set_active(&mut self, kind: PanelKind) -> bool {
@@ -315,37 +408,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_has_three_columns_with_expected_tabs() {
+    fn default_has_two_columns_with_expected_tabs() {
         let l = RightPanelLayout::default();
-        assert_eq!(l.columns.len(), 3);
+        assert_eq!(l.columns.len(), 2);
         assert_eq!(
             l.columns[0].tabs,
             vec![PanelKind::Track, PanelKind::Channel]
         );
         assert_eq!(
             l.columns[1].tabs,
-            vec![PanelKind::EventBrowser, PanelKind::Layers]
+            vec![PanelKind::Summary, PanelKind::Song, PanelKind::Selection]
         );
-        assert_eq!(
-            l.columns[2].tabs,
-            vec![
-                PanelKind::History,
-                PanelKind::Summary,
-                PanelKind::Song,
-                PanelKind::Selection
-            ]
-        );
+        let left = default_left_layout();
+        for kind in left.columns.iter().flat_map(|c| c.tabs.iter()) {
+            assert!(!l.contains(*kind), "左右默认布局不得重复面板 {kind:?}");
+        }
     }
 
     #[test]
     fn move_tab_moves_between_columns() {
         let mut l = RightPanelLayout::default();
-        l.move_tab(PanelKind::History, 0, usize::MAX);
-        assert!(l.columns[0].tabs.contains(&PanelKind::History));
+        l.move_tab(PanelKind::Summary, 0, usize::MAX);
+        assert!(l.columns[0].tabs.contains(&PanelKind::Summary));
         assert_eq!(
             l.columns
                 .iter()
-                .filter(|c| c.tabs.contains(&PanelKind::History))
+                .filter(|c| c.tabs.contains(&PanelKind::Summary))
                 .count(),
             1
         );
@@ -354,10 +442,10 @@ mod tests {
     #[test]
     fn move_tab_reorders_within_column() {
         let mut l = RightPanelLayout::default();
-        l.move_tab(PanelKind::Layers, 1, 0);
+        l.move_tab(PanelKind::Song, 1, 0);
         assert_eq!(
             l.columns[1].tabs,
-            vec![PanelKind::Layers, PanelKind::EventBrowser]
+            vec![PanelKind::Song, PanelKind::Summary, PanelKind::Selection]
         );
         assert_eq!(l.columns[1].active, 0);
     }
@@ -383,11 +471,46 @@ mod tests {
     }
 
     #[test]
+    fn move_tab_within_single_column_does_not_duplicate() {
+        let mut l = RightPanelLayout {
+            columns: vec![PanelColumn::single(PanelKind::Track)],
+        };
+        l.move_tab(PanelKind::Track, 0, 0);
+        assert_eq!(l.columns.len(), 1);
+        assert_eq!(l.columns[0].tabs, vec![PanelKind::Track]);
+    }
+
+    #[test]
     fn split_new_column_inserts_at_position() {
-        let mut l = RightPanelLayout::default();
-        l.split_new_column(PanelKind::EventBrowser, 1);
+        let mut l = RightPanelLayout {
+            columns: vec![
+                PanelColumn {
+                    tabs: vec![PanelKind::Track, PanelKind::Channel],
+                    active: 0,
+                    height_weight: 1.0,
+                },
+                PanelColumn {
+                    tabs: vec![PanelKind::Summary, PanelKind::Song],
+                    active: 0,
+                    height_weight: 1.0,
+                },
+                PanelColumn::single(PanelKind::Selection),
+            ],
+        };
+        l.split_new_column(PanelKind::Song, 1);
         assert_eq!(l.columns.len(), 4);
-        assert_eq!(l.columns[1].tabs, vec![PanelKind::EventBrowser]);
+        assert_eq!(l.columns[1].tabs, vec![PanelKind::Song]);
+        assert_eq!(l.columns[2].tabs, vec![PanelKind::Summary]);
+    }
+
+    #[test]
+    fn split_new_column_with_last_tab_does_not_duplicate() {
+        let mut l = RightPanelLayout {
+            columns: vec![PanelColumn::single(PanelKind::Track)],
+        };
+        l.split_new_column(PanelKind::Track, 0);
+        assert_eq!(l.columns.len(), 1);
+        assert_eq!(l.columns[0].tabs, vec![PanelKind::Track]);
     }
 
     #[test]
@@ -458,20 +581,87 @@ mod tests {
     }
 
     #[test]
-    fn remove_last_tab_keeps_one_column() {
+    fn taking_last_tab_leaves_side_empty() {
         let mut l = RightPanelLayout {
             columns: vec![PanelColumn::single(PanelKind::Track)],
         };
-        l.remove_tab(PanelKind::Track);
-        assert_eq!(l.columns.len(), 1);
-        assert_eq!(l.columns[0].tabs, vec![PanelKind::Track]);
+        assert!(l.take_tab(PanelKind::Track).is_some());
+        assert!(l.columns.is_empty());
+    }
+
+    #[test]
+    fn move_tab_from_other_side_keeps_single_owner() {
+        let mut left = default_left_layout();
+        let mut right = RightPanelLayout::default();
+        right.move_tab_from(&mut left, PanelKind::Layers, 0, 0);
+        assert!(!left.contains(PanelKind::Layers));
+        assert!(right.contains(PanelKind::Layers));
+        right.split_new_column_from(&mut left, PanelKind::History, 0);
+        assert!(!left.contains(PanelKind::History));
+        assert_eq!(right.columns[0].tabs, vec![PanelKind::History]);
+        // 左右任意面板只出现一次。
+        for kind in PanelKind::ALL {
+            let n = usize::from(left.contains(kind)) + usize::from(right.contains(kind));
+            assert_eq!(n, 1, "面板 {kind:?} 应恰好出现一次");
+        }
+    }
+
+    #[test]
+    fn moving_last_panel_out_leaves_other_side_intact() {
+        let mut left = RightPanelLayout {
+            columns: vec![PanelColumn::single(PanelKind::Layers)],
+        };
+        let mut right = RightPanelLayout::default();
+        right.split_new_column_from(&mut left, PanelKind::Layers, 0);
+        assert!(left.columns.is_empty());
+        assert_eq!(right.columns[0].tabs, vec![PanelKind::Layers]);
+        assert_eq!(right.columns.len(), 3);
+    }
+
+    #[test]
+    fn migrate_side_pools_removes_duplicates_and_is_idempotent() {
+        let old_right = RightPanelLayout {
+            columns: vec![
+                PanelColumn {
+                    tabs: vec![PanelKind::Track, PanelKind::Channel],
+                    active: 0,
+                    height_weight: 1.0,
+                },
+                PanelColumn {
+                    tabs: vec![PanelKind::EventBrowser, PanelKind::Layers],
+                    active: 0,
+                    height_weight: 1.0,
+                },
+                PanelColumn {
+                    tabs: vec![
+                        PanelKind::History,
+                        PanelKind::Summary,
+                        PanelKind::Song,
+                        PanelKind::Selection,
+                    ],
+                    active: 0,
+                    height_weight: 1.0,
+                },
+            ],
+        };
+        let mut left = default_left_layout();
+        let mut right = old_right;
+        assert!(migrate_side_pools(&mut left, &mut right));
+        assert_eq!(left, default_left_layout());
+        assert_eq!(right, RightPanelLayout::default());
+        for kind in PanelKind::ALL {
+            let n = usize::from(left.contains(kind)) + usize::from(right.contains(kind));
+            assert_eq!(n, 1, "面板 {kind:?} 应恰好出现一次");
+        }
+        assert!(!migrate_side_pools(&mut left, &mut right));
     }
 
     #[test]
     fn focus_tab_selects_within_column() {
         let mut l = RightPanelLayout::default();
-        l.focus_tab(PanelKind::EventBrowser);
-        assert_eq!(l.columns[1].active, 0);
+        assert!(l.focus_tab(PanelKind::Selection));
+        assert_eq!(l.columns[1].active, 2);
+        assert!(!l.focus_tab(PanelKind::Layers));
     }
 
     #[test]

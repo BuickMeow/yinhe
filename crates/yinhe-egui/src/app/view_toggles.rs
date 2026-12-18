@@ -194,7 +194,7 @@ mod tests {
             right_panel_layout: Default::default(),
             left_panel_width: 260.0,
             left_panel_open: false,
-            left_panel_layout: Default::default(),
+            left_panel_layout: yinhe_editor_core::right_panel_layout::default_left_layout(),
             info_content: None,
             float_panel: None,
             show_arrange: true,

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::right_panel_layout::{RightPanelLayout, default_left_layout};
+use crate::right_panel_layout::{RightPanelLayout, SIDE_POOL_SCHEMA_VERSION, default_left_layout};
 
 /// 单个底部面板的「浮动窗口」状态（跨会话持久化）。
 ///
@@ -113,6 +113,9 @@ pub struct LayoutSettings {
     pub meter_modules: Vec<MeterModuleSlot>,
     /// 右栏多栏选项卡布局。
     pub right_panel_layout: RightPanelLayout,
+    /// 左右侧栏共用组件池的布局版本：0/缺省 = 旧版左右独立（可能重复）。
+    #[serde(default)]
+    pub side_pool_layout_version: u8,
     /// 左栏宽度（px）。
     pub left_panel_width: f32,
     /// 左栏是否展开。
@@ -161,6 +164,7 @@ impl Default for LayoutSettings {
             float_meter: FloatPanelState::default(),
             meter_modules: default_meter_modules(),
             right_panel_layout: RightPanelLayout::default(),
+            side_pool_layout_version: SIDE_POOL_SCHEMA_VERSION,
             left_panel_width: 260.0,
             left_panel_open: false,
             left_panel_layout: default_left_layout(),
@@ -176,6 +180,12 @@ mod meter_layout_tests {
     fn old_config_gets_default_meter_modules() {
         let v: LayoutSettings = serde_json::from_str("{}").expect("空配置应可读");
         assert_eq!(v.meter_modules, default_meter_modules());
+        // 缺字段按旧版（0）读入，触发一次共用组件池迁移；新默认已是 v1。
+        assert_eq!(v.side_pool_layout_version, 0);
+        assert_eq!(
+            LayoutSettings::default().side_pool_layout_version,
+            SIDE_POOL_SCHEMA_VERSION
+        );
         assert!(!v.show_meter_panel);
         assert!(v.show_arrange, "旧配置缺字段应默认打开走带");
         assert!(v.any_view());

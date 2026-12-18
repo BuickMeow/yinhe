@@ -14,6 +14,8 @@ use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::right_panel_layout::{PanelKind, RightPanelLayout};
+
+use self::dock::DockSide;
 use yinhe_types::AutomationTarget;
 
 /// 兼容旧接口：哪一类内容需要展示（用于右键/快捷键定位到对应选项卡）。
@@ -74,6 +76,8 @@ pub fn show(
     right_panel_width: &mut f32,
     right_tab: &mut Option<RightTab>,
     layout: &mut RightPanelLayout,
+    // 对侧（左栏）布局：同一组件池，标签可跨左右侧栏拖动。
+    other_layout: &mut RightPanelLayout,
     // MIX 视图：图层选项卡显示通道级图层（MIX 图层）。
     is_mix: bool,
     profile: Profile,
@@ -100,13 +104,15 @@ pub fn show(
     let focus_id = ui.scope_id().with("rpanel_focus_hint");
     let last: Option<RightTab> = ui.data_mut(|d| d.get_temp(focus_id));
     if last != Some(tab) {
-        match tab {
-            // MIX 语境下「属性」默认指向通道属性，其它视图指向音轨属性。
-            RightTab::Info => layout.focus_tab(if is_mix {
-                PanelKind::Channel
-            } else {
-                PanelKind::Track
-            }),
+        // MIX 语境下「属性」默认指向通道属性，其它视图指向音轨属性；
+        // 侧栏共用组件池，目标面板可能在左栏。
+        let kind = if is_mix {
+            PanelKind::Channel
+        } else {
+            PanelKind::Track
+        };
+        if !layout.focus_tab(kind) {
+            other_layout.focus_tab(kind);
         }
         ui.data_mut(|d| d.insert_temp(focus_id, tab));
     }
@@ -121,10 +127,15 @@ pub fn show(
     };
     let last_tag: Option<u8> = ui.data_mut(|d| d.get_temp(content_focus_id));
     if last_tag != Some(content_tag) {
-        match content_tag {
-            1 => layout.focus_tab(PanelKind::Channel),
-            2 => layout.focus_tab(PanelKind::Track),
-            _ => {}
+        let kind = match content_tag {
+            1 => Some(PanelKind::Channel),
+            2 => Some(PanelKind::Track),
+            _ => None,
+        };
+        if let Some(kind) = kind
+            && !layout.focus_tab(kind)
+        {
+            other_layout.focus_tab(kind);
         }
         ui.data_mut(|d| d.insert_temp(content_focus_id, content_tag));
     }
@@ -132,7 +143,9 @@ pub fn show(
     show_layout(
         ui,
         rect,
+        DockSide::Right,
         layout,
+        other_layout,
         is_mix,
         profile,
         doc,
@@ -150,6 +163,7 @@ pub fn show_left(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     layout: &mut RightPanelLayout,
+    other_layout: &mut RightPanelLayout,
     is_mix: bool,
     profile: Profile,
     doc: Option<&mut Document>,
@@ -169,7 +183,9 @@ pub fn show_left(
     show_layout(
         ui,
         rect,
+        DockSide::Left,
         layout,
+        other_layout,
         is_mix,
         profile,
         doc,
@@ -186,7 +202,9 @@ pub fn show_left(
 fn show_layout(
     ui: &mut egui::Ui,
     rect: egui::Rect,
+    side: DockSide,
     layout: &mut RightPanelLayout,
+    other_layout: &mut RightPanelLayout,
     is_mix: bool,
     profile: Profile,
     mut doc: Option<&mut Document>,
@@ -235,88 +253,95 @@ fn show_layout(
 
     let per_track_supported = audio.is_some();
     let doc_ref = &mut doc;
-    layout_changed |= dock::show(ui, content_rect, layout, |ui, kind, _content| {
-        // 右栏所有面板统一紧凑高度（20）：输入框/下拉/按钮/列表行。
-        crate::widgets::control::compact_scope(ui, |ui| match kind {
-            PanelKind::Track => {
-                egui::ScrollArea::vertical()
-                    .id_salt("rpanel_track_scroll")
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        let track_out = info_panel::show_track(
-                            ui,
-                            doc_ref.as_deref_mut(),
-                            info_content,
-                            automation_drag_ghost,
-                        );
-                        port_changed |= track_out.port_changed;
-                        routing_changed |= track_out.routing_changed;
-                    });
-            }
-            PanelKind::Channel => {
-                egui::ScrollArea::vertical()
-                    .id_salt("rpanel_channel_scroll")
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        let out = info_panel::show_channel(
-                            ui,
-                            doc_ref.as_deref_mut(),
-                            info_content,
-                            per_track_supported,
-                            profile,
-                        );
-                        port_changed |= out.model_changed;
-                        mixer_changed |= out.mixer_changed;
-                        open_synth_config = out.open_synth_config;
-                    });
-            }
-            // Batch 已迁为独立弹窗；ProjectTree 已移除（旧布局由 ensure_all 清理）。
-            PanelKind::Batch | PanelKind::ProjectTree => {}
-            PanelKind::EventBrowser => {
-                jump_request =
-                    event_browser::show_events(ui, doc_ref.as_deref_mut(), event_browser_state);
-            }
-            PanelKind::Layers => {
-                if let Some(doc) = doc_ref.as_deref_mut() {
-                    structural_changed |= info_panel::show_layers(ui, doc, is_mix);
+    layout_changed |= dock::show(
+        ui,
+        content_rect,
+        side,
+        layout,
+        other_layout,
+        |ui, kind, _content| {
+            // 右栏所有面板统一紧凑高度（20）：输入框/下拉/按钮/列表行。
+            crate::widgets::control::compact_scope(ui, |ui| match kind {
+                PanelKind::Track => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("rpanel_track_scroll")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            let track_out = info_panel::show_track(
+                                ui,
+                                doc_ref.as_deref_mut(),
+                                info_content,
+                                automation_drag_ghost,
+                            );
+                            port_changed |= track_out.port_changed;
+                            routing_changed |= track_out.routing_changed;
+                        });
                 }
-            }
-            PanelKind::History => {
-                if let Some(doc) = doc_ref.as_deref_mut() {
-                    history_jump = info_panel::show_history(ui, doc);
+                PanelKind::Channel => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("rpanel_channel_scroll")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            let out = info_panel::show_channel(
+                                ui,
+                                doc_ref.as_deref_mut(),
+                                info_content,
+                                per_track_supported,
+                                profile,
+                            );
+                            port_changed |= out.model_changed;
+                            mixer_changed |= out.mixer_changed;
+                            open_synth_config = out.open_synth_config;
+                        });
                 }
-            }
-            PanelKind::Summary => {
-                egui::ScrollArea::vertical()
-                    .id_salt("rpanel_summary_scroll")
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        if let Some(doc) = doc_ref.as_deref_mut() {
-                            info_panel::show_summary(ui, doc);
-                        }
-                    });
-            }
-            PanelKind::Song => {
-                egui::ScrollArea::vertical()
-                    .id_salt("rpanel_song_scroll")
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        event_browser::show_song(ui, doc_ref.as_deref());
-                    });
-            }
-            PanelKind::Selection => {
-                egui::ScrollArea::vertical()
-                    .id_salt("rpanel_selection_scroll")
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        if let Some(doc) = doc_ref.as_deref() {
-                            info_panel::show_selection_info(ui, doc);
-                        }
-                    });
-            }
-        });
-        let _ = audio;
-    });
+                // Batch 已迁为独立弹窗；ProjectTree 已移除（旧布局由 ensure_all 清理）。
+                PanelKind::Batch | PanelKind::ProjectTree => {}
+                PanelKind::EventBrowser => {
+                    jump_request =
+                        event_browser::show_events(ui, doc_ref.as_deref_mut(), event_browser_state);
+                }
+                PanelKind::Layers => {
+                    if let Some(doc) = doc_ref.as_deref_mut() {
+                        structural_changed |= info_panel::show_layers(ui, doc, is_mix);
+                    }
+                }
+                PanelKind::History => {
+                    if let Some(doc) = doc_ref.as_deref_mut() {
+                        history_jump = info_panel::show_history(ui, doc);
+                    }
+                }
+                PanelKind::Summary => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("rpanel_summary_scroll")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            if let Some(doc) = doc_ref.as_deref_mut() {
+                                info_panel::show_summary(ui, doc);
+                            }
+                        });
+                }
+                PanelKind::Song => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("rpanel_song_scroll")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            event_browser::show_song(ui, doc_ref.as_deref());
+                        });
+                }
+                PanelKind::Selection => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("rpanel_selection_scroll")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            if let Some(doc) = doc_ref.as_deref() {
+                                info_panel::show_selection_info(ui, doc);
+                            }
+                        });
+                }
+            });
+            let _ = audio;
+        },
+    );
 
     (
         port_changed || structural_changed,

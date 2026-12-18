@@ -416,9 +416,15 @@ pub(crate) fn header_double_click_opens_dock(
 pub(crate) fn focus_channel_info(app: &mut App, ch: ChannelId) {
     app.layout.info_content = Some(crate::right_panel::InfoContent::Channel(ch));
     app.layout.right_tab = Some(crate::right_panel::RightTab::Info);
-    app.layout
+    if !app
+        .layout
         .right_panel_layout
-        .focus_tab(yinhe_editor_core::right_panel_layout::PanelKind::Channel);
+        .focus_tab(yinhe_editor_core::right_panel_layout::PanelKind::Channel)
+    {
+        app.layout
+            .left_panel_layout
+            .focus_tab(yinhe_editor_core::right_panel_layout::PanelKind::Channel);
+    }
 }
 
 /// 展开底部设备链并定位到通道语境（双击/右键共用）。

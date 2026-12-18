@@ -58,6 +58,7 @@ fn panel_harness(
                     &mut width,
                     tab,
                     layout,
+                    &mut RightPanelLayout::default(),
                     false,
                     Profile::Daw,
                     Some(doc),
