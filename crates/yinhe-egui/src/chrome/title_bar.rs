@@ -676,6 +676,33 @@ mod tests {
         assert_eq!(h.state().action, Some("new_project"));
     }
 
+    /// 文字菜单常态透明；悬停时给与标题栏按钮同款的浅反馈底。
+    #[test]
+    fn title_menu_buttons_have_hover_feedback() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.run();
+        let label = t!("menu.file").to_string();
+        let rect = h.get_by_label(label.as_str()).rect();
+        let hover_fill = crate::theme::hover_color(crate::theme::app_bg());
+        fn has_fill(h: &Harness<'_, TbState>, rect: egui::Rect, fill: egui::Color32) -> bool {
+            h.output().shapes.iter().any(|cs| {
+                matches!(&cs.shape, egui::Shape::Rect(r)
+                    if r.fill == fill && r.rect.intersects(rect) && r.rect.width() >= rect.width() - 1.0)
+            })
+        }
+        assert!(
+            !has_fill(&h, rect, hover_fill),
+            "未悬停时菜单按钮不应有底色"
+        );
+        h.get_by_label(label.as_str()).hover();
+        h.run();
+        assert!(
+            has_fill(&h, rect, hover_fill),
+            "悬停菜单按钮应绘制浅色反馈底 {hover_fill:?}"
+        );
+    }
+
     /// 空白区按住拖动仍应启动窗口拖动。
     #[test]
     fn drag_blank_area_starts_window_drag() {

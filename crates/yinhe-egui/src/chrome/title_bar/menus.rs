@@ -171,14 +171,13 @@ pub(super) fn show(
 /// 宽度由调用方按当前语言实测传入，保证与标题避让使用的菜单条宽一致。
 fn menu_button(ui: &mut egui::Ui, id: &str, label: &str, btn_size: egui::Vec2) -> egui::Response {
     ui.push_id(id, |ui| {
-        crate::widgets::flat::flat_button_filled_ghost(
+        crate::widgets::flat::flat_button_ghost_on(
             ui,
             egui::RichText::new(label)
                 .font(crate::chrome::titlebar_layout::menu_text_font(ui.ctx()))
                 .color(crate::theme::text_primary()),
             btn_size,
-            None,
-            true,
+            crate::theme::app_bg(),
         )
     })
     .inner

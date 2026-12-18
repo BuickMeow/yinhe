@@ -14,7 +14,9 @@ const FILLED_RADIUS: f32 = 6.0;
 
 /// 无边框按钮：宽度自适应文字，居中显示；hover/按下只变背景。
 pub(crate) fn flat_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
-    flat_button_ex(ui, text, None, None, true, false, None, 4.0, false, None)
+    flat_button_ex(
+        ui, text, None, None, true, false, None, 4.0, false, None, None,
+    )
 }
 
 /// 无边框按钮（固定尺寸 + 常态底色；transport 菜单/图钉图标按钮用）。
@@ -37,6 +39,7 @@ pub(crate) fn flat_button_filled(
         Some(crate::theme::btn_bg()),
         FILLED_RADIUS,
         false,
+        None,
         None,
     )
 }
@@ -61,6 +64,30 @@ pub(crate) fn flat_button_filled_ghost(
         FILLED_RADIUS,
         false,
         None,
+        None,
+    )
+}
+
+/// 同 [`flat_button_filled_ghost`]，但悬停/按下底色从 `hover_base` 派生。
+/// 标题栏文字菜单用它取得与标题栏按钮同款的浅反馈（常态仍透明）。
+pub(crate) fn flat_button_ghost_on(
+    ui: &mut egui::Ui,
+    text: impl Into<egui::WidgetText>,
+    size: egui::Vec2,
+    hover_base: egui::Color32,
+) -> egui::Response {
+    flat_button_ex(
+        ui,
+        text,
+        Some(size),
+        None,
+        true,
+        true,
+        None,
+        FILLED_RADIUS,
+        false,
+        None,
+        Some(hover_base),
     )
 }
 
@@ -78,6 +105,7 @@ fn flat_button_ex(
     radius: f32,
     stroked: bool,
     fg: Option<egui::Color32>,
+    hover_base: Option<egui::Color32>,
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
@@ -123,7 +151,7 @@ fn flat_button_ex(
         egui::WidgetInfo::labeled(egui::Role::Button, enabled, galley.text().to_owned())
     });
     if ui.is_rect_visible(rect) {
-        let base = base_bg.unwrap_or_else(crate::theme::btn_bg);
+        let base = hover_base.unwrap_or_else(|| base_bg.unwrap_or_else(crate::theme::btn_bg));
         let bg = if !enabled {
             // 有底按钮禁用时保留底（与 dialog 按钮一致），无底按钮不画。
             base_bg.unwrap_or(egui::Color32::TRANSPARENT)
