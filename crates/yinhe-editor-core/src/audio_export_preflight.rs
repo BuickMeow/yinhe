@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use yinhe_core::{TrackKind, YinModel};
+use yinhe_mixer::MixerParams;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionAudioExportMode {
@@ -20,6 +21,8 @@ pub enum SessionAudioExportMode {
 #[derive(Clone, Copy)]
 pub struct SessionAudioSource<'a> {
     pub model: &'a YinModel,
+    /// 已按独立工程加载规则修复后的混音参数，用于检查离线路径尚未支持的混音内容。
+    pub mixer: &'a MixerParams,
     /// 在统一曲目时间轴上的对齐起点（基准 PPQ tick）。
     pub alignment_origin: u32,
 }
@@ -31,9 +34,10 @@ pub struct SessionAudioExportOptions {
     pub allow_shared_midi_routing: bool,
     /// 多来源显式允许共用音频通道/LC 混音条。
     pub allow_shared_audio_routing: bool,
-    /// 已验证共享混音台/插件/侧链/总线语义可保持一致。
+    /// 已验证当前受控离线整曲路径：独立路由来源各自混音为浮点主输出，
+    /// 统一总线相加后只做一次最终限幅。
     pub shared_mixer_verified: bool,
-    /// 已接入并验证跨来源后台音频渲染器。
+    /// 已接入并验证跨来源后台离线音频渲染器。
     pub renderer_available: bool,
     /// 已明确并验证分轨按什么边界（Track/分区/总线）及效果器位置。
     pub stems_verified: bool,
@@ -65,6 +69,10 @@ pub enum SessionAudioBlocker {
         sources: Vec<usize>,
     },
     SharedMixerUnverified,
+    UnsupportedOfflineMixer {
+        source_index: usize,
+        features: String,
+    },
     StemsUndefined,
     RendererUnavailable,
 }
@@ -117,6 +125,15 @@ impl fmt::Display for SessionAudioBlocker {
                     "多来源共享混音台/插件/侧链/总线语义尚未验证，已阻止总混输出"
                 )
             }
+            Self::UnsupportedOfflineMixer {
+                source_index,
+                features,
+            } => write!(
+                f,
+                "来源 {} 含后台离线混音尚不支持的内容：{}",
+                source_index + 1,
+                features
+            ),
             Self::StemsUndefined => {
                 write!(
                     f,
@@ -173,6 +190,28 @@ fn push_midi_source(map: &mut HashMap<(u8, u8), Vec<usize>>, key: (u8, u8), sour
     }
 }
 
+/// 离线引擎未复现的混音内容：有效 insert 插件链、乐器插件、冻结音频。
+/// 旁通槽位不参与处理，不阻止。
+fn unsupported_offline_mixer_features(mixer: &MixerParams) -> Vec<&'static str> {
+    let mut features = Vec::new();
+    let has_inserts = mixer.master.inserts.iter().any(|i| !i.bypassed)
+        || mixer.nodes().any(|n| n.inserts.iter().any(|i| !i.bypassed));
+    if has_inserts {
+        features.push("insert 插件链");
+    }
+    if mixer
+        .racks
+        .iter()
+        .any(|r| r.instruments.iter().any(|i| !i.bypassed))
+    {
+        features.push("乐器插件");
+    }
+    if mixer.nodes().any(|n| n.freeze.is_some()) {
+        features.push("冻结音频");
+    }
+    features
+}
+
 /// 预检跨来源音频导出；只读模型，不读盘、不写盘。
 pub fn preflight_session_audio_export(
     mode: SessionAudioExportMode,
@@ -198,6 +237,13 @@ pub fn preflight_session_audio_export(
             .tracks
             .iter()
             .any(|t| t.kind == TrackKind::Audio && !t.audio_clips.is_empty());
+        let unsupported_features = unsupported_offline_mixer_features(source.mixer);
+        if !unsupported_features.is_empty() {
+            blockers.push(SessionAudioBlocker::UnsupportedOfflineMixer {
+                source_index,
+                features: unsupported_features.join("、"),
+            });
+        }
 
         if source_index > 0 && ppq != base_ppq {
             blockers.push(SessionAudioBlocker::TimelineConflict {
@@ -375,6 +421,7 @@ mod tests {
 
     #[test]
     fn shared_routes_audio_channels_and_lc_collisions_block_until_explicit() {
+        let default_mixer = MixerParams::default();
         let mut a = base_model();
         let mut b = base_model();
         let mut ta = midi_track(0, 3);
@@ -388,10 +435,12 @@ mod tests {
         let refs = [
             SessionAudioSource {
                 model: &a,
+                mixer: &default_mixer,
                 alignment_origin: 0,
             },
             SessionAudioSource {
                 model: &b,
+                mixer: &default_mixer,
                 alignment_origin: 0,
             },
         ];
@@ -426,6 +475,7 @@ mod tests {
 
     #[test]
     fn distinct_routing_passes_only_when_mixer_and_renderer_verified() {
+        let default_mixer = MixerParams::default();
         let mut a = base_model();
         let mut b = base_model();
         push_track(&mut a, midi_track(0, 0));
@@ -433,10 +483,12 @@ mod tests {
         let refs = [
             SessionAudioSource {
                 model: &a,
+                mixer: &default_mixer,
                 alignment_origin: 0,
             },
             SessionAudioSource {
                 model: &b,
+                mixer: &default_mixer,
                 alignment_origin: 0,
             },
         ];
@@ -459,6 +511,7 @@ mod tests {
 
     #[test]
     fn timeline_and_audio_alignment_conflicts_are_never_bypassed_by_options() {
+        let default_mixer = MixerParams::default();
         let mut a = base_model();
         let mut t = audio_track(0);
         t.audio_clips.push(clip());
@@ -473,10 +526,12 @@ mod tests {
         let refs = [
             SessionAudioSource {
                 model: &a,
+                mixer: &default_mixer,
                 alignment_origin: 0,
             },
             SessionAudioSource {
                 model: &b,
+                mixer: &default_mixer,
                 alignment_origin: 480,
             },
         ];
@@ -505,10 +560,12 @@ mod tests {
         let same_ppq = [
             SessionAudioSource {
                 model: &a,
+                mixer: &default_mixer,
                 alignment_origin: 0,
             },
             SessionAudioSource {
                 model: &c,
+                mixer: &default_mixer,
                 alignment_origin: 240,
             },
         ];
@@ -531,10 +588,12 @@ mod tests {
 
     #[test]
     fn stems_mode_requires_explicit_bus_definition() {
+        let default_mixer = MixerParams::default();
         let mut a = base_model();
         push_track(&mut a, midi_track(0, 0));
         let refs = [SessionAudioSource {
             model: &a,
+            mixer: &default_mixer,
             alignment_origin: 0,
         }];
         let p = preflight_session_audio_export(
@@ -548,5 +607,65 @@ mod tests {
             },
         );
         assert_eq!(p.blockers, vec![SessionAudioBlocker::StemsUndefined]);
+    }
+
+    #[test]
+    fn active_mixer_plugins_inserts_and_freeze_block_offline_export() {
+        use yinhe_mixer::{FrozenAudio, InsertRef};
+
+        let mut a = base_model();
+        push_track(&mut a, midi_track(0, 0));
+        let mut mixer = MixerParams::default();
+        mixer.ensure_len();
+        mixer.master.inserts.push(InsertRef {
+            plugin_id: "insert".into(),
+            ..Default::default()
+        });
+        mixer.racks[0].instruments.push(InsertRef {
+            plugin_id: "instrument".into(),
+            ..Default::default()
+        });
+        mixer.ensure_ap(0);
+        let ap = mixer.ap_channel_id(0).expect("ap node");
+        mixer.node_mut(ap).expect("ap node").freeze = Some(FrozenAudio {
+            source: "frozen".into(),
+            source_revision: 0,
+            sample_rate: 48_000,
+            frames: 8,
+        });
+        {
+            let refs = [SessionAudioSource {
+                model: &a,
+                mixer: &mixer,
+                alignment_origin: 0,
+            }];
+            let p = preflight_session_audio_export(
+                SessionAudioExportMode::WholeMix,
+                &refs,
+                &opts_all_verified(),
+            );
+            assert!(p.blockers.iter().any(|b| matches!(
+                b,
+                SessionAudioBlocker::UnsupportedOfflineMixer { source_index: 0, features }
+                    if features.contains("insert") && features.contains("乐器插件") && features.contains("冻结音频")
+            )));
+            assert!(!p.passes());
+        }
+
+        // 旁通插件不参与处理；无冻结时不应阻止。
+        mixer.master.inserts[0].bypassed = true;
+        mixer.racks[0].instruments[0].bypassed = true;
+        mixer.node_mut(ap).expect("ap node").freeze = None;
+        let refs = [SessionAudioSource {
+            model: &a,
+            mixer: &mixer,
+            alignment_origin: 0,
+        }];
+        let p = preflight_session_audio_export(
+            SessionAudioExportMode::WholeMix,
+            &refs,
+            &opts_all_verified(),
+        );
+        assert!(p.passes(), "旁通插件不应阻止：{}", p.blocker_text());
     }
 }
