@@ -4,6 +4,10 @@ use crate::widgets::toast::model::toast_text;
 use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::quantize::QuantizePreset;
+use yinhe_editor_core::track_analysis_overrides::{
+    TrackAnalysisProjectIdentity, reconcile_project_overrides,
+    restamp_project_overrides_after_save, set_project_override,
+};
 
 impl App {
     /// Poll all async operations: file loading, save completion, export completion.
@@ -248,10 +252,11 @@ impl App {
                             // （保存期间的新编辑保持 dirty，不会丢）。
                             // 文档已关闭时不改任何页：文件已经写到磁盘，但不能再
                             // 按旧下标把「已保存」标到另一页上。
-                            let (saved_name, saved_clean) = if let Some(idx) =
+                            let (saved_name, saved_clean, saved_old_path) = if let Some(idx) =
                                 self.docs.workspace_mut().index_of_doc(doc_id)
                             {
                                 let doc = &mut self.docs.workspace_mut().documents[idx];
+                                let old_path = doc.file_path.clone();
                                 doc.file_path = Some(path.clone());
                                 if let Some(stem) = std::path::Path::new(&path)
                                     .file_stem()
@@ -266,11 +271,75 @@ impl App {
                                 if clean {
                                     self.discard_autosave_saved_before(doc_id, save_started_secs);
                                 }
-                                (name, clean)
+                                (name, clean, Some(old_path))
                             } else {
-                                (String::new(), false)
+                                (String::new(), false, None)
                             };
-                            if self.settings.audio_mut().push_recent_file(&path) {
+                            let mut settings_changed =
+                                self.settings.audio_mut().push_recent_file(&path);
+                            if let Some(old_path) = &saved_old_path {
+                                // 应用自身保存会刷新源指纹并迁移 Save As 路径，
+                                // 避免把本次保存误判为外部源变更而清理人工更正。
+                                let audio = self.settings.audio_mut();
+                                settings_changed |= restamp_project_overrides_after_save(
+                                    &mut audio.track_analysis_overrides,
+                                    old_path.as_deref(),
+                                    &path,
+                                );
+                            }
+                            if saved_old_path.as_ref().is_some_and(|p| p.is_none())
+                                && let Some(entries) =
+                                    self.jobs.track_analysis.take_ephemeral_overrides(doc_id)
+                            {
+                                let identity =
+                                    TrackAnalysisProjectIdentity::for_document(doc_id, Some(&path));
+                                if identity.persistent {
+                                    let audio = self.settings.audio_mut();
+                                    for entry in entries {
+                                        settings_changed |= set_project_override(
+                                            &mut audio.track_analysis_overrides,
+                                            &identity,
+                                            &entry.track_uuid,
+                                            Some(entry.category),
+                                        );
+                                    }
+                                }
+                            }
+                            if saved_old_path.is_some() {
+                                // 保存成功后同时清理已被删除轨道的人工覆盖；
+                                // 当前结果窗口若仍打开则把身份切到保存后的路径/指纹。
+                                if let Some(idx) = self.docs.workspace().index_of_doc(doc_id) {
+                                    let track_uuids: Vec<String> = self
+                                        .docs
+                                        .workspace()
+                                        .documents
+                                        .get(idx)
+                                        .map(|doc| {
+                                            doc.data
+                                                .model
+                                                .tracks
+                                                .iter()
+                                                .map(|t| t.uuid.clone())
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let identity = TrackAnalysisProjectIdentity::for_document(
+                                        doc_id,
+                                        Some(&path),
+                                    );
+                                    let audio = self.settings.audio_mut();
+                                    let (_, cleaned) = reconcile_project_overrides(
+                                        &mut audio.track_analysis_overrides,
+                                        &identity,
+                                        &track_uuids,
+                                    );
+                                    settings_changed |= cleaned;
+                                }
+                                self.jobs
+                                    .track_analysis
+                                    .refresh_project_after_save(doc_id, &path);
+                            }
+                            if settings_changed {
                                 self.settings.audio_mut().save();
                             }
                             let saved_file = std::path::Path::new(&path)

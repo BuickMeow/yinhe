@@ -33,6 +33,7 @@ pub mod song_session;
 pub mod time_warp;
 pub mod track_activity;
 pub mod track_analysis;
+pub mod track_analysis_overrides;
 pub mod workspace;
 
 pub use clipboard::{

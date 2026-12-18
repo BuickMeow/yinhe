@@ -72,6 +72,16 @@ impl AudioSettings {
                                 before_sessions - s.song_sessions.len()
                             );
                         }
+                        let before_overrides = s.track_analysis_overrides.len();
+                        if crate::track_analysis_overrides::purge_stale_override_sources(
+                            &mut s.track_analysis_overrides,
+                        ) {
+                            tracing::info!(
+                                "清理 track_analysis_overrides 失效记录（{} -> {}）",
+                                before_overrides,
+                                s.track_analysis_overrides.len()
+                            );
+                        }
                         s.theme_base.danger = yinhe_theme::base::FIXED_DANGER;
                         s.theme_base.warning = yinhe_theme::base::FIXED_WARNING;
                         super::migrate_legacy_theme(&mut s);

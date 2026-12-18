@@ -322,6 +322,13 @@ pub struct AudioSettings {
     /// 不随分区文件交付。来源只保存路径、指纹和摘要，不保存音符。
     #[serde(default)]
     pub song_sessions: Vec<crate::song_session::SongSessionRecord>,
+    /// 轨道分析人工类别更正的本地持久化记录：按工程身份（规范路径 + 源指纹）
+    /// 与轨道 UUID 保存，不写进 `.yin`；仅保存人工覆盖，不保存分析结果。
+    #[serde(
+        default,
+        deserialize_with = "crate::track_analysis_overrides::deserialize_override_records"
+    )]
+    pub track_analysis_overrides: Vec<crate::track_analysis_overrides::TrackAnalysisOverrideRecord>,
     /// 「最近修改的文件」各自上次打开时间（Unix 秒）。旧配置无此项 → 空，
     /// 这些旧记录在讲解里只显示路径、不显示时间。
     #[serde(default)]
@@ -390,6 +397,7 @@ impl Default for AudioSettings {
             recent_files: Vec::new(),
             dialog_dirs: std::collections::HashMap::new(),
             song_sessions: Vec::new(),
+            track_analysis_overrides: Vec::new(),
             recent_file_times: std::collections::HashMap::new(),
             ui_session: SettingsUiSession::default(),
         }

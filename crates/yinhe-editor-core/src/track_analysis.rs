@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
 use yinhe_core::{TrackKind, YinModel};
 use yinhe_types::KEY_COUNT;
 
@@ -16,7 +17,8 @@ pub const NOTE_ART_MIN_NOTES_PER_BEAT: f32 = 32.0;
 /// 控制事件数达到该值才参与重负载 FX/混合判定。
 pub const FX_MIN_CONTROL_EVENTS: u64 = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TrackCategory {
     Music,
     HeavyFx,
@@ -56,6 +58,8 @@ impl std::error::Error for TrackAnalysisError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackAnalysisMetrics {
     pub track_index: u16,
+    /// 工程内稳定轨道身份（持久化 `.yin` 保留的 Track UUID）；人工更正按此关联。
+    pub track_uuid: String,
     pub name: String,
     pub note_count: u64,
     pub audible_note_count: u64,
@@ -267,6 +271,7 @@ pub fn analyze_partition_with_control(
         let distinct_keys = slot.key_bits.iter().map(|b| b.count_ones()).sum::<u32>() as u16;
         tracks.push(TrackAnalysisMetrics {
             track_index: idx as u16,
+            track_uuid: track.uuid.clone(),
             name: track.name.clone(),
             note_count,
             audible_note_count: slot.audible_note_count,
