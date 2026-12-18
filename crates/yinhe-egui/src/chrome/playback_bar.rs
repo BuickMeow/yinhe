@@ -571,13 +571,14 @@ fn label_button(
     let size = crate::theme::ICON_BTN_SIZE;
     // 三位数（128/256）要在 32px 命中区内留出间距；字号比播放栏图标小两号。
     let font = egui::FontId::proportional(crate::theme::ICON_FONT_LG);
-    crate::widgets::hover::hover_button_sized(
+    crate::widgets::hover::hover_button_sized_with_bg(
         ui,
         label,
         font,
         egui::vec2(size, size),
         inactive_color,
         is_active,
+        crate::theme::control_selected_bg(),
         label,
     )
 }
@@ -1811,6 +1812,47 @@ mod tests {
         assert!(
             (area.center().x - btn_rect.center().x).abs() <= 2.0,
             "气泡应居中于按钮上方: area={area:?} button={btn_rect:?}"
+        );
+    }
+
+    /// 回归：88/128/256 的选中项必须画与拖动模式同款的淡底框，
+    /// 不能只靠文字变色（用户反馈"选中的图标有个框"要复用到这里）。
+    #[test]
+    fn key_count_active_has_selected_frame() {
+        let doc = yinhe_test_helpers::make_test_document();
+        let mut h = make_bar_harness(Some(&doc), false, FollowMode::None);
+        h.step();
+        h.step();
+        let mut key_rect: Option<egui::Rect> = None;
+        let mut frames: Vec<egui::Rect> = Vec::new();
+        fn walk(
+            shape: &egui::Shape,
+            key_rect: &mut Option<egui::Rect>,
+            frames: &mut Vec<egui::Rect>,
+        ) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == "128" => {
+                    *key_rect = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                }
+                egui::Shape::Rect(r) if r.fill == crate::theme::control_selected_bg() => {
+                    frames.push(r.rect);
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, key_rect, frames);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &h.output().shapes {
+            walk(&cs.shape, &mut key_rect, &mut frames);
+        }
+        let key = key_rect.expect("应绘制键数按钮 128");
+        let center = key.center();
+        assert!(
+            frames.iter().any(|r| r.contains(center)),
+            "选中键数 128 应有 control_selected_bg 淡底框：key={key:?} frames={frames:?}"
         );
     }
 }
