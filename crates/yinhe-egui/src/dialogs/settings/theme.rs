@@ -36,6 +36,7 @@ fn slider_row(
     title: &str,
     value: &mut f32,
     range: RangeInclusive<f32>,
+    default: f32,
     display: impl Fn(f32) -> String,
 ) -> bool {
     let slider_w = tokens.px(240.0);
@@ -53,7 +54,16 @@ fn slider_row(
         row.show(ui, &[0.0, 0.0], |cells| {
             let resp = cells
                 .child_centered(0, |ui| {
-                    controls::slider(ui, tokens, &mut v, range.clone(), 240.0, title, true)
+                    controls::slider(
+                        ui,
+                        tokens,
+                        &mut v,
+                        range.clone(),
+                        240.0,
+                        title,
+                        true,
+                        Some(default),
+                    )
                 })
                 .expect("slider slot");
             cells
@@ -137,6 +147,7 @@ pub fn show_theme_tab(
             t!("settings.theme.lightness").as_ref(),
             &mut cfg.lightness,
             yinhe_theme::config::LIGHTNESS_MIN..=yinhe_theme::config::LIGHTNESS_MAX,
+            ThemeConfig::GRAPHITE.lightness,
             |v| format!("{v:.2}"),
         ) {
             edited = true;
@@ -147,6 +158,7 @@ pub fn show_theme_tab(
             t!("settings.theme.tint_hue").as_ref(),
             &mut cfg.tint_hue,
             0.0..=360.0,
+            ThemeConfig::GRAPHITE.tint_hue,
             |v| format!("{v:.0}°"),
         ) {
             edited = true;
@@ -158,6 +170,7 @@ pub fn show_theme_tab(
             t!("settings.theme.tint_chroma").as_ref(),
             &mut tint_pct,
             0.0..=100.0,
+            ThemeConfig::GRAPHITE.tint_chroma / TINT_CHROMA_MAX * 100.0,
             |v| format!("{v:.0}%"),
         ) {
             cfg.tint_chroma = tint_pct / 100.0 * TINT_CHROMA_MAX;
@@ -169,6 +182,7 @@ pub fn show_theme_tab(
             t!("settings.theme.contrast").as_ref(),
             &mut cfg.contrast,
             yinhe_theme::config::CONTRAST_MIN..=yinhe_theme::config::CONTRAST_MAX,
+            ThemeConfig::GRAPHITE.contrast,
             |v| format!("{v:.2}×"),
         ) {
             edited = true;
@@ -179,6 +193,7 @@ pub fn show_theme_tab(
             t!("settings.theme.accent_hue").as_ref(),
             &mut cfg.accent_hue,
             0.0..=360.0,
+            ThemeConfig::GRAPHITE.accent_hue,
             |v| format!("{v:.0}°"),
         ) {
             edited = true;
@@ -190,6 +205,7 @@ pub fn show_theme_tab(
             t!("settings.theme.accent_chroma").as_ref(),
             &mut accent_pct,
             0.0..=100.0,
+            ThemeConfig::GRAPHITE.accent_chroma / ACCENT_CHROMA_MAX * 100.0,
             |v| format!("{v:.0}%"),
         ) {
             cfg.accent_chroma = accent_pct / 100.0 * ACCENT_CHROMA_MAX;
@@ -217,6 +233,7 @@ pub fn show_theme_tab(
             t!("settings.theme.canvas_lightness").as_ref(),
             &mut cfg.canvas_lightness,
             yinhe_theme::config::CANVAS_LIGHTNESS_MIN..=yinhe_theme::config::CANVAS_LIGHTNESS_MAX,
+            ThemeConfig::GRAPHITE.canvas_lightness,
             |v| format!("{v:.2}"),
         ) {
             cfg = cfg.sanitize();

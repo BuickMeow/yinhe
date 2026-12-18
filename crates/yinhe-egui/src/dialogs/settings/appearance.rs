@@ -118,7 +118,16 @@ fn scale_row(
         let (slider, reset) = row.show(ui, &[0.0, max_percent, 0.0], |cells| {
             let slider = cells
                 .child_centered(0, |ui| {
-                    controls::slider(ui, &tokens, &mut value, 0.75..=2.0, 170.0, title, true)
+                    controls::slider(
+                        ui,
+                        &tokens,
+                        &mut value,
+                        0.75..=2.0,
+                        170.0,
+                        title,
+                        true,
+                        Some(1.0),
+                    )
                 })
                 .expect("slider slot");
             let percent = format!("{:.0}%", value * 100.0);

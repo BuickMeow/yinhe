@@ -849,6 +849,7 @@ pub(crate) fn segmented_control(
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn slider<Num: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -857,6 +858,7 @@ pub(crate) fn slider<Num: egui::emath::Numeric>(
     width: f32,
     name: &str,
     enabled: bool,
+    reset: Option<Num>,
 ) -> Response {
     let min = range.start().to_f64();
     let max = range.end().to_f64();
@@ -872,11 +874,12 @@ pub(crate) fn slider<Num: egui::emath::Numeric>(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    // 数值映射与拇指中心共用同一段有效行程 [min + r, max - r]：
-    // 指针在拇指中心上时数值与拇指严格 1:1，两端不再出现“数值在变、拇指不动”。
+    // 数值映射与拇指中心共用同一段有效行程 [min + 轨半圆半径, max - 轨半圆半径]：
+    // 指针在拇指中心上时数值与拇指严格 1:1；两端拇指圆心与轨道半圆同心。
     let thumb_r = tokens.px(9.0);
-    let (track_min, track_w) = if rect.width() > thumb_r * 2.0 {
-        (rect.min.x + thumb_r, rect.width() - thumb_r * 2.0)
+    let track_r = h * 0.5;
+    let (track_min, track_w) = if rect.width() > track_r * 2.0 {
+        (rect.min.x + track_r, rect.width() - track_r * 2.0)
     } else {
         (rect.min.x, rect.width().max(1.0))
     };
@@ -889,6 +892,24 @@ pub(crate) fn slider<Num: egui::emath::Numeric>(
         if next != value.to_f64() {
             *value = Num::from_f64(next);
             resp.mark_changed();
+        }
+    }
+    // 双击拇指圆重置：命中范围只限拇指圆附近（避免双击滑轨其它位置误重置）。
+    if enabled
+        && let Some(default) = reset
+        && resp.double_clicked()
+        && let Some(pos) = resp
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.interact_pos()))
+    {
+        let cur_norm = ((value.to_f64() - min) / span).clamp(0.0, 1.0) as f32;
+        let thumb_center = egui::pos2(track_min + cur_norm * track_w, rect.center().y);
+        if (pos - thumb_center).length() <= thumb_r + tokens.px(2.0) {
+            let next = default.to_f64().clamp(min, max);
+            if next != value.to_f64() {
+                *value = Num::from_f64(next);
+                resp.mark_changed();
+            }
         }
     }
     // 键盘 / 读屏动作：与 egui 原生 Slider 一致（方向键、PageUp/Down、
@@ -1631,7 +1652,7 @@ mod tests {
             .build_ui_state(
                 |ui, value: &mut f32| {
                     let tokens = Tokens::active(ui.ctx());
-                    slider(ui, &tokens, value, 0.0..=1.0, 170.0, "缩放", true);
+                    slider(ui, &tokens, value, 0.0..=1.0, 170.0, "缩放", true, None);
                 },
                 0.5f32,
             );
@@ -1642,7 +1663,7 @@ mod tests {
             .expect("滑块应可查询")
             .rect();
         let tokens = Tokens::active(&h.ctx);
-        let r = tokens.px(9.0);
+        let r = tokens.px(11.0);
         let travel = rect.width() - r * 2.0;
         let click = |h: &mut egui_kittest::Harness<'_, f32>, pos: egui::Pos2| {
             h.event(egui::Event::PointerMoved(pos));
@@ -1684,6 +1705,118 @@ mod tests {
         assert!(
             (1.0 - *h.state()).abs() < 0.001,
             "拖到最右应到最大值，实际 {}",
+            *h.state()
+        );
+    }
+
+    /// 拇指圆心与轨道末端半圆同心（两端不探出轨道）。
+    #[test]
+    fn slider_thumb_centers_in_track_caps() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(240.0, 60.0))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    let tokens = Tokens::active(ui.ctx());
+                    slider(ui, &tokens, value, 0.0..=1.0, 170.0, "缩放", true, None);
+                },
+                1.0f32,
+            );
+        let thumb_center = |h: &egui_kittest::Harness<'_, f32>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Circle(c) if (c.radius - 9.0).abs() < 0.1 => Some(c.center.x),
+                    _ => None,
+                })
+                .expect("应绘制滑块拇指圆")
+        };
+        h.run();
+        let rect = h
+            .query_all_by_role(egui::Role::Slider)
+            .next()
+            .expect("滑块应可查询")
+            .rect();
+        let tokens = Tokens::active(&h.ctx);
+        let r = tokens.px(11.0);
+        let max_center = thumb_center(&h);
+        assert!(
+            (max_center - (rect.max.x - r)).abs() < 0.1,
+            "最大值时拇指圆心应与右半圆同心：{max_center} vs {}",
+            rect.max.x - r
+        );
+        *h.state_mut() = 0.0;
+        h.step();
+        h.step();
+        let min_center = thumb_center(&h);
+        assert!(
+            (min_center - (rect.min.x + r)).abs() < 0.1,
+            "最小值时拇指圆心应与左半圆同心：{min_center} vs {}",
+            rect.min.x + r
+        );
+    }
+
+    /// 双击拇指圆重置到默认值（双击滑轨其它位置不改值）。
+    #[test]
+    fn slider_double_click_thumb_resets_to_default() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_step_dt(1.0 / 60.0)
+            .with_size(egui::vec2(240.0, 60.0))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    let tokens = Tokens::active(ui.ctx());
+                    slider(
+                        ui,
+                        &tokens,
+                        value,
+                        0.0..=1.0,
+                        170.0,
+                        "缩放",
+                        true,
+                        Some(0.3),
+                    );
+                },
+                0.8f32,
+            );
+        h.run();
+        let rect = h
+            .query_all_by_role(egui::Role::Slider)
+            .next()
+            .expect("滑块应可查询")
+            .rect();
+        let tokens = Tokens::active(&h.ctx);
+        let r = tokens.px(11.0);
+        let pos = egui::pos2(
+            rect.min.x + r + (rect.width() - r * 2.0) * 0.8,
+            rect.center().y,
+        );
+        let double_click = |h: &mut egui_kittest::Harness<'_, f32>, pos: egui::Pos2| {
+            h.event(egui::Event::PointerMoved(pos));
+            for _ in 0..2 {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+            }
+        };
+        double_click(&mut h, pos);
+        assert!(
+            (*h.state() - 0.3).abs() < 0.02,
+            "双击拇指圆应重置为默认值 0.3，实际 {}",
             *h.state()
         );
     }
@@ -1792,7 +1925,7 @@ mod tests {
             input.events = events;
             ctx.run_ui(input, |ui| {
                 let tokens = Tokens::active(ui.ctx());
-                let resp = slider(ui, &tokens, value, 0.0..=1.0, 120.0, "测试滑块", true);
+                let resp = slider(ui, &tokens, value, 0.0..=1.0, 120.0, "测试滑块", true, None);
                 *id = Some(resp.id);
             })
             .drop_without_applying_deltas();

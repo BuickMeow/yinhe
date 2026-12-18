@@ -238,6 +238,7 @@ pub(crate) fn slider<Num: egui::emath::Numeric>(
     width: f32,
     name: &str,
     enabled: bool,
+    reset: Option<Num>,
 ) -> Response {
     let tokens = Tokens::active(ui.ctx());
     // 兼容层既有调用方传的是已缩放后的 egui 逻辑点；`controls::slider` 接收设计基准宽度。
@@ -250,6 +251,7 @@ pub(crate) fn slider<Num: egui::emath::Numeric>(
         design_w,
         name,
         enabled && ui.is_enabled(),
+        reset,
     )
 }
 

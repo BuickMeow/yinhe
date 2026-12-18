@@ -422,6 +422,7 @@ pub(crate) fn param_row(
                 ui.available_width().max(1.0),
                 &label,
                 !p.read_only,
+                Some(p.default),
             );
             crate::widgets::hint::hover(ui.ctx(), &slider, t!("hint.mix.param_slider"));
             if slider.changed() {
