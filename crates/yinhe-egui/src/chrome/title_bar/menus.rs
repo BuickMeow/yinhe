@@ -63,27 +63,12 @@ pub(super) fn show(
             let m = crate::chrome::mod_key();
             hovered_hint = Some(format!("{} ({}N/{}O/{}S)", t!("hint.file_menu"), m, m, m));
         }
-        show_file_menu(
-            &file_btn,
-            ctx.file_loader,
-            has_active,
-            ctx.settings,
-            &mut response.pending_file_action,
-            &mut response.pending_open_path,
-        );
 
         let edit_btn = menu_button(ui, "title_edit_menu", t!("menu.edit").as_ref(), btn_size(1));
         crate::widgets::a11y::set_command_id(&edit_btn, "menu.edit");
         if edit_btn.hovered() {
             hovered_hint = Some(t!("hint.edit_menu").to_string());
         }
-        show_edit_menu(
-            &edit_btn,
-            has_active,
-            selection_available,
-            ctx.settings,
-            &mut response.pending_edit_action,
-        );
 
         let operation_btn = menu_button(
             ui,
@@ -95,26 +80,12 @@ pub(super) fn show(
         if operation_btn.hovered() {
             hovered_hint = Some(t!("hint.operation_menu").to_string());
         }
-        show_operation_menu(
-            &operation_btn,
-            has_active,
-            selection_available,
-            ctx.settings,
-            &mut response.pending_edit_action,
-        );
 
         let view_btn = menu_button(ui, "title_view_menu", t!("menu.view").as_ref(), btn_size(3));
         crate::widgets::a11y::set_command_id(&view_btn, "menu.view");
         if view_btn.hovered() {
             hovered_hint = Some(t!("hint.view_menu").to_string());
         }
-        show_view_menu(
-            &view_btn,
-            ctx,
-            &mut response.set_orientation,
-            &mut response.set_automation_panels,
-            &mut response.set_profile,
-        );
 
         let insert_btn = menu_button(
             ui,
@@ -125,9 +96,6 @@ pub(super) fn show(
         crate::widgets::a11y::set_command_id(&insert_btn, "menu.insert");
         if insert_btn.hovered() {
             hovered_hint = Some(t!("hint.insert_menu").to_string());
-        }
-        if let Some(action) = show_insert_menu(&insert_btn, has_active, ctx.settings) {
-            response.pending_insert_action = Some(action);
         }
 
         let is_playing = ctx
@@ -143,6 +111,63 @@ pub(super) fn show(
         crate::widgets::a11y::set_command_id(&play_menu_btn, "menu.play");
         if play_menu_btn.hovered() {
             hovered_hint = Some(t!("hint.play_menu").to_string());
+        }
+
+        // 菜单栏 hover 切换：任一菜单展开时，指针滑到其它菜单按钮就实时切换过去
+        // （点击仍走各菜单自己的 toggle 逻辑，这里只处理纯悬停）。
+        {
+            let buttons = [
+                &file_btn,
+                &edit_btn,
+                &operation_btn,
+                &view_btn,
+                &insert_btn,
+                &play_menu_btn,
+            ];
+            let popup_ids = buttons.map(egui::Popup::default_response_id);
+            let ctx_gui = ui.ctx();
+            let any_open = popup_ids
+                .iter()
+                .any(|id| egui::Popup::is_id_open(ctx_gui, *id));
+            if any_open
+                && let Some(idx) = buttons.iter().position(|b| b.hovered() && !b.clicked())
+                && !egui::Popup::is_id_open(ctx_gui, popup_ids[idx])
+            {
+                egui::Popup::open_id(ctx_gui, popup_ids[idx]);
+            }
+        }
+
+        show_file_menu(
+            &file_btn,
+            ctx.file_loader,
+            has_active,
+            ctx.settings,
+            &mut response.pending_file_action,
+            &mut response.pending_open_path,
+        );
+        show_edit_menu(
+            &edit_btn,
+            has_active,
+            selection_available,
+            ctx.settings,
+            &mut response.pending_edit_action,
+        );
+        show_operation_menu(
+            &operation_btn,
+            has_active,
+            selection_available,
+            ctx.settings,
+            &mut response.pending_edit_action,
+        );
+        show_view_menu(
+            &view_btn,
+            ctx,
+            &mut response.set_orientation,
+            &mut response.set_automation_panels,
+            &mut response.set_profile,
+        );
+        if let Some(action) = show_insert_menu(&insert_btn, has_active, ctx.settings) {
+            response.pending_insert_action = Some(action);
         }
         show_play_menu(&play_menu_btn, ctx, is_playing, &mut play_actions);
     }
