@@ -14,8 +14,7 @@ use yinhe_core::YinModel;
 use yinhe_editor_core::audio_settings::FileDialogKind;
 use yinhe_editor_core::history::EditSnapshot;
 use yinhe_editor_core::midi_import::{
-    ImportChannelMode, MidiImportMerged, MidiImportOptions, MidiImportSummary,
-    merge_midi_into_model,
+    ImportChannelMode, MidiImportMerged, MidiImportOptions, merge_midi_into_model,
 };
 
 use crate::app::App;
@@ -73,16 +72,16 @@ fn draw_track_row(ui: &mut egui::Ui, checked: &mut bool, name: &str, meta: &str)
         });
 }
 
-struct ParseJob {
+struct ScanJob {
     path: String,
-    rx: mpsc::Receiver<Result<Box<YinModel>, String>>,
+    rx: mpsc::Receiver<Result<Box<yinhe_midi::MidiTrackCatalog>, String>>,
     progress: Arc<AtomicU32>,
 }
 
 struct PendingImport {
     path: String,
-    model: Box<YinModel>,
-    summary: MidiImportSummary,
+    catalog: Box<yinhe_midi::MidiTrackCatalog>,
+    /// 按原始 MTrk 序号记录是否选中；只有 has_midi_message 的轨会参与转换。
     include: Vec<bool>,
     allocate_free: bool,
 }
@@ -90,14 +89,14 @@ struct PendingImport {
 struct ApplyJob {
     /// 发起导入的文档 id：完成时按 id 找回，工程已关闭则丢弃结果。
     doc_id: u64,
-    rx: mpsc::Receiver<(YinModel, Option<MidiImportMerged>)>,
+    rx: mpsc::Receiver<Result<(YinModel, Option<MidiImportMerged>), String>>,
     progress: Arc<AtomicU32>,
     before: EditSnapshot,
 }
 
 #[derive(Default)]
 pub(crate) struct MidiImportState {
-    parse: Option<ParseJob>,
+    scan: Option<ScanJob>,
     pending: Option<PendingImport>,
     apply: Option<ApplyJob>,
 }
@@ -107,7 +106,7 @@ fn frac(progress: &AtomicU32) -> f32 {
 }
 
 impl App {
-    /// 文件菜单入口：选文件并开始后台解析。
+    /// 文件菜单入口：选文件后先只扫描原始轨目录与指挥数据，不构建全曲模型。
     pub(crate) fn import_midi_dialog(&mut self, _ctx: &egui::Context) {
         let Some(path) =
             crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ImportMidi)
@@ -116,7 +115,7 @@ impl App {
         else {
             return;
         };
-        if self.jobs.midi_import.parse.is_some() || self.jobs.midi_import.apply.is_some() {
+        if self.jobs.midi_import.scan.is_some() || self.jobs.midi_import.apply.is_some() {
             return;
         }
         let path_str = path.display().to_string();
@@ -126,12 +125,12 @@ impl App {
         let worker_path = path_str.clone();
         let p = Arc::clone(&progress);
         let spawn = std::thread::Builder::new()
-            .name("yinhe-midi-import-parse".into())
+            .name("yinhe-midi-import-scan".into())
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
-                let result = yinhe_midi::parse_file_with_encoding(&worker_path, encoding, |pr| {
+                let result = yinhe_midi::scan_file_with_encoding(&worker_path, encoding, |pr| {
                     p.store(
-                        (20.0 + pr.fraction.clamp(0.0, 1.0) * 930.0) as u32,
+                        (pr.fraction.clamp(0.0, 1.0) * 1000.0) as u32,
                         Ordering::Relaxed,
                     );
                 });
@@ -144,7 +143,7 @@ impl App {
             );
             return;
         }
-        self.jobs.midi_import.parse = Some(ParseJob {
+        self.jobs.midi_import.scan = Some(ScanJob {
             path: path_str,
             rx,
             progress,
@@ -153,26 +152,28 @@ impl App {
 
     /// 每帧轮询解析/合并结果。
     pub(crate) fn poll_midi_import(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &self.jobs.midi_import.parse {
+        if let Some(job) = &self.jobs.midi_import.scan {
             match job.rx.try_recv() {
-                Ok(Ok(model)) => {
-                    let summary = MidiImportSummary::from_model(&model);
-                    let include = vec![true; summary.tracks.len()];
+                Ok(Ok(catalog)) => {
+                    let include = catalog
+                        .tracks
+                        .iter()
+                        .map(|track| track.has_midi_message)
+                        .collect();
                     self.jobs.midi_import.pending = Some(PendingImport {
                         path: job.path.clone(),
-                        model,
-                        summary,
+                        catalog,
                         include,
                         allocate_free: false,
                     });
-                    self.jobs.midi_import.parse = None;
+                    self.jobs.midi_import.scan = None;
                 }
                 Ok(Err(e)) => {
-                    self.jobs.midi_import.parse = None;
+                    self.jobs.midi_import.scan = None;
                     self.show_error(toast_text!("midi_import.failed"), e);
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.jobs.midi_import.parse = None;
+                    self.jobs.midi_import.scan = None;
                     self.show_error(
                         toast_text!("midi_import.failed"),
                         toast_text!("midi_import.thread_failed"),
@@ -187,7 +188,7 @@ impl App {
         if let Some(job) = self.jobs.midi_import.apply.take() {
             let mut keep = true;
             match job.rx.try_recv() {
-                Ok((model, Some(merged))) => {
+                Ok(Ok((model, Some(merged)))) => {
                     let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(job.doc_id) else {
                         // 导入期间工程被关闭：结果没有归属，不能装进别的页。
                         self.show_error(
@@ -233,11 +234,14 @@ impl App {
                         ),
                     );
                 }
-                Ok((_, None)) => {
+                Ok(Ok((_, None))) => {
                     self.show_error(
                         toast_text!("midi_import.failed"),
                         toast_text!("midi_import.empty"),
                     );
+                }
+                Ok(Err(msg)) => {
+                    self.show_error(toast_text!("midi_import.failed"), msg);
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.show_error(
@@ -258,11 +262,11 @@ impl App {
 
     /// 解析中 / 确认框 / 合并中的模态 UI。
     pub(crate) fn show_midi_import_ui(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &self.jobs.midi_import.parse {
+        if let Some(job) = &self.jobs.midi_import.scan {
             let f = frac(&job.progress);
             egui::Modal::new(egui::Id::unique("midi_import_parsing")).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.heading(t!("midi_import.parsing"));
+                ui.heading(t!("midi_import.scanning"));
                 ui.label(&job.path);
                 ui.add(
                     egui::ProgressBar::new(f)
@@ -301,18 +305,24 @@ impl App {
             ui.set_width(560.0);
             ui.heading(t!("midi_import.title"));
             ui.label(&pending.path);
+            let content_track_count = pending
+                .catalog
+                .tracks
+                .iter()
+                .filter(|track| track.has_midi_message)
+                .count();
             ui.label(t!(
                 "midi_import.summary",
-                tracks = pending.summary.tracks.len(),
-                notes = pending.summary.note_count,
-                ppq = pending.summary.ppq
+                tracks = content_track_count,
+                notes = pending.catalog.note_count,
+                ppq = pending.catalog.ppq
             ));
             ui.label(t!("midi_import.position"));
-            if pending.summary.tempo_events > 0 || pending.summary.time_sig_events > 0 {
+            if pending.catalog.tempo_events > 0 || pending.catalog.time_sig_events > 0 {
                 ui.label(t!(
                     "midi_import.global_events",
-                    tempo = pending.summary.tempo_events,
-                    sig = pending.summary.time_sig_events
+                    tempo = pending.catalog.tempo_events,
+                    sig = pending.catalog.time_sig_events
                 ));
             }
             ui.separator();
@@ -321,22 +331,29 @@ impl App {
                 .max_height(240.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (i, track) in pending.summary.tracks.iter().enumerate() {
-                        let mut checked = pending.include.get(i).copied().unwrap_or(false);
+                    for track in pending
+                        .catalog
+                        .tracks
+                        .iter()
+                        .filter(|track| track.has_midi_message)
+                    {
+                        let raw_index = track.raw_index;
+                        let mut checked = pending.include.get(raw_index).copied().unwrap_or(false);
                         let name = if track.name.is_empty() {
-                            format!("Track {}", i + 1)
+                            format!("Track {}", raw_index + 1)
                         } else {
                             track.name.clone()
                         };
                         let meta = format!(
-                            "CH {}{} · {} notes{}",
+                            "CH {}{} · {} notes · >1 {}{}",
                             (b'A' + track.port.min(15)) as char,
                             track.channel + 1,
                             track.note_count,
+                            track.audible_note_count,
                             if track.has_automation { " · CC" } else { "" }
                         );
                         draw_track_row(ui, &mut checked, &name, &meta);
-                        if let Some(slot) = pending.include.get_mut(i) {
+                        if let Some(slot) = pending.include.get_mut(raw_index) {
                             *slot = checked;
                         }
                     }
@@ -355,7 +372,14 @@ impl App {
             ui.separator();
             let cancel_text = t!("common.cancel");
             let import_text = t!("midi_import.import");
-            let any = pending.include.iter().any(|v| *v);
+            let any = pending.catalog.tracks.iter().any(|track| {
+                track.has_midi_message
+                    && pending
+                        .include
+                        .get(track.raw_index)
+                        .copied()
+                        .unwrap_or(false)
+            });
             let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
             let row_h = crate::widgets::control::h(ui.ctx());
             let cancel_w = button_text_width(ui, cancel_text.as_ref());
@@ -405,15 +429,10 @@ impl App {
         };
         let before = self.docs.workspace_mut().documents[idx].capture_snapshot();
         let model = Arc::clone(&self.docs.workspace_mut().documents[idx].data.model);
-        let opts = MidiImportOptions {
-            include: pending.include,
-            channel_mode: if pending.allocate_free {
-                ImportChannelMode::AllocateFree
-            } else {
-                ImportChannelMode::KeepSource
-            },
-        };
-        let src = *pending.model;
+        let encoding = self.settings.audio().file_tasks.midi_import_encoding;
+        let selected = pending.include;
+        let allocate_free = pending.allocate_free;
+        let path = pending.path;
         let progress = Arc::new(AtomicU32::new(0));
         let p = Arc::clone(&progress);
         let (tx, rx) = mpsc::channel();
@@ -421,11 +440,45 @@ impl App {
             .name("yinhe-midi-import-apply".into())
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
+                let src = match yinhe_midi::parse_file_with_track_selection(
+                    &path,
+                    encoding,
+                    &selected,
+                    |pr| {
+                        p.store(
+                            (pr.fraction.clamp(0.0, 1.0) * 700.0) as u32,
+                            Ordering::Relaxed,
+                        );
+                    },
+                ) {
+                    Ok(model) => model,
+                    Err(e) => {
+                        let _ = tx.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                // Master 是模型自带的全局指挥轨，不属于源 MIDI 轨，不能再作为内容轨导入。
+                let include: Vec<bool> = src
+                    .tracks
+                    .iter()
+                    .map(|track| track.kind != yinhe_core::TrackKind::Master)
+                    .collect();
+                let opts = MidiImportOptions {
+                    include,
+                    channel_mode: if allocate_free {
+                        ImportChannelMode::AllocateFree
+                    } else {
+                        ImportChannelMode::KeepSource
+                    },
+                };
                 let mut new_model = (*model).clone();
                 let merged = merge_midi_into_model(&mut new_model, src, &opts, |f| {
-                    p.store((f.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+                    p.store(
+                        (700.0 + f.clamp(0.0, 1.0) * 300.0) as u32,
+                        Ordering::Relaxed,
+                    );
                 });
-                let _ = tx.send((new_model, merged));
+                let _ = tx.send(Ok((new_model, merged)));
             });
         if spawn.is_err() {
             self.show_error(

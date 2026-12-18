@@ -1290,6 +1290,7 @@ float.yielded: "Tento pohled je v samostatném okně"
 # ── MIDI import ──
 midi_import.title: "Import MIDI"
 midi_import.parsing: "Parsing MIDI…"
+midi_import.scanning: "Scanning MIDI tracks…"
 midi_import.applying: "Importing…"
 midi_import.position: "Insert at project end (tempo/time signature too)"
 midi_import.summary: "%{tracks} source tracks / %{notes} notes / PPQ %{ppq}"

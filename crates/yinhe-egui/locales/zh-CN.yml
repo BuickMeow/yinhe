@@ -1316,6 +1316,7 @@ hint.pr.anchor_shape: "锚点插值形状"
 # ── MIDI import ──
 midi_import.title: "导入 MIDI"
 midi_import.parsing: "解析 MIDI…"
+midi_import.scanning: "扫描 MIDI 轨目录…"
 midi_import.applying: "导入中…"
 midi_import.position: "插入位置：工程末尾（速度/拍号一并接在末尾）"
 midi_import.summary: "%{tracks} 条源轨 / %{notes} 音符 / PPQ %{ppq}"
