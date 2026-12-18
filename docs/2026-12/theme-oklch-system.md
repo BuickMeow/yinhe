@@ -91,3 +91,18 @@ accent 的色相/彩度作强调色，其余字段使用默认值，旧 `text`/`
   岛阶梯亮度单调；`on_accent` ≥ 4.5；`dark_mode` 与黑/白对比度方向一致；无 NaN/越界。
 - 回归：`#709070` 自定义底色下 egui 与 GPU 极性一致。
 - 单项测试控制在 120 秒内；只跑涉及 crate 及下游。
+
+
+## 实现状态
+
+- `yinhe-theme`：`color.rs`（sRGB 线性化、WCAG 对比度、`light_ink_wins`、OKLCH/OKLab 互转与色域映射）、`config.rs`（`ThemeConfig` 与 7 预设）、`resolve.rs`（`ResolvedTheme` 表面阶梯、中灰吸附、墨色反解）。
+- `yinhe-theme` egui 层：`Theme`、`Palette::from_theme`、`GpuTheme::from_resolved` 均为纯字段投影；旧 `derive_theme` / `GpuTheme::from_base` 委托新引擎。
+- 持久化：`AudioSettings.theme_config` 与 `CustomTheme.config` 落盘；加载时 `migrate_legacy_theme` 补齐旧字段并把旧默认名 `ink-wash` 映射为 `graphite`。
+- 设置页：`dialogs/settings/theme.rs` 提供明暗快捷、7 条连续滑杆、画布明度卡与 7 预设/自定义卡片；15 种语言已补键。
+
+## 验收结果
+
+- 参数扫描：`yinhe-theme` `parameter_sweep_invariants` 覆盖 360 组组合全部通过；`mid_gray_lightness_snaps_out_of_dead_band` 验证中灰死区吸附。
+- 回归测试：`gray_green_borderline_matches_resolved_polarity`、`all_legacy_presets_still_derive_consistently` 通过。
+- 自动化：`cargo test -p yinhe-theme` 25 passed；`cargo test -p yinhe-editor-core --lib` 515 passed / 1 ignored；`cargo test -p yinhe-egui` 654 passed / 7 ignored；`cargo clippy -p yinhe-egui -p yinhe-editor-core -p yinhe-theme --tests -- -D warnings` 零警告。
+- 未覆盖：Android/iOS 仍使用旧 `BaseColors` 投影，未接入新设置面板；桌面设置页尚未完成实机双态截图视觉对照（标为未验收，待人工确认）。
