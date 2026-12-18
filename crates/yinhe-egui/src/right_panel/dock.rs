@@ -4,18 +4,25 @@
 //! 分割线。拖动选项卡可实现并入其它栏 / 在栏间分裂新栏。
 
 use eframe::egui;
+use egui_material_icons::icons::{
+    ICON_ACCOUNT_TREE, ICON_CHECKLIST, ICON_DASHBOARD, ICON_EVENT_NOTE, ICON_HISTORY, ICON_LAYERS,
+    ICON_MUSIC_NOTE, ICON_QUERY_STATS, ICON_SELECT_ALL, ICON_TUNE,
+};
 use rust_i18n::t;
 
 use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLayout};
 
 use crate::theme;
 use crate::ui_kit::tokens::Tokens;
-use crate::ui_kit::typography::{self, TypeStyle};
 
-/// 选项卡栏高度：24px 选项卡 + 上下各 4px，紧凑但不拥挤。
-const TAB_BAR_H: f32 = 32.0;
-/// 选项卡本身高度（与标准控件高度一致）。
-const TAB_H: f32 = 24.0;
+/// 选项卡栏高度：与 PR 顶部工具栏一致（30px）。
+const TAB_BAR_H: f32 = theme::PR_TOOL_BAR_H;
+/// 选项卡按钮边长：与 PR 工具栏按钮一致（28px 方形图标按钮）。
+const TAB_H: f32 = theme::PR_TOOL_BTN_SIZE;
+/// 选项卡按钮字号（Material 图标）。
+const TAB_ICON_FONT: f32 = theme::PR_TOOL_BTN_FONT;
+/// 相邻选项卡按钮的间距（与 PR 工具栏一致）。
+const TAB_GAP: f32 = 2.0;
 /// 栏间分割线厚度（与项目其它分割线一致）。
 const SPLIT_H: f32 = theme::SPLIT_GAP;
 /// 判定「分裂出新栏」的边界命中带（上一行底端附近）。
@@ -99,9 +106,25 @@ fn compute_geoms(rect: egui::Rect, n: usize, weights: &[f32]) -> Vec<ColumnGeom>
     geoms
 }
 
-/// 选项卡标题文案（本地化）。
+/// 选项卡标题文案（本地化；用作可访问名与悬停提示）。
 fn tab_label(kind: PanelKind) -> String {
     rust_i18n::t!(kind.label_key()).to_string()
+}
+
+/// 每种面板的 Material 图标（所有标签统一用图标，不再显示文字）。
+fn panel_icon(kind: PanelKind) -> egui_material_icons::MaterialIcon {
+    match kind {
+        PanelKind::Track => ICON_TUNE,
+        PanelKind::Channel => ICON_DASHBOARD,
+        PanelKind::Batch => ICON_CHECKLIST,
+        PanelKind::Layers => ICON_LAYERS,
+        PanelKind::ProjectTree => ICON_ACCOUNT_TREE,
+        PanelKind::EventBrowser => ICON_EVENT_NOTE,
+        PanelKind::History => ICON_HISTORY,
+        PanelKind::Summary => ICON_QUERY_STATS,
+        PanelKind::Song => ICON_MUSIC_NOTE,
+        PanelKind::Selection => ICON_SELECT_ALL,
+    }
 }
 
 /// 渲染多栏布局。`render_content` 负责按选项卡类型渲染内容区。
@@ -245,6 +268,9 @@ pub(crate) fn show(
 }
 
 /// 画一栏的选项卡头并处理点击/拖动；`chips` 收集本栏选项卡矩形。
+///
+/// 样式对齐 PR 顶部工具栏：island 底 + 28px 方形图标按钮，选中用选中底 +
+/// 强调色图标，悬停只提亮填充，不加描边。
 fn paint_header(
     ui: &mut egui::Ui,
     g: &ColumnGeom,
@@ -255,40 +281,28 @@ fn paint_header(
     chips: &mut Vec<egui::Rect>,
 ) {
     let tokens = Tokens::active(ui.ctx());
-    ui.painter()
-        .rect_filled(g.header, 0.0, tokens.palette.bg_elevated);
-    ui.painter().hline(
-        g.header.x_range(),
-        g.header.max.y - 0.5,
-        egui::Stroke::new(tokens.px(1.0), tokens.palette.border),
-    );
+    ui.painter().rect_filled(g.header, 0.0, theme::island_bg());
 
     if ui.rect_contains_pointer(g.header) {
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.tab_bar"));
     }
 
     let pad_x = tokens.px(PAD_X);
-    let tab_h = tokens.px(TAB_H);
+    let tab_size = tokens.px(TAB_H);
+    let gap = tokens.px(TAB_GAP);
     let mut x = g.header.min.x + pad_x;
     for (ti, &kind) in col.tabs.iter().enumerate() {
-        let label = tab_label(kind);
-        let galley = typography::layout_no_wrap(
-            ui.painter(),
-            &tokens,
-            TypeStyle::SmallButton,
-            tokens.palette.text_2,
-            &label,
-        );
         let remaining = g.header.max.x - pad_x - x;
-        let tab_w = (galley.size().x + pad_x * 2.0).min(remaining.max(0.0));
-        if tab_w < tokens.px(16.0) {
+        if remaining < tab_size {
             break;
         }
-        let chip_y = g.header.center().y - tab_h * 0.5;
-        let tab_rect = egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(tab_w, tab_h));
+        let chip_y = g.header.center().y - tab_size * 0.5;
+        let tab_rect =
+            egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(tab_size, tab_size));
         chips.push(tab_rect);
-        x += tab_w + tokens.px(4.0);
+        x += tab_size + gap;
 
+        let label = tab_label(kind);
         let selected = ti == col.active;
         let resp = ui.interact(
             tab_rect,
@@ -299,36 +313,30 @@ fn paint_header(
         crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", kind.label_key()));
         let hovered = resp.hovered();
 
-        let radius = tokens.px(7.0);
+        let radius = tokens.px(4.0);
         if selected {
             ui.painter()
-                .rect_filled(tab_rect, radius, tokens.palette.accent_soft);
+                .rect_filled(tab_rect, radius, theme::selected_bg());
         } else if hovered {
             ui.painter()
-                .rect_filled(tab_rect, radius, tokens.palette.surface_hover);
+                .rect_filled(tab_rect, radius, theme::hover_color(theme::island_bg()));
         }
         let color = if selected {
-            tokens.palette.accent
-        } else if hovered {
-            tokens.palette.text
+            theme::accent_active()
         } else {
-            tokens.palette.text_3
+            theme::text_primary()
         };
-        let galley = typography::layout_no_wrap(
-            ui.painter(),
-            &tokens,
-            TypeStyle::SmallButton,
-            color,
-            &label,
-        );
-        ui.painter().galley(
-            egui::pos2(
-                tab_rect.center().x - galley.size().x * 0.5,
-                tab_rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
+        let icon = panel_icon(kind);
+        ui.painter().text(
+            tab_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon.codepoint,
+            egui::FontId::new(tokens.px(TAB_ICON_FONT), icon.font_family()),
             color,
         );
+        if hovered {
+            crate::widgets::hint::set(ui.ctx(), label);
+        }
         if resp.has_focus() {
             ui.painter().rect_stroke(
                 tab_rect.expand(tokens.px(2.0)),
@@ -412,12 +420,15 @@ fn compute_drop(
 mod tests {
     use super::*;
 
-    /// 标签栏紧凑：32 高、24 高标签、上下各 4px，左右首标签距栏边 8。
+    /// 标签栏对齐 PR 工具栏：30 高、28px 方形图标按钮，上下各 1px，间距 2。
     #[test]
     fn tab_bar_is_compact_and_tabs_are_centered() {
         use egui_kittest::kittest::Queryable as _;
 
-        assert_eq!((TAB_BAR_H, TAB_H), (32.0, 24.0));
+        assert_eq!(
+            (TAB_BAR_H, TAB_H),
+            (theme::PR_TOOL_BAR_H, theme::PR_TOOL_BTN_SIZE)
+        );
         let mut layout = RightPanelLayout {
             columns: vec![PanelColumn {
                 tabs: vec![PanelKind::Track, PanelKind::Channel],
@@ -460,7 +471,10 @@ mod tests {
             tabs[0]
         );
         let gap = tabs[1].min.x - tabs[0].max.x;
-        assert!((gap - 4.0).abs() <= 0.5, "标签间距应为 4，实际 {gap:.1}");
+        assert!(
+            (gap - TAB_GAP).abs() <= 0.5,
+            "标签间距应为 {TAB_GAP}，实际 {gap:.1}"
+        );
     }
 
     /// 同一面板类型出现在多栏时，各栏滚动状态必须相互独立。
