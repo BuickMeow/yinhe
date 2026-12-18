@@ -115,6 +115,7 @@ struct ApplyJob {
     doc_id: u64,
     rx: mpsc::Receiver<Result<(YinModel, Option<MidiImportMerged>), String>>,
     progress: Arc<AtomicU32>,
+    cancel: Arc<AtomicBool>,
     before: EditSnapshot,
 }
 
@@ -228,6 +229,9 @@ impl App {
         }
 
         if let Some(job) = self.jobs.midi_import.apply.take() {
+            if job.cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let mut keep = true;
             match job.rx.try_recv() {
                 Ok(Ok((model, Some(merged)))) => {
@@ -337,6 +341,13 @@ impl App {
                 .as_ref()
                 .map(|j| frac(&j.progress))
                 .unwrap_or(0.0);
+            let cancel = self
+                .jobs
+                .midi_import
+                .apply
+                .as_ref()
+                .map(|j| Arc::clone(&j.cancel));
+            let mut cancel_clicked = false;
             egui::Modal::new(egui::Id::unique("midi_import_applying")).show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.heading(t!("midi_import.applying"));
@@ -345,7 +356,16 @@ impl App {
                         .show_percentage()
                         .desired_width(320.0),
                 );
+                if ui.button(t!("common.cancel").as_ref()).clicked() {
+                    cancel_clicked = true;
+                }
             });
+            if cancel_clicked {
+                if let Some(flag) = cancel {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                self.jobs.midi_import.apply = None;
+            }
             return;
         }
 
@@ -723,16 +743,19 @@ impl App {
         let allocate_free = pending.allocate_free;
         let path = pending.path;
         let progress = Arc::new(AtomicU32::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
         let p = Arc::clone(&progress);
+        let cancel_thread = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         let spawn = std::thread::Builder::new()
             .name("yinhe-midi-import-apply".into())
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
-                let src = match yinhe_midi::parse_file_with_track_selection(
+                let src = match yinhe_midi::parse_file_with_track_selection_cancel(
                     &path,
                     encoding,
                     &selected,
+                    cancel_thread.as_ref(),
                     |pr| {
                         p.store(
                             (pr.fraction.clamp(0.0, 1.0) * 700.0) as u32,
@@ -742,10 +765,17 @@ impl App {
                 ) {
                     Ok(model) => model,
                     Err(e) => {
-                        let _ = tx.send(Err(e.to_string()));
+                        if !cancel_thread.load(Ordering::Relaxed)
+                            && !matches!(e, yinhe_midi::MidiError::Cancelled)
+                        {
+                            let _ = tx.send(Err(e.to_string()));
+                        }
                         return;
                     }
                 };
+                if cancel_thread.load(Ordering::Relaxed) {
+                    return;
+                }
                 // Master 是模型自带的全局指挥轨，不属于源 MIDI 轨，不能再作为内容轨导入。
                 let include: Vec<bool> = src
                     .tracks
@@ -767,6 +797,9 @@ impl App {
                         Ordering::Relaxed,
                     );
                 });
+                if cancel_thread.load(Ordering::Relaxed) {
+                    return;
+                }
                 let _ = tx.send(Ok((new_model, merged)));
             });
         if spawn.is_err() {
@@ -780,6 +813,7 @@ impl App {
             doc_id: self.docs.workspace_mut().documents[idx].doc_id,
             rx,
             progress,
+            cancel,
             before,
         });
     }
