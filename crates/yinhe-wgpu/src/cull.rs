@@ -16,6 +16,7 @@
 mod bucket;
 mod state;
 mod summary;
+mod workspace;
 
 #[cfg(test)]
 pub(crate) mod tests;

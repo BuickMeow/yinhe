@@ -271,7 +271,7 @@ impl InstanceRenderer {
 
     pub fn cull_workspace_stats(&self) -> CullWorkspaceStats {
         let (allocations, resident_bytes, peak_bytes, in_flight_slots, last_slot_bytes) =
-            self.cull.local_workspace_stats();
+            self.cull.workspace().stats();
         CullWorkspaceStats {
             enabled: self.cull.local_workspace_enabled(),
             allocations,
@@ -1390,7 +1390,7 @@ impl InstanceRenderer {
                 }
                 drop(pass);
                 self.queue.submit([enc.finish()]);
-                self.cull.workspace_frame_submitted(&self.queue);
+                self.cull.workspace().frame_submitted(&self.queue);
                 self.last_draw_calls = calls;
                 self.last_draw_entries = entries;
                 return;
@@ -1439,7 +1439,7 @@ impl InstanceRenderer {
             }
             drop(pass);
             self.queue.submit([enc.finish()]);
-            self.cull.workspace_frame_submitted(&self.queue);
+            self.cull.workspace().frame_submitted(&self.queue);
             self.last_draw_calls = calls;
             self.last_draw_entries = entries;
             return;
@@ -1501,7 +1501,7 @@ impl InstanceRenderer {
         }
         drop(pass);
         self.queue.submit([enc2.finish()]);
-        self.cull.workspace_frame_submitted(&self.queue);
+        self.cull.workspace().frame_submitted(&self.queue);
         self.last_draw_calls = calls;
         self.last_draw_entries = entries;
     }

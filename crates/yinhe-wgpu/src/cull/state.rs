@@ -1,9 +1,6 @@
 //! GPU compute cull 状态机：per-key 音符 buffer + 间接 dispatch。
 //! 拆分自原 cull.rs：本文件为 CullState 实现，tick 桶索引见 `bucket.rs`。
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use wgpu::*;
 
 use yinhe_types::{KEY_COUNT, MAX_KEY};
@@ -16,6 +13,7 @@ pub use edit::{GpuEditStats, IncrementalKeyEdit};
 
 use super::KeyBucketIndex;
 use super::summary::{CullShared, SummaryLevel};
+use super::workspace::{KeyWorkspace, WorkspacePool};
 
 pub(crate) fn culling_relevant_eq(a: &Uniforms, b: &Uniforms) -> bool {
     a.width == b.width
@@ -62,32 +60,6 @@ pub(crate) fn visible_tick_range(uniforms: &Uniforms) -> (u32, u32) {
         .max(0)
         .min(u32::MAX as i64);
     (ts as u32, te as u32)
-}
-
-/// D 架构（局部候选工作区）在途槽位数：与典型桌面双缓冲/三缓冲匹配。
-/// 所有槽位都在途时才会 device.poll 等待回收，不悄悄覆盖 GPU 仍读取的工作区。
-const WORKSPACE_RING: usize = 3;
-const WORKSPACE_ALIGN: u64 = 256;
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct KeyWorkspace {
-    pub(crate) visible_offset: u64,
-    pub(crate) args_offset: u64,
-    pub(crate) chunks: u32,
-    pub(crate) slot: usize,
-    /// 本 key 本帧 args 每 chunk 字节数：40（标准）/60（含压紧 prepass 元数据）。
-    pub(crate) args_per_chunk: u64,
-}
-
-struct CullWorkspaceSlot {
-    visible: TrackedBuffer,
-    args: TrackedBuffer,
-    /// 已提交但 GPU 尚未完成的帧/绘制次数（on_submitted_work_done 回调递减）。
-    pending: Arc<AtomicU32>,
-}
-
-fn align_up(value: u64, align: u64) -> u64 {
-    (value + align - 1) & !(align - 1)
 }
 
 pub(crate) struct CullState {
@@ -196,11 +168,7 @@ pub(crate) struct CullState {
     /// 每个原始 key 是否存在相邻同几何（同起点同终点）重音；摘要层起点严格递增，
     /// 恒不存在同几何，不需要压紧。仅 D 模式使用。
     compact_key: [bool; KEY_COUNT],
-    workspace_slots: Vec<Option<CullWorkspaceSlot>>,
-    frame_key_workspace: [Option<KeyWorkspace>; KEY_COUNT],
-    last_workspace_slot: Option<usize>,
-    workspace_allocations: u32,
-    workspace_peak_bytes: u64,
+    workspace: WorkspacePool,
 
     /// 当前配置的摘要档位块宽（从粗到细）；默认取 `SUMMARY_BLOCK_TICKS`，
     /// 实验/基准可用 `new_with_caps_and_summary_blocks` 注入不同集合。
@@ -449,11 +417,7 @@ impl CullState {
             local_workspace,
             compact_duplicates: local_workspace,
             compact_key: [false; KEY_COUNT],
-            workspace_slots: (0..WORKSPACE_RING).map(|_| None).collect(),
-            frame_key_workspace: [None; KEY_COUNT],
-            last_workspace_slot: None,
-            workspace_allocations: 0,
-            workspace_peak_bytes: 0,
+            workspace: WorkspacePool::new(device, use_indirect),
             summary_blocks,
             summary_levels,
             notes_dirty: false,
@@ -892,13 +856,7 @@ impl CullState {
         self.last_cull_level = None;
         self.last_dispatched_chunks = 0;
         self.notes_dirty = false;
-        for slot in &mut self.workspace_slots {
-            *slot = None;
-        }
-        self.frame_key_workspace = [None; KEY_COUNT];
-        self.last_workspace_slot = None;
-        self.workspace_allocations = 0;
-        self.workspace_peak_bytes = 0;
+        self.workspace.clear();
     }
 
     /// 清空全部摘要档位，释放显存；原始层不动。
@@ -924,190 +882,32 @@ impl CullState {
         self.local_workspace
     }
 
-    pub(crate) fn local_workspace_stats(&self) -> (u32, u64, u64, u32, u64) {
-        let resident: u64 = self
-            .workspace_slots
-            .iter()
-            .flatten()
-            .map(|ws| ws.visible.size() + ws.args.size())
-            .sum();
-        let in_flight = self
-            .workspace_slots
-            .iter()
-            .flatten()
-            .filter(|ws| ws.pending.load(Ordering::Acquire) > 0)
-            .count() as u32;
-        let last_bytes = self
-            .last_workspace_slot
-            .and_then(|i| self.workspace_slots.get(i).and_then(|s| s.as_ref()))
-            .map(|ws| ws.visible.size() + ws.args.size())
-            .unwrap_or(0);
-        (
-            self.workspace_allocations,
-            resident,
-            self.workspace_peak_bytes,
-            in_flight,
-            last_bytes,
-        )
+    pub(crate) fn workspace(&self) -> &WorkspacePool {
+        &self.workspace
     }
 
-    /// 获取/扩容局部工作区槽位；优先复用 GPU 已完成（pending==0）的槽位，
-    /// 全部在途才 poll 等回调回收，保证 CPU 不覆盖 GPU 仍读取的工作区。
-    fn acquire_workspace(
-        &mut self,
-        needed_visible: u64,
-        needed_args: u64,
-    ) -> Result<usize, GpuBudgetError> {
-        loop {
-            let mut chosen = None;
-            let mut all_busy = true;
-            for (i, slot) in self.workspace_slots.iter().enumerate() {
-                match slot {
-                    Some(ws) if ws.pending.load(Ordering::Acquire) > 0 => {}
-                    Some(_) => {
-                        chosen = Some(i);
-                        break;
-                    }
-                    None => {
-                        all_busy = false;
-                        chosen = Some(i);
-                        break;
-                    }
-                }
-            }
-            if chosen.is_none() && all_busy {
-                // 所有槽位都有未完成提交：等待回调释放，绝不覆盖在途数据。
-                let _ = self.device.poll(PollType::wait_indefinitely());
-                continue;
-            }
-            let idx = chosen.expect("workspace slot exists");
-            let need_alloc = match &self.workspace_slots[idx] {
-                None => true,
-                Some(ws) => ws.visible.size() < needed_visible || ws.args.size() < needed_args,
-            };
-            if need_alloc {
-                let pending = self.workspace_slots[idx]
-                    .as_ref()
-                    .map(|ws| Arc::clone(&ws.pending))
-                    .unwrap_or_else(|| Arc::new(AtomicU32::new(0)));
-                if pending.load(Ordering::Acquire) > 0 {
-                    continue;
-                }
-                // 先释放旧缓冲再按预算检查新分配，避免瞬时双份峰值。
-                self.workspace_slots[idx] = None;
-                let vis_cap = needed_visible
-                    .max(64 * 256 * 4)
-                    .checked_next_power_of_two()
-                    .ok_or(GpuBudgetError::AllocationTooLarge {
-                        requested: u64::MAX,
-                        limit: self.budget.max_allocation_hint(),
-                    })?;
-                let args_cap = needed_args.max(1024).checked_next_power_of_two().ok_or(
-                    GpuBudgetError::AllocationTooLarge {
-                        requested: u64::MAX,
-                        limit: self.budget.max_allocation_hint(),
-                    },
-                )?;
-                self.budget.reserve(vis_cap + args_cap)?;
-                let visible = TrackedBuffer::new(
-                    &self.device,
-                    &BufferDescriptor {
-                        label: Some("cull_local_visible_workspace"),
-                        size: vis_cap,
-                        usage: BufferUsages::STORAGE
-                            | BufferUsages::VERTEX
-                            | BufferUsages::COPY_SRC
-                            | BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    },
-                );
-                let args = TrackedBuffer::new(
-                    &self.device,
-                    &BufferDescriptor {
-                        label: Some("cull_local_args_workspace"),
-                        size: args_cap,
-                        usage: if self.use_indirect {
-                            BufferUsages::STORAGE
-                                | BufferUsages::INDIRECT
-                                | BufferUsages::COPY_SRC
-                                | BufferUsages::COPY_DST
-                        } else {
-                            BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST
-                        },
-                        mapped_at_creation: false,
-                    },
-                );
-                self.workspace_slots[idx] = Some(CullWorkspaceSlot {
-                    visible,
-                    args,
-                    pending,
-                });
-                self.workspace_allocations += 1;
-                let resident: u64 = self
-                    .workspace_slots
-                    .iter()
-                    .flatten()
-                    .map(|ws| ws.visible.size() + ws.args.size())
-                    .sum();
-                self.workspace_peak_bytes = self.workspace_peak_bytes.max(resident);
-            }
-            return Ok(idx);
-        }
-    }
-
-    /// 按本帧各 key 的候选 chunk 数分配局部工作区：
-    /// 每 key 的 visible 区 = C*256*4B，args 区 = align256(C*40B)（两段各 C 条），
-    /// 偏移均满足 256B storage binding 对齐；最后的总容量由调用方 acquire。
+    /// 按本帧各 key 的候选 chunk 数确定局部工作区布局并占用槽位；
+    /// 压紧策略（原始层同几何重音 → 60B/chunk，其他 40B/chunk）由原始层/
+    /// 摘要层语义决定，工作区只接收 `(key, chunks, args_per_chunk)`。
     fn layout_workspace(
         &mut self,
         key_lo: u8,
         key_hi: u8,
         chunk_counts: &[u32; KEY_COUNT],
         summary_layer: bool,
-    ) -> Result<(usize, [Option<KeyWorkspace>; KEY_COUNT]), GpuBudgetError> {
-        let mut layouts = [None; KEY_COUNT];
-        let mut vis_cursor = 0u64;
-        let mut args_cursor = 0u64;
+    ) -> Result<usize, GpuBudgetError> {
+        let mut entries = Vec::new();
         for key in key_lo..=key_hi {
             let chunks = chunk_counts[key as usize];
             if chunks == 0 {
                 continue;
             }
-            let vis_size = u64::from(chunks) * 256 * 4;
             let compact_this =
                 !summary_layer && self.compact_active() && self.compact_key[key as usize];
             let args_per_chunk = if compact_this { 60 } else { 40 };
-            let args_size = u64::from(chunks) * args_per_chunk;
-            let vis_offset = vis_cursor;
-            vis_cursor =
-                vis_cursor
-                    .checked_add(vis_size)
-                    .ok_or(GpuBudgetError::AllocationTooLarge {
-                        requested: u64::MAX,
-                        limit: self.budget.max_allocation_hint(),
-                    })?;
-            args_cursor = align_up(args_cursor, WORKSPACE_ALIGN);
-            let args_offset = args_cursor;
-            args_cursor =
-                args_cursor
-                    .checked_add(args_size)
-                    .ok_or(GpuBudgetError::AllocationTooLarge {
-                        requested: u64::MAX,
-                        limit: self.budget.max_allocation_hint(),
-                    })?;
-            layouts[key as usize] = Some(KeyWorkspace {
-                visible_offset: vis_offset,
-                args_offset,
-                chunks,
-                slot: 0,
-                args_per_chunk,
-            });
+            entries.push((key, chunks, args_per_chunk));
         }
-        let slot = self.acquire_workspace(vis_cursor, align_up(args_cursor, WORKSPACE_ALIGN))?;
-        for layout in layouts.iter_mut().flatten() {
-            layout.slot = slot;
-        }
-        Ok((slot, layouts))
+        self.workspace.begin_frame(&self.budget, &entries)
     }
 
     fn create_workspace_bind_group(
@@ -1117,11 +917,14 @@ impl CullState {
         layout: KeyWorkspace,
         uniform_buffer: &Buffer,
     ) -> BindGroup {
-        let ws = self.workspace_slots[layout.slot]
-            .as_ref()
-            .expect("workspace slot materialized");
-        let vis_size = u64::from(layout.chunks) * 256 * 4;
-        let args_size = u64::from(layout.chunks) * layout.args_per_chunk;
+        let (vis_buf, vis_offset, vis_size) = self
+            .workspace
+            .visible_binding(layout)
+            .expect("workspace visible slice materialized");
+        let (args_buf, args_offset, args_size) = self
+            .workspace
+            .args_binding(layout)
+            .expect("workspace args slice materialized");
         self.device.create_bind_group(&BindGroupDescriptor {
             label: Some("cull_local_workspace_bind_group"),
             layout: &self.bind_group_layout,
@@ -1137,16 +940,16 @@ impl CullState {
                 BindGroupEntry {
                     binding: 2,
                     resource: BindingResource::Buffer(BufferBinding {
-                        buffer: ws.visible.inner(),
-                        offset: layout.visible_offset,
+                        buffer: vis_buf.inner(),
+                        offset: vis_offset,
                         size: std::num::NonZeroU64::new(vis_size),
                     }),
                 },
                 BindGroupEntry {
                     binding: 3,
                     resource: BindingResource::Buffer(BufferBinding {
-                        buffer: ws.args.inner(),
-                        offset: layout.args_offset,
+                        buffer: args_buf.inner(),
+                        offset: args_offset,
                         size: std::num::NonZeroU64::new(args_size),
                     }),
                 },
@@ -1173,26 +976,6 @@ impl CullState {
     #[cfg(test)]
     pub(crate) fn test_args_cpu(&self, key: u8) -> &[(u32, u32)] {
         &self.per_key_draw_args_cpu[key as usize]
-    }
-
-    /// 每帧提交后调用一次（D 模式下）：为当前使用的工作区槽位登记一次在途引用，
-    /// GPU 完成该提交后回调递减。跳帧绘制（dispatch skip）也会登记，避免写新数据
-    /// 覆盖仍被旧绘制命令读取的输出。
-    pub(crate) fn workspace_frame_submitted(&self, queue: &Queue) {
-        if !self.local_workspace {
-            return;
-        }
-        let Some(slot_idx) = self.last_workspace_slot else {
-            return;
-        };
-        let Some(Some(ws)) = self.workspace_slots.get(slot_idx) else {
-            return;
-        };
-        let pending = Arc::clone(&ws.pending);
-        pending.fetch_add(1, Ordering::AcqRel);
-        queue.on_submitted_work_done(move || {
-            pending.fetch_sub(1, Ordering::AcqRel);
-        });
     }
 
     /// Dispatch the cull pass per key. Each key writes into its own visible
@@ -1286,18 +1069,14 @@ impl CullState {
         if self.local_workspace {
             if total_chunks == 0 {
                 // 零候选：不分配/不触碰工作区；本帧无任何绘制项。
-                self.frame_key_workspace = [None; KEY_COUNT];
-                self.last_workspace_slot = None;
+                self.workspace.clear_frame();
                 self.last_cull_uniforms = Some(*uniforms);
                 self.last_cull_level = None;
                 self.notes_dirty = false;
                 return true;
             }
             match self.layout_workspace(key_lo, key_hi, &chunk_counts, false) {
-                Ok((slot, layouts)) => {
-                    self.frame_key_workspace = layouts;
-                    self.last_workspace_slot = Some(slot);
-                }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::error!("[cull] 局部工作区分配失败：{e}");
                     return false;
@@ -1315,7 +1094,7 @@ impl CullState {
                 if uniforms.pr_key_hidden(key) || info[key as usize * 64] == 0 {
                     continue;
                 }
-                let Some(layout) = self.frame_key_workspace[key as usize] else {
+                let Some(layout) = self.workspace.frame_layout(key) else {
                     continue;
                 };
                 let Some(all_buf) = self.per_key_buffers[key as usize].as_ref() else {
@@ -1440,21 +1219,17 @@ impl CullState {
         let mut enc = device.create_command_encoder(&CommandEncoderDescriptor::default());
         for key in 0u8..=MAX_KEY {
             let source = if self.local_workspace {
-                let Some(layout) = self.frame_key_workspace[key as usize] else {
+                let Some(layout) = self.workspace.frame_layout(key) else {
                     self.per_key_draw_args_cpu[key as usize].clear();
                     readbacks.push(None);
                     continue;
                 };
-                let Some(Some(ws)) = self.workspace_slots.get(layout.slot) else {
+                let Some((src, args_offset)) = self.workspace.args_source(layout) else {
                     self.per_key_draw_args_cpu[key as usize].clear();
                     readbacks.push(None);
                     continue;
                 };
-                Some((
-                    ws.args.inner().clone(),
-                    layout.args_offset,
-                    layout.chunks as usize,
-                ))
+                Some((src, args_offset, layout.chunks as usize))
             } else {
                 let chunk_count = self.frame_chunk_counts[key as usize] as usize;
                 match &self.per_key_draw_args_buffers[key as usize] {
@@ -1572,19 +1347,15 @@ impl CullState {
                 continue;
             };
             if self.local_workspace {
-                let Some(layout) = self.frame_key_workspace[key as usize] else {
+                let Some(layout) = self.workspace.frame_layout(key) else {
                     continue;
                 };
-                let Some(Some(ws)) = self.workspace_slots.get(layout.slot) else {
+                let Some((vis_buf, vis_offset, vis_size)) = self.workspace.visible_binding(layout)
+                else {
                     continue;
                 };
-                let vis_size = u64::from(layout.chunks) * 256 * 4;
                 pass.set_bind_group(1, bg, &[]);
-                pass.set_vertex_buffer(
-                    0,
-                    ws.visible
-                        .slice(layout.visible_offset..layout.visible_offset + vis_size),
-                );
+                pass.set_vertex_buffer(0, vis_buf.slice(vis_offset..vis_offset + vis_size));
             } else {
                 let Some(vis_buf) = &self.per_key_visible_buffers[key as usize] else {
                     continue;
@@ -1646,21 +1417,18 @@ impl CullState {
                 continue;
             };
             if self.local_workspace {
-                let Some(layout) = self.frame_key_workspace[key as usize] else {
+                let Some(layout) = self.workspace.frame_layout(key) else {
                     continue;
                 };
-                let Some(Some(ws)) = self.workspace_slots.get(layout.slot) else {
+                let Some((vis_buf, vis_offset, vis_size)) = self.workspace.visible_binding(layout)
+                else {
                     continue;
                 };
-                let vis_size = u64::from(layout.chunks) * 256 * 4;
+                let Some((args_buf, args_offset, _)) = self.workspace.args_binding(layout) else {
+                    continue;
+                };
                 pass.set_bind_group(1, bg, &[]);
-                pass.set_vertex_buffer(
-                    0,
-                    ws.visible
-                        .slice(layout.visible_offset..layout.visible_offset + vis_size),
-                );
-                let args_buf = &ws.args;
-                let args_offset = layout.args_offset;
+                pass.set_vertex_buffer(0, vis_buf.slice(vis_offset..vis_offset + vis_size));
                 pass.multi_draw_indexed_indirect(args_buf, args_offset, chunk_count);
                 commands += 1;
                 entries += chunk_count;
@@ -1871,18 +1639,14 @@ impl CullState {
         }
         if self.local_workspace {
             if active_chunks == 0 {
-                self.frame_key_workspace = [None; KEY_COUNT];
-                self.last_workspace_slot = None;
+                self.workspace.clear_frame();
                 self.last_cull_uniforms = Some(*uniforms);
                 self.last_cull_level = Some(level);
                 self.notes_dirty = false;
                 return true;
             }
             match self.layout_workspace(key_lo, key_hi, &chunk_counts, true) {
-                Ok((slot, layouts)) => {
-                    self.frame_key_workspace = layouts;
-                    self.last_workspace_slot = Some(slot);
-                }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::error!("[cull] 摘要局部工作区分配失败：{e}");
                     return false;
@@ -1902,7 +1666,7 @@ impl CullState {
                     if uniforms.pr_key_hidden(key) || chunk_counts[key as usize] == 0 {
                         continue;
                     }
-                    let Some(layout) = self.frame_key_workspace[key as usize] else {
+                    let Some(layout) = self.workspace.frame_layout(key) else {
                         continue;
                     };
                     let Some(all_buf) = summary.per_key_buffers[key as usize].as_ref() else {
@@ -2009,25 +1773,24 @@ impl CullState {
             };
             pass.set_bind_group(1, bg, &[]);
             if self.local_workspace {
-                let Some(layout) = self.frame_key_workspace[key as usize] else {
+                let Some(layout) = self.workspace.frame_layout(key) else {
                     continue;
                 };
-                let Some(Some(ws)) = self.workspace_slots.get(layout.slot) else {
+                let Some((vis_buf, vis_offset, vis_size)) = self.workspace.visible_binding(layout)
+                else {
                     continue;
                 };
-                let vis_size = u64::from(layout.chunks) * 256 * 4;
-                pass.set_vertex_buffer(
-                    0,
-                    ws.visible
-                        .slice(layout.visible_offset..layout.visible_offset + vis_size),
-                );
-                pass.multi_draw_indexed_indirect(&ws.args, layout.args_offset, chunk_count);
+                let Some((args_buf, args_offset, _)) = self.workspace.args_binding(layout) else {
+                    continue;
+                };
+                pass.set_vertex_buffer(0, vis_buf.slice(vis_offset..vis_offset + vis_size));
+                pass.multi_draw_indexed_indirect(args_buf, args_offset, chunk_count);
                 commands += 1;
                 entries += chunk_count;
                 if !self.selected_tracks.is_empty() {
                     pass.multi_draw_indexed_indirect(
-                        &ws.args,
-                        layout.args_offset + u64::from(chunk_count) * 20,
+                        args_buf,
+                        args_offset + u64::from(chunk_count) * 20,
                         chunk_count,
                     );
                     commands += 1;

@@ -141,19 +141,14 @@ fn workspace_bind_group_bench() {
     for c in chunks.iter_mut().take(128) {
         *c = 8;
     }
-    let (_, layouts) = cull
-        .layout_workspace(0, 127, &chunks, false)
+    cull.layout_workspace(0, 127, &chunks, false)
         .expect("layout");
     let t = std::time::Instant::now();
     let mut made = 0u64;
     for _ in 0..50 {
-        for (key, layout) in layouts.iter().enumerate().take(128) {
-            let _bg = cull.create_workspace_bind_group(
-                key as u8,
-                &all_buf,
-                layout.expect("layout"),
-                &uniform_buf,
-            );
+        for key in 0..128u8 {
+            let layout = cull.workspace().frame_layout(key).expect("layout");
+            let _bg = cull.create_workspace_bind_group(key, &all_buf, layout, &uniform_buf);
             made += 1;
         }
     }
@@ -206,14 +201,24 @@ fn compact_key_flag_tracks_duplicate_geometry() {
     // 摘要层布局不需要压紧 args（40B/chunk），原始层压缩 key 为 60B/chunk。
     let mut chunks = [0u32; yinhe_types::KEY_COUNT];
     chunks[60] = 4;
-    let (_, raw_layouts) = cull
-        .layout_workspace(60, 60, &chunks, false)
+    cull.layout_workspace(60, 60, &chunks, false)
         .expect("raw layout");
-    assert_eq!(raw_layouts[60].expect("raw key").args_per_chunk, 60);
-    let (_, sum_layouts) = cull
-        .layout_workspace(60, 60, &chunks, true)
+    assert_eq!(
+        cull.workspace()
+            .frame_layout(60)
+            .expect("raw key")
+            .args_per_chunk,
+        60
+    );
+    cull.layout_workspace(60, 60, &chunks, true)
         .expect("summary layout");
-    assert_eq!(sum_layouts[60].expect("sum key").args_per_chunk, 40);
+    assert_eq!(
+        cull.workspace()
+            .frame_layout(60)
+            .expect("sum key")
+            .args_per_chunk,
+        40
+    );
 }
 
 #[test]
