@@ -139,13 +139,9 @@ fn show_channel(
             doc.mixer_mut().set_node_strip(ch, strip);
             out.mixer_changed = true;
         }
-        if let Some(click) = click {
+        if click == Some(MuteClick::Solo) {
             let snapshot = Box::new(doc.mixer.clone());
-            let muted_changed = match click {
-                MuteClick::Toggle => doc.toggle_channel_mute(ch),
-                MuteClick::Solo => doc.solo_channel(ch),
-            };
-            if muted_changed {
+            if doc.solo_channel(ch) {
                 before.get_or_insert(snapshot);
                 out.mixer_changed = true;
             }
@@ -282,10 +278,9 @@ fn channel_kind_label(doc: &Document, ch: ChannelId) -> String {
     }
 }
 
-/// 通道条参数面板里听感圆点的点击类型。
-#[derive(Clone, Copy)]
+/// 通道条参数面板里静音开关的右键动作。
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MuteClick {
-    Toggle,
     Solo,
 }
 
@@ -314,31 +309,12 @@ fn strip_controls(
                 .speed(0.01),
         );
     });
-    field_row(ui, t!("panel.channel.mute_solo").as_ref(), |ui| {
-        let rect = ui
-            .allocate_exact_size(
-                egui::vec2(
-                    crate::widgets::audibility::HIT,
-                    crate::widgets::audibility::HIT,
-                ),
-                egui::Sense::hover(),
-            )
-            .0;
-        let audible = !strip.mute;
-        let resp = crate::widgets::audibility::sound(
-            ui,
-            rect,
-            audible,
-            ui.scope_id().with("panel_channel_mute"),
-        );
+    field_row(ui, t!("mix.mute").as_ref(), |ui| {
+        let mut muted = strip.mute;
+        let resp = crate::ui_kit::compat::switch_compact(ui, &mut muted);
         crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.mute"));
-        crate::widgets::a11y::name_checkbox(
-            &resp,
-            t!("panel.channel.mute_solo").to_string(),
-            audible,
-        );
-        if resp.clicked() {
-            *click = Some(MuteClick::Toggle);
+        if muted != strip.mute {
+            strip.mute = muted;
         }
         if resp.secondary_clicked() {
             *click = Some(MuteClick::Solo);
