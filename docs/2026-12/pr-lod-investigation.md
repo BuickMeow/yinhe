@@ -1,7 +1,7 @@
 # PR 音符 LOD 调研与分轨摘要方向
 
 > 日期：2026-12-19
-> 状态：调研与方案讨论，本轮不改生产代码。
+> 状态：调研与方案讨论；原记录不改生产代码。后续追加：用户决定先只落地摘要 z-order 对齐观察效果，见第 7 节。
 > 范围：PR 钢琴卷帘音符 LOD。AR / AM 摘要不在本轮范围。
 > 关联：`docs/2026-11/spec-lod-note-automation.md`、`docs/2026-11/pr-note-visual-investigation.md`
 
@@ -181,3 +181,31 @@ Wooden 上每个摘要段的属性来源是否错位：
 - 摘要聚合单测：`crates/yinhe-wgpu/src/pianoroll/summary.rs` 内
 - 旧设计说明：`docs/2026-11/spec-lod-note-automation.md`
 - 音名标签调研：`docs/2026-11/pr-note-visual-investigation.md`
+
+## 7. 2026-12-19 追加：先行只做摘要 z-order 对齐（不拆轨）
+
+用户决定先不承担按轨摘要的段数/显存增量，**只做零显存成本的 z-order 对齐**，实际看 0↔16 的观感是否已经可以接受；跨轨合并和其余问题暂时通融，按轨摘要留待观察后再定。
+
+### 7.1 实际能对齐的点
+
+- 摘要段本来就是一个 `(key, block)` 一段，段的 `start_tick = min_start` 随块严格递增，所以块间顺序已经是“起点升序”；不存在同起点的多段可排序。
+- 真正的 z-order 差异在**选中轨置顶**：
+  - 原始层 CPU 路径用 `sort_key_z_order_selected`：未选中轨按起点顺序在下；选中轨（含当前编辑轨）按同一实现分组排到后面置顶。
+  - 摘要层 CPU 默认路径（`NoteLayerCache`）之前直接跳过选中轨排序（`selection_hash = 0`、`track_selected_hash = 0`），所以切到 16 tick 摘要后当前轨不再置顶；这就是 0↔16“显示层级变了”里唯一可以只靠排序修的部分。
+  - GPU cull 摘要路径已在 cull compute 用 `track_selected_mask` 对摘要段做未选中/选中分区。
+
+### 7.2 本次落地
+
+- `crates/yinhe-wgpu/src/note_cache.rs`：
+  - 摘要扁平列表复用原始层的 `sort_key_z_order_selected`，按同一套规则排序选中轨（不改变摘要段数、不增加显存、不重扫模型）。
+  - 摘要分键桶缓存仍不依赖 `track_selected`；`track_selected` 变化时只重排 `flat`、更新上传缓存键并重传（`last_summary_track_selected_hash`）。
+  - 选区 `selection` 对摘要仍只走 shader uniform 着色，不重排/不重建。
+- 回归测试：`note_cache::tests::summary_z_order_puts_selected_tracks_on_top`。
+
+### 7.3 已知仍保留的差异（本次不修）
+
+- 摘要段仍按 `(key, block)` 跨轨合并，颜色/力度/长度仍可能来自不同音符；短音符被其他轨道影响的问题仍在。
+- 摘要段只有一个主导轨：若当前选中轨在该块不是主导轨，该块的当前轨短音符仍不会置顶；逐音符选中高亮在摘要下仍是段级近似。
+- 同轨、同块内的合并及 4 倍档位跳变仍在。
+
+验证：`cargo test -p yinhe-wgpu`（101 passed，8 ignored）与 `cargo clippy -p yinhe-wgpu --all-targets` 通过；桌面交互观感待用户实测，Android/iOS 未验证。
