@@ -14,7 +14,9 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use yinhe_core::{ArtistRef, ConductorData, NoteLoader, PcEvent, ProjectMeta, TrackData, YinModel};
+use yinhe_core::{
+    ArtistRef, ConductorData, NoteLoader, PcEvent, ProjectMeta, TrackData, TrackKind, YinModel,
+};
 use yinhe_types::automation::{MidiBinding, binding_max};
 use yinhe_types::{
     AutomationEvent, AutomationLane, AutomationTarget, KEY_COUNT, SegmentShape, TimeSigEvent,
@@ -150,8 +152,16 @@ pub fn parse_bytes_with_encoding(
         // 不按音符数切批：parse_track 的产出单位是整条轨道（为保证 id 顺序，
         // 每轨要先整体排序再发号），轨内无法拆批。批次大小取设备并行度，
         // 既是内存下界，也避免引入与硬件无关的魔法数。
-        let mut loader = NoteLoader::new(total_tracks, 1, per_key_count);
-        let mut tracks: Vec<TrackData> = Vec::with_capacity(total_tracks);
+        // 轨道统计槽位含预置的 0 号 Master；finish 会按最终轨数截断。
+        let mut loader = NoteLoader::new(total_tracks + 1, 1, per_key_count);
+        let mut tracks: Vec<TrackData> = Vec::with_capacity(total_tracks + 1);
+        // MIDI 解析保留的轨道都不带 Master 角色，最终轨序固定为 Master 在前、
+        // 内容轨按原轨序从 1 开始。提前预置，入桶与 lane 直接使用最终轨号，
+        // 避免解析完 ensure_conductor_track 改写全部音符轨号后再全量重算统计。
+        let mut master = TrackData::new(0, 0);
+        master.name = "Master".to_string();
+        master.kind = TrackKind::Master;
+        tracks.push(master);
         let batch_tracks = rayon::current_num_threads().max(1);
         for (batch_idx, batch) in track_events.chunks(batch_tracks).enumerate() {
             let base_track = batch_idx * batch_tracks;
@@ -214,9 +224,10 @@ pub fn parse_bytes_with_encoding(
                     notes,
                 } = parsed_track;
                 if td.name.is_empty() {
-                    td.name = format!("Track {}", tracks.len() + 1);
+                    // tracks 已包含 0 号 Master，tracks.len() 恰好是当前内容轨的 1 起编号。
+                    td.name = format!("Track {}", tracks.len());
                 }
-                // 用最终 model 位置修正 lane.track，避免与后续插入 conductor 后的编号不一致
+                // 直接用最终 model 轨号（含预置 Master 的偏移），不依赖后处理改号。
                 let track_idx = tracks.len() as u16;
                 for lane in td.automation_lanes.iter_mut() {
                     lane.track = track_idx;
@@ -290,14 +301,6 @@ pub fn parse_bytes_with_encoding(
         // 不再跑一次全量 rebuild（旧路径会多扫 1 亿音符）。
         model.refresh_tempo_map();
         model.bump_all_note_revisions();
-
-        // Ensure a conductor track exists at index 0. This does an O(n)
-        // track-index shift if one is missing — kept in the background thread
-        // so the UI doesn't freeze on large files.
-        if model.ensure_conductor_track() {
-            // 只重算统计（轨号整体 +1），不需要再排序/重分块。
-            model.rebuild_stats_only();
-        }
 
         // Purge mimalloc free pages: after load_track_notes drops the
         // per-track temporary Vecs, many pages are idle in mimalloc's

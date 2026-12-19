@@ -238,6 +238,37 @@ fn parse_minimal_midi() {
     assert_eq!(model.notes[60].len(), 1);
 }
 
+/// 回归：解析期预置 Master 后，默认轨名、轨号、统计槽位与原后处理一致。
+#[test]
+fn master_track_is_preinstalled_with_final_track_numbers() {
+    let model = parse_bytes(&minimal_midi_bytes()).expect("parse");
+    assert_eq!(model.tracks.len(), 2);
+    assert_eq!(model.tracks[0].name, "Master");
+    assert_eq!(model.tracks[0].kind, yinhe_core::TrackKind::Master);
+    assert_eq!(model.tracks[1].name, "Track 1");
+    assert_eq!(model.track_note_count, vec![0, 1]);
+    assert_eq!(model.track_audible_count, vec![0, 1]);
+    let n = &model.notes[60][0];
+    assert_eq!(n.track, 1, "内容轨号应直接使用包含 Master 的最终轨号");
+    assert!(!model.tracks[1].clips.is_empty());
+    assert_eq!(model.tracks[1].clips[0].start_tick, 0);
+    assert_eq!(model.tracks[1].clips[0].end_tick, 320);
+
+    // 只有 EndOfTrack 的空轨输入也应保留唯一的预置 Master 与统计槽位。
+    let mut empty = Vec::new();
+    empty.extend_from_slice(b"MThd");
+    empty.extend_from_slice(&6u32.to_be_bytes());
+    empty.extend_from_slice(&[0, 0, 0, 1, 1, 0xE0]);
+    empty.extend_from_slice(b"MTrk");
+    empty.extend_from_slice(&4u32.to_be_bytes());
+    empty.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+    let empty_model = parse_bytes(&empty).expect("parse empty");
+    assert_eq!(empty_model.tracks.len(), 1);
+    assert_eq!(empty_model.tracks[0].kind, yinhe_core::TrackKind::Master);
+    assert_eq!(empty_model.track_note_count, vec![0]);
+    assert_eq!(empty_model.track_audible_count, vec![0]);
+}
+
 /// mmap 文件路径与直接解析字节结果一致（音符数/ppq/id 不变）。
 #[test]
 fn parse_file_with_encoding_matches_bytes() {
