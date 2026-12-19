@@ -325,7 +325,7 @@ fn strip_controls(
             )
             .0;
         let audible = !strip.mute;
-        let resp = crate::widgets::audibility::dot(
+        let resp = crate::widgets::audibility::sound(
             ui,
             rect,
             audible,

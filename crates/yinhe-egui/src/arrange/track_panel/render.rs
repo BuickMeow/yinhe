@@ -205,7 +205,7 @@ pub(super) fn draw_automation_row(
             color32,
         );
         no_drag_rects.push(dot_rect);
-        let resp = crate::widgets::audibility::dot(
+        let resp = crate::widgets::audibility::automation(
             ui,
             dot_rect,
             !muted,
@@ -419,7 +419,7 @@ pub(super) fn draw_track_row(
             crate::widgets::meter::compact_meter(painter, meter_rect, level, hold);
 
             no_drag_rects.push(dot_rect);
-            let resp = crate::widgets::audibility::dot(
+            let resp = crate::widgets::audibility::sound(
                 ui,
                 dot_rect,
                 !muted,
