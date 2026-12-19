@@ -1625,3 +1625,37 @@ fn overlapping_same_key_lifo_survives_other_key_off() {
         "LIFO 应把 2 起音配给 4 关音；实际 {notes:?}"
     );
 }
+
+/// 回归：配对栈按 global_ch（端口 + 通道）隔离，且同槽位弹空后可继续复用。
+#[test]
+fn pairing_stacks_are_port_scoped_and_reusable() {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"MThd");
+    data.extend_from_slice(&6u32.to_be_bytes());
+    data.extend_from_slice(&[0, 0, 0, 1, 1, 0xE0]);
+    let track: &[u8] = &[
+        0x00, 0xFF, 0x21, 0x01, 0x00, // port 0
+        0x00, 0x90, 60, 100, // port0 on, tick 0
+        0x01, 0xFF, 0x21, 0x01, 0x01, // port 1 at tick 1
+        0x00, 0x90, 60, 90, // port1 on, tick 1
+        0x01, 0x80, 60, 0, // port1 off, tick 2
+        0x01, 0xFF, 0x21, 0x01, 0x00, // back port0 at tick 3
+        0x00, 0x80, 60, 0, // port0 off, tick 3
+        0x01, 0x90, 60, 70, // port0 on, tick 4（栈空后复用）
+        0x01, 0x80, 60, 0, // port0 off, tick 5
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    data.extend_from_slice(b"MTrk");
+    data.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    data.extend_from_slice(track);
+    let model = parse_bytes(&data).expect("parse");
+    let notes: Vec<(u32, u32, u8)> = model.notes[60]
+        .iter()
+        .map(|n| (n.start_tick, n.end_tick, n.velocity))
+        .collect();
+    assert_eq!(
+        notes,
+        vec![(0, 3, 100), (1, 2, 90), (4, 5, 70)],
+        "端口隔离与弹空复用后的配对必须保持原语义"
+    );
+}
