@@ -22,10 +22,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wgpu::{
-    Device, Features, Instance, InstanceDescriptor, Queue, Texture, TextureFormat, TextureUsages,
-    TextureView,
-};
+use wgpu::{Device, Queue, Texture, TextureFormat, TextureView};
 use yinhe_core::{Selection, YinModel};
 use yinhe_types::{KEY_COUNT, NoteSource, Orientation, PianoRollView, TimelineViewBase};
 
@@ -35,11 +32,18 @@ use yinhe_wgpu::{
     select_summary_level,
 };
 
+#[cfg(test)]
+use super::test_util::{diff_images, headless_device, read_rgba};
 use super::{GpuUploadState, HiddenKeyMask, hidden_key_mask, upload};
 
 pub(super) const WIDTH: u32 = 1536;
 pub(super) const HEIGHT: u32 = 1024;
 pub(super) const KEY_HEIGHT: f32 = 8.0;
+
+#[cfg(test)]
+pub(super) fn make_target(device: &Device, format: TextureFormat) -> (Texture, TextureView) {
+    super::test_util::make_target(device, WIDTH, HEIGHT, format)
+}
 const FRAME_MS: f64 = 1000.0 / 60.0;
 
 fn env_usize(name: &str, default: usize) -> usize {
@@ -125,106 +129,6 @@ impl RssPeak {
 
 fn gpu_mb() -> f64 {
     yinhe_memtrace::gpu_resource_bytes() as f64 / 1_048_576.0
-}
-
-pub(super) fn headless_device() -> Option<(Device, Queue)> {
-    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    let desc = wgpu::DeviceDescriptor {
-        required_features: adapter.features() & Features::INDIRECT_FIRST_INSTANCE,
-        ..Default::default()
-    };
-    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
-    Some((device, queue))
-}
-
-pub(super) fn read_rgba(
-    device: &Device,
-    queue: &Queue,
-    texture: &Texture,
-    width: u32,
-    height: u32,
-) -> Vec<u8> {
-    let bytes_per_row = width * 4;
-    let aligned_row = bytes_per_row.div_ceil(256) * 256;
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("retire_readback"),
-        size: (aligned_row * height) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(aligned_row),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([enc.finish()]);
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let done2 = done.clone();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
-        done2.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("poll failed");
-    assert!(done.load(std::sync::atomic::Ordering::SeqCst));
-    let mapped = buffer.slice(..).get_mapped_range().expect("readback map");
-    let mut out = Vec::with_capacity((width * height * 4) as usize);
-    for row in 0..height {
-        let start = row as usize * aligned_row as usize;
-        out.extend_from_slice(&mapped[start..start + bytes_per_row as usize]);
-    }
-    drop(mapped);
-    buffer.unmap();
-    out
-}
-
-pub(super) fn diff_images(a: &[u8], b: &[u8]) -> (usize, usize) {
-    let mut bytes = 0usize;
-    let mut pixels = 0usize;
-    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
-        if pa != pb {
-            pixels += 1;
-            bytes += pa.iter().zip(pb).filter(|(x, y)| x != y).count();
-        }
-    }
-    (bytes, pixels)
-}
-
-pub(super) fn make_target(device: &Device, format: TextureFormat) -> (Texture, TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("retire_target"),
-        size: wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&Default::default());
-    (texture, view)
 }
 
 pub(super) fn make_view(ppu: f32, scroll_x: f32) -> PianoRollView {

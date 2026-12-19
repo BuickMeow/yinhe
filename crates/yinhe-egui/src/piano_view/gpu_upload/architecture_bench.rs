@@ -4,7 +4,7 @@
 //! 原型仅在测试模块中，不接生产设置、不替换桌面路径：
 //! - `architecture_bench`：合成候选量矩阵（LOD 关闭）四方案 + D 代理驻留/工作区估算
 //! - `architecture_edit_bench`：真实内容编辑（仅修订、移动、力度、插入、删除、撤销/重做）
-//! - `architecture_lod_bench`：真实黑乐谱八档 LOD 预构建、连续跨档缩放与缩小换位再放大
+//! - `architecture_lod_bench`：真实黑乐谱五档 LOD 预构建、连续跨档缩放与缩小换位再放大
 //!
 //! 运行（每行单独进程，测试时间 <120s）：
 //!   YIN_ARCH_N=1000000 YIN_ARCH_OVERLAP=low \
@@ -21,10 +21,11 @@ use yinhe_test_helpers::make_midi;
 use yinhe_types::{KEY_COUNT, Note, NoteSource};
 
 use super::retirement_bench::{
-    CpuPath, GpuInitMetrics, GpuPath, HEIGHT, WIDTH, diff_images, empty_selection_uniform,
-    headless_device, make_colors, make_target, make_uniforms, make_view, read_rgba,
+    CpuPath, GpuInitMetrics, GpuPath, HEIGHT, WIDTH, empty_selection_uniform, make_colors,
+    make_uniforms, make_view,
 };
 use super::retirement_synth::{Overlap, SynthMidi, build_synth};
+use super::test_util::{diff_images, headless_device, make_target, read_rgba};
 use yinhe_wgpu::{
     GpuUploadStats, InstanceRenderer, NoteInstance, SUMMARY_BLOCK_TICKS, Uniforms,
     build_key_notes_in_range, compact_identical_geometry, select_summary_level,
@@ -179,7 +180,7 @@ impl LocalDirect {
                 block: None,
             }
         };
-        let (target, target_view) = make_target(device, format);
+        let (target, target_view) = make_target(device, WIDTH, HEIGHT, format);
         Self {
             slots: [new_slot(), new_slot()],
             target,
@@ -312,7 +313,7 @@ impl LocalCull {
                 block: None,
             }
         };
-        let (target, target_view) = make_target(device, format);
+        let (target, target_view) = make_target(device, WIDTH, HEIGHT, format);
         Self {
             slots: [new_slot(), new_slot()],
             target,
@@ -968,23 +969,6 @@ fn architecture_bench() {
     );
     print!("{}", report_log("Block-compute (B)", &b_log));
 
-    // D：全曲原始音符 + 全部摘要常驻，仅当前候选的可见索引/args 工作区。
-    // 帧耗时用同 compute 路径（GPU-full）作上界代理；工作区按实测 dispatch 候选容量估算。
-    if let Some(init) = &gpu_log.init_metrics {
-        let workspace_full = init.workspace_bytes as f64 / 1_048_576.0;
-        let candidate_ws = gpu_log.candidate_max as f64 * (4.0 + 40.0 / 256.0) / 1_048_576.0;
-        let d_est = (gpu_log.resident_gpu_mib - workspace_full + candidate_ws).max(0.0);
-        println!(
-            "[D-proxy NOT implemented] frame~=GPU-full | resident raw+summaries {:.1}MiB + local workspace(peak candidates {} -> {:.2}MiB) = {:.1}MiB (GPU-full resident {:.1}MiB, saves {:.1}MiB) | 8B-compressed raw would save {:.1}MiB (estimate only, not implemented)",
-            gpu_log.resident_gpu_mib - workspace_full,
-            gpu_log.candidate_max,
-            candidate_ws,
-            d_est,
-            gpu_log.resident_gpu_mib,
-            gpu_log.resident_gpu_mib - d_est,
-            total_notes as f64 * 4.0 / 1_048_576.0,
-        );
-    }
     println!(
         "gpu_init_ms={:.1} cpu_first={:.1}ms",
         gpu_log.init_ms,
@@ -1974,7 +1958,7 @@ fn old_for_insert_note(
         .unwrap_or(fallback)
 }
 
-// ── 真实黑乐谱：预构建八档 LOD、连续跨全部档位缩放、缩小换位再放大 ──
+// ── 真实黑乐谱：预构建保留档 LOD、连续跨档缩放、缩小换位再放大 ──
 
 fn dense_tick_for_arch(path: &str, model: &YinModel) -> f32 {
     if let Ok(v) = std::env::var("YIN_ARCH_CENTER_TICK")
@@ -2161,7 +2145,7 @@ fn architecture_lod_bench() {
     );
     let mut max_candidate_cap = 0u32;
 
-    // 1) 连续跨越全部八档 + 进入原始层
+    // 1) 连续跨越全部保留档 + 进入原始层
     let mut plan: Vec<(f32, &'static str)> = Vec::new();
     for level in 0..SUMMARY_BLOCK_TICKS.len() {
         let lower = if level == 0 {
@@ -2543,88 +2527,6 @@ fn make_uniforms_wh(
     }
 }
 
-fn make_target_wh(
-    device: &Device,
-    width: u32,
-    height: u32,
-    format: TextureFormat,
-) -> (Texture, TextureView) {
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("lod_config_target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = target.create_view(&Default::default());
-    (target, view)
-}
-
-fn read_rgba_wh(
-    device: &Device,
-    queue: &Queue,
-    texture: &Texture,
-    width: u32,
-    height: u32,
-) -> Vec<u8> {
-    let row_bytes = width * 4;
-    let aligned_row = row_bytes.div_ceil(256) * 256;
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("lod_config_readback"),
-        size: (aligned_row * height) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(aligned_row),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([enc.finish()]);
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let done2 = done.clone();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
-        done2.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("poll failed");
-    assert!(done.load(std::sync::atomic::Ordering::SeqCst));
-    let mapped = buffer.slice(..).get_mapped_range().expect("map");
-    let mut out = Vec::with_capacity((width * height * 4) as usize);
-    for row in 0..height {
-        let start = row as usize * aligned_row as usize;
-        out.extend_from_slice(&mapped[start..start + row_bytes as usize]);
-    }
-    drop(mapped);
-    buffer.unmap();
-    out
-}
-
 fn summary_payload_and_workspace(
     summaries: &[(Vec<NoteInstance>, [u32; KEY_COUNT + 1])],
 ) -> (u64, u64, u64) {
@@ -2895,7 +2797,7 @@ fn lod_config_bench() {
             let uniforms = make_uniforms_wh(&view, tracks, spec.width, spec.height);
             let selected =
                 yinhe_wgpu::select_summary_level_in(blocks, spec.ppu).map(|idx| blocks[idx]);
-            let (target, target_view) = make_target_wh(&device, spec.width, spec.height, format);
+            let (target, target_view) = make_target(&device, spec.width, spec.height, format);
 
             gpu.upload_uniforms(uniforms);
             let stats_before = gpu.gpu_upload_stats();
@@ -2915,7 +2817,7 @@ fn lod_config_bench() {
             let draw_calls = gpu.last_draw_calls();
             let draw_entries = gpu.last_draw_entries();
             let candidate_cap = gpu.last_dispatched_candidate_capacity();
-            let img = read_rgba_wh(&device, &queue, &target, spec.width, spec.height);
+            let img = read_rgba(&device, &queue, &target, spec.width, spec.height);
 
             // 稳态帧（同视口重复绘制，cull dispatch 应 skip）。
             let mut steady = Vec::new();
@@ -2935,7 +2837,7 @@ fn lod_config_bench() {
             let level_idx = yinhe_wgpu::select_summary_level_in(blocks, spec.ppu);
             let ref_img = if let Some(li) = level_idx {
                 let segs = filter_summary_for_ref(&summaries[li].0, &view, spec.width, spec.height);
-                let (rt, rv) = make_target_wh(&device, spec.width, spec.height, format);
+                let (rt, rv) = make_target(&device, spec.width, spec.height, format);
                 cpu_ref.upload_uniforms(uniforms);
                 ref_key += 1;
                 cpu_ref.upload_owned_notes(0, ref_key, segs);
@@ -2945,7 +2847,7 @@ fn lod_config_bench() {
                 device
                     .poll(wgpu::PollType::wait_indefinitely())
                     .expect("poll failed");
-                read_rgba_wh(&device, &queue, &rt, spec.width, spec.height)
+                read_rgba(&device, &queue, &rt, spec.width, spec.height)
             } else {
                 vec![0; (spec.width * spec.height * 4) as usize]
             };
@@ -3116,7 +3018,7 @@ fn lod_config_long_bench() {
             let view = make_view_wh(ppu, 0.0, 0.0, w, h, orientation);
             let uniforms = make_uniforms_wh(&view, tracks, w, h);
             let selected = yinhe_wgpu::select_summary_level_in(blocks, ppu).map(|i| blocks[i]);
-            let (target, tv) = make_target_wh(&device, w, h, format);
+            let (target, tv) = make_target(&device, w, h, format);
             gpu.upload_uniforms(uniforms);
             let stats0 = gpu.gpu_upload_stats();
             let t = Instant::now();
@@ -3128,7 +3030,7 @@ fn lod_config_long_bench() {
                 .expect("poll");
             let first_ms = ms(t.elapsed());
             let (wb, wc, _) = stats_delta(stats0, gpu.gpu_upload_stats());
-            let img = read_rgba_wh(&device, &queue, &target, w, h);
+            let img = read_rgba(&device, &queue, &target, w, h);
             let mut steady = Vec::new();
             for _ in 0..3 {
                 let t = Instant::now();
@@ -3144,7 +3046,7 @@ fn lod_config_long_bench() {
             let level_idx = yinhe_wgpu::select_summary_level_in(blocks, ppu);
             let ref_img = if let Some(li) = level_idx {
                 let segs = filter_summary_for_ref(&summaries[li].0, &view, w, h);
-                let (rt, rv) = make_target_wh(&device, w, h, format);
+                let (rt, rv) = make_target(&device, w, h, format);
                 cpu_ref.upload_uniforms(uniforms);
                 ref_key += 1;
                 cpu_ref.upload_owned_notes(0, ref_key, segs);
@@ -3154,7 +3056,7 @@ fn lod_config_long_bench() {
                 device
                     .poll(wgpu::PollType::wait_indefinitely())
                     .expect("poll");
-                read_rgba_wh(&device, &queue, &rt, w, h)
+                read_rgba(&device, &queue, &rt, w, h)
             } else {
                 vec![0; (w * h * 4) as usize]
             };
@@ -3313,9 +3215,9 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
     let mut c_local = Cache::default();
     let mut c_local_nc = Cache::default();
 
-    let (full_target, full_view) = make_target_wh(&device, w, h, format);
-    let (local_target, local_view) = make_target_wh(&device, w, h, format);
-    let (local_nc_target, local_nc_view) = make_target_wh(&device, w, h, format);
+    let (full_target, full_view) = make_target(&device, w, h, format);
+    let (local_target, local_view) = make_target(&device, w, h, format);
+    let (local_nc_target, local_nc_view) = make_target(&device, w, h, format);
 
     let mut selected: std::collections::HashSet<u16> = std::collections::HashSet::new();
     let mut hidden: HashSet<(u16, u32, u8)> = HashSet::new();
@@ -3409,9 +3311,9 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
-        let fi = read_rgba_wh(&device, &queue, &full_target, w, h);
-        let li = read_rgba_wh(&device, &queue, &local_target, w, h);
-        let nci = read_rgba_wh(&device, &queue, &local_nc_target, w, h);
+        let fi = read_rgba(&device, &queue, &full_target, w, h);
+        let li = read_rgba(&device, &queue, &local_target, w, h);
+        let nci = read_rgba(&device, &queue, &local_nc_target, w, h);
         let (bytes, px) = diff_images(&fi, &li);
         assert_eq!(
             px,
@@ -3441,7 +3343,7 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
     );
 
     // 连续提交不 poll：工作区必须轮转到新槽位；全部在途后等待回收，不覆盖在途数据。
-    let (inf_target, inf_view) = make_target_wh(&device, w, h, format);
+    let (inf_target, inf_view) = make_target(&device, w, h, format);
     let mut inflight = InstanceRenderer::new_with_summary_blocks_and_workspace(
         device.clone(),
         queue.clone(),
@@ -3502,14 +3404,14 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
                 &mut cf,
             );
             frend.upload_uniforms(uniforms);
-            let (ft, fv) = make_target_wh(&device, w, h, format);
+            let (ft, fv) = make_target(&device, w, h, format);
             let mut enc = device.create_command_encoder(&Default::default());
             frend.draw(&mut enc, &fv, w, h);
             queue.submit([enc.finish()]);
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("poll");
-            let fi = read_rgba_wh(&device, &queue, &ft, w, h);
+            let fi = read_rgba(&device, &queue, &ft, w, h);
             last_full_img = Some(fi);
         }
     }
@@ -3518,7 +3420,7 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
         .expect("poll");
     let st = inflight.cull_workspace_stats();
     assert_eq!(st.in_flight_slots, 0, "poll 后槽位应释放: {st:?}");
-    let inf_img = read_rgba_wh(&device, &queue, &inf_target, w, h);
+    let inf_img = read_rgba(&device, &queue, &inf_target, w, h);
     assert_eq!(
         inf_img,
         last_full_img.expect("final full reference image"),

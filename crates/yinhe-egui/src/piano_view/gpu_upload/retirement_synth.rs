@@ -22,9 +22,9 @@ use yinhe_core::Selection;
 use yinhe_types::{KEY_COUNT, Note, NoteBucket, NoteSource};
 
 use super::retirement_bench::{
-    CpuPath, FrameMetrics, GpuPath, WIDTH, diff_images, headless_device, make_colors,
-    make_uniforms, make_view,
+    CpuPath, FrameMetrics, GpuPath, WIDTH, make_colors, make_uniforms, make_view,
 };
+use super::test_util::{diff_images, headless_device};
 
 const TRACKS: usize = 64;
 const SCREENS: usize = 3;
