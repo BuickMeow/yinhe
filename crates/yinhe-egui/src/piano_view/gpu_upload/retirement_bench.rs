@@ -31,7 +31,8 @@ use yinhe_types::{KEY_COUNT, NoteSource, Orientation, PianoRollView, TimelineVie
 
 use yinhe_wgpu::{
     InstanceRenderer, NoteBufferKey, NoteCacheParams, NoteLayerCache, SUMMARY_BLOCK_TICKS,
-    Uniforms, build_all_notes, build_summaries, hash_bools, hash_hidden, select_summary_level,
+    Uniforms, build_all_notes, build_summary, hash_bools, hash_hidden, plan_window,
+    select_summary_level,
 };
 
 use super::{CullRebuild, GpuUploadState, HiddenKeyMask, hidden_key_mask, upload};
@@ -392,6 +393,8 @@ struct GpuInitMetrics {
     upload_summaries: f64,
     notes_count: usize,
     summary_count: usize,
+    /// (block_ticks, 段数, 构建 ms) 共 8 档。
+    summary_levels: Vec<(u32, usize, f64)>,
 }
 
 struct GpuPath {
@@ -446,9 +449,17 @@ impl GpuPath {
         metrics.upload_notes = elapsed_ms(t);
 
         if lod_enabled {
-            let t = Instant::now();
-            let summaries = build_summaries(&notes, &offsets);
-            metrics.build_summaries = elapsed_ms(t);
+            let mut summaries = Vec::with_capacity(SUMMARY_BLOCK_TICKS.len());
+            let mut levels = Vec::with_capacity(SUMMARY_BLOCK_TICKS.len());
+            let t_all = Instant::now();
+            for &block in &SUMMARY_BLOCK_TICKS {
+                let t = Instant::now();
+                let (summary, summary_offsets) = build_summary(&notes, &offsets, block);
+                levels.push((block, summary.len(), elapsed_ms(t)));
+                summaries.push((summary, summary_offsets));
+            }
+            metrics.build_summaries = elapsed_ms(t_all);
+            metrics.summary_levels = levels;
             metrics.summary_count = summaries.iter().map(|(s, _)| s.len()).sum();
             let t = Instant::now();
             self.renderer.upload_summary_for_cull(&summaries);
@@ -745,6 +756,20 @@ fn retirement_bench() {
                 init.summary_count as f64 * 12.0 / 1_048_576.0,
                 gpu_total_mem_delta,
             );
+            if !init.summary_levels.is_empty() {
+                let detail: Vec<String> = init
+                    .summary_levels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (block, count, ms))| {
+                        format!(
+                            "L{i} {block}: {count} 段/{:.2} MiB/{ms:.2}ms",
+                            *count as f64 * 12.0 / 1_048_576.0
+                        )
+                    })
+                    .collect();
+                println!("[GPU 八档摘要] {}", detail.join(" | "));
+            }
             let cpu_img = read_rgba(&device, &queue, &cpu.target, WIDTH, HEIGHT);
             let gpu_img = read_rgba(&device, &queue, &gpu.target, WIDTH, HEIGHT);
             let (bytes, pixels) = diff_images(&cpu_img, &gpu_img);
@@ -991,6 +1016,14 @@ fn retirement_bench() {
         let mut gpu_total = Vec::new();
         let mut cpu_rebuilds = 0usize;
         let mut max_pixel_diff = 0usize;
+        let scroll_level = select_summary_level(ppu);
+        let scroll_block = scroll_level.map(|i| SUMMARY_BLOCK_TICKS[i]);
+        let mut prev_plan: Option<(u32, u32)> = None;
+        let mut tick_overlap_sum = 0f64;
+        let mut tick_window_sum = 0f64;
+        let mut block_overlap_sum = 0f64;
+        let mut block_window_sum = 0f64;
+        let mut window_pairs = 0usize;
         for i in 0..steps {
             let left = if steps <= 1 {
                 0.0
@@ -1000,6 +1033,23 @@ fn retirement_bench() {
             let scroll_x = left * ppu;
             let view = make_view(ppu, scroll_x);
             let uniforms = make_uniforms(&view, colors.len());
+            if let Some(block) = scroll_block {
+                let w = plan_window(&view, WIDTH as f32, HEIGHT as f32);
+                if let Some((ps, pe)) = prev_plan {
+                    let overlap = pe.min(w.tick_end).saturating_sub(ps.max(w.tick_start)) as f64;
+                    tick_overlap_sum += overlap;
+                    tick_window_sum += (w.tick_end - w.tick_start) as f64;
+                    let pb0 = ps / block;
+                    let pb1 = pe.div_ceil(block);
+                    let cb0 = w.tick_start / block;
+                    let cb1 = w.tick_end.div_ceil(block);
+                    let over = pb1.min(cb1).saturating_sub(pb0.max(cb0)) as f64;
+                    block_overlap_sum += over;
+                    block_window_sum += (cb1 - cb0) as f64;
+                    window_pairs += 1;
+                }
+                prev_plan = Some((w.tick_start, w.tick_end));
+            }
             let cf = cpu.frame(
                 &device,
                 &queue,
@@ -1077,6 +1127,18 @@ fn retirement_bench() {
                 max_pixel_diff
             );
         }
+        if let Some(block) = scroll_block
+            && window_pairs > 0
+        {
+            println!(
+                "[跨窗口重叠 block={block} 对={window_pairs}] tick 重叠均值 {:.1}%，摘要块重叠均值 {:.1}%，平均每窗 {:.1} 块（重叠 {:.1}，新增 {:.1}）",
+                tick_overlap_sum / tick_window_sum.max(1.0) * 100.0,
+                block_overlap_sum / block_window_sum.max(1.0) * 100.0,
+                block_window_sum / window_pairs as f64,
+                block_overlap_sum / window_pairs as f64,
+                (block_window_sum - block_overlap_sum) / window_pairs as f64
+            );
+        }
     }
 
     // ── 5. 随机跳转 ──
@@ -1094,10 +1156,35 @@ fn retirement_bench() {
         let mut gpu_total = Vec::new();
         let mut cpu_rebuilds = 0usize;
         let mut max_pixel_diff = 0usize;
+        let jump_level = select_summary_level(ppu);
+        let jump_block = jump_level.map(|i| SUMMARY_BLOCK_TICKS[i]);
+        let mut prev_jump_plan: Option<(u32, u32)> = None;
+        let mut jump_tick_overlap = 0f64;
+        let mut jump_tick_total = 0f64;
+        let mut jump_block_overlap = 0f64;
+        let mut jump_block_total = 0f64;
+        let mut jump_pairs = 0usize;
         for (idx, f) in fractions.iter().enumerate() {
             let left = max_left * f;
             let view = make_view(ppu, left * ppu);
             let uniforms = make_uniforms(&view, colors.len());
+            if let Some(block) = jump_block {
+                let w = plan_window(&view, WIDTH as f32, HEIGHT as f32);
+                if let Some((ps, pe)) = prev_jump_plan {
+                    let overlap = pe.min(w.tick_end).saturating_sub(ps.max(w.tick_start)) as f64;
+                    jump_tick_overlap += overlap;
+                    jump_tick_total += (w.tick_end - w.tick_start) as f64;
+                    let pb0 = ps / block;
+                    let pb1 = pe.div_ceil(block);
+                    let cb0 = w.tick_start / block;
+                    let cb1 = w.tick_end.div_ceil(block);
+                    let over = pb1.min(cb1).saturating_sub(pb0.max(cb0)) as f64;
+                    jump_block_overlap += over;
+                    jump_block_total += (cb1 - cb0) as f64;
+                    jump_pairs += 1;
+                }
+                prev_jump_plan = Some((w.tick_start, w.tick_end));
+            }
             let cf = cpu.frame(
                 &device,
                 &queue,
@@ -1177,6 +1264,15 @@ fn retirement_bench() {
                 max_pixel_diff
             );
         }
+        if let Some(block) = jump_block
+            && jump_pairs > 0
+        {
+            println!(
+                "[随机跳转重叠 block={block} 对={jump_pairs}] tick 重叠均值 {:.1}%，摘要块重叠均值 {:.1}%",
+                jump_tick_overlap / jump_tick_total.max(1.0) * 100.0,
+                jump_block_overlap / jump_block_total.max(1.0) * 100.0
+            );
+        }
     }
 
     // ── 6. 播放跟随（固定缩放，每帧前进 1px，30 帧）──
@@ -1247,6 +1343,134 @@ fn retirement_bench() {
         );
         println!(
             "\n[播放跟随 {frames}帧 ppu=0.15] CPU：准备 {:.2}/{:.2}/{:.2}，上传 {:.2}/{:.2}/{:.2}，绘制 {:.2}/{:.2}/{:.2}，总计 {:.2}/{:.2}/{:.2} ms；重建 {cpu_rebuilds}/{frames}",
+            cs.0.0,
+            cs.0.1,
+            cs.0.2,
+            cs.1.0,
+            cs.1.1,
+            cs.1.2,
+            cs.2.0,
+            cs.2.1,
+            cs.2.2,
+            cs.3.0,
+            cs.3.1,
+            cs.3.2
+        );
+        if !gpu_total.is_empty() {
+            let gs = (stats(&gpu_upload), stats(&gpu_draw), stats(&gpu_total));
+            println!(
+                "GPU：上传状态机 {:.2}/{:.2}/{:.2}，绘制 {:.2}/{:.2}/{:.2}，总计 {:.2}/{:.2}/{:.2} ms；最大像素差 {}",
+                gs.0.0,
+                gs.0.1,
+                gs.0.2,
+                gs.1.0,
+                gs.1.1,
+                gs.1.2,
+                gs.2.0,
+                gs.2.1,
+                gs.2.2,
+                max_pixel_diff
+            );
+        }
+    }
+
+    // ── 6b. 跨多个预取窗口的播放跟随（高速推进，覆盖窗口复用/跨窗重建）──
+    if scenarios.contains("playback_cross") || scenarios.contains("playback") {
+        let ppu = 0.15f32;
+        let visible_ticks = WIDTH as f32 / ppu;
+        let max_left = (tick_length as f32 - visible_ticks).max(0.0);
+        let start_left = (tick_length as f32 * 0.25 - visible_ticks * 0.5)
+            .max(0.0)
+            .min(max_left);
+        let frames = env_usize("YIN_RETIRE_PLAYBACK_CROSS_FRAMES", 480);
+        let advance_ticks = 64.0f32;
+        let mut cpu_prepare = Vec::new();
+        let mut cpu_upload = Vec::new();
+        let mut cpu_draw = Vec::new();
+        let mut cpu_total = Vec::new();
+        let mut gpu_upload = Vec::new();
+        let mut gpu_draw = Vec::new();
+        let mut gpu_total = Vec::new();
+        let mut cpu_rebuilds = 0usize;
+        let mut max_pixel_diff = 0usize;
+        for i in 0..frames {
+            let left = (start_left + i as f32 * advance_ticks).min(max_left);
+            let view = make_view(ppu, left * ppu);
+            let uniforms = make_uniforms(&view, colors.len());
+            let cf = cpu.frame(
+                &device,
+                &queue,
+                model.as_ref(),
+                &view,
+                uniforms,
+                &track_visible,
+                &track_selected,
+                &hidden_notes,
+                &selection,
+                &revisions,
+            );
+            cpu_prepare.push(cf.prepare.as_secs_f64() * 1e3);
+            cpu_upload.push(cf.upload.as_secs_f64() * 1e3);
+            cpu_draw.push(cf.draw.as_secs_f64() * 1e3);
+            cpu_total.push(cf.total().as_secs_f64() * 1e3);
+            cpu_rebuilds += usize::from(cf.changed);
+            if let Some(gpu) = gpu.as_mut() {
+                let gf = gpu.frame(
+                    &device,
+                    &queue,
+                    &model,
+                    uniforms,
+                    revision,
+                    &revisions,
+                    &track_visible,
+                    &track_selected,
+                    &hidden_notes,
+                );
+                gpu_upload.push(gf.upload.as_secs_f64() * 1e3);
+                gpu_draw.push(gf.draw.as_secs_f64() * 1e3);
+                gpu_total.push(gf.total().as_secs_f64() * 1e3);
+                if i == 0 || i == frames / 2 || i + 1 == frames {
+                    let cpu_img = read_rgba(&device, &queue, &cpu.target, WIDTH, HEIGHT);
+                    let gpu_img = read_rgba(&device, &queue, &gpu.target, WIDTH, HEIGHT);
+                    let (_, pixels) = diff_images(&cpu_img, &gpu_img);
+                    max_pixel_diff = max_pixel_diff.max(pixels);
+                    if pixels > 0 {
+                        let mut min_x = WIDTH;
+                        let mut max_x = 0u32;
+                        let mut min_y = HEIGHT;
+                        let mut max_y = 0u32;
+                        for (idx, (a, b)) in cpu_img
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(gpu_img.as_chunks::<4>().0)
+                            .enumerate()
+                        {
+                            if a != b {
+                                let x = idx as u32 % WIDTH;
+                                let y = idx as u32 / WIDTH;
+                                min_x = min_x.min(x);
+                                max_x = max_x.max(x);
+                                min_y = min_y.min(y);
+                                max_y = max_y.max(y);
+                            }
+                        }
+                        println!(
+                            "[播放跟随跨窗像素] frame {i} left {left:.2} diff {pixels}px bbox x {min_x}..={max_x} y {min_y}..={max_y}"
+                        );
+                    }
+                }
+            }
+        }
+        let cs = (
+            stats(&cpu_prepare),
+            stats(&cpu_upload),
+            stats(&cpu_draw),
+            stats(&cpu_total),
+        );
+        println!(
+            "\n[播放跟随跨窗 {frames}帧 ppu=0.15 每帧{advance_ticks:.0}tick 总跨度{:.0}tick] CPU：准备 {:.2}/{:.2}/{:.2}，上传 {:.2}/{:.2}/{:.2}，绘制 {:.2}/{:.2}/{:.2}，总计 {:.2}/{:.2}/{:.2} ms；重建 {cpu_rebuilds}/{frames}",
+            frames as f32 * advance_ticks,
             cs.0.0,
             cs.0.1,
             cs.0.2,
