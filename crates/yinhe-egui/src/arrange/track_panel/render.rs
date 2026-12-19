@@ -16,12 +16,6 @@ pub fn compact_font(lh: f32) -> egui::FontId {
     egui::FontId::proportional((lh * 0.45).clamp(8.0, 14.0))
 }
 
-/// 独奏时只让独奏轨的灯亮；没有独奏时按各自静音状态。
-fn track_light_lit(audibility: yinhe_types::Audibility, any_solo: bool) -> bool {
-    audibility != yinhe_types::Audibility::Muted
-        && (!any_solo || audibility == yinhe_types::Audibility::Soloed)
-}
-
 /// 行右侧电平表与听感圆点的矩形。
 ///
 /// 圆点放在电平表左侧，留 2px 间隙；旧版把圆点叠在右下角，和电平表重合。
@@ -128,7 +122,7 @@ pub(super) fn draw_automation_row(
     am_lane_selected: &std::collections::HashSet<(u16, yinhe_types::AutomationTarget)>,
     am_ms: &mut std::collections::HashMap<
         (u16, yinhe_types::AutomationTarget),
-        yinhe_types::AmMsState,
+        yinhe_types::AmMuteState,
     >,
     show_details: bool,
     hover_track: Option<usize>,
@@ -136,8 +130,7 @@ pub(super) fn draw_automation_row(
     cursor_tick: Option<f64>,
     no_drag_rects: &mut Vec<egui::Rect>,
     lane_even: egui::Color32,
-    any_track_solo: bool,
-    track_audibility: yinhe_types::Audibility,
+    lane_targets: &[yinhe_types::AutomationTarget],
 ) -> (bool, Vec<super::types::TrackAction>) {
     let mut am_ms_dirty = false;
     let mut actions = Vec::new();
@@ -199,9 +192,9 @@ pub(super) fn draw_automation_row(
     // 听感圆点：右下角，亮 = 可听，灭 = 静音。
     // 与普通轨一致，紧凑模式（!show_details）不显示。
     if show_details {
-        let key = (track_info[track].index, lane.target.clone());
-        let st = am_ms.get(&key).copied().unwrap_or_default();
-        let audibility = st.audibility();
+        let track_index = track_info[track].index;
+        let key = (track_index, lane.target.clone());
+        let muted = am_ms.get(&key).is_some_and(|s| s.mute);
         // 自动化表：编辑/播放光标处该 lane 的值（基线依种类）。
         let (meter_rect, dot_rect) = meter_and_dot_rects(row_rect);
         crate::widgets::meter::automation_meter(
@@ -212,39 +205,50 @@ pub(super) fn draw_automation_row(
             color32,
         );
         no_drag_rects.push(dot_rect);
-        let lit = audibility != yinhe_types::Audibility::Muted
-            && (!any_track_solo || track_audibility == yinhe_types::Audibility::Soloed);
         let resp = crate::widgets::audibility::dot(
             ui,
             dot_rect,
-            lit,
+            !muted,
             egui::Id::unique(("am_audible", track, sub)),
         );
         crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.arrange.am_mute"));
-        let next = if resp.clicked() {
-            Some(if audibility == yinhe_types::Audibility::Muted {
-                yinhe_types::Audibility::Normal
-            } else {
-                yinhe_types::Audibility::Muted
-            })
-        } else if resp.secondary_clicked() {
-            Some(if audibility == yinhe_types::Audibility::Soloed {
-                yinhe_types::Audibility::Normal
-            } else {
-                yinhe_types::Audibility::Soloed
-            })
-        } else {
-            None
-        };
-        if let Some(next) = next {
-            let mut state = st;
-            state.set_audibility(next);
-            if state == yinhe_types::AmMsState::default() {
+        if resp.clicked() {
+            if muted {
                 am_ms.remove(&key);
             } else {
-                am_ms.insert(key, state);
+                am_ms.insert(key, yinhe_types::AmMuteState { mute: true });
             }
             am_ms_dirty = true;
+        } else if resp.secondary_clicked() {
+            // 右键独奏：轨内这组 lane 只留目标发送，不影响其他音轨。
+            let mut items: Vec<(yinhe_types::AutomationTarget, bool)> = lane_targets
+                .iter()
+                .map(|target| {
+                    let muted = am_ms
+                        .get(&(track_index, target.clone()))
+                        .is_some_and(|s| s.mute);
+                    (target.clone(), muted)
+                })
+                .collect();
+            if let Some(target) = items.iter().position(|(t, _)| *t == lane.target)
+                && yinhe_types::solo_mute_group(
+                    &mut items,
+                    target,
+                    |_, _| true,
+                    |(_, muted)| *muted,
+                    |(_, muted), want| *muted = want,
+                )
+            {
+                for (target, muted) in items {
+                    let key = (track_index, target);
+                    if muted {
+                        am_ms.insert(key, yinhe_types::AmMuteState { mute: true });
+                    } else {
+                        am_ms.remove(&key);
+                    }
+                }
+                am_ms_dirty = true;
+            }
         }
     }
 
@@ -302,7 +306,6 @@ pub(super) fn draw_track_row(
     // Conductor 行显示的主输出电平表（每帧 master_display）。
     master_meter: &crate::widgets::meter::StereoMeter,
     no_drag_rects: &mut Vec<egui::Rect>,
-    any_track_solo: bool,
 ) -> (bool, Vec<super::types::TrackAction>) {
     let mut audio_dirty = false;
     let mut actions = Vec::new();
@@ -317,18 +320,10 @@ pub(super) fn draw_track_row(
         .map(|track| track.uuid.as_str())
         .unwrap_or("conductor");
     let row_a11y_id = ui.make_persistent_id(("track_row_a11y", row_key));
-    let audibility = track_overrides
-        .get(idx)
-        .map(|o| o.audibility())
-        .unwrap_or_default();
-    let muted = audibility.is_muted();
-    let soloed = audibility.is_soloed();
+    let muted = track_overrides.get(idx).is_some_and(|o| o.muted);
     let mut row_label = format!("#{:03} {}", ti.index, ti.name);
     if muted {
         row_label.push_str(&format!(" · {}", t!("mix.mute")));
-    }
-    if soloed {
-        row_label.push_str(&format!(" · {}", t!("mix.solo")));
     }
     row_label.push_str(&format!(
         " · {} {}",
@@ -412,11 +407,8 @@ pub(super) fn draw_track_row(
         }
 
         if !is_conductor && !is_folder {
-            // 听感圆点：右下角，亮 = 可听，灭 = 静音。
-            let audibility = track_overrides
-                .get(idx)
-                .map(|o| o.audibility())
-                .unwrap_or_default();
+            // 听感圆点：右下角，亮 = 发声，灭 = 静音。
+            let muted = track_overrides.get(idx).is_some_and(|o| o.muted);
 
             // 每轨电平表（L/R 双条、向上、dB 刻度；仅播放时非零）。
             let (meter_rect, dot_rect) = meter_and_dot_rects(row_rect);
@@ -427,34 +419,23 @@ pub(super) fn draw_track_row(
             crate::widgets::meter::compact_meter(painter, meter_rect, level, hold);
 
             no_drag_rects.push(dot_rect);
-            // 独奏时把所有非独奏轨的灯压灭，只留独奏轨亮着。
-            let lit = track_light_lit(audibility, any_track_solo);
             let resp = crate::widgets::audibility::dot(
                 ui,
                 dot_rect,
-                lit,
+                !muted,
                 egui::Id::unique(("track_audible", idx)),
             );
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.arrange.track_mute"));
             if resp.clicked() {
                 super::ensure_audibility_undo_snapshot(ui, track_overrides);
                 if let Some(ov) = track_overrides.get_mut(idx) {
-                    ov.set_audibility(if audibility == yinhe_types::Audibility::Muted {
-                        yinhe_types::Audibility::Normal
-                    } else {
-                        yinhe_types::Audibility::Muted
-                    });
+                    ov.muted = !ov.muted;
                     audio_dirty = true;
                 }
             }
             if resp.secondary_clicked() {
                 super::ensure_audibility_undo_snapshot(ui, track_overrides);
-                if let Some(ov) = track_overrides.get_mut(idx) {
-                    ov.set_audibility(if audibility == yinhe_types::Audibility::Soloed {
-                        yinhe_types::Audibility::Normal
-                    } else {
-                        yinhe_types::Audibility::Soloed
-                    });
+                if yinhe_editor_core::document::solo_track_overrides(track_overrides, tracks, idx) {
                     audio_dirty = true;
                 }
             }
@@ -699,16 +680,5 @@ mod tests {
             "静音圆点应在电平表左侧并留 2px 间隙：dot={dot:?}, meter={meter:?}"
         );
         assert!(!meter.intersects(dot), "电平表与静音灯不得重合");
-    }
-
-    #[test]
-    fn solo_dims_all_other_track_lights() {
-        use yinhe_types::Audibility::{Muted, Normal, Soloed};
-        assert!(track_light_lit(Normal, false));
-        assert!(!track_light_lit(Muted, false));
-        // 有独奏：只留独奏轨亮，普通轨和静音轨都灭。
-        assert!(track_light_lit(Soloed, true));
-        assert!(!track_light_lit(Normal, true));
-        assert!(!track_light_lit(Muted, true));
     }
 }

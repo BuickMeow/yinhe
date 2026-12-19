@@ -48,8 +48,8 @@ pub enum Cap {
     SoundFont,
     /// CC / PitchBend / RPN / NRPN / Tempo 自动化 lane。
     MidiAutomation,
-    /// 轨道 mute/solo（skip mask）。
-    TrackMuteSolo,
+    /// 轨道静音（skip mask）。
+    TrackMute,
     /// 输出设备、采样率、缓冲区、复音数。
     AudioDevice,
 
@@ -70,7 +70,7 @@ pub enum Cap {
     Freeze,
     /// MIX 视图、混音台、设备链、主输出表。
     MixerView,
-    /// 通道条音量/声像/mute/solo UI。
+    /// 通道条音量/声像/静音 UI。
     MixerStrip,
     /// AP/LC 输出路由、Rack 输出模式。
     MixerRouting,
@@ -93,7 +93,7 @@ impl Cap {
         Self::MidiEdit,
         Self::SoundFont,
         Self::MidiAutomation,
-        Self::TrackMuteSolo,
+        Self::TrackMute,
         Self::AudioDevice,
         Self::PluginInstrument,
         Self::PluginEffect,
@@ -120,7 +120,7 @@ impl Cap {
             Self::MidiEdit
             | Self::SoundFont
             | Self::MidiAutomation
-            | Self::TrackMuteSolo
+            | Self::TrackMute
             | Self::AudioDevice => false,
 
             Self::PluginInstrument
@@ -207,7 +207,6 @@ mod tests {
             gain: 0.5,
             pan: -0.4,
             mute: true,
-            solo: true,
         };
         node.inserts.push(InsertRef {
             name: "effect".into(),

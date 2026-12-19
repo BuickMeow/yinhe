@@ -206,32 +206,25 @@ pub(crate) fn sample_to_tick(
     (t - 1).max(0) as u32
 }
 
-/// 判断 lane 是否被 AM M/S 试听状态旁通。
+/// 判断 lane 是否被 AM 试听静音位旁通（该 lane 不发送自动化事件）。
 ///
-/// - mute：该 lane 直接不发送；
-/// - solo：音轨内有任意 lane solo 时，未 solo 的 lane 不发送
-///   （主音轨音符发声与其他音轨不受影响）。
+/// 独奏是轨内一组 lane 的批量静音操作，最终也等价为这里的静音位，
+/// 不影响主音轨音符发声与其他音轨。
 pub(crate) fn automation_lane_skipped(
-    am_ms: &HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMsState>,
+    am_ms: &HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMuteState>,
     track_idx: u16,
     lane: &AutomationLane,
-    track_has_solo: bool,
 ) -> bool {
-    let st = am_ms.get(&(track_idx, lane.target.clone()));
-    let muted = st.is_some_and(|s| s.mute);
-    let soloed = st.is_some_and(|s| s.solo);
-    muted || (track_has_solo && !soloed)
+    am_ms
+        .get(&(track_idx, lane.target.clone()))
+        .is_some_and(|s| s.mute)
 }
 
 /// 预计算每条音轨的 lane 跳过掩码：`mask[track][lane_idx] = true` 表示该 lane
-/// 事件在 dispatch 时被 AM M/S 旁通。切换代价 O(掩码重建)，与事件流规模无关。
-///
-/// 规则（与 `automation_lane_skipped` 一致）：
-/// - mute：该 lane 直接不发送；
-/// - solo：音轨内有任意 lane solo 时，未 solo 的 lane 不发送（作用域 = 音轨内）。
+/// 事件在 dispatch 时被静音位旁通。切换代价 O(掩码重建)，与事件流规模无关。
 pub(crate) fn build_am_lane_skip(
     model: &YinModel,
-    am_ms: &HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMsState>,
+    am_ms: &HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMuteState>,
 ) -> Vec<Vec<bool>> {
     model
         .tracks
@@ -239,15 +232,10 @@ pub(crate) fn build_am_lane_skip(
         .enumerate()
         .map(|(track_idx, track)| {
             let track_idx_u16 = track_idx as u16;
-            let track_has_solo = track.automation_lanes.iter().any(|l| {
-                am_ms
-                    .get(&(track_idx_u16, l.target.clone()))
-                    .is_some_and(|s| s.solo)
-            });
             track
                 .automation_lanes
                 .iter()
-                .map(|lane| automation_lane_skipped(am_ms, track_idx_u16, lane, track_has_solo))
+                .map(|lane| automation_lane_skipped(am_ms, track_idx_u16, lane))
                 .collect()
         })
         .collect()

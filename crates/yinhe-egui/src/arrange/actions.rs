@@ -148,10 +148,10 @@ pub(crate) fn apply_track_actions(
                 *dock_req = Some(crate::chrome::device_chain::DockContext::Master);
                 (None, String::new())
             }
-            track_panel::TrackAction::CommitMuteSolo { before, after } => {
+            track_panel::TrackAction::CommitMute { before, after } => {
                 structural = false;
                 (
-                    Some(yinhe_editor_core::history::UndoAction::TrackMuteSolo {
+                    Some(yinhe_editor_core::history::UndoAction::TrackMute {
                         before: before.clone(),
                         after: after.clone(),
                     }),

@@ -19,20 +19,18 @@ pub(crate) fn route_channel_send_delayed(
     send_idx: usize,
     master_l: &mut [f32],
     master_r: &mut [f32],
-    any_solo: bool,
     frames: usize,
 ) {
     let Some(send) = channels[src].channel_sends.get(send_idx).copied() else {
         return;
     };
     let src_params = channels[src].strip.params;
+    if src_params.mute {
+        return;
+    }
     match send.target {
         ChannelSendTarget::Channel(dst) => {
             if dst <= src || dst >= channels.len() {
-                return;
-            }
-            let dst_solo = channels[dst].strip.params.solo;
-            if !channel_send_allowed(any_solo, &src_params, dst_solo) {
                 return;
             }
             let (left, right) = channels.split_at_mut(dst);
@@ -48,9 +46,6 @@ pub(crate) fn route_channel_send_delayed(
             );
         }
         ChannelSendTarget::Master => {
-            if !channel_send_allowed(any_solo, &src_params, false) {
-                return;
-            }
             let src_chain = &mut channels[src];
             src_chain.channel_send_delays[send_idx].add_delayed_into(
                 &src_chain.buffers.left,
@@ -62,8 +57,4 @@ pub(crate) fn route_channel_send_delayed(
             );
         }
     }
-}
-
-pub(crate) fn channel_send_allowed(any_solo: bool, src: &StripParams, dst_solo: bool) -> bool {
-    !src.mute && (!any_solo || src.solo || dst_solo)
 }

@@ -250,40 +250,6 @@ fn mute_silences_channel() {
 }
 
 #[test]
-fn solo_excludes_other_channels() {
-    let mut g = graph_with(
-        &[
-            StripParams {
-                solo: true,
-                ..StripParams::default()
-            },
-            StripParams::default(),
-        ],
-        4,
-    );
-    fill(&mut g, 0, 0.25);
-    fill(&mut g, 1, 1.0);
-    let (l, _r) = g.process();
-    let expect = 0.25 * core::f32::consts::FRAC_1_SQRT_2;
-    assert!((l[3] - expect).abs() < 1e-6);
-}
-
-#[test]
-fn mute_wins_over_solo() {
-    let mut g = graph_with(
-        &[StripParams {
-            solo: true,
-            mute: true,
-            ..StripParams::default()
-        }],
-        4,
-    );
-    fill(&mut g, 0, 1.0);
-    let (l, _r) = g.process();
-    assert!(l.iter().all(|&v| v == 0.0));
-}
-
-#[test]
 fn insert_runs_before_fader() {
     let mut g = graph_with(&[StripParams::default()], 4);
     fill(&mut g, 0, 0.25);
@@ -587,7 +553,7 @@ fn channel_main_output_reverse_is_one_block_delayed() {
     assert!((l[3] - expect).abs() < 1e-6, "got {}", l[3]);
 }
 
-/// 自动化直接写通道增益：只改 gain，不动 mute/solo/pan。
+/// 自动化直接写通道增益：只改 gain，不动静音/声像。
 #[test]
 fn set_inserts_returns_old_chain() {
     let mut g = graph_with(&[StripParams::default()], 4);

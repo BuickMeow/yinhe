@@ -19,6 +19,14 @@ pub(crate) enum MixAction {
         node: ChannelId,
         params: StripParams,
     },
+    /// 左键切换通道静音位。
+    ToggleChannelMute {
+        node: ChannelId,
+    },
+    /// 右键在通道组内独占（只留该通道发声 / 唯一发声时全部解除静音）。
+    SoloChannel {
+        node: ChannelId,
+    },
     SetMaster {
         params: MasterParams,
     },
@@ -76,6 +84,20 @@ pub(crate) fn apply_action(app: &mut App, _ctx: &egui::Context, idx: usize, acti
         MixAction::SetNodeStrip { node, params } => {
             app.note_mixer_edit(t!("undo.mix_param").as_ref());
             app.apply_node_strip(idx, node, params);
+        }
+        MixAction::ToggleChannelMute { node } => {
+            app.note_mixer_edit(t!("undo.mix_param").as_ref());
+            let doc = &mut app.docs.workspace_mut().documents[idx];
+            if doc.toggle_channel_mute(node) {
+                app.push_mixer_state_to_engine(idx);
+            }
+        }
+        MixAction::SoloChannel { node } => {
+            app.note_mixer_edit(t!("undo.mix_param").as_ref());
+            let doc = &mut app.docs.workspace_mut().documents[idx];
+            if doc.solo_channel(node) {
+                app.push_mixer_state_to_engine(idx);
+            }
         }
         MixAction::SetMaster { params } => {
             app.note_mixer_edit(t!("undo.mix_param").as_ref());

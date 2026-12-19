@@ -873,13 +873,13 @@ pub fn channel_instruments_json() -> String {
     out
 }
 
-/// 轨道音频 skip 掩码：桌面同一份 mute/solo 规则（Solo 优先）+ 空音频轨。
+/// 轨道音频 skip 掩码：桌面同一份静音位 + 空音频轨。
 fn skip_mask(s: &RenderScene) -> Vec<bool> {
     let Some(doc) = s.document.as_ref() else {
         return Vec::new();
     };
-    // 与桌面 Document::compute_skip_mask 完全同源：有任意 solo 时忽略 mute，
-    // 只放行 solo 轨；无 solo 时才按 muted 过滤。移动端只额外叠加空音频轨。
+    // 与桌面 Document::compute_skip_mask 完全同源：只看静音位。
+    // 移动端额外叠加空音频轨。
     let tracks = &doc.data.model.tracks;
     let mut mask = doc.compute_skip_mask();
     mask.resize(tracks.len(), false);
@@ -891,7 +891,8 @@ fn skip_mask(s: &RenderScene) -> Vec<bool> {
     mask
 }
 
-fn toggle_override(track: usize, mute: bool) -> i32 {
+/// 切换轨道 mute（不参与 undo，与桌面一致）。成功 1。
+pub fn toggle_track_mute(track: usize) -> i32 {
     let Ok(mut s) = scene().lock() else {
         return 0;
     };
@@ -904,14 +905,7 @@ fn toggle_override(track: usize, mute: bool) -> i32 {
     while doc.edit.track_overrides.len() <= track {
         doc.edit.track_overrides.push(Default::default());
     }
-    {
-        let o = &mut doc.edit.track_overrides[track];
-        if mute {
-            o.muted = !o.muted;
-        } else {
-            o.soloed = !o.soloed;
-        }
-    }
+    doc.edit.track_overrides[track].muted = !doc.edit.track_overrides[track].muted;
     let mask = skip_mask(&s);
     refresh_snapshot(&mut s);
     drop(s);
@@ -919,14 +913,27 @@ fn toggle_override(track: usize, mute: bool) -> i32 {
     1
 }
 
-/// 切换轨道 mute（不参与 undo，与桌面一致）。成功 1。
-pub fn toggle_track_mute(track: usize) -> i32 {
-    toggle_override(track, true)
-}
-
-/// 切换轨道 solo（不参与 undo，与桌面一致）。成功 1。
+/// 切换轨道 solo：桌面同一规则（组内独占静音，右键独奏）。
+/// 为不破坏移动端旧 FFI，保留旧函数名。成功 1。
 pub fn toggle_track_solo(track: usize) -> i32 {
-    toggle_override(track, false)
+    let Ok(mut s) = scene().lock() else {
+        return 0;
+    };
+    let Some(doc) = s.document.as_mut() else {
+        return 0;
+    };
+    if track >= doc.data.model.tracks.len() {
+        return 0;
+    }
+    while doc.edit.track_overrides.len() < doc.data.model.tracks.len() {
+        doc.edit.track_overrides.push(Default::default());
+    }
+    doc.solo_track(track);
+    let mask = skip_mask(&s);
+    refresh_snapshot(&mut s);
+    drop(s);
+    crate::audio::set_skip_mask(mask);
+    1
 }
 
 /// 新建 MIDI 轨：`cycle=true` 时在同一 port 内循环通道（B3→B16→B1），

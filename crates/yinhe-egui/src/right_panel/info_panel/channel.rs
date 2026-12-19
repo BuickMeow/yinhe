@@ -21,12 +21,14 @@ use crate::right_panel::panel_ui::{field_row, group_header, inspector_head, row_
 mod instrument;
 
 /// 通道面板本帧改动。
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 pub(crate) struct ChannelInfoOut {
     /// 通道默认乐器等模型级改动（需重建音频模型）。
     pub model_changed: bool,
     /// 混音参数 / 主输出改动（需推送引擎）。
     pub mixer_changed: bool,
+    /// 本帧混音改动前的参数快照（在改动发生前抓取，供 undo 合并器使用）。
+    pub mixer_before: Option<Box<yinhe_mixer::MixerParams>>,
     /// 请求打开该通道的内置音源音色库配置窗口。
     pub open_synth_config: Option<u8>,
 }
@@ -129,10 +131,27 @@ fn show_channel(
     if profile.has(Cap::MixerStrip) {
         group_header(ui, t!("panel.channel.strip").as_ref());
         let mut strip = doc.mixer.node_strip(ch);
-        let changed = row_card(ui, |ui| strip_controls(ui, &mut strip));
+        let mut click = None;
+        let changed = row_card(ui, |ui| strip_controls(ui, &mut strip, &mut click));
+        let mut before = None;
         if changed {
+            before = Some(Box::new(doc.mixer.clone()));
             doc.mixer_mut().set_node_strip(ch, strip);
             out.mixer_changed = true;
+        }
+        if let Some(click) = click {
+            let snapshot = Box::new(doc.mixer.clone());
+            let muted_changed = match click {
+                MuteClick::Toggle => doc.toggle_channel_mute(ch),
+                MuteClick::Solo => doc.solo_channel(ch),
+            };
+            if muted_changed {
+                before.get_or_insert(snapshot);
+                out.mixer_changed = true;
+            }
+        }
+        if out.mixer_before.is_none() {
+            out.mixer_before = before;
         }
     }
 
@@ -234,6 +253,7 @@ fn show_master(ui: &mut egui::Ui, doc: &mut Document, profile: Profile) -> Chann
     });
     let gain = crate::widgets::meter::db_to_gain(gain_db);
     if (gain - doc.mixer.master.gain).abs() > f32::EPSILON {
+        out.mixer_before = Some(Box::new(doc.mixer.clone()));
         doc.mixer_mut().master.gain = gain;
         out.mixer_changed = true;
     }
@@ -262,8 +282,19 @@ fn channel_kind_label(doc: &Document, ch: ChannelId) -> String {
     }
 }
 
-/// 通道条参数行：音量 / 声像 / M / S。返回是否有改动。
-fn strip_controls(ui: &mut egui::Ui, strip: &mut StripParams) -> bool {
+/// 通道条参数面板里听感圆点的点击类型。
+#[derive(Clone, Copy)]
+enum MuteClick {
+    Toggle,
+    Solo,
+}
+
+/// 通道条参数行：音量 / 声像 / 听感圆点。返回音量/声像是否有改动。
+fn strip_controls(
+    ui: &mut egui::Ui,
+    strip: &mut StripParams,
+    click: &mut Option<MuteClick>,
+) -> bool {
     let before = *strip;
     let mut gain_db = crate::widgets::meter::gain_to_db(strip.gain);
     field_row(ui, t!("track.gain").as_ref(), |ui| {
@@ -284,10 +315,34 @@ fn strip_controls(ui: &mut egui::Ui, strip: &mut StripParams) -> bool {
         );
     });
     field_row(ui, t!("panel.channel.mute_solo").as_ref(), |ui| {
-        // right_to_left：先放右侧独奏，再放左侧静音。
-        crate::ui_kit::compat::switch_compact(ui, &mut strip.solo);
-        ui.add_space(crate::theme::GAP_SM);
-        crate::ui_kit::compat::switch_compact(ui, &mut strip.mute);
+        let rect = ui
+            .allocate_exact_size(
+                egui::vec2(
+                    crate::widgets::audibility::HIT,
+                    crate::widgets::audibility::HIT,
+                ),
+                egui::Sense::hover(),
+            )
+            .0;
+        let audible = !strip.mute;
+        let resp = crate::widgets::audibility::dot(
+            ui,
+            rect,
+            audible,
+            ui.scope_id().with("panel_channel_mute"),
+        );
+        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.mute"));
+        crate::widgets::a11y::name_checkbox(
+            &resp,
+            t!("panel.channel.mute_solo").to_string(),
+            audible,
+        );
+        if resp.clicked() {
+            *click = Some(MuteClick::Toggle);
+        }
+        if resp.secondary_clicked() {
+            *click = Some(MuteClick::Solo);
+        }
     });
     *strip != before
 }

@@ -109,7 +109,7 @@ pub(crate) fn init_renderer(
     playing: Arc<AtomicBool>,
     duration_samples: Arc<AtomicU64>,
     pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
-    pending_am_ms: Arc<Mutex<Option<Arc<AmMsMap>>>>,
+    pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     sf_gen: Arc<AtomicU64>,
     sf_progress: Arc<AtomicU32>,
     callback_frames: usize,
@@ -373,7 +373,7 @@ pub fn spawn_cpal_audio(
     let shutdown = Arc::new(AtomicBool::new(false));
     // latest-wins 槽：M/S 掩码必达（UI 写、renderer 每轮消费最新值）。
     let pending_skip: Arc<Mutex<Option<Vec<bool>>>> = Arc::new(Mutex::new(None));
-    let pending_am_ms: Arc<Mutex<Option<Arc<AmMsMap>>>> = Arc::new(Mutex::new(None));
+    let pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>> = Arc::new(Mutex::new(None));
     let RendererStarted {
         handle: renderer_handle,
         underrun_samples,

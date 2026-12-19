@@ -3,15 +3,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::edit_state::{EditState, TrackCache};
 use yinhe_core::{TrackData, YinModel};
 use yinhe_mixer::MixerParams;
-use yinhe_types::{Audibility, TRACK_PALETTE};
 use yinhe_yin::{MappingFile, ProjectFile};
 
-use crate::edit_state::{EditState, TrackCache};
 use crate::history::{EditSnapshot, UndoAction, UndoEntry, UndoStack};
 use crate::project_data::ProjectData;
 use crate::quantize::QuantizePreset;
+use yinhe_types::TRACK_PALETTE;
 
 /// 会话内文档 id 分配器（不持久化，仅用于自动保存文件命名等关联）。
 static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
@@ -38,33 +38,17 @@ pub mod selection;
 pub mod track_meta_edit;
 pub mod track_ops;
 
-/// Per-track mutable overrides (mute, solo).
+/// Per-track mutable override（听感只有静音位，独奏是组内批量静音操作）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackOverride {
     pub muted: bool,
-    pub soloed: bool,
-}
-
-impl TrackOverride {
-    pub fn audibility(&self) -> Audibility {
-        if self.soloed {
-            Audibility::Soloed
-        } else if self.muted {
-            Audibility::Muted
-        } else {
-            Audibility::Normal
-        }
-    }
-
-    pub fn set_audibility(&mut self, audibility: Audibility) {
-        self.muted = audibility == Audibility::Muted;
-        self.soloed = audibility == Audibility::Soloed;
-    }
 }
 
 mod io;
 mod sync;
 mod undo;
+
+pub use sync::solo_track_overrides;
 
 /// Per-document state: persistent data + editing state + undo history.
 pub struct Document {

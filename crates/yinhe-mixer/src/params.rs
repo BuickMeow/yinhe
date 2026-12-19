@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use yinhe_types::{
-    ApChannelId, ApGroupId, Audibility, ChannelId, ChannelSource, LogicalChannelId, RackId,
-    TRACK_LC_BASE,
+    ApChannelId, ApGroupId, ChannelId, ChannelSource, LogicalChannelId, RackId, TRACK_LC_BASE,
 };
 
 use crate::node::{ApGroup, MixerNode, RackParams};
@@ -29,8 +28,6 @@ pub struct StripParams {
     pub pan: f32,
     #[serde(default)]
     pub mute: bool,
-    #[serde(default)]
-    pub solo: bool,
 }
 
 const fn default_gain() -> f32 {
@@ -41,31 +38,12 @@ const fn default_instrument_uid() -> u64 {
     1
 }
 
-impl StripParams {
-    /// 三态听感：Soloed 优先于 Muted（旧工程两者都为 true 时 solo 生效）。
-    pub fn audibility(&self) -> Audibility {
-        if self.solo {
-            Audibility::Soloed
-        } else if self.mute {
-            Audibility::Muted
-        } else {
-            Audibility::Normal
-        }
-    }
-
-    pub fn set_audibility(&mut self, audibility: Audibility) {
-        self.mute = audibility == Audibility::Muted;
-        self.solo = audibility == Audibility::Soloed;
-    }
-}
-
 impl Default for StripParams {
     fn default() -> Self {
         Self {
             gain: 1.0,
             pan: 0.0,
             mute: false,
-            solo: false,
         }
     }
 }

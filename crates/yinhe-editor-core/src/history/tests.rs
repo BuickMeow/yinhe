@@ -1042,41 +1042,29 @@ fn ppq_rescale_undo_redo_scales_selection_and_cursor() {
 }
 
 #[test]
-fn track_mute_solo_undo_redo_restores_overrides() {
+fn track_mute_undo_redo_restores_overrides() {
     use crate::document::TrackOverride;
 
     let mut doc = make_doc("a");
     doc.edit.track_overrides = vec![TrackOverride::default(), TrackOverride::default()];
     let before = vec![
-        TrackOverride {
-            muted: false,
-            soloed: false,
-        },
-        TrackOverride {
-            muted: false,
-            soloed: true,
-        },
+        TrackOverride { muted: false },
+        TrackOverride { muted: false },
     ];
     let after = vec![
-        TrackOverride {
-            muted: true,
-            soloed: false,
-        },
-        TrackOverride {
-            muted: true,
-            soloed: true,
-        },
+        TrackOverride { muted: false },
+        TrackOverride { muted: true },
     ];
     doc.edit.track_overrides = after.clone();
 
-    let action = UndoAction::TrackMuteSolo {
+    let action = UndoAction::TrackMute {
         before: before.clone(),
         after: after.clone(),
     };
     let reversed = action.reversed();
     reversed.redo(&mut doc);
     assert_eq!(doc.edit.track_overrides, before, "undo 恢复手势前状态");
-    let again = UndoAction::TrackMuteSolo {
+    let again = UndoAction::TrackMute {
         before: before.clone(),
         after: after.clone(),
     };

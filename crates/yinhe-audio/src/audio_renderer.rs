@@ -13,7 +13,7 @@ use crate::freeze::FreezeJob;
 
 use crate::audio_ring::AudioRingProducer;
 use crate::engine::AudioEngine;
-use crate::spawn::{AmMsMap, AudioCommand, WorkerCmd, WorkerResult};
+use crate::spawn::{AmMuteMap, AudioCommand, WorkerCmd, WorkerResult};
 
 mod commands;
 mod export;
@@ -220,7 +220,7 @@ struct AudioRenderer {
     /// 命令通道满合并时 `SkipTracks` 命令可能被丢，本槽保证必达）。
     pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
     /// latest-wins 槽：AM lane M/S 试听旁通集（见 `pending_skip`）。
-    pending_am_ms: Arc<Mutex<Option<Arc<AmMsMap>>>>,
+    pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     /// 预览激活时的 ring 目标（帧数）：≥ cpal 回调帧数，避免回调欠载静音卡顿。
     preview_target_frames: usize,
     /// 被替换/移除的 insert 处理器退回 UI 线程（渲染线程不做 deactivate）。
@@ -259,7 +259,7 @@ impl AudioRenderer {
         preview_stop_flag: Arc<AtomicBool>,
         consumer_position: Arc<AtomicU64>,
         pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
-        pending_am_ms: Arc<Mutex<Option<Arc<AmMsMap>>>>,
+        pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
         // cpal 回调每次请求的帧数（预览时 ring 目标下限，避免回调欠载静音）。
         callback_frames: usize,
         insert_return_tx: Sender<Vec<Box<dyn yinhe_mixer::InsertProcessor>>>,
@@ -647,7 +647,7 @@ pub(crate) fn spawn_renderer(
     preview_stop_flag: Arc<AtomicBool>,
     consumer_position: Arc<AtomicU64>,
     pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
-    pending_am_ms: Arc<Mutex<Option<Arc<AmMsMap>>>>,
+    pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     // cpal 回调每次请求的帧数（预览时 ring 目标下限）。
     callback_frames: usize,
     insert_return_tx: Sender<Vec<Box<dyn yinhe_mixer::InsertProcessor>>>,

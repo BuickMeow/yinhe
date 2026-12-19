@@ -56,7 +56,9 @@ pub struct TrackMap {
     pub channel_prefix: Option<u8>,
     #[serde(default)]
     pub muted: bool,
-    #[serde(default)]
+    /// 旧存档的 solo 位：只在读入时用于迁移成 `muted`，写盘不再输出。
+    /// 旧工程规则 `muted = any_solo ? !soloed : muted`。
+    #[serde(default, skip_serializing)]
     pub soloed: bool,
     /// 音轨种类（旧存档无此字段，默认 Midi）。
     #[serde(default)]
@@ -126,7 +128,7 @@ impl MappingFile {
                 color: t.color,
                 channel_prefix: t.channel_prefix,
                 muted: t.muted,
-                soloed: t.soloed,
+                soloed: false,
                 kind: t.kind,
                 folder_depth: t.folder_depth,
                 collapsed: t.collapsed,

@@ -97,7 +97,7 @@ fn command_meta_classifies_every_variant() {
         ),
         (
             AudioCommand::SetAmMs {
-                am_ms: Arc::new(AmMsMap::new()),
+                am_ms: Arc::new(AmMuteMap::new()),
             },
             "SetAmMs",
             false,

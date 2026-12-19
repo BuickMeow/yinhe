@@ -70,7 +70,7 @@ pub(crate) fn show(
     // 被选中的 AM lane（(音轨索引, target)）；点主行清空。
     am_lane_selected: &mut HashSet<(u16, AutomationTarget)>,
     // AR 自动化 lane 的听感状态（子行圆点切换，切后需重载音频）。
-    am_ms: &mut std::collections::HashMap<(u16, AutomationTarget), yinhe_types::AmMsState>,
+    am_ms: &mut std::collections::HashMap<(u16, AutomationTarget), yinhe_types::AmMuteState>,
     // 每轨电平表显示值 `((L,R), (holdL,holdR))`（索引 = 音轨；仅播放时非零）。
     track_meters: &[crate::widgets::meter::StereoMeter],
     // Conductor 行显示的主输出电平表（每帧 master_display）。
@@ -122,9 +122,6 @@ pub(crate) fn show(
     let (first_row, last_row) = render::visible_range(*scroll_y, panel_h, lh, scroll_rows);
 
     let painter = ui.painter().clone();
-    let any_track_solo = track_overrides
-        .iter()
-        .any(|o| o.audibility() == yinhe_types::Audibility::Soloed);
     let mut audio_dirty = false;
     // AM lane 听感状态变化 → 调用方重载音频（带 am_ms 旁通）。
     let mut am_ms_dirty = false;
@@ -200,6 +197,8 @@ pub(crate) fn show(
             let Some(lane) = lane else {
                 continue;
             };
+            let lane_targets =
+                super::am_lanes::visible_lane_targets(tracks, track_mixer_lanes, track, midi_only);
             let (dirty, acts) = render::draw_automation_row(
                 ui,
                 &painter,
@@ -220,11 +219,7 @@ pub(crate) fn show(
                 cursor_tick,
                 &mut no_drag_rects,
                 lane_even,
-                any_track_solo,
-                track_overrides
-                    .get(track)
-                    .map(|o| o.audibility())
-                    .unwrap_or_default(),
+                &lane_targets,
             );
             am_ms_dirty |= dirty;
             actions.extend(acts);
@@ -298,7 +293,6 @@ pub(crate) fn show(
             track_meters,
             master_meter,
             &mut no_drag_rects,
-            any_track_solo,
         );
         audio_dirty |= track_audio_dirty;
         actions.extend(track_actions);
@@ -340,7 +334,7 @@ pub(crate) fn show(
             ui.data_mut(|d| d.remove_temp::<Vec<TrackOverride>>(audibility_undo_id()))
         && before != track_overrides
     {
-        actions.push(TrackAction::CommitMuteSolo {
+        actions.push(TrackAction::CommitMute {
             before,
             after: track_overrides.to_vec(),
         });

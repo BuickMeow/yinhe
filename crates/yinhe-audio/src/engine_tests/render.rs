@@ -584,7 +584,7 @@ fn test_same_tick_same_channel_cc_takes_max() {
     }
 }
 
-/// 需求：被 AM M/S 旁通（am_lane_skip）的 lane 不参与 max，取未旁通者的值；
+/// 需求：被 AM 静音位旁通（am_lane_skip）的 lane 不参与 max，取未旁通者的值；
 /// 轨道 mute（skip_track）同理；全部被过滤则整组不发。
 #[test]
 fn test_same_tick_cc_max_respects_track_mute_and_am_ms() {
@@ -615,41 +615,23 @@ fn test_same_tick_cc_max_respects_track_mute_and_am_ms() {
     );
     assert_eq!(engine.playback.cc_cursor, 2, "事件仍被消费越过");
 
-    // AM M/S（am_lane_skip，由模型 + am_ms map 构建）：mute track0 的 lane
+    // AM 静音位（am_lane_skip，由模型 + am_ms map 构建）：mute track0 的 lane
     // → 取 track1 = 100。
     engine.playback.skip_track = vec![false, false];
-    let mut am_ms = crate::spawn::AmMsMap::new();
+    let mut am_ms = crate::spawn::AmMuteMap::new();
     am_ms.insert(
         (0u16, cc_target(1)),
-        yinhe_types::AmMsState {
-            mute: true,
-            solo: false,
-        },
-    );
-    engine.playback.am_lane_skip = crate::audio_model::build_am_lane_skip(&model, &am_ms);
-    assert_eq!(cc_reps(&engine), vec![(1, 100.0)]);
-
-    // solo track1 的 lane：同轨只有它 solo，track0 未 solo 被旁通 → 取 100。
-    let mut am_ms = crate::spawn::AmMsMap::new();
-    am_ms.insert(
-        (1u16, cc_target(1)),
-        yinhe_types::AmMsState {
-            mute: false,
-            solo: true,
-        },
+        yinhe_types::AmMuteState { mute: true },
     );
     engine.playback.am_lane_skip = crate::audio_model::build_am_lane_skip(&model, &am_ms);
     assert_eq!(cc_reps(&engine), vec![(1, 100.0)]);
 
     // 两条都 mute → 整组不发。
-    let mut am_ms = crate::spawn::AmMsMap::new();
+    let mut am_ms = crate::spawn::AmMuteMap::new();
     for track in 0u16..2 {
         am_ms.insert(
             (track, cc_target(1)),
-            yinhe_types::AmMsState {
-                mute: true,
-                solo: false,
-            },
+            yinhe_types::AmMuteState { mute: true },
         );
     }
     engine.playback.am_lane_skip = crate::audio_model::build_am_lane_skip(&model, &am_ms);
@@ -657,7 +639,7 @@ fn test_same_tick_cc_max_respects_track_mute_and_am_ms() {
 }
 
 /// 需求：chase（seek 恢复）与播放一致——同通道同 tick 同目标取 max；
-/// 轨道 mute / AM M/S 旁通的 lane 不参与；全被过滤则无状态（应用时不触碰通道）。
+/// 轨道 mute / AM 静音位旁通的 lane 不参与；全被过滤则无状态（应用时不触碰通道）。
 #[test]
 fn test_chase_same_tick_same_target_takes_max() {
     // 两轨同通道 CC7（volume）：同 tick 100，track0=40、track1=100。
@@ -714,14 +696,11 @@ fn test_chase_same_tick_same_target_takes_max() {
     let states = crate::spawn::compute_chase_states_for_test(&model, 200, &[true, true]);
     assert!(states[0].is_none());
 
-    // AM M/S 旁通：mute track0 的 CC7 lane → 取 track1 = 100。
-    let mut am_ms = crate::spawn::AmMsMap::new();
+    // AM 静音旁通：mute track0 的 CC7 lane → 取 track1 = 100。
+    let mut am_ms = crate::spawn::AmMuteMap::new();
     am_ms.insert(
         (0u16, cc_target(7)),
-        yinhe_types::AmMsState {
-            mute: true,
-            solo: false,
-        },
+        yinhe_types::AmMuteState { mute: true },
     );
     let states = crate::spawn::compute_chase_states_with_am_ms_for_test(
         &model,
@@ -734,10 +713,7 @@ fn test_chase_same_tick_same_target_takes_max() {
     // 两条 lane 都 mute → 无状态。
     am_ms.insert(
         (1u16, cc_target(7)),
-        yinhe_types::AmMsState {
-            mute: true,
-            solo: false,
-        },
+        yinhe_types::AmMuteState { mute: true },
     );
     let states = crate::spawn::compute_chase_states_with_am_ms_for_test(
         &model,

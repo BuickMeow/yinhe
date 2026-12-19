@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crossbeam_channel::TryRecvError;
 
-use crate::spawn::{AmMsMap, AudioCommand, WorkerCmd};
+use crate::spawn::{AmMuteMap, AudioCommand, WorkerCmd};
 
 use super::{AudioRenderer, merge_transport_batch, play_log};
 
@@ -438,7 +438,7 @@ impl AudioRenderer {
 
     /// 应用 AM lane M/S 试听旁通集：只换动态掩码 + 异步 chase，
     /// 不重建模型、不 seek（与 SkipTracks 同机制）。
-    pub(super) fn apply_set_am_ms(&mut self, am_ms: Arc<AmMsMap>) {
+    pub(super) fn apply_set_am_ms(&mut self, am_ms: Arc<AmMuteMap>) {
         self.engine.playback.am_ms = am_ms;
         if let Some(model) = self.engine.playback.yin_model.clone() {
             self.engine.playback.am_lane_skip =

@@ -76,20 +76,19 @@ impl Document {
         self.ensure_aps();
     }
 
-    /// 设置 Track 的三态听感。Track solo 是内容门；进入 Track solo 时清空
-    /// 所有 Channel solo，避免两层 solo 叠加。
-    pub fn set_track_audibility(&mut self, idx: usize, audibility: Audibility) -> bool {
+    /// 设置 Track 的静音位。返回是否有变化。
+    pub fn toggle_track_mute(&mut self, idx: usize) -> bool {
         let Some(ov) = self.edit.track_overrides.get_mut(idx) else {
             return false;
         };
-        if ov.audibility() == audibility {
-            return false;
-        }
-        ov.set_audibility(audibility);
-        if audibility == Audibility::Soloed {
-            let _ = self.clear_channel_solos();
-        }
+        ov.muted = !ov.muted;
         true
+    }
+
+    /// 轨道组内右键独奏（只处理带听感开关的非 Master/非 Folder 轨）。
+    /// 返回是否有状态变化。
+    pub fn solo_track(&mut self, idx: usize) -> bool {
+        solo_track_overrides(&mut self.edit.track_overrides, &self.data.model.tracks, idx)
     }
 
     /// 选中某音频目标通道对应的全部轨道（MIX 通道卡片点击）。
@@ -106,64 +105,52 @@ impl Document {
         self.edit.track_selected.iter().min().copied()
     }
 
-    /// 设置 Channel 的三态听感。进入 Channel solo 时清空所有 Track solo。
-    pub fn set_channel_audibility(
-        &mut self,
-        node: yinhe_types::ChannelId,
-        audibility: Audibility,
-    ) -> bool {
-        if self.mixer.node_strip(node).audibility() == audibility {
+    /// 切换 Channel 的静音位。返回是否有变化。
+    pub fn toggle_channel_mute(&mut self, node: yinhe_types::ChannelId) -> bool {
+        if node == yinhe_types::ChannelId::Master {
             return false;
         }
-        let mut strip = self.mixer.node_strip(node);
-        strip.set_audibility(audibility);
-        if !self.mixer.set_node_strip(node, strip) {
+        let Some(n) = self.mixer.node_mut(node) else {
             return false;
-        }
-        if audibility == Audibility::Soloed {
-            self.clear_track_solos();
-        }
+        };
+        n.strip.mute = !n.strip.mute;
         self.mark_mixer_dirty();
         true
     }
 
-    /// 清空所有 Channel solo，返回被改动的通道（用于推引擎）。
-    pub fn clear_channel_solos(&mut self) -> Vec<yinhe_types::ChannelId> {
-        let mut changed = Vec::new();
-        for node in self.mixer.nodes_mut() {
-            if node.solo {
-                node.solo = false;
-                changed.push(node.id);
-            }
+    /// 通道组内右键独奏（Master 除外），返回是否有变化。
+    pub fn solo_channel(&mut self, node: yinhe_types::ChannelId) -> bool {
+        if node == yinhe_types::ChannelId::Master {
+            return false;
         }
-        if !changed.is_empty() {
+        let Some(target) = self.mixer.nodes.iter().position(|n| n.id == node) else {
+            return false;
+        };
+        let changed = yinhe_types::solo_mute_group(
+            &mut self.mixer.nodes,
+            target,
+            |_, n| n.id != yinhe_types::ChannelId::Master,
+            |n| n.strip.mute,
+            |n, muted| n.strip.mute = muted,
+        );
+        if changed {
             self.mark_mixer_dirty();
         }
         changed
     }
 
-    fn clear_track_solos(&mut self) {
-        for ov in &mut self.edit.track_overrides {
-            if ov.soloed {
-                ov.soloed = false;
-            }
-        }
-    }
-
-    /// 合并 mute/solo 状态为音频引擎用的 skip mask。
+    /// 合并静音位为音频引擎用的 skip mask（true = 跳过该轨）。
     ///
-    /// 规则：有任意 solo 时，只有 soloed 轨道不 skip；无 solo 时，muted 轨道 skip。
     /// 音频引擎读此 mask 过滤音符和自动化事件。
     pub fn compute_skip_mask(&self) -> Vec<bool> {
-        let has_solo = self.edit.track_overrides.iter().any(|t| t.soloed);
         self.edit
             .track_overrides
             .iter()
-            .map(|ov| if has_solo { !ov.soloed } else { ov.muted })
+            .map(|ov| ov.muted)
             .collect()
     }
 
-    /// 保存前把运行时 mute/solo 状态写回 model.tracks，
+    /// 保存前把运行时静音状态写回 model.tracks，
     /// 使 `sync_mapping_file` 能读到正确的持久化值。
     ///
     /// `TrackData` 是 `Arc`，用 `Arc::make_mut` 做 copy-on-write，
@@ -179,7 +166,7 @@ impl Document {
             .enumerate()
             .filter_map(|(i, ov)| {
                 let td = self.data.model.tracks.get(i)?;
-                (td.muted != ov.muted || td.soloed != ov.soloed).then_some(i)
+                (td.muted != ov.muted).then_some(i)
             })
             .collect();
         if changed.is_empty() {
@@ -191,10 +178,34 @@ impl Document {
             if let Some(td) = model.tracks.get_mut(i) {
                 let td = Arc::make_mut(td);
                 td.muted = ov.muted;
-                td.soloed = ov.soloed;
             }
         }
     }
+}
+
+/// 轨道组内右键独奏（非 Master/非 Folder 轨为组员）。
+///
+/// 供 AR 轨道面板（直接改 `track_overrides` 切片，叠加手势 undo 快照）
+/// 与 [`Document::solo_track`] 共用同一规则。
+pub fn solo_track_overrides(
+    overrides: &mut [TrackOverride],
+    tracks: &[Arc<yinhe_core::TrackData>],
+    target: usize,
+) -> bool {
+    yinhe_types::solo_mute_group(
+        overrides,
+        target,
+        |i, _| {
+            tracks.get(i).is_some_and(|t| {
+                !matches!(
+                    t.kind,
+                    yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
+                )
+            })
+        },
+        |o| o.muted,
+        |o, muted| o.muted = muted,
+    )
 }
 
 #[cfg(test)]

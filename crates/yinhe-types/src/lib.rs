@@ -11,6 +11,7 @@ pub mod hidden_notes;
 mod log_zoom;
 pub mod metadata;
 mod mixer_node;
+mod mute_group;
 mod note;
 pub mod note_bitset;
 pub mod note_bucket;
@@ -30,7 +31,7 @@ pub use arrangement_view::{
     ArrangementView, LANE_HEIGHT_MAX, LANE_HEIGHT_MIN, LANE_HEIGHT_STEP, snap_lane_height,
 };
 pub use automation::{
-    AmMsState, AutomationEdit, AutomationEvent, AutomationLane, AutomationTarget,
+    AmMuteState, AutomationEdit, AutomationEvent, AutomationLane, AutomationTarget,
     BUILTIN_SYNTH_PARAMS, BuiltinParamInfo, CHANNEL_DSP_PARAMS, MidiBinding, ParamDevice,
     SegmentShape, binding_max, builtin_param, builtin_synth_param, builtin_synth_param_id_for_midi,
     channel_dsp_param,
@@ -41,9 +42,10 @@ pub use hash::*;
 pub use hidden_notes::{HiddenFilter, HiddenNotes, HiddenNotesBuilder};
 pub use metadata::{ChordEvent, KeySigEvent, LyricsEvent, MarkerEvent, ScaleType, from_midi_sf_mi};
 pub use mixer_node::{
-    ApChannelId, ApGroupId, Audibility, AutomationOwner, ChannelId, ChannelSource,
-    LogicalChannelId, RACK_COUNT, RackId, RackOutputMode, TRACK_LC_BASE,
+    ApChannelId, ApGroupId, AutomationOwner, ChannelId, ChannelSource, LogicalChannelId,
+    RACK_COUNT, RackId, RackOutputMode, TRACK_LC_BASE,
 };
+pub use mute_group::solo_mute_group;
 pub use note::{Note, PencilNoteDrag, TimeSigEvent, VelocityEdit};
 pub use note_bitset::{NoteBitset, NoteBitsetBuilder};
 pub use note_bucket::{BUCKET_CHUNK_CAP, NoteBucket, NoteCursor, NoteRangeIter};

@@ -9,9 +9,88 @@ use crate::error::YinError;
 
 /// 混音段格式版本（段内前 4 字节）。
 ///
-/// 方案 C 统一 `ChannelId` 后不再保留 v9 并行分表：没有需要兼容的历史工程，
-/// 只支持当前版本。
-const MIXER_SECTION_VERSION: u32 = 10;
+/// v10：`StripParams` 末尾带 `solo` 位（历史格式，只读迁移）。
+/// v11：听感收敛为单一静音位 `mute`，不再序列化 solo。
+const MIXER_SECTION_VERSION: u32 = 11;
+const LEGACY_MIXER_SECTION_VERSION: u32 = 10;
+
+/// v10 的通道 strip（`solo` 在 `mute` 之后）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LegacyStripParams {
+    gain: f32,
+    pan: f32,
+    mute: bool,
+    solo: bool,
+}
+
+/// v10 的混音节点（字段顺序必须与当时 `MixerNode` 一致）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LegacyMixerNode {
+    id: yinhe_types::ChannelId,
+    source: yinhe_types::ChannelSource,
+    strip: LegacyStripParams,
+    #[serde(default)]
+    inserts: Vec<yinhe_mixer::InsertRef>,
+    #[serde(default)]
+    output: Option<yinhe_types::ChannelId>,
+    #[serde(default)]
+    automation: Vec<yinhe_types::AutomationLane>,
+    #[serde(default)]
+    freeze: Option<yinhe_mixer::FrozenAudio>,
+}
+
+/// v10 的整份混音参数（字段顺序必须与当时 `MixerParams` 一致）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LegacyMixerParams {
+    racks: Vec<yinhe_mixer::RackParams>,
+    aps: Vec<yinhe_mixer::ApGroup>,
+    channel_sends: Vec<yinhe_mixer::ChannelSend>,
+    nodes: Vec<LegacyMixerNode>,
+    master: LegacyMixerNode,
+    next_instrument_uid: u64,
+    next_lc_id: yinhe_types::LogicalChannelId,
+}
+
+impl LegacyMixerParams {
+    /// 旧规则：任一通道 solo 时只有 solo 通道输出（solo 压过 mute）。
+    /// 迁移为单一静音位：`mute = any_solo ? !solo : mute`。
+    fn migrate_into(self) -> MixerParams {
+        let any_solo = self.nodes.iter().any(|n| n.strip.solo);
+        let convert_node = |node: LegacyMixerNode, migrate_group: bool| {
+            let muted = if migrate_group && any_solo {
+                !node.strip.solo
+            } else {
+                node.strip.mute
+            };
+            yinhe_mixer::MixerNode {
+                id: node.id,
+                source: node.source,
+                strip: yinhe_mixer::StripParams {
+                    gain: node.strip.gain,
+                    pan: node.strip.pan,
+                    mute: muted,
+                },
+                inserts: node.inserts,
+                output: node.output,
+                automation: node.automation,
+                freeze: node.freeze,
+            }
+        };
+        MixerParams {
+            racks: self.racks,
+            aps: self.aps,
+            channel_sends: self.channel_sends,
+            nodes: self
+                .nodes
+                .into_iter()
+                .map(|node| convert_node(node, true))
+                .collect(),
+            master: convert_node(self.master, false),
+            next_instrument_uid: self.next_instrument_uid,
+            next_lc_id: self.next_lc_id,
+        }
+    }
+}
 
 /// 编码混音段：version u32 LE + zstd(postcard MixerParams)。
 pub(crate) fn encode_mixer_section(mixer: &MixerParams, level: i32) -> Result<Vec<u8>, YinError> {
@@ -25,14 +104,22 @@ pub(crate) fn decode_mixer_section(section: &[u8]) -> Option<MixerParams> {
         return None;
     }
     let version = u32::from_le_bytes(section[..4].try_into().ok()?);
-    if version != MIXER_SECTION_VERSION {
-        tracing::warn!("混音段版本 {version} 不受支持，忽略混音设置");
-        return None;
-    }
     let payload = zstd::decode_all(Cursor::new(&section[4..])).ok()?;
-    let mut params = deserialize_postcard::<MixerParams>(&payload)
-        .map_err(|e| tracing::warn!("v10 混音段解析失败，忽略混音设置: {e}"))
-        .ok()?;
+    let mut params = match version {
+        LEGACY_MIXER_SECTION_VERSION => {
+            let legacy = deserialize_postcard::<LegacyMixerParams>(&payload)
+                .map_err(|e| tracing::warn!("v10 混音段解析失败，忽略混音设置: {e}"))
+                .ok()?;
+            legacy.migrate_into()
+        }
+        MIXER_SECTION_VERSION => deserialize_postcard::<MixerParams>(&payload)
+            .map_err(|e| tracing::warn!("v11 混音段解析失败，忽略混音设置: {e}"))
+            .ok()?,
+        _ => {
+            tracing::warn!("混音段版本 {version} 不受支持，忽略混音设置");
+            return None;
+        }
+    };
     params.ensure_len();
     Some(params)
 }
@@ -116,6 +203,56 @@ mod tests {
                 .any(|node| matches!(node.source, ChannelSource::Track(_)))
         );
         assert!(mixer.nodes().all(|node| node.id != ChannelId::Master));
+    }
+
+    #[test]
+    fn legacy_v10_solo_migrates_to_mute_bits() {
+        let mut mixer = MixerParams::default();
+        mixer.ensure_len();
+        mixer.ensure_ap(0);
+        let ap = ChannelId::Ap(yinhe_types::ApChannelId::new(yinhe_types::ApGroupId(0), 0));
+        let lc = mixer.add_track_lc(0);
+        let lc_id = ChannelId::Lc(lc);
+        // 旧语义：ap soloed（压过自身 mute），lc 非 solo 被静音。
+        let to_legacy = |node: &yinhe_mixer::MixerNode, mute: bool, solo: bool| LegacyMixerNode {
+            id: node.id,
+            source: node.source,
+            strip: LegacyStripParams {
+                gain: node.strip.gain,
+                pan: node.strip.pan,
+                mute,
+                solo,
+            },
+            inserts: node.inserts.clone(),
+            output: node.output,
+            automation: node.automation.clone(),
+            freeze: node.freeze.clone(),
+        };
+        let nodes = mixer
+            .nodes
+            .iter()
+            .map(|n| {
+                let solo = n.id == ap;
+                to_legacy(n, n.id == lc_id, solo)
+            })
+            .collect();
+        let master = to_legacy(&mixer.master, false, false);
+        let legacy = LegacyMixerParams {
+            racks: mixer.racks.clone(),
+            aps: mixer.aps.clone(),
+            channel_sends: mixer.channel_sends.clone(),
+            nodes,
+            master,
+            next_instrument_uid: mixer.next_instrument_uid,
+            next_lc_id: mixer.next_lc_id,
+        };
+        let payload = crate::codec::serialize_postcard(&legacy).expect("encode legacy");
+        let section = crate::codec::encode_versioned_section(10, &payload, 0).expect("section");
+        let loaded = decode_mixer_section(&section).expect("decode legacy");
+        let ap_node = loaded.node(ap).expect("ap");
+        let lc_node = loaded.node(lc_id).expect("lc");
+        assert!(!ap_node.strip.mute, "原 solo 通道发声");
+        assert!(lc_node.strip.mute, "原非 solo 通道静音（压过原 mute）");
     }
 }
 

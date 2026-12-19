@@ -112,7 +112,7 @@ pub(crate) struct PlaybackState {
     pub(crate) model: Option<AudioModel>,
     pub(crate) skip_track: Vec<bool>,
     /// AR 自动化 lane 的 M/S 试听旁通集。
-    pub(crate) am_ms: Arc<crate::spawn::AmMsMap>,
+    pub(crate) am_ms: Arc<crate::spawn::AmMuteMap>,
     /// 每条音轨的 lane 跳过掩码。
     pub(crate) am_lane_skip: Vec<Vec<bool>>,
     /// 模型异步加载期间收到 Play 时暂存的起点。
@@ -295,7 +295,7 @@ impl AudioEngine {
                     ended_notes: Vec::new(),
                     model: None,
                     skip_track: Vec::new(),
-                    am_ms: Arc::new(crate::spawn::AmMsMap::new()),
+                    am_ms: Arc::new(crate::spawn::AmMuteMap::new()),
                     am_lane_skip: Vec::new(),
                     pending_play_from_sample: None,
                     automation_density: 1,

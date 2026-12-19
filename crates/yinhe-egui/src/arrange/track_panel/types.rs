@@ -24,7 +24,7 @@ pub(crate) enum TrackAction {
     /// 音轨面板内联重命名提交。
     RenameTrack { idx: usize, name: String },
     /// AR 轨道头听感开关手势结束：before/after 已应用，只需补一条 undo。
-    CommitMuteSolo {
+    CommitMute {
         before: Vec<yinhe_editor_core::document::TrackOverride>,
         after: Vec<yinhe_editor_core::document::TrackOverride>,
     },

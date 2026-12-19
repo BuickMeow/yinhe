@@ -9,7 +9,7 @@ use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShap
 use crate::error::{CliError, CliResult};
 use crate::midi_scan;
 use crate::selection::{
-    EventKind, QueryFilter, any_solo, is_track_playable, lane_event_kind, note_matches_clip,
+    EventKind, QueryFilter, is_track_playable, lane_event_kind, note_matches_clip,
     resolve_track_mask,
 };
 use crate::source::{LoadedProject, SourceFormat};
@@ -1328,7 +1328,6 @@ pub fn run_summary(loaded: &LoadedProject) -> CliResult<Value> {
         }
     }
     let mut track_mute_count = 0usize;
-    let mut track_solo_count = 0usize;
     let mut midi_track_count = 0usize;
     let mut audio_track_count = 0usize;
     let mut folder_track_count = 0usize;
@@ -1348,9 +1347,6 @@ pub fn run_summary(loaded: &LoadedProject) -> CliResult<Value> {
         audio_clip_total += t.audio_clips.len();
         if t.muted {
             track_mute_count += 1;
-        }
-        if t.soloed {
-            track_solo_count += 1;
         }
         match t.kind {
             yinhe_core::TrackKind::Midi => midi_track_count += 1,
@@ -1391,7 +1387,6 @@ pub fn run_summary(loaded: &LoadedProject) -> CliResult<Value> {
                 "channel_prefix": t.channel_prefix,
             },
             "muted": t.muted,
-            "soloed": t.soloed,
             "folder_depth": t.folder_depth,
             "collapsed": t.collapsed,
             "notes": notes,
@@ -1457,10 +1452,8 @@ pub fn run_summary(loaded: &LoadedProject) -> CliResult<Value> {
     let mut zero_length_notes = 0u64;
     let mut audible_velocity_notes = 0u64;
     let mut playable_onsets = 0u64;
-    let base_mask = vec![true; model.tracks.len()];
-    let solo_any = any_solo(&model.tracks, &base_mask);
     let playable_mask: Vec<bool> = (0..model.tracks.len())
-        .map(|i| is_track_playable(&model.tracks, i, solo_any))
+        .map(|i| is_track_playable(&model.tracks, i))
         .collect();
     for bucket in model.notes.iter() {
         for n in bucket.iter() {
@@ -1507,11 +1500,11 @@ pub fn run_summary(loaded: &LoadedProject) -> CliResult<Value> {
     );
     metric_definitions.insert(
         "playable_onsets".into(),
-        json!("可播放 MIDI 轨（按 mute/solo 解析）上力度 > 1 且不在 0 BPM 剪切区的音符起音数；片段是时间区间元数据，不复制音符"),
+        json!("可播放 MIDI 轨（按静音状态解析）上力度 > 1 且不在 0 BPM 剪切区的音符起音数；片段是时间区间元数据，不复制音符"),
     );
     metric_definitions.insert(
         "audible_velocity_notes".into(),
-        json!("工程存储音符中力度 > 1 的数量（未按 mute/solo 过滤）"),
+        json!("工程存储音符中力度 > 1 的数量（未按静音过滤）"),
     );
 
     let mut warnings = loaded.warnings.clone();
@@ -1569,7 +1562,6 @@ pub fn run_summary(loaded: &LoadedProject) -> CliResult<Value> {
             "audio_tracks": audio_track_count,
             "folder_tracks": folder_track_count,
             "muted_tracks": track_mute_count,
-            "soloed_tracks": track_solo_count,
             "ports": ports.len(),
             "clips": clip_total,
             "audio_clips": audio_clip_total,
@@ -1603,7 +1595,7 @@ pub fn run_summary(loaded: &LoadedProject) -> CliResult<Value> {
             "port_count": ports.len(),
             "channel_instrument_overrides": model.channel_instruments.iter().filter(|x| x.is_some()).count(),
             "synth_param_overrides": model.synth_params.iter().filter(|p| !p.is_default()).count(),
-            "mute_solo_respected": false,
+            "mute_respected": false,
         },
         "tracks": track_rows,
         "ports": ports,

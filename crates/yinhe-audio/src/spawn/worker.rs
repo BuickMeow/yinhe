@@ -249,7 +249,7 @@ pub(crate) fn compute_chase_states(
     model: &YinModel,
     target_tick: u32,
     skip_mask: &[bool],
-    am_ms: &crate::spawn::AmMsMap,
+    am_ms: &crate::spawn::AmMuteMap,
     midi_only: bool,
 ) -> ChaseOutcome {
     use crate::audio_model::{emit_automation_event, push_program_change};
@@ -271,22 +271,11 @@ pub(crate) fn compute_chase_states(
             continue;
         }
         let out = &mut events[ch];
-        // 与播放事件流一致：该音轨是否有任意 lane solo（S 作用域 = 音轨内）。
-        let track_has_solo = track.automation_lanes.iter().any(|l| {
-            am_ms
-                .get(&(track_idx as u16, l.target.clone()))
-                .is_some_and(|s| s.solo)
-        });
         for (lane_idx, lane) in track.automation_lanes.iter().enumerate() {
             if midi_only && !lane.target.is_midi_native() {
                 continue;
             }
-            if crate::audio_model::automation_lane_skipped(
-                am_ms,
-                track_idx as u16,
-                lane,
-                track_has_solo,
-            ) {
+            if crate::audio_model::automation_lane_skipped(am_ms, track_idx as u16, lane) {
                 continue;
             }
             // 第三方乐器插件参数：不进 MIDI 通道状态（占位事件会污染 CC0），单独收集。
@@ -366,7 +355,7 @@ pub(crate) fn compute_chase_states_for_test(
         model,
         target_tick,
         skip_mask,
-        &crate::spawn::AmMsMap::new(),
+        &crate::spawn::AmMuteMap::new(),
         false,
     )
     .0
@@ -377,7 +366,7 @@ pub(crate) fn compute_chase_states_with_am_ms_for_test(
     model: &YinModel,
     target_tick: u32,
     skip_mask: &[bool],
-    am_ms: &crate::spawn::AmMsMap,
+    am_ms: &crate::spawn::AmMuteMap,
 ) -> Box<[Option<ChannelState>; 256]> {
     compute_chase_states(model, target_tick, skip_mask, am_ms, false).0
 }
@@ -393,7 +382,7 @@ pub(crate) fn compute_chase_states_filtered_for_test(
         model,
         target_tick,
         skip_mask,
-        &crate::spawn::AmMsMap::new(),
+        &crate::spawn::AmMuteMap::new(),
         midi_only,
     )
     .0

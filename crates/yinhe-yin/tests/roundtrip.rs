@@ -59,8 +59,7 @@ fn build_complex_model() -> YinModel {
     let mut t0 = TrackData::new(0, 0);
     t0.name = "Lead".to_string();
     t0.color = [0.8, 0.3, 0.2, 1.0];
-    t0.muted = false;
-    t0.soloed = true;
+    t0.muted = true;
     let t0_notes = vec![
         NoteEvent {
             id: 0,
@@ -275,7 +274,7 @@ fn roundtrip_in_memory() {
     let lead = m2.tracks.iter().find(|t| t.name == "Lead").expect("Lead");
     let lead_idx = m2.tracks.iter().position(|t| t.name == "Lead").unwrap() as u16;
     assert_eq!(lead.color, [0.8, 0.3, 0.2, 1.0]);
-    assert!(lead.soloed);
+    assert!(lead.muted);
     assert_eq!(m2.track_note_count[lead_idx as usize], 4);
 
     // Check CC automation lanes
@@ -906,7 +905,6 @@ fn mixer_section_roundtrips() {
             gain: 0.7,
             pan: -0.5,
             mute: true,
-            solo: false,
         },
     );
     mixer.master.gain = 0.8;

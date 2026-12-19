@@ -123,7 +123,6 @@ fn inspect_json(path: &Path) -> Result<Value, String> {
                     "channel": channel.channel,
                     "kind": format!("{:?}", track.kind).to_lowercase(),
                     "muted": track.muted,
-                    "soloed": track.soloed,
                     "folder_depth": track.folder_depth,
                     "audio_channel": track.audio_channel,
                     "clips": track.clips.len(),

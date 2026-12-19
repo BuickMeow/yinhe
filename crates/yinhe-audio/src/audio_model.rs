@@ -577,10 +577,9 @@ mod tests {
         );
     }
 
-    /// AR 自动化 lane 的 M/S 试听旁通已是**运行期动态掩码**（dispatch 时查询，
+    /// AR 自动化 lane 的听感静音位已是**运行期动态掩码**（dispatch 时查询，
     /// 见 `build_am_lane_skip`），flatten 全量展平所有 lane。
-    /// 本测试验证掩码规则：mute 的 lane 被跳过；有 solo 时音轨内只有被 solo
-    /// 的 lane 不被跳过（作用域 = 音轨内，主音轨音符与其他音轨不受影响）。
+    /// 本测试验证掩码规则：mute 的 lane 被跳过，未静音的 lane 照常发送。
     #[test]
     fn am_ms_builds_lane_skip_mask() {
         let lanes = vec![
@@ -610,7 +609,7 @@ mod tests {
         let cc10 = AutomationTarget::CC { controller: 10 };
         let mask_for = |am_ms: &HashMap<
             (u16, yinhe_types::AutomationTarget),
-            yinhe_types::AmMsState,
+            yinhe_types::AmMuteState,
         >| build_am_lane_skip(&model, am_ms);
 
         // 无旁通：两条 lane 都不跳过（lane 顺序 = 声明顺序）。
@@ -618,25 +617,16 @@ mod tests {
 
         // mute CC7：只有 CC7 被跳过。
         let mut mutes = HashMap::new();
-        mutes.insert(
-            (0u16, cc7.clone()),
-            yinhe_types::AmMsState {
-                mute: true,
-                solo: false,
-            },
-        );
+        mutes.insert((0u16, cc7.clone()), yinhe_types::AmMuteState { mute: true });
         assert_eq!(mask_for(&mutes), vec![vec![true, false]]);
 
-        // solo CC10：同轨未 solo 的 CC7 被跳过，CC10 保留。
-        let mut solos = HashMap::new();
-        solos.insert(
+        // mute CC10：CC10 被跳过，CC7 保留。
+        let mut mutes = HashMap::new();
+        mutes.insert(
             (0u16, cc10.clone()),
-            yinhe_types::AmMsState {
-                mute: false,
-                solo: true,
-            },
+            yinhe_types::AmMuteState { mute: true },
         );
-        assert_eq!(mask_for(&solos), vec![vec![true, false]]);
+        assert_eq!(mask_for(&mutes), vec![vec![false, true]]);
     }
 
     /// 非标准 RPN（原生 Rpn 事件，不再拆 CC 序列）：同 tick 上必须排在 PB 之前。

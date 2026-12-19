@@ -246,13 +246,7 @@ fn bench_song(path: &Path, bytes: u64, layer: &'static str, args: &Args) -> Opti
 
     let n = model.tracks.len();
     let pr_visible = vec![true; n];
-    let overrides = vec![
-        TrackOverride {
-            muted: false,
-            soloed: false,
-        };
-        n
-    ];
+    let overrides = vec![TrackOverride { muted: false }; n];
     let conductor = model.has_conductor_track().then_some(0u16);
     let main_track = Some(u16::from(conductor.is_some()));
     let thru_keys = HashMap::new();

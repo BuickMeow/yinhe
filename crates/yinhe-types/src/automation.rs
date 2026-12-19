@@ -1,36 +1,15 @@
 use serde::{Deserialize, Serialize};
 
-/// AR 自动化 lane 的 M/S（静音/独奏）试听状态。
+/// AR 自动化 lane 的静音试听状态。
 ///
-/// 只影响该 lane 自动化效果是否发送：
-/// - mute：该 lane 的效果不发送（试听时旁通）。
-/// - solo：该音轨内有任意 lane solo 时，只有被 solo 的 lane 发送，
-///   同轨其他 lane 静音；主音轨（音符发声）与其他音轨不受影响。
+/// 只影响该 lane 自动化效果是否发送：`mute` 为真时不发送。
+/// 独奏是轨内一组 lane 的批量静音操作（只留目标 lane），不影响其他音轨
+/// 与主音轨音符发声。
 ///
-/// 纯试听状态：不进模型、不进 undo（与 track M/S 同语义层级）。
+/// 纯试听状态：不进模型、不进 undo（与轨道听感同语义层级）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct AmMsState {
+pub struct AmMuteState {
     pub mute: bool,
-    pub solo: bool,
-}
-
-impl AmMsState {
-    /// 当前听感三态（`solo` 优先，与 `TrackOverride::audibility` 一致）。
-    pub fn audibility(&self) -> crate::Audibility {
-        if self.solo {
-            crate::Audibility::Soloed
-        } else if self.mute {
-            crate::Audibility::Muted
-        } else {
-            crate::Audibility::Normal
-        }
-    }
-
-    /// 从三态写回（互斥：同一时刻不会既 mute 又 solo）。
-    pub fn set_audibility(&mut self, audibility: crate::Audibility) {
-        self.mute = audibility == crate::Audibility::Muted;
-        self.solo = audibility == crate::Audibility::Soloed;
-    }
 }
 
 /// How to interpolate from one automation event to the next.

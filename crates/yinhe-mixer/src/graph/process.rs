@@ -24,16 +24,12 @@ pub(crate) fn apply_channel_output(
     channels: &mut [ChannelChain],
     ci: usize,
     output: Option<usize>,
-    to_master: bool,
+    audible: bool,
     frames: usize,
 ) {
-    let p = channels[ci].strip.params;
     match output {
         Some(dst) if dst > ci && dst < channels.len() => {
-            let dst_solo = channels[dst].strip.params.solo;
-            // 原条件：!mute && (!any_solo || solo || dst_solo)。
-            // to_master 已包含 !mute && (!any_solo || solo)。
-            if to_master || (!p.mute && dst_solo) {
+            if audible {
                 let (left, right) = channels.split_at_mut(dst);
                 let src = &mut left[ci];
                 src.output_delay.add_delayed_into(

@@ -17,44 +17,49 @@ fn empty_creates_valid_document_with_conductor_and_16_tracks() {
 }
 
 #[test]
-fn skip_mask_is_solo_priority() {
+fn skip_mask_follows_mute_bit_only() {
     let mut doc = Document::empty();
-    // A 轨同时 M+S，B 轨普通：A 应该放行（Solo 优先于 Mute），B 静音。
     doc.edit.track_overrides[1].muted = true;
-    doc.edit.track_overrides[1].soloed = true;
     let mask = doc.compute_skip_mask();
-    assert!(!mask[1], "Solo 必须压过自身的 Mute");
-    assert!(mask[2], "无 solo 命中时普通轨应被静音");
-
-    // 再加 B 轨 Solo：A、B 都放行，C 静音。
-    doc.edit.track_overrides[2].soloed = true;
-    let mask = doc.compute_skip_mask();
-    assert!(!mask[1]);
-    assert!(!mask[2]);
-    assert!(mask[3]);
+    assert!(mask[1], "muted 轨应被跳过");
+    assert!(!mask[2], "未静音轨应放行");
 }
 
 #[test]
-fn track_solo_clears_channel_solos_and_vice_versa() {
+fn solo_track_group_is_exclusive_and_cancels_to_all_audible() {
+    let mut doc = Document::empty();
+    assert!(doc.solo_track(1));
+    assert!(!doc.edit.track_overrides[1].muted, "被独奏轨应发声");
+    assert!(doc.edit.track_overrides[2].muted, "其他音轨应静音");
+    // 唯一发声轨再次右键 → 全组解除静音（恢复全部发声）。
+    assert!(doc.solo_track(1));
+    assert!(doc.edit.track_overrides.iter().all(|o| !o.muted));
+    // 目标已静音 → 直接独占为唯一发声。
+    doc.edit.track_overrides[3].muted = true;
+    assert!(doc.solo_track(3));
+    assert!(!doc.edit.track_overrides[3].muted);
+    assert!(doc.edit.track_overrides[1].muted);
+}
+
+#[test]
+fn solo_channel_group_is_exclusive_and_independent_from_tracks() {
+    use yinhe_types::ChannelId;
     let mut doc = Document::empty();
     let node = doc.track_channel_id(1).expect("track 1 channel");
-    assert!(doc.set_channel_audibility(node, Audibility::Soloed));
-    assert_eq!(doc.mixer.node_strip(node).audibility(), Audibility::Soloed);
-
-    assert!(doc.set_track_audibility(1, Audibility::Soloed));
-    assert_eq!(
-        doc.mixer.node_strip(node).audibility(),
-        Audibility::Normal,
-        "Track solo 必须清空 Channel solo"
-    );
-
-    let node2 = doc.track_channel_id(2).expect("track 2 channel");
-    assert!(doc.set_channel_audibility(node2, Audibility::Soloed));
-    assert_eq!(
-        doc.edit.track_overrides[1].audibility(),
-        Audibility::Normal,
-        "Channel solo 必须清空 Track solo"
-    );
+    assert!(doc.solo_channel(node));
+    let mut audible = 0;
+    for n in doc.mixer.nodes() {
+        if n.id != ChannelId::Master && !n.strip.mute {
+            audible += 1;
+        }
+    }
+    assert_eq!(audible, 1);
+    assert!(!doc.mixer.node_strip(node).mute);
+    // 通道静音操作不触碰轨道静音状态。
+    assert!(doc.edit.track_overrides.iter().all(|o| !o.muted));
+    // 唯一发声通道再次右键 → 全部通道解除静音。
+    assert!(doc.solo_channel(node));
+    assert!(doc.mixer.nodes().all(|n| !n.strip.mute));
 }
 
 #[test]

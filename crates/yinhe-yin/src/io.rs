@@ -363,6 +363,9 @@ fn load_yin_bytes_inner(
             model_data.tracks.len()
         )));
     }
+    // 旧工程 solo 位迁移到单一静音位：任一组员 solo 时，原规则压过 mute，
+    // 因此 muted = any_solo ? !soloed : muted。
+    let any_legacy_solo = flat.iter().any(|(_, _, tm)| tm.soloed);
     let mut by_uuid: std::collections::HashMap<&str, (u8, u8, &crate::mapping::TrackMap)> =
         std::collections::HashMap::with_capacity(flat.len());
     for (port, channel, tm) in flat {
@@ -384,8 +387,7 @@ fn load_yin_bytes_inner(
             port,
             channel,
             channel_prefix: tm.channel_prefix,
-            muted: tm.muted,
-            soloed: tm.soloed,
+            muted: migrate_legacy_track_muted(any_legacy_solo, tm.muted, tm.soloed),
             kind: tm.kind,
             folder_depth: tm.folder_depth,
             collapsed: tm.collapsed,
@@ -496,6 +498,12 @@ fn load_yin_bytes_inner(
     Ok((model, project, mapping, mixer))
 }
 
+/// 旧工程轨道 solo 位 → 单一静音位。任一组员 solo 时旧规则压过 mute，
+/// 因此 `muted = !soloed`；否则原样保留 `muted`。
+fn migrate_legacy_track_muted(any_solo: bool, muted: bool, soloed: bool) -> bool {
+    if any_solo { !soloed } else { muted }
+}
+
 /// Parse `.yin` bytes into a `YinModel` (SoundFont state, if any, is dropped).
 pub fn load_yin_bytes(bytes: &[u8]) -> Result<YinModel, YinError> {
     let (model, _project, _mapping, _mixer) = load_yin_bytes_inner(bytes, &mut |_| {}, false)?;
@@ -596,6 +604,17 @@ mod tests {
         assert_eq!(mapping.ports[0].channels[0].tracks[0].name, "Lead");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_solo_flags_migrate_into_mute_bits() {
+        // 有 solo：只有原 solo 轨发声，其余全部静音（压过原 mute）。
+        assert!(migrate_legacy_track_muted(true, false, false));
+        assert!(migrate_legacy_track_muted(true, true, false));
+        assert!(!migrate_legacy_track_muted(true, true, true));
+        // 无 solo：保留原 mute。
+        assert!(migrate_legacy_track_muted(false, true, false));
+        assert!(!migrate_legacy_track_muted(false, false, false));
     }
 }
 

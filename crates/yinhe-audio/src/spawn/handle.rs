@@ -93,7 +93,7 @@ pub struct AudioHandle {
     /// latest-wins：轨道 mute/solo 掩码必达（命令通道满合并时不丢最新值）。
     pub(crate) pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
     /// latest-wins：AM lane M/S 试听旁通集必达。
-    pub(crate) pending_am_ms: Arc<Mutex<Option<Arc<AmMsMap>>>>,
+    pub(crate) pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     /// 混音台电平表读数端。
     pub(crate) meters: MixerMeters,
     /// 渲染线程退回的 insert 处理器（插件 deactivate 必须在 UI/管理线程做）。
@@ -152,7 +152,7 @@ impl AudioHandle {
     }
 
     /// latest-wins：AM lane M/S 旁通集必达（见 [`Self::set_skip_tracks`]）。
-    pub fn set_am_ms(&self, am_ms: Arc<AmMsMap>) {
+    pub fn set_am_ms(&self, am_ms: Arc<AmMuteMap>) {
         *self.pending_am_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(am_ms);
     }
 
@@ -339,7 +339,7 @@ impl CpalAudioHandle {
     /// 更新 AR 自动化 lane 的 M/S 试听旁通集：只换动态掩码 + 异步 chase，
     /// 不重建模型、不 seek——与 SkipTracks 对轨道 mute 的处理同机制。
     /// 走 latest-wins 槽（通道满也不丢最新状态）。
-    pub fn set_am_ms(&self, am_ms: Arc<AmMsMap>) {
+    pub fn set_am_ms(&self, am_ms: Arc<AmMuteMap>) {
         self.handle.set_am_ms(am_ms);
     }
 

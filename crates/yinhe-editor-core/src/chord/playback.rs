@@ -88,12 +88,6 @@ pub(super) fn playback(
     overrides: &[TrackOverride],
     conductor: Option<u16>,
 ) -> Option<String> {
-    let solo = |i: usize| {
-        overrides
-            .get(i)
-            .map_or(model.tracks[i].soloed, |o| o.soloed)
-    };
-    let has_solo = (0..model.tracks.len()).any(solo);
     let mut tracks: Vec<_> = model
         .tracks
         .iter()
@@ -108,7 +102,7 @@ pub(super) fn playback(
             let enabled = Some(i as u16) != conductor
                 && visible.get(i) == Some(&true)
                 && !drum
-                && (if has_solo { solo(i) } else { !muted })
+                && !muted
                 && model
                     .track_audible_count
                     .get(i)

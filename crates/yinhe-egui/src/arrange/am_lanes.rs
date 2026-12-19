@@ -132,6 +132,30 @@ pub(crate) fn visible_am_rows(
     out
 }
 
+/// 某轨当前可见的全部自动化 lane target（轨内右键独奏的分组）。
+pub(crate) fn visible_lane_targets(
+    tracks: &[Arc<yinhe_core::TrackData>],
+    track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<AutomationLane>)>],
+    track: usize,
+    midi_only: bool,
+) -> Vec<AutomationTarget> {
+    let mut out = Vec::new();
+    if let Some(t) = tracks.get(track) {
+        out.extend(
+            t.automation_lanes
+                .iter()
+                .filter(|lane| !midi_only || lane.target.is_midi_native())
+                .map(|lane| lane.target.clone()),
+        );
+    }
+    if !midi_only && let Some(groups) = track_mixer_lanes.get(track) {
+        for (_, lanes) in groups {
+            out.extend(lanes.iter().map(|lane| lane.target.clone()));
+        }
+    }
+    out
+}
+
 /// 每轨可显示的 MixerNode automation（per-track LC / 音频 LC）。
 pub(crate) fn track_mixer_lanes(
     track: &yinhe_core::TrackData,

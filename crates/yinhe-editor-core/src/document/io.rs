@@ -43,10 +43,7 @@ impl Document {
                 track_overrides: model
                     .tracks
                     .iter()
-                    .map(|t| TrackOverride {
-                        muted: t.muted,
-                        soloed: t.soloed,
-                    })
+                    .map(|t| TrackOverride { muted: t.muted })
                     .collect(),
                 track_cache: TrackCache {
                     info: track_info_cache,
@@ -187,10 +184,7 @@ impl Document {
                 .model
                 .tracks
                 .iter()
-                .map(|t| TrackOverride {
-                    muted: t.muted,
-                    soloed: t.soloed,
-                })
+                .map(|t| TrackOverride { muted: t.muted })
                 .collect();
 
             let mut doc = Document {

@@ -909,7 +909,7 @@ fn collect_mixer_node_resources(node: &MixerNode, resources: &mut Vec<Value>, ro
         }));
     }
     let strip = &node.strip;
-    if (strip.gain - 1.0).abs() > 1e-6 || strip.pan.abs() > 1e-6 || strip.mute || strip.solo {
+    if (strip.gain - 1.0).abs() > 1e-6 || strip.pan.abs() > 1e-6 || strip.mute {
         resources.push(json!({
             "kind": "mixer_strip",
             "node": format!("{:?}", node.id),
@@ -917,8 +917,7 @@ fn collect_mixer_node_resources(node: &MixerNode, resources: &mut Vec<Value>, ro
             "gain": strip.gain,
             "pan": strip.pan,
             "mute": strip.mute,
-            "solo": strip.solo,
-            "reason": "通道条推子/声像/静音/独奏未在 CLI 离线渲染中应用",
+            "reason": "通道条推子/声像/静音未在 CLI 离线渲染中应用",
         }));
     }
     if !node.automation.is_empty() {
@@ -1059,21 +1058,11 @@ fn render_impl(
         ));
     }
 
-    // 可播放轨筛选：默认遵守 mute/solo（与桌面播放一致）；--include-muted 可关闭。
+    // 可播放轨筛选：默认遵守静音位（与桌面播放一致）；--include-muted 可关闭。
     let mut playable_mask = vec![false; model.tracks.len()];
-    if opts.include_muted {
-        for (i, t) in model.tracks.iter().enumerate() {
-            playable_mask[i] = t.kind == yinhe_core::TrackKind::Midi;
-        }
-    } else {
-        let any_solo = model
-            .tracks
-            .iter()
-            .any(|t| t.kind == yinhe_core::TrackKind::Midi && t.soloed);
-        for (i, t) in model.tracks.iter().enumerate() {
-            playable_mask[i] =
-                t.kind == yinhe_core::TrackKind::Midi && if any_solo { t.soloed } else { !t.muted };
-        }
+    for (i, t) in model.tracks.iter().enumerate() {
+        playable_mask[i] =
+            t.kind == yinhe_core::TrackKind::Midi && (opts.include_muted || !t.muted);
     }
 
     let built = build_events(
@@ -1636,7 +1625,7 @@ fn render_impl(
             "ignore_velocity": opts.ignore_velocity,
             "automation_density": opts.automation_density,
             "interpolation": format!("{:?}", opts.interpolation).to_lowercase(),
-            "respect_mute_solo": !opts.include_muted,
+            "respect_mute": !opts.include_muted,
             "include_muted": opts.include_muted,
             "midi_only_automation": true,
             "plugins_loaded": false,

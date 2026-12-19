@@ -142,7 +142,7 @@ pub struct EditState {
     pub arr_am_views:
         HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AutomationPanelView>,
     pub arr_am_selected: HashSet<(u16, yinhe_types::AutomationTarget)>,
-    pub arr_am_ms: HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMsState>,
+    pub arr_am_ms: HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMuteState>,
     /// AR 已选中的音频片段 (轨道索引, 片段 id)。会话态，不落盘。
     pub selected_audio_clips: HashSet<(u16, u32)>,
     /// PR 钢琴卷帘视口（滚动/缩放），每文档独立，不落盘。

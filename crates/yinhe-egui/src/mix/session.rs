@@ -24,8 +24,23 @@ impl App {
             && let Some(idx) = self.docs.workspace_mut().active_doc
         {
             let doc = &self.docs.workspace_mut().documents[idx];
-            self.mixer_undo_pending =
-                Some((doc.doc_id, Box::new(doc.mixer.clone()), label.to_string()));
+            let before = Box::new(doc.mixer.clone());
+            self.note_mixer_edit_before(label, before);
+        }
+    }
+
+    /// 记录混音编辑的 undo 起点（使用调用方在改动前抓取的快照）。
+    pub(crate) fn note_mixer_edit_before(
+        &mut self,
+        label: &str,
+        before: Box<yinhe_mixer::MixerParams>,
+    ) {
+        if self.mixer_undo_pending.is_some() {
+            return;
+        }
+        if let Some(idx) = self.docs.workspace_mut().active_doc {
+            let doc = &self.docs.workspace_mut().documents[idx];
+            self.mixer_undo_pending = Some((doc.doc_id, before, label.to_string()));
         }
     }
 
@@ -67,24 +82,16 @@ impl App {
         node: yinhe_types::ChannelId,
         params: StripParams,
     ) {
-        let audibility = params.audibility();
-        let mut skip = None;
-        {
-            let doc = &mut self.docs.workspace_mut().documents[idx];
-            if doc.mixer.node_strip(node).audibility() != audibility {
-                // 单按钮三态：Channel solo 会清空 Track solo，需要同步 skip mask。
-                doc.set_channel_audibility(node, audibility);
-                skip = Some(doc.compute_skip_mask());
-            }
-            doc.mixer_mut().set_node_strip(node, params);
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        if doc.mixer.node_strip(node) == params {
+            return;
         }
+        doc.mixer_mut().set_node_strip(node, params);
+        doc.mark_mixer_dirty();
         if let Some(audio) = &self.audio.state.handle {
             audio
                 .handle
                 .send(yinhe_audio::AudioCommand::SetNodeStrip { node, params });
-            if let Some(skip) = skip {
-                audio.handle.set_skip_tracks(skip);
-            }
         }
     }
 

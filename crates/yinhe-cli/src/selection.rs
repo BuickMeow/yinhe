@@ -224,25 +224,11 @@ impl QueryFilter {
     }
 }
 
-pub fn any_solo(tracks: &[std::sync::Arc<yinhe_core::TrackData>], mask: &[bool]) -> bool {
-    tracks
-        .iter()
-        .enumerate()
-        .any(|(i, t)| mask.get(i).copied().unwrap_or(false) && t.soloed)
-}
-
-pub fn is_track_playable(
-    tracks: &[std::sync::Arc<yinhe_core::TrackData>],
-    idx: usize,
-    any_solo: bool,
-) -> bool {
+pub fn is_track_playable(tracks: &[std::sync::Arc<yinhe_core::TrackData>], idx: usize) -> bool {
     let Some(t) = tracks.get(idx) else {
         return false;
     };
-    if t.kind != TrackKind::Midi {
-        return false;
-    }
-    if any_solo { t.soloed } else { !t.muted }
+    t.kind == TrackKind::Midi && !t.muted
 }
 
 /// 解析轨道筛选（UUID / 端口 / 通道 / 可播放）为布尔掩码。
@@ -282,9 +268,8 @@ pub fn resolve_track_mask(model: &YinModel, filter: &QueryFilter) -> CliResult<V
         }
     }
     if filter.playable_only {
-        let solo = any_solo(&model.tracks, &mask);
         for (i, selected) in mask.iter_mut().enumerate() {
-            if *selected && !is_track_playable(&model.tracks, i, solo) {
+            if *selected && !is_track_playable(&model.tracks, i) {
                 *selected = false;
             }
         }

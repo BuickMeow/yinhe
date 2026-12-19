@@ -158,10 +158,10 @@ pub fn run_import_midi(tokens: &[String]) -> CliResult<Value> {
                 "option": "--merge-tracks",
                 "description": "默认每轨独立；--merge-tracks 将同 port/channel 的 MIDI 轨合并到首轨并合并音符/自动化/PC/歌词/和弦",
             },
-            "mute_solo": {
+            "mute": {
                 "value": "cleared",
                 "default": "cleared",
-                "description": "导入的轨道 muted/soloed 默认 false",
+                "description": "导入的轨道 muted 默认 false",
             },
             "port_routing": {
                 "value": "preserve_source",
@@ -230,7 +230,6 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
         OptionDef::flag("dedup-overlaps", &[]),
         OptionDef::flag("midi-only-automation", &[]),
         OptionDef::flag("skip-muted", &[]),
-        OptionDef::flag("solo-only", &[]),
         OptionDef::flag("merge-tracks", &[]),
         OptionDef::flag("no-verify", &[]),
         OptionDef::flag("help", &["-h"]),
@@ -238,7 +237,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
     let args = ParsedArgs::parse(tokens, &schema)?;
     if args.flag("help") {
         return Ok(
-            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode compact|full] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--solo-only] [--merge-tracks] [--no-verify]" }),
+            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode compact|full] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--merge-tracks] [--no-verify]" }),
         );
     }
     args.expect_positional_count(1)?;
@@ -271,9 +270,8 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
     let loaded = LoadedProject::load(input, encoding)?;
     let mut model_owned = loaded.model.clone();
     let skip_muted = args.flag("skip-muted");
-    let solo_only = args.flag("solo-only");
-    if skip_muted || solo_only {
-        filter_tracks_for_export(&mut model_owned, skip_muted, solo_only);
+    if skip_muted {
+        filter_tracks_for_export(&mut model_owned, skip_muted);
     }
     let merge_enabled = args.flag("merge-tracks");
     let merge_report = if merge_enabled {
@@ -455,7 +453,6 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
             "dedup_overlaps": { "value": opts.dedup_overlaps, "default": false, "description": "默认保留同音重叠；开启后丢弃同 key 与上一个音重叠的音符" },
             "midi_only_automation": { "value": opts.midi_only_automation, "default": false },
             "skip_muted": { "value": skip_muted, "default": false },
-            "solo_only": { "value": solo_only, "default": false },
             "ports": { "value": "preserve_source_route", "default": "preserve_source_route", "description": "AP 轨保留源 port/channel；OwnLc 独立轨按桌面导出规则分配 Port A 空闲通道" },
             "track_merge": { "value": if merge_enabled { "same-port-channel" } else { "none" }, "default": "none", "option": "--merge-tracks", "description": "默认每轨写一个 SMF MTrk；--merge-tracks 先按 port/channel 合并 MIDI 轨再导出" },
             "note_off_encoding": "NoteOn velocity 0（SMF 允许，与 NoteOff 等义）",
@@ -487,20 +484,13 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
     }))
 }
 
-fn filter_tracks_for_export(model: &mut YinModel, skip_muted: bool, solo_only: bool) {
+fn filter_tracks_for_export(model: &mut YinModel, skip_muted: bool) {
     let mut excluded = vec![false; model.tracks.len()];
     for (i, t) in model.tracks.iter().enumerate() {
         if t.kind != TrackKind::Midi {
             continue;
         }
-        let mut ex = false;
-        if skip_muted && t.muted && !t.soloed {
-            ex = true;
-        }
-        if solo_only && !t.soloed {
-            ex = true;
-        }
-        excluded[i] = ex;
+        excluded[i] = skip_muted && t.muted;
     }
     if !excluded.iter().any(|x| *x) {
         return;

@@ -596,11 +596,11 @@ pub(super) fn strip_controls(
                                     crate::widgets::audibility::HIT,
                                 ),
                             );
-                            let audible = p.audibility() != yinhe_types::Audibility::Muted;
+                            let audible = !p.mute;
                             let resp = crate::widgets::audibility::dot(
                                 ui,
                                 dot_rect,
-                                p.audibility() != yinhe_types::Audibility::Muted,
+                                audible,
                                 ui.scope_id().with("mix_audible"),
                             );
                             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.mute"));
@@ -610,22 +610,10 @@ pub(super) fn strip_controls(
                                 audible,
                             );
                             if resp.clicked() {
-                                p.set_audibility(if audible {
-                                    yinhe_types::Audibility::Muted
-                                } else {
-                                    yinhe_types::Audibility::Normal
-                                });
-                                changed = true;
+                                actions.push(MixAction::ToggleChannelMute { node: target });
                             }
                             if resp.secondary_clicked() {
-                                p.set_audibility(
-                                    if p.audibility() == yinhe_types::Audibility::Soloed {
-                                        yinhe_types::Audibility::Normal
-                                    } else {
-                                        yinhe_types::Audibility::Soloed
-                                    },
-                                );
-                                changed = true;
+                                actions.push(MixAction::SoloChannel { node: target });
                             }
                         },
                     );

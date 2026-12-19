@@ -46,7 +46,7 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"--kind/--event-kind","type":"comma list","values":["note","cc","pitch_bend","program_change","rpn","nrpn","tempo","time_sig","controls","all"],"default":"notes + track controls"},
                 {"name":"--cc","type":"u8 comma list","repeatable":true,"description":"CC 编号筛选，独立于力度筛选"},
                 {"name":"--overlap","type":"flag","default":false,"description":"包含跨左边界持续音"},
-                {"name":"--playable-only","type":"flag","default":false,"description":"只查询按 mute/solo 解析后的可播放 MIDI 轨"},
+                {"name":"--playable-only","type":"flag","default":false,"description":"只查询按静音状态解析后的可播放 MIDI 轨"},
                 {"name":"--limit","type":"u64","default":0,"description":"详情条数，0 只返回统计；分页不影响统计"},
                 {"name":"--offset","type":"u64","default":0},
                 {"name":"--bin/--time-bin","type":"u32 tick","description":"可选时间分箱摘要宽度"},
@@ -85,7 +85,6 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"--dedup-overlaps","type":"flag","default":false,"description":"默认保留同音叠加"},
                 {"name":"--midi-only-automation","type":"flag","default":false},
                 {"name":"--skip-muted","type":"flag","default":false},
-                {"name":"--solo-only","type":"flag","default":false},
                 {"name":"--merge-tracks","type":"flag","default":false,"description":"先按 port/channel 合并 MIDI 轨再导出"},
                 {"name":"--no-verify","type":"flag","default":false}
             ]),
@@ -107,7 +106,7 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"--ignore-velocity","type":"u8","default":1},
                 {"name":"--automation-density","type":"u32 tick","default":1},
                 {"name":"--interpolation","type":"nearest|linear|cubic","default":"linear"},
-                {"name":"--include-muted","type":"flag","default":false,"description":"默认遵守 mute/solo"},
+                {"name":"--include-muted","type":"flag","default":false,"description":"默认遵守静音状态"},
                 {"name":"--timeout-ms","type":"u64 ms","description":"渲染超时；超时取消并返回 render_error(kind=timeout)，清理临时文件"},
                 {"name":"--cancel-file","type":"path","description":"取消标志文件；出现后取消并返回 render_error(kind=cancelled)"},
                 {"name":"--approx","type":"flag","default":false,"description":"显式快速近似：跳过插件/insert/发送链/混音参数/音频轨/插件自动化并在 approximation.skipped_resources 列出；默认严格模式报 missing_resource"},
@@ -199,8 +198,8 @@ pub fn run_capabilities() -> CliResult<Value> {
             "clip_id": "限制在指定 MIDI Clip 区间内的音符（按起音归属，不修改复用片段其他位置）"
         },
         "operations": {
-            "create_track": {"fields":["name","port","channel","muted","soloed","ref/as/alias"],"note":"新增轨 UUID 可由 alias/ref 在同一任务后续操作引用"},
-            "rename_track/update_track": {"fields":["track","name","muted","soloed","port","channel"]},
+            "create_track": {"fields":["name","port","channel","muted","ref/as/alias"],"note":"新增轨 UUID 可由 alias/ref 在同一任务后续操作引用"},
+            "rename_track/update_track": {"fields":["track","name","muted","port","channel"]},
             "add_clip": {"fields":["track","start_tick/from","end_tick/to","name"]},
             "insert_notes": {"fields":["track","notes:[{tick,key,gate,velocity}] 或 [tick,key,gate,velocity]","file","track_mapping","source_ppq/ppq","encoding"],"note":"file 支持 .mid/.midi/.jsonl/.ndjson，按 source_ppq 换算到工程 PPQ，目标轨由 target track 或 track_mapping 明确"},
             "delete_notes": {"fields":["where"],"example":{"where":{"from":958080,"to":965760,"mode":"onset","velocity_max":10}}},

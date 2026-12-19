@@ -38,7 +38,7 @@ pub use device::{discover_sample_rates, list_input_devices, list_output_devices}
 pub use handle::{AudioHandle, CpalAudioHandle};
 pub use stream::spawn_cpal_audio;
 
-pub(crate) use command::{AmMsMap, ChasePurpose, WorkerCmd, WorkerResult};
+pub(crate) use command::{AmMuteMap, ChasePurpose, WorkerCmd, WorkerResult};
 #[cfg(test)]
 pub(crate) use device::negotiate_sample_rate_in;
 pub(crate) use device::{negotiate_buffer_size, negotiate_sample_rate, select_output_device};

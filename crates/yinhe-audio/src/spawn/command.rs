@@ -2,8 +2,8 @@ use super::*;
 
 pub type InsertTarget = yinhe_types::ChannelId;
 
-pub type AmMsMap =
-    std::collections::HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMsState>;
+pub type AmMuteMap =
+    std::collections::HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMuteState>;
 
 pub enum AudioCommand {
     Play {
@@ -59,7 +59,7 @@ pub enum AudioCommand {
     /// AR 自动化 lane 的 M/S 试听旁通集：只更新 dispatch 动态掩码 + 异步 chase，
     /// 不重建模型、不 seek（与 SkipTracks 同机制）。
     SetAmMs {
-        am_ms: Arc<AmMsMap>,
+        am_ms: Arc<AmMuteMap>,
     },
     /// Set per-(channel,key) active voice limit (None = unlimited).
     SetKeyVoiceLimit {
@@ -310,7 +310,7 @@ pub(crate) enum WorkerCmd {
         /// 当前 skip_track 快照，chase 时跳过 mute 轨道的 CC。
         skip_mask: Vec<bool>,
         /// AR 自动化 lane 的 M/S 试听旁通，chase 时同步过滤。
-        am_ms: Arc<AmMsMap>,
+        am_ms: Arc<AmMuteMap>,
         /// 黑乐谱工作区：chase 只恢复纯 MIDI target，与播放展平口径一致。
         midi_only: bool,
     },

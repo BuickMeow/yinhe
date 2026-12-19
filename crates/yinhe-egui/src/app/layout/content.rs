@@ -278,6 +278,7 @@ impl App {
                 width_drag_ended,
                 _mixer_changed,
                 _routing_changed,
+                _mixer_before,
                 _synth_config,
             ) = ui
                 .push_id("left_panel_island", |ui| {
@@ -373,6 +374,7 @@ impl App {
                 width_drag_ended,
                 mixer_changed,
                 routing_changed,
+                mixer_before,
                 synth_config,
             ) = crate::right_panel::show(
                 ui,
@@ -423,10 +425,15 @@ impl App {
                 }
             }
             if mixer_changed {
-                // 通道属性面板：推子/声像/M/S/主输出等只改混音参数，
+                // 通道属性面板：推子/声像/听感/主输出等只改混音参数，
                 // 不需要重建音频模型（与混音台 apply_strip 同一 undo 合并路径）。
+                let label = t!("undo.mix_param").to_string();
                 if let Some(idx) = self.docs.workspace_mut().active_doc {
-                    self.note_mixer_edit(t!("undo.mix_param").as_ref());
+                    if let Some(before) = mixer_before {
+                        self.note_mixer_edit_before(&label, before);
+                    } else {
+                        self.note_mixer_edit(&label);
+                    }
                     self.docs.workspace_mut().documents[idx].mark_mixer_dirty();
                     if !changed {
                         self.push_mixer_state_to_engine(idx);

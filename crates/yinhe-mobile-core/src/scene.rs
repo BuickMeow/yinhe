@@ -679,6 +679,23 @@ pub fn refresh_snapshot(s: &mut RenderScene) {
     s.pr_track_visible = doc.edit.pr_visible();
     s.num_tracks = model.tracks.len();
     s.ppq = model.meta.ppq;
+    // 旧移动端 UI 仍消费 `soloed` 布尔：兼容派生为“组内唯一发声轨”。
+    let audible_count = model
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| {
+            !matches!(
+                t.kind,
+                yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
+            ) && !doc
+                .edit
+                .track_overrides
+                .get(*i)
+                .map(|o| o.muted)
+                .unwrap_or(false)
+        })
+        .count();
     s.tracks = model
         .tracks
         .iter()
@@ -689,6 +706,13 @@ pub fn refresh_snapshot(s: &mut RenderScene) {
                 .get(t.channel as usize)
                 .copied()
                 .flatten();
+            let muted = doc
+                .edit
+                .track_overrides
+                .get(i)
+                .map(|o| o.muted)
+                .unwrap_or(false);
+            let master = t.kind == yinhe_core::TrackKind::Master || i == 0;
             TrackInfoLite {
                 uuid: t.uuid.clone(),
                 name: t.name.to_string(),
@@ -696,20 +720,13 @@ pub fn refresh_snapshot(s: &mut RenderScene) {
                 channel: t.channel,
                 instrument_bank: inst.map_or(-1, |v| i32::from(v.bank_msb)),
                 instrument_program: inst.map_or(-1, |v| i32::from(v.program)),
-                master: t.kind == yinhe_core::TrackKind::Master || i == 0,
+                master,
                 color: colors.get(i).copied().unwrap_or([0.5, 0.5, 0.5, 1.0]),
-                muted: doc
-                    .edit
-                    .track_overrides
-                    .get(i)
-                    .map(|o| o.muted)
-                    .unwrap_or(false),
-                soloed: doc
-                    .edit
-                    .track_overrides
-                    .get(i)
-                    .map(|o| o.soloed)
-                    .unwrap_or(false),
+                muted,
+                soloed: !master
+                    && !matches!(t.kind, yinhe_core::TrackKind::Folder)
+                    && !muted
+                    && audible_count == 1,
             }
         })
         .collect();

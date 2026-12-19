@@ -889,9 +889,6 @@ fn op_create_track(model: &mut YinModel, ctx: &mut EditCtx, op: &Value) -> CliRe
     if let Some(b) = val_bool(op, "muted") {
         td.muted = b;
     }
-    if let Some(b) = val_bool(op, "soloed") {
-        td.soloed = b;
-    }
     let uuid = td.uuid.clone();
     model.tracks.push(Arc::new(td));
     model.push_empty_track_stats(1);
@@ -926,11 +923,6 @@ fn op_update_track(model: &mut YinModel, ctx: &mut EditCtx, op: &Value) -> CliRe
     if let Some(b) = val_bool(op, "muted") {
         Arc::make_mut(&mut model.tracks[idx]).muted = b;
         changed.push(json!({ "field": "muted", "value": b }));
-        ctx.diff_for(&uuid).modified_track = true;
-    }
-    if let Some(b) = val_bool(op, "soloed") {
-        Arc::make_mut(&mut model.tracks[idx]).soloed = b;
-        changed.push(json!({ "field": "soloed", "value": b }));
         ctx.diff_for(&uuid).modified_track = true;
     }
     if let Some(v) = val_u64(op, "port") {

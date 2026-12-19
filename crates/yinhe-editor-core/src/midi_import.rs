@@ -299,7 +299,6 @@ pub fn merge_midi_into_model(
         new_track.notes.clear();
         new_track.kind = TrackKind::Midi;
         new_track.muted = false;
-        new_track.soloed = false;
         let new_idx = dst.tracks.len();
         new_track.name = unique_name(&mut used_names, &new_track.name, new_idx);
         if opts.channel_mode == ImportChannelMode::AllocateFree

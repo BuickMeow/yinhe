@@ -18,8 +18,8 @@ mod send;
 
 pub(crate) use delay::DelayLine;
 pub(crate) use process::{apply_channel_output, process_insert_chain};
+pub(crate) use send::route_channel_send_delayed;
 pub use send::{ChannelSendTarget, ResolvedChannelSend};
-pub(crate) use send::{channel_send_allowed, route_channel_send_delayed};
 
 use crate::strip::StripState;
 
@@ -590,9 +590,6 @@ impl MixerGraph {
     /// 原地）→ 电平表 → 推子后 send → 目标通道；最后 master insert 链 →
     /// master 增益。Master 只由 Master send 进入，不再有直连路径。
     ///
-    /// solo 语义：任一通道 solo 时只有该通道发声——被 solo 的通道静音其他
-    /// 通道直达 master 的路径（只保留送往它的部分）。mute 优先于 solo。
-    ///
     /// PDC：按通道发送图的最长输入路径逐节点对齐；乐器、insert、并行 send
     /// 与通道主输出都参与。反馈环使用一块快照延迟。
     pub fn process(&mut self) -> (&[f32], &[f32]) {
@@ -613,8 +610,6 @@ impl MixerGraph {
         self.master.l.fill(0.0);
         self.master.r.fill(0.0);
 
-        let any_solo = self.channels.iter().any(|c| c.strip.params.solo);
-
         // 逐节点 PDC：先把通道自身源补到该通道最长输入路径。
         for chain in &mut self.channels {
             chain
@@ -628,9 +623,8 @@ impl MixerGraph {
             &mut self.master.l,
             &mut self.master.r,
             frames,
-            any_solo,
         );
-        Self::apply_delayed_channel_outputs(&mut self.channels, frames, any_solo);
+        Self::apply_delayed_channel_outputs(&mut self.channels, frames);
 
         Self::process_channels(
             &mut self.channels,
@@ -638,7 +632,6 @@ impl MixerGraph {
             &mut self.master.l,
             &mut self.master.r,
             frames,
-            any_solo,
             active,
         );
         Self::snapshot_channel_outputs(&mut self.channels, frames);
@@ -655,7 +648,6 @@ impl MixerGraph {
         master_l: &mut [f32],
         master_r: &mut [f32],
         frames: usize,
-        any_solo: bool,
         active: Option<&[bool]>,
     ) {
         for ci in 0..channels.len() {
@@ -670,7 +662,7 @@ impl MixerGraph {
             process_insert_chain(&mut channels[ci], frames);
 
             let p = channels[ci].strip.params;
-            let to_master = !p.mute && (!any_solo || p.solo);
+            let audible = !p.mute;
 
             // 推子前 send（C 的任意通道路径）。
             let channel_sends = channels[ci].channel_sends.clone();
@@ -679,17 +671,17 @@ impl MixerGraph {
                 .enumerate()
                 .filter(|(_, s)| s.pre_fader)
             {
-                route_channel_send_delayed(channels, ci, k, master_l, master_r, any_solo, frames);
+                route_channel_send_delayed(channels, ci, k, master_l, master_r, frames);
             }
 
-            // 推子（原地应用；静音/未 solo 时也照常推进斜坡）。
+            // 推子（原地应用；静音时也照常推进斜坡）。
             channels[ci].strip.apply_fader(
                 &mut channels[ci].buffers.left,
                 &mut channels[ci].buffers.right,
             );
 
             // 电平表取 post-fader/post-pan：推子/声像/静音的变化必须反映在表上。
-            if to_master {
+            if audible {
                 let chain = &channels[ci];
                 chain.meter.publish(
                     &chain.buffers.left[..frames],
@@ -705,14 +697,14 @@ impl MixerGraph {
                 .enumerate()
                 .filter(|(_, s)| !s.pre_fader)
             {
-                route_channel_send_delayed(channels, ci, k, master_l, master_r, any_solo, frames);
+                route_channel_send_delayed(channels, ci, k, master_l, master_r, frames);
             }
 
             apply_channel_output(
                 channels,
                 ci,
                 channel_outputs.get(ci).copied().flatten(),
-                to_master,
+                audible,
                 frames,
             );
         }
@@ -724,7 +716,6 @@ impl MixerGraph {
         _master_l: &mut [f32],
         _master_r: &mut [f32],
         frames: usize,
-        any_solo: bool,
     ) {
         for src in 0..channels.len() {
             let sends = channels[src].channel_sends.clone();
@@ -732,15 +723,15 @@ impl MixerGraph {
                 continue;
             }
             let src_params = channels[src].strip.params;
+            if src_params.mute {
+                continue;
+            }
             for send in sends {
                 if send.amount <= 0.0 {
                     continue;
                 }
                 match send.target {
                     ChannelSendTarget::Channel(dst) if dst == src => {
-                        if !channel_send_allowed(any_solo, &src_params, false) {
-                            continue;
-                        }
                         let chain = &mut channels[src];
                         for f in 0..frames {
                             let l = chain.prev_out_l[f] * send.amount;
@@ -751,10 +742,6 @@ impl MixerGraph {
                     }
                     ChannelSendTarget::Channel(dst) if dst < channels.len() => {
                         if dst >= src {
-                            continue;
-                        }
-                        let dst_solo = channels[dst].strip.params.solo;
-                        if !channel_send_allowed(any_solo, &src_params, dst_solo) {
                             continue;
                         }
                         let (left, right) = channels.split_at_mut(src);
@@ -774,7 +761,7 @@ impl MixerGraph {
     }
 
     /// 逆序/自环通道主输出：源上一块输出 → 目标本块输入。
-    fn apply_delayed_channel_outputs(channels: &mut [ChannelChain], frames: usize, any_solo: bool) {
+    fn apply_delayed_channel_outputs(channels: &mut [ChannelChain], frames: usize) {
         for src in 0..channels.len() {
             let Some(dst) = channels[src].output else {
                 continue;
@@ -782,13 +769,7 @@ impl MixerGraph {
             if dst > src || dst >= channels.len() {
                 continue;
             }
-            let src_params = channels[src].strip.params;
-            let dst_solo = if dst == src {
-                src_params.solo
-            } else {
-                channels[dst].strip.params.solo
-            };
-            if !channel_send_allowed(any_solo, &src_params, dst_solo) {
+            if channels[src].strip.params.mute {
                 continue;
             }
             if dst == src {

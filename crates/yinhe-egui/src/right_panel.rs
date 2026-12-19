@@ -64,6 +64,19 @@ pub(crate) fn region_hint(ui: &egui::Ui, text: impl Into<String>) {
     }
 }
 
+/// 侧栏面板一帧的返回值：结构变化、跳转请求、历史跳转、宽度变化、
+/// 混音改动、路由改动、改动前混音快照、请求打开内置音源配置。
+type PanelShowOut = (
+    bool,
+    Option<event_browser::JumpRequest>,
+    Option<usize>,
+    bool,
+    bool,
+    bool,
+    Option<Box<yinhe_mixer::MixerParams>>,
+    Option<u8>,
+);
+
 /// Render the right panel (if a tab is active).
 ///
 /// `rect` 是属性栏岛的矩形；岛间 gap 的拖拽由 App::show_panels_and_overlays 处理。  Returns `true` if the audio engine
@@ -86,18 +99,10 @@ pub fn show(
     event_browser_state: &mut event_browser::EventBrowserState,
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
-) -> (
-    bool,
-    Option<event_browser::JumpRequest>,
-    Option<usize>,
-    bool,
-    bool,
-    bool,
-    Option<u8>,
-) {
+) -> PanelShowOut {
     let _ = right_panel_width;
     let Some(tab) = *right_tab else {
-        return (false, None, None, false, false, false, None);
+        return (false, None, None, false, false, false, None, None);
     };
     // 旧入口（右键/快捷键 focus Info/EventBrowser）→ 仅在切换的那一帧定位选项卡，
     // 避免每帧重置用户手动选择的选项卡。
@@ -171,15 +176,7 @@ pub fn show_left(
     event_browser_state: &mut event_browser::EventBrowserState,
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
-) -> (
-    bool,
-    Option<event_browser::JumpRequest>,
-    Option<usize>,
-    bool,
-    bool,
-    bool,
-    Option<u8>,
-) {
+) -> PanelShowOut {
     show_layout(
         ui,
         rect,
@@ -213,15 +210,7 @@ fn show_layout(
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
     region_hint: Option<&str>,
-) -> (
-    bool,
-    Option<event_browser::JumpRequest>,
-    Option<usize>,
-    bool,
-    bool,
-    bool,
-    Option<u8>,
-) {
+) -> PanelShowOut {
     // 状态栏讲解行：悬停侧栏面板本身（控件提示由各控件以高优先级覆盖）
     if let Some(text) = region_hint
         && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
@@ -236,6 +225,7 @@ fn show_layout(
     let mut routing_changed = false;
     // 通道属性面板的混音参数改动（单独推送，避免重建音频模型）。
     let mut mixer_changed = false;
+    let mut mixer_before: Option<Box<yinhe_mixer::MixerParams>> = None;
     // 通道属性面板请求打开内置音源音色库配置窗口。
     let mut open_synth_config: Option<u8> = None;
     // 图层拖动排序等音轨结构变化 → 需 drop 引擎重建（与 port_changed 同路径）。
@@ -291,6 +281,9 @@ fn show_layout(
                             );
                             port_changed |= out.model_changed;
                             mixer_changed |= out.mixer_changed;
+                            if mixer_before.is_none() {
+                                mixer_before = out.mixer_before;
+                            }
                             open_synth_config = out.open_synth_config;
                         });
                 }
@@ -350,6 +343,7 @@ fn show_layout(
         width_drag_ended || layout_changed,
         mixer_changed,
         routing_changed,
+        mixer_before,
         open_synth_config,
     )
 }
