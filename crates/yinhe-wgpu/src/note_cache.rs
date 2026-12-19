@@ -82,6 +82,27 @@ fn fit_prefetch(midi: &dyn NoteSource, mut window: NoteWindow, lo: u32, hi: u32)
     window
 }
 
+/// 摘要把超出工程末尾的 tick 右界归一化到 `tick_length + 1`。
+///
+/// 摘要层只关心实际覆盖到的音符范围：当计划窗口右界越过工程末尾时，所有
+/// 音符（`start <= end <= tick_length`）都已包含在窗口内；不同缩放/预取对齐
+/// 产生的 `tick_end > tick_length` 只是无效尾部范围，不应改变键桶身份或
+/// 上传缓存键。工程长度未知（`None`）时保持原窗口。
+fn summary_project_end_limit(midi: &dyn NoteSource) -> Option<u32> {
+    midi.tick_length()
+        .filter(|&len| len < u64::from(u32::MAX))
+        .map(|len| (len + 1) as u32)
+}
+
+fn canonical_summary_window(midi: &dyn NoteSource, mut window: NoteWindow) -> NoteWindow {
+    if let Some(limit) = summary_project_end_limit(midi)
+        && window.tick_end > limit.saturating_sub(1)
+    {
+        window.tick_end = limit;
+    }
+    window
+}
+
 /// 一次缓存更新所需的输入。
 pub struct NoteCacheParams<'a> {
     pub midi: &'a dyn NoteSource,
@@ -187,11 +208,11 @@ impl NoteLayerCache {
             None
         };
         let summary_block = summary_level.map(|i| SUMMARY_BLOCK_TICKS[i]);
+        let (lo, hi) = p
+            .view
+            .visible_main_range(p.view.main_axis_len(p.width, p.height));
+        let (lo, hi) = (lo as u32, hi.ceil() as u32);
         let window = if summary_block.is_none() {
-            let (lo, hi) = p
-                .view
-                .visible_main_range(p.view.main_axis_len(p.width, p.height));
-            let (lo, hi) = (lo as u32, hi.ceil() as u32);
             self.last_window
                 .filter(|w| {
                     self.last_plan == Some(plan)
@@ -201,7 +222,24 @@ impl NoteLayerCache {
                 })
                 .unwrap_or_else(|| fit_prefetch(p.midi, plan, lo, hi.max(lo)))
         } else {
-            plan
+            let block = summary_block.expect("summary_block is Some");
+            let canonical = canonical_summary_window(p.midi, plan);
+            // 摘要层：只要旧窗口仍覆盖当前有效可见范围、LOD 档位与可见键
+            // 不变，就直接复用旧窗口；缩放/滚动在预取范围内不再因计划窗口
+            // 微小浮动或超出工程末尾的无效范围触发全键重建。
+            let (covered_lo, covered_hi) = match summary_project_end_limit(p.midi) {
+                Some(limit) => (lo.min(limit), hi.min(limit)),
+                None => (lo, hi),
+            };
+            self.last_window
+                .filter(|w| {
+                    self.last_summary == Some(block)
+                        && w.key_lo == plan.key_lo
+                        && w.key_hi == plan.key_hi
+                        && w.tick_start <= covered_lo
+                        && w.tick_end >= covered_hi
+                })
+                .unwrap_or(canonical)
         };
         self.last_plan = Some(plan);
         let tv_hash = crate::hash_bools(p.track_visible);
@@ -615,6 +653,137 @@ mod tests {
             &revisions
         ));
         assert_eq!(cache.instances().len(), 3);
+    }
+
+    #[test]
+    fn summary_window_normalizes_whole_song_and_reuses_on_zoom() {
+        let model = make_model();
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.1;
+        assert_eq!(
+            select_summary_level(0.1),
+            select_summary_level(0.12),
+            "测试 ppu 必须处于同一摘要档"
+        );
+        let mut cache = NoteLayerCache::new(1);
+        let visible = empty_visible();
+        let selection = Selection::default();
+        let selected = HashSet::new();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        let window = cache.window().expect("首次更新应有窗口");
+        assert_eq!(window.tick_start, 0);
+        assert_eq!(
+            window.tick_end, 1601,
+            "越过工程末尾的窗口应归一化到 tick_length + 1"
+        );
+        let first_instances = cache.take_instances();
+        let first_key = cache.cache_key();
+        assert!(!first_instances.is_empty());
+
+        // 同档缩放产生不同的计划窗口尾部，但有效覆盖仍是整首工程。
+        view.base.pixels_per_tick = 0.12;
+        assert!(
+            !update_cache(
+                &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+            ),
+            "有效数据范围不变时不应重建摘要或重传"
+        );
+        assert_eq!(cache.cache_key(), first_key, "上传缓存键必须保持不变");
+        let fresh_instances = {
+            let mut fresh = NoteLayerCache::new(1);
+            assert!(update_cache(
+                &mut fresh, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+            ));
+            fresh.take_instances()
+        };
+        assert_eq!(
+            fresh_instances, first_instances,
+            "复用结果必须与新窗口完整构建内容逐字段一致（不能只比数量）"
+        );
+    }
+
+    #[test]
+    fn summary_window_reuses_covering_window_then_rebuilds_after_edge() {
+        let model = make_midi(vec![
+            (5, 0, 10, 0, 100),
+            (5, 0, 150_000, 0, 80), // 跨左边界/跨块长音
+            (5, 120_000, 120_010, 1, 100),
+            (5, 299_990, 300_000, 0, 100),
+        ]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.02; // 64 tick 摘要档，可见跨度 50000 tick
+        let mut cache = NoteLayerCache::new(1);
+        let visible = empty_visible();
+        let selection = Selection::default();
+        let selected = HashSet::new();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        let first_window = cache.window().unwrap();
+        assert!(first_window.tick_end <= 100_000);
+        let first_key = cache.cache_key();
+        assert!(
+            cache
+                .instances()
+                .iter()
+                .any(|n| n.start_tick() == 0 && n.end_tick() == 150_000)
+        );
+
+        // 新计划窗口会从 [0,100000) 扩到 [0,150000)，但旧窗口仍覆盖可见范围，
+        // 复用旧窗口，不重建/不重传。
+        view.base.scroll_x = 600.0; // left=30000，可见 [30000,80000]
+        assert!(!update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        assert_eq!(cache.window().unwrap(), first_window);
+        assert_eq!(cache.cache_key(), first_key);
+
+        // 可见范围越过旧窗口右缘后必须重建新窗口。
+        view.base.scroll_x = 1600.0; // left=80000，可见 [80000,130000]
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        let rebuilt_window = cache.window().unwrap();
+        assert!(rebuilt_window.tick_end >= 130_000);
+        assert_ne!(cache.cache_key(), first_key);
+        assert!(
+            cache
+                .instances()
+                .iter()
+                .any(|n| n.start_tick() == 0 && n.end_tick() == 150_000),
+            "重建窗口后跨边界长音仍保留"
+        );
+    }
+
+    #[test]
+    fn summary_window_keeps_notes_starting_at_project_end() {
+        let model = make_midi(vec![(5, 1590, 1600, 0, 100), (5, 1600, 1600, 0, 80)]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.1;
+        let mut cache = NoteLayerCache::new(1);
+        let visible = vec![true];
+        let selection = Selection::default();
+        let selected = HashSet::new();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        let instances = cache.take_instances();
+        assert_eq!(
+            instances
+                .iter()
+                .map(|n| (n.start_tick(), n.end_tick()))
+                .collect::<Vec<_>>(),
+            vec![(1590, 1600), (1600, 1600)],
+            "右界归一化到 tick_length+1 不能漏掉恰好在工程末尾起点/终点的音符"
+        );
     }
 
     #[test]
