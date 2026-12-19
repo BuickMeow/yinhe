@@ -649,7 +649,8 @@ pub fn upload(state: GpuUploadState) {
         }
         UploadPath::RevisionIncremental => {
             let uploaded = pianoroll.uploaded_key_revisions();
-            let dirty_keys: Vec<u8> = (0u8..KEY_COUNT as u8)
+            // KEY_COUNT=256，不能用 `KEY_COUNT as u8`（会截断为 0 导致空范围）。
+            let dirty_keys: Vec<u8> = (0u8..=yinhe_types::MAX_KEY)
                 .filter(|&k| note_revisions[k as usize] != uploaded[k as usize])
                 .collect();
             // dirty_keys 为空：revision bumped 但无 key revision 变化
@@ -752,6 +753,101 @@ mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
     use yinhe_test_helpers::make_stress_model;
+
+    /// 修订增量路径必须真正上传发生修订变化的 key。旧实现 0u8..KEY_COUNT as u8
+    /// 在 KEY_COUNT=256 时截断为空范围，导致编辑后 GPU buffer 永不刷新。
+    #[test]
+    fn revision_incremental_uploads_dirty_key() {
+        let Some((device, queue)) = (|| {
+            let instance = wgpu::Instance::default();
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+            Some((device, queue))
+        })() else {
+            return;
+        };
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let model = Arc::new(make_stress_model(1, 1000));
+        let mut note_revisions = model.note_revisions;
+        let hidden = HashSet::new();
+        let tv = vec![true];
+        let mut last_cull_revision = 0u64;
+        let mut last_cull_revision_only = 0u64;
+        let mut last_hidden_hash = 0u64;
+        let mut last_tv_hash = 0u64;
+        let mut last_hidden_keys: HiddenKeyMask = [0; KEY_COUNT / 64];
+        let mut rebuild: Option<CullRebuild> = None;
+
+        let upload_frame = |renderer: &mut InstanceRenderer,
+                            revision: u64,
+                            note_revisions: &[u64; KEY_COUNT],
+                            last_cull_revision: &mut u64,
+                            last_cull_revision_only: &mut u64,
+                            last_hidden_hash: &mut u64,
+                            last_tv_hash: &mut u64,
+                            last_hidden_keys: &mut HiddenKeyMask,
+                            rebuild: &mut Option<CullRebuild>| {
+            upload(GpuUploadState {
+                pianoroll: renderer,
+                midi: Some(model.as_ref() as &dyn NoteSource),
+                midi_arc: Some(&model),
+                revision,
+                note_revisions,
+                lod_enabled: false,
+                track_visible: &tv,
+                track_selected: &HashSet::new(),
+                hidden_notes: &hidden,
+                tv_hash: yinhe_wgpu::hash_bools(&tv),
+                hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
+                last_cull_revision,
+                last_cull_revision_only,
+                last_hidden_hash,
+                last_tv_hash,
+                last_hidden_keys,
+                rebuild,
+            });
+        };
+        upload_frame(
+            &mut renderer,
+            1,
+            &note_revisions,
+            &mut last_cull_revision,
+            &mut last_cull_revision_only,
+            &mut last_hidden_hash,
+            &mut last_tv_hash,
+            &mut last_hidden_keys,
+            &mut rebuild,
+        );
+        let key = 5u8;
+        let initial_revision = note_revisions[key as usize];
+        assert_eq!(
+            renderer.uploaded_key_revisions()[key as usize],
+            initial_revision
+        );
+
+        note_revisions[key as usize] = initial_revision + 1;
+        upload_frame(
+            &mut renderer,
+            2,
+            &note_revisions,
+            &mut last_cull_revision,
+            &mut last_cull_revision_only,
+            &mut last_hidden_hash,
+            &mut last_tv_hash,
+            &mut last_hidden_keys,
+            &mut rebuild,
+        );
+        assert_eq!(
+            renderer.uploaded_key_revisions()[key as usize],
+            initial_revision + 1,
+            "修订号变化的 key 必须被增量上传并更新已上传修订"
+        );
+    }
 
     /// 纯决策：路径选择覆盖全部条件组合（不依赖 GPU adapter）。
     #[test]
