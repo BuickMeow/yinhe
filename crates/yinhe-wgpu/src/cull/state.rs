@@ -149,7 +149,10 @@ pub(crate) struct CullState {
     /// chunk 容量 256 槽，用于估算按候选分配的局部可见索引/参数工作区。
     last_dispatched_chunks: u32,
 
-    /// LOD 摘要档位（与 `pianoroll::SUMMARY_BLOCK_TICKS` 对齐）。
+    /// 当前配置的摘要档位块宽（从粗到细）；默认取 `SUMMARY_BLOCK_TICKS`，
+    /// 实验/基准可用 `new_with_caps_and_summary_blocks` 注入不同集合。
+    pub(crate) summary_blocks: Vec<u32>,
+    /// LOD 摘要档位（与 `summary_blocks` 对齐）。
     /// 每档持有自己的 per-key buffers/bind groups；数据量远小于原始层。
     pub(crate) summary_levels: Vec<SummaryLevel>,
 
@@ -174,6 +177,14 @@ impl CullState {
     }
 
     pub(crate) fn new_with_caps(device: &Device, caps: crate::GpuCaps) -> Self {
+        Self::new_with_caps_and_summary_blocks(device, caps, &crate::pianoroll::SUMMARY_BLOCK_TICKS)
+    }
+
+    pub(crate) fn new_with_caps_and_summary_blocks(
+        device: &Device,
+        caps: crate::GpuCaps,
+        summary_blocks: &[u32],
+    ) -> Self {
         // Android Adreno 间接绘制失效，强制回读；桌面/Metal 走间接零回读
         // （需 INDIRECT_FIRST_INSTANCE + downlevel 的 INDIRECT_EXECUTION，
         //  iOS 模拟器等软件 GPU 没有后者）。
@@ -343,7 +354,8 @@ impl CullState {
         }
         track_selected_buffer.unmap();
 
-        let summary_levels = crate::pianoroll::SUMMARY_BLOCK_TICKS
+        let summary_blocks: Vec<u32> = summary_blocks.to_vec();
+        let summary_levels = summary_blocks
             .iter()
             .map(|_| SummaryLevel::new_with_caps(caps))
             .collect();
@@ -368,6 +380,7 @@ impl CullState {
             last_cull_uniforms: None,
             last_cull_level: None,
             last_dispatched_chunks: 0,
+            summary_blocks,
             summary_levels,
             notes_dirty: false,
             use_indirect,
@@ -627,6 +640,10 @@ impl CullState {
         self.use_indirect
     }
 
+    pub(crate) fn summary_blocks(&self) -> &[u32] {
+        &self.summary_blocks
+    }
+
     pub(crate) fn last_dispatched_chunks(&self) -> u32 {
         self.last_dispatched_chunks
     }
@@ -743,7 +760,7 @@ impl CullState {
         self.notes_dirty = false;
     }
 
-    /// 清空 8 档摘要层，释放显存；原始层不动。
+    /// 清空全部摘要档位，释放显存；原始层不动。
     pub(crate) fn clear_summaries(&mut self) {
         for level in &mut self.summary_levels {
             level.clear();

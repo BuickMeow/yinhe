@@ -452,7 +452,7 @@ pub(super) struct GpuInitMetrics {
     pub(super) upload_summaries: f64,
     pub(super) notes_count: usize,
     pub(super) summary_count: usize,
-    /// (block_ticks, 段数, 构建 ms) 共 8 档。
+    /// (block_ticks, 段数, 构建 ms) 共共享档位列表长度档。
     pub(super) summary_levels: Vec<(u32, usize, f64)>,
     /// 全量驻留的 visible+args 工作区容量（chunk*256*4B + chunk*40B）。
     /// 供「局部工作区」估算：全曲工作区 - 当前候选工作区。
@@ -925,7 +925,7 @@ fn retirement_bench() {
                 + first_draw_ms;
             gpu_total_mem_delta = gpu_mb() - gpu_before;
             println!(
-                "[冷启动 GPU] 总 {:.2}ms = 构建音符 {:.2} + 上传音符 {:.2} + 构建8档摘要 {:.2} + 上传摘要 {:.2} + 首帧绘制/等待 {:.2}；音符 {}（{:.0} MiB），摘要 {}（{:.0} MiB），GPU缓冲增量 {:.0} MiB",
+                "[冷启动 GPU] 总 {:.2}ms = 构建音符 {:.2} + 上传音符 {:.2} + 构建摘要 {:.2} + 上传摘要 {:.2} + 首帧绘制/等待 {:.2}；音符 {}（{:.0} MiB），摘要 {}（{:.0} MiB），GPU缓冲增量 {:.0} MiB",
                 gpu_init_total_ms,
                 init.build_notes,
                 init.upload_notes,
@@ -950,7 +950,7 @@ fn retirement_bench() {
                         )
                     })
                     .collect();
-                println!("[GPU 八档摘要] {}", detail.join(" | "));
+                println!("[GPU 摘要档] {}", detail.join(" | "));
             }
             let cpu_img = read_rgba(&device, &queue, &cpu.target, WIDTH, HEIGHT);
             let gpu_img = read_rgba(&device, &queue, &gpu.target, WIDTH, HEIGHT);

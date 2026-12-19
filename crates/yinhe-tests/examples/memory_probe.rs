@@ -5,7 +5,7 @@
 //! `cargo run --release -p yinhe-tests --example memory_probe -- batch [base_count]`
 //! `cargo run --release -p yinhe-tests --example memory_probe -- cache`
 //!
-//! - summary：真实/合成工程的 GPU 原始层 + 8 档 LOD 摘要段数与显存估算。
+//! - summary：真实/合成工程的 GPU 原始层 + LOD 摘要段数与显存估算。
 //! - batch：`insert_batch_sorted` 的瞬时峰值（1M 桶插 10 万）。
 //! - cache：`NoteLayerCache` 垂直滚完 256 个 key 后窗口外桶的常驻内存。
 //!
@@ -128,7 +128,7 @@ fn make_model(count: usize, keys: usize, tick_span: u32) -> YinModel {
 }
 
 // ---------------------------------------------------------------------------
-// summary：GPU 原始层 + 8 档摘要
+// summary：GPU 原始层 + 摘要
 // ---------------------------------------------------------------------------
 
 fn load_model(path: &str) -> YinModel {

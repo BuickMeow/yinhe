@@ -96,7 +96,7 @@ impl VelocitySummary {
     ///
     /// 实现：每档一个并行任务，串行扫描 128 个 key 的音符，用两个普通数组
     /// 分别记录每块「gate 最长」和「velocity 最大」的代表；最后合并成
-    /// 每块最多 2 条的稀疏列表并按 tick 排序。8 档并行，总墙钟约为单遍
+    /// 每块最多 2 条的稀疏列表并按 tick 排序。按共享档位列表并行，总墙钟约为单遍
     /// 扫描的时间。
     pub fn build(midi: &dyn NoteSource, track_visible: &[bool]) -> Self {
         let total_ticks = midi

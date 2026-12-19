@@ -15,16 +15,13 @@ use yinhe_types::{KEY_COUNT, NoteSource};
 use crate::vertex::NoteInstance;
 /// 摘要档位（tick 块宽），由大到小，取 2 的幂，最细 16。
 ///
-/// 档位间隔 4 倍（262144/65536/16384/4096/1024/256/64/16）：块宽落在
-/// (1, 4] px，缩放时在相邻档之间切换。
-///
-/// 范围依据：
-/// - 最粗 262144：ppu 最小值 0.00001（view 缩放 clamp）下
-///   `262144 × 0.00001 ≈ 2.62px`，满足 `block × ppu ≤ SUMMARY_MAX_PX`；
-/// - 最细 16：更细的档段数会趋近音符数（摘要退化成原始数据），
-///   且它们生效的缩放区间原始层本来只有几十万可见音符（几 ms），
-///   收益为零还吃显存，因此删除。
-pub const SUMMARY_BLOCK_TICKS: [u32; 8] = [262144, 65536, 16384, 4096, 1024, 256, 64, 16];
+/// 档位间隔 4 倍（4096/1024/256/64/16）：块宽落在 (1, 4] px，缩放时在相邻档
+/// 之间切换。2026-12 档位实测：七首真实 MIDI 的全曲适配只用到 1024/4096；
+/// 262144/65536/16384 三档扫描全曲构建却几乎不增加常驻段数，只拖慢加载
+/// （start.mid 摘要构建约省 0.9s），只在超窄窗口/极限缩小才命中且更粗块宽
+/// 会改变空隙/颜色并增加过绘；删除 4096 则会使多首曲目全曲适配退化到 1024
+/// （过绘/绘制项显著增加、外观变化），因此保留 4096 以下五档。
+pub const SUMMARY_BLOCK_TICKS: [u32; 5] = [4096, 1024, 256, 64, 16];
 /// 摘要块在屏幕上的最大像素宽。块内空隙 ≤ 该宽度时被合并不可见。
 pub const SUMMARY_MAX_PX: f32 = 4.0;
 
@@ -33,10 +30,16 @@ pub const SUMMARY_MAX_PX: f32 = 4.0;
 /// 取满足 `block * ppu <= SUMMARY_MAX_PX` 的最大 block（列表从大到小，
 /// 第一个满足即最大）；无满足项时返回 None（此时可见音符数本来就不大）。
 pub fn select_summary_level(ppu: f32) -> Option<usize> {
+    select_summary_level_in(&SUMMARY_BLOCK_TICKS, ppu)
+}
+
+/// 按调用方提供的块宽列表（从粗到细）选择摘要档位。
+/// 供档位集实验与选择状态栏/摘要层共用，不隐式引入额外分支。
+pub fn select_summary_level_in(blocks: &[u32], ppu: f32) -> Option<usize> {
     if !ppu.is_finite() || ppu <= 0.0 {
         return None;
     }
-    SUMMARY_BLOCK_TICKS
+    blocks
         .iter()
         .position(|&block| block as f32 * ppu <= SUMMARY_MAX_PX)
 }
@@ -945,10 +948,10 @@ mod tests {
     #[test]
     fn select_level_by_pixels() {
         // 每档在 (1, 4] px 生效；按实际 block 断言，避免档位增减导致索引脆断。
+        // 最粗保留档 4096：更小 ppu 仍选 4096（不再退化到已删除的粗档）。
         let block = |ppu: f32| select_summary_level(ppu).map(|i| SUMMARY_BLOCK_TICKS[i]);
-        assert_eq!(block(0.00001), Some(262144));
-        assert_eq!(block(0.00002), Some(65536));
-        assert_eq!(block(0.0001), Some(16384));
+        assert_eq!(block(0.00001), Some(4096));
+        assert_eq!(block(0.0001), Some(4096));
         assert_eq!(block(0.0004), Some(4096));
         assert_eq!(block(0.001), Some(1024));
         assert_eq!(block(0.004), Some(256));
@@ -960,6 +963,11 @@ mod tests {
         assert_eq!(block(1.0), None);
         assert_eq!(block(2.5), None);
         assert_eq!(block(0.0), None);
+        // 自定义档位集合走同一选择公式。
+        assert_eq!(
+            select_summary_level_in(&[1024, 256, 64, 16], 0.00001),
+            Some(0)
+        );
     }
 
     #[test]

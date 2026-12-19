@@ -1497,14 +1497,14 @@ fn architecture_lod_bench() {
     );
     assert_eq!(
         init.summary_levels.len(),
-        8,
-        "all eight LOD levels must be prebuilt"
+        SUMMARY_BLOCK_TICKS.len(),
+        "all retained LOD levels must be prebuilt"
     );
     let mut max_candidate_cap = 0u32;
 
     // 1) 连续跨越全部八档 + 进入原始层
     let mut plan: Vec<(f32, &'static str)> = Vec::new();
-    for level in 0..8 {
+    for level in 0..SUMMARY_BLOCK_TICKS.len() {
         let lower = if level == 0 {
             1e-5f32
         } else {
@@ -1604,20 +1604,20 @@ fn architecture_lod_bench() {
     let mut steps = Vec::new();
     steps.push((1, "overview-start"));
     steps.push((2, "jump-at-same-ppu"));
-    for level in 3..8 {
+    for level in 3..SUMMARY_BLOCK_TICKS.len() {
         steps.push((level, "zoom-in"));
     }
-    steps.push((8, "raw"));
+    steps.push((SUMMARY_BLOCK_TICKS.len(), "raw"));
     let mut seen2 = 0u32;
     let mut max_diff2 = 0usize;
     println!("[overview -> jump -> zoom to raw] jump_target={jump_target:.0}");
     let mut jump_cpu = Vec::new();
     let mut jump_gpu = Vec::new();
     for (idx, (which, label)) in steps.iter().enumerate() {
-        let ppu = if *which == 8 {
+        let ppu = if *which == SUMMARY_BLOCK_TICKS.len() {
             0.5f32
         } else {
-            let level = *which as usize;
+            let level = *which;
             let lower = if level == 0 {
                 1e-5f32
             } else {
@@ -1797,4 +1797,722 @@ fn architecture_lod_bench() {
         gpu_init_wall,
         t.elapsed().as_secs_f64()
     );
+}
+
+// ── 阶段 2：LOD 档位集合同机对照（八档 / 最粗 4096 五档 / 最粗 1024 四档）──
+
+const CONFIG_BLOCKS_8: [u32; 8] = [262144, 65536, 16384, 4096, 1024, 256, 64, 16];
+const CONFIG_BLOCKS_5: [u32; 5] = [4096, 1024, 256, 64, 16];
+const CONFIG_BLOCKS_4: [u32; 4] = [1024, 256, 64, 16];
+
+fn make_view_wh(
+    ppu: f32,
+    scroll_x: f32,
+    scroll_y: f32,
+    width: u32,
+    height: u32,
+    orientation: yinhe_types::Orientation,
+) -> yinhe_types::PianoRollView {
+    yinhe_types::PianoRollView {
+        base: yinhe_types::TimelineViewBase {
+            pixels_per_tick: ppu,
+            scroll_x,
+            scroll_y,
+            left_panel_width: 0.0,
+            dirty: true,
+            track_panel_row_height: 40.0,
+            track_panel_scroll_y: 0.0,
+            follow_target: None,
+            follow_anim_start: 0.0,
+            follow_anim_elapsed: 0.0,
+        },
+        key_height: 8.0,
+        viewport_h: height as f32,
+        main_size: width as f32,
+        orientation,
+        layout: yinhe_types::PitchLayout::default(),
+        scope_ticks: None,
+        scope_viewport_w: 0.0,
+        square_lock_ticks: None,
+    }
+}
+
+fn make_uniforms_wh(
+    view: &yinhe_types::PianoRollView,
+    track_count: usize,
+    width: u32,
+    height: u32,
+) -> Uniforms {
+    Uniforms {
+        width: width as f32,
+        height: height as f32,
+        scroll_x: view.base.scroll_x,
+        scroll_y: view.base.scroll_y,
+        pixels_per_tick: view.base.pixels_per_tick,
+        key_height: view.key_height,
+        keyboard_width: 0.0,
+        mode: 1,
+        note_outline: 1,
+        track_count: track_count as u32,
+        dark_theme: 1,
+        orientation: u32::from(view.is_vertical()),
+        ..Default::default()
+    }
+}
+
+fn make_target_wh(
+    device: &Device,
+    width: u32,
+    height: u32,
+    format: TextureFormat,
+) -> (Texture, TextureView) {
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lod_config_target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    (target, view)
+}
+
+fn read_rgba_wh(
+    device: &Device,
+    queue: &Queue,
+    texture: &Texture,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let row_bytes = width * 4;
+    let aligned_row = row_bytes.div_ceil(256) * 256;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("lod_config_readback"),
+        size: (aligned_row * height) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(aligned_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done2 = done.clone();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+        done2.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll failed");
+    assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    let mapped = buffer.slice(..).get_mapped_range().expect("map");
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        let start = row as usize * aligned_row as usize;
+        out.extend_from_slice(&mapped[start..start + row_bytes as usize]);
+    }
+    drop(mapped);
+    buffer.unmap();
+    out
+}
+
+fn summary_payload_and_workspace(
+    summaries: &[(Vec<NoteInstance>, [u32; KEY_COUNT + 1])],
+) -> (u64, u64, u64) {
+    let mut payload = 0u64;
+    let mut workspace = 0u64;
+    let mut buffers = 0u64;
+    for (notes, offsets) in summaries {
+        payload += notes.len() as u64 * 12;
+        for key in 0..KEY_COUNT {
+            let count = offsets[key + 1].saturating_sub(offsets[key]) as u64;
+            if count == 0 {
+                continue;
+            }
+            let chunks = count.div_ceil(256);
+            workspace += chunks * (256 * 4 + 40);
+            buffers += (count * 12).max(4096);
+        }
+    }
+    (payload, workspace, buffers)
+}
+
+fn summary_area_ratio(
+    flat: &[NoteInstance],
+    view: &yinhe_types::PianoRollView,
+    width: u32,
+    height: u32,
+) -> f64 {
+    let ppu = view.base.pixels_per_tick;
+    let w = width as f32;
+    let h = height as f32;
+    let horizontal = !view.is_vertical();
+    let kh = view.key_height;
+    let mut area = 0.0f64;
+    for seg in flat {
+        let s = seg.start_tick as f32;
+        let e = seg.end_tick as f32;
+        if !horizontal {
+            let x0 = seg.key() as f32 * kh - view.base.scroll_x;
+            let x1 = x0 + kh;
+            if x1 < 0.0 || x0 > w {
+                continue;
+            }
+            let y_a = h - (s * ppu - view.base.scroll_y);
+            let y_b = h - (e * ppu - view.base.scroll_y);
+            let y0 = y_a.min(y_b).max(0.0);
+            let y1 = y_a.max(y_b).min(h);
+            if y1 > y0 && x1.min(w) > x0.max(0.0) {
+                area += f64::from((x1.min(w) - x0.max(0.0)) * (y1 - y0));
+            }
+        } else {
+            let raw_x = s * ppu - view.base.scroll_x;
+            let raw_right = e * ppu - view.base.scroll_x;
+            if raw_right <= 0.0 || raw_x >= w {
+                continue;
+            }
+            let px = raw_x.max(0.0);
+            let pw = (raw_right - px).max(2.0);
+            let right = (px + pw).min(w);
+            let row = seg.key() as f32;
+            let total = 128.0 * kh;
+            let top = total - view.base.scroll_y - (row + 1.0) * kh;
+            let y0 = top.max(0.0);
+            let y1 = (top + kh).min(h);
+            if right > px && y1 > y0 {
+                area += f64::from((right - px) * (y1 - y0));
+            }
+        }
+    }
+    area / f64::from(width * height)
+}
+
+fn filter_summary_for_ref(
+    flat: &[NoteInstance],
+    view: &yinhe_types::PianoRollView,
+    width: u32,
+    height: u32,
+) -> Vec<NoteInstance> {
+    if view.is_vertical() {
+        return flat.to_vec();
+    }
+    let ppu = view.base.pixels_per_tick;
+    let left = view.base.scroll_x / ppu - 8.0;
+    let right = (view.base.scroll_x + width as f32) / ppu + 8.0;
+    let _ = height;
+    flat.iter()
+        .copied()
+        .filter(|s| s.end_tick as f32 >= left && s.start_tick as f32 <= right)
+        .collect()
+}
+
+struct ConfigFrameSpec {
+    name: &'static str,
+    width: u32,
+    height: u32,
+    ppu: f32,
+    orientation: yinhe_types::Orientation,
+}
+
+#[test]
+#[ignore]
+fn lod_config_bench() {
+    let path = std::env::var("YIN_ARCH_MIDI").unwrap_or_else(|_| {
+        "/Users/jieneng/Music/MIDIs/Ouranos - HDSQ & The Romanticist [v1.6.6].mid".to_string()
+    });
+    let label = std::env::var("YIN_ARCH_LABEL").unwrap_or_else(|_| {
+        path.rsplit('/')
+            .next()
+            .unwrap_or(&path)
+            .trim_end_matches(".mid")
+            .to_string()
+    });
+    let t = Instant::now();
+    let model_arc = Arc::new(yinhe_midi::parse_path(&path).expect("parse midi failed"));
+    let model: &YinModel = model_arc.as_ref();
+    let tick_len = model.tick_length.max(1);
+    let tracks = model.tracks.len().max(1);
+    let colors = make_colors(tracks);
+    let visible = vec![true; tracks];
+    let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+    let revisions = [0u64; KEY_COUNT];
+    println!(
+        "== lod_config [{label}] notes={} tracks={tracks} tick_len={tick_len} parse_ms={:.1} ==",
+        model.note_count,
+        ms(t.elapsed())
+    );
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("no gpu adapter");
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let t_raw = Instant::now();
+    let (raw_notes, raw_offsets) = yinhe_wgpu::build_all_notes(model, &hidden, &[]);
+    let raw_build_ms = ms(t_raw.elapsed());
+    println!(
+        "raw build {raw_build_ms:.1}ms notes={} ({:.1}MiB)",
+        raw_notes.len(),
+        raw_notes.len() as f64 * 12.0 / 1_048_576.0
+    );
+
+    let configs: [(&str, &[u32]); 3] = [
+        ("8", &CONFIG_BLOCKS_8),
+        ("5", &CONFIG_BLOCKS_5),
+        ("4", &CONFIG_BLOCKS_4),
+    ];
+    let mut images: std::collections::HashMap<&'static str, Vec<(String, Vec<u8>)>> =
+        std::collections::HashMap::new();
+    for (cfg_name, blocks) in configs {
+        let mut summaries = Vec::with_capacity(blocks.len());
+        let mut parts = Vec::new();
+        let t_build_all = Instant::now();
+        for &block in blocks {
+            let t0 = Instant::now();
+            let (summary, offsets) =
+                yinhe_wgpu::build_summary_from_source(model, block, &visible, &hidden);
+            let t_ms = ms(t0.elapsed());
+            let chunks: u64 = (0..KEY_COUNT)
+                .map(|k| {
+                    let n = offsets[k + 1].saturating_sub(offsets[k]) as u64;
+                    n.div_ceil(256)
+                })
+                .sum();
+            let ws_mib = chunks as f64 * 1064.0 / 1_048_576.0;
+            parts.push(format!(
+                "{block}:{}seg/{:.2}MiB/{t_ms:.1}ms/ws{ws_mib:.2}MiB",
+                summary.len(),
+                summary.len() as f64 * 12.0 / 1_048_576.0
+            ));
+            summaries.push((summary, offsets));
+        }
+        let build_all_ms = ms(t_build_all.elapsed());
+        let (payload, workspace, buffers) = summary_payload_and_workspace(&summaries);
+        println!(
+            "[cfg{cfg_name}] build={build_all_ms:.1}ms {} | payload={:.1}MiB workspace={:.1}MiB buffers={:.1}MiB",
+            parts.join(" "),
+            payload as f64 / 1_048_576.0,
+            workspace as f64 / 1_048_576.0,
+            buffers as f64 / 1_048_576.0
+        );
+
+        let gpu_before = gpu_mb();
+        let mut gpu = InstanceRenderer::new_with_summary_blocks(
+            device.clone(),
+            queue.clone(),
+            format,
+            blocks,
+        );
+        gpu.upload_track_colors(&colors);
+        gpu.upload_selection(&empty_selection_uniform());
+        let stats0 = gpu.gpu_upload_stats();
+        let t_upload = Instant::now();
+        gpu.upload_all_notes_for_cull(&raw_notes, &raw_offsets, &revisions);
+        let after_notes = gpu.gpu_upload_stats();
+        let t_sum = Instant::now();
+        gpu.upload_summary_for_cull(&summaries);
+        let summary_upload_ms = ms(t_sum.elapsed());
+        let after_all = gpu.gpu_upload_stats();
+        let upload_total_ms = ms(t_upload.elapsed());
+        let (note_wb, note_wc, _) = stats_delta(stats0, after_notes);
+        let (sum_wb, sum_wc, _) = stats_delta(after_notes, after_all);
+        let t_sync = Instant::now();
+        let enc = device.create_command_encoder(&Default::default());
+        queue.submit([enc.finish()]);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll failed");
+        let init_sync_ms = ms(t_sync.elapsed());
+        let gpu_resident = (gpu_mb() - gpu_before).max(0.0);
+        println!(
+            "[cfg{cfg_name} init] notes_up={:.1}MiB/{note_wc} calls summary_up={:.1}MiB/{sum_wc} calls ({summary_upload_ms:.1}ms) total_up={upload_total_ms:.1}ms sync={init_sync_ms:.1}ms gpu_resident_delta=+{gpu_resident:.1}MiB (summary payload+workspace+buffers={:.1}MiB)",
+            note_wb as f64 / 1_048_576.0,
+            sum_wb as f64 / 1_048_576.0,
+            (payload + workspace + buffers) as f64 / 1_048_576.0
+        );
+
+        let specs = [
+            ConfigFrameSpec {
+                name: "fit",
+                width: WIDTH,
+                height: HEIGHT,
+                ppu: WIDTH as f32 / tick_len as f32,
+                orientation: yinhe_types::Orientation::Horizontal,
+            },
+            ConfigFrameSpec {
+                name: "extreme",
+                width: WIDTH,
+                height: HEIGHT,
+                ppu: 1e-5,
+                orientation: yinhe_types::Orientation::Horizontal,
+            },
+            ConfigFrameSpec {
+                name: "mid",
+                width: WIDTH,
+                height: HEIGHT,
+                ppu: 0.002,
+                orientation: yinhe_types::Orientation::Horizontal,
+            },
+            ConfigFrameSpec {
+                name: "narrow_fit",
+                width: 480,
+                height: HEIGHT,
+                ppu: 480.0 / tick_len as f32,
+                orientation: yinhe_types::Orientation::Horizontal,
+            },
+            ConfigFrameSpec {
+                name: "vertical_fit",
+                width: WIDTH,
+                height: HEIGHT,
+                ppu: HEIGHT as f32 / tick_len as f32,
+                orientation: yinhe_types::Orientation::Vertical,
+            },
+        ];
+
+        let mut cpu_ref = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        cpu_ref.upload_track_colors(&colors);
+        cpu_ref.upload_selection(&empty_selection_uniform());
+        let mut ref_key = 0u64;
+
+        let mut frame_images: Vec<(String, Vec<u8>)> = Vec::new();
+        for spec in specs {
+            let view = make_view_wh(
+                spec.ppu,
+                0.0,
+                0.0,
+                spec.width,
+                spec.height,
+                spec.orientation,
+            );
+            let uniforms = make_uniforms_wh(&view, tracks, spec.width, spec.height);
+            let selected =
+                yinhe_wgpu::select_summary_level_in(blocks, spec.ppu).map(|idx| blocks[idx]);
+            let (target, target_view) = make_target_wh(&device, spec.width, spec.height, format);
+
+            gpu.upload_uniforms(uniforms);
+            let stats_before = gpu.gpu_upload_stats();
+            let t0 = Instant::now();
+            let mut enc = device.create_command_encoder(&Default::default());
+            gpu.draw(&mut enc, &target_view, spec.width, spec.height);
+            queue.submit([enc.finish()]);
+            let main_ms = ms(t0.elapsed());
+            let t_wait = Instant::now();
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll failed");
+            let wait_ms = ms(t_wait.elapsed());
+            let first_ms = main_ms + wait_ms;
+            let stats_after = gpu.gpu_upload_stats();
+            let (write_bytes, write_calls, _) = stats_delta(stats_before, stats_after);
+            let draw_calls = gpu.last_draw_calls();
+            let draw_entries = gpu.last_draw_entries();
+            let candidate_cap = gpu.last_dispatched_candidate_capacity();
+            let img = read_rgba_wh(&device, &queue, &target, spec.width, spec.height);
+
+            // 稳态帧（同视口重复绘制，cull dispatch 应 skip）。
+            let mut steady = Vec::new();
+            for _ in 0..3 {
+                let t = Instant::now();
+                let mut enc = device.create_command_encoder(&Default::default());
+                gpu.draw(&mut enc, &target_view, spec.width, spec.height);
+                queue.submit([enc.finish()]);
+                device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .expect("poll failed");
+                steady.push(ms(t.elapsed()));
+            }
+            steady.sort_by(f64::total_cmp);
+
+            // 同配置 CPU 完整块参考像素校验。
+            let level_idx = yinhe_wgpu::select_summary_level_in(blocks, spec.ppu);
+            let ref_img = if let Some(li) = level_idx {
+                let segs = filter_summary_for_ref(&summaries[li].0, &view, spec.width, spec.height);
+                let (rt, rv) = make_target_wh(&device, spec.width, spec.height, format);
+                cpu_ref.upload_uniforms(uniforms);
+                ref_key += 1;
+                cpu_ref.upload_owned_notes(0, ref_key, segs);
+                let mut enc = device.create_command_encoder(&Default::default());
+                cpu_ref.draw(&mut enc, &rv, spec.width, spec.height);
+                queue.submit([enc.finish()]);
+                device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .expect("poll failed");
+                read_rgba_wh(&device, &queue, &rt, spec.width, spec.height)
+            } else {
+                vec![0; (spec.width * spec.height * 4) as usize]
+            };
+            let (_, ref_diff_px) = diff_images(&img, &ref_img);
+            let painted = img
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
+                .count();
+            let area_ratio = if let Some(li) = level_idx {
+                summary_area_ratio(&summaries[li].0, &view, spec.width, spec.height)
+            } else {
+                0.0
+            };
+            println!(
+                "[cfg{cfg_name} frame {:>12}] block={:?} first={first_ms:.2}ms (main {main_ms:.2}) steady={:.2}ms write={:.3}MiB/{}calls draw={}/{}ent area={area_ratio:.2}x painted={:.1}% ref_diff={ref_diff_px}px",
+                spec.name,
+                selected,
+                steady[steady.len() / 2],
+                write_bytes as f64 / 1_048_576.0,
+                write_calls,
+                draw_calls,
+                draw_entries,
+                painted as f64 / (spec.width * spec.height) as f64 * 100.0,
+            );
+            let _ = (candidate_cap, area_ratio, spec.height);
+            frame_images.push((spec.name.to_string(), img));
+        }
+        images.insert(cfg_name, frame_images);
+        drop(cpu_ref);
+        drop(gpu);
+        drop(summaries);
+    }
+    // 跨配置外观差异（8→5、8→4）按同一帧逐像素统计。
+    for frame_name in ["fit", "extreme", "mid", "narrow_fit", "vertical_fit"] {
+        let img8 = images
+            .get("8")
+            .and_then(|v| v.iter().find(|(n, _)| n == frame_name).map(|(_, img)| img));
+        let img5 = images
+            .get("5")
+            .and_then(|v| v.iter().find(|(n, _)| n == frame_name).map(|(_, img)| img));
+        let img4 = images
+            .get("4")
+            .and_then(|v| v.iter().find(|(n, _)| n == frame_name).map(|(_, img)| img));
+        if let (Some(a), Some(b), Some(c)) = (img8, img5, img4) {
+            let (bytes85, px85) = diff_images(a, b);
+            let (bytes84, px84) = diff_images(a, c);
+            let (bytes54, px54) = diff_images(b, c);
+            println!(
+                "[diff {frame_name}] 8v5={px85}px/{bytes85}B 8v4={px84}px/{bytes84}B 5v4={px54}px/{bytes54}B"
+            );
+        }
+    }
+    let _ = raw_notes;
+    println!("lod_config bench end");
+}
+
+/// 超长高 PPQ 时间轴（100M ticks）+ 窄窗口 + 纵向 + 极限缩放的三档配置对照。
+#[test]
+#[ignore]
+fn lod_config_long_bench() {
+    use yinhe_test_helpers::make_midi;
+    let mut raw = Vec::new();
+    for key in 0u8..128 {
+        let track = (key % 8) as u16;
+        // 跨全曲的超长音，以及三个密集簇，用于触发跨块与合并段差异。
+        raw.push((key, 0, 80_000_000, track, 88));
+        for i in 0..24u32 {
+            let start = 49_000_000 + i * 80_000 + u32::from(key) * 13;
+            raw.push((key, start, start + 600_000, track, 70 + (i % 40) as u8));
+            let start2 = 98_500_000 + i * 20_000 + u32::from(key) * 17;
+            raw.push((key, start2, start2 + 200_000, track, 90));
+        }
+    }
+    let model = make_midi(raw);
+    let tick_len = model.tick_len.max(1);
+    let tracks = 8usize;
+    let visible = vec![true; tracks];
+    let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+    let revisions = [0u64; KEY_COUNT];
+    let colors = make_colors(tracks);
+    println!(
+        "== lod_config_long tick_len={tick_len} notes≈{} ==",
+        model.notes.iter().map(|b| b.len()).sum::<usize>()
+    );
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (raw_notes, raw_offsets) = yinhe_wgpu::build_all_notes(&model, &hidden, &[]);
+    let configs: [(&str, &[u32]); 3] = [
+        ("8", &CONFIG_BLOCKS_8),
+        ("5", &CONFIG_BLOCKS_5),
+        ("4", &CONFIG_BLOCKS_4),
+    ];
+    let mut all_images: Vec<(&str, String, Vec<u8>)> = Vec::new();
+    for (cfg_name, blocks) in configs {
+        let mut summaries = Vec::new();
+        let mut total_build = Duration::ZERO;
+        let mut parts = Vec::new();
+        for &block in blocks {
+            let t = Instant::now();
+            let (summary, offsets) =
+                yinhe_wgpu::build_summary_from_source(&model, block, &visible, &hidden);
+            let dt = t.elapsed();
+            total_build += dt;
+            parts.push(format!("{block}:{}seg/{:.1}ms", summary.len(), ms(dt)));
+            summaries.push((summary, offsets));
+        }
+        println!(
+            "[long cfg{cfg_name}] build={:.1}ms {}",
+            ms(total_build),
+            parts.join(" ")
+        );
+        let gpu_before = gpu_mb();
+        let mut gpu = InstanceRenderer::new_with_summary_blocks(
+            device.clone(),
+            queue.clone(),
+            format,
+            blocks,
+        );
+        gpu.upload_track_colors(&colors);
+        gpu.upload_selection(&empty_selection_uniform());
+        gpu.upload_all_notes_for_cull(&raw_notes, &raw_offsets, &revisions);
+        gpu.upload_summary_for_cull(&summaries);
+        let enc = device.create_command_encoder(&Default::default());
+        queue.submit([enc.finish()]);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let gpu_delta = (gpu_mb() - gpu_before).max(0.0);
+        let frames: [(&str, u32, u32, f32, yinhe_types::Orientation); 4] = [
+            (
+                "fit_1536",
+                1536,
+                1024,
+                1536.0 / tick_len as f32,
+                yinhe_types::Orientation::Horizontal,
+            ),
+            (
+                "min_zoom_narrow480",
+                480,
+                1024,
+                1e-5,
+                yinhe_types::Orientation::Horizontal,
+            ),
+            (
+                "vertical_fit",
+                1536,
+                1024,
+                1024.0 / tick_len as f32,
+                yinhe_types::Orientation::Vertical,
+            ),
+            (
+                "extreme_min_1536",
+                1536,
+                1024,
+                1e-5,
+                yinhe_types::Orientation::Horizontal,
+            ),
+        ];
+        let mut cpu_ref = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        cpu_ref.upload_track_colors(&colors);
+        cpu_ref.upload_selection(&empty_selection_uniform());
+        let mut ref_key = 0u64;
+        for (fname, w, h, ppu, orientation) in frames {
+            let view = make_view_wh(ppu, 0.0, 0.0, w, h, orientation);
+            let uniforms = make_uniforms_wh(&view, tracks, w, h);
+            let selected = yinhe_wgpu::select_summary_level_in(blocks, ppu).map(|i| blocks[i]);
+            let (target, tv) = make_target_wh(&device, w, h, format);
+            gpu.upload_uniforms(uniforms);
+            let stats0 = gpu.gpu_upload_stats();
+            let t = Instant::now();
+            let mut enc = device.create_command_encoder(&Default::default());
+            gpu.draw(&mut enc, &tv, w, h);
+            queue.submit([enc.finish()]);
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll");
+            let first_ms = ms(t.elapsed());
+            let (wb, wc, _) = stats_delta(stats0, gpu.gpu_upload_stats());
+            let img = read_rgba_wh(&device, &queue, &target, w, h);
+            let mut steady = Vec::new();
+            for _ in 0..3 {
+                let t = Instant::now();
+                let mut enc = device.create_command_encoder(&Default::default());
+                gpu.draw(&mut enc, &tv, w, h);
+                queue.submit([enc.finish()]);
+                device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .expect("poll");
+                steady.push(ms(t.elapsed()));
+            }
+            steady.sort_by(f64::total_cmp);
+            let level_idx = yinhe_wgpu::select_summary_level_in(blocks, ppu);
+            let ref_img = if let Some(li) = level_idx {
+                let segs = filter_summary_for_ref(&summaries[li].0, &view, w, h);
+                let (rt, rv) = make_target_wh(&device, w, h, format);
+                cpu_ref.upload_uniforms(uniforms);
+                ref_key += 1;
+                cpu_ref.upload_owned_notes(0, ref_key, segs);
+                let mut enc = device.create_command_encoder(&Default::default());
+                cpu_ref.draw(&mut enc, &rv, w, h);
+                queue.submit([enc.finish()]);
+                device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .expect("poll");
+                read_rgba_wh(&device, &queue, &rt, w, h)
+            } else {
+                vec![0; (w * h * 4) as usize]
+            };
+            let (_, ref_diff) = diff_images(&img, &ref_img);
+            let area = level_idx
+                .map(|li| summary_area_ratio(&summaries[li].0, &view, w, h))
+                .unwrap_or(0.0);
+            println!(
+                "[long cfg{cfg_name} {fname}] block={selected:?} first={first_ms:.2}ms steady={:.2}ms write={:.3}MiB/{} calls draw={}/{}ent area={area:.2}x ref_diff={ref_diff}px",
+                steady[1],
+                wb as f64 / 1_048_576.0,
+                wc,
+                gpu.last_draw_calls(),
+                gpu.last_draw_entries(),
+            );
+            all_images.push((cfg_name, fname.to_string(), img));
+        }
+        println!("[long cfg{cfg_name}] gpu_delta=+{gpu_delta:.1}MiB");
+        drop(cpu_ref);
+        drop(gpu);
+        drop(summaries);
+    }
+    for fname in [
+        "fit_1536",
+        "min_zoom_narrow480",
+        "vertical_fit",
+        "extreme_min_1536",
+    ] {
+        let get = |cfg: &str| {
+            all_images
+                .iter()
+                .find(|(c, f, _)| *c == cfg && f == fname)
+                .map(|(_, _, img)| img)
+        };
+        if let (Some(a), Some(b), Some(c)) = (get("8"), get("5"), get("4")) {
+            let (b85, p85) = diff_images(a, b);
+            let (b84, p84) = diff_images(a, c);
+            let (b54, p54) = diff_images(b, c);
+            println!(
+                "[long diff {fname}] 8v5={p85}px/{b85}B 8v4={p84}px/{b84}B 5v4={p54}px/{b54}B"
+            );
+        }
+    }
 }

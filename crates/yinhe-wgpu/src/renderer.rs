@@ -164,6 +164,38 @@ impl InstanceRenderer {
         format: TextureFormat,
         caps: GpuCaps,
     ) -> Self {
+        Self::new_with_caps_and_summary_blocks(
+            device,
+            queue,
+            format,
+            caps,
+            &crate::pianoroll::SUMMARY_BLOCK_TICKS,
+        )
+    }
+
+    /// 基准/实验：用自定义保留档位创建渲染器；生产桌面默认仍取 `SUMMARY_BLOCK_TICKS`。
+    pub fn new_with_summary_blocks(
+        device: Device,
+        queue: Queue,
+        format: TextureFormat,
+        summary_blocks: &[u32],
+    ) -> Self {
+        Self::new_with_caps_and_summary_blocks(
+            device,
+            queue,
+            format,
+            GpuCaps::default(),
+            summary_blocks,
+        )
+    }
+
+    fn new_with_caps_and_summary_blocks(
+        device: Device,
+        queue: Queue,
+        format: TextureFormat,
+        caps: GpuCaps,
+        summary_blocks: &[u32],
+    ) -> Self {
         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Gpu, || {
             // 真机（Android 8+/arm64、鸿蒙 5+）都有 GLES 3.2 的 SSBO/compute；
             // 缺 storage buffer 的环境（如鸿蒙模拟器的 ANGLE/Metal 封顶 GLES 3.0）
@@ -180,7 +212,7 @@ impl InstanceRenderer {
 
             // Cull 先建：note_pipeline 的 group 1 复用其 all_instances bind
             // group layout（顶点阶段经索引间接读 all_instances）。
-            let cull = CullState::new_with_caps(&device, caps);
+            let cull = CullState::new_with_caps_and_summary_blocks(&device, caps, summary_blocks);
             let render = RenderPipelineState::new(
                 &device,
                 format,
@@ -673,6 +705,11 @@ impl InstanceRenderer {
         self.cull.summary_level_ready(level)
     }
 
+    /// 当前渲染器保留的摘要档位块宽（默认 `SUMMARY_BLOCK_TICKS`）。
+    pub fn summary_blocks(&self) -> &[u32] {
+        self.cull.summary_blocks()
+    }
+
     /// Whether GPU compute cull is ready (all notes have been uploaded).
     pub fn cull_ready(&self) -> bool {
         self.cull.is_ready()
@@ -705,7 +742,7 @@ impl InstanceRenderer {
             // 关闭期间没有维护摘要；重新开启时强制全量上传重建。
             self.clear_cull();
         } else {
-            // 关闭时释放 8 档摘要显存，原始层不动。
+            // 关闭时释放全部摘要档位显存，原始层不动。
             self.cull.clear_summaries();
         }
     }
@@ -1085,11 +1122,13 @@ impl InstanceRenderer {
             // ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时改走 LOD 摘要层：cull 与
             // 绘制量从「原始音符数」降到「摘要段数」。选择是 ppu 的连续函数；
             // 目标档未上传（异常/显存降级）时向更细的档回退，再不行用原始层。
+            let summary_blocks = self.cull.summary_blocks();
             let summary_level = if self.lod_enabled && self.cull.summary_ready() {
-                crate::pianoroll::select_summary_level(uniforms.pixels_per_tick).and_then(|best| {
-                    (best..crate::pianoroll::SUMMARY_BLOCK_TICKS.len())
-                        .find(|&level| self.cull.summary_level_ready(level))
-                })
+                crate::pianoroll::select_summary_level_in(summary_blocks, uniforms.pixels_per_tick)
+                    .and_then(|best| {
+                        (best..summary_blocks.len())
+                            .find(|&level| self.cull.summary_level_ready(level))
+                    })
             } else {
                 None
             };
@@ -1099,7 +1138,7 @@ impl InstanceRenderer {
             let mut calls = 0u32;
             let mut entries = 0u32;
             if let Some(level) = summary_level {
-                self.last_lod_block = crate::pianoroll::SUMMARY_BLOCK_TICKS.get(level).copied();
+                self.last_lod_block = summary_blocks.get(level).copied();
                 let executed = self.cull.dispatch_summary(
                     &mut enc,
                     &self.queue,
