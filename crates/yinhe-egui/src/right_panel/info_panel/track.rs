@@ -115,7 +115,8 @@ fn track_subtitle(doc: &Document, track_idx: usize) -> String {
     let track = &doc.data.model.tracks[track_idx];
     match track.kind {
         yinhe_core::TrackKind::Midi => {
-            let ch = u32::from(track.channel % 16) + 1;
+            // 端口 + 通道（A01 / B05…），只写通道号会丢失端口信息。
+            let ch = crate::mix::midi_label(track.port, track.channel);
             t!("panel.track.subtitle_midi", ch = ch, track = track_idx).to_string()
         }
         yinhe_core::TrackKind::Audio => {
@@ -608,6 +609,23 @@ pub(crate) fn send_skip_tracks(doc: &Document, audio: Option<&yinhe_audio::CpalA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn midi_subtitle_includes_port_and_channel() {
+        let mut doc = Document::empty();
+        assert_eq!(
+            track_subtitle(&doc, 1),
+            t!("panel.track.subtitle_midi", ch = "A01", track = 1).to_string()
+        );
+        let model = Arc::make_mut(&mut doc.data.model);
+        let track = Arc::make_mut(&mut model.tracks[1]);
+        track.port = 1;
+        track.channel = 4;
+        assert_eq!(
+            track_subtitle(&doc, 1),
+            t!("panel.track.subtitle_midi", ch = "B05", track = 1).to_string()
+        );
+    }
 
     /// 音频轨现在只有 home LC：不再有 "--- (Master)" 选项。
     #[test]
