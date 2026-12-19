@@ -83,9 +83,7 @@ fn cull_ignores_stale_notes_beyond_count() {
         mapped_at_creation: false,
     });
     encoder.copy_buffer_to_buffer(
-        cull.per_key_draw_args_buffers[0]
-            .as_ref()
-            .expect("uploaded"),
+        cull.raw().draw_args_buffer(0).expect("uploaded"),
         0,
         &args_readback,
         0,
@@ -165,7 +163,7 @@ fn cull_track_mask_filters_hidden_tracks() {
             mapped_at_creation: false,
         });
         encoder.copy_buffer_to_buffer(
-            cull.per_key_visible_buffers[60].as_ref().expect("uploaded"),
+            cull.raw().visible_buffer(60).expect("uploaded"),
             0,
             &readback,
             0,
@@ -255,7 +253,7 @@ fn cull_output_order_is_deterministic() {
             mapped_at_creation: false,
         });
         encoder.copy_buffer_to_buffer(
-            cull.per_key_visible_buffers[0].as_ref().expect("uploaded"),
+            cull.raw().visible_buffer(0).expect("uploaded"),
             0,
             &readback,
             0,
@@ -358,10 +356,8 @@ fn check_track_partition(selected: u16) {
         out
     };
 
-    let vis_buf = cull.per_key_visible_buffers[0].as_ref().expect("uploaded");
-    let args_buf = cull.per_key_draw_args_buffers[0]
-        .as_ref()
-        .expect("uploaded");
+    let vis_buf = cull.raw().visible_buffer(0).expect("uploaded");
+    let args_buf = cull.raw().draw_args_buffer(0).expect("uploaded");
     // chunk_total = 1 → args A 在 [0,20)，B 在 [20,40)。
     let vis: Vec<u32> = bytemuck::cast_slice(&read(vis_buf, 20 * 4)).to_vec();
     let args: Vec<u32> = bytemuck::cast_slice(&read(args_buf, 40)).to_vec();
@@ -675,7 +671,7 @@ fn cull_end_to_end_multi_key() {
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let args_buf = match &cull.per_key_draw_args_buffers[key as usize] {
+        let args_buf = match cull.raw().draw_args_buffer(key) {
             Some(b) => b,
             None => panic!("key {key} 没有 args buffer (upload 后应存在)"),
         };
@@ -827,11 +823,11 @@ fn cull_real_midi_vs_cpu() {
         let mut gpu_total: u64 = 0;
         let mut gpu_by_key = [0u64; KEY_COUNT];
         for (key, gpu_key_total) in gpu_by_key.iter_mut().enumerate() {
-            let chunk_count = cull.frame_chunk_counts[key];
+            let chunk_count = cull.raw().frame_chunks(key);
             if chunk_count == 0 {
                 continue;
             }
-            let Some(args_buf) = &cull.per_key_draw_args_buffers[key] else {
+            let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
                 continue; // buffer 被销毁（upload 释放 bug）→ 无输出，按 0 计
             };
             let read_size = chunk_count as u64 * 20;
@@ -971,10 +967,10 @@ fn cull_scroll_sequence_updates() {
         // 读回所有 key 的 draw_args（只读 frame_chunk_counts 个 chunk）
         let mut total: u64 = 0;
         for key in 0..128 {
-            let Some(args_buf) = &cull.per_key_draw_args_buffers[key] else {
+            let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
                 continue;
             };
-            let chunk_count = cull.frame_chunk_counts[key] as usize;
+            let chunk_count = cull.raw().frame_chunks(key) as usize;
             if chunk_count == 0 {
                 continue;
             }
@@ -1067,7 +1063,7 @@ fn cull_real_midi_sequence() {
              last_hidden: &mut u64,
              revision: u64,
              hidden: &std::collections::HashSet<(u16, u32, u8)>| {
-                let cull_was_ready = cull.per_key_bind_groups.iter().any(|bg| bg.is_some());
+                let cull_was_ready = cull.is_ready();
                 if !cull_was_ready {
                     *last_key = 0;
                 }
@@ -1126,10 +1122,10 @@ fn cull_real_midi_sequence() {
             queue.submit([encoder.finish()]);
             let mut total: u64 = 0;
             for key in 0..128 {
-                let Some(args_buf) = &cull.per_key_draw_args_buffers[key] else {
+                let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
                     continue;
                 };
-                let chunk_count = cull.frame_chunk_counts[key] as usize;
+                let chunk_count = cull.raw().frame_chunks(key) as usize;
                 if chunk_count == 0 {
                     continue;
                 }
@@ -1300,11 +1296,12 @@ fn cull_mid_song_exact_per_key() {
                 }
 
                 // GPU：读回该 key 的 draw_args（本帧实际派发的 chunk）
-                let chunk_count = cull.frame_chunk_counts[key as usize] as usize;
+                let chunk_count = cull.raw().frame_chunks(key) as usize;
                 let mut gpu = 0u64;
                 if chunk_count > 0 {
-                    let args_buf = cull.per_key_draw_args_buffers[key as usize]
-                        .as_ref()
+                    let args_buf = cull
+                        .raw()
+                        .draw_args_buffer(key)
                         .expect("有 chunk 派发却没有 args buffer");
                     let readback = device.create_buffer(&BufferDescriptor {
                         label: Some("args_readback"),
@@ -1347,14 +1344,14 @@ fn cull_mid_song_exact_per_key() {
                 );
                 // 打印一个坏 key 的 bucket 诊断
                 let key = mismatches[0].0 as usize;
-                if let Some(idx) = &cull.bucket_indexes[key] {
+                if let Some(idx) = cull.raw().bucket_index(key) {
                     println!(
                         "  key={key}: chunks={} chunk_total={} c_lo={} c_hi_bound={} dispatched_chunks={}",
                         idx.chunk_start.len(),
                         idx.chunk_total,
                         idx.block_prefix_max.partition_point(|&m| m < ts) * 64,
                         idx.chunk_start.partition_point(|&s| s <= te),
-                        cull.frame_chunk_counts[key],
+                        cull.raw().frame_chunks(key),
                     );
                 }
             }
@@ -1473,11 +1470,12 @@ fn cull_real_large_midi_relative_viewport() {
                 }
                 cpu_total += expected;
 
-                let chunk_count = cull.frame_chunk_counts[key as usize] as usize;
+                let chunk_count = cull.raw().frame_chunks(key) as usize;
                 let mut gpu = 0u64;
                 if chunk_count > 0 {
-                    let args_buf = cull.per_key_draw_args_buffers[key as usize]
-                        .as_ref()
+                    let args_buf = cull
+                        .raw()
+                        .draw_args_buffer(key)
                         .expect("有 chunk 派发却没有 args buffer");
                     let readback = device.create_buffer(&BufferDescriptor {
                         label: Some("args_readback"),
@@ -1520,14 +1518,14 @@ fn cull_real_large_midi_relative_viewport() {
                 any_bad = true;
                 println!("    示例: {:?}", &mismatches[..mismatches.len().min(10)]);
                 let key = mismatches[0].0 as usize;
-                if let Some(idx) = &cull.bucket_indexes[key] {
+                if let Some(idx) = cull.raw().bucket_index(key) {
                     println!(
                         "    key={key}: chunks={} chunk_total={} c_lo={} c_hi_bound={} dispatched_chunks={}",
                         idx.chunk_start.len(),
                         idx.chunk_total,
                         idx.block_prefix_max.partition_point(|&m| m < ts) * 64,
                         idx.chunk_start.partition_point(|&s| s <= te),
-                        cull.frame_chunk_counts[key],
+                        cull.raw().frame_chunks(key),
                     );
                 }
             }
@@ -1598,7 +1596,7 @@ fn cull_multi_frame_interaction_sequence() {
      -> bool {
         *frame_no += 1;
         // ── 上传状态机（镜像 gpu_upload::upload）──
-        let cull_was_ready = cull.per_key_bind_groups.iter().any(|bg| bg.is_some());
+        let cull_was_ready = cull.is_ready();
         if !cull_was_ready {
             last_key = 0;
         }
@@ -1635,8 +1633,7 @@ fn cull_multi_frame_interaction_sequence() {
                 } else if revision_changed {
                     let dirty: Vec<u8> = (0u8..128)
                         .filter(|&k| {
-                            model.note_revisions[k as usize]
-                                != cull.uploaded_key_revisions[k as usize]
+                            model.note_revisions[k as usize] != cull.uploaded_key_revision(k)
                         })
                         .collect();
                     if dirty.is_empty() {
@@ -1645,14 +1642,13 @@ fn cull_multi_frame_interaction_sequence() {
                         let mut all_ok = true;
                         for &k in &dirty {
                             let key_notes = crate::pianoroll::build_key_notes(model, k, hidden, tv);
-                            if cull.per_key_buffers[k as usize].is_none() {
+                            if cull.raw().buffer(k).is_none() {
                                 all_ok = false;
                                 break;
                             }
                             cull.upload_one_key(&device, &queue, &uniform_buffer, k, &key_notes)
                                 .unwrap();
-                            cull.uploaded_key_revisions[k as usize] =
-                                model.note_revisions[k as usize];
+                            cull.set_uploaded_key_revision(k, model.note_revisions[k as usize]);
                         }
                         if all_ok {
                             uploaded_kind = "incremental";
@@ -1734,11 +1730,12 @@ fn cull_multi_frame_interaction_sequence() {
             }
             cpu_total += expected;
 
-            let chunk_count = cull.frame_chunk_counts[key as usize] as usize;
+            let chunk_count = cull.raw().frame_chunks(key) as usize;
             let mut gpu = 0u64;
             if chunk_count > 0 {
-                let args_buf = cull.per_key_draw_args_buffers[key as usize]
-                    .as_ref()
+                let args_buf = cull
+                    .raw()
+                    .draw_args_buffer(key)
                     .expect("有 chunk 派发却没有 args buffer");
                 let readback = device.create_buffer(&BufferDescriptor {
                     label: Some("args_readback"),
@@ -2199,9 +2196,11 @@ fn cull_render_pixel_check() {
             let mut painted: Vec<(u32, u32, u32, u32, u32)> = Vec::new(); // (key, px, chunk_count, c_lo, cpu_instances)
             let mut missing: Vec<(u32, u32, u32, u32)> = Vec::new(); // (key, cpu_instances, chunk_count, c_lo) 有 CPU 音符但没画
             for k in 0..128usize {
-                let cc = renderer.cull.frame_chunk_counts[k];
-                let clo = renderer.cull.bucket_indexes[k]
-                    .as_ref()
+                let cc = renderer.cull.raw().frame_chunks(k);
+                let clo = renderer
+                    .cull
+                    .raw()
+                    .bucket_index(k)
                     .and_then(|idx| idx.visible_chunk_range(ts_lo, ts_hi))
                     .map(|(lo, _)| lo)
                     .unwrap_or(0);
@@ -2348,14 +2347,12 @@ fn cull_visible_buffer_content_check() {
 
     // GPU：读回 key 60 的 draw_args + visible buffer 内容
     let key = 60u8;
-    let chunk_count = cull.frame_chunk_counts[key as usize] as usize;
+    let chunk_count = cull.raw().frame_chunks(key) as usize;
     println!("key60: chunk_count={chunk_count} 首可见 chunk 内实例数（读回验证）");
     let mut total_gpu = 0u64;
     let mut shown_first: Vec<(u32, u32, u32)> = Vec::new();
     if chunk_count > 0 {
-        let args_buf = cull.per_key_draw_args_buffers[key as usize]
-            .as_ref()
-            .expect("args buffer");
+        let args_buf = cull.raw().draw_args_buffer(key).expect("args buffer");
         let readback = device.create_buffer(&BufferDescriptor {
             label: Some("args_readback"),
             size: 20 * chunk_count as u64,
@@ -2427,13 +2424,12 @@ fn cull_visible_buffer_content_check() {
         readback2.unmap();
 
         if let Some(c) = first_nonzero {
-            let vis_buf = cull.per_key_visible_buffers[key as usize]
-                .as_ref()
-                .expect("vis buffer");
+            let vis_buf = cull.raw().visible_buffer(key).expect("vis buffer");
             let count = args_copy[c * 4 + 1] as usize;
             // c 是相对 wg 索引；实际槽位 = (c_lo + wg) * 256（4B 索引/槽）
-            let c_lo = cull.bucket_indexes[key as usize]
-                .as_ref()
+            let c_lo = cull
+                .raw()
+                .bucket_index(key)
                 .and_then(|idx| idx.visible_chunk_range(ts_lo, ts_hi))
                 .map(|(lo, _)| lo)
                 .unwrap_or(0);
@@ -2576,8 +2572,8 @@ fn cull_draw_c_lo_nonzero_minimal() {
         queue.submit([encoder.finish()]);
         let (ts_lo, ts_hi) = visible_tick_range(&job.uniforms);
         // 渲染后读回 args + 槽位内容（确认渲染时的数据）
-        let cc = renderer.cull.frame_chunk_counts[60];
-        if let Some(args_buf) = &renderer.cull.per_key_draw_args_buffers[60] {
+        let cc = renderer.cull.raw().frame_chunks(60);
+        if let Some(args_buf) = &renderer.cull.raw().draw_args_buffer(60) {
             let rb = device.create_buffer(&BufferDescriptor {
                 label: Some("args_rb"),
                 size: 20 * cc as u64,
@@ -2598,8 +2594,10 @@ fn cull_draw_c_lo_nonzero_minimal() {
             assert!(done.load(Ordering::SeqCst));
             let v = rb.slice(..).get_mapped_range().expect("readback map");
             let a: &[u32] = bytemuck::cast_slice(&v);
-            let c_lo = renderer.cull.bucket_indexes[60]
-                .as_ref()
+            let c_lo = renderer
+                .cull
+                .raw()
+                .bucket_index(60)
                 .and_then(|idx| idx.visible_chunk_range(ts_lo, ts_hi))
                 .map(|(lo, _)| lo)
                 .unwrap_or(0);
@@ -2663,12 +2661,14 @@ fn cull_draw_c_lo_nonzero_minimal() {
         drop(mapped);
         buffer.unmap();
         // 读回 vis buffer 槽位 c_lo*256 起的内容（确认数据存在）
-        let c_lo = renderer.cull.bucket_indexes[60]
-            .as_ref()
+        let c_lo = renderer
+            .cull
+            .raw()
+            .bucket_index(60)
             .and_then(|idx| idx.visible_chunk_range(ts_lo, ts_hi))
             .map(|(lo, _)| lo)
             .unwrap_or(0);
-        if let Some(vis_buf) = &renderer.cull.per_key_visible_buffers[60] {
+        if let Some(vis_buf) = &renderer.cull.raw().visible_buffer(60) {
             let rb2 = device.create_buffer(&BufferDescriptor {
                 label: Some("vis_rb"),
                 size: 4 * 8_u64,
@@ -3134,11 +3134,9 @@ fn cull_bench_vs_cpu_start_mid() {
             // frame_chunk_counts 对全部 128 key 都填（含 Y 方向视口外的 key），
             // 实际 dispatch 的只有 key_lo..=key_hi 且 chunk>0 的 key。
             let dispatch_count = (key_lo..=key_hi)
-                .filter(|&k| cull.frame_chunk_counts[k as usize] > 0)
+                .filter(|&k| cull.raw().frame_chunks(k) > 0)
                 .count();
-            let chunk_total: u32 = (key_lo..=key_hi)
-                .map(|k| cull.frame_chunk_counts[k as usize])
-                .sum();
+            let chunk_total: u32 = (key_lo..=key_hi).map(|k| cull.raw().frame_chunks(k)).sum();
 
             let cpu_fps = 1000.0 / cpu_ms;
             let gpu_fps = 1000.0 / gpu_cpu_ms.max(gpu_gpu_ms);
@@ -3243,11 +3241,11 @@ fn cull_arr_mode_lane_height_vs_cpu() {
     // 读回 draw_args 求 GPU 可见总数。
     let mut gpu_total: u64 = 0;
     for key in 0..128u8 {
-        let chunk_count = cull.frame_chunk_counts[key as usize];
+        let chunk_count = cull.raw().frame_chunks(key);
         if chunk_count == 0 {
             continue;
         }
-        let Some(args_buf) = &cull.per_key_draw_args_buffers[key as usize] else {
+        let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
             continue;
         };
         let read_size = chunk_count as u64 * 20;
@@ -3641,8 +3639,8 @@ fn local_workspace_compaction_cross_chunk_and_selection_counts() {
         assert!(cull.dispatch_cull(&mut enc, &queue, 0, 127, &visible_uniforms()));
         queue.submit([enc.finish()]);
         cull.readback_args_to_cpu(&device, &queue);
-        let args = cull.test_args_cpu(60);
-        let chunks = cull.frame_chunk_counts[60] as usize;
+        let args = cull.raw().test_args_cpu(60);
+        let chunks = cull.raw().frame_chunks(60) as usize;
         // readback 拼接 A(unselected) 后 B(selected)，每段 chunks 项。
         let unselected: u32 = args[..chunks.min(args.len())].iter().map(|a| a.0).sum();
         let selected_sum: u32 = args[chunks.min(args.len())..].iter().map(|a| a.0).sum();

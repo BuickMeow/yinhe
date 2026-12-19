@@ -1,7 +1,10 @@
+use super::plan::inst_size;
 use super::*;
 use crate::GpuCaps;
 use crate::cull::tests::headless_device;
 use crate::pianoroll::{SUMMARY_BLOCK_TICKS, build_key_notes, build_key_summary_from_source};
+use crate::resource::TrackedBuffer;
+use crate::vertex::NoteInstance;
 use std::collections::HashSet;
 use yinhe_test_helpers::{MockMidi, make_midi};
 use yinhe_types::{Note, NoteBucket, NoteSource};
@@ -73,9 +76,9 @@ type Snapshot = (Vec<(u8, Vec<u8>)>, Vec<(usize, u8, Vec<u8>)>);
 fn snapshot(cull: &CullState, device: &Device, queue: &Queue) -> Snapshot {
     let mut raws = Vec::new();
     for key in 58u8..=64 {
-        let bytes = match &cull.per_key_buffers[key as usize] {
+        let bytes = match cull.raw().buffer(key) {
             Some(b) => {
-                let n = cull.per_key_counts[key as usize] as u64 * inst_size();
+                let n = cull.raw().count(key) as u64 * inst_size();
                 read_buf(device, queue, b.inner(), n)
             }
             None => Vec::new(),
@@ -83,11 +86,11 @@ fn snapshot(cull: &CullState, device: &Device, queue: &Queue) -> Snapshot {
         raws.push((key, bytes));
     }
     let mut sums = Vec::new();
-    for (level, lvl) in cull.summary_levels.iter().enumerate() {
+    for (level, lvl) in cull.summary_levels().iter().enumerate() {
         for key in 58u8..=64 {
-            let bytes = match &lvl.per_key_buffers[key as usize] {
+            let bytes = match lvl.buffer(key) {
                 Some(b) => {
-                    let n = lvl.per_key_counts[key as usize] as u64 * inst_size();
+                    let n = lvl.count(key) as u64 * inst_size();
                     read_buf(device, queue, b.inner(), n)
                 }
                 None => Vec::new(),
@@ -148,7 +151,8 @@ fn workspace_bind_group_bench() {
     for _ in 0..50 {
         for key in 0..128u8 {
             let layout = cull.workspace().frame_layout(key).expect("layout");
-            let _bg = cull.create_workspace_bind_group(key, &all_buf, layout, &uniform_buf);
+            let shared = cull.shared().bindings(&uniform_buf);
+            let _bg = shared.create_workspace_bind_group(key, &all_buf, cull.workspace(), layout);
             made += 1;
         }
     }
@@ -186,7 +190,7 @@ fn compact_key_flag_tracks_duplicate_geometry() {
     let distinct = vec![inst(0, 10, 80), inst(0, 20, 90), inst(30, 40, 70)];
     cull.upload_one_key(&device, &queue, &uniform_buf, 60, &distinct)
         .expect("upload distinct");
-    assert!(!cull.compact_key[60], "无完全同几何重音时不启用压紧");
+    assert!(!cull.raw().compact_key(60), "无完全同几何重音时不启用压紧");
 
     let dup = vec![
         inst(0, 20, 80),
@@ -196,7 +200,7 @@ fn compact_key_flag_tracks_duplicate_geometry() {
     ];
     cull.upload_one_key(&device, &queue, &uniform_buf, 60, &dup)
         .expect("upload dup");
-    assert!(cull.compact_key[60], "相邻同起点同终点重音应开启压紧");
+    assert!(cull.raw().compact_key(60), "相邻同起点同终点重音应开启压紧");
 
     // 摘要层布局不需要压紧 args（40B/chunk），原始层压缩 key 为 60B/chunk。
     let mut chunks = [0u32; yinhe_types::KEY_COUNT];

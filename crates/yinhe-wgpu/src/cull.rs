@@ -14,6 +14,8 @@
 //! - `tests.rs`：集成测试（headless wgpu device）。
 
 mod bucket;
+mod raw;
+mod shared;
 mod state;
 mod summary;
 mod workspace;

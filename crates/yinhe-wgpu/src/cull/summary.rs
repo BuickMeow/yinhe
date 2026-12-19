@@ -10,20 +10,11 @@
 use wgpu::*;
 use yinhe_types::KEY_COUNT;
 
-use crate::resource::{GpuBudget, GpuBudgetError, TrackedBuffer};
+use crate::resource::{GpuBudgetError, TrackedBuffer};
 use crate::vertex::NoteInstance;
 
 use super::KeyBucketIndex;
-
-/// CullState 与摘要层共享的 GPU 资源。
-pub(crate) struct CullShared<'a> {
-    pub uniform_buffer: &'a Buffer,
-    pub cull_layout: &'a BindGroupLayout,
-    pub all_layout: &'a BindGroupLayout,
-    pub track_mask: &'a TrackedBuffer,
-    pub track_selected: &'a TrackedBuffer,
-    pub dispatch_args: &'a TrackedBuffer,
-}
+use super::shared::CullShared;
 
 /// 摘要层的 workgroup/chunk 大小，与 cull.wgsl 的 @workgroup_size 一致。
 pub(crate) const SUMMARY_CHUNK: u64 = 256;
@@ -103,11 +94,6 @@ impl BlockPresence {
 
 /// 一个摘要档位的全部 per-key GPU 资源。
 pub(crate) struct SummaryLevel {
-    /// 是否支持间接绘制（不支持时 args 缓冲不能带 INDIRECT usage）。
-    indirect_execution: bool,
-    /// D 架构：全曲摘要常驻，可见索引/args 共用 CullState 的局部候选工作区；
-    /// 不再为每 key 分配全曲可见索引和 args 缓冲。
-    local_workspace: bool,
     pub(crate) per_key_buffers: Vec<Option<TrackedBuffer>>,
     pub(crate) per_key_visible_buffers: Vec<Option<TrackedBuffer>>,
     pub(crate) per_key_draw_args_buffers: Vec<Option<TrackedBuffer>>,
@@ -128,25 +114,13 @@ pub(crate) struct SummaryLevel {
 }
 
 impl SummaryLevel {
-    /// 默认按「支持间接绘制」创建（测试用）。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new() -> Self {
-        Self::new_with_caps(crate::GpuCaps::default())
+        Self::new_with_block(4096)
     }
 
-    pub(crate) fn new_with_caps(caps: crate::GpuCaps) -> Self {
-        Self::new_with_caps_mode(caps, false, 4096)
-    }
-
-    pub(crate) fn new_with_caps_mode(
-        caps: crate::GpuCaps,
-        local_workspace: bool,
-        block_ticks: u32,
-    ) -> Self {
-        let indirect_execution = caps.indirect_execution;
+    pub(crate) fn new_with_block(block_ticks: u32) -> Self {
         Self {
-            indirect_execution,
-            local_workspace,
             per_key_buffers: (0..KEY_COUNT).map(|_| None).collect(),
             per_key_visible_buffers: (0..KEY_COUNT).map(|_| None).collect(),
             per_key_draw_args_buffers: (0..KEY_COUNT).map(|_| None).collect(),
@@ -159,6 +133,21 @@ impl SummaryLevel {
             block_ticks: block_ticks.max(1),
             block_presence: (0..KEY_COUNT).map(|_| BlockPresence::default()).collect(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn buffer(&self, key: u8) -> Option<&TrackedBuffer> {
+        self.per_key_buffers.get(key as usize)?.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self, key: u8) -> u32 {
+        self.per_key_counts[key as usize]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn instance_count(&self) -> u64 {
+        self.per_key_counts.iter().map(|&c| c as u64).sum()
     }
 
     /// 是否至少有一个 key 已上传（选择该层的前提）。
@@ -187,13 +176,11 @@ impl SummaryLevel {
     }
 
     /// 上传单 key 的摘要段（空则释放该 key 的资源）。
-    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
     pub(crate) fn upload_key(
         &mut self,
         device: &Device,
         queue: &Queue,
         shared: &CullShared<'_>,
-        budget: &GpuBudget,
         key: u8,
         notes: &[NoteInstance],
     ) -> Result<(), GpuBudgetError> {
@@ -218,7 +205,7 @@ impl SummaryLevel {
         let needed = notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
         let chunk_total = (notes.len() as u64).div_ceil(SUMMARY_CHUNK).max(1);
 
-        if self.local_workspace {
+        if shared.local_workspace {
             let need_recreate = match &self.per_key_buffers[key as usize] {
                 None => true,
                 Some(buf) => buf.size() < needed,
@@ -226,7 +213,7 @@ impl SummaryLevel {
             if need_recreate {
                 self.per_key_buffers[key as usize].take();
                 let all_size = needed.max(4096);
-                budget.reserve(all_size)?;
+                shared.budget.reserve(all_size)?;
                 let all_buf = TrackedBuffer::new(
                     device,
                     &BufferDescriptor {
@@ -238,18 +225,9 @@ impl SummaryLevel {
                         mapped_at_creation: false,
                     },
                 );
+                let all_bg = shared.create_all_bind_group(&all_buf);
                 self.per_key_buffers[key as usize] = Some(all_buf);
-                if let Some(all_buf) = &self.per_key_buffers[key as usize] {
-                    self.per_key_all_bind_groups[key as usize] =
-                        Some(device.create_bind_group(&BindGroupDescriptor {
-                            label: Some("summary_all_bind_group"),
-                            layout: shared.all_layout,
-                            entries: &[BindGroupEntry {
-                                binding: 0,
-                                resource: all_buf.as_entire_binding(),
-                            }],
-                        }));
-                }
+                self.per_key_all_bind_groups[key as usize] = Some(all_bg);
             }
             if let Some(buf) = &self.per_key_buffers[key as usize] {
                 queue.write_buffer(buf, 0, bytemuck::cast_slice(notes));
@@ -286,7 +264,7 @@ impl SummaryLevel {
                 buf.take();
             }
             let all_size = needed.max(4096);
-            budget.reserve(all_size + vis_size + args_size)?;
+            shared.budget.reserve(all_size + vis_size + args_size)?;
             let all_buf = TrackedBuffer::new(
                 device,
                 &BufferDescriptor {
@@ -313,7 +291,7 @@ impl SummaryLevel {
                 &BufferDescriptor {
                     label: Some("summary_draw_args_key"),
                     size: args_size,
-                    usage: if self.indirect_execution {
+                    usage: if shared.use_indirect {
                         BufferUsages::STORAGE
                             | BufferUsages::INDIRECT
                             | BufferUsages::COPY_SRC
@@ -327,7 +305,7 @@ impl SummaryLevel {
             self.per_key_buffers[key as usize] = Some(all_buf);
             self.per_key_visible_buffers[key as usize] = Some(vis_buf);
             self.per_key_draw_args_buffers[key as usize] = Some(args_buf);
-            self.recreate_bind_groups(device, shared, key);
+            self.recreate_bind_groups(shared, key);
         }
 
         if let Some(buf) = &self.per_key_buffers[key as usize] {
@@ -340,20 +318,14 @@ impl SummaryLevel {
         Ok(())
     }
 
-    fn recreate_bind_groups(&mut self, device: &Device, shared: &CullShared<'_>, key: u8) {
+    fn recreate_bind_groups(&mut self, shared: &CullShared<'_>, key: u8) {
         let Some(all_buf) = &self.per_key_buffers[key as usize] else {
             return;
         };
-        if self.local_workspace {
+        if shared.local_workspace {
+            self.per_key_bind_groups[key as usize] = None;
             self.per_key_all_bind_groups[key as usize] =
-                Some(device.create_bind_group(&BindGroupDescriptor {
-                    label: Some("summary_all_bind_group"),
-                    layout: shared.all_layout,
-                    entries: &[BindGroupEntry {
-                        binding: 0,
-                        resource: all_buf.as_entire_binding(),
-                    }],
-                }));
+                Some(shared.create_all_bind_group(all_buf));
             return;
         }
         let Some(vis_buf) = &self.per_key_visible_buffers[key as usize] else {
@@ -362,54 +334,10 @@ impl SummaryLevel {
         let Some(args_buf) = &self.per_key_draw_args_buffers[key as usize] else {
             return;
         };
-        self.per_key_bind_groups[key as usize] =
-            Some(device.create_bind_group(&BindGroupDescriptor {
-                label: Some("summary_cull_bind_group"),
-                layout: shared.cull_layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: shared.uniform_buffer.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: all_buf.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: vis_buf.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: args_buf.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: BindingResource::Buffer(BufferBinding {
-                            buffer: shared.dispatch_args,
-                            offset: key as u64 * 256,
-                            size: std::num::NonZeroU64::new(256),
-                        }),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: shared.track_mask.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 6,
-                        resource: shared.track_selected.as_entire_binding(),
-                    },
-                ],
-            }));
-        self.per_key_all_bind_groups[key as usize] =
-            Some(device.create_bind_group(&BindGroupDescriptor {
-                label: Some("summary_all_bind_group"),
-                layout: shared.all_layout,
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: all_buf.as_entire_binding(),
-                }],
-            }));
+        let cull_bg = shared.create_full_cull_bind_group(key, all_buf, vis_buf, args_buf);
+        let all_bg = shared.create_all_bind_group(all_buf);
+        self.per_key_bind_groups[key as usize] = Some(cull_bg);
+        self.per_key_all_bind_groups[key as usize] = Some(all_bg);
     }
 
     /// 把本帧各 key 的 dispatch 参数写入共享 dispatch args buffer。
@@ -498,7 +426,6 @@ impl SummaryLevel {
         device: &Device,
         queue: &Queue,
         shared: &CullShared<'_>,
-        budget: &GpuBudget,
         key: u8,
         new_total: u32,
         patches: &[KeySummaryPatch],
@@ -562,7 +489,7 @@ impl SummaryLevel {
         }
 
         let new_size = (new_total as u64 * std::mem::size_of::<NoteInstance>() as u64).max(4096);
-        budget.reserve(new_size)?;
+        shared.budget.reserve(new_size)?;
         let new_buf = TrackedBuffer::new(
             device,
             &BufferDescriptor {
@@ -578,13 +505,13 @@ impl SummaryLevel {
         let chunk_total = new_total.div_ceil(SUMMARY_CHUNK as u32);
         let vis_size = u64::from(chunk_total) * SUMMARY_CHUNK * 4;
         let args_size = u64::from(chunk_total) * 40;
-        if !self.local_workspace {
+        if !shared.local_workspace {
             let need_vis = self.per_key_visible_buffers[idx]
                 .as_ref()
                 .is_none_or(|b| b.size() < vis_size);
             if need_vis {
                 self.per_key_visible_buffers[idx].take();
-                budget.reserve(vis_size)?;
+                shared.budget.reserve(vis_size)?;
                 self.per_key_visible_buffers[idx] = Some(TrackedBuffer::new(
                     device,
                     &BufferDescriptor {
@@ -603,13 +530,13 @@ impl SummaryLevel {
                 .is_none_or(|b| b.size() < args_size);
             if need_args {
                 self.per_key_draw_args_buffers[idx].take();
-                budget.reserve(args_size)?;
+                shared.budget.reserve(args_size)?;
                 self.per_key_draw_args_buffers[idx] = Some(TrackedBuffer::new(
                     device,
                     &BufferDescriptor {
                         label: Some("summary_draw_args_key"),
                         size: args_size,
-                        usage: if self.indirect_execution {
+                        usage: if shared.use_indirect {
                             BufferUsages::STORAGE
                                 | BufferUsages::INDIRECT
                                 | BufferUsages::COPY_SRC
@@ -624,21 +551,14 @@ impl SummaryLevel {
         }
 
         self.per_key_buffers[idx] = Some(new_buf);
-        if self.local_workspace {
+        if shared.local_workspace {
             let all_buf = self.per_key_buffers[idx].as_ref().expect("just set");
-            self.per_key_all_bind_groups[idx] =
-                Some(device.create_bind_group(&BindGroupDescriptor {
-                    label: Some("summary_all_bind_group"),
-                    layout: shared.all_layout,
-                    entries: &[BindGroupEntry {
-                        binding: 0,
-                        resource: all_buf.as_entire_binding(),
-                    }],
-                }));
+            self.per_key_bind_groups[idx] = None;
+            self.per_key_all_bind_groups[idx] = Some(shared.create_all_bind_group(all_buf));
         } else {
             // 摘要 args 与可见缓冲尺寸随 chunk 数重排，统一重建 bind group。
-            // 复用 recreate_bind_groups 会重建可见/args 引用；尺寸不足已在上方补齐。
-            self.recreate_bind_groups(device, shared, key);
+            // 尺寸不足已在上方补齐。
+            self.recreate_bind_groups(shared, key);
         }
 
         let new_buf_ref = self.per_key_buffers[idx]

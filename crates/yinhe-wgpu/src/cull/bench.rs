@@ -101,8 +101,8 @@ fn synth_notes(n: usize, step: u32, tracks: u16) -> (Vec<NoteInstance>, [u32; KE
 fn count_visible_instances(device: &Device, queue: &Queue, cull: &CullState) -> u64 {
     let mut total_bytes = 0u64;
     for key in 0u8..=MAX_KEY {
-        let cc = cull.frame_chunk_counts[key as usize] as u64;
-        if cc > 0 && cull.per_key_draw_args_buffers[key as usize].is_some() {
+        let cc = cull.raw().frame_chunks(key) as u64;
+        if cc > 0 && cull.raw().draw_args_buffer(key).is_some() {
             total_bytes += cc * 20;
         }
     }
@@ -118,11 +118,11 @@ fn count_visible_instances(device: &Device, queue: &Queue, cull: &CullState) -> 
     let mut enc = device.create_command_encoder(&Default::default());
     let mut offset = 0u64;
     for key in 0u8..=MAX_KEY {
-        let cc = cull.frame_chunk_counts[key as usize] as u64;
+        let cc = cull.raw().frame_chunks(key) as u64;
         if cc == 0 {
             continue;
         }
-        let Some(src) = &cull.per_key_draw_args_buffers[key as usize] else {
+        let Some(src) = &cull.raw().draw_args_buffer(key) else {
             continue;
         };
         enc.copy_buffer_to_buffer(src, 0, &readback, offset, cc * 20);
@@ -176,10 +176,12 @@ fn bench_args_scaling(
     queue.write_buffer(&args_buf, 0, bytemuck::cast_slice(&args_data));
 
     let rs = renderer.render_state();
-    let vis = renderer.cull.per_key_visible_buffers[0]
-        .as_ref()
+    let vis = renderer
+        .cull
+        .raw()
+        .visible_buffer(0)
         .expect("key0 visible buffer");
-    let bg = renderer.cull.per_key_all_bind_group(0).expect("key0 bg");
+    let bg = renderer.cull.raw().all_bind_group(0).expect("key0 bg");
 
     println!("\nargs 数量 → CPU 提交成本（multi_draw，instance_count=0）");
     for &n in &[390_625u32, 24_414, 12_207, 3_052, 765, 128] {
@@ -368,11 +370,7 @@ fn bench_synthetic_scale() {
                 .find(|&level| renderer.cull.summary_level_ready(level))
         });
         let visible = match active_level {
-            Some(level) => renderer.cull.summary_levels[level]
-                .per_key_counts
-                .iter()
-                .map(|&c| c as u64)
-                .sum(),
+            Some(level) => renderer.cull.summary_levels()[level].instance_count(),
             None => count_visible_instances(&device, &queue, &renderer.cull),
         };
         let summary_tag = match active_level {
@@ -658,11 +656,7 @@ fn bench_real_midi() {
         });
         let (visible, tag) = match active_level {
             Some(level) => (
-                renderer.cull.summary_levels[level]
-                    .per_key_counts
-                    .iter()
-                    .map(|&c| c as u64)
-                    .sum(),
+                renderer.cull.summary_levels()[level].instance_count(),
                 format!("L{level}"),
             ),
             None => (

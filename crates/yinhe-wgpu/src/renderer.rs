@@ -316,7 +316,7 @@ impl InstanceRenderer {
                 &device,
                 format,
                 &render_shader,
-                &cull.all_bind_group_layout,
+                cull.all_bind_group_layout(),
             );
             cull.set_uniform_buffer(render.uniform_buffer.inner());
 
@@ -704,7 +704,8 @@ impl InstanceRenderer {
         self.upload_stats.copy_bytes += stats.note_copy_bytes + stats.summary_copy_bytes;
         self.upload_stats.copy_calls += stats.note_copy_calls + stats.summary_copy_calls;
         for edit in edits {
-            self.cull.uploaded_key_revisions[edit.key as usize] = revisions[edit.key as usize];
+            self.cull
+                .set_uploaded_key_revision(edit.key, revisions[edit.key as usize]);
         }
         true
     }
@@ -768,13 +769,13 @@ impl InstanceRenderer {
                 notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
             self.upload_stats.note_calls += 1;
         }
-        self.cull.uploaded_key_revisions[key as usize] = revision;
+        self.cull.set_uploaded_key_revision(key, revision);
         true
     }
 
     /// Get the uploaded key revisions for comparison with model.
     pub fn uploaded_key_revisions(&self) -> &[u64; KEY_COUNT] {
-        &self.cull.uploaded_key_revisions
+        self.cull.uploaded_key_revisions()
     }
 
     /// Upload all LOD summary levels. `summaries[i]` corresponds to
@@ -877,7 +878,7 @@ impl InstanceRenderer {
                     notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
                 self.upload_stats.note_calls += 1;
             }
-            self.cull.uploaded_key_revisions[key as usize] = revision;
+            self.cull.set_uploaded_key_revision(key, revision);
         }
         ok
     }
