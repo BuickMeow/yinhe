@@ -212,34 +212,35 @@ impl NoteLayerCache {
             .view
             .visible_main_range(p.view.main_axis_len(p.width, p.height));
         let (lo, hi) = (lo as u32, hi.ceil() as u32);
-        let window = if summary_block.is_none() {
-            self.last_window
+        let window = match summary_block {
+            None => self
+                .last_window
                 .filter(|w| {
                     self.last_plan == Some(plan)
                         && self.last_summary.is_none()
                         && w.tick_start <= lo
                         && w.tick_end >= hi
                 })
-                .unwrap_or_else(|| fit_prefetch(p.midi, plan, lo, hi.max(lo)))
-        } else {
-            let block = summary_block.expect("summary_block is Some");
-            let canonical = canonical_summary_window(p.midi, plan);
-            // 摘要层：只要旧窗口仍覆盖当前有效可见范围、LOD 档位与可见键
-            // 不变，就直接复用旧窗口；缩放/滚动在预取范围内不再因计划窗口
-            // 微小浮动或超出工程末尾的无效范围触发全键重建。
-            let (covered_lo, covered_hi) = match summary_project_end_limit(p.midi) {
-                Some(limit) => (lo.min(limit), hi.min(limit)),
-                None => (lo, hi),
-            };
-            self.last_window
-                .filter(|w| {
-                    self.last_summary == Some(block)
-                        && w.key_lo == plan.key_lo
-                        && w.key_hi == plan.key_hi
-                        && w.tick_start <= covered_lo
-                        && w.tick_end >= covered_hi
-                })
-                .unwrap_or(canonical)
+                .unwrap_or_else(|| fit_prefetch(p.midi, plan, lo, hi.max(lo))),
+            Some(block) => {
+                let canonical = canonical_summary_window(p.midi, plan);
+                // 摘要层：只要旧窗口仍覆盖当前有效可见范围、LOD 档位与可见键
+                // 不变，就直接复用旧窗口；缩放/滚动在预取范围内不再因计划窗口
+                // 微小浮动或超出工程末尾的无效范围触发全键重建。
+                let (covered_lo, covered_hi) = match summary_project_end_limit(p.midi) {
+                    Some(limit) => (lo.min(limit), hi.min(limit)),
+                    None => (lo, hi),
+                };
+                self.last_window
+                    .filter(|w| {
+                        self.last_summary == Some(block)
+                            && w.key_lo == plan.key_lo
+                            && w.key_hi == plan.key_hi
+                            && w.tick_start <= covered_lo
+                            && w.tick_end >= covered_hi
+                    })
+                    .unwrap_or(canonical)
+            }
         };
         self.last_plan = Some(plan);
         let tv_hash = crate::hash_bools(p.track_visible);
