@@ -9,7 +9,10 @@ use wgpu::*;
 use yinhe_types::{KEY_COUNT, MAX_KEY};
 
 use crate::resource::{GpuBudget, GpuBudgetError, TrackedBuffer};
+
+mod edit;
 use crate::vertex::{NoteInstance, Uniforms};
+pub use edit::{GpuEditStats, IncrementalKeyEdit};
 
 use super::KeyBucketIndex;
 use super::summary::{CullShared, SummaryLevel};
@@ -411,7 +414,7 @@ impl CullState {
         let summary_blocks: Vec<u32> = summary_blocks.to_vec();
         let summary_levels = summary_blocks
             .iter()
-            .map(|_| SummaryLevel::new_with_caps_mode(caps, local_workspace))
+            .map(|&block| SummaryLevel::new_with_caps_mode(caps, local_workspace, block))
             .collect();
         Self {
             pipeline: None,
@@ -613,7 +616,9 @@ impl CullState {
                     &BufferDescriptor {
                         label: Some("all_notes_key"),
                         size: all_size,
-                        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                        usage: BufferUsages::STORAGE
+                            | BufferUsages::COPY_SRC
+                            | BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     },
                 );
@@ -686,7 +691,7 @@ impl CullState {
                 &BufferDescriptor {
                     label: Some("all_notes_key"),
                     size: all_size,
-                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 },
             );

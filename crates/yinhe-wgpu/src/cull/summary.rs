@@ -28,6 +28,79 @@ pub(crate) struct CullShared<'a> {
 /// 摘要层的 workgroup/chunk 大小，与 cull.wgsl 的 @workgroup_size 一致。
 pub(crate) const SUMMARY_CHUNK: u64 = 256;
 
+/// 每 key、每档摘要的非空块位图：块号 = 摘要段起点 / block_ticks。
+///
+/// 只记录「该块是否存在摘要段」，体积 ≈ (最大块号/8) 字节；用于增量编辑时
+/// 在 GPU 摘要数组里定位受影响块段的索引（count_before）并合并脏块范围。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BlockPresence {
+    words: Vec<u64>,
+}
+
+impl BlockPresence {
+    pub(crate) fn from_summary(notes: &[NoteInstance], block_ticks: u32) -> Self {
+        let mut p = Self::default();
+        let block = block_ticks.max(1);
+        for n in notes {
+            p.set(n.start_tick / block);
+        }
+        p
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.words.clear();
+    }
+
+    #[inline]
+    fn ensure(&mut self, block: u32) {
+        let word = block as usize / 64;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set(&mut self, block: u32) {
+        self.ensure(block);
+        self.words[block as usize / 64] |= 1u64 << (block % 64);
+    }
+
+    pub(crate) fn clear_range(&mut self, lo: u32, hi: u32) {
+        if lo > hi || self.words.is_empty() {
+            return;
+        }
+        let hi = hi.min((self.words.len() * 64 - 1) as u32);
+        if lo > hi {
+            return;
+        }
+        for block in lo..=hi {
+            let idx = block as usize;
+            self.words[idx / 64] &= !(1u64 << (idx % 64));
+        }
+    }
+
+    /// 小于 `block` 的已置位块数（即该块段在摘要数组中的起始下标）。
+    pub(crate) fn count_before(&self, block: u32) -> usize {
+        let idx = block as usize;
+        let full_words = (idx / 64).min(self.words.len());
+        let mut count: usize = self.words[..full_words]
+            .iter()
+            .map(|w| w.count_ones() as usize)
+            .sum();
+        if full_words < self.words.len() && !idx.is_multiple_of(64) {
+            count += (self.words[full_words] & ((1u64 << (idx % 64)) - 1)).count_ones() as usize;
+        }
+        count
+    }
+
+    pub(crate) fn count_range(&self, lo: u32, hi: u32) -> usize {
+        if lo > hi {
+            return 0;
+        }
+        self.count_before(hi.saturating_add(1)) - self.count_before(lo)
+    }
+}
+
 /// 一个摘要档位的全部 per-key GPU 资源。
 pub(crate) struct SummaryLevel {
     /// 是否支持间接绘制（不支持时 args 缓冲不能带 INDIRECT usage）。
@@ -48,6 +121,10 @@ pub(crate) struct SummaryLevel {
     pub(crate) frame_chunks: [u32; KEY_COUNT],
     /// 每 key 的 tick 桶索引：只 dispatch 与视口相交的 chunk（与原始层同款）。
     pub(crate) bucket_indexes: Vec<Option<KeyBucketIndex>>,
+    /// 本档块宽 tick（增量摘要按块定位）。
+    pub(crate) block_ticks: u32,
+    /// 每 key 非空块位图（增量编辑定位摘要段下标）。
+    pub(crate) block_presence: Vec<BlockPresence>,
 }
 
 impl SummaryLevel {
@@ -58,10 +135,14 @@ impl SummaryLevel {
     }
 
     pub(crate) fn new_with_caps(caps: crate::GpuCaps) -> Self {
-        Self::new_with_caps_mode(caps, false)
+        Self::new_with_caps_mode(caps, false, 4096)
     }
 
-    pub(crate) fn new_with_caps_mode(caps: crate::GpuCaps, local_workspace: bool) -> Self {
+    pub(crate) fn new_with_caps_mode(
+        caps: crate::GpuCaps,
+        local_workspace: bool,
+        block_ticks: u32,
+    ) -> Self {
         let indirect_execution = caps.indirect_execution;
         Self {
             indirect_execution,
@@ -75,6 +156,8 @@ impl SummaryLevel {
             per_key_chunks: [0; KEY_COUNT],
             frame_chunks: [0; KEY_COUNT],
             bucket_indexes: (0..KEY_COUNT).map(|_| None).collect(),
+            block_ticks: block_ticks.max(1),
+            block_presence: (0..KEY_COUNT).map(|_| BlockPresence::default()).collect(),
         }
     }
 
@@ -98,6 +181,9 @@ impl SummaryLevel {
         self.per_key_chunks.fill(0);
         self.frame_chunks.fill(0);
         self.bucket_indexes.fill(None);
+        for p in &mut self.block_presence {
+            p.clear();
+        }
     }
 
     /// 上传单 key 的摘要段（空则释放该 key 的资源）。
@@ -125,6 +211,7 @@ impl SummaryLevel {
             self.per_key_chunks[key as usize] = 0;
             self.frame_chunks[key as usize] = 0;
             self.bucket_indexes[key as usize] = None;
+            self.block_presence[key as usize].clear();
             return Ok(());
         }
 
@@ -145,7 +232,9 @@ impl SummaryLevel {
                     &BufferDescriptor {
                         label: Some("summary_notes_key"),
                         size: all_size,
-                        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                        usage: BufferUsages::STORAGE
+                            | BufferUsages::COPY_SRC
+                            | BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     },
                 );
@@ -168,6 +257,8 @@ impl SummaryLevel {
             self.per_key_counts[key as usize] = notes.len() as u32;
             self.per_key_chunks[key as usize] = chunk_total as u32;
             self.bucket_indexes[key as usize] = Some(KeyBucketIndex::build(notes));
+            self.block_presence[key as usize] =
+                BlockPresence::from_summary(notes, self.block_ticks);
             return Ok(());
         }
 
@@ -201,7 +292,7 @@ impl SummaryLevel {
                 &BufferDescriptor {
                     label: Some("summary_notes_key"),
                     size: all_size,
-                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 },
             );
@@ -245,6 +336,7 @@ impl SummaryLevel {
         self.per_key_counts[key as usize] = notes.len() as u32;
         self.per_key_chunks[key as usize] = chunk_total as u32;
         self.bucket_indexes[key as usize] = Some(KeyBucketIndex::build(notes));
+        self.block_presence[key as usize] = BlockPresence::from_summary(notes, self.block_ticks);
         Ok(())
     }
 
@@ -364,6 +456,247 @@ impl SummaryLevel {
         }
         queue.write_buffer(dispatch_args, 0, bytemuck::cast_slice(&info));
         (dispatched_keys, total_chunks, chunk_counts)
+    }
+}
+
+/// 单段摘要替换：把旧数组 `[old_index, old_index + old_len)` 换成 `new_segments`。
+pub(crate) struct KeySummaryPatch {
+    pub old_index: u32,
+    pub old_len: u32,
+    pub new_segments: Vec<NoteInstance>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SummaryPatchStats {
+    pub write_bytes: u64,
+    pub write_calls: u32,
+    pub copy_bytes: u64,
+    pub copy_calls: u32,
+}
+
+pub(crate) enum PatchError {
+    Budget(GpuBudgetError),
+    MissingBuffer,
+}
+
+impl From<GpuBudgetError> for PatchError {
+    fn from(e: GpuBudgetError) -> Self {
+        Self::Budget(e)
+    }
+}
+
+impl SummaryLevel {
+    /// 增量替换单 key 的多段摘要。
+    ///
+    /// patches 必须按 `old_index` 升序、互不重叠；`new_total` 是替换后的总段数。
+    /// 段数不变时直接按偏移写入；段数变化时新建同 key 摘要 buffer，经 GPU
+    /// 拷贝保留未变段并写入新段（旧 buffer 在提交后释放），不重传整段。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    pub(crate) fn apply_key_patches(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        shared: &CullShared<'_>,
+        budget: &GpuBudget,
+        key: u8,
+        new_total: u32,
+        patches: &[KeySummaryPatch],
+    ) -> Result<SummaryPatchStats, PatchError> {
+        let mut stats = SummaryPatchStats::default();
+        let idx = key as usize;
+        let old_total = self.per_key_counts[idx];
+
+        if new_total == 0 {
+            self.per_key_buffers[idx].take();
+            self.per_key_visible_buffers[idx].take();
+            self.per_key_draw_args_buffers[idx].take();
+            self.per_key_bind_groups[idx] = None;
+            self.per_key_all_bind_groups[idx] = None;
+            self.per_key_counts[idx] = 0;
+            self.per_key_chunks[idx] = 0;
+            self.frame_chunks[idx] = 0;
+            self.bucket_indexes[idx] = None;
+            return Ok(stats);
+        }
+
+        let same_counts = new_total == old_total
+            && patches
+                .iter()
+                .all(|p| p.new_segments.len() as u32 == p.old_len);
+        if same_counts {
+            let Some(buf) = &self.per_key_buffers[idx] else {
+                return Err(PatchError::MissingBuffer);
+            };
+            for p in patches {
+                if p.new_segments.is_empty() {
+                    continue;
+                }
+                queue.write_buffer(
+                    buf.inner(),
+                    u64::from(p.old_index) * std::mem::size_of::<NoteInstance>() as u64,
+                    bytemuck::cast_slice(&p.new_segments),
+                );
+                stats.write_bytes +=
+                    p.new_segments.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+                stats.write_calls += 1;
+                if let Some(index) = self.bucket_indexes[idx].as_mut() {
+                    let chunk_lo = p.old_index / 256;
+                    let chunk_hi = (p.old_index + p.new_segments.len() as u32 - 1) / 256;
+                    let min_start = p
+                        .new_segments
+                        .iter()
+                        .map(|n| n.start_tick())
+                        .min()
+                        .unwrap_or(0);
+                    let max_end = p
+                        .new_segments
+                        .iter()
+                        .map(|n| n.end_tick())
+                        .max()
+                        .unwrap_or(0);
+                    index.expand_conservative(chunk_lo, chunk_hi, min_start, max_end);
+                }
+            }
+            return Ok(stats);
+        }
+
+        let new_size = (new_total as u64 * std::mem::size_of::<NoteInstance>() as u64).max(4096);
+        budget.reserve(new_size)?;
+        let new_buf = TrackedBuffer::new(
+            device,
+            &BufferDescriptor {
+                label: Some("summary_notes_key"),
+                size: new_size,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+        let old_buf = self.per_key_buffers[idx].take();
+
+        // 段数变化后 chunk 边界重排：保守重建 chunk 级索引（全 key dispatch）。
+        let chunk_total = new_total.div_ceil(SUMMARY_CHUNK as u32);
+        let vis_size = u64::from(chunk_total) * SUMMARY_CHUNK * 4;
+        let args_size = u64::from(chunk_total) * 40;
+        if !self.local_workspace {
+            let need_vis = self.per_key_visible_buffers[idx]
+                .as_ref()
+                .is_none_or(|b| b.size() < vis_size);
+            if need_vis {
+                self.per_key_visible_buffers[idx].take();
+                budget.reserve(vis_size)?;
+                self.per_key_visible_buffers[idx] = Some(TrackedBuffer::new(
+                    device,
+                    &BufferDescriptor {
+                        label: Some("summary_visible_key"),
+                        size: vis_size,
+                        usage: BufferUsages::STORAGE
+                            | BufferUsages::VERTEX
+                            | BufferUsages::COPY_SRC
+                            | BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    },
+                ));
+            }
+            let need_args = self.per_key_draw_args_buffers[idx]
+                .as_ref()
+                .is_none_or(|b| b.size() < args_size);
+            if need_args {
+                self.per_key_draw_args_buffers[idx].take();
+                budget.reserve(args_size)?;
+                self.per_key_draw_args_buffers[idx] = Some(TrackedBuffer::new(
+                    device,
+                    &BufferDescriptor {
+                        label: Some("summary_draw_args_key"),
+                        size: args_size,
+                        usage: if self.indirect_execution {
+                            BufferUsages::STORAGE
+                                | BufferUsages::INDIRECT
+                                | BufferUsages::COPY_SRC
+                                | BufferUsages::COPY_DST
+                        } else {
+                            BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST
+                        },
+                        mapped_at_creation: false,
+                    },
+                ));
+            }
+        }
+
+        self.per_key_buffers[idx] = Some(new_buf);
+        if self.local_workspace {
+            let all_buf = self.per_key_buffers[idx].as_ref().expect("just set");
+            self.per_key_all_bind_groups[idx] =
+                Some(device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("summary_all_bind_group"),
+                    layout: shared.all_layout,
+                    entries: &[BindGroupEntry {
+                        binding: 0,
+                        resource: all_buf.as_entire_binding(),
+                    }],
+                }));
+        } else {
+            // 摘要 args 与可见缓冲尺寸随 chunk 数重排，统一重建 bind group。
+            // 复用 recreate_bind_groups 会重建可见/args 引用；尺寸不足已在上方补齐。
+            self.recreate_bind_groups(device, shared, key);
+        }
+
+        let new_buf_ref = self.per_key_buffers[idx]
+            .as_ref()
+            .expect("just set")
+            .inner();
+        let mut enc = device.create_command_encoder(&Default::default());
+        let mut old_pos = 0u32;
+        let mut new_pos = 0u32;
+        let mut copy_plan: Vec<(u32, u32, u32)> = Vec::new();
+        for p in patches {
+            let p_start = p.old_index.min(old_total);
+            let p_end = (p.old_index + p.old_len).min(old_total);
+            if p_start > old_pos {
+                copy_plan.push((old_pos, new_pos, p_start - old_pos));
+                new_pos += p_start - old_pos;
+            }
+            old_pos = p_end;
+            if !p.new_segments.is_empty() {
+                queue.write_buffer(
+                    new_buf_ref,
+                    u64::from(new_pos) * std::mem::size_of::<NoteInstance>() as u64,
+                    bytemuck::cast_slice(&p.new_segments),
+                );
+                stats.write_bytes +=
+                    p.new_segments.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+                stats.write_calls += 1;
+                new_pos += p.new_segments.len() as u32;
+            }
+        }
+        if old_pos < old_total {
+            copy_plan.push((old_pos, new_pos, old_total - old_pos));
+            new_pos += old_total - old_pos;
+        }
+        debug_assert_eq!(new_pos, new_total, "摘要替换拷贝长度必须覆盖新数组");
+        if !copy_plan.is_empty() {
+            let Some(old) = old_buf.as_ref() else {
+                return Err(PatchError::MissingBuffer);
+            };
+            for (old_off, new_off, len) in copy_plan {
+                let size = u64::from(len) * std::mem::size_of::<NoteInstance>() as u64;
+                enc.copy_buffer_to_buffer(
+                    old.inner(),
+                    u64::from(old_off) * std::mem::size_of::<NoteInstance>() as u64,
+                    new_buf_ref,
+                    u64::from(new_off) * std::mem::size_of::<NoteInstance>() as u64,
+                    size,
+                );
+                stats.copy_bytes += size;
+                stats.copy_calls += 1;
+            }
+            queue.submit([enc.finish()]);
+        }
+        drop(old_buf);
+        self.per_key_counts[idx] = new_total;
+        self.per_key_chunks[idx] = chunk_total;
+        self.frame_chunks[idx] = 0;
+        self.bucket_indexes[idx] = Some(KeyBucketIndex::full(chunk_total));
+        Ok(stats)
     }
 }
 

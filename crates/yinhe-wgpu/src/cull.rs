@@ -25,6 +25,7 @@ mod bench;
 
 pub(crate) use bucket::KeyBucketIndex;
 pub(crate) use state::CullState;
+pub use state::{GpuEditStats, IncrementalKeyEdit};
 
 #[cfg(test)]
 pub(crate) use state::visible_tick_range;

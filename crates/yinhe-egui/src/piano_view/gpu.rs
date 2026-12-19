@@ -36,6 +36,7 @@ pub(crate) fn upload_and_prepare(
     track_colors: &[[f32; 4]],
     revision: u64,
     note_revisions: &[u64; KEY_COUNT],
+    pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
     last_cull_revision: &mut u64,
     last_cull_revision_only: &mut u64,
     last_hidden_hash: &mut u64,
@@ -94,7 +95,11 @@ pub(crate) fn upload_and_prepare(
             last_tv_hash,
             last_hidden_keys,
             cancel: None,
+            pending_note_deltas: Some(pending_note_deltas),
         });
+    } else {
+        // CPU 渲染路径整窗重建，不需要 GPU 增量日志；清掉避免跨帧累积。
+        pending_note_deltas.clear();
     }
 
     // Prepare GPU data (ghost notes are handled separately as a transient overlay)

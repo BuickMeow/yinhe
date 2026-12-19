@@ -36,11 +36,29 @@ impl Document {
         }
     }
 
+    /// 收集 action 中实际影响音符的增量（含 Composite 递归），供 GPU 增量上传。
+    fn collect_gpu_note_deltas(action: &UndoAction, out: &mut Vec<crate::history::NoteDelta>) {
+        match action {
+            UndoAction::Notes(delta) => {
+                if !delta.before.is_empty() || !delta.after.is_empty() {
+                    out.push(delta.clone());
+                }
+            }
+            UndoAction::Composite(actions) => {
+                for a in actions {
+                    Self::collect_gpu_note_deltas(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 用编辑**前**快照 push 一个 undo entry。
     ///
     /// `YIN_PERF=1` 时顺带记录一次编辑提交耗时（history push + 快照入栈），
     /// 供性能探针输出 commit_avg/max；关闭时只多一次静态环境检查。
     pub fn push_undo(&mut self, action: UndoAction, label: &str, before: EditSnapshot) {
+        Self::collect_gpu_note_deltas(&action, &mut self.data.pending_gpu_note_deltas);
         let started = yinhe_memtrace::perf_probe::enabled().then(std::time::Instant::now);
         self.history.push(UndoEntry {
             action,
@@ -168,6 +186,7 @@ impl Document {
 
         // 反转 action（消耗 entry.action，零克隆），apply 一次后再 move 进 redo 栈。
         let reversed = entry.action.reversed();
+        Self::collect_gpu_note_deltas(&reversed, &mut self.data.pending_gpu_note_deltas);
         reversed.redo(self);
 
         // Restore selection from the undo entry.
@@ -200,6 +219,7 @@ impl Document {
 
         // future 栈里存的是 reversed action，再反转一次回到原始方向并 apply。
         let reversed = entry.action.reversed();
+        Self::collect_gpu_note_deltas(&reversed, &mut self.data.pending_gpu_note_deltas);
         reversed.redo(self);
 
         // Restore selection from the redo entry.

@@ -36,6 +36,8 @@ pub struct PrepareTimings {
 
 /// 基准/诊断：经过 `InstanceRenderer` 的累计实际上传统计（对应 queue.write_buffer）。
 /// 只统计 API 提交的字节/次数，不含驱动内部 staging/拷贝。
+pub use crate::cull::{GpuEditStats, IncrementalKeyEdit};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuUploadStats {
     pub note_bytes: u64,
@@ -49,6 +51,9 @@ pub struct GpuUploadStats {
     pub mask_calls: u32,
     pub uniform_bytes: u64,
     pub uniform_calls: u32,
+    /// 增量编辑在 GPU 内搬移（buffer→buffer 拷贝）的字节/命令次数。
+    pub copy_bytes: u64,
+    pub copy_calls: u32,
 }
 
 impl GpuUploadStats {
@@ -666,6 +671,42 @@ impl InstanceRenderer {
                 (crate::vertex::MAX_TRACKS / 32 * std::mem::size_of::<u32>()) as u64;
             self.upload_stats.mask_calls += 1;
         }
+    }
+
+    /// 增量应用一批按 key 合并的音符变化（原始层分段替换 + 全部摘要档段级更新）。
+    ///
+    /// 调用方需保证 GPU cull 已就绪且 `hidden_notes` 为空；失败返回 false，
+    /// 调用方应回退全量上传。成功时按 `revisions` 更新受影响 key 的已上传修订。
+    pub fn try_incremental_edit_upload(
+        &mut self,
+        midi_src: &dyn yinhe_types::NoteSource,
+        track_visible: &[bool],
+        edits: &[IncrementalKeyEdit],
+        revisions: &[u64; KEY_COUNT],
+    ) -> bool {
+        if !self.cull.is_ready() {
+            return false;
+        }
+        let Some(stats) = self.cull.apply_note_edits(
+            &self.device,
+            &self.queue,
+            &self.render.uniform_buffer,
+            midi_src,
+            track_visible,
+            edits,
+        ) else {
+            return false;
+        };
+        self.upload_stats.note_bytes += stats.note_write_bytes;
+        self.upload_stats.note_calls += stats.note_write_calls;
+        self.upload_stats.summary_bytes += stats.summary_write_bytes;
+        self.upload_stats.summary_calls += stats.summary_write_calls;
+        self.upload_stats.copy_bytes += stats.note_copy_bytes + stats.summary_copy_bytes;
+        self.upload_stats.copy_calls += stats.note_copy_calls + stats.summary_copy_calls;
+        for edit in edits {
+            self.cull.uploaded_key_revisions[edit.key as usize] = revisions[edit.key as usize];
+        }
+        true
     }
 
     /// Upload ALL note instances to the persistent GPU buffer for compute cull.

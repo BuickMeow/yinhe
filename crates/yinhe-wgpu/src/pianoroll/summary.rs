@@ -9,8 +9,10 @@
 //! 从大到小取第一个满足 `block_ticks * ppu <= SUMMARY_MAX_PX` 的档位；
 //! 都不满足则用原始音符层（此时可见音符数本来就不大）。
 
+use std::collections::HashSet;
+
 use rayon::prelude::*;
-use yinhe_types::{KEY_COUNT, NoteSource};
+use yinhe_types::{KEY_COUNT, Note, NoteSource};
 
 use crate::vertex::NoteInstance;
 /// 摘要档位（tick 块宽），由大到小，取 2 的幂，最细 16。
@@ -571,7 +573,79 @@ pub fn build_key_summary_from_source(
     )
 }
 
-/// 全曲某档摘要：按 key 并行，直接从音符源过滤构建；不需要先构造
+/// 单 key 指定块范围内的摘要段（增量编辑用）。
+///
+/// `skip_ids` 从当前模型桶跳过指定 id（新增/修改后的新版本），
+/// `extra_notes` 补上旧版本/被删除版本；二者共同重建旧状态。
+/// `extra_notes` 无需有序，内部按起点排序后与桶范围归并；每个块统计
+/// 完整块内的可见轨音符（与全曲预构建同一语义）。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub(crate) fn build_key_summary_blocks_with(
+    midi: &dyn NoteSource,
+    key: u8,
+    lo_block: u32,
+    hi_block: u32,
+    block_ticks: u32,
+    track_visible: &[bool],
+    skip_ids: Option<&HashSet<u32>>,
+    extra_notes: &[Note],
+) -> Vec<NoteInstance> {
+    let block_ticks = block_ticks.max(1);
+    if lo_block > hi_block {
+        return Vec::new();
+    }
+    let lo_tick = (u64::from(lo_block) * u64::from(block_ticks)).min(u64::from(u32::MAX)) as u32;
+    let hi_tick =
+        ((u64::from(hi_block) + 1) * u64::from(block_ticks)).min(u64::from(u32::MAX)) as u32;
+    let mut extras: Vec<Note> = extra_notes
+        .iter()
+        .copied()
+        .filter(|n| n.start_tick >= lo_tick && n.start_tick < hi_tick)
+        .collect();
+    extras.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.id));
+
+    let mut scratch = SummaryScratch::new();
+    let mut out = Vec::new();
+    let mut builder = SummaryBuilder::new(&mut scratch);
+    let mut ei = 0usize;
+    let push_note = |builder: &mut SummaryBuilder<'_>, out: &mut Vec<NoteInstance>, note: &Note| {
+        if !track_visible
+            .get(note.track as usize)
+            .copied()
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let block = note.start_tick / block_ticks;
+        builder.push(
+            key,
+            out,
+            block,
+            note.start_tick,
+            note.end_tick,
+            note.track,
+            note.velocity,
+        );
+    };
+    for note in midi.key_notes(key).range(lo_tick, hi_tick) {
+        if skip_ids.is_some_and(|s| s.contains(&note.id)) {
+            continue;
+        }
+        while ei < extras.len() && extras[ei].start_tick < note.start_tick {
+            push_note(&mut builder, &mut out, &extras[ei]);
+            ei += 1;
+        }
+        push_note(&mut builder, &mut out, note);
+    }
+    while ei < extras.len() {
+        push_note(&mut builder, &mut out, &extras[ei]);
+        ei += 1;
+    }
+    builder.finish(key, &mut out);
+    out
+}
+
+/// 全曲某档摘要：按 key 并行，直接从音符源过滤构建；不需要先构造/// 全曲某档摘要：按 key 并行，直接从音符源过滤构建；不需要先构造
 /// `Vec<NoteInstance>` 原始数组，也不会把未保留档位带入。
 pub fn build_summary_from_source(
     midi: &dyn NoteSource,

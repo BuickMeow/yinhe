@@ -35,6 +35,16 @@ pub struct NoteCursor {
     pub idx: u32,
 }
 
+/// 每个 65536 音符块的元数据快照（长度、首尾起点、块内最大结束 tick）。
+/// 供 GPU 索引从当前桶保守重建，不复制音符数据。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoteChunkMeta {
+    pub len: usize,
+    pub first_start: u32,
+    pub last_start: u32,
+    pub max_end: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct NoteBucket {
     /// 块间有序（见模块不变量）。
@@ -101,6 +111,57 @@ impl NoteBucket {
 
     pub fn len(&self) -> usize {
         self.chunks.iter().map(|c| c.len()).sum()
+    }
+
+    pub fn chunk_metas(&self) -> Vec<NoteChunkMeta> {
+        self.chunks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| NoteChunkMeta {
+                len: c.len(),
+                first_start: c[0].start_tick,
+                last_start: c[c.len() - 1].start_tick,
+                max_end: self.max_ends[i],
+            })
+            .collect()
+    }
+
+    /// 起点严格小于 `tick` 的音符数量（块级定位，只扫一个块内前缀）。
+    pub fn count_before_tick(&self, tick: u32) -> usize {
+        let mut count = 0usize;
+        for chunk in &self.chunks {
+            let first = chunk[0].start_tick;
+            if first >= tick {
+                break;
+            }
+            let last = chunk[chunk.len() - 1].start_tick;
+            if last < tick {
+                count += chunk.len();
+            } else {
+                count += chunk.partition_point(|n| n.start_tick < tick);
+                break;
+            }
+        }
+        count
+    }
+
+    /// 遍历起点恰为 `tick` 的全部音符（按块跳过，不扫整桶）。
+    pub fn for_each_starting_at(&self, tick: u32, mut f: impl FnMut(&Note)) {
+        for chunk in &self.chunks {
+            let first = chunk[0].start_tick;
+            if first > tick {
+                break;
+            }
+            let last = chunk[chunk.len() - 1].start_tick;
+            if last < tick {
+                continue;
+            }
+            let a = chunk.partition_point(|n| n.start_tick < tick);
+            let b = chunk.partition_point(|n| n.start_tick <= tick);
+            for n in &chunk[a..b] {
+                f(n);
+            }
+        }
     }
 
     /// 桶内最大 `end_tick`（从块级 `max_ends` 求 max）。

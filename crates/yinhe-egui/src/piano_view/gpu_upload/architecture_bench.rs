@@ -66,6 +66,9 @@ struct FrameReport {
     prepared_bytes: u64,
     prepared_instances: usize,
     note_write_bytes: u64,
+    summary_write_bytes: u64,
+    copy_bytes: u64,
+    copy_calls: u32,
     write_bytes: u64,
     write_calls: u32,
     draw_calls: u32,
@@ -599,6 +602,9 @@ fn run_scheme(
                     prepared_bytes: fm.upload_prepared_bytes,
                     prepared_instances: if fm.changed { fm.instances } else { 0 },
                     note_write_bytes: fm.upload_note_bytes,
+                    summary_write_bytes: fm.upload_summary_bytes,
+                    copy_bytes: fm.upload_copy_bytes,
+                    copy_calls: fm.upload_copy_calls,
                     write_bytes: fm.upload_write_bytes,
                     write_calls: fm.upload_write_calls,
                     draw_calls: dc,
@@ -630,6 +636,9 @@ fn run_scheme(
                     prepared_bytes: 0,
                     prepared_instances: 0,
                     note_write_bytes: fm.upload_note_bytes,
+                    summary_write_bytes: fm.upload_summary_bytes,
+                    copy_bytes: fm.upload_copy_bytes,
+                    copy_calls: fm.upload_copy_calls,
                     write_bytes: fm.upload_write_bytes,
                     write_calls: fm.upload_write_calls,
                     draw_calls: dc,
@@ -984,6 +993,82 @@ fn architecture_bench() {
 
 #[test]
 #[ignore]
+fn streaming_load_bench() {
+    let path = std::env::var("YIN_LOAD_MIDI").unwrap_or_else(|_| {
+        "/Users/jieneng/Music/MIDIs/Ouranos - HDSQ & The Romanticist [v1.6.6].mid".to_string()
+    });
+    println!("== streaming load path={path} ==");
+    let t = Instant::now();
+    let model_arc = Arc::new(yinhe_midi::parse_path(&path).expect("parse midi"));
+    let parse = t.elapsed();
+    let model: &YinModel = model_arc.as_ref();
+    let tracks = model.tracks.len().max(1);
+    let tv = vec![true; tracks];
+    let hidden = HashSet::new();
+    let revisions = [0u64; KEY_COUNT];
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = InstanceRenderer::new_with_summary_blocks_and_workspace(
+        device.clone(),
+        queue.clone(),
+        format,
+        &SUMMARY_BLOCK_TICKS,
+        true,
+    );
+    renderer.upload_track_colors(&make_colors(tracks));
+    renderer.upload_selection(&empty_selection_uniform());
+    let gpu_before = gpu_mb();
+    let stats_before = renderer.gpu_upload_stats();
+    let mut load_stats = super::StreamingLoadStats::default();
+    let t = Instant::now();
+    let ok = super::upload_all_with_summaries(
+        &mut renderer,
+        model,
+        &hidden,
+        &tv,
+        &revisions,
+        true,
+        None,
+        Some(&mut load_stats),
+    );
+    let wall = t.elapsed();
+    assert!(ok, "streaming load failed");
+    let stats_after = renderer.gpu_upload_stats();
+    let gpu_delta = (gpu_mb() - gpu_before).max(0.0);
+    let levels_ready: Vec<bool> = (0..SUMMARY_BLOCK_TICKS.len())
+        .map(|l| renderer.summary_level_ready(l))
+        .collect();
+    let ws = renderer.cull_workspace_stats();
+    println!(
+        "[streaming load] parse {:.1}ms notes {} tracks {} tick_len {} | load wall {:.1}ms | temp built {:.1}MiB peak in-flight {:.1}MiB keys {} | write {:.1}MiB (note {:.1}MiB/{}+summary {:.1}MiB/{}) calls {} | flushes {} ({:.1}MiB) | gpu resident +{:.1}MiB workspace {:.2}MiB peak {:.2}MiB allocs {} | levels_ready {:?}",
+        ms(parse),
+        model.note_count,
+        tracks,
+        model.tick_length,
+        ms(wall),
+        load_stats.temp_built_bytes as f64 / 1_048_576.0,
+        load_stats.temp_peak_bytes as f64 / 1_048_576.0,
+        load_stats.keys_uploaded,
+        (stats_after.total_bytes() - stats_before.total_bytes()) as f64 / 1_048_576.0,
+        (stats_after.note_bytes - stats_before.note_bytes) as f64 / 1_048_576.0,
+        stats_after.note_calls - stats_before.note_calls,
+        (stats_after.summary_bytes - stats_before.summary_bytes) as f64 / 1_048_576.0,
+        stats_after.summary_calls - stats_before.summary_calls,
+        stats_after.total_calls() - stats_before.total_calls(),
+        load_stats.flushes,
+        load_stats.flush_bytes as f64 / 1_048_576.0,
+        gpu_delta,
+        ws.resident_bytes as f64 / 1_048_576.0,
+        ws.peak_bytes as f64 / 1_048_576.0,
+        ws.allocations,
+        levels_ready,
+    );
+}
+
+#[test]
+#[ignore]
 fn architecture_d_bench() {
     let requested_n = env_usize("YIN_ARCH_N", 1_000_000);
     let overlap = Overlap::parse(&std::env::var("YIN_ARCH_OVERLAP").unwrap_or_default());
@@ -1059,6 +1144,7 @@ fn edit_frame(
     device: &Device,
     queue: &Queue,
     model: &SynthMidi,
+    pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
     view: &yinhe_types::PianoRollView,
     uniforms: Uniforms,
     cpu: &mut CpuPath,
@@ -1092,13 +1178,16 @@ fn edit_frame(
         prepared_bytes: cf.upload_prepared_bytes,
         prepared_instances: if cf.changed { cf.instances } else { 0 },
         note_write_bytes: cf.upload_note_bytes,
+        summary_write_bytes: 0,
+        copy_bytes: 0,
+        copy_calls: 0,
         write_bytes: cf.upload_write_bytes,
         write_calls: cf.upload_write_calls,
         draw_calls: cdc,
         draw_entries: cde,
         candidate_capacity: 0,
     };
-    let gf = gpu.frame_with_source(
+    let gf = gpu.frame_with_source_pending(
         device,
         queue,
         model,
@@ -1109,6 +1198,7 @@ fn edit_frame(
         track_visible,
         track_selected,
         hidden,
+        Some(pending_note_deltas),
     );
     let (gdc, gde) = gpu.draw_diag();
     let greport = FrameReport {
@@ -1120,6 +1210,9 @@ fn edit_frame(
         prepared_bytes: 0,
         prepared_instances: 0,
         note_write_bytes: gf.upload_note_bytes,
+        summary_write_bytes: gf.upload_summary_bytes,
+        copy_bytes: gf.upload_copy_bytes,
+        copy_calls: gf.upload_copy_calls,
         write_bytes: gf.upload_write_bytes,
         write_calls: gf.upload_write_calls,
         draw_calls: gdc,
@@ -1133,7 +1226,7 @@ fn edit_frame(
 
 fn print_edit(label: &str, cpu: &FrameReport, gpu: &FrameReport, px: usize) {
     println!(
-        "[edit {label}] CPU main {:.2} total {:.2} (prep {:.2} up {:.2} enc {:.2} wait {:.2}) prep {:.1}MiB write {:.3}MiB/{}calls draw {} | GPU main {:.2} total {:.2} (up {:.2} wait {:.2}) note {:.3}MiB write {:.3}MiB/{}calls draw {} | pixel_diff {px}",
+        "[edit {label}] CPU main {:.2} total {:.2} (prep {:.2} up {:.2} enc {:.2} wait {:.2}) prep {:.1}MiB write {:.3}MiB/{}calls draw {} | GPU main {:.2} total {:.2} (up {:.2} wait {:.2}) note {:.3}MiB summary {:.3}MiB copy {:.3}MiB/{}calls write {:.3}MiB/{}calls draw {} | pixel_diff {px}",
         ms(cpu.main_block()),
         ms(cpu.total()),
         ms(cpu.prepare),
@@ -1149,6 +1242,9 @@ fn print_edit(label: &str, cpu: &FrameReport, gpu: &FrameReport, px: usize) {
         ms(gpu.upload),
         ms(gpu.wait),
         gpu.note_write_bytes as f64 / 1_048_576.0,
+        gpu.summary_write_bytes as f64 / 1_048_576.0,
+        gpu.copy_bytes as f64 / 1_048_576.0,
+        gpu.copy_calls,
         gpu.write_bytes as f64 / 1_048_576.0,
         gpu.write_calls,
         gpu.draw_calls,
@@ -1184,19 +1280,22 @@ fn architecture_edit_bench() {
         let uniforms = make_uniforms(&view, TRACKS);
         let mut revisions = [0u64; KEY_COUNT];
         let mut revision = 0u64;
+        let lod = std::env::var("YIN_EDIT_LOD").is_ok_and(|v| v == "1");
         let mut cpu = CpuPath::new(&device, &queue, format, &colors);
-        cpu.set_lod_enabled(false);
+        cpu.set_lod_enabled(lod);
         let mut gpu = GpuPath::new(&device, &queue, format, &colors);
-        gpu.set_lod_enabled(false);
+        gpu.set_lod_enabled(lod);
         let before = gpu.gpu_stats();
-        let init = gpu.init_timed_source(&model, &revisions, &track_visible, &hidden, 0, false);
+        let init = gpu.init_timed_source(&model, &revisions, &track_visible, &hidden, 0, lod);
         let (init_bytes, init_calls, _) = stats_delta(before, gpu.gpu_stats());
         let init_bytes_est = init.notes_count as f64 * 12.0 / 1_048_576.0;
         // 预热两路径，确保中间屏窗口已建立、GPU 初始全量状态已稳定。
+        let mut no_pending = Vec::new();
         let _ = edit_frame(
             &device,
             &queue,
             &model,
+            &mut no_pending,
             &view,
             uniforms,
             &mut cpu,
@@ -1253,10 +1352,12 @@ fn architecture_edit_bench() {
         }
         revisions[key as usize] += 1;
         revision += 1;
+        let mut pending = model.take_pending_deltas();
         let (creport, greport, cimg, gimg) = edit_frame(
             &device,
             &queue,
             &model,
+            &mut pending,
             &view,
             uniforms,
             &mut cpu,
@@ -1290,15 +1391,18 @@ fn architecture_edit_bench() {
     let uniforms = make_uniforms(&view, TRACKS);
     let mut revisions = [0u64; KEY_COUNT];
     let mut revision = 0u64;
+    let lod = std::env::var("YIN_EDIT_LOD").is_ok_and(|v| v == "1");
     let mut cpu = CpuPath::new(&device, &queue, format, &colors);
-    cpu.set_lod_enabled(false);
+    cpu.set_lod_enabled(lod);
     let mut gpu = GpuPath::new(&device, &queue, format, &colors);
-    gpu.set_lod_enabled(false);
-    let _ = gpu.init_timed_source(&model, &revisions, &track_visible, &hidden, 0, false);
+    gpu.set_lod_enabled(lod);
+    let _ = gpu.init_timed_source(&model, &revisions, &track_visible, &hidden, 0, lod);
+    let mut no_pending = Vec::new();
     let (_, _, base_c, base_g) = edit_frame(
         &device,
         &queue,
         &model,
+        &mut no_pending,
         &view,
         uniforms,
         &mut cpu,
@@ -1323,10 +1427,12 @@ fn architecture_edit_bench() {
     });
     revisions[key as usize] += 1;
     revision += 1;
+    let mut pending = model.take_pending_deltas();
     let (c1, g1, cimg_edit, gimg_edit) = edit_frame(
         &device,
         &queue,
         &model,
+        &mut pending,
         &view,
         uniforms,
         &mut cpu,
@@ -1353,10 +1459,12 @@ fn architecture_edit_bench() {
     });
     revisions[key as usize] += 1;
     revision += 1;
+    let mut pending = model.take_pending_deltas();
     let (cu, gu, cimg_u, gimg_u) = edit_frame(
         &device,
         &queue,
         &model,
+        &mut pending,
         &view,
         uniforms,
         &mut cpu,
@@ -1384,10 +1492,12 @@ fn architecture_edit_bench() {
     });
     revisions[key as usize] += 1;
     revision += 1;
+    let mut pending = model.take_pending_deltas();
     let (cr, gr, cimg_r, gimg_r) = edit_frame(
         &device,
         &queue,
         &model,
+        &mut pending,
         &view,
         uniforms,
         &mut cpu,
@@ -1472,6 +1582,9 @@ fn real_frame(
         prepared_bytes: cf.upload_prepared_bytes,
         prepared_instances: if cf.changed { cf.instances } else { 0 },
         note_write_bytes: cf.upload_note_bytes,
+        summary_write_bytes: 0,
+        copy_bytes: 0,
+        copy_calls: 0,
         write_bytes: cf.upload_write_bytes,
         write_calls: cf.upload_write_calls,
         draw_calls: cdc,
@@ -1500,6 +1613,9 @@ fn real_frame(
         prepared_bytes: 0,
         prepared_instances: 0,
         note_write_bytes: gf.upload_note_bytes,
+        summary_write_bytes: gf.upload_summary_bytes,
+        copy_bytes: gf.upload_copy_bytes,
+        copy_calls: gf.upload_copy_calls,
         write_bytes: gf.upload_write_bytes,
         write_calls: gf.upload_write_calls,
         draw_calls: gdc,
@@ -2671,6 +2787,7 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
             last_tv_hash: &mut cache.last_tv_hash,
             last_hidden_keys: &mut cache.last_hidden_keys,
             cancel: None,
+            pending_note_deltas: None,
         });
     }
 

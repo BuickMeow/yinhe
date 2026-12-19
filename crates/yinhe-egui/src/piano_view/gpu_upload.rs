@@ -7,6 +7,8 @@
 //! `hidden_notes` 影响原始成员与摘要统计，按受影响 key 增量重建；
 //! `revision` 变化按 key revisions 的脏 key 增量上传。
 
+mod edit_delta;
+
 #[cfg(test)]
 mod architecture_bench;
 #[cfg(test)]
@@ -27,10 +29,23 @@ const STREAM_FLUSH_BYTES: u64 = 64 * 1024 * 1024;
 /// 构建线程向主线程交付结果的有界通道深度。
 const STREAM_CHANNEL_DEPTH: usize = 2;
 
+/// 流式加载统计（基准/诊断）：在途已构建临时实例峰值、写入与 flush 次数。
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StreamingLoadStats {
+    /// 已构建完成、等待/正在主线程上传的临时实例字节峰值。
+    pub temp_peak_bytes: u64,
+    /// 全部 key 构建过的临时实例总字节。
+    pub temp_built_bytes: u64,
+    pub keys_uploaded: u32,
+    pub flushes: u32,
+    pub flush_bytes: u64,
+}
+
 struct BuiltKey {
     key: u8,
     raw: Vec<NoteInstance>,
     summaries: Vec<(usize, Vec<NoteInstance>)>,
+    temp_bytes: u64,
 }
 
 /// 全量上传：原始音符保留所有轨道（仅过滤 hidden_notes），摘要按当前显隐从源构建。
@@ -39,6 +54,9 @@ struct BuiltKey {
 /// 有界通道），主线程按 key 上传并释放，队列中积压写入超过上限时提交等待，
 /// 不再先构造整曲 `Vec<NoteInstance>` 与原位大数组。
 /// 返回 false 表示被取消或中途失败：已清空半成品，调用方不得标记为已上传。
+pub(crate) type StreamingStatsOut<'a> = Option<&'a mut StreamingLoadStats>;
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_all_with_summaries(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
@@ -47,9 +65,14 @@ pub(crate) fn upload_all_with_summaries(
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,
     cancel: Option<&AtomicBool>,
+    stats_out: StreamingStatsOut<'_>,
 ) -> bool {
     pianoroll.begin_streaming_cull_upload();
     let cancelled = Arc::new(AtomicBool::new(false));
+    let temp_live = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let temp_peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let temp_built = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut stats = StreamingLoadStats::default();
     let (tx, rx) = std::sync::mpsc::sync_channel::<BuiltKey>(STREAM_CHANNEL_DEPTH);
     let mut uploaded_bytes = 0u64;
     let mut pending_bytes = 0u64;
@@ -66,6 +89,9 @@ pub(crate) fn upload_all_with_summaries(
             let tx = tx.clone();
             let next_key = next_key.clone();
             let cancelled_worker = cancelled.clone();
+            let temp_live = temp_live.clone();
+            let temp_peak = temp_peak.clone();
+            let temp_built = temp_built.clone();
             handles.push(scope.spawn(move || {
                 loop {
                     if cancelled_worker.load(Ordering::Relaxed)
@@ -99,14 +125,26 @@ pub(crate) fn upload_all_with_summaries(
                     {
                         break;
                     }
+                    let built_bytes = raw.len() as u64 * std::mem::size_of::<NoteInstance>() as u64
+                        + summaries
+                            .iter()
+                            .map(|(_, n)| {
+                                n.len() as u64 * std::mem::size_of::<NoteInstance>() as u64
+                            })
+                            .sum::<u64>();
+                    temp_built.fetch_add(built_bytes, Ordering::Relaxed);
+                    let live = temp_live.fetch_add(built_bytes, Ordering::Relaxed) + built_bytes;
+                    temp_peak.fetch_max(live, Ordering::Relaxed);
                     if tx
                         .send(BuiltKey {
                             key,
                             raw,
                             summaries,
+                            temp_bytes: built_bytes,
                         })
                         .is_err()
                     {
+                        temp_live.fetch_sub(built_bytes, Ordering::Relaxed);
                         break;
                     }
                 }
@@ -140,8 +178,12 @@ pub(crate) fn upload_all_with_summaries(
             }
             uploaded_bytes += bytes;
             pending_bytes += bytes;
+            stats.keys_uploaded += 1;
+            temp_live.fetch_sub(built.temp_bytes, Ordering::Relaxed);
             if pending_bytes >= STREAM_FLUSH_BYTES {
                 pianoroll.flush_cull_stream_writes();
+                stats.flushes += 1;
+                stats.flush_bytes += pending_bytes;
                 pending_bytes = 0;
             }
             if !upload_ok {
@@ -158,6 +200,13 @@ pub(crate) fn upload_all_with_summaries(
 
     if pending_bytes > 0 || uploaded_bytes > 0 {
         pianoroll.flush_cull_stream_writes();
+        stats.flushes += 1;
+        stats.flush_bytes += pending_bytes;
+    }
+    stats.temp_peak_bytes = temp_peak.load(Ordering::Relaxed);
+    stats.temp_built_bytes = temp_built.load(Ordering::Relaxed);
+    if let Some(out) = stats_out {
+        *out = stats;
     }
     if !upload_ok || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         pianoroll.begin_streaming_cull_upload();
@@ -226,6 +275,9 @@ pub struct GpuUploadState<'a> {
     pub last_hidden_keys: &'a mut HiddenKeyMask,
     /// 可选的取消标志：流式全量上传在 key 间检查，取消后释放半成品。
     pub cancel: Option<&'a AtomicBool>,
+    /// 文档累积的待消费音符增量日志（编辑/撤销/重做）：
+    /// 上传后取走并清空；为空或无法增量时回退按 key / 全量上传。
+    pub pending_note_deltas: Option<&'a mut Vec<yinhe_editor_core::history::NoteDelta>>,
 }
 
 /// 本帧是否可跳过上传（纯函数）。cull 未 ready 时即使 note_key 命中初始
@@ -268,6 +320,7 @@ fn full_upload(
         note_revisions,
         lod_enabled,
         cancel,
+        None,
     )
 }
 
@@ -340,6 +393,7 @@ pub fn upload(state: GpuUploadState) {
         last_tv_hash,
         last_hidden_keys,
         cancel,
+        pending_note_deltas,
     } = state;
 
     let note_key_value =
@@ -359,6 +413,8 @@ pub fn upload(state: GpuUploadState) {
     if can_skip_upload(cull_was_ready, note_key_value, *last_cull_revision) {
         return;
     }
+    // 只在确认需要上传时取走并清空增量日志（跳过帧保留到真正同步）。
+    let pending_deltas = pending_note_deltas.map(std::mem::take).unwrap_or_default();
 
     let mut tracking = UploadTracking {
         last_cull_revision,
@@ -374,36 +430,74 @@ pub fn upload(state: GpuUploadState) {
 
     let mut full_needed = !cull_was_ready;
     if !full_needed && (hidden_changed || revision_changed) {
-        // 受影响 key = hidden 变化并集 ∪ revision 脏 key。
-        let mut affect = [0u64; KEY_COUNT / 64];
-        if hidden_changed {
-            let union = mask_union(&hidden_key_mask(hidden_notes), tracking.last_hidden_keys);
-            for (dst, bits) in affect.iter_mut().zip(union) {
-                *dst |= bits;
-            }
-        }
+        let mut dirty_rev = [false; KEY_COUNT];
         if revision_changed {
             let uploaded = pianoroll.uploaded_key_revisions();
             for key in 0u8..=MAX_KEY {
                 if note_revisions[key as usize] != uploaded[key as usize] {
-                    affect[key as usize / 64] |= 1u64 << (key as usize % 64);
+                    dirty_rev[key as usize] = true;
                 }
             }
         }
-        let keys = (0..KEY_COUNT).filter_map(|i| {
-            let bit = affect[i / 64] & (1u64 << (i % 64)) != 0;
-            bit.then_some(i as u8)
-        });
-        if !upload_dirty_keys(
-            pianoroll,
-            midi_src,
-            hidden_notes,
-            track_visible,
-            note_revisions,
-            lod_enabled,
-            keys,
-        ) {
+        // 纯音符编辑增量快速路径：原始层分段替换 + 全部保留档摘要段级更新。
+        // 摘要增量要求 track_visible 未变；显隐变化时摘要整表按新显隐重算。
+        let try_note_incremental =
+            !hidden_changed && !(tv_changed && lod_enabled) && revision_changed;
+        let mut done = false;
+        let mut inc_failed = false;
+        if try_note_incremental {
+            let coalesced = edit_delta::coalesce(&pending_deltas);
+            let dirty_any = dirty_rev.iter().any(|&d| d);
+            let touched_any = coalesced.touched.iter().any(|&t| t);
+            let uncovered = dirty_rev
+                .iter()
+                .zip(coalesced.touched.iter())
+                .any(|(&d, &t)| d && !t);
+            if !uncovered && !coalesced.edits.is_empty() && (dirty_any || touched_any) {
+                if pianoroll.try_incremental_edit_upload(
+                    midi_src,
+                    track_visible,
+                    &coalesced.edits,
+                    note_revisions,
+                ) {
+                    done = true;
+                } else {
+                    inc_failed = true;
+                }
+            }
+        }
+        if inc_failed {
+            // 增量半途失败可能已替换部分 key：走全量清理重建保证一致。
             full_needed = true;
+        } else if !done && (hidden_changed || dirty_rev.iter().any(|&d| d)) {
+            // 受影响 key = hidden 变化并集 ∪ revision 脏 key（整 key 重建）。
+            let mut affect = [0u64; KEY_COUNT / 64];
+            if hidden_changed {
+                let union = mask_union(&hidden_key_mask(hidden_notes), tracking.last_hidden_keys);
+                for (dst, bits) in affect.iter_mut().zip(union) {
+                    *dst |= bits;
+                }
+            }
+            for (key, &dirty) in dirty_rev.iter().enumerate() {
+                if dirty {
+                    affect[key / 64] |= 1u64 << (key % 64);
+                }
+            }
+            let keys = (0..KEY_COUNT).filter_map(|i| {
+                let bit = affect[i / 64] & (1u64 << (i % 64)) != 0;
+                bit.then_some(i as u8)
+            });
+            if !upload_dirty_keys(
+                pianoroll,
+                midi_src,
+                hidden_notes,
+                track_visible,
+                note_revisions,
+                lod_enabled,
+                keys,
+            ) {
+                full_needed = true;
+            }
         }
     }
     if full_needed {
@@ -451,7 +545,11 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::sync::Arc;
-    use yinhe_test_helpers::{make_midi, make_stress_model};
+    use yinhe_core::NoteEvent;
+    use yinhe_editor_core::Document;
+    use yinhe_editor_core::history::NoteDelta;
+    use yinhe_test_helpers::{MockMidi, make_midi, make_stress_model};
+    use yinhe_types::{Note, NoteBucket};
 
     fn headless_components() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::default();
@@ -596,18 +694,21 @@ mod tests {
         renderer
     }
 
-    fn upload_state(
+    #[allow(clippy::too_many_arguments)]
+    fn upload_state_with(
         renderer: &mut InstanceRenderer,
         midi: &dyn NoteSource,
         tv: &[bool],
         hidden: &HashSet<(u16, u32, u8)>,
         revisions: &[u64; KEY_COUNT],
         cache: &mut UploadCache,
+        revision: u64,
+        pending: Option<&mut Vec<yinhe_editor_core::history::NoteDelta>>,
     ) {
         upload(GpuUploadState {
             pianoroll: renderer,
             midi: Some(midi),
-            revision: 1,
+            revision,
             note_revisions: revisions,
             lod_enabled: true,
             track_visible: tv,
@@ -621,7 +722,19 @@ mod tests {
             last_tv_hash: &mut cache.last_tv_hash,
             last_hidden_keys: &mut cache.last_hidden_keys,
             cancel: None,
+            pending_note_deltas: pending,
         });
+    }
+
+    fn upload_state(
+        renderer: &mut InstanceRenderer,
+        midi: &dyn NoteSource,
+        tv: &[bool],
+        hidden: &HashSet<(u16, u32, u8)>,
+        revisions: &[u64; KEY_COUNT],
+        cache: &mut UploadCache,
+    ) {
+        upload_state_with(renderer, midi, tv, hidden, revisions, cache, 1, None);
     }
 
     struct UploadCache {
@@ -707,6 +820,7 @@ mod tests {
             last_tv_hash: &mut doc_cache.last_tv_hash,
             last_hidden_keys: &mut doc_cache.last_hidden_keys,
             cancel: None,
+            pending_note_deltas: None,
         });
         assert_eq!(
             renderer.uploaded_key_revisions()[key as usize],
@@ -723,7 +837,756 @@ mod tests {
         assert!(!can_skip_upload(false, 0, 0));
     }
 
-    /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧
+    fn render_job_view(
+        pw: u32,
+        ph: u32,
+        ppu: f32,
+        scroll_x: f32,
+        track_colors: &[[f32; 4]],
+    ) -> (yinhe_wgpu::PianorollRenderJob, yinhe_types::PianoRollView) {
+        let view_data = yinhe_types::PianoRollView {
+            key_height: 20.0,
+            viewport_h: ph as f32,
+            main_size: 0.0,
+            orientation: yinhe_types::Orientation::Horizontal,
+            scope_ticks: None,
+            scope_viewport_w: 0.0,
+            base: yinhe_types::TimelineViewBase {
+                pixels_per_tick: ppu,
+                scroll_x,
+                scroll_y: 2000.0,
+                left_panel_width: 60.0,
+                dirty: true,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            layout: yinhe_types::PitchLayout::default(),
+            square_lock_ticks: None,
+        };
+        let job = yinhe_wgpu::build_render_job(
+            pw,
+            ph,
+            &view_data,
+            &yinhe_core::Selection::default(),
+            track_colors,
+            0.0,
+            false,
+            0,
+        );
+        (job, view_data)
+    }
+
+    fn diff_px(a: &[u8], b: &[u8]) -> usize {
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0.iter())
+            .filter(|(x, y)| x != y)
+            .count()
+    }
+
+    fn model_notes(model: &MockMidi, key: u8) -> Vec<Note> {
+        model.notes[key as usize].iter().copied().collect()
+    }
+
+    fn replace_model_notes(model: &mut MockMidi, key: u8, mut notes: Vec<Note>) {
+        notes.sort_by_key(|n| n.start_tick);
+        model.notes[key as usize] = NoteBucket::from_sorted(notes);
+    }
+
+    /// 增量编辑路径（原始层分段写/拷贝 + 全部摘要档段级替换）必须与
+    /// 重新全量上传逐像素一致，且单音符等长编辑只写 12B、不搬移整键。
+    #[test]
+    fn incremental_edits_match_full_upload_and_touch_only_changed_data() {
+        let Some((device, queue)) = headless_components() else {
+            return;
+        };
+        let pw = 800u32;
+        let ph = 600u32;
+        let colors = [[0.2, 0.7, 1.0, 1.0], [1.0, 0.3, 0.2, 1.0]];
+        let (job, _) = render_job_view(pw, ph, 0.1, 0.0, &colors);
+        let mut model = make_midi(vec![
+            (60, 0, 100, 0, 100),
+            (60, 0, 200, 1, 80),
+            (60, 50, 150, 0, 70),
+            (60, 50, 150, 1, 90),
+            (60, 100, 400, 0, 120),
+            (60, 420, 460, 1, 60),
+            (62, 10, 60, 0, 100),
+            (62, 30, 90, 1, 90),
+            (61, 70, 120, 0, 85),
+        ]);
+        let mut revisions = [0u64; KEY_COUNT];
+        let tv = vec![true, true];
+        let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+        let (inc_target, inc_view) = make_target(&device, pw, ph);
+        let (ref_target, ref_view) = make_target(&device, pw, ph);
+        let mut inc = setup_renderer(&device, &queue, &job);
+        let mut reference = setup_renderer(&device, &queue, &job);
+        let mut inc_cache = UploadCache::default();
+        let mut ref_cache = UploadCache::default();
+        let mut revision = 1u64;
+        upload_state_with(
+            &mut inc,
+            &model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut inc_cache,
+            revision,
+            None,
+        );
+        upload_state_with(
+            &mut reference,
+            &model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut ref_cache,
+            revision,
+            None,
+        );
+
+        let compare_views = |inc: &mut InstanceRenderer,
+                             reference: &mut InstanceRenderer,
+                             device: &wgpu::Device,
+                             queue: &wgpu::Queue,
+                             label: &str| {
+            for (ppu, scroll_x, tag) in [
+                (0.1f32, 0.0f32, "summary16"),
+                (0.04, 0.0, "summary64"),
+                (0.01, 0.0, "summary256"),
+                (0.002, 0.0, "summary1024"),
+                (0.5, 0.0, "raw"),
+            ] {
+                let view = yinhe_types::PianoRollView {
+                    key_height: 20.0,
+                    viewport_h: ph as f32,
+                    main_size: 0.0,
+                    orientation: yinhe_types::Orientation::Horizontal,
+                    scope_ticks: None,
+                    scope_viewport_w: 0.0,
+                    base: yinhe_types::TimelineViewBase {
+                        pixels_per_tick: ppu,
+                        scroll_x,
+                        scroll_y: 2000.0,
+                        left_panel_width: 60.0,
+                        dirty: true,
+                        track_panel_row_height: 40.0,
+                        track_panel_scroll_y: 0.0,
+                        follow_target: None,
+                        follow_anim_start: 0.0,
+                        follow_anim_elapsed: 0.0,
+                    },
+                    layout: yinhe_types::PitchLayout::default(),
+                    square_lock_ticks: None,
+                };
+                let uniforms = yinhe_wgpu::build_render_job(
+                    pw,
+                    ph,
+                    &view,
+                    &yinhe_core::Selection::default(),
+                    &colors,
+                    0.0,
+                    false,
+                    0,
+                )
+                .uniforms;
+                inc.upload_uniforms(uniforms);
+                reference.upload_uniforms(uniforms);
+                draw_to(device, queue, inc, &inc_view, pw, ph);
+                draw_to(device, queue, reference, &ref_view, pw, ph);
+                let a = read_rgba(device, queue, &inc_target, pw, ph);
+                let b = read_rgba(device, queue, &ref_target, pw, ph);
+                assert_eq!(
+                    diff_px(&a, &b),
+                    0,
+                    "{label}/{tag}: 增量上传与全量重传必须逐像素一致"
+                );
+            }
+        };
+        compare_views(&mut inc, &mut reference, &device, &queue, "init");
+
+        let step_edit = |inc: &mut InstanceRenderer,
+                         reference: &mut InstanceRenderer,
+                         model: &MockMidi,
+                         delta: NoteDelta,
+                         revisions: &mut [u64; KEY_COUNT],
+                         inc_cache: &mut UploadCache,
+                         ref_cache: &mut UploadCache,
+                         revision: &mut u64,
+                         label: &str|
+         -> yinhe_wgpu::GpuUploadStats {
+            for (_, key) in delta.before.iter().chain(delta.after.iter()) {
+                revisions[*key as usize] += 1;
+            }
+            *revision += 1;
+            let mut pending = vec![delta];
+            let before = inc.gpu_upload_stats();
+            upload_state_with(
+                inc,
+                model,
+                &tv,
+                &hidden,
+                revisions,
+                inc_cache,
+                *revision,
+                Some(&mut pending),
+            );
+            assert!(pending.is_empty(), "{label}: 增量日志应被消费");
+            let stats_diff = {
+                let after = inc.gpu_upload_stats();
+                yinhe_wgpu::GpuUploadStats {
+                    note_bytes: after.note_bytes - before.note_bytes,
+                    note_calls: after.note_calls - before.note_calls,
+                    summary_bytes: after.summary_bytes - before.summary_bytes,
+                    summary_calls: after.summary_calls - before.summary_calls,
+                    copy_bytes: after.copy_bytes - before.copy_bytes,
+                    copy_calls: after.copy_calls - before.copy_calls,
+                    ..Default::default()
+                }
+            };
+            reference.clear_cull();
+            *ref_cache = UploadCache::default();
+            upload_state_with(
+                reference, model, &tv, &hidden, revisions, ref_cache, *revision, None,
+            );
+            stats_diff
+        };
+
+        // 0) 纯修订号变化：0 字节、0 调用。
+        revision += 1;
+        let before = inc.gpu_upload_stats();
+        upload_state_with(
+            &mut inc,
+            &model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut inc_cache,
+            revision,
+            None,
+        );
+        let after = inc.gpu_upload_stats();
+        assert_eq!(after.note_bytes, before.note_bytes);
+        assert_eq!(after.summary_bytes, before.summary_bytes);
+        assert_eq!(after.copy_calls, before.copy_calls);
+
+        // 1) 速度修改（排序不变）：只写 12B 原始实例，无 GPU 搬移。
+        let mut key60 = model_notes(&model, 60);
+        let target = key60
+            .iter_mut()
+            .find(|n| n.start_tick == 420 && n.id != 0)
+            .expect("target note");
+        let old = *target;
+        target.velocity = 127;
+        let new = *target;
+        replace_model_notes(&mut model, 60, key60);
+        let delta = NoteDelta {
+            before: vec![(old, 60)],
+            after: vec![(new, 60)],
+        };
+        let st = step_edit(
+            &mut inc,
+            &mut reference,
+            &model,
+            delta,
+            &mut revisions,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut revision,
+            "velocity",
+        );
+        assert_eq!(st.note_bytes, 12, "等长单音符力度修改只写 12B");
+        assert_eq!(st.note_calls, 1);
+        assert_eq!(st.copy_calls, 0, "排序不变不得搬移");
+        compare_views(&mut inc, &mut reference, &device, &queue, "velocity");
+
+        // 2) 块内移动起点（同 key 重排）：走 GPU 拷贝，CPU 写入小。
+        let mut key60 = model_notes(&model, 60);
+        let idx = key60
+            .iter()
+            .position(|n| n.start_tick == 420)
+            .expect("note");
+        let old = key60[idx];
+        key60[idx].start_tick = 280;
+        key60[idx].end_tick = 320;
+        let new = key60[idx];
+        replace_model_notes(&mut model, 60, key60);
+        let st = step_edit(
+            &mut inc,
+            &mut reference,
+            &model,
+            NoteDelta {
+                before: vec![(old, 60)],
+                after: vec![(new, 60)],
+            },
+            &mut revisions,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut revision,
+            "move-in-key",
+        );
+        assert!(st.copy_calls > 0, "重排应走 GPU 搬移");
+        compare_views(&mut inc, &mut reference, &device, &queue, "move-in-key");
+
+        // 3) 变长/改 gate（同 key 同块计数不变，但终点变长）。
+        let mut key60 = model_notes(&model, 60);
+        let idx = key60
+            .iter()
+            .position(|n| n.start_tick == 280)
+            .expect("note");
+        let old = key60[idx];
+        key60[idx].end_tick = 500;
+        let new = key60[idx];
+        replace_model_notes(&mut model, 60, key60);
+        step_edit(
+            &mut inc,
+            &mut reference,
+            &model,
+            NoteDelta {
+                before: vec![(old, 60)],
+                after: vec![(new, 60)],
+            },
+            &mut revisions,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut revision,
+            "resize",
+        );
+        compare_views(&mut inc, &mut reference, &device, &queue, "resize");
+
+        // 4) 插入新音符（数量变化）：新 buffer 拷贝 + 新段写入。
+        let mut key60 = model_notes(&model, 60);
+        let inserted = Note {
+            id: 9001,
+            start_tick: 160,
+            end_tick: 220,
+            velocity: 77,
+            track: 1,
+        };
+        key60.push(inserted);
+        replace_model_notes(&mut model, 60, key60);
+        let st = step_edit(
+            &mut inc,
+            &mut reference,
+            &model,
+            NoteDelta {
+                before: vec![],
+                after: vec![(inserted, 60)],
+            },
+            &mut revisions,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut revision,
+            "insert",
+        );
+        assert!(st.copy_calls > 0 && st.note_bytes <= 12);
+        compare_views(&mut inc, &mut reference, &device, &queue, "insert");
+
+        // 5) 删除一个音符（数量变化）。
+        let mut key62 = model_notes(&model, 62);
+        let removed = key62
+            .iter()
+            .copied()
+            .find(|n| n.start_tick == 30)
+            .expect("note");
+        key62.retain(|n| n.id != removed.id);
+        replace_model_notes(&mut model, 62, key62);
+        step_edit(
+            &mut inc,
+            &mut reference,
+            &model,
+            NoteDelta {
+                before: vec![(removed, 62)],
+                after: vec![],
+            },
+            &mut revisions,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut revision,
+            "delete",
+        );
+        compare_views(&mut inc, &mut reference, &device, &queue, "delete");
+
+        // 6) 跨 key 移动（旧 key 删除 + 新 key 插入，长音跨块摘要）。
+        let mut key61 = model_notes(&model, 61);
+        let old = key61
+            .iter()
+            .copied()
+            .find(|n| n.start_tick == 70)
+            .expect("note");
+        key61.retain(|n| n.id != old.id);
+        replace_model_notes(&mut model, 61, key61);
+        let moved = Note {
+            id: old.id,
+            start_tick: 120,
+            end_tick: 700,
+            velocity: old.velocity,
+            track: old.track,
+        };
+        let mut key64 = model_notes(&model, 64);
+        key64.push(moved);
+        replace_model_notes(&mut model, 64, key64);
+        step_edit(
+            &mut inc,
+            &mut reference,
+            &model,
+            NoteDelta {
+                before: vec![(old, 61)],
+                after: vec![(moved, 64)],
+            },
+            &mut revisions,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut revision,
+            "cross-key-move",
+        );
+        compare_views(&mut inc, &mut reference, &device, &queue, "cross-key-move");
+
+        // 7) 跨块远移 + 改轨（旧/新摘要块不相邻，校验多段 patch 与块数变化）。
+        let mut key60 = model_notes(&model, 60);
+        let old = key60
+            .iter()
+            .copied()
+            .find(|n| n.start_tick == 100 && n.end_tick == 400)
+            .expect("long note");
+        let oi = key60.iter().position(|n| n.id == old.id).expect("idx");
+        key60[oi].start_tick = 3600;
+        key60[oi].end_tick = 3700;
+        key60[oi].track = 1;
+        let new = key60[oi];
+        replace_model_notes(&mut model, 60, key60);
+        step_edit(
+            &mut inc,
+            &mut reference,
+            &model,
+            NoteDelta {
+                before: vec![(old, 60)],
+                after: vec![(new, 60)],
+            },
+            &mut revisions,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut revision,
+            "far-move-track",
+        );
+        compare_views(&mut inc, &mut reference, &device, &queue, "far-move-track");
+
+        // 8) 同一帧内两次修改同一音符：合并日志后只应用最终状态。
+        let mut key60 = model_notes(&model, 60);
+        let old = key60
+            .iter()
+            .copied()
+            .find(|n| n.start_tick == 0 && n.end_tick == 100)
+            .expect("note");
+        let mid = Note {
+            velocity: 110,
+            ..old
+        };
+        let fin = Note {
+            velocity: 125,
+            ..old
+        };
+        let oi = key60.iter().position(|n| n.id == old.id).expect("idx");
+        key60[oi] = fin;
+        replace_model_notes(&mut model, 60, key60);
+        revisions[60] += 1;
+        revision += 1;
+        let mut pending = vec![
+            NoteDelta {
+                before: vec![(old, 60)],
+                after: vec![(mid, 60)],
+            },
+            NoteDelta {
+                before: vec![(mid, 60)],
+                after: vec![(fin, 60)],
+            },
+        ];
+        upload_state_with(
+            &mut inc,
+            &model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut inc_cache,
+            revision,
+            Some(&mut pending),
+        );
+        assert!(pending.is_empty());
+        reference.clear_cull();
+        ref_cache = UploadCache::default();
+        upload_state_with(
+            &mut reference,
+            &model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut ref_cache,
+            revision,
+            None,
+        );
+        compare_views(&mut inc, &mut reference, &device, &queue, "coalesced");
+    }
+
+    /// 生产编辑日志链路：Document 的 add/set_end/delete 与 undo/redo 写入
+    /// pending_gpu_note_deltas，增量上传消费后逐像素等同全量重传；无变化编辑
+    /// 不产生日志/写入，旁观音符不受影响。
+    #[test]
+    fn document_edit_and_undo_redo_flow_matches_full_upload() {
+        let Some((device, queue)) = headless_components() else {
+            return;
+        };
+        let pw = 800u32;
+        let ph = 600u32;
+        let colors = [[0.2, 0.7, 1.0, 1.0], [1.0, 0.3, 0.2, 1.0]];
+        let (job, _) = render_job_view(pw, ph, 0.1, 0.0, &colors);
+        let mut doc = Document::empty();
+        let tv = vec![true; 16];
+
+        let add = |doc: &mut Document, track: u16, key: u8, start: u32, end: u32, vel: u8| {
+            let before = doc.capture_snapshot();
+            let ev = NoteEvent {
+                id: 0,
+                start_tick: start,
+                end_tick: end,
+                key,
+                velocity: vel,
+            };
+            let action = doc.add_note(track, ev).expect("add_note");
+            doc.push_undo(action, "add", before);
+        };
+        add(&mut doc, 1, 60, 0, 100, 90);
+        add(&mut doc, 1, 60, 50, 150, 80);
+        add(&mut doc, 2, 60, 420, 460, 60);
+        add(&mut doc, 1, 62, 30, 90, 100);
+        add(&mut doc, 2, 64, 70, 120, 70);
+
+        let (inc_target, inc_view) = make_target(&device, pw, ph);
+        let (ref_target, ref_view) = make_target(&device, pw, ph);
+        let mut inc = setup_renderer(&device, &queue, &job);
+        let mut reference = setup_renderer(&device, &queue, &job);
+        let mut inc_cache = UploadCache::default();
+        let mut ref_cache = UploadCache::default();
+        let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+
+        // 初始上传（全量；日志一并清空）。
+        for (r, c) in [(&mut inc, &mut inc_cache), (&mut reference, &mut ref_cache)] {
+            upload_state_with(
+                r,
+                doc.data.model.as_ref(),
+                &tv,
+                &hidden,
+                &doc.data.model.note_revisions,
+                c,
+                doc.data.revision,
+                Some(&mut doc.data.pending_gpu_note_deltas),
+            );
+        }
+        assert!(doc.data.pending_gpu_note_deltas.is_empty());
+
+        let compare = |inc: &mut InstanceRenderer,
+                       reference: &mut InstanceRenderer,
+                       inc_cache: &mut UploadCache,
+                       ref_cache: &mut UploadCache,
+                       doc: &mut Document,
+                       label: &str| {
+            let before = inc.gpu_upload_stats();
+            upload_state_with(
+                inc,
+                doc.data.model.as_ref(),
+                &tv,
+                &hidden,
+                &doc.data.model.note_revisions,
+                inc_cache,
+                doc.data.revision,
+                Some(&mut doc.data.pending_gpu_note_deltas),
+            );
+            assert!(
+                doc.data.pending_gpu_note_deltas.is_empty(),
+                "{label}: 日志应被增量上传消费"
+            );
+            let after = inc.gpu_upload_stats();
+            let diff = yinhe_wgpu::GpuUploadStats {
+                note_bytes: after.note_bytes - before.note_bytes,
+                note_calls: after.note_calls - before.note_calls,
+                summary_bytes: after.summary_bytes - before.summary_bytes,
+                summary_calls: after.summary_calls - before.summary_calls,
+                copy_bytes: after.copy_bytes - before.copy_bytes,
+                copy_calls: after.copy_calls - before.copy_calls,
+                ..Default::default()
+            };
+            reference.clear_cull();
+            *ref_cache = UploadCache::default();
+            upload_state_with(
+                reference,
+                doc.data.model.as_ref(),
+                &tv,
+                &hidden,
+                &doc.data.model.note_revisions,
+                ref_cache,
+                doc.data.revision,
+                None,
+            );
+            for (ppu, tag) in [(0.1f32, "summary"), (0.5, "raw")] {
+                let view = yinhe_types::PianoRollView {
+                    key_height: 20.0,
+                    viewport_h: ph as f32,
+                    main_size: 0.0,
+                    orientation: yinhe_types::Orientation::Horizontal,
+                    scope_ticks: None,
+                    scope_viewport_w: 0.0,
+                    base: yinhe_types::TimelineViewBase {
+                        pixels_per_tick: ppu,
+                        scroll_x: 0.0,
+                        scroll_y: 2000.0,
+                        left_panel_width: 60.0,
+                        dirty: true,
+                        track_panel_row_height: 40.0,
+                        track_panel_scroll_y: 0.0,
+                        follow_target: None,
+                        follow_anim_start: 0.0,
+                        follow_anim_elapsed: 0.0,
+                    },
+                    layout: yinhe_types::PitchLayout::default(),
+                    square_lock_ticks: None,
+                };
+                let uniforms = yinhe_wgpu::build_render_job(
+                    pw,
+                    ph,
+                    &view,
+                    &yinhe_core::Selection::default(),
+                    &colors,
+                    0.0,
+                    false,
+                    0,
+                )
+                .uniforms;
+                inc.upload_uniforms(uniforms);
+                reference.upload_uniforms(uniforms);
+                draw_to(&device, &queue, inc, &inc_view, pw, ph);
+                draw_to(&device, &queue, reference, &ref_view, pw, ph);
+                let a = read_rgba(&device, &queue, &inc_target, pw, ph);
+                let b = read_rgba(&device, &queue, &ref_target, pw, ph);
+                assert_eq!(diff_px(&a, &b), 0, "{label}/{tag}: 像素不一致");
+            }
+            diff
+        };
+
+        // 1) 修改唯一音符的 end_tick（排序不变）→ 12B 直接写。
+        let note = {
+            let bucket = &doc.data.model.notes[60];
+            *bucket.iter().find(|n| n.start_tick == 420).expect("note")
+        };
+        let before = doc.capture_snapshot();
+        let action = doc
+            .set_note_end_tick(60, note.start_tick, note.track, note.id, 500)
+            .expect("set end");
+        doc.push_undo(action, "set-end", before);
+        let diff = compare(
+            &mut inc,
+            &mut reference,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut doc,
+            "set-end",
+        );
+        assert_eq!(diff.note_bytes, 12, "单音符等长/排序不变修改只写 12B");
+        assert_eq!(diff.note_calls, 1);
+        assert_eq!(diff.copy_calls, 0);
+
+        // 2) 旁观 key 的删除：只动 key 62。
+        let victim = *doc.data.model.notes[62]
+            .iter()
+            .find(|n| n.start_tick == 30)
+            .expect("note");
+        let before = doc.capture_snapshot();
+        let action = doc
+            .delete_single_note(victim.track, victim.start_tick, 62)
+            .expect("delete");
+        doc.push_undo(action, "delete", before);
+        compare(
+            &mut inc,
+            &mut reference,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut doc,
+            "delete",
+        );
+        assert!(doc.data.model.notes[64].iter().any(|n| n.start_tick == 70));
+
+        // 3) 新增音符到 key 60。
+        add(&mut doc, 2, 60, 200, 260, 77);
+        compare(
+            &mut inc,
+            &mut reference,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut doc,
+            "add",
+        );
+
+        // 4) 连续两次撤销（撤销新增、删除）与重做（删除恢复）。
+        assert!(doc.undo());
+        compare(
+            &mut inc,
+            &mut reference,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut doc,
+            "undo-add",
+        );
+        assert!(doc.undo());
+        compare(
+            &mut inc,
+            &mut reference,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut doc,
+            "undo-delete",
+        );
+        assert!(doc.redo());
+        compare(
+            &mut inc,
+            &mut reference,
+            &mut inc_cache,
+            &mut ref_cache,
+            &mut doc,
+            "redo-delete",
+        );
+
+        // 5) 无变化编辑不写日志、不推进 revision、不写 GPU。
+        let rev_before = doc.data.revision;
+        let pending_len = doc.data.pending_gpu_note_deltas.len();
+        let cur = *doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.start_tick == 420)
+            .expect("note");
+        let same_end = doc.set_note_end_tick(60, cur.start_tick, cur.track, cur.id, cur.end_tick);
+        assert!(same_end.is_none(), "无变化编辑不应产生 undo action");
+        assert_eq!(doc.data.revision, rev_before);
+        assert_eq!(doc.data.pending_gpu_note_deltas.len(), pending_len);
+        let before = inc.gpu_upload_stats();
+        upload_state_with(
+            &mut inc,
+            doc.data.model.as_ref(),
+            &tv,
+            &hidden,
+            &doc.data.model.note_revisions,
+            &mut inc_cache,
+            doc.data.revision,
+            Some(&mut doc.data.pending_gpu_note_deltas),
+        );
+        let after = inc.gpu_upload_stats();
+        assert_eq!(after.note_bytes, before.note_bytes);
+        assert_eq!(after.summary_bytes, before.summary_bytes);
+        assert_eq!(after.copy_calls, before.copy_calls);
+    }
+
+    /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧    /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧
     /// 资源后重新全量上传，画面只包含新内容；完整流式上传与普通上传逐像素一致。
     #[test]
     fn streaming_upload_cancel_and_partial_release() {
@@ -775,6 +1638,7 @@ mod tests {
             last_tv_hash: &mut cache.last_tv_hash,
             last_hidden_keys: &mut cache.last_hidden_keys,
             cancel: Some(&cancel),
+            pending_note_deltas: None,
         });
         assert!(
             !renderer.cull_ready(),

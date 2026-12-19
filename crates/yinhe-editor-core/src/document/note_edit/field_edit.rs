@@ -90,7 +90,6 @@ impl Document {
                         }
                         _ => unreachable!(),
                     };
-                    // Note 无 PartialEq，按变更字段比较
                     let changed = match field {
                         NoteField::Velocity => new.velocity != n.velocity,
                         NoteField::Gate => new.end_tick != n.end_tick,

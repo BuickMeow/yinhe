@@ -301,6 +301,10 @@ pub(super) struct FrameMetrics {
     pub(super) upload_prepared_bytes: u64,
     /// 实际 queue.write_buffer 音符数据字节/总字节/调用次数。
     pub(super) upload_note_bytes: u64,
+    pub(super) upload_summary_bytes: u64,
+    /// GPU 内 copy_buffer_to_buffer 搬移字节/调用次数（增量编辑 buffer 重构）。
+    pub(super) upload_copy_bytes: u64,
+    pub(super) upload_copy_calls: u32,
     pub(super) upload_write_bytes: u64,
     pub(super) upload_write_calls: u32,
 }
@@ -438,6 +442,9 @@ impl CpuPath {
             instances: self.last_instances,
             upload_prepared_bytes,
             upload_note_bytes,
+            upload_summary_bytes: 0,
+            upload_copy_bytes: 0,
+            upload_copy_calls: 0,
             upload_write_bytes,
             upload_write_calls,
         }
@@ -683,6 +690,36 @@ impl GpuPath {
         track_selected: &HashSet<u16>,
         hidden_notes: &HashSet<(u16, u32, u8)>,
     ) -> FrameMetrics {
+        self.frame_with_source_pending(
+            device,
+            queue,
+            model,
+            _midi_arc,
+            uniforms,
+            revision,
+            revisions,
+            track_visible,
+            track_selected,
+            hidden_notes,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn frame_with_source_pending(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        model: &dyn NoteSource,
+        _midi_arc: Option<&Arc<YinModel>>,
+        uniforms: Uniforms,
+        revision: u64,
+        revisions: &[u64; KEY_COUNT],
+        track_visible: &[bool],
+        track_selected: &HashSet<u16>,
+        hidden_notes: &HashSet<(u16, u32, u8)>,
+        pending_note_deltas: Option<&mut Vec<yinhe_editor_core::history::NoteDelta>>,
+    ) -> FrameMetrics {
         let tv_hash = hash_bools(track_visible);
         let hidden_hash = hash_hidden(hidden_notes);
         let stats_before = self.renderer.gpu_upload_stats();
@@ -704,6 +741,7 @@ impl GpuPath {
             last_tv_hash: &mut self.last_tv_hash,
             last_hidden_keys: &mut self.last_hidden_keys,
             cancel: None,
+            pending_note_deltas,
         });
         let mut upload_time = t.elapsed();
         let t = Instant::now();
@@ -733,6 +771,15 @@ impl GpuPath {
             upload_note_bytes: stats_after
                 .note_bytes
                 .saturating_sub(stats_before.note_bytes),
+            upload_summary_bytes: stats_after
+                .summary_bytes
+                .saturating_sub(stats_before.summary_bytes),
+            upload_copy_bytes: stats_after
+                .copy_bytes
+                .saturating_sub(stats_before.copy_bytes),
+            upload_copy_calls: stats_after
+                .copy_calls
+                .saturating_sub(stats_before.copy_calls),
             upload_write_bytes: stats_after
                 .total_bytes()
                 .saturating_sub(stats_before.total_bytes()),

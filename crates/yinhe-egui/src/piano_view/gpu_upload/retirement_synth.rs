@@ -57,13 +57,46 @@ impl Overlap {
 pub(super) struct SynthMidi {
     pub(super) buckets: Box<[NoteBucket; KEY_COUNT]>,
     pub(super) tick_len: u64,
+    /// 基准编辑产生的净变化日志（模拟生产 Document 的 pending 日志）。
+    pub(super) pending_note_deltas: Vec<yinhe_editor_core::history::NoteDelta>,
 }
 
 impl SynthMidi {
     /// 基准用：替换某 key 的排序音符桶（真实内容编辑后重建桶，不计入渲染帧耗时）。
     pub(super) fn replace_key_notes(&mut self, key: u8, mut notes: Vec<Note>) {
+        use std::collections::HashMap;
+        let old: HashMap<u32, Note> = self.buckets[key as usize]
+            .iter()
+            .map(|n| (n.id, *n))
+            .collect();
         notes.sort_by_key(|n| (n.start_tick, n.end_tick, n.track));
+        let new: HashMap<u32, Note> = notes.iter().map(|n| (n.id, *n)).collect();
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for (id, old_note) in &old {
+            match new.get(id) {
+                Some(new_note) if new_note == old_note => {}
+                Some(new_note) => {
+                    before.push((*old_note, key));
+                    after.push((*new_note, key));
+                }
+                None => before.push((*old_note, key)),
+            }
+        }
+        for (id, new_note) in &new {
+            if !old.contains_key(id) {
+                after.push((*new_note, key));
+            }
+        }
+        if !before.is_empty() || !after.is_empty() {
+            self.pending_note_deltas
+                .push(yinhe_editor_core::history::NoteDelta { before, after });
+        }
         self.buckets[key as usize] = NoteBucket::from_sorted(notes);
+    }
+
+    pub(super) fn take_pending_deltas(&mut self) -> Vec<yinhe_editor_core::history::NoteDelta> {
+        std::mem::take(&mut self.pending_note_deltas)
     }
 }
 
@@ -155,6 +188,7 @@ pub(super) fn build_synth(
     let model = SynthMidi {
         buckets: Box::new(buckets),
         tick_len: u64::from(screen_ticks) * SCREENS as u64,
+        pending_note_deltas: Vec::new(),
     };
     (model, actual_per_screen as u32, screen_ticks, total)
 }

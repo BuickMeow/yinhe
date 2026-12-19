@@ -277,7 +277,6 @@ impl App {
                 &mut self.docs.workspace_mut().documents[idx],
             );
             let doc = guard.as_mut();
-            let midi_source: Option<&dyn yinhe_types::NoteSource> = Some(doc.data.model.as_ref());
             let piano_rect =
                 egui::Rect::from_min_max(egui::pos2(pr_rect.min.x, tool_rect.max.y), pr_rect.max);
 
@@ -553,7 +552,7 @@ impl App {
                     &mut self.gpu.last_hidden_hash,
                     &mut self.gpu.last_tv_hash,
                     &mut self.gpu.last_hidden_keys,
-                    midi_source,
+                    Some(doc.data.model.as_ref()),
                     Some(&doc.data.model),
                     &mut doc.edit.selected,
                     &pr_visible,
@@ -583,7 +582,8 @@ impl App {
                     doc.edit.track_cache.conductor_idx,
                     write_track,
                     doc.data.revision,
-                    doc.data.note_revisions(),
+                    &doc.data.model.note_revisions,
+                    &mut doc.data.pending_gpu_note_deltas,
                     &mut feedback,
                     sel_hint,
                     self.settings.audio_mut().quick_delete_mode,

@@ -27,7 +27,10 @@ pub use note_buffer_key::{NoteBufferKey, hash_hidden};
 pub use note_cache::{NoteCacheParams, NoteLayerCache, NoteWindow, plan_window};
 pub use note_label::{NOTE_LABEL_ATLAS_KEYS, NOTE_LABEL_METRIC_VECS, NoteLabelAtlas};
 pub use render_thread::{NoteLayerData, RenderJob, RenderThreadHandle};
-pub use renderer::{CullWorkspaceStats, GpuCaps, GpuUploadStats, InstanceRenderer, PrepareTimings};
+pub use renderer::{
+    CullWorkspaceStats, GpuCaps, GpuEditStats, GpuUploadStats, IncrementalKeyEdit,
+    InstanceRenderer, PrepareTimings,
+};
 pub use util::{hash_bools, hash_f32s, hash_f64s, hash_time_sigs};
 pub use vertex::{
     DrawInstance, MAX_TRACKS, NoteInstance, Uniforms, VelocityBarInstance, pack_props, pack_rgba,

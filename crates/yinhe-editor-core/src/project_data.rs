@@ -41,6 +41,10 @@ pub struct ProjectData {
     /// Monotonic counter bumped on every YinModel mutation or snapshot restore.
     /// Used as pianoroll layer-cache key so GPU re-renders when data changes.
     pub revision: u64,
+
+    /// 待 GPU cull 增量上传消费的音符净变化日志（编辑/撤销/重做时追加）。
+    /// 非持久化、不进存档；GPU 上传每帧取走并清空，未消费时在文档内累积。
+    pub pending_gpu_note_deltas: Vec<crate::history::NoteDelta>,
 }
 
 impl ProjectData {
@@ -186,6 +190,7 @@ impl ProjectData {
             cover,
             work_time_secs,
             revision: NEXT_DOC_REVISION.fetch_add(1, Ordering::Relaxed),
+            pending_gpu_note_deltas: Vec::new(),
         }
     }
 }

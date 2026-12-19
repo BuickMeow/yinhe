@@ -26,6 +26,8 @@ use crate::vertex::NoteInstance;
 /// song's tail).
 #[derive(Clone)]
 pub(crate) struct KeyBucketIndex {
+    /// 保守无索引模式：增量摘要段数变化后直接 dispatch 全 key，保证不漏。
+    pub(crate) full: bool,
     /// start_tick of each chunk's first note (monotonic non-decreasing).
     pub(crate) chunk_start: Vec<u32>,
     /// max end_tick within each chunk (not monotonic).
@@ -91,6 +93,7 @@ impl KeyBucketIndex {
         }
         block_suffix_max.reverse();
         KeyBucketIndex {
+            full: false,
             chunk_total: chunk_max_end.len() as u32,
             chunk_start,
             chunk_max_end,
@@ -109,9 +112,68 @@ impl KeyBucketIndex {
     /// search + forward scan) and the last chunk with max_end >= ts (found by
     /// block suffix search + backward scan). Combined with the chunk_start
     /// <= te bound, the interval [c_lo, c_hi) covers every visible chunk.
+    pub(crate) fn full(chunk_total: u32) -> Self {
+        Self {
+            full: true,
+            chunk_start: Vec::new(),
+            chunk_max_end: Vec::new(),
+            block_prefix_max: Vec::new(),
+            block_suffix_max: Vec::new(),
+            chunk_total,
+        }
+    }
+
+    /// 原地修改某段摘要后保守扩宽受影响 chunk 的 bounds（start 取下界、
+    /// max_end 取上界），并重建 block 级前后缀最大值。可能多 dispatch，
+    /// 不会漏掉任何可见摘要段。
+    pub(crate) fn expand_conservative(
+        &mut self,
+        chunk_lo: u32,
+        chunk_hi: u32,
+        min_start: u32,
+        max_end: u32,
+    ) {
+        if self.full || self.chunk_total == 0 || chunk_lo > chunk_hi {
+            return;
+        }
+        let hi = chunk_hi.min(self.chunk_total - 1);
+        if chunk_lo > hi {
+            return;
+        }
+        for c in chunk_lo..=hi {
+            let ci = c as usize;
+            self.chunk_start[ci] = self.chunk_start[ci].min(min_start);
+            self.chunk_max_end[ci] = self.chunk_max_end[ci].max(max_end);
+        }
+        let n_blocks = self.chunk_max_end.len().div_ceil(BLOCK_CHUNKS);
+        let mut per_block_max = vec![0u32; n_blocks];
+        for (ci, &m) in self.chunk_max_end.iter().enumerate() {
+            let b = ci / BLOCK_CHUNKS;
+            per_block_max[b] = per_block_max[b].max(m);
+        }
+        self.block_prefix_max.clear();
+        let mut cur = 0u32;
+        for (bi, &m) in per_block_max.iter().enumerate() {
+            cur = cur.max(m);
+            if bi % BLOCK_CHUNKS == BLOCK_CHUNKS - 1 || bi == n_blocks - 1 {
+                self.block_prefix_max.push(cur);
+            }
+        }
+        self.block_suffix_max = Vec::with_capacity(n_blocks);
+        let mut cur = 0u32;
+        for &m in per_block_max.iter().rev() {
+            cur = cur.max(m);
+            self.block_suffix_max.push(cur);
+        }
+        self.block_suffix_max.reverse();
+    }
+
     pub(crate) fn visible_chunk_range(&self, tick_start: u32, tick_end: u32) -> Option<(u32, u32)> {
         if self.chunk_total == 0 || tick_start > tick_end {
             return None;
+        }
+        if self.full {
+            return Some((0, self.chunk_total));
         }
         let c_hi_bound = self.chunk_start.partition_point(|&s| s <= tick_end);
         if c_hi_bound == 0 {
