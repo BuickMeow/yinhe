@@ -222,7 +222,7 @@ pub(crate) fn sort_key_z_order_selected(
 /// 同几何的矩形、描边、力度和音名区域完全一致且不透明，后绘制者完全盖住先绘制者；
 /// 保留最上层即可保持颜色/选中态/置顶效果。原地 O(n) 压紧，无额外分配，不参与
 /// GPU cull 全曲层（该层靠动态轨道掩码隐藏轨道，需要保留所有候选）。返回删除数。
-pub(crate) fn compact_identical_geometry(insts: &mut Vec<NoteInstance>) -> usize {
+pub fn compact_identical_geometry(insts: &mut Vec<NoteInstance>) -> usize {
     let n = insts.len();
     if n < 2 {
         return 0;

@@ -4,7 +4,7 @@ pub mod summary;
 
 pub use instances::{
     build_all_notes, build_ghost_note, build_key_notes, build_key_notes_in_range, build_notes,
-    build_summary_notes,
+    build_summary_notes, compact_identical_geometry,
 };
 pub use prepare::{
     PianorollRenderJob, build_render_job, build_selection_uniform, fill_selection_filter,

@@ -43,11 +43,21 @@ impl BufferChunk {
 /// Generic over the instance type `T` (e.g. `DrawInstance` for decor, or
 /// `NoteInstance` for notes) so that both 32-byte and 16-byte instance layouts
 /// share the same caching/chunking logic.
+/// 一次图层上传的实际写入统计（用于基准/诊断，不计入绘制）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayerUploadStats {
+    pub instances: usize,
+    pub prepared_bytes: u64,
+    pub write_bytes: u64,
+    pub write_calls: u32,
+}
+
 pub struct LayerSlot<T: Pod> {
     chunks: Vec<BufferChunk>,
     scratch: Vec<T>,
     cache_key: u64,
     count: usize,
+    upload_stats: LayerUploadStats,
 }
 
 impl<T: Pod> LayerSlot<T> {
@@ -64,6 +74,7 @@ impl<T: Pod> LayerSlot<T> {
             scratch: Vec::new(),
             cache_key: 0,
             count: 0,
+            upload_stats: LayerUploadStats::default(),
         }
     }
 
@@ -76,6 +87,7 @@ impl<T: Pod> LayerSlot<T> {
         cache_key: u64,
         build: impl FnOnce(&mut Vec<T>),
     ) -> bool {
+        self.upload_stats = LayerUploadStats::default();
         if cache_key == self.cache_key {
             return false;
         }
@@ -94,6 +106,7 @@ impl<T: Pod> LayerSlot<T> {
         queue: &Queue,
         build: impl FnOnce(&mut Vec<T>),
     ) {
+        self.upload_stats = LayerUploadStats::default();
         self.scratch.clear();
         build(&mut self.scratch);
         self.count = self.scratch.len();
@@ -123,6 +136,7 @@ impl<T: Pod> LayerSlot<T> {
 
     // 桌面线程移交完整数组，旧 scratch 正好对应上一次提交的 GPU 内容。
     pub(crate) fn upload_owned(&mut self, device: &Device, queue: &Queue, key: u64, data: Vec<T>) {
+        self.upload_stats = LayerUploadStats::default();
         if key != 0 && key == self.cache_key {
             return;
         }
@@ -133,10 +147,12 @@ impl<T: Pod> LayerSlot<T> {
     }
 
     fn flush(&mut self, device: &Device, queue: &Queue, previous: &[T]) {
+        self.upload_stats.instances = self.count;
+        let instance_size = std::mem::size_of::<T>() as u64;
+        self.upload_stats.prepared_bytes = self.count as u64 * instance_size;
         if self.count == 0 {
             return;
         }
-        let instance_size = std::mem::size_of::<T>() as u64;
         self.ensure_chunks(device, self.count);
         for (i, chunk_instances) in self.scratch[..self.count].chunks(MAX_PER_CHUNK).enumerate() {
             let chunk = &mut self.chunks[i];
@@ -153,9 +169,16 @@ impl<T: Pod> LayerSlot<T> {
                 0..bytes.len()
             };
             if !range.is_empty() {
+                let write_bytes = range.len() as u64;
                 queue.write_buffer(&chunk.buffer, range.start as u64, &bytes[range]);
+                self.upload_stats.write_bytes += write_bytes;
+                self.upload_stats.write_calls += 1;
             }
         }
+    }
+
+    pub fn upload_stats(&self) -> LayerUploadStats {
+        self.upload_stats
     }
 
     /// Draw this layer into an active render pass.
@@ -167,11 +190,12 @@ impl<T: Pod> LayerSlot<T> {
         pass: &mut RenderPass<'a>,
         vertex_slot: u32,
         index_buffer: Option<&Buffer>,
-    ) {
+    ) -> u32 {
         if self.count == 0 {
-            return;
+            return 0;
         }
         let mut remaining = self.count;
+        let mut commands = 0u32;
         for chunk in &self.chunks {
             let batch_count = remaining.min(MAX_PER_CHUNK);
             if batch_count == 0 {
@@ -184,8 +208,10 @@ impl<T: Pod> LayerSlot<T> {
             } else {
                 pass.draw(0..6, 0..batch_count as u32);
             }
+            commands += 1;
             remaining -= batch_count;
         }
+        commands
     }
 
     pub fn instance_count(&self) -> usize {
@@ -262,7 +288,7 @@ impl AnyLayer {
         pass: &mut RenderPass<'a>,
         vertex_slot: u32,
         index_buffer: Option<&Buffer>,
-    ) {
+    ) -> u32 {
         match self {
             AnyLayer::Decor(l) => l.draw(pass, vertex_slot, None),
             AnyLayer::Note(l) => l.draw(pass, vertex_slot, index_buffer),

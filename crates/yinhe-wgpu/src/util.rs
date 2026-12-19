@@ -56,6 +56,31 @@ pub(super) fn begin_pianoroll_pass<'a>(
     width: u32,
     height: u32,
 ) -> RenderPass<'a> {
+    begin_pianoroll_pass_clear(encoder, target, pipeline, bind_group, width, height, true)
+}
+
+/// Same pass, optionally loading the existing target content instead of
+/// clearing it (bench/prototype overlay passes draw several block-local cull
+/// states into one target).
+pub(super) fn begin_pianoroll_pass_clear<'a>(
+    encoder: &'a mut CommandEncoder,
+    target: &'a TextureView,
+    pipeline: &'a RenderPipeline,
+    bind_group: &'a BindGroup,
+    width: u32,
+    height: u32,
+    clear: bool,
+) -> RenderPass<'a> {
+    let load = if clear {
+        LoadOp::Clear(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        })
+    } else {
+        LoadOp::Load
+    };
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("pianoroll_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -63,12 +88,7 @@ pub(super) fn begin_pianoroll_pass<'a>(
             resolve_target: None,
             depth_slice: None,
             ops: Operations {
-                load: LoadOp::Clear(Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                }),
+                load,
                 store: StoreOp::Store,
             },
         })],

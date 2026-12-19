@@ -30,14 +30,14 @@ const TRACKS: usize = 64;
 const SCREENS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Overlap {
+pub(super) enum Overlap {
     Low,
     High,
     Exact,
 }
 
 impl Overlap {
-    fn parse(raw: &str) -> Self {
+    pub(super) fn parse(raw: &str) -> Self {
         match raw {
             "high" => Self::High,
             "exact" => Self::Exact,
@@ -45,7 +45,7 @@ impl Overlap {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::High => "high",
@@ -54,9 +54,17 @@ impl Overlap {
     }
 }
 
-struct SynthMidi {
-    buckets: Box<[NoteBucket; KEY_COUNT]>,
-    tick_len: u64,
+pub(super) struct SynthMidi {
+    pub(super) buckets: Box<[NoteBucket; KEY_COUNT]>,
+    pub(super) tick_len: u64,
+}
+
+impl SynthMidi {
+    /// 基准用：替换某 key 的排序音符桶（真实内容编辑后重建桶，不计入渲染帧耗时）。
+    pub(super) fn replace_key_notes(&mut self, key: u8, mut notes: Vec<Note>) {
+        notes.sort_by_key(|n| (n.start_tick, n.end_tick, n.track));
+        self.buckets[key as usize] = NoteBucket::from_sorted(notes);
+    }
 }
 
 impl NoteSource for SynthMidi {
@@ -73,7 +81,10 @@ impl NoteSource for SynthMidi {
     }
 }
 
-fn build_synth(visible_per_screen: usize, overlap: Overlap) -> (SynthMidi, u32, u32, usize) {
+pub(super) fn build_synth(
+    visible_per_screen: usize,
+    overlap: Overlap,
+) -> (SynthMidi, u32, u32, usize) {
     let per_key = visible_per_screen.div_ceil(128).max(1);
     let screen_ticks = match overlap {
         Overlap::Low => (per_key as u32).max(1536),
@@ -177,11 +188,7 @@ fn env_usize(name: &str, default: usize) -> usize {
 }
 
 fn cpu_upload_bytes(fm: &FrameMetrics) -> usize {
-    if fm.changed {
-        fm.instances * std::mem::size_of::<yinhe_wgpu::NoteInstance>()
-    } else {
-        0
-    }
+    fm.upload_write_bytes as usize
 }
 
 struct Acc {
@@ -189,7 +196,9 @@ struct Acc {
     cpu_upload: Vec<f64>,
     cpu_draw: Vec<f64>,
     cpu_total: Vec<f64>,
-    cpu_upload_bytes: usize,
+    cpu_prepared_bytes: u64,
+    cpu_write_calls: u64,
+    cpu_upload_bytes: u64,
     gpu_block: Vec<f64>,
     gpu_draw: Vec<f64>,
     gpu_total: Vec<f64>,
@@ -204,6 +213,8 @@ impl Acc {
             cpu_upload: Vec::new(),
             cpu_draw: Vec::new(),
             cpu_total: Vec::new(),
+            cpu_prepared_bytes: 0,
+            cpu_write_calls: 0,
             cpu_upload_bytes: 0,
             gpu_block: Vec::new(),
             gpu_draw: Vec::new(),
@@ -218,7 +229,9 @@ impl Acc {
         self.cpu_upload.push(ms(cpu.upload));
         self.cpu_draw.push(ms(cpu.draw));
         self.cpu_total.push(ms(cpu.total()));
-        self.cpu_upload_bytes += cpu_upload_bytes(cpu);
+        self.cpu_prepared_bytes += cpu.upload_prepared_bytes;
+        self.cpu_write_calls += u64::from(cpu.upload_write_calls);
+        self.cpu_upload_bytes += cpu_upload_bytes(cpu) as u64;
         self.rebuilds += usize::from(cpu.changed);
         self.gpu_block.push(ms(gpu.upload));
         self.gpu_draw.push(ms(gpu.draw));
@@ -234,7 +247,7 @@ impl Acc {
         let gd = stat(&self.gpu_draw);
         let gt = stat(&self.gpu_total);
         println!(
-            "[{label}] n={} rebuilds={} | CPU block {:.2}/{:.2}/{:.2} upload {:.2}/{:.2}/{:.2} ({:.1} MiB) draw {:.2}/{:.2}/{:.2} total {:.2}/{:.2}/{:.2} ms | GPU block {:.2}/{:.2}/{:.2} draw {:.2}/{:.2}/{:.2} total {:.2}/{:.2}/{:.2} ms gpu_up {:.1} MiB",
+            "[{label}] n={} rebuilds={} | CPU block {:.2}/{:.2}/{:.2} upload {:.2}/{:.2}/{:.2} (prep {:.1} MiB / write {:.1} MiB / {} calls) draw {:.2}/{:.2}/{:.2} total {:.2}/{:.2}/{:.2} ms | GPU block {:.2}/{:.2}/{:.2} draw {:.2}/{:.2}/{:.2} total {:.2}/{:.2}/{:.2} ms gpu_up {:.1} MiB",
             self.cpu_block.len(),
             self.rebuilds,
             cb.0,
@@ -243,7 +256,9 @@ impl Acc {
             cu.0,
             cu.1,
             cu.2,
+            self.cpu_prepared_bytes as f64 / 1_048_576.0,
             self.cpu_upload_bytes as f64 / 1_048_576.0,
+            self.cpu_write_calls,
             cd.0,
             cd.1,
             cd.2,

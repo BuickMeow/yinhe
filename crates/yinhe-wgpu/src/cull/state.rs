@@ -145,6 +145,10 @@ pub(crate) struct CullState {
     /// `Some(i)` = 摘要档位 i。切层必须重新 dispatch（输出 buffer 不同）。
     last_cull_level: Option<usize>,
 
+    /// 基准/诊断：最近一次实际 dispatch 的候选 chunk 数。
+    /// chunk 容量 256 槽，用于估算按候选分配的局部可见索引/参数工作区。
+    last_dispatched_chunks: u32,
+
     /// LOD 摘要档位（与 `pianoroll::SUMMARY_BLOCK_TICKS` 对齐）。
     /// 每档持有自己的 per-key buffers/bind groups；数据量远小于原始层。
     pub(crate) summary_levels: Vec<SummaryLevel>,
@@ -363,6 +367,7 @@ impl CullState {
             uploaded_key_revisions: [0; KEY_COUNT],
             last_cull_uniforms: None,
             last_cull_level: None,
+            last_dispatched_chunks: 0,
             summary_levels,
             notes_dirty: false,
             use_indirect,
@@ -403,10 +408,10 @@ impl CullState {
         &mut self,
         queue: &Queue,
         track_selected: &std::collections::HashSet<u16>,
-    ) {
+    ) -> bool {
         // 轨道编号求和无法区分空集与 {0}，也不能区分 {1,2} 与 {3}。
         if &self.selected_tracks == track_selected {
-            return;
+            return false;
         }
         self.selected_tracks.clone_from(track_selected);
         let mut words = vec![0u32; crate::vertex::MAX_TRACKS / 32];
@@ -418,6 +423,7 @@ impl CullState {
         }
         queue.write_buffer(&self.track_selected_buffer, 0, bytemuck::cast_slice(&words));
         self.notes_dirty = true;
+        true
     }
 
     /// Upload notes for all KEY_COUNT keys. `notes` is a flat buffer; `per_key_offsets`
@@ -621,6 +627,10 @@ impl CullState {
         self.use_indirect
     }
 
+    pub(crate) fn last_dispatched_chunks(&self) -> u32 {
+        self.last_dispatched_chunks
+    }
+
     /// The per-key vertex-stage bind group (only `all_instances`).
     /// Render pass 用它做索引间接读，不会把 exclusive 的 visible_indices
     /// usage 带进 render scope。
@@ -729,6 +739,7 @@ impl CullState {
         }
         self.last_cull_uniforms = None;
         self.last_cull_level = None;
+        self.last_dispatched_chunks = 0;
         self.notes_dirty = false;
     }
 
@@ -816,6 +827,8 @@ impl CullState {
                 total_chunks += info[key * 64];
             }
         }
+        let _ = dispatched_keys;
+        self.last_dispatched_chunks = total_chunks;
         tracing::debug!(
             "[cull-dispatch] scroll_x={} ts={} te={} dispatched_keys={dispatched_keys} total_chunks={total_chunks}",
             uniforms.scroll_x,
@@ -980,7 +993,9 @@ impl CullState {
         key_lo: u8,
         key_hi: u8,
         uniforms: &Uniforms,
-    ) {
+    ) -> (u32, u32) {
+        let mut commands = 0u32;
+        let mut entries = 0u32;
         pass.set_pipeline(note_pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(index_buffer.slice(..), IndexFormat::Uint32);
@@ -1007,9 +1022,12 @@ impl CullState {
             for &(instance_count, first_instance) in chunks {
                 if instance_count > 0 {
                     pass.draw_indexed(0..6, 0, first_instance..first_instance + instance_count);
+                    commands += 1;
+                    entries += 1;
                 }
             }
         }
+        (commands, entries)
     }
 
     /// 桌面间接绘制：零回读，每个 key 一次 `multi_draw_indexed_indirect`。
@@ -1033,7 +1051,9 @@ impl CullState {
         key_lo: u8,
         key_hi: u8,
         uniforms: &Uniforms,
-    ) {
+    ) -> (u32, u32) {
+        let mut commands = 0u32;
+        let mut entries = 0u32;
         pass.set_pipeline(note_pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(index_buffer.slice(..), IndexFormat::Uint32);
@@ -1060,11 +1080,16 @@ impl CullState {
             // [chunk_total, chunk_total + chunk_count) = 选中（后画，置顶）。
             let chunk_total = self.per_key_chunk_total(key) as u64;
             pass.multi_draw_indexed_indirect(args_buf, 0, chunk_count);
+            commands += 1;
+            entries += chunk_count;
             // Metal 会逐条处理间接命令，即使 instance_count 为零。
             if !self.selected_tracks.is_empty() {
                 pass.multi_draw_indexed_indirect(args_buf, chunk_total * 20, chunk_count);
+                commands += 1;
+                entries += chunk_count;
             }
         }
+        (commands, entries)
     }
 
     /// 原始层每 key 的 chunk 容量（ceil(count/256)），args 缓冲分区用。
@@ -1193,13 +1218,14 @@ impl CullState {
             return false;
         };
         let (tick_start, tick_end) = visible_tick_range(uniforms);
-        summary.write_dispatch_info(
+        let (_, total_chunks) = summary.write_dispatch_info(
             queue,
             &self.dispatch_args_buffer,
             tick_start,
             tick_end,
             uniforms,
         );
+        self.last_dispatched_chunks = total_chunks;
 
         let mut cull_pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("summary_cull"),
@@ -1248,10 +1274,12 @@ impl CullState {
         key_hi: u8,
         level: usize,
         uniforms: &Uniforms,
-    ) {
+    ) -> (u32, u32) {
         let Some(summary) = self.summary_levels.get(level) else {
-            return;
+            return (0, 0);
         };
+        let mut commands = 0u32;
+        let mut entries = 0u32;
         pass.set_pipeline(note_pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_index_buffer(index_buffer.slice(..), IndexFormat::Uint32);
@@ -1278,10 +1306,15 @@ impl CullState {
             // chunk_total * 20（与 cull.wgsl 的 wg + chunk_total 一致）。
             let chunk_total = summary.per_key_chunks[key as usize] as u64;
             pass.multi_draw_indexed_indirect(args_buf, 0, chunk_count);
+            commands += 1;
+            entries += chunk_count;
             // Metal 会逐条处理间接命令，即使 instance_count 为零。
             if !self.selected_tracks.is_empty() {
                 pass.multi_draw_indexed_indirect(args_buf, chunk_total * 20, chunk_count);
+                commands += 1;
+                entries += chunk_count;
             }
         }
+        (commands, entries)
     }
 }

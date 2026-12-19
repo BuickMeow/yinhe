@@ -272,8 +272,10 @@ impl SummaryLevel {
         tick_start: u32,
         tick_end: u32,
         uniforms: &crate::vertex::Uniforms,
-    ) {
+    ) -> (u32, u32) {
         let mut info = [0u32; KEY_COUNT * 64];
+        let mut dispatched_keys = 0u32;
+        let mut total_chunks = 0u32;
         for key in 0..KEY_COUNT {
             let slot = key * 64;
             let (c_lo, c_hi) = if uniforms.pr_key_hidden(key as u8) {
@@ -286,6 +288,10 @@ impl SummaryLevel {
             };
             let chunks = c_hi - c_lo;
             self.frame_chunks[key] = chunks;
+            if chunks > 0 {
+                dispatched_keys += 1;
+                total_chunks += chunks;
+            }
             info[slot] = chunks.min(65535);
             info[slot + 1] = chunks.div_ceil(65535);
             info[slot + 2] = 1;
@@ -293,6 +299,7 @@ impl SummaryLevel {
             info[slot + 4] = c_lo;
         }
         queue.write_buffer(dispatch_args, 0, bytemuck::cast_slice(&info));
+        (dispatched_keys, total_chunks)
     }
 }
 

@@ -34,6 +34,40 @@ pub struct PrepareTimings {
     pub instance_count: usize,
 }
 
+/// 基准/诊断：经过 `InstanceRenderer` 的累计实际上传统计（对应 queue.write_buffer）。
+/// 只统计 API 提交的字节/次数，不含驱动内部 staging/拷贝。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuUploadStats {
+    pub note_bytes: u64,
+    pub note_calls: u32,
+    pub summary_bytes: u64,
+    pub summary_calls: u32,
+    /// cull dispatch args（KEY_COUNT*64*4 = 64 KiB/次）等控制缓冲写入。
+    pub args_bytes: u64,
+    pub args_calls: u32,
+    pub mask_bytes: u64,
+    pub mask_calls: u32,
+    pub uniform_bytes: u64,
+    pub uniform_calls: u32,
+}
+
+impl GpuUploadStats {
+    pub fn total_bytes(&self) -> u64 {
+        self.note_bytes
+            + self.summary_bytes
+            + self.args_bytes
+            + self.mask_bytes
+            + self.uniform_bytes
+    }
+    pub fn total_calls(&self) -> u32 {
+        self.note_calls
+            + self.summary_calls
+            + self.args_calls
+            + self.mask_calls
+            + self.uniform_calls
+    }
+}
+
 pub struct InstanceRenderer {
     device: Device,
     queue: Queue,
@@ -72,6 +106,9 @@ pub struct InstanceRenderer {
         std::sync::mpsc::Receiver<Arc<crate::automation::VelocitySummary>>,
         u64,
     )>,
+    upload_stats: GpuUploadStats,
+    last_draw_calls: u32,
+    last_draw_entries: u32,
 }
 
 /// Generates a typed `upload_*_layer` method for one layer variant.
@@ -172,18 +209,43 @@ impl InstanceRenderer {
                 velocity_rebuild: None,
                 velocity_markers: Vec::new(),
                 velocity_selection_hash: 0,
+                upload_stats: GpuUploadStats::default(),
+                last_draw_calls: 0,
+                last_draw_entries: 0,
             }
         })
     }
 
     /// Upload uniforms to the GPU.  Skips the write when the value is unchanged.
     pub fn upload_uniforms(&mut self, uniforms: Uniforms) {
-        crate::util::write_uniforms_if_changed(
+        if crate::util::write_uniforms_if_changed(
             &self.queue,
             &self.render.uniform_buffer,
             &mut self.cached_uniforms,
             uniforms,
-        );
+        ) {
+            self.upload_stats.uniform_bytes += bytemuck::bytes_of(&uniforms).len() as u64;
+            self.upload_stats.uniform_calls += 1;
+        }
+    }
+
+    /// 累计实际写入统计（基准/诊断）。调用方可取前后差值得到单帧写入。
+    pub fn gpu_upload_stats(&self) -> GpuUploadStats {
+        self.upload_stats
+    }
+
+    pub fn last_draw_calls(&self) -> u32 {
+        self.last_draw_calls
+    }
+
+    /// 间接绘制条目数（multi_draw 内的 chunk 数之和）；非间接路径等于 draw calls。
+    pub fn last_draw_entries(&self) -> u32 {
+        self.last_draw_entries
+    }
+
+    /// 最近一次 dispatch 的候选 chunk 容量（chunk*256，近似候选槽位）。只在 cull 路径有效。
+    pub fn last_dispatched_candidate_capacity(&self) -> u32 {
+        self.cull.last_dispatched_chunks().saturating_mul(256)
     }
 
     /// 上传 PR 音名标签图集（R8 覆盖率 + 每 key 度量）。
@@ -426,10 +488,20 @@ impl InstanceRenderer {
         }
     }
 
-    pub(crate) fn upload_owned_notes(&mut self, index: usize, key: u64, notes: Vec<NoteInstance>) {
+    /// 上传 CPU 构建的完整实例数组（所有权移交；key 相同则跳过）。
+    /// 桌面渲染线程和基准共用；返回实际写入统计可用 `note_layer_upload_stats` 查询。
+    pub fn upload_owned_notes(&mut self, index: usize, key: u64, notes: Vec<NoteInstance>) {
         self.ensure_layer(index, LayerKind::Note);
         if let AnyLayer::Note(slot) = &mut self.layers[index] {
             slot.upload_owned(&self.device, &self.queue, key, notes);
+        }
+    }
+
+    /// 最近一次 `Note` 图层上传的实际差分写入统计（实例数/准备字节/write_buffer 字节和次数）。
+    pub fn note_layer_upload_stats(&self, index: usize) -> Option<crate::layer::LayerUploadStats> {
+        match self.layers.get(index)? {
+            AnyLayer::Note(slot) => Some(slot.upload_stats()),
+            _ => None,
         }
     }
 
@@ -454,12 +526,19 @@ impl InstanceRenderer {
     /// emitting hidden tracks' notes even from stale (pre-rebuild) buffers.
     pub fn upload_track_mask(&mut self, track_visible: &[bool]) {
         self.cull.upload_track_mask(&self.queue, track_visible);
+        self.upload_stats.mask_bytes +=
+            (crate::vertex::MAX_TRACKS / 32 * std::mem::size_of::<u32>()) as u64;
+        self.upload_stats.mask_calls += 1;
     }
 
     /// Upload the per-track selection bitmask (selected tracks drawn on top).
     /// Safe to call every frame: no-op when the selection set is unchanged.
     pub fn upload_track_selected(&mut self, track_selected: &std::collections::HashSet<u16>) {
-        self.cull.upload_track_selected(&self.queue, track_selected);
+        if self.cull.upload_track_selected(&self.queue, track_selected) {
+            self.upload_stats.mask_bytes +=
+                (crate::vertex::MAX_TRACKS / 32 * std::mem::size_of::<u32>()) as u64;
+            self.upload_stats.mask_calls += 1;
+        }
     }
 
     /// Upload ALL note instances to the persistent GPU buffer for compute cull.
@@ -480,6 +559,16 @@ impl InstanceRenderer {
             key_revisions,
         ) {
             tracing::error!("[cull] 全量上传音符失败（显存预算不足，已降级跳过）：{e}");
+        } else {
+            let mut calls = 0u32;
+            for key in 0..KEY_COUNT {
+                if per_key_offsets[key + 1] > per_key_offsets[key] {
+                    calls += 1;
+                }
+            }
+            self.upload_stats.note_bytes +=
+                notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+            self.upload_stats.note_calls += calls;
         }
     }
 
@@ -506,6 +595,11 @@ impl InstanceRenderer {
             tracing::error!("[cull] 单 key 上传失败（显存预算不足，已降级跳过）：{e}");
             return false;
         }
+        if !notes.is_empty() {
+            self.upload_stats.note_bytes +=
+                notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+            self.upload_stats.note_calls += 1;
+        }
         self.cull.uploaded_key_revisions[key as usize] = revision;
         true
     }
@@ -529,6 +623,18 @@ impl InstanceRenderer {
             summaries,
         ) {
             tracing::error!("[cull] 摘要全量上传失败（显存预算不足，已降级跳过）：{e}");
+        } else {
+            for (notes, offsets) in summaries {
+                let mut calls = 0u32;
+                for key in 0..KEY_COUNT {
+                    if offsets[key + 1] > offsets[key] {
+                        calls += 1;
+                    }
+                }
+                self.upload_stats.summary_bytes +=
+                    notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+                self.upload_stats.summary_calls += calls;
+            }
         }
     }
 
@@ -541,14 +647,20 @@ impl InstanceRenderer {
         key: u8,
         notes: &[NoteInstance],
     ) -> bool {
-        self.cull.upload_summary_key(
+        let ok = self.cull.upload_summary_key(
             &self.device,
             &self.queue,
             &self.render.uniform_buffer,
             level,
             key,
             notes,
-        )
+        );
+        if ok && !notes.is_empty() {
+            self.upload_stats.summary_bytes +=
+                notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+            self.upload_stats.summary_calls += 1;
+        }
+        ok
     }
 
     /// Whether any LOD summary level is uploaded.
@@ -736,33 +848,110 @@ impl InstanceRenderer {
             self.layers.len()
         );
         self.last_lod_block = None;
+        self.last_draw_calls = 0;
+        self.last_draw_entries = 0;
         if self.cull.is_ready() {
-            self.draw_with_cull(encoder, target, width, height);
+            self.draw_with_cull_mode(target, width, height, true, true);
         } else {
-            self.draw_legacy(encoder, target, width, height);
+            let (calls, entries) = self.draw_legacy(encoder, target, width, height);
+            self.last_draw_calls = calls;
+            self.last_draw_entries = entries;
         }
+    }
+
+    /// 基准/实验原型专用：只绘制 cull 后的音符层，不画静态层、不强制清屏。
+    /// 允许把多个局部驻留块的 cull 结果叠进同一目标（同一格式、同 pipeline）。
+    /// 生产路径继续只调用 `draw`。
+    pub fn draw_culled_notes_overlay(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        clear: bool,
+    ) {
+        self.last_lod_block = None;
+        self.last_draw_calls = 0;
+        self.last_draw_entries = 0;
+        if self.cull.is_ready() {
+            self.draw_with_cull_mode(target, width, height, clear, false);
+            return;
+        }
+        if !clear {
+            return;
+        }
+        // 空块：仅清屏（无 draw call）。
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor::default());
+        let pass = crate::util::begin_pianoroll_pass_clear(
+            &mut enc,
+            target,
+            &self.render.pipeline,
+            &self.render.bind_group,
+            width,
+            height,
+            true,
+        );
+        drop(pass);
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// 基准/实验原型专用：直接绘制 Note 层（不含静态层），可选清屏/叠加。
+    /// 与 `draw_culled_notes_overlay` 对称，供局部块直接绘制原型按块顺序组合。
+    pub fn draw_note_layers_overlay(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        clear: bool,
+    ) {
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor::default());
+        let mut pass = crate::util::begin_pianoroll_pass_clear(
+            &mut enc,
+            target,
+            &self.render.pipeline,
+            &self.render.bind_group,
+            width,
+            height,
+            clear,
+        );
+        let mut calls = 0u32;
+        for layer in &self.layers {
+            if layer.kind() == LayerKind::Note {
+                pass.set_pipeline(&self.render.note_direct_pipeline);
+                calls += layer.draw(&mut pass, 0, Some(&self.render.index_buffer));
+            }
+        }
+        drop(pass);
+        self.queue.submit([enc.finish()]);
+        self.last_draw_calls = calls;
+        self.last_draw_entries = calls;
     }
 
     /// Draw decor → velocity → curve layers (shared by both draw paths).
     /// Notes are handled separately by each path (legacy: CPU-built note layers;
     /// cull: GPU compute culled notes + ghost layer).
-    fn draw_static_layers(&self, pass: &mut RenderPass<'_>) {
+    /// 返回 (draw commands, draw entries)。
+    fn draw_static_layers(&self, pass: &mut RenderPass<'_>) -> (u32, u32) {
+        let mut calls = 0u32;
         for layer in &self.layers {
             if layer.kind() == LayerKind::Decor {
                 pass.set_pipeline(&self.render.pipeline);
-                layer.draw(pass, 0, None);
+                calls += layer.draw(pass, 0, None);
             }
         }
         for layer in &self.layers {
             if layer.kind() == LayerKind::Velocity {
                 pass.set_pipeline(&self.render.velocity_pipeline);
-                layer.draw(pass, 0, Some(&self.render.index_buffer));
+                calls += layer.draw(pass, 0, Some(&self.render.index_buffer));
             }
         }
         for layer in &self.layers {
             if layer.kind() == LayerKind::Curve {
                 pass.set_pipeline(&self.render.curve_pipeline);
-                layer.draw(pass, 0, None);
+                calls += layer.draw(pass, 0, None);
             }
         }
         // 折叠自动化预览叠加层：预乘 alpha + Max 混合，整层不透明度恒定，
@@ -770,9 +959,10 @@ impl InstanceRenderer {
         for layer in &self.layers {
             if layer.kind() == LayerKind::CurveOverlay {
                 pass.set_pipeline(&self.render.curve_overlay_pipeline);
-                layer.draw(pass, 0, None);
+                calls += layer.draw(pass, 0, None);
             }
         }
+        (calls, calls)
     }
 
     /// Legacy draw (no GPU cull): draw all decor layers then all note layers.
@@ -784,7 +974,7 @@ impl InstanceRenderer {
         target: &TextureView,
         width: u32,
         height: u32,
-    ) {
+    ) -> (u32, u32) {
         let mut pass = crate::util::begin_pianoroll_pass(
             encoder,
             target,
@@ -794,15 +984,18 @@ impl InstanceRenderer {
             height,
         );
 
-        self.draw_static_layers(&mut pass);
+        let (mut calls, mut entries) = self.draw_static_layers(&mut pass);
 
         // Step 4: all note layers
         for layer in &self.layers {
             if layer.kind() == LayerKind::Note {
                 pass.set_pipeline(&self.render.note_direct_pipeline);
-                layer.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                let n = layer.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                calls += n;
+                entries += n;
             }
         }
+        (calls, entries)
     }
 
     /// Compute the visible key range from cached uniforms (PR mode only).
@@ -865,12 +1058,13 @@ impl InstanceRenderer {
     /// GPU compute cull draw: dispatch cull pass, then draw layers.
     ///
     /// Z-order: decor (bg + grid) → velocity bars → curve (automation) → culled notes → ghost notes.
-    fn draw_with_cull(
+    fn draw_with_cull_mode(
         &mut self,
-        _encoder: &mut CommandEncoder,
         target: &TextureView,
         width: u32,
         height: u32,
+        clear: bool,
+        draw_static: bool,
     ) {
         tracing::debug!(
             "[cull-draw] is_ready={} cached_scroll_x={:?} cached_ppu={:?} cached_mode={:?}",
@@ -897,9 +1091,11 @@ impl InstanceRenderer {
             let mut enc = self
                 .device
                 .create_command_encoder(&CommandEncoderDescriptor::default());
+            let mut calls = 0u32;
+            let mut entries = 0u32;
             if let Some(level) = summary_level {
                 self.last_lod_block = crate::pianoroll::SUMMARY_BLOCK_TICKS.get(level).copied();
-                let _ = self.cull.dispatch_summary(
+                let executed = self.cull.dispatch_summary(
                     &mut enc,
                     &self.queue,
                     key_lo,
@@ -907,16 +1103,25 @@ impl InstanceRenderer {
                     level,
                     &uniforms,
                 );
-                let mut pass = crate::util::begin_pianoroll_pass(
+                if executed {
+                    self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
+                    self.upload_stats.args_calls += 1;
+                }
+                let mut pass = crate::util::begin_pianoroll_pass_clear(
                     &mut enc,
                     target,
                     &self.render.pipeline,
                     &self.render.bind_group,
                     width,
                     height,
+                    clear,
                 );
-                self.draw_static_layers(&mut pass);
-                self.cull.draw_summary_indirect(
+                if draw_static {
+                    let (c, e) = self.draw_static_layers(&mut pass);
+                    calls += c;
+                    entries += e;
+                }
+                let (c, e) = self.cull.draw_summary_indirect(
                     &mut pass,
                     &self.render.note_pipeline,
                     &self.render.bind_group,
@@ -926,30 +1131,46 @@ impl InstanceRenderer {
                     level,
                     &uniforms,
                 );
-                let ghost = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note);
-                if let Some(ghost) = ghost {
+                calls += c;
+                entries += e;
+                if draw_static
+                    && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
+                {
                     pass.set_pipeline(&self.render.note_direct_pipeline);
-                    ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                    let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                    calls += n;
+                    entries += n;
                 }
                 drop(pass);
                 self.queue.submit([enc.finish()]);
+                self.last_draw_calls = calls;
+                self.last_draw_entries = entries;
                 return;
             }
             self.last_lod_block = None;
             // 单 encoder：compute cull → render pass，GPU 内 barrier，无 CPU 同步
-            let _ = self
-                .cull
-                .dispatch_cull(&mut enc, &self.queue, key_lo, key_hi, &uniforms);
-            let mut pass = crate::util::begin_pianoroll_pass(
+            let executed =
+                self.cull
+                    .dispatch_cull(&mut enc, &self.queue, key_lo, key_hi, &uniforms);
+            if executed {
+                self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
+                self.upload_stats.args_calls += 1;
+            }
+            let mut pass = crate::util::begin_pianoroll_pass_clear(
                 &mut enc,
                 target,
                 &self.render.pipeline,
                 &self.render.bind_group,
                 width,
                 height,
+                clear,
             );
-            self.draw_static_layers(&mut pass);
-            self.cull.draw_visible_notes_indirect(
+            if draw_static {
+                let (c, e) = self.draw_static_layers(&mut pass);
+                calls += c;
+                entries += e;
+            }
+            let (c, e) = self.cull.draw_visible_notes_indirect(
                 &mut pass,
                 &self.render.note_pipeline,
                 &self.render.bind_group,
@@ -958,16 +1179,25 @@ impl InstanceRenderer {
                 key_hi,
                 &uniforms,
             );
-            let ghost = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note);
-            if let Some(ghost) = ghost {
+            calls += c;
+            entries += e;
+            if draw_static
+                && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
+            {
                 pass.set_pipeline(&self.render.note_direct_pipeline);
-                ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                calls += n;
+                entries += n;
             }
             drop(pass);
             self.queue.submit([enc.finish()]);
+            self.last_draw_calls = calls;
+            self.last_draw_entries = entries;
             return;
         }
         // Adreno 分支：compute 单独提交后同步读回，再渲染
+        let mut calls = 0u32;
+        let mut entries = 0u32;
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
@@ -975,6 +1205,8 @@ impl InstanceRenderer {
             .cull
             .dispatch_cull(&mut enc, &self.queue, key_lo, key_hi, &uniforms);
         if executed {
+            self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
+            self.upload_stats.args_calls += 1;
             self.queue.submit([enc.finish()]);
             self.cull.readback_args_to_cpu(&self.device, &self.queue);
         }
@@ -982,18 +1214,23 @@ impl InstanceRenderer {
         let mut enc2 = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
-        let mut pass = crate::util::begin_pianoroll_pass(
+        let mut pass = crate::util::begin_pianoroll_pass_clear(
             &mut enc2,
             target,
             &self.render.pipeline,
             &self.render.bind_group,
             width,
             height,
+            clear,
         );
 
-        self.draw_static_layers(&mut pass);
+        if draw_static {
+            let (c, e) = self.draw_static_layers(&mut pass);
+            calls += c;
+            entries += e;
+        }
 
-        self.cull.draw_visible_notes(
+        let (c, e) = self.cull.draw_visible_notes(
             &mut pass,
             &self.render.note_pipeline,
             &self.render.bind_group,
@@ -1002,14 +1239,21 @@ impl InstanceRenderer {
             key_hi,
             &uniforms,
         );
+        calls += c;
+        entries += e;
 
-        let ghost = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note);
-        if let Some(ghost) = ghost {
+        if draw_static
+            && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
+        {
             pass.set_pipeline(&self.render.note_direct_pipeline);
-            ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+            calls += n;
+            entries += n;
         }
         drop(pass);
         self.queue.submit([enc2.finish()]);
+        self.last_draw_calls = calls;
+        self.last_draw_entries = entries;
     }
 
     /// 当前 GPU 主题（从全局读取，随用户主题切换自动更新）。

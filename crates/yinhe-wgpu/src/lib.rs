@@ -22,12 +22,12 @@ mod shader_tests;
 #[cfg(test)]
 mod summary_bench;
 
-pub use layer::{LayerSlot, layer_cache_key};
+pub use layer::{LayerSlot, LayerUploadStats, layer_cache_key};
 pub use note_buffer_key::{NoteBufferKey, hash_hidden};
 pub use note_cache::{NoteCacheParams, NoteLayerCache, NoteWindow, plan_window};
 pub use note_label::{NOTE_LABEL_ATLAS_KEYS, NOTE_LABEL_METRIC_VECS, NoteLabelAtlas};
 pub use render_thread::{NoteLayerData, RenderJob, RenderThreadHandle};
-pub use renderer::{GpuCaps, InstanceRenderer, PrepareTimings};
+pub use renderer::{GpuCaps, GpuUploadStats, InstanceRenderer, PrepareTimings};
 pub use util::{hash_bools, hash_f32s, hash_f64s, hash_time_sigs};
 pub use vertex::{
     DrawInstance, MAX_TRACKS, NoteInstance, Uniforms, VelocityBarInstance, pack_props, pack_rgba,
@@ -49,5 +49,5 @@ pub use pianoroll::{
     PianorollRenderJob, SUMMARY_BLOCK_TICKS, SUMMARY_MAX_PX, build_all_notes, build_ghost_note,
     build_key_notes, build_key_notes_in_range, build_key_summary, build_key_summary_in_range,
     build_notes, build_render_job, build_selection_uniform, build_summaries, build_summary,
-    build_summary_notes, fill_selection_filter, select_summary_level,
+    build_summary_notes, compact_identical_geometry, fill_selection_filter, select_summary_level,
 };

@@ -288,15 +288,26 @@ pub(super) fn make_colors(count: usize) -> Vec<[f32; 4]> {
 #[derive(Clone, Copy, Default)]
 pub(super) struct FrameMetrics {
     pub(super) prepare: Duration,
+    /// 独立 CPU 复制/扁平拼接耗时（CPU 路径所有权移交后为 0）。
+    pub(super) copy: Duration,
     pub(super) upload: Duration,
+    /// UI 线程命令录制+提交耗时（不含等待 GPU 完成）。
     pub(super) draw: Duration,
+    /// device.poll 等待 GPU 完成耗时（基准同步帧口径）。
+    pub(super) wait: Duration,
     pub(super) changed: bool,
     pub(super) instances: usize,
+    /// CPU 侧 Prepared 字节（移交/构建的实例字节）。
+    pub(super) upload_prepared_bytes: u64,
+    /// 实际 queue.write_buffer 音符数据字节/总字节/调用次数。
+    pub(super) upload_note_bytes: u64,
+    pub(super) upload_write_bytes: u64,
+    pub(super) upload_write_calls: u32,
 }
 
 impl FrameMetrics {
     pub(super) fn total(&self) -> Duration {
-        self.prepare + self.upload + self.draw
+        self.prepare + self.copy + self.upload + self.draw + self.wait
     }
 }
 
@@ -316,6 +327,13 @@ impl CpuPath {
 
     pub(super) fn readback(&self, device: &Device, queue: &Queue) -> Vec<u8> {
         read_rgba(device, queue, &self.target, WIDTH, HEIGHT)
+    }
+
+    pub(super) fn draw_diag(&self) -> (u32, u32) {
+        (
+            self.renderer.last_draw_calls(),
+            self.renderer.last_draw_entries(),
+        )
     }
 
     pub(super) fn new(
@@ -369,33 +387,59 @@ impl CpuPath {
         });
         let prepare = t.elapsed();
         let mut upload = Duration::ZERO;
+        let mut upload_prepared_bytes = 0u64;
+        let mut upload_note_bytes = 0u64;
+        let mut upload_write_bytes = 0u64;
+        let mut upload_write_calls = 0u32;
         if changed {
             let instances = self.cache.take_instances();
             self.last_instances = instances.len();
             let key = self.cache.cache_key();
             let t = Instant::now();
-            self.renderer
-                .upload_note_layer(0, key, |out| out.extend_from_slice(&instances));
+            // 与桌面 render_thread 一致：所有权移交 + LayerSlot dirty_bytes 差分上传。
+            self.renderer.upload_owned_notes(0, key, instances);
             upload = t.elapsed();
+            if let Some(stats) = self.renderer.note_layer_upload_stats(0) {
+                upload_prepared_bytes = stats.prepared_bytes;
+                upload_note_bytes = stats.write_bytes;
+                upload_write_bytes = stats.write_bytes;
+                upload_write_calls = stats.write_calls;
+            }
         }
+        let stats_before = self.renderer.gpu_upload_stats();
         let t = Instant::now();
         self.renderer.upload_uniforms(uniforms);
         upload += t.elapsed();
+        let stats_after = self.renderer.gpu_upload_stats();
+        upload_write_bytes += stats_after
+            .total_bytes()
+            .saturating_sub(stats_before.total_bytes());
+        upload_write_calls += stats_after
+            .total_calls()
+            .saturating_sub(stats_before.total_calls());
         let t = Instant::now();
         let mut enc = device.create_command_encoder(&Default::default());
         self.renderer
             .draw(&mut enc, &self.target_view, WIDTH, HEIGHT);
         queue.submit([enc.finish()]);
+        let draw = t.elapsed();
+        let t = Instant::now();
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll failed");
-        let draw = t.elapsed();
+        let wait = t.elapsed();
         FrameMetrics {
             prepare,
+            copy: Duration::ZERO,
             upload,
             draw,
+            wait,
             changed,
             instances: self.last_instances,
+            upload_prepared_bytes,
+            upload_note_bytes,
+            upload_write_bytes,
+            upload_write_calls,
         }
     }
 }
@@ -410,6 +454,11 @@ pub(super) struct GpuInitMetrics {
     pub(super) summary_count: usize,
     /// (block_ticks, 段数, 构建 ms) 共 8 档。
     pub(super) summary_levels: Vec<(u32, usize, f64)>,
+    /// 全量驻留的 visible+args 工作区容量（chunk*256*4B + chunk*40B）。
+    /// 供「局部工作区」估算：全曲工作区 - 当前候选工作区。
+    pub(super) workspace_bytes: u64,
+    /// 音符/摘要数据缓冲按 per-key max(bytes,4096) 的实际分配量。
+    pub(super) payload_buffer_bytes: u64,
 }
 
 pub(super) struct GpuPath {
@@ -432,6 +481,25 @@ impl GpuPath {
 
     pub(super) fn readback(&self, device: &Device, queue: &Queue) -> Vec<u8> {
         read_rgba(device, queue, &self.target, WIDTH, HEIGHT)
+    }
+
+    pub(super) fn draw_diag(&self) -> (u32, u32) {
+        (
+            self.renderer.last_draw_calls(),
+            self.renderer.last_draw_entries(),
+        )
+    }
+
+    pub(super) fn candidate_capacity(&self) -> u32 {
+        self.renderer.last_dispatched_candidate_capacity()
+    }
+
+    pub(super) fn lod_block(&self) -> Option<u32> {
+        self.renderer.lod_block()
+    }
+
+    pub(super) fn gpu_stats(&self) -> yinhe_wgpu::GpuUploadStats {
+        self.renderer.gpu_upload_stats()
     }
 
     pub(super) fn new(
@@ -492,6 +560,25 @@ impl GpuPath {
         let (notes, offsets) = build_all_notes(model, hidden_notes, track_visible);
         metrics.build_notes = elapsed_ms(t);
         metrics.notes_count = notes.len();
+        let per_key_workspace = |offs: &[u32; KEY_COUNT + 1]| -> u64 {
+            (0..KEY_COUNT)
+                .map(|k| {
+                    let n = offs[k + 1].saturating_sub(offs[k]) as u64;
+                    let chunks = n.div_ceil(256);
+                    chunks * (256 * 4 + 40)
+                })
+                .sum()
+        };
+        let per_key_payload = |offs: &[u32; KEY_COUNT + 1]| -> u64 {
+            (0..KEY_COUNT)
+                .map(|k| {
+                    let n = offs[k + 1].saturating_sub(offs[k]) as u64;
+                    if n == 0 { 0 } else { (n * 12).max(4096) }
+                })
+                .sum()
+        };
+        metrics.workspace_bytes = per_key_workspace(&offsets);
+        metrics.payload_buffer_bytes = per_key_payload(&offsets);
 
         let t = Instant::now();
         self.renderer
@@ -506,6 +593,8 @@ impl GpuPath {
                 let t = Instant::now();
                 let (summary, summary_offsets) = build_summary(&notes, &offsets, block);
                 levels.push((block, summary.len(), elapsed_ms(t)));
+                metrics.workspace_bytes += per_key_workspace(&summary_offsets);
+                metrics.payload_buffer_bytes += per_key_payload(&summary_offsets);
                 summaries.push((summary, summary_offsets));
             }
             metrics.build_summaries = elapsed_ms(t_all);
@@ -575,6 +664,7 @@ impl GpuPath {
     ) -> FrameMetrics {
         let tv_hash = hash_bools(track_visible);
         let hidden_hash = hash_hidden(hidden_notes);
+        let stats_before = self.renderer.gpu_upload_stats();
         let t = Instant::now();
         upload(GpuUploadState {
             pianoroll: &mut self.renderer,
@@ -604,20 +694,35 @@ impl GpuPath {
         self.renderer
             .draw(&mut enc, &self.target_view, WIDTH, HEIGHT);
         queue.submit([enc.finish()]);
+        let draw = t.elapsed();
+        let t = Instant::now();
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll failed");
-        let draw = t.elapsed();
+        let wait = t.elapsed();
+        let stats_after = self.renderer.gpu_upload_stats();
         FrameMetrics {
             prepare: Duration::ZERO,
+            copy: Duration::ZERO,
             upload: upload_time,
             draw,
+            wait,
             changed: false,
             instances: 0,
+            upload_prepared_bytes: 0,
+            upload_note_bytes: stats_after
+                .note_bytes
+                .saturating_sub(stats_before.note_bytes),
+            upload_write_bytes: stats_after
+                .total_bytes()
+                .saturating_sub(stats_before.total_bytes()),
+            upload_write_calls: stats_after
+                .total_calls()
+                .saturating_sub(stats_before.total_calls()),
         }
     }
 
-    fn is_settled(
+    pub(super) fn is_settled(
         &self,
         revision: u64,
         revisions: &[u64; KEY_COUNT],
@@ -634,7 +739,7 @@ impl GpuPath {
         self.rebuild.is_none() && self.last_cull_revision == expected
     }
 
-    fn rebuild_uploading(&self) -> bool {
+    pub(super) fn rebuild_uploading(&self) -> bool {
         matches!(self.rebuild, Some(CullRebuild::Uploading { .. }))
     }
 }
