@@ -31,11 +31,11 @@ use yinhe_types::{KEY_COUNT, NoteSource, Orientation, PianoRollView, TimelineVie
 
 use yinhe_wgpu::{
     InstanceRenderer, NoteBufferKey, NoteCacheParams, NoteLayerCache, SUMMARY_BLOCK_TICKS,
-    Uniforms, build_all_notes, build_summary, hash_bools, hash_hidden, plan_window,
+    Uniforms, build_all_notes, build_summary_from_source, hash_bools, hash_hidden, plan_window,
     select_summary_level,
 };
 
-use super::{CullRebuild, GpuUploadState, HiddenKeyMask, hidden_key_mask, upload};
+use super::{GpuUploadState, HiddenKeyMask, hidden_key_mask, upload};
 
 pub(super) const WIDTH: u32 = 1536;
 pub(super) const HEIGHT: u32 = 1024;
@@ -470,7 +470,6 @@ pub(super) struct GpuPath {
     last_hidden_hash: u64,
     last_tv_hash: u64,
     last_hidden_keys: HiddenKeyMask,
-    rebuild: Option<CullRebuild>,
     lod_enabled: bool,
 }
 
@@ -521,7 +520,6 @@ impl GpuPath {
             last_hidden_hash: 0,
             last_tv_hash: 0,
             last_hidden_keys: [0; KEY_COUNT / 64],
-            rebuild: None,
             lod_enabled: true,
         }
     }
@@ -557,7 +555,9 @@ impl GpuPath {
     ) -> GpuInitMetrics {
         let mut metrics = GpuInitMetrics::default();
         let t = Instant::now();
-        let (notes, offsets) = build_all_notes(model, hidden_notes, track_visible);
+        // 与生产一致：原始层不再按 track_visible 过滤（GPU mask 动态过滤），
+        // 摘要从音符源按当前可见性完整块构建。
+        let (notes, offsets) = build_all_notes(model, hidden_notes, &[]);
         metrics.build_notes = elapsed_ms(t);
         metrics.notes_count = notes.len();
         let per_key_workspace = |offs: &[u32; KEY_COUNT + 1]| -> u64 {
@@ -591,7 +591,8 @@ impl GpuPath {
             let t_all = Instant::now();
             for &block in &SUMMARY_BLOCK_TICKS {
                 let t = Instant::now();
-                let (summary, summary_offsets) = build_summary(&notes, &offsets, block);
+                let (summary, summary_offsets) =
+                    build_summary_from_source(model, block, track_visible, hidden_notes);
                 levels.push((block, summary.len(), elapsed_ms(t)));
                 metrics.workspace_bytes += per_key_workspace(&summary_offsets);
                 metrics.payload_buffer_bytes += per_key_payload(&summary_offsets);
@@ -654,7 +655,7 @@ impl GpuPath {
         device: &Device,
         queue: &Queue,
         model: &dyn NoteSource,
-        midi_arc: Option<&Arc<YinModel>>,
+        _midi_arc: Option<&Arc<YinModel>>,
         uniforms: Uniforms,
         revision: u64,
         revisions: &[u64; KEY_COUNT],
@@ -669,7 +670,6 @@ impl GpuPath {
         upload(GpuUploadState {
             pianoroll: &mut self.renderer,
             midi: Some(model),
-            midi_arc,
             revision,
             note_revisions: revisions,
             lod_enabled: self.lod_enabled,
@@ -683,7 +683,6 @@ impl GpuPath {
             last_hidden_hash: &mut self.last_hidden_hash,
             last_tv_hash: &mut self.last_tv_hash,
             last_hidden_keys: &mut self.last_hidden_keys,
-            rebuild: &mut self.rebuild,
         });
         let mut upload_time = t.elapsed();
         let t = Instant::now();
@@ -736,11 +735,11 @@ impl GpuPath {
             hash_hidden(hidden_notes),
         )
         .value();
-        self.rebuild.is_none() && self.last_cull_revision == expected
+        self.last_cull_revision == expected
     }
 
     pub(super) fn rebuild_uploading(&self) -> bool {
-        matches!(self.rebuild, Some(CullRebuild::Uploading { .. }))
+        false
     }
 }
 

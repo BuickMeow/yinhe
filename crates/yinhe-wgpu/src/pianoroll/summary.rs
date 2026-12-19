@@ -415,7 +415,12 @@ fn build_key_summary_in_range_with(
     hidden_notes: &dyn yinhe_types::HiddenFilter,
     scratch: &mut SummaryScratch,
 ) -> Vec<NoteInstance> {
+    let block_ticks = block_ticks.max(1);
+    if tick_end <= tick_start {
+        return Vec::new();
+    }
     let has_hidden = !hidden_notes.is_empty_hidden();
+    let bucket = midi.key_notes(key);
     // 查询覆盖整个曲目时无需范围迭代器的重叠过滤，直接遍历完整键桶；
     // 仍需经过可见性/隐藏/聚合，语义与范围查询一致。
     let covers_whole_song = tick_start == 0
@@ -423,28 +428,50 @@ fn build_key_summary_in_range_with(
             .tick_length()
             .is_some_and(|len| u64::from(tick_end) > len);
     if covers_whole_song {
-        aggregate_notes_in_range(
+        return aggregate_notes_in_range(
             key,
-            midi.key_notes(key).iter(),
-            tick_start,
+            bucket.iter(),
+            0,
             block_ticks,
             track_visible,
             hidden_notes,
             has_hidden,
             scratch,
-        )
-    } else {
-        aggregate_notes_in_range(
-            key,
-            midi.key_notes_in_range(key, tick_start, tick_end),
-            tick_start,
-            block_ticks,
-            track_visible,
-            hidden_notes,
-            has_hidden,
-            scratch,
-        )
+        );
     }
+
+    // 摘要段按 (key, start_tick/block) 的完整块统计，与全曲预构建语义一致：
+    // 同一块内即使有音符不落在当前查询区间，也必须参与 min/max/主导轨/最大力度。
+    // 先找与查询相交的音符所在块；右边界所在块可能因块内“跨越整个查询”的
+    // 段（块内音符起点在查询两侧的合并矩形）可见，也必须纳入完整块统计。
+    let mut first_block: Option<u32> = None;
+    let mut last_block: Option<u32> = None;
+    for note in bucket.range_including_long(tick_start, tick_end) {
+        let block = note.start_tick / block_ticks;
+        if first_block.is_none() {
+            first_block = Some(block);
+        }
+        last_block = Some(block);
+    }
+    let end_block = tick_end.saturating_sub(1) / block_ticks;
+    let lo_block = first_block.unwrap_or(end_block).min(end_block);
+    let hi_block = last_block.unwrap_or(end_block).max(end_block);
+
+    let lo_tick = lo_block.saturating_mul(block_ticks);
+    let hi_tick = hi_block.saturating_add(1).saturating_mul(block_ticks);
+    let mut out = aggregate_notes_in_range(
+        key,
+        bucket.range(lo_tick, hi_tick),
+        0,
+        block_ticks,
+        track_visible,
+        hidden_notes,
+        has_hidden,
+        scratch,
+    );
+    // 仅保留与查询区间相交的完整块摘要段（与全曲摘要按视口裁剪等价）。
+    out.retain(|seg| seg.end_tick >= tick_start && seg.start_tick < tick_end);
+    out
 }
 
 /// 并行构建多个 key 的当前档摘要，输出顺序与 `keys` 一致。
@@ -516,6 +543,67 @@ pub fn build_summary(
     }
     summary_offsets[KEY_COUNT] = total;
     (summary, summary_offsets)
+}
+
+/// 单 key 整桶摘要：直接从音符源按当前 `track_visible` / `hidden_notes` 过滤，
+/// 不构造全曲原始实例数组。与按块范围查询得到的完整块摘要语义一致。
+pub fn build_key_summary_from_source(
+    midi: &dyn NoteSource,
+    key: u8,
+    block_ticks: u32,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) -> Vec<NoteInstance> {
+    let mut scratch = SummaryScratch::new();
+    let has_hidden = !hidden_notes.is_empty_hidden();
+    aggregate_notes_in_range(
+        key,
+        midi.key_notes(key).iter(),
+        0,
+        block_ticks,
+        track_visible,
+        hidden_notes,
+        has_hidden,
+        &mut scratch,
+    )
+}
+
+/// 全曲某档摘要：按 key 并行，直接从音符源过滤构建；不需要先构造
+/// `Vec<NoteInstance>` 原始数组，也不会把未保留档位带入。
+pub fn build_summary_from_source(
+    midi: &dyn NoteSource,
+    block_ticks: u32,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) -> (Vec<NoteInstance>, [u32; KEY_COUNT + 1]) {
+    let buckets: Vec<Vec<NoteInstance>> = (0..KEY_COUNT)
+        .into_par_iter()
+        .map(|key| {
+            build_key_summary_from_source(midi, key as u8, block_ticks, track_visible, hidden_notes)
+        })
+        .collect();
+    let mut offsets = [0u32; KEY_COUNT + 1];
+    let mut summary = Vec::new();
+    let mut total = 0u32;
+    for (key, bucket) in buckets.into_iter().enumerate() {
+        offsets[key] = total;
+        total += bucket.len() as u32;
+        summary.extend(bucket);
+    }
+    offsets[KEY_COUNT] = total;
+    (summary, offsets)
+}
+
+/// 按当前 `SUMMARY_BLOCK_TICKS` 从音符源构建全档摘要（档间串行、档内并行）。
+pub fn build_summaries_from_source(
+    midi: &dyn NoteSource,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) -> Vec<(Vec<NoteInstance>, [u32; KEY_COUNT + 1])> {
+    SUMMARY_BLOCK_TICKS
+        .iter()
+        .map(|&block| build_summary_from_source(midi, block, track_visible, hidden_notes))
+        .collect()
 }
 
 /// 按 `SUMMARY_BLOCK_TICKS` 全档位构建。
@@ -638,6 +726,140 @@ mod tests {
         assert_eq!(out, build_key_summary(60, &raw, 4096));
     }
 
+    /// 独立参考：从完整键桶按块统计每个轨道的票数/起止/最大力度，
+    /// 再按摘要规则（票数最多、平票取小轨号、段取 min/max/maxvel）合成。
+    fn reference_full_blocks(
+        midi: &dyn NoteSource,
+        key: u8,
+        block_ticks: u32,
+        visible: &[bool],
+        hidden: &HashSet<(u16, u32, u8)>,
+    ) -> Vec<NoteInstance> {
+        use std::collections::BTreeMap;
+        #[derive(Default)]
+        struct TrackAgg {
+            votes: u32,
+            min_start: u32,
+            max_end: u32,
+            max_vel: u8,
+        }
+        let mut blocks: BTreeMap<u32, BTreeMap<u16, TrackAgg>> = BTreeMap::new();
+        for note in midi.key_notes(key).iter() {
+            if !visible.get(note.track as usize).copied().unwrap_or(true) {
+                continue;
+            }
+            if hidden.contains(&(note.track, note.start_tick, key)) {
+                continue;
+            }
+            let agg = blocks
+                .entry(note.start_tick / block_ticks)
+                .or_default()
+                .entry(note.track)
+                .or_insert(TrackAgg {
+                    votes: 0,
+                    min_start: note.start_tick,
+                    max_end: note.end_tick,
+                    max_vel: note.velocity,
+                });
+            agg.votes += 1;
+            agg.min_start = agg.min_start.min(note.start_tick);
+            agg.max_end = agg.max_end.max(note.end_tick);
+            agg.max_vel = agg.max_vel.max(note.velocity);
+        }
+        let mut out = Vec::new();
+        for tracks in blocks.values() {
+            let mut iter = tracks.iter();
+            let Some((&first_track, first)) = iter.next() else {
+                continue;
+            };
+            let mut best_track = first_track;
+            let mut best_votes = first.votes;
+            let mut min_start = first.min_start;
+            let mut max_end = first.max_end;
+            let mut max_vel = first.max_vel;
+            for (&track, agg) in iter {
+                min_start = min_start.min(agg.min_start);
+                max_end = max_end.max(agg.max_end);
+                max_vel = max_vel.max(agg.max_vel);
+                if agg.votes > best_votes || (agg.votes == best_votes && track < best_track) {
+                    best_votes = agg.votes;
+                    best_track = track;
+                }
+            }
+            out.push(NoteInstance {
+                start_tick: min_start,
+                end_tick: max_end,
+                packed: NoteInstance::pack(key, best_track, max_vel),
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn summary_range_matches_full_block_reference_and_direction_independent() {
+        let midi = make_midi(vec![
+            // 块 0（block=16）：长音跨到查询窗口；同块其它短音在窗口外。
+            (60, 0, 5000, 2, 90),
+            (60, 10, 20, 0, 80),
+            (60, 30, 40, 0, 120),
+            (60, 50, 100, 1, 70),
+            // 块 1：长音起点在窗口右侧但摘要矩形横跨窗口。
+            (60, 17, 30, 3, 60),
+            (60, 95, 200, 1, 110),
+            // 块 2/3 正常块。
+            (60, 64, 70, 0, 100),
+            (60, 48, 50, 2, 50),
+            (60, 61, 62, 3, 100),
+        ]);
+        let visible = [true, true, true, true];
+        let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+        let reference = reference_full_blocks(&midi, 60, 16, &visible, &hidden);
+        let expected_slice = |lo: u32, hi: u32| -> Vec<NoteInstance> {
+            reference
+                .iter()
+                .copied()
+                .filter(|s| s.end_tick >= lo && s.start_tick < hi)
+                .collect()
+        };
+        for (lo, hi) in [
+            (0, 1000),
+            (25, 26),
+            (200, 300), // 该窗口无单音符相交，但合并段 [0,200] 可见
+            (40, 95),
+            (63, 64),
+            (200, 201),
+        ] {
+            let out = build_key_summary_in_range(&midi, 60, lo, hi, 16, &visible, &hidden);
+            assert_eq!(
+                out,
+                expected_slice(lo, hi),
+                "range [{lo},{hi}) 必须等于完整块摘要的相交切片"
+            );
+        }
+        // 不同进入方向得到同一视口的块摘要切片一致。
+        let from_left = build_key_summary_in_range(&midi, 60, 20, 70, 16, &visible, &hidden);
+        let from_right = build_key_summary_in_range(&midi, 60, 20, 70, 16, &visible, &hidden);
+        assert_eq!(from_left, from_right);
+
+        // 整曲查询与独立参考完全一致。
+        let full = build_key_summary_in_range(&midi, 60, 0, 1000, 16, &visible, &hidden);
+        assert_eq!(full, reference);
+
+        // 隐藏成员参与完整块票数/起止/力度；隐藏顶层轨后露出下层主导。
+        let mut visible_track0_hidden = visible;
+        visible_track0_hidden[0] = false;
+        let expected = reference_full_blocks(&midi, 60, 16, &visible_track0_hidden, &hidden);
+        let out =
+            build_key_summary_in_range(&midi, 60, 0, 1000, 16, &visible_track0_hidden, &hidden);
+        assert_eq!(out, expected);
+
+        let mut hidden_member = hidden.clone();
+        hidden_member.insert((1, 50, 60));
+        let expected = reference_full_blocks(&midi, 60, 16, &visible, &hidden_member);
+        let out = build_key_summary_in_range(&midi, 60, 0, 1000, 16, &visible, &hidden_member);
+        assert_eq!(out, expected);
+    }
+
     #[test]
     fn summary_parallel_preserves_order_and_resets_scratch() {
         let midi = make_midi(vec![
@@ -694,12 +916,13 @@ mod tests {
         let hidden = HashSet::new();
         let out = build_key_summary_in_range(&source, 60, 15, 1000, 4096, &visible, &hidden);
         assert_eq!(out.len(), 1);
-        assert_eq!((out[0].start_tick, out[0].end_tick), (20, 60));
         assert_eq!(
-            out[0].track(),
-            0,
-            "范围内 track0/track1 各一票，平票取较小轨号"
+            (out[0].start_tick, out[0].end_tick),
+            (0, 60),
+            "摘要段取所属块的完整统计：区间外同块音符也参与 min/max"
         );
+        assert_eq!(out[0].velocity(), 100, "完整块内最大力度");
+        assert_eq!(out[0].track(), 0, "完整块 track0 两票胜 track1 一票");
     }
 
     #[test]

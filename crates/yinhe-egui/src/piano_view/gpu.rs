@@ -41,7 +41,6 @@ pub(crate) fn upload_and_prepare(
     last_hidden_hash: &mut u64,
     last_tv_hash: &mut u64,
     last_hidden_keys: &mut gpu_upload::HiddenKeyMask,
-    cull_rebuild: &mut Option<gpu_upload::CullRebuild>,
     ghost_notes: &[(u32, u32, u8, u16)],
     ghost_selected: bool,
     // 右键擦除拖拽中的深色预览音符 `(start_tick, end_tick, key, track)`：
@@ -81,7 +80,6 @@ pub(crate) fn upload_and_prepare(
         gpu_upload::upload(gpu_upload::GpuUploadState {
             pianoroll,
             midi,
-            midi_arc,
             revision,
             note_revisions,
             lod_enabled,
@@ -95,7 +93,6 @@ pub(crate) fn upload_and_prepare(
             last_hidden_hash,
             last_tv_hash,
             last_hidden_keys,
-            rebuild: cull_rebuild,
         });
     }
 

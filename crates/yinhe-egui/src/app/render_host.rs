@@ -9,7 +9,7 @@
 
 use yinhe_wgpu::{InstanceRenderer, NoteLayerCache, RenderThreadHandle};
 
-use crate::piano_view::gpu_upload::{CullRebuild, HiddenKeyMask};
+use crate::piano_view::gpu_upload::HiddenKeyMask;
 use crate::render_context::RenderContext;
 
 pub(crate) struct RenderHost {
@@ -29,8 +29,6 @@ pub(crate) struct RenderHost {
     pub last_tv_hash: u64,
     /// 上次上传时 hidden_notes 的 key 位图（hidden 增量重建的受影响 key 判定）。
     pub last_hidden_keys: HiddenKeyMask,
-    /// Track 显隐后台重建状态机（见 gpu_upload::CullRebuild）。
-    pub cull_rebuild: Option<CullRebuild>,
 
     // ── AR ──
     pub arr_ctx: RenderContext,
@@ -52,7 +50,6 @@ impl RenderHost {
         self.arr_renderer.clear_cull();
         self.float_arr_renderer.clear_cull();
         self.pr_cache = NoteLayerCache::new(2);
-        self.cull_rebuild = None;
         self.last_cull_revision = 0;
         self.last_cull_revision_only = 0;
         self.last_hidden_hash = 0;

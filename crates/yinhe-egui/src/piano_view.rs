@@ -74,7 +74,6 @@ pub fn show(
     last_hidden_hash: &mut u64,   // last hidden_hash for incremental detection
     last_tv_hash: &mut u64,       // last track_visible hash (track_mask 变化检测)
     last_hidden_keys: &mut crate::piano_view::gpu_upload::HiddenKeyMask, // last hidden_notes key 位图（hidden 增量重建判定）
-    cull_rebuild: &mut Option<crate::piano_view::gpu_upload::CullRebuild>, // 后台重建状态机
     midi: Option<&dyn yinhe_types::NoteSource>,
     midi_arc: Option<&std::sync::Arc<yinhe_core::YinModel>>,
     selected: &mut yinhe_core::Selection,
@@ -405,7 +404,6 @@ pub fn show(
         last_hidden_hash,
         last_tv_hash,
         last_hidden_keys,
-        cull_rebuild,
         &ghost_notes,
         ghost_selected,
         &erase_preview,

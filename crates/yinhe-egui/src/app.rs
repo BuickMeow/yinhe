@@ -274,7 +274,6 @@ impl App {
                 last_hidden_hash: 0,
                 last_tv_hash: 0,
                 last_hidden_keys: [0; yinhe_types::KEY_COUNT / 64],
-                cull_rebuild: None,
 
                 arr_ctx: arr_render_ctx,
                 arr_renderer: yinhe_wgpu::InstanceRenderer::new(device, queue, format),

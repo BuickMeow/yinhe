@@ -668,6 +668,11 @@ impl InstanceRenderer {
         self.cull.summary_ready()
     }
 
+    /// Whether a specific LOD summary level is uploaded.
+    pub fn summary_level_ready(&self, level: usize) -> bool {
+        self.cull.summary_level_ready(level)
+    }
+
     /// Whether GPU compute cull is ready (all notes have been uploaded).
     pub fn cull_ready(&self) -> bool {
         self.cull.is_ready()

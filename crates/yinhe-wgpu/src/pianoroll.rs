@@ -10,6 +10,7 @@ pub use prepare::{
     PianorollRenderJob, build_render_job, build_selection_uniform, fill_selection_filter,
 };
 pub use summary::{
-    SUMMARY_BLOCK_TICKS, SUMMARY_MAX_PX, build_key_summary, build_key_summary_in_range,
-    build_summaries, build_summary, select_summary_level,
+    SUMMARY_BLOCK_TICKS, SUMMARY_MAX_PX, build_key_summary, build_key_summary_from_source,
+    build_key_summary_in_range, build_summaries, build_summaries_from_source, build_summary,
+    build_summary_from_source, select_summary_level,
 };

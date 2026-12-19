@@ -553,7 +553,6 @@ impl App {
                     &mut self.gpu.last_hidden_hash,
                     &mut self.gpu.last_tv_hash,
                     &mut self.gpu.last_hidden_keys,
-                    &mut self.gpu.cull_rebuild,
                     midi_source,
                     Some(&doc.data.model),
                     &mut doc.edit.selected,
