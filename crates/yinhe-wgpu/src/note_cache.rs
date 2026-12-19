@@ -266,7 +266,7 @@ impl NoteLayerCache {
                     p.hidden_notes,
                 )
             } else {
-                build_key_notes_in_range(
+                let mut instances = build_key_notes_in_range(
                     p.midi,
                     key,
                     window.tick_start,
@@ -275,7 +275,11 @@ impl NoteLayerCache {
                     p.track_visible,
                     p.selection,
                     Some(p.track_selected),
-                )
+                );
+                // 可见原始层：同 key 同几何连续重音只保留最上层，
+                // 减少上传实例与 GPU 绘制。隐藏/选区/编辑变化会按桶重建。
+                crate::pianoroll::instances::compact_identical_geometry(&mut instances);
+                instances
             };
             self.buckets[key as usize] = Some(KeyBucket {
                 instances,
@@ -671,6 +675,132 @@ mod tests {
         let notes =
             build_key_notes_in_range(&model, 5, 0, 2000, &hidden, &visible, None, Some(&selected));
         assert_eq!(notes.len(), 3);
+    }
+
+    #[test]
+    fn identical_geometry_notes_keep_only_topmost() {
+        // 同 key、同起止的三轨重音 + 一条非全等长音（end 更长，先画）。
+        // sort_key_z_order：同起点 end 降序，再 velocity 升序、track 升序；
+        // 因此 end=200 组最后绘制的是 vel=100 的 track0，只应保留它。
+        let model = make_midi(vec![
+            (5, 100, 200, 0, 100),
+            (5, 100, 200, 2, 80),
+            (5, 100, 200, 1, 90),
+            (5, 100, 300, 3, 90),
+        ]);
+        let view = make_view();
+        let mut cache = NoteLayerCache::new(1);
+        let visible = vec![true; 4];
+        let selection = Selection::default();
+        let selected = HashSet::new();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        let insts = cache.instances();
+        assert_eq!(insts.len(), 2, "三条同几何音符应压紧为一条，长音保留");
+        assert_eq!(insts[0].track(), 3, "长音先画在下");
+        assert_eq!(insts[1].track(), 0, "同几何保留最上层 track0");
+        assert_eq!(insts[1].velocity(), 100, "保留最上层力度");
+        assert_eq!((insts[1].start_tick(), insts[1].end_tick()), (100, 200));
+    }
+
+    #[test]
+    fn hide_or_unselect_top_geometry_restores_lower_note() {
+        let model = make_midi(vec![
+            (5, 100, 200, 0, 80),
+            (5, 100, 200, 1, 100),
+            (5, 100, 200, 2, 90),
+        ]);
+        let view = make_view();
+        let mut cache = NoteLayerCache::new(1);
+        let selection = Selection::default();
+        let selected = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+
+        // 全轨可见、无置顶：vel=100 的 track1 最后绘制，保留 track1。
+        let all_visible = vec![true; 3];
+        let hidden = HashSet::new();
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &all_visible,
+            &selection,
+            &selected,
+            &hidden,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].track(), 1);
+
+        // 隐藏顶层轨 track1：必须从完整模型重建出下层里最靠上的 track2。
+        let hide_track1 = vec![true, false, true];
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &hide_track1,
+            &selection,
+            &selected,
+            &hidden,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(
+            cache.instances()[0].track(),
+            2,
+            "隐藏 track1 后应露出同几何的下层 track2"
+        );
+
+        // 拖动隐藏单枚音符（hidden 位置集合命中 track2）后应露出 track0。
+        let hidden_top: HashSet<(u16, u32, u8)> = [(2, 100, 5)].into_iter().collect();
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &hide_track1,
+            &selection,
+            &selected,
+            &hidden_top,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].track(), 0);
+
+        // 恢复全轨后回到原最上层 track1（无残留压紧状态）。
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &all_visible,
+            &selection,
+            &selected,
+            &hidden,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].track(), 1);
+
+        // 选中轨置顶后应保留置顶轨：选中 track0 时 track0 变为最上层。
+        let select_track0: HashSet<u16> = [0u16].into_iter().collect();
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &all_visible,
+            &selection,
+            &select_track0,
+            &hidden,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(
+            cache.instances()[0].track(),
+            0,
+            "选中轨置顶顺序应先于压紧生效"
+        );
     }
 
     #[test]

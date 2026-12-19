@@ -216,6 +216,35 @@ pub(crate) fn sort_key_z_order_selected(
     debug_assert_eq!(write, insts.len());
 }
 
+/// 同一 key 的绘制顺序中，连续且 `(start_tick, end_tick)` 完全相同的实例只保留
+/// 最后绘制（最上层）一个。输入必须已按 z-order（底→顶）排好。
+///
+/// 同几何的矩形、描边、力度和音名区域完全一致且不透明，后绘制者完全盖住先绘制者；
+/// 保留最上层即可保持颜色/选中态/置顶效果。原地 O(n) 压紧，无额外分配，不参与
+/// GPU cull 全曲层（该层靠动态轨道掩码隐藏轨道，需要保留所有候选）。返回删除数。
+pub(crate) fn compact_identical_geometry(insts: &mut Vec<NoteInstance>) -> usize {
+    let n = insts.len();
+    if n < 2 {
+        return 0;
+    }
+    let mut write = 0usize;
+    for read in 0..n {
+        if read + 1 < n {
+            let cur = insts[read];
+            let next = insts[read + 1];
+            // 几何只看真实 tick，忽略 selected/ghost 标志位。
+            if cur.start_tick() == next.start_tick() && cur.end_tick() == next.end_tick() {
+                continue;
+            }
+        }
+        insts[write] = insts[read];
+        write += 1;
+    }
+    let dropped = n - write;
+    insts.truncate(write);
+    dropped
+}
+
 /// 同一 key 内的绘制顺序（z-order），完整全序（逐字段定优先级）：
 /// 1. `start_tick` 升序（必须保持，GPU cull 的 chunk/tick 分桶依赖它）；
 /// 2. `end_tick` 降序——同起点长音符先画（在下）、短音符后画（在上）；

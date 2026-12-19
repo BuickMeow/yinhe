@@ -189,31 +189,6 @@ fn range_set(cover: &mut [u64], l: usize, r: usize) -> usize {
     added
 }
 
-/// 简单方案：同 key 的 z-order 中，连续的同 `(start, end)` 组只保留最上层一个。
-/// 输入必须已按绘制顺序（底 → 顶）排序。返回被剔除的实例数。
-fn compact_identical(notes: &mut Vec<NoteInstance>) -> usize {
-    let n = notes.len();
-    if n < 2 {
-        return 0;
-    }
-    let mut write = 0usize;
-    for i in 0..n {
-        if i + 1 < n {
-            let a = notes[i];
-            let b = notes[i + 1];
-            // 几何只看真实 tick，忽略 selected/ghost 标志位。
-            if a.start_tick() == b.start_tick() && a.end_tick() == b.end_tick() {
-                continue;
-            }
-        }
-        notes[write] = notes[i];
-        write += 1;
-    }
-    let dropped = n - write;
-    notes.truncate(write);
-    dropped
-}
-
 /// 完整方案：按每 key 的绘制顺序从顶层向底层扫描，维护屏幕像素列覆盖位图；
 /// 下层音符的可见像素列已被完全覆盖时剔除，否则保留并把它的可见区间加入覆盖。
 /// 输入必须已按绘制顺序（底 → 顶）排序。返回被剔除的实例数。
@@ -543,7 +518,7 @@ fn bench_occlusion() {
             let t = Instant::now();
             let mut dropped = 0usize;
             for v in &mut work {
-                dropped += compact_identical(v);
+                dropped += crate::pianoroll::instances::compact_identical_geometry(v);
             }
             ident_times.push(t.elapsed());
             ident_dropped = dropped;
