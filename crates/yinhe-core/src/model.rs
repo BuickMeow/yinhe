@@ -1369,9 +1369,7 @@ impl YinModel {
         conductor.name = "Master".to_string();
         conductor.kind = TrackKind::Master;
         for bucket in self.notes.iter_mut() {
-            for n in Arc::make_mut(bucket).iter_mut() {
-                n.track += 1;
-            }
+            Arc::make_mut(bucket).for_each_mut(|n| n.track += 1);
         }
         for track in self.tracks.iter_mut() {
             let track = Arc::make_mut(track);
@@ -1516,7 +1514,7 @@ impl YinModel {
     ///
     /// Scans all KEY_COUNT key buckets and yields notes where `note.track == track_idx`.
     /// O(N) in total notes. For statistics use `track_note_count[track_idx]`.
-    pub fn notes_for_track(&self, track_idx: u16) -> impl Iterator<Item = &yinhe_types::Note> {
+    pub fn notes_for_track(&self, track_idx: u16) -> impl Iterator<Item = yinhe_types::Note> {
         self.notes
             .iter()
             .flat_map(move |bucket| bucket.iter().filter(move |n| n.track == track_idx))
@@ -1719,9 +1717,9 @@ mod tests {
         m.load_track_notes(per_track);
 
         // id=0 的从 1 开始分配，不与已保留 id 冲突
-        assert_eq!(m.notes[60][0].id, 1);
-        assert_eq!(m.notes[60][1].id, 42);
-        assert_eq!(m.notes[64][0].id, 7);
+        assert_eq!(m.notes[60].get(0).unwrap().id, 1);
+        assert_eq!(m.notes[60].get(1).unwrap().id, 42);
+        assert_eq!(m.notes[64].get(0).unwrap().id, 7);
         assert_eq!(m.next_note_id, 43, "发号器应推进到 max+1");
     }
 
@@ -1823,8 +1821,8 @@ mod tests {
 
         m.apply_track_remap(&[0, 1]);
 
-        assert_eq!(m.notes[60][0].track, 0);
-        assert_eq!(m.notes[61][0].track, 1);
+        assert_eq!(m.notes[60].get(0).unwrap().track, 0);
+        assert_eq!(m.notes[61].get(0).unwrap().track, 1);
         let after_ids: Vec<u32> = m.notes[60].iter().map(|n| n.id).collect();
         assert_eq!(before_ids, after_ids);
     }
@@ -1850,8 +1848,8 @@ mod tests {
         m.apply_track_remap(&[u16::MAX, 0, 1]);
         m.rebuild();
         assert_eq!(m.notes[60].len(), 0, "被删轨的音符应移除");
-        assert_eq!(m.notes[62][0].track, 0);
-        assert_eq!(m.notes[64][0].track, 1);
+        assert_eq!(m.notes[62].get(0).unwrap().track, 0);
+        assert_eq!(m.notes[64].get(0).unwrap().track, 1);
         assert_eq!(m.track_note_count, vec![1, 1, 0]);
         assert!(m.notes.iter().all(|b| b.is_sorted()));
     }
@@ -1871,7 +1869,7 @@ mod tests {
         assert!(m.has_conductor_track());
         assert_eq!(m.tracks.len(), 2);
         assert_eq!(m.tracks[0].name, "Master");
-        assert_eq!(m.notes[60][0].track, 1, "原音符轨号 +1");
+        assert_eq!(m.notes[60].get(0).unwrap().track, 1, "原音符轨号 +1");
         assert!(!m.ensure_conductor_track(), "幂等：已有 conductor 不再插入");
 
         let mut empty = YinModel::default();
@@ -1937,11 +1935,11 @@ mod tests {
         loader.finish(&mut m);
 
         assert_eq!(m.note_count, 3);
-        assert_eq!(m.notes[0][0].track, 1);
-        assert_eq!(m.notes[0][0].start_tick, 0);
+        assert_eq!(m.notes[0].get(0).unwrap().track, 1);
+        assert_eq!(m.notes[0].get(0).unwrap().start_tick, 0);
         assert_eq!(m.notes[1].len(), 2);
-        assert_eq!(m.notes[1][0].track, 0);
-        assert_eq!(m.notes[1][1].track, 1);
+        assert_eq!(m.notes[1].get(0).unwrap().track, 0);
+        assert_eq!(m.notes[1].get(1).unwrap().track, 1);
         // id=0 的从 1 开始分配，不与已保留的 id=9 冲突
         let mut ids: Vec<u32> = m
             .notes
@@ -1971,8 +1969,8 @@ mod tests {
         assert_eq!(m.tick_length, 1920);
         assert_eq!(m.notes[60].len(), 2);
         assert_eq!(m.notes[64].len(), 1);
-        assert_eq!(m.notes[60][0].start_tick, 0);
-        assert_eq!(m.notes[60][1].start_tick, 960);
+        assert_eq!(m.notes[60].get(0).unwrap().start_tick, 0);
+        assert_eq!(m.notes[60].get(1).unwrap().start_tick, 960);
     }
 
     #[test]
@@ -1985,8 +1983,8 @@ mod tests {
         };
         m.load_track_notes(per_track);
         m.rebuild();
-        assert_eq!(m.notes[60][0].start_tick, 0);
-        assert_eq!(m.notes[60][1].start_tick, 960);
+        assert_eq!(m.notes[60].get(0).unwrap().start_tick, 0);
+        assert_eq!(m.notes[60].get(1).unwrap().start_tick, 960);
     }
 
     #[test]
@@ -2496,10 +2494,10 @@ mod tests {
 
         m.rescale_ppq(960);
         assert_eq!(m.meta.ppq, 960);
-        assert_eq!(m.notes[60][0].start_tick, 0);
-        assert_eq!(m.notes[60][0].end_tick, 960);
-        assert_eq!(m.notes[64][0].start_tick, 960);
-        assert_eq!(m.notes[64][0].end_tick, 1920);
+        assert_eq!(m.notes[60].get(0).unwrap().start_tick, 0);
+        assert_eq!(m.notes[60].get(0).unwrap().end_tick, 960);
+        assert_eq!(m.notes[64].get(0).unwrap().start_tick, 960);
+        assert_eq!(m.notes[64].get(0).unwrap().end_tick, 1920);
         assert_eq!(m.tick_length, 1920);
         assert_eq!(m.tempo_map.ticks_per_beat, 960);
     }
@@ -2521,10 +2519,10 @@ mod tests {
 
         m.rescale_ppq(480);
         assert_eq!(m.meta.ppq, 480);
-        assert_eq!(m.notes[60][0].start_tick, 0);
-        assert_eq!(m.notes[60][0].end_tick, 480);
-        assert_eq!(m.notes[64][0].start_tick, 480);
-        assert_eq!(m.notes[64][0].end_tick, 960);
+        assert_eq!(m.notes[60].get(0).unwrap().start_tick, 0);
+        assert_eq!(m.notes[60].get(0).unwrap().end_tick, 480);
+        assert_eq!(m.notes[64].get(0).unwrap().start_tick, 480);
+        assert_eq!(m.notes[64].get(0).unwrap().end_tick, 960);
     }
 
     #[test]
@@ -2590,8 +2588,14 @@ mod tests {
         m.rebuild();
         let before = m.clone();
         m.rescale_ppq(480);
-        assert_eq!(m.notes[60][0].start_tick, before.notes[60][0].start_tick);
-        assert_eq!(m.notes[60][0].end_tick, before.notes[60][0].end_tick);
+        assert_eq!(
+            m.notes[60].get(0).unwrap().start_tick,
+            before.notes[60].get(0).unwrap().start_tick
+        );
+        assert_eq!(
+            m.notes[60].get(0).unwrap().end_tick,
+            before.notes[60].get(0).unwrap().end_tick
+        );
     }
 
     /// 异步 PPQ 缩放也必须覆盖标记/调号/歌词/和弦（旧实现漏了这些 tick）。
@@ -2676,10 +2680,22 @@ mod tests {
         m.rescale_ppq(480);
 
         assert_eq!(m.meta.ppq, 480);
-        assert_eq!(m.notes[60][0].start_tick, original.notes[60][0].start_tick);
-        assert_eq!(m.notes[60][0].end_tick, original.notes[60][0].end_tick);
-        assert_eq!(m.notes[64][0].start_tick, original.notes[64][0].start_tick);
-        assert_eq!(m.notes[64][0].end_tick, original.notes[64][0].end_tick);
+        assert_eq!(
+            m.notes[60].get(0).unwrap().start_tick,
+            original.notes[60].get(0).unwrap().start_tick
+        );
+        assert_eq!(
+            m.notes[60].get(0).unwrap().end_tick,
+            original.notes[60].get(0).unwrap().end_tick
+        );
+        assert_eq!(
+            m.notes[64].get(0).unwrap().start_tick,
+            original.notes[64].get(0).unwrap().start_tick
+        );
+        assert_eq!(
+            m.notes[64].get(0).unwrap().end_tick,
+            original.notes[64].get(0).unwrap().end_tick
+        );
     }
 
     // -----------------------------------------------------------------------

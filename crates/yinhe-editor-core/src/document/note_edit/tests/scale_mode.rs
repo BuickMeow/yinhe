@@ -214,9 +214,13 @@ fn hidden_members_skip_group_move_and_property_write() {
     doc.edit.selected.set_members(ids);
 
     doc.adjust_selected_velocity(20).expect("属性写入成功");
-    assert_eq!(doc.data.model.notes[61][0].velocity, 80, "隐藏成员力度不变");
-    assert_eq!(doc.data.model.notes[60][0].velocity, 120);
-    assert_eq!(doc.data.model.notes[62][0].velocity, 120);
+    assert_eq!(
+        doc.data.model.notes[61].get(0).unwrap().velocity,
+        80,
+        "隐藏成员力度不变"
+    );
+    assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 120);
+    assert_eq!(doc.data.model.notes[62].get(0).unwrap().velocity, 120);
 
     doc.move_selected_notes_by_rows(0, &layout, 1)
         .expect("组移动成功");

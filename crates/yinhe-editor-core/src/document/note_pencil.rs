@@ -74,7 +74,7 @@ pub fn collect_velocity_targets(
     let mut out = Vec::new();
     for key in 0..=yinhe_types::MAX_KEY {
         for note in midi.key_notes(key).range(lo_u, hi_u.saturating_add(1)) {
-            if note.track != track || !selection.accepts(note, key) {
+            if note.track != track || !selection.accepts(&note, key) {
                 continue;
             }
             let t = if (t1 - t0).abs() < f64::EPSILON {
@@ -115,7 +115,7 @@ impl Document {
                 let note = model.notes[k]
                     .range(*start_tick, start_tick.saturating_add(1))
                     .find(|n| n.track == *track && n.start_tick == *start_tick)?;
-                let orig_note = *note;
+                let orig_note = note;
                 let new_key =
                     ((*key as i32) + delta_keys).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
                 let new_tick = (orig_note.start_tick as i64 + delta_ticks).max(0) as u32;
@@ -166,7 +166,7 @@ impl Document {
                     .range(*start_tick, start_tick.saturating_add(1))
                     .find(|n| n.track == *track && n.start_tick == *start_tick)?;
                 if *new_end_tick != note.end_tick {
-                    let before = *note;
+                    let before = note;
                     // 「允许新重叠音符」关闭：拉伸后与已有音符重叠 → 拒绝（模型不动）
                     if !self.edit.allow_overlapping_notes {
                         let new_end = (*new_end_tick).max(before.start_tick + 1);
@@ -212,7 +212,7 @@ impl Document {
                     .range(*start_tick, start_tick.saturating_add(1))
                     .find(|n| n.track == *track && n.start_tick == *start_tick)?;
                 if *new_start_tick != note.start_tick {
-                    let before = *note;
+                    let before = note;
                     // 「允许新重叠音符」关闭：拉伸后与已有音符重叠 → 拒绝（模型不动）
                     if !self.edit.allow_overlapping_notes {
                         let new_start = (*new_start_tick).min(before.end_tick - 1);
@@ -316,7 +316,7 @@ impl Document {
                         .get(edit.track as usize)
                         .copied()
                         .unwrap_or(false)
-                    || !selection.accepts(note, edit.key))
+                    || !selection.accepts(&note, edit.key))
             {
                 continue;
             }
@@ -478,7 +478,8 @@ mod tests {
             "左边缘拖到最前时音符应重新定位"
         );
         assert_eq!(
-            bucket[0].end_tick, 400,
+            bucket.get(0).unwrap().end_tick,
+            400,
             "start_tick 改变时 end_tick 保持原值（长度改变）"
         );
         let UndoAction::Notes(delta) = action else {
@@ -512,22 +513,27 @@ mod tests {
         .expect("应产生 UndoAction");
         let bucket = &doc.data.model.notes[60];
         assert!(bucket.is_sorted(), "桶失序");
-        assert_eq!(bucket[0].start_tick, 50);
-        assert_eq!(bucket[1].start_tick, 199, "clamp 到 end_tick-1 (200-1)");
-        assert_eq!(bucket[2].start_tick, 450);
+        assert_eq!(bucket.get(0).unwrap().start_tick, 50);
+        assert_eq!(
+            bucket.get(1).unwrap().start_tick,
+            199,
+            "clamp 到 end_tick-1 (200-1)"
+        );
+        assert_eq!(bucket.get(2).unwrap().start_tick, 450);
     }
 
     #[test]
     fn set_note_velocity_updates_velocity_and_returns_undo() {
         let mut doc = make_doc_with_note();
         // 初始 velocity = 100
-        assert_eq!(doc.data.model.notes[60][0].velocity, 100);
+        assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 100);
 
         let action = doc
             .set_note_velocity(0, 100, 60, 80)
             .expect("应产生 UndoAction");
         assert_eq!(
-            doc.data.model.notes[60][0].velocity, 80,
+            doc.data.model.notes[60].get(0).unwrap().velocity,
+            80,
             "velocity 应已更新为 80"
         );
 
@@ -589,8 +595,8 @@ mod tests {
             },
         ];
         let action = doc.set_notes_velocity(&edits).expect("应产生 UndoAction");
-        assert_eq!(doc.data.model.notes[60][0].velocity, 80);
-        assert_eq!(doc.data.model.notes[64][0].velocity, 70);
+        assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 80);
+        assert_eq!(doc.data.model.notes[64].get(0).unwrap().velocity, 70);
         match action {
             UndoAction::Notes(delta) => {
                 assert_eq!(delta.before.len(), 2, "一笔批量修改合并为一个 undo entry");
@@ -686,14 +692,14 @@ mod tests {
         );
         doc.set_note_velocity(0, 100, 60, 40)
             .expect("初始力度改成 40");
-        let a_id = doc.data.model.notes[60][0].id;
-        let b_id = doc.data.model.notes[64][0].id;
+        let a_id = doc.data.model.notes[60].get(0).unwrap().id;
+        let b_id = doc.data.model.notes[64].get(0).unwrap().id;
         doc.edit.selected.set_members([a_id, b_id]);
 
         let velocities = |doc: &Document| {
             (
-                doc.data.model.notes[60][0].velocity,
-                doc.data.model.notes[64][0].velocity,
+                doc.data.model.notes[60].get(0).unwrap().velocity,
+                doc.data.model.notes[64].get(0).unwrap().velocity,
             )
         };
         assert_eq!(velocities(&doc), (40, 120));
@@ -804,7 +810,7 @@ mod tests {
         let action = doc
             .set_notes_velocity(&edits)
             .expect("部分有效应产生 UndoAction");
-        assert_eq!(doc.data.model.notes[60][0].velocity, 55);
+        assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 55);
         match action {
             UndoAction::Notes(delta) => assert_eq!(delta.before.len(), 1),
             _ => panic!("期望 UndoAction::Notes"),

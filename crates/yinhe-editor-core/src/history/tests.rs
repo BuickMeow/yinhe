@@ -290,7 +290,7 @@ fn note_delta_undo_redo() {
     // Undo
     assert!(doc.undo());
     assert_eq!(doc.data.model.notes[60].len(), 1);
-    assert_eq!(doc.data.model.notes[60][0].start_tick, 0);
+    assert_eq!(doc.data.model.notes[60].get(0).unwrap().start_tick, 0);
 
     // Redo
     assert!(doc.redo());

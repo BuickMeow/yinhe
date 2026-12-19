@@ -23,8 +23,8 @@ fn repeat_selected_creates_all_steps_in_one_action() {
         .sum();
     assert_eq!(total, 3, "原件 + 两个重复段");
     assert_eq!(doc.data.model.notes[60].len(), 3);
-    assert_eq!(doc.data.model.notes[60][1].start_tick, 200);
-    assert_eq!(doc.data.model.notes[60][2].start_tick, 300);
+    assert_eq!(doc.data.model.notes[60].get(1).unwrap().start_tick, 200);
+    assert_eq!(doc.data.model.notes[60].get(2).unwrap().start_tick, 300);
     // 选区保持原位置，方便继续拖动 Riff 方块。
     assert_eq!(doc.edit.selected.rects.len(), 1);
     assert_eq!(doc.edit.selected.rects[0].0, 100);
@@ -59,12 +59,12 @@ fn duplicate_selected_to_preserves_original_and_offsets_copy() {
     assert_eq!(doc.data.model.notes[60].len(), 1, "原音符应在 key 60");
     // 副本在 key 72, tick 150~250
     assert_eq!(doc.data.model.notes[72].len(), 1, "副本应在 key 72");
-    let copy = doc.data.model.notes[72][0];
+    let copy = doc.data.model.notes[72].get(0).unwrap();
     assert_eq!(copy.start_tick, 150);
     assert_eq!(copy.end_tick, 250);
 
     // 原音符仍在 key 60
-    let orig = doc.data.model.notes[60][0];
+    let orig = doc.data.model.notes[60].get(0).unwrap();
     assert_eq!(orig.start_tick, 100);
     assert_eq!(orig.end_tick, 200);
 
@@ -195,7 +195,7 @@ fn repeat_selected_keys_fills_down() {
         .repeat_selected_keys_extent(100, 200, 0, 60, 61, -1)
         .expect("向下 Riff 应产生 undo");
     assert_eq!(doc.data.model.notes[59].len(), 1);
-    assert_eq!(doc.data.model.notes[59][0].start_tick, 100);
+    assert_eq!(doc.data.model.notes[59].get(0).unwrap().start_tick, 100);
     assert_eq!(doc.data.model.notes[60].len(), 1, "原音符保留");
     match action {
         UndoAction::Notes(delta) => assert_eq!(delta.after.len(), 1),

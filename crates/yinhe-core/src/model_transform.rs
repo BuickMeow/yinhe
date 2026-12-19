@@ -45,14 +45,13 @@ impl YinModel {
         use rayon::prelude::*;
         self.notes.par_iter_mut().for_each(|bucket| {
             let bucket = Arc::make_mut(bucket);
-            for note in bucket.iter_mut() {
+            bucket.for_each_mut(|note| {
                 note.start_tick = rescale_tick(note.start_tick, new_ppq, old_ppq, offset);
                 note.end_tick = rescale_tick(note.end_tick, new_ppq, old_ppq, offset);
                 if note.end_tick <= note.start_tick {
                     note.end_tick = note.start_tick.saturating_add(1);
                 }
-            }
-            bucket.rebuild_max_ends();
+            });
         });
 
         // Conductor: tempo / time sig / key sig / markers / lyrics / chords.

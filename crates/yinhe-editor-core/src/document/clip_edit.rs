@@ -263,7 +263,7 @@ impl Document {
         for (key, bucket) in self.data.model.notes.iter().enumerate() {
             for n in bucket.range(start, end) {
                 if n.track == track {
-                    out.push((key as u8, *n));
+                    out.push((key as u8, n));
                 }
             }
         }
@@ -621,7 +621,7 @@ mod tests {
         for bucket in doc.model().notes.iter() {
             for n in bucket.range(0, u32::MAX) {
                 if n.track == track {
-                    out.push(*n);
+                    out.push(n);
                 }
             }
         }

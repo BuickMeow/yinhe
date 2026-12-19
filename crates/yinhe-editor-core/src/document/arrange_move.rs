@@ -675,7 +675,7 @@ mod tests {
             other => panic!("期望副本制 Notes，实际 {other:?}"),
         }
         assert_eq!(doc.data.model.notes[60].len(), 1, "只剩搬过去的 A");
-        let n = doc.data.model.notes[60][0];
+        let n = doc.data.model.notes[60].get(0).unwrap();
         assert_eq!((n.track, n.start_tick, n.end_tick), (1, 100, 200));
 
         doc.push_undo(action, "arrange-replace", before_snap);
@@ -773,7 +773,7 @@ mod tests {
         );
         doc.push_undo(action, "arrange-clamp", before_snap);
         assert!(doc.undo());
-        assert_eq!(doc.data.model.notes[60][0].start_tick, 100);
+        assert_eq!(doc.data.model.notes[60].get(0).unwrap().start_tick, 100);
     }
 
     /// move_selected_arrange：全部被拦时音符不动、不产生 undo。

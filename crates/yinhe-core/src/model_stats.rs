@@ -506,13 +506,13 @@ impl YinModel {
                     return;
                 }
                 let bucket = Arc::make_mut(bucket);
-                for n in bucket.iter_mut() {
+                bucket.for_each_mut(|n| {
                     n.start_tick = scale_tick(n.start_tick);
                     n.end_tick = scale_tick(n.end_tick);
                     if n.end_tick <= n.start_tick {
                         n.end_tick = n.start_tick.saturating_add(1);
                     }
-                }
+                });
                 bucket.sort();
                 bucket.rebuild_max_ends();
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;

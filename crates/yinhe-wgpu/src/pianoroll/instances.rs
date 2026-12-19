@@ -35,12 +35,12 @@ fn for_each_key_note(
                 if (note.end_tick as f64) < ts {
                     continue;
                 }
-                f(note);
+                f(&note);
             }
         }
         None => {
             for note in midi.key_notes(key).iter() {
-                f(note);
+                f(&note);
             }
         }
     }

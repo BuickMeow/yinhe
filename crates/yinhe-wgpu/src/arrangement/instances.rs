@@ -155,7 +155,7 @@ fn build_notes_range(
                     if !track_visible.get(ti).copied().unwrap_or(true) {
                         continue;
                     }
-                    if hidden_notes.is_hidden(note, key) {
+                    if hidden_notes.is_hidden(&note, key) {
                         continue;
                     }
                     track_buckets[ti - trk_first].push((
@@ -321,33 +321,33 @@ pub fn build_notes_culled(
                     return if local.is_empty() { None } else { Some(local) };
                 }
 
-                let chunks = midi.key_notes(key).chunks_in_range(tick_start, tick_end);
-                'chunks: for chunk in chunks {
-                    for note in chunk.iter() {
-                        if note.start_tick as f64 > tick_end_f {
-                            break 'chunks;
-                        }
-                        if (note.end_tick as f64) < tick_start_f {
-                            continue;
-                        }
-                        let ti = note.track as usize;
-                        if ti < trk_first || ti >= trk_last {
-                            continue;
-                        }
-                        if !track_visible.get(ti).copied().unwrap_or(true) {
-                            continue;
-                        }
-                        if hidden_notes.is_hidden(note, key) {
-                            continue;
-                        }
-                        merges.push(
-                            &mut local,
-                            ti - trk_first,
-                            note.start_tick,
-                            note.end_tick,
-                            note.velocity,
-                        );
+                for note in midi
+                    .key_notes(key)
+                    .range_including_long_inclusive(tick_start, tick_end)
+                {
+                    if note.start_tick as f64 > tick_end_f {
+                        break;
                     }
+                    if (note.end_tick as f64) < tick_start_f {
+                        continue;
+                    }
+                    let ti = note.track as usize;
+                    if ti < trk_first || ti >= trk_last {
+                        continue;
+                    }
+                    if !track_visible.get(ti).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    if hidden_notes.is_hidden(&note, key) {
+                        continue;
+                    }
+                    merges.push(
+                        &mut local,
+                        ti - trk_first,
+                        note.start_tick,
+                        note.end_tick,
+                        note.velocity,
+                    );
                 }
                 merges.finish(&mut local);
 
@@ -493,7 +493,7 @@ pub fn build_channel_notes(
                     if !track_visible.get(ti).copied().unwrap_or(true) {
                         continue;
                     }
-                    if hidden_notes.is_hidden(note, key) {
+                    if hidden_notes.is_hidden(&note, key) {
                         continue;
                     }
                     let Some(rows) = track_rows.get(ti) else {

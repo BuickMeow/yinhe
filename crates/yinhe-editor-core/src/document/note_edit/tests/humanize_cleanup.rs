@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn humanize_applies_bounded_offsets() {
     let mut doc = make_doc_with_note(); // 音符：100~200，key 60，velocity 100
-    let before = doc.data.model.notes[60][0];
+    let before = doc.data.model.notes[60].get(0).unwrap();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let params = HumanizeParams {
         timing: 10,
@@ -12,7 +12,7 @@ fn humanize_applies_bounded_offsets() {
     };
     let action = doc.humanize_selected_with_rng(params, &mut rng);
     assert!(action.is_some(), "有选中音符应产生动作");
-    let after = doc.data.model.notes[60][0];
+    let after = doc.data.model.notes[60].get(0).unwrap();
 
     let dt = after.start_tick as i64 - before.start_tick as i64;
     assert!(dt.abs() <= 10, "时间偏移应在 ±10，实际 {dt}");
@@ -31,7 +31,7 @@ fn humanize_applies_bounded_offsets() {
 #[test]
 fn humanize_undo_restores_original() {
     let mut doc = make_doc_with_note();
-    let before = doc.data.model.notes[60][0];
+    let before = doc.data.model.notes[60].get(0).unwrap();
     let snap = doc.capture_snapshot();
     let mut rng = 42u64;
     let action = doc
@@ -46,7 +46,7 @@ fn humanize_undo_restores_original() {
         .expect("应产生动作");
     doc.push_undo(action, "humanize", snap);
     assert!(doc.undo(), "undo 应成功");
-    let restored = doc.data.model.notes[60][0];
+    let restored = doc.data.model.notes[60].get(0).unwrap();
     assert_eq!(restored.start_tick, before.start_tick);
     assert_eq!(restored.end_tick, before.end_tick);
     assert_eq!(restored.velocity, before.velocity);
@@ -98,7 +98,7 @@ fn humanize_many_rounds_stay_valid() {
     for seed in 1..=200u64 {
         let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let _ = doc.humanize_selected_with_rng(params, &mut rng);
-        let n = doc.data.model.notes[60][0];
+        let n = doc.data.model.notes[60].get(0).unwrap();
         assert!(n.end_tick > n.start_tick, "seed {seed}: end 应大于 start");
         assert!(n.velocity <= 127, "seed {seed}: velocity 应 ≤127");
     }
@@ -165,7 +165,11 @@ fn dedup_overlapping_notes_cross_track_scope() {
     let rev = doc.data.revision;
     doc.dedup_overlapping_notes(true).expect("跨轨去重应删后者");
     assert_eq!(doc.data.model.notes[60].len(), 1);
-    assert_eq!(doc.data.model.notes[60][0].track, 0, "保留最早的 track0");
+    assert_eq!(
+        doc.data.model.notes[60].get(0).unwrap().track,
+        0,
+        "保留最早的 track0"
+    );
     assert!(doc.data.revision > rev, "去重应 bump revision");
 }
 
@@ -315,7 +319,7 @@ fn merge_adjacent_chain_keeps_head_attributes() {
 
     let action = doc.merge_adjacent_selected().expect("应合并成一条");
     assert_eq!(spans(&doc, 60), vec![(100, 300, 0)]);
-    let merged = doc.data.model.notes[60][0];
+    let merged = doc.data.model.notes[60].get(0).unwrap();
     assert_eq!(merged.id, ids[0], "保留链首 id");
     assert_eq!(merged.velocity, 100, "保留链首力度");
     match &action {

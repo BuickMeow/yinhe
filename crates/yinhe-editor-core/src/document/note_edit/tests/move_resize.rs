@@ -66,7 +66,7 @@ fn resize_selected_notes_right_extends_end_tick() {
     let action = doc
         .resize_selected_notes(ResizeSide::Right, 50)
         .expect("应产生 UndoAction");
-    let note = doc.data.model.notes[60][0];
+    let note = doc.data.model.notes[60].get(0).unwrap();
     assert_eq!(note.start_tick, 100, "start_tick 不变");
     assert_eq!(note.end_tick, 250, "end_tick += 50");
 
@@ -88,9 +88,9 @@ fn resize_selected_notes_right_extends_end_tick() {
     // undo/redo 精确
     doc.push_undo(action, "resize-right", snap);
     assert!(doc.undo());
-    assert_eq!(doc.data.model.notes[60][0].end_tick, 200);
+    assert_eq!(doc.data.model.notes[60].get(0).unwrap().end_tick, 200);
     assert!(doc.redo());
-    assert_eq!(doc.data.model.notes[60][0].end_tick, 250);
+    assert_eq!(doc.data.model.notes[60].get(0).unwrap().end_tick, 250);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn resize_selected_notes_left_shifts_start_tick() {
     // 原音符: tick 100~200, key 60
     doc.resize_selected_notes(ResizeSide::Left, -30)
         .expect("应产生 UndoAction");
-    let note = doc.data.model.notes[60][0];
+    let note = doc.data.model.notes[60].get(0).unwrap();
     assert_eq!(note.start_tick, 70, "start_tick -= 30");
     assert_eq!(note.end_tick, 200, "end_tick 不变");
 
@@ -130,10 +130,10 @@ fn resize_selected_notes_left_fast_path_roundtrips() {
     doc.push_undo(action, "resize-left", snap);
 
     assert!(doc.undo());
-    assert_eq!(doc.data.model.notes[60][0].start_tick, 100);
+    assert_eq!(doc.data.model.notes[60].get(0).unwrap().start_tick, 100);
     assert_eq!(doc.edit.selected.rects[0].0, 100, "undo 后选区左边界回位");
     assert!(doc.redo());
-    assert_eq!(doc.data.model.notes[60][0].start_tick, 70);
+    assert_eq!(doc.data.model.notes[60].get(0).unwrap().start_tick, 70);
     assert_eq!(doc.edit.selected.rects[0].0, 70, "redo 后选区左边界跟随");
 }
 
@@ -159,7 +159,8 @@ fn resize_selected_notes_overlap_falls_back_to_blocked() {
         "全拦应返回 None"
     );
     assert_eq!(
-        doc.data.model.notes[60][0].end_tick, 200,
+        doc.data.model.notes[60].get(0).unwrap().end_tick,
+        200,
         "被拦音符保持原样"
     );
 }
@@ -170,7 +171,7 @@ fn resize_selected_notes_right_clamps_to_min_length() {
     // 原音符: tick 100~200 (长度 100)。dt = -200 会让 end < start，应 clamp 到 start+1
     doc.resize_selected_notes(ResizeSide::Right, -200)
         .expect("应产生 UndoAction");
-    let note = doc.data.model.notes[60][0];
+    let note = doc.data.model.notes[60].get(0).unwrap();
     assert_eq!(note.start_tick, 100);
     assert_eq!(note.end_tick, 101, "end_tick 应 clamp 到 start+1");
 }
@@ -200,7 +201,6 @@ fn resize_selected_notes_min_gate_clamps_per_note() {
         .notes
         .get(60)
         .and_then(|v| v.first())
-        .copied()
         .expect("A");
     let b = doc
         .data
@@ -208,7 +208,6 @@ fn resize_selected_notes_min_gate_clamps_per_note() {
         .notes
         .get(62)
         .and_then(|v| v.first())
-        .copied()
         .expect("B");
     assert_eq!(a.end_tick, 150, "A 最短保持一个量化格 50");
     assert_eq!(a.end_tick - a.start_tick, 50);
@@ -224,8 +223,8 @@ fn resize_selected_notes_min_gate_clamps_per_note() {
     doc.edit.selected.add_rect_track(100, 401, 60, 62, 0, 0);
     doc.resize_selected_notes_min_gate(ResizeSide::Right, 50, 50)
         .expect("应产生 UndoAction");
-    let a = doc.data.model.notes[60][0];
-    let b = doc.data.model.notes[62][0];
+    let a = doc.data.model.notes[60].get(0).unwrap();
+    let b = doc.data.model.notes[62].get(0).unwrap();
     assert_eq!(a.end_tick - a.start_tick, 100, "A: 50 + 50");
     assert_eq!(b.end_tick - b.start_tick, 70, "B: 20 + 50");
 }
@@ -236,7 +235,7 @@ fn resize_selected_notes_left_clamps_to_min_length() {
     // 原音符: tick 100~200。dt = 200 会让 start >= end，应 clamp 到 end-1
     doc.resize_selected_notes(ResizeSide::Left, 200)
         .expect("应产生 UndoAction");
-    let note = doc.data.model.notes[60][0];
+    let note = doc.data.model.notes[60].get(0).unwrap();
     assert_eq!(note.start_tick, 199, "start_tick 应 clamp 到 end-1");
     assert_eq!(note.end_tick, 200);
 }
@@ -317,8 +316,7 @@ fn move_selected_notes_partially_blocked_when_disallowed() {
     // B 已移动
     let b = doc.data.model.notes[62]
         .iter()
-        .find(|n| n.start_tick == 500)
-        .copied();
+        .find(|n| n.start_tick == 500);
     assert_eq!(b.map(|n| n.end_tick), Some(550), "B 应移到 [500,550)");
 
     // undo 回放不受开关拦截：B 回到原位置

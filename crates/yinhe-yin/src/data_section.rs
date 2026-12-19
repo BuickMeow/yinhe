@@ -62,25 +62,25 @@ pub(crate) struct TrackPayload {
 /// `note` 携带游标指向的音符本体（元素已被 `next()` 消费，避免二次取）。
 /// 比较只按 (start, track, key)（`Note` 无 Eq/Ord，不参与排序）。
 #[derive(Clone, Copy)]
-struct HeapEntry<'a> {
+struct HeapEntry {
     start: u32,
     track: u16,
     key: u8,
-    note: &'a yinhe_types::Note,
+    note: yinhe_types::Note,
 }
 
-impl PartialEq for HeapEntry<'_> {
+impl PartialEq for HeapEntry {
     fn eq(&self, other: &Self) -> bool {
         (self.start, self.track, self.key) == (other.start, other.track, other.key)
     }
 }
-impl Eq for HeapEntry<'_> {}
-impl PartialOrd for HeapEntry<'_> {
+impl Eq for HeapEntry {}
+impl PartialOrd for HeapEntry {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
-impl Ord for HeapEntry<'_> {
+impl Ord for HeapEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         (self.start, self.track, self.key).cmp(&(other.start, other.track, other.key))
     }
@@ -146,7 +146,7 @@ pub(crate) fn encode_note_streams(
         if bucket.is_sorted() {
             sorted_copies.push(None);
         } else {
-            let mut b: Vec<yinhe_types::Note> = bucket.iter().copied().collect();
+            let mut b: Vec<yinhe_types::Note> = bucket.iter().collect();
             b.sort_unstable_by_key(|n| n.start_tick);
             sorted_copies.push(Some(b));
         }
@@ -157,11 +157,11 @@ pub(crate) fn encode_note_streams(
             collected as f32 / total.max(1) as f32,
         );
     }
-    let mut sources: Vec<Box<dyn Iterator<Item = &yinhe_types::Note> + '_>> =
+    let mut sources: Vec<Box<dyn Iterator<Item = yinhe_types::Note> + '_>> =
         Vec::with_capacity(KEY_COUNT);
     for (key, bucket) in model.notes.iter().enumerate() {
         match &sorted_copies[key] {
-            Some(c) => sources.push(Box::new(c.iter())),
+            Some(c) => sources.push(Box::new(c.iter().copied())),
             None => sources.push(Box::new(bucket.iter())),
         }
     }

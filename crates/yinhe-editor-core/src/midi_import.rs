@@ -343,7 +343,7 @@ pub fn merge_midi_into_model(
             let Some(Some(new_track)) = mapping.get(n.track as usize).copied() else {
                 continue;
             };
-            let mut note = *n;
+            let mut note = n;
             note.id = dst.alloc_note_id()?;
             note.track = new_track as u16;
             if note.end_tick <= note.start_tick {
@@ -584,7 +584,7 @@ mod tests {
             .expect("应导入");
         assert_eq!(dst.meta.ppq, 960);
         assert_eq!(merged.start_tick, 1920);
-        let n = dst.notes[60].iter().next().copied().expect("保留");
+        let n = dst.notes[60].iter().next().expect("保留");
         assert_eq!(n.start_tick, 1920);
         assert_eq!(n.end_tick, 2880);
     }

@@ -526,8 +526,8 @@ mod tests {
         );
         assert_eq!(merged.tracks[2].automation_lanes[0].events[0].tick, 240);
         assert_eq!(merged.tracks[2].automation_lanes[0].events[0].value, 0.25);
-        let n60 = merged.notes[60].iter().next().copied().unwrap();
-        let n36 = merged.notes[36].iter().next().copied().unwrap();
+        let n60 = merged.notes[60].iter().next().unwrap();
+        let n36 = merged.notes[36].iter().next().unwrap();
         assert_eq!((n60.track, n60.start_tick, n60.end_tick), (1, 0, 480));
         assert_eq!((n36.track, n36.start_tick, n36.end_tick), (2, 120, 360));
         assert!(n60.id > 0 && n36.id > 0 && n60.id != n36.id);

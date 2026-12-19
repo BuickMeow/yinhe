@@ -396,17 +396,20 @@ mod compare_tests {
             }
             let mut best = (0usize, 0u32);
             let mut cur = 1usize;
-            let mut cur_start = notes[0].start_tick;
+            let mut prev_tick = notes.get(0).unwrap().start_tick;
+            let mut cur_start = prev_tick;
             for w in 1..notes.len() {
-                if notes[w].start_tick.saturating_sub(notes[w - 1].start_tick) < ppq / 8 {
+                let tick = notes.get(w).unwrap().start_tick;
+                if tick.saturating_sub(prev_tick) < ppq / 8 {
                     cur += 1;
                     if cur > best.0 {
                         best = (cur, cur_start);
                     }
                 } else {
                     cur = 1;
-                    cur_start = notes[w].start_tick;
+                    cur_start = tick;
                 }
+                prev_tick = tick;
             }
             if best.0 >= 20 {
                 eprintln!(

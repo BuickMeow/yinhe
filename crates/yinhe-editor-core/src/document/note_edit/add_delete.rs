@@ -67,7 +67,7 @@ impl Document {
         note_id: u32,
         end_tick: u32,
     ) -> Option<UndoAction> {
-        let orig = *self.data.model.notes[key as usize]
+        let orig = self.data.model.notes[key as usize]
             .range(start_tick, start_tick.saturating_add(1))
             .find(|n| n.track == track && n.id == note_id)?;
         let new_end = end_tick.max(orig.start_tick + 1);
@@ -96,7 +96,7 @@ impl Document {
         key: u8,
     ) -> Option<UndoAction> {
         let bucket = &self.data.model.notes[key as usize];
-        let note = *bucket
+        let note = bucket
             .range(start_tick, start_tick.saturating_add(1))
             .find(|n| n.track == track && n.start_tick == start_tick)?;
         let model = Arc::make_mut(&mut self.data.model);
