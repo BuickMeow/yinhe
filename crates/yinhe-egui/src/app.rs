@@ -262,10 +262,12 @@ impl App {
         let mut app = Self {
             gpu: render_host::RenderHost {
                 pr_ctx: render_ctx,
-                pr_renderer: yinhe_wgpu::InstanceRenderer::new(
+                pr_renderer: yinhe_wgpu::InstanceRenderer::new_with_summary_blocks_and_workspace(
                     device.clone(),
                     queue.clone(),
                     format,
+                    &yinhe_wgpu::SUMMARY_BLOCK_TICKS,
+                    true,
                 ),
                 pr_cache: yinhe_wgpu::NoteLayerCache::new(2),
                 render_thread: None,
