@@ -368,10 +368,21 @@ impl Default for NoteLayerCache {
 }
 
 /// 与顺序无关的轨道集合 hash。
+///
+/// 逐元素乘以常数后直接相加会让 `{0, 3}` 与 `{1, 2}` 等集合产生确定碰撞；
+/// 先做 splitmix64 混合再相加，空集合仍返回 0。
 fn hash_track_set(set: &HashSet<u16>) -> u64 {
-    set.iter().fold(0u64, |h, &track| {
-        h.wrapping_add((u64::from(track) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    set.iter().fold(0u64, |acc, &track| {
+        acc.wrapping_add(mix_u64(u64::from(track) + 1))
     })
+}
+
+#[inline]
+fn mix_u64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
 }
 
 #[cfg(test)]
@@ -604,6 +615,47 @@ mod tests {
             &revisions
         ));
         assert_eq!(cache.instances().len(), 3);
+    }
+
+    #[test]
+    fn selected_track_hash_distinguishes_former_collision_and_reorders() {
+        let a: HashSet<u16> = [0u16, 3].into_iter().collect();
+        let b: HashSet<u16> = [1u16, 2].into_iter().collect();
+        assert_eq!(hash_track_set(&HashSet::new()), 0);
+        assert_ne!(
+            hash_track_set(&a),
+            hash_track_set(&b),
+            "集合 {{0,3}} 与 {{1,2}} 不得碰撞"
+        );
+
+        let model = make_midi(vec![
+            (5, 0, 10, 0, 100),
+            (5, 20, 30, 1, 100),
+            (5, 40, 50, 2, 100),
+            (5, 60, 70, 3, 100),
+        ]);
+        let view = make_view(); // ppu=1.0 → 原始层
+        let visible = vec![true; 4];
+        let selection = Selection::default();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        let mut cache = NoteLayerCache::new(1);
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &a, &hidden, &revisions
+        ));
+        let order_a: Vec<u16> = cache.instances().iter().map(|n| n.track()).collect();
+        assert_eq!(order_a, vec![1, 2, 3, 0]);
+        let key_a = cache.cache_key();
+
+        assert!(
+            update_cache(
+                &mut cache, &model, &view, &visible, &selection, &b, &hidden, &revisions
+            ),
+            "换到碰撞前的另一集合必须触发重排/重建"
+        );
+        let order_b: Vec<u16> = cache.instances().iter().map(|n| n.track()).collect();
+        assert_eq!(order_b, vec![0, 3, 2, 1]);
+        assert_ne!(cache.cache_key(), key_a, "置顶集合变化必须更新上传键");
     }
 
     /// 摘要层（CPU NoteLayerCache）的绘制顺序跟随原始层的选中轨置顶：
