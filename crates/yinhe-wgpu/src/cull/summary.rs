@@ -460,6 +460,7 @@ impl SummaryLevel {
 }
 
 /// 单段摘要替换：把旧数组 `[old_index, old_index + old_len)` 换成 `new_segments`。
+#[derive(Debug)]
 pub(crate) struct KeySummaryPatch {
     pub old_index: u32,
     pub old_len: u32,

@@ -1,0 +1,176 @@
+use super::*;
+use yinhe_test_helpers::{MockMidi, make_midi};
+use yinhe_types::Note;
+
+fn set_notes(model: &mut MockMidi, key: u8, mut notes: Vec<Note>) {
+    notes.sort_by_key(|n| n.start_tick);
+    model.notes[key as usize] = NoteBucket::from_sorted(notes);
+}
+
+#[test]
+fn raw_plan_direct_replace_clear_and_invalid_bounds() {
+    let key = 60u8;
+    let old = Note {
+        id: 1,
+        start_tick: 100,
+        end_tick: 120,
+        velocity: 80,
+        track: 0,
+    };
+    let mut changed = old;
+    changed.velocity = 100;
+    let mut model = make_midi(vec![(key, 100, 120, 0, 80), (key, 200, 220, 0, 90)]);
+    let mut notes: Vec<Note> = model.notes[key as usize].iter().copied().collect();
+    notes[0] = changed;
+    set_notes(&mut model, key, notes);
+    let bucket = &model.notes[key as usize];
+    // 力度变化不改变排序下标：直接写一项即可。
+    let direct = plan_raw_key_edit(key, bucket, 2, 2, &[old], &[changed], true).expect("direct");
+    match direct {
+        RawEditPlan::Direct {
+            inserted,
+            bucket_index,
+        } => {
+            assert_eq!(inserted.len(), 1);
+            assert_eq!(inserted[0], (0, inst_from_note(&changed, key)));
+            assert!(bucket_index.is_some());
+        }
+        other => panic!("期望 Direct，实际 {other:?}"),
+    }
+
+    // 插入新音符：模型桶已含新音符，旧内容只有一条；走替换新 buffer。
+    let inserted_note = Note {
+        id: 2,
+        start_tick: 150,
+        end_tick: 160,
+        velocity: 70,
+        track: 0,
+    };
+    let mut model = make_midi(vec![(key, 100, 120, 0, 80)]);
+    set_notes(&mut model, key, vec![old, inserted_note]);
+    let bucket = &model.notes[key as usize];
+    let replace =
+        plan_raw_key_edit(key, bucket, 1, 2, &[], &[inserted_note], true).expect("replace");
+    match replace {
+        RawEditPlan::Replace {
+            new_count,
+            new_size,
+            inserted,
+            copy_plan,
+            ..
+        } => {
+            assert_eq!(new_count, 2);
+            assert_eq!(new_size, 4096, "新 buffer 最小 4096B");
+            assert_eq!(inserted.len(), 1);
+            assert_eq!(inserted[0].0, 1, "新音符下标为 1");
+            assert_eq!(copy_plan, vec![(0, 0, 1)], "旧音符保留段整体拷贝");
+        }
+        other => panic!("期望 Replace，实际 {other:?}"),
+    }
+
+    // 计数与净变化不自洽返回错误，不生成半成品计划。
+    let model = make_midi(vec![(key, 100, 120, 0, 80), (key, 200, 220, 0, 90)]);
+    let bucket = &model.notes[key as usize];
+    assert_eq!(
+        plan_raw_key_edit(key, bucket, 2, 2, &[old], &[], true).unwrap_err(),
+        RawPlanError::OutOfBounds
+    );
+    assert!(matches!(
+        plan_raw_key_edit(key, bucket, 2, 0, &[old], &[], true).unwrap(),
+        RawEditPlan::Clear
+    ));
+    // 排序抵消后无变化：不写 GPU。
+    assert!(matches!(
+        plan_raw_key_edit(key, bucket, 2, 2, &[old], &[old], true).unwrap(),
+        RawEditPlan::Unchanged
+    ));
+}
+
+#[test]
+fn summary_plan_builds_patch_and_updates_presence_without_gpu() {
+    let key = 60u8;
+    let old = Note {
+        id: 1,
+        start_tick: 10,
+        end_tick: 20,
+        velocity: 80,
+        track: 0,
+    };
+    let new = Note {
+        id: 1,
+        start_tick: 40,
+        end_tick: 50,
+        velocity: 120,
+        track: 0,
+    };
+    let model = make_midi(vec![(key, 40, 50, 0, 120)]);
+    let block_ticks = 16u32;
+    let mut presence = crate::cull::summary::BlockPresence::default();
+    presence.set(old.start_tick / block_ticks);
+    let ids: HashSet<u32> = [new.id].into_iter().collect();
+    let tv = [true];
+    let plan = plan_summary_key_edit(
+        &model,
+        &tv,
+        key,
+        &[old],
+        &[new],
+        &ids,
+        block_ticks,
+        1,
+        &presence,
+    )
+    .expect("summary plan");
+    assert_eq!(plan.new_total, 1);
+    assert_eq!(plan.patches.len(), 2, "旧块删除 + 新块插入各一段");
+    assert_eq!(plan.patches[0].old_index, 0);
+    assert_eq!(plan.patches[0].old_len, 1);
+    assert!(plan.patches[0].new_segments.is_empty());
+    assert_eq!(plan.patches[1].old_index, 1);
+    assert_eq!(plan.patches[1].old_len, 0);
+    assert_eq!(plan.patches[1].new_segments.len(), 1);
+    assert_eq!(plan.patches[1].new_segments[0].start_tick(), 40);
+    assert_eq!(plan.patches[1].new_segments[0].velocity(), 120);
+    assert_eq!(plan.new_presence.count_range(0, 0), 0, "旧块清除");
+    assert_eq!(plan.new_presence.count_range(1, 2), 1, "新块设置");
+
+    // 无变化时返回空补丁，不改总数与 presence。
+    let model = make_midi(vec![(key, 10, 20, 0, 80)]);
+    let same = model.notes[key as usize]
+        .iter()
+        .next()
+        .copied()
+        .expect("note");
+    let plan = plan_summary_key_edit(
+        &model,
+        &tv,
+        key,
+        &[same],
+        &[same],
+        &[same.id].into_iter().collect(),
+        block_ticks,
+        1,
+        &presence,
+    )
+    .expect("unchanged plan");
+    assert!(plan.patches.is_empty());
+    assert_eq!(plan.new_total, 1);
+    assert_eq!(plan.new_presence.count_range(0, 0), 1);
+
+    // 可见轨关闭：脏块不成立（构建时已按可见轨过滤），不产生补丁。
+    let hidden = [false];
+    let plan = plan_summary_key_edit(
+        &model,
+        &hidden,
+        key,
+        &[same],
+        &[same],
+        &[same.id].into_iter().collect(),
+        block_ticks,
+        1,
+        &presence,
+    )
+    .expect("hidden plan");
+    assert!(plan.patches.is_empty());
+    assert_eq!(plan.new_total, 1);
+}

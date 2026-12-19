@@ -24,7 +24,7 @@ use crate::vertex::NoteInstance;
 /// the middle of a 100M-note song no longer scans every note from the song
 /// start every frame (that caused multi-second-per-frame stalls at the
 /// song's tail).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct KeyBucketIndex {
     /// 保守无索引模式：增量摘要段数变化后直接 dispatch 全 key，保证不漏。
     pub(crate) full: bool,
