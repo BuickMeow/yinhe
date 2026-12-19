@@ -14,9 +14,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use yinhe_core::{
-    ArtistRef, ConductorData, NoteEvent, NoteLoader, PcEvent, ProjectMeta, TrackData, YinModel,
-};
+use yinhe_core::{ArtistRef, ConductorData, NoteLoader, PcEvent, ProjectMeta, TrackData, YinModel};
 use yinhe_types::automation::{MidiBinding, binding_max};
 use yinhe_types::{
     AutomationEvent, AutomationLane, AutomationTarget, KEY_COUNT, SegmentShape, TimeSigEvent,
@@ -146,7 +144,7 @@ pub fn parse_bytes_with_encoding(
         let progress = std::sync::Mutex::new(progress);
 
         // 音符边解析边写入最终存储：一批 = 一个并行波次（核数条轨道），
-        // 解析完立刻喂 NoteLoader 并释放该轨的 Vec<NoteEvent>。旧实现等全部
+        // 解析完立刻喂 NoteLoader 并释放该轨的解析期音符。旧实现等全部
         // 轨道解析完再一次性喂，导致"全部轨道暂存 + 最终存储"两份同时常驻。
         //
         // 不按音符数切批：parse_track 的产出单位是整条轨道（为保证 id 顺序，
@@ -157,7 +155,7 @@ pub fn parse_bytes_with_encoding(
         let batch_tracks = rayon::current_num_threads().max(1);
         for (batch_idx, batch) in track_events.chunks(batch_tracks).enumerate() {
             let base_track = batch_idx * batch_tracks;
-            let parsed: Vec<Option<TrackData>> = batch
+            let parsed: Vec<Option<ParsedTrack>> = batch
                 .to_vec()
                 .into_par_iter()
                 .enumerate()
@@ -210,7 +208,11 @@ pub fn parse_bytes_with_encoding(
                 .collect::<Result<Vec<_>, _>>()?;
 
             // 保持原轨顺序：最终轨号 = 保留下来的轨道在 tracks 中的位置。
-            for mut td in parsed.into_iter().flatten() {
+            for parsed_track in parsed.into_iter().flatten() {
+                let ParsedTrack {
+                    data: mut td,
+                    notes,
+                } = parsed_track;
                 if td.name.is_empty() {
                     td.name = format!("Track {}", tracks.len() + 1);
                 }
@@ -219,7 +221,6 @@ pub fn parse_bytes_with_encoding(
                 for lane in td.automation_lanes.iter_mut() {
                     lane.track = track_idx;
                 }
-                let notes = std::mem::take(&mut td.notes);
                 tracks.push(td);
                 for note in notes {
                     loader.feed(
@@ -228,7 +229,7 @@ pub fn parse_bytes_with_encoding(
                         note.start_tick,
                         note.end_tick,
                         note.velocity,
-                        note.id,
+                        0,
                     );
                 }
             }
@@ -576,6 +577,24 @@ struct ActiveNote {
 /// 懒创建并保留空栈至轨解析结束，避免密集短音符反复分配/删除栈。
 type PitchStacks = Box<[Vec<ActiveNote>; 128]>;
 
+/// 解析期音符：id 由 `NoteLoader::feed` 统一发号，不在临时结构里占 4 字节。
+/// `start/end` 各 4B，`key/velocity` 各 1B，对齐后共 12B。
+#[derive(Clone, Copy, Debug)]
+struct ParsedNote {
+    start_tick: u32,
+    end_tick: u32,
+    key: u8,
+    velocity: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<ParsedNote>() == 12);
+
+/// 单条轨道的解析产物：轨道元数据与解析期音符列表。
+struct ParsedTrack {
+    data: TrackData,
+    notes: Vec<ParsedNote>,
+}
+
 /// RPN/NRPN 选择器模式（MIDI 共用同一组 Data Entry 寄存器，后选者生效）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RpnMode {
@@ -708,12 +727,12 @@ fn parse_track(
     expected_notes: usize,
     rpn_decisions: &[Option<RpnDecision>],
     on_notes: &mut dyn FnMut(u64),
-) -> Result<Option<TrackData>, MidiError> {
+) -> Result<Option<ParsedTrack>, MidiError> {
     let mut pending_report = 0u64;
     let mut td = TrackData::new(0, 0);
     td.uuid = uuid::Uuid::new_v4().to_string();
     // NoteOn 数作上界（未配对 NoteOn 不会被计入音符），避免大轨 Vec 翻倍扩容。
-    td.notes = Vec::with_capacity(expected_notes);
+    let mut notes: Vec<ParsedNote> = Vec::with_capacity(expected_notes);
 
     let mut current_tick: u32 = 0;
     let mut current_port: u8 = 0;
@@ -805,19 +824,13 @@ fn parse_track(
                                 global_ch,
                                 current_tick,
                                 &mut active_notes,
-                                &mut td.notes,
+                                &mut notes,
                             );
                         }
                     }
                     midly::MidiMessage::NoteOff { key, .. } => {
                         let k = key.as_int();
-                        resolve_note_off(
-                            k,
-                            global_ch,
-                            current_tick,
-                            &mut active_notes,
-                            &mut td.notes,
-                        );
+                        resolve_note_off(k, global_ch, current_tick, &mut active_notes, &mut notes);
                     }
                     midly::MidiMessage::Controller { controller, value } => {
                         let cc = controller.as_int();
@@ -965,15 +978,15 @@ fn parse_track(
         }
     }
 
-    // NoteEvent.id 由 YinModel::load_track_notes 统一分配，这里不需要预分配。
-    // 在发号前按确定性顺序排序，使 ID 顺序不依赖 MIDI 字节流细节：
+    // 音符 id 由 NoteLoader::feed 按喂入顺序统一分配，这里不需要预分配。
+    // 在喂入前按确定性顺序排序，使 ID 顺序不依赖 MIDI 字节流细节：
     //   1. start_tick 升序（位置）
     //   2. key 升序
     //   3. end_tick 降序（长度从大到小）
     //   4. velocity 降序
     // 平级音符的相对顺序不影响音乐内容；用不稳定排序避免几千万音符时
     // 稳定排序申请 O(N) 的临时缓冲（黑乐谱单轨可达数百 MB）。
-    td.notes.sort_unstable_by(|a, b| {
+    notes.sort_unstable_by(|a, b| {
         a.start_tick
             .cmp(&b.start_tick)
             .then_with(|| a.key.cmp(&b.key))
@@ -992,7 +1005,7 @@ fn parse_track(
     if pending_report > 0 {
         on_notes(pending_report);
     }
-    Ok(Some(td))
+    Ok(Some(ParsedTrack { data: td, notes }))
 }
 
 /// Group sorted (target, event) pairs into AutomationLane vecs.
@@ -1055,7 +1068,7 @@ fn resolve_note_off(
     global_ch: u8,
     end_tick: u32,
     active: &mut [Option<PitchStacks>; 256],
-    notes: &mut Vec<NoteEvent>,
+    notes: &mut Vec<ParsedNote>,
 ) {
     let Some(channels) = active[usize::from(global_ch)].as_mut() else {
         return;
@@ -1063,8 +1076,7 @@ fn resolve_note_off(
     let Some(n) = channels[usize::from(key)].pop() else {
         return;
     };
-    notes.push(NoteEvent {
-        id: 0, // 由 YinModel::load_track_notes 统一分配
+    notes.push(ParsedNote {
         start_tick: n.start_tick,
         end_tick,
         key,
