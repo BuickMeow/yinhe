@@ -142,7 +142,6 @@ impl CullState {
         new_notes: &[Note],
     ) -> Option<GpuEditStats> {
         let mut total = GpuEditStats::default();
-        let ki = key as usize;
         let levels = self.summary_levels.len();
         let new_ids: HashSet<u32> = new_notes.iter().map(|n| n.id).collect();
         for level_idx in 0..levels {
@@ -160,9 +159,9 @@ impl CullState {
                 old_notes,
                 new_notes,
                 &new_ids,
-                level.block_ticks,
-                level.per_key_counts[ki],
-                &level.block_presence[ki],
+                level.block_ticks(),
+                level.count(key),
+                level.block_presence(key),
             )?;
             if plan.patches.is_empty() {
                 continue;
@@ -180,7 +179,7 @@ impl CullState {
                 &plan.patches,
             ) {
                 Ok(s) => {
-                    level.block_presence[ki] = plan.new_presence;
+                    level.set_block_presence(key, plan.new_presence);
                     total.summary_write_bytes += s.write_bytes;
                     total.summary_write_calls += s.write_calls;
                     total.summary_copy_bytes += s.copy_bytes;

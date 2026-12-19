@@ -94,23 +94,23 @@ impl BlockPresence {
 
 /// 一个摘要档位的全部 per-key GPU 资源。
 pub(crate) struct SummaryLevel {
-    pub(crate) per_key_buffers: Vec<Option<TrackedBuffer>>,
-    pub(crate) per_key_visible_buffers: Vec<Option<TrackedBuffer>>,
-    pub(crate) per_key_draw_args_buffers: Vec<Option<TrackedBuffer>>,
-    pub(crate) per_key_bind_groups: Vec<Option<BindGroup>>,
-    pub(crate) per_key_all_bind_groups: Vec<Option<BindGroup>>,
-    pub(crate) per_key_counts: [u32; KEY_COUNT],
+    per_key_buffers: Vec<Option<TrackedBuffer>>,
+    per_key_visible_buffers: Vec<Option<TrackedBuffer>>,
+    per_key_draw_args_buffers: Vec<Option<TrackedBuffer>>,
+    per_key_bind_groups: Vec<Option<BindGroup>>,
+    per_key_all_bind_groups: Vec<Option<BindGroup>>,
+    per_key_counts: [u32; KEY_COUNT],
     /// 每 key 的总 chunk 数（buffer 容量单位）。
-    pub(crate) per_key_chunks: [u32; KEY_COUNT],
+    per_key_chunks: [u32; KEY_COUNT],
     /// 本帧实际 dispatch 的 chunk 数（桶索引裁剪后），draw 的 multi_draw
     /// count 用它；args 每帧从 0 开始写。
-    pub(crate) frame_chunks: [u32; KEY_COUNT],
+    frame_chunks: [u32; KEY_COUNT],
     /// 每 key 的 tick 桶索引：只 dispatch 与视口相交的 chunk（与原始层同款）。
-    pub(crate) bucket_indexes: Vec<Option<KeyBucketIndex>>,
+    bucket_indexes: Vec<Option<KeyBucketIndex>>,
     /// 本档块宽 tick（增量摘要按块定位）。
-    pub(crate) block_ticks: u32,
+    block_ticks: u32,
     /// 每 key 非空块位图（增量编辑定位摘要段下标）。
-    pub(crate) block_presence: Vec<BlockPresence>,
+    block_presence: Vec<BlockPresence>,
 }
 
 impl SummaryLevel {
@@ -135,12 +135,10 @@ impl SummaryLevel {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn buffer(&self, key: u8) -> Option<&TrackedBuffer> {
         self.per_key_buffers.get(key as usize)?.as_ref()
     }
 
-    #[cfg(test)]
     pub(crate) fn count(&self, key: u8) -> u32 {
         self.per_key_counts[key as usize]
     }
@@ -148,6 +146,38 @@ impl SummaryLevel {
     #[cfg(test)]
     pub(crate) fn instance_count(&self) -> u64 {
         self.per_key_counts.iter().map(|&c| c as u64).sum()
+    }
+
+    pub(crate) fn block_ticks(&self) -> u32 {
+        self.block_ticks
+    }
+
+    pub(crate) fn block_presence(&self, key: u8) -> &BlockPresence {
+        &self.block_presence[key as usize]
+    }
+
+    pub(crate) fn set_block_presence(&mut self, key: u8, presence: BlockPresence) {
+        self.block_presence[key as usize] = presence;
+    }
+
+    pub(crate) fn frame_chunks(&self, key: u8) -> u32 {
+        self.frame_chunks[key as usize]
+    }
+
+    pub(crate) fn all_bind_group(&self, key: u8) -> Option<&BindGroup> {
+        self.per_key_all_bind_groups.get(key as usize)?.as_ref()
+    }
+
+    pub(crate) fn cull_bind_group(&self, key: u8) -> Option<&BindGroup> {
+        self.per_key_bind_groups.get(key as usize)?.as_ref()
+    }
+
+    pub(crate) fn visible_buffer(&self, key: u8) -> Option<&TrackedBuffer> {
+        self.per_key_visible_buffers.get(key as usize)?.as_ref()
+    }
+
+    pub(crate) fn draw_args_buffer(&self, key: u8) -> Option<&TrackedBuffer> {
+        self.per_key_draw_args_buffers.get(key as usize)?.as_ref()
     }
 
     /// 是否至少有一个 key 已上传（选择该层的前提）。
