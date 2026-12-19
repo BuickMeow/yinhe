@@ -207,7 +207,7 @@ fn load_midi_bytes_document(data: Vec<u8>, path: &str, token: u64) -> Result<Doc
     );
     let project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
     let mapping_file = yinhe_yin::MappingFile::default();
-    let mut doc = Document::from_model(
+    let mut doc = Document::from_built_model(
         path,
         model,
         QuantizePreset::Fraction(1, 1),
@@ -536,7 +536,7 @@ fn load_document(path: &str, token: u64) -> Result<Document, String> {
 
     let project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
     let mapping_file = yinhe_yin::MappingFile::default();
-    let mut doc = Document::from_model(
+    let mut doc = Document::from_built_model(
         path,
         model,
         QuantizePreset::Fraction(1, 1),
@@ -593,7 +593,7 @@ fn load_project_document(path: &str, token: u64) -> Result<Document, String> {
     );
     let mut project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
     project_file.cover = cover;
-    let mut doc = Document::from_model(
+    let mut doc = Document::from_built_model(
         path,
         model,
         QuantizePreset::Fraction(1, 1),

@@ -28,7 +28,7 @@ impl App {
                     .and_then(|idx| self.docs.workspace_mut().documents.get(idx))
                     .map(|doc| (doc.edit.quantize_arrange, doc.edit.quantize_pianoroll))
                     .unwrap_or((QuantizePreset::Auto, QuantizePreset::Auto));
-                match Document::from_model(
+                match Document::from_built_model(
                     &path,
                     *model,
                     quantize_arrange,
@@ -116,7 +116,7 @@ impl App {
                     .unwrap_or((QuantizePreset::Auto, QuantizePreset::Auto));
                 let mut project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
                 project_file.cover = cover;
-                let result = Document::from_model(
+                let result = Document::from_built_model(
                     &path,
                     *model,
                     quantize_arrange,

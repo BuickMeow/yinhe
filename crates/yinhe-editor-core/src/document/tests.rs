@@ -767,3 +767,181 @@ fn conductor_sync_with_text_primary_changes_cache() {
         ]
     );
 }
+
+/// 回归：加载器已构建的模型跳过末尾 rebuild 后，文档统计/轨信息与普通路径一致。
+#[test]
+fn from_built_model_matches_from_model_on_parsed_midi() {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"MThd");
+    data.extend_from_slice(&6u32.to_be_bytes());
+    data.extend_from_slice(&[0, 0, 0, 1, 1, 0xE0]);
+    let track: &[u8] = &[
+        0x00, 0xFF, 0x03, 0x05, b'P', b'i', b'a', b'n', b'o', 0x00, 0x90, 60,
+        100, // tick 0 NoteOn
+        0x81, 0x70, 0x80, 60, 0, // delta 240 NoteOff
+        0x00, 0xFF, 0x2F, 0x00,
+    ];
+    data.extend_from_slice(b"MTrk");
+    data.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    data.extend_from_slice(track);
+
+    let build = |built: bool| {
+        let model = yinhe_midi::parse_bytes(&data).expect("parse");
+        let result = if built {
+            Document::from_built_model(
+                "/tmp/built.mid",
+                model,
+                QuantizePreset::Fraction(1, 4),
+                QuantizePreset::Fraction(1, 16),
+                ProjectFile::default(),
+                MappingFile::default(),
+                None,
+            )
+        } else {
+            Document::from_model(
+                "/tmp/built.mid",
+                model,
+                QuantizePreset::Fraction(1, 4),
+                QuantizePreset::Fraction(1, 16),
+                ProjectFile::default(),
+                MappingFile::default(),
+                None,
+            )
+        };
+        result.expect("build document")
+    };
+    let normal = build(false);
+    let built = build(true);
+
+    assert_eq!(built.data.model.note_count, normal.data.model.note_count);
+    assert_eq!(built.data.model.tick_length, normal.data.model.tick_length);
+    assert_eq!(
+        built.data.model.next_note_id,
+        normal.data.model.next_note_id
+    );
+    assert_eq!(
+        built.data.model.track_note_count,
+        normal.data.model.track_note_count
+    );
+    assert_eq!(
+        built.data.model.track_audible_count,
+        normal.data.model.track_audible_count
+    );
+    assert_eq!(
+        built.edit.track_cache.conductor_idx,
+        normal.edit.track_cache.conductor_idx
+    );
+    let a = built.data.track_info();
+    let b = normal.data.track_info();
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(b.iter()) {
+        assert_eq!(
+            (
+                x.index,
+                x.name.as_str(),
+                x.note_count,
+                x.port,
+                x.channel,
+                x.event_count
+            ),
+            (
+                y.index,
+                y.name.as_str(),
+                y.note_count,
+                y.port,
+                y.channel,
+                y.event_count
+            )
+        );
+    }
+    let a_note = &built.data.model.notes[60][0];
+    let b_note = &normal.data.model.notes[60][0];
+    assert_eq!(
+        (
+            a_note.id,
+            a_note.start_tick,
+            a_note.end_tick,
+            a_note.velocity,
+            a_note.track
+        ),
+        (
+            b_note.id,
+            b_note.start_tick,
+            b_note.end_tick,
+            b_note.velocity,
+            b_note.track
+        )
+    );
+}
+
+/// 回归：即使走已构建入口，旧模型缺 Master 时仍补轨并重算统计。
+#[test]
+fn from_built_model_still_inserts_missing_master_and_rebuilds_stats() {
+    let mut track = TrackData::new(0, 0);
+    track.name = "Piano".to_string();
+    let mut model = YinModel {
+        tracks: vec![Arc::new(track)],
+        ..Default::default()
+    };
+    model.load_track_notes(vec![vec![yinhe_core::NoteEvent {
+        id: 0,
+        start_tick: 0,
+        end_tick: 240,
+        key: 60,
+        velocity: 80,
+    }]]);
+    let doc = Document::from_built_model(
+        "/tmp/legacy.mid",
+        model,
+        QuantizePreset::Fraction(1, 4),
+        QuantizePreset::Fraction(1, 16),
+        ProjectFile::default(),
+        MappingFile::default(),
+        None,
+    )
+    .expect("build document");
+    assert_eq!(doc.data.model.tracks.len(), 2);
+    assert_eq!(doc.data.model.tracks[0].name, "Master");
+    assert_eq!(doc.data.model.track_note_count, vec![0, 1]);
+    assert_eq!(doc.data.model.notes[60][0].track, 1);
+    assert_eq!(doc.data.model.notes[60][0].id, 1);
+}
+
+/// 回归：权限清理移除越权音符后，跳过末尾 rebuild 仍要反映清理后的统计。
+#[test]
+fn from_built_model_stats_follow_sanitize_rebuild() {
+    let mut master = TrackData::new(0, 0);
+    master.name = "Master".to_string();
+    master.kind = yinhe_core::TrackKind::Master;
+    let mut folder = TrackData::new(0, 1);
+    folder.name = "Folder".to_string();
+    folder.kind = yinhe_core::TrackKind::Folder;
+    let mut model = YinModel {
+        tracks: vec![Arc::new(master), Arc::new(folder)],
+        ..Default::default()
+    };
+    model.load_track_notes(vec![
+        vec![],
+        vec![yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 240,
+            key: 60,
+            velocity: 100,
+        }],
+    ]);
+    assert_eq!(model.note_count, 1);
+    let doc = Document::from_built_model(
+        "/tmp/folder.mid",
+        model,
+        QuantizePreset::Fraction(1, 4),
+        QuantizePreset::Fraction(1, 16),
+        ProjectFile::default(),
+        MappingFile::default(),
+        None,
+    )
+    .expect("build document");
+    assert_eq!(doc.data.model.note_count, 0);
+    assert_eq!(doc.data.model.track_note_count, vec![0, 0]);
+    assert_eq!(doc.data.model.notes[60].len(), 0);
+}

@@ -75,6 +75,8 @@ impl Document {
     /// Create a Document from a freshly parsed YinModel.
     /// Path is used only to derive the file name; data ownership comes from
     /// the model. Inserts a conductor track at index 0 if absent.
+    /// 任意来源的模型都保留一次末尾全量 rebuild；已由加载器构建好的模型请用
+    /// [`Self::from_built_model`]。
     pub fn from_model(
         path: &str,
         model: YinModel,
@@ -84,6 +86,56 @@ impl Document {
         mapping_file: MappingFile,
         mixer: Option<MixerParams>,
     ) -> Result<Self, String> {
+        Self::from_model_with_build(
+            path,
+            model,
+            quantize_arrange,
+            quantize_pianoroll,
+            project_file,
+            mapping_file,
+            mixer,
+            false,
+        )
+    }
+
+    /// Create a Document from a model already built by a loader.
+    ///
+    /// 仅用于 MIDI 解析与 `.yin` 加载链路：模型必须已由 `NoteLoader` 完成
+    /// 排序、分块、统计、Clip、时间轴刷新与 revision bump，从而跳过末尾的
+    /// `ProjectData::rebuild_model()`。其余后处理仍照常执行；若旧模型补 Master
+    /// 或权限清理触发模型重建，也不再重复末尾全量 rebuild。
+    pub fn from_built_model(
+        path: &str,
+        model: YinModel,
+        quantize_arrange: QuantizePreset,
+        quantize_pianoroll: QuantizePreset,
+        project_file: ProjectFile,
+        mapping_file: MappingFile,
+        mixer: Option<MixerParams>,
+    ) -> Result<Self, String> {
+        Self::from_model_with_build(
+            path,
+            model,
+            quantize_arrange,
+            quantize_pianoroll,
+            project_file,
+            mapping_file,
+            mixer,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_model_with_build(
+        path: &str,
+        model: YinModel,
+        quantize_arrange: QuantizePreset,
+        quantize_pianoroll: QuantizePreset,
+        project_file: ProjectFile,
+        mapping_file: MappingFile,
+        mixer: Option<MixerParams>,
+        model_is_built: bool,
+    ) -> Result<Self, String> {
         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Ui, || {
             let file_name = std::path::Path::new(path)
                 .file_stem()
@@ -92,6 +144,7 @@ impl Document {
                 .unwrap_or_default();
 
             let mut model = model;
+            let mut built = model_is_built;
             // 自动化事件 id 不落盘：文档构建时兜底统一发号（幂等，已发号的
             // 只是重新编号；覆盖各平台加载路径与直接构造模型的调用方）。
             model.renumber_automation_ids();
@@ -101,6 +154,7 @@ impl Document {
             // conductor 一定在 0 号位，无需再判定。）
             let conductor_track_idx = if model.ensure_conductor_track() {
                 model.rebuild();
+                built = true;
                 Some(0)
             } else {
                 detect_conductor_from_model(&model)
@@ -108,7 +162,10 @@ impl Document {
             model.normalize_folder_structure();
             // 权限清理：Folder 不承载任何内容，Master 不承载音符/音频片段；
             // 历史版本误拖入的内容在加载时一次性移除。
-            model.sanitize_track_content();
+            if model.sanitize_track_content() {
+                // sanitize_track_content 内部已调用 rebuild。
+                built = true;
+            }
 
             let num_tracks = model.tracks.len();
             let track_colors_cache = (0..num_tracks)
@@ -120,7 +177,9 @@ impl Document {
             let mut mixer = mixer.unwrap_or_else(Self::default_mixer);
             mixer.ensure_len();
             let mut data = ProjectData::new(Arc::new(model), project_file, mapping_file);
-            data.rebuild_model();
+            if !built {
+                data.rebuild_model();
+            }
 
             let track_info_cache = data.track_info();
             let pc_map_cache = data.pc_map_cache();
@@ -181,7 +240,7 @@ impl Document {
                 other => std::io::Error::new(std::io::ErrorKind::InvalidData, other.to_string()),
             })?;
         let project_file = yinhe_yin::ProjectFile::from_meta(&model.meta);
-        let mut doc = Self::from_model(
+        let mut doc = Self::from_built_model(
             path,
             model,
             quantize_arrange,
