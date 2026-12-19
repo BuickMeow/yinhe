@@ -471,6 +471,7 @@ struct SchemeLog {
     init_metrics: Option<GpuInitMetrics>,
     candidate_max: u32,
     per_frame_capacity: Vec<u32>,
+    workspace: yinhe_wgpu::CullWorkspaceStats,
 }
 
 impl SchemeLog {
@@ -492,6 +493,7 @@ impl SchemeLog {
 enum SchemeKind {
     Cpu,
     GpuFull,
+    GpuD,
     BlockDirect,
     BlockCompute,
 }
@@ -533,6 +535,10 @@ fn run_scheme(
     };
     let mut gpu = if matches!(kind, SchemeKind::GpuFull) {
         let mut p = GpuPath::new(device, queue, format, colors);
+        p.set_lod_enabled(false);
+        Some(p)
+    } else if matches!(kind, SchemeKind::GpuD) {
+        let mut p = GpuPath::new_with_local_workspace(device, queue, format, colors, true);
         p.set_lod_enabled(false);
         Some(p)
     } else {
@@ -600,7 +606,7 @@ fn run_scheme(
                     candidate_capacity: 0,
                 }
             }
-            SchemeKind::GpuFull => {
+            SchemeKind::GpuFull | SchemeKind::GpuD => {
                 let p = gpu.as_mut().unwrap();
                 let fm = p.frame_with_source(
                     device,
@@ -664,7 +670,9 @@ fn run_scheme(
         // 像素回读/比较放在计时之外；所有帧保存参考（CPU 先跑）。
         let img = match kind {
             SchemeKind::Cpu => Some(cpu.as_ref().unwrap().readback(device, queue)),
-            SchemeKind::GpuFull => Some(gpu.as_ref().unwrap().readback(device, queue)),
+            SchemeKind::GpuFull | SchemeKind::GpuD => {
+                Some(gpu.as_ref().unwrap().readback(device, queue))
+            }
             SchemeKind::BlockDirect => Some(direct.as_ref().unwrap().readback(device, queue)),
             SchemeKind::BlockCompute => Some(local_cull.as_ref().unwrap().readback(device, queue)),
         }
@@ -683,6 +691,9 @@ fn run_scheme(
     }
     log.resident_gpu_mib = (gpu_mb() - gpu_before).max(0.0);
     log.peak_gpu_mib = (peak - gpu_before).max(0.0);
+    if let Some(g) = gpu.as_ref() {
+        log.workspace = g.workspace_stats();
+    }
     drop(cpu);
     drop(gpu);
     drop(direct);
@@ -743,6 +754,16 @@ fn report_log(name: &str, log: &SchemeLog) -> String {
             format!("frames {:?}", log.diffs.iter().map(|d| d.0).collect::<Vec<_>>())
         }
     ));
+    if log.workspace.enabled {
+        s.push_str(&format!(
+            "  D workspace: allocs={} resident={:.2}MiB peak={:.2}MiB last_slot={:.2}MiB in_flight={}\n",
+            log.workspace.allocations,
+            log.workspace.resident_bytes as f64 / 1_048_576.0,
+            log.workspace.peak_bytes as f64 / 1_048_576.0,
+            log.workspace.last_slot_bytes as f64 / 1_048_576.0,
+            log.workspace.in_flight_slots,
+        ));
+    }
     s
 }
 
@@ -958,6 +979,70 @@ fn architecture_bench() {
         "gpu_init_ms={:.1} cpu_first={:.1}ms",
         gpu_log.init_ms,
         ms(cpu_log.first.total())
+    );
+}
+
+#[test]
+#[ignore]
+fn architecture_d_bench() {
+    let requested_n = env_usize("YIN_ARCH_N", 1_000_000);
+    let overlap = Overlap::parse(&std::env::var("YIN_ARCH_OVERLAP").unwrap_or_default());
+    let (model, visible_per_screen, screen_ticks, total_notes) = build_synth(requested_n, overlap);
+    println!(
+        "== architecture D requested_n={requested_n} overlap={} visible/screen={visible_per_screen} total_notes={total_notes} ==",
+        overlap.name()
+    );
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let colors = make_colors(TRACKS);
+    let frames = build_frames(screen_ticks, 3);
+    let (cpu_log, cpu_imgs) = run_scheme(
+        SchemeKind::Cpu,
+        &device,
+        &queue,
+        format,
+        &model,
+        &colors,
+        screen_ticks,
+        &frames,
+        None,
+    );
+    print!("{}", report_log("CPU-window", &cpu_log));
+    let (full_log, _) = run_scheme(
+        SchemeKind::GpuFull,
+        &device,
+        &queue,
+        format,
+        &model,
+        &colors,
+        screen_ticks,
+        &frames,
+        Some(&cpu_imgs),
+    );
+    print!("{}", report_log("GPU-full", &full_log));
+    let (d_log, _) = run_scheme(
+        SchemeKind::GpuD,
+        &device,
+        &queue,
+        format,
+        &model,
+        &colors,
+        screen_ticks,
+        &frames,
+        Some(&cpu_imgs),
+    );
+    print!("{}", report_log("GPU-D-local", &d_log));
+    println!(
+        "[D summary] full_resident={:.1}MiB D_resident={:.1}MiB D_peak={:.1}MiB workspace_resident={:.2}MiB workspace_peak={:.2}MiB allocs={} max_pixel_diff={}px",
+        full_log.resident_gpu_mib,
+        d_log.resident_gpu_mib,
+        d_log.peak_gpu_mib,
+        d_log.workspace.resident_bytes as f64 / 1_048_576.0,
+        d_log.workspace.peak_bytes as f64 / 1_048_576.0,
+        d_log.workspace.allocations,
+        d_log.max_diff_px,
     );
 }
 
@@ -1476,8 +1561,10 @@ fn architecture_lod_bench() {
     let selection = Selection::default();
     let revisions = [0u64; KEY_COUNT];
 
+    let use_local_workspace = std::env::var("YIN_ARCH_D").is_ok_and(|v| v == "1");
     let mut cpu = CpuPath::new(&device, &queue, format, &colors);
-    let mut gpu = GpuPath::new(&device, &queue, format, &colors);
+    let mut gpu =
+        GpuPath::new_with_local_workspace(&device, &queue, format, &colors, use_local_workspace);
     cpu.set_lod_enabled(true);
     gpu.set_lod_enabled(true);
 
@@ -1775,27 +1862,51 @@ fn architecture_lod_bench() {
         println!("[track LOD overview] skipped (fit_ppu not summary layer or single track)");
     }
 
-    // D 代理与显存估算
+    // 驻留/工作区统计：全驻留给完整 workspace 估算；D 给真实工作区与常驻。
     let gpu_resident = (gpu_mb() - gpu_before).max(0.0);
     let workspace_full = init.workspace_bytes as f64 / 1_048_576.0;
     let candidate_cap = max_candidate_cap;
     let candidate_ws = candidate_cap as f64 * (4.0 + 40.0 / 256.0) / 1_048_576.0;
-    let d_est = (gpu_resident - workspace_full + candidate_ws).max(0.0);
+    let ws = gpu.workspace_stats();
+    if ws.enabled {
+        println!(
+            "[D 实测] GPU resident {:.1}MiB (含 D 工作区 {:.2}MiB 峰值；raw+summaries 约 {:.1}MiB) | max candidate cap {} | 工作区 allocs={} resident={:.2}MiB peak={:.2}MiB in_flight={} last={:.2}MiB | 全驻留工作区估算 {:.1}MiB | 8B raw 可省 {:.1}MiB（未实现）",
+            gpu_resident,
+            ws.peak_bytes as f64 / 1_048_576.0,
+            gpu_resident - ws.resident_bytes as f64 / 1_048_576.0,
+            candidate_cap,
+            ws.allocations,
+            ws.resident_bytes as f64 / 1_048_576.0,
+            ws.peak_bytes as f64 / 1_048_576.0,
+            ws.in_flight_slots,
+            ws.last_slot_bytes as f64 / 1_048_576.0,
+            workspace_full,
+            model.note_count as f64 * 4.0 / 1_048_576.0,
+        );
+    } else {
+        let d_est = (gpu_resident - workspace_full + candidate_ws).max(0.0);
+        println!(
+            "[全驻留] GPU resident {:.1}MiB (raw+summaries {:.1}MiB + full workspace {:.1}MiB); D estimate with max observed candidate cap {} -> workspace {:.2}MiB = {:.1}MiB (single workspace; double-buffer x2={:.2}MiB); 8B raw save estimate {:.1}MiB (not implemented)",
+            gpu_resident,
+            gpu_resident - workspace_full,
+            workspace_full,
+            candidate_cap,
+            candidate_ws,
+            d_est,
+            candidate_ws * 2.0,
+            model.note_count as f64 * 4.0 / 1_048_576.0,
+        );
+    }
     println!(
-        "[D-proxy NOT implemented] full GPU resident {:.1}MiB (raw+summaries {:.1}MiB + full workspace {:.1}MiB); D estimate with max observed candidate cap {} -> workspace {:.2}MiB = {:.1}MiB (single workspace; double-buffer x2={:.2}MiB); 8B raw save estimate {:.1}MiB (not implemented)",
-        gpu_resident,
-        gpu_resident - workspace_full,
-        workspace_full,
-        candidate_cap,
-        candidate_ws,
-        d_est,
-        candidate_ws * 2.0,
-        model.note_count as f64 * 4.0 / 1_048_576.0,
-    );
-    println!(
-        "[lod bench end] gpu init {:.1}ms parse+all steps wall {:.1}s",
+        "[lod bench end] gpu init {:.1}ms parse+all steps wall {:.1}s local_workspace={} allocs={} resident={:.2}MiB peak={:.2}MiB in_flight_slots={} last_slot={:.2}MiB",
         gpu_init_wall,
-        t.elapsed().as_secs_f64()
+        t.elapsed().as_secs_f64(),
+        ws.enabled,
+        ws.allocations,
+        ws.resident_bytes as f64 / 1_048_576.0,
+        ws.peak_bytes as f64 / 1_048_576.0,
+        ws.in_flight_slots,
+        ws.last_slot_bytes as f64 / 1_048_576.0,
     );
 }
 
@@ -2515,4 +2626,336 @@ fn lod_config_long_bench() {
             );
         }
     }
+}
+
+/// D 架构（局部候选工作区）原型正确性回归：
+/// - 原始层/摘要层、跨多 chunk、选中/未选中分区、隐藏成员、显隐、零候选
+/// - 逐字节对比全驻留模式（full 模式已验证与 CPU 参考一致）
+/// - 连续提交不 poll 的在途槽位轮转/回收与峰值统计
+#[test]
+fn local_workspace_d_matches_full_and_handles_inflight() {
+    use super::{GpuUploadState, HiddenKeyMask, upload};
+    use yinhe_test_helpers::make_midi;
+
+    #[derive(Default)]
+    struct Cache {
+        last_cull_revision: u64,
+        last_cull_revision_only: u64,
+        last_hidden_hash: u64,
+        last_tv_hash: u64,
+        last_hidden_keys: HiddenKeyMask,
+    }
+    fn upload_to(
+        renderer: &mut InstanceRenderer,
+        model: &dyn NoteSource,
+        tv: &[bool],
+        selected: &std::collections::HashSet<u16>,
+        hidden: &HashSet<(u16, u32, u8)>,
+        revisions: &[u64; KEY_COUNT],
+        cache: &mut Cache,
+    ) {
+        upload(GpuUploadState {
+            pianoroll: renderer,
+            midi: Some(model),
+            revision: 1,
+            note_revisions: revisions,
+            lod_enabled: true,
+            track_visible: tv,
+            track_selected: selected,
+            hidden_notes: hidden,
+            tv_hash: yinhe_wgpu::hash_bools(tv),
+            hidden_hash: yinhe_wgpu::hash_hidden(hidden),
+            last_cull_revision: &mut cache.last_cull_revision,
+            last_cull_revision_only: &mut cache.last_cull_revision_only,
+            last_hidden_hash: &mut cache.last_hidden_hash,
+            last_tv_hash: &mut cache.last_tv_hash,
+            last_hidden_keys: &mut cache.last_hidden_keys,
+        });
+    }
+
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let blocks = yinhe_wgpu::SUMMARY_BLOCK_TICKS;
+    let mut raw = Vec::new();
+    for key in [5u8, 9u8, 60u8] {
+        for i in 0..700u32 {
+            let start = i * 3 + u32::from(key);
+            raw.push((
+                key,
+                start,
+                start + 40 + (i % 7) * 13,
+                (i % 4) as u16,
+                50 + (i % 70) as u8,
+            ));
+        }
+    }
+    // 同几何重音：跨 256 chunk、跨轨、多重同音；放在两个起始段验证跨块链。
+    for (start, end, count) in [(1000u32, 1100u32, 300usize), (1200, 1400, 260)] {
+        for i in 0..count {
+            raw.push((5, start, end, (i % 4) as u16, 40 + (i % 80) as u8));
+        }
+    }
+    let model = make_midi(raw);
+    let tracks = 4usize;
+    let tv = vec![true; tracks];
+    let hidden_empty: HashSet<(u16, u32, u8)> = HashSet::new();
+    let revisions = [0u64; KEY_COUNT];
+    let colors = make_colors(tracks);
+    let (w, h) = (800u32, 1024u32);
+
+    let mut full = InstanceRenderer::new_with_summary_blocks_and_workspace(
+        device.clone(),
+        queue.clone(),
+        format,
+        &blocks,
+        false,
+    );
+    let mut local = InstanceRenderer::new_with_summary_blocks_and_workspace(
+        device.clone(),
+        queue.clone(),
+        format,
+        &blocks,
+        true,
+    );
+    let mut local_nc = InstanceRenderer::new_with_summary_blocks_and_workspace(
+        device.clone(),
+        queue.clone(),
+        format,
+        &blocks,
+        true,
+    );
+    local_nc.set_duplicate_compaction(false);
+    for r in [&mut full, &mut local, &mut local_nc] {
+        r.upload_track_colors(&colors);
+        r.upload_selection(&empty_selection_uniform());
+    }
+    assert!(!full.local_workspace_mode());
+    assert!(local.local_workspace_mode());
+    assert!(local.duplicate_compaction_enabled());
+    assert!(!local_nc.duplicate_compaction_enabled());
+    let mut c_full = Cache::default();
+    let mut c_local = Cache::default();
+    let mut c_local_nc = Cache::default();
+
+    let (full_target, full_view) = make_target_wh(&device, w, h, format);
+    let (local_target, local_view) = make_target_wh(&device, w, h, format);
+    let (local_nc_target, local_nc_view) = make_target_wh(&device, w, h, format);
+
+    let mut selected: std::collections::HashSet<u16> = std::collections::HashSet::new();
+    let mut hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+    let mut tv_now = tv.clone();
+    type Case = (
+        f32,
+        f32,
+        Option<HashSet<u16>>,
+        Option<HashSet<(u16, u32, u8)>>,
+        Option<Vec<bool>>,
+    );
+    let cases: Vec<Case> = vec![
+        // (ppu, scroll_x, selected, hidden, tv)
+        (0.1, 0.0, None, None, None), // 摘要层
+        (0.5, 0.0, None, None, None), // 原始层，跨 3 chunk
+        (0.5, 75.0, Some([0u16, 3].into_iter().collect()), None, None),
+        (0.5, 150.0, None, None, None),
+        (
+            0.5,
+            0.0,
+            Some([1u16, 2].into_iter().collect()),
+            Some([(0, 5 * 3 + 10, 5u8)].into_iter().collect()),
+            Some(vec![true, false, true, true]),
+        ),
+        (0.1, 0.0, None, None, Some(vec![true, true, true, true])),
+        (0.1, 0.0, None, None, Some(vec![false, true, false, true])),
+        (0.1, 0.0, None, None, Some(vec![true; tracks])),
+        (0.1, 0.0, None, None, None), // 摘要层：连续隐藏两份主导后恢复
+        (0.5, 5_000_000.0, None, None, None), // 零候选区域
+        (0.5, 75.0, None, None, None), // 零候选后跳回
+    ];
+    let mut expected_images = Vec::new();
+    for (ppu, scroll_x, sel, hid, tv_change) in cases {
+        if let Some(s) = sel {
+            selected = s;
+        }
+        if let Some(h) = hid {
+            hidden = h;
+        }
+        if let Some(t) = tv_change {
+            tv_now = t;
+        }
+        upload_to(
+            &mut full,
+            &model,
+            &tv_now,
+            &selected,
+            &hidden,
+            &revisions,
+            &mut c_full,
+        );
+        upload_to(
+            &mut local,
+            &model,
+            &tv_now,
+            &selected,
+            &hidden,
+            &revisions,
+            &mut c_local,
+        );
+        upload_to(
+            &mut local_nc,
+            &model,
+            &tv_now,
+            &selected,
+            &hidden,
+            &revisions,
+            &mut c_local_nc,
+        );
+        let view = make_view_wh(
+            ppu,
+            scroll_x,
+            0.0,
+            w,
+            h,
+            yinhe_types::Orientation::Horizontal,
+        );
+        let uniforms = make_uniforms_wh(&view, tracks, w, h);
+        full.upload_uniforms(uniforms);
+        local.upload_uniforms(uniforms);
+        local_nc.upload_uniforms(uniforms);
+        let mut enc = device.create_command_encoder(&Default::default());
+        full.draw(&mut enc, &full_view, w, h);
+        queue.submit([enc.finish()]);
+        let mut enc = device.create_command_encoder(&Default::default());
+        local.draw(&mut enc, &local_view, w, h);
+        queue.submit([enc.finish()]);
+        let mut enc = device.create_command_encoder(&Default::default());
+        local_nc.draw(&mut enc, &local_nc_view, w, h);
+        queue.submit([enc.finish()]);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let fi = read_rgba_wh(&device, &queue, &full_target, w, h);
+        let li = read_rgba_wh(&device, &queue, &local_target, w, h);
+        let nci = read_rgba_wh(&device, &queue, &local_nc_target, w, h);
+        let (bytes, px) = diff_images(&fi, &li);
+        assert_eq!(
+            px,
+            0,
+            "D 局部工作区+压紧与全驻留逐像素不一致 (ppu={ppu} scroll={scroll_x} sel={selected:?} hidden={}): {px}px/{bytes}B",
+            hidden.len()
+        );
+        let (bytes_nc, px_nc) = diff_images(&fi, &nci);
+        assert_eq!(
+            px_nc, 0,
+            "D 局部工作区(不压紧)与全驻留逐像素不一致: {px_nc}px/{bytes_nc}B"
+        );
+        expected_images.push((view, uniforms, fi));
+    }
+    let ws = local.cull_workspace_stats();
+    assert!(ws.enabled);
+    assert!(ws.allocations > 0);
+    assert!(ws.resident_bytes > 0);
+    assert!(ws.peak_bytes >= ws.resident_bytes);
+    assert_eq!(ws.in_flight_slots, 0, "同步 poll 后不应有在途槽位");
+    println!(
+        "[D sync] allocs={} resident={:.2}MiB peak={:.2}MiB last={:.2}MiB",
+        ws.allocations,
+        ws.resident_bytes as f64 / 1_048_576.0,
+        ws.peak_bytes as f64 / 1_048_576.0,
+        ws.last_slot_bytes as f64 / 1_048_576.0,
+    );
+
+    // 连续提交不 poll：工作区必须轮转到新槽位；全部在途后等待回收，不覆盖在途数据。
+    let (inf_target, inf_view) = make_target_wh(&device, w, h, format);
+    let mut inflight = InstanceRenderer::new_with_summary_blocks_and_workspace(
+        device.clone(),
+        queue.clone(),
+        format,
+        &blocks,
+        true,
+    );
+    inflight.upload_track_colors(&colors);
+    inflight.upload_selection(&empty_selection_uniform());
+    let mut c_inf = Cache::default();
+    upload_to(
+        &mut inflight,
+        &model,
+        &tv,
+        &std::collections::HashSet::new(),
+        &hidden_empty,
+        &revisions,
+        &mut c_inf,
+    );
+    let mut last_full_img = None;
+    for (i, (ppu, scroll)) in [(0.5f32, 0.0f32), (0.5, 60.0), (0.5, 120.0), (0.5, 180.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let view = make_view_wh(ppu, scroll, 0.0, w, h, yinhe_types::Orientation::Horizontal);
+        let uniforms = make_uniforms_wh(&view, tracks, w, h);
+        inflight.upload_uniforms(uniforms);
+        let mut enc = device.create_command_encoder(&Default::default());
+        inflight.draw(&mut enc, &inf_view, w, h);
+        queue.submit([enc.finish()]);
+        let st = inflight.cull_workspace_stats();
+        if i < 3 {
+            assert!(
+                st.in_flight_slots >= 1,
+                "第 {i} 帧提交后应记录在途槽位: {st:?}"
+            );
+        }
+        assert!(st.allocations <= 3, "在途槽位应限制在 3 个槽位内: {st:?}");
+        // 用全驻留参考渲染相同视口，记录最后一个视口图像。
+        if i == 3 {
+            let mut frend = InstanceRenderer::new_with_summary_blocks_and_workspace(
+                device.clone(),
+                queue.clone(),
+                format,
+                &blocks,
+                false,
+            );
+            frend.upload_track_colors(&colors);
+            frend.upload_selection(&empty_selection_uniform());
+            let mut cf = Cache::default();
+            upload_to(
+                &mut frend,
+                &model,
+                &tv,
+                &std::collections::HashSet::new(),
+                &hidden_empty,
+                &revisions,
+                &mut cf,
+            );
+            frend.upload_uniforms(uniforms);
+            let (ft, fv) = make_target_wh(&device, w, h, format);
+            let mut enc = device.create_command_encoder(&Default::default());
+            frend.draw(&mut enc, &fv, w, h);
+            queue.submit([enc.finish()]);
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll");
+            let fi = read_rgba_wh(&device, &queue, &ft, w, h);
+            last_full_img = Some(fi);
+        }
+    }
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let st = inflight.cull_workspace_stats();
+    assert_eq!(st.in_flight_slots, 0, "poll 后槽位应释放: {st:?}");
+    let inf_img = read_rgba_wh(&device, &queue, &inf_target, w, h);
+    assert_eq!(
+        inf_img,
+        last_full_img.expect("final full reference image"),
+        "多帧在途轮转后最终画面必须与全驻留一致"
+    );
+    println!(
+        "[D inflight] allocs={} resident={:.2}MiB peak={:.2}MiB last={:.2}MiB",
+        st.allocations,
+        st.resident_bytes as f64 / 1_048_576.0,
+        st.peak_bytes as f64 / 1_048_576.0,
+        st.last_slot_bytes as f64 / 1_048_576.0,
+    );
+    let _ = expected_images;
 }

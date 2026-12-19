@@ -501,13 +501,33 @@ impl GpuPath {
         self.renderer.gpu_upload_stats()
     }
 
+    pub(super) fn workspace_stats(&self) -> yinhe_wgpu::CullWorkspaceStats {
+        self.renderer.cull_workspace_stats()
+    }
+
     pub(super) fn new(
         device: &Device,
         queue: &Queue,
         format: TextureFormat,
         colors: &[[f32; 4]],
     ) -> Self {
-        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        Self::new_with_local_workspace(device, queue, format, colors, false)
+    }
+
+    pub(super) fn new_with_local_workspace(
+        device: &Device,
+        queue: &Queue,
+        format: TextureFormat,
+        colors: &[[f32; 4]],
+        local_workspace: bool,
+    ) -> Self {
+        let mut renderer = InstanceRenderer::new_with_summary_blocks_and_workspace(
+            device.clone(),
+            queue.clone(),
+            format,
+            &yinhe_wgpu::SUMMARY_BLOCK_TICKS,
+            local_workspace,
+        );
         renderer.upload_track_colors(colors);
         renderer.upload_selection(&empty_selection_uniform());
         let (target, target_view) = make_target(device, format);

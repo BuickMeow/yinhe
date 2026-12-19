@@ -32,6 +32,9 @@ pub(crate) const SUMMARY_CHUNK: u64 = 256;
 pub(crate) struct SummaryLevel {
     /// 是否支持间接绘制（不支持时 args 缓冲不能带 INDIRECT usage）。
     indirect_execution: bool,
+    /// D 架构：全曲摘要常驻，可见索引/args 共用 CullState 的局部候选工作区；
+    /// 不再为每 key 分配全曲可见索引和 args 缓冲。
+    local_workspace: bool,
     pub(crate) per_key_buffers: Vec<Option<TrackedBuffer>>,
     pub(crate) per_key_visible_buffers: Vec<Option<TrackedBuffer>>,
     pub(crate) per_key_draw_args_buffers: Vec<Option<TrackedBuffer>>,
@@ -55,9 +58,14 @@ impl SummaryLevel {
     }
 
     pub(crate) fn new_with_caps(caps: crate::GpuCaps) -> Self {
+        Self::new_with_caps_mode(caps, false)
+    }
+
+    pub(crate) fn new_with_caps_mode(caps: crate::GpuCaps, local_workspace: bool) -> Self {
         let indirect_execution = caps.indirect_execution;
         Self {
             indirect_execution,
+            local_workspace,
             per_key_buffers: (0..KEY_COUNT).map(|_| None).collect(),
             per_key_visible_buffers: (0..KEY_COUNT).map(|_| None).collect(),
             per_key_draw_args_buffers: (0..KEY_COUNT).map(|_| None).collect(),
@@ -72,7 +80,7 @@ impl SummaryLevel {
 
     /// 是否至少有一个 key 已上传（选择该层的前提）。
     pub(crate) fn is_ready(&self) -> bool {
-        self.per_key_bind_groups.iter().any(|bg| bg.is_some())
+        self.per_key_all_bind_groups.iter().any(|bg| bg.is_some())
     }
 
     pub(crate) fn clear(&mut self) {
@@ -122,6 +130,47 @@ impl SummaryLevel {
 
         let needed = notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
         let chunk_total = (notes.len() as u64).div_ceil(SUMMARY_CHUNK).max(1);
+
+        if self.local_workspace {
+            let need_recreate = match &self.per_key_buffers[key as usize] {
+                None => true,
+                Some(buf) => buf.size() < needed,
+            };
+            if need_recreate {
+                self.per_key_buffers[key as usize].take();
+                let all_size = needed.max(4096);
+                budget.reserve(all_size)?;
+                let all_buf = TrackedBuffer::new(
+                    device,
+                    &BufferDescriptor {
+                        label: Some("summary_notes_key"),
+                        size: all_size,
+                        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    },
+                );
+                self.per_key_buffers[key as usize] = Some(all_buf);
+                if let Some(all_buf) = &self.per_key_buffers[key as usize] {
+                    self.per_key_all_bind_groups[key as usize] =
+                        Some(device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("summary_all_bind_group"),
+                            layout: shared.all_layout,
+                            entries: &[BindGroupEntry {
+                                binding: 0,
+                                resource: all_buf.as_entire_binding(),
+                            }],
+                        }));
+                }
+            }
+            if let Some(buf) = &self.per_key_buffers[key as usize] {
+                queue.write_buffer(buf, 0, bytemuck::cast_slice(notes));
+            }
+            self.per_key_counts[key as usize] = notes.len() as u32;
+            self.per_key_chunks[key as usize] = chunk_total as u32;
+            self.bucket_indexes[key as usize] = Some(KeyBucketIndex::build(notes));
+            return Ok(());
+        }
+
         let vis_size = chunk_total * SUMMARY_CHUNK * std::mem::size_of::<u32>() as u64;
         // 两段 args（未选中 + 选中），每 chunk 40B。
         let args_size = chunk_total * 40;
@@ -203,6 +252,18 @@ impl SummaryLevel {
         let Some(all_buf) = &self.per_key_buffers[key as usize] else {
             return;
         };
+        if self.local_workspace {
+            self.per_key_all_bind_groups[key as usize] =
+                Some(device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("summary_all_bind_group"),
+                    layout: shared.all_layout,
+                    entries: &[BindGroupEntry {
+                        binding: 0,
+                        resource: all_buf.as_entire_binding(),
+                    }],
+                }));
+            return;
+        }
         let Some(vis_buf) = &self.per_key_visible_buffers[key as usize] else {
             return;
         };
@@ -272,8 +333,9 @@ impl SummaryLevel {
         tick_start: u32,
         tick_end: u32,
         uniforms: &crate::vertex::Uniforms,
-    ) -> (u32, u32) {
+    ) -> (u32, u32, [u32; KEY_COUNT]) {
         let mut info = [0u32; KEY_COUNT * 64];
+        let mut chunk_counts = [0u32; KEY_COUNT];
         let mut dispatched_keys = 0u32;
         let mut total_chunks = 0u32;
         for key in 0..KEY_COUNT {
@@ -288,6 +350,7 @@ impl SummaryLevel {
             };
             let chunks = c_hi - c_lo;
             self.frame_chunks[key] = chunks;
+            chunk_counts[key] = chunks;
             if chunks > 0 {
                 dispatched_keys += 1;
                 total_chunks += chunks;
@@ -297,9 +360,10 @@ impl SummaryLevel {
             info[slot + 2] = 1;
             info[slot + 3] = self.per_key_counts[key];
             info[slot + 4] = c_lo;
+            info[slot + 5] = chunks;
         }
         queue.write_buffer(dispatch_args, 0, bytemuck::cast_slice(&info));
-        (dispatched_keys, total_chunks)
+        (dispatched_keys, total_chunks, chunk_counts)
     }
 }
 

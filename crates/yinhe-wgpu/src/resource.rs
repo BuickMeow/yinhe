@@ -119,6 +119,10 @@ pub struct GpuBudget {
 const DEFAULT_TOTAL_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 
 impl GpuBudget {
+    pub(crate) fn max_allocation_hint(&self) -> u64 {
+        self.per_alloc_limit
+    }
+
     /// 从设备 limits 构造预算。
     pub fn new(device: &Device) -> Self {
         Self {

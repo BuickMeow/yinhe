@@ -3599,3 +3599,66 @@ fn curve_overlay_alpha_does_not_accumulate() {
         "重叠后像素必须完全一致（Max 混合，不加深）：single={single:?} double={double:?}"
     );
 }
+
+/// D 局部工作区 + GPU 同几何重音压紧：跨 256 chunk / 跨轨 / 选中置顶计数回归。
+#[test]
+fn local_workspace_compaction_cross_chunk_and_selection_counts() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let uniform_buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("compact_test_uniform"),
+        size: std::mem::size_of::<Uniforms>() as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    // 两组完全同几何重音，各跨越 256 note chunk；组内跨 4 轨 / 不同力度。
+    let mut notes = Vec::new();
+    for (start, end, count) in [(0u32, 100u32, 300usize), (10, 120, 260)] {
+        for i in 0..count {
+            notes.push(NoteInstance {
+                start_tick: start,
+                end_tick: end,
+                packed: NoteInstance::pack(60, (i % 4) as u16, 60 + (i % 60) as u8),
+            });
+        }
+    }
+    let run = |compact: bool, selected: &std::collections::HashSet<u16>| -> (u32, u32) {
+        let mut cull = CullState::new_with_caps_summary_blocks_workspace(
+            &device,
+            crate::GpuCaps::default(),
+            &crate::pianoroll::SUMMARY_BLOCK_TICKS,
+            true,
+        );
+        if !compact {
+            cull.set_compact_duplicates(false);
+        }
+        cull.set_uniform_buffer(&uniform_buffer);
+        cull.upload_track_selected(&queue, selected);
+        cull.upload_one_key(&device, &queue, &uniform_buffer, 60, &notes)
+            .expect("upload notes");
+        let mut enc = device.create_command_encoder(&Default::default());
+        assert!(cull.dispatch_cull(&mut enc, &queue, 0, 127, &visible_uniforms()));
+        queue.submit([enc.finish()]);
+        cull.readback_args_to_cpu(&device, &queue);
+        let args = cull.test_args_cpu(60);
+        let chunks = cull.frame_chunk_counts[60] as usize;
+        // readback 拼接 A(unselected) 后 B(selected)，每段 chunks 项。
+        let unselected: u32 = args[..chunks.min(args.len())].iter().map(|a| a.0).sum();
+        let selected_sum: u32 = args[chunks.min(args.len())..].iter().map(|a| a.0).sum();
+        (unselected, selected_sum)
+    };
+    let empty = std::collections::HashSet::new();
+    let (u_full, s_full) = run(false, &empty);
+    assert_eq!(u_full + s_full, 560, "未压紧应输出全部 560 个重音实例");
+    let (u_comp, s_comp) = run(true, &empty);
+    assert_eq!(
+        u_comp + s_comp,
+        2,
+        "两组同几何重音各只保留最后一个可见实例（跨 chunk 链）"
+    );
+    let sel: std::collections::HashSet<u16> = [2u16].into_iter().collect();
+    let (u_sel, s_sel) = run(true, &sel);
+    assert_eq!(u_sel, 0, "组内有选中轨时未选组不应再输出同几何重音");
+    assert_eq!(s_sel, 2, "每组选中轨只保留最上层实例");
+}
