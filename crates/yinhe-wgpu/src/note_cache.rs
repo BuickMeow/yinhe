@@ -126,6 +126,8 @@ pub struct NoteLayerCache {
     last_plan: Option<NoteWindow>,
     last_window: Option<NoteWindow>,
     last_summary: Option<u32>,
+    /// 上次构建摘要扁平层时的选中轨集合 hash（摘要层只重排、不重建分键桶）。
+    last_summary_track_selected_hash: u64,
     last_layout_hash: Option<u64>,
     source_tag: u64,
     /// 区分 PR/AR 等不同消费方，避免切换视图时 layer 缓存键碰撞。
@@ -141,6 +143,7 @@ impl NoteLayerCache {
             last_plan: None,
             last_window: None,
             last_summary: None,
+            last_summary_track_selected_hash: 0,
             last_layout_hash: None,
             source_tag: 0,
             layer_tag,
@@ -174,6 +177,7 @@ impl NoteLayerCache {
             self.flat.clear();
             self.last_window = None;
             self.last_summary = None;
+            self.last_summary_track_selected_hash = 0;
             self.last_layout_hash = None;
             self.cache_key = 0;
             self.source_tag = p.source_tag;
@@ -204,15 +208,23 @@ impl NoteLayerCache {
         self.last_plan = Some(plan);
         let tv_hash = crate::hash_bools(p.track_visible);
         let hidden_hash = p.hidden_hash;
-        // 摘要层不带选中位，也不做选中轨道排序；selection/track_selected
-        // 变化只需要改 uniform，不应让整层摘要重建。
+        // 摘要层不带逐音符选中位，但绘制顺序仍要跟随原始层的选中轨置顶
+        // （当前编辑轨/多选轨在后绘制、压在最上层）。摘要分键桶不依赖
+        // selection/track_selected；track_selected 变化时只重排扁平摘要并重传，
+        // 不重扫模型。selection 变化仅影响着色 uniform，不重排摘要。
         let selection_hash = if summary_block.is_none() {
             p.selection.map(Selection::state_hash).unwrap_or(0)
         } else {
             0
         };
-        let track_selected_hash = if summary_block.is_none() {
-            hash_track_set(p.track_selected)
+        let track_selected_hash = hash_track_set(p.track_selected);
+        let bucket_track_selected_hash = if summary_block.is_none() {
+            track_selected_hash
+        } else {
+            0
+        };
+        let summary_order_hash = if summary_block.is_some() {
+            track_selected_hash
         } else {
             0
         };
@@ -236,7 +248,7 @@ impl NoteLayerCache {
                     && b.track_visible_hash == tv_hash
                     && b.hidden_hash == hidden_hash
                     && b.selection_hash == selection_hash
-                    && b.track_selected_hash == track_selected_hash
+                    && b.track_selected_hash == bucket_track_selected_hash
                     && b.summary_block == summary_block
             });
             if up_to_date {
@@ -273,7 +285,7 @@ impl NoteLayerCache {
                 track_visible_hash: tv_hash,
                 hidden_hash,
                 selection_hash,
-                track_selected_hash,
+                track_selected_hash: bucket_track_selected_hash,
                 summary_block,
             });
             rebuilt = true;
@@ -282,7 +294,8 @@ impl NoteLayerCache {
         let layout_changed = self.last_window != Some(window)
             || self.last_summary != summary_block
             || self.last_layout_hash != Some(layout_hash);
-        if rebuilt || layout_changed {
+        let order_changed = self.last_summary_track_selected_hash != summary_order_hash;
+        if rebuilt || layout_changed || order_changed {
             self.flat.clear();
             let buckets = visible_keys
                 .iter()
@@ -290,10 +303,20 @@ impl NoteLayerCache {
             self.flat
                 .reserve_exact(buckets.clone().map(|b| b.instances.len()).sum());
             for bucket in buckets {
+                let start = self.flat.len();
                 self.flat.extend_from_slice(&bucket.instances);
+                if summary_block.is_some() {
+                    // 摘要段沿用原始层的同 key z-order：未选中轨按起点顺序在下，
+                    // 选中轨按轨号降序分组置顶；不新增摘要段、不增加显存。
+                    crate::pianoroll::instances::sort_key_z_order_selected(
+                        &mut self.flat[start..],
+                        p.track_selected,
+                    );
+                }
             }
             self.last_window = Some(window);
             self.last_summary = summary_block;
+            self.last_summary_track_selected_hash = summary_order_hash;
             self.last_layout_hash = Some(layout_hash);
         }
 
@@ -316,7 +339,7 @@ impl NoteLayerCache {
             parts.push(p.note_revisions.get(key as usize).copied().unwrap_or(0));
         }
         self.cache_key = layer_cache_key(&parts).max(1);
-        rebuilt || layout_changed
+        rebuilt || layout_changed || order_changed
     }
 }
 
@@ -563,6 +586,80 @@ mod tests {
             &revisions
         ));
         assert_eq!(cache.instances().len(), 3);
+    }
+
+    /// 摘要层（CPU NoteLayerCache）的绘制顺序跟随原始层的选中轨置顶：
+    /// 未选中轨按起点在前，选中轨按轨号降序分组在后；切换选中轨只重排扁平摘要，
+    /// 不增加摘要段数。
+    #[test]
+    fn summary_z_order_puts_selected_tracks_on_top() {
+        let model = make_midi(vec![
+            (5, 0, 10, 1, 100),
+            (5, 20, 30, 0, 100),
+            (5, 40, 50, 2, 100),
+            (5, 500, 510, 1, 90),
+        ]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.1; // 16 tick 摘要档
+        let mut cache = NoteLayerCache::new(1);
+        let visible = vec![true, true, true];
+        let selection = Selection::default();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+
+        let none: HashSet<u16> = HashSet::new();
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &none, &hidden, &revisions
+        ));
+        let order = |cache: &NoteLayerCache| -> Vec<(u32, u16)> {
+            cache
+                .instances()
+                .iter()
+                .map(|n| (n.start_tick(), n.track()))
+                .collect()
+        };
+        assert_eq!(
+            order(&cache),
+            vec![(0, 1), (20, 0), (40, 2), (500, 1)],
+            "无选中轨时摘要段按起点顺序"
+        );
+        assert!(cache.instances().iter().all(|n| n.key() == 5));
+        let key_before = cache.cache_key();
+
+        // 选中 track 0：它从起点位置移到最上层；其他轨保持原相对顺序。
+        let track0: HashSet<u16> = [0u16].into_iter().collect();
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &track0, &hidden, &revisions
+        ));
+        assert_eq!(
+            order(&cache),
+            vec![(0, 1), (40, 2), (500, 1), (20, 0)],
+            "选中轨 0 的摘要段应置顶"
+        );
+        assert_ne!(
+            cache.cache_key(),
+            key_before,
+            "选中轨变化必须让上传缓存键失效"
+        );
+        assert_eq!(cache.instances().len(), 4, "只重排，不新增摘要段");
+
+        // 选中 track 0 和 track 2：选中组内按轨号降序（2 在 0 下，0 最后/最上）。
+        let tracks_0_2: HashSet<u16> = [0u16, 2].into_iter().collect();
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &visible,
+            &selection,
+            &tracks_0_2,
+            &hidden,
+            &revisions
+        ));
+        assert_eq!(
+            order(&cache),
+            vec![(0, 1), (500, 1), (40, 2), (20, 0)],
+            "多选中轨按轨号降序排在未选中轨之后"
+        );
     }
 
     #[test]

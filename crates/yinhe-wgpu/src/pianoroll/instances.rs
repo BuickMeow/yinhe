@@ -170,7 +170,7 @@ fn sort_z_runs(insts: &mut [NoteInstance]) {
 /// 实现：一次稳定分区（未选中/选中）+ 选中组按轨道分桶，每个桶内部只排
 /// 同起点段。未选中部分直接在原切片内压紧，
 /// 仅为置顶轨道另存实例。同起点组内仍需比较排序。
-fn sort_key_z_order_selected(
+pub(crate) fn sort_key_z_order_selected(
     insts: &mut [NoteInstance],
     track_selected: &std::collections::HashSet<u16>,
 ) {
