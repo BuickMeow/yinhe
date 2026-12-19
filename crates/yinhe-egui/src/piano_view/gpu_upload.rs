@@ -11,6 +11,8 @@
 
 #[cfg(test)]
 mod retirement_bench;
+#[cfg(test)]
+mod retirement_synth;
 
 use std::collections::HashSet;
 use std::sync::Arc;

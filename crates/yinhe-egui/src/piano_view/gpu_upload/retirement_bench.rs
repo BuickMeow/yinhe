@@ -37,9 +37,9 @@ use yinhe_wgpu::{
 
 use super::{CullRebuild, GpuUploadState, HiddenKeyMask, hidden_key_mask, upload};
 
-const WIDTH: u32 = 1536;
-const HEIGHT: u32 = 1024;
-const KEY_HEIGHT: f32 = 8.0;
+pub(super) const WIDTH: u32 = 1536;
+pub(super) const HEIGHT: u32 = 1024;
+pub(super) const KEY_HEIGHT: f32 = 8.0;
 const FRAME_MS: f64 = 1000.0 / 60.0;
 
 fn env_usize(name: &str, default: usize) -> usize {
@@ -127,7 +127,7 @@ fn gpu_mb() -> f64 {
     yinhe_memtrace::gpu_resource_bytes() as f64 / 1_048_576.0
 }
 
-fn headless_device() -> Option<(Device, Queue)> {
+pub(super) fn headless_device() -> Option<(Device, Queue)> {
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
     let desc = wgpu::DeviceDescriptor {
@@ -138,7 +138,7 @@ fn headless_device() -> Option<(Device, Queue)> {
     Some((device, queue))
 }
 
-fn read_rgba(
+pub(super) fn read_rgba(
     device: &Device,
     queue: &Queue,
     texture: &Texture,
@@ -196,7 +196,7 @@ fn read_rgba(
     out
 }
 
-fn diff_images(a: &[u8], b: &[u8]) -> (usize, usize) {
+pub(super) fn diff_images(a: &[u8], b: &[u8]) -> (usize, usize) {
     let mut bytes = 0usize;
     let mut pixels = 0usize;
     for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
@@ -208,7 +208,7 @@ fn diff_images(a: &[u8], b: &[u8]) -> (usize, usize) {
     (bytes, pixels)
 }
 
-fn make_target(device: &Device, format: TextureFormat) -> (Texture, TextureView) {
+pub(super) fn make_target(device: &Device, format: TextureFormat) -> (Texture, TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("retire_target"),
         size: wgpu::Extent3d {
@@ -227,7 +227,7 @@ fn make_target(device: &Device, format: TextureFormat) -> (Texture, TextureView)
     (texture, view)
 }
 
-fn make_view(ppu: f32, scroll_x: f32) -> PianoRollView {
+pub(super) fn make_view(ppu: f32, scroll_x: f32) -> PianoRollView {
     PianoRollView {
         base: TimelineViewBase {
             pixels_per_tick: ppu,
@@ -252,7 +252,7 @@ fn make_view(ppu: f32, scroll_x: f32) -> PianoRollView {
     }
 }
 
-fn make_uniforms(view: &PianoRollView, track_count: usize) -> Uniforms {
+pub(super) fn make_uniforms(view: &PianoRollView, track_count: usize) -> Uniforms {
     Uniforms {
         width: WIDTH as f32,
         height: HEIGHT as f32,
@@ -270,13 +270,13 @@ fn make_uniforms(view: &PianoRollView, track_count: usize) -> Uniforms {
     }
 }
 
-fn empty_selection_uniform() -> yinhe_wgpu::vertex::SelectionUniform {
+pub(super) fn empty_selection_uniform() -> yinhe_wgpu::vertex::SelectionUniform {
     yinhe_wgpu::vertex::SelectionUniform {
         rects: [[0; 4]; yinhe_wgpu::vertex::MAX_SEL_RECTS * 2],
     }
 }
 
-fn make_colors(count: usize) -> Vec<[f32; 4]> {
+pub(super) fn make_colors(count: usize) -> Vec<[f32; 4]> {
     (0..count.max(1))
         .map(|i| {
             let f = (i % 16) as f32 / 16.0;
@@ -286,30 +286,44 @@ fn make_colors(count: usize) -> Vec<[f32; 4]> {
 }
 
 #[derive(Clone, Copy, Default)]
-struct FrameMetrics {
-    prepare: Duration,
-    upload: Duration,
-    draw: Duration,
-    changed: bool,
-    instances: usize,
+pub(super) struct FrameMetrics {
+    pub(super) prepare: Duration,
+    pub(super) upload: Duration,
+    pub(super) draw: Duration,
+    pub(super) changed: bool,
+    pub(super) instances: usize,
 }
 
 impl FrameMetrics {
-    fn total(&self) -> Duration {
+    pub(super) fn total(&self) -> Duration {
         self.prepare + self.upload + self.draw
     }
 }
 
-struct CpuPath {
+pub(super) struct CpuPath {
     cache: NoteLayerCache,
     renderer: InstanceRenderer,
     target: Texture,
     target_view: TextureView,
     last_instances: usize,
+    lod_enabled: bool,
 }
 
 impl CpuPath {
-    fn new(device: &Device, queue: &Queue, format: TextureFormat, colors: &[[f32; 4]]) -> Self {
+    pub(super) fn set_lod_enabled(&mut self, enabled: bool) {
+        self.lod_enabled = enabled;
+    }
+
+    pub(super) fn readback(&self, device: &Device, queue: &Queue) -> Vec<u8> {
+        read_rgba(device, queue, &self.target, WIDTH, HEIGHT)
+    }
+
+    pub(super) fn new(
+        device: &Device,
+        queue: &Queue,
+        format: TextureFormat,
+        colors: &[[f32; 4]],
+    ) -> Self {
         let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
         renderer.upload_track_colors(colors);
         renderer.upload_selection(&empty_selection_uniform());
@@ -320,11 +334,12 @@ impl CpuPath {
             target,
             target_view,
             last_instances: 0,
+            lod_enabled: true,
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn frame(
+    pub(super) fn frame(
         &mut self,
         device: &Device,
         queue: &Queue,
@@ -349,7 +364,7 @@ impl CpuPath {
             hidden_hash: hash_hidden(hidden_notes),
             selection: Some(selection),
             note_revisions: revisions,
-            lod_enabled: true,
+            lod_enabled: self.lod_enabled,
             source_tag: 1,
         });
         let prepare = t.elapsed();
@@ -386,18 +401,18 @@ impl CpuPath {
 }
 
 #[derive(Default)]
-struct GpuInitMetrics {
-    build_notes: f64,
-    upload_notes: f64,
-    build_summaries: f64,
-    upload_summaries: f64,
-    notes_count: usize,
-    summary_count: usize,
+pub(super) struct GpuInitMetrics {
+    pub(super) build_notes: f64,
+    pub(super) upload_notes: f64,
+    pub(super) build_summaries: f64,
+    pub(super) upload_summaries: f64,
+    pub(super) notes_count: usize,
+    pub(super) summary_count: usize,
     /// (block_ticks, 段数, 构建 ms) 共 8 档。
-    summary_levels: Vec<(u32, usize, f64)>,
+    pub(super) summary_levels: Vec<(u32, usize, f64)>,
 }
 
-struct GpuPath {
+pub(super) struct GpuPath {
     renderer: InstanceRenderer,
     target: Texture,
     target_view: TextureView,
@@ -407,10 +422,24 @@ struct GpuPath {
     last_tv_hash: u64,
     last_hidden_keys: HiddenKeyMask,
     rebuild: Option<CullRebuild>,
+    lod_enabled: bool,
 }
 
 impl GpuPath {
-    fn new(device: &Device, queue: &Queue, format: TextureFormat, colors: &[[f32; 4]]) -> Self {
+    pub(super) fn set_lod_enabled(&mut self, enabled: bool) {
+        self.lod_enabled = enabled;
+    }
+
+    pub(super) fn readback(&self, device: &Device, queue: &Queue) -> Vec<u8> {
+        read_rgba(device, queue, &self.target, WIDTH, HEIGHT)
+    }
+
+    pub(super) fn new(
+        device: &Device,
+        queue: &Queue,
+        format: TextureFormat,
+        colors: &[[f32; 4]],
+    ) -> Self {
         let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
         renderer.upload_track_colors(colors);
         renderer.upload_selection(&empty_selection_uniform());
@@ -425,6 +454,7 @@ impl GpuPath {
             last_tv_hash: 0,
             last_hidden_keys: [0; KEY_COUNT / 64],
             rebuild: None,
+            lod_enabled: true,
         }
     }
 
@@ -437,9 +467,29 @@ impl GpuPath {
         revision: u64,
         lod_enabled: bool,
     ) -> GpuInitMetrics {
+        self.init_timed_source(
+            model.as_ref(),
+            revisions,
+            track_visible,
+            hidden_notes,
+            revision,
+            lod_enabled,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn init_timed_source(
+        &mut self,
+        model: &dyn NoteSource,
+        revisions: &[u64; KEY_COUNT],
+        track_visible: &[bool],
+        hidden_notes: &HashSet<(u16, u32, u8)>,
+        revision: u64,
+        lod_enabled: bool,
+    ) -> GpuInitMetrics {
         let mut metrics = GpuInitMetrics::default();
         let t = Instant::now();
-        let (notes, offsets) = build_all_notes(model.as_ref(), hidden_notes, track_visible);
+        let (notes, offsets) = build_all_notes(model, hidden_notes, track_visible);
         metrics.build_notes = elapsed_ms(t);
         metrics.notes_count = notes.len();
 
@@ -495,16 +545,44 @@ impl GpuPath {
         track_selected: &HashSet<u16>,
         hidden_notes: &HashSet<(u16, u32, u8)>,
     ) -> FrameMetrics {
+        self.frame_with_source(
+            device,
+            queue,
+            model.as_ref(),
+            Some(model),
+            uniforms,
+            revision,
+            revisions,
+            track_visible,
+            track_selected,
+            hidden_notes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn frame_with_source(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        model: &dyn NoteSource,
+        midi_arc: Option<&Arc<YinModel>>,
+        uniforms: Uniforms,
+        revision: u64,
+        revisions: &[u64; KEY_COUNT],
+        track_visible: &[bool],
+        track_selected: &HashSet<u16>,
+        hidden_notes: &HashSet<(u16, u32, u8)>,
+    ) -> FrameMetrics {
         let tv_hash = hash_bools(track_visible);
         let hidden_hash = hash_hidden(hidden_notes);
         let t = Instant::now();
         upload(GpuUploadState {
             pianoroll: &mut self.renderer,
-            midi: Some(model.as_ref() as &dyn NoteSource),
-            midi_arc: Some(model),
+            midi: Some(model),
+            midi_arc,
             revision,
             note_revisions: revisions,
-            lod_enabled: true,
+            lod_enabled: self.lod_enabled,
             track_visible,
             track_selected,
             hidden_notes,
