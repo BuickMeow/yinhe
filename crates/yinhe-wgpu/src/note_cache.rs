@@ -18,9 +18,7 @@ use yinhe_core::Selection;
 use yinhe_types::{KEY_COUNT, NoteSource, PianoRollView};
 
 use crate::layer_cache_key;
-use crate::pianoroll::{
-    SUMMARY_BLOCK_TICKS, build_key_notes_in_range, build_key_summary_in_range, select_summary_level,
-};
+use crate::pianoroll::{SUMMARY_BLOCK_TICKS, build_key_notes_in_range, select_summary_level};
 use crate::vertex::NoteInstance;
 
 /// 预取窗口（tick 已量化到视口跨度，滚动在窗口内不会改变它）。
@@ -238,7 +236,9 @@ impl NoteLayerCache {
             .collect();
         let layout_hash = p.view.layout.geometry_hash();
 
-        let mut rebuilt = false;
+        // 只收集失效的可见键；各键独立构建后按原可见键顺序合并，避免在工作
+        // 线程共享可变键桶。窗口命中与单键修订逻辑不变。
+        let mut dirty: Vec<(u8, u64)> = Vec::new();
         for &key in &visible_keys {
             let revision = p.note_revisions.get(key as usize).copied().unwrap_or(0);
             let up_to_date = self.buckets[key as usize].as_ref().is_some_and(|b| {
@@ -251,14 +251,18 @@ impl NoteLayerCache {
                     && b.track_selected_hash == bucket_track_selected_hash
                     && b.summary_block == summary_block
             });
-            if up_to_date {
-                continue;
+            if !up_to_date {
+                dirty.push((key, revision));
             }
+        }
 
-            let instances = if let Some(block) = summary_block {
-                build_key_summary_in_range(
+        let mut rebuilt = false;
+        if !dirty.is_empty() {
+            let built: Vec<Vec<NoteInstance>> = if let Some(block) = summary_block {
+                let keys: Vec<u8> = dirty.iter().map(|&(key, _)| key).collect();
+                crate::pianoroll::summary::build_key_summaries_in_range(
                     p.midi,
-                    key,
+                    &keys,
                     window.tick_start,
                     window.tick_end,
                     block,
@@ -266,33 +270,43 @@ impl NoteLayerCache {
                     p.hidden_notes,
                 )
             } else {
-                let mut instances = build_key_notes_in_range(
-                    p.midi,
-                    key,
-                    window.tick_start,
-                    window.tick_end,
-                    p.hidden_notes,
-                    p.track_visible,
-                    p.selection,
-                    Some(p.track_selected),
-                );
-                // 可见原始层：同 key 同几何连续重音只保留最上层，
-                // 减少上传实例与 GPU 绘制。隐藏/选区/编辑变化会按桶重建。
-                crate::pianoroll::instances::compact_identical_geometry(&mut instances);
-                instances
+                use rayon::prelude::*;
+                let build_one = |key: u8| {
+                    let mut instances = build_key_notes_in_range(
+                        p.midi,
+                        key,
+                        window.tick_start,
+                        window.tick_end,
+                        p.hidden_notes,
+                        p.track_visible,
+                        p.selection,
+                        Some(p.track_selected),
+                    );
+                    // 可见原始层：同 key 同几何连续重音只保留最上层，
+                    // 减少上传实例与 GPU 绘制。隐藏/选区/编辑变化会按桶重建。
+                    crate::pianoroll::instances::compact_identical_geometry(&mut instances);
+                    instances
+                };
+                if dirty.len() == 1 {
+                    vec![build_one(dirty[0].0)]
+                } else {
+                    dirty.par_iter().map(|&(key, _)| build_one(key)).collect()
+                }
             };
-            self.buckets[key as usize] = Some(KeyBucket {
-                instances,
-                tick_start: window.tick_start,
-                tick_end: window.tick_end,
-                note_revision: revision,
-                track_visible_hash: tv_hash,
-                hidden_hash,
-                selection_hash,
-                track_selected_hash: bucket_track_selected_hash,
-                summary_block,
-            });
-            rebuilt = true;
+            for ((key, revision), instances) in dirty.into_iter().zip(built) {
+                self.buckets[key as usize] = Some(KeyBucket {
+                    instances,
+                    tick_start: window.tick_start,
+                    tick_end: window.tick_end,
+                    note_revision: revision,
+                    track_visible_hash: tv_hash,
+                    hidden_hash,
+                    selection_hash,
+                    track_selected_hash: bucket_track_selected_hash,
+                    summary_block,
+                });
+                rebuilt = true;
+            }
         }
 
         let layout_changed = self.last_window != Some(window)
@@ -664,6 +678,149 @@ mod tests {
             vec![(0, 1), (500, 1), (40, 2), (20, 0)],
             "多选中轨按轨号降序排在未选中轨之后"
         );
+    }
+
+    #[test]
+    fn summary_cache_hides_tracks_and_restores() {
+        let model = make_midi(vec![
+            (5, 0, 10, 1, 100),
+            (5, 20, 30, 1, 100),
+            (5, 40, 50, 0, 80),
+        ]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.02; // 64 tick LOD 摘要档
+        let mut cache = NoteLayerCache::new(1);
+        let all_visible = vec![true, true];
+        let selection = Selection::default();
+        let selected = HashSet::new();
+        let empty_hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &all_visible,
+            &selection,
+            &selected,
+            &empty_hidden,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].track(), 1, "track1 两票主导");
+        assert_eq!(
+            (
+                cache.instances()[0].start_tick(),
+                cache.instances()[0].end_tick()
+            ),
+            (0, 50)
+        );
+        assert_eq!(cache.instances()[0].velocity(), 100);
+        assert!(!update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &all_visible,
+            &selection,
+            &selected,
+            &empty_hidden,
+            &revisions
+        ));
+
+        // 隐藏主导轨后从模型重建，剩余 track0 成为唯一段。
+        let hide_track1 = vec![true, false];
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &hide_track1,
+            &selection,
+            &selected,
+            &empty_hidden,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].track(), 0);
+        assert_eq!(cache.instances()[0].velocity(), 80);
+
+        // 拖动隐藏单枚 track0 音符：摘要应排除它，只剩 track1 两枚。
+        let hidden_track0: HashSet<(u16, u32, u8)> = [(0, 40, 5)].into_iter().collect();
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &all_visible,
+            &selection,
+            &selected,
+            &hidden_track0,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].track(), 1);
+        assert_eq!(
+            (
+                cache.instances()[0].start_tick(),
+                cache.instances()[0].end_tick()
+            ),
+            (0, 30),
+            "被隐藏的音符不参与 min/max 与票数"
+        );
+
+        // 恢复显隐与隐藏集后回到初始结果。
+        assert!(update_cache(
+            &mut cache,
+            &model,
+            &view,
+            &all_visible,
+            &selection,
+            &selected,
+            &empty_hidden,
+            &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].track(), 1);
+        assert_eq!(cache.instances()[0].velocity(), 100);
+    }
+
+    #[test]
+    fn summary_cache_scale_folding_and_single_key_edit() {
+        use yinhe_types::{PitchLayout, ScaleViewMode, WorkingScale};
+
+        let model = make_midi(vec![
+            (5, 0, 10, 0, 100), // F
+            (6, 0, 10, 0, 100), // F#：C 大调 Scale 模式下隐藏键
+        ]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.02; // 64 tick 摘要档
+        view.layout = PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale);
+        // Scale 折叠后行数变少：让底部低音键行落入 100px 视口。
+        view.base.scroll_y = view.layout.row_count() as f32 * view.key_height - 100.0;
+        let mut cache = NoteLayerCache::new(1);
+        let visible = [true];
+        let selection = Selection::default();
+        let selected = HashSet::new();
+        let hidden = HashSet::new();
+        let mut revisions = [0u64; KEY_COUNT];
+
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].key(), 5, "调式隐藏键不构建摘要");
+        assert!(!update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+
+        // 单键修订：只重建可见的 key5，摘要结果保持。
+        revisions[5] += 1;
+        assert!(update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
+        assert_eq!(cache.instances().len(), 1);
+        assert_eq!(cache.instances()[0].key(), 5);
+        assert!(!update_cache(
+            &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
+        ));
     }
 
     #[test]

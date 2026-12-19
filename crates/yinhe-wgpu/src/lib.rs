@@ -19,6 +19,8 @@ mod occlusion_bench;
 mod render_pixel_tests;
 #[cfg(test)]
 mod shader_tests;
+#[cfg(test)]
+mod summary_bench;
 
 pub use layer::{LayerSlot, layer_cache_key};
 pub use note_buffer_key::{NoteBufferKey, hash_hidden};

@@ -9,8 +9,6 @@
 //! 从大到小取第一个满足 `block_ticks * ppu <= SUMMARY_MAX_PX` 的档位；
 //! 都不满足则用原始音符层（此时可见音符数本来就不大）。
 
-use std::collections::HashMap;
-
 use rayon::prelude::*;
 use yinhe_types::{KEY_COUNT, NoteSource};
 
@@ -43,15 +41,204 @@ pub fn select_summary_level(ppu: f32) -> Option<usize> {
         .position(|&block| block as f32 * ppu <= SUMMARY_MAX_PX)
 }
 
-/// 块内 track 计数取主导（次数最多；并列取 track 索引最小）。
-fn dominant_track(counts: &HashMap<u16, u32>) -> u16 {
-    let mut best = (u16::MAX, 0u32);
-    for (&track, &n) in counts {
-        if n > best.1 || (n == best.1 && track < best.0) {
-            best = (track, n);
+/// 摘要聚合工作区：轨号直索引计数 + 已触及轨列表，供每个并行工作任务复用。
+///
+/// 临时数组走堆、随工作任务复用；换块时只清理当前块触及的槽位。
+/// 轨号为 u16，极端情况容量约 256 KiB（counts）+ 128 KiB（touched）。
+pub(crate) struct SummaryScratch {
+    counts: Vec<u32>,
+    touched: Vec<u16>,
+    best_track: u16,
+    best_votes: u32,
+}
+
+#[cfg(test)]
+pub(crate) mod scratch_stats {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    static PEAK_LIVE: AtomicUsize = AtomicUsize::new(0);
+    static MAX_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn reset() {
+        LIVE.store(0, Ordering::SeqCst);
+        PEAK_LIVE.store(0, Ordering::SeqCst);
+        MAX_BYTES.store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn on_new() {
+        let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
+        PEAK_LIVE.fetch_max(live, Ordering::SeqCst);
+    }
+
+    pub(crate) fn on_drop(bytes: usize) {
+        LIVE.fetch_sub(1, Ordering::SeqCst);
+        MAX_BYTES.fetch_max(bytes, Ordering::SeqCst);
+    }
+
+    pub(crate) fn peak_live() -> usize {
+        PEAK_LIVE.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn max_workspace_bytes() -> usize {
+        MAX_BYTES.load(Ordering::SeqCst)
+    }
+}
+
+impl SummaryScratch {
+    pub(crate) fn new() -> Self {
+        #[cfg(test)]
+        scratch_stats::on_new();
+        Self {
+            counts: Vec::new(),
+            touched: Vec::new(),
+            best_track: u16::MAX,
+            best_votes: 0,
         }
     }
-    best.0
+
+    /// 计入一枚音符的轨道票；在线维护最高票数，并列时取较小轨号。
+    #[inline]
+    fn add(&mut self, track: u16) {
+        let idx = track as usize;
+        if idx >= self.counts.len() {
+            self.counts.resize(idx + 1, 0);
+        }
+        let c = &mut self.counts[idx];
+        if *c == 0 {
+            self.touched.push(track);
+        }
+        *c += 1;
+        let votes = *c;
+        if votes > self.best_votes || (votes == self.best_votes && track < self.best_track) {
+            self.best_votes = votes;
+            self.best_track = track;
+        }
+    }
+
+    fn reset_block(&mut self) {
+        for &track in &self.touched {
+            self.counts[track as usize] = 0;
+        }
+        self.touched.clear();
+        self.best_track = u16::MAX;
+        self.best_votes = 0;
+    }
+}
+
+#[cfg(test)]
+impl Drop for SummaryScratch {
+    fn drop(&mut self) {
+        let bytes = self.counts.capacity() * std::mem::size_of::<u32>()
+            + self.touched.capacity() * std::mem::size_of::<u16>();
+        scratch_stats::on_drop(bytes);
+    }
+}
+
+/// 实验专用对照：直接遍历完整音高桶（跳过范围查询、隐藏集合与边界检查）。
+/// 仅用于复用文档实验口径与基准对照，不能用于通用路径（窗口/显隐语义会丢）。
+#[cfg(test)]
+pub(crate) fn build_key_summaries_full_bucket_specialized(
+    midi: &dyn NoteSource,
+    keys: &[u8],
+    block_ticks: u32,
+    track_visible: &[bool],
+) -> Vec<Vec<NoteInstance>> {
+    keys.par_iter()
+        .map_init(SummaryScratch::new, |scratch, &key| {
+            let block_ticks = block_ticks.max(1);
+            let mut out = Vec::new();
+            let mut builder = SummaryBuilder::new(scratch);
+            for note in midi.key_notes(key).iter() {
+                if !track_visible
+                    .get(note.track as usize)
+                    .copied()
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                let block = note.start_tick / block_ticks;
+                builder.push(
+                    key,
+                    &mut out,
+                    block,
+                    note.start_tick,
+                    note.end_tick,
+                    note.track,
+                    note.velocity,
+                );
+            }
+            builder.finish(key, &mut out);
+            out
+        })
+        .collect()
+}
+
+/// 全量切片与范围查询共用的按块聚合器。
+struct SummaryBuilder<'a> {
+    scratch: &'a mut SummaryScratch,
+    block: Option<u32>,
+    min_start: u32,
+    max_end: u32,
+    max_vel: u8,
+}
+
+impl<'a> SummaryBuilder<'a> {
+    fn new(scratch: &'a mut SummaryScratch) -> Self {
+        Self {
+            scratch,
+            block: None,
+            min_start: 0,
+            max_end: 0,
+            max_vel: 0,
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    fn push(
+        &mut self,
+        key: u8,
+        out: &mut Vec<NoteInstance>,
+        block: u32,
+        start: u32,
+        end: u32,
+        track: u16,
+        velocity: u8,
+    ) {
+        if self.block == Some(block) {
+            self.min_start = self.min_start.min(start);
+            self.max_end = self.max_end.max(end);
+            self.max_vel = self.max_vel.max(velocity);
+        } else {
+            if self.block.is_some() {
+                self.flush(key, out);
+                self.scratch.reset_block();
+            }
+            self.block = Some(block);
+            self.min_start = start;
+            self.max_end = end;
+            self.max_vel = velocity;
+        }
+        self.scratch.add(track);
+    }
+
+    fn flush(&self, key: u8, out: &mut Vec<NoteInstance>) {
+        out.push(NoteInstance {
+            start_tick: self.min_start,
+            end_tick: self.max_end,
+            // 段力度 = 段内最大值：哑音段自然为 1（最浅），响音段取最响者，
+            // 无需区分「可听/哑音」的特殊判断。
+            packed: NoteInstance::pack(key, self.scratch.best_track, self.max_vel),
+        });
+    }
+
+    fn finish(self, key: u8, out: &mut Vec<NoteInstance>) {
+        if self.block.is_some() {
+            self.flush(key, out);
+        }
+        self.scratch.reset_block();
+    }
 }
 
 /// 把单个 key 的音符（按 start_tick 升序）聚合为摘要段。
@@ -59,35 +246,35 @@ fn dominant_track(counts: &HashMap<u16, u32>) -> u16 {
 /// 输出同样按 start_tick 升序：块按 tick 递增，块内取 min_start 作为段起点，
 /// 因此段起点随块严格递增。
 pub fn build_key_summary(key: u8, notes: &[NoteInstance], block_ticks: u32) -> Vec<NoteInstance> {
+    let mut scratch = SummaryScratch::new();
+    build_key_summary_with(key, notes, block_ticks, &mut scratch)
+}
+
+fn build_key_summary_with(
+    key: u8,
+    notes: &[NoteInstance],
+    block_ticks: u32,
+    scratch: &mut SummaryScratch,
+) -> Vec<NoteInstance> {
+    let mut out = Vec::new();
     if notes.is_empty() {
-        return Vec::new();
+        return out;
     }
     let block_ticks = block_ticks.max(1);
-    let mut out = Vec::new();
-    let mut counts: HashMap<u16, u32> = HashMap::new();
-    let mut i = 0;
-    while i < notes.len() {
-        let block = notes[i].start_tick / block_ticks;
-        let mut min_s = notes[i].start_tick;
-        let mut max_e = notes[i].end_tick;
-        let mut max_vel = 0u8;
-        counts.clear();
-        while i < notes.len() && notes[i].start_tick / block_ticks == block {
-            let note = &notes[i];
-            min_s = min_s.min(note.start_tick);
-            max_e = max_e.max(note.end_tick);
-            max_vel = max_vel.max(note.velocity());
-            *counts.entry(note.track()).or_insert(0) += 1;
-            i += 1;
-        }
-        out.push(NoteInstance {
-            start_tick: min_s,
-            end_tick: max_e,
-            // 段力度 = 段内最大值：哑音段自然为 1（最浅），响音段取最响者，
-            // 无需区分「可听/哑音」的特殊判断。
-            packed: NoteInstance::pack(key, dominant_track(&counts), max_vel),
-        });
+    let mut builder = SummaryBuilder::new(scratch);
+    for note in notes {
+        let block = note.start_tick / block_ticks;
+        builder.push(
+            key,
+            &mut out,
+            block,
+            note.start_tick,
+            note.end_tick,
+            note.track(),
+            note.velocity(),
+        );
     }
+    builder.finish(key, &mut out);
     out
 }
 
@@ -103,15 +290,93 @@ pub fn build_key_summary_in_range(
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
 ) -> Vec<NoteInstance> {
+    let mut scratch = SummaryScratch::new();
+    build_key_summary_in_range_with(
+        midi,
+        key,
+        tick_start,
+        tick_end,
+        block_ticks,
+        track_visible,
+        hidden_notes,
+        &mut scratch,
+    )
+}
+
+/// 共享聚合入口：按边界/隐藏过滤条件做编译期单态化，避免逐音符分支；
+/// 两种情况仍走同一段聚合与 `SummaryBuilder` 逻辑。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+fn aggregate_notes_in_range<'a, I>(
+    key: u8,
+    notes: I,
+    tick_start: u32,
+    block_ticks: u32,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    has_hidden: bool,
+    scratch: &mut SummaryScratch,
+) -> Vec<NoteInstance>
+where
+    I: Iterator<Item = &'a yinhe_types::Note>,
+{
+    match (tick_start != 0, has_hidden) {
+        (false, false) => aggregate_notes_in_range_with::<I, false, false>(
+            key,
+            notes,
+            tick_start,
+            block_ticks,
+            track_visible,
+            hidden_notes,
+            scratch,
+        ),
+        (false, true) => aggregate_notes_in_range_with::<I, false, true>(
+            key,
+            notes,
+            tick_start,
+            block_ticks,
+            track_visible,
+            hidden_notes,
+            scratch,
+        ),
+        (true, false) => aggregate_notes_in_range_with::<I, true, false>(
+            key,
+            notes,
+            tick_start,
+            block_ticks,
+            track_visible,
+            hidden_notes,
+            scratch,
+        ),
+        (true, true) => aggregate_notes_in_range_with::<I, true, true>(
+            key,
+            notes,
+            tick_start,
+            block_ticks,
+            track_visible,
+            hidden_notes,
+            scratch,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+fn aggregate_notes_in_range_with<'a, I, const CHECK_LEFT: bool, const HAS_HIDDEN: bool>(
+    key: u8,
+    notes: I,
+    tick_start: u32,
+    block_ticks: u32,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    scratch: &mut SummaryScratch,
+) -> Vec<NoteInstance>
+where
+    I: Iterator<Item = &'a yinhe_types::Note>,
+{
     let block_ticks = block_ticks.max(1);
     let mut out = Vec::new();
-    let mut counts: HashMap<u16, u32> = HashMap::new();
-    let mut state: Option<(u32, u32, u32, u8)> = None; // (block, min_s, max_e, max_vel)
-    for note in midi.key_notes_in_range(key, tick_start, tick_end) {
-        if note.start_tick > tick_end {
-            break;
-        }
-        if note.end_tick < tick_start {
+    let mut builder = SummaryBuilder::new(scratch);
+    for note in notes {
+        if CHECK_LEFT && note.end_tick < tick_start {
             continue;
         }
         if !track_visible
@@ -121,46 +386,109 @@ pub fn build_key_summary_in_range(
         {
             continue;
         }
-        if hidden_notes.is_hidden(note, key) {
+        if HAS_HIDDEN && hidden_notes.is_hidden(note, key) {
             continue;
         }
         let block = note.start_tick / block_ticks;
-        match state {
-            Some((b, min_s, max_e, max_vel)) if b == block => {
-                state = Some((
-                    b,
-                    min_s.min(note.start_tick),
-                    max_e.max(note.end_tick),
-                    max_vel.max(note.velocity),
-                ));
-                *counts.entry(note.track).or_insert(0) += 1;
-            }
-            Some((b, min_s, max_e, max_vel)) => {
-                out.push(NoteInstance {
-                    start_tick: min_s,
-                    end_tick: max_e,
-                    packed: NoteInstance::pack(key, dominant_track(&counts), max_vel),
-                });
-                counts.clear();
-                counts.insert(note.track, 1);
-                state = Some((block, note.start_tick, note.end_tick, note.velocity));
-                let _ = b;
-            }
-            None => {
-                counts.clear();
-                counts.insert(note.track, 1);
-                state = Some((block, note.start_tick, note.end_tick, note.velocity));
-            }
-        }
+        builder.push(
+            key,
+            &mut out,
+            block,
+            note.start_tick,
+            note.end_tick,
+            note.track,
+            note.velocity,
+        );
     }
-    if let Some((_, min_s, max_e, max_vel)) = state {
-        out.push(NoteInstance {
-            start_tick: min_s,
-            end_tick: max_e,
-            packed: NoteInstance::pack(key, dominant_track(&counts), max_vel),
-        });
-    }
+    builder.finish(key, &mut out);
     out
+}
+
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+fn build_key_summary_in_range_with(
+    midi: &dyn NoteSource,
+    key: u8,
+    tick_start: u32,
+    tick_end: u32,
+    block_ticks: u32,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    scratch: &mut SummaryScratch,
+) -> Vec<NoteInstance> {
+    let has_hidden = !hidden_notes.is_empty_hidden();
+    // 查询覆盖整个曲目时无需范围迭代器的重叠过滤，直接遍历完整键桶；
+    // 仍需经过可见性/隐藏/聚合，语义与范围查询一致。
+    let covers_whole_song = tick_start == 0
+        && midi
+            .tick_length()
+            .is_some_and(|len| u64::from(tick_end) > len);
+    if covers_whole_song {
+        aggregate_notes_in_range(
+            key,
+            midi.key_notes(key).iter(),
+            tick_start,
+            block_ticks,
+            track_visible,
+            hidden_notes,
+            has_hidden,
+            scratch,
+        )
+    } else {
+        aggregate_notes_in_range(
+            key,
+            midi.key_notes_in_range(key, tick_start, tick_end),
+            tick_start,
+            block_ticks,
+            track_visible,
+            hidden_notes,
+            has_hidden,
+            scratch,
+        )
+    }
+}
+
+/// 并行构建多个 key 的当前档摘要，输出顺序与 `keys` 一致。
+///
+/// 仅对调用方传入的失效可见键计算；每个工作任务用独立的 `SummaryScratch`，
+/// 不共享可变状态。单 key 直接走本地 scratch，避免任务调度开销。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub(crate) fn build_key_summaries_in_range(
+    midi: &dyn NoteSource,
+    keys: &[u8],
+    tick_start: u32,
+    tick_end: u32,
+    block_ticks: u32,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) -> Vec<Vec<NoteInstance>> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    if keys.len() == 1 {
+        return vec![build_key_summary_in_range(
+            midi,
+            keys[0],
+            tick_start,
+            tick_end,
+            block_ticks,
+            track_visible,
+            hidden_notes,
+        )];
+    }
+    keys.par_iter()
+        .map_init(SummaryScratch::new, |scratch, &key| {
+            build_key_summary_in_range_with(
+                midi,
+                key,
+                tick_start,
+                tick_end,
+                block_ticks,
+                track_visible,
+                hidden_notes,
+                scratch,
+            )
+        })
+        .collect()
 }
 
 /// 全量构建：`offsets` 把 `notes` 切成 per-key 段，逐 key 聚合。
@@ -171,10 +499,10 @@ pub fn build_summary(
 ) -> (Vec<NoteInstance>, [u32; KEY_COUNT + 1]) {
     let buckets: Vec<Vec<NoteInstance>> = (0..KEY_COUNT)
         .into_par_iter()
-        .map(|key| {
+        .map_init(SummaryScratch::new, |scratch, key| {
             let start = offsets[key] as usize;
             let end = offsets[key + 1] as usize;
-            build_key_summary(key as u8, &notes[start..end], block_ticks)
+            build_key_summary_with(key as u8, &notes[start..end], block_ticks, scratch)
         })
         .collect();
 
@@ -217,6 +545,161 @@ mod tests {
             end_tick: end,
             packed: NoteInstance::pack(key, track, 100),
         }
+    }
+
+    #[test]
+    fn summary_range_visibility_hidden_and_high_track() {
+        let midi = make_midi(vec![
+            (60, 0, 10, 1, 80),
+            (60, 12, 20, 1, 120),
+            (60, 22, 30, 1, 60),
+            (60, 40, 50, 2, 100),
+            (60, 52, 60, 2, 90),
+            (60, 0, 10, 50000, 70),
+        ]);
+        let mut hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+        hidden.insert((2, 52, 60));
+        // track_visible 只覆盖到 track2：track50000 超出数组必须仍默认可见。
+        let visible = vec![true, false, true];
+
+        let check = |out: &[NoteInstance]| {
+            assert_eq!(out.len(), 1, "块 0 应聚合为一段");
+            assert_eq!((out[0].start_tick, out[0].end_tick), (0, 50));
+            assert_eq!(
+                out[0].track(),
+                2,
+                "track1 不可见，track2 隐藏一枚后与高轨平票取较小轨号"
+            );
+            assert_eq!(out[0].velocity(), 100, "段内最大力度");
+            assert_eq!(out[0].key(), 60);
+        };
+        // tick_end > tick_length：完整曲目快路径（仍应用可见性/隐藏）。
+        let fast = build_key_summary_in_range(&midi, 60, 0, 1000, 4096, &visible, &hidden);
+        check(&fast);
+        // tick_end == tick_length：范围迭代器路径。
+        let edge = build_key_summary_in_range(&midi, 60, 0, 60, 4096, &visible, &hidden);
+        check(&edge);
+        // 非零左界：跨左边界的长音/正常音符仍参与。
+        let shifted = build_key_summary_in_range(&midi, 60, 1, 1000, 4096, &visible, &hidden);
+        check(&shifted);
+
+        // 全部隐藏：结果为空；取消隐藏后恢复。
+        let all_hidden = vec![false; 50001];
+        let empty = build_key_summary_in_range(&midi, 60, 0, 1000, 4096, &all_hidden, &hidden);
+        assert!(empty.is_empty(), "所有轨隐藏后不应输出摘要段");
+        let restored = build_key_summary_in_range(&midi, 60, 0, 1000, 4096, &visible, &hidden);
+        check(&restored);
+    }
+
+    #[test]
+    fn summary_tie_and_velocity_are_counted_before_aggregation() {
+        let midi = make_midi(vec![
+            (60, 0, 10, 2, 50),
+            (60, 30, 40, 2, 100),
+            (60, 50, 60, 1, 80),
+            (60, 70, 80, 1, 120),
+            (60, 4096, 4100, 2, 70),
+            (60, 4200, 4210, 1, 90),
+        ]);
+        let visible = [true, true, true];
+        let hidden = HashSet::new();
+        for tick_end in [5000u32, 9000] {
+            let out = build_key_summary_in_range(&midi, 60, 0, tick_end, 4096, &visible, &hidden);
+            assert_eq!(out.len(), 2);
+            assert_eq!((out[0].start_tick, out[0].end_tick), (0, 80));
+            assert_eq!(out[0].track(), 1, "同票数取较小轨号；力度最大值不改变票数");
+            assert_eq!(out[0].velocity(), 120);
+            assert_eq!((out[1].start_tick, out[1].end_tick), (4096, 4210));
+            assert_eq!(out[1].track(), 1, "下一块平票仍取较小轨号");
+            assert_eq!(out[1].velocity(), 90);
+        }
+    }
+
+    #[test]
+    fn summary_crossing_long_note_and_block_boundary() {
+        let midi = make_midi(vec![
+            (60, 0, 5000, 0, 80),
+            (60, 4095, 4096, 1, 90),
+            (60, 4096, 4100, 2, 100),
+            (60, 8192, 8193, 0, 70),
+        ]);
+        let visible = [true, true, true];
+        let hidden = HashSet::new();
+        let out = build_key_summary_in_range(&midi, 60, 4090, 8192, 4096, &visible, &hidden);
+        assert_eq!(out.len(), 2, "8192 起的音符因 start==tick_end 不纳入");
+        assert_eq!((out[0].start_tick, out[0].end_tick), (0, 5000));
+        assert_eq!(out[0].track(), 0, "平票取较小轨号");
+        assert_eq!(out[0].velocity(), 90);
+        assert_eq!((out[1].start_tick, out[1].end_tick), (4096, 4100));
+        assert_eq!(out[1].track(), 2);
+        assert_eq!(out[1].velocity(), 100);
+
+        let raw = build_key_notes_in_range(&midi, 60, 4090, 8192, &hidden, &visible, None, None);
+        assert_eq!(out, build_key_summary(60, &raw, 4096));
+    }
+
+    #[test]
+    fn summary_parallel_preserves_order_and_resets_scratch() {
+        let midi = make_midi(vec![
+            (5, 0, 10, 3, 80),
+            (5, 20, 30, 3, 90),
+            (5, 40, 50, 1, 100),
+            (6, 0, 10, 1, 60),
+            (7, 0, 10, 50000, 70),
+        ]);
+        let visible = vec![true, false]; // track1 不可见；track3/50000 越界默认可见
+        let hidden = HashSet::new();
+        let keys = [6u8, 5, 7];
+        let parallel = build_key_summaries_in_range(&midi, &keys, 0, 1000, 4096, &visible, &hidden);
+        let serial: Vec<Vec<NoteInstance>> = keys
+            .iter()
+            .map(|&key| build_key_summary_in_range(&midi, key, 0, 1000, 4096, &visible, &hidden))
+            .collect();
+        assert_eq!(parallel, serial, "并行输出必须按 keys 顺序逐键一致");
+        assert!(parallel[0].is_empty(), "key6 唯一音符轨道不可见");
+        assert_eq!(parallel[1].len(), 1);
+        assert_eq!(parallel[1][0].track(), 3);
+        assert_eq!(parallel[1][0].velocity(), 90);
+        assert_eq!(parallel[2].len(), 1);
+        assert_eq!(parallel[2][0].track(), 50000, "高轨号直索引且默认可见");
+        assert_eq!(parallel[1][0].key(), 5);
+        assert_eq!(parallel[2][0].key(), 7);
+
+        // 单 key 快速路径与并行/串行结果一致。
+        let single = build_key_summaries_in_range(&midi, &[7u8], 0, 1000, 4096, &visible, &hidden);
+        assert_eq!(single, vec![parallel[2].clone()]);
+        assert!(
+            build_key_summaries_in_range(&midi, &[], 0, 1000, 4096, &visible, &hidden).is_empty()
+        );
+    }
+
+    #[test]
+    fn summary_fallback_source_without_tick_length() {
+        struct NoLenSource(yinhe_test_helpers::MockMidi);
+        impl NoteSource for NoLenSource {
+            fn key_notes(&self, key: u8) -> &yinhe_types::NoteBucket {
+                self.0.key_notes(key)
+            }
+            fn duration(&self) -> f64 {
+                self.0.duration()
+            }
+        }
+        let inner = make_midi(vec![
+            (60, 0, 10, 0, 80),
+            (60, 20, 30, 1, 100),
+            (60, 50, 60, 0, 90),
+        ]);
+        let source = NoLenSource(inner);
+        let visible = [true, true];
+        let hidden = HashSet::new();
+        let out = build_key_summary_in_range(&source, 60, 15, 1000, 4096, &visible, &hidden);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].start_tick, out[0].end_tick), (20, 60));
+        assert_eq!(
+            out[0].track(),
+            0,
+            "范围内 track0/track1 各一票，平票取较小轨号"
+        );
     }
 
     #[test]
