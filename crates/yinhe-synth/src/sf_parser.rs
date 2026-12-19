@@ -644,6 +644,10 @@ fn merge_stereo_pairs(map: &mut [Vec<KeyInfo>]) {
                 layers.remove(j);
                 layers[i].pan_l = 1.0;
                 layers[i].pan_r = 1.0;
+                // SF2 运行期会按 `KeyInfo.pan` 重新计算 pan_l/pan_r。左 zone 的
+                // 原始 pan 是 -500（硬左），合并后必须把基准归零（中心），
+                // 否则 apply_sf2_modulation 会把刚合并的立体声又覆盖成硬左。
+                layers[i].pan = 0.0;
                 i += 1;
                 continue;
             }
@@ -974,6 +978,42 @@ mod tests {
         assert!(info.is_stereo);
         assert_eq!((info.pan_l, info.pan_r), (1.0, 1.0));
         assert_eq!(&*info.sample_data, &[0.5, 0.1, 0.6, 0.2]);
+    }
+
+    /// 回归：SF2 的左右 zone 合并成同一份立体声采样后，不能保留左 zone 的
+    /// 原始 pan=-500；运行期 apply_sf2_modulation 以 `KeyInfo.pan` 为基准，
+    /// 未归零会把刚合并的立体声重新覆盖成硬左（右声道无声）。
+    #[test]
+    fn merged_stereo_layers_reset_sf2_base_pan_to_center() {
+        let sample: Arc<[f32]> = Arc::from(vec![0.5, 0.1, 0.6, 0.2]);
+        let mut map = vec![Vec::new(); 128];
+        map[60] = vec![
+            KeyInfo {
+                lovel: 60,
+                hivel: 60,
+                pan: -500.0,
+                pan_l: 1.0,
+                pan_r: 0.0,
+                is_stereo: true,
+                sample_data: Arc::clone(&sample),
+                ..Default::default()
+            },
+            KeyInfo {
+                lovel: 60,
+                hivel: 60,
+                pan: 500.0,
+                pan_l: 0.0,
+                pan_r: 1.0,
+                is_stereo: true,
+                sample_data: sample,
+                ..Default::default()
+            },
+        ];
+        merge_stereo_pairs(&mut map);
+        assert_eq!(map[60].len(), 1);
+        let info = &map[60][0];
+        assert_eq!(info.pan, 0.0, "合并后的 SF2 基准声像必须归零（中心）");
+        assert_eq!((info.pan_l, info.pan_r), (1.0, 1.0));
     }
 
     /// 参数不一致的左右层（不同音量/包络）不能误合并。
