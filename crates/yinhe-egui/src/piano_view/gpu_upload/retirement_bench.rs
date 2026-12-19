@@ -500,6 +500,12 @@ impl GpuPath {
         self.renderer.last_dispatched_candidate_capacity()
     }
 
+    pub(super) fn summary_levels_ready(&self) -> Vec<bool> {
+        (0..yinhe_wgpu::SUMMARY_BLOCK_TICKS.len())
+            .map(|l| self.renderer.summary_level_ready(l))
+            .collect()
+    }
+
     pub(super) fn lod_block(&self) -> Option<u32> {
         self.renderer.lod_block()
     }

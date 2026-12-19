@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use wgpu::{Device, Queue, Texture, TextureFormat, TextureView};
 use yinhe_core::{Selection, YinModel};
+use yinhe_test_helpers::make_midi;
 use yinhe_types::{KEY_COUNT, Note, NoteSource};
 
 use super::retirement_bench::{
@@ -1516,6 +1517,429 @@ fn architecture_edit_bench() {
         "[edit redo pixels] CPU vs prior edited frame {px_cpu_redo_edit}px; CPU vs GPU {px_gpu_redo_cpu}px; GPU vs GPU prior edited frame {px_gpu_redo_edit}px"
     );
     print_edit("redo", &cr, &gr, px_gpu_redo_cpu);
+}
+
+/// 布局/模式验收矩阵：D 局部工作区渲染与 CPU 参考在 88/128/256 键、
+/// 分数缩放/摘要档、音阶隐藏、纵向与选框高亮下逐像素一致。
+#[test]
+fn layout_matrix_gpu_d_matches_cpu() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let colors = make_colors(4);
+    let model = make_midi(vec![
+        (21, 0, 120, 0, 90),
+        (22, 30, 130, 1, 70),
+        (24, 10, 200, 0, 100),
+        (42, 100, 300, 2, 80),
+        (60, 0, 400, 0, 127),
+        (61, 50, 150, 1, 60),
+        (62, 20, 220, 2, 95),
+        (64, 80, 160, 0, 75),
+        (65, 200, 280, 1, 110),
+        (67, 10, 90, 3, 85),
+        (84, 300, 480, 0, 100),
+        (100, 40, 140, 1, 77),
+        (108, 10, 60, 2, 88),
+        (150, 0, 300, 0, 120),
+        (200, 20, 120, 1, 99),
+        (255, 5, 55, 2, 66),
+    ]);
+    let tv = vec![true; 4];
+    let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+    let revisions = [0u64; KEY_COUNT];
+    let mut sel = Selection::default();
+    sel.add_rect_track(0, 200, 40, 110, 0, 3);
+    let cases = [
+        (
+            "88-chromatic",
+            yinhe_types::PitchLayout::for_key_count(88),
+            0.5,
+            yinhe_types::Orientation::Horizontal,
+            false,
+        ),
+        (
+            "128-fractional",
+            yinhe_types::PitchLayout::default(),
+            0.073,
+            yinhe_types::Orientation::Horizontal,
+            false,
+        ),
+        (
+            "256-extended",
+            yinhe_types::PitchLayout::for_key_count(256),
+            0.1,
+            yinhe_types::Orientation::Horizontal,
+            false,
+        ),
+        (
+            "128-scale",
+            yinhe_types::PitchLayout::new(
+                128,
+                yinhe_types::WorkingScale::C_MAJOR,
+                yinhe_types::ScaleViewMode::Scale,
+            ),
+            0.5,
+            yinhe_types::Orientation::Horizontal,
+            false,
+        ),
+        (
+            "128-vertical",
+            yinhe_types::PitchLayout::default(),
+            0.3,
+            yinhe_types::Orientation::Vertical,
+            false,
+        ),
+        (
+            "88-vertical-selection",
+            yinhe_types::PitchLayout::for_key_count(88),
+            0.2,
+            yinhe_types::Orientation::Vertical,
+            true,
+        ),
+    ];
+    for (label, layout, ppu, orientation, with_selection) in cases {
+        let kh = if layout.count >= 200 { 4.0 } else { 8.0 };
+        let view = yinhe_types::PianoRollView {
+            key_height: kh,
+            viewport_h: HEIGHT as f32,
+            main_size: if orientation == yinhe_types::Orientation::Vertical {
+                HEIGHT as f32
+            } else {
+                WIDTH as f32
+            },
+            orientation,
+            scope_ticks: None,
+            scope_viewport_w: 0.0,
+            base: yinhe_types::TimelineViewBase {
+                pixels_per_tick: ppu,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                left_panel_width: 0.0,
+                dirty: true,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            layout,
+            square_lock_ticks: None,
+        };
+        let selection = if with_selection {
+            sel.clone()
+        } else {
+            Selection::default()
+        };
+        let job =
+            yinhe_wgpu::build_render_job(WIDTH, HEIGHT, &view, &selection, &colors, 0.0, false, 0);
+        let mut cpu = CpuPath::new(&device, &queue, format, &colors);
+        cpu.set_lod_enabled(true);
+        let mut gpu = GpuPath::new_with_local_workspace(&device, &queue, format, &colors, true);
+        gpu.set_lod_enabled(true);
+        let cf = cpu.frame(
+            &device,
+            &queue,
+            &model,
+            &view,
+            job.uniforms,
+            &tv,
+            &HashSet::new(),
+            &hidden,
+            &selection,
+            &revisions,
+        );
+        let _ = gpu.frame_with_source(
+            &device,
+            &queue,
+            &model,
+            None,
+            job.uniforms,
+            0,
+            &revisions,
+            &tv,
+            &HashSet::new(),
+            &hidden,
+        );
+        let cimg = cpu.readback(&device, &queue);
+        let gimg = gpu.readback(&device, &queue);
+        let (_, px) = diff_images(&cimg, &gimg);
+        if px != 0 {
+            let nb = |img: &[u8]| {
+                let mut minx = u32::MAX;
+                let mut maxx = 0u32;
+                let mut miny = u32::MAX;
+                let mut maxy = 0u32;
+                let mut cnt = 0;
+                for y in 0..HEIGHT {
+                    for x in 0..WIDTH {
+                        let i = ((y * WIDTH + x) * 4) as usize;
+                        if img[i] > 8 || img[i + 1] > 8 || img[i + 2] > 8 {
+                            cnt += 1;
+                            minx = minx.min(x);
+                            maxx = maxx.max(x);
+                            miny = miny.min(y);
+                            maxy = maxy.max(y);
+                        }
+                    }
+                }
+                (cnt, minx, maxx, miny, maxy)
+            };
+            println!(
+                "[layout diff {label}] cpu={:?} gpu={:?} cpu_inst={} cap={}",
+                nb(&cimg),
+                nb(&gimg),
+                cf.instances,
+                gpu.candidate_capacity()
+            );
+        }
+        assert_eq!(px, 0, "{label}: GPU D vs CPU 像素不一致");
+        let non_black = gimg
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
+            .count();
+        assert!(non_black > 0, "{label}: 视口不应全黑");
+        println!("[layout] {label}: 0px non_black={non_black}");
+    }
+}
+
+/// 真实黑乐谱单音符编辑：盈利用户级增量上传（原始层分段 + 全部保留档摘要）
+/// 与 CPU 参考逐像素对照，记录主线程耗时/写入/GPU 搬移。
+#[test]
+#[ignore]
+fn real_midi_edit_bench() {
+    let path = std::env::var("YIN_EDIT_MIDI").unwrap_or_else(|_| {
+        "/Users/jieneng/Music/MIDIs/Ouranos - HDSQ & The Romanticist [v1.6.6].mid".to_string()
+    });
+    let label = std::env::var("YIN_EDIT_LABEL").unwrap_or_else(|_| {
+        path.rsplit('/')
+            .next()
+            .unwrap_or(&path)
+            .trim_end_matches(".mid")
+            .to_string()
+    });
+    println!("== real edit [{label}] path={path} ==");
+    let t = Instant::now();
+    let mut model_arc = Arc::new(yinhe_midi::parse_path(&path).expect("parse midi"));
+    println!(
+        "parse {:.1}ms notes {} tracks {}",
+        ms(t.elapsed()),
+        model_arc.note_count,
+        model_arc.tracks.len()
+    );
+    let tracks = model_arc.tracks.len().max(1);
+    let tick_len = model_arc.tick_length.max(1);
+    let dense_tick = dense_tick_for_arch(&path, model_arc.as_ref());
+    // 选择 0..128 内音符最多的 key，取视口内的一个音符作为目标。
+    let key = (0u8..128)
+        .max_by_key(|&k| model_arc.notes[k as usize].len())
+        .unwrap_or(60);
+    let bucket = &model_arc.notes[key as usize];
+    let probe_tick = dense_tick.max(0.0) as u32;
+    let target = bucket
+        .range(
+            probe_tick,
+            probe_tick.saturating_add(tick_len.min(200_000) as u32),
+        )
+        .next()
+        .copied()
+        .or_else(|| bucket.iter().next().copied())
+        .expect("selected key has notes");
+    println!(
+        "key={key} notes_in_key={} target id={} start={} end={} track={} vel={}",
+        bucket.len(),
+        target.id,
+        target.start_tick,
+        target.end_tick,
+        target.track,
+        target.velocity
+    );
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let colors = make_colors(tracks);
+    let tv = vec![true; tracks];
+    let ts: HashSet<u16> = HashSet::new();
+    let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+    let selection = Selection::default();
+    let mut revisions = [0u64; KEY_COUNT];
+    let mut cpu = CpuPath::new(&device, &queue, format, &colors);
+    cpu.set_lod_enabled(true);
+    let mut gpu = GpuPath::new_with_local_workspace(&device, &queue, format, &colors, true);
+    gpu.set_lod_enabled(true);
+    let init = gpu.init_timed_source(model_arc.as_ref(), &revisions, &tv, &hidden, 0, true);
+    println!(
+        "init build {:.1}+{:.1}ms upload {:.1}+{:.1}ms levels_ready={:?}",
+        init.build_notes,
+        init.build_summaries,
+        init.upload_notes,
+        init.upload_summaries,
+        gpu.summary_levels_ready()
+    );
+    let mut revision = 0u64;
+
+    let viewpoints: [(f32, &str); 2] = [(0.32, "raw"), (0.002, "summary")];
+    for (phase, (ppu, tag)) in viewpoints.into_iter().enumerate() {
+        let view = view_centered(ppu, dense_tick);
+        let uniforms = make_uniforms(&view, tracks);
+        // 选该视口内实际可见的音符。
+        let lo = (view.base.scroll_x / ppu) as u32;
+        let hi = ((view.base.scroll_x + WIDTH as f32) / ppu) as u32 + 1;
+        let note = model_arc.notes[key as usize]
+            .range(lo.min(hi), hi)
+            .next()
+            .copied()
+            .unwrap_or(target);
+        println!(
+            "-- view {tag} ppu={ppu} key={key} note start={} end={} --",
+            note.start_tick, note.end_tick
+        );
+        for (op, kind) in [
+            ("velocity", 0u8),
+            ("resize", 1),
+            ("move", 2),
+            ("insert", 3),
+            ("delete", 4),
+        ] {
+            let mut pending = Vec::new();
+            let model = Arc::get_mut(&mut model_arc).expect("unique model");
+            match kind {
+                0 => {
+                    let old = old_for_insert_note(model, key, note);
+                    let nv = if old.velocity == 127 {
+                        100
+                    } else {
+                        old.velocity + 1
+                    };
+                    let (b, a) = model
+                        .update_note_at(key, old.start_tick, old.track, old.id, |n| n.velocity = nv)
+                        .expect("update velocity");
+                    pending.push(yinhe_editor_core::history::NoteDelta {
+                        before: vec![(b, key)],
+                        after: vec![(a, key)],
+                    });
+                }
+                1 => {
+                    let old = old_for_insert_note(model, key, note);
+                    let (b, a) = model
+                        .update_note_at(key, old.start_tick, old.track, old.id, |n| {
+                            n.end_tick = n.end_tick.saturating_add(20)
+                        })
+                        .expect("update end");
+                    pending.push(yinhe_editor_core::history::NoteDelta {
+                        before: vec![(b, key)],
+                        after: vec![(a, key)],
+                    });
+                }
+                2 => {
+                    let old = old_for_insert_note(model, key, note);
+                    let (b, a) = model
+                        .update_note_at(key, old.start_tick, old.track, old.id, |n| {
+                            n.start_tick = n.start_tick.saturating_add(7);
+                            n.end_tick = n.end_tick.saturating_add(7);
+                        })
+                        .expect("update start");
+                    pending.push(yinhe_editor_core::history::NoteDelta {
+                        before: vec![(b, key)],
+                        after: vec![(a, key)],
+                    });
+                }
+                3 => {
+                    let id = model.try_alloc_note_id().expect("id");
+                    let new_note = yinhe_types::Note {
+                        id,
+                        start_tick: note.start_tick.saturating_add(3),
+                        end_tick: note.start_tick.saturating_add(23),
+                        velocity: 90,
+                        track: note.track,
+                    };
+                    model.insert_note_at(key, new_note);
+                    pending.push(yinhe_editor_core::history::NoteDelta {
+                        before: vec![],
+                        after: vec![(new_note, key)],
+                    });
+                }
+                _ => {
+                    let old = old_for_insert_note(model, key, note);
+                    let removed = model
+                        .remove_note_at(key, old.start_tick, old.track, old.id)
+                        .expect("remove");
+                    pending.push(yinhe_editor_core::history::NoteDelta {
+                        before: vec![(removed, key)],
+                        after: vec![],
+                    });
+                }
+            }
+            revisions[key as usize] += 1;
+            revision += 1;
+            let cf = cpu.frame(
+                &device,
+                &queue,
+                model_arc.as_ref(),
+                &view,
+                uniforms,
+                &tv,
+                &ts,
+                &hidden,
+                &selection,
+                &revisions,
+            );
+            let stats_before = gpu.gpu_stats();
+            let gf = gpu.frame_with_source_pending(
+                &device,
+                &queue,
+                model_arc.as_ref(),
+                Some(&model_arc),
+                uniforms,
+                revision,
+                &revisions,
+                &tv,
+                &ts,
+                &hidden,
+                Some(&mut pending),
+            );
+            let stats_after = gpu.gpu_stats();
+            let cimg = cpu.readback(&device, &queue);
+            let gimg = gpu.readback(&device, &queue);
+            let (_, px) = diff_images(&cimg, &gimg);
+            println!(
+                "[real-edit {tag}/{op}#{phase}] main {:.2}ms wait {:.2}ms CPU {:.2}ms | write note {:.1}KiB summary {:.1}KiB copy {:.1}KiB/{}calls | px {px} | stale_pending={}",
+                ms(gf.prepare + gf.copy + gf.upload + gf.draw),
+                ms(gf.wait),
+                ms(cf.total()),
+                (stats_after.note_bytes - stats_before.note_bytes) as f64 / 1024.0,
+                (stats_after.summary_bytes - stats_before.summary_bytes) as f64 / 1024.0,
+                (stats_after.copy_bytes - stats_before.copy_bytes) as f64 / 1024.0,
+                stats_after.copy_calls - stats_before.copy_calls,
+                pending.len(),
+            );
+            assert_eq!(px, 0, "real edit {tag}/{op}: CPU/GPU pixel mismatch");
+            assert!(pending.is_empty());
+            assert!(
+                gpu.summary_levels_ready().iter().all(|&r| r),
+                "all levels remain ready"
+            );
+        }
+    }
+}
+
+fn old_for_insert_note(
+    model: &yinhe_core::YinModel,
+    key: u8,
+    fallback: yinhe_types::Note,
+) -> yinhe_types::Note {
+    // 目标音符可能已被上一步删除/移动；按键内 id 定位，找不到则用 fallback。
+    let bucket = &model.notes[key as usize];
+    bucket
+        .iter()
+        .find(|n| n.id == fallback.id)
+        .copied()
+        .or_else(|| bucket.iter().next().copied())
+        .unwrap_or(fallback)
 }
 
 // ── 真实黑乐谱：预构建八档 LOD、连续跨全部档位缩放、缩小换位再放大 ──
