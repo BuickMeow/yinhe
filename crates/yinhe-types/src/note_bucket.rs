@@ -724,6 +724,68 @@ impl NoteBucket {
     }
 }
 
+/// 流式装载阶段的压缩暂存：按输入顺序每 8192 音符压成一个 `NoteChunk`，
+/// 尾部未满块保留原始音符。`into_vec` 按原输入顺序还原，供 loader 排序。
+pub struct NoteStaging {
+    chunks: Vec<NoteChunk>,
+    pending: Vec<Note>,
+    len: usize,
+}
+
+const STAGING_CHUNK: usize = 8192;
+
+impl Default for NoteStaging {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NoteStaging {
+    pub fn new() -> Self {
+        Self {
+            chunks: Vec::new(),
+            pending: Vec::new(),
+            len: 0,
+        }
+    }
+
+    pub fn with_expected(expected: usize) -> Self {
+        Self {
+            chunks: Vec::with_capacity(expected.div_ceil(STAGING_CHUNK)),
+            pending: Vec::new(),
+            len: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn push(&mut self, note: Note) {
+        self.pending.push(note);
+        self.len += 1;
+        if self.pending.len() >= STAGING_CHUNK {
+            let chunk = NoteChunk::from_notes(&self.pending);
+            self.chunks.push(chunk);
+            self.pending.clear();
+        }
+    }
+
+    /// 还原全部音符（保持输入顺序；排序由调用方负责）。
+    pub fn into_vec(self) -> Vec<Note> {
+        let mut out = Vec::with_capacity(self.len);
+        for chunk in &self.chunks {
+            out.extend(chunk.iter());
+        }
+        out.extend(self.pending);
+        out
+    }
+}
+
 /// 双路归并两个按 `start_tick` 有序的切片（稳定：old 优先于 new）。
 fn merge_runs(old: &[Note], new: &[Note]) -> Vec<Note> {
     let mut merged = Vec::with_capacity(old.len() + new.len());
@@ -1543,5 +1605,32 @@ mod tests {
             }
         }
         assert_eq!(b.iter().collect::<Vec<_>>(), oracle);
+    }
+    #[test]
+    fn note_staging_roundtrips_chunk_boundaries() {
+        let count = (STAGING_CHUNK * 2 + 123) as u32;
+        let notes: Vec<Note> = (0..count)
+            .map(|i| Note {
+                id: i,
+                start_tick: (i * 7919) % 100_000,
+                end_tick: (i * 7919) % 100_000 + 10,
+                velocity: 100,
+                track: (i % 5) as u16,
+            })
+            .collect();
+        let mut staging = NoteStaging::with_expected(notes.len());
+        for &n in &notes {
+            staging.push(n);
+        }
+        assert_eq!(staging.len(), notes.len());
+        assert!(!staging.is_empty());
+        assert_eq!(
+            staging.chunks.len(),
+            2,
+            "count/STAGING_CHUNK 应落成 2 个压缩块 + 尾批"
+        );
+        assert_eq!(staging.into_vec(), notes);
+        assert_eq!(NoteStaging::new().into_vec(), Vec::<Note>::new());
+        assert!(NoteStaging::new().is_empty());
     }
 }
