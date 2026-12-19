@@ -875,6 +875,314 @@ mod tests {
         queue.submit([enc.finish()]);
     }
 
+    /// 决策表：仅选中轨变化 + 修订/视口无变化时，帧被跳过但选中 mask 仍上传，
+    /// 且尚未消费的增量日志不得被丢弃；仅全局修订变化无脏 key 时不写 GPU。
+    #[test]
+    fn skip_frame_updates_selected_mask_and_preserves_pending_log() {
+        let Some((device, queue)) = headless_components() else {
+            return;
+        };
+        let pw = 640u32;
+        let ph = 400u32;
+        let colors = [[0.2, 0.7, 1.0, 1.0], [1.0, 0.3, 0.2, 1.0]];
+        let (job, _) = render_job_view(pw, ph, 0.1, 0.0, &colors);
+        let model = make_midi(vec![(5, 0, 100, 0, 90), (5, 50, 150, 1, 80)]);
+        let tv = vec![true, true];
+        let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        let mut renderer = setup_renderer(&device, &queue, &job);
+        let mut cache = UploadCache::default();
+        upload_state_with(
+            &mut renderer,
+            &model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut cache,
+            1,
+            None,
+        );
+        assert!(renderer.cull_ready());
+
+        // 同 revision/tv/hidden → note_key 命中跳过；但 selected mask 更新仍要执行。
+        let selected: HashSet<u16> = [0u16].into_iter().collect();
+        let mut pending = vec![yinhe_editor_core::history::NoteDelta {
+            before: vec![],
+            after: vec![(
+                yinhe_types::Note {
+                    id: 999,
+                    start_tick: 10,
+                    end_tick: 20,
+                    velocity: 80,
+                    track: 0,
+                },
+                5,
+            )],
+        }];
+        let before = renderer.gpu_upload_stats();
+        upload(GpuUploadState {
+            pianoroll: &mut renderer,
+            midi: Some(&model),
+            revision: 1,
+            note_revisions: &revisions,
+            lod_enabled: true,
+            track_visible: &tv,
+            track_selected: &selected,
+            hidden_notes: &hidden,
+            tv_hash: yinhe_wgpu::hash_bools(&tv),
+            hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
+            last_cull_revision: &mut cache.last_cull_revision,
+            last_cull_revision_only: &mut cache.last_cull_revision_only,
+            last_hidden_hash: &mut cache.last_hidden_hash,
+            last_tv_hash: &mut cache.last_tv_hash,
+            last_hidden_keys: &mut cache.last_hidden_keys,
+            cancel: None,
+            pending_note_deltas: Some(&mut pending),
+        });
+        let after = renderer.gpu_upload_stats();
+        assert!(
+            after.mask_calls > before.mask_calls,
+            "选中轨变化必须上传 mask"
+        );
+        assert_eq!(after.note_bytes, before.note_bytes, "跳过帧不重传音符");
+        assert_eq!(
+            after.summary_bytes, before.summary_bytes,
+            "跳过帧不重传摘要"
+        );
+        assert_eq!(pending.len(), 1, "跳过帧不得消费尚未同步的增量日志");
+
+        // 仅全局 revision 递增（无脏 key、无日志）：不写 note/summary，但记录已同步。
+        let before = renderer.gpu_upload_stats();
+        upload_state_with(
+            &mut renderer,
+            &model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut cache,
+            2,
+            None,
+        );
+        let after = renderer.gpu_upload_stats();
+        assert_eq!(after.note_bytes, before.note_bytes);
+        assert_eq!(after.summary_bytes, before.summary_bytes);
+        assert_eq!(after.copy_calls, before.copy_calls);
+        assert!(cache.last_cull_revision_only == 2);
+    }
+
+    /// 决策表：隐藏恢复必须覆盖旧隐藏 key 的并集，包括 key 255（末位掩码字）。
+    #[test]
+    fn hidden_restore_union_covers_key_255() {
+        let Some((device, queue)) = headless_components() else {
+            return;
+        };
+        let pw = 800u32;
+        let ph = 600u32;
+        let colors = [[0.2, 0.7, 1.0, 1.0]];
+        let layout = yinhe_types::PitchLayout::for_key_count(256);
+        let view = yinhe_types::PianoRollView {
+            key_height: 4.0,
+            viewport_h: ph as f32,
+            main_size: pw as f32,
+            orientation: yinhe_types::Orientation::Horizontal,
+            scope_ticks: None,
+            scope_viewport_w: 0.0,
+            base: yinhe_types::TimelineViewBase {
+                pixels_per_tick: 0.5,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                left_panel_width: 0.0,
+                dirty: true,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            layout,
+            square_lock_ticks: None,
+        };
+        let job = yinhe_wgpu::build_render_job(
+            pw,
+            ph,
+            &view,
+            &yinhe_core::Selection::default(),
+            &colors,
+            0.0,
+            false,
+            0,
+        );
+        let model = make_midi(vec![(255, 0, 100, 0, 100), (5, 0, 100, 0, 100)]);
+        let tv = vec![true];
+        let empty: HashSet<(u16, u32, u8)> = HashSet::new();
+        let hidden: HashSet<(u16, u32, u8)> = [(0, 0, 255)].into_iter().collect();
+        let revisions = [0u64; KEY_COUNT];
+
+        let (hidden_target, hidden_view) = make_target(&device, pw, ph);
+        let (restored_target, restored_view) = make_target(&device, pw, ph);
+        let (ref_target, ref_view) = make_target(&device, pw, ph);
+        let mut renderer = setup_renderer(&device, &queue, &job);
+        let mut cache = UploadCache::default();
+        upload_state(&mut renderer, &model, &tv, &hidden, &revisions, &mut cache);
+        draw_to(&device, &queue, &mut renderer, &hidden_view, pw, ph);
+        let hidden_img = read_rgba(&device, &queue, &hidden_target, pw, ph);
+
+        upload_state(&mut renderer, &model, &tv, &empty, &revisions, &mut cache);
+        draw_to(&device, &queue, &mut renderer, &restored_view, pw, ph);
+        let restored_img = read_rgba(&device, &queue, &restored_target, pw, ph);
+        assert_ne!(hidden_img, restored_img, "恢复 key 255 后画面应变化");
+
+        let mut reference = setup_renderer(&device, &queue, &job);
+        let mut ref_cache = UploadCache::default();
+        upload_state(
+            &mut reference,
+            &model,
+            &tv,
+            &empty,
+            &revisions,
+            &mut ref_cache,
+        );
+        draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+        let ref_img = read_rgba(&device, &queue, &ref_target, pw, ph);
+        assert_eq!(restored_img, ref_img, "恢复后应与全新无隐藏上传逐像素一致");
+        let non_black = restored_img
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
+            .count();
+        assert!(non_black > 0, "256 键布局下 key 255 应在画面内");
+    }
+
+    /// 决策表：同帧编辑 + 轨道显隐 + 隐藏集合同时变化时，原始层与摘要层都基于
+    /// 同一新版本；不得先写部分旧摘要，结果必须与干净全量上传逐像素一致。
+    #[test]
+    fn simultaneous_edit_visibility_and_hidden_matches_fresh_upload() {
+        let Some((device, queue)) = headless_components() else {
+            return;
+        };
+        let pw = 800u32;
+        let ph = 600u32;
+        let colors = [[0.2, 0.7, 1.0, 1.0], [1.0, 0.3, 0.2, 1.0]];
+        let old_model = make_midi(vec![
+            (5, 0, 100, 0, 90),
+            (5, 0, 200, 1, 80),
+            (6, 50, 150, 0, 70),
+        ]);
+        let new_model = make_midi(vec![
+            (5, 10, 120, 0, 120),
+            (5, 0, 200, 1, 80),
+            (5, 250, 280, 0, 100),
+            (6, 50, 150, 0, 70),
+        ]);
+        let mut revisions = [0u64; KEY_COUNT];
+        let old_tv = vec![true, true];
+        let new_tv = vec![true, false];
+        let old_hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+        let new_hidden: HashSet<(u16, u32, u8)> = [(0, 50, 6)].into_iter().collect();
+
+        let (inc_target, inc_view) = make_target(&device, pw, ph);
+        let (ref_target, ref_view) = make_target(&device, pw, ph);
+        let (job, view) = render_job_view(pw, ph, 0.1, 0.0, &colors);
+        let mut inc = setup_renderer(&device, &queue, &job);
+        let mut reference = setup_renderer(&device, &queue, &job);
+        let mut inc_cache = UploadCache::default();
+        let mut ref_cache = UploadCache::default();
+        upload_state(
+            &mut inc,
+            &old_model,
+            &old_tv,
+            &old_hidden,
+            &revisions,
+            &mut inc_cache,
+        );
+
+        // 同帧：改 key5 音符、插入新音符；同时切轨显隐、隐藏 key6 音符。
+        let mut pending = vec![yinhe_editor_core::history::NoteDelta {
+            before: vec![(
+                yinhe_types::Note {
+                    id: 1,
+                    start_tick: 0,
+                    end_tick: 100,
+                    velocity: 90,
+                    track: 0,
+                },
+                5,
+            )],
+            after: vec![
+                (
+                    yinhe_types::Note {
+                        id: 1,
+                        start_tick: 10,
+                        end_tick: 120,
+                        velocity: 120,
+                        track: 0,
+                    },
+                    5,
+                ),
+                (
+                    yinhe_types::Note {
+                        id: 4,
+                        start_tick: 250,
+                        end_tick: 280,
+                        velocity: 100,
+                        track: 0,
+                    },
+                    5,
+                ),
+            ],
+        }];
+        revisions[5] = 1;
+        upload_state_with(
+            &mut inc,
+            &new_model,
+            &new_tv,
+            &new_hidden,
+            &revisions,
+            &mut inc_cache,
+            2,
+            Some(&mut pending),
+        );
+        assert!(pending.is_empty(), "同帧变化应消费增量日志");
+
+        upload_state(
+            &mut reference,
+            &new_model,
+            &new_tv,
+            &new_hidden,
+            &revisions,
+            &mut ref_cache,
+        );
+        let view_ppus = [(0.1f32, "summary"), (0.5, "raw")];
+        for (ppu, tag) in view_ppus {
+            let v = yinhe_types::PianoRollView {
+                base: yinhe_types::TimelineViewBase {
+                    pixels_per_tick: ppu,
+                    ..view.base.clone()
+                },
+                ..view.clone()
+            };
+            let uniforms = yinhe_wgpu::build_render_job(
+                pw,
+                ph,
+                &v,
+                &yinhe_core::Selection::default(),
+                &colors,
+                0.0,
+                false,
+                0,
+            )
+            .uniforms;
+            inc.upload_uniforms(uniforms);
+            reference.upload_uniforms(uniforms);
+            draw_to(&device, &queue, &mut inc, &inc_view, pw, ph);
+            draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+            let a = read_rgba(&device, &queue, &inc_target, pw, ph);
+            let b = read_rgba(&device, &queue, &ref_target, pw, ph);
+            assert_eq!(a, b, "{tag}: 同帧编辑+显隐+隐藏应与干净上传一致");
+        }
+    }
+
     /// 修订增量路径必须真正上传发生修订变化的 key。
     #[test]
     fn revision_incremental_uploads_dirty_key() {
