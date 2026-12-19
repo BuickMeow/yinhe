@@ -9,6 +9,8 @@
 
 mod edit_delta;
 pub(crate) mod plan;
+mod stream;
+pub(crate) use stream::StreamingLoadStats;
 
 #[cfg(test)]
 mod architecture_bench;
@@ -20,39 +22,13 @@ mod retirement_synth;
 mod test_util;
 
 use std::collections::HashSet;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use yinhe_types::{KEY_COUNT, NoteSource};
 use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_LEVEL_COUNT};
 
 use plan::{PlanInput, UploadAction, plan_upload};
 pub(crate) use plan::{UploadSyncState, hidden_key_mask};
-
-/// 流式上传每批在 GPU 队列中积压的写入字节上限：超过即提交并等待 GPU，
-/// 避免 staging 随整曲上传线性增长。超出只是排队点，不改变上传内容。
-const STREAM_FLUSH_BYTES: u64 = 64 * 1024 * 1024;
-/// 构建线程向主线程交付结果的有界通道深度。
-const STREAM_CHANNEL_DEPTH: usize = 2;
-
-/// 流式加载统计（基准/诊断）：在途已构建临时实例峰值、写入与 flush 次数。
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct StreamingLoadStats {
-    /// 已构建完成、等待/正在主线程上传的临时实例字节峰值。
-    pub temp_peak_bytes: u64,
-    /// 全部 key 构建过的临时实例总字节。
-    pub temp_built_bytes: u64,
-    pub keys_uploaded: u32,
-    pub flushes: u32,
-    pub flush_bytes: u64,
-}
-
-struct BuiltKey {
-    key: u8,
-    raw: Vec<NoteInstance>,
-    summaries: Vec<(usize, Vec<NoteInstance>)>,
-    temp_bytes: u64,
-}
 
 /// 全量上传：原始音符保留所有轨道（仅过滤 hidden_notes），摘要按当前显隐从源构建。
 ///
@@ -61,6 +37,24 @@ struct BuiltKey {
 /// 不再先构造整曲 `Vec<NoteInstance>` 与原位大数组。
 /// 返回 false 表示被取消或中途失败：已清空半成品，调用方不得标记为已上传。
 pub(crate) type StreamingStatsOut<'a> = Option<&'a mut StreamingLoadStats>;
+
+struct BuiltKey {
+    key: u8,
+    raw: Vec<NoteInstance>,
+    summaries: Vec<(usize, Vec<NoteInstance>)>,
+}
+
+impl BuiltKey {
+    fn bytes(&self) -> u64 {
+        (self.raw.len() as u64
+            + self
+                .summaries
+                .iter()
+                .map(|(_, notes)| notes.len() as u64)
+                .sum::<u64>())
+            * std::mem::size_of::<NoteInstance>() as u64
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_all_with_summaries(
@@ -74,149 +68,54 @@ pub(crate) fn upload_all_with_summaries(
     stats_out: StreamingStatsOut<'_>,
 ) -> bool {
     pianoroll.begin_streaming_cull_upload();
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let temp_live = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let temp_peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let temp_built = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let mut stats = StreamingLoadStats::default();
-    let (tx, rx) = std::sync::mpsc::sync_channel::<BuiltKey>(STREAM_CHANNEL_DEPTH);
-    let mut uploaded_bytes = 0u64;
-    let mut pending_bytes = 0u64;
-    let mut upload_ok = true;
-    let next_key = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let worker_count = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(KEY_COUNT);
-
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            let tx = tx.clone();
-            let next_key = next_key.clone();
-            let cancelled_worker = cancelled.clone();
-            let temp_live = temp_live.clone();
-            let temp_peak = temp_peak.clone();
-            let temp_built = temp_built.clone();
-            handles.push(scope.spawn(move || {
-                loop {
-                    if cancelled_worker.load(Ordering::Relaxed)
-                        || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
-                    {
-                        break;
-                    }
-                    let key = next_key.fetch_add(1, Ordering::Relaxed);
-                    if key >= KEY_COUNT {
-                        break;
-                    }
-                    let key = key as u8;
-                    let raw = yinhe_wgpu::build_key_notes(midi_src, key, hidden_notes, &[]);
-                    let summaries: Vec<(usize, Vec<NoteInstance>)> = if lod_enabled {
-                        yinhe_wgpu::build_key_summaries_from_source(
-                            midi_src,
-                            key,
-                            track_visible,
-                            hidden_notes,
-                        )
-                        .into_iter()
-                        .enumerate()
-                        .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    if cancelled_worker.load(Ordering::Relaxed)
-                        || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
-                    {
-                        break;
-                    }
-                    let built_bytes = raw.len() as u64 * std::mem::size_of::<NoteInstance>() as u64
-                        + summaries
-                            .iter()
-                            .map(|(_, n)| {
-                                n.len() as u64 * std::mem::size_of::<NoteInstance>() as u64
-                            })
-                            .sum::<u64>();
-                    temp_built.fetch_add(built_bytes, Ordering::Relaxed);
-                    let live = temp_live.fetch_add(built_bytes, Ordering::Relaxed) + built_bytes;
-                    temp_peak.fetch_max(live, Ordering::Relaxed);
-                    if tx
-                        .send(BuiltKey {
-                            key,
-                            raw,
-                            summaries,
-                            temp_bytes: built_bytes,
-                        })
-                        .is_err()
-                    {
-                        temp_live.fetch_sub(built_bytes, Ordering::Relaxed);
-                        break;
-                    }
-                }
-            }));
-        }
-        drop(tx);
-
-        while let Ok(built) = rx.recv() {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                cancelled.store(true, Ordering::Relaxed);
-                upload_ok = false;
-                break;
-            }
-            let mut bytes = built.raw.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
-            if upload_ok
-                && !pianoroll.stream_upload_key_raw(
-                    built.key,
-                    &built.raw,
-                    note_revisions[built.key as usize],
+    let ok = stream::run_key_stream(
+        pianoroll,
+        cancel,
+        |key| {
+            let raw = yinhe_wgpu::build_key_notes(midi_src, key, hidden_notes, &[]);
+            let summaries: Vec<(usize, Vec<NoteInstance>)> = if lod_enabled {
+                yinhe_wgpu::build_key_summaries_from_source(
+                    midi_src,
+                    key,
+                    track_visible,
+                    hidden_notes,
                 )
-            {
-                upload_ok = false;
-                cancelled.store(true, Ordering::Relaxed);
+                .into_iter()
+                .enumerate()
+                .collect()
+            } else {
+                Vec::new()
+            };
+            BuiltKey {
+                key,
+                raw,
+                summaries,
             }
-            for (level, notes) in &built.summaries {
-                bytes += notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
-                if upload_ok && !pianoroll.stream_upload_key_summary(*level, built.key, notes) {
-                    upload_ok = false;
-                    cancelled.store(true, Ordering::Relaxed);
+        },
+        BuiltKey::bytes,
+        |renderer, _key, built| {
+            let mut ok = renderer.stream_upload_key_raw(
+                built.key,
+                &built.raw,
+                note_revisions[built.key as usize],
+            );
+            if ok {
+                for (level, notes) in &built.summaries {
+                    if !renderer.stream_upload_key_summary(*level, built.key, notes) {
+                        ok = false;
+                        break;
+                    }
                 }
             }
-            uploaded_bytes += bytes;
-            pending_bytes += bytes;
-            stats.keys_uploaded += 1;
-            temp_live.fetch_sub(built.temp_bytes, Ordering::Relaxed);
-            if pending_bytes >= STREAM_FLUSH_BYTES {
-                pianoroll.flush_cull_stream_writes();
-                stats.flushes += 1;
-                stats.flush_bytes += pending_bytes;
-                pending_bytes = 0;
-            }
-            if !upload_ok {
-                cancelled.store(true, Ordering::Relaxed);
-                break;
-            }
-        }
-        drop(rx);
-        cancelled.store(true, Ordering::Relaxed);
-        for handle in handles {
-            let _ = handle.join();
-        }
-    });
-
-    if pending_bytes > 0 || uploaded_bytes > 0 {
-        pianoroll.flush_cull_stream_writes();
-        stats.flushes += 1;
-        stats.flush_bytes += pending_bytes;
-    }
-    stats.temp_peak_bytes = temp_peak.load(Ordering::Relaxed);
-    stats.temp_built_bytes = temp_built.load(Ordering::Relaxed);
-    if let Some(out) = stats_out {
-        *out = stats;
-    }
-    if !upload_ok || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            ok
+        },
+        InstanceRenderer::flush_cull_stream_writes,
+        stats_out,
+    );
+    if !ok {
         pianoroll.begin_streaming_cull_upload();
-        return false;
     }
-    true
+    ok
 }
 
 /// 单 key 增量上传原始音符 + 所有保留档摘要。返回 false 表示需回退全量。
@@ -298,7 +197,7 @@ fn full_upload(
 }
 
 /// 显隐变化后重建全部保留档摘要：按 key 单遍构建五档并流式上传替换，
-/// 不先构造整曲摘要数组；队列积压达到阈值同样提交等待以限制 staging。
+/// 不重传原始层、不先构造整曲摘要数组；队列积压达到阈值同样提交等待。
 fn rebuild_lod_summaries_streaming(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
@@ -309,86 +208,30 @@ fn rebuild_lod_summaries_streaming(
     if !pianoroll.summary_ready() {
         return false;
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(u8, [Vec<NoteInstance>; SUMMARY_LEVEL_COUNT])>(
-        STREAM_CHANNEL_DEPTH,
-    );
-    let next_key = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let worker_count = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(KEY_COUNT);
-    let mut ok = true;
-    let mut pending_bytes = 0u64;
-    let mut uploaded_keys = 0u32;
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            let tx = tx.clone();
-            let next_key = next_key.clone();
-            handles.push(scope.spawn(move || {
-                loop {
-                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                        break;
-                    }
-                    let key = next_key.fetch_add(1, Ordering::Relaxed);
-                    if key >= KEY_COUNT {
-                        break;
-                    }
-                    let key = key as u8;
-                    let all = yinhe_wgpu::build_key_summaries_from_source(
-                        midi_src,
-                        key,
-                        track_visible,
-                        hidden_notes,
-                    );
-                    if tx.send((key, all)).is_err() {
-                        break;
-                    }
+    stream::run_key_stream(
+        pianoroll,
+        cancel,
+        |key| {
+            yinhe_wgpu::build_key_summaries_from_source(midi_src, key, track_visible, hidden_notes)
+        },
+        |levels: &[Vec<NoteInstance>; SUMMARY_LEVEL_COUNT]| {
+            levels
+                .iter()
+                .map(|notes| notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64)
+                .sum()
+        },
+        |renderer, key, levels| {
+            for (level, notes) in levels.iter().enumerate() {
+                // 空 key 也要清掉旧摘要段（不能跳过旧数据残留）。
+                if !renderer.try_incremental_summary_key(level, key, notes) {
+                    return false;
                 }
-            }));
-        }
-        drop(tx);
-        while let Ok((key, all)) = rx.recv() {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                ok = false;
-                break;
             }
-            let mut key_bytes = 0u64;
-            for (level, notes) in all.iter().enumerate() {
-                if notes.is_empty() {
-                    // 空 key 也要清掉旧摘要段（不能跳过旧数据残留）。
-                    if !pianoroll.try_incremental_summary_key(level, key, notes) {
-                        ok = false;
-                        break;
-                    }
-                    continue;
-                }
-                if !pianoroll.try_incremental_summary_key(level, key, notes) {
-                    ok = false;
-                    break;
-                }
-                key_bytes += notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
-            }
-            if !ok {
-                break;
-            }
-            uploaded_keys += 1;
-            pending_bytes += key_bytes;
-            if pending_bytes >= STREAM_FLUSH_BYTES {
-                pianoroll.flush_cull_stream_writes();
-                pending_bytes = 0;
-            }
-        }
-        drop(rx);
-        for handle in handles {
-            let _ = handle.join();
-        }
-    });
-    if pending_bytes > 0 {
-        pianoroll.flush_cull_stream_writes();
-    }
-    let _ = uploaded_keys;
-    ok
+            true
+        },
+        InstanceRenderer::flush_cull_stream_writes,
+        None,
+    )
 }
 
 /// 对给定 key 逐个构建 + 增量上传（原始音符 + 摘要）；失败返回 false 需回退全量。
