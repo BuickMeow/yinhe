@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use yinhe_types::{KEY_COUNT, MAX_KEY, NoteSource};
-use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_BLOCK_TICKS};
+use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_LEVEL_COUNT};
 
 /// 流式上传每批在 GPU 队列中积压的写入字节上限：超过即提交并等待 GPU，
 /// 避免 staging 随整曲上传线性增长。超出只是排队点，不改变上传内容。
@@ -105,21 +105,19 @@ pub(crate) fn upload_all_with_summaries(
                     }
                     let key = key as u8;
                     let raw = yinhe_wgpu::build_key_notes(midi_src, key, hidden_notes, &[]);
-                    let mut summaries = Vec::new();
-                    if lod_enabled {
-                        for (level, &block) in SUMMARY_BLOCK_TICKS.iter().enumerate() {
-                            summaries.push((
-                                level,
-                                yinhe_wgpu::build_key_summary_from_source(
-                                    midi_src,
-                                    key,
-                                    block,
-                                    track_visible,
-                                    hidden_notes,
-                                ),
-                            ));
-                        }
-                    }
+                    let summaries: Vec<(usize, Vec<NoteInstance>)> = if lod_enabled {
+                        yinhe_wgpu::build_key_summaries_from_source(
+                            midi_src,
+                            key,
+                            track_visible,
+                            hidden_notes,
+                        )
+                        .into_iter()
+                        .enumerate()
+                        .collect()
+                    } else {
+                        Vec::new()
+                    };
                     if cancelled_worker.load(Ordering::Relaxed)
                         || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
                     {
@@ -324,6 +322,100 @@ fn full_upload(
     )
 }
 
+/// 显隐变化后重建全部保留档摘要：按 key 单遍构建五档并流式上传替换，
+/// 不先构造整曲摘要数组；队列积压达到阈值同样提交等待以限制 staging。
+fn rebuild_lod_summaries_streaming(
+    pianoroll: &mut InstanceRenderer,
+    midi_src: &dyn NoteSource,
+    track_visible: &[bool],
+    hidden_notes: &HashSet<(u16, u32, u8)>,
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    if !pianoroll.summary_ready() {
+        return false;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(u8, [Vec<NoteInstance>; SUMMARY_LEVEL_COUNT])>(
+        STREAM_CHANNEL_DEPTH,
+    );
+    let next_key = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(KEY_COUNT);
+    let mut ok = true;
+    let mut pending_bytes = 0u64;
+    let mut uploaded_keys = 0u32;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let tx = tx.clone();
+            let next_key = next_key.clone();
+            handles.push(scope.spawn(move || {
+                loop {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        break;
+                    }
+                    let key = next_key.fetch_add(1, Ordering::Relaxed);
+                    if key >= KEY_COUNT {
+                        break;
+                    }
+                    let key = key as u8;
+                    let all = yinhe_wgpu::build_key_summaries_from_source(
+                        midi_src,
+                        key,
+                        track_visible,
+                        hidden_notes,
+                    );
+                    if tx.send((key, all)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(tx);
+        while let Ok((key, all)) = rx.recv() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                ok = false;
+                break;
+            }
+            let mut key_bytes = 0u64;
+            for (level, notes) in all.iter().enumerate() {
+                if notes.is_empty() {
+                    // 空 key 也要清掉旧摘要段（不能跳过旧数据残留）。
+                    if !pianoroll.try_incremental_summary_key(level, key, notes) {
+                        ok = false;
+                        break;
+                    }
+                    continue;
+                }
+                if !pianoroll.try_incremental_summary_key(level, key, notes) {
+                    ok = false;
+                    break;
+                }
+                key_bytes += notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+            }
+            if !ok {
+                break;
+            }
+            uploaded_keys += 1;
+            pending_bytes += key_bytes;
+            if pending_bytes >= STREAM_FLUSH_BYTES {
+                pianoroll.flush_cull_stream_writes();
+                pending_bytes = 0;
+            }
+        }
+        drop(rx);
+        for handle in handles {
+            let _ = handle.join();
+        }
+    });
+    if pending_bytes > 0 {
+        pianoroll.flush_cull_stream_writes();
+    }
+    let _ = uploaded_keys;
+    ok
+}
+
 /// 对给定 key 逐个构建 + 增量上传（原始音符 + 摘要）；失败返回 false 需回退全量。
 fn upload_dirty_keys(
     pianoroll: &mut InstanceRenderer,
@@ -515,9 +607,23 @@ pub fn upload(state: GpuUploadState) {
     } else if tv_changed && lod_enabled {
         // 原始层已含所有轨（mask 即时过滤），只需按当前显隐重算/替换全部摘要。
         debug_assert!(!hidden_changed || !full_needed);
-        let summaries =
-            yinhe_wgpu::build_summaries_from_source(midi_src, track_visible, hidden_notes);
-        pianoroll.upload_summary_for_cull(&summaries);
+        if !rebuild_lod_summaries_streaming(
+            pianoroll,
+            midi_src,
+            track_visible,
+            hidden_notes,
+            cancel,
+        ) && !full_upload(
+            pianoroll,
+            midi_src,
+            hidden_notes,
+            track_visible,
+            note_revisions,
+            lod_enabled,
+            cancel,
+        ) {
+            return;
+        }
     }
 
     tracking.mark_uploaded(note_key_value, revision, hidden_hash, hidden_notes);

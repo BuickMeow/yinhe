@@ -24,6 +24,8 @@ use crate::vertex::NoteInstance;
 /// 会改变空隙/颜色并增加过绘；删除 4096 则会使多首曲目全曲适配退化到 1024
 /// （过绘/绘制项显著增加、外观变化），因此保留 4096 以下五档。
 pub const SUMMARY_BLOCK_TICKS: [u32; 5] = [4096, 1024, 256, 64, 16];
+/// 保留摘要档位数量（与 `SUMMARY_BLOCK_TICKS` 对齐）。
+pub const SUMMARY_LEVEL_COUNT: usize = SUMMARY_BLOCK_TICKS.len();
 /// 摘要块在屏幕上的最大像素宽。块内空隙 ≤ 该宽度时被合并不可见。
 pub const SUMMARY_MAX_PX: f32 = 4.0;
 
@@ -573,6 +575,101 @@ pub fn build_key_summary_from_source(
     )
 }
 
+/// 单 key 一次扫描构建全部保留档摘要（流式加载/显隐重建用）。
+///
+/// 与逐档调用 `build_key_summary_from_source` 结果逐项一致：可见轨/隐藏过滤
+/// 与分段逻辑相同，只是把音符读取与可见性过滤合并为一次，减少重复扫描。
+pub fn build_key_summaries_from_source(
+    midi: &dyn NoteSource,
+    key: u8,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) -> [Vec<NoteInstance>; SUMMARY_LEVEL_COUNT] {
+    let n = SUMMARY_LEVEL_COUNT;
+    let blocks = SUMMARY_BLOCK_TICKS.map(|b| b.max(1));
+    let mut scratches: [SummaryScratch; SUMMARY_LEVEL_COUNT] =
+        std::array::from_fn(|_| SummaryScratch::new());
+    let mut out: [Vec<NoteInstance>; SUMMARY_LEVEL_COUNT] = std::array::from_fn(|_| Vec::new());
+    let has_hidden = !hidden_notes.is_empty_hidden();
+    let mut cur_block = [u32::MAX; SUMMARY_LEVEL_COUNT];
+    let mut min_start = [0u32; SUMMARY_LEVEL_COUNT];
+    let mut max_end = [0u32; SUMMARY_LEVEL_COUNT];
+    let mut max_vel = [0u8; SUMMARY_LEVEL_COUNT];
+    let mut started = [false; SUMMARY_LEVEL_COUNT];
+
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    fn flush_level(
+        key: u8,
+        l: usize,
+        started: bool,
+        min_start: u32,
+        max_end: u32,
+        max_vel: u8,
+        out: &mut [Vec<NoteInstance>; SUMMARY_LEVEL_COUNT],
+        scratches: &mut [SummaryScratch; SUMMARY_LEVEL_COUNT],
+    ) {
+        if started {
+            out[l].push(NoteInstance {
+                start_tick: min_start,
+                end_tick: max_end,
+                packed: NoteInstance::pack(key, scratches[l].best_track, max_vel),
+            });
+            scratches[l].reset_block();
+        }
+    }
+
+    for note in midi.key_notes(key).iter() {
+        if !track_visible
+            .get(note.track as usize)
+            .copied()
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        if has_hidden && hidden_notes.is_hidden(note, key) {
+            continue;
+        }
+        for l in 0..n {
+            let block = note.start_tick / blocks[l];
+            if !started[l] || cur_block[l] != block {
+                flush_level(
+                    key,
+                    l,
+                    started[l],
+                    min_start[l],
+                    max_end[l],
+                    max_vel[l],
+                    &mut out,
+                    &mut scratches,
+                );
+                started[l] = true;
+                cur_block[l] = block;
+                min_start[l] = note.start_tick;
+                max_end[l] = note.end_tick;
+                max_vel[l] = note.velocity;
+            } else {
+                min_start[l] = min_start[l].min(note.start_tick);
+                max_end[l] = max_end[l].max(note.end_tick);
+                max_vel[l] = max_vel[l].max(note.velocity);
+            }
+            scratches[l].add(note.track);
+        }
+    }
+    for l in 0..n {
+        flush_level(
+            key,
+            l,
+            started[l],
+            min_start[l],
+            max_end[l],
+            max_vel[l],
+            &mut out,
+            &mut scratches,
+        );
+    }
+    out
+}
+
 /// 单 key 指定块范围内的摘要段（增量编辑用）。
 ///
 /// `skip_ids` 从当前模型桶跳过指定 id（新增/修改后的新版本），
@@ -935,6 +1032,34 @@ mod tests {
         let expected = reference_full_blocks(&midi, 60, 16, &visible, &hidden_member);
         let out = build_key_summary_in_range(&midi, 60, 0, 1000, 16, &visible, &hidden_member);
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn summary_multilevel_matches_per_level_from_source() {
+        let midi = make_midi(vec![
+            (60, 0, 100, 0, 100),
+            (60, 0, 200, 1, 80),
+            (60, 15, 50, 2, 70),
+            (60, 16, 40, 1, 90),
+            (60, 4095, 4096, 3, 60),
+            (60, 4096, 4200, 0, 127),
+            (60, 5000, 5100, 1, 50),
+            (61, 100, 120, 0, 111),
+        ]);
+        let visible = vec![true, false, true, true];
+        let mut hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+        hidden.insert((2, 15, 60));
+        for (key, tv) in [(60u8, visible.clone()), (61, vec![true])] {
+            let all = build_key_summaries_from_source(&midi, key, &tv, &hidden);
+            for (l, &block) in SUMMARY_BLOCK_TICKS.iter().enumerate() {
+                let one = build_key_summary_from_source(&midi, key, block, &tv, &hidden);
+                assert_eq!(all[l], one, "key={key} level={l} block={block}");
+            }
+        }
+        // 隐藏成员改变票数/起止；全隐藏输出空。
+        let all_hidden = vec![false; 4];
+        let none = build_key_summaries_from_source(&midi, 60, &all_hidden, &hidden);
+        assert!(none.iter().all(|v| v.is_empty()));
     }
 
     #[test]

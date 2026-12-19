@@ -49,10 +49,10 @@ pub use automation::{
     prepare_folded_automation, prepare_folded_automation_ghost,
 };
 pub use pianoroll::{
-    PianorollRenderJob, SUMMARY_BLOCK_TICKS, SUMMARY_MAX_PX, build_all_notes, build_ghost_note,
-    build_key_notes, build_key_notes_in_range, build_key_summary, build_key_summary_from_source,
-    build_key_summary_in_range, build_notes, build_render_job, build_selection_uniform,
-    build_summaries, build_summaries_from_source, build_summary, build_summary_from_source,
-    build_summary_notes, compact_identical_geometry, fill_selection_filter, select_summary_level,
-    select_summary_level_in,
+    PianorollRenderJob, SUMMARY_BLOCK_TICKS, SUMMARY_LEVEL_COUNT, SUMMARY_MAX_PX, build_all_notes,
+    build_ghost_note, build_key_notes, build_key_notes_in_range, build_key_summaries_from_source,
+    build_key_summary, build_key_summary_from_source, build_key_summary_in_range, build_notes,
+    build_render_job, build_selection_uniform, build_summaries, build_summaries_from_source,
+    build_summary, build_summary_from_source, build_summary_notes, compact_identical_geometry,
+    fill_selection_filter, select_summary_level, select_summary_level_in,
 };

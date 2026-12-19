@@ -994,6 +994,38 @@ fn architecture_bench() {
 
 #[test]
 #[ignore]
+fn summary_build_bench() {
+    let path = std::env::var("YIN_LOAD_MIDI").unwrap_or_else(|_| {
+        "/Users/jieneng/Music/MIDIs/Ouranos - HDSQ & The Romanticist [v1.6.6].mid".to_string()
+    });
+    println!("== summary build path={path} ==");
+    let model = yinhe_midi::parse_path(&path).expect("parse midi");
+    let tv = vec![true; model.tracks.len().max(1)];
+    let hidden = HashSet::new();
+    let t = Instant::now();
+    let old = yinhe_wgpu::build_summaries_from_source(&model, &tv, &hidden);
+    let old_ms = ms(t.elapsed());
+    let old_count: usize = old.iter().map(|(v, _)| v.len()).sum();
+    drop(old);
+    let t = Instant::now();
+    let new: Vec<_> = (0..KEY_COUNT)
+        .into_par_iter()
+        .map(|key| yinhe_wgpu::build_key_summaries_from_source(&model, key as u8, &tv, &hidden))
+        .collect();
+    let new_ms = ms(t.elapsed());
+    let new_count: usize = new
+        .iter()
+        .map(|levels| levels.iter().map(|v| v.len()).sum::<usize>())
+        .sum();
+    assert_eq!(new_count, old_count);
+    println!(
+        "[summary build] old_per_level {old_ms:.1}ms / new_one_pass {new_ms:.1}ms speedup {:.2}x segments {new_count}",
+        old_ms / new_ms.max(0.001)
+    );
+}
+
+#[test]
+#[ignore]
 fn streaming_load_bench() {
     let path = std::env::var("YIN_LOAD_MIDI").unwrap_or_else(|_| {
         "/Users/jieneng/Music/MIDIs/Ouranos - HDSQ & The Romanticist [v1.6.6].mid".to_string()

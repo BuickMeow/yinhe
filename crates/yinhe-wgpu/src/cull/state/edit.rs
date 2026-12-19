@@ -436,6 +436,7 @@ impl CullState {
             self.per_key_bind_groups[ki] = None;
             self.per_key_all_bind_groups[ki] = None;
             self.per_key_counts[ki] = 0;
+            self.compact_key[ki] = false;
             self.per_key_draw_args_cpu[ki].clear();
             self.frame_chunk_counts[ki] = 0;
             self.bucket_indexes[ki] = None;
@@ -467,6 +468,9 @@ impl CullState {
             let (b, c) = write_inserted_spans(queue, buf, &inserted);
             stats.note_write_bytes = b;
             stats.note_write_calls = c;
+            // 保守：任何实际内容变化后开启该 key 的压紧路径（即使新内容已无重音，
+            // 结果仍正确；静态低/高重叠 key 在初次上传后保持关闭）。
+            self.compact_key[ki] = true;
             self.bucket_indexes[ki] = conservative_raw_index(bucket);
             return Some(stats);
         }
@@ -612,6 +616,7 @@ impl CullState {
         }
         drop(old_buf);
         self.per_key_counts[ki] = new_count;
+        self.compact_key[ki] = true;
         self.per_key_draw_args_cpu[ki].clear();
         self.frame_chunk_counts[ki] = 0;
         self.bucket_indexes[ki] = conservative_raw_index(bucket);
@@ -874,6 +879,58 @@ mod tests {
     fn set_notes(model: &mut MockMidi, key: u8, mut notes: Vec<Note>) {
         notes.sort_by_key(|n| n.start_tick);
         model.notes[key as usize] = NoteBucket::from_sorted(notes);
+    }
+
+    /// 同几何重音标记：仅当原始 key 内存在相邻同起点同终点实例时开启；
+    /// 首次上传无重音的 key 关闭（跳过压紧 prepass），插入重复后才保守开启。
+    #[test]
+    fn compact_key_flag_tracks_duplicate_geometry() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let uniform_buf = device.create_buffer(&BufferDescriptor {
+            label: Some("compact_flag_uniform"),
+            size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut cull = CullState::new_with_caps_summary_blocks_workspace(
+            &device,
+            GpuCaps::default(),
+            &SUMMARY_BLOCK_TICKS,
+            true,
+        );
+        let inst = |start: u32, end: u32, vel: u8| NoteInstance {
+            start_tick: start,
+            end_tick: end,
+            packed: NoteInstance::pack(60, 0, vel),
+        };
+        let distinct = vec![inst(0, 10, 80), inst(0, 20, 90), inst(30, 40, 70)];
+        cull.upload_one_key(&device, &queue, &uniform_buf, 60, &distinct)
+            .expect("upload distinct");
+        assert!(!cull.compact_key[60], "无完全同几何重音时不启用压紧");
+
+        let dup = vec![
+            inst(0, 20, 80),
+            inst(0, 20, 90),
+            inst(0, 40, 70),
+            inst(30, 40, 60),
+        ];
+        cull.upload_one_key(&device, &queue, &uniform_buf, 60, &dup)
+            .expect("upload dup");
+        assert!(cull.compact_key[60], "相邻同起点同终点重音应开启压紧");
+
+        // 摘要层布局不需要压紧 args（40B/chunk），原始层压缩 key 为 60B/chunk。
+        let mut chunks = [0u32; yinhe_types::KEY_COUNT];
+        chunks[60] = 4;
+        let (_, raw_layouts) = cull
+            .layout_workspace(60, 60, &chunks, false)
+            .expect("raw layout");
+        assert_eq!(raw_layouts[60].expect("raw key").args_per_chunk, 60);
+        let (_, sum_layouts) = cull
+            .layout_workspace(60, 60, &chunks, true)
+            .expect("summary layout");
+        assert_eq!(sum_layouts[60].expect("sum key").args_per_chunk, 40);
     }
 
     #[test]

@@ -75,6 +75,8 @@ pub(crate) struct KeyWorkspace {
     pub(crate) args_offset: u64,
     pub(crate) chunks: u32,
     pub(crate) slot: usize,
+    /// 本 key 本帧 args 每 chunk 字节数：40（标准）/60（含压紧 prepass 元数据）。
+    pub(crate) args_per_chunk: u64,
 }
 
 struct CullWorkspaceSlot {
@@ -191,6 +193,9 @@ pub(crate) struct CullState {
     /// D 架构实验：在显隐/优先级判定后于 GPU 跳过完全同几何重音
     /// （按帧重新计算，不删工程/全曲候选）。
     compact_duplicates: bool,
+    /// 每个原始 key 是否存在相邻同几何（同起点同终点）重音；摘要层起点严格递增，
+    /// 恒不存在同几何，不需要压紧。仅 D 模式使用。
+    compact_key: [bool; KEY_COUNT],
     workspace_slots: Vec<Option<CullWorkspaceSlot>>,
     frame_key_workspace: [Option<KeyWorkspace>; KEY_COUNT],
     last_workspace_slot: Option<usize>,
@@ -443,6 +448,7 @@ impl CullState {
             uniform_buffer: None,
             local_workspace,
             compact_duplicates: local_workspace,
+            compact_key: [false; KEY_COUNT],
             workspace_slots: (0..WORKSPACE_RING).map(|_| None).collect(),
             frame_key_workspace: [None; KEY_COUNT],
             last_workspace_slot: None,
@@ -593,12 +599,17 @@ impl CullState {
             self.per_key_bind_groups[key as usize] = None;
             self.per_key_all_bind_groups[key as usize] = None;
             self.per_key_counts[key as usize] = 0;
+            self.compact_key[key as usize] = false;
             self.per_key_draw_args_cpu[key as usize].clear();
             self.frame_chunk_counts[key as usize] = 0;
             self.bucket_indexes[key as usize] = None;
             self.notes_dirty = true;
             return Ok(());
         }
+        let has_dup_geometry = notes
+            .windows(2)
+            .any(|w| w[0].start_tick() == w[1].start_tick() && w[0].end_tick() == w[1].end_tick());
+        self.compact_key[key as usize] = has_dup_geometry;
         let needed = notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
         let chunk_total = (notes.len() as u64).div_ceil(256).max(1);
 
@@ -869,6 +880,7 @@ impl CullState {
         self.per_key_bind_groups.fill(None);
         self.per_key_all_bind_groups.fill(None);
         self.per_key_counts.fill(0);
+        self.compact_key.fill(false);
         self.frame_chunk_counts.fill(0);
         self.bucket_indexes.fill(None);
         self.per_key_draw_args_cpu.iter_mut().for_each(Vec::clear);
@@ -1051,6 +1063,7 @@ impl CullState {
         key_lo: u8,
         key_hi: u8,
         chunk_counts: &[u32; KEY_COUNT],
+        summary_layer: bool,
     ) -> Result<(usize, [Option<KeyWorkspace>; KEY_COUNT]), GpuBudgetError> {
         let mut layouts = [None; KEY_COUNT];
         let mut vis_cursor = 0u64;
@@ -1061,7 +1074,9 @@ impl CullState {
                 continue;
             }
             let vis_size = u64::from(chunks) * 256 * 4;
-            let args_per_chunk = if self.compact_active() { 60 } else { 40 };
+            let compact_this =
+                !summary_layer && self.compact_active() && self.compact_key[key as usize];
+            let args_per_chunk = if compact_this { 60 } else { 40 };
             let args_size = u64::from(chunks) * args_per_chunk;
             let vis_offset = vis_cursor;
             vis_cursor =
@@ -1085,6 +1100,7 @@ impl CullState {
                 args_offset,
                 chunks,
                 slot: 0,
+                args_per_chunk,
             });
         }
         let slot = self.acquire_workspace(vis_cursor, align_up(args_cursor, WORKSPACE_ALIGN))?;
@@ -1105,8 +1121,7 @@ impl CullState {
             .as_ref()
             .expect("workspace slot materialized");
         let vis_size = u64::from(layout.chunks) * 256 * 4;
-        let args_per_chunk = if self.compact_active() { 60 } else { 40 };
-        let args_size = u64::from(layout.chunks) * args_per_chunk;
+        let args_size = u64::from(layout.chunks) * layout.args_per_chunk;
         self.device.create_bind_group(&BindGroupDescriptor {
             label: Some("cull_local_workspace_bind_group"),
             layout: &self.bind_group_layout,
@@ -1278,7 +1293,7 @@ impl CullState {
                 self.notes_dirty = false;
                 return true;
             }
-            match self.layout_workspace(key_lo, key_hi, &chunk_counts) {
+            match self.layout_workspace(key_lo, key_hi, &chunk_counts, false) {
                 Ok((slot, layouts)) => {
                     self.frame_key_workspace = layouts;
                     self.last_workspace_slot = Some(slot);
@@ -1295,7 +1310,7 @@ impl CullState {
                 tracing::error!("[cull] 局部工作区缺少 uniform buffer");
                 return false;
             };
-            let mut bgs: Vec<(u8, BindGroup)> = Vec::new();
+            let mut bgs: Vec<(u8, BindGroup, bool)> = Vec::new();
             for key in key_lo..=key_hi {
                 if uniforms.pr_key_hidden(key) || info[key as usize * 64] == 0 {
                     continue;
@@ -1306,12 +1321,14 @@ impl CullState {
                 let Some(all_buf) = self.per_key_buffers[key as usize].as_ref() else {
                     continue;
                 };
+                let compact = layout.args_per_chunk == 60;
                 bgs.push((
                     key,
                     self.create_workspace_bind_group(key, all_buf, layout, &uniform_buffer),
+                    compact,
                 ));
             }
-            if self.compact_active() {
+            if bgs.iter().any(|b| b.2) {
                 let Some(prepass) = self.prepass_pipeline.as_ref() else {
                     tracing::error!("[cull] 缺少 prepass pipeline");
                     return false;
@@ -1321,7 +1338,10 @@ impl CullState {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(prepass);
-                for (key, bg) in &bgs {
+                for (key, bg, compact) in &bgs {
+                    if !*compact {
+                        continue;
+                    }
                     pass.set_bind_group(0, bg, &[]);
                     let slot = *key as usize * 64;
                     if self.use_indirect {
@@ -1335,21 +1355,26 @@ impl CullState {
                 }
                 drop(pass);
             }
-            let main_pipeline = if self.compact_active() {
-                self.compact_pipeline.as_ref()
-            } else {
-                self.pipeline.as_ref()
-            };
-            let Some(main_pipeline) = main_pipeline else {
+            let Some(base_pipeline) = self.pipeline.as_ref() else {
                 tracing::error!("[cull] 缺少 cull pipeline");
                 return false;
             };
+            let compact_pipeline = self.compact_pipeline.as_ref();
             let mut cull_pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("note_cull"),
                 timestamp_writes: None,
             });
-            cull_pass.set_pipeline(main_pipeline);
-            for (key, bg) in &bgs {
+            for (key, bg, compact) in &bgs {
+                let pipeline = if *compact {
+                    let Some(p) = compact_pipeline else {
+                        tracing::error!("[cull] 缺少 compact pipeline");
+                        return false;
+                    };
+                    p
+                } else {
+                    base_pipeline
+                };
+                cull_pass.set_pipeline(pipeline);
                 cull_pass.set_bind_group(0, bg, &[]);
                 let slot = *key as usize * 64;
                 if self.use_indirect {
@@ -1853,7 +1878,7 @@ impl CullState {
                 self.notes_dirty = false;
                 return true;
             }
-            match self.layout_workspace(key_lo, key_hi, &chunk_counts) {
+            match self.layout_workspace(key_lo, key_hi, &chunk_counts, true) {
                 Ok((slot, layouts)) => {
                     self.frame_key_workspace = layouts;
                     self.last_workspace_slot = Some(slot);
@@ -1889,36 +1914,9 @@ impl CullState {
                     ));
                 }
             }
-            if self.compact_active() {
-                let Some(prepass) = self.prepass_pipeline.as_ref() else {
-                    tracing::error!("[cull] 缺少 summary prepass pipeline");
-                    return false;
-                };
-                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                    label: Some("summary_cull_prepass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(prepass);
-                for (key, bg) in &bgs {
-                    pass.set_bind_group(0, bg, &[]);
-                    let chunks = chunk_counts[*key as usize];
-                    if self.use_indirect {
-                        pass.dispatch_workgroups_indirect(
-                            &self.dispatch_args_buffer,
-                            u64::from(*key) * 256,
-                        );
-                    } else {
-                        pass.dispatch_workgroups(chunks.min(65535), chunks.div_ceil(65535), 1);
-                    }
-                }
-                drop(pass);
-            }
-            let main_pipeline = if self.compact_active() {
-                self.compact_pipeline.as_ref()
-            } else {
-                self.pipeline.as_ref()
-            };
-            let Some(main_pipeline) = main_pipeline else {
+            // 摘要段起始 tick 随块严格递增，不可能存在同几何重音；恒定走标准
+            // 管线，避免无意义的 prepass/压紧扫描。args 布局按 40B/chunk 分配。
+            let Some(main_pipeline) = self.pipeline.as_ref() else {
                 return false;
             };
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
