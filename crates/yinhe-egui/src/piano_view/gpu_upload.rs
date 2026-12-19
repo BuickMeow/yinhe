@@ -135,15 +135,11 @@ pub(crate) fn upload_key_with_summaries(
     if !lod_enabled {
         return true;
     }
-    for (level, &block) in yinhe_wgpu::SUMMARY_BLOCK_TICKS.iter().enumerate() {
-        let summary = yinhe_wgpu::build_key_summary_from_source(
-            midi_src,
-            key,
-            block,
-            track_visible,
-            hidden_notes,
-        );
-        if !pianoroll.try_incremental_summary_key(level, key, &summary) {
+    // 整键五档一次扫描得到全部摘要，避免逐档重复读取原始音符源。
+    let summaries =
+        yinhe_wgpu::build_key_summaries_from_source(midi_src, key, track_visible, hidden_notes);
+    for (level, summary) in summaries.iter().enumerate() {
+        if !pianoroll.try_incremental_summary_key(level, key, summary) {
             return false;
         }
     }
