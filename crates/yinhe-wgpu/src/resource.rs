@@ -55,9 +55,7 @@ impl Drop for TrackedBuffer {
 }
 
 /// 显存记账的 Texture 包装（语义同 `TrackedBuffer`）。
-///
-/// 当前 crate 尚无纹理创建点，供未来的纹理渲染器（如轨道缩略图、波形图）
-/// 直接使用。
+/// 当前用于 PR 音符音名标签图集。
 pub struct TrackedTexture {
     texture: Texture,
     size: u64,

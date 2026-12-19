@@ -2,6 +2,7 @@
 //! 而不只是 shader 能编译。无 GPU 环境自动跳过。
 
 use crate::InstanceRenderer;
+use crate::NoteLabelAtlas;
 use crate::cull::tests::headless_device;
 use crate::vertex::{MAX_SEL_RECTS, NoteInstance, SelectionUniform, Uniforms};
 use wgpu::*;
@@ -185,5 +186,111 @@ fn velocity_fill_modes_change_pixels() {
     assert!(
         mid_top[0].abs_diff(mid_bottom[0]) <= 2,
         "深浅颜色：力度 64 的上下颜色应基本一致：top={mid_top:?} bottom={mid_bottom:?}"
+    );
+}
+
+/// 音名标签：图集覆盖率真的画到了音符内，且文字放不下时不画。
+#[test]
+fn note_label_draws_when_fits_and_hides_when_too_wide() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (width, height) = (200u32, 200u32);
+    let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("note_label_target"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+
+    // 8×8 全不透明覆盖率纹理，指标由测试直接指定。
+    let mut atlas = NoteLabelAtlas {
+        width: 8,
+        height: 8,
+        coverage: vec![255u8; 64],
+        metrics: vec![[0.0f32; 4]; crate::NOTE_LABEL_METRIC_VECS],
+    };
+    let set_metrics = |atlas: &mut NoteLabelAtlas, w_em: f32, h_em: f32| {
+        atlas.metrics[60 * 2] = [w_em, h_em, 0.0, 0.0];
+        atlas.metrics[60 * 2 + 1] = [1.0, 1.0, 0.0, 0.0];
+    };
+    set_metrics(&mut atlas, 1.0, 0.5); // font=10px 时 10×5px，落在 20px 行高内
+    assert!(renderer.upload_note_label_atlas(&atlas));
+
+    let mut uniforms = Uniforms {
+        width: width as f32,
+        height: height as f32,
+        scroll_y: 1240.0,
+        pixels_per_tick: 2.0,
+        key_height: 20.0,
+        mode: 1,
+        note_outline: 1,
+        track_count: 1,
+        note_label_enabled: 1,
+        ..Default::default()
+    };
+    // 暗轨色（WCAG Y < 0.179）→ 标签应为白字，便于和底色区分。
+    renderer.upload_track_colors(&[[0.2, 0.2, 0.3, 1.0]]);
+    renderer.upload_selection(&SelectionUniform {
+        rects: [[0; 4]; MAX_SEL_RECTS * 2],
+    });
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |out| {
+        out.push(NoteInstance {
+            start_tick: 0,
+            end_tick: 100,
+            packed: NoteInstance::pack(60, 0, 127),
+        });
+    });
+
+    let render = |renderer: &mut InstanceRenderer, uniforms: Uniforms| {
+        renderer.upload_uniforms(uniforms);
+        let mut enc = device.create_command_encoder(&Default::default());
+        renderer.draw(&mut enc, &target_view, width, height);
+        queue.submit([enc.finish()]);
+        read_rgba(&device, &queue, &target, width, height)
+    };
+
+    // 能放下：标签中心出现白字。
+    let pixels = render(&mut renderer, uniforms);
+    let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
+    let label_px = at(8, 110);
+    assert!(
+        label_px[0] > 150 && label_px[1] > 150 && label_px[2] > 150,
+        "暗底上的音名标签应为白字，实际 {label_px:?}"
+    );
+
+    // 文字过宽（30em = 300px > 音符内宽）→ 不画标签。
+    set_metrics(&mut atlas, 30.0, 0.5);
+    assert!(renderer.upload_note_label_atlas(&atlas));
+    let pixels = render(&mut renderer, uniforms);
+    let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
+    let center = at(100, 110);
+    assert!(
+        center[0] < 120 && center[2] < 150,
+        "文字放不下时不应有白色标签，实际 {center:?}"
+    );
+
+    // 关闭开关（LOD/纵向/移动端路径）→ 即使图集存在也不画。
+    set_metrics(&mut atlas, 1.0, 0.5);
+    assert!(renderer.upload_note_label_atlas(&atlas));
+    uniforms.note_label_enabled = 0;
+    let pixels = render(&mut renderer, uniforms);
+    let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
+    let off_px = at(8, 110);
+    assert!(
+        off_px[0] < 120 && off_px[2] < 150,
+        "note_label_enabled=0 时不应画标签，实际 {off_px:?}"
     );
 }

@@ -22,6 +22,7 @@ mod interaction;
 pub(crate) mod keyboard;
 mod layout;
 mod marquee;
+mod note_labels;
 mod overlay;
 mod panels;
 mod pen_tool;
@@ -372,6 +373,16 @@ pub fn show(
         }
     };
 
+    // 音名标签图集只在横向原始层（无 LOD 摘要）才需要；进入原始层前懒上传一次。
+    // 默认缩放走 16 tick 摘要时不触碰字体栈；纵向/移动端不走这里。
+    let want_note_labels = !view.is_vertical()
+        && !(lod_enabled && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick).is_some());
+    let note_label_atlas = if want_note_labels {
+        note_labels::ensure_atlas(ui.ctx(), pianoroll)
+    } else {
+        None
+    };
+
     let mut t_prepare_end = None;
     let (cull_ready, theme) = gpu::upload_and_prepare(
         pianoroll,
@@ -407,6 +418,7 @@ pub fn show(
         velocity_fill_mode,
         use_gpu_cull,
         lod_enabled,
+        note_label_atlas,
         perf_on,
         &mut t_prepare_end,
     );

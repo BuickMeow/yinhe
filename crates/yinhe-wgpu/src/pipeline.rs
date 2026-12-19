@@ -1,6 +1,7 @@
 use wgpu::*;
 
-use crate::resource::TrackedBuffer;
+use crate::note_label::NOTE_LABEL_METRIC_VECS;
+use crate::resource::{TrackedBuffer, TrackedTexture};
 use crate::vertex::{
     CurveInstance, DrawInstance, NoteInstance, SelectionUniform, Uniforms, VelocityBarInstance,
 };
@@ -48,6 +49,12 @@ pub struct RenderPipelineState {
     pub exclude_buffer: TrackedBuffer,
     /// `exclude_buffer` 当前容量（vec2<u32> 项数）。
     pub exclude_capacity: u32,
+    /// PR 音名标签图集（R8 覆盖率；默认 1×1 占位，桌面 UI 上传后替换）。
+    pub label_atlas: TrackedTexture,
+    pub label_atlas_view: TextureView,
+    pub label_sampler: Sampler,
+    /// 每个 key 2 个 vec4 的音名墨迹尺寸/UV 度量。
+    pub label_metrics_buffer: TrackedBuffer,
     pub bind_group: BindGroup,
     pub bind_group_layout: BindGroupLayout,
     /// 共享 index buffer：矩形四角 [0,1,2, 1,3,2]（0=TL,1=TR,2=BL,3=BR）。
@@ -146,6 +153,46 @@ impl RenderPipelineState {
             },
         );
 
+        // 音名标签：默认 1×1 透明占位图集 + 采样器 + 度量 buffer。
+        // 移动端/未启用时 uniform 关闭，不会采样；桌面 UI 上传后替换。
+        let label_atlas = TrackedTexture::new(
+            device,
+            &TextureDescriptor {
+                label: Some("note_label_atlas_placeholder"),
+                size: Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+        );
+        let label_atlas_view = label_atlas.create_view(&TextureViewDescriptor::default());
+        let label_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("note_label_sampler"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let label_metrics_buffer = TrackedBuffer::new(
+            device,
+            &BufferDescriptor {
+                label: Some("note_label_metrics"),
+                size: (NOTE_LABEL_METRIC_VECS * std::mem::size_of::<[f32; 4]>()) as u64,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+
         let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("render_bind_group_layout"),
             entries: &[
@@ -209,6 +256,32 @@ impl RenderPipelineState {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -239,6 +312,18 @@ impl RenderPipelineState {
                 BindGroupEntry {
                     binding: 5,
                     resource: row_heights_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&label_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(&label_sampler),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: label_metrics_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -539,6 +624,10 @@ impl RenderPipelineState {
             selection_buffer,
             exclude_buffer,
             exclude_capacity,
+            label_atlas,
+            label_atlas_view,
+            label_sampler,
+            label_metrics_buffer,
             bind_group,
             bind_group_layout,
             index_buffer,
@@ -574,6 +663,18 @@ impl RenderPipelineState {
                 BindGroupEntry {
                     binding: 5,
                     resource: self.row_heights_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&self.label_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(&self.label_sampler),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: self.label_metrics_buffer.as_entire_binding(),
                 },
             ],
         });

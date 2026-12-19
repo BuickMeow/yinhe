@@ -52,6 +52,8 @@ pub struct InstanceRenderer {
     last_lod_block: Option<u32>,
     /// 是否启用 LOD 摘要（设置项）。false 时始终走原始音符层。
     lod_enabled: bool,
+    /// PR 音名标签图集是否已由 UI 层上传（移动端保持 false）。
+    note_label_atlas_ready: bool,
     /// AM 力度条 LOD 摘要（CPU 侧，随文档/编辑后台重建）。
     velocity_summary: Option<Arc<crate::automation::VelocitySummary>>,
     /// 最近一次构建的可见力度 marker（供命中测试，按绘制顺序存放）。
@@ -163,6 +165,7 @@ impl InstanceRenderer {
                 cull,
                 last_lod_block: None,
                 lod_enabled: true,
+                note_label_atlas_ready: false,
                 velocity_summary: None,
                 velocity_summary_revision: 0,
                 velocity_summary_gen: 0,
@@ -181,6 +184,77 @@ impl InstanceRenderer {
             &mut self.cached_uniforms,
             uniforms,
         );
+    }
+
+    /// 上传 PR 音名标签图集（R8 覆盖率 + 每 key 度量）。
+    ///
+    /// 由桌面 UI 用 egui 字体栈栅格化后调用；图集只在启动/DPR 变化时重建，
+    /// 之后每帧只采样。移动端不调用，保留 1×1 占位 + uniform 关闭。
+    pub fn upload_note_label_atlas(&mut self, atlas: &crate::NoteLabelAtlas) -> bool {
+        if !atlas.is_valid() {
+            return false;
+        }
+        let texture = crate::resource::TrackedTexture::new(
+            &self.device,
+            &TextureDescriptor {
+                label: Some("note_label_atlas"),
+                size: Extent3d {
+                    width: atlas.width,
+                    height: atlas.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+        );
+        let row = atlas.width as usize;
+        let align = COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        let padded_row = row.div_ceil(align) * align;
+        let mut padded = vec![0u8; padded_row * atlas.height as usize];
+        for y in 0..atlas.height as usize {
+            padded[y * padded_row..y * padded_row + row]
+                .copy_from_slice(&atlas.coverage[y * row..(y + 1) * row]);
+        }
+        self.queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            &padded,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_row as u32),
+                rows_per_image: Some(atlas.height),
+            },
+            Extent3d {
+                width: atlas.width,
+                height: atlas.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = texture.create_view(&TextureViewDescriptor::default());
+        self.queue.write_buffer(
+            &self.render.label_metrics_buffer,
+            0,
+            bytemuck::cast_slice(&atlas.metrics),
+        );
+        self.render.label_atlas = texture;
+        self.render.label_atlas_view = view;
+        self.render.rebuild_bind_group(&self.device);
+        self.note_label_atlas_ready = true;
+        true
+    }
+
+    /// PR 音名标签图集是否已上传（未上传时 `Uniforms::note_label_enabled`
+    /// 保持 0，不采样占位纹理）。
+    pub fn has_note_label_atlas(&self) -> bool {
+        self.note_label_atlas_ready
     }
 
     /// Upload track colors to the GPU.  Skips the write when the value is unchanged.

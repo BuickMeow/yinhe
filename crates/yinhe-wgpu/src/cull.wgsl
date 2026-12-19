@@ -55,7 +55,7 @@ struct Uniforms {
     key_offset: u32,
     row_count: u32,
     layout_hash: u32,
-    layout_pad0: u32,
+    note_label_enabled: u32,
     layout_pad1: f32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32,

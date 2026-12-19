@@ -26,6 +26,8 @@ pub struct RenderJob {
     /// 选中高亮排除表（空 = 禁用；mask 由 uniforms.exclude_mask 传入）。
     pub exclude_table: Vec<[u32; 2]>,
     pub note_layers: Vec<NoteLayerData>,
+    /// 音名标签图集（仅在原始层显示标签时携带；渲染线程按 Arc 指针对比去重）。
+    pub note_label_atlas: Option<Arc<crate::NoteLabelAtlas>>,
 }
 
 /// Pre-built note layer data (12B NoteInstance).
@@ -102,6 +104,7 @@ impl RenderThreadHandle {
             .stack_size(32 * 1024 * 1024) // 32 MB - 大缓冲区/深度调用栈的安全余量
             .spawn(move || {
                 tracing::info!("Render thread started");
+                let mut uploaded_label_atlas: Option<Arc<crate::NoteLabelAtlas>> = None;
                 loop {
                     if !running_clone.load(Ordering::Relaxed) {
                         break;
@@ -112,7 +115,18 @@ impl RenderThreadHandle {
                         for (layer, pending) in newer.note_layers.iter_mut().zip(job.note_layers) {
                             layer.inherit_pending(pending);
                         }
+                        if newer.note_label_atlas.is_none() {
+                            newer.note_label_atlas = job.note_label_atlas.take();
+                        }
                         job = newer;
+                    }
+                    if let Some(atlas) = job.note_label_atlas.as_ref()
+                        && !uploaded_label_atlas
+                            .as_ref()
+                            .is_some_and(|prev| Arc::ptr_eq(prev, atlas))
+                        && renderer.upload_note_label_atlas(atlas)
+                    {
+                        uploaded_label_atlas = Some(Arc::clone(atlas));
                     }
 
                     let state = shared_clone.lock().unwrap();

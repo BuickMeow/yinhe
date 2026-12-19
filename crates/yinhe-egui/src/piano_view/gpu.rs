@@ -57,6 +57,7 @@ pub(crate) fn upload_and_prepare(
     velocity_fill_mode: u32,
     use_gpu_cull: bool,
     lod_enabled: bool,
+    note_label_atlas: Option<Arc<yinhe_wgpu::NoteLabelAtlas>>,
     perf_on: bool,
     t_prepare_end: &mut Option<Instant>,
 ) -> (bool, yinhe_theme::GpuTheme) {
@@ -119,6 +120,12 @@ pub(crate) fn upload_and_prepare(
         view.base.pixels_per_tick,
         view.key_height,
     );
+    // 音名标签只在横向 PR 原始层显示：有 LOD 摘要 / 纵向 / 未上传图集时关闭。
+    // 桌面 egui 在进入原始层前已上传图集；移动端永不置位。
+    let note_labels_enabled = !view.is_vertical()
+        && pianoroll.has_note_label_atlas()
+        && !(lod_enabled && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick).is_some());
+
     if cull_ready {
         // GPU cull path: upload ghost layer (GPU cull handles notes)
         let mut job = yinhe_wgpu::build_render_job(
@@ -131,6 +138,7 @@ pub(crate) fn upload_and_prepare(
             note_outline,
             velocity_fill_mode,
         );
+        job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
         job.uniforms.exclude_mask = exclude_mask;
         job.exclude_table = exclude_table.to_vec();
         pianoroll.upload_uniforms(job.uniforms);
@@ -175,6 +183,7 @@ pub(crate) fn upload_and_prepare(
             note_outline,
             velocity_fill_mode,
         );
+        job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
         job.uniforms.exclude_mask = exclude_mask;
         job.exclude_table = exclude_table.to_vec();
         let mut notes_instances = Vec::new();
@@ -253,6 +262,11 @@ pub(crate) fn upload_and_prepare(
             selection: job.selection,
             exclude_table: job.exclude_table,
             note_layers,
+            note_label_atlas: if note_labels_enabled {
+                note_label_atlas
+            } else {
+                None
+            },
         });
     }
 

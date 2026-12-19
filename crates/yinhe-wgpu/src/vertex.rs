@@ -55,7 +55,8 @@ pub struct Uniforms {
     pub row_count: u32,
     /// 布局身份哈希（渲染/剔除缓存失效用）。
     pub layout_hash: u32,
-    pub layout_pad0: u32,
+    /// PR 音名标签开关：0=关闭（默认/摘要档/纵向/移动端），1=原始层显示。
+    pub note_label_enabled: u32,
     pub layout_pad1: f32,
     /// PR 力度显示方式：0=底部向上填充，1=从左向右填充，2=深浅颜色。
     /// 编码见 `yinhe_editor_core::audio_settings::VelocityFillMode::shader_code`。

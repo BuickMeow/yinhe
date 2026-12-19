@@ -502,8 +502,7 @@ fn paint_scale_horizontal(
         }
         // 音名/八度写在 gutter：低缩放时优先保留主音位置和八度信息。
         if show_names || root {
-            let octave = key as i32 / 12 - 1;
-            let name = format!("{}{}", yinhe_types::NOTE_NAMES[(key % 12) as usize], octave);
+            let name = yinhe_types::key_name(key as u8);
             painter.text(
                 egui::pos2(gutter.center().x, rect.center().y),
                 egui::Align2::CENTER_CENTER,
@@ -603,8 +602,7 @@ fn paint_scale_vertical(
             );
         }
         if show_names || root {
-            let octave = key as i32 / 12 - 1;
-            let name = format!("{}{}", yinhe_types::NOTE_NAMES[(key % 12) as usize], octave);
+            let name = yinhe_types::key_name(key as u8);
             let color = if root {
                 crate::theme::text_primary()
             } else {

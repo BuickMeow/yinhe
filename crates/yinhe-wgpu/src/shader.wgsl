@@ -10,6 +10,10 @@ const MAX_SEL_RECTS: u32 = 32u;
 const MAX_FILL_FADE: f32 = 0.5;
 // 选中填充：向「与背景对比最强的一极」混合的比例（暗色偏白、亮色偏黑）。
 const SELECTED_CONTRAST: f32 = 0.7;
+// 音名标签内边距（逻辑像素，左右/上下同值）。
+const LABEL_PAD: f32 = 2.0;
+// WCAG 黑白墨色切换点：sqrt(1.05 * 0.05) - 0.05。
+const LABEL_INK_THRESHOLD: f32 = 0.1791;
 
 // 目标附着是否为 sRGB（pipeline override：1=是）。项目内所有颜色（调色板、
 // 主题、打包的装饰色）都以 sRGB 分量表示；写入 sRGB 附着前必须先转线性，
@@ -74,7 +78,7 @@ struct Uniforms {
     key_offset: u32,
     row_count: u32,
     layout_hash: u32,
-    layout_pad0: u32,
+    note_label_enabled: u32,
     layout_pad1: f32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
@@ -121,6 +125,18 @@ var<storage, read> track_offsets: array<f32>;
 // 通道 AR 展开的通道合并行变窄为半高，音符 key 空间随之压缩。PR 不使用。
 @group(0) @binding(5)
 var<storage, read> row_heights: array<f32>;
+
+// 音名标签：R8 覆盖率图集 + 线性采样器 + 每 key 2 个 vec4 度量
+// （[width_em, height_em, u0, v0] / [u1, v1, 0, 0]）。移动端不启用时
+// uniform 关闭，不采样占位纹理。
+@group(0) @binding(6)
+var label_atlas: texture_2d<f32>;
+
+@group(0) @binding(7)
+var label_sampler: sampler;
+
+@group(0) @binding(8)
+var<storage, read> label_metrics: array<vec4<f32>>;
 
 struct SelectionUniform {
     rects: array<vec4<u32>, MAX_SEL_RECTS * 2u>, // 2 vec4 per rect: (tick_start, tick_end, key_lo, key_hi) + (track_lo, track_hi, 0, 0)
@@ -248,6 +264,11 @@ struct VertexOutput {
     @location(5) fill_color: vec3<f32>,
     /// PR 横向的力度填充高度（0..1）；AR、纵向 PR、decor 恒为 1。
     @location(6) @interpolate(flat) fill_ratio: f32,
+    /// 音名标签矩形 (left, top, width, height)，局部坐标（与 fragment 的 p 同系）；
+    /// width<=0 表示不显示（非 PR/纵向/ghost/文字放不下）。
+    @location(7) @interpolate(flat) label_rect: vec4<f32>,
+    /// 标签图集 UV (u0, v0, u1, v1)。
+    @location(8) @interpolate(flat) label_uv: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -377,6 +398,8 @@ fn vs_main(
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
+    out.label_rect = vec4<f32>(0.0);
+    out.label_uv = vec4<f32>(0.0);
 
     return out;
 }
@@ -405,6 +428,8 @@ fn note_geometry(
     packed: u32,
 ) -> VertexOutput {
     var out: VertexOutput;
+    out.label_rect = vec4<f32>(0.0);
+    out.label_uv = vec4<f32>(0.0);
 
     // tick 最高位可能是 selected/ghost 标志：几何只看真 tick。
     let is_ghost = (end_tick & 0x80000000u) != 0u;
@@ -588,6 +613,34 @@ fn note_geometry(
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
 
+    // 音名标签：只在横向 PR 原始层、非 ghost 预览时参与；适配判断在顶点阶段
+    // 一次算出标签矩形，fragment 只采样图集（不给每个像素重复读度量 buffer）。
+    let label_on = u.note_label_enabled != 0u
+        && !is_ghost
+        && u.mode == 1u
+        && u.orientation == 0u
+        && key <= 255u;
+    if label_on {
+        let m0 = label_metrics[key * 2u];
+        let m1 = label_metrics[key * 2u + 1u];
+        let font_px = clamp(u.key_height * 0.5, 8.0, 14.0);
+        let label_w = m0.x * font_px;
+        let label_h = m0.y * font_px;
+        let inner_w = max(out.half_size.x * 2.0 - out.border_width * 2.0, 0.0);
+        let inner_h = max(out.half_size.y * 2.0 - out.border_width * 2.0, 0.0);
+        if (label_w > 0.0
+            && label_h > 0.0
+            && inner_w >= label_w + 2.0 * LABEL_PAD
+            && inner_h >= label_h + 2.0 * LABEL_PAD) {
+            let left = -out.half_size.x + out.border_width + LABEL_PAD;
+            let top = -out.half_size.y
+                + out.border_width
+                + (inner_h - label_h) * 0.5;
+            out.label_rect = vec4<f32>(left, top, label_w, label_h);
+            out.label_uv = vec4<f32>(m0.z, m0.w, m1.x, m1.y);
+        }
+    }
+
     return out;
 }
 
@@ -705,6 +758,8 @@ fn vs_main_velocity(
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
+    out.label_rect = vec4<f32>(0.0);
+    out.label_uv = vec4<f32>(0.0);
 
     // key 目前未参与着色；保留解析以保证 packed 布局变化时不会静默错位。
     let _key = key;
@@ -766,6 +821,32 @@ fn note_fill_alpha(
     return inner_a * fill_edge;
 }
 
+/// 音名标签墨色：按音符实际填充色取 WCAG 相对亮度（先线性化 sRGB）。
+fn note_label_luminance(c: vec3<f32>) -> f32 {
+    let linear = select(c, srgb_to_linear(c), SRGB_TARGET == 0u);
+    return dot(linear, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+/// 在音符颜色上叠加音名标签。`p` 为局部像素坐标（与填充/边框同一坐标系）。
+fn apply_note_label(in: VertexOutput, p: vec2<f32>, color: vec4<f32>) -> vec4<f32> {
+    if in.label_rect.z <= 0.0 {
+        return color;
+    }
+    let lp = p - in.label_rect.xy;
+    if lp.x < 0.0 || lp.y < 0.0 || lp.x >= in.label_rect.z || lp.y >= in.label_rect.w {
+        return color;
+    }
+    let uv = mix(in.label_uv.xy, in.label_uv.zw, lp / in.label_rect.zw);
+    let coverage = textureSampleLevel(label_atlas, label_sampler, uv, 0.0).r;
+    if coverage <= 0.0 {
+        return color;
+    }
+    // 暗底白字、亮底黑字（与 AR 轨道色带同一对比判据）；整条标签统一颜色。
+    let bg_lum = note_label_luminance(in.fill_color);
+    let ink = select(vec3<f32>(0.0), vec3<f32>(1.0), bg_lum <= LABEL_INK_THRESHOLD);
+    return vec4<f32>(mix(color.rgb, ink, coverage), color.a);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let base_color = in.color;
@@ -813,14 +894,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             border_a = max(outer_a - inner_a, 0.0);
         }
 
-        return composite_border_fill(
-            fill_a,
-            unfilled_a,
-            border_a,
-            base_color.a,
-            border_color,
-            unfilled_color,
-            in.fill_color,
+        return apply_note_label(
+            in,
+            p,
+            composite_border_fill(
+                fill_a,
+                unfilled_a,
+                border_a,
+                base_color.a,
+                border_color,
+                unfilled_color,
+                in.fill_color,
+            ),
         );
     }
 
@@ -844,14 +929,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         border_a = max(outer_a - inner_a, 0.0);
     }
 
-    return composite_border_fill(
-        fill_a,
-        unfilled_a,
-        border_a,
-        base_color.a,
-        border_color,
-        unfilled_color,
-        in.fill_color,
+    return apply_note_label(
+        in,
+        p,
+        composite_border_fill(
+            fill_a,
+            unfilled_a,
+            border_a,
+            base_color.a,
+            border_color,
+            unfilled_color,
+            in.fill_color,
+        ),
     );
 }
 

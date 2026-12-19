@@ -95,3 +95,26 @@ pub fn is_black_key(key: u8) -> bool {
 pub const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
+
+/// MIDI key 号 → 音名（升号，MIDI 60 = C4）。
+///
+/// 桌面键盘、音名标签、事件详情等统一从这里取口径，不再各自拼
+/// `NOTE_NAMES[key % 12] + (key / 12 - 1)`。
+pub fn key_name(key: u8) -> String {
+    let octave = i32::from(key) / 12 - 1;
+    format!("{}{}", NOTE_NAMES[(key % 12) as usize], octave)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_name_uses_c4_midi_60() {
+        assert_eq!(key_name(60), "C4");
+        assert_eq!(key_name(61), "C#4");
+        assert_eq!(key_name(0), "C-1");
+        assert_eq!(key_name(127), "G9");
+        assert_eq!(key_name(255), "D#20");
+    }
+}
