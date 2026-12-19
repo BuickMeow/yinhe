@@ -9,6 +9,9 @@
 //!   完成后 UI 线程分帧上传（每帧 `KEYS_PER_FRAME` 个 key），期间 GPU
 //!   用 track_mask 过滤旧 buffer，显示不闪错、UI 不卡顿。
 
+#[cfg(test)]
+mod retirement_bench;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
