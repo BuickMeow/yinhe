@@ -93,10 +93,10 @@ impl Document {
                 let key = k as u8;
                 for &(lo, hi) in ranges {
                     for n in model.notes[k].range(lo, hi) {
-                        if !selection.accepts_note(&n, key) {
+                        if !selection.accepts_note(n, key) {
                             continue;
                         }
-                        by_track.entry(n.track).or_default().push((n, key));
+                        by_track.entry(n.track).or_default().push((*n, key));
                     }
                 }
             }
@@ -184,8 +184,8 @@ impl Document {
                     std::collections::HashMap::new();
                 for &(lo, hi) in ranges {
                     for n in model.notes[k].range(lo, hi) {
-                        let selected = selection.accepts_note(&n, key);
-                        per_track.entry(n.track).or_default().push((n, selected));
+                        let selected = selection.accepts_note(n, key);
+                        per_track.entry(n.track).or_default().push((*n, selected));
                     }
                 }
                 for notes in per_track.values() {

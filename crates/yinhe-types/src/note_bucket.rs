@@ -1,7 +1,13 @@
-//! 单个 key 的音符存储：按 `start_tick` 排序的 65536 音符/块分块序列。
+//! 单个 key 的音符存储：按 `start_tick` 排序的 65536 音符/块 分块序列。
 //!
-//! 每块内部为无损列式存储（见 `note_chunk`）：id/start/gate/track/velocity 分列，
-//! start/gate/track 按块内实际位宽打包，velocity 整块同值时只存一个字节。
+//! # 为什么分块
+//!
+//! 黑乐谱单 key 可能堆上千万音符，单 `Vec` 的 `insert` 是 O(桶) memmove
+//! （10M 音符 ≈ 80MB 内存搬移，数毫秒卡顿）。分块后插入只在块内搬移：
+//! - 块大小 65536 音符 = 1MB（`Note` 16B），最坏插入 memmove 512KB ≈ 0.05ms
+//! - 块间有序 + 块内有序：查询 = 块级二分（`starts`）+ 块内二分
+//! - 每块 `Arc<Vec<Note>>`：模型被共享时（音频线程持有），编辑只深拷贝
+//!   触达块（1MB），而不是整个桶
 //!
 //! # 不变量
 //!
@@ -14,9 +20,8 @@
 use std::sync::Arc;
 
 use crate::Note;
-use crate::note_chunk::NoteChunk;
 
-/// 65536 音符/块。2 的幂：分配器友好；u16 块内偏移恰好够用
+/// 65536 音符/块 = 1MB/块。2 的幂：分配器友好；u16 块内偏移恰好够用
 /// （索引 0..=65535 是 u16 完整定义域）。
 pub const BUCKET_CHUNK_CAP: usize = 65536;
 
@@ -33,7 +38,7 @@ pub struct NoteCursor {
 #[derive(Clone, Debug, Default)]
 pub struct NoteBucket {
     /// 块间有序（见模块不变量）。
-    chunks: Vec<Arc<NoteChunk>>,
+    chunks: Vec<Arc<Vec<Note>>>,
     /// 每块首元素的 `start_tick`，块级二分定位用。
     starts: Vec<u32>,
     /// 每块内最大的 `end_tick`。
@@ -45,18 +50,36 @@ pub struct NoteBucket {
 }
 
 impl NoteBucket {
-    /// 从已按 `start_tick` 排序的音符构建。
+    /// 从已按 `start_tick` 排序的音符构建（O(N) 逐元素移动，无额外复制）。
     ///
-    /// 尾块按实际长度构建；直接按列打包，不再保留 `Vec<Note>` 作为常驻块。
+    /// 尾块按实际长度缩容：满块预分配 65536 容量，若最后一个块只装少量音符，
+    /// 不缩容会白占近 1MB（88 个 key 桶共 ~90MB）。
     pub fn from_sorted(notes: Vec<Note>) -> Self {
         let mut chunks = Vec::with_capacity(notes.len().div_ceil(BUCKET_CHUNK_CAP));
         let mut starts = Vec::with_capacity(chunks.capacity());
         let mut max_ends = Vec::with_capacity(chunks.capacity());
-        for part in notes.chunks(BUCKET_CHUNK_CAP) {
-            let chunk = NoteChunk::from_notes(part);
-            starts.push(part[0].start_tick);
-            max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
-            chunks.push(Arc::new(chunk));
+        let iter = notes.into_iter();
+        let mut current: Vec<Note> = Vec::with_capacity(BUCKET_CHUNK_CAP);
+        let mut current_max_end = 0u32;
+        for n in iter {
+            if current.is_empty() {
+                starts.push(n.start_tick);
+            }
+            current_max_end = current_max_end.max(n.end_tick);
+            current.push(n);
+            if current.len() == BUCKET_CHUNK_CAP {
+                max_ends.push(current_max_end);
+                current_max_end = 0;
+                chunks.push(Arc::new(std::mem::replace(
+                    &mut current,
+                    Vec::with_capacity(BUCKET_CHUNK_CAP),
+                )));
+            }
+        }
+        if !current.is_empty() {
+            current.shrink_to_fit();
+            max_ends.push(current_max_end);
+            chunks.push(Arc::new(current));
         }
         Self {
             chunks,
@@ -85,44 +108,42 @@ impl NoteBucket {
         self.max_ends.iter().copied().max().unwrap_or(0)
     }
 
-    pub fn first(&self) -> Option<Note> {
+    pub fn first(&self) -> Option<&Note> {
         self.chunks.first().and_then(|c| c.first())
     }
 
-    pub fn last(&self) -> Option<Note> {
+    pub fn last(&self) -> Option<&Note> {
         self.chunks.last().and_then(|c| c.last())
     }
 
     /// 第 `index` 个音符（跨块线性定位，O(块数)）。测试/诊断用。
-    pub fn get(&self, index: usize) -> Option<Note> {
+    pub fn get(&self, index: usize) -> Option<&Note> {
         let mut i = index;
         for c in &self.chunks {
-            let n = c.len();
-            if i < n {
-                return Some(c.get(i));
+            if i < c.len() {
+                return c.get(i);
             }
-            i -= n;
+            i -= c.len();
         }
         None
     }
 
     /// 是否满足块内/块间有序不变量（O(N) 比较）。
     pub fn is_sorted(&self) -> bool {
-        if self.chunks.iter().any(|c| !c.is_sorted()) {
+        if self
+            .chunks
+            .iter()
+            .any(|c| c.windows(2).any(|w| w[0].start_tick > w[1].start_tick))
+        {
             return false;
         }
-        self.chunks.windows(2).all(|w| {
-            let left = w[0].last().map(|n| n.start_tick);
-            let right = w[1].first().map(|n| n.start_tick);
-            match (left, right) {
-                (Some(a), Some(b)) => a <= b,
-                _ => true,
-            }
-        })
+        self.chunks
+            .windows(2)
+            .all(|w| w[0].last().unwrap().start_tick <= w[1].first().unwrap().start_tick)
     }
 
-    /// 跨块顺序迭代（按键值解码），不暴露内部块指针。
-    pub fn iter(&self) -> impl Iterator<Item = Note> + '_ {
+    /// 跨块顺序迭代。
+    pub fn iter(&self) -> impl Iterator<Item = &Note> + '_ {
         self.chunks.iter().flat_map(|c| c.iter())
     }
 
@@ -131,12 +152,11 @@ impl NoteBucket {
     /// 音频 dispatch 用它顺序消费整曲音符：光标单调前进，每个音符只碰一次，
     /// 不需要预构建一份 `audible_notes` 副本。
     #[inline]
-    pub fn peek(&self, mut c: NoteCursor) -> Option<(NoteCursor, Note)> {
+    pub fn peek(&self, mut c: NoteCursor) -> Option<(NoteCursor, &Note)> {
         loop {
             let chunk = self.chunks.get(c.chunk as usize)?;
-            let idx = c.idx as usize;
-            if idx < chunk.len() {
-                return Some((c, chunk.get(idx)));
+            if let Some(note) = chunk.get(c.idx as usize) {
+                return Some((c, note));
             }
             c.chunk += 1;
             c.idx = 0;
@@ -149,6 +169,7 @@ impl NoteBucket {
         c.idx += 1;
     }
 
+    /// 第一个 `start_tick >= tick` 的游标位置（块间 + 块内二分）。
     /// 第一个 `start_tick > tick` 的游标位置。
     ///
     /// 用于"`<= tick` 的音符已经派发完毕"的场景（块末重定位）：与
@@ -159,73 +180,69 @@ impl NoteBucket {
         let Some(ci) = next.checked_sub(1) else {
             return NoteCursor::default();
         };
-        let idx = self.chunks[ci].partition_point_start(|s| s <= tick);
+        let idx = self.chunks[ci].partition_point(|n| n.start_tick <= tick);
         NoteCursor {
             chunk: ci as u32,
             idx: idx as u32,
         }
     }
 
-    /// 第一个 `start_tick >= tick` 的游标位置。
     #[inline]
     pub fn cursor_at(&self, tick: u32) -> NoteCursor {
         let next = self.starts.partition_point(|&s| s < tick);
         let Some(ci) = next.checked_sub(1) else {
             return NoteCursor::default();
         };
-        let idx = self.chunks[ci].partition_point_start(|s| s < tick);
+        let idx = self.chunks[ci].partition_point(|n| n.start_tick < tick);
         NoteCursor {
             chunk: ci as u32,
             idx: idx as u32,
         }
     }
 
-    /// 全量可变变换。逐块解码为临时 `Vec<Note>` 后重编码；调用方批量改写
-    /// `start_tick`/`end_tick` 后无需再手写 `rebuild_starts`/`rebuild_max_ends`。
-    pub fn for_each_mut(&mut self, mut f: impl FnMut(&mut Note)) {
-        for chunk in self.chunks.iter_mut() {
-            let mut notes: Vec<Note> = chunk.iter().collect();
-            for note in notes.iter_mut() {
-                f(note);
-            }
-            *Arc::make_mut(chunk) = NoteChunk::from_notes(&notes);
-        }
-        self.rebuild_starts();
-        self.rebuild_max_ends();
+    /// 跨块顺序可变迭代。逐块 `Arc::make_mut`：模型被共享时，每个块都会
+    /// 深拷贝（1MB）。只适合"全局都要改"的操作（track remap、ppq 缩放）。
+    ///
+    /// 若修改了 `end_tick`，调用方必须随后 [`rebuild_max_ends`](Self::rebuild_max_ends)；
+    /// 只改 `track` 等不影响 end 的字段时不需要。
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Note> + '_ {
+        self.chunks
+            .iter_mut()
+            .flat_map(|c| Arc::make_mut(c).iter_mut())
     }
 
     /// 范围迭代：`start_tick ∈ [lo, hi)` 的音符（按排序键左闭右开）。
     /// 从 `lo` 所在块开始，只扫命中块，块内二分。
     pub fn range(&self, lo: u32, hi: u32) -> NoteRangeIter<'_> {
-        NoteRangeIter::for_range(&self.chunks, &self.starts, lo, hi)
+        let start_idx = self.chunk_index_for(lo);
+        NoteRangeIter::new(&self.chunks[start_idx..], &self.starts[start_idx..], lo, hi)
     }
 
     /// 起点严格小于右界、终点不早于左界的候选音符。左界相等时保留，
     /// 以免丢掉边界像素；需要严格重叠的调用方仍需排除相等情形。
     pub fn range_including_long(&self, tick_start: u32, tick_end: u32) -> NoteRangeIter<'_> {
-        NoteRangeIter::for_including_long(
-            &self.chunks,
-            &self.starts,
-            &self.max_ends,
-            tick_start,
-            tick_end,
-        )
+        // 首个长音之后仍可能夹着大量已结束的块。逐块检查同一份
+        // max_ends，避免为了一个跨界长音遍历整个中间密集段。
+        let end = self.starts.partition_point(|&s| s < tick_end);
+        let mut iter = NoteRangeIter::new(&self.chunks[..end], &self.starts[..end], 0, tick_end);
+        iter.overlap = Some((self.max_ends[..end].iter(), tick_start));
+        iter
     }
 
-    /// 同 [`Self::range_including_long`]，但起点上界按 `<= tick_end` 包含。
-    /// CPU cull 的块级候选路径使用它保持原有 `chunks_in_range` 的边界语义。
-    pub fn range_including_long_inclusive(
-        &self,
-        tick_start: u32,
-        tick_end: u32,
-    ) -> NoteRangeIter<'_> {
-        NoteRangeIter::for_including_long_inclusive(
-            &self.chunks,
-            &self.starts,
-            &self.max_ends,
-            tick_start,
-            tick_end,
-        )
+    /// 与 `[tick_start, tick_end]` 可能相交的块切片（CPU cull 用）。
+    ///
+    /// 只返回块级候选，块内是否真的相交由调用方按 `end_tick` 过滤。
+    /// 不分配、不复制，直接借用内部 chunks。
+    pub fn chunks_in_range(&self, tick_start: u32, tick_end: u32) -> &[Arc<Vec<Note>>] {
+        let Some(first) = self.first_intersecting_chunk(tick_start, tick_end) else {
+            return &[];
+        };
+        let end = self.starts.partition_point(|&s| s <= tick_end);
+        if first >= end {
+            &[]
+        } else {
+            &self.chunks[first..end]
+        }
     }
 
     /// 第一个可能相交的块下标：块首 <= tick_end 且块内 max_end >= tick_start。
@@ -252,48 +269,40 @@ impl NoteBucket {
         self.drain_range_filtered(self.starts[first], hi, pred)
     }
 
-    /// 重算每块 `max_end_tick`。
+    /// 重算每块 `max_end_tick`。`iter_mut` / 外部直接改 end 的路径必须调用。
     pub fn rebuild_max_ends(&mut self) {
         self.max_ends.clear();
-        self.max_ends.reserve(self.chunks.len());
-        self.max_ends
-            .extend(self.chunks.iter().map(|c| c.max_end()));
+        self.max_ends.extend(
+            self.chunks
+                .iter()
+                .map(|c| c.iter().map(|n| n.end_tick).max().unwrap_or(0)),
+        );
     }
 
     /// 按排序键单点插入：块级定位 + 块内插入（O(块内)），满则均分。
     /// 只深拷贝触达块。
     pub fn insert_sorted(&mut self, note: Note) {
         if self.chunks.is_empty() {
-            self.chunks
-                .push(Arc::new(NoteChunk::from_notes(std::slice::from_ref(&note))));
+            self.chunks.push(Arc::new(vec![note]));
             self.starts.push(note.start_tick);
             self.max_ends.push(note.end_tick);
             return;
         }
         let idx = self.chunk_index_for(note.start_tick);
         let chunk = Arc::make_mut(&mut self.chunks[idx]);
-        let pos = chunk.partition_point_start(|s| s < note.start_tick);
+        let pos = chunk.partition_point(|n| n.start_tick < note.start_tick);
         chunk.insert(pos, note);
+        self.max_ends[idx] = self.max_ends[idx].max(note.end_tick);
         if pos == 0 {
             // 插到块头改变了块首元素，starts 必须同步（否则块级二分失序）。
-            self.starts[idx] = note.start_tick;
-        }
-        if note.end_tick > self.max_ends[idx] {
-            self.max_ends[idx] = note.end_tick;
+            self.starts[idx] = chunk[0].start_tick;
         }
         if chunk.len() > BUCKET_CHUNK_CAP {
-            let notes: Vec<Note> = chunk.iter().collect();
-            let split_at = notes.len() / 2;
-            let left = NoteChunk::from_notes(&notes[..split_at]);
-            let right = NoteChunk::from_notes(&notes[split_at..]);
-            let left_start = notes[0].start_tick;
-            let right_start = notes[split_at].start_tick;
-            let left_max = left.max_end();
-            let right_max = right.max_end();
-            *Arc::make_mut(&mut self.chunks[idx]) = left;
-            self.starts[idx] = left_start;
-            self.max_ends[idx] = left_max;
-            self.starts.insert(idx + 1, right_start);
+            let split_at = chunk.len() / 2;
+            let right = chunk.split_off(split_at);
+            self.max_ends[idx] = chunk.iter().map(|n| n.end_tick).max().unwrap_or(0);
+            let right_max = right.iter().map(|n| n.end_tick).max().unwrap_or(0);
+            self.starts.insert(idx + 1, right[0].start_tick);
             self.max_ends.insert(idx + 1, right_max);
             self.chunks.insert(idx + 1, Arc::new(right));
         }
@@ -324,12 +333,11 @@ impl NoteBucket {
             if first.start_tick > start {
                 break;
             }
-            let a = chunk.partition_point_start(|s| s < start);
-            let b = chunk.partition_point_start(|s| s <= start);
-            for ni in a..b {
-                let n = chunk.get(ni);
+            let a = chunk.partition_point(|n| n.start_tick < start);
+            let b = chunk.partition_point(|n| n.start_tick <= start);
+            for (offset, n) in chunk[a..b].iter().enumerate() {
                 if n.track == track && id.is_none_or(|id| n.id == id) {
-                    return Some((i, ni));
+                    return Some((i, a + offset));
                 }
             }
         }
@@ -339,8 +347,8 @@ impl NoteBucket {
     /// 重算单块的 `starts` / `max_ends`。调用前块必须非空。
     fn refresh_chunk_meta(&mut self, ci: usize) {
         let chunk = &self.chunks[ci];
-        self.starts[ci] = chunk.first().map(|n| n.start_tick).unwrap_or(0);
-        self.max_ends[ci] = chunk.max_end();
+        self.starts[ci] = chunk[0].start_tick;
+        self.max_ends[ci] = chunk.iter().map(|n| n.end_tick).max().unwrap_or(0);
     }
 
     /// 单点修改：`f` 可以改 end/velocity/track，也可以改 start。
@@ -355,11 +363,17 @@ impl NoteBucket {
         f: impl FnOnce(&mut Note),
     ) -> Option<(Note, Note)> {
         let (ci, ni) = self.locate_at(start, track, Some(id))?;
-        let old = self.chunks[ci].get(ni);
-        let mut new = old;
-        f(&mut new);
-        let start_changed = new.start_tick != old.start_tick;
-        let end_changed = new.end_tick != old.end_tick;
+        let old = self.chunks[ci][ni];
+        let (new, start_changed, end_changed) = {
+            let chunk = Arc::make_mut(&mut self.chunks[ci]);
+            f(&mut chunk[ni]);
+            let new = chunk[ni];
+            (
+                new,
+                new.start_tick != old.start_tick,
+                new.end_tick != old.end_tick,
+            )
+        };
 
         if start_changed {
             let empty = {
@@ -374,20 +388,17 @@ impl NoteBucket {
                 self.max_ends.remove(ci);
             } else {
                 if ni == 0 {
-                    self.starts[ci] = self.chunks[ci].first().unwrap().start_tick;
+                    self.starts[ci] = self.chunks[ci][0].start_tick;
                 }
                 if old.end_tick == self.max_ends[ci] {
                     self.refresh_chunk_meta(ci);
                 }
             }
+            // insert_sorted 会同步目标块的 starts / max_ends，并处理块分裂。
             self.insert_sorted(new);
             return Some((old, new));
         }
 
-        {
-            let chunk = Arc::make_mut(&mut self.chunks[ci]);
-            chunk.set(ni, new);
-        }
         if end_changed {
             if new.end_tick > self.max_ends[ci] {
                 self.max_ends[ci] = new.end_tick;
@@ -414,7 +425,7 @@ impl NoteBucket {
             self.max_ends.remove(ci);
         } else {
             if ni == 0 {
-                self.starts[ci] = self.chunks[ci].first().unwrap().start_tick;
+                self.starts[ci] = self.chunks[ci][0].start_tick;
             }
             if note.end_tick == self.max_ends[ci] {
                 self.refresh_chunk_meta(ci);
@@ -435,36 +446,37 @@ impl NoteBucket {
                 self.starts.push(part[0].start_tick);
                 self.max_ends
                     .push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
-                self.chunks.push(Arc::new(NoteChunk::from_notes(part)));
+                self.chunks.push(Arc::new(part.to_vec()));
             }
             return;
         }
         let old_chunks = std::mem::take(&mut self.chunks);
-        let mut result: Vec<Arc<NoteChunk>> = Vec::with_capacity(old_chunks.len() + 1);
+        let mut result: Vec<Arc<Vec<Note>>> = Vec::with_capacity(old_chunks.len() + 1);
         let mut starts = Vec::with_capacity(result.capacity());
         let mut max_ends = Vec::with_capacity(result.capacity());
         let mut cursor = 0usize;
         for chunk in old_chunks {
-            let old_notes: Vec<Note> = chunk.iter().collect();
-            let end = old_notes
+            // 首元素落在本块区间（<= 本块尾）的新音符归入本块一起归并。
+            let end = chunk
                 .last()
                 .map(|last| {
                     new[cursor..].partition_point(|n| n.start_tick <= last.start_tick) + cursor
                 })
                 .unwrap_or(cursor);
-            let merged = merge_runs(&old_notes, &new[cursor..end]);
+            let merged = merge_runs(&chunk, &new[cursor..end]);
             cursor = end;
+            // 旧块在本轮结束时 drop；若没有其他 Arc 持有，内存立即释放。
             for part in merged.chunks(BUCKET_CHUNK_CAP) {
                 starts.push(part[0].start_tick);
                 max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
-                result.push(Arc::new(NoteChunk::from_notes(part)));
+                result.push(Arc::new(part.to_vec()));
             }
         }
         // 超出旧块范围的新音符，直接成块。
         for part in new[cursor..].chunks(BUCKET_CHUNK_CAP) {
             starts.push(part[0].start_tick);
             max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
-            result.push(Arc::new(NoteChunk::from_notes(part)));
+            result.push(Arc::new(part.to_vec()));
         }
         self.chunks = result;
         self.starts = starts;
@@ -472,7 +484,7 @@ impl NoteBucket {
     }
 
     /// 删除 `start_tick ∈ [lo, hi)` 的连续段（全 track 框选快路径），
-    /// 返回被删音符。跨块逐段处理，空块移除。
+    /// 返回被删音符。跨块逐段 `drain`（memmove），空块移除。
     pub fn drain_range(&mut self, lo: u32, hi: u32) -> Vec<Note> {
         let mut out = Vec::new();
         if self.chunks.is_empty() || lo >= hi {
@@ -481,21 +493,16 @@ impl NoteBucket {
         let lo_chunk = self.chunk_index_for(lo);
         let hi_chunk = self.chunk_index_for(hi.saturating_sub(1));
         for i in (lo_chunk..=hi_chunk).rev() {
-            let (removed, empty) = if i < self.chunks.len() {
+            let (removed, empty) = {
                 let chunk = Arc::make_mut(&mut self.chunks[i]);
-                let a = chunk.partition_point_start(|s| s < lo);
-                let b = chunk.partition_point_start(|s| s < hi);
-                if a < b {
-                    let mut notes: Vec<Note> = chunk.iter().collect();
-                    let removed: Vec<Note> = notes.drain(a..b).collect();
-                    let empty = notes.is_empty();
-                    *chunk = NoteChunk::from_notes(&notes);
-                    (removed, empty)
+                let a = chunk.partition_point(|n| n.start_tick < lo);
+                let b = chunk.partition_point(|n| n.start_tick < hi);
+                let removed: Vec<Note> = if a < b {
+                    chunk.drain(a..b).collect()
                 } else {
-                    (Vec::new(), false)
-                }
-            } else {
-                (Vec::new(), false)
+                    Vec::new()
+                };
+                (removed, chunk.is_empty())
             };
             out.extend(removed);
             if empty {
@@ -508,7 +515,7 @@ impl NoteBucket {
     }
 
     /// 删除 `start_tick ∈ [lo, hi)` 内满足 `pred` 的音符（track 过滤慢路径），
-    /// 返回被删音符。每块只扫命中段。
+    /// 返回被删音符。每块只扫命中段（drain + 三明治合并），不扫段外。
     pub fn drain_range_filtered(
         &mut self,
         lo: u32,
@@ -522,28 +529,41 @@ impl NoteBucket {
         let lo_chunk = self.chunk_index_for(lo);
         let hi_chunk = self.chunk_index_for(hi.saturating_sub(1));
         let mut empty_blocks = Vec::new();
-        for i in lo_chunk..=hi_chunk.min(self.chunks.len().saturating_sub(1)) {
-            let chunk = Arc::make_mut(&mut self.chunks[i]);
-            let a = chunk.partition_point_start(|s| s < lo);
-            let b = chunk.partition_point_start(|s| s < hi);
-            if a >= b {
-                continue;
-            }
-            let old: Vec<Note> = chunk.iter().collect();
-            let mut kept = Vec::with_capacity(old.len() - (b - a));
-            for (idx, n) in old.into_iter().enumerate() {
-                if idx >= a && idx < b {
-                    if pred(&n) {
-                        out.push(n);
-                    } else {
-                        kept.push(n);
+        for (i, chunk_slot) in self
+            .chunks
+            .iter_mut()
+            .enumerate()
+            .take(hi_chunk + 1)
+            .skip(lo_chunk)
+        {
+            let (removed, empty) = {
+                let chunk = Arc::make_mut(chunk_slot);
+                let a = chunk.partition_point(|n| n.start_tick < lo);
+                let b = chunk.partition_point(|n| n.start_tick < hi);
+                let mut removed = Vec::new();
+                if a < b {
+                    let segment: Vec<Note> = chunk.drain(a..b).collect();
+                    let mut keep = Vec::with_capacity(segment.len());
+                    for n in segment {
+                        if pred(&n) {
+                            removed.push(n);
+                        } else {
+                            keep.push(n);
+                        }
                     }
-                } else {
-                    kept.push(n);
+                    if !keep.is_empty() {
+                        // keep 有序，且首 >= chunk[a-1]、尾 <= 原 chunk[b]（现 chunk[a]），
+                        // 三明治合并保持有序。
+                        let mut merged = Vec::with_capacity(chunk.len() + keep.len());
+                        merged.extend_from_slice(&chunk[..a]);
+                        merged.extend_from_slice(&keep);
+                        merged.extend_from_slice(&chunk[a..]);
+                        *chunk = merged;
+                    }
                 }
-            }
-            let empty = kept.is_empty();
-            *chunk = NoteChunk::from_notes(&kept);
+                (removed, chunk.is_empty())
+            };
+            out.extend(removed);
             if empty {
                 empty_blocks.push(i);
             }
@@ -562,12 +582,10 @@ impl NoteBucket {
         let mut i = 0;
         while i < self.chunks.len() {
             let chunk = Arc::make_mut(&mut self.chunks[i]);
-            let mut notes: Vec<Note> = chunk.iter().collect();
-            notes.retain(|n| f(n));
-            if notes.is_empty() {
+            chunk.retain(&mut f);
+            if chunk.is_empty() {
                 self.chunks.remove(i);
             } else {
-                *chunk = NoteChunk::from_notes(&notes);
                 i += 1;
             }
         }
@@ -583,12 +601,10 @@ impl NoteBucket {
         let mut i = 0;
         while i < self.chunks.len() {
             let chunk = Arc::make_mut(&mut self.chunks[i]);
-            let mut notes: Vec<Note> = chunk.iter().collect();
-            notes.retain_mut(|n| f(n));
-            if notes.is_empty() {
+            chunk.retain_mut(&mut f);
+            if chunk.is_empty() {
                 self.chunks.remove(i);
             } else {
-                *chunk = NoteChunk::from_notes(&notes);
                 i += 1;
             }
         }
@@ -603,8 +619,8 @@ impl NoteBucket {
             .chunks
             .iter()
             .position(|c| c.iter().any(|n| n.id == id))?;
-        let pos = self.chunks[idx].iter().position(|n| n.id == id)?;
         let chunk = Arc::make_mut(&mut self.chunks[idx]);
+        let pos = chunk.iter().position(|n| n.id == id)?;
         let note = chunk.remove(pos);
         if chunk.is_empty() {
             self.chunks.remove(idx);
@@ -623,16 +639,12 @@ impl NoteBucket {
         let mut i = 0;
         while i < self.chunks.len() {
             let chunk = Arc::make_mut(&mut self.chunks[i]);
-            let mut notes: Vec<Note> = chunk.iter().collect();
-            let before = notes.len();
-            notes.retain(|n| !ids.contains(&n.id));
-            removed += before - notes.len();
-            if notes.is_empty() {
+            let before = chunk.len();
+            chunk.retain(|n| !ids.contains(&n.id));
+            removed += before - chunk.len();
+            if chunk.is_empty() {
                 self.chunks.remove(i);
             } else {
-                if before != notes.len() {
-                    *chunk = NoteChunk::from_notes(&notes);
-                }
                 i += 1;
             }
         }
@@ -651,19 +663,19 @@ impl NoteBucket {
             .iter()
             .position(|c| c.iter().any(|n| n.id == id))?;
         let chunk = Arc::make_mut(&mut self.chunks[idx]);
-        let pos = chunk.iter().position(|n| n.id == id)?;
-        let mut note = chunk.get(pos);
-        f(&mut note);
-        chunk.set(pos, note);
-        self.max_ends[idx] = self.chunks[idx].max_end();
-        Some(note)
+        let note = chunk.iter_mut().find(|n| n.id == id)?;
+        f(note);
+        let updated = *note;
+        self.max_ends[idx] = chunk.iter().map(|n| n.end_tick).max().unwrap_or(0);
+        Some(updated)
     }
 
     /// 对匹配 `pred` 的音符原地应用 `f`，**只深拷贝含匹配音符的块**。
     /// 返回是否有改动。修改可能破坏排序，调用方负责随后 [`sort`](Self::sort)。
     ///
-    /// 与 `for_each_mut`（无条件深拷贝全部块）的区别：只触达命中块；
-    /// `pred` 会被调用两遍（块级预检 + 逐音符应用），只读扫描成本远低于重编码。
+    /// 与 `iter_mut()`（无条件深拷贝全部块）的区别：小选区编辑时只触达
+    /// 少数块；大选区时与 iter_mut 等价。`pred` 会被调用两遍
+    ///（块级预检 + 逐音符应用），只读扫描成本远低于深拷贝。
     pub fn update_matching(
         &mut self,
         mut pred: impl FnMut(&Note) -> bool,
@@ -671,25 +683,24 @@ impl NoteBucket {
     ) -> bool {
         let mut touched = false;
         let mut touched_chunks = Vec::new();
-        for (idx, chunk_arc) in self.chunks.iter_mut().enumerate() {
-            if !chunk_arc.iter().any(|n| pred(&n)) {
+        for (idx, chunk) in self.chunks.iter_mut().enumerate() {
+            if !chunk.iter().any(&mut pred) {
                 continue;
             }
-            let chunk = Arc::make_mut(chunk_arc);
-            let len = chunk.len();
-            for i in 0..len {
-                let old = chunk.get(i);
-                if pred(&old) {
-                    let mut note = old;
-                    f(&mut note);
-                    chunk.set(i, note);
+            for n in Arc::make_mut(chunk).iter_mut() {
+                if pred(n) {
+                    f(n);
                     touched = true;
                 }
             }
             touched_chunks.push(idx);
         }
         for idx in touched_chunks {
-            self.max_ends[idx] = self.chunks[idx].max_end();
+            self.max_ends[idx] = self.chunks[idx]
+                .iter()
+                .map(|n| n.end_tick)
+                .max()
+                .unwrap_or(0);
         }
         touched
     }
@@ -700,7 +711,7 @@ impl NoteBucket {
         if self.is_sorted() {
             return;
         }
-        let mut flat: Vec<Note> = self.iter().collect();
+        let mut flat: Vec<Note> = self.chunks.iter().flat_map(|c| c.iter().copied()).collect();
         flat.sort_by_key(|n| n.start_tick);
         *self = Self::from_sorted(flat);
     }
@@ -716,73 +727,8 @@ impl NoteBucket {
     /// 从当前块重算 `starts`（O(块数)）。块首元素可能变化的写路径后调用。
     fn rebuild_starts(&mut self) {
         self.starts.clear();
-        self.starts.extend(self.chunks.iter().map(
-            |c| {
-                if c.is_empty() { 0 } else { c.start_at(0) }
-            },
-        ));
-    }
-}
-
-/// 流式装载阶段的压缩暂存：按输入顺序每 8192 音符压成一个 `NoteChunk`，
-/// 尾部未满块保留原始音符。`into_vec` 按原输入顺序还原，供 loader 排序。
-pub struct NoteStaging {
-    chunks: Vec<NoteChunk>,
-    pending: Vec<Note>,
-    len: usize,
-}
-
-const STAGING_CHUNK: usize = 8192;
-
-impl Default for NoteStaging {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl NoteStaging {
-    pub fn new() -> Self {
-        Self {
-            chunks: Vec::new(),
-            pending: Vec::new(),
-            len: 0,
-        }
-    }
-
-    pub fn with_expected(expected: usize) -> Self {
-        Self {
-            chunks: Vec::with_capacity(expected.div_ceil(STAGING_CHUNK)),
-            pending: Vec::new(),
-            len: 0,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub fn push(&mut self, note: Note) {
-        self.pending.push(note);
-        self.len += 1;
-        if self.pending.len() >= STAGING_CHUNK {
-            let chunk = NoteChunk::from_notes(&self.pending);
-            self.chunks.push(chunk);
-            self.pending.clear();
-        }
-    }
-
-    /// 还原全部音符（保持输入顺序；排序由调用方负责）。
-    pub fn into_vec(self) -> Vec<Note> {
-        let mut out = Vec::with_capacity(self.len);
-        for chunk in &self.chunks {
-            out.extend(chunk.iter());
-        }
-        out.extend(self.pending);
-        out
+        self.starts
+            .extend(self.chunks.iter().map(|c| c[0].start_tick));
     }
 }
 
@@ -804,151 +750,85 @@ fn merge_runs(old: &[Note], new: &[Note]) -> Vec<Note> {
     merged
 }
 
+impl std::ops::Index<usize> for NoteBucket {
+    type Output = Note;
+
+    /// 跨块索引（O(块数)）。测试/诊断用；越界 panic 语义与 `Vec` 一致。
+    fn index(&self, index: usize) -> &Note {
+        self.get(index).expect("NoteBucket index out of bounds")
+    }
+}
+
 /// [`NoteBucket::range`] 返回的具体迭代器类型（具体类型，保持
 /// `NoteSource` trait 的 dyn compatibility；块间有序保证提前终止）。
 pub struct NoteRangeIter<'a> {
-    chunks: &'a [Arc<NoteChunk>],
-    /// 仅 overlap 模式使用：块级 max_end 与左界，用来跳过已结束块。
-    overlap: Option<(&'a [u32], u32)>,
-    chunk_idx: usize,
-    chunk_end: usize,
+    /// 剩余块（从 `lo` 所在块开始）。
+    chunks: std::slice::Iter<'a, Arc<Vec<Note>>>,
+    /// 与 `chunks` 同步推进的块首 tick。
+    starts: std::slice::Iter<'a, u32>,
+    overlap: Option<(std::slice::Iter<'a, u32>, u32)>,
     lo: u32,
     hi: u32,
-    hi_inclusive: bool,
-    inner: Option<crate::note_chunk::NoteChunkIter<'a>>,
+    /// 当前块的段内迭代器。
+    inner: Option<std::slice::Iter<'a, Note>>,
     ended: bool,
 }
 
 impl<'a> NoteRangeIter<'a> {
-    fn for_range(chunks: &'a [Arc<NoteChunk>], starts: &'a [u32], lo: u32, hi: u32) -> Self {
-        if lo >= hi || chunks.is_empty() {
-            return Self::empty(chunks, lo, hi, false);
-        }
-        let chunk_idx = starts.partition_point(|&s| s <= lo).saturating_sub(1);
-        let chunk_end = starts.partition_point(|&s| s < hi);
+    fn new(chunks: &'a [Arc<Vec<Note>>], starts: &'a [u32], lo: u32, hi: u32) -> Self {
         Self {
-            chunks,
+            chunks: chunks.iter(),
+            starts: starts.iter(),
             overlap: None,
-            chunk_idx,
-            chunk_end,
             lo,
             hi,
-            hi_inclusive: false,
             inner: None,
-            ended: chunk_idx >= chunk_end || chunk_end == 0,
-        }
-    }
-
-    fn for_including_long(
-        chunks: &'a [Arc<NoteChunk>],
-        starts: &'a [u32],
-        max_ends: &'a [u32],
-        tick_start: u32,
-        tick_end: u32,
-    ) -> Self {
-        Self::for_including_long_impl(chunks, starts, max_ends, tick_start, tick_end, false)
-    }
-
-    fn for_including_long_inclusive(
-        chunks: &'a [Arc<NoteChunk>],
-        starts: &'a [u32],
-        max_ends: &'a [u32],
-        tick_start: u32,
-        tick_end: u32,
-    ) -> Self {
-        Self::for_including_long_impl(chunks, starts, max_ends, tick_start, tick_end, true)
-    }
-
-    fn for_including_long_impl(
-        chunks: &'a [Arc<NoteChunk>],
-        starts: &'a [u32],
-        max_ends: &'a [u32],
-        tick_start: u32,
-        tick_end: u32,
-        hi_inclusive: bool,
-    ) -> Self {
-        if chunks.is_empty() || (tick_end == 0 && !hi_inclusive) {
-            return Self::empty(chunks, 0, tick_end, hi_inclusive);
-        }
-        let chunk_end = if hi_inclusive {
-            starts.partition_point(|&s| s <= tick_end)
-        } else {
-            starts.partition_point(|&s| s < tick_end)
-        };
-        Self {
-            chunks,
-            overlap: Some((max_ends, tick_start)),
-            chunk_idx: 0,
-            chunk_end,
-            lo: 0,
-            hi: tick_end,
-            hi_inclusive,
-            inner: None,
-            ended: chunk_end == 0,
-        }
-    }
-
-    fn empty(chunks: &'a [Arc<NoteChunk>], lo: u32, hi: u32, hi_inclusive: bool) -> Self {
-        Self {
-            chunks,
-            overlap: None,
-            chunk_idx: 0,
-            chunk_end: 0,
-            lo,
-            hi,
-            hi_inclusive,
-            inner: None,
-            ended: true,
+            ended: false,
         }
     }
 }
 
-impl Iterator for NoteRangeIter<'_> {
-    type Item = Note;
+impl<'a> Iterator for NoteRangeIter<'a> {
+    type Item = &'a Note;
 
-    fn next(&mut self) -> Option<Note> {
+    fn next(&mut self) -> Option<&'a Note> {
         loop {
             if self.ended {
                 return None;
             }
-            if let Some(inner) = self.inner.as_mut() {
-                let overlap_left = self.overlap.map(|(_, left)| left);
-                for note in inner.by_ref() {
-                    if let Some(left) = overlap_left
-                        && note.end_tick < left
-                    {
-                        continue;
-                    }
-                    return Some(note);
+            if let Some(inner) = &mut self.inner {
+                let next = match &self.overlap {
+                    Some((_, left)) => inner.find(|n| n.end_tick >= *left),
+                    None => inner.next(),
+                };
+                if let Some(n) = next {
+                    return Some(n);
                 }
-                self.inner = None;
+                self.inner = None; // 当前块段耗尽，进下一块
             }
-            if self.chunk_idx >= self.chunk_end {
-                self.ended = true;
-                return None;
-            }
-            let idx = self.chunk_idx;
-            self.chunk_idx += 1;
-            if let Some((max_ends, left)) = self.overlap
-                && max_ends.get(idx).copied().unwrap_or(0) < left
+            let chunk = match self.chunks.next() {
+                Some(c) => c,
+                None => {
+                    self.ended = true;
+                    return None;
+                }
+            };
+            let start = self.starts.next();
+            if let Some((ends, left)) = &mut self.overlap
+                && ends.next().is_some_and(|end| *end < *left)
             {
                 continue;
             }
-            let chunk = &self.chunks[idx];
-            if chunk.is_empty() {
-                continue;
-            }
-            let a = chunk.partition_point_start(|s| s < self.lo);
-            let b = chunk.partition_point_start(|s| {
-                if self.hi_inclusive {
-                    s <= self.hi
-                } else {
-                    s < self.hi
-                }
-            });
+            let c = chunk.as_slice();
+            let a = c.partition_point(|n| n.start_tick < self.lo);
+            let b = c.partition_point(|n| n.start_tick < self.hi);
             if a < b {
-                self.inner = Some(chunk.iter_range(a, b));
+                self.inner = Some(c[a..b].iter());
+            } else if start.is_none_or(|&s| s >= self.hi) {
+                // 块首已 >= hi：块间有序，后续块首更大，不可能再命中。
+                self.ended = true;
             }
+            // 块首 < hi 但本块无命中：继续下一块。
         }
     }
 }
@@ -1050,8 +930,8 @@ mod tests {
             .next()
             .expect("应命中第二块");
         assert_eq!(first.start_tick, 1_000_000, "第一块应被整块跳过");
-        assert_eq!(b.range_including_long(1_000_000, 1_000_100).count(), 10);
-        assert_eq!(b.range_including_long(900_000, 900_100).count(), 0);
+        assert_eq!(b.chunks_in_range(1_000_000, 1_000_100).len(), 1);
+        assert!(b.chunks_in_range(900_000, 900_100).is_empty());
     }
 
     #[test]
@@ -1169,9 +1049,8 @@ mod tests {
         b.sort(); // 已有序：快路径跳过
         assert_sorted(&b);
         // 手工破坏块内顺序后 sort 恢复
-        let mut notes: Vec<Note> = b.iter().collect();
-        notes.swap(0, 1);
-        *Arc::make_mut(&mut b.chunks[0]) = NoteChunk::from_notes(&notes);
+        let c = Arc::make_mut(&mut b.chunks[0]);
+        c.swap(0, 1);
         b.sort();
         assert_sorted(&b);
         assert_eq!(b.first().unwrap().id, 2);
@@ -1199,13 +1078,10 @@ mod tests {
         let empty = NoteBucket::default();
         assert!(empty.peek(NoteCursor::default()).is_none());
         let mut b = NoteBucket::from_sorted(vec![note(1, 10)]);
-        b.chunks.push(Arc::new(NoteChunk::default()));
+        b.chunks.push(Arc::new(Vec::new()));
         b.starts.push(20);
-        b.max_ends.push(0);
-        b.chunks
-            .push(Arc::new(NoteChunk::from_notes(&[note(2, 30)])));
+        b.chunks.push(Arc::new(vec![note(2, 30)]));
         b.starts.push(30);
-        b.max_ends.push(40);
         let mut c = NoteCursor::default();
         let mut ids = Vec::new();
         while let Some((nc, n)) = b.peek(c) {
@@ -1321,7 +1197,6 @@ mod tests {
 
         b.update_at(5, 0, 2, |n| n.end_tick = 1).expect("应命中");
         assert_eq!(b.max_ends, vec![1], "删掉最大 end 后应精确收缩");
-        assert_eq!(b.get(1).unwrap().end_tick, 1, "end < start 也必须无损保存");
     }
 
     #[test]
@@ -1400,7 +1275,7 @@ mod tests {
 
         for _ in 0..300 {
             let id = (next() % 2000) as u32;
-            let Some(n) = b.iter().find(|n| n.id == id) else {
+            let Some(n) = b.iter().find(|n| n.id == id).copied() else {
                 continue;
             };
             if next() % 3 == 0 {
@@ -1420,217 +1295,5 @@ mod tests {
             let max_end = b.iter().map(|n| n.end_tick).max().unwrap_or(0);
             assert_eq!(b.max_end_tick(), max_end, "max_end 必须精确");
         }
-    }
-    #[test]
-    fn range_including_long_inclusive_keeps_end_boundary() {
-        let notes = vec![
-            note_at(1, 0, 10, 0),
-            note_at(2, 100, 110, 0),
-            note_at(3, 200, 210, 0),
-        ];
-        let b = NoteBucket::from_sorted(notes);
-        let exclusive: Vec<u32> = b.range_including_long(0, 100).map(|n| n.id).collect();
-        assert_eq!(exclusive, vec![1]);
-        let inclusive: Vec<u32> = b
-            .range_including_long_inclusive(0, 100)
-            .map(|n| n.id)
-            .collect();
-        assert_eq!(inclusive, vec![1, 2]);
-        let long_hit: Vec<u32> = b
-            .range_including_long_inclusive(105, 105)
-            .map(|n| n.id)
-            .collect();
-        assert_eq!(long_hit, vec![2]);
-    }
-
-    #[test]
-    fn for_each_mut_updates_chunk_and_metadata() {
-        let notes: Vec<Note> = (0..BUCKET_CHUNK_CAP as u32 + 17)
-            .map(|i| note_at(i, i, i + 10, 0))
-            .collect();
-        let mut b = NoteBucket::from_sorted(notes);
-        b.for_each_mut(|n| {
-            n.end_tick += 1000;
-            n.track = 3;
-        });
-        assert!(b.is_sorted());
-        assert_eq!(b.first().unwrap().end_tick, 1010);
-        assert_eq!(b.last().unwrap().track, 3);
-        assert_eq!(b.max_end_tick(), (BUCKET_CHUNK_CAP as u32 + 16) + 1010);
-        assert_eq!(b.starts[1], BUCKET_CHUNK_CAP as u32);
-    }
-
-    #[test]
-    fn multi_chunk_random_edits_match_oracle() {
-        fn rng(state: &mut u64) -> u64 {
-            *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = *state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        }
-        let mut state = 0x0123_4567_89AB_CDEFu64;
-        // 覆盖 chunk 切分边界、同 start 与宽范围字段（这里用唯一 start 保证比较确定）。
-        let mut oracle: Vec<Note> = (0..BUCKET_CHUNK_CAP as u32 + 300)
-            .map(|i| {
-                let start = i * 3;
-                note_at(i, start, start + (i % 100), (i % 5) as u16)
-            })
-            .collect();
-        let mut b = NoteBucket::from_sorted(oracle.clone());
-        let mut next_start = (BUCKET_CHUNK_CAP as u32 + 1000) * 3;
-        for step in 0..120u32 {
-            match rng(&mut state) % 7 {
-                0 => {
-                    // 单点插入（新唯一 start，避免并列 start 的相对顺序差异）
-                    let idx = ((rng(&mut state) as usize) % (oracle.len() + 1)).min(oracle.len());
-                    let start = if idx < oracle.len() {
-                        // 新 start 放在前后区间的奇数值，保证唯一
-                        let lo = if idx == 0 {
-                            0
-                        } else {
-                            oracle[idx - 1].start_tick + 1
-                        };
-                        let hi = if idx == oracle.len() {
-                            next_start
-                        } else {
-                            oracle[idx].start_tick
-                        };
-                        if lo < hi { lo } else { next_start }
-                    } else {
-                        next_start
-                    };
-                    next_start += 2;
-                    let n = Note {
-                        id: 1_000_000 + step,
-                        start_tick: start,
-                        end_tick: start + 7 + (step % 50),
-                        velocity: 100,
-                        track: (step % 7) as u16,
-                    };
-                    b.insert_sorted(n);
-                    let pos = oracle.partition_point(|x| x.start_tick < start);
-                    oracle.insert(pos, n);
-                }
-                1 if !oracle.is_empty() => {
-                    let i = (rng(&mut state) as usize) % oracle.len();
-                    let old = oracle[i];
-                    let end = old.start_tick + (old.end_tick - old.start_tick + 5);
-                    let (before, after) = b
-                        .update_at(old.start_tick, old.track, old.id, |n| n.end_tick = end)
-                        .expect("update_at 应命中");
-                    assert_eq!(before, old);
-                    assert_eq!(after.end_tick, end);
-                    oracle[i].end_tick = end;
-                }
-                2 if !oracle.is_empty() => {
-                    // 修改 start 跨块重排
-                    let i = (rng(&mut state) as usize) % oracle.len();
-                    let old = oracle[i];
-                    let new_start = rng(&mut state) as u32;
-                    let gate = old.end_tick.saturating_sub(old.start_tick);
-                    let moved = Note {
-                        start_tick: new_start,
-                        end_tick: new_start.saturating_add(gate),
-                        ..old
-                    };
-                    b.update_at(old.start_tick, old.track, old.id, |n| {
-                        n.start_tick = new_start;
-                        n.end_tick = new_start.saturating_add(gate);
-                    })
-                    .expect("update_at start 应命中");
-                    oracle.remove(i);
-                    let pos = oracle.partition_point(|x| x.start_tick < new_start);
-                    oracle.insert(pos, moved);
-                }
-                3 if !oracle.is_empty() => {
-                    let i = (rng(&mut state) as usize) % oracle.len();
-                    let old = oracle[i];
-                    let removed = b
-                        .remove_at(old.start_tick, old.track, old.id)
-                        .expect("remove_at 应命中");
-                    assert_eq!(removed, old);
-                    oracle.remove(i);
-                }
-                4 => {
-                    // 批量插入 20 个唯一 start
-                    let mut batch = Vec::new();
-                    for k in 0..20u32 {
-                        let start = next_start;
-                        next_start += 2;
-                        batch.push(Note {
-                            id: 2_000_000 + step * 20 + k,
-                            start_tick: start,
-                            end_tick: start + 11,
-                            velocity: 80,
-                            track: 9,
-                        });
-                    }
-                    b.insert_batch_sorted(batch.clone());
-                    oracle.extend(batch);
-                    oracle.sort_by_key(|n| n.start_tick);
-                }
-                5 => {
-                    // update_matching：只改终点，保持有序
-                    let target_track = (rng(&mut state) % 7) as u16;
-                    let changed = b.update_matching(
-                        |n| n.track == target_track && n.velocity == 100,
-                        |n| n.end_tick = n.end_tick.saturating_add(3),
-                    );
-                    let mut any = false;
-                    for n in oracle.iter_mut() {
-                        if n.track == target_track && n.velocity == 100 {
-                            n.end_tick = n.end_tick.saturating_add(3);
-                            any = true;
-                        }
-                    }
-                    assert_eq!(changed, any);
-                }
-                6 if !oracle.is_empty() => {
-                    // 区间删除（唯一 start，可精确对拍）
-                    let a = (rng(&mut state) % u64::from(next_start + 1)) as u32;
-                    let bnd = a.saturating_add((rng(&mut state) % 5000) as u32);
-                    b.drain_range(a, bnd);
-                    oracle.retain(|n| !(n.start_tick >= a && n.start_tick < bnd));
-                }
-                _ => {}
-            }
-            assert!(b.is_sorted(), "第 {step} 步后桶必须有序");
-            assert_eq!(b.len(), oracle.len(), "第 {step} 步长度不符");
-            if step % 10 == 0 || step > 110 {
-                let got: Vec<Note> = b.iter().collect();
-                assert_eq!(got, oracle, "第 {step} 步内容不符");
-                let max_end = oracle.iter().map(|n| n.end_tick).max().unwrap_or(0);
-                assert_eq!(b.max_end_tick(), max_end);
-            }
-        }
-        assert_eq!(b.iter().collect::<Vec<_>>(), oracle);
-    }
-    #[test]
-    fn note_staging_roundtrips_chunk_boundaries() {
-        let count = (STAGING_CHUNK * 2 + 123) as u32;
-        let notes: Vec<Note> = (0..count)
-            .map(|i| Note {
-                id: i,
-                start_tick: (i * 7919) % 100_000,
-                end_tick: (i * 7919) % 100_000 + 10,
-                velocity: 100,
-                track: (i % 5) as u16,
-            })
-            .collect();
-        let mut staging = NoteStaging::with_expected(notes.len());
-        for &n in &notes {
-            staging.push(n);
-        }
-        assert_eq!(staging.len(), notes.len());
-        assert!(!staging.is_empty());
-        assert_eq!(
-            staging.chunks.len(),
-            2,
-            "count/STAGING_CHUNK 应落成 2 个压缩块 + 尾批"
-        );
-        assert_eq!(staging.into_vec(), notes);
-        assert_eq!(NoteStaging::new().into_vec(), Vec::<Note>::new());
-        assert!(NoteStaging::new().is_empty());
     }
 }

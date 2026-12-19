@@ -331,7 +331,7 @@ fn resolve_marker_note(
             && note.end_tick.saturating_sub(note.start_tick) == marker.length
             && note.velocity == marker.velocity()
     });
-    let note = matches.next()?;
+    let note = *matches.next()?;
     matches.next().is_none().then_some(note)
 }
 
@@ -418,7 +418,7 @@ fn collect_group_edits(
                 if note.id == 0 || !seen.insert(note.id) {
                     continue;
                 }
-                if !selection.accepts(&note, key) {
+                if !selection.accepts(note, key) {
                     continue;
                 }
                 let velocity = snap(note.velocity);

@@ -121,7 +121,7 @@ pub fn build_key_summary_in_range(
         {
             continue;
         }
-        if hidden_notes.is_hidden(&note, key) {
+        if hidden_notes.is_hidden(note, key) {
             continue;
         }
         let block = note.start_tick / block_ticks;

@@ -109,7 +109,7 @@ mod tests {
     }
 
     fn first(model: &YinModel, key: usize) -> yinhe_types::Note {
-        model.notes[key].iter().next().expect("note")
+        model.notes[key].iter().next().copied().expect("note")
     }
 
     /// 力度 ≤ 阈值不发声；> 阈值按原样发声。
@@ -123,14 +123,14 @@ mod tests {
         ]);
         assert_eq!(audible_end(&m, &first(&m, 60), 1), None, "vel 0 被过滤");
         // 第二个音符 vel=1 同样被过滤
-        let second = m.notes[60].iter().nth(1).unwrap();
+        let second = m.notes[60].iter().nth(1).copied().unwrap();
         assert_eq!(audible_end(&m, &second, 1), None);
-        let third = m.notes[60].iter().nth(2).unwrap();
+        let third = m.notes[60].iter().nth(2).copied().unwrap();
         assert_eq!(audible_end(&m, &third, 1), Some(30));
         // 阈值 0：只有 vel 0 被过滤
         assert_eq!(audible_end(&m, &second, 0), Some(20));
         // 阈值 100：全部过滤
-        let last = m.notes[60].iter().nth(3).unwrap();
+        let last = m.notes[60].iter().nth(3).copied().unwrap();
         assert_eq!(audible_end(&m, &last, 100), None);
     }
 
@@ -156,11 +156,11 @@ mod tests {
         ]]);
         m.rebuild();
 
-        let cross = m.notes[60].iter().next().unwrap();
+        let cross = m.notes[60].iter().next().copied().unwrap();
         assert_eq!(audible_end(&m, &cross, 0), Some(480));
-        let cut = m.notes[61].iter().next().unwrap();
+        let cut = m.notes[61].iter().next().copied().unwrap();
         assert_eq!(audible_end(&m, &cut, 0), None);
-        let after = m.notes[62].iter().next().unwrap();
+        let after = m.notes[62].iter().next().copied().unwrap();
         assert_eq!(audible_end(&m, &after, 0), Some(1440));
     }
 }

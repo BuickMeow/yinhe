@@ -454,9 +454,9 @@ fn remove_track_undo_restores_deleted_notes() {
     assert_eq!(doc.model().track_note_count[1], 2, "track 1 的音符必须恢复");
     // 具体音符内容也要核对（start_tick + key）
     assert_eq!(doc.model().notes[60].len(), 1);
-    assert_eq!(doc.model().notes[60].get(0).unwrap().start_tick, 0);
+    assert_eq!(doc.model().notes[60][0].start_tick, 0);
     assert_eq!(doc.model().notes[64].len(), 1);
-    assert_eq!(doc.model().notes[64].get(0).unwrap().start_tick, 480);
+    assert_eq!(doc.model().notes[64][0].start_tick, 480);
 
     // Redo：再次删除，音符应再次清零
     assert!(doc.redo(), "redo 应成功");
@@ -854,8 +854,8 @@ fn from_built_model_matches_from_model_on_parsed_midi() {
             )
         );
     }
-    let a_note = &built.data.model.notes[60].get(0).unwrap();
-    let b_note = &normal.data.model.notes[60].get(0).unwrap();
+    let a_note = &built.data.model.notes[60][0];
+    let b_note = &normal.data.model.notes[60][0];
     assert_eq!(
         (
             a_note.id,
@@ -903,8 +903,8 @@ fn from_built_model_still_inserts_missing_master_and_rebuilds_stats() {
     assert_eq!(doc.data.model.tracks.len(), 2);
     assert_eq!(doc.data.model.tracks[0].name, "Master");
     assert_eq!(doc.data.model.track_note_count, vec![0, 1]);
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().track, 1);
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().id, 1);
+    assert_eq!(doc.data.model.notes[60][0].track, 1);
+    assert_eq!(doc.data.model.notes[60][0].id, 1);
 }
 
 /// 回归：权限清理移除越权音符后，跳过末尾 rebuild 仍要反映清理后的统计。

@@ -323,7 +323,7 @@ fn roundtrip_in_memory() {
 
     let bass = m2.tracks.iter().find(|t| t.name == "Bass").expect("Bass");
     let bass_idx = m2.tracks.iter().position(|t| t.name == "Bass").unwrap() as u16;
-    let bass_notes: Vec<yinhe_core::Note> = m2.notes_for_track(bass_idx).collect();
+    let bass_notes: Vec<&yinhe_core::Note> = m2.notes_for_track(bass_idx).collect();
     assert_eq!(bass_notes[0].start_tick, 0); // key is bucket index, not on Note
     assert_eq!(bass.channel, 1);
     assert_eq!(bass.port, 0);
@@ -358,12 +358,13 @@ fn roundtrip_to_disk() {
 fn unsorted_bucket_save_is_safe() {
     let mut m1 = build_complex_model();
     // 手动打乱 key=60 桶（模型不变量被破坏的极端情况）
-    let mut notes: Vec<yinhe_core::Note> = m1.notes[60].iter().collect();
-    assert!(notes.len() >= 2, "测试桶至少两个音符");
-    let swapped = notes[0].start_tick;
-    notes[0].start_tick = notes[1].start_tick;
-    notes[1].start_tick = swapped; // 反序：破坏 start_tick 序
-    m1.notes[60] = Arc::new(yinhe_types::NoteBucket::from_sorted(notes));
+    let bucket = Arc::make_mut(&mut m1.notes[60]);
+    {
+        let mut it = bucket.iter_mut();
+        let a = it.next().expect("bucket 非空");
+        let b = it.next().expect("bucket 非空");
+        std::mem::swap(&mut a.start_tick, &mut b.start_tick); // 反序：破坏 start_tick 序
+    }
 
     let bytes = save_yin_bytes(&m1).unwrap();
     let m2 = load_yin_bytes(&bytes).unwrap();

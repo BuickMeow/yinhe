@@ -259,7 +259,7 @@ pub fn collect_selected_notes_in_range(
                 continue;
             }
             for n in midi.key_notes_in_range(key, ts, te) {
-                if !selected.accepts_note(&n, key) {
+                if !selected.accepts_note(n, key) {
                     continue;
                 }
                 if !track_selected.is_empty() && !track_selected.contains(&n.track) {
@@ -337,7 +337,7 @@ pub fn collect_selected_notes_in_rect_range(
         }
         for (ts, te) in merged {
             for n in midi.key_notes_in_range(key, ts, te) {
-                if !selected.accepts_note(&n, key) {
+                if !selected.accepts_note(n, key) {
                     continue;
                 }
                 if !track_selected.is_empty() && !track_selected.contains(&n.track) {

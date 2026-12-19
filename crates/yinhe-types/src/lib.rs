@@ -13,8 +13,7 @@ pub mod metadata;
 mod mixer_node;
 mod note;
 pub mod note_bitset;
-mod note_bucket;
-mod note_chunk;
+pub mod note_bucket;
 pub mod note_summary;
 pub mod palette;
 pub mod pc_event;
@@ -47,7 +46,7 @@ pub use mixer_node::{
 };
 pub use note::{Note, PencilNoteDrag, TimeSigEvent, VelocityEdit};
 pub use note_bitset::{NoteBitset, NoteBitsetBuilder};
-pub use note_bucket::{BUCKET_CHUNK_CAP, NoteBucket, NoteCursor, NoteRangeIter, NoteStaging};
+pub use note_bucket::{BUCKET_CHUNK_CAP, NoteBucket, NoteCursor, NoteRangeIter};
 pub use note_summary::{KeySummary, NoteSummary};
 pub use palette::TRACK_PALETTE;
 pub use pc_event::PcEvent;

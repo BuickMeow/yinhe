@@ -157,7 +157,7 @@ fn prof_blackmidi_cost_breakdown() {
             for key in 0..256 {
                 for n in model.notes[key].range(start_tick, end_tick) {
                     count += 1;
-                    if crate::prepare_model::audible_end(&model, &n, 1).is_some() {
+                    if crate::prepare_model::audible_end(&model, n, 1).is_some() {
                         audible += 1;
                     }
                 }
@@ -238,7 +238,7 @@ fn prof_blackmidi_cost_breakdown() {
                 for key in 0..256 {
                     for n in model.notes[key].range(start_tick, end_tick) {
                         count += 1;
-                        if crate::prepare_model::audible_end(&model, &n, 1).is_some() {
+                        if crate::prepare_model::audible_end(&model, n, 1).is_some() {
                             audible += 1;
                         }
                     }

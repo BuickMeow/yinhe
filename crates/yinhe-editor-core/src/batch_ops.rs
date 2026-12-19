@@ -108,10 +108,10 @@ pub fn for_each_selected(model: &YinModel, selection: &Selection, mut f: impl Fn
         let key = k as u8;
         for &(lo, hi) in ranges {
             for n in model.notes[k].range(lo, hi) {
-                if !selection.accepts_note(&n, key) {
+                if !selection.accepts_note(n, key) {
                     continue;
                 }
-                f(&n, key);
+                f(n, key);
             }
         }
     }
@@ -171,7 +171,7 @@ pub fn any_selected(model: &YinModel, selection: &Selection) -> bool {
             }
             let k = key as usize;
             for n in model.notes[k].range(tick_start, tick_end) {
-                if selection.accepts_note(&n, key) {
+                if selection.accepts_note(n, key) {
                     return true;
                 }
             }
@@ -347,6 +347,7 @@ pub(crate) fn move_one_note_blocked(
             let overlapping: Vec<Note> = model.notes[new_key as usize]
                 .range_including_long(new_tick, new_end)
                 .filter(|n| n.track == new_track && n.start_tick < new_end && n.end_tick > new_tick)
+                .cloned()
                 .collect();
             if !overlapping.is_empty() {
                 let ids: HashSet<u32> = overlapping.iter().map(|n| n.id).collect();
@@ -427,7 +428,7 @@ pub fn summarize_selected(model: &YinModel, selection: &Selection) -> SelectedNo
             }
             let k = key as usize;
             for n in model.notes[k].range(ts, te) {
-                if !selection.accepts_note(&n, key) {
+                if !selection.accepts_note(n, key) {
                     continue;
                 }
                 if !full {
@@ -624,17 +625,9 @@ mod tests {
         sel.set_members([2]);
         let touched = update_selected_in_place(&mut m, &sel, |n, _k| n.velocity = 42);
         assert!(touched);
-        assert_eq!(
-            m.notes[60].get(0).unwrap().velocity,
-            100,
-            "id=1 不在成员位图"
-        );
-        assert_eq!(m.notes[60].get(1).unwrap().velocity, 42, "id=2 命中");
-        assert_eq!(
-            m.notes[64].get(0).unwrap().velocity,
-            100,
-            "id=3 不在成员位图"
-        );
+        assert_eq!(m.notes[60][0].velocity, 100, "id=1 不在成员位图");
+        assert_eq!(m.notes[60][1].velocity, 42, "id=2 命中");
+        assert_eq!(m.notes[64][0].velocity, 100, "id=3 不在成员位图");
 
         let untouched = update_selected_in_place(&mut m, &Selection::default(), |_, _| {
             panic!("空选区不应命中任何音符")
@@ -722,7 +715,7 @@ mod tests {
         let removed = remove_selected(&mut m, &sel);
         assert_eq!(removed.len(), 2);
         assert_eq!(m.notes[60].len(), 1, "k60 的 v80 应保留");
-        assert_eq!(m.notes[60].get(0).unwrap().velocity, 80);
+        assert_eq!(m.notes[60][0].velocity, 80);
         assert_eq!(m.notes[64].len(), 0, "k64 的 v100 应删除");
     }
 
@@ -780,7 +773,7 @@ mod tests {
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].0.id, 2);
         assert_eq!(m.notes[60].len(), 1, "同 rect 内的 id=1 应保留");
-        assert_eq!(m.notes[60].get(0).unwrap().id, 1);
+        assert_eq!(m.notes[60][0].id, 1);
         assert_eq!(m.notes[64].len(), 1, "其他 key 的 id=3 应保留");
     }
 

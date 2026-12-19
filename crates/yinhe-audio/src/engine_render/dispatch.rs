@@ -217,7 +217,7 @@ impl AudioEngine {
                 // 先做可听性判断：被力度阈值过滤的音符不是事件边界，
                 // 否则每个哑音都会多触发一次 dispatch（每次都要扫 256 个 key）。
                 let audible =
-                    crate::prepare_model::audible_end(&model, &note, self.synth.ignore_velocity);
+                    crate::prepare_model::audible_end(&model, note, self.synth.ignore_velocity);
                 if note.start_tick > tick {
                     if audible.is_none() {
                         // 哑音不是边界：本块内直接越过；到块尾就停，

@@ -16,7 +16,7 @@ fn rescale_selection_span_doubles_notes_and_rects() {
     doc.edit.sel_rect.rects = vec![(100.0, 201.0, 60, 60)];
     // 跨度 101 → 202（×2）：音符 start 100→100（起点不动），end 200→300
     let action = doc.rescale_selection_span(202).expect("should edit");
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.start_tick, 100);
     assert_eq!(n.end_tick, 300);
     assert_eq!(doc.edit.selected.rects[0].1, 302);
@@ -35,7 +35,7 @@ fn rescale_selection_span_halves_notes() {
     let mut doc = make_doc_with_note();
     // 跨度 101 → 51（约 /2）：end 200 → 150
     doc.rescale_selection_span(51).expect("should edit");
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.start_tick, 100);
     assert_eq!(n.end_tick, 150);
     assert_eq!(doc.edit.selected.rects[0].1, 151);
@@ -59,7 +59,7 @@ fn rescale_selection_span_empty_selection_returns_none() {
 fn scale_selected_span_doubles() {
     let mut doc = make_doc_with_note(); // 音符 (100,200)，跨度 101
     doc.scale_selected_span(2, 1).expect("should edit");
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.start_tick, 100);
     assert_eq!(n.end_tick, 300, "跨度 ×2 后音符末点翻倍");
 }
@@ -69,7 +69,7 @@ fn scale_selected_span_doubles() {
 fn scale_selected_span_halves() {
     let mut doc = make_doc_with_note();
     doc.scale_selected_span(1, 2).expect("should edit");
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.start_tick, 100);
     assert!(
         n.end_tick < 200,
@@ -97,11 +97,11 @@ fn rescale_undo_restores_notes_and_rects() {
     assert_eq!(doc.edit.selected.rects[0].1, 302, "编辑后选区跟随缩放");
     assert!(doc.undo(), "undo 应成功");
     // 音符与选区/选框都恢复编辑前状态
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().end_tick, 200);
+    assert_eq!(doc.data.model.notes[60][0].end_tick, 200);
     assert_eq!(doc.edit.selected.rects[0].1, 201);
     assert_eq!(doc.edit.sel_rect.rects[0], (100.0, 201.0, 60, 60));
     assert!(doc.redo(), "redo 应成功");
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().end_tick, 300);
+    assert_eq!(doc.data.model.notes[60][0].end_tick, 300);
     assert_eq!(doc.edit.selected.rects[0].1, 302);
 }
 
@@ -127,10 +127,10 @@ fn flip_horizontal_mirrors_ticks() {
     // n1 (100,200) → start' = 100 + (251-200) = 151, end' = 100 + (251-100) = 251
     // n2 (150,250) → start' = 100 + (251-250) = 101, end' = 100 + (251-150) = 201
     // 桶内按 start 排序：[(101,201), (151,251)]
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().start_tick, 101);
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().end_tick, 201);
-    assert_eq!(doc.data.model.notes[60].get(1).unwrap().start_tick, 151);
-    assert_eq!(doc.data.model.notes[60].get(1).unwrap().end_tick, 251);
+    assert_eq!(doc.data.model.notes[60][0].start_tick, 101);
+    assert_eq!(doc.data.model.notes[60][0].end_tick, 201);
+    assert_eq!(doc.data.model.notes[60][1].start_tick, 151);
+    assert_eq!(doc.data.model.notes[60][1].end_tick, 251);
     match action {
         UndoAction::FlipNotes {
             selection, bounds, ..
@@ -178,7 +178,7 @@ fn flip_undo_restores_notes() {
         .expect("should flip");
     doc.push_undo(action, "flip", before);
     assert!(doc.undo(), "undo 应成功");
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.start_tick, 100);
     assert_eq!(n.end_tick, 200);
 }

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use yinhe_types::{KEY_COUNT, Note, NoteBucket, NoteStaging};
+use yinhe_types::{KEY_COUNT, Note, NoteBucket};
 
 use crate::events::NoteEvent;
 
@@ -506,13 +506,13 @@ impl YinModel {
                     return;
                 }
                 let bucket = Arc::make_mut(bucket);
-                bucket.for_each_mut(|n| {
+                for n in bucket.iter_mut() {
                     n.start_tick = scale_tick(n.start_tick);
                     n.end_tick = scale_tick(n.end_tick);
                     if n.end_tick <= n.start_tick {
                         n.end_tick = n.start_tick.saturating_add(1);
                     }
-                });
+                }
                 bucket.sort();
                 bucket.rebuild_max_ends();
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -665,14 +665,13 @@ pub struct RescaleProgress {
     pub label: String,
 }
 
-/// 音符装载器：分配 id、压缩暂存、统计（单趟，避免 rebuild 二次扫描）。
+/// 音符装载器：分配 id、入桶、统计（单趟，避免 rebuild 二次扫描）。
 ///
-/// `load_track_notes` 的底层状态；MIDI 解析与 `.yin` 流式加载直接使用：
-/// `feed` 逐音符喂入（乱序 OK），每 8192 音符压成块暂存控制峰值，
-/// `finish` 时逐 key 还原、排序并构建最终列式块。
-/// `per_key_count` 用于预留压缩块数组容量。
+/// `load_track_notes` 的底层状态；`.yin` 流式加载直接使用：
+/// `feed` 逐音符喂入（乱序 OK），`finish` 时统一排序分块。
+/// 传入 `per_key_count` 可精确预分配各 key 桶容量（避免 Vec 动态翻倍）。
 pub struct NoteLoader {
-    key_notes: [NoteStaging; KEY_COUNT],
+    key_notes: [Vec<Note>; KEY_COUNT],
     note_count: u32,
     max_tick: u64,
     track_counts: Vec<u32>,
@@ -689,9 +688,7 @@ impl NoteLoader {
     /// 按每 key 预估容量精确分配（MIDI 解析/流式加载路径，先扫一遍数数）。
     pub fn new(track_count: usize, next_note_id: u32, per_key_count: [u32; KEY_COUNT]) -> Self {
         Self {
-            key_notes: core::array::from_fn(|k| {
-                NoteStaging::with_expected(per_key_count[k] as usize)
-            }),
+            key_notes: core::array::from_fn(|k| Vec::with_capacity(per_key_count[k] as usize)),
             note_count: 0,
             max_tick: 0,
             track_counts: vec![0u32; track_count],
@@ -777,8 +774,7 @@ impl NoteLoader {
         let total = self.note_count;
         let mut done = 0u64;
         for key in 0..KEY_COUNT {
-            let staging = std::mem::take(&mut self.key_notes[key]);
-            let mut v = staging.into_vec();
+            let mut v = std::mem::take(&mut self.key_notes[key]);
             // 加载路径统一在此排序（乱序输入），随后按 65536 切块。
             // 同 start_tick 的音符顺序不影响音乐/渲染；不稳定排序避免为
             // 数千万音符再申请一份 O(N) 的稳定排序临时缓冲。

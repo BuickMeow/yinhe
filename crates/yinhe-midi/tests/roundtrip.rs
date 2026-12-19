@@ -224,7 +224,7 @@ fn parse_minimal_midi() {
     assert_eq!(model.meta.ppq, 480);
     assert_eq!(model.tracks.len(), 2);
     assert_eq!(model.note_count, 1);
-    let n = &model.notes[60].get(0).unwrap();
+    let n = &model.notes[60][0];
     assert_eq!(n.start_tick, 0);
     assert_eq!(n.end_tick, 320);
     assert_eq!(n.velocity, 100);
@@ -248,7 +248,7 @@ fn master_track_is_preinstalled_with_final_track_numbers() {
     assert_eq!(model.tracks[1].name, "Track 1");
     assert_eq!(model.track_note_count, vec![0, 1]);
     assert_eq!(model.track_audible_count, vec![0, 1]);
-    let n = &model.notes[60].get(0).unwrap();
+    let n = &model.notes[60][0];
     assert_eq!(n.track, 1, "内容轨号应直接使用包含 Master 的最终轨号");
     assert!(!model.tracks[1].clips.is_empty());
     assert_eq!(model.tracks[1].clips[0].start_tick, 0);
@@ -284,7 +284,7 @@ fn parse_file_with_encoding_matches_bytes() {
     assert_eq!(from_file.note_count, from_bytes.note_count);
     assert_eq!(from_file.meta.ppq, from_bytes.meta.ppq);
     assert_eq!(from_file.notes[60].len(), 1);
-    assert_eq!(from_file.notes[60].get(0).unwrap().id, 1);
+    assert_eq!(from_file.notes[60][0].id, 1);
 }
 
 /// 空文件走 fallback，返回解析错误而不是 panic。
@@ -306,8 +306,8 @@ fn roundtrip_minimal_midi() {
     assert_eq!(model2.meta.ppq, model1.meta.ppq);
     assert_eq!(model2.tracks.len(), model1.tracks.len());
     assert_eq!(model2.note_count, model1.note_count);
-    let n1 = &model1.notes[60].get(0).unwrap();
-    let n2 = &model2.notes[60].get(0).unwrap();
+    let n1 = &model1.notes[60][0];
+    let n2 = &model2.notes[60][0];
     assert_eq!(n2.start_tick, n1.start_tick);
     assert_eq!(n2.end_tick, n1.end_tick);
     assert_eq!(n2.velocity, n1.velocity);
@@ -549,7 +549,7 @@ fn overlapping_notes_get_distinct_ids() {
     let bytes = build_overlap_midi_bytes();
     let model = parse_bytes(&bytes).expect("parse failed");
     assert_eq!(model.tracks.len(), 2);
-    let key60_at_0: Vec<yinhe_core::Note> = model.notes[60]
+    let key60_at_0: Vec<&yinhe_core::Note> = model.notes[60]
         .iter()
         .filter(|n| n.track == 1 && n.start_tick == 0)
         .collect();
@@ -973,11 +973,11 @@ fn export_zero_bpm_as_min_tempo_keeps_timeline() {
     // MIDI 导出保留完整时间轴和 0 BPM 事件（写成 24-bit 最大 MPQ）；
     // 重新导入时最大 MPQ 还原为模型内的 0 BPM。
     assert_eq!(out.notes[60].len(), 1);
-    assert_eq!(out.notes[60].get(0).unwrap().end_tick, 1000);
+    assert_eq!(out.notes[60][0].end_tick, 1000);
     assert_eq!(out.notes[61].len(), 1);
-    assert_eq!(out.notes[61].get(0).unwrap().start_tick, 600);
+    assert_eq!(out.notes[61][0].start_tick, 600);
     assert_eq!(out.notes[62].len(), 1);
-    assert_eq!(out.notes[62].get(0).unwrap().start_tick, 960);
+    assert_eq!(out.notes[62][0].start_tick, 960);
 
     let tempos = &out.conductor.tempo.events;
     assert_eq!(tempos.len(), 3);

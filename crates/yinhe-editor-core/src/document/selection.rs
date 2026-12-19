@@ -659,7 +659,7 @@ mod tests {
             "源删除后仍应从快照粘贴"
         );
         assert_eq!(doc.data.model.notes[60].len(), 1);
-        let pasted = &doc.data.model.notes[60].get(0).unwrap();
+        let pasted = &doc.data.model.notes[60][0];
         assert_eq!(pasted.start_tick, 400);
         assert_eq!(pasted.end_tick, 500);
     }
@@ -686,7 +686,7 @@ mod tests {
             "跨文档粘贴应使用源快照"
         );
         assert_eq!(dst.data.model.notes[60].len(), 1);
-        assert_eq!(dst.data.model.notes[60].get(0).unwrap().start_tick, 300);
+        assert_eq!(dst.data.model.notes[60][0].start_tick, 300);
     }
 
     /// 原位置粘贴：保持源坐标，忽略光标与目标轨道。

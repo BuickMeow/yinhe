@@ -111,7 +111,7 @@ fn main() {
     let mut accepted = 0usize;
     for key in 0..128u8 {
         for note in model.key_notes(key).iter() {
-            if selection.accepts_note(&note, key) {
+            if selection.accepts_note(note, key) {
                 accepted += 1;
             }
         }

@@ -26,8 +26,8 @@ pub(super) fn for_each_selected_in_range(
     }
     for key in key_lo..=key_hi {
         for note in doc.data.model.key_notes_in_range(key, lo, hi) {
-            if selection.accepts_note(&note, key) {
-                f(&note, key);
+            if selection.accepts_note(note, key) {
+                f(note, key);
             }
         }
     }
@@ -271,6 +271,7 @@ pub fn note_at_bounds(
         .model
         .key_notes_in_range(key, start_tick, start_tick.saturating_add(1))
         .find(|n| n.track == track && n.start_tick == start_tick && n.end_tick == end_tick)
+        .copied()
 }
 
 /// 把单个音符设为唯一选中：选区矩形覆盖该音符，但成员位图只含它的 id，

@@ -28,12 +28,12 @@ pub fn best_note_hit(
     x_of: impl Fn(u32) -> f32,
     pointer_x: f32,
     pad_px: f32,
-) -> Option<(Note, f32)> {
+) -> Option<(&Note, f32)> {
     let t = i64::from(tick);
     let pad = i64::from(pad_ticks);
     let lo = tick.saturating_sub(pad_ticks);
     let hi = tick.saturating_add(pad_ticks).saturating_add(1);
-    let mut best: Option<(Note, f32)> = None;
+    let mut best: Option<(&Note, f32)> = None;
     for note in source.key_notes_in_range(key, lo, hi) {
         let start = i64::from(note.start_tick);
         let end = i64::from(note.end_tick);
@@ -41,7 +41,7 @@ pub fn best_note_hit(
         if start > t.saturating_add(pad) || end < t.saturating_sub(pad) {
             continue;
         }
-        if !accept(&note) {
+        if !accept(note) {
             continue;
         }
         let x0 = x_of(note.start_tick);

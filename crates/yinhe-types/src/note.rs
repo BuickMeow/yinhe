@@ -9,7 +9,7 @@ pub struct TimeSigEvent {
     pub denominator: u8,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[repr(C)]
 pub struct Note {
     /// 全局唯一身份（由 YinModel 发号器分配，0 = 未分配）。

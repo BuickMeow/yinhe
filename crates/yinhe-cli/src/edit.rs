@@ -778,14 +778,14 @@ fn select_notes(model: &YinModel, filter: &QueryFilter) -> CliResult<Vec<(u8, No
                 {
                     continue;
                 }
-                if note_selected(model, &mask, filter, key, &n) {
-                    out.push((key, n));
+                if note_selected(model, &mask, filter, key, n) {
+                    out.push((key, *n));
                 }
             }
         } else {
             for n in bucket.range(filter.from, filter.to) {
-                if note_selected(model, &mask, filter, key, &n) {
-                    out.push((key, n));
+                if note_selected(model, &mask, filter, key, n) {
+                    out.push((key, *n));
                 }
             }
         }

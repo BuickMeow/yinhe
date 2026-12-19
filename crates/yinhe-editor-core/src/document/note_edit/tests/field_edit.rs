@@ -7,7 +7,7 @@ fn apply_note_field_edit_velocity_add() {
     let action = doc
         .apply_note_field_edit(NoteField::Velocity, &ops)
         .expect("should edit");
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 105);
+    assert_eq!(doc.data.model.notes[60][0].velocity, 105);
     match action {
         UndoAction::Notes(delta) => {
             assert_eq!(delta.before.len(), 1);
@@ -23,7 +23,7 @@ fn apply_note_field_edit_velocity_clamp_127() {
     let mut doc = make_doc_with_note();
     let ops = crate::num_expr::parse_num_expr("x2").unwrap();
     doc.apply_note_field_edit(NoteField::Velocity, &ops);
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 127);
+    assert_eq!(doc.data.model.notes[60][0].velocity, 127);
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn apply_note_field_edit_gate_add_follows_rect() {
     doc.edit.sel_rect.rects = vec![(100.0, 201.0, 60, 60)];
     let ops = crate::num_expr::parse_num_expr("+10").unwrap();
     doc.apply_note_field_edit(NoteField::Gate, &ops);
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.end_tick - n.start_tick, 110);
     // 选框 te 跟随 +10，ts 不动
     assert_eq!(doc.edit.sel_rect.rects[0], (100.0, 211.0, 60, 60));
@@ -46,7 +46,7 @@ fn apply_note_field_edit_tick_add_moves_rects() {
     doc.edit.arr_sel_rect = vec![(100.0, 201.0, 0, 0)];
     let ops = crate::num_expr::parse_num_expr("+50").unwrap();
     doc.apply_note_field_edit(NoteField::Tick, &ops);
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.start_tick, 150);
     assert_eq!(n.end_tick, 250);
     // PR + AR 选框 tick 平移
@@ -74,7 +74,7 @@ fn apply_note_field_edit_tick_mul_follows_single_uniform() {
     doc.edit.sel_rect.rects = vec![(100.0, 201.0, 60, 60)];
     let ops = crate::num_expr::parse_num_expr("x2").unwrap();
     doc.apply_note_field_edit(NoteField::Tick, &ops);
-    let n = doc.data.model.notes[60].get(0).unwrap();
+    let n = doc.data.model.notes[60][0];
     assert_eq!(n.start_tick, 200);
     assert_eq!(n.end_tick, 300);
     // 单音符 delta 一致（+100）→ 选框跟随
@@ -139,9 +139,9 @@ fn apply_note_field_edit_overlapping_rects_dedup() {
     let snap = doc.capture_snapshot();
     doc.push_undo(action, "vel-dedup", snap);
     assert!(doc.undo());
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 100);
+    assert_eq!(doc.data.model.notes[60][0].velocity, 100);
     assert!(doc.redo());
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 50);
+    assert_eq!(doc.data.model.notes[60][0].velocity, 50);
 }
 
 #[test]
@@ -178,12 +178,11 @@ fn apply_note_field_edit_gate_remembers_latest_tick() {
 fn adjust_selected_velocity_adds_relatively_and_clamps_to_one() {
     let mut doc = make_doc_with_note(); // velocity 100
     doc.adjust_selected_velocity(10).expect("应产生 undo");
-    assert_eq!(doc.data.model.notes[60].get(0).unwrap().velocity, 110);
+    assert_eq!(doc.data.model.notes[60][0].velocity, 110);
 
     doc.adjust_selected_velocity(-126).expect("应产生 undo");
     assert_eq!(
-        doc.data.model.notes[60].get(0).unwrap().velocity,
-        1,
+        doc.data.model.notes[60][0].velocity, 1,
         "下拉不得把力度拖成 0"
     );
 }

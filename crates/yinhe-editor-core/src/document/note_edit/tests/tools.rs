@@ -271,11 +271,11 @@ fn generate_pen_notes_per_row_with_memory_velocity_and_undo() {
     assert_eq!(doc.data.model.notes[62].len(), 1);
     assert_eq!(doc.data.model.notes[63].len(), 1);
     assert_eq!(doc.data.model.notes[64].len(), 1);
-    let n62 = doc.data.model.notes[62].get(0).unwrap();
+    let n62 = doc.data.model.notes[62][0];
     assert_eq!((n62.start_tick, n62.end_tick, n62.velocity), (0, 120, 77));
-    let n63 = doc.data.model.notes[63].get(0).unwrap();
+    let n63 = doc.data.model.notes[63][0];
     assert_eq!((n63.start_tick, n63.end_tick), (240, 360));
-    let n64 = doc.data.model.notes[64].get(0).unwrap();
+    let n64 = doc.data.model.notes[64][0];
     assert_eq!((n64.start_tick, n64.end_tick), (480, 600));
 
     let delta = note_delta(&action);

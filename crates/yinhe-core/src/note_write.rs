@@ -14,7 +14,7 @@ use crate::model::YinModel;
 
 impl YinModel {
     /// 桶内按 id 定位（只读）。冷路径/测试用；热路径请用 `*_at`。
-    pub fn note_by_id(&self, key: u8, id: u32) -> Option<Note> {
+    pub fn note_by_id(&self, key: u8, id: u32) -> Option<&Note> {
         self.notes[key as usize].iter().find(|n| n.id == id)
     }
 
