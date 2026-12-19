@@ -883,6 +883,63 @@ mod tests {
 
     /// 同几何重音标记：仅当原始 key 内存在相邻同起点同终点实例时开启；
     /// 首次上传无重音的 key 关闭（跳过压紧 prepass），插入重复后才保守开启。
+    /// 评估用：测量 D 局部工作区每帧 128 key 创建 compute BindGroup 的 CPU 成本。
+    #[test]
+    #[ignore]
+    fn workspace_bind_group_bench() {
+        let Some((device, _queue)) = headless_device() else {
+            return;
+        };
+        let mut cull = CullState::new_with_caps_summary_blocks_workspace(
+            &device,
+            GpuCaps::default(),
+            &SUMMARY_BLOCK_TICKS,
+            true,
+        );
+        let uniform_buf = device.create_buffer(&BufferDescriptor {
+            label: Some("bind_bench_uniform"),
+            size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let all_buf = TrackedBuffer::new(
+            &device,
+            &BufferDescriptor {
+                label: Some("bind_bench_all"),
+                size: 4096,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+        let mut chunks = [0u32; yinhe_types::KEY_COUNT];
+        for c in chunks.iter_mut().take(128) {
+            *c = 8;
+        }
+        let (_, layouts) = cull
+            .layout_workspace(0, 127, &chunks, false)
+            .expect("layout");
+        let t = std::time::Instant::now();
+        let mut made = 0u64;
+        for _ in 0..50 {
+            for (key, layout) in layouts.iter().enumerate().take(128) {
+                let _bg = cull.create_workspace_bind_group(
+                    key as u8,
+                    &all_buf,
+                    layout.expect("layout"),
+                    &uniform_buf,
+                );
+                made += 1;
+            }
+        }
+        let elapsed = t.elapsed();
+        println!(
+            "[bindgroup bench] {made} groups in {:.2}ms => {:.2}us/group, {:.3}ms per 128-key frame",
+            elapsed.as_secs_f64() * 1e3,
+            elapsed.as_secs_f64() * 1e6 / made as f64,
+            elapsed.as_secs_f64() * 1e3 / 50.0
+        );
+    }
+
     #[test]
     fn compact_key_flag_tracks_duplicate_geometry() {
         let Some((device, queue)) = headless_device() else {
