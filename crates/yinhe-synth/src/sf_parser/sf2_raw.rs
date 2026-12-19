@@ -570,6 +570,15 @@ pub(super) fn build_preset_regions(
     out
 }
 
+/// 合并 24-bit SoundFont 采样：`smpl` 是高 16 位（有符号），`sm24` 是低 8 位
+/// （无符号）。SF2.04 `sm24` 块是 16-bit `smpl` 的低字节扩展，不能把 `sm24`
+/// 当成最高字节/符号位（否则会得到白噪声）。
+#[inline]
+fn sm24_sample(lo16: [u8; 2], hi8: u8) -> f32 {
+    let v = (i32::from(i16::from_le_bytes(lo16)) << 8) | i32::from(hi8);
+    v as f32 / 8_388_607.0
+}
+
 impl RawSf2 {
     pub(super) fn load(path: &std::path::Path) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|e| format!("SF2 open: {e}"))?;
@@ -794,12 +803,8 @@ impl RawSf2 {
             .ok()?;
             let hi = read_at(&mut file, off + u64::from(h.start), frames as u64).ok()?;
             for i in 0..frames {
-                let b0 = lo[i * 2];
-                let b1 = lo[i * 2 + 1];
-                let b2 = hi[i];
-                let sign = if b2 & 0x80 != 0 { 0xFF } else { 0 };
-                let v = i32::from_le_bytes([b0, b1, b2, sign]);
-                out.push(v as f32 / 8_388_607.0);
+                let lo16 = [lo[i * 2], lo[i * 2 + 1]];
+                out.push(sm24_sample(lo16, hi[i]));
             }
         } else {
             let raw = read_at(
@@ -837,6 +842,19 @@ fn read_chunk_optional(file: &mut File, chunk: Option<(u64, u64)>) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sm24_uses_smpl_as_high_16_bits_and_sm24_as_low_8_bits() {
+        // 0x123456：高低字节不能被颠倒成 0x561234。
+        let positive = sm24_sample([0x34, 0x12], 0x56);
+        assert!((positive - 0x12_3456 as f32 / 8_388_607.0).abs() < 1e-9);
+        // -256 = 0xFFFF00：smpl 0xFFFF（高 16 位），sm24 0x00（低 8 位）。
+        let negative = sm24_sample([0xFF, 0xFF], 0x00);
+        assert!((negative - (-256.0 / 8_388_607.0)).abs() < 1e-12);
+        // 满量程端点：0x7FFFFF → 1，0x800000 → 略小于 -1。
+        assert!((sm24_sample([0xFF, 0x7F], 0xFF) - 1.0).abs() < 1e-9);
+        assert!((sm24_sample([0x00, 0x80], 0x00) - (-8_388_608.0 / 8_388_607.0)).abs() < 1e-6);
+    }
 
     #[test]
     fn parses_source_flags() {
