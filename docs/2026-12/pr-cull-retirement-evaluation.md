@@ -110,6 +110,8 @@ cargo test -p yinhe-egui --release retirement_bench -- --ignored --nocapture
 
 ## 七、密集区域原始层：进入、编辑、隐藏拖动
 
+> 注意：本节 GPU 编辑数据测于 `26759b89` 修复前。旧 `RevisionIncremental` 因 `KEY_COUNT as u8` 截断为空范围，未实际上传修订后的 key；GPU 编辑上传成本被低估。修复后的真实上传见 [候选量矩阵](pr-cull-scaling-matrix.md) 与后续复测。
+
 密集窗口 ppu=1（原始层），左沿按曲目密集区固定。
 
 | 曲目 | 进入 CPU 总 ms / GPU 绘制 ms | 单键修订 5 次 CPU P50/max | 单键修订 GPU P50/max | 隐藏按下 CPU / GPU ms | 隐藏取消 CPU / GPU ms |
