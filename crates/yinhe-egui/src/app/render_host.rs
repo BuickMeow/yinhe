@@ -9,7 +9,7 @@
 
 use yinhe_wgpu::{InstanceRenderer, NoteLayerCache, RenderThreadHandle};
 
-use crate::piano_view::gpu_upload::HiddenKeyMask;
+use crate::piano_view::gpu_upload::UploadSyncState;
 use crate::render_context::RenderContext;
 
 pub(crate) struct RenderHost {
@@ -19,16 +19,8 @@ pub(crate) struct RenderHost {
     /// PR 可见窗口 + key 分桶缓存（与 Flutter 共用 NoteLayerCache）。
     pub pr_cache: NoteLayerCache,
     pub render_thread: Option<RenderThreadHandle>,
-    /// revision ^ hidden_hash。
-    pub last_cull_revision: u64,
-    /// 上次 revision（增量检测）。
-    pub last_cull_revision_only: u64,
-    /// 上次 hidden_hash（增量检测）。
-    pub last_hidden_hash: u64,
-    /// 上次 track_visible hash（track_mask 变化检测）。
-    pub last_tv_hash: u64,
-    /// 上次上传时 hidden_notes 的 key 位图（hidden 增量重建的受影响 key 判定）。
-    pub last_hidden_keys: HiddenKeyMask,
+    /// 上传同步状态：已写入 mask 与已完成版本分开记录。
+    pub upload_sync: UploadSyncState,
 
     // ── AR ──
     pub arr_ctx: RenderContext,
@@ -50,10 +42,6 @@ impl RenderHost {
         self.arr_renderer.clear_cull();
         self.float_arr_renderer.clear_cull();
         self.pr_cache = NoteLayerCache::new(2);
-        self.last_cull_revision = 0;
-        self.last_cull_revision_only = 0;
-        self.last_hidden_hash = 0;
-        self.last_tv_hash = 0;
-        self.last_hidden_keys = [0; yinhe_types::KEY_COUNT / 64];
+        self.upload_sync = UploadSyncState::default();
     }
 }

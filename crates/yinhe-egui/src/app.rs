@@ -271,11 +271,7 @@ impl App {
                 ),
                 pr_cache: yinhe_wgpu::NoteLayerCache::new(2),
                 render_thread: None,
-                last_cull_revision: 0,
-                last_cull_revision_only: 0,
-                last_hidden_hash: 0,
-                last_tv_hash: 0,
-                last_hidden_keys: [0; yinhe_types::KEY_COUNT / 64],
+                upload_sync: Default::default(),
 
                 arr_ctx: arr_render_ctx,
                 arr_renderer: yinhe_wgpu::InstanceRenderer::new(device, queue, format),

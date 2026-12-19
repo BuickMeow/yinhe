@@ -3108,17 +3108,10 @@ fn lod_config_long_bench() {
 /// - 连续提交不 poll 的在途槽位轮转/回收与峰值统计
 #[test]
 fn local_workspace_d_matches_full_and_handles_inflight() {
-    use super::{GpuUploadState, HiddenKeyMask, upload};
+    use super::{GpuUploadState, UploadSyncState, upload};
     use yinhe_test_helpers::make_midi;
 
-    #[derive(Default)]
-    struct Cache {
-        last_cull_revision: u64,
-        last_cull_revision_only: u64,
-        last_hidden_hash: u64,
-        last_tv_hash: u64,
-        last_hidden_keys: HiddenKeyMask,
-    }
+    type Cache = UploadSyncState;
     fn upload_to(
         renderer: &mut InstanceRenderer,
         model: &dyn NoteSource,
@@ -3139,11 +3132,7 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
             hidden_notes: hidden,
             tv_hash: yinhe_wgpu::hash_bools(tv),
             hidden_hash: yinhe_wgpu::hash_hidden(hidden),
-            last_cull_revision: &mut cache.last_cull_revision,
-            last_cull_revision_only: &mut cache.last_cull_revision_only,
-            last_hidden_hash: &mut cache.last_hidden_hash,
-            last_tv_hash: &mut cache.last_tv_hash,
-            last_hidden_keys: &mut cache.last_hidden_keys,
+            sync: cache,
             cancel: None,
             pending_note_deltas: None,
         });

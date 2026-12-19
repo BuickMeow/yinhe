@@ -69,11 +69,7 @@ pub fn show(
     event_rows: &mut yinhe_types::EventRowsState,
     playback: &mut yinhe_editor_core::PlaybackState,
     clip_mode: bool,
-    last_cull_revision: &mut u64, // revision ^ hidden_hash — triggers all_notes re-upload
-    last_cull_revision_only: &mut u64, // last revision for incremental detection
-    last_hidden_hash: &mut u64,   // last hidden_hash for incremental detection
-    last_tv_hash: &mut u64,       // last track_visible hash (track_mask 变化检测)
-    last_hidden_keys: &mut crate::piano_view::gpu_upload::HiddenKeyMask, // last hidden_notes key 位图（hidden 增量重建判定）
+    upload_sync: &mut crate::piano_view::gpu_upload::UploadSyncState,
     midi: Option<&dyn yinhe_types::NoteSource>,
     midi_arc: Option<&std::sync::Arc<yinhe_core::YinModel>>,
     selected: &mut yinhe_core::Selection,
@@ -401,11 +397,7 @@ pub fn show(
         revision,
         note_revisions,
         pending_note_deltas,
-        last_cull_revision,
-        last_cull_revision_only,
-        last_hidden_hash,
-        last_tv_hash,
-        last_hidden_keys,
+        upload_sync,
         &ghost_notes,
         ghost_selected,
         &erase_preview,

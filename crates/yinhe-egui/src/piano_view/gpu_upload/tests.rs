@@ -87,7 +87,7 @@ fn upload_state_with(
     tv: &[bool],
     hidden: &HashSet<(u16, u32, u8)>,
     revisions: &[u64; KEY_COUNT],
-    cache: &mut UploadCache,
+    cache: &mut UploadSyncState,
     revision: u64,
     pending: Option<&mut Vec<yinhe_editor_core::history::NoteDelta>>,
 ) {
@@ -102,11 +102,7 @@ fn upload_state_with(
         hidden_notes: hidden,
         tv_hash: yinhe_wgpu::hash_bools(tv),
         hidden_hash: yinhe_wgpu::hash_hidden(hidden),
-        last_cull_revision: &mut cache.last_cull_revision,
-        last_cull_revision_only: &mut cache.last_cull_revision_only,
-        last_hidden_hash: &mut cache.last_hidden_hash,
-        last_tv_hash: &mut cache.last_tv_hash,
-        last_hidden_keys: &mut cache.last_hidden_keys,
+        sync: cache,
         cancel: None,
         pending_note_deltas: pending,
     });
@@ -118,28 +114,9 @@ fn upload_state(
     tv: &[bool],
     hidden: &HashSet<(u16, u32, u8)>,
     revisions: &[u64; KEY_COUNT],
-    cache: &mut UploadCache,
+    cache: &mut UploadSyncState,
 ) {
     upload_state_with(renderer, midi, tv, hidden, revisions, cache, 1, None);
-}
-
-struct UploadCache {
-    last_cull_revision: u64,
-    last_cull_revision_only: u64,
-    last_hidden_hash: u64,
-    last_tv_hash: u64,
-    last_hidden_keys: HiddenKeyMask,
-}
-impl Default for UploadCache {
-    fn default() -> Self {
-        Self {
-            last_cull_revision: 0,
-            last_cull_revision_only: 0,
-            last_hidden_hash: 0,
-            last_tv_hash: 0,
-            last_hidden_keys: [0; KEY_COUNT / 64],
-        }
-    }
 }
 
 fn draw_to(
@@ -171,7 +148,7 @@ fn skip_frame_updates_selected_mask_and_preserves_pending_log() {
     let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
     let revisions = [0u64; KEY_COUNT];
     let mut renderer = setup_renderer(&device, &queue, &job);
-    let mut cache = UploadCache::default();
+    let mut cache = UploadSyncState::default();
     upload_state_with(
         &mut renderer,
         &model,
@@ -211,11 +188,7 @@ fn skip_frame_updates_selected_mask_and_preserves_pending_log() {
         hidden_notes: &hidden,
         tv_hash: yinhe_wgpu::hash_bools(&tv),
         hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
-        last_cull_revision: &mut cache.last_cull_revision,
-        last_cull_revision_only: &mut cache.last_cull_revision_only,
-        last_hidden_hash: &mut cache.last_hidden_hash,
-        last_tv_hash: &mut cache.last_tv_hash,
-        last_hidden_keys: &mut cache.last_hidden_keys,
+        sync: &mut cache,
         cancel: None,
         pending_note_deltas: Some(&mut pending),
     });
@@ -247,7 +220,7 @@ fn skip_frame_updates_selected_mask_and_preserves_pending_log() {
     assert_eq!(after.note_bytes, before.note_bytes);
     assert_eq!(after.summary_bytes, before.summary_bytes);
     assert_eq!(after.copy_calls, before.copy_calls);
-    assert!(cache.last_cull_revision_only == 2);
+    assert!(cache.done_revision == 2);
 }
 
 /// 决策表：隐藏恢复必须覆盖旧隐藏 key 的并集，包括 key 255（末位掩码字）。
@@ -302,7 +275,7 @@ fn hidden_restore_union_covers_key_255() {
     let (restored_target, restored_view) = make_target(&device, pw, ph);
     let (ref_target, ref_view) = make_target(&device, pw, ph);
     let mut renderer = setup_renderer(&device, &queue, &job);
-    let mut cache = UploadCache::default();
+    let mut cache = UploadSyncState::default();
     upload_state(&mut renderer, &model, &tv, &hidden, &revisions, &mut cache);
     draw_to(&device, &queue, &mut renderer, &hidden_view, pw, ph);
     let hidden_img = read_rgba(&device, &queue, &hidden_target, pw, ph);
@@ -313,7 +286,7 @@ fn hidden_restore_union_covers_key_255() {
     assert_ne!(hidden_img, restored_img, "恢复 key 255 后画面应变化");
 
     let mut reference = setup_renderer(&device, &queue, &job);
-    let mut ref_cache = UploadCache::default();
+    let mut ref_cache = UploadSyncState::default();
     upload_state(
         &mut reference,
         &model,
@@ -366,8 +339,8 @@ fn simultaneous_edit_visibility_and_hidden_matches_fresh_upload() {
     let (job, view) = render_job_view(pw, ph, 0.1, 0.0, &colors);
     let mut inc = setup_renderer(&device, &queue, &job);
     let mut reference = setup_renderer(&device, &queue, &job);
-    let mut inc_cache = UploadCache::default();
-    let mut ref_cache = UploadCache::default();
+    let mut inc_cache = UploadSyncState::default();
+    let mut ref_cache = UploadSyncState::default();
     upload_state(
         &mut inc,
         &old_model,
@@ -478,7 +451,7 @@ fn revision_incremental_uploads_dirty_key() {
     let mut note_revisions = model.note_revisions;
     let hidden = HashSet::new();
     let tv = vec![true];
-    let mut cache = UploadCache::default();
+    let mut cache = UploadSyncState::default();
     upload_state(
         &mut renderer,
         &model,
@@ -496,7 +469,7 @@ fn revision_incremental_uploads_dirty_key() {
 
     note_revisions[key as usize] = initial_revision + 1;
     let mut doc_cache = cache;
-    doc_cache.last_cull_revision_only = 0;
+    doc_cache.done_revision = 0;
     upload(GpuUploadState {
         pianoroll: &mut renderer,
         midi: Some(&model),
@@ -508,11 +481,7 @@ fn revision_incremental_uploads_dirty_key() {
         hidden_notes: &hidden,
         tv_hash: yinhe_wgpu::hash_bools(&tv),
         hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
-        last_cull_revision: &mut doc_cache.last_cull_revision,
-        last_cull_revision_only: &mut doc_cache.last_cull_revision_only,
-        last_hidden_hash: &mut doc_cache.last_hidden_hash,
-        last_tv_hash: &mut doc_cache.last_tv_hash,
-        last_hidden_keys: &mut doc_cache.last_hidden_keys,
+        sync: &mut doc_cache,
         cancel: None,
         pending_note_deltas: None,
     });
@@ -521,14 +490,6 @@ fn revision_incremental_uploads_dirty_key() {
         initial_revision + 1,
         "修订号变化的 key 必须被增量上传并更新已上传修订"
     );
-}
-
-/// 纯决策：note_key 早退条件（含 cull 未 ready 的 0 碰撞回归）。
-#[test]
-fn can_skip_upload_requires_cull_ready() {
-    assert!(can_skip_upload(true, 123, 123));
-    assert!(!can_skip_upload(true, 124, 123));
-    assert!(!can_skip_upload(false, 0, 0));
 }
 
 fn render_job_view(
@@ -615,8 +576,8 @@ fn incremental_edits_match_full_upload_and_touch_only_changed_data() {
     let (ref_target, ref_view) = make_target(&device, pw, ph);
     let mut inc = setup_renderer(&device, &queue, &job);
     let mut reference = setup_renderer(&device, &queue, &job);
-    let mut inc_cache = UploadCache::default();
-    let mut ref_cache = UploadCache::default();
+    let mut inc_cache = UploadSyncState::default();
+    let mut ref_cache = UploadSyncState::default();
     let mut revision = 1u64;
     upload_state_with(
         &mut inc,
@@ -704,8 +665,8 @@ fn incremental_edits_match_full_upload_and_touch_only_changed_data() {
                      model: &MockMidi,
                      delta: NoteDelta,
                      revisions: &mut [u64; KEY_COUNT],
-                     inc_cache: &mut UploadCache,
-                     ref_cache: &mut UploadCache,
+                     inc_cache: &mut UploadSyncState,
+                     ref_cache: &mut UploadSyncState,
                      revision: &mut u64,
                      label: &str|
      -> yinhe_wgpu::GpuUploadStats {
@@ -739,7 +700,7 @@ fn incremental_edits_match_full_upload_and_touch_only_changed_data() {
             }
         };
         reference.clear_cull();
-        *ref_cache = UploadCache::default();
+        *ref_cache = UploadSyncState::default();
         upload_state_with(
             reference, model, &tv, &hidden, revisions, ref_cache, *revision, None,
         );
@@ -1007,7 +968,7 @@ fn incremental_edits_match_full_upload_and_touch_only_changed_data() {
     );
     assert!(pending.is_empty());
     reference.clear_cull();
-    ref_cache = UploadCache::default();
+    ref_cache = UploadSyncState::default();
     upload_state_with(
         &mut reference,
         &model,
@@ -1058,8 +1019,8 @@ fn document_edit_and_undo_redo_flow_matches_full_upload() {
     let (ref_target, ref_view) = make_target(&device, pw, ph);
     let mut inc = setup_renderer(&device, &queue, &job);
     let mut reference = setup_renderer(&device, &queue, &job);
-    let mut inc_cache = UploadCache::default();
-    let mut ref_cache = UploadCache::default();
+    let mut inc_cache = UploadSyncState::default();
+    let mut ref_cache = UploadSyncState::default();
     let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
 
     // 初始上传（全量；日志一并清空）。
@@ -1079,8 +1040,8 @@ fn document_edit_and_undo_redo_flow_matches_full_upload() {
 
     let compare = |inc: &mut InstanceRenderer,
                    reference: &mut InstanceRenderer,
-                   inc_cache: &mut UploadCache,
-                   ref_cache: &mut UploadCache,
+                   inc_cache: &mut UploadSyncState,
+                   ref_cache: &mut UploadSyncState,
                    doc: &mut Document,
                    label: &str| {
         let before = inc.gpu_upload_stats();
@@ -1109,7 +1070,7 @@ fn document_edit_and_undo_redo_flow_matches_full_upload() {
             ..Default::default()
         };
         reference.clear_cull();
-        *ref_cache = UploadCache::default();
+        *ref_cache = UploadSyncState::default();
         upload_state_with(
             reference,
             doc.data.model.as_ref(),
@@ -1294,7 +1255,7 @@ fn streaming_upload_cancel_and_partial_release() {
 
     let (ref_target, ref_view) = make_target(&device, pw, ph);
     let mut reference = setup_renderer(&device, &queue, &job);
-    let mut ref_cache = UploadCache::default();
+    let mut ref_cache = UploadSyncState::default();
     upload_state(
         &mut reference,
         &new_model,
@@ -1308,7 +1269,7 @@ fn streaming_upload_cancel_and_partial_release() {
 
     let (gpu_target, gpu_view) = make_target(&device, pw, ph);
     let mut renderer = setup_renderer(&device, &queue, &job);
-    let mut cache = UploadCache::default();
+    let mut cache = UploadSyncState::default();
     let cancel = std::sync::atomic::AtomicBool::new(true);
     upload(GpuUploadState {
         pianoroll: &mut renderer,
@@ -1321,11 +1282,7 @@ fn streaming_upload_cancel_and_partial_release() {
         hidden_notes: &hidden,
         tv_hash: yinhe_wgpu::hash_bools(&tv),
         hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
-        last_cull_revision: &mut cache.last_cull_revision,
-        last_cull_revision_only: &mut cache.last_cull_revision_only,
-        last_hidden_hash: &mut cache.last_hidden_hash,
-        last_tv_hash: &mut cache.last_tv_hash,
-        last_hidden_keys: &mut cache.last_hidden_keys,
+        sync: &mut cache,
         cancel: Some(&cancel),
         pending_note_deltas: None,
     });
@@ -1337,6 +1294,8 @@ fn streaming_upload_cancel_and_partial_release() {
         renderer.uploaded_key_revisions().iter().all(|&r| r == 0),
         "取消后不得更新已上传修订"
     );
+    assert_eq!(cache.done_revision, 0, "失败/取消不得提交完成版本");
+    assert_eq!(cache.done_key, 0, "失败/取消不得提交完成 note key");
 
     // 模拟切文档/关闭前只上传了部分 key 的半成品，再清空并上传新文档。
     renderer.begin_streaming_cull_upload();
@@ -1400,7 +1359,7 @@ fn hidden_change_incremental_rebuild() {
     let colors = [[0.2, 0.7, 1.0, 1.0]];
     let (job, _) = render_uniforms_and_colors(pw, ph, &colors);
     let mut renderer = setup_renderer(&device, &queue, &job);
-    let mut cache = UploadCache::default();
+    let mut cache = UploadSyncState::default();
     let empty = HashSet::new();
     upload_state(
         &mut renderer,
@@ -1474,7 +1433,7 @@ fn track_visibility_summary_first_frame_matches_cpu_reference() {
     let (gpu_target, gpu_view) = make_target(&device, pw, ph);
     let mut ref_renderer = setup_renderer(&device, &queue, &job);
     let mut gpu_renderer = setup_renderer(&device, &queue, &job);
-    let mut cache = UploadCache::default();
+    let mut cache = UploadSyncState::default();
 
     let mut ref_key = 0u64;
     for tv in [

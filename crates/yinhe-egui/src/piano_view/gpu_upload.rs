@@ -8,6 +8,7 @@
 //! `revision` 变化按 key revisions 的脏 key 增量上传。
 
 mod edit_delta;
+pub(crate) mod plan;
 
 #[cfg(test)]
 mod architecture_bench;
@@ -22,8 +23,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use yinhe_types::{KEY_COUNT, MAX_KEY, NoteSource};
+use yinhe_types::{KEY_COUNT, NoteSource};
 use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_LEVEL_COUNT};
+
+use plan::{PlanInput, UploadAction, plan_upload};
+pub(crate) use plan::{UploadSyncState, hidden_key_mask};
 
 /// 流式上传每批在 GPU 队列中积压的写入字节上限：超过即提交并等待 GPU，
 /// 避免 staging 随整曲上传线性增长。超出只是排队点，不改变上传内容。
@@ -262,44 +266,13 @@ pub struct GpuUploadState<'a> {
     pub tv_hash: u64,
     /// 调用方预先算好的 `hidden_notes` hash（增量判定与 note_key 共用）。
     pub hidden_hash: u64,
-    /// 跨帧缓存：上次完整上传的 note_key.value()。变化时触发上传。
-    pub last_cull_revision: &'a mut u64,
-    /// 跨帧缓存：上次 revision（用于增量检测）。
-    pub last_cull_revision_only: &'a mut u64,
-    /// 跨帧缓存：上次 hidden_notes hash（用于增量检测）。
-    pub last_hidden_hash: &'a mut u64,
-    /// 跨帧缓存：上次 track_visible hash（track_mask 变化检测）。
-    pub last_tv_hash: &'a mut u64,
-    /// 跨帧缓存：上次上传时 hidden_notes 的 key 位图（hidden 增量重建的
-    /// 受影响 key 判定：当前 ∪ 上次 = 需重建的 key 并集）。
-    pub last_hidden_keys: &'a mut HiddenKeyMask,
+    /// 跨帧同步状态：已写入 mask 与已完成版本分开记录，只有成功才提交。
+    pub sync: &'a mut UploadSyncState,
     /// 可选的取消标志：流式全量上传在 key 间检查，取消后释放半成品。
     pub cancel: Option<&'a AtomicBool>,
     /// 文档累积的待消费音符增量日志（编辑/撤销/重做）：
     /// 上传后取走并清空；为空或无法增量时回退按 key / 全量上传。
     pub pending_note_deltas: Option<&'a mut Vec<yinhe_editor_core::history::NoteDelta>>,
-}
-
-/// 本帧是否可跳过上传（纯函数）。cull 未 ready 时即使 note_key 命中初始
-/// 值也绝不早退：`hash_bools([true]) == 1` 时单轨首帧
-/// `note_key = revision(1) ^ 1 ^ 0 = 0`，0 == 0 碰撞会把「强制失效」
-/// 抵消掉，导致首帧跳过全量上传而空屏。
-fn can_skip_upload(cull_was_ready: bool, note_key_value: u64, last_cull_revision: u64) -> bool {
-    cull_was_ready && note_key_value == last_cull_revision
-}
-
-/// Track 显隐 mask 同步：任何变化立即上传（8KB 写入，让 cull shader
-/// 立即按当前轨道集合过滤原始层与摘要层）。
-fn sync_track_mask(
-    pianoroll: &mut InstanceRenderer,
-    track_visible: &[bool],
-    tv_hash: u64,
-    last_tv_hash: &mut u64,
-) {
-    if tv_hash != *last_tv_hash {
-        pianoroll.upload_track_mask(track_visible);
-        *last_tv_hash = tv_hash;
-    }
 }
 
 /// 同步全量构建 + 上传（所有兜底路径的统一入口）。
@@ -444,31 +417,10 @@ fn upload_dirty_keys(
     true
 }
 
-/// 跨帧上传追踪：统一收尾时写入的缓存字段。
-struct UploadTracking<'a> {
-    last_cull_revision: &'a mut u64,
-    last_cull_revision_only: &'a mut u64,
-    last_hidden_hash: &'a mut u64,
-    last_hidden_keys: &'a mut HiddenKeyMask,
-}
-
-impl UploadTracking<'_> {
-    /// 记录「当前 revision/hidden 已完整上传到 GPU」。
-    fn mark_uploaded(
-        &mut self,
-        note_key_value: u64,
-        revision: u64,
-        hidden_hash: u64,
-        hidden_notes: &HashSet<(u16, u32, u8)>,
-    ) {
-        *self.last_cull_revision = note_key_value;
-        *self.last_cull_revision_only = revision;
-        *self.last_hidden_hash = hidden_hash;
-        *self.last_hidden_keys = hidden_key_mask(hidden_notes);
-    }
-}
-
 /// 执行 GPU cull buffer 上传（仅 `use_gpu_cull = true` 时调用）。
+///
+/// 决策由纯函数 `plan::plan_upload` 给出；这里只负责按计划同步 mask、执行
+/// 原始/摘要上传与失败兜底，全部成功后才提交 `UploadSyncState` 版本。
 pub fn upload(state: GpuUploadState) {
     let GpuUploadState {
         pianoroll,
@@ -481,11 +433,7 @@ pub fn upload(state: GpuUploadState) {
         hidden_notes,
         tv_hash,
         hidden_hash,
-        last_cull_revision,
-        last_cull_revision_only,
-        last_hidden_hash,
-        last_tv_hash,
-        last_hidden_keys,
+        sync,
         cancel,
         pending_note_deltas,
     } = state;
@@ -494,91 +442,71 @@ pub fn upload(state: GpuUploadState) {
         yinhe_wgpu::NoteBufferKey::from_hashes(revision, tv_hash, hidden_hash).value();
     let cull_was_ready = pianoroll.cull_ready();
     if !cull_was_ready {
-        *last_cull_revision = 0;
+        sync.done_key = 0;
     }
-    let tv_changed = tv_hash != *last_tv_hash;
-    let hidden_changed = hidden_hash != *last_hidden_hash;
-    let revision_changed = revision != *last_cull_revision_only;
+    let hidden_mask = hidden_key_mask(hidden_notes);
+    let plan = {
+        let uploaded_revisions = pianoroll.uploaded_key_revisions();
+        let pending = pending_note_deltas
+            .as_deref()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        plan_upload(&PlanInput {
+            cull_was_ready,
+            midi_present: midi.is_some(),
+            note_key_value,
+            tv_hash,
+            hidden_hash,
+            revision,
+            lod_enabled,
+            note_revisions,
+            uploaded_revisions,
+            pending_deltas: pending,
+            hidden_mask,
+            sync,
+        })
+    };
 
-    // 1. Track 显隐 mask 与选中轨道 mask 同步：任何变化立即上传。
-    sync_track_mask(pianoroll, track_visible, tv_hash, last_tv_hash);
+    // mask 同步始终先做（即使数据帧跳过）；mask 已写入与数据已完成分开记账。
+    if plan.write_track_mask {
+        pianoroll.upload_track_mask(track_visible);
+        sync.mask_tv_hash = tv_hash;
+    }
     pianoroll.upload_track_selected(track_selected);
 
-    if can_skip_upload(cull_was_ready, note_key_value, *last_cull_revision) {
+    if plan.action == UploadAction::Skip {
         return;
     }
-    // 只在确认需要上传时取走并清空增量日志（跳过帧保留到真正同步）。
-    let pending_deltas = pending_note_deltas.map(std::mem::take).unwrap_or_default();
-
-    let mut tracking = UploadTracking {
-        last_cull_revision,
-        last_cull_revision_only,
-        last_hidden_hash,
-        last_hidden_keys,
-    };
-
+    // 只有真正需要上传时才取走并清空增量日志；跳过帧保留到同步完成。
+    if let Some(pending) = pending_note_deltas {
+        pending.clear();
+    }
     let Some(midi_src) = midi else {
-        tracking.mark_uploaded(note_key_value, revision, hidden_hash, hidden_notes);
+        sync.commit(note_key_value, revision, hidden_hash, hidden_mask);
         return;
     };
 
-    let mut full_needed = !cull_was_ready;
-    if !full_needed && (hidden_changed || revision_changed) {
-        let mut dirty_rev = [false; KEY_COUNT];
-        if revision_changed {
-            let uploaded = pianoroll.uploaded_key_revisions();
-            for key in 0u8..=MAX_KEY {
-                if note_revisions[key as usize] != uploaded[key as usize] {
-                    dirty_rev[key as usize] = true;
-                }
+    let mut full_done = false;
+    match plan.action {
+        UploadAction::Skip => unreachable!("skip returned above"),
+        UploadAction::MarkOnly => {}
+        UploadAction::Full => {
+            if !full_upload(
+                pianoroll,
+                midi_src,
+                hidden_notes,
+                track_visible,
+                note_revisions,
+                lod_enabled,
+                cancel,
+            ) {
+                return;
             }
+            full_done = true;
         }
-        // 纯音符编辑增量快速路径：原始层分段替换 + 全部保留档摘要段级更新。
-        // 摘要增量要求 track_visible 未变；显隐变化时摘要整表按新显隐重算。
-        let try_note_incremental =
-            !hidden_changed && !(tv_changed && lod_enabled) && revision_changed;
-        let mut done = false;
-        let mut inc_failed = false;
-        if try_note_incremental {
-            let coalesced = edit_delta::coalesce(&pending_deltas);
-            let dirty_any = dirty_rev.iter().any(|&d| d);
-            let touched_any = coalesced.touched.iter().any(|&t| t);
-            let uncovered = dirty_rev
-                .iter()
-                .zip(coalesced.touched.iter())
-                .any(|(&d, &t)| d && !t);
-            if !uncovered && !coalesced.edits.is_empty() && (dirty_any || touched_any) {
-                if pianoroll.try_incremental_edit_upload(
-                    midi_src,
-                    track_visible,
-                    &coalesced.edits,
-                    note_revisions,
-                ) {
-                    done = true;
-                } else {
-                    inc_failed = true;
-                }
-            }
-        }
-        if inc_failed {
-            // 增量半途失败可能已替换部分 key：走全量清理重建保证一致。
-            full_needed = true;
-        } else if !done && (hidden_changed || dirty_rev.iter().any(|&d| d)) {
-            // 受影响 key = hidden 变化并集 ∪ revision 脏 key（整 key 重建）。
-            let mut affect = [0u64; KEY_COUNT / 64];
-            if hidden_changed {
-                let union = mask_union(&hidden_key_mask(hidden_notes), tracking.last_hidden_keys);
-                for (dst, bits) in affect.iter_mut().zip(union) {
-                    *dst |= bits;
-                }
-            }
-            for (key, &dirty) in dirty_rev.iter().enumerate() {
-                if dirty {
-                    affect[key / 64] |= 1u64 << (key % 64);
-                }
-            }
+        UploadAction::DirtyKeys(affected) => {
             let keys = (0..KEY_COUNT).filter_map(|i| {
-                let bit = affect[i / 64] & (1u64 << (i % 64)) != 0;
+                let bit = affected[i / 64] & (1u64 << (i % 64)) != 0;
                 bit.then_some(i as u8)
             });
             if !upload_dirty_keys(
@@ -590,62 +518,67 @@ pub fn upload(state: GpuUploadState) {
                 lod_enabled,
                 keys,
             ) {
-                full_needed = true;
+                if !full_upload(
+                    pianoroll,
+                    midi_src,
+                    hidden_notes,
+                    track_visible,
+                    note_revisions,
+                    lod_enabled,
+                    cancel,
+                ) {
+                    return;
+                }
+                full_done = true;
+            }
+        }
+        UploadAction::Incremental => {
+            if !pianoroll.try_incremental_edit_upload(
+                midi_src,
+                track_visible,
+                &plan.edits,
+                note_revisions,
+            ) {
+                if !full_upload(
+                    pianoroll,
+                    midi_src,
+                    hidden_notes,
+                    track_visible,
+                    note_revisions,
+                    lod_enabled,
+                    cancel,
+                ) {
+                    return;
+                }
+                full_done = true;
             }
         }
     }
-    if full_needed {
-        if !full_upload(
-            pianoroll,
-            midi_src,
-            hidden_notes,
-            track_visible,
-            note_revisions,
-            lod_enabled,
-            cancel,
-        ) {
-            return;
-        }
-    } else if tv_changed && lod_enabled {
-        // 原始层已含所有轨（mask 即时过滤），只需按当前显隐重算/替换全部摘要。
-        debug_assert!(!hidden_changed || !full_needed);
-        if !rebuild_lod_summaries_streaming(
+
+    if plan.rebuild_all_summaries && !full_done {
+        let rebuilt = rebuild_lod_summaries_streaming(
             pianoroll,
             midi_src,
             track_visible,
             hidden_notes,
             cancel,
-        ) && !full_upload(
-            pianoroll,
-            midi_src,
-            hidden_notes,
-            track_visible,
-            note_revisions,
-            lod_enabled,
-            cancel,
-        ) {
+        );
+        if !rebuilt
+            && !full_upload(
+                pianoroll,
+                midi_src,
+                hidden_notes,
+                track_visible,
+                note_revisions,
+                lod_enabled,
+                cancel,
+            )
+        {
             return;
         }
     }
 
-    tracking.mark_uploaded(note_key_value, revision, hidden_hash, hidden_notes);
-}
-
-pub(crate) type HiddenKeyMask = [u64; KEY_COUNT / 64];
-
-/// 用于 hidden 增量重建的受影响 key 判定。
-fn hidden_key_mask(hidden_notes: &std::collections::HashSet<(u16, u32, u8)>) -> HiddenKeyMask {
-    let mut mask = [0u64; KEY_COUNT / 64];
-    for &(_, _, key) in hidden_notes {
-        let k = key as usize;
-        mask[k / 64] |= 1u64 << (k % 64);
-    }
-    mask
-}
-
-/// 位图按位或（a ∪ b）。
-fn mask_union(a: &HiddenKeyMask, b: &HiddenKeyMask) -> HiddenKeyMask {
-    core::array::from_fn(|i| a[i] | b[i])
+    sync.commit(note_key_value, revision, hidden_hash, hidden_mask);
 }
 
 #[cfg(test)]

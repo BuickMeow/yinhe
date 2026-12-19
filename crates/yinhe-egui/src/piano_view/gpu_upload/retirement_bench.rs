@@ -34,7 +34,7 @@ use yinhe_wgpu::{
 
 #[cfg(test)]
 use super::test_util::{diff_images, headless_device, read_rgba};
-use super::{GpuUploadState, HiddenKeyMask, hidden_key_mask, upload};
+use super::{GpuUploadState, UploadSyncState, hidden_key_mask, upload};
 
 pub(super) const WIDTH: u32 = 1536;
 pub(super) const HEIGHT: u32 = 1024;
@@ -376,11 +376,7 @@ pub(super) struct GpuPath {
     renderer: InstanceRenderer,
     target: Texture,
     target_view: TextureView,
-    last_cull_revision: u64,
-    last_cull_revision_only: u64,
-    last_hidden_hash: u64,
-    last_tv_hash: u64,
-    last_hidden_keys: HiddenKeyMask,
+    sync: UploadSyncState,
     lod_enabled: bool,
 }
 
@@ -452,11 +448,7 @@ impl GpuPath {
             renderer,
             target,
             target_view,
-            last_cull_revision: 0,
-            last_cull_revision_only: 0,
-            last_hidden_hash: 0,
-            last_tv_hash: 0,
-            last_hidden_keys: [0; KEY_COUNT / 64],
+            sync: UploadSyncState::default(),
             lod_enabled: true,
         }
     }
@@ -550,12 +542,13 @@ impl GpuPath {
         self.renderer.upload_track_selected(&HashSet::new());
         let hidden_hash = hash_hidden(hidden_notes);
         let tv_hash = hash_bools(track_visible);
-        self.last_cull_revision =
-            NoteBufferKey::from_hashes(revision, tv_hash, hidden_hash).value();
-        self.last_cull_revision_only = revision;
-        self.last_hidden_hash = hidden_hash;
-        self.last_tv_hash = tv_hash;
-        self.last_hidden_keys = hidden_key_mask(hidden_notes);
+        self.sync = UploadSyncState {
+            mask_tv_hash: tv_hash,
+            done_key: NoteBufferKey::from_hashes(revision, tv_hash, hidden_hash).value(),
+            done_revision: revision,
+            done_hidden_hash: hidden_hash,
+            done_hidden_keys: hidden_key_mask(hidden_notes),
+        };
         metrics
     }
 
@@ -645,11 +638,7 @@ impl GpuPath {
             hidden_notes,
             tv_hash,
             hidden_hash,
-            last_cull_revision: &mut self.last_cull_revision,
-            last_cull_revision_only: &mut self.last_cull_revision_only,
-            last_hidden_hash: &mut self.last_hidden_hash,
-            last_tv_hash: &mut self.last_tv_hash,
-            last_hidden_keys: &mut self.last_hidden_keys,
+            sync: &mut self.sync,
             cancel: None,
             pending_note_deltas,
         });
@@ -713,7 +702,7 @@ impl GpuPath {
             hash_hidden(hidden_notes),
         )
         .value();
-        self.last_cull_revision == expected
+        self.sync.done_key == expected
     }
 
     pub(super) fn rebuild_uploading(&self) -> bool {

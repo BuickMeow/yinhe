@@ -20,7 +20,7 @@ use crate::resource::TrackedBuffer;
 use crate::vertex::NoteInstance;
 
 /// 单个 key 相对 GPU 当前内容的净变化音符。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IncrementalKeyEdit {
     pub key: u8,
     /// 旧状态中存在、新状态中已不在该 key（或被修改前的旧版本）的音符。
