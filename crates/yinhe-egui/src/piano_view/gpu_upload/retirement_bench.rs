@@ -703,6 +703,7 @@ impl GpuPath {
             last_hidden_hash: &mut self.last_hidden_hash,
             last_tv_hash: &mut self.last_tv_hash,
             last_hidden_keys: &mut self.last_hidden_keys,
+            cancel: None,
         });
         let mut upload_time = t.elapsed();
         let t = Instant::now();

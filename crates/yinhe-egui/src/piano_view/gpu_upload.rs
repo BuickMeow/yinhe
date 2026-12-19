@@ -15,11 +15,30 @@ mod retirement_bench;
 mod retirement_synth;
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use yinhe_types::{KEY_COUNT, MAX_KEY, NoteSource};
-use yinhe_wgpu::InstanceRenderer;
+use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_BLOCK_TICKS};
+
+/// 流式上传每批在 GPU 队列中积压的写入字节上限：超过即提交并等待 GPU，
+/// 避免 staging 随整曲上传线性增长。超出只是排队点，不改变上传内容。
+const STREAM_FLUSH_BYTES: u64 = 64 * 1024 * 1024;
+/// 构建线程向主线程交付结果的有界通道深度。
+const STREAM_CHANNEL_DEPTH: usize = 2;
+
+struct BuiltKey {
+    key: u8,
+    raw: Vec<NoteInstance>,
+    summaries: Vec<(usize, Vec<NoteInstance>)>,
+}
 
 /// 全量上传：原始音符保留所有轨道（仅过滤 hidden_notes），摘要按当前显隐从源构建。
+///
+/// 按音高桶流式构建并上传：每次只保留有限个 key 的临时实例（工作线程池 +
+/// 有界通道），主线程按 key 上传并释放，队列中积压写入超过上限时提交等待，
+/// 不再先构造整曲 `Vec<NoteInstance>` 与原位大数组。
+/// 返回 false 表示被取消或中途失败：已清空半成品，调用方不得标记为已上传。
 pub(crate) fn upload_all_with_summaries(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
@@ -27,14 +46,124 @@ pub(crate) fn upload_all_with_summaries(
     track_visible: &[bool],
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,
-) {
-    let (notes, offsets) = yinhe_wgpu::build_all_notes(midi_src, hidden_notes, &[]);
-    pianoroll.upload_all_notes_for_cull(&notes, &offsets, note_revisions);
-    if lod_enabled {
-        let summaries =
-            yinhe_wgpu::build_summaries_from_source(midi_src, track_visible, hidden_notes);
-        pianoroll.upload_summary_for_cull(&summaries);
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    pianoroll.begin_streaming_cull_upload();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<BuiltKey>(STREAM_CHANNEL_DEPTH);
+    let mut uploaded_bytes = 0u64;
+    let mut pending_bytes = 0u64;
+    let mut upload_ok = true;
+    let next_key = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(KEY_COUNT);
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let tx = tx.clone();
+            let next_key = next_key.clone();
+            let cancelled_worker = cancelled.clone();
+            handles.push(scope.spawn(move || {
+                loop {
+                    if cancelled_worker.load(Ordering::Relaxed)
+                        || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+                    {
+                        break;
+                    }
+                    let key = next_key.fetch_add(1, Ordering::Relaxed);
+                    if key >= KEY_COUNT {
+                        break;
+                    }
+                    let key = key as u8;
+                    let raw = yinhe_wgpu::build_key_notes(midi_src, key, hidden_notes, &[]);
+                    let mut summaries = Vec::new();
+                    if lod_enabled {
+                        for (level, &block) in SUMMARY_BLOCK_TICKS.iter().enumerate() {
+                            summaries.push((
+                                level,
+                                yinhe_wgpu::build_key_summary_from_source(
+                                    midi_src,
+                                    key,
+                                    block,
+                                    track_visible,
+                                    hidden_notes,
+                                ),
+                            ));
+                        }
+                    }
+                    if cancelled_worker.load(Ordering::Relaxed)
+                        || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+                    {
+                        break;
+                    }
+                    if tx
+                        .send(BuiltKey {
+                            key,
+                            raw,
+                            summaries,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(tx);
+
+        while let Ok(built) = rx.recv() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                cancelled.store(true, Ordering::Relaxed);
+                upload_ok = false;
+                break;
+            }
+            let mut bytes = built.raw.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+            if upload_ok
+                && !pianoroll.stream_upload_key_raw(
+                    built.key,
+                    &built.raw,
+                    note_revisions[built.key as usize],
+                )
+            {
+                upload_ok = false;
+                cancelled.store(true, Ordering::Relaxed);
+            }
+            for (level, notes) in &built.summaries {
+                bytes += notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+                if upload_ok && !pianoroll.stream_upload_key_summary(*level, built.key, notes) {
+                    upload_ok = false;
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+            }
+            uploaded_bytes += bytes;
+            pending_bytes += bytes;
+            if pending_bytes >= STREAM_FLUSH_BYTES {
+                pianoroll.flush_cull_stream_writes();
+                pending_bytes = 0;
+            }
+            if !upload_ok {
+                cancelled.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
+        drop(rx);
+        cancelled.store(true, Ordering::Relaxed);
+        for handle in handles {
+            let _ = handle.join();
+        }
+    });
+
+    if pending_bytes > 0 || uploaded_bytes > 0 {
+        pianoroll.flush_cull_stream_writes();
     }
+    if !upload_ok || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        pianoroll.begin_streaming_cull_upload();
+        return false;
+    }
+    true
 }
 
 /// 单 key 增量上传原始音符 + 所有保留档摘要。返回 false 表示需回退全量。
@@ -95,6 +224,8 @@ pub struct GpuUploadState<'a> {
     /// 跨帧缓存：上次上传时 hidden_notes 的 key 位图（hidden 增量重建的
     /// 受影响 key 判定：当前 ∪ 上次 = 需重建的 key 并集）。
     pub last_hidden_keys: &'a mut HiddenKeyMask,
+    /// 可选的取消标志：流式全量上传在 key 间检查，取消后释放半成品。
+    pub cancel: Option<&'a AtomicBool>,
 }
 
 /// 本帧是否可跳过上传（纯函数）。cull 未 ready 时即使 note_key 命中初始
@@ -127,7 +258,8 @@ fn full_upload(
     track_visible: &[bool],
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,
-) {
+    cancel: Option<&AtomicBool>,
+) -> bool {
     upload_all_with_summaries(
         pianoroll,
         midi_src,
@@ -135,7 +267,8 @@ fn full_upload(
         track_visible,
         note_revisions,
         lod_enabled,
-    );
+        cancel,
+    )
 }
 
 /// 对给定 key 逐个构建 + 增量上传（原始音符 + 摘要）；失败返回 false 需回退全量。
@@ -206,6 +339,7 @@ pub fn upload(state: GpuUploadState) {
         last_hidden_hash,
         last_tv_hash,
         last_hidden_keys,
+        cancel,
     } = state;
 
     let note_key_value =
@@ -273,14 +407,17 @@ pub fn upload(state: GpuUploadState) {
         }
     }
     if full_needed {
-        full_upload(
+        if !full_upload(
             pianoroll,
             midi_src,
             hidden_notes,
             track_visible,
             note_revisions,
             lod_enabled,
-        );
+            cancel,
+        ) {
+            return;
+        }
     } else if tv_changed && lod_enabled {
         // 原始层已含所有轨（mask 即时过滤），只需按当前显隐重算/替换全部摘要。
         debug_assert!(!hidden_changed || !full_needed);
@@ -483,6 +620,7 @@ mod tests {
             last_hidden_hash: &mut cache.last_hidden_hash,
             last_tv_hash: &mut cache.last_tv_hash,
             last_hidden_keys: &mut cache.last_hidden_keys,
+            cancel: None,
         });
     }
 
@@ -568,6 +706,7 @@ mod tests {
             last_hidden_hash: &mut doc_cache.last_hidden_hash,
             last_tv_hash: &mut doc_cache.last_tv_hash,
             last_hidden_keys: &mut doc_cache.last_hidden_keys,
+            cancel: None,
         });
         assert_eq!(
             renderer.uploaded_key_revisions()[key as usize],
@@ -582,6 +721,102 @@ mod tests {
         assert!(can_skip_upload(true, 123, 123));
         assert!(!can_skip_upload(true, 124, 123));
         assert!(!can_skip_upload(false, 0, 0));
+    }
+
+    /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧
+    /// 资源后重新全量上传，画面只包含新内容；完整流式上传与普通上传逐像素一致。
+    #[test]
+    fn streaming_upload_cancel_and_partial_release() {
+        let Some((device, queue)) = headless_components() else {
+            return;
+        };
+        let pw = 800u32;
+        let ph = 600u32;
+        let colors = [[0.2, 0.7, 1.0, 1.0]];
+        let (job, _) = render_uniforms_and_colors(pw, ph, &colors);
+        let old_model = make_midi(vec![(5, 0, 100, 0, 100), (7, 50, 150, 0, 80)]);
+        let new_model = make_midi(vec![(5, 40, 80, 0, 90), (9, 120, 300, 0, 70)]);
+        let tv = vec![true];
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+
+        let (ref_target, ref_view) = make_target(&device, pw, ph);
+        let mut reference = setup_renderer(&device, &queue, &job);
+        let mut ref_cache = UploadCache::default();
+        upload_state(
+            &mut reference,
+            &new_model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut ref_cache,
+        );
+        draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+        let ref_img = read_rgba(&device, &queue, &ref_target, pw, ph);
+
+        let (gpu_target, gpu_view) = make_target(&device, pw, ph);
+        let mut renderer = setup_renderer(&device, &queue, &job);
+        let mut cache = UploadCache::default();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        upload(GpuUploadState {
+            pianoroll: &mut renderer,
+            midi: Some(&old_model),
+            revision: 1,
+            note_revisions: &revisions,
+            lod_enabled: true,
+            track_visible: &tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: &hidden,
+            tv_hash: yinhe_wgpu::hash_bools(&tv),
+            hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
+            last_cull_revision: &mut cache.last_cull_revision,
+            last_cull_revision_only: &mut cache.last_cull_revision_only,
+            last_hidden_hash: &mut cache.last_hidden_hash,
+            last_tv_hash: &mut cache.last_tv_hash,
+            last_hidden_keys: &mut cache.last_hidden_keys,
+            cancel: Some(&cancel),
+        });
+        assert!(
+            !renderer.cull_ready(),
+            "取消的流式上传不得留下部分 key 使 cull_ready 提前为真"
+        );
+        assert!(
+            renderer.uploaded_key_revisions().iter().all(|&r| r == 0),
+            "取消后不得更新已上传修订"
+        );
+
+        // 模拟切文档/关闭前只上传了部分 key 的半成品，再清空并上传新文档。
+        renderer.begin_streaming_cull_upload();
+        let partial = yinhe_wgpu::build_key_notes(&old_model, 5, &hidden, &[]);
+        assert!(renderer.stream_upload_key_raw(5, &partial, 1));
+        let s0 = yinhe_wgpu::build_key_summary_from_source(&old_model, 5, 16, &tv, &hidden);
+        assert!(renderer.stream_upload_key_summary(0, 5, &s0));
+        renderer.flush_cull_stream_writes();
+        renderer.begin_streaming_cull_upload();
+        assert!(!renderer.cull_ready());
+        assert!(renderer.uploaded_key_revisions().iter().all(|&r| r == 0));
+
+        cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+        upload_state(
+            &mut renderer,
+            &new_model,
+            &tv,
+            &hidden,
+            &revisions,
+            &mut cache,
+        );
+        assert!(renderer.cull_ready());
+        assert!(renderer.summary_ready());
+        draw_to(&device, &queue, &mut renderer, &gpu_view, pw, ph);
+        let gpu_img = read_rgba(&device, &queue, &gpu_target, pw, ph);
+        assert_eq!(gpu_img, ref_img, "取消/清理后重新上传必须只显示新文档");
+        let non_black = gpu_img
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
+            .count();
+        assert!(non_black > 0, "视口内应有摘要段");
     }
 
     /// 纯决策：hash 组合入口 `from_hashes` 与按输入现算等价。

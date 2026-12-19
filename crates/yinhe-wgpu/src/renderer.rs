@@ -805,6 +805,73 @@ impl InstanceRenderer {
         self.cull.summary_blocks()
     }
 
+    /// 开始一次按 key 流式上传：先释放旧原始/摘要资源，避免新旧两份并存。
+    pub fn begin_streaming_cull_upload(&mut self) {
+        self.clear_cull();
+    }
+
+    /// 流式上传单 key 原始音符（保留全部轨道，仅过滤 hidden）。返回 false 表示失败。
+    pub fn stream_upload_key_raw(
+        &mut self,
+        key: u8,
+        notes: &[NoteInstance],
+        revision: u64,
+    ) -> bool {
+        let ok = match self.cull.upload_one_key(
+            &self.device,
+            &self.queue,
+            &self.render.uniform_buffer,
+            key,
+            notes,
+        ) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::error!("[cull] 流式上传 key {key} 失败（显存预算不足）：{e}");
+                false
+            }
+        };
+        if ok {
+            if !notes.is_empty() {
+                self.upload_stats.note_bytes +=
+                    notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+                self.upload_stats.note_calls += 1;
+            }
+            self.cull.uploaded_key_revisions[key as usize] = revision;
+        }
+        ok
+    }
+
+    /// 流式上传单 key 单档摘要（首 key 也能建立该档资源）。返回 false 表示失败。
+    pub fn stream_upload_key_summary(
+        &mut self,
+        level: usize,
+        key: u8,
+        notes: &[NoteInstance],
+    ) -> bool {
+        let ok = self.cull.upload_summary_key_initial(
+            &self.device,
+            &self.queue,
+            &self.render.uniform_buffer,
+            level,
+            key,
+            notes,
+        );
+        if ok && !notes.is_empty() {
+            self.upload_stats.summary_bytes +=
+                notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
+            self.upload_stats.summary_calls += 1;
+        }
+        ok
+    }
+
+    /// 提交并等待本轮流式上传已写数据真正上屏可用，限制在途 staging。
+    pub fn flush_cull_stream_writes(&mut self) {
+        self.queue.submit([]);
+        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            tracing::error!("[cull] 流式上传等待 GPU 失败：{e}");
+        }
+    }
+
     /// Whether GPU compute cull is ready (all notes have been uploaded).
     pub fn cull_ready(&self) -> bool {
         self.cull.is_ready()

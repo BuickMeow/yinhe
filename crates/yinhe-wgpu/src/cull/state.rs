@@ -1737,6 +1737,33 @@ impl CullState {
         key: u8,
         notes: &[NoteInstance],
     ) -> bool {
+        self.upload_summary_key_impl(device, queue, uniform_buffer, level, key, notes, true)
+    }
+
+    /// 流式首传单 key 单档摘要：不要求该档已有其他 key（首 key 也能建立资源）。
+    pub(crate) fn upload_summary_key_initial(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uniform_buffer: &Buffer,
+        level: usize,
+        key: u8,
+        notes: &[NoteInstance],
+    ) -> bool {
+        self.upload_summary_key_impl(device, queue, uniform_buffer, level, key, notes, false)
+    }
+
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    fn upload_summary_key_impl(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uniform_buffer: &Buffer,
+        level: usize,
+        key: u8,
+        notes: &[NoteInstance],
+        require_ready: bool,
+    ) -> bool {
         self.ensure_pipeline(device);
         let shared = CullShared {
             uniform_buffer,
@@ -1749,7 +1776,7 @@ impl CullState {
         let Some(level_ref) = self.summary_levels.get_mut(level) else {
             return false;
         };
-        if !level_ref.is_ready() {
+        if require_ready && !level_ref.is_ready() {
             // 该档未启用（全量构建时超段数上限被跳过）：无操作视为成功，
             // 渲染会回退到更细档或原始层。
             return true;

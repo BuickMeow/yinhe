@@ -93,6 +93,7 @@ pub(crate) fn upload_and_prepare(
             last_hidden_hash,
             last_tv_hash,
             last_hidden_keys,
+            cancel: None,
         });
     }
 

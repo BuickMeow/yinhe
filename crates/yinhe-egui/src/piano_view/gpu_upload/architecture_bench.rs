@@ -2670,6 +2670,7 @@ fn local_workspace_d_matches_full_and_handles_inflight() {
             last_hidden_hash: &mut cache.last_hidden_hash,
             last_tv_hash: &mut cache.last_tv_hash,
             last_hidden_keys: &mut cache.last_hidden_keys,
+            cancel: None,
         });
     }
 
