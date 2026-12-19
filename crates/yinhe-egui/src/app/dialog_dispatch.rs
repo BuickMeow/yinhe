@@ -214,12 +214,12 @@ impl App {
 
         // ── Memory breakdown ──
         #[cfg(target_os = "macos")]
-        let metal_size = self
-            .gpu
-            .pr_ctx
-            .metal_allocated_size()
-            .unwrap_or(0)
-            .saturating_add(self.gpu.arr_ctx.metal_allocated_size().unwrap_or(0));
+        let metal_size = {
+            // 所有 RenderContext 共用 eframe 的同一个 wgpu Device，
+            // MTLDevice.currentAllocatedSize() 是整设备统计；对多个上下文求和
+            // 会把同一份显存重复累加（之前 2230MiB 显示成 4634MiB 的原因）。
+            self.gpu.pr_ctx.metal_allocated_size().unwrap_or(0)
+        };
         #[cfg(not(target_os = "macos"))]
         let metal_size = 0u64;
         crate::dialogs::memory_breakdown::show_viewport(
