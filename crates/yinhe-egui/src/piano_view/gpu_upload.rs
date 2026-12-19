@@ -10,6 +10,8 @@
 //!   用 track_mask 过滤旧 buffer，显示不闪错、UI 不卡顿。
 
 #[cfg(test)]
+mod architecture_bench;
+#[cfg(test)]
 mod retirement_bench;
 #[cfg(test)]
 mod retirement_synth;

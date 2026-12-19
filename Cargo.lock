@@ -7730,6 +7730,7 @@ dependencies = [
  "pollster",
  "profiling",
  "raw-window-handle",
+ "rayon",
  "rfd",
  "rust-i18n",
  "serde",
