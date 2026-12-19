@@ -225,7 +225,11 @@ impl NoteBucket {
         // max_ends，避免为了一个跨界长音遍历整个中间密集段。
         let end = self.starts.partition_point(|&s| s < tick_end);
         let mut iter = NoteRangeIter::new(&self.chunks[..end], &self.starts[..end], 0, tick_end);
-        iter.overlap = Some((self.max_ends[..end].iter(), tick_start));
+        // tick_start == 0 时任何 u32 end_tick 都满足 end_tick >= tick_start，
+        // 无需重叠过滤与 max_end 检查（全曲 LOD 等常见场景省逐音符谓词）。
+        if tick_start != 0 {
+            iter.overlap = Some((self.max_ends[..end].iter(), tick_start));
+        }
         iter
     }
 
@@ -925,6 +929,17 @@ mod tests {
         notes.extend((0..10u32).map(|i| note(1_000_000 + i, 1_000_000 + i)));
         let b = NoteBucket::from_sorted(notes);
 
+        // 左界为 0 时无需 end_tick 过滤：所有音符都应命中（仍受右界限制）。
+        let from_zero: Vec<u32> = b
+            .range_including_long(0, 1_000_100)
+            .map(|n| n.start_tick)
+            .collect();
+        let expected: Vec<u32> = b
+            .iter()
+            .filter(|n| n.start_tick < 1_000_100)
+            .map(|n| n.start_tick)
+            .collect();
+        assert_eq!(from_zero, expected);
         let first = b
             .range_including_long(1_000_000, 1_000_100)
             .next()
