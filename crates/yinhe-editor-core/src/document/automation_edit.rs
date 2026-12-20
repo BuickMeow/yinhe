@@ -994,11 +994,18 @@ impl Document {
         if matches!(target, AutomationTarget::Tempo) {
             return Some((0, 0));
         }
-        // 主音轨在 PR 强制可见（layout pr_visible），不要求 track_visible 勾选。
+        // 自动化只在主音轨于 PR 可见且不是 Master 时可编辑。
         let track_idx = self
             .edit
             .main_track()
-            .filter(|&t| Some(t) != self.edit.track_cache.conductor_idx)?;
+            .filter(|&t| Some(t) != self.edit.track_cache.conductor_idx)
+            .filter(|&t| {
+                self.edit
+                    .track_pianoroll_visible
+                    .get(t as usize)
+                    .copied()
+                    .unwrap_or(false)
+            })?;
         let lanes = &self
             .data
             .model

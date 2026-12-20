@@ -331,7 +331,7 @@ pub struct RenderScene {
     pub track_colors: Vec<[f32; 4]>,
     /// AR 可见轨（`EditState::track_visible`，不受 PR 显示过滤影响）。
     pub track_visible: Vec<bool>,
-    /// PR 可见轨（`EditState::pr_visible()`：PR 专属显隐 ∪ 主音轨）。
+    /// PR 可见轨（`EditState::pr_visible()`：PR 专属显隐）。
     pub pr_track_visible: Vec<bool>,
     /// 总 tick 数（视口 clamp 用）。
     pub total_ticks: f64,

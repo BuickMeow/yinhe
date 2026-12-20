@@ -615,13 +615,28 @@ pub fn show(
 
     let key_event = match key_select_req {
         Some(overlay::KeySelectReq::Clear) => Some(PianoViewEvent::ClearKeySelection),
-        Some(overlay::KeySelectReq::Select(lo, hi)) => {
-            write_track.map(|track| PianoViewEvent::SelectKeys {
+        Some(overlay::KeySelectReq::Select(lo, hi)) => match write_track {
+            Some(track) => Some(PianoViewEvent::SelectKeys {
                 track,
                 key_lo: lo,
                 key_hi: hi,
-            })
-        }
+            }),
+            None => {
+                if let Some(reason) = PrEditBlock::detect(
+                    track_selected,
+                    track_visible,
+                    track_locked,
+                    conductor_idx,
+                    write_track,
+                ) {
+                    *feedback.blocked_edit = Some(PrBlockedEdit {
+                        reason,
+                        tool: Tool::Select,
+                    });
+                }
+                None
+            }
+        },
         None => None,
     };
 

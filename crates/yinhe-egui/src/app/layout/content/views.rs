@@ -264,6 +264,7 @@ impl App {
             );
             (chord, quantize)
         };
+        let mut blocked_edit: Option<piano_view::PrBlockedEdit> = None;
         let (
             piano_event,
             note_drag_delta,
@@ -367,18 +368,21 @@ impl App {
                     None
                 };
                 // PR 显示 = PR 显示音轨勾选集合（track_pianoroll_visible），
-                // 主音轨强制可见。与 AR 显隐（track_visible）分离，互不影响。
+                // 选中音轨不再强制显示。与 AR 显隐（track_visible）分离，互不影响。
                 // 同一规则由 EditState::pr_visible 提供（密度预览共用）。
+                let pr_visible: Vec<bool> = doc.edit.pr_visible();
                 let main = doc.edit.main_track();
-                // PR 编辑目标轨 = 主音轨（= 选中集合最小者）。无选中 = None：
-                // 铅笔/选框/自动化一律不响应操作（不再回退到第一个非 Conductor 轨）。
-                // 锁定轨不能作为编辑目标（铅笔/录音/粘贴都依赖 write_track）。
+                // PR 编辑目标轨 = 主音轨（= 选中集合最小者）。无选中 / 隐藏 /
+                // 锁定 / Master 等 = None：铅笔/选框/自动化一律不响应操作，
+                // 并在工具交互时给出非阻塞提示。
                 let write_track = main.filter(|&t| {
-                    !doc.edit
-                        .track_locked
-                        .get(t as usize)
-                        .copied()
-                        .unwrap_or(false)
+                    pr_visible.get(t as usize).copied().unwrap_or(false)
+                        && !doc
+                            .edit
+                            .track_locked
+                            .get(t as usize)
+                            .copied()
+                            .unwrap_or(false)
                         && doc
                             .data
                             .model
@@ -386,7 +390,6 @@ impl App {
                             .get(t as usize)
                             .is_some_and(|tr| tr.kind == yinhe_core::TrackKind::Midi)
                 });
-                let pr_visible: Vec<bool> = doc.edit.pr_visible();
                 // CLIP 模式：时间窗由 piano_view 夹到 Active Clip，其他轨灰显并锁定；
                 // 这样只有当前 Clip 所在轨可编辑，其他轨点击/框选直接被忽略。
                 let clip_mode = doc.edit.pr_clip_mode;
@@ -453,8 +456,6 @@ impl App {
                     let edit_trk = doc
                         .edit
                         .main_track()
-                        // 用 pr_visible 而非原始 track_visible：主音轨强制可见，
-                        // 取消勾选显示不应使 automation 编辑静默失效。
                         .filter(|&t| pr_visible.get(t as usize).copied().unwrap_or(false));
                     match edit_trk {
                         Some(trk_idx) => doc
@@ -468,7 +469,7 @@ impl App {
                     }
                 };
                 // 渲染 lanes：所有 PR 可见音轨的 lanes（引用，零拷贝）。
-                // 与音符显示逻辑一致（track_pianoroll_visible ∪ 主音轨）。
+                // 与音符显示逻辑一致（track_pianoroll_visible）。
                 let automation_render_lanes: Vec<&yinhe_types::AutomationLane> = doc
                     .data
                     .model
@@ -520,8 +521,9 @@ impl App {
                     velocity_ghost_notes: &mut velocity_ghost_notes,
                     velocity_edits: &mut velocity_edits,
                     preview_reqs: &mut preview_reqs,
+                    blocked_edit: &mut blocked_edit,
                 };
-                // PR 滚动条预览跟随 PR 专属显隐（track_pianoroll_visible ∪ 主音轨），
+                // PR 滚动条预览跟随 PR 专属显隐（track_pianoroll_visible），
                 // 与 PR 画布一致；AR/通道 AR 用 doc.density（track_visible）。
                 let density_preview = crate::widgets::scrollbar::DensityPreview {
                     density: doc.density_pr.view(),
@@ -706,17 +708,15 @@ impl App {
                     let Some(idx) = self.docs.workspace_mut().active_doc else {
                         return;
                     };
-                    // 快速删除：按 (track, start_tick, key) 定位单个音符
-                    // 可见性/选中过滤必须与命中端 hit_test_note（用 pr_visible：
-                    // 主音轨强制可见）一致，否则主音轨被隐藏时「命中却删不掉」。
+                    // 快速删除：按 (track, start_tick, key) 定位单个音符；
+                    // 命中端使用 pr_visible，这里只允许可见轨上的操作。
                     let edit = &self.docs.workspace_mut().documents[idx].edit;
                     let visible = edit
                         .track_pianoroll_visible
                         .get(track as usize)
                         .copied()
                         .unwrap_or(true);
-                    let is_main = edit.main_track() == Some(track);
-                    if !visible && !is_main {
+                    if !visible {
                         return;
                     }
                     if !edit.track_selected.is_empty() && !edit.track_selected.contains(&track) {
@@ -741,6 +741,36 @@ impl App {
                     }
                 }
             }
+        }
+
+        // PR 工具在无有效编辑目标（未选轨 / Master / 隐藏 / 锁定）时
+        // 弹出非阻塞提示，不打断用户。
+        if let Some(blocked) = blocked_edit.take() {
+            use crate::widgets::toast::ToastKind;
+            use crate::widgets::toast::model::toast_text;
+            let tool = rust_i18n::t!(blocked.tool.label_key()).to_string();
+            let msg = match blocked.reason {
+                piano_view::PrEditBlock::NoSelection => {
+                    toast_text!("toast.pr_blocked_no_track", tool = tool)
+                }
+                piano_view::PrEditBlock::Master => {
+                    toast_text!("toast.pr_blocked_master", tool = tool)
+                }
+                piano_view::PrEditBlock::Hidden => {
+                    toast_text!("toast.pr_blocked_hidden", tool = tool)
+                }
+                piano_view::PrEditBlock::Locked => {
+                    toast_text!("toast.pr_blocked_locked", tool = tool)
+                }
+                piano_view::PrEditBlock::Unsupported => {
+                    toast_text!("toast.pr_blocked_unsupported", tool = tool)
+                }
+            };
+            self.platform.notifications.push(
+                ToastKind::Warning,
+                toast_text!("toast.pr_blocked_title"),
+                msg,
+            );
         }
 
         // Handle note drag

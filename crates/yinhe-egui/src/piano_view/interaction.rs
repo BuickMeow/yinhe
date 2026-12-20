@@ -12,7 +12,7 @@ use yinhe_types::{PianoRollView, TimeSigEvent};
 
 use crate::widgets::tools_panel::Tool;
 
-use super::types::{PianoViewEvent, PianoViewFeedback};
+use super::types::{PianoViewEvent, PianoViewFeedback, PrBlockedEdit, PrEditBlock};
 
 pub(crate) struct InteractionOutput {
     pub(crate) effective_tool: Tool,
@@ -75,6 +75,28 @@ pub(crate) fn dispatch(
         write_track,
         conductor_idx,
     );
+    // 无有效编辑目标时使用编辑工具：记录一次非阻塞提示（不拦截后续交互）。
+    let edit_block = PrEditBlock::detect(
+        track_selected,
+        track_visible,
+        track_locked,
+        conductor_idx,
+        write_track,
+    );
+    let tool_needs_target = !matches!(active_tool, Tool::Pan);
+    if let Some(reason) = edit_block
+        && tool_needs_target
+        && ui.input(|i| i.pointer.primary_pressed())
+        && ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| music_rect.contains(p))
+        && !crate::view_interaction::pointer_over_popup(ui.ctx())
+    {
+        *feedback.blocked_edit = Some(PrBlockedEdit {
+            reason,
+            tool: *active_tool,
+        });
+    }
     let mut quick_delete_event: Option<PianoViewEvent> = None;
     let mut pencil_event: Option<PianoViewEvent> = None;
     let mut eraser_event: Option<PianoViewEvent> = None;
@@ -358,5 +380,182 @@ pub(crate) fn update_hover_cursor(
         && music_rect.contains(pos)
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::piano_view::types::{PianoViewFeedback, PrEditBlock};
+    use std::collections::HashSet;
+
+    fn blocked_on_press(
+        selected_tracks: HashSet<u16>,
+        visible: &[bool],
+        locked: &[bool],
+        write_track: Option<u16>,
+        tool: Tool,
+    ) -> Option<crate::piano_view::types::PrBlockedEdit> {
+        let ctx = egui::Context::default();
+        let mut view = PianoRollView {
+            base: yinhe_types::TimelineViewBase {
+                pixels_per_tick: 1.0,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                left_panel_width: 0.0,
+                dirty: false,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            key_height: 10.0,
+            viewport_h: 600.0,
+            main_size: 0.0,
+            orientation: yinhe_types::Orientation::Horizontal,
+            layout: yinhe_types::PitchLayout::default(),
+            scope_ticks: None,
+            scope_viewport_w: 0.0,
+            square_lock_ticks: None,
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let pos = egui::pos2(100.0, 100.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(rect),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut selected = yinhe_core::Selection::default();
+        let mut cursor_tick = None;
+        let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+        let mut pen_path = None;
+        let mut scissors_line = None;
+        let mut auto_edit_events = Vec::new();
+        let mut info_content = None;
+        let mut right_tab = None;
+        let mut automation_drag_ghost = None;
+        let mut note_drag_delta = None;
+        let mut pencil_note_drag = None;
+        let mut note_resize_delta = None;
+        let mut selection_scale_delta = None;
+        let mut riff_repeat = None;
+        let mut selection_warp = None;
+        let mut selection_velocity_delta = None;
+        let mut velocity_ghost_notes = Vec::new();
+        let mut velocity_edits = Vec::new();
+        let mut preview_reqs = Vec::new();
+        let mut blocked_edit = None;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut feedback = PianoViewFeedback {
+                auto_edit_events: &mut auto_edit_events,
+                info_content: &mut info_content,
+                right_tab: &mut right_tab,
+                automation_drag_ghost: &mut automation_drag_ghost,
+                note_drag_delta: &mut note_drag_delta,
+                pencil_note_drag: &mut pencil_note_drag,
+                note_resize_delta: &mut note_resize_delta,
+                selection_scale_delta: &mut selection_scale_delta,
+                riff_repeat: &mut riff_repeat,
+                selection_warp: &mut selection_warp,
+                selection_velocity_delta: &mut selection_velocity_delta,
+                velocity_ghost_notes: &mut velocity_ghost_notes,
+                velocity_edits: &mut velocity_edits,
+                preview_reqs: &mut preview_reqs,
+                blocked_edit: &mut blocked_edit,
+            };
+            let _ = dispatch(
+                ui,
+                &mut view,
+                rect,
+                rect,
+                rect,
+                None,
+                &mut selected,
+                visible,
+                locked,
+                &[[0.5, 0.5, 0.5, 1.0]],
+                &mut cursor_tick,
+                QuantizePreset::Fraction(1, 16),
+                480,
+                None,
+                10000.0,
+                &mut sel_rect,
+                &mut pen_path,
+                &mut scissors_line,
+                &selected_tracks,
+                write_track,
+                Some(0),
+                &tool,
+                QuickDeleteMode::Off,
+                &mut feedback,
+                None,
+            );
+        });
+        out.textures_delta.clear();
+        blocked_edit
+    }
+
+    #[test]
+    fn editing_tool_press_reports_blocked_target_reason() {
+        let none = blocked_on_press(
+            HashSet::new(),
+            &[true, true],
+            &[false, false],
+            None,
+            Tool::Pencil,
+        )
+        .expect("未选轨时铅笔应触发提示");
+        assert_eq!(none.reason, PrEditBlock::NoSelection);
+
+        let master = blocked_on_press(
+            [0u16].into_iter().collect(),
+            &[true, true],
+            &[false, false],
+            None,
+            Tool::Select,
+        )
+        .expect("Master 轨应触发提示");
+        assert_eq!(master.reason, PrEditBlock::Master);
+
+        let hidden = blocked_on_press(
+            [1u16].into_iter().collect(),
+            &[true, false],
+            &[false, false],
+            None,
+            Tool::Select,
+        )
+        .expect("隐藏轨应触发提示");
+        assert_eq!(hidden.reason, PrEditBlock::Hidden);
+
+        let locked = blocked_on_press(
+            [1u16].into_iter().collect(),
+            &[true, true],
+            &[false, true],
+            None,
+            Tool::Brush,
+        )
+        .expect("锁定轨应触发提示");
+        assert_eq!(locked.reason, PrEditBlock::Locked);
+
+        assert!(
+            blocked_on_press(
+                [1u16].into_iter().collect(),
+                &[true, true],
+                &[false, false],
+                Some(1),
+                Tool::Pencil,
+            )
+            .is_none(),
+            "有效目标不应触发提示"
+        );
     }
 }

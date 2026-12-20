@@ -5,6 +5,7 @@ use std::sync::Arc;
 use yinhe_types::{AutomationLane, AutomationPanelView, VelocityEdit};
 
 use crate::widgets::selection_actions::SelectionAction;
+use crate::widgets::tools_panel::Tool;
 
 /// 选区/单音符拖动提交的音高变换与 tick 位移。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +122,56 @@ pub(crate) struct NotePreview {
 pub type VelocityGhostNote = (u32, u32, u8, u16, u8);
 
 /// piano_view 给外部的反馈通道（合并多个 &mut 出参）。
+/// PR 编辑被阻止的原因（用于非阻塞提示）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrEditBlock {
+    /// 没有选择任何音轨。
+    NoSelection,
+    /// 当前主音轨是 Master（Conductor），不能承载音符/轨道自动化编辑。
+    Master,
+    /// 主音轨在钢琴卷帘中被隐藏。
+    Hidden,
+    /// 主音轨已锁定。
+    Locked,
+    /// 主音轨类型不支持音符编辑（音频轨/文件夹等）。
+    Unsupported,
+}
+
+impl PrEditBlock {
+    /// 按当前选择与 PR 可见/锁定状态判定编辑是否被阻止。
+    pub(crate) fn detect(
+        track_selected: &std::collections::HashSet<u16>,
+        track_visible: &[bool],
+        track_locked: &[bool],
+        conductor_idx: Option<u16>,
+        write_track: Option<u16>,
+    ) -> Option<Self> {
+        let Some(main) = track_selected.iter().min().copied() else {
+            return Some(Self::NoSelection);
+        };
+        if Some(main) == conductor_idx {
+            return Some(Self::Master);
+        }
+        if !track_visible.get(main as usize).copied().unwrap_or(false) {
+            return Some(Self::Hidden);
+        }
+        if track_locked.get(main as usize).copied().unwrap_or(false) {
+            return Some(Self::Locked);
+        }
+        if write_track != Some(main) {
+            return Some(Self::Unsupported);
+        }
+        None
+    }
+}
+
+/// 一次被阻止的 PR 编辑尝试：原因 + 触发的工具。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PrBlockedEdit {
+    pub reason: PrEditBlock,
+    pub tool: Tool,
+}
+
 pub struct PianoViewFeedback<'a> {
     pub auto_edit_events: &'a mut Vec<super::automation_panel::AutomationEdit>,
     pub info_content: &'a mut Option<crate::right_panel::InfoContent>,
@@ -143,7 +194,50 @@ pub struct PianoViewFeedback<'a> {
     pub velocity_edits: &'a mut Vec<(VelocityEdit, u32)>,
     /// 音符听觉预览请求（铅笔新建/拖拽、选框拖拽触发）。
     pub preview_reqs: &'a mut Vec<PreviewReq>,
+    /// 无有效编辑目标时尝试操作的非阻塞提示（调用方弹出 toast）。
+    pub blocked_edit: &'a mut Option<PrBlockedEdit>,
 }
 
 /// 钢琴卷帘顶部时间标尺高度（占位常量，实际值来自 theme）。
 pub const RULER_H: f32 = crate::theme::RULER_H;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn pr_edit_block_reports_each_invalid_target_reason() {
+        let selected_none: HashSet<u16> = HashSet::new();
+        assert_eq!(
+            PrEditBlock::detect(&selected_none, &[true], &[false], Some(0), None),
+            Some(PrEditBlock::NoSelection)
+        );
+
+        let mut selected = HashSet::new();
+        selected.insert(0);
+        assert_eq!(
+            PrEditBlock::detect(&selected, &[true], &[false], Some(0), None),
+            Some(PrEditBlock::Master)
+        );
+
+        let mut selected = HashSet::new();
+        selected.insert(1);
+        assert_eq!(
+            PrEditBlock::detect(&selected, &[true, false], &[false, false], Some(0), None),
+            Some(PrEditBlock::Hidden)
+        );
+        assert_eq!(
+            PrEditBlock::detect(&selected, &[true, true], &[false, true], Some(0), None),
+            Some(PrEditBlock::Locked)
+        );
+        assert_eq!(
+            PrEditBlock::detect(&selected, &[true, true], &[false, false], Some(0), None),
+            Some(PrEditBlock::Unsupported)
+        );
+        assert_eq!(
+            PrEditBlock::detect(&selected, &[true, true], &[false, false], Some(0), Some(1)),
+            None
+        );
+    }
+}

@@ -4,8 +4,8 @@ impl Document {
     /// 每帧预算内增量刷新滚动条密度预览。
     ///
     /// 维护两份数据：`density` 跟随 `track_visible`（AR/通道 AR 用），
-    /// `density_pr` 跟随 PR 专属显隐（`track_pianoroll_visible ∪ 主音轨`，
-    /// 与 PR 画布一致）。预算对半分给两份，编辑时各自只重扫脏 key。
+    /// `density_pr` 跟随 PR 专属显隐（`track_pianoroll_visible`，与 PR 画布
+    /// 一致）。预算对半分给两份，编辑时各自只重扫脏 key。
     pub fn sync_density(&mut self, budget: std::time::Duration) {
         let Self {
             data,

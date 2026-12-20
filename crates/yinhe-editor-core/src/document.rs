@@ -71,7 +71,7 @@ pub struct Document {
     /// 每帧由 `sync_density` 在预算内增量刷新。
     pub density: crate::density::NoteDensityMap,
     /// 滚动条音符密度预览——PR 用（跟随 PR 专属显隐
-    /// `track_pianoroll_visible ∪ 主音轨`，与 PR 画布一致）。
+    /// `track_pianoroll_visible`，与 PR 画布一致）。
     ///
     /// 与 [`Self::density`] 分开维护的原因：PR 与 AR 的轨道显隐互相独立，
     /// 同一份数据无法同时满足两种过滤；编辑时两份一起增量重扫，成本可忽略。

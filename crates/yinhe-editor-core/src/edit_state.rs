@@ -241,15 +241,12 @@ impl EditState {
         self.track_selected.iter().min().copied()
     }
 
-    /// PR 画布有效显隐 = `track_pianoroll_visible ∪ 主音轨`（主音轨强制可见）。
+    /// PR 画布有效显隐 = `track_pianoroll_visible`。
     ///
-    /// PR 渲染与 PR 滚动条密度预览共用本规则——单一来源，避免两边漂移
-    /// 导致"预览和画布不一致"。
+    /// 选中某条音轨不再强制把它显示在钢琴卷帘中：隐藏选中轨后 PR 只显示
+    /// 其余勾选轨；PR 渲染与滚动条密度预览共用本规则，避免两边漂移。
     pub fn pr_visible(&self) -> Vec<bool> {
-        let main = self.main_track();
-        (0..self.track_pianoroll_visible.len())
-            .map(|i| self.track_pianoroll_visible[i] || main == Some(i as u16))
-            .collect()
+        self.track_pianoroll_visible.clone()
     }
 
     /// 写入目标轨 = 主音轨，无选中时回退到首个非 Conductor 轨
@@ -378,5 +375,18 @@ mod tests {
         assert_eq!(edit.pianoroll_view.base.scroll_x, 0.0);
         assert!(edit.arrange_view.base.dirty);
         assert!(edit.pianoroll_view.base.dirty);
+    }
+    #[test]
+    fn pr_visible_does_not_force_selected_track() {
+        let state = EditState {
+            track_pianoroll_visible: vec![true, false, true],
+            track_selected: [1u16].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            state.pr_visible(),
+            vec![true, false, true],
+            "选中隐藏轨时 PR 显隐必须保持不变"
+        );
     }
 }
