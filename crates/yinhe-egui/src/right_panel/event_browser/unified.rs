@@ -60,41 +60,40 @@ const ROOT_NAMES: [&str; 12] = [
 /// 事件表数据行高（逻辑像素）：比常规列表行 32 紧凑，便于同屏查看大量事件。
 pub(crate) const EVENT_ROW_H: f32 = 22.0;
 
-fn build_events(doc: &Document, scope: Option<u16>, filter: &EventFilter) -> Vec<UnifiedEvent> {
+fn build_events(
+    doc: &Document,
+    scope: Option<u16>,
+    filter: EventFilter,
+    automation_target: Option<&yinhe_types::AutomationTarget>,
+) -> Vec<UnifiedEvent> {
     let model = &doc.data.model;
     let mut out = Vec::new();
-    // 指定了某个自动化目标时只显示该目标的事件（选中自动化轨的“此类自动化筛选”）。
-    if let Some(target) = filter.automation_target.as_ref() {
-        match scope {
-            Some(track_idx) => {
-                let Some(track) = model.tracks.get(track_idx as usize) else {
-                    return out;
-                };
-                if let Some(lane) = track.automation_lanes.iter().find(|l| &l.target == target) {
-                    let label = lane.target.display_name();
-                    for e in &lane.events {
-                        out.push(UnifiedEvent {
-                            tick: e.tick,
-                            kind: EventKind::Automation {
-                                label: label.clone(),
-                                value: crate::piano_view::automation_panel::format_display_value(
-                                    &lane.target,
-                                    e.value,
-                                ),
-                            },
-                        });
-                    }
-                }
+    // 选中自动化轨时自动只显示该目标的事件（覆盖其它类型勾选）；
+    // 每个自动化轨只有一种事件，所以选中哪个自动化轨就只看哪类事件。
+    if let Some(target) = automation_target {
+        if *target == yinhe_types::AutomationTarget::Tempo {
+            for e in &model.conductor.tempo.events {
+                out.push(UnifiedEvent {
+                    tick: e.tick,
+                    kind: EventKind::Tempo(e.value),
+                });
             }
-            None => {
-                if *target == yinhe_types::AutomationTarget::Tempo {
-                    for e in &model.conductor.tempo.events {
-                        out.push(UnifiedEvent {
-                            tick: e.tick,
-                            kind: EventKind::Tempo(e.value),
-                        });
-                    }
-                }
+        } else if let Some(track_idx) = scope
+            && let Some(track) = model.tracks.get(track_idx as usize)
+            && let Some(lane) = track.automation_lanes.iter().find(|l| &l.target == target)
+        {
+            let label = lane.target.display_name();
+            for e in &lane.events {
+                out.push(UnifiedEvent {
+                    tick: e.tick,
+                    kind: EventKind::Automation {
+                        label: label.clone(),
+                        value: crate::piano_view::automation_panel::format_display_value(
+                            &lane.target,
+                            e.value,
+                        ),
+                    },
+                });
             }
         }
         out.sort_by_key(|e| e.tick);
@@ -222,13 +221,14 @@ fn build_events(doc: &Document, scope: Option<u16>, filter: &EventFilter) -> Vec
 fn with_events<R>(
     doc: &mut Document,
     scope: Option<u16>,
-    filter: &EventFilter,
+    filter: EventFilter,
+    automation_target: Option<&yinhe_types::AutomationTarget>,
     f: impl FnOnce(&mut Document, &[UnifiedEvent]) -> R,
 ) -> R {
     let doc_id = doc.doc_id;
     let revision = doc.data.revision;
     let bits = filter.bits();
-    let automation_target = filter.automation_target.clone();
+    let automation_target = automation_target.cloned();
     let mut entry = CACHE.with(|c| c.borrow_mut().take());
     let valid = matches!(
         &entry,
@@ -244,8 +244,8 @@ fn with_events<R>(
             scope,
             revision,
             filter_bits: bits,
-            automation_target,
-            events: build_events(doc, scope, filter),
+            automation_target: automation_target.clone(),
+            events: build_events(doc, scope, filter, automation_target.as_ref()),
         });
     }
     let result = match &entry {
@@ -272,6 +272,29 @@ fn maintain_state(doc: &mut Document, state: &mut EventBrowserState) {
     state.fingerprint = Some(doc.data.revision);
 }
 
+/// 事件表当前应自动套用的自动化目标。
+///
+/// 选中某个自动化轨后，表内只看该自动化目标的事件；切换/取消自动化轨时立即
+/// 把 scope 与目标同步到新选择，不依赖漏斗菜单里的手动开关。
+fn sync_auto_automation_filter(
+    doc: &Document,
+    state: &mut EventBrowserState,
+) -> Option<yinhe_types::AutomationTarget> {
+    let current = doc
+        .edit
+        .arr_am_selected
+        .iter()
+        .min_by_key(|(track, target)| (*track, target.clone()))
+        .map(|(track, target)| (*track, target.clone()));
+    if current != state.last_auto_automation {
+        if let Some((track, _)) = &current {
+            state.selected_track = Some(*track);
+        }
+        state.last_auto_automation = current.clone();
+    }
+    current.map(|(_, target)| target)
+}
+
 /// 「事件」选项卡：统一时间线 + 轨道选择 + 漏斗筛选。返回跳转请求。
 pub fn show_events(
     ui: &mut egui::Ui,
@@ -284,13 +307,7 @@ pub fn show_events(
     };
     crate::right_panel::region_hint(ui, t!("hint.panel.event_table"));
     maintain_state(doc, state);
-    // 当前选中的自动化轨（用于漏斗里的“此类自动化筛选”入口）。
-    let selected_automation = doc
-        .edit
-        .arr_am_selected
-        .iter()
-        .min_by_key(|(track, target)| (*track, target.clone()))
-        .map(|(track, target)| (*track, target.clone()));
+    let auto_automation = sync_auto_automation_filter(doc, state);
     let bar_lookup = BarLookup::build(
         doc.data.model.meta.ppq,
         doc.data.model.tempo_map.time_sig_default.0,
@@ -352,7 +369,7 @@ pub fn show_events(
                     }
                 }
             });
-            let active = !state.filter.is_all();
+            let active = !state.filter.is_all() || auto_automation.is_some();
             let color = if active {
                 crate::theme::accent_active()
             } else {
@@ -390,7 +407,6 @@ pub fn show_events(
                 })
                 .fold(0.0, f32::max);
             let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
-            let mut jump_to_track: Option<u16> = None;
             egui::Popup::from_toggle_button_response(&resp)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(width)
@@ -412,27 +428,6 @@ pub fn show_events(
                                 &mut f.automation,
                                 t!("event_browser.filter.automation"),
                             );
-                            let candidate = selected_automation.clone().or_else(|| {
-                                f.automation_target
-                                    .clone()
-                                    .map(|t| (state.selected_track.unwrap_or(0), t))
-                            });
-                            if let Some((track, target)) = candidate {
-                                let mut only = f.automation_target.as_ref() == Some(&target);
-                                let label = t!(
-                                    "event_browser.filter.selected_automation",
-                                    name = target.display_name()
-                                );
-                                if crate::ui_kit::compat::checkbox(ui, &mut only, label.as_ref())
-                                    .changed()
-                                {
-                                    f.automation_target = only.then_some(target);
-                                    if only {
-                                        f.automation = true;
-                                        jump_to_track = Some(track);
-                                    }
-                                }
-                            }
                             crate::ui_kit::compat::checkbox(
                                 ui,
                                 &mut f.pc,
@@ -467,166 +462,176 @@ pub fn show_events(
                         },
                     );
                 });
-            if let Some(track) = jump_to_track {
-                state.selected_track = Some(track);
-            }
         },
     );
     ui.add_space(crate::scaling::scaled_font(ui.ctx(), crate::theme::GAP_SM));
 
     let scope = state.selected_track;
-    let filter = state.filter.clone();
+    let filter = state.filter;
     let clicked = Arc::new(std::sync::Mutex::new(None::<(u32, Option<(u16, u8)>)>));
     let clicked_cb = clicked.clone();
-    with_events(doc, scope, &filter, |_doc, events| {
-        if events.is_empty() {
-            crate::widgets::hint::empty_hint(ui, t!("event_browser.empty_events").as_ref());
-            return;
-        }
-        let event_count = events.len();
-        let header_h = crate::widgets::control::h(ui.ctx());
-        let body_h = crate::scaling::scaled_font(ui.ctx(), EVENT_ROW_H);
-        let font = egui::FontId::proportional(crate::scaling::scaled_font(
-            ui.ctx(),
-            crate::theme::BODY_FONT,
-        ));
-        crate::right_panel::panel_ui::row_card(ui, |ui| {
-            // 事件表行高即数据行高：去掉 egui 表格默认的上下各 2px 单元格外边距。
-            ui.visuals_mut().table.cell_margin = egui::Margin::symmetric(
-                crate::ui_kit::tokens::Tokens::active(ui.ctx())
-                    .px(4.0)
-                    .round() as i8,
-                0,
-            );
-            let tb = TableBuilder::new(ui)
-                .id_salt("eb_unified")
-                .striped(true)
-                .resizable(true)
-                .sense(egui::Sense::click())
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::initial(54.0).at_least(46.0).clip(true))
-                .column(Column::initial(62.0).at_least(52.0).clip(true))
-                .column(Column::remainder().clip(true));
-            tb.header(header_h, |mut h| {
-                for (col_idx, label) in [
-                    t!("event_browser.header.position").to_string(),
-                    t!("event_browser.column.type").to_string(),
-                    t!("event_browser.column.detail").to_string(),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    h.col(|ui| {
-                        let layout = if col_idx == 0 {
-                            egui::Layout::right_to_left(egui::Align::Center)
-                        } else {
-                            egui::Layout::left_to_right(egui::Align::Center)
-                        };
-                        ui.with_layout(layout, |ui| {
-                            let text =
-                                crate::right_panel::panel_ui::kicker_rich_text(ui.ctx(), &label);
-                            ui.add(egui::Label::new(text).truncate());
+    with_events(
+        doc,
+        scope,
+        filter,
+        auto_automation.as_ref(),
+        |_doc, events| {
+            if events.is_empty() {
+                crate::widgets::hint::empty_hint(ui, t!("event_browser.empty_events").as_ref());
+                return;
+            }
+            let event_count = events.len();
+            let header_h = crate::widgets::control::h(ui.ctx());
+            let body_h = crate::scaling::scaled_font(ui.ctx(), EVENT_ROW_H);
+            let font = egui::FontId::proportional(crate::scaling::scaled_font(
+                ui.ctx(),
+                crate::theme::BODY_FONT,
+            ));
+            crate::right_panel::panel_ui::row_card(ui, |ui| {
+                // 事件表行高即数据行高：去掉 egui 表格默认的上下各 2px 单元格外边距。
+                ui.visuals_mut().table.cell_margin = egui::Margin::symmetric(
+                    crate::ui_kit::tokens::Tokens::active(ui.ctx())
+                        .px(4.0)
+                        .round() as i8,
+                    0,
+                );
+                let tb = TableBuilder::new(ui)
+                    .id_salt("eb_unified")
+                    .striped(true)
+                    .resizable(true)
+                    .sense(egui::Sense::click())
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::initial(54.0).at_least(46.0).clip(true))
+                    .column(Column::initial(62.0).at_least(52.0).clip(true))
+                    .column(Column::remainder().clip(true));
+                tb.header(header_h, |mut h| {
+                    for (col_idx, label) in [
+                        t!("event_browser.header.position").to_string(),
+                        t!("event_browser.column.type").to_string(),
+                        t!("event_browser.column.detail").to_string(),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        h.col(|ui| {
+                            let layout = if col_idx == 0 {
+                                egui::Layout::right_to_left(egui::Align::Center)
+                            } else {
+                                egui::Layout::left_to_right(egui::Align::Center)
+                            };
+                            ui.with_layout(layout, |ui| {
+                                let text = crate::right_panel::panel_ui::kicker_rich_text(
+                                    ui.ctx(),
+                                    &label,
+                                );
+                                ui.add(egui::Label::new(text).truncate());
+                            });
                         });
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(body_h, event_count, |mut row| {
-                    let ev = &events[row.index()];
-                    let (type_label, detail) = match &ev.kind {
-                        EventKind::Note {
-                            key,
-                            velocity,
-                            end_tick,
-                        } => (
-                            t!("event_browser.title.notes").to_string(),
-                            t!(
-                                "event_browser.detail.note",
-                                key = key,
-                                velocity = velocity,
-                                gate = end_tick.saturating_sub(ev.tick)
-                            )
-                            .to_string(),
-                        ),
-                        EventKind::Pc { program } => (
-                            t!("event_browser.title.program_change").to_string(),
-                            t!("event_browser.detail.program", program = program).to_string(),
-                        ),
-                        EventKind::Automation { label, value } => (label.clone(), value.clone()),
-                        EventKind::Lyric(text) => {
-                            (t!("event_browser.title.lyrics").to_string(), text.clone())
-                        }
-                        EventKind::Chord(text) => {
-                            (t!("event_browser.title.chord").to_string(), text.clone())
-                        }
-                        EventKind::Tempo(bpm) => (
-                            t!("event_browser.title.tempo").to_string(),
-                            format!("{bpm:.2} BPM"),
-                        ),
-                        EventKind::TimeSig(num, den) => (
-                            t!("event_browser.title.timesig").to_string(),
-                            format!("{num}/{den}"),
-                        ),
-                        EventKind::KeySig(root, scale) => (
-                            t!("event_browser.title.keysig").to_string(),
-                            format!("{} {scale}", ROOT_NAMES[*root as usize % 12]),
-                        ),
-                        EventKind::Marker(text) => {
-                            (t!("event_browser.title.marker").to_string(), text.clone())
-                        }
-                    };
-                    row.col(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    }
+                })
+                .body(|body| {
+                    body.rows(body_h, event_count, |mut row| {
+                        let ev = &events[row.index()];
+                        let (type_label, detail) = match &ev.kind {
+                            EventKind::Note {
+                                key,
+                                velocity,
+                                end_tick,
+                            } => (
+                                t!("event_browser.title.notes").to_string(),
+                                t!(
+                                    "event_browser.detail.note",
+                                    key = key,
+                                    velocity = velocity,
+                                    gate = end_tick.saturating_sub(ev.tick)
+                                )
+                                .to_string(),
+                            ),
+                            EventKind::Pc { program } => (
+                                t!("event_browser.title.program_change").to_string(),
+                                t!("event_browser.detail.program", program = program).to_string(),
+                            ),
+                            EventKind::Automation { label, value } => {
+                                (label.clone(), value.clone())
+                            }
+                            EventKind::Lyric(text) => {
+                                (t!("event_browser.title.lyrics").to_string(), text.clone())
+                            }
+                            EventKind::Chord(text) => {
+                                (t!("event_browser.title.chord").to_string(), text.clone())
+                            }
+                            EventKind::Tempo(bpm) => (
+                                t!("event_browser.title.tempo").to_string(),
+                                format!("{bpm:.2} BPM"),
+                            ),
+                            EventKind::TimeSig(num, den) => (
+                                t!("event_browser.title.timesig").to_string(),
+                                format!("{num}/{den}"),
+                            ),
+                            EventKind::KeySig(root, scale) => (
+                                t!("event_browser.title.keysig").to_string(),
+                                format!("{} {scale}", ROOT_NAMES[*root as usize % 12]),
+                            ),
+                            EventKind::Marker(text) => {
+                                (t!("event_browser.title.marker").to_string(), text.clone())
+                            }
+                        };
+                        row.col(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(bar_lookup.format(ev.tick))
+                                                .size(font.size)
+                                                .color(crate::theme::text_secondary()),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                        });
+                        row.col(|ui| {
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(bar_lookup.format(ev.tick))
+                                    egui::RichText::new(type_label)
                                         .size(font.size)
                                         .color(crate::theme::text_secondary()),
                                 )
                                 .truncate(),
                             );
                         });
+                        row.col(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(detail)
+                                        .size(font.size)
+                                        .color(crate::theme::text_secondary()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        if row
+                            .response()
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            let note = match ev.kind {
+                                EventKind::Note { key, .. } => scope.map(|t| (t, key)),
+                                _ => None,
+                            };
+                            *clicked_cb.lock().unwrap() = Some((ev.tick, note));
+                        }
                     });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(type_label)
-                                    .size(font.size)
-                                    .color(crate::theme::text_secondary()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(detail)
-                                    .size(font.size)
-                                    .color(crate::theme::text_secondary()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                    if row
-                        .response()
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        let note = match ev.kind {
-                            EventKind::Note { key, .. } => scope.map(|t| (t, key)),
-                            _ => None,
-                        };
-                        *clicked_cb.lock().unwrap() = Some((ev.tick, note));
-                    }
                 });
             });
-        });
-        ui.add_space(2.0);
-        crate::right_panel::panel_ui::caption(
-            ui,
-            t!("panel.event_browser.caption", n = event_count).as_ref(),
-        );
-    });
+            ui.add_space(2.0);
+            crate::right_panel::panel_ui::caption(
+                ui,
+                t!("panel.event_browser.caption", n = event_count).as_ref(),
+            );
+        },
+    );
     let req = clicked.lock().ok().and_then(|mut g| g.take());
     req.map(|(tick, note)| JumpRequest { tick, note })
 }
@@ -638,13 +643,13 @@ mod tests {
     #[test]
     fn unified_events_are_sorted_and_filtered() {
         let doc = yinhe_test_helpers::make_test_document();
-        let all = build_events(&doc, Some(0), &EventFilter::default());
+        let all = build_events(&doc, Some(0), EventFilter::default(), None);
         assert!(all.windows(2).all(|w| w[0].tick <= w[1].tick));
         let f = EventFilter {
             notes: false,
             ..Default::default()
         };
-        let no_notes = build_events(&doc, Some(0), &f);
+        let no_notes = build_events(&doc, Some(0), f, None);
         assert!(
             no_notes
                 .iter()
@@ -652,11 +657,11 @@ mod tests {
         );
     }
 
-    /// 选中自动化目标的“此类筛选”只保留该目标的自动化事件，清空后恢复全部类型。
+    /// 选中自动化轨后自动只显示该目标的事件；切换/取消后立即变化。
     #[test]
     fn automation_target_filter_keeps_only_that_target() {
         use yinhe_types::AutomationTarget;
-        let doc = yinhe_test_helpers::make_test_document();
+        let mut doc = yinhe_test_helpers::make_test_document();
         let target = AutomationTarget::CC { controller: 7 };
         let track_idx = doc
             .data
@@ -665,22 +670,58 @@ mod tests {
             .iter()
             .position(|t| t.automation_lanes.iter().any(|l| l.target == target))
             .expect("测试模型应含 CC7 自动化");
-        let filter = EventFilter {
-            automation_target: Some(target.clone()),
-            ..Default::default()
-        };
-        let events = build_events(&doc, Some(track_idx as u16), &filter);
+        let filter = EventFilter::default();
+        let events = build_events(&doc, Some(track_idx as u16), filter, Some(&target));
         assert_eq!(events.len(), 2, "只应保留 CC7 的两个锚点");
         assert!(events.iter().all(|e| match &e.kind {
             EventKind::Automation { label, .. } => label == &target.display_name(),
             _ => false,
         }));
 
-        let missing = EventFilter {
-            automation_target: Some(AutomationTarget::CC { controller: 10 }),
-            ..Default::default()
-        };
-        assert!(build_events(&doc, Some(track_idx as u16), &missing).is_empty());
+        let mut state = EventBrowserState::default();
+        state.selected_track = Some(0);
+        doc.edit
+            .arr_am_selected
+            .insert((track_idx as u16, target.clone()));
+        let auto = sync_auto_automation_filter(&doc, &mut state);
+        assert_eq!(auto.as_ref(), Some(&target));
+        assert_eq!(state.selected_track, Some(track_idx as u16));
+        assert!(
+            !build_events(
+                &doc,
+                state.selected_track,
+                EventFilter::default(),
+                auto.as_ref()
+            )
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Note { .. }))
+        );
+
+        // 换另一个自动化目标 → 自动筛选立即跟着变。
+        let other = AutomationTarget::CC { controller: 10 };
+        doc.edit.arr_am_selected.clear();
+        doc.edit
+            .arr_am_selected
+            .insert((track_idx as u16, other.clone()));
+        let auto = sync_auto_automation_filter(&doc, &mut state);
+        assert_eq!(auto.as_ref(), Some(&other));
+        assert!(build_events(&doc, Some(track_idx as u16), filter, auto.as_ref()).is_empty());
+
+        // 取消选中自动化轨 → 恢复普通类型筛选。
+        doc.edit.arr_am_selected.clear();
+        assert_eq!(sync_auto_automation_filter(&doc, &mut state), None);
+    }
+
+    /// Tempo 自动化轨自动筛选时走 Conductor tempo，不受 scope 影响。
+    #[test]
+    fn automation_target_filter_handles_tempo() {
+        use yinhe_types::AutomationTarget;
+        let doc = yinhe_test_helpers::make_test_document();
+        let target = AutomationTarget::Tempo;
+        let count = doc.data.model.conductor.tempo.events.len();
+        let events = build_events(&doc, Some(0), EventFilter::default(), Some(&target));
+        assert_eq!(events.len(), count);
+        assert!(events.iter().all(|e| matches!(e.kind, EventKind::Tempo(_))));
     }
 
     /// 事件表：数据行采用紧凑行高，且奇偶行绘制主题斑马纹。
