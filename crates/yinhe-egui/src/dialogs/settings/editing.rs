@@ -67,20 +67,6 @@ pub fn show_editing_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
     set_card(ui, |ui| {
         set_row(
             ui,
-            t!("settings.editing.clip_title").as_ref(),
-            t!("settings.editing.clip_hint").as_ref(),
-            |ui| {
-                if crate::ui_kit::compat::switch(ui, &mut settings.clip_enabled)
-                    .on_hover_text(t!("settings.editing.clip_enabled_hint").as_ref())
-                    .changed()
-                {
-                    changed = true;
-                }
-            },
-        );
-
-        set_row(
-            ui,
             t!("settings.editing.quick_delete_title").as_ref(),
             t!("settings.editing.quick_delete_hint").as_ref(),
             |ui| {

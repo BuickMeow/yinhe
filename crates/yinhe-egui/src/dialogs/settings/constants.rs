@@ -307,13 +307,6 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
     },
     SettingItem {
         cat: 6,
-        zh: "启用 Clip（实验性）",
-        en: "Enable Clips (Experimental)",
-        ja: "Clip を有効化（実験的）",
-        ko: "Clip 활성화(실험적)",
-    },
-    SettingItem {
-        cat: 6,
         zh: "快速删除音符方式",
         en: "Quick delete note",
         ja: "クイック削除",
