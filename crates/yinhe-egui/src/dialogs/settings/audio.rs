@@ -6,9 +6,12 @@ use super::{
     settings_combo_select,
 };
 use crate::audio_settings::{AudioSettings, Interpolation};
+use yinhe_editor_core::profile::Cap;
 
 pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
+    // 录音输入设备 / 监听 / 延迟补偿是 DAW 录音专属；黑乐谱隐藏。
+    let recording = settings.profile.has(Cap::Recording);
     super::page_heading(
         ui,
         t!("settings.audio.heading").as_ref(),
@@ -108,42 +111,53 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
             },
         );
 
-        set_row(
-            ui,
-            t!("settings.audio.input_title").as_ref(),
-            t!("settings.audio.input_hint").as_ref(),
-            |ui| {
-                let default_input = t!("settings.audio.default_input_short").to_string();
-                let current_input = settings
-                    .input_device_name
-                    .clone()
-                    .unwrap_or_else(|| default_input.clone());
-                let labels: Vec<String> = std::iter::once(default_input)
-                    .chain(settings.ui_session.available_input_devices.iter().cloned())
-                    .collect();
-                let width = combo_width_for(ui, labels.iter().map(String::as_str));
-                crate::ui_kit::compat::combo_box(ui, "input_device", current_input, width, |ui| {
-                    for device_name in settings.ui_session.available_input_devices.clone() {
-                        let selected = settings.input_device_name.as_ref() == Some(&device_name);
-                        if crate::ui_kit::compat::combo_item(ui, selected, &device_name).clicked() {
-                            settings.input_device_name = Some(device_name);
-                            changed = true;
-                        }
-                    }
-                    let is_default = settings.input_device_name.is_none();
-                    if crate::ui_kit::compat::combo_item(
+        if recording {
+            set_row(
+                ui,
+                t!("settings.audio.input_title").as_ref(),
+                t!("settings.audio.input_hint").as_ref(),
+                |ui| {
+                    let default_input = t!("settings.audio.default_input_short").to_string();
+                    let current_input = settings
+                        .input_device_name
+                        .clone()
+                        .unwrap_or_else(|| default_input.clone());
+                    let labels: Vec<String> = std::iter::once(default_input)
+                        .chain(settings.ui_session.available_input_devices.iter().cloned())
+                        .collect();
+                    let width = combo_width_for(ui, labels.iter().map(String::as_str));
+                    crate::ui_kit::compat::combo_box(
                         ui,
-                        is_default,
-                        t!("settings.audio.default_input_short").as_ref(),
-                    )
-                    .clicked()
-                    {
-                        settings.input_device_name = None;
-                        changed = true;
-                    }
-                });
-            },
-        );
+                        "input_device",
+                        current_input,
+                        width,
+                        |ui| {
+                            for device_name in settings.ui_session.available_input_devices.clone() {
+                                let selected =
+                                    settings.input_device_name.as_ref() == Some(&device_name);
+                                if crate::ui_kit::compat::combo_item(ui, selected, &device_name)
+                                    .clicked()
+                                {
+                                    settings.input_device_name = Some(device_name);
+                                    changed = true;
+                                }
+                            }
+                            let is_default = settings.input_device_name.is_none();
+                            if crate::ui_kit::compat::combo_item(
+                                ui,
+                                is_default,
+                                t!("settings.audio.default_input_short").as_ref(),
+                            )
+                            .clicked()
+                            {
+                                settings.input_device_name = None;
+                                changed = true;
+                            }
+                        },
+                    );
+                },
+            );
+        }
 
         // 设备列表变更（热插拔等）后手动刷新
         set_row_plain(ui, t!("settings.refresh_devices").as_ref(), |ui| {
@@ -165,38 +179,40 @@ pub fn show_audio_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         });
     });
 
-    set_separator(ui);
-    set_card(ui, |ui| {
-        set_row(
-            ui,
-            t!("settings.audio.record_monitor").as_ref(),
-            t!("settings.audio.record_monitor_hint").as_ref(),
-            |ui| {
-                if crate::ui_kit::compat::switch(ui, &mut settings.record_monitor).changed() {
-                    changed = true;
-                }
-            },
-        );
+    if recording {
+        set_separator(ui);
+        set_card(ui, |ui| {
+            set_row(
+                ui,
+                t!("settings.audio.record_monitor").as_ref(),
+                t!("settings.audio.record_monitor_hint").as_ref(),
+                |ui| {
+                    if crate::ui_kit::compat::switch(ui, &mut settings.record_monitor).changed() {
+                        changed = true;
+                    }
+                },
+            );
 
-        set_row(
-            ui,
-            t!("settings.audio.record_offset_title").as_ref(),
-            t!("settings.audio.record_offset_hint").as_ref(),
-            |ui| {
-                if crate::ui_kit::compat::stepper(&mut settings.record_offset_ms)
-                    .range(0.0..=500.0)
-                    .step(10.0)
-                    .suffix(" ms")
-                    .decimals(1)
-                    .width(120.0)
-                    .show(ui)
-                    .changed()
-                {
-                    changed = true;
-                }
-            },
-        );
-    });
+            set_row(
+                ui,
+                t!("settings.audio.record_offset_title").as_ref(),
+                t!("settings.audio.record_offset_hint").as_ref(),
+                |ui| {
+                    if crate::ui_kit::compat::stepper(&mut settings.record_offset_ms)
+                        .range(0.0..=500.0)
+                        .step(10.0)
+                        .suffix(" ms")
+                        .decimals(1)
+                        .width(120.0)
+                        .show(ui)
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
+        });
+    }
 
     set_separator(ui);
     set_card(ui, |ui| {

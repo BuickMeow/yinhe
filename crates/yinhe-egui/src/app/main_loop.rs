@@ -884,7 +884,9 @@ impl eframe::App for App {
                 };
             self.layout_needs_save = true;
         }
-        if let Some(enabled) = playback_response.set_automation_write {
+        if let Some(enabled) = playback_response.set_automation_write
+            && self.cap(Cap::Recording)
+        {
             self.settings.audio_mut().automation_write = enabled;
             self.settings.audio_mut().save();
         }
@@ -959,8 +961,10 @@ impl eframe::App for App {
             self.apply_timecode_events(&ctx, playback_response.timecode_events);
         }
 
-        // ── MIDI/音频录音切换（REC 按钮 / macOS 播放菜单）──
-        if transport_response.record_toggle || menu_record || playback_response.record {
+        // ── MIDI/音频录音切换（REC 按钮 / macOS 播放菜单；DAW 专属）──
+        if self.cap(Cap::Recording)
+            && (transport_response.record_toggle || menu_record || playback_response.record)
+        {
             if self.audio.midi_recording.is_some() || self.audio.recorder.is_some() {
                 self.stop_recording();
                 self.stop_audio_recording();

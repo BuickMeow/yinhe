@@ -41,6 +41,11 @@ impl App {
         if self.jobs.file_loader.is_loading() || self.audio.state.pending_doc_activate.is_some() {
             return;
         }
+        // 切到不开放录音的工作区：先结束进行中的 MIDI / 音频录音。
+        if !profile.has(Cap::Recording) {
+            self.stop_recording();
+            self.stop_audio_recording();
+        }
         self.sync_all_plugin_states();
         {
             let Self {
@@ -271,6 +276,16 @@ impl App {
                     }
                 }
             }
+        }
+        // Clip 是 DAW 专属能力：切到黑乐谱后退出 CLIP 模式，避免残留状态。
+        if !self.cap(Cap::Clip) {
+            for doc in &mut self.docs.workspace_mut().documents {
+                doc.edit.pr_clip_mode = false;
+            }
+        }
+        // 录音 / 写入自动化是 DAW 专属能力。
+        if !self.cap(Cap::Recording) {
+            self.settings.audio_mut().automation_write = false;
         }
         // 视图开关守卫：能力裁剪后至少留一个视图，避免主区域空白。
         if !self.layout.any_view() {

@@ -46,6 +46,7 @@ impl App {
         let midi_only_automation =
             !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument);
         let audio_edit_enabled = self.cap(Cap::AudioTrack);
+        let clip_enabled = self.cap(Cap::Clip) && self.settings.audio().clip_enabled;
         {
             let mut guard = crate::app::main_loop::ReplaceGuard::new(
                 &mut self.docs.workspace_mut().documents[idx],
@@ -58,7 +59,7 @@ impl App {
                 active_tool: &arrange_tool,
                 min_border_width: self.settings.audio_mut().min_border_width,
                 revision: guard.as_ref().data.revision,
-                clip_enabled: self.settings.audio_mut().clip_enabled,
+                clip_enabled,
                 midi_only_automation,
                 audio_edit_enabled,
             };
@@ -121,8 +122,10 @@ impl App {
         if needs_audio_notify {
             self.notify_audio_model_changed();
         }
-        // 双击 Master 行：展开底部设备链并切换语境。
-        if let Some(context) = dock_req {
+        // 双击 Master 行：展开底部设备链并切换语境（仅 DAW 开放设备链）。
+        if self.cap(Cap::MixerView)
+            && let Some(context) = dock_req
+        {
             self.layout.show_bottom_dock = true;
             self.layout_needs_save = true;
             let selected_track = self.docs.workspace_mut().documents[idx]
@@ -321,7 +324,8 @@ impl App {
             if !focused {
                 doc.edit.scale_expand_latched = false;
             }
-            let clip_enabled = self.settings.audio().clip_enabled;
+            let clip_enabled =
+                self.settings.audio().profile.has(Cap::Clip) && self.settings.audio().clip_enabled;
             let working_choice = crate::chrome::pr_toolbar::show(
                 ui,
                 tool_rect,

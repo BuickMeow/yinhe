@@ -293,6 +293,7 @@ pub(crate) fn show(
             track_meters,
             master_meter,
             &mut no_drag_rects,
+            midi_only,
         );
         audio_dirty |= track_audio_dirty;
         actions.extend(track_actions);

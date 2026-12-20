@@ -306,6 +306,8 @@ pub(super) fn draw_track_row(
     // Conductor 行显示的主输出电平表（每帧 master_display）。
     master_meter: &crate::widgets::meter::StereoMeter,
     no_drag_rects: &mut Vec<egui::Rect>,
+    // 黑乐谱工作区：所有 MIDI 轨直接显示 MIDI 源通道（不区分 LC/AP）。
+    midi_only: bool,
 ) -> (bool, Vec<super::types::TrackAction>) {
     let mut audio_dirty = false;
     let mut actions = Vec::new();
@@ -361,8 +363,9 @@ pub(super) fn draw_track_row(
                     .audio_channel
                     .map(crate::mix::audio_label)
                     .unwrap_or_else(|| "Audio--".to_string()),
-                // MIDI 轨：OwnLc 无徽标（一轨一通道，普通 DAW 轨道），
-                // AP 显示端口+通道。
+                // 黑乐谱：只有 MIDI 源通道，直接显示 A01。
+                // DAW：OwnLc 无徽标（一轨一通道），AP 显示端口+通道。
+                Some(_) if midi_only => crate::mix::midi_label(ti.port, ti.channel),
                 Some(t) => {
                     crate::mix::track_target_label(t.effective_audio_target(), ti.port, ti.channel)
                 }

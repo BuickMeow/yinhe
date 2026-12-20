@@ -81,6 +81,7 @@ fn track_context_menu(
     track_selected: &HashSet<u16>,
     conductor_track_idx: Option<u16>,
     num_tracks: usize,
+    midi_only: bool,
     actions: &mut Vec<TrackAction>,
 ) {
     let track_idx = track_info.get(idx).map(|t| t.index).unwrap_or(0);
@@ -119,7 +120,8 @@ fn track_context_menu(
             shortcuts::ACTION_TRACK_PROPERTIES,
             TrackMenuChoice::Action(TrackAction::ShowProperties { idx }),
         );
-        if is_conductor {
+        // 设备链是 DAW 专属；黑乐谱没有混音/插件设备链入口。
+        if is_conductor && !midi_only {
             push_track_item(
                 &mut menu,
                 t!("arrange.open_device_chain").as_ref(),
@@ -431,6 +433,7 @@ pub fn handle_interactions(
             track_selected,
             conductor_track_idx,
             num_tracks,
+            midi_only,
             actions,
         );
     }
