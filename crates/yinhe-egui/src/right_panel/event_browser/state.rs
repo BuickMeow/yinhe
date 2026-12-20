@@ -9,7 +9,10 @@ pub struct JumpRequest {
 }
 
 /// 事件类型漏斗筛选（全部默认开启）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// `automation_target`：非空时只显示该自动化目标的锚点（按选中自动化轨筛选），
+/// 覆盖其它类型勾选；清空后恢复普通类型筛选。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventFilter {
     pub notes: bool,
     pub automation: bool,
@@ -19,6 +22,7 @@ pub struct EventFilter {
     pub time_sig: bool,
     pub key_sig: bool,
     pub markers: bool,
+    pub automation_target: Option<yinhe_types::AutomationTarget>,
 }
 
 impl Default for EventFilter {
@@ -32,12 +36,13 @@ impl Default for EventFilter {
             time_sig: true,
             key_sig: true,
             markers: true,
+            automation_target: None,
         }
     }
 }
 
 impl EventFilter {
-    pub fn bits(self) -> u16 {
+    pub fn bits(&self) -> u16 {
         (self.notes as u16)
             | (self.automation as u16) << 1
             | (self.pc as u16) << 2
@@ -48,8 +53,8 @@ impl EventFilter {
             | (self.markers as u16) << 7
     }
 
-    pub fn is_all(self) -> bool {
-        self.bits() == u16::from(u8::MAX)
+    pub fn is_all(&self) -> bool {
+        self.automation_target.is_none() && self.bits() == u16::from(u8::MAX)
     }
 }
 

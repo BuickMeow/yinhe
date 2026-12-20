@@ -45,6 +45,7 @@ struct CacheEntry {
     scope: Option<u16>,
     revision: u64,
     filter_bits: u16,
+    automation_target: Option<yinhe_types::AutomationTarget>,
     events: Vec<UnifiedEvent>,
 }
 
@@ -59,9 +60,46 @@ const ROOT_NAMES: [&str; 12] = [
 /// 事件表数据行高（逻辑像素）：比常规列表行 32 紧凑，便于同屏查看大量事件。
 pub(crate) const EVENT_ROW_H: f32 = 22.0;
 
-fn build_events(doc: &Document, scope: Option<u16>, filter: EventFilter) -> Vec<UnifiedEvent> {
+fn build_events(doc: &Document, scope: Option<u16>, filter: &EventFilter) -> Vec<UnifiedEvent> {
     let model = &doc.data.model;
     let mut out = Vec::new();
+    // 指定了某个自动化目标时只显示该目标的事件（选中自动化轨的“此类自动化筛选”）。
+    if let Some(target) = filter.automation_target.as_ref() {
+        match scope {
+            Some(track_idx) => {
+                let Some(track) = model.tracks.get(track_idx as usize) else {
+                    return out;
+                };
+                if let Some(lane) = track.automation_lanes.iter().find(|l| &l.target == target) {
+                    let label = lane.target.display_name();
+                    for e in &lane.events {
+                        out.push(UnifiedEvent {
+                            tick: e.tick,
+                            kind: EventKind::Automation {
+                                label: label.clone(),
+                                value: crate::piano_view::automation_panel::format_display_value(
+                                    &lane.target,
+                                    e.value,
+                                ),
+                            },
+                        });
+                    }
+                }
+            }
+            None => {
+                if *target == yinhe_types::AutomationTarget::Tempo {
+                    for e in &model.conductor.tempo.events {
+                        out.push(UnifiedEvent {
+                            tick: e.tick,
+                            kind: EventKind::Tempo(e.value),
+                        });
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|e| e.tick);
+        return out;
+    }
     match scope {
         Some(track_idx) => {
             let Some(track) = model.tracks.get(track_idx as usize) else {
@@ -184,16 +222,21 @@ fn build_events(doc: &Document, scope: Option<u16>, filter: EventFilter) -> Vec<
 fn with_events<R>(
     doc: &mut Document,
     scope: Option<u16>,
-    filter: EventFilter,
+    filter: &EventFilter,
     f: impl FnOnce(&mut Document, &[UnifiedEvent]) -> R,
 ) -> R {
     let doc_id = doc.doc_id;
     let revision = doc.data.revision;
     let bits = filter.bits();
+    let automation_target = filter.automation_target.clone();
     let mut entry = CACHE.with(|c| c.borrow_mut().take());
     let valid = matches!(
         &entry,
-        Some(e) if e.doc_id == doc_id && e.scope == scope && e.revision == revision && e.filter_bits == bits
+        Some(e) if e.doc_id == doc_id
+            && e.scope == scope
+            && e.revision == revision
+            && e.filter_bits == bits
+            && e.automation_target == automation_target
     );
     if !valid {
         entry = Some(CacheEntry {
@@ -201,6 +244,7 @@ fn with_events<R>(
             scope,
             revision,
             filter_bits: bits,
+            automation_target,
             events: build_events(doc, scope, filter),
         });
     }
@@ -240,6 +284,13 @@ pub fn show_events(
     };
     crate::right_panel::region_hint(ui, t!("hint.panel.event_table"));
     maintain_state(doc, state);
+    // 当前选中的自动化轨（用于漏斗里的“此类自动化筛选”入口）。
+    let selected_automation = doc
+        .edit
+        .arr_am_selected
+        .iter()
+        .min_by_key(|(track, target)| (*track, target.clone()))
+        .map(|(track, target)| (*track, target.clone()));
     let bar_lookup = BarLookup::build(
         doc.data.model.meta.ppq,
         doc.data.model.tempo_map.time_sig_default.0,
@@ -339,6 +390,7 @@ pub fn show_events(
                 })
                 .fold(0.0, f32::max);
             let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
+            let mut jump_to_track: Option<u16> = None;
             egui::Popup::from_toggle_button_response(&resp)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(width)
@@ -360,6 +412,27 @@ pub fn show_events(
                                 &mut f.automation,
                                 t!("event_browser.filter.automation"),
                             );
+                            let candidate = selected_automation.clone().or_else(|| {
+                                f.automation_target
+                                    .clone()
+                                    .map(|t| (state.selected_track.unwrap_or(0), t))
+                            });
+                            if let Some((track, target)) = candidate {
+                                let mut only = f.automation_target.as_ref() == Some(&target);
+                                let label = t!(
+                                    "event_browser.filter.selected_automation",
+                                    name = target.display_name()
+                                );
+                                if crate::ui_kit::compat::checkbox(ui, &mut only, label.as_ref())
+                                    .changed()
+                                {
+                                    f.automation_target = only.then_some(target);
+                                    if only {
+                                        f.automation = true;
+                                        jump_to_track = Some(track);
+                                    }
+                                }
+                            }
                             crate::ui_kit::compat::checkbox(
                                 ui,
                                 &mut f.pc,
@@ -394,15 +467,18 @@ pub fn show_events(
                         },
                     );
                 });
+            if let Some(track) = jump_to_track {
+                state.selected_track = Some(track);
+            }
         },
     );
     ui.add_space(crate::scaling::scaled_font(ui.ctx(), crate::theme::GAP_SM));
 
     let scope = state.selected_track;
-    let filter = state.filter;
+    let filter = state.filter.clone();
     let clicked = Arc::new(std::sync::Mutex::new(None::<(u32, Option<(u16, u8)>)>));
     let clicked_cb = clicked.clone();
-    with_events(doc, scope, filter, |_doc, events| {
+    with_events(doc, scope, &filter, |_doc, events| {
         if events.is_empty() {
             crate::widgets::hint::empty_hint(ui, t!("event_browser.empty_events").as_ref());
             return;
@@ -562,18 +638,49 @@ mod tests {
     #[test]
     fn unified_events_are_sorted_and_filtered() {
         let doc = yinhe_test_helpers::make_test_document();
-        let all = build_events(&doc, Some(0), EventFilter::default());
+        let all = build_events(&doc, Some(0), &EventFilter::default());
         assert!(all.windows(2).all(|w| w[0].tick <= w[1].tick));
         let f = EventFilter {
             notes: false,
             ..Default::default()
         };
-        let no_notes = build_events(&doc, Some(0), f);
+        let no_notes = build_events(&doc, Some(0), &f);
         assert!(
             no_notes
                 .iter()
                 .all(|e| !matches!(e.kind, EventKind::Note { .. }))
         );
+    }
+
+    /// 选中自动化目标的“此类筛选”只保留该目标的自动化事件，清空后恢复全部类型。
+    #[test]
+    fn automation_target_filter_keeps_only_that_target() {
+        use yinhe_types::AutomationTarget;
+        let doc = yinhe_test_helpers::make_test_document();
+        let target = AutomationTarget::CC { controller: 7 };
+        let track_idx = doc
+            .data
+            .model
+            .tracks
+            .iter()
+            .position(|t| t.automation_lanes.iter().any(|l| l.target == target))
+            .expect("测试模型应含 CC7 自动化");
+        let filter = EventFilter {
+            automation_target: Some(target.clone()),
+            ..Default::default()
+        };
+        let events = build_events(&doc, Some(track_idx as u16), &filter);
+        assert_eq!(events.len(), 2, "只应保留 CC7 的两个锚点");
+        assert!(events.iter().all(|e| match &e.kind {
+            EventKind::Automation { label, .. } => label == &target.display_name(),
+            _ => false,
+        }));
+
+        let missing = EventFilter {
+            automation_target: Some(AutomationTarget::CC { controller: 10 }),
+            ..Default::default()
+        };
+        assert!(build_events(&doc, Some(track_idx as u16), &missing).is_empty());
     }
 
     /// 事件表：数据行采用紧凑行高，且奇偶行绘制主题斑马纹。
