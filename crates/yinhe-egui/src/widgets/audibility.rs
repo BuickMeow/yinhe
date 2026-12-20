@@ -1,11 +1,13 @@
 //! 听感开关图标。
 //!
 //! 发声对象用音量图标（`volume_up` / `volume_off`）；自动化 lane 不发声、
-//! 只影响参数，用单独的自动化曲线图标（`auto_graph`）。图标无外框，
-//! 命中区固定 14px，颜色区分激活与关闭状态。
+//! 只影响参数，启用用自动化曲线（`auto_graph`），旁通用禁用圆圈斜杠
+//! （`do_not_disturb`）。图标无外框，命中区固定 14px，颜色区分激活与关闭状态。
 
 use eframe::egui;
-use egui_material_icons::icons::{ICON_AUTO_GRAPH, ICON_VOLUME_OFF, ICON_VOLUME_UP};
+use egui_material_icons::icons::{
+    ICON_AUTO_GRAPH, ICON_DO_NOT_DISTURB, ICON_VOLUME_OFF, ICON_VOLUME_UP,
+};
 
 /// 命中区边长（px）。图标视觉尺寸与命中区一致，方便点击。
 pub(crate) const HIT: f32 = 14.0;
@@ -55,21 +57,25 @@ pub(crate) fn sound(
     icon(ui, rect, glyph, family, audible, id)
 }
 
-/// 自动化 lane 的听感开关：不发声、影响参数，固定用自动化曲线图标。
+/// 自动化 lane 的听感开关：启用 = 自动化曲线，旁通 = 禁用圆圈斜杠。
 pub(crate) fn automation(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     active: bool,
     id: egui::Id,
 ) -> egui::Response {
-    icon(
-        ui,
-        rect,
-        ICON_AUTO_GRAPH.codepoint,
-        ICON_AUTO_GRAPH.font_family(),
-        active,
-        id,
-    )
+    let (glyph, family) = automation_glyph(active);
+    icon(ui, rect, glyph, family, active, id)
+}
+
+/// 自动化听感开关的字形：启用/旁通使用不同图标，和音量开关一致。
+fn automation_glyph(active: bool) -> (&'static str, egui::FontFamily) {
+    let icon = if active {
+        ICON_AUTO_GRAPH
+    } else {
+        ICON_DO_NOT_DISTURB
+    };
+    (icon.codepoint, icon.font_family())
 }
 
 #[cfg(test)]
@@ -140,5 +146,14 @@ mod tests {
     fn automation_icon_uses_third_glyph() {
         assert_ne!(ICON_AUTO_GRAPH.codepoint, ICON_VOLUME_UP.codepoint);
         assert_ne!(ICON_AUTO_GRAPH.codepoint, ICON_VOLUME_OFF.codepoint);
+    }
+
+    /// 旁通必须换成独立图标，不能只靠颜色区分；且与音量静音图标不同。
+    #[test]
+    fn automation_bypass_uses_do_not_disturb_glyph() {
+        assert_eq!(automation_glyph(true).0, ICON_AUTO_GRAPH.codepoint);
+        assert_eq!(automation_glyph(false).0, ICON_DO_NOT_DISTURB.codepoint);
+        assert_ne!(automation_glyph(true).0, automation_glyph(false).0);
+        assert_ne!(ICON_DO_NOT_DISTURB.codepoint, ICON_VOLUME_OFF.codepoint);
     }
 }
