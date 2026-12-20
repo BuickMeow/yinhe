@@ -173,7 +173,24 @@ impl Document {
     /// current track count.
     /// Called after track structure changes (add/remove/move/undo/redo).
     pub(crate) fn sync_track_caches(&mut self) {
-        self.sync_track_caches_with_dark(true);
+        // 保留当前 Conductor 缓存色（随主题同步，可能是亮色主题的深色字），
+        // 不能因增删轨/undo/redo 把它重置成暗色主题的浅色，否则浅色背景下
+        // 折叠 Tempo 竖线/Conductor 曲线会变成白线而“消失”。
+        let conductor_color = self
+            .edit
+            .track_cache
+            .conductor_idx
+            .and_then(|c| self.edit.track_cache.colors.get(c as usize).copied())
+            .unwrap_or_else(|| {
+                let c = yinhe_theme::base::BaseColors::DARK.text;
+                [
+                    c.r as f32 / 255.0,
+                    c.g as f32 / 255.0,
+                    c.b as f32 / 255.0,
+                    1.0,
+                ]
+            });
+        self.sync_track_caches_with_conductor_color(conductor_color);
     }
 }
 

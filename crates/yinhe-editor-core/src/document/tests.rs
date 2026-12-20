@@ -773,6 +773,23 @@ fn conductor_sync_with_text_primary_changes_cache() {
     );
 }
 
+/// 回归：增删轨/undo 后的缓存重建不能把亮色主题的 Conductor 色重置回暗色浅色，
+/// 否则浅色背景下折叠 Tempo 预览（白线）不可见。
+#[test]
+fn sync_track_caches_preserves_conductor_theme_color() {
+    let mut doc = Document::empty();
+    let light_c = yinhe_theme::base::BaseColors::LIGHT.text;
+    let light_f = [
+        light_c.r as f32 / 255.0,
+        light_c.g as f32 / 255.0,
+        light_c.b as f32 / 255.0,
+        1.0,
+    ];
+    doc.sync_track_caches_with_conductor_color(light_f);
+    doc.sync_track_caches();
+    assert_eq!(doc.edit.track_cache.colors[0], light_f);
+}
+
 /// 回归：加载器已构建的模型跳过末尾 rebuild 后，文档统计/轨信息与普通路径一致。
 #[test]
 fn from_built_model_matches_from_model_on_parsed_midi() {

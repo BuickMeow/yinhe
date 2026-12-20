@@ -3718,6 +3718,142 @@ fn ar_ghost_preview_replaces_original_lane() {
     assert!(px(80, 60)[3] > 0, "ghost 新位置应绘制在子行 y_offset 上");
 }
 
+#[test]
+fn folded_tempo_lane_draws_visible_stems() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (w, h) = (200u32, 80u32);
+    let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
+    let base = yinhe_types::TimelineViewBase {
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+        pixels_per_tick: 0.5,
+        left_panel_width: 20.0,
+        dirty: false,
+        track_panel_row_height: 40.0,
+        track_panel_scroll_y: 0.0,
+        follow_target: None,
+        follow_anim_start: 0.0,
+        follow_anim_elapsed: 0.0,
+    };
+    let lane = yinhe_types::AutomationLane {
+        target: yinhe_types::AutomationTarget::Tempo,
+        track: 0,
+        events: vec![yinhe_types::AutomationEvent {
+            id: 1,
+            tick: 40,
+            value: 120.0,
+            shape: yinhe_types::SegmentShape::Step,
+        }],
+    };
+    let lanes = [crate::ArrAutomationLane {
+        lane: &lane,
+        y_top: 0.0,
+        height: 40.0,
+        max_val: 200.0,
+        highlight_ticks: &[],
+        skip_ticks: &[],
+        show_anchors: false,
+        translucent: true,
+    }];
+    let colors = [[0.12f32, 0.12, 0.13, 1.0]];
+    renderer.upload_uniforms(Uniforms {
+        width: w as f32,
+        height: h as f32,
+        mode: 2,
+        pixels_per_tick: 0.5,
+        keyboard_width: 20.0,
+        track_count: 1,
+        lane_height: 40.0,
+        ..Default::default()
+    });
+    renderer.upload_track_colors(&colors);
+    renderer.upload_track_offsets(&[0.0]);
+    renderer.upload_row_heights(&[40.0]);
+    crate::automation::prepare_arr_automation(
+        &mut renderer,
+        w as f32,
+        h as f32,
+        &base,
+        &lanes,
+        &[true],
+        &colors,
+        false,
+        0.5,
+        None,
+        12345,
+    );
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("t"),
+        size: Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &view, w, h);
+    queue.submit([enc.finish()]);
+    let bpr = w * 4;
+    let aligned = bpr.div_ceil(256) * 256;
+    let buf = device.create_buffer(&BufferDescriptor {
+        label: Some("b"),
+        size: (aligned * h) as u64,
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        TexelCopyTextureInfo {
+            texture: &target,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(aligned),
+                rows_per_image: Some(h),
+            },
+        },
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d2 = done.clone();
+    buf.slice(..).map_async(MapMode::Read, move |_| {
+        d2.store(true, Ordering::SeqCst);
+    });
+    device.poll(PollType::wait_indefinitely()).expect("poll");
+    assert!(done.load(Ordering::SeqCst));
+    let mapped = buf.slice(..).get_mapped_range().expect("map");
+    let mut nz = 0;
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * aligned + x * 4) as usize;
+            if mapped[i + 3] > 0 {
+                nz += 1;
+            }
+        }
+    }
+    assert!(nz > 0, "折叠 Tempo 预览应绘制可见竖线");
+}
+
 /// 折叠预览叠加层（CurveOverlay）必须用预乘 alpha + Max 混合：同一 track
 /// 颜色的线段重复叠画，alpha/颜色都不得累加变深（整层不透明度恒定）。
 #[test]
