@@ -71,6 +71,33 @@ fn prepare_tempo_menu(
     *info_content = Some(crate::right_panel::InfoContent::Track);
 }
 
+/// 音轨面板自动化子行点击：普通单击同样支持再次单击取消，Cmd/Ctrl 切换多选。
+fn apply_lane_click(
+    am_lane_selected: &mut HashSet<(u16, AutomationTarget)>,
+    track_selected: &mut HashSet<u16>,
+    selection_anchor: &mut Option<u16>,
+    info_content: &mut Option<crate::right_panel::InfoContent>,
+    track_idx: u16,
+    target: AutomationTarget,
+    cmd: bool,
+) {
+    let key = (track_idx, target);
+    if cmd {
+        if !am_lane_selected.remove(&key) {
+            am_lane_selected.insert(key);
+        }
+    } else if am_lane_selected.len() == 1 && am_lane_selected.contains(&key) {
+        am_lane_selected.clear();
+    } else {
+        am_lane_selected.clear();
+        am_lane_selected.insert(key);
+    }
+    track_selected.clear();
+    track_selected.insert(track_idx);
+    *selection_anchor = None;
+    *info_content = Some(crate::right_panel::InfoContent::Track);
+}
+
 /// 处理行点击、右键菜单、拖拽排序与键盘导航
 /// 从 `track_panel::show` 尾部抽取，保持 `show` 高内聚为布局+渲染
 #[allow(clippy::too_many_arguments)]
@@ -169,19 +196,15 @@ pub fn handle_interactions(
             ArRow::Track(_) => None,
         };
         if let Some((t, target)) = lane_hit {
-            let key = (track_info[t].index, target);
-            if cmd {
-                if !am_lane_selected.remove(&key) {
-                    am_lane_selected.insert(key);
-                }
-            } else {
-                am_lane_selected.clear();
-                am_lane_selected.insert(key);
-            }
-            track_selected.clear();
-            track_selected.insert(track_info[t].index);
-            *selection_anchor = None;
-            *info_content = Some(crate::right_panel::InfoContent::Track);
+            apply_lane_click(
+                am_lane_selected,
+                track_selected,
+                selection_anchor,
+                info_content,
+                track_info[t].index,
+                target,
+                cmd,
+            );
         } else if let Some(idx) = row_hit.track_opt() {
             let track_idx = track_info[idx].index;
             am_lane_selected.clear();
@@ -442,4 +465,64 @@ pub fn handle_interactions(
     }
 
     ui.data_mut(|d| d.insert_temp(drag_id, drag.clone()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automation_lane_single_click_toggles_selection_off() {
+        let mut lanes = HashSet::new();
+        let mut tracks = HashSet::from([1u16]);
+        let mut anchor = Some(1);
+        let mut info = None;
+        let target = AutomationTarget::CC { controller: 7 };
+
+        apply_lane_click(
+            &mut lanes,
+            &mut tracks,
+            &mut anchor,
+            &mut info,
+            1,
+            target.clone(),
+            false,
+        );
+        assert_eq!(lanes, HashSet::from([(1u16, target.clone())]));
+        assert!(matches!(info, Some(crate::right_panel::InfoContent::Track)));
+
+        // 再次单击同一自动化轨：取消自动化选择（保持该轨为主轨）。
+        apply_lane_click(
+            &mut lanes,
+            &mut tracks,
+            &mut anchor,
+            &mut info,
+            1,
+            target.clone(),
+            false,
+        );
+        assert!(lanes.is_empty(), "再次单击同一自动化轨应取消选择");
+        assert!(tracks.contains(&1));
+
+        // Cmd/Ctrl 仍可切换多选。
+        apply_lane_click(
+            &mut lanes,
+            &mut tracks,
+            &mut anchor,
+            &mut info,
+            1,
+            target.clone(),
+            false,
+        );
+        apply_lane_click(
+            &mut lanes,
+            &mut tracks,
+            &mut anchor,
+            &mut info,
+            1,
+            target.clone(),
+            true,
+        );
+        assert!(lanes.is_empty());
+    }
 }
