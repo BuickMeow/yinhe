@@ -163,7 +163,7 @@ pub fn show(
         row_layout.total_rows() + 1,
     );
 
-    draw_ruler_band(ui, doc, arr_rect, gpu_rect, tp_w);
+    draw_ruler_band(ui, doc, arr_rect, gpu_rect, tp_w, cfg.is_playing);
 
     draw_event_rows_band(ui, doc, arr_rect, gpu_rect, content_top);
 
@@ -291,6 +291,7 @@ fn draw_ruler_band(
     arr_rect: egui::Rect,
     gpu_rect: egui::Rect,
     tp_w: f32,
+    is_playing: bool,
 ) {
     // ── Ruler: top-right band, drawn with parent painter ──
     //    ruler 右边界对齐 gpu_rect.max.x，让出垂直滚动条空间
@@ -341,6 +342,7 @@ fn draw_ruler_band(
             },
             "arrange_ruler",
             &mut doc.edit.cursor_tick,
+            is_playing,
         );
         // 点击/拖动时间标尺跳转位置时，取消已选择的选框（含框选与全选）。
         if outcome.jumped {

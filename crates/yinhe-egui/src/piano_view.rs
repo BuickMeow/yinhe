@@ -449,6 +449,7 @@ pub fn show(
         view,
         event_rows,
         playback,
+        is_playing,
         event_rows_rect,
         conductor,
         clip_row.as_ref(),

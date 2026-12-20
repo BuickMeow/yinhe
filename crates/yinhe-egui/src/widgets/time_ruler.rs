@@ -12,6 +12,9 @@ const MIN_LABEL_SPACING: f32 = 38.0;
 const SUB_BEAT_DIV: u32 = 4;
 /// 标签（marker）pill 高度（横向）；纵向为 pill 宽度。
 const MARKER_PILL_THICKNESS: f32 = 16.0;
+/// 暂停时标尺上的播放起点三角：半宽 / 高度（沿内容方向）。
+const PLAY_MARKER_HALF_W: f32 = 5.0;
+const PLAY_MARKER_H: f32 = 8.0;
 
 /// 标尺上的标签（marker）编辑动作。由调用方应用到文档（以便接入 undo）。
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +197,9 @@ fn paint_background(painter: &egui::Painter, rect: egui::Rect) {
 ///
 /// Returns [`RulerOutcome`]：是否点击/拖动（调用方据此清除选框），
 /// 以及本帧触发的标签编辑动作。
+///
+/// `is_playing == false` 时在标尺上绘制强调色播放起点小三角，尖角对齐
+/// 当前光标（将要开始播放的位置）；播放中隐藏，避免和播放头重复。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn interactive_ruler(
     ui: &mut egui::Ui,
@@ -206,6 +212,7 @@ pub(crate) fn interactive_ruler(
     snap: impl Fn(f64) -> f64,
     id_salt: &str,
     cursor_tick: &mut Option<f64>,
+    is_playing: bool,
 ) -> RulerOutcome {
     let painter = ui.painter_at(ruler_rect);
     paint_background(&painter, ruler_rect);
@@ -345,7 +352,60 @@ pub(crate) fn interactive_ruler(
     }
 
     view.clamp_scope();
+
+    if !is_playing {
+        let tick = cursor_tick.unwrap_or(0.0).max(0.0);
+        let main_size = match orientation {
+            Orientation::Horizontal => ruler_rect.width(),
+            Orientation::Vertical => ruler_rect.height(),
+        };
+        let main_px = view.tick_to_main_px(tick);
+        if let Some(points) = play_marker_points(ruler_rect, main_px, main_size, orientation) {
+            painter.add(egui::Shape::convex_polygon(
+                points.to_vec(),
+                theme::accent_active(),
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+
     RulerOutcome { jumped }
+}
+
+/// 暂停时标尺播放起点三角的三个顶点；主轴上超出视口范围时返回 None。
+///
+/// 横向：底边在上、尖角在下并对齐 x；纵向（内容在右）：底边在左、尖角在右。
+fn play_marker_points(
+    ruler_rect: egui::Rect,
+    main_px: f32,
+    main_size: f32,
+    orientation: Orientation,
+) -> Option<[egui::Pos2; 3]> {
+    if !main_px.is_finite() || main_px < 0.0 || main_px > main_size {
+        return None;
+    }
+    Some(match orientation {
+        Orientation::Horizontal => {
+            let x = ruler_rect.min.x + main_px;
+            let tip_y = ruler_rect.max.y;
+            let base_y = (tip_y - PLAY_MARKER_H).max(ruler_rect.min.y);
+            [
+                egui::pos2(x - PLAY_MARKER_HALF_W, base_y),
+                egui::pos2(x + PLAY_MARKER_HALF_W, base_y),
+                egui::pos2(x, tip_y),
+            ]
+        }
+        Orientation::Vertical => {
+            let y = ruler_rect.min.y + main_px;
+            let tip_x = ruler_rect.max.x;
+            let base_x = (tip_x - PLAY_MARKER_H).max(ruler_rect.min.x);
+            [
+                egui::pos2(base_x, y - PLAY_MARKER_HALF_W),
+                egui::pos2(base_x, y + PLAY_MARKER_HALF_W),
+                egui::pos2(tip_x, y),
+            ]
+        }
+    })
 }
 
 /// 绘制并交互 Marker 标签带。时间标尺和独立事件行共用。
@@ -1120,6 +1180,7 @@ mod tests {
                 |t| t,
                 "vertical_ruler_visibility_test",
                 &mut cursor_tick,
+                false,
             );
         });
         out.textures_delta.clear();
@@ -1189,6 +1250,7 @@ mod tests {
                     |t| t,
                     "vertical_ruler_click_test",
                     cursor,
+                    false,
                 );
             });
             out.textures_delta.clear();
@@ -1300,5 +1362,22 @@ mod tests {
             None,
         );
         assert_eq!(hits.len(), 2, "重叠标签也应全部绘制");
+    }
+    #[test]
+    fn paused_play_marker_points_to_cursor_on_ruler_bottom() {
+        let rect = egui::Rect::from_min_max(egui::pos2(40.0, 100.0), egui::pos2(240.0, 120.0));
+        let pts = play_marker_points(rect, 30.0, rect.width(), Orientation::Horizontal)
+            .expect("光标在视口内应生成三角");
+        // 尖角在标尺底边，x 对齐 40 + 30 = 70。
+        assert_eq!(pts[2], egui::pos2(70.0, 120.0));
+        assert_eq!(pts[0].y, pts[1].y);
+        assert!(pts[0].x < pts[2].x && pts[2].x < pts[1].x);
+    }
+
+    #[test]
+    fn play_marker_hidden_outside_viewport() {
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 20.0));
+        assert!(play_marker_points(rect, -1.0, 100.0, Orientation::Horizontal).is_none());
+        assert!(play_marker_points(rect, 101.0, 100.0, Orientation::Horizontal).is_none());
     }
 }

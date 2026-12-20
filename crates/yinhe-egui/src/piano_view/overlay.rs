@@ -33,6 +33,7 @@ pub(crate) fn draw_overlays(
     view: &mut PianoRollView,
     event_rows: &mut yinhe_types::EventRowsState,
     playback: &mut yinhe_editor_core::PlaybackState,
+    is_playing: bool,
     event_rows_rect: egui::Rect,
     conductor: Option<&yinhe_core::ConductorData>,
     clip_row: Option<&super::types::ClipRowView>,
@@ -549,6 +550,7 @@ pub(crate) fn draw_overlays(
             |tick| crate::view_interaction::snap_tick(tick, quantize, ppq, bar_line_data),
             "piano_ruler",
             cursor_tick,
+            is_playing,
         );
         if outcome.jumped {
             selected.clear_rects();
