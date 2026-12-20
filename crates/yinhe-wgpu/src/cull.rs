@@ -1,16 +1,13 @@
-//! GPU compute cull state: per-key note buffers + indirect dispatch.
-//!
-//! Architecture: each key (0..KEY_COUNT) owns its own `all_notes` (input),
-//! `visible_notes` (output), and a per-key draw-args buffer. The cull
-//! dispatch loops over keys; each key's visible capacity equals its all-notes
-//! capacity, so there is no global visible-note cap.
-//!
-//! Memory: all_notes 12B/音符 + visible 4B 索引/槽（稀疏槽按 256 对齐）。
-//! 100M 音符约 1.2GB + 0.4GB；LOD 摘要档位另计（40M 实测约 49MB）。
+//! GPU compute cull（D 局部候选工作区）：全曲原始音符与五档摘要常驻，
+//! 每帧只为可见视口相交的候选 chunk 分配可见索引/draw args 工作区。
 //!
 //! 模块拆分（无 mod.rs 的现代写法）：
 //! - `bucket.rs`：KeyBucketIndex —— CPU tick 桶索引（每帧只 dispatch 可见 chunk）。
-//! - `state.rs`：CullState —— GPU compute 剔除状态机 + 视口 tick 范围计算。
+//! - `workspace.rs`：WorkspacePool —— 在途槽位、容量对齐、切片与回收统计。
+//! - `shared.rs`：SharedGpu/CullShared —— 布局、掩码、dispatch args、预算、uniform。
+//! - `raw.rs`：RawLayer —— 原始层每键常驻数据与上传/编辑替换。
+//! - `summary.rs`：SummaryLevel —— 五档摘要每键资源与块补丁规则。
+//! - `state.rs` 及 `state/{dispatch,draw,edit}.rs`：协调、派发/绘制编码、增量编辑规划/应用。
 //! - `tests.rs`：集成测试（headless wgpu device）。
 
 mod bucket;

@@ -1,8 +1,7 @@
-//! 原始音符层的每键 GPU 资源：数据/可见索引/args 缓冲、bind group、tick 桶索引、
+//! 原始音符层的每键 GPU 资源：常驻 all_notes、all_instances bind group、tick 桶索引、
 //! 本帧 dispatch chunk 数与 CPU args 缓存，以及原始层上传/编辑替换规则。
 //!
-//! D 模式下仅保留常驻 all_notes；可见索引与 args 由局部工作区提供。全驻留
-//! 分支保留到消费者清点完成并移除（阶段 6）。
+//! 可见索引与 draw args 不再常驻每键缓冲，统一由局部候选工作区（WorkspacePool）提供。
 
 use wgpu::*;
 use yinhe_types::KEY_COUNT;

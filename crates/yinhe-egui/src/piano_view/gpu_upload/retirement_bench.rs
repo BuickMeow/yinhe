@@ -362,13 +362,6 @@ pub(super) struct GpuInitMetrics {
     pub(super) upload_summaries: f64,
     pub(super) notes_count: usize,
     pub(super) summary_count: usize,
-    /// (block_ticks, 段数, 构建 ms) 共共享档位列表长度档。
-    pub(super) summary_levels: Vec<(u32, usize, f64)>,
-    /// 全量驻留的 visible+args 工作区容量（chunk*256*4B + chunk*40B）。
-    /// 供「局部工作区」估算：全曲工作区 - 当前候选工作区。
-    pub(super) workspace_bytes: u64,
-    /// 音符/摘要数据缓冲按 per-key max(bytes,4096) 的实际分配量。
-    pub(super) payload_buffer_bytes: u64,
 }
 
 pub(super) struct GpuPath {
@@ -505,10 +498,6 @@ impl GpuPath {
                 as usize,
             summary_count: (summary_bytes / std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64)
                 as usize,
-            summary_levels: Vec::new(),
-            // 局部候选工作区按帧分配，旧全驻留工作区估算不再预计算。
-            workspace_bytes: 0,
-            payload_buffer_bytes: 0,
         }
     }
 
@@ -865,20 +854,6 @@ fn retirement_bench() {
                 init.summary_count as f64 * 12.0 / 1_048_576.0,
                 gpu_total_mem_delta,
             );
-            if !init.summary_levels.is_empty() {
-                let detail: Vec<String> = init
-                    .summary_levels
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (block, count, ms))| {
-                        format!(
-                            "L{i} {block}: {count} 段/{:.2} MiB/{ms:.2}ms",
-                            *count as f64 * 12.0 / 1_048_576.0
-                        )
-                    })
-                    .collect();
-                println!("[GPU 摘要档] {}", detail.join(" | "));
-            }
             let cpu_img = read_rgba(&device, &queue, &cpu.target, WIDTH, HEIGHT);
             let gpu_img = read_rgba(&device, &queue, &gpu.target, WIDTH, HEIGHT);
             let (bytes, pixels) = diff_images(&cpu_img, &gpu_img);

@@ -1,14 +1,14 @@
-//! 正式架构对照 bench：现有 CPU / 全曲 GPU / 局部块直接绘制（A）/ 局部块内 Compute Cull（B），
-//! 以及真实内容编辑和 LOD 预构建对照。
-//!
-//! 原型仅在测试模块中，不接生产设置、不替换桌面路径：
-//! - `architecture_bench`：合成候选量矩阵（LOD 关闭）四方案 + D 代理驻留/工作区估算
-//! - `architecture_edit_bench`：真实内容编辑（仅修订、移动、力度、插入、删除、撤销/重做）
-//! - `architecture_lod_bench`：真实黑乐谱五档 LOD 预构建、连续跨档缩放与缩小换位再放大
+//! 裁剪架构验收/对照基准（测试模块，不接生产设置）：
+//! - `architecture_bench`：合成候选量 CPU / 生产 D / 局部块直接绘制（A）/ 局部块内 Compute Cull（B）
+//! - `architecture_d_bench`：合成候选量 CPU vs 生产 D 的耗时、显存与像素对照
+//! - `architecture_edit_bench` / `real_midi_edit_bench`：内容编辑增量与撤销重做
+//! - `architecture_lod_bench`：真实黑乐谱五档 LOD、跨档缩放与切轨
+//! - `streaming_load_bench`：生产流式加载峰值/写入统计
+//! - `summary_build_bench`：单遍多档摘要构建器对照
 //!
 //! 运行（每行单独进程，测试时间 <120s）：
 //!   YIN_ARCH_N=1000000 YIN_ARCH_OVERLAP=low \
-//!     cargo test -p yinhe-egui --release architecture_bench -- --ignored --nocapture
+//!     cargo test -p yinhe-egui --release architecture_d_bench -- --ignored --nocapture
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -779,32 +779,14 @@ fn report_log(name: &str, log: &SchemeLog) -> String {
 }
 
 fn print_init_detail(init: &GpuInitMetrics) {
-    let levels: Vec<String> = init
-        .summary_levels
-        .iter()
-        .map(|(block, count, t)| {
-            format!(
-                "L{block}:{count}/{:.2}MiB/{t:.1}ms",
-                *count as f64 * 12.0 / 1_048_576.0
-            )
-        })
-        .collect();
     println!(
-        "[GPU init] notes {} ({:.1}MiB) build {:.1}ms upload {:.1}ms | summaries {} ({:.1}MiB) build {:.1}ms upload {:.1}ms | workspace {:.1}MiB payload_bufs {:.1}MiB",
+        "[GPU init] streaming load notes {} ({:.1}MiB) total {:.1}ms | summaries {} ({:.1}MiB)",
         init.notes_count,
         init.notes_count as f64 * 12.0 / 1_048_576.0,
-        init.build_notes,
         init.upload_notes,
         init.summary_count,
         init.summary_count as f64 * 12.0 / 1_048_576.0,
-        init.build_summaries,
-        init.upload_summaries,
-        init.workspace_bytes as f64 / 1_048_576.0,
-        init.payload_buffer_bytes as f64 / 1_048_576.0,
     );
-    if !levels.is_empty() {
-        println!("[GPU init summaries] {}", levels.join(" "));
-    }
 }
 
 /// 统计实际屏幕像素覆盖/过绘（PR 横向、2px 最小宽度、128 键×8px）。
@@ -2111,15 +2093,15 @@ fn architecture_lod_bench() {
     let (init_bytes, init_calls, _) = stats_delta(stats_before, gpu.gpu_stats());
     let init_peak = (gpu_mb() - gpu_before).max(0.0);
     print_init_detail(&init);
+    let levels_ready = gpu.summary_levels_ready();
     println!(
         "[cold GPU init] wall {gpu_init_wall:.1}ms write {:.1}MiB/{} calls levels_ready={} gpu +{init_peak:.1}MiB",
         init_bytes as f64 / 1_048_576.0,
         init_calls,
-        init.summary_levels.len(),
+        levels_ready.iter().filter(|&&r| r).count(),
     );
-    assert_eq!(
-        init.summary_levels.len(),
-        SUMMARY_BLOCK_TICKS.len(),
+    assert!(
+        levels_ready.iter().all(|&r| r),
         "all retained LOD levels must be prebuilt"
     );
     let mut max_candidate_cap = 0u32;
@@ -2399,11 +2381,10 @@ fn architecture_lod_bench() {
 
     // 驻留/工作区统计：全驻留给完整 workspace 估算；D 给真实工作区与常驻。
     let gpu_resident = (gpu_mb() - gpu_before).max(0.0);
-    let workspace_full = init.workspace_bytes as f64 / 1_048_576.0;
     let candidate_cap = max_candidate_cap;
     let ws = gpu.workspace_stats();
     println!(
-        "[D 实测] GPU resident {:.1}MiB (含 D 工作区 {:.2}MiB 峰值；raw+summaries 约 {:.1}MiB) | max candidate cap {} | 工作区 allocs={} resident={:.2}MiB peak={:.2}MiB in_flight={} last={:.2}MiB | 全驻留工作区估算 {:.1}MiB",
+        "[D 实测] GPU resident {:.1}MiB (含 D 工作区 {:.2}MiB 峰值；raw+summaries 约 {:.1}MiB) | max candidate cap {} | 工作区 allocs={} resident={:.2}MiB peak={:.2}MiB in_flight={} last={:.2}MiB",
         gpu_resident,
         ws.peak_bytes as f64 / 1_048_576.0,
         gpu_resident - ws.resident_bytes as f64 / 1_048_576.0,
@@ -2413,7 +2394,6 @@ fn architecture_lod_bench() {
         ws.peak_bytes as f64 / 1_048_576.0,
         ws.in_flight_slots,
         ws.last_slot_bytes as f64 / 1_048_576.0,
-        workspace_full,
     );
     println!(
         "[lod bench end] gpu init {:.1}ms parse+all steps wall {:.1}s allocs={} resident={:.2}MiB peak={:.2}MiB in_flight_slots={} last_slot={:.2}MiB",

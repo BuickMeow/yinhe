@@ -1,5 +1,5 @@
-//! GPU compute cull 状态机：per-key 音符 buffer + 间接 dispatch。
-//! 拆分自原 cull.rs：本文件为 CullState 实现，tick 桶索引见 `bucket.rs`。
+//! GPU compute cull 协调器：组合共享绑定资源、原始层、摘要层与局部工作区；
+//! 维持跨帧 dirty/skip 状态，派发与绘制见 `dispatch.rs`/`draw.rs`，编辑见 `edit.rs`。
 
 use wgpu::*;
 

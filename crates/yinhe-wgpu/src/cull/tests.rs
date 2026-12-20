@@ -1490,7 +1490,7 @@ fn cull_real_large_midi_relative_viewport() {
             &[0; KEY_COUNT],
         )
         .unwrap();
-        println!("upload_all_notes {:?}", t2.elapsed());
+        println!("upload_keys_for_test {:?}", t2.elapsed());
 
         let total_ticks = model.tick_length;
         let x_offset = |scroll_x: f32| kb_w - scroll_x;
@@ -3056,7 +3056,7 @@ fn cull_bench_vs_cpu_start_mid() {
     let upload_ms = t.elapsed().as_secs_f64() * 1e3;
     println!("\n== GPU cull 一次性成本（加载 / 轨道显隐切换） ==");
     println!(
-        "build_all_notes {build_ms:.0}ms，upload_all_notes {upload_ms:.0}ms，数据 {:.0}MB",
+        "build_all_notes {build_ms:.0}ms，upload_keys_for_test {upload_ms:.0}ms，数据 {:.0}MB",
         all_notes.len() as f64 * 12.0 / 1e6
     );
     // 清空队列：write_buffer 的 GPU 拷贝在 submit 时才发生，先让它落地。

@@ -1,8 +1,8 @@
-//! 摘要层（LOD）GPU 资源：每个档位持有与原始层同构的 per-key buffers。
+//! 摘要层（LOD）GPU 资源：每个档位持有与原始层同构的 per-key 常驻摘要数据、
+//! all_instances bind group、tick 桶索引与块位图。
 //!
 //! 摘要层复用 `cull.wgsl`（同样的 visible 判定 / 前缀和 / 稀疏槽输出），
-//! 区别只是数据量小、没有 tick 桶索引（全量 dispatch：摘要只在 ppu 很小、
-//! 视口覆盖大部分时间轴时启用）。
+//! 可见索引与 draw args 同样使用局部候选工作区；按 tick 桶索引裁剪候选 chunk。
 //!
 //! 与原始层共享的 GPU 资源（uniform、bind group layout、track mask、
 //! dispatch args）通过 [`CullShared`] 传入。
