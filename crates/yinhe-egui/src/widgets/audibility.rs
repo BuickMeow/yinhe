@@ -1,12 +1,12 @@
 //! 听感开关图标。
 //!
 //! 发声对象用音量图标（`volume_up` / `volume_off`）；自动化 lane 不发声、
-//! 只影响参数，启用用自动化曲线（`auto_graph`），旁通用禁用圆圈斜杠
-//! （`do_not_disturb`）。图标无外框，命中区固定 14px，颜色区分激活与关闭状态。
+//! 只影响参数，启用用带星标的自动化曲线（`auto_graph`），旁通用去掉星标的
+//! 纯折线（`show_chart`）。图标无外框，命中区固定 14px，颜色区分激活与关闭状态。
 
 use eframe::egui;
 use egui_material_icons::icons::{
-    ICON_AUTO_GRAPH, ICON_DO_NOT_DISTURB, ICON_VOLUME_OFF, ICON_VOLUME_UP,
+    ICON_AUTO_GRAPH, ICON_SHOW_CHART, ICON_VOLUME_OFF, ICON_VOLUME_UP,
 };
 
 /// 命中区边长（px）。图标视觉尺寸与命中区一致，方便点击。
@@ -57,7 +57,7 @@ pub(crate) fn sound(
     icon(ui, rect, glyph, family, audible, id)
 }
 
-/// 自动化 lane 的听感开关：启用 = 自动化曲线，旁通 = 禁用圆圈斜杠。
+/// 自动化 lane 的听感开关：启用 = 带星自动化曲线，旁通 = 无星纯折线。
 pub(crate) fn automation(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -73,7 +73,7 @@ fn automation_glyph(active: bool) -> (&'static str, egui::FontFamily) {
     let icon = if active {
         ICON_AUTO_GRAPH
     } else {
-        ICON_DO_NOT_DISTURB
+        ICON_SHOW_CHART
     };
     (icon.codepoint, icon.font_family())
 }
@@ -148,12 +148,12 @@ mod tests {
         assert_ne!(ICON_AUTO_GRAPH.codepoint, ICON_VOLUME_OFF.codepoint);
     }
 
-    /// 旁通必须换成独立图标，不能只靠颜色区分；且与音量静音图标不同。
+    /// 旁通必须换成独立的无星纯折线图标，不能只靠颜色区分；且与音量静音图标不同。
     #[test]
-    fn automation_bypass_uses_do_not_disturb_glyph() {
+    fn automation_bypass_uses_plain_show_chart_glyph() {
         assert_eq!(automation_glyph(true).0, ICON_AUTO_GRAPH.codepoint);
-        assert_eq!(automation_glyph(false).0, ICON_DO_NOT_DISTURB.codepoint);
+        assert_eq!(automation_glyph(false).0, ICON_SHOW_CHART.codepoint);
         assert_ne!(automation_glyph(true).0, automation_glyph(false).0);
-        assert_ne!(ICON_DO_NOT_DISTURB.codepoint, ICON_VOLUME_OFF.codepoint);
+        assert_ne!(ICON_SHOW_CHART.codepoint, ICON_VOLUME_OFF.codepoint);
     }
 }
