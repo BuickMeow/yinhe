@@ -10,14 +10,7 @@ use yinhe_editor_core::config::SfEntry;
 
 use super::{ButtonTone, icon_text_button, icon_text_button_width, note_card, set_card_padded};
 use crate::audio_settings::AudioSettings;
-
-fn sf_type(path: &str) -> String {
-    std::path::Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_uppercase())
-        .unwrap_or_else(|| "SF".to_string())
-}
+use crate::dialogs::sf_list::{SfListOptions, SfListStyle, sf_list_with};
 
 pub fn show_soundfont_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
@@ -103,127 +96,20 @@ pub fn show_soundfont_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
         return changed;
     }
 
-    let ctx = ui.ctx().clone();
-    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-    let row_h = scale(38.0);
-    let mut action: Option<(usize, RowAction)> = None;
+    // 与设置页共用紧凑单行列表组件：支持拖拽排序、右键上移/下移/删除、
+    // 启用开关；滚动由设置页外层 ScrollArea 负责，不嵌套内嵌滚动。
     set_card_padded(ui, 6.0, 6.0, |ui| {
-        for i in 0..settings.global_sf_config.entries.len() {
-            let width = ui.available_width();
-            let (row_rect, row_resp) =
-                ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
-            if row_resp.hovered() {
-                ui.painter().rect_filled(
-                    row_rect,
-                    scale(8.0),
-                    crate::theme::hover_color(crate::theme::control_bg()),
-                );
-            }
-            let entry_name = settings.global_sf_config.entries[i].name.clone();
-            let entry_path = settings.global_sf_config.entries[i].path.clone();
-            let mut enabled = settings.global_sf_config.entries[i].enabled;
-            let inner = row_rect.shrink2(egui::vec2(scale(10.0), 0.0));
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(inner)
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = scale(10.0);
-                    let sw_changed = ui
-                        .push_id(("soundfont_row", i), |ui| {
-                            ui.name_inputs(entry_name.clone(), |ui| {
-                                crate::ui_kit::compat::switch(ui, &mut enabled)
-                            })
-                        })
-                        .inner
-                        .changed();
-                    if sw_changed {
-                        settings.global_sf_config.entries[i].enabled = enabled;
-                        changed = true;
-                    }
-                    let status_text = if enabled {
-                        t!("settings.soundfont.enabled").to_string()
-                    } else {
-                        t!("settings.soundfont.disabled").to_string()
-                    };
-                    ui.label(
-                        egui::RichText::new(status_text)
-                            .size(scale(crate::theme::SMALL_FONT))
-                            .color(if enabled {
-                                crate::theme::text_secondary()
-                            } else {
-                                crate::theme::text_muted()
-                            }),
-                    );
-                    ui.label(
-                        egui::RichText::new(sf_type(&entry_path))
-                            .size(scale(crate::theme::BODY_FONT))
-                            .color(crate::theme::text_secondary()),
-                    );
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&entry_name)
-                                    .size(scale(crate::theme::SUB_TITLE_FONT))
-                                    .color(crate::theme::text_primary()),
-                            )
-                            .truncate(),
-                        );
-                    });
-                },
-            );
-            let clicked = crate::widgets::context_menu::show_for_response(&row_resp, || {
-                let mut menu = crate::widgets::context_menu::Menu::new();
-                if i > 0 {
-                    menu.item(crate::widgets::context_menu::MenuItem::new(
-                        t!("sf_list.move_up"),
-                        (i, RowAction::MoveUp),
-                    ));
-                }
-                if i + 1 < settings.global_sf_config.entries.len() {
-                    menu.item(crate::widgets::context_menu::MenuItem::new(
-                        t!("sf_list.move_down"),
-                        (i, RowAction::MoveDown),
-                    ));
-                }
-                if i > 0 || i + 1 < settings.global_sf_config.entries.len() {
-                    menu.separator();
-                }
-                menu.item(crate::widgets::context_menu::MenuItem::new(
-                    t!("sf_list.delete"),
-                    (i, RowAction::Remove),
-                ));
-                menu
-            });
-            if clicked.is_some() {
-                action = clicked;
-            }
-        }
+        changed |= sf_list_with(
+            ui,
+            &mut settings.global_sf_config.entries,
+            SfListOptions {
+                salt: "settings_global_soundfont",
+                style: SfListStyle::Compact,
+                own_scroll: false,
+                multi_select: false,
+            },
+        );
     });
 
-    if let Some((i, act)) = action {
-        let entries = &mut settings.global_sf_config.entries;
-        match act {
-            RowAction::MoveUp => {
-                entries.swap(i, i - 1);
-                changed = true;
-            }
-            RowAction::MoveDown => {
-                entries.swap(i, i + 1);
-                changed = true;
-            }
-            RowAction::Remove => {
-                entries.remove(i);
-                changed = true;
-            }
-        }
-    }
-
     changed
-}
-
-enum RowAction {
-    MoveUp,
-    MoveDown,
-    Remove,
 }
