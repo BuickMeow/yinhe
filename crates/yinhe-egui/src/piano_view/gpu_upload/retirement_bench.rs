@@ -28,13 +28,12 @@ use yinhe_types::{KEY_COUNT, NoteSource, Orientation, PianoRollView, TimelineVie
 
 use yinhe_wgpu::{
     InstanceRenderer, NoteBufferKey, NoteCacheParams, NoteLayerCache, SUMMARY_BLOCK_TICKS,
-    Uniforms, build_all_notes, build_summary_from_source, hash_bools, hash_hidden, plan_window,
-    select_summary_level,
+    Uniforms, hash_bools, hash_hidden, plan_window, select_summary_level,
 };
 
 #[cfg(test)]
 use super::test_util::{diff_images, headless_device, read_rgba};
-use super::{GpuUploadState, UploadSyncState, hidden_key_mask, upload};
+use super::{GpuUploadState, UploadSyncState, upload};
 
 pub(super) const WIDTH: u32 = 1536;
 pub(super) const HEIGHT: u32 = 1024;
@@ -424,23 +423,7 @@ impl GpuPath {
         format: TextureFormat,
         colors: &[[f32; 4]],
     ) -> Self {
-        Self::new_with_local_workspace(device, queue, format, colors, false)
-    }
-
-    pub(super) fn new_with_local_workspace(
-        device: &Device,
-        queue: &Queue,
-        format: TextureFormat,
-        colors: &[[f32; 4]],
-        local_workspace: bool,
-    ) -> Self {
-        let mut renderer = InstanceRenderer::new_with_summary_blocks_and_workspace(
-            device.clone(),
-            queue.clone(),
-            format,
-            &yinhe_wgpu::SUMMARY_BLOCK_TICKS,
-            local_workspace,
-        );
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
         renderer.upload_track_colors(colors);
         renderer.upload_selection(&empty_selection_uniform());
         let (target, target_view) = make_target(device, format);
@@ -482,74 +465,51 @@ impl GpuPath {
         revision: u64,
         lod_enabled: bool,
     ) -> GpuInitMetrics {
-        let mut metrics = GpuInitMetrics::default();
-        let t = Instant::now();
-        // 与生产一致：原始层不再按 track_visible 过滤（GPU mask 动态过滤），
-        // 摘要从音符源按当前可见性完整块构建。
-        let (notes, offsets) = build_all_notes(model, hidden_notes, &[]);
-        metrics.build_notes = elapsed_ms(t);
-        metrics.notes_count = notes.len();
-        let per_key_workspace = |offs: &[u32; KEY_COUNT + 1]| -> u64 {
-            (0..KEY_COUNT)
-                .map(|k| {
-                    let n = offs[k + 1].saturating_sub(offs[k]) as u64;
-                    let chunks = n.div_ceil(256);
-                    chunks * (256 * 4 + 40)
-                })
-                .sum()
-        };
-        let per_key_payload = |offs: &[u32; KEY_COUNT + 1]| -> u64 {
-            (0..KEY_COUNT)
-                .map(|k| {
-                    let n = offs[k + 1].saturating_sub(offs[k]) as u64;
-                    if n == 0 { 0 } else { (n * 12).max(4096) }
-                })
-                .sum()
-        };
-        metrics.workspace_bytes = per_key_workspace(&offsets);
-        metrics.payload_buffer_bytes = per_key_payload(&offsets);
-
-        let t = Instant::now();
-        self.renderer
-            .upload_all_notes_for_cull(&notes, &offsets, revisions);
-        metrics.upload_notes = elapsed_ms(t);
-
-        if lod_enabled {
-            let mut summaries = Vec::with_capacity(SUMMARY_BLOCK_TICKS.len());
-            let mut levels = Vec::with_capacity(SUMMARY_BLOCK_TICKS.len());
-            let t_all = Instant::now();
-            for &block in &SUMMARY_BLOCK_TICKS {
-                let t = Instant::now();
-                let (summary, summary_offsets) =
-                    build_summary_from_source(model, block, track_visible, hidden_notes);
-                levels.push((block, summary.len(), elapsed_ms(t)));
-                metrics.workspace_bytes += per_key_workspace(&summary_offsets);
-                metrics.payload_buffer_bytes += per_key_payload(&summary_offsets);
-                summaries.push((summary, summary_offsets));
-            }
-            metrics.build_summaries = elapsed_ms(t_all);
-            metrics.summary_levels = levels;
-            metrics.summary_count = summaries.iter().map(|(s, _)| s.len()).sum();
-            let t = Instant::now();
-            self.renderer.upload_summary_for_cull(&summaries);
-            metrics.upload_summaries = elapsed_ms(t);
-        } else {
-            metrics.build_summaries = 0.0;
-            metrics.upload_summaries = 0.0;
-        }
-
-        self.renderer.upload_track_mask(track_visible);
-        self.renderer.upload_track_selected(&HashSet::new());
-        let hidden_hash = hash_hidden(hidden_notes);
+        // 生产流式装载：按 key 构建并上传原始层 + 所有保留档摘要，不再先拼整曲数组。
+        let stats_before = self.renderer.gpu_upload_stats();
         let tv_hash = hash_bools(track_visible);
-        self.sync = UploadSyncState {
-            mask_tv_hash: tv_hash,
-            done_key: NoteBufferKey::from_hashes(revision, tv_hash, hidden_hash).value(),
-            done_revision: revision,
-            done_hidden_hash: hidden_hash,
-            done_hidden_keys: hidden_key_mask(hidden_notes),
-        };
-        metrics
+        let hidden_hash = hash_hidden(hidden_notes);
+        let selected_empty: HashSet<u16> = HashSet::new();
+        self.sync = UploadSyncState::default();
+        let t = Instant::now();
+        upload(GpuUploadState {
+            pianoroll: &mut self.renderer,
+            midi: Some(model),
+            revision,
+            note_revisions: revisions,
+            lod_enabled,
+            track_visible,
+            track_selected: &selected_empty,
+            hidden_notes,
+            tv_hash,
+            hidden_hash,
+            sync: &mut self.sync,
+            cancel: None,
+            pending_note_deltas: None,
+        });
+        let elapsed = elapsed_ms(t);
+        let stats_after = self.renderer.gpu_upload_stats();
+        let note_bytes = stats_after
+            .note_bytes
+            .saturating_sub(stats_before.note_bytes);
+        let summary_bytes = stats_after
+            .summary_bytes
+            .saturating_sub(stats_before.summary_bytes);
+        GpuInitMetrics {
+            // 流式构建与上传重叠，不再拆出独立构建耗时；总耗时记在 upload_notes。
+            build_notes: 0.0,
+            upload_notes: elapsed,
+            build_summaries: 0.0,
+            upload_summaries: 0.0,
+            notes_count: (note_bytes / std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64)
+                as usize,
+            summary_count: (summary_bytes / std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64)
+                as usize,
+            summary_levels: Vec::new(),
+            // 局部候选工作区按帧分配，旧全驻留工作区估算不再预计算。
+            workspace_bytes: 0,
+            payload_buffer_bytes: 0,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

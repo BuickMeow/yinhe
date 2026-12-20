@@ -3,7 +3,7 @@
 
 use wgpu::*;
 
-use yinhe_types::{KEY_COUNT, MAX_KEY};
+use yinhe_types::KEY_COUNT;
 
 use crate::resource::GpuBudgetError;
 
@@ -77,12 +77,7 @@ pub(crate) struct CullState {
     uploaded_key_revisions: [u64; KEY_COUNT],
     /// 局部候选可见索引/args 工作区（D 架构）。
     workspace: WorkspacePool,
-    /// 实验开关：在显隐/优先级判定后于 GPU 跳过完全同几何重音；
-    /// 默认随 D 工作区开启（按帧重新计算，不删工程/全曲候选）。
-    compact_duplicates: bool,
-    /// 当前配置的摘要档位块宽（从粗到细）。
-    pub(crate) summary_blocks: Vec<u32>,
-    /// LOD 摘要档位（与 `summary_blocks` 对齐）。
+    /// LOD 摘要档位（与 `SUMMARY_BLOCK_TICKS` 对齐）。
     summary_levels: Vec<SummaryLevel>,
     /// Uniforms snapshot from the last cull dispatch. When the culling-relevant
     /// fields match and `notes_dirty` is false, the previous frame's
@@ -97,39 +92,33 @@ pub(crate) struct CullState {
     /// True when note data has been uploaded (full or incremental) since the
     /// last cull dispatch.
     notes_dirty: bool,
+    /// 测试边界实验开关：关闭同几何压紧以与未压紧输出逐像素对照。
+    #[cfg(test)]
+    compact_duplicates: bool,
 }
 
 impl CullState {
-    /// 默认按「支持间接绘制」创建（测试与桌面路径用）。
+    /// 测试用构造：低层计数/逐字节对照默认关闭同几何压紧（生产 D 始终开启）。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(device: &Device) -> Self {
-        Self::new_with_caps(device, crate::GpuCaps::default())
+        #[cfg(test)]
+        {
+            let mut state = Self::new_with_caps(device, crate::GpuCaps::default());
+            state.compact_duplicates = false;
+            state
+        }
+        #[cfg(not(test))]
+        {
+            Self::new_with_caps(device, crate::GpuCaps::default())
+        }
     }
 
     pub(crate) fn new_with_caps(device: &Device, caps: crate::GpuCaps) -> Self {
-        Self::new_with_caps_and_summary_blocks(device, caps, &crate::pianoroll::SUMMARY_BLOCK_TICKS)
-    }
-
-    pub(crate) fn new_with_caps_and_summary_blocks(
-        device: &Device,
-        caps: crate::GpuCaps,
-        summary_blocks: &[u32],
-    ) -> Self {
-        Self::new_with_caps_summary_blocks_workspace(device, caps, summary_blocks, false)
-    }
-
-    pub(crate) fn new_with_caps_summary_blocks_workspace(
-        device: &Device,
-        caps: crate::GpuCaps,
-        summary_blocks: &[u32],
-        local_workspace: bool,
-    ) -> Self {
-        let shared = SharedGpu::new(device, caps, local_workspace);
+        let shared = SharedGpu::new(device, caps);
         let use_indirect = shared.use_indirect();
-        let summary_blocks: Vec<u32> = summary_blocks.to_vec();
-        let summary_levels = summary_blocks
+        let summary_levels = crate::pianoroll::SUMMARY_BLOCK_TICKS
             .iter()
-            .map(|&block| SummaryLevel::new_with_block(block))
+            .map(|&block| SummaryLevel::new(block))
             .collect();
         Self {
             shared,
@@ -139,13 +128,13 @@ impl CullState {
             raw: RawLayer::new(),
             uploaded_key_revisions: [0; KEY_COUNT],
             workspace: WorkspacePool::new(device, use_indirect),
-            compact_duplicates: local_workspace,
-            summary_blocks,
             summary_levels,
             last_cull_uniforms: None,
             last_cull_level: None,
             last_dispatched_chunks: 0,
             notes_dirty: false,
+            #[cfg(test)]
+            compact_duplicates: true,
         }
     }
 
@@ -213,31 +202,6 @@ impl CullState {
         tracing::info!("GPU cull 计算管线已创建（首次全量上传，惰性）");
     }
 
-    /// Upload notes for all KEY_COUNT keys. `notes` is a flat buffer; `per_key_offsets`
-    /// slices it into per-key segments. Each key gets its own storage buffer
-    /// (grown on demand) and bind group, keeping every binding under the
-    /// `max_storage_buffer_binding_size` limit regardless of total note count.
-    pub(crate) fn upload_all_notes(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        uniform_buffer: &Buffer,
-        notes: &[NoteInstance],
-        per_key_offsets: &[u32; KEY_COUNT + 1],
-        key_revisions: &[u64; KEY_COUNT],
-    ) -> Result<(), GpuBudgetError> {
-        self.ensure_pipeline(device);
-        for key in 0u8..=MAX_KEY {
-            let start = per_key_offsets[key as usize] as usize;
-            let end = per_key_offsets[key as usize + 1] as usize;
-            let key_notes = &notes[start..end];
-            self.upload_one_key(device, queue, uniform_buffer, key, key_notes)?;
-            self.uploaded_key_revisions[key as usize] = key_revisions[key as usize];
-        }
-        self.notes_dirty = true;
-        Ok(())
-    }
-
     /// 上传单 key 原始层：资源增长与 bind group 由 RawLayer 独占。
     pub(crate) fn upload_one_key(
         &mut self,
@@ -248,6 +212,7 @@ impl CullState {
         notes: &[NoteInstance],
     ) -> Result<(), GpuBudgetError> {
         self.ensure_pipeline(device);
+        self.shared.set_uniform_buffer(uniform_buffer);
         {
             let shared = self.shared.bindings(uniform_buffer);
             self.raw.upload_key(device, queue, &shared, key, notes)?;
@@ -292,8 +257,30 @@ impl CullState {
         &self.summary_levels
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_visible_binding(
+        &self,
+        key: impl TryInto<usize>,
+    ) -> Option<(&crate::resource::TrackedBuffer, u64, u64)> {
+        let idx: usize = key.try_into().ok()?;
+        let key = u8::try_from(idx).ok()?;
+        let layout = self.workspace.frame_layout(key)?;
+        self.workspace.visible_binding(layout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_args_binding(
+        &self,
+        key: impl TryInto<usize>,
+    ) -> Option<(&crate::resource::TrackedBuffer, u64, u64)> {
+        let idx: usize = key.try_into().ok()?;
+        let key = u8::try_from(idx).ok()?;
+        let layout = self.workspace.frame_layout(key)?;
+        self.workspace.args_binding(layout)
+    }
+
     pub(crate) fn summary_blocks(&self) -> &[u32] {
-        &self.summary_blocks
+        &crate::pianoroll::SUMMARY_BLOCK_TICKS
     }
 
     pub(crate) fn last_dispatched_chunks(&self) -> u32 {
@@ -335,16 +322,20 @@ impl CullState {
         self.shared.set_uniform_buffer(uniform_buffer);
     }
 
-    pub(crate) fn compact_active(&self) -> bool {
-        self.shared.local_workspace() && self.compact_duplicates
+    fn compact_active(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.compact_duplicates
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_compact_duplicates(&mut self, enabled: bool) {
         self.compact_duplicates = enabled;
-    }
-
-    pub(crate) fn local_workspace_enabled(&self) -> bool {
-        self.shared.local_workspace()
     }
 
     pub(crate) fn workspace(&self) -> &WorkspacePool {
@@ -382,34 +373,6 @@ impl CullState {
     /// 指定摘要档位是否已上传（选择档位时逐档回退用）。
     pub(crate) fn summary_level_ready(&self, level: usize) -> bool {
         self.summary_levels.get(level).is_some_and(|l| l.is_ready())
-    }
-
-    /// 全量上传所有摘要档位。`summaries[i]` 对应 `SUMMARY_BLOCK_TICKS[i]`。
-    pub(crate) fn upload_summary_all(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        uniform_buffer: &Buffer,
-        summaries: &[(Vec<NoteInstance>, [u32; KEY_COUNT + 1])],
-    ) -> Result<(), GpuBudgetError> {
-        self.ensure_pipeline(device);
-        let shared = self.shared.bindings(uniform_buffer);
-        for (level_idx, (notes, offsets)) in summaries.iter().enumerate() {
-            let Some(level) = self.summary_levels.get_mut(level_idx) else {
-                break;
-            };
-            for key in 0u8..=MAX_KEY {
-                let start = offsets[key as usize] as usize;
-                let end = offsets[key as usize + 1] as usize;
-                if let Err(e) = level.upload_key(device, queue, &shared, key, &notes[start..end]) {
-                    // 部分上传失败：清空该档，避免新旧数据混用（选择时回退）。
-                    level.clear();
-                    return Err(e);
-                }
-            }
-        }
-        self.notes_dirty = true;
-        Ok(())
     }
 
     /// 增量上传单 key 单档摘要（编辑后重建）。返回 false 表示该档未上传过
@@ -451,6 +414,7 @@ impl CullState {
         require_ready: bool,
     ) -> bool {
         self.ensure_pipeline(device);
+        self.shared.set_uniform_buffer(uniform_buffer);
         let shared = self.shared.bindings(uniform_buffer);
         let Some(level_ref) = self.summary_levels.get_mut(level) else {
             return false;

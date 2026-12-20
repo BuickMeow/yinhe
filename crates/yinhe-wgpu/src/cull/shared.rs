@@ -20,8 +20,6 @@ pub(crate) struct CullShared<'a> {
     pub(crate) track_selected: &'a TrackedBuffer,
     pub(crate) dispatch_args: &'a TrackedBuffer,
     pub(crate) budget: &'a GpuBudget,
-    pub(crate) local_workspace: bool,
-    pub(crate) use_indirect: bool,
 }
 
 impl CullShared<'_> {
@@ -33,53 +31,6 @@ impl CullShared<'_> {
                 binding: 0,
                 resource: all_buf.as_entire_binding(),
             }],
-        })
-    }
-
-    pub(crate) fn create_full_cull_bind_group(
-        &self,
-        key: u8,
-        all_buf: &TrackedBuffer,
-        vis_buf: &TrackedBuffer,
-        args_buf: &TrackedBuffer,
-    ) -> BindGroup {
-        self.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("cull_bind_group"),
-            layout: self.cull_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: all_buf.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: vis_buf.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: args_buf.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: self.dispatch_args,
-                        offset: u64::from(key) * 256,
-                        size: std::num::NonZeroU64::new(256),
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: self.track_mask.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: self.track_selected.as_entire_binding(),
-                },
-            ],
         })
     }
 
@@ -156,12 +107,11 @@ pub(crate) struct SharedGpu {
     budget: GpuBudget,
     uniform_buffer: Option<Buffer>,
     use_indirect: bool,
-    local_workspace: bool,
     selected_tracks: HashSet<u16>,
 }
 
 impl SharedGpu {
-    pub(crate) fn new(device: &Device, caps: crate::GpuCaps, local_workspace: bool) -> Self {
+    pub(crate) fn new(device: &Device, caps: crate::GpuCaps) -> Self {
         // Android Adreno 间接绘制失效，强制回读；桌面/Metal 走间接零回读
         // （需 INDIRECT_FIRST_INSTANCE + downlevel 的 INDIRECT_EXECUTION，
         //  iOS 模拟器等软件 GPU 没有后者）。
@@ -336,7 +286,6 @@ impl SharedGpu {
             budget: GpuBudget::new(device),
             uniform_buffer: None,
             use_indirect,
-            local_workspace,
             selected_tracks: HashSet::new(),
         }
     }
@@ -351,8 +300,6 @@ impl SharedGpu {
             track_selected: &self.track_selected_buffer,
             dispatch_args: &self.dispatch_args_buffer,
             budget: &self.budget,
-            local_workspace: self.local_workspace,
-            use_indirect: self.use_indirect,
         }
     }
 
@@ -382,10 +329,6 @@ impl SharedGpu {
 
     pub(crate) fn use_indirect(&self) -> bool {
         self.use_indirect
-    }
-
-    pub(crate) fn local_workspace(&self) -> bool {
-        self.local_workspace
     }
 
     pub(crate) fn selected_tracks(&self) -> &HashSet<u16> {

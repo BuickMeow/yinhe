@@ -4,6 +4,85 @@ use std::sync::atomic::Ordering;
 use wgpu::*;
 use yinhe_types::{KEY_COUNT, NoteSource};
 
+/// 测试装载辅助：走生产逐键接口（逐个 key 调 upload_one_key），
+/// 不再保留生产整曲批量上传入口。
+trait TestCullKeyUpload {
+    fn upload_keys_for_test(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uniform_buffer: &Buffer,
+        notes: &[NoteInstance],
+        per_key_offsets: &[u32; KEY_COUNT + 1],
+        key_revisions: &[u64; KEY_COUNT],
+    ) -> Result<(), crate::resource::GpuBudgetError>;
+}
+
+impl TestCullKeyUpload for CullState {
+    fn upload_keys_for_test(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uniform_buffer: &Buffer,
+        notes: &[NoteInstance],
+        per_key_offsets: &[u32; KEY_COUNT + 1],
+        key_revisions: &[u64; KEY_COUNT],
+    ) -> Result<(), crate::resource::GpuBudgetError> {
+        for key in 0u8..=u8::MAX {
+            let start = per_key_offsets[key as usize] as usize;
+            let end = per_key_offsets[key as usize + 1] as usize;
+            self.upload_one_key(device, queue, uniform_buffer, key, &notes[start..end])?;
+            self.set_uploaded_key_revision(key, key_revisions[key as usize]);
+        }
+        Ok(())
+    }
+}
+
+trait TestRendererKeyUpload {
+    fn upload_keys_for_test(
+        &mut self,
+        notes: &[NoteInstance],
+        per_key_offsets: &[u32; KEY_COUNT + 1],
+        key_revisions: &[u64; KEY_COUNT],
+    );
+    fn upload_summaries_for_test(
+        &mut self,
+        summaries: &[(Vec<NoteInstance>, [u32; KEY_COUNT + 1])],
+    );
+}
+
+impl TestRendererKeyUpload for crate::InstanceRenderer {
+    fn upload_keys_for_test(
+        &mut self,
+        notes: &[NoteInstance],
+        per_key_offsets: &[u32; KEY_COUNT + 1],
+        key_revisions: &[u64; KEY_COUNT],
+    ) {
+        for key in 0u8..=u8::MAX {
+            let start = per_key_offsets[key as usize] as usize;
+            let end = per_key_offsets[key as usize + 1] as usize;
+            assert!(self.try_incremental_key_upload(
+                key,
+                &notes[start..end],
+                key_revisions[key as usize]
+            ));
+        }
+    }
+
+    fn upload_summaries_for_test(
+        &mut self,
+        summaries: &[(Vec<NoteInstance>, [u32; KEY_COUNT + 1])],
+    ) {
+        for (level, (notes, offsets)) in summaries.iter().enumerate() {
+            for key in 0u8..=u8::MAX {
+                let start = offsets[key as usize] as usize;
+                let end = offsets[key as usize + 1] as usize;
+                assert!(self.stream_upload_key_summary(level, key, &notes[start..end]));
+            }
+        }
+    }
+}
+
 /// Headless GPU device for cull integration tests.
 /// Returns None when no adapter is available (e.g. CI without a GPU),
 /// which skips the test.
@@ -82,13 +161,8 @@ fn cull_ignores_stale_notes_beyond_count() {
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    encoder.copy_buffer_to_buffer(
-        cull.raw().draw_args_buffer(0).expect("uploaded"),
-        0,
-        &args_readback,
-        0,
-        20,
-    );
+    let (args_buf, args_offset, _) = cull.test_args_binding(0).expect("uploaded");
+    encoder.copy_buffer_to_buffer(args_buf, args_offset, &args_readback, 0, 20);
     queue.submit([encoder.finish()]);
 
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -162,13 +236,8 @@ fn cull_track_mask_filters_hidden_tracks() {
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        encoder.copy_buffer_to_buffer(
-            cull.raw().visible_buffer(60).expect("uploaded"),
-            0,
-            &readback,
-            0,
-            256 * 4,
-        );
+        let (vis_buf, vis_offset, _) = cull.test_visible_binding(60).expect("uploaded");
+        encoder.copy_buffer_to_buffer(vis_buf, vis_offset, &readback, 0, 256 * 4);
         queue.submit([encoder.finish()]);
 
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -252,13 +321,8 @@ fn cull_output_order_is_deterministic() {
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        encoder.copy_buffer_to_buffer(
-            cull.raw().visible_buffer(0).expect("uploaded"),
-            0,
-            &readback,
-            0,
-            4 * 256 * 4,
-        );
+        let (vis_buf, vis_offset, _) = cull.test_visible_binding(0).expect("uploaded");
+        encoder.copy_buffer_to_buffer(vis_buf, vis_offset, &readback, 0, 4 * 256 * 4);
         queue.submit([encoder.finish()]);
 
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -330,7 +394,7 @@ fn check_track_partition(selected: u16) {
     cull.dispatch_cull(&mut encoder, &queue, 0, 0, &visible_uniforms());
     queue.submit([encoder.finish()]);
 
-    let read = |src: &Buffer, size: u64| -> Vec<u8> {
+    let read = |src: &Buffer, src_offset: u64, size: u64| -> Vec<u8> {
         let rb = device.create_buffer(&BufferDescriptor {
             label: Some("rb"),
             size,
@@ -338,7 +402,7 @@ fn check_track_partition(selected: u16) {
             mapped_at_creation: false,
         });
         let mut enc = device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(src, 0, &rb, 0, size);
+        enc.copy_buffer_to_buffer(src, src_offset, &rb, 0, size);
         queue.submit([enc.finish()]);
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done2 = done.clone();
@@ -356,11 +420,11 @@ fn check_track_partition(selected: u16) {
         out
     };
 
-    let vis_buf = cull.raw().visible_buffer(0).expect("uploaded");
-    let args_buf = cull.raw().draw_args_buffer(0).expect("uploaded");
+    let (vis_buf, vis_offset, _) = cull.test_visible_binding(0).expect("uploaded");
+    let (args_buf, args_offset, _) = cull.test_args_binding(0).expect("uploaded");
     // chunk_total = 1 → args A 在 [0,20)，B 在 [20,40)。
-    let vis: Vec<u32> = bytemuck::cast_slice(&read(vis_buf, 20 * 4)).to_vec();
-    let args: Vec<u32> = bytemuck::cast_slice(&read(args_buf, 40)).to_vec();
+    let vis: Vec<u32> = bytemuck::cast_slice(&read(vis_buf, vis_offset, 20 * 4)).to_vec();
+    let args: Vec<u32> = bytemuck::cast_slice(&read(args_buf, args_offset, 40)).to_vec();
 
     let split = u32::from(selected) * 10;
     let expected: Vec<_> = (0..20)
@@ -633,7 +697,7 @@ fn cull_end_to_end_multi_key() {
     for o in offsets.iter_mut().skip(128) {
         *o = all_notes.len() as u32;
     }
-    cull.upload_all_notes(
+    cull.upload_keys_for_test(
         &device,
         &queue,
         &uniform_buffer,
@@ -671,12 +735,11 @@ fn cull_end_to_end_multi_key() {
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let args_buf = match cull.raw().draw_args_buffer(key) {
-            Some(b) => b,
-            None => panic!("key {key} 没有 args buffer (upload 后应存在)"),
+        let Some((args_buf, args_offset, _)) = cull.test_args_binding(key) else {
+            panic!("key {key} 没有 args buffer (upload 后应存在)");
         };
         let mut enc = device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, 16);
+        enc.copy_buffer_to_buffer(args_buf, args_offset, &readback, 0, 16);
         queue.submit([enc.finish()]);
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done2 = done.clone();
@@ -786,7 +849,7 @@ fn cull_real_midi_vs_cpu() {
         // ── GPU cull ──
         let (all_notes, offsets) =
             crate::pianoroll::build_all_notes(&model, &hidden, &track_visible);
-        cull.upload_all_notes(
+        cull.upload_keys_for_test(
             &device,
             &queue,
             &uniform_buffer,
@@ -827,8 +890,8 @@ fn cull_real_midi_vs_cpu() {
             if chunk_count == 0 {
                 continue;
             }
-            let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
-                continue; // buffer 被销毁（upload 释放 bug）→ 无输出，按 0 计
+            let Some((args_buf, args_offset, _)) = cull.test_args_binding(key) else {
+                continue; // 本帧未派发该 key → 无输出，按 0 计
             };
             let read_size = chunk_count as u64 * 20;
             let readback = device.create_buffer(&BufferDescriptor {
@@ -838,7 +901,7 @@ fn cull_real_midi_vs_cpu() {
                 mapped_at_creation: false,
             });
             let mut enc = device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, read_size);
+            enc.copy_buffer_to_buffer(args_buf, args_offset, &readback, 0, read_size);
             queue.submit([enc.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let done2 = done.clone();
@@ -937,7 +1000,7 @@ fn cull_scroll_sequence_updates() {
     for o in offsets.iter_mut().skip(128) {
         *o = all_notes.len() as u32;
     }
-    cull.upload_all_notes(
+    cull.upload_keys_for_test(
         &device,
         &queue,
         &uniform_buffer,
@@ -967,13 +1030,13 @@ fn cull_scroll_sequence_updates() {
         // 读回所有 key 的 draw_args（只读 frame_chunk_counts 个 chunk）
         let mut total: u64 = 0;
         for key in 0..128 {
-            let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
-                continue;
-            };
             let chunk_count = cull.raw().frame_chunks(key) as usize;
             if chunk_count == 0 {
                 continue;
             }
+            let Some((args_buf, args_offset, _)) = cull.test_args_binding(key) else {
+                continue;
+            };
             let readback = device.create_buffer(&BufferDescriptor {
                 label: Some("args_readback"),
                 size: 20 * chunk_count as u64,
@@ -981,7 +1044,7 @@ fn cull_scroll_sequence_updates() {
                 mapped_at_creation: false,
             });
             let mut enc = device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, 20 * chunk_count as u64);
+            enc.copy_buffer_to_buffer(args_buf, args_offset, &readback, 0, 20 * chunk_count as u64);
             queue.submit([enc.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let done2 = done.clone();
@@ -1073,7 +1136,7 @@ fn cull_real_midi_sequence() {
                 }
                 // 全量上传（简化：不做增量路径，测试重点是全量+track_visible）
                 let (all_notes, offsets) = crate::pianoroll::build_all_notes(model, hidden, tv);
-                cull.upload_all_notes(
+                cull.upload_keys_for_test(
                     &device,
                     &queue,
                     &uniform_buffer,
@@ -1122,13 +1185,13 @@ fn cull_real_midi_sequence() {
             queue.submit([encoder.finish()]);
             let mut total: u64 = 0;
             for key in 0..128 {
-                let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
-                    continue;
-                };
                 let chunk_count = cull.raw().frame_chunks(key) as usize;
                 if chunk_count == 0 {
                     continue;
                 }
+                let Some((args_buf, args_offset, _)) = cull.test_args_binding(key) else {
+                    continue;
+                };
                 let readback = device.create_buffer(&BufferDescriptor {
                     label: Some("args_readback"),
                     size: 20 * chunk_count as u64,
@@ -1136,7 +1199,13 @@ fn cull_real_midi_sequence() {
                     mapped_at_creation: false,
                 });
                 let mut enc = device.create_command_encoder(&Default::default());
-                enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, 20 * chunk_count as u64);
+                enc.copy_buffer_to_buffer(
+                    args_buf,
+                    args_offset,
+                    &readback,
+                    0,
+                    20 * chunk_count as u64,
+                );
                 queue.submit([enc.finish()]);
                 let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let done2 = done.clone();
@@ -1238,7 +1307,7 @@ fn cull_mid_song_exact_per_key() {
     for o in offsets.iter_mut().skip(128) {
         *o = all_notes.len() as u32;
     }
-    cull.upload_all_notes(
+    cull.upload_keys_for_test(
         &device,
         &queue,
         &uniform_buffer,
@@ -1299,9 +1368,8 @@ fn cull_mid_song_exact_per_key() {
                 let chunk_count = cull.raw().frame_chunks(key) as usize;
                 let mut gpu = 0u64;
                 if chunk_count > 0 {
-                    let args_buf = cull
-                        .raw()
-                        .draw_args_buffer(key)
+                    let (args_buf, args_offset, _) = cull
+                        .test_args_binding(key)
                         .expect("有 chunk 派发却没有 args buffer");
                     let readback = device.create_buffer(&BufferDescriptor {
                         label: Some("args_readback"),
@@ -1310,7 +1378,13 @@ fn cull_mid_song_exact_per_key() {
                         mapped_at_creation: false,
                     });
                     let mut enc = device.create_command_encoder(&Default::default());
-                    enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, 20 * chunk_count as u64);
+                    enc.copy_buffer_to_buffer(
+                        args_buf,
+                        args_offset,
+                        &readback,
+                        0,
+                        20 * chunk_count as u64,
+                    );
                     queue.submit([enc.finish()]);
                     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let done2 = done.clone();
@@ -1407,7 +1481,7 @@ fn cull_real_large_midi_relative_viewport() {
             mapped_at_creation: false,
         });
         let t2 = std::time::Instant::now();
-        cull.upload_all_notes(
+        cull.upload_keys_for_test(
             &device,
             &queue,
             &uniform_buffer,
@@ -1473,9 +1547,8 @@ fn cull_real_large_midi_relative_viewport() {
                 let chunk_count = cull.raw().frame_chunks(key) as usize;
                 let mut gpu = 0u64;
                 if chunk_count > 0 {
-                    let args_buf = cull
-                        .raw()
-                        .draw_args_buffer(key)
+                    let (args_buf, args_offset, _) = cull
+                        .test_args_binding(key)
                         .expect("有 chunk 派发却没有 args buffer");
                     let readback = device.create_buffer(&BufferDescriptor {
                         label: Some("args_readback"),
@@ -1484,7 +1557,13 @@ fn cull_real_large_midi_relative_viewport() {
                         mapped_at_creation: false,
                     });
                     let mut enc = device.create_command_encoder(&Default::default());
-                    enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, 20 * chunk_count as u64);
+                    enc.copy_buffer_to_buffer(
+                        args_buf,
+                        args_offset,
+                        &readback,
+                        0,
+                        20 * chunk_count as u64,
+                    );
                     queue.submit([enc.finish()]);
                     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let done2 = done.clone();
@@ -1605,7 +1684,7 @@ fn cull_multi_frame_interaction_sequence() {
         if nk != last_key {
             if !cull_was_ready {
                 let (all_notes, offsets) = crate::pianoroll::build_all_notes(model, hidden, tv);
-                cull.upload_all_notes(
+                cull.upload_keys_for_test(
                     &device,
                     &queue,
                     &uniform_buffer,
@@ -1620,7 +1699,7 @@ fn cull_multi_frame_interaction_sequence() {
                 let hidden_changed = crate::hash_hidden(hidden) != last_hidden;
                 if hidden_changed && !revision_changed {
                     let (all_notes, offsets) = crate::pianoroll::build_all_notes(model, hidden, tv);
-                    cull.upload_all_notes(
+                    cull.upload_keys_for_test(
                         &device,
                         &queue,
                         &uniform_buffer,
@@ -1655,7 +1734,7 @@ fn cull_multi_frame_interaction_sequence() {
                         } else {
                             let (all_notes, offsets) =
                                 crate::pianoroll::build_all_notes(model, hidden, tv);
-                            cull.upload_all_notes(
+                            cull.upload_keys_for_test(
                                 &device,
                                 &queue,
                                 &uniform_buffer,
@@ -1669,7 +1748,7 @@ fn cull_multi_frame_interaction_sequence() {
                     }
                 } else {
                     let (all_notes, offsets) = crate::pianoroll::build_all_notes(model, hidden, tv);
-                    cull.upload_all_notes(
+                    cull.upload_keys_for_test(
                         &device,
                         &queue,
                         &uniform_buffer,
@@ -1733,9 +1812,8 @@ fn cull_multi_frame_interaction_sequence() {
             let chunk_count = cull.raw().frame_chunks(key) as usize;
             let mut gpu = 0u64;
             if chunk_count > 0 {
-                let args_buf = cull
-                    .raw()
-                    .draw_args_buffer(key)
+                let (args_buf, args_offset, _) = cull
+                    .test_args_binding(key)
                     .expect("有 chunk 派发却没有 args buffer");
                 let readback = device.create_buffer(&BufferDescriptor {
                     label: Some("args_readback"),
@@ -1744,7 +1822,13 @@ fn cull_multi_frame_interaction_sequence() {
                     mapped_at_creation: false,
                 });
                 let mut enc = device.create_command_encoder(&Default::default());
-                enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, 20 * chunk_count as u64);
+                enc.copy_buffer_to_buffer(
+                    args_buf,
+                    args_offset,
+                    &readback,
+                    0,
+                    20 * chunk_count as u64,
+                );
                 queue.submit([enc.finish()]);
                 let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let done2 = done.clone();
@@ -1929,7 +2013,7 @@ fn cull_render_pixel_check() {
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
-    renderer.upload_all_notes_for_cull(&all_notes, &offsets, &model.note_revisions);
+    renderer.upload_keys_for_test(&all_notes, &offsets, &model.note_revisions);
     // CPU 模式对照：同一视口用 build_notes + legacy 绘制
     let mut renderer_legacy = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
 
@@ -2269,7 +2353,7 @@ fn cull_visible_buffer_content_check() {
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    cull.upload_all_notes(
+    cull.upload_keys_for_test(
         &device,
         &queue,
         &uniform_buffer,
@@ -2352,7 +2436,7 @@ fn cull_visible_buffer_content_check() {
     let mut total_gpu = 0u64;
     let mut shown_first: Vec<(u32, u32, u32)> = Vec::new();
     if chunk_count > 0 {
-        let args_buf = cull.raw().draw_args_buffer(key).expect("args buffer");
+        let (args_buf, args_offset, _) = cull.test_args_binding(key).expect("args buffer");
         let readback = device.create_buffer(&BufferDescriptor {
             label: Some("args_readback"),
             size: 20 * chunk_count as u64,
@@ -2360,7 +2444,7 @@ fn cull_visible_buffer_content_check() {
             mapped_at_creation: false,
         });
         let mut enc = device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, 20 * chunk_count as u64);
+        enc.copy_buffer_to_buffer(args_buf, args_offset, &readback, 0, 20 * chunk_count as u64);
         queue.submit([enc.finish()]);
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done2 = done.clone();
@@ -2396,7 +2480,13 @@ fn cull_visible_buffer_content_check() {
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        enc2.copy_buffer_to_buffer(args_buf, 0, &readback2, 0, 20 * chunk_count as u64);
+        enc2.copy_buffer_to_buffer(
+            args_buf,
+            args_offset,
+            &readback2,
+            0,
+            20 * chunk_count as u64,
+        );
         queue.submit([enc2.finish()]);
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done2 = done.clone();
@@ -2424,15 +2514,8 @@ fn cull_visible_buffer_content_check() {
         readback2.unmap();
 
         if let Some(c) = first_nonzero {
-            let vis_buf = cull.raw().visible_buffer(key).expect("vis buffer");
-            let count = args_copy[c * 4 + 1] as usize;
-            // c 是相对 wg 索引；实际槽位 = (c_lo + wg) * 256（4B 索引/槽）
-            let c_lo = cull
-                .raw()
-                .bucket_index(key)
-                .and_then(|idx| idx.visible_chunk_range(ts_lo, ts_hi))
-                .map(|(lo, _)| lo)
-                .unwrap_or(0);
+            let (vis_buf, vis_offset, _) = cull.test_visible_binding(key).expect("vis buffer");
+            let count = args_copy[c * 5 + 1] as usize;
             let rb = device.create_buffer(&BufferDescriptor {
                 label: Some("vis_readback"),
                 size: 4 * count as u64,
@@ -2442,7 +2525,7 @@ fn cull_visible_buffer_content_check() {
             let mut enc3 = device.create_command_encoder(&Default::default());
             enc3.copy_buffer_to_buffer(
                 vis_buf,
-                ((c_lo + c as u32) * 256) as u64 * 4,
+                vis_offset + (c * 256) as u64 * 4,
                 &rb,
                 0,
                 4 * count as u64,
@@ -2503,7 +2586,7 @@ fn cull_draw_c_lo_nonzero_minimal() {
         *o = 2560;
     }
     offsets[KEY_COUNT] = 2560;
-    renderer.upload_all_notes_for_cull(&notes, &offsets, &[0; KEY_COUNT]);
+    renderer.upload_keys_for_test(&notes, &offsets, &[0; KEY_COUNT]);
 
     let (w, h, kh, kb_w) = (1376.0f32, 419.0f32, 3.2734375, 60.0f32);
     let ppu = 0.026372144f32;
@@ -2573,7 +2656,7 @@ fn cull_draw_c_lo_nonzero_minimal() {
         let (ts_lo, ts_hi) = visible_tick_range(&job.uniforms);
         // 渲染后读回 args + 槽位内容（确认渲染时的数据）
         let cc = renderer.cull.raw().frame_chunks(60);
-        if let Some(args_buf) = &renderer.cull.raw().draw_args_buffer(60) {
+        if let Some((args_buf, args_offset, _)) = renderer.cull.test_args_binding(60) {
             let rb = device.create_buffer(&BufferDescriptor {
                 label: Some("args_rb"),
                 size: 20 * cc as u64,
@@ -2581,7 +2664,7 @@ fn cull_draw_c_lo_nonzero_minimal() {
                 mapped_at_creation: false,
             });
             let mut enc = device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(args_buf, 0, &rb, 0, 20 * cc as u64);
+            enc.copy_buffer_to_buffer(args_buf, args_offset, &rb, 0, 20 * cc as u64);
             queue.submit([enc.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let done2 = done.clone();
@@ -2660,15 +2743,8 @@ fn cull_draw_c_lo_nonzero_minimal() {
         }
         drop(mapped);
         buffer.unmap();
-        // 读回 vis buffer 槽位 c_lo*256 起的内容（确认数据存在）
-        let c_lo = renderer
-            .cull
-            .raw()
-            .bucket_index(60)
-            .and_then(|idx| idx.visible_chunk_range(ts_lo, ts_hi))
-            .map(|(lo, _)| lo)
-            .unwrap_or(0);
-        if let Some(vis_buf) = &renderer.cull.raw().visible_buffer(60) {
+        // 读回 vis buffer 首个候选槽位的内容（确认数据存在）
+        if let Some((vis_buf, vis_offset, _)) = renderer.cull.test_visible_binding(60) {
             let rb2 = device.create_buffer(&BufferDescriptor {
                 label: Some("vis_rb"),
                 size: 4 * 8_u64,
@@ -2676,7 +2752,8 @@ fn cull_draw_c_lo_nonzero_minimal() {
                 mapped_at_creation: false,
             });
             let mut enc = device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(vis_buf, (c_lo * 256) as u64 * 4, &rb2, 0, 4 * 8);
+            // D 工作区输出槽位相对候选 chunk 0 起，此处读首个候选 chunk 槽位。
+            enc.copy_buffer_to_buffer(vis_buf, vis_offset, &rb2, 0, 4 * 8);
             queue.submit([enc.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let done2 = done.clone();
@@ -2967,7 +3044,7 @@ fn cull_bench_vs_cpu_start_mid() {
     let (all_notes, offsets) = crate::pianoroll::build_all_notes(&model, &hidden, &track_visible);
     let build_ms = t.elapsed().as_secs_f64() * 1e3;
     let t = std::time::Instant::now();
-    cull.upload_all_notes(
+    cull.upload_keys_for_test(
         &device,
         &queue,
         &uniform_buffer,
@@ -3207,7 +3284,7 @@ fn cull_arr_mode_lane_height_vs_cpu() {
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    cull.upload_all_notes(
+    cull.upload_keys_for_test(
         &device,
         &queue,
         &uniform_buffer,
@@ -3245,9 +3322,6 @@ fn cull_arr_mode_lane_height_vs_cpu() {
         if chunk_count == 0 {
             continue;
         }
-        let Some(args_buf) = &cull.raw().draw_args_buffer(key) else {
-            continue;
-        };
         let read_size = chunk_count as u64 * 20;
         let readback = device.create_buffer(&BufferDescriptor {
             label: Some("args_readback"),
@@ -3256,7 +3330,10 @@ fn cull_arr_mode_lane_height_vs_cpu() {
             mapped_at_creation: false,
         });
         let mut enc = device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(args_buf, 0, &readback, 0, read_size);
+        let Some((args_buf, args_offset, _)) = cull.test_args_binding(key) else {
+            continue;
+        };
+        enc.copy_buffer_to_buffer(args_buf, args_offset, &readback, 0, read_size);
         queue.submit([enc.finish()]);
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let done2 = done.clone();
@@ -3443,8 +3520,8 @@ fn summary_layer_matches_legacy_pixels() {
     let target1 = make_target();
     let view1 = target1.create_view(&Default::default());
     let mut r1 = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
-    r1.upload_all_notes_for_cull(&all_notes, &offsets, &[0; KEY_COUNT]);
-    r1.upload_summary_for_cull(&levels);
+    r1.upload_keys_for_test(&all_notes, &offsets, &[0; KEY_COUNT]);
+    r1.upload_summaries_for_test(&levels);
     r1.upload_track_colors(&colors);
     r1.upload_selection(&crate::vertex::SelectionUniform {
         rects: [[0; 4]; crate::vertex::MAX_SEL_RECTS * 2],
@@ -3622,12 +3699,7 @@ fn local_workspace_compaction_cross_chunk_and_selection_counts() {
         }
     }
     let run = |compact: bool, selected: &std::collections::HashSet<u16>| -> (u32, u32) {
-        let mut cull = CullState::new_with_caps_summary_blocks_workspace(
-            &device,
-            crate::GpuCaps::default(),
-            &crate::pianoroll::SUMMARY_BLOCK_TICKS,
-            true,
-        );
+        let mut cull = CullState::new_with_caps(&device, crate::GpuCaps::default());
         if !compact {
             cull.set_compact_duplicates(false);
         }

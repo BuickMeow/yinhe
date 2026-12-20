@@ -1,16 +1,17 @@
 // GPU compute cull for NoteInstance (12 bytes each).
 //
-// Per-key architecture: each MIDI key (0..127) has its own `all_notes` and
-// `visible_indices` storage buffer. The host dispatches this shader once per
-// key, binding that key's buffers. This removes any global visible-note
-// cap — the total visible capacity equals the total note count.
+// Per-key architecture: each MIDI key (0..255) has its own resident
+// `all_notes` storage buffer; visible indices and draw args are written into
+// per-frame slices of the local candidate workspace (candidate_chunks chunks,
+// only viewport-intersecting chunks dispatched).
 //
 // Output: fixed-slot sparse, **two-way partitioned by track selection**.
-// Chunk c writes its visible indices to the fixed slots [c*256, c*256+256) of
-// `visible_indices`, unselected tracks first then selected tracks (each in
-// input order via a workgroup prefix sum). Thread 0 writes two draw args:
-//   A (unselected) at draw_args[wg]           → first_instance = c*256
-//   B (selected)   at draw_args[wg + chunk_total] → first_instance = c*256 + n0
+// Candidate chunk `wg` writes its visible indices to the fixed slots
+// [wg*256, wg*256+256) of the bound `visible_indices` slice, unselected tracks
+// first then selected tracks (each in input order via a workgroup prefix sum).
+// Thread 0 writes two draw args:
+//   A (unselected) at draw_args[wg]                    → first_instance = wg*256
+//   B (selected)   at draw_args[wg + candidate_chunks] → first_instance = wg*256 + n0
 // where n0 = unselected visible count in the chunk. The host draws list A for
 // all chunks first, then list B — so every selected-track note lands on top of
 // every unselected note (global z priority), not just within a chunk.
@@ -257,10 +258,11 @@ fn main(
     }
 
     // Phase 2: thread 0 writes this chunk's two draw args lists (A = unselected
-    // at relative index `wg`, B = selected at `wg + chunk_total`). chunk_total =
-    // ceil(count/256) is the per-key chunk capacity, so list B sits after list A
-    // in the same buffer. Visible threads write to fixed sparse slots: unselected
-    // at chunk*256 + rank - 1, selected at chunk*256 + n0 + rank - 1.
+    // at relative index `wg`, B = selected at `wg + candidate_chunks`), so list B
+    // sits after list A in the workspace args slice. Visible threads write to
+    // fixed sparse slots relative to the workspace visible slice: unselected at
+    // wg*256 + rank - 1, selected at wg*256 + n0 + rank - 1. The slice capacity
+    // is candidate_chunks * 256, so these slots are always in range.
     let n0 = wg_prefix[255u];
     let n1 = wg_sel[255u];
     let candidate_chunks = dispatch_info.candidate_chunks;
@@ -276,9 +278,7 @@ fn main(
         } else {
             dst = out_chunk * 256u + wg_prefix[local_id.x] - 1u;
         }
-        if dst < arrayLength(&visible_indices) {
-            visible_indices[dst] = index;
-        }
+        visible_indices[dst] = index;
     }
 }
 
@@ -530,8 +530,6 @@ fn main_compact(
         } else {
             dst = out_chunk * 256u + wg_prefix[local_id.x] - 1u;
         }
-        if dst < arrayLength(&visible_indices) {
-            visible_indices[dst] = index;
-        }
+        visible_indices[dst] = index;
     }
 }

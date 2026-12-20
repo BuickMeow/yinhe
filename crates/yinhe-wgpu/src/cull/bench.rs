@@ -52,6 +52,26 @@ fn env_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+fn upload_renderer_bulk_test(
+    renderer: &mut crate::InstanceRenderer,
+    notes: &[NoteInstance],
+    offsets: &[u32; KEY_COUNT + 1],
+    summaries: &[(Vec<NoteInstance>, [u32; KEY_COUNT + 1])],
+) {
+    for key in 0u8..=u8::MAX {
+        let start = offsets[key as usize] as usize;
+        let end = offsets[key as usize + 1] as usize;
+        assert!(renderer.try_incremental_key_upload(key, &notes[start..end], 0));
+    }
+    for (level, (summary, summary_offsets)) in summaries.iter().enumerate() {
+        for key in 0u8..=u8::MAX {
+            let start = summary_offsets[key as usize] as usize;
+            let end = summary_offsets[key as usize + 1] as usize;
+            assert!(renderer.stream_upload_key_summary(level, key, &summary[start..end]));
+        }
+    }
+}
+
 /// 合成音符：每个 key 内按 start_tick 升序，start = i * step + key 偏移，
 /// 长度 1 + i%8 tick，track 在 0..tracks 间轮转（模拟多轨密集黑乐谱）。
 ///
@@ -102,7 +122,7 @@ fn count_visible_instances(device: &Device, queue: &Queue, cull: &CullState) -> 
     let mut total_bytes = 0u64;
     for key in 0u8..=MAX_KEY {
         let cc = cull.raw().frame_chunks(key) as u64;
-        if cc > 0 && cull.raw().draw_args_buffer(key).is_some() {
+        if cc > 0 && cull.test_args_binding(key).is_some() {
             total_bytes += cc * 20;
         }
     }
@@ -122,10 +142,10 @@ fn count_visible_instances(device: &Device, queue: &Queue, cull: &CullState) -> 
         if cc == 0 {
             continue;
         }
-        let Some(src) = &cull.raw().draw_args_buffer(key) else {
+        let Some((src, src_offset, _)) = cull.test_args_binding(key) else {
             continue;
         };
-        enc.copy_buffer_to_buffer(src, 0, &readback, offset, cc * 20);
+        enc.copy_buffer_to_buffer(src, src_offset, &readback, offset, cc * 20);
         offset += cc * 20;
     }
     queue.submit([enc.finish()]);
@@ -176,11 +196,10 @@ fn bench_args_scaling(
     queue.write_buffer(&args_buf, 0, bytemuck::cast_slice(&args_data));
 
     let rs = renderer.render_state();
-    let vis = renderer
+    let (vis_buf, vis_offset, vis_size) = renderer
         .cull
-        .raw()
-        .visible_buffer(0)
-        .expect("key0 visible buffer");
+        .test_visible_binding(0)
+        .expect("key0 visible workspace slice");
     let bg = renderer.cull.raw().all_bind_group(0).expect("key0 bg");
 
     println!("\nargs 数量 → CPU 提交成本（multi_draw，instance_count=0）");
@@ -202,7 +221,7 @@ fn bench_args_scaling(
                 pass.set_bind_group(0, &rs.bind_group, &[]);
                 pass.set_index_buffer(rs.index_buffer.slice(..), IndexFormat::Uint32);
                 pass.set_bind_group(1, bg, &[]);
-                pass.set_vertex_buffer(0, vis.slice(..));
+                pass.set_vertex_buffer(0, vis_buf.slice(vis_offset..vis_offset + vis_size));
                 pass.multi_draw_indexed_indirect(&args_buf, 0, n);
             }
             queue.submit([enc.finish()]);
@@ -260,8 +279,7 @@ fn bench_synthetic_scale() {
     let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
 
     let t = std::time::Instant::now();
-    renderer.upload_all_notes_for_cull(&all, &offsets, &[0; KEY_COUNT]);
-    renderer.upload_summary_for_cull(&summaries);
+    upload_renderer_bulk_test(&mut renderer, &all, &offsets, &summaries);
     println!(
         "全量上传（音符 + 摘要）: {:.0}ms, cull_ready={}",
         t.elapsed().as_secs_f64() * 1e3,
@@ -524,8 +542,7 @@ fn bench_real_midi() {
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
     let t = std::time::Instant::now();
-    renderer.upload_all_notes_for_cull(&all, &offsets, &[0; KEY_COUNT]);
-    renderer.upload_summary_for_cull(&summaries);
+    upload_renderer_bulk_test(&mut renderer, &all, &offsets, &summaries);
     println!(
         "全量上传（音符 + 摘要）: {:.0}ms, cull_ready={}",
         t.elapsed().as_secs_f64() * 1e3,

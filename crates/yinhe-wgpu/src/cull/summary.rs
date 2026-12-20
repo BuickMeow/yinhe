@@ -95,13 +95,8 @@ impl BlockPresence {
 /// 一个摘要档位的全部 per-key GPU 资源。
 pub(crate) struct SummaryLevel {
     per_key_buffers: Vec<Option<TrackedBuffer>>,
-    per_key_visible_buffers: Vec<Option<TrackedBuffer>>,
-    per_key_draw_args_buffers: Vec<Option<TrackedBuffer>>,
-    per_key_bind_groups: Vec<Option<BindGroup>>,
     per_key_all_bind_groups: Vec<Option<BindGroup>>,
     per_key_counts: [u32; KEY_COUNT],
-    /// 每 key 的总 chunk 数（buffer 容量单位）。
-    per_key_chunks: [u32; KEY_COUNT],
     /// 本帧实际 dispatch 的 chunk 数（桶索引裁剪后），draw 的 multi_draw
     /// count 用它；args 每帧从 0 开始写。
     frame_chunks: [u32; KEY_COUNT],
@@ -114,20 +109,11 @@ pub(crate) struct SummaryLevel {
 }
 
 impl SummaryLevel {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn new() -> Self {
-        Self::new_with_block(4096)
-    }
-
-    pub(crate) fn new_with_block(block_ticks: u32) -> Self {
+    pub(crate) fn new(block_ticks: u32) -> Self {
         Self {
             per_key_buffers: (0..KEY_COUNT).map(|_| None).collect(),
-            per_key_visible_buffers: (0..KEY_COUNT).map(|_| None).collect(),
-            per_key_draw_args_buffers: (0..KEY_COUNT).map(|_| None).collect(),
-            per_key_bind_groups: (0..KEY_COUNT).map(|_| None).collect(),
             per_key_all_bind_groups: (0..KEY_COUNT).map(|_| None).collect(),
             per_key_counts: [0; KEY_COUNT],
-            per_key_chunks: [0; KEY_COUNT],
             frame_chunks: [0; KEY_COUNT],
             bucket_indexes: (0..KEY_COUNT).map(|_| None).collect(),
             block_ticks: block_ticks.max(1),
@@ -168,36 +154,17 @@ impl SummaryLevel {
         self.per_key_all_bind_groups.get(key as usize)?.as_ref()
     }
 
-    pub(crate) fn cull_bind_group(&self, key: u8) -> Option<&BindGroup> {
-        self.per_key_bind_groups.get(key as usize)?.as_ref()
-    }
-
-    pub(crate) fn visible_buffer(&self, key: u8) -> Option<&TrackedBuffer> {
-        self.per_key_visible_buffers.get(key as usize)?.as_ref()
-    }
-
-    pub(crate) fn draw_args_buffer(&self, key: u8) -> Option<&TrackedBuffer> {
-        self.per_key_draw_args_buffers.get(key as usize)?.as_ref()
-    }
-
     /// 是否至少有一个 key 已上传（选择该层的前提）。
     pub(crate) fn is_ready(&self) -> bool {
         self.per_key_all_bind_groups.iter().any(|bg| bg.is_some())
     }
 
     pub(crate) fn clear(&mut self) {
-        for buf in self
-            .per_key_buffers
-            .iter_mut()
-            .chain(self.per_key_visible_buffers.iter_mut())
-            .chain(self.per_key_draw_args_buffers.iter_mut())
-        {
+        for buf in &mut self.per_key_buffers {
             buf.take();
         }
-        self.per_key_bind_groups.fill(None);
         self.per_key_all_bind_groups.fill(None);
         self.per_key_counts.fill(0);
-        self.per_key_chunks.fill(0);
         self.frame_chunks.fill(0);
         self.bucket_indexes.fill(None);
         for p in &mut self.block_presence {
@@ -215,17 +182,9 @@ impl SummaryLevel {
         notes: &[NoteInstance],
     ) -> Result<(), GpuBudgetError> {
         if notes.is_empty() {
-            for buf in [
-                &mut self.per_key_buffers[key as usize],
-                &mut self.per_key_visible_buffers[key as usize],
-                &mut self.per_key_draw_args_buffers[key as usize],
-            ] {
-                buf.take();
-            }
-            self.per_key_bind_groups[key as usize] = None;
+            self.per_key_buffers[key as usize].take();
             self.per_key_all_bind_groups[key as usize] = None;
             self.per_key_counts[key as usize] = 0;
-            self.per_key_chunks[key as usize] = 0;
             self.frame_chunks[key as usize] = 0;
             self.bucket_indexes[key as usize] = None;
             self.block_presence[key as usize].clear();
@@ -233,68 +192,14 @@ impl SummaryLevel {
         }
 
         let needed = notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
-        let chunk_total = (notes.len() as u64).div_ceil(SUMMARY_CHUNK).max(1);
-
-        if shared.local_workspace {
-            let need_recreate = match &self.per_key_buffers[key as usize] {
-                None => true,
-                Some(buf) => buf.size() < needed,
-            };
-            if need_recreate {
-                self.per_key_buffers[key as usize].take();
-                let all_size = needed.max(4096);
-                shared.budget.reserve(all_size)?;
-                let all_buf = TrackedBuffer::new(
-                    device,
-                    &BufferDescriptor {
-                        label: Some("summary_notes_key"),
-                        size: all_size,
-                        usage: BufferUsages::STORAGE
-                            | BufferUsages::COPY_SRC
-                            | BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    },
-                );
-                let all_bg = shared.create_all_bind_group(&all_buf);
-                self.per_key_buffers[key as usize] = Some(all_buf);
-                self.per_key_all_bind_groups[key as usize] = Some(all_bg);
-            }
-            if let Some(buf) = &self.per_key_buffers[key as usize] {
-                queue.write_buffer(buf, 0, bytemuck::cast_slice(notes));
-            }
-            self.per_key_counts[key as usize] = notes.len() as u32;
-            self.per_key_chunks[key as usize] = chunk_total as u32;
-            self.bucket_indexes[key as usize] = Some(KeyBucketIndex::build(notes));
-            self.block_presence[key as usize] =
-                BlockPresence::from_summary(notes, self.block_ticks);
-            return Ok(());
-        }
-
-        let vis_size = chunk_total * SUMMARY_CHUNK * std::mem::size_of::<u32>() as u64;
-        // 两段 args（未选中 + 选中），每 chunk 40B。
-        let args_size = chunk_total * 40;
-
         let need_recreate = match &self.per_key_buffers[key as usize] {
             None => true,
             Some(buf) => buf.size() < needed,
-        } || match &self.per_key_visible_buffers[key as usize] {
-            None => true,
-            Some(buf) => buf.size() < vis_size,
-        } || match &self.per_key_draw_args_buffers[key as usize] {
-            None => true,
-            Some(buf) => buf.size() < args_size,
         };
-
         if need_recreate {
-            for buf in [
-                &mut self.per_key_buffers[key as usize],
-                &mut self.per_key_visible_buffers[key as usize],
-                &mut self.per_key_draw_args_buffers[key as usize],
-            ] {
-                buf.take();
-            }
+            self.per_key_buffers[key as usize].take();
             let all_size = needed.max(4096);
-            shared.budget.reserve(all_size + vis_size + args_size)?;
+            shared.budget.reserve(all_size)?;
             let all_buf = TrackedBuffer::new(
                 device,
                 &BufferDescriptor {
@@ -304,70 +209,17 @@ impl SummaryLevel {
                     mapped_at_creation: false,
                 },
             );
-            let vis_buf = TrackedBuffer::new(
-                device,
-                &BufferDescriptor {
-                    label: Some("summary_visible_key"),
-                    size: vis_size,
-                    usage: BufferUsages::STORAGE
-                        | BufferUsages::VERTEX
-                        | BufferUsages::COPY_SRC
-                        | BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                },
-            );
-            let args_buf = TrackedBuffer::new(
-                device,
-                &BufferDescriptor {
-                    label: Some("summary_draw_args_key"),
-                    size: args_size,
-                    usage: if shared.use_indirect {
-                        BufferUsages::STORAGE
-                            | BufferUsages::INDIRECT
-                            | BufferUsages::COPY_SRC
-                            | BufferUsages::COPY_DST
-                    } else {
-                        BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST
-                    },
-                    mapped_at_creation: false,
-                },
-            );
+            let all_bg = shared.create_all_bind_group(&all_buf);
             self.per_key_buffers[key as usize] = Some(all_buf);
-            self.per_key_visible_buffers[key as usize] = Some(vis_buf);
-            self.per_key_draw_args_buffers[key as usize] = Some(args_buf);
-            self.recreate_bind_groups(shared, key);
+            self.per_key_all_bind_groups[key as usize] = Some(all_bg);
         }
-
         if let Some(buf) = &self.per_key_buffers[key as usize] {
             queue.write_buffer(buf, 0, bytemuck::cast_slice(notes));
         }
         self.per_key_counts[key as usize] = notes.len() as u32;
-        self.per_key_chunks[key as usize] = chunk_total as u32;
         self.bucket_indexes[key as usize] = Some(KeyBucketIndex::build(notes));
         self.block_presence[key as usize] = BlockPresence::from_summary(notes, self.block_ticks);
         Ok(())
-    }
-
-    fn recreate_bind_groups(&mut self, shared: &CullShared<'_>, key: u8) {
-        let Some(all_buf) = &self.per_key_buffers[key as usize] else {
-            return;
-        };
-        if shared.local_workspace {
-            self.per_key_bind_groups[key as usize] = None;
-            self.per_key_all_bind_groups[key as usize] =
-                Some(shared.create_all_bind_group(all_buf));
-            return;
-        }
-        let Some(vis_buf) = &self.per_key_visible_buffers[key as usize] else {
-            return;
-        };
-        let Some(args_buf) = &self.per_key_draw_args_buffers[key as usize] else {
-            return;
-        };
-        let cull_bg = shared.create_full_cull_bind_group(key, all_buf, vis_buf, args_buf);
-        let all_bg = shared.create_all_bind_group(all_buf);
-        self.per_key_bind_groups[key as usize] = Some(cull_bg);
-        self.per_key_all_bind_groups[key as usize] = Some(all_bg);
     }
 
     /// 把本帧各 key 的 dispatch 参数写入共享 dispatch args buffer。
@@ -466,12 +318,8 @@ impl SummaryLevel {
 
         if new_total == 0 {
             self.per_key_buffers[idx].take();
-            self.per_key_visible_buffers[idx].take();
-            self.per_key_draw_args_buffers[idx].take();
-            self.per_key_bind_groups[idx] = None;
             self.per_key_all_bind_groups[idx] = None;
             self.per_key_counts[idx] = 0;
-            self.per_key_chunks[idx] = 0;
             self.frame_chunks[idx] = 0;
             self.bucket_indexes[idx] = None;
             return Ok(stats);
@@ -533,63 +381,9 @@ impl SummaryLevel {
 
         // 段数变化后 chunk 边界重排：保守重建 chunk 级索引（全 key dispatch）。
         let chunk_total = new_total.div_ceil(SUMMARY_CHUNK as u32);
-        let vis_size = u64::from(chunk_total) * SUMMARY_CHUNK * 4;
-        let args_size = u64::from(chunk_total) * 40;
-        if !shared.local_workspace {
-            let need_vis = self.per_key_visible_buffers[idx]
-                .as_ref()
-                .is_none_or(|b| b.size() < vis_size);
-            if need_vis {
-                self.per_key_visible_buffers[idx].take();
-                shared.budget.reserve(vis_size)?;
-                self.per_key_visible_buffers[idx] = Some(TrackedBuffer::new(
-                    device,
-                    &BufferDescriptor {
-                        label: Some("summary_visible_key"),
-                        size: vis_size,
-                        usage: BufferUsages::STORAGE
-                            | BufferUsages::VERTEX
-                            | BufferUsages::COPY_SRC
-                            | BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    },
-                ));
-            }
-            let need_args = self.per_key_draw_args_buffers[idx]
-                .as_ref()
-                .is_none_or(|b| b.size() < args_size);
-            if need_args {
-                self.per_key_draw_args_buffers[idx].take();
-                shared.budget.reserve(args_size)?;
-                self.per_key_draw_args_buffers[idx] = Some(TrackedBuffer::new(
-                    device,
-                    &BufferDescriptor {
-                        label: Some("summary_draw_args_key"),
-                        size: args_size,
-                        usage: if shared.use_indirect {
-                            BufferUsages::STORAGE
-                                | BufferUsages::INDIRECT
-                                | BufferUsages::COPY_SRC
-                                | BufferUsages::COPY_DST
-                        } else {
-                            BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST
-                        },
-                        mapped_at_creation: false,
-                    },
-                ));
-            }
-        }
-
         self.per_key_buffers[idx] = Some(new_buf);
-        if shared.local_workspace {
-            let all_buf = self.per_key_buffers[idx].as_ref().expect("just set");
-            self.per_key_bind_groups[idx] = None;
-            self.per_key_all_bind_groups[idx] = Some(shared.create_all_bind_group(all_buf));
-        } else {
-            // 摘要 args 与可见缓冲尺寸随 chunk 数重排，统一重建 bind group。
-            // 尺寸不足已在上方补齐。
-            self.recreate_bind_groups(shared, key);
-        }
+        let all_buf = self.per_key_buffers[idx].as_ref().expect("just set");
+        self.per_key_all_bind_groups[idx] = Some(shared.create_all_bind_group(all_buf));
 
         let new_buf_ref = self.per_key_buffers[idx]
             .as_ref()
@@ -644,7 +438,6 @@ impl SummaryLevel {
         }
         drop(old_buf);
         self.per_key_counts[idx] = new_total;
-        self.per_key_chunks[idx] = chunk_total;
         self.frame_chunks[idx] = 0;
         self.bucket_indexes[idx] = Some(KeyBucketIndex::full(chunk_total));
         Ok(stats)
@@ -657,12 +450,12 @@ mod tests {
 
     #[test]
     fn clear_resets_all_state() {
-        let mut level = SummaryLevel::new();
+        let mut level = SummaryLevel::new(4096);
         level.per_key_counts[3] = 10;
-        level.per_key_chunks[3] = 1;
+        level.frame_chunks[3] = 1;
         level.clear();
         assert!(!level.is_ready());
         assert_eq!(level.per_key_counts[3], 0);
-        assert_eq!(level.per_key_chunks[3], 0);
+        assert_eq!(level.frame_chunks[3], 0);
     }
 }

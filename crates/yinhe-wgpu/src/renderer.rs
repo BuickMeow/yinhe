@@ -76,7 +76,6 @@ impl GpuUploadStats {
 /// D 架构（局部候选工作区）诊断：分配次数、当前常驻/峰值字节、在途槽位与最近槽位字节。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CullWorkspaceStats {
-    pub enabled: bool,
     pub allocations: u32,
     pub resident_bytes: u64,
     pub peak_bytes: u64,
@@ -171,14 +170,7 @@ impl Default for GpuCaps {
 
 impl InstanceRenderer {
     pub fn new(device: Device, queue: Queue, format: TextureFormat) -> Self {
-        Self::new_with_caps_and_summary_blocks_workspace(
-            device,
-            queue,
-            format,
-            GpuCaps::default(),
-            &crate::pianoroll::SUMMARY_BLOCK_TICKS,
-            false,
-        )
+        Self::new_with_caps(device, queue, format, GpuCaps::default())
     }
 
     pub fn new_with_caps(
@@ -187,93 +179,13 @@ impl InstanceRenderer {
         format: TextureFormat,
         caps: GpuCaps,
     ) -> Self {
-        Self::new_with_caps_and_summary_blocks_workspace(
-            device,
-            queue,
-            format,
-            caps,
-            &crate::pianoroll::SUMMARY_BLOCK_TICKS,
-            false,
-        )
-    }
-
-    /// 基准/实验：用自定义保留档位创建渲染器；生产桌面默认仍取 `SUMMARY_BLOCK_TICKS`。
-    pub fn new_with_summary_blocks(
-        device: Device,
-        queue: Queue,
-        format: TextureFormat,
-        summary_blocks: &[u32],
-    ) -> Self {
-        Self::new_with_caps_and_summary_blocks_workspace(
-            device,
-            queue,
-            format,
-            GpuCaps::default(),
-            summary_blocks,
-            false,
-        )
-    }
-
-    /// D 架构实验/生产候选：全曲音符与保留档摘要常驻，可见索引/args 使用局部候选工作区。
-    pub fn new_with_summary_blocks_and_workspace(
-        device: Device,
-        queue: Queue,
-        format: TextureFormat,
-        summary_blocks: &[u32],
-        local_workspace: bool,
-    ) -> Self {
-        Self::new_with_caps_and_summary_blocks_workspace(
-            device,
-            queue,
-            format,
-            GpuCaps::default(),
-            summary_blocks,
-            local_workspace,
-        )
-    }
-
-    /// 仅用于主实例渲染器切换到 D 工作区（必须在首次上传前调用；测试/评估用）。
-    pub fn set_local_workspace_mode(&mut self, enabled: bool) {
-        if self.cull.local_workspace_enabled() == enabled {
-            return;
-        }
-        self.cull = CullState::new_with_caps_summary_blocks_workspace(
-            &self.device,
-            GpuCaps::default(),
-            self.cull.summary_blocks(),
-            enabled,
-        );
-        self.cull
-            .set_uniform_buffer(self.render.uniform_buffer.inner());
-        if !enabled {
-            self.layers.clear();
-        }
-    }
-
-    pub fn local_workspace_mode(&self) -> bool {
-        self.cull.local_workspace_enabled()
-    }
-
-    /// D 架构实验开关：是否在显隐/优先级判定后跳过完全同几何重音。
-    /// 须在首次上传前设置（基准/评估用）；默认随 local_workspace 开启。
-    pub fn set_duplicate_compaction(&mut self, enabled: bool) {
-        let was = self.cull.compact_active();
-        self.cull.set_compact_duplicates(enabled);
-        if was != self.cull.compact_active() {
-            // 管线后续在首次上传时惰性构建；已在运行中切换时清空后重建状态。
-            self.cull.clear_cull();
-        }
-    }
-
-    pub fn duplicate_compaction_enabled(&self) -> bool {
-        self.cull.compact_active()
+        Self::new_with_caps_inner(device, queue, format, caps)
     }
 
     pub fn cull_workspace_stats(&self) -> CullWorkspaceStats {
         let (allocations, resident_bytes, peak_bytes, in_flight_slots, last_slot_bytes) =
             self.cull.workspace().stats();
         CullWorkspaceStats {
-            enabled: self.cull.local_workspace_enabled(),
             allocations,
             resident_bytes,
             peak_bytes,
@@ -282,13 +194,11 @@ impl InstanceRenderer {
         }
     }
 
-    fn new_with_caps_and_summary_blocks_workspace(
+    fn new_with_caps_inner(
         device: Device,
         queue: Queue,
         format: TextureFormat,
         caps: GpuCaps,
-        summary_blocks: &[u32],
-        local_workspace: bool,
     ) -> Self {
         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Gpu, || {
             // 真机（Android 8+/arm64、鸿蒙 5+）都有 GLES 3.2 的 SSBO/compute；
@@ -306,12 +216,7 @@ impl InstanceRenderer {
 
             // Cull 先建：note_pipeline 的 group 1 复用其 all_instances bind
             // group layout（顶点阶段经索引间接读 all_instances）。
-            let mut cull = CullState::new_with_caps_summary_blocks_workspace(
-                &device,
-                caps,
-                summary_blocks,
-                local_workspace,
-            );
+            let mut cull = CullState::new_with_caps(&device, caps);
             let render = RenderPipelineState::new(
                 &device,
                 format,
@@ -710,37 +615,6 @@ impl InstanceRenderer {
         true
     }
 
-    /// Upload ALL note instances to the persistent GPU buffer for compute cull.
-    /// Call this once on MIDI load/change, NOT every frame.
-    /// Also records per-key offsets and revisions for future incremental uploads.
-    pub fn upload_all_notes_for_cull(
-        &mut self,
-        notes: &[NoteInstance],
-        per_key_offsets: &[u32; KEY_COUNT + 1],
-        key_revisions: &[u64; KEY_COUNT],
-    ) {
-        if let Err(e) = self.cull.upload_all_notes(
-            &self.device,
-            &self.queue,
-            &self.render.uniform_buffer,
-            notes,
-            per_key_offsets,
-            key_revisions,
-        ) {
-            tracing::error!("[cull] 全量上传音符失败（显存预算不足，已降级跳过）：{e}");
-        } else {
-            let mut calls = 0u32;
-            for key in 0..KEY_COUNT {
-                if per_key_offsets[key + 1] > per_key_offsets[key] {
-                    calls += 1;
-                }
-            }
-            self.upload_stats.note_bytes +=
-                notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
-            self.upload_stats.note_calls += calls;
-        }
-    }
-
     /// Incrementally upload a single key's notes. Grows the key's buffer and
     /// recreates its bind group on demand, so this handles count changes too.
     ///
@@ -776,35 +650,6 @@ impl InstanceRenderer {
     /// Get the uploaded key revisions for comparison with model.
     pub fn uploaded_key_revisions(&self) -> &[u64; KEY_COUNT] {
         self.cull.uploaded_key_revisions()
-    }
-
-    /// Upload all LOD summary levels. `summaries[i]` corresponds to
-    /// `pianoroll::SUMMARY_BLOCK_TICKS[i]`. Small data (a few MB); called on
-    /// MIDI load / full rebuild alongside `upload_all_notes_for_cull`.
-    pub fn upload_summary_for_cull(
-        &mut self,
-        summaries: &[(Vec<NoteInstance>, [u32; KEY_COUNT + 1])],
-    ) {
-        if let Err(e) = self.cull.upload_summary_all(
-            &self.device,
-            &self.queue,
-            &self.render.uniform_buffer,
-            summaries,
-        ) {
-            tracing::error!("[cull] 摘要全量上传失败（显存预算不足，已降级跳过）：{e}");
-        } else {
-            for (notes, offsets) in summaries {
-                let mut calls = 0u32;
-                for key in 0..KEY_COUNT {
-                    if offsets[key + 1] > offsets[key] {
-                        calls += 1;
-                    }
-                }
-                self.upload_stats.summary_bytes +=
-                    notes.len() as u64 * std::mem::size_of::<NoteInstance>() as u64;
-                self.upload_stats.summary_calls += calls;
-            }
-        }
     }
 
     /// Incrementally upload one key's summary for one level (after an edit).

@@ -1,6 +1,6 @@
 use super::*;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 struct OrderedContext {
@@ -53,24 +53,26 @@ fn streams_every_key_once_with_bounded_channel_and_flushes() {
     );
 }
 
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-struct Droppable;
+struct Droppable {
+    live: Arc<AtomicUsize>,
+}
 impl Droppable {
-    fn new() -> Self {
-        LIVE.fetch_add(1, Ordering::SeqCst);
-        Self
+    fn new(live: &Arc<AtomicUsize>) -> Self {
+        live.fetch_add(1, Ordering::SeqCst);
+        Self {
+            live: Arc::clone(live),
+        }
     }
 }
 impl Drop for Droppable {
     fn drop(&mut self) {
-        LIVE.fetch_sub(1, Ordering::SeqCst);
+        self.live.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 #[test]
 fn consumer_failure_wakes_blocked_producers_and_drops_payloads() {
-    LIVE.store(0, Ordering::SeqCst);
+    let live = Arc::new(AtomicUsize::new(0));
     let built = std::sync::Arc::new(AtomicUsize::new(0));
     let upload_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let progress = std::sync::Arc::new(Mutex::new(true));
@@ -78,6 +80,7 @@ fn consumer_failure_wakes_blocked_producers_and_drops_payloads() {
     let mut flush_count = 0u32;
     let built_producer = built.clone();
     let built_consumer = built.clone();
+    let live_producer = Arc::clone(&live);
     let upload_worker = upload_calls.clone();
     let progress_worker = progress.clone();
     let ok = run_key_stream(
@@ -85,7 +88,7 @@ fn consumer_failure_wakes_blocked_producers_and_drops_payloads() {
         None,
         move |_key| {
             built_producer.fetch_add(1, Ordering::SeqCst);
-            Droppable::new()
+            Droppable::new(&live_producer)
         },
         |_payload: &Droppable| 1,
         move |_ctx, _key, _payload| {
@@ -112,7 +115,7 @@ fn consumer_failure_wakes_blocked_producers_and_drops_payloads() {
         built.load(Ordering::SeqCst) < KEY_COUNT,
         "失败后应丢弃接收端并唤醒阻塞生产者"
     );
-    assert_eq!(LIVE.load(Ordering::SeqCst), 0, "所有在途/排队载荷都已释放");
+    assert_eq!(live.load(Ordering::SeqCst), 0, "所有在途/排队载荷都已释放");
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "失败不得等待超时"
@@ -122,18 +125,19 @@ fn consumer_failure_wakes_blocked_producers_and_drops_payloads() {
 
 #[test]
 fn cancel_stops_workers_and_releases_inflight_payloads() {
-    LIVE.store(0, Ordering::SeqCst);
+    let live = Arc::new(AtomicUsize::new(0));
     let cancel = AtomicBool::new(false);
     let built = std::sync::Arc::new(AtomicUsize::new(0));
     let uploaded = std::sync::Arc::new(AtomicUsize::new(0));
     let built_worker = built.clone();
     let uploaded_worker = uploaded.clone();
+    let live_worker = Arc::clone(&live);
     let ok = run_key_stream(
         &mut (),
         Some(&cancel),
         move |_key| {
             built_worker.fetch_add(1, Ordering::SeqCst);
-            Droppable::new()
+            Droppable::new(&live_worker)
         },
         |_payload: &Droppable| 1,
         |_ctx, _key, _payload| {
@@ -153,20 +157,22 @@ fn cancel_stops_workers_and_releases_inflight_payloads() {
         "取消后不再继续构建整曲"
     );
     assert_eq!(
-        LIVE.load(Ordering::SeqCst),
+        live.load(Ordering::SeqCst),
         0,
         "取消后所有在途临时载荷已释放"
     );
 
     let preset = AtomicBool::new(true);
+    let live_after = Arc::new(AtomicUsize::new(0));
     let built_after = std::sync::Arc::new(AtomicUsize::new(0));
     let built_worker = built_after.clone();
+    let live_after_worker = Arc::clone(&live_after);
     let ok = run_key_stream(
         &mut (),
         Some(&preset),
         move |_key| {
             built_worker.fetch_add(1, Ordering::SeqCst);
-            Droppable::new()
+            Droppable::new(&live_after_worker)
         },
         |_payload: &Droppable| 1,
         |_ctx, _, _payload| true,
@@ -179,5 +185,5 @@ fn cancel_stops_workers_and_releases_inflight_payloads() {
         0,
         "预先取消不得启动任何构建"
     );
-    assert_eq!(LIVE.load(Ordering::SeqCst), 0);
+    assert_eq!(live_after.load(Ordering::SeqCst), 0);
 }

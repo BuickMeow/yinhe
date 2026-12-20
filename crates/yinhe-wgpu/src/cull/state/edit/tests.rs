@@ -38,13 +38,9 @@ fn read_buf(device: &Device, queue: &Queue, buf: &Buffer, size: u64) -> Vec<u8> 
     out
 }
 
-fn new_cull(device: &Device, local: bool) -> CullState {
-    CullState::new_with_caps_summary_blocks_workspace(
-        device,
-        GpuCaps::default(),
-        &SUMMARY_BLOCK_TICKS,
-        local,
-    )
+fn new_cull(device: &Device, _local: bool) -> CullState {
+    // 旧全驻留 GPU 工作区已退役，全部走生产 D 局部工作区。
+    CullState::new_with_caps(device, GpuCaps::default())
 }
 
 fn full_upload(
@@ -119,12 +115,7 @@ fn workspace_bind_group_bench() {
     let Some((device, _queue)) = headless_device() else {
         return;
     };
-    let mut cull = CullState::new_with_caps_summary_blocks_workspace(
-        &device,
-        GpuCaps::default(),
-        &SUMMARY_BLOCK_TICKS,
-        true,
-    );
+    let mut cull = CullState::new_with_caps(&device, GpuCaps::default());
     let uniform_buf = device.create_buffer(&BufferDescriptor {
         label: Some("bind_bench_uniform"),
         size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
@@ -176,12 +167,7 @@ fn compact_key_flag_tracks_duplicate_geometry() {
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut cull = CullState::new_with_caps_summary_blocks_workspace(
-        &device,
-        GpuCaps::default(),
-        &SUMMARY_BLOCK_TICKS,
-        true,
-    );
+    let mut cull = CullState::new_with_caps(&device, GpuCaps::default());
     let inst = |start: u32, end: u32, vel: u8| NoteInstance {
         start_tick: start,
         end_tick: end,
