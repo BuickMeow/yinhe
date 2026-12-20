@@ -472,10 +472,28 @@ pub(crate) fn collect_folded_previews<'a>(
     let (first_track, last_track) = row_layout.visible_track_range(scroll_y, h, lh);
     let conductor = data.conductor_track_idx;
     for track in first_track..last_track.min(data.tracks.len()) {
-        if conductor == Some(track as u16)
-            || row_layout.lane_count(track) != 0
+        if row_layout.lane_count(track) != 0
             || !data.track_visible.get(track).copied().unwrap_or(true)
         {
+            continue;
+        }
+        let y_top = row_layout.track_y(track, lh) - scroll_y;
+        if conductor == Some(track as u16) {
+            // Master 主行折叠时显示 Tempo 自动化的半透明竖线；
+            // 垂直最大值与展开 lane 一致（本工程 tempo 事件最大 BPM）。
+            if data.tempo_lane.events.is_empty() {
+                continue;
+            }
+            folded.push(yinhe_wgpu::ArrAutomationLane {
+                lane: data.tempo_lane,
+                y_top,
+                height: lh,
+                max_val: crate::arrange::am_lanes::lane_max_val(data.tempo_lane),
+                highlight_ticks: &[],
+                skip_ticks: &[],
+                show_anchors: false,
+                translucent: true,
+            });
             continue;
         }
         let Some(tr) = data.tracks.get(track) else {
@@ -484,7 +502,6 @@ pub(crate) fn collect_folded_previews<'a>(
         if tr.automation_lanes.is_empty() {
             continue;
         }
-        let y_top = row_layout.track_y(track, lh) - scroll_y;
         for lane in &tr.automation_lanes {
             folded.push(yinhe_wgpu::ArrAutomationLane {
                 lane,
@@ -594,4 +611,66 @@ pub(crate) fn prepare_automation(
         am_ghost,
         am_key,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_types::NoteSource;
+
+    #[test]
+    fn master_folded_preview_draws_tempo_stems_with_max_bpm() {
+        let doc = yinhe_test_helpers::make_test_document();
+        let model = &doc.data.model;
+        let num_tracks = model.tracks.len();
+        let quantize = yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 4);
+        let library = crate::app::audio_library::AudioLibrary::default();
+        let (def_num, def_den) = model.tempo_map.time_sig_default;
+        let data = crate::arrange::ArrangeData {
+            midi: Some(&**model as &dyn NoteSource),
+            track_visible: &doc.edit.track_visible,
+            track_colors: &doc.edit.track_cache.colors,
+            track_info: &doc.edit.track_cache.info,
+            quantize,
+            ppq: model.meta.ppq,
+            bar_line_data: None,
+            total_ticks: 10000.0,
+            num_tracks,
+            tracks: &model.tracks,
+            tempo_lane: &model.conductor.tempo,
+            track_mixer_lanes: &[],
+            conductor_track_idx: doc.edit.track_cache.conductor_idx,
+            tempo_map: &model.tempo_map,
+            audio_library: &library,
+            audio_sources: &model.audio_sources,
+            clip_enabled: false,
+        };
+        let _ = (def_num, def_den);
+
+        // 折叠：Master 主行显示一条半透明 Tempo 竖线预览，最大值取工程最大 BPM 140。
+        let collapsed = ArRowLayout::new(vec![0u32; num_tracks]);
+        let folded = collect_folded_previews(&collapsed, &data, 0.0, 800.0, 40.0);
+        let tempo = folded
+            .iter()
+            .find(|l| l.lane.target == yinhe_types::AutomationTarget::Tempo)
+            .expect("折叠的 Master 主行应有 Tempo 半透明预览");
+        assert!(tempo.translucent);
+        assert!(
+            (tempo.max_val - 140.0).abs() < 1e-3,
+            "max={}",
+            tempo.max_val
+        );
+
+        // 展开：子行自己画完整曲线，不在主行叠加折叠预览。
+        let mut counts = vec![0u32; num_tracks];
+        counts[0] = 1;
+        let expanded = ArRowLayout::new(counts);
+        let folded = collect_folded_previews(&expanded, &data, 0.0, 800.0, 40.0);
+        assert!(
+            folded
+                .iter()
+                .all(|l| l.lane.target != yinhe_types::AutomationTarget::Tempo),
+            "展开后不应再有 Master 折叠 Tempo 预览"
+        );
+    }
 }
