@@ -75,6 +75,11 @@ pub(crate) fn show(
         .unwrap_or_default();
     let mut item_rects: Vec<egui::Rect> = Vec::with_capacity(num_tracks);
     let mut structural_changed = false;
+    let anchor_id = egui::Id::unique(("layers_track_selection_anchor", doc.doc_id));
+    let mut selection_anchor: Option<u16> = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<u16>>(anchor_id))
+        .flatten();
 
     crate::right_panel::panel_ui::row_card(ui, |ui| {
         crate::widgets::scroll::rows_scroll_full(ui, "layers_scroll", row_h, None, |ui| {
@@ -415,15 +420,28 @@ pub(crate) fn show(
                         }
                     }
 
-                    // 行点击（避开图标区、且不在拖拽中）→ 单选该轨。
+                    // 行点击（避开图标区、且不在拖拽中）：与 AR 音轨列表一致，
+                    // 支持取消选择、Cmd/Ctrl 多选与 Shift 连选。
                     if resp.clicked() && !lock_hover && !vis_hover && !mute_hover && drag.is_none()
                     {
-                        doc.edit.track_selected.clear();
-                        doc.edit.track_selected.insert(i as u16);
+                        let (shift, cmd) = ui.input(|inp| {
+                            (
+                                inp.modifiers.shift,
+                                inp.modifiers.command || inp.modifiers.ctrl,
+                            )
+                        });
+                        apply_layer_row_click(doc, i, shift, cmd, &mut selection_anchor);
+                        *info_content = Some(crate::right_panel::InfoContent::Track);
                     }
                 } else if resp.clicked() && drag.is_none() {
-                    doc.edit.track_selected.clear();
-                    doc.edit.track_selected.insert(i as u16);
+                    let (shift, cmd) = ui.input(|inp| {
+                        (
+                            inp.modifiers.shift,
+                            inp.modifiers.command || inp.modifiers.ctrl,
+                        )
+                    });
+                    apply_layer_row_click(doc, i, shift, cmd, &mut selection_anchor);
+                    *info_content = Some(crate::right_panel::InfoContent::Track);
                 }
             }
 
@@ -455,7 +473,10 @@ pub(crate) fn show(
         });
     });
 
-    ui.ctx().data_mut(|d| d.insert_temp(drag_id, drag));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(drag_id, drag);
+        d.insert_temp(anchor_id, selection_anchor);
+    });
     outcome.changed |= structural_changed;
     if !pending_actions.is_empty() {
         let mut automation_picker_req = None;
@@ -480,6 +501,47 @@ pub(crate) fn show(
         outcome.dock_req = dock_req;
     }
     outcome
+}
+
+/// 图层列表行点击选择：与 AR 音轨列表同一套规则（取消选择 / Cmd·Ctrl 多选 / Shift 连选）。
+fn apply_layer_row_click(
+    doc: &mut Document,
+    idx: usize,
+    shift: bool,
+    cmd: bool,
+    selection_anchor: &mut Option<u16>,
+) {
+    let track_idx = idx as u16;
+    if shift {
+        if let Some(anchor) = *selection_anchor {
+            let a = anchor as usize;
+            let b = idx;
+            let lo = a.min(b);
+            let hi = a.max(b);
+            for i in lo..=hi {
+                doc.edit.track_selected.insert(i as u16);
+            }
+        } else {
+            doc.edit.track_selected.clear();
+            doc.edit.track_selected.insert(track_idx);
+            *selection_anchor = Some(track_idx);
+        }
+    } else if cmd {
+        if doc.edit.track_selected.contains(&track_idx) {
+            doc.edit.track_selected.remove(&track_idx);
+        } else {
+            doc.edit.track_selected.insert(track_idx);
+        }
+        *selection_anchor = Some(track_idx);
+    } else {
+        if doc.edit.track_selected.len() == 1 && doc.edit.track_selected.contains(&track_idx) {
+            doc.edit.track_selected.clear();
+        } else {
+            doc.edit.track_selected.clear();
+            doc.edit.track_selected.insert(track_idx);
+        }
+        *selection_anchor = Some(track_idx);
+    }
 }
 
 /// 图层行/图标右键：先按 AR 规则选中目标轨，再弹出共享音轨右键菜单。
@@ -627,6 +689,41 @@ mod tests {
             "点击喇叭应静音该图层"
         );
         assert!(h.state().doc.history.can_undo(), "静音切换应产生 undo 条目");
+    }
+
+    /// 图层行点击选择与 AR 一致：再次单击取消、Cmd/Ctrl 多选、Shift 连选。
+    #[test]
+    fn layer_row_click_matches_arrange_track_selection() {
+        let mut doc = Document::empty();
+        let mut anchor = None;
+
+        apply_layer_row_click(&mut doc, 1, false, false, &mut anchor);
+        assert!(doc.edit.track_selected.contains(&1));
+        assert_eq!(anchor, Some(1));
+
+        apply_layer_row_click(&mut doc, 1, false, false, &mut anchor);
+        assert!(
+            doc.edit.track_selected.is_empty(),
+            "再次单击同一轨应取消选择"
+        );
+
+        apply_layer_row_click(&mut doc, 1, false, false, &mut anchor);
+        apply_layer_row_click(&mut doc, 2, false, true, &mut anchor);
+        assert!(
+            doc.edit.track_selected.contains(&1) && doc.edit.track_selected.contains(&2),
+            "Cmd/Ctrl 点击应多选"
+        );
+
+        apply_layer_row_click(&mut doc, 2, false, true, &mut anchor);
+        assert!(
+            !doc.edit.track_selected.contains(&2),
+            "Cmd/Ctrl 再次点击应取消该轨"
+        );
+
+        apply_layer_row_click(&mut doc, 4, true, false, &mut anchor);
+        for i in 1..=4 {
+            assert!(doc.edit.track_selected.contains(&i), "Shift 连选应覆盖 {i}");
+        }
     }
 
     /// 喇叭右键是独奏：不弹音轨右键菜单，只留目标轨发声并产生 undo。
