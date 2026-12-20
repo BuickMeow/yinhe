@@ -475,7 +475,7 @@ pub(crate) fn controls(
                     } else {
                         state.is_visible(kind)
                     };
-                    if ui.checkbox(&mut visible, kind.label()).changed() {
+                    if crate::ui_kit::compat::checkbox(ui, &mut visible, kind.label()).changed() {
                         if kind == EventRowKind::Loop {
                             if visible {
                                 // Events 菜单直接开启时给一个四小节默认区间；

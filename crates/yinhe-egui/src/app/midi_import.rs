@@ -38,8 +38,8 @@ fn button_text_width(ui: &egui::Ui, text: &str) -> f32 {
 fn draw_track_row(ui: &mut egui::Ui, checked: &mut bool, name: &str, meta: &str) {
     let gap = crate::scaling::scaled_font(ui.ctx(), 6.0);
     let row_h = crate::widgets::control::h(ui.ctx());
-    // 勾选框宽度取 egui 实际交互尺寸，槽位与绘制共用，避免越界。
-    let check_w = ui.spacing().interact_size.x.max(18.0);
+    // 自绘复选框宽度 = 方框 + 间距（标签为空），槽位与绘制共用，避免越界。
+    let check_w = crate::scaling::scaled_font(ui.ctx(), 24.0);
     let meta_font = egui::FontId::proportional(crate::scaling::scaled_font(
         ui.ctx(),
         crate::theme::SMALL_FONT,
@@ -58,8 +58,7 @@ fn draw_track_row(ui: &mut egui::Ui, checked: &mut bool, name: &str, meta: &str)
         .height(row_h)
         .show(ui, &[0.0, 0.0, meta_w], |cells| {
             cells.child_centered(0, |ui| {
-                ui.spacing_mut().interact_size.x = check_w;
-                ui.checkbox(checked, "");
+                crate::ui_kit::compat::checkbox(ui, checked, "");
             });
             cells.child_centered(1, |ui| {
                 ui.label(egui::RichText::new(name).strong());
