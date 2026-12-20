@@ -10,7 +10,7 @@ use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 
 /// Program 的 GM 名字（鼓通道走鼓组表）。越界返回 None。
-fn program_name(is_drum: bool, program: u8) -> Option<&'static str> {
+pub(crate) fn program_name(is_drum: bool, program: u8) -> Option<&'static str> {
     if is_drum {
         yinhe_types::gm::drum_kit_name(program)
     } else {

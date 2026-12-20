@@ -259,6 +259,7 @@ fn show_layout(
         side,
         layout,
         other_layout,
+        profile,
         |ui, kind, _content| {
             // 右栏所有面板统一紧凑高度（20）：输入框/下拉/按钮/列表行。
             crate::widgets::control::compact_scope(ui, |ui| match kind {
@@ -278,24 +279,34 @@ fn show_layout(
                         });
                 }
                 PanelKind::Channel => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("rpanel_channel_scroll")
-                        .auto_shrink([false; 2])
-                        .show(ui, |ui| {
-                            let out = info_panel::show_channel(
-                                ui,
-                                doc_ref.as_deref_mut(),
-                                info_content,
-                                per_track_supported,
-                                profile,
-                            );
-                            port_changed |= out.model_changed;
-                            mixer_changed |= out.mixer_changed;
-                            if mixer_before.is_none() {
-                                mixer_before = out.mixer_before;
-                            }
+                    if profile == Profile::BlackMidi {
+                        // 黑乐谱工作区：同一标签改为 MIDI 源通道面板，原单通道
+                        // 属性里的混音/插件分组本就不在黑乐谱开放。
+                        let out = info_panel::show_channels(ui, doc_ref.as_deref_mut());
+                        port_changed |= out.model_changed;
+                        if out.open_synth_config.is_some() {
                             open_synth_config = out.open_synth_config;
-                        });
+                        }
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("rpanel_channel_scroll")
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                let out = info_panel::show_channel(
+                                    ui,
+                                    doc_ref.as_deref_mut(),
+                                    info_content,
+                                    per_track_supported,
+                                    profile,
+                                );
+                                port_changed |= out.model_changed;
+                                mixer_changed |= out.mixer_changed;
+                                if mixer_before.is_none() {
+                                    mixer_before = out.mixer_before;
+                                }
+                                open_synth_config = out.open_synth_config;
+                            });
+                    }
                 }
                 // Batch 已迁为独立弹窗；ProjectTree 已移除（旧布局由 ensure_all 清理）。
                 PanelKind::Batch | PanelKind::ProjectTree => {}

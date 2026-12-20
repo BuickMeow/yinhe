@@ -20,6 +20,8 @@ use crate::right_panel::panel_ui::{field_row, group_header, inspector_head, row_
 
 mod instrument;
 
+pub(crate) use instrument::program_name;
+
 /// 通道面板本帧改动。
 #[derive(Default)]
 pub(crate) struct ChannelInfoOut {

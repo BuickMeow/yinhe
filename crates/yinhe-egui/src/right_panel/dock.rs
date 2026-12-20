@@ -12,6 +12,7 @@ use egui_material_icons::icons::{
 };
 use rust_i18n::t;
 
+use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLayout};
 
 use crate::theme;
@@ -128,8 +129,15 @@ fn compute_geoms(rect: egui::Rect, n: usize, weights: &[f32]) -> Vec<ColumnGeom>
 }
 
 /// 选项卡标题文案（本地化；用作可访问名与展开后的标签标题）。
-fn tab_label(kind: PanelKind) -> String {
-    rust_i18n::t!(kind.label_key()).to_string()
+///
+/// 黑乐谱工作区的 `Channel` 标签实际承载 MIDI 源通道面板（一页批量配置），
+/// 与 DAW 的单通道属性不同，因此标题用「通道」而非「通道属性」。
+fn tab_label(kind: PanelKind, profile: Profile) -> String {
+    let key = match (kind, profile) {
+        (PanelKind::Channel, Profile::BlackMidi) => "panel.section.channels",
+        _ => kind.label_key(),
+    };
+    rust_i18n::t!(key).to_string()
 }
 
 /// 每种面板的 Material 图标。
@@ -187,6 +195,7 @@ pub(crate) fn show(
     side: DockSide,
     layout: &mut RightPanelLayout,
     other: &mut RightPanelLayout,
+    profile: Profile,
     mut render_content: impl FnMut(&mut egui::Ui, PanelKind, egui::Rect),
 ) -> bool {
     let mut changed = false;
@@ -227,6 +236,7 @@ pub(crate) fn show(
             col,
             ci,
             side,
+            profile,
             &mut drag,
             &mut changed,
             &mut tab_rects[ci],
@@ -358,6 +368,7 @@ fn paint_header(
     col: &mut PanelColumn,
     ci: usize,
     side: DockSide,
+    profile: Profile,
     drag: &mut Option<DragTab>,
     changed: &mut bool,
     chips: &mut Vec<egui::Rect>,
@@ -382,7 +393,7 @@ fn paint_header(
     let mut plans: Vec<TabPlan> = Vec::with_capacity(col.tabs.len());
     for (ti, &kind) in col.tabs.iter().enumerate() {
         let selected = ti == col.active;
-        let label = tab_label(kind);
+        let label = tab_label(kind, profile);
         let color = if selected {
             theme::accent_active()
         } else {
@@ -722,6 +733,7 @@ mod tests {
                     DockSide::Right,
                     &mut layout,
                     &mut other,
+                    Profile::Daw,
                     |_ui, _kind, _rect| {},
                 );
             });
@@ -788,6 +800,7 @@ mod tests {
                         DockSide::Right,
                         layout,
                         &mut other,
+                        Profile::Daw,
                         |_ui, _kind, _rect| {},
                     );
                 },
@@ -882,6 +895,7 @@ mod tests {
                     DockSide::Right,
                     &mut layout,
                     &mut other,
+                    Profile::Daw,
                     |_ui, _kind, _rect| {},
                 );
             });
@@ -950,6 +964,7 @@ mod tests {
                     DockSide::Right,
                     &mut layout,
                     &mut other,
+                    Profile::Daw,
                     |ui, _kind, _rect| {
                         egui::ScrollArea::vertical()
                             .id_salt("dock_test_scroll")
@@ -1056,6 +1071,7 @@ mod tests {
                         DockSide::Left,
                         &mut st.left,
                         &mut st.right,
+                        Profile::Daw,
                         |_ui, _kind, _rect| {},
                     );
                     show(
@@ -1064,6 +1080,7 @@ mod tests {
                         DockSide::Right,
                         &mut st.right,
                         &mut st.left,
+                        Profile::Daw,
                         |_ui, _kind, _rect| {},
                     );
                 },

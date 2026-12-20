@@ -413,6 +413,7 @@ pub(crate) fn decimal_drag_value<'a, Num: egui::emath::Numeric>(
         speed: None,
         suffix: None,
         fixed_decimals: None,
+        width: None,
     }
 }
 
@@ -422,6 +423,7 @@ pub(crate) struct NumericDrag<'a, Num: egui::emath::Numeric> {
     speed: Option<f64>,
     suffix: Option<String>,
     fixed_decimals: Option<usize>,
+    width: Option<f32>,
 }
 
 impl<Num: egui::emath::Numeric> NumericDrag<'_, Num> {
@@ -439,6 +441,12 @@ impl<Num: egui::emath::Numeric> NumericDrag<'_, Num> {
     }
     pub(crate) fn fixed_decimals(mut self, n: usize) -> Self {
         self.fixed_decimals = Some(n);
+        self
+    }
+
+    /// 控件总宽（含左右内边距），用于槽位表格内与列宽对齐。
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 }
@@ -460,11 +468,17 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
         if let Some(n) = self.fixed_decimals {
             dv = dv.fixed_decimals(n);
         }
+        let pad_x = tokens.px(6.0).round();
+        if let Some(width) = self.width {
+            // 扣掉 Frame 左右内边距与取整余量，保证总宽不超出槽位。
+            let inner_w = (width - 2.0 * pad_x - 4.0).max(1.0);
+            dv = dv.min_size(egui::vec2(inner_w, height));
+        }
         dv = dv.custom_parser(crate::widgets::numeric_input::decimal_parser);
         let frame = egui::Frame::new()
             .fill(tokens.palette.surface_2)
             .corner_radius(tokens.px(8.0))
-            .inner_margin(egui::Margin::symmetric(tokens.px(6.0).round() as i8, 0));
+            .inner_margin(egui::Margin::symmetric(pad_x as i8, 0));
         let inner = frame.show(ui, |ui| {
             ui.set_max_height(height);
             ui.spacing_mut().interact_size.y = height;

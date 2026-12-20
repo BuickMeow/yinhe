@@ -12,6 +12,7 @@
 
 mod anchor;
 mod channel;
+mod channels;
 mod history;
 mod layers;
 mod layers_groups;
@@ -124,6 +125,18 @@ pub(crate) fn show_channel(
         return channel::ChannelInfoOut::default();
     };
     channel::show_channel_info(ui, doc, info_content, per_track_supported, profile)
+}
+
+/// 「通道」面板（黑乐谱工作区）：按 MIDI 源通道一页批量配置默认乐器与鼓。
+pub(crate) fn show_channels(
+    ui: &mut egui::Ui,
+    doc: Option<&mut Document>,
+) -> channels::ChannelsOut {
+    let Some(doc) = doc else {
+        crate::widgets::hint::empty_hint(ui, t!("common.no_document").as_ref());
+        return channels::ChannelsOut::default();
+    };
+    channels::show(ui, doc)
 }
 
 /// 「图层」选项卡。`is_mix` 时显示 MIX 通道级图层（MIX 图层面板），
