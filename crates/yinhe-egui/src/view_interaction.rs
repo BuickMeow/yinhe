@@ -21,7 +21,7 @@ impl FollowModeExt for FollowMode {
     fn icon(self) -> egui_material_icons::MaterialIcon {
         use egui_material_icons::icons::*;
         match self {
-            FollowMode::None => ICON_LOCK_OPEN,
+            FollowMode::None => ICON_LOCATION_OFF,
             FollowMode::Centered => ICON_ALIGN_HORIZONTAL_CENTER,
             FollowMode::Page => ICON_AUTO_STORIES,
             FollowMode::Continuous => ICON_ALIGN_HORIZONTAL_LEFT,
