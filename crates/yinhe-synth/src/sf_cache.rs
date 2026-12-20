@@ -23,48 +23,71 @@ pub fn sweep_key_map_cache() {
     cache.retain(|_, v| Arc::strong_count(v) > 1 || v.iter().any(|e| e.is_shared()));
 }
 
-/// 预热进程级解析缓存（worker 线程调用）：未命中才解析。
-/// 音频线程随后加载同一音色库时直接命中缓存，不再在音频线程里解析（3-4s）。
+/// 预热进程级解析缓存（worker 线程调用）：未命中才解析，并展开 `programs`
+/// 命中、会被播放用到的 SF2 preset。
 pub fn prefetch_key_maps(
     path: &std::path::Path,
     sample_rate: u32,
     interp: u32,
+    programs: &[(u8, u8, u8)],
 ) -> Result<(), String> {
-    prefetch_key_maps_with_progress(path, sample_rate, interp, &mut |_| {})
+    prefetch_key_maps_with_progress(path, sample_rate, interp, programs, &mut |_| {})
 }
 
 /// 同 [`prefetch_key_maps`]，但把解析进度（0..1）透传给调用方。
+///
+/// `programs` 为 `(bank_msb, bank_lsb, program)`；命中的惰性 preset 在这里
+/// 同步展开（含采样解码），把首次播放时的展开开销前移到加载等待期。
 pub fn prefetch_key_maps_with_progress(
     path: &std::path::Path,
     sample_rate: u32,
     interp: u32,
+    programs: &[(u8, u8, u8)],
     on_progress: &mut dyn FnMut(f32),
 ) -> Result<(), String> {
     let key = (path.to_path_buf(), sample_rate, interp);
-    {
+    let cached = {
         let cache = KEY_MAP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.contains_key(&key) {
-            on_progress(1.0);
-            return Ok(());
+        cache.get(&key).cloned()
+    };
+    let entries = match cached {
+        Some(entries) => entries,
+        None => {
+            let t = std::time::Instant::now();
+            let built = Arc::new(sf_parser::build_key_maps_with_progress(
+                path,
+                sample_rate,
+                interp,
+                on_progress,
+            )?);
+            eprintln!(
+                "[synth] worker 预解析音色库={:?}：{}",
+                t.elapsed(),
+                path.display()
+            );
+            KEY_MAP_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(key)
+                .or_insert(built)
+                .clone()
+        }
+    };
+    if !programs.is_empty() {
+        let expanded_before = entries.iter().filter(|e| e.is_expanded()).count();
+        let t = std::time::Instant::now();
+        sf_parser::expand_layers_for_programs(&entries, programs);
+        let expanded_after = entries.iter().filter(|e| e.is_expanded()).count();
+        if expanded_after > expanded_before {
+            eprintln!(
+                "[synth] worker 预展开 preset={} 耗时={:?}：{}",
+                expanded_after - expanded_before,
+                t.elapsed(),
+                path.display()
+            );
         }
     }
-    let t = std::time::Instant::now();
-    let built = Arc::new(sf_parser::build_key_maps_with_progress(
-        path,
-        sample_rate,
-        interp,
-        on_progress,
-    )?);
-    eprintln!(
-        "[synth] worker 预解析音色库={:?}：{}",
-        t.elapsed(),
-        path.display()
-    );
-    KEY_MAP_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(key)
-        .or_insert(built);
+    on_progress(1.0);
     Ok(())
 }
 

@@ -16,6 +16,47 @@ pub(crate) fn merge_pending_commands<T>(
     latest
 }
 
+/// 模型切换/编辑后，按新模型实际用到的程序，提前展开当前已加载音色库的
+/// SF2 惰性 preset。普通 spawn 时音色库尚未登记（路径为空），由 LoadSoundFont
+/// 分支负责；引擎过户（同音色库换文档）或编辑新增 program 时走这里。
+fn expand_programs_for_loaded_soundfonts(
+    programs_by_channel: &[Vec<(u8, u8, u8)>],
+    paths_by_channel: &[Vec<String>],
+    sample_rate: u32,
+    interp: u32,
+) {
+    let mut by_path: std::collections::BTreeMap<&str, Vec<(u8, u8, u8)>> =
+        std::collections::BTreeMap::new();
+    for (ch, paths) in paths_by_channel.iter().enumerate() {
+        let Some(programs) = programs_by_channel.get(ch) else {
+            continue;
+        };
+        if programs.is_empty() {
+            continue;
+        }
+        for path in paths {
+            let entry = by_path.entry(path.as_str()).or_default();
+            for &state in programs {
+                if !entry.contains(&state) {
+                    entry.push(state);
+                }
+            }
+        }
+    }
+    for (path, programs) in by_path {
+        let mut noop = |_: f32| {};
+        if let Err(e) = yinhe_synth::prefetch_key_maps_with_progress(
+            std::path::Path::new(path),
+            sample_rate,
+            interp,
+            &programs,
+            &mut noop,
+        ) {
+            eprintln!("[sf] worker 预展开失败 {path}: {e}");
+        }
+    }
+}
+
 pub(crate) fn spawn_worker(
     sample_rate: u32,
     interpolation: Interpolation,
@@ -33,6 +74,10 @@ pub(crate) fn spawn_worker(
             // 下次循环优先从 pending 取，避免饿死后续命令。
             let mut pending: std::collections::VecDeque<WorkerCmd> =
                 std::collections::VecDeque::new();
+            // 最近一次 PrepareModel 提取的每通道程序状态 + 已登记音色库路径：
+            // 加载/过户等待期用于预展开 SF2 preset（见 LoadSoundFont / PrepareModel）。
+            let mut latest_programs: Vec<Vec<(u8, u8, u8)>> = vec![Vec::new(); 256];
+            let mut channel_sf_paths: Vec<Vec<String>> = vec![Vec::new(); 256];
             loop {
                 let cmd = match pending.pop_front() {
                     Some(c) => c,
@@ -60,10 +105,22 @@ pub(crate) fn spawn_worker(
                             latest_density,
                             latest_midi_only,
                         );
+                        latest_programs = crate::prepare_model::used_programs_by_channel(
+                            &prepared.cc_events,
+                            &prepared.model.percussion_declarations(),
+                        );
                         crate::audio_renderer::play_log(&format!(
                             "[play] worker prepare_model={:?}",
                             t_prepare.elapsed()
                         ));
+                        // 已登记音色库的引擎（过户/编辑）：预展开新模型用到的 preset，
+                        // 结果在加载等待期完成，首次 NoteOn 不再卡在音频线程。
+                        expand_programs_for_loaded_soundfonts(
+                            &latest_programs,
+                            &channel_sf_paths,
+                            sample_rate,
+                            interpolation.code(),
+                        );
                         let _ = result_tx.send(WorkerResult::PreparedModel(prepared));
                         // 构建 cc_events 的临时内存已释放：归还空闲页，
                         // 避免 RSS 跨阶段累积（大工程峰值内存只涨不跌的根因之一）。
@@ -179,6 +236,22 @@ pub(crate) fn spawn_worker(
                             });
                             continue;
                         }
+                        // 该组通道在工程事件流里实际会用到的 (bank, bank_lsb, program)；
+                        // SF2 preset 惰性展开/采样解码在这里提前完成（加载等待期），
+                        // 避免首次播放 NoteOn 时才在音频线程展开造成停顿。
+                        let mut programs: Vec<(u8, u8, u8)> = Vec::new();
+                        for &ch in &channels {
+                            if let Some(list) = latest_programs.get(ch as usize) {
+                                for &state in list {
+                                    if !programs.contains(&state) {
+                                        programs.push(state);
+                                    }
+                                }
+                            }
+                        }
+                        if programs.is_empty() {
+                            programs.push((0, 0, 0));
+                        }
                         // yinhe 路径的 key map 解析（重采样 SFZ，未命中缓存时 3-4s）
                         // 移到 worker：音频线程随后只做缓存命中 + 登记。
                         if prefetch_keymaps {
@@ -192,6 +265,7 @@ pub(crate) fn spawn_worker(
                                     std::path::Path::new(path),
                                     sample_rate,
                                     interpolation.code(),
+                                    &programs,
                                     &mut |f| {
                                         // SFZ 逐 region / SF2 解析阶段：映射进本路径区间。
                                         let p = base as f32 + f.clamp(0.0, 1.0) * span;
@@ -222,6 +296,13 @@ pub(crate) fn spawn_worker(
                                 generation,
                             });
                             continue;
+                        }
+                        // 记录该组通道当前生效的音色库路径，供后续 PrepareModel
+                        // （过户换文档 / 编辑换 program）预展开新用到的 preset。
+                        for &ch in &channels {
+                            if let Some(slot) = channel_sf_paths.get_mut(ch as usize) {
+                                *slot = paths.clone();
+                            }
                         }
                         // 方案 C：只有 YinheCpu，不加载 xsynth 版音色库；
                         // 仅回传 paths 供主引擎登记 key map。

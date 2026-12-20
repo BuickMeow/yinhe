@@ -184,6 +184,8 @@ impl Default for KeyInfo {
 /// key map 采用**惰性展开**（SF2）：只有 program 命中该 (bank, preset)、
 /// 查询到该条目时才展开。GM 库常含数百个 preset，全量展开会生成巨量 KeyInfo
 /// （GeneralUser 287 preset ≈ 670 万条 / ~800MB），而工程通常只用其中几个。
+/// 加载等待期由 `expand_layers_for_programs` 按工程实际用到的程序提前展开，
+/// 首次 NoteOn 不在音频线程上触发采样解码/展开。
 #[derive(Clone)]
 pub struct KeyMapEntry {
     /// SF2 preset 的 bank（原样保留 16-bit；GS 用低 7 位，XG 用 14-bit 组合）。
@@ -284,6 +286,11 @@ impl KeyMapEntry {
     /// `<control> set_ccN=v` 通道初始值。
     pub fn cc_defaults(&self) -> &[(u8, u8)] {
         &self.inner.cc_defaults
+    }
+
+    /// 是否已完成展开（SFZ 预展开恒为 true；SF2 惰性条目首次 `map()` 后为 true）。
+    pub(crate) fn is_expanded(&self) -> bool {
+        self.inner.map.get().is_some()
     }
 
     /// (key, vel) 展开后的参数快照；首次调用触发惰性展开。
@@ -459,6 +466,44 @@ pub fn select_release_layers_multi(
     velocity: u8,
 ) -> Option<Selected<'_>> {
     select_layers_inner(entries, bank, bank_lsb, preset, key, velocity, true)
+}
+
+/// 预展开 `entries` 中会被 [`select_layers_multi`] 命中的 `(bank, preset)`。
+///
+/// `programs` 是 `(bank_msb, bank_lsb, program)` 三元组，通常来自工程播放
+/// 事件流实际出现的通道状态。音色库加载等待期在 worker 线程调用：把 SF2
+/// 惰性 preset 的展开/采样解码挪出首次 NoteOn 热路径，未命中的 preset 仍
+/// 保持不展开。候选 bank 列表与 `select_layers_inner` 的查找/兜底顺序一致。
+pub fn expand_layers_for_programs(entries: &[KeyMapEntry], programs: &[(u8, u8, u8)]) {
+    for &(bank, bank_lsb, preset) in programs {
+        let [b0, b1] = bank_candidates(bank, bank_lsb);
+        let mut candidates: Vec<(u16, u8)> = vec![(b0, preset)];
+        if b1 != b0 {
+            candidates.push((b1, preset));
+        }
+        // GS/XG 鼓 bank 120..127 回退 128/0。
+        if (120..128).contains(&bank) {
+            candidates.push((128, 0));
+        }
+        // 主选全落空后的兜底：鼓 bank 用 128/0，旋律 bank 用 0/preset。
+        let (rb, rp) = if bank == 128 { (128, 0) } else { (0, preset) };
+        candidates.push((rb, rp));
+        // 整个库没有鼓 bank 时，鼓通道回退到普通 bank 的同 program。
+        if bank == 128 && !entries.iter().any(|e| e.bank == 128) {
+            candidates.push((0, preset));
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        for (cand_bank, cand_preset) in candidates {
+            let lo = entries.partition_point(|e| (e.bank, e.preset) < (cand_bank, cand_preset));
+            for e in &entries[lo..] {
+                if e.bank != cand_bank || e.preset != cand_preset {
+                    break;
+                }
+                let _ = e.map();
+            }
+        }
+    }
 }
 
 fn select_layers_inner(
@@ -1077,5 +1122,42 @@ mod tests {
         let infos =
             select_key_infos_multi(&with_drum, 128, 0, 0, 60, 100).expect("GM 库的鼓 bank 应命中");
         assert_eq!(infos[0].volume, 0.5, "有真鼓 bank 时不应回退到 bank 0");
+    }
+
+    /// 加载期按工程实际程序预展开：命中主选 bank 与其兜底 bank 的 preset，
+    /// 不碰工程未用到的 preset；未命中时仍保持惰性。
+    #[test]
+    fn expand_layers_for_programs_expands_only_used_presets() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let make = |bank: u16, preset: u8| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let c = Arc::clone(&calls);
+            (
+                KeyMapEntry::lazy(bank, preset, move || {
+                    c.fetch_add(1, Ordering::Relaxed);
+                    vec![Vec::new(); 128]
+                }),
+                calls,
+            )
+        };
+        let (e0, c0) = make(0, 0);
+        let (e42, c42) = make(0, 42);
+        let (e842, c842) = make(8, 42);
+        let (edrum, cdrum) = make(128, 0);
+        let entries = vec![e0, e42, e842, edrum];
+
+        expand_layers_for_programs(&entries, &[(8, 0, 42)]);
+        assert_eq!(c842.load(Ordering::Relaxed), 1, "主选 (bank 8, 42) 应展开");
+        assert_eq!(
+            c42.load(Ordering::Relaxed),
+            1,
+            "bank 8 缺失时的兜底 (0, 42) 也应展开"
+        );
+        assert_eq!(c0.load(Ordering::Relaxed), 0, "未用到的 preset 0 不展开");
+        assert_eq!(cdrum.load(Ordering::Relaxed), 0, "未用到的鼓组不展开");
+
+        expand_layers_for_programs(&entries, &[(128, 0, 0)]);
+        assert_eq!(cdrum.load(Ordering::Relaxed), 1, "鼓通道展开 (128, 0)");
+        assert_eq!(c0.load(Ordering::Relaxed), 0, "有真鼓 bank 时不回退 bank 0");
     }
 }

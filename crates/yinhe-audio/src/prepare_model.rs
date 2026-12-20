@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use yinhe_core::YinModel;
 
-use crate::audio_model::{AudioModel, PreparedModel, flatten_automation_to_cc_events_filtered};
+use crate::audio_model::{
+    AudioEvent, AudioModel, ChannelAudioEvent, ControlEvent, PreparedModel, SortedCC,
+    flatten_automation_to_cc_events_filtered,
+};
 
 /// 全曲时长（秒）：MIDI/自动化末尾与音频片段末尾取大者。
 pub(crate) fn model_duration_seconds(model: &YinModel) -> f64 {
@@ -63,6 +66,95 @@ pub(crate) fn prepare_notes(
     )
 }
 
+/// 从展平后的播放事件流提取每通道会使用到的 `(bank_msb, bank_lsb, program)`。
+///
+/// 初值对应通道默认状态（program=0 / bank=0）及鼓组声明（bank=128）；按事件
+/// 顺序应用 CC0/CC32/ProgramChange，记录每次状态变化。音色库加载等待期用它
+/// 预展开实际会用到的 SF2 preset，避免首次 NoteOn 在音频线程上触发惰性展开。
+pub(crate) fn used_programs_by_channel(
+    cc_events: &[SortedCC],
+    percussion_declarations: &[(u16, bool)],
+) -> Vec<Vec<(u8, u8, u8)>> {
+    const CHANNELS: usize = 256;
+    let mut bank = [0u8; CHANNELS];
+    let mut bank_lsb = [0u8; CHANNELS];
+    let mut program = [0u8; CHANNELS];
+    for &(ch, on) in percussion_declarations {
+        if let Some(b) = bank.get_mut(ch as usize) {
+            *b = if on { 128 } else { 0 };
+        }
+    }
+    fn record(used: &mut [Vec<(u8, u8, u8)>], ch: usize, state: (u8, u8, u8)) {
+        if let Some(list) = used.get_mut(ch)
+            && !list.contains(&state)
+        {
+            list.push(state);
+        }
+    }
+    let mut used = vec![Vec::new(); CHANNELS];
+    for ch in 0..CHANNELS {
+        record(&mut used, ch, (bank[ch], bank_lsb[ch], program[ch]));
+    }
+    let raw_cc = |value: f32| value.round().clamp(0.0, 127.0) as u8;
+    for ev in cc_events {
+        let ch = ev.channel as usize;
+        if ch >= CHANNELS {
+            continue;
+        }
+        match ev.event {
+            AudioEvent::Cc {
+                controller: 0,
+                value,
+            } => {
+                let vi = raw_cc(value);
+                // 与 ChannelState::process_control 一致：鼓 bank 128 拒绝 <120 的 CC0。
+                if (bank[ch] != 128 || (120..=127).contains(&vi)) && bank[ch] != vi {
+                    bank[ch] = vi;
+                    record(&mut used, ch, (bank[ch], bank_lsb[ch], program[ch]));
+                }
+            }
+            AudioEvent::Cc {
+                controller: 32,
+                value,
+            } => {
+                let vi = raw_cc(value);
+                if bank_lsb[ch] != vi {
+                    bank_lsb[ch] = vi;
+                    record(&mut used, ch, (bank[ch], bank_lsb[ch], program[ch]));
+                }
+            }
+            AudioEvent::ProgramChange(p) => {
+                if program[ch] != p {
+                    program[ch] = p;
+                    record(&mut used, ch, (bank[ch], bank_lsb[ch], program[ch]));
+                }
+            }
+            AudioEvent::Channel(ChannelAudioEvent::ProgramChange(p)) => {
+                if program[ch] != p {
+                    program[ch] = p;
+                    record(&mut used, ch, (bank[ch], bank_lsb[ch], program[ch]));
+                }
+            }
+            AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(0, value))) => {
+                let vi = value.min(127);
+                if (bank[ch] != 128 || (120..=127).contains(&vi)) && bank[ch] != vi {
+                    bank[ch] = vi;
+                    record(&mut used, ch, (bank[ch], bank_lsb[ch], program[ch]));
+                }
+            }
+            AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(32, value))) => {
+                let vi = value.min(127);
+                if bank_lsb[ch] != vi {
+                    bank_lsb[ch] = vi;
+                    record(&mut used, ch, (bank[ch], bank_lsb[ch], program[ch]));
+                }
+            }
+            _ => {}
+        }
+    }
+    used
+}
+
 /// dispatch 时的可听性判定：力度过滤 + 0 BPM 剪切。
 ///
 /// 返回截断后的 `end_tick`；`None` = 这个音符不发声。
@@ -86,10 +178,12 @@ pub(crate) fn audible_end(
 mod tests {
     use std::sync::Arc;
 
-    use yinhe_core::{ConductorData, NoteEvent, YinModel};
-    use yinhe_types::{AutomationEvent, SegmentShape};
+    use yinhe_core::{ChannelInstrument, ConductorData, NoteEvent, TrackData, YinModel};
+    use yinhe_types::{AutomationEvent, PcEvent, SegmentShape};
 
-    use super::audible_end;
+    use crate::audio_model::{AudioModel, flatten_automation_to_cc_events_filtered};
+
+    use super::{audible_end, used_programs_by_channel};
 
     fn note(start: u32, end: u32, key: u8, velocity: u8) -> NoteEvent {
         NoteEvent {
@@ -162,5 +256,60 @@ mod tests {
         assert_eq!(audible_end(&m, &cut, 0), None);
         let after = m.notes[62].iter().next().copied().unwrap();
         assert_eq!(audible_end(&m, &after, 0), Some(1440));
+    }
+
+    /// 加载期预展开的程序集合要覆盖通道默认乐器、PC 变 bank/程序、鼓通道默认 bank。
+    #[test]
+    fn used_programs_cover_channel_defaults_program_changes_and_drums() {
+        let mut track0 = TrackData::new(0, 0);
+        track0.program_change = vec![
+            PcEvent {
+                tick: 0,
+                program: 42,
+                bank_msb: 2,
+                bank_lsb: 0xFF,
+            },
+            PcEvent {
+                tick: 100,
+                program: 7,
+                bank_msb: 0xFF,
+                bank_lsb: 0xFF,
+            },
+        ];
+        let track1 = TrackData::new(0, 9);
+        let mut model = YinModel {
+            tracks: vec![Arc::new(track0), Arc::new(track1)],
+            ..Default::default()
+        };
+        model.channel_instruments[4] = Some(ChannelInstrument {
+            bank_msb: 17,
+            bank_lsb: 3,
+            program: 40,
+            is_drum: false,
+        });
+        model.rebuild();
+        let events = flatten_automation_to_cc_events_filtered(&model, 1, false);
+        let audio_model = AudioModel::from_model(&model);
+        let used = used_programs_by_channel(&events, &audio_model.percussion_declarations());
+
+        let ch0 = &used[0];
+        assert!(ch0.contains(&(0, 0, 0)), "通道初始默认程序：{ch0:?}");
+        assert!(
+            ch0.contains(&(2, 0, 42)),
+            "PC 前 bank 变化 + program 42：{ch0:?}"
+        );
+        assert!(ch0.contains(&(2, 0, 7)), "后续 PC 保留当前 bank：{ch0:?}");
+
+        let ch4 = &used[4];
+        assert!(
+            ch4.contains(&(17, 3, 40)),
+            "通道默认乐器 bank + program：{ch4:?}"
+        );
+
+        let ch9 = &used[9];
+        assert!(
+            ch9.contains(&(128, 0, 0)),
+            "GM 默认鼓通道 bank 128：{ch9:?}"
+        );
     }
 }
