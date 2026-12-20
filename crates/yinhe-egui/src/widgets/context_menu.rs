@@ -493,4 +493,52 @@ mod tests {
             "点击子菜单项后应关闭菜单"
         );
     }
+
+    /// 键盘可用性：右键打开后方向键选中首项，Enter 执行，Esc 关闭。
+    #[test]
+    fn menu_supports_keyboard_navigation_and_escape() {
+        #[derive(Default)]
+        struct St {
+            clicked: Option<i32>,
+        }
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(260.0, 180.0))
+            .build_ui_state(
+                |ui, st: &mut St| {
+                    let resp = ui.interact(
+                        ui.max_rect(),
+                        egui::Id::unique("popup_keyboard_test_area"),
+                        egui::Sense::click(),
+                    );
+                    if let Some(value) = show_for_response(&resp, || {
+                        let mut menu = Menu::new();
+                        menu.item(MenuItem::new("First", 1));
+                        menu.item(MenuItem::new("Second", 2));
+                        menu
+                    }) {
+                        st.clicked = Some(value);
+                    }
+                },
+                St::default(),
+            );
+        h.run();
+        crate::test_support::right_click_at(&mut h, egui::pos2(20.0, 20.0));
+        assert!(h.query_by_label("First").is_some(), "右键应先打开菜单");
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().clicked, Some(1), "方向键 + Enter 应执行首项");
+
+        crate::test_support::right_click_at(&mut h, egui::pos2(20.0, 20.0));
+        assert!(h.query_by_label("First").is_some());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(
+            h.query_by_label("First").is_none(),
+            "Esc 应关闭菜单且不执行"
+        );
+        assert_eq!(h.state().clicked, Some(1));
+    }
 }
