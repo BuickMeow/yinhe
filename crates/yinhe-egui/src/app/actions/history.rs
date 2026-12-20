@@ -41,6 +41,39 @@ impl App {
         Some(extra)
     }
 
+    /// 临时把选区替换为精确目标后执行命令，并在落 undo 前恢复原选区。
+    ///
+    /// 用于「右键未选音符」目标：命令只作用目标对象，undo 快照与旁观选区
+    /// 记录/恢复的是操作前用户的原始选区，不会因为内部临时替换而污染。
+    pub(crate) fn with_note_target_undo<T, F>(
+        &mut self,
+        label: &str,
+        target_selection: yinhe_core::Selection,
+        target_sel_rect: yinhe_editor_core::edit_state::SelRectState,
+        f: F,
+    ) -> Option<T>
+    where
+        F: FnOnce(&mut Document) -> Option<(UndoAction, T)>,
+    {
+        let idx = self.docs.workspace_mut().active_doc?;
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        let before = doc.capture_snapshot();
+        let result = doc.with_selection_override(target_selection, target_sel_rect, |doc| f(doc));
+        let (action, extra) = result?;
+        let notes_only = is_notes_only_action(&action);
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        doc.push_undo(action, label, before);
+        doc.data.bump_revision();
+        doc.edit.pianoroll_view.base.dirty = true;
+        doc.edit.arrange_view.base.dirty = true;
+        if notes_only {
+            self.notify_notes_changed();
+        } else {
+            self.notify_audio_model_changed();
+        }
+        Some(extra)
+    }
+
     /// 在活跃文档的历史栈上执行一次状态变更，并统一处理模型/混音/音频同步。
     ///
     /// undo / redo / 点击历史行跳转共用，避免三份重复的收尾逻辑漂移。

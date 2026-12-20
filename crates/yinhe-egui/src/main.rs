@@ -12,6 +12,7 @@ mod arrange;
 mod audio_settings;
 mod chrome;
 mod cli;
+mod context_menu_target;
 mod dialogs;
 mod file_dialog;
 mod file_loader;

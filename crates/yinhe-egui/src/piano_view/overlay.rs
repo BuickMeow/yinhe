@@ -61,6 +61,7 @@ pub(crate) fn draw_overlays(
     selected: &mut yinhe_core::Selection,
     pen_path: Option<&yinhe_editor_core::pen::PenPath>,
     scissors_line: Option<&yinhe_editor_core::edit_state::AnchorLine>,
+    write_track: Option<u16>,
 ) -> OverlayOutcome {
     // 兼容任务要求的形参（部分由 midi 派生，此处透传占位，避免未使用警告）
     let _ = tpb;
@@ -164,7 +165,62 @@ pub(crate) fn draw_overlays(
         ui.scope_id().with("pr_key_select"),
         egui::Sense::click_and_drag(),
     );
-    if keys_resp.double_clicked() {
+    #[derive(Clone, Copy)]
+    struct KeyMenuCtx {
+        doc: crate::context_menu_target::MenuDocIdentity,
+        key: u8,
+        track: Option<u16>,
+    }
+    let key_menu_id = ui.scope_id().with("pr_key_menu_ctx");
+    let keyboard_blocked = crate::view_interaction::pointer_over_popup(ui.ctx());
+    if !keyboard_blocked
+        && keys_resp.secondary_clicked()
+        && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        && !crate::view_interaction::overlay_at(ui.ctx(), pos)
+    {
+        let local = if view.is_vertical() {
+            pos.x - keyboard_rect_computed.min.x
+        } else {
+            pos.y - keyboard_rect_computed.min.y
+        };
+        let ctx = KeyMenuCtx {
+            doc: crate::context_menu_target::active_doc_identity(ui.ctx()),
+            key: view.cross_px_to_key(local),
+            track: write_track,
+        };
+        ui.data_mut(|d| d.insert_temp(key_menu_id, ctx));
+    }
+    if let Some(ctx) = ui.data(|d| d.get_temp::<KeyMenuCtx>(key_menu_id))
+        && let Some(action) = crate::widgets::context_menu::show_for_response(&keys_resp, || {
+            use crate::arrange::context_menu::{TimelineCommand, TimelineMenuAction};
+            use crate::widgets::context_menu::{Menu, MenuItem};
+            let mut menu = Menu::new();
+            menu.item(
+                MenuItem::new(
+                    rust_i18n::t!("menu.select_pitch"),
+                    TimelineMenuAction::new(
+                        ctx.doc,
+                        TimelineCommand::PrSelectKey {
+                            track: ctx.track.unwrap_or(0),
+                            key: ctx.key,
+                        },
+                    ),
+                )
+                .enabled(ctx.track.is_some()),
+            );
+            menu.separator();
+            menu.item(MenuItem::new(
+                rust_i18n::t!("menu.select_none"),
+                TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
+            ));
+            menu
+        })
+    {
+        crate::arrange::context_menu::queue_actions(ui.ctx(), [action]);
+    }
+    if keyboard_blocked {
+        // 弹层打开期间不响应琴键点击/双击，避免关闭弹层的一次点击顺手改选区。
+    } else if keys_resp.double_clicked() {
         key_select_req = Some(KeySelectReq::Clear);
     } else if let Some(pos) = keys_resp.interact_pointer_pos() {
         let local = if view.is_vertical() {

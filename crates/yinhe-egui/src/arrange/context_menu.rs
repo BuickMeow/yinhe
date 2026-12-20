@@ -11,10 +11,25 @@ use crate::chrome::action_bar::EditAction;
 use crate::chrome::insert_actions::InsertAction;
 use crate::widgets::action_menu::PopupRow;
 
-/// 时间线右键菜单动作。
+use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
+
+/// 时间线右键菜单动作：携带打开菜单时的文档身份，执行前复核。
 #[derive(Clone, Copy)]
-pub(crate) enum TimelineMenuAction {
-    /// 复用编辑动作分发（复制/粘贴/删除/变速…）。
+pub(crate) struct TimelineMenuAction {
+    pub doc: MenuDocIdentity,
+    pub command: TimelineCommand,
+}
+
+impl TimelineMenuAction {
+    pub(crate) fn new(doc: MenuDocIdentity, command: TimelineCommand) -> Self {
+        Self { doc, command }
+    }
+}
+
+/// 时间线右键菜单命令（菜单只产出命令，由 App 统一落地）。
+#[derive(Clone, Copy)]
+pub(crate) enum TimelineCommand {
+    /// 复用编辑动作分发（AR / AM 的通用选区编辑）。
     Edit { action: EditAction, tick: f64 },
     /// 复用上下文动作分发（编组 / 添加自动化 / 轨道属性…）。
     Context { id: &'static str, tick: f64 },
@@ -24,8 +39,31 @@ pub(crate) enum TimelineMenuAction {
     Batch,
     /// 在点击轨道的点击位置新建一个空 MIDI Clip。
     NewMidiClip { track: u16, tick: f64 },
-    /// 清空 AR / 通道 AR 选框。
+    /// 清空各视图选框。
     Deselect,
+    /// PR 选区编辑（直接作用于 PR 音符选区，不按其它视图残留状态改道）。
+    PrEditSelection { action: EditAction, tick: f64 },
+    /// PR 单音符编辑（按音符 id 精确作用，旁观选区保持不变）。
+    PrEditNote {
+        target: NoteTarget,
+        action: EditAction,
+        tick: f64,
+    },
+    /// PR 空白处插入新音符。
+    PrInsertNote {
+        track: u16,
+        tick: f64,
+        key: u8,
+        gate: u32,
+    },
+    /// PR 空白处显式设置播放位置。
+    PrSetPlayhead { tick: f64 },
+    /// PR 钢琴键：选择该音高在此轨的全部音符。
+    PrSelectKey { track: u16, key: u8 },
+    /// AM 锚点选区编辑（明确按自动化锚点路由，不落到音符命令）。
+    AmEditSelection { action: EditAction, tick: f64 },
+    /// 在右键命中的轨道上打开添加自动化选择器。
+    PrAddAutomation { track: u16 },
 }
 
 /// PR / AM 右键菜单产生的动作队列（egui 临时数据，由 App 在视图渲染后统一取走落地）。
@@ -57,6 +95,8 @@ pub(crate) fn take_queued_actions(ctx: &egui::Context) -> Vec<TimelineMenuAction
 /// 菜单打开时的上下文（右键落点）。
 #[derive(Clone)]
 pub(crate) struct TimelineMenuCtx {
+    /// 菜单打开时的文档身份与数据版本。
+    pub doc: MenuDocIdentity,
     /// 指针是否落在已有选框内。
     pub inside_selection: bool,
     /// 当前是否有选区内容。
@@ -77,6 +117,7 @@ impl TimelineMenuCtx {
 
 fn push_edit(
     menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    doc: MenuDocIdentity,
     label: impl Into<String>,
     action: EditAction,
     tick: f64,
@@ -84,7 +125,7 @@ fn push_edit(
     menu.item(
         crate::widgets::context_menu::MenuItem::new(
             label,
-            TimelineMenuAction::Edit { action, tick },
+            TimelineMenuAction::new(doc, TimelineCommand::Edit { action, tick }),
         )
         .action_id(action.action_id()),
     );
@@ -92,6 +133,7 @@ fn push_edit(
 
 fn push_context(
     menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    doc: MenuDocIdentity,
     label: impl Into<String>,
     id: &'static str,
     tick: f64,
@@ -99,7 +141,7 @@ fn push_context(
     menu.item(
         crate::widgets::context_menu::MenuItem::new(
             label,
-            TimelineMenuAction::Context { id, tick },
+            TimelineMenuAction::new(doc, TimelineCommand::Context { id, tick }),
         )
         .action_id(id),
     );
@@ -113,66 +155,105 @@ pub(crate) fn build(
     let mut menu = Menu::new();
     let tick = ctx.menu_tick();
     if ctx.inside_selection && ctx.has_selection {
-        push_edit(&mut menu, t!("menu.cut"), EditAction::Cut, tick);
-        push_edit(&mut menu, t!("menu.copy"), EditAction::Copy, tick);
-        push_edit(&mut menu, t!("menu.paste"), EditAction::Paste, tick);
+        push_edit(&mut menu, ctx.doc, t!("menu.cut"), EditAction::Cut, tick);
+        push_edit(&mut menu, ctx.doc, t!("menu.copy"), EditAction::Copy, tick);
         push_edit(
             &mut menu,
+            ctx.doc,
+            t!("menu.paste"),
+            EditAction::Paste,
+            tick,
+        );
+        push_edit(
+            &mut menu,
+            ctx.doc,
             t!("menu.paste_at_original"),
             EditAction::PasteAtOriginal,
             tick,
         );
         menu.separator();
-        push_edit(&mut menu, t!("menu.delete"), EditAction::Delete, tick);
-        push_edit(&mut menu, t!("menu.duplicate"), EditAction::Duplicate, tick);
+        push_edit(
+            &mut menu,
+            ctx.doc,
+            t!("menu.delete"),
+            EditAction::Delete,
+            tick,
+        );
+        push_edit(
+            &mut menu,
+            ctx.doc,
+            t!("menu.duplicate"),
+            EditAction::Duplicate,
+            tick,
+        );
         menu.separator();
         push_edit(
             &mut menu,
+            ctx.doc,
             t!("menu.octave_up"),
             EditAction::TransposeUp,
             tick,
         );
         push_edit(
             &mut menu,
+            ctx.doc,
             t!("menu.octave_down"),
             EditAction::TransposeDown,
             tick,
         );
         push_edit(
             &mut menu,
+            ctx.doc,
             t!("menu.length_double"),
             EditAction::LengthDouble,
             tick,
         );
         push_edit(
             &mut menu,
+            ctx.doc,
             t!("menu.length_half"),
             EditAction::LengthHalf,
             tick,
         );
         push_edit(
             &mut menu,
+            ctx.doc,
             t!("sel.flip_horizontal"),
             EditAction::FlipHorizontal,
             tick,
         );
         push_edit(
             &mut menu,
+            ctx.doc,
             t!("sel.flip_vertical"),
             EditAction::FlipVertical,
             tick,
         );
         menu.separator();
-        push_edit(&mut menu, t!("menu.humanize"), EditAction::Humanize, tick);
-        push_edit(&mut menu, t!("menu.fill_gaps"), EditAction::FillGaps, tick);
         push_edit(
             &mut menu,
+            ctx.doc,
+            t!("menu.humanize"),
+            EditAction::Humanize,
+            tick,
+        );
+        push_edit(
+            &mut menu,
+            ctx.doc,
+            t!("menu.fill_gaps"),
+            EditAction::FillGaps,
+            tick,
+        );
+        push_edit(
+            &mut menu,
+            ctx.doc,
             t!("menu.merge_notes"),
             EditAction::MergeNotes,
             tick,
         );
         push_edit(
             &mut menu,
+            ctx.doc,
             t!("menu.grid_split"),
             EditAction::GridSplit,
             tick,
@@ -180,18 +261,25 @@ pub(crate) fn build(
         menu.separator();
         menu.item(MenuItem::new(
             t!("panel.tab.batch"),
-            TimelineMenuAction::Batch,
+            TimelineMenuAction::new(ctx.doc, TimelineCommand::Batch),
         ));
         menu.item(MenuItem::new(
             t!("menu.select_none"),
-            TimelineMenuAction::Deselect,
+            TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
         ));
         return menu;
     }
 
-    push_edit(&mut menu, t!("menu.paste"), EditAction::Paste, tick);
     push_edit(
         &mut menu,
+        ctx.doc,
+        t!("menu.paste"),
+        EditAction::Paste,
+        tick,
+    );
+    push_edit(
+        &mut menu,
+        ctx.doc,
         t!("menu.paste_at_original"),
         EditAction::PasteAtOriginal,
         tick,
@@ -203,7 +291,7 @@ pub(crate) fn build(
         insert.item(
             MenuItem::new(
                 t!(action.label_key()).as_ref(),
-                TimelineMenuAction::Insert { action, tick },
+                TimelineMenuAction::new(ctx.doc, TimelineCommand::Insert { action, tick }),
             )
             .icon(action.icon()),
         );
@@ -213,6 +301,7 @@ pub(crate) fn build(
     if ctx.track.is_some() {
         push_context(
             &mut menu,
+            ctx.doc,
             t!("arrange.add_automation"),
             yinhe_editor_core::shortcuts::ACTION_ADD_AUTOMATION,
             tick,
@@ -221,27 +310,33 @@ pub(crate) fn build(
     if ctx.can_new_clip {
         menu.item(MenuItem::new(
             t!("menu.new_clip"),
-            TimelineMenuAction::NewMidiClip {
-                track: ctx.track.unwrap_or(0),
-                tick,
-            },
+            TimelineMenuAction::new(
+                ctx.doc,
+                TimelineCommand::NewMidiClip {
+                    track: ctx.track.unwrap_or(0),
+                    tick,
+                },
+            ),
         ));
     }
     menu.separator();
     push_edit(
         &mut menu,
+        ctx.doc,
         t!("menu.select_all"),
         EditAction::SelectAll,
         tick,
     );
     push_context(
         &mut menu,
+        ctx.doc,
         t!("arrange.group_tracks"),
         yinhe_editor_core::shortcuts::ACTION_TRACK_GROUP,
         tick,
     );
     push_context(
         &mut menu,
+        ctx.doc,
         t!("arrange.track_properties"),
         yinhe_editor_core::shortcuts::ACTION_TRACK_PROPERTIES,
         tick,
@@ -250,8 +345,156 @@ pub(crate) fn build(
         menu.separator();
         menu.item(MenuItem::new(
             t!("menu.select_none"),
-            TimelineMenuAction::Deselect,
+            TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
         ));
     }
     menu
+}
+
+fn push_am_edit(
+    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    doc: MenuDocIdentity,
+    label: impl Into<String>,
+    action: EditAction,
+    tick: f64,
+) {
+    menu.item(
+        crate::widgets::context_menu::MenuItem::new(
+            label,
+            TimelineMenuAction::new(doc, TimelineCommand::AmEditSelection { action, tick }),
+        )
+        .action_id(action.action_id()),
+    );
+}
+
+/// 构建 AM 自动化右键菜单：只包含自动化锚点可执行的命令。
+pub(crate) fn build_am(
+    ctx: &TimelineMenuCtx,
+) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
+    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+    let doc = ctx.doc;
+    let tick = ctx.menu_tick();
+    let mut menu = Menu::new();
+    if ctx.inside_selection && ctx.has_selection {
+        push_am_edit(&mut menu, doc, t!("menu.cut"), EditAction::Cut, tick);
+        push_am_edit(&mut menu, doc, t!("menu.copy"), EditAction::Copy, tick);
+        push_am_edit(&mut menu, doc, t!("menu.paste"), EditAction::Paste, tick);
+        push_am_edit(
+            &mut menu,
+            doc,
+            t!("menu.paste_at_original"),
+            EditAction::PasteAtOriginal,
+            tick,
+        );
+        menu.separator();
+        push_am_edit(&mut menu, doc, t!("menu.delete"), EditAction::Delete, tick);
+        push_am_edit(
+            &mut menu,
+            doc,
+            t!("menu.duplicate"),
+            EditAction::Duplicate,
+            tick,
+        );
+        menu.separator();
+        push_am_edit(
+            &mut menu,
+            doc,
+            t!("menu.length_double"),
+            EditAction::LengthDouble,
+            tick,
+        );
+        push_am_edit(
+            &mut menu,
+            doc,
+            t!("menu.length_half"),
+            EditAction::LengthHalf,
+            tick,
+        );
+        push_am_edit(
+            &mut menu,
+            doc,
+            t!("sel.flip_horizontal"),
+            EditAction::FlipHorizontal,
+            tick,
+        );
+        menu.separator();
+        menu.item(MenuItem::new(
+            t!("menu.select_none"),
+            TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+        ));
+        return menu;
+    }
+
+    push_am_edit(&mut menu, doc, t!("menu.paste"), EditAction::Paste, tick);
+    push_am_edit(
+        &mut menu,
+        doc,
+        t!("menu.paste_at_original"),
+        EditAction::PasteAtOriginal,
+        tick,
+    );
+    menu.separator();
+    let mut insert = Menu::new();
+    for action in InsertAction::ALL {
+        insert.item(
+            MenuItem::new(
+                t!(action.label_key()).as_ref(),
+                TimelineMenuAction::new(doc, TimelineCommand::Insert { action, tick }),
+            )
+            .icon(action.icon()),
+        );
+    }
+    menu.submenu(Submenu::new(t!("menu.insert").as_ref(), insert));
+    if ctx.has_selection {
+        menu.separator();
+        menu.item(MenuItem::new(
+            t!("menu.select_none"),
+            TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+        ));
+    }
+    menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn am_menu_only_contains_automation_commands() {
+        let selected = TimelineMenuCtx {
+            doc: MenuDocIdentity::default(),
+            inside_selection: true,
+            has_selection: true,
+            track: Some(0),
+            can_new_clip: false,
+            tick: 0.0,
+        };
+        let menu = build_am(&selected);
+        let labels = menu.item_labels();
+        assert!(labels.iter().any(|l| *l == t!("menu.delete").as_ref()));
+        for key in [
+            "menu.octave_up",
+            "menu.octave_down",
+            "menu.humanize",
+            "menu.fill_gaps",
+            "menu.merge_notes",
+            "menu.grid_split",
+            "menu.select_all",
+        ] {
+            assert!(
+                !labels.iter().any(|l| *l == t!(key).as_ref()),
+                "AM 选区菜单不应出现音符命令 {key}"
+            );
+        }
+
+        let background = TimelineMenuCtx {
+            inside_selection: false,
+            has_selection: false,
+            ..selected
+        };
+        let menu = build_am(&background);
+        let labels = menu.item_labels();
+        assert!(labels.iter().any(|l| *l == t!("menu.paste").as_ref()));
+        assert!(!labels.iter().any(|l| *l == t!("menu.delete").as_ref()));
+    }
 }

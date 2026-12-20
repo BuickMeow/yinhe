@@ -222,6 +222,15 @@ impl App {
     /// 无切点时保留选框，方便换档/调框重试。
     pub(crate) fn grid_split_selection(&mut self) {
         let is_pr = self.view_focus == crate::app::ViewFocus::Pianoroll;
+        self.grid_split_selection_mode(is_pr);
+    }
+
+    /// PR 网格切割（不依赖焦点视图，供 PR 菜单显式调用）。
+    pub(crate) fn grid_split_pr_selection(&mut self) {
+        self.grid_split_selection_mode(true);
+    }
+
+    fn grid_split_selection_mode(&mut self, is_pr: bool) {
         let changed = self
             .with_undo_result(t!("undo.grid_split").as_ref(), |doc| {
                 let action = if is_pr {

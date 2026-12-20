@@ -526,6 +526,7 @@ fn arrange_context_menu(
             *edit.info_content = Some(crate::right_panel::InfoContent::Track);
         }
         let ctx = TimelineMenuCtx {
+            doc: crate::context_menu_target::active_doc_identity(ui.ctx()),
             inside_selection,
             has_selection: !edit.selected.is_empty(),
             track,

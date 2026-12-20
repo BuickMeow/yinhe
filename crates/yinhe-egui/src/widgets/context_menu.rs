@@ -120,6 +120,19 @@ impl<T> Menu<T> {
         self
     }
 
+    /// 顶层菜单项标签（测试与无障碍检查用）。
+    #[cfg(test)]
+    pub(crate) fn item_labels(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item.label.as_str()),
+                MenuEntry::Submenu(submenu) => Some(submenu.label.as_str()),
+                MenuEntry::Separator => None,
+            })
+            .collect()
+    }
+
     /// 菜单内容所需宽度（含每行左右内边距、快捷键列、子菜单箭头列）。
     pub(crate) fn content_width(&self, ctx: &egui::Context) -> f32 {
         self.entries
@@ -250,6 +263,15 @@ fn render_entries<T>(ui: &mut egui::Ui, entries: &mut [MenuEntry<T>], clicked: &
                     None => widget,
                 };
                 let resp = ui.add_enabled(item.enabled, widget);
+                let label = item.label.clone();
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        resp.enabled(),
+                        item.selected,
+                        label.clone(),
+                    )
+                });
                 if !item.action_id.is_empty() {
                     super::a11y::set_command_id(&resp, item.action_id);
                 }
@@ -275,6 +297,10 @@ fn render_entries<T>(ui: &mut egui::Ui, entries: &mut [MenuEntry<T>], clicked: &
                 )
                 .shortcut_text(chevron);
                 let resp = ui.add_enabled(submenu.enabled, widget);
+                let label = submenu.label.clone();
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), label.clone())
+                });
                 if submenu.enabled {
                     let width = popup::clamp_width(ui.ctx(), submenu.menu.content_width(ui.ctx()));
                     let _ = egui::containers::menu::SubMenu::default().show(ui, &resp, |ui| {

@@ -97,6 +97,24 @@ impl Document {
         &self.edit.selected
     }
 
+    /// 临时替换选区/选框执行命令，结束后恢复原值。
+    ///
+    /// 用于按目标 id 执行单对象命令：命令内部仍读取 `edit.selected`/`sel_rect`，
+    /// 但用户原有选区与视觉选框不受影响，undo 快照也应在调用前捕获。
+    pub fn with_selection_override<R>(
+        &mut self,
+        selection: yinhe_core::Selection,
+        sel_rect: crate::edit_state::SelRectState,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved_selected = std::mem::replace(&mut self.edit.selected, selection);
+        let saved_sel_rect = std::mem::replace(&mut self.edit.sel_rect, sel_rect);
+        let result = f(self);
+        self.edit.selected = saved_selected;
+        self.edit.sel_rect = saved_sel_rect;
+        result
+    }
+
     pub fn track_info_cache(&self) -> &[yinhe_core::TrackInfo] {
         &self.edit.track_cache.info
     }

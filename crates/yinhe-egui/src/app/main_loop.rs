@@ -560,6 +560,8 @@ impl eframe::App for App {
             }
             // 筛选弹窗绑定当前文档的选区，切换文档时关闭避免作用错对象。
             self.dialogs.filter.open = false;
+            // 旧文档上打开的弹层/右键菜单立即关闭，避免点击执行到新文档。
+            egui::Popup::close_all(ui.ctx());
             // 全局 GPU cull buffer 是跨文档共享的，切换后必须清空 + 重置跟踪键，
             // 否则下一个文档首帧可能因 revision/track_visible 巧合相等而跳过
             // upload，渲染出上一个文档的音符（见 close_document 同根修复）。
@@ -1064,6 +1066,16 @@ impl eframe::App for App {
 
         // ── Main content area ──
         let layout = self.compute_layout(ui, left_panel_rect, right_panel_rect);
+        // 发布当前文档身份，供本帧内容区的右键菜单绑定目标与版本。
+        let menu_doc_identity = self.docs.workspace().active_doc.and_then(|idx| {
+            self.docs.workspace().documents.get(idx).map(|doc| {
+                crate::context_menu_target::MenuDocIdentity {
+                    doc_id: doc.doc_id,
+                    revision: doc.data.revision,
+                }
+            })
+        });
+        crate::context_menu_target::publish_active_doc(ui.ctx(), menu_doc_identity);
         self.show_main_content(ui, &layout);
         self.show_panels_and_overlays(ui, &layout);
         // ── 浮动面板窗口（PR / 设备链 / 混音台泊出）──

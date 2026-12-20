@@ -477,6 +477,7 @@ pub fn show(
         selected,
         pen_path.as_ref(),
         scissors_line.as_ref(),
+        write_track,
     );
     let t_paint_end = if perf_on {
         Some(std::time::Instant::now())
@@ -639,6 +640,7 @@ pub fn show(
         quantize,
         ppq,
         bar_line_data,
+        default_gate,
         quick_delete_mode,
     );
 

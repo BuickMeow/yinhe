@@ -41,6 +41,18 @@ impl App {
         retain_notes_only(&mut doc.edit);
     }
 
+    /// PR 全选（不依赖当前焦点视图，供 PR 右键菜单显式调用）。
+    pub(crate) fn select_all_pr_notes(&mut self) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        doc.select_all_pr();
+        doc.data.bump_revision();
+        doc.edit.pianoroll_view.base.dirty = true;
+        doc.edit.arrange_view.base.dirty = true;
+    }
+
     /// 打开选择筛选对话框（从当前选区/筛选初始化）。
     pub(crate) fn open_filter_dialog(&mut self) {
         let Some(idx) = self.docs.workspace_mut().active_doc else {

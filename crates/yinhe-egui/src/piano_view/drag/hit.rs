@@ -50,15 +50,23 @@ pub(crate) fn double_click_note(
     ))
 }
 
+/// 音符命中详情：保留全局唯一音符身份（重叠音符不能只按三元组区分）。
+#[derive(Clone)]
+pub(crate) struct NoteHit {
+    pub mode: crate::piano_view::pencil::HitMode,
+    pub note: yinhe_types::Note,
+    pub key: u8,
+}
+
 /// 音符 hit-test：边缘→伸缩，中部→移动；作用域 = track_selected(空=全部)∩track_visible∩未锁定。
-pub(crate) fn hit_test_note(
+pub(crate) fn hit_test_note_detail(
     midi: Option<&dyn yinhe_types::NoteSource>,
     view: &yinhe_types::PianoRollView,
     local: egui::Pos2,
     track_visible: &[bool],
     track_selected: &std::collections::HashSet<u16>,
     track_locked: &[bool],
-) -> Option<(crate::piano_view::pencil::HitMode, u16, u32, u32, u8)> {
+) -> Option<NoteHit> {
     const EDGE_THRESHOLD_PX: f32 = 6.0;
     let (main_px, cross_px) = main_cross_x_y(view, (local.x, local.y));
     let (midi, key) = (midi?, view.cross_px_to_key(cross_px));
@@ -99,7 +107,39 @@ pub(crate) fn hit_test_note(
     } else {
         crate::piano_view::pencil::HitMode::Move
     };
-    Some((mode, note.track, note.start_tick, note.end_tick, key))
+    Some(NoteHit {
+        mode,
+        note: *note,
+        key,
+    })
+}
+
+/// 音符 hit-test：边缘→伸缩，中部→移动；作用域 = track_selected(空=全部)∩track_visible∩未锁定。
+pub(crate) fn hit_test_note(
+    midi: Option<&dyn yinhe_types::NoteSource>,
+    view: &yinhe_types::PianoRollView,
+    local: egui::Pos2,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
+) -> Option<(crate::piano_view::pencil::HitMode, u16, u32, u32, u8)> {
+    hit_test_note_detail(
+        midi,
+        view,
+        local,
+        track_visible,
+        track_selected,
+        track_locked,
+    )
+    .map(|hit| {
+        (
+            hit.mode,
+            hit.note.track,
+            hit.note.start_tick,
+            hit.note.end_tick,
+            hit.key,
+        )
+    })
 }
 
 /// 选择工具的早期快速删除检测（右键 + 双击）：命中音符时返回待删除项。

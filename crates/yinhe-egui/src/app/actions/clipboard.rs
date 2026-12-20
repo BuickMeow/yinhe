@@ -28,6 +28,45 @@ fn cut_notes(doc: &mut Document) -> Option<(UndoAction, ClipboardContent)> {
 impl App {
     // ── Copy / Cut / Paste / Select All ──
 
+    /// 只复制音符选区（PR 右键菜单用，不被残留音频片段选择拦下）。
+    pub(crate) fn copy_selected_notes_only(&mut self) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &self.docs.workspace_mut().documents[idx];
+        if doc.edit.selected.is_empty() {
+            return;
+        }
+        self.clipboard
+            .publish(ClipboardContent::Notes(NotesClipboard::from_snapshot(
+                doc.data.model.clone(),
+                doc.edit.selected.clone(),
+            )));
+    }
+
+    /// 只剪切音符选区（PR 右键菜单用，不受其它视图自动化/音频选择状态改道）。
+    pub(crate) fn cut_selected_notes_only(&mut self) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &self.docs.workspace_mut().documents[idx];
+        if doc.edit.selected.is_empty() {
+            return;
+        }
+        let snapshot = ClipboardContent::Notes(NotesClipboard::from_snapshot(
+            doc.data.model.clone(),
+            doc.edit.selected.clone(),
+        ));
+        let deleted = self
+            .with_undo_result(t!("undo.delete_notes").as_ref(), |doc| {
+                doc.delete_selected().map(|action| (action, ()))
+            })
+            .is_some();
+        if deleted {
+            self.clipboard.publish(snapshot);
+        }
+    }
+
     /// Copy selected notes to the clipboard as an O(1) model snapshot.
     /// Empty selection leaves the clipboard untouched (成熟软件惯例：空复制不覆盖).
     pub(crate) fn copy_selection(&mut self) {

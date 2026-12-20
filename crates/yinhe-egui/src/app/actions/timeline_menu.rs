@@ -1,14 +1,17 @@
-//! 时间线右键菜单动作落地（AR / 通道 AR 共用）。
+//! 时间线右键菜单动作落地（AR / PR / AM 共用）。
 //!
-//! 菜单在 `arrange::context_menu` 里只产出命令；这里统一转成已有的
-//! `handle_edit_action` / `handle_context_action` / `handle_insert_action`
-//! 路径，保证右键菜单、快捷键、顶栏菜单共用同一套 undo 与音频同步逻辑。
+//! 菜单只产出命令；这里先复核打开菜单时绑定的文档身份与数据版本，再转成既有
+//! 编辑路径。只有显式「设置播放位置」会改光标；粘贴/插入的落点用临时光标，
+//! 执行后恢复，不因点菜单意外移动播放头。
 
 use eframe::egui;
 use rust_i18n::t;
 
 use crate::app::App;
-use crate::arrange::context_menu::TimelineMenuAction;
+use crate::arrange::context_menu::{TimelineCommand, TimelineMenuAction};
+use crate::chrome::action_bar::EditAction;
+use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
+use yinhe_types::NoteSource;
 
 impl App {
     /// 执行时间线右键菜单动作。
@@ -18,54 +21,312 @@ impl App {
         actions: Vec<TimelineMenuAction>,
     ) {
         for action in actions {
-            match action {
-                TimelineMenuAction::Edit { action, tick } => {
-                    self.set_menu_cursor_tick(tick);
-                    self.handle_edit_action(action);
+            if self.menu_doc_index(action.doc).is_none() {
+                // 文档切换/数据版本变化后对象已失效，宁可取消也不落到新状态。
+                continue;
+            }
+            match action.command {
+                TimelineCommand::Edit { action, tick } => {
+                    self.with_menu_cursor_tick(tick, |app| app.handle_edit_action(action));
                 }
-                TimelineMenuAction::Context { id, tick } => {
-                    self.set_menu_cursor_tick(tick);
-                    self.handle_context_action(id);
+                TimelineCommand::Context { id, tick } => {
+                    self.with_menu_cursor_tick(tick, |app| {
+                        app.handle_context_action(id);
+                    });
                 }
-                TimelineMenuAction::Insert { action, tick } => {
-                    self.set_menu_cursor_tick(tick);
-                    self.handle_insert_action(action, ctx);
+                TimelineCommand::Insert { action, tick } => {
+                    self.with_menu_cursor_tick(tick, |app| app.handle_insert_action(action, ctx));
                 }
-                TimelineMenuAction::Batch => {
+                TimelineCommand::Batch => {
                     self.dialogs.batch_open = true;
                     crate::chrome::dialog::raise_viewport(
                         ctx,
                         crate::dialogs::batch::viewport_id(),
                     );
                 }
-                TimelineMenuAction::NewMidiClip { track, tick } => {
+                TimelineCommand::NewMidiClip { track, tick } => {
                     self.new_midi_clip_at(track, tick);
                 }
-                TimelineMenuAction::Deselect => {
+                TimelineCommand::Deselect => self.clear_context_selection(),
+                TimelineCommand::PrEditSelection { action, tick } => {
+                    self.with_menu_cursor_tick(tick, |app| app.handle_pr_selection_edit(action));
+                }
+                TimelineCommand::AmEditSelection { action, tick } => {
+                    self.with_menu_cursor_tick(tick, |app| app.handle_am_selection_edit(action));
+                }
+                TimelineCommand::PrEditNote {
+                    target,
+                    action,
+                    tick,
+                } => {
+                    self.with_menu_cursor_tick(tick, |app| {
+                        app.apply_pr_note_action(target, action)
+                    });
+                }
+                TimelineCommand::PrInsertNote {
+                    track,
+                    tick,
+                    key,
+                    gate,
+                } => self.insert_note_at_menu_point(track, tick, key, gate),
+                TimelineCommand::PrSetPlayhead { tick } => {
+                    if let Some(idx) = self.docs.workspace_mut().active_doc {
+                        self.docs.workspace_mut().documents[idx].edit.cursor_tick =
+                            Some(tick.max(0.0));
+                    }
+                }
+                TimelineCommand::PrSelectKey { track, key } => {
                     if let Some(idx) = self.docs.workspace_mut().active_doc {
                         let doc = &mut self.docs.workspace_mut().documents[idx];
-                        doc.edit.selected.clear();
-                        doc.edit.selected.clear_rects();
-                        doc.edit.arr_sel_rect.clear();
-                        doc.edit.chan_ar_sel.clear();
-                        doc.edit.selected_audio_clips.clear();
-                        doc.edit.sel_rect.clear();
-                        for panel in &mut doc.edit.controller_panels {
-                            panel.anchor_sel_rects.clear();
-                        }
-                        for view in doc.edit.arr_am_views.values_mut() {
-                            view.anchor_sel_rects.clear();
-                        }
+                        doc.select_key_range_pr(track, key, key);
+                    }
+                }
+                TimelineCommand::PrAddAutomation { track } => {
+                    if self.can_edit_midi_track(track) {
+                        self.dialogs.pending_automation_picker = Some(track as usize);
                     }
                 }
             }
         }
     }
 
-    fn set_menu_cursor_tick(&mut self, tick: f64) {
+    fn menu_doc_index(&self, doc: MenuDocIdentity) -> Option<usize> {
+        let idx = self.docs.workspace().active_doc?;
+        let current = self.docs.workspace().documents.get(idx)?;
+        crate::context_menu_target::matches_active_doc(current.doc_id, current.data.revision, doc)
+            .then_some(idx)
+    }
+
+    /// 临时把光标放到菜单落点执行动作，随后恢复原光标。
+    fn with_menu_cursor_tick(&mut self, tick: f64, action: impl FnOnce(&mut Self)) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        let doc_id = doc.doc_id;
+        let previous = doc.edit.cursor_tick;
+        doc.edit.cursor_tick = Some(tick.max(0.0));
+        action(self);
         if let Some(idx) = self.docs.workspace_mut().active_doc {
-            self.docs.workspace_mut().documents[idx].edit.cursor_tick = Some(tick.max(0.0));
+            let doc = &mut self.docs.workspace_mut().documents[idx];
+            if doc.doc_id == doc_id {
+                doc.edit.cursor_tick = previous;
+            }
         }
+    }
+
+    fn clear_context_selection(&mut self) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        doc.edit.selected.clear();
+        doc.edit.arr_sel_rect.clear();
+        doc.edit.chan_ar_sel.clear();
+        doc.edit.selected_audio_clips.clear();
+        doc.edit.sel_rect.clear();
+        for panel in &mut doc.edit.controller_panels {
+            panel.clear_anchor_selection();
+            panel.dirty = true;
+        }
+        for view in doc.edit.arr_am_views.values_mut() {
+            view.clear_anchor_selection();
+            view.dirty = true;
+        }
+        doc.edit.pianoroll_view.base.dirty = true;
+        doc.edit.arrange_view.base.dirty = true;
+    }
+
+    fn can_edit_midi_track(&self, track: u16) -> bool {
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return false;
+        };
+        let doc = &self.docs.workspace().documents[idx];
+        Some(track) != doc.edit.track_cache.conductor_idx
+            && !doc
+                .edit
+                .track_locked
+                .get(track as usize)
+                .copied()
+                .unwrap_or(false)
+            && doc
+                .data
+                .model
+                .tracks
+                .get(track as usize)
+                .is_some_and(|track| track.kind == yinhe_core::TrackKind::Midi)
+    }
+
+    fn insert_note_at_menu_point(&mut self, track: u16, tick: f64, key: u8, gate: u32) {
+        if !self.can_edit_midi_track(track) {
+            return;
+        }
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &self.docs.workspace_mut().documents[idx];
+        let velocity = doc.edit.default_velocity(track);
+        let start_tick = tick.max(0.0) as u32;
+        let gate = gate.max(1);
+        let note = yinhe_core::NoteEvent {
+            id: 0,
+            start_tick,
+            end_tick: start_tick.saturating_add(gate),
+            key,
+            velocity,
+        };
+        self.add_note_with_undo(track, note);
+    }
+
+    /// PR 选区菜单：明确按 PR 音符选区执行，不被其它视图残留选择改道。
+    fn handle_pr_selection_edit(&mut self, action: EditAction) {
+        use EditAction as A;
+        match action {
+            A::Cut => self.cut_selected_notes_only(),
+            A::Copy => self.copy_selected_notes_only(),
+            A::Paste => self.paste_clipboard(),
+            A::PasteAtOriginal => {
+                self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::AtOriginal)
+            }
+            A::PasteFlipped => {
+                self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::Flipped)
+            }
+            A::SelectAll => self.select_all_pr_notes(),
+            A::Duplicate => self.duplicate_selected_notes(),
+            A::Delete => self.delete_selected_notes(),
+            A::TransposeUp => self.transpose_selected_notes(12),
+            A::TransposeDown => self.transpose_selected_notes(-12),
+            A::LengthDouble => self.scale_selected_length(2, 1),
+            A::LengthHalf => self.scale_selected_length(1, 2),
+            A::FlipHorizontal => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal),
+            A::FlipVertical => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical),
+            A::Humanize => self.humanize_selected_notes(),
+            A::FillGaps => self.fill_gaps_selected_notes(),
+            A::MergeNotes => self.merge_selected_notes(),
+            A::GridSplit => self.grid_split_pr_selection(),
+            _ => {}
+        }
+    }
+
+    /// AM 锚点选区菜单：明确把命令发给自动化锚点，不被工具切换/残留音符选区改道。
+    fn handle_am_selection_edit(&mut self, action: EditAction) {
+        use EditAction as A;
+        match action {
+            A::Cut => self.cut_automation_anchors(),
+            A::Copy => self.copy_automation_anchors(),
+            A::Paste => self.paste_clipboard(),
+            A::PasteAtOriginal => {
+                self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::AtOriginal)
+            }
+            A::Delete => self.delete_automation_anchors(),
+            A::Duplicate => self.duplicate_automation_anchors(),
+            A::LengthDouble => self.stretch_automation_anchors(2, 1),
+            A::LengthHalf => self.stretch_automation_anchors(1, 2),
+            A::FlipHorizontal => self.flip_automation_anchors_horizontal(),
+            _ => {}
+        }
+    }
+
+    /// PR 单音符菜单：按 id 精确构造临时选区执行，旁观的用户选区与 undo 快照保持不变。
+    fn apply_pr_note_action(&mut self, target: NoteTarget, action: EditAction) {
+        if target.id == 0 {
+            return;
+        }
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        {
+            let doc = &self.docs.workspace_mut().documents[idx];
+            if !note_target_exists(doc, &target) {
+                return;
+            }
+        }
+        let (selection, sel_rect) = note_target_selection(&target);
+        let (label, doc_action): (
+            String,
+            fn(
+                &mut yinhe_editor_core::document::Document,
+            ) -> Option<yinhe_editor_core::history::UndoAction>,
+        ) = match action {
+            EditAction::Delete => (t!("undo.delete_notes").to_string(), |doc| {
+                doc.delete_selected()
+            }),
+            EditAction::Duplicate => (t!("undo.duplicate_notes").to_string(), |doc| {
+                doc.duplicate_selected()
+            }),
+            EditAction::TransposeUp => (t!("undo.transpose_up").to_string(), |doc| {
+                doc.transpose_selected(12)
+            }),
+            EditAction::TransposeDown => (t!("undo.transpose_down").to_string(), |doc| {
+                doc.transpose_selected(-12)
+            }),
+            EditAction::LengthDouble => (t!("undo.rescale_span").to_string(), |doc| {
+                doc.scale_selected_span(2, 1)
+            }),
+            EditAction::LengthHalf => (t!("undo.rescale_span").to_string(), |doc| {
+                doc.scale_selected_span(1, 2)
+            }),
+            EditAction::FlipHorizontal => (t!("undo.flip_horizontal").to_string(), |doc| {
+                doc.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal)
+            }),
+            EditAction::FlipVertical => (t!("undo.flip_vertical").to_string(), |doc| {
+                doc.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical)
+            }),
+            EditAction::Humanize => (t!("undo.humanize").to_string(), |doc| {
+                doc.humanize_selected(yinhe_editor_core::HumanizeParams {
+                    timing: 8,
+                    velocity: 8,
+                    gate: 8,
+                })
+            }),
+            EditAction::FillGaps => (t!("undo.fill_gaps").to_string(), |doc| {
+                doc.fill_gaps_selected()
+            }),
+            EditAction::MergeNotes => (t!("undo.merge_notes").to_string(), |doc| {
+                doc.merge_adjacent_selected()
+            }),
+            EditAction::GridSplit => (t!("undo.grid_split").to_string(), |doc| {
+                doc.split_selection_by_grid()
+            }),
+            EditAction::Copy => {
+                let doc = &self.docs.workspace().documents[idx];
+                self.clipboard
+                    .publish(yinhe_editor_core::ClipboardContent::Notes(
+                        yinhe_editor_core::NotesClipboard::from_snapshot(
+                            doc.data.model.clone(),
+                            selection,
+                        ),
+                    ));
+                return;
+            }
+            EditAction::Cut => {
+                let snapshot = {
+                    let doc = &self.docs.workspace().documents[idx];
+                    yinhe_editor_core::ClipboardContent::Notes(
+                        yinhe_editor_core::NotesClipboard::from_snapshot(
+                            doc.data.model.clone(),
+                            selection.clone(),
+                        ),
+                    )
+                };
+                let deleted = self
+                    .with_note_target_undo(
+                        t!("undo.delete_notes").as_ref(),
+                        selection,
+                        sel_rect,
+                        |doc| doc.delete_selected().map(|action| (action, ())),
+                    )
+                    .is_some();
+                if deleted {
+                    self.clipboard.publish(snapshot);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.with_note_target_undo(&label, selection, sel_rect, |doc| {
+            doc_action(doc).map(|action| (action, ()))
+        });
     }
 
     /// 在右键落点新建 1 小节空 MIDI Clip（与 AR 双击空白一致）。
@@ -96,5 +357,172 @@ impl App {
             doc.push_undo(action, t!("undo.move_notes").as_ref(), before);
         }
         self.notify_audio_model_changed();
+    }
+}
+
+fn note_target_exists(doc: &yinhe_editor_core::document::Document, target: &NoteTarget) -> bool {
+    if Some(target.track) == doc.edit.track_cache.conductor_idx
+        || doc
+            .edit
+            .track_locked
+            .get(target.track as usize)
+            .copied()
+            .unwrap_or(false)
+    {
+        return false;
+    }
+    if !doc
+        .data
+        .model
+        .tracks
+        .get(target.track as usize)
+        .is_some_and(|track| track.kind == yinhe_core::TrackKind::Midi)
+    {
+        return false;
+    }
+    doc.data
+        .model
+        .key_notes_in_range(
+            target.key,
+            target.start_tick,
+            target.start_tick.saturating_add(1),
+        )
+        .any(|note| {
+            note.id == target.id
+                && note.track == target.track
+                && note.start_tick == target.start_tick
+                && note.end_tick == target.end_tick
+        })
+}
+
+/// 按音符 id 构造只包含该音符的选区（重叠同起点音符不会被一并选中）。
+fn note_target_selection(
+    target: &NoteTarget,
+) -> (
+    yinhe_core::Selection,
+    yinhe_editor_core::edit_state::SelRectState,
+) {
+    let end_tick = target.end_tick.max(target.start_tick.saturating_add(1));
+    let mut selection = yinhe_core::Selection::default();
+    selection.add_rect_track(
+        target.start_tick,
+        end_tick,
+        target.key,
+        target.key,
+        target.track,
+        target.track,
+    );
+    selection.set_members([target.id]);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect(
+        (
+            target.start_tick as f64,
+            end_tick as f64,
+            target.key,
+            target.key,
+        ),
+        false,
+    );
+    (selection, sel_rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_types::NoteSource;
+
+    fn notes_at(
+        doc: &yinhe_editor_core::document::Document,
+        key: u8,
+        start: u32,
+    ) -> Vec<yinhe_types::Note> {
+        doc.data
+            .model
+            .key_notes_in_range(key, start, start.saturating_add(1))
+            .filter(|n| n.start_tick == start)
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn note_target_delete_only_removes_matching_duplicate() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        doc.edit.allow_overlapping_notes = true;
+        let track = doc.edit.write_track().expect("测试文档应有可写音轨");
+        let note = yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 100,
+            end_tick: 200,
+            key: 72,
+            velocity: 100,
+        };
+        // 同轨同起点同音高两个重叠音符（不同 id）
+        assert!(doc.add_note(track, note).is_some());
+        assert!(doc.add_note(track, note).is_some());
+        let dup = notes_at(&doc, 72, 100);
+        assert_eq!(dup.len(), 2, "应存在两条重叠音符");
+        let target = NoteTarget::new(&dup[0], 72);
+        assert_ne!(target.id, 0);
+        assert!(note_target_exists(&doc, &target));
+
+        // 用户原本的另一处选区必须保持不变
+        doc.edit
+            .selected
+            .add_rect_track(0, 480, 60, 60, track, track);
+        let before_rects = doc.edit.selected.rects.clone();
+
+        let (selection, sel_rect) = note_target_selection(&target);
+        assert!(selection.has_explicit_members());
+        assert_eq!(selection.explicit_member_count(), Some(1));
+        let action = doc.with_selection_override(selection, sel_rect, |doc| doc.delete_selected());
+        assert!(action.is_some(), "删除命中音符应产生 undo action");
+
+        let remaining = notes_at(&doc, 72, 100);
+        assert_eq!(remaining.len(), 1, "只应删掉命中 id 的那一条");
+        assert_eq!(remaining[0].id, dup[1].id);
+        assert_eq!(
+            doc.edit.selected.rects, before_rects,
+            "临时选区执行后应恢复用户原选区"
+        );
+        assert!(!note_target_exists(&doc, &target), "已删除的目标 id 应失效");
+    }
+
+    #[test]
+    fn note_target_transpose_touches_only_target_note() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        doc.edit.allow_overlapping_notes = true;
+        let track = doc.edit.write_track().expect("测试文档应有可写音轨");
+        let note = yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 100,
+            end_tick: 200,
+            key: 72,
+            velocity: 100,
+        };
+        assert!(doc.add_note(track, note).is_some());
+        assert!(doc.add_note(track, note).is_some());
+        let dup = notes_at(&doc, 72, 100);
+        let target = NoteTarget::new(&dup[0], 72);
+        let (selection, sel_rect) = note_target_selection(&target);
+        let action =
+            doc.with_selection_override(selection, sel_rect, |doc| doc.transpose_selected(12));
+        assert!(action.is_some());
+        assert!(notes_at(&doc, 72, 100).iter().any(|n| n.id == dup[1].id));
+        assert!(
+            notes_at(&doc, 84, 100).iter().any(|n| n.id == dup[0].id),
+            "目标音符应被移到高八度且保留原 id"
+        );
+    }
+
+    #[test]
+    fn doc_identity_rejects_switching_document_or_stale_revision() {
+        use crate::context_menu_target::matches_active_doc;
+        let opened = MenuDocIdentity {
+            doc_id: 3,
+            revision: 10,
+        };
+        assert!(matches_active_doc(3, 10, opened));
+        assert!(!matches_active_doc(4, 10, opened), "切换文档必须失效");
+        assert!(!matches_active_doc(3, 11, opened), "数据版本变化必须失效");
     }
 }

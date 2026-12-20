@@ -1,16 +1,317 @@
-//! PR 音乐区与 AM 自动化面板的右键菜单（复用 AR 的 TimelineMenu 菜单与动作分发）。
+//! PR 音乐区与 AM 自动化面板的右键菜单。
+//!
+//! PR 按命中目标拆成空白 / 单个未选音符 / 已选音符三套菜单；命令在打开时绑定
+//! 文档身份与目标音符 id，执行前复核，避免跨帧状态变化后误改其它对象。
 
 use std::collections::HashSet;
 
 use eframe::egui;
+use rust_i18n::t;
 
 use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{AutomationPanelView, PianoRollView, TimeSigEvent};
 
-use crate::arrange::context_menu::{self, TimelineMenuCtx};
+use crate::arrange::context_menu::{self, TimelineCommand, TimelineMenuAction, TimelineMenuCtx};
+use crate::chrome::action_bar::EditAction;
+use crate::chrome::insert_actions::InsertAction;
+use crate::context_menu_target::{MenuDocIdentity, NoteTarget, active_doc_identity};
+use crate::selection::drag::main_cross_x_y;
+use crate::widgets::action_menu::PopupRow;
 
-/// PR 音乐区右键/选框右键菜单。返回是否打开（由 popup 自身持久化）。
+/// PR 菜单的命中目标类别。
+#[derive(Clone, Copy)]
+enum PrMenuKind {
+    /// 空白处（或选框外）：提供新建音符、粘贴、插入、播放位置等背景命令。
+    Background,
+    /// 已选音符或选框内：作用于整个有效选区。
+    Selection,
+    /// 未选中的单个音符：按 id 精确作用于该音符，不改动旁观选区。
+    Note(NoteTarget),
+}
+
+#[derive(Clone)]
+struct PrMenuCtx {
+    doc: MenuDocIdentity,
+    tick: f64,
+    key: u8,
+    track: Option<u16>,
+    write_track: Option<u16>,
+    gate: u32,
+    has_selection: bool,
+    kind: PrMenuKind,
+}
+
+fn item_icon(action: EditAction) -> egui_material_icons::MaterialIcon {
+    action.icon()
+}
+
+fn selection_edit(
+    doc: MenuDocIdentity,
+    label: impl Into<String>,
+    action: EditAction,
+    tick: f64,
+) -> crate::widgets::context_menu::MenuItem<TimelineMenuAction> {
+    crate::widgets::context_menu::MenuItem::new(
+        label,
+        TimelineMenuAction::new(doc, TimelineCommand::PrEditSelection { action, tick }),
+    )
+    .action_id(action.action_id())
+    .icon(item_icon(action))
+}
+
+fn note_edit(
+    doc: MenuDocIdentity,
+    label: impl Into<String>,
+    action: EditAction,
+    tick: f64,
+    target: NoteTarget,
+) -> crate::widgets::context_menu::MenuItem<TimelineMenuAction> {
+    crate::widgets::context_menu::MenuItem::new(
+        label,
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::PrEditNote {
+                target,
+                action,
+                tick,
+            },
+        ),
+    )
+    .action_id(action.action_id())
+    .icon(item_icon(action))
+    .enabled(target.id != 0)
+}
+
+fn classify_pr_target(
+    hit: Option<&super::drag::NoteHit>,
+    selected: &yinhe_core::Selection,
+    in_sel_rect: bool,
+    has_selection: bool,
+) -> PrMenuKind {
+    if let Some(hit) = hit {
+        if selected.accepts_note(&hit.note, hit.key) {
+            PrMenuKind::Selection
+        } else {
+            PrMenuKind::Note(NoteTarget::new(&hit.note, hit.key))
+        }
+    } else if in_sel_rect && has_selection {
+        PrMenuKind::Selection
+    } else {
+        PrMenuKind::Background
+    }
+}
+
+fn build_menu(ctx: &PrMenuCtx) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
+    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+    let doc = ctx.doc;
+    let tick = ctx.tick;
+    let mut menu = Menu::new();
+    match ctx.kind {
+        PrMenuKind::Background => {
+            if let Some(track) = ctx.write_track {
+                menu.item(
+                    MenuItem::new(
+                        t!("menu.insert_note_here"),
+                        TimelineMenuAction::new(
+                            doc,
+                            TimelineCommand::PrInsertNote {
+                                track,
+                                tick,
+                                key: ctx.key,
+                                gate: ctx.gate,
+                            },
+                        ),
+                    )
+                    .icon(egui_material_icons::icons::ICON_ADD),
+                );
+            }
+            menu.item(selection_edit(
+                doc,
+                t!("menu.paste"),
+                EditAction::Paste,
+                tick,
+            ));
+            menu.item(selection_edit(
+                doc,
+                t!("menu.paste_at_original"),
+                EditAction::PasteAtOriginal,
+                tick,
+            ));
+            menu.separator();
+            let mut insert = Menu::new();
+            for action in InsertAction::ALL {
+                insert.item(
+                    MenuItem::new(
+                        t!(action.label_key()).as_ref(),
+                        TimelineMenuAction::new(doc, TimelineCommand::Insert { action, tick }),
+                    )
+                    .icon(action.icon()),
+                );
+            }
+            menu.submenu(Submenu::new(t!("menu.insert").as_ref(), insert));
+            if let Some(track) = ctx.track {
+                menu.item(
+                    MenuItem::new(
+                        t!("arrange.add_automation"),
+                        TimelineMenuAction::new(doc, TimelineCommand::PrAddAutomation { track }),
+                    )
+                    .action_id(yinhe_editor_core::shortcuts::ACTION_ADD_AUTOMATION),
+                );
+            }
+            menu.separator();
+            menu.item(
+                MenuItem::new(
+                    t!("menu.set_playhead"),
+                    TimelineMenuAction::new(doc, TimelineCommand::PrSetPlayhead { tick }),
+                )
+                .icon(egui_material_icons::icons::ICON_LOCATION_ON),
+            );
+            menu.item(selection_edit(
+                doc,
+                t!("menu.select_all"),
+                EditAction::SelectAll,
+                tick,
+            ));
+            if ctx.has_selection {
+                menu.separator();
+                menu.item(MenuItem::new(
+                    t!("menu.select_none"),
+                    TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+                ));
+            }
+        }
+        PrMenuKind::Selection => {
+            menu.item(selection_edit(doc, t!("menu.cut"), EditAction::Cut, tick));
+            menu.item(selection_edit(doc, t!("menu.copy"), EditAction::Copy, tick));
+            menu.item(selection_edit(
+                doc,
+                t!("menu.paste"),
+                EditAction::Paste,
+                tick,
+            ));
+            menu.item(selection_edit(
+                doc,
+                t!("menu.paste_at_original"),
+                EditAction::PasteAtOriginal,
+                tick,
+            ));
+            menu.separator();
+            menu.item(selection_edit(
+                doc,
+                t!("menu.delete"),
+                EditAction::Delete,
+                tick,
+            ));
+            menu.item(selection_edit(
+                doc,
+                t!("menu.duplicate"),
+                EditAction::Duplicate,
+                tick,
+            ));
+            menu.separator();
+            let mut transform = Menu::new();
+            for (label, action) in [
+                ("menu.octave_up", EditAction::TransposeUp),
+                ("menu.octave_down", EditAction::TransposeDown),
+                ("menu.length_double", EditAction::LengthDouble),
+                ("menu.length_half", EditAction::LengthHalf),
+                ("sel.flip_horizontal", EditAction::FlipHorizontal),
+                ("sel.flip_vertical", EditAction::FlipVertical),
+            ] {
+                transform.item(selection_edit(doc, t!(label), action, tick));
+            }
+            menu.submenu(Submenu::new(
+                t!("menu.operation.group.transform").as_ref(),
+                transform,
+            ));
+            let mut cleanup = Menu::new();
+            for (label, action) in [
+                ("menu.humanize", EditAction::Humanize),
+                ("menu.fill_gaps", EditAction::FillGaps),
+                ("menu.merge_notes", EditAction::MergeNotes),
+                ("menu.grid_split", EditAction::GridSplit),
+            ] {
+                cleanup.item(selection_edit(doc, t!(label), action, tick));
+            }
+            menu.submenu(Submenu::new(
+                t!("menu.operation.group.cleanup").as_ref(),
+                cleanup,
+            ));
+            menu.separator();
+            menu.item(MenuItem::new(
+                t!("panel.tab.batch"),
+                TimelineMenuAction::new(doc, TimelineCommand::Batch),
+            ));
+            menu.item(MenuItem::new(
+                t!("menu.select_none"),
+                TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+            ));
+        }
+        PrMenuKind::Note(target) => {
+            menu.item(note_edit(
+                doc,
+                t!("menu.cut"),
+                EditAction::Cut,
+                tick,
+                target,
+            ));
+            menu.item(note_edit(
+                doc,
+                t!("menu.copy"),
+                EditAction::Copy,
+                tick,
+                target,
+            ));
+            menu.item(note_edit(
+                doc,
+                t!("menu.duplicate"),
+                EditAction::Duplicate,
+                tick,
+                target,
+            ));
+            menu.item(note_edit(
+                doc,
+                t!("menu.delete"),
+                EditAction::Delete,
+                tick,
+                target,
+            ));
+            menu.separator();
+            let mut transform = Menu::new();
+            for (label, action) in [
+                ("menu.octave_up", EditAction::TransposeUp),
+                ("menu.octave_down", EditAction::TransposeDown),
+                ("menu.length_double", EditAction::LengthDouble),
+                ("menu.length_half", EditAction::LengthHalf),
+                ("sel.flip_horizontal", EditAction::FlipHorizontal),
+                ("sel.flip_vertical", EditAction::FlipVertical),
+            ] {
+                transform.item(note_edit(doc, t!(label), action, tick, target));
+            }
+            menu.submenu(Submenu::new(
+                t!("menu.operation.group.transform").as_ref(),
+                transform,
+            ));
+            let mut cleanup = Menu::new();
+            for (label, action) in [
+                ("menu.humanize", EditAction::Humanize),
+                ("menu.fill_gaps", EditAction::FillGaps),
+                ("menu.merge_notes", EditAction::MergeNotes),
+                ("menu.grid_split", EditAction::GridSplit),
+            ] {
+                cleanup.item(note_edit(doc, t!(label), action, tick, target));
+            }
+            menu.submenu(Submenu::new(
+                t!("menu.operation.group.cleanup").as_ref(),
+                cleanup,
+            ));
+        }
+    }
+    menu
+}
+
+/// PR 音乐区右键/选框右键菜单。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_pr_context_menu(
     ui: &mut egui::Ui,
@@ -27,6 +328,7 @@ pub(crate) fn show_pr_context_menu(
     quantize: QuantizePreset,
     ppq: u32,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    default_gate: Option<u32>,
     quick_delete_mode: QuickDeleteMode,
 ) {
     // 用户开启「右键删除」时保留右键擦除，不抢菜单。
@@ -41,7 +343,7 @@ pub(crate) fn show_pr_context_menu(
         && !crate::view_interaction::overlay_at(ui.ctx(), pos)
     {
         let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
-        let hit = super::drag::hit_test_note(
+        let hit = super::drag::hit_test_note_detail(
             midi,
             view,
             local,
@@ -52,12 +354,10 @@ pub(crate) fn show_pr_context_menu(
         let in_sel_rect = sel_rect.effective_rects().iter().any(|&(t0, t1, k0, k1)| {
             crate::selection::drag::music_sel_to_pixel_rect(view, t0, t1, k0, k1).contains(local)
         });
-        let hit_selected = hit
-            .as_ref()
-            .is_some_and(|h| selected.contains(h.1, h.2, h.4));
-        let inside_selection = in_sel_rect || hit_selected;
         let has_selection = !selected.is_empty() || !sel_rect.is_empty();
-        let track = hit.as_ref().map(|h| h.1).or(write_track);
+        let kind = classify_pr_target(hit.as_ref(), selected, in_sel_rect, has_selection);
+        let (_, cross_px) = main_cross_x_y(view, (local.x, local.y));
+        let key = view.cross_px_to_key(cross_px);
         let raw_tick = if view.is_vertical() {
             view.main_px_to_tick(local.y)
         } else {
@@ -65,24 +365,31 @@ pub(crate) fn show_pr_context_menu(
         };
         let tick =
             crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data).max(0.0);
-        let ctx = TimelineMenuCtx {
-            inside_selection,
-            has_selection,
-            track,
-            can_new_clip: false,
+        let gate = default_gate
+            .unwrap_or_else(|| quantize.tick_interval(ppq))
+            .max(1);
+        let track = hit.as_ref().map(|h| h.note.track).or(write_track);
+        let ctx = PrMenuCtx {
+            doc: active_doc_identity(ui.ctx()),
             tick,
+            key,
+            track,
+            write_track,
+            gate,
+            has_selection,
+            kind,
         };
         ui.data_mut(|d| d.insert_temp(cid, ctx));
     }
-    if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
+    if let Some(ctx) = ui.data(|d| d.get_temp::<PrMenuCtx>(cid))
         && let Some(action) =
-            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
+            crate::widgets::context_menu::show_for_container(&resp, || build_menu(&ctx))
     {
         context_menu::queue_actions(ui.ctx(), [action]);
     }
 }
 
-/// AM 自动化面板右键菜单：面板内选框/背景右键，复用同一套时间线菜单。
+/// AM 自动化面板右键菜单：面板内选框/背景右键，复用时间线菜单。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_am_context_menu(
     ui: &mut egui::Ui,
@@ -114,8 +421,9 @@ pub(crate) fn show_am_context_menu(
             .anchor_sel_rects
             .iter()
             .any(|r| r.contains(tick as u32, value));
-        let has_selection = !panel.anchor_sel_rects.is_empty();
+        let has_selection = !panel.anchor_sel_rects.is_empty() || panel.anchor_members.is_some();
         let ctx = TimelineMenuCtx {
+            doc: active_doc_identity(ui.ctx()),
             inside_selection,
             has_selection,
             track: Some(track_idx),
@@ -126,7 +434,7 @@ pub(crate) fn show_am_context_menu(
     }
     if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
         && let Some(action) =
-            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
+            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build_am(&ctx))
     {
         context_menu::queue_actions(ui.ctx(), [action]);
     }
@@ -135,7 +443,6 @@ pub(crate) fn show_am_context_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arrange::context_menu::TimelineMenuAction;
     use crate::chrome::action_bar::EditAction;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
@@ -168,12 +475,13 @@ mod tests {
                     QuantizePreset::Fraction(1, 4),
                     480,
                     None,
+                    None,
                     QuickDeleteMode::Off,
                 );
             });
         h.run();
         crate::test_support::right_click_at(&mut h, egui::pos2(160.0, 120.0));
-        let label = rust_i18n::t!("menu.select_all");
+        let label = rust_i18n::t!("menu.paste");
         assert!(
             h.query_by_label(label.as_ref()).is_some(),
             "右键应打开 PR 菜单"
@@ -194,13 +502,128 @@ mod tests {
         let queued = context_menu::take_queued_actions(&h.ctx);
         assert!(
             queued.iter().any(|a| matches!(
-                a,
-                TimelineMenuAction::Edit {
-                    action: EditAction::SelectAll,
+                a.command,
+                TimelineCommand::PrEditSelection {
+                    action: EditAction::Paste,
                     ..
                 }
             )),
             "点击菜单项应产出命令"
+        );
+    }
+
+    fn test_note(id: u32) -> yinhe_types::Note {
+        yinhe_types::Note {
+            id,
+            start_tick: 120,
+            end_tick: 240,
+            velocity: 100,
+            track: 0,
+        }
+    }
+
+    fn test_hit(id: u32) -> super::super::drag::NoteHit {
+        super::super::drag::NoteHit {
+            mode: super::super::pencil::HitMode::Move,
+            note: test_note(id),
+            key: 60,
+        }
+    }
+
+    /// 未选成员即使几何上位于原点/旧框，也按命中 id 判为单音符菜单；
+    /// 已选成员或框内空白才进入选区菜单。
+    #[test]
+    fn pr_menu_classifies_note_selection_and_background_by_membership() {
+        let hit = test_hit(7);
+
+        // 显式成员只选了另一个重叠音符 → 命中的 7 是未选单音。
+        let mut selected = yinhe_core::Selection::default();
+        selected.add_rect_track(120, 240, 60, 60, 0, 0);
+        selected.set_members([8]);
+        assert!(matches!(
+            classify_pr_target(Some(&hit), &selected, true, true),
+            PrMenuKind::Note(t) if t.id == 7
+        ));
+
+        // 成员位图包含命中 id → 选区菜单。
+        selected.set_members([7]);
+        assert!(matches!(
+            classify_pr_target(Some(&hit), &selected, true, true),
+            PrMenuKind::Selection
+        ));
+
+        // 空白：框内且有选区走选区，否则背景。
+        let empty = yinhe_core::Selection::default();
+        assert!(matches!(
+            classify_pr_target(None, &empty, false, false),
+            PrMenuKind::Background
+        ));
+        assert!(matches!(
+            classify_pr_target(None, &selected, true, true),
+            PrMenuKind::Selection
+        ));
+    }
+
+    /// 三种菜单内容互不串项：背景有新建/播放位置，单音没有粘贴/插入，选区有批处理/取消。
+    #[test]
+    fn pr_menu_kinds_have_distinct_entries() {
+        fn labels(menu: &crate::widgets::context_menu::Menu<TimelineMenuAction>) -> Vec<String> {
+            menu.item_labels().into_iter().map(str::to_owned).collect()
+        }
+
+        let base = PrMenuCtx {
+            doc: MenuDocIdentity::default(),
+            tick: 120.0,
+            key: 60,
+            track: Some(0),
+            write_track: Some(0),
+            gate: 120,
+            has_selection: true,
+            kind: PrMenuKind::Background,
+        };
+        let bg = labels(&build_menu(&base));
+        assert!(
+            bg.iter()
+                .any(|s| s == &t!("menu.insert_note_here").to_string())
+        );
+        assert!(bg.iter().any(|s| s == &t!("menu.set_playhead").to_string()));
+
+        let note_ctx = PrMenuCtx {
+            kind: PrMenuKind::Note(NoteTarget::new(&test_note(7), 60)),
+            ..base.clone()
+        };
+        let note_labels = labels(&build_menu(&note_ctx));
+        assert!(
+            note_labels
+                .iter()
+                .any(|s| s == &t!("menu.delete").to_string())
+        );
+        assert!(
+            !note_labels
+                .iter()
+                .any(|s| s == &t!("menu.paste").to_string())
+        );
+        assert!(
+            !note_labels
+                .iter()
+                .any(|s| s == &t!("menu.insert_note_here").to_string())
+        );
+
+        let sel_ctx = PrMenuCtx {
+            kind: PrMenuKind::Selection,
+            ..base
+        };
+        let sel_labels = labels(&build_menu(&sel_ctx));
+        assert!(sel_labels.iter().any(|s| s == &t!("menu.cut").to_string()));
+        assert!(
+            sel_labels
+                .iter()
+                .any(|s| s == &t!("menu.select_none").to_string())
+        );
+        assert!(
+            !sel_labels
+                .iter()
+                .any(|s| s == &t!("menu.set_playhead").to_string())
         );
     }
 }
