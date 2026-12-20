@@ -500,32 +500,7 @@ fn paint_compact_row(ui: &egui::Ui, tokens: &Tokens, row_rect: egui::Rect, entry
 
     let sw_left = row_rect.max.x - tokens.px(10.0) - tokens.px(38.0);
 
-    // ── 启用状态（开关左侧）──
-    let status_text = if entry.enabled {
-        t!("settings.soundfont.enabled")
-    } else {
-        t!("settings.soundfont.disabled")
-    };
-    let status_color = if entry.enabled {
-        tokens.palette.text_2
-    } else {
-        tokens.palette.text_3
-    };
-    let status_galley = typography::layout_no_wrap(
-        ui.painter(),
-        tokens,
-        TypeStyle::Micro,
-        status_color,
-        status_text.as_ref(),
-    );
-    let status_x = sw_left - tokens.px(10.0) - status_galley.size().x;
-    ui.painter().galley(
-        egui::pos2(status_x, center_y - status_galley.size().y * 0.5),
-        status_galley,
-        status_color,
-    );
-
-    // ── 类型（SF2 / SFZ）──
+    // ── 类型（SF2 / SFZ；启用状态由右侧开关表达，不再写文字）──
     let type_text = sf_type(&entry.path);
     let type_color = tokens.palette.text_2;
     let type_galley = typography::layout_no_wrap(
@@ -535,7 +510,7 @@ fn paint_compact_row(ui: &egui::Ui, tokens: &Tokens, row_rect: egui::Rect, entry
         type_color,
         &type_text,
     );
-    let type_x = status_x - tokens.px(10.0) - type_galley.size().x;
+    let type_x = sw_left - tokens.px(10.0) - type_galley.size().x;
     ui.painter().galley(
         egui::pos2(type_x, center_y - type_galley.size().y * 0.5),
         type_galley,
