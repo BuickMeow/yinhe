@@ -488,6 +488,7 @@ impl App {
 
         self.audio.state.active_doc = Some(idx);
         self.audio.state.playback_anchor = None;
+        self.audio.state.natural_end = false;
         self.audio.state.pending_playback = false;
         progress::set_stage(&self.jobs.load_progress, 1, progress::StageStatus::Done);
         if sf_covered {
@@ -852,11 +853,14 @@ impl App {
         let handle = &audio.handle;
         let return_to_start = self.settings.audio().pause_return_to_start;
         let play_start_tick = self.audio.state.play_start_tick;
+        let natural_end = self.audio.state.natural_end;
         let was_playing = handle.is_playing() || self.audio.state.pending_playback;
         let doc = &mut self.docs.workspace_mut().documents[idx];
+        let starting = toggle_play && playback_starts(handle.is_playing(), natural_end);
 
-        if toggle_play && !handle.is_playing() {
+        if starting {
             // 重新播放：丢弃还没落地的「暂停回起点」，光标与实际续播位置保持一致。
+            self.audio.state.natural_end = false;
             self.audio.state.pending_return_tick = None;
             if !handle.audio_ready() {
                 // 音频引擎尚未就绪（音色库/采样/管线准备中）：直接告知用户，
@@ -876,7 +880,7 @@ impl App {
                     }
                 }
                 // 上次播放停在了工程末尾：再按播放从头开始（常规播放器行为）。
-                let end_tick = doc.data.model.tick_length as f64;
+                let end_tick = doc.data.model.content_end_tick() as f64;
                 if tick >= end_tick {
                     tick = 0.0;
                     doc.edit.cursor_tick = Some(0.0);
@@ -901,8 +905,10 @@ impl App {
             }
         }
         // 暂停：播放中再按播放/暂停，或显式暂停动作（播放菜单 / 底部播放栏 / 快捷键）。
-        if pause_return || (toggle_play && handle.is_playing()) {
+        // 自然到达末尾后的第一次播放走 starting 分支，不能被当成暂停。
+        if pause_return || (toggle_play && handle.is_playing() && !starting) {
             handle.send(yinhe_audio::AudioCommand::Pause);
+            self.audio.state.natural_end = false;
             self.audio.state.pending_playback = false;
             if was_playing
                 && return_to_start
@@ -920,6 +926,7 @@ impl App {
         }
         if stop_play {
             handle.send(yinhe_audio::AudioCommand::StopTransport);
+            self.audio.state.natural_end = false;
             self.audio.state.pending_playback = false;
             doc.edit.cursor_tick = Some(0.0);
             // 停止 = 回开头：AR/PR 视角一并归位（否则光标在 0 但视图还停在原处）。
@@ -948,6 +955,7 @@ impl App {
         if !handle.is_playing() {
             self.audio.state.playback_anchor = None;
             self.audio.state.last_playback_tick = None;
+            self.audio.state.natural_end = false;
             if let Some(start) = self.audio.state.pending_return_tick.take() {
                 // 「暂停回到起点」：引擎确认停下后才把光标挪回播放起点。
                 if let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx) {
@@ -966,6 +974,7 @@ impl App {
                     // 放弃等待：否则 content 会永久每帧 request_repaint（空转耗电），
                     // 且走带图标与实际音频状态永久不一致。
                     self.audio.state.pending_playback = false;
+                    self.audio.state.natural_end = false;
                     self.audio.state.pending_playback_since = None;
                     if let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx) {
                         doc.edit.playback.stop();
@@ -1009,6 +1018,7 @@ impl App {
             handle.send(yinhe_audio::AudioCommand::Seek { sample });
             self.audio.state.playback_anchor = None;
             self.audio.state.last_playback_tick = Some(user_tick);
+            self.audio.state.natural_end = false;
             return;
         }
 
@@ -1053,10 +1063,9 @@ impl App {
                 tick = loop_start as f64;
             }
         }
-        // 工程末尾取「MIDI 末尾 / 循环终点 / 引擎真实时长（含音频轨）」的最大值：
-        // 只看音符 tick_length 会在音频片段还没播完、或循环终点超出曲末时
-        // 提前 Pause，造成尾部被截断。
-        let mut end_tick = doc.data.model.tick_length as f64;
+        // 工程末尾取「最后事件 / 循环终点 / 引擎真实时长（含音频轨）」的最大值：
+        // 只看音符 tick_length 会在最后音符之后还有重置等事件时提前停止。
+        let mut end_tick = doc.data.model.content_end_tick() as f64;
         let audio_end_tick = doc
             .data
             .model
@@ -1066,15 +1075,18 @@ impl App {
         if loop_enabled {
             end_tick = end_tick.max(doc.edit.playback.loop_range().1 as f64);
         }
-        if !loop_enabled && tick >= end_tick {
-            // 到工程末尾不要立刻 Stop：最后一个音符的 release 还没播完。
-            // 光标停在末尾继续渲染，等 voice 全部结束（含 release 尾音）
-            // 再 Pause —— 停在末尾，不回开头。
+        // 用严格大于：最后一个事件正好在 end_tick 时，必须让引擎渲染过该
+        // tick 完成派发后再停，否则会吞掉末尾的重置/自动化事件。
+        if !loop_enabled && (self.audio.state.natural_end || tick > end_tick) {
+            // 到达末尾立即把 UI 置为停止态（natural_end = true），这样第一次按
+            // 播放会直接从头开始，而不是被当成暂停。引擎可能还有最后一个音符的
+            // release 尾音：继续渲染到 voice_count==0 再发 Pause，光标停在末尾。
             doc.edit.cursor_tick = Some(end_tick);
+            self.audio.state.natural_end = true;
+            doc.edit.playback.stop();
+            self.audio.state.playback_anchor = None;
             if handle.voice_count() == 0 {
                 handle.send(yinhe_audio::AudioCommand::Pause);
-                doc.edit.playback.stop();
-                self.audio.state.playback_anchor = None;
             }
         } else {
             doc.edit.cursor_tick = Some(tick.max(0.0));
@@ -1292,6 +1304,7 @@ impl App {
         self.audio.state.spawn_error_doc = None;
         // 引擎已销毁：复位播放等待态与走带状态，避免 pending_playback 永久为
         // true 导致每帧重绘空转、图标停在播放中。
+        self.audio.state.natural_end = false;
         self.audio.state.pending_playback = false;
         self.audio.state.pending_playback_since = None;
         self.audio.state.playback_anchor = None;
@@ -1325,6 +1338,12 @@ impl App {
     }
 }
 
+/// 按播放/暂停键时应走「开始播放」分支：引擎已停，或播放已自然到达末尾
+/// （UI 已显示停止，但引擎可能还在播最后一个音符的 release 尾音）。
+fn playback_starts(engine_playing: bool, natural_end: bool) -> bool {
+    !engine_playing || natural_end
+}
+
 /// `engine` 已加载的音色库配置是否覆盖 `needed`：`needed` 的每一项
 /// 都能在 `engine` 里找到完全相同的 (源通道, paths)。
 /// 引擎当前音色库配置是否与目标**完全一致**。
@@ -1341,13 +1360,22 @@ fn sf_configs_cover(engine: &[(u8, Vec<String>)], needed: &[(u8, Vec<String>)]) 
 
 #[cfg(test)]
 mod adopt_tests {
-    use super::sf_configs_cover;
+    use super::{playback_starts, sf_configs_cover};
 
     fn cfgs(items: &[(u8, &[&str])]) -> Vec<(u8, Vec<String>)> {
         items
             .iter()
             .map(|(ch, paths)| (*ch, paths.iter().map(|s| s.to_string()).collect()))
             .collect()
+    }
+
+    #[test]
+    fn natural_end_counts_as_stopped_for_toggle_play() {
+        // 自然结束时引擎可能还在播 release 尾音：第一次按播放必须直接重新开始，
+        // 不能再被当成「暂停」导致需要按两次空格。
+        assert!(!playback_starts(true, false), "播放中按键才是暂停");
+        assert!(playback_starts(true, true), "自然结束后按键应重新播放");
+        assert!(playback_starts(false, false), "已停止时按键应开始播放");
     }
 
     #[test]

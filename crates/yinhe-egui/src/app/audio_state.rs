@@ -93,6 +93,9 @@ pub(crate) struct AudioState {
     /// 最近一次推给音频引擎的 loop 状态 `(enabled, start_tick, end_tick)`。
     /// 每帧与当前文档比较，变化才发 `SetLoop`（拖拽时也只发变化帧）。
     pub loop_sent: Option<(bool, u32, u32)>,
+    /// 播放自然到达结尾（最后一个事件之后）：UI 已置为停止态，但引擎可能还在
+    /// 播放 release 尾音。下次按播放应直接从头开始，而不是先当成暂停。
+    pub natural_end: bool,
     /// Set when Play/Resume is sent but the audio thread hasn't acknowledged yet.
     /// Ensures request_repaint() keeps firing until is_playing() returns true.
     pub pending_playback: bool,
@@ -172,6 +175,7 @@ impl AudioState {
             play_start_tick: None,
             pending_return_tick: None,
             loop_sent: None,
+            natural_end: false,
             pending_playback: false,
             pending_playback_since: None,
             pending_teardown_returns: None,

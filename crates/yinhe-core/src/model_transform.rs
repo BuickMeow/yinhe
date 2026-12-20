@@ -138,18 +138,18 @@ impl YinModel {
         }
         for track in &self.tracks {
             for lane in &track.automation_lanes {
-                if let Some(ev) = lane.events.last() {
-                    bump(ev.tick);
+                if let Some(tick) = lane.events.iter().map(|e| e.tick).max() {
+                    bump(tick);
                 }
             }
-            if let Some(ev) = track.program_change.last() {
-                bump(ev.tick);
+            if let Some(tick) = track.program_change.iter().map(|e| e.tick).max() {
+                bump(tick);
             }
-            if let Some(ev) = track.lyrics.last() {
-                bump(ev.tick);
+            if let Some(tick) = track.lyrics.iter().map(|e| e.tick).max() {
+                bump(tick);
             }
-            if let Some(ev) = track.chord.last() {
-                bump(ev.tick);
+            if let Some(tick) = track.chord.iter().map(|e| e.tick).max() {
+                bump(tick);
             }
             for note in &track.notes {
                 bump(note.end_tick);
@@ -174,5 +174,44 @@ pub fn remove_notes_by_id_range(model: &mut YinModel, start: u32, end: u32, keys
         if bucket.len() != before {
             model.mark_dirty(key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShape};
+
+    use crate::model::{TrackData, YinModel};
+
+    #[test]
+    fn content_end_tick_includes_events_after_last_note() {
+        let mut track = TrackData::new(0, 0);
+        track.automation_lanes = vec![AutomationLane {
+            target: AutomationTarget::CC { controller: 121 },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 1,
+                tick: 960,
+                value: 0.0,
+                shape: SegmentShape::Step,
+            }],
+        }];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(track)],
+            ..Default::default()
+        };
+        model.meta.ppq = 480;
+        model.load_track_notes(vec![vec![crate::events::NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 100,
+        }]]);
+        model.rebuild();
+        assert_eq!(model.tick_length, 480, "音符末尾");
+        assert_eq!(model.content_end_tick(), 960, "重置事件在最后音符之后");
     }
 }

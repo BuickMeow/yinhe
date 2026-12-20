@@ -135,7 +135,7 @@ impl PlaybackState {
         }
         // Always provide at least one bar of playable range
         let min_end = model.tempo_map.bar_divide();
-        let end_tick = (model.tick_length as f64).max(min_end);
+        let end_tick = (model.content_end_tick() as f64).max(min_end);
 
         if tick >= end_tick {
             Some((end_tick, true))
@@ -230,5 +230,44 @@ mod tests {
         let state = PlaybackState::default();
         let model = make_test_model();
         assert!(state.current_tick(&model).is_none());
+    }
+    #[test]
+    fn current_tick_end_includes_events_after_last_note() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShape};
+
+        let mut model = YinModel::default();
+        model.meta.ppq = 480;
+        let mut track = yinhe_core::TrackData::new(0, 0);
+        track.automation_lanes = vec![AutomationLane {
+            target: AutomationTarget::CC { controller: 121 },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 1,
+                tick: 1920,
+                value: 0.0,
+                shape: SegmentShape::Step,
+            }],
+        }];
+        model.tracks = vec![Arc::new(track)];
+        model.load_track_notes(vec![vec![yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 100,
+        }]]);
+        model.rebuild();
+        assert_eq!(model.tick_length, 480);
+
+        let state = PlaybackState {
+            playing: true,
+            play_start_instant: Some(Instant::now() - Duration::from_secs(3)),
+            ..Default::default()
+        };
+        let (tick, reached_end) = state.current_tick(&model).expect("playing");
+        assert_eq!(tick, 1920.0, "播放终点应取最后事件而非最后音符");
+        assert!(reached_end, "超过最后事件后才算到达末尾");
     }
 }
