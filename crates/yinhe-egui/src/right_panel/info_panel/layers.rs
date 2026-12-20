@@ -3,8 +3,9 @@
 //! - 选中：点击行 = 单选该轨（写 `track_selected`），行用强调色高亮。
 //! - 可见：切换 `track_pianoroll_visible`（PR 显示），可见态用强调色。
 //! - 静音/独奏：左键喇叭切换静音，右键喇叭独奏该轨（与 AR 听感圆点同源）。
+//! - 可见/独奏：左键眼睛切换 PR 显隐，右键眼睛同样独奏该轨。
 //! - 锁定：切换 `track_locked`（锁定的轨道音符不可选择/编辑，仍播放）。
-//! - 右键：眼睛/锁/行与 AR 音轨面板共用同一套音轨右键菜单。
+//! - 右键：锁与行区域与 AR 音轨面板共用同一套音轨右键菜单。
 
 use std::sync::Arc;
 
@@ -308,21 +309,7 @@ pub(crate) fn show(
                     }
                     // 右击喇叭 = 独奏（与 AR 听感圆点同一套 track_overrides 逻辑）。
                     if mute_resp.secondary_clicked() {
-                        let snapshot = doc.capture_snapshot();
-                        let before = doc.edit.track_overrides.clone();
-                        if yinhe_editor_core::document::solo_track_overrides(
-                            &mut doc.edit.track_overrides,
-                            &tracks,
-                            i,
-                        ) {
-                            let after = doc.edit.track_overrides.clone();
-                            doc.push_undo(
-                                yinhe_editor_core::history::UndoAction::TrackMute { before, after },
-                                t!("undo.track_mute_solo").as_ref(),
-                                snapshot,
-                            );
-                            super::send_skip_tracks(doc, audio);
-                        }
+                        solo_layer_track(doc, &tracks, i, audio);
                     }
 
                     // 可见（眼睛）：可见态用强调色。
@@ -361,22 +348,13 @@ pub(crate) fn show(
                         t!("hint.info.layer_visible"),
                         visible,
                     );
-                    show_layer_context_menu(
-                        ui,
-                        &vis_resp,
-                        i,
-                        doc,
-                        &track_info,
-                        &tracks,
-                        conductor_idx,
-                        num_tracks,
-                        midi_only,
-                        &mut pending_actions,
-                        info_content,
-                    );
                     if vis_resp.clicked() {
                         doc.edit.track_pianoroll_visible[i] = !visible;
                         doc.edit.pianoroll_view.base.dirty = true;
+                    }
+                    // 右击眼睛同样独奏（与喇叭右键、AR 听感圆点一致）。
+                    if vis_resp.secondary_clicked() {
+                        solo_layer_track(doc, &tracks, i, audio);
                     }
                     show_layer_context_menu(
                         ui,
@@ -544,6 +522,27 @@ fn apply_layer_row_click(
     }
 }
 
+/// 图层图标的右键独奏（与 AR 听感圆点同一套 track_overrides 逻辑 + undo）。
+fn solo_layer_track(
+    doc: &mut Document,
+    tracks: &[Arc<TrackData>],
+    idx: usize,
+    audio: Option<&yinhe_audio::CpalAudioHandle>,
+) {
+    let snapshot = doc.capture_snapshot();
+    let before = doc.edit.track_overrides.clone();
+    if yinhe_editor_core::document::solo_track_overrides(&mut doc.edit.track_overrides, tracks, idx)
+    {
+        let after = doc.edit.track_overrides.clone();
+        doc.push_undo(
+            yinhe_editor_core::history::UndoAction::TrackMute { before, after },
+            t!("undo.track_mute_solo").as_ref(),
+            snapshot,
+        );
+        super::send_skip_tracks(doc, audio);
+    }
+}
+
 /// 图层行/图标右键：先按 AR 规则选中目标轨，再弹出共享音轨右键菜单。
 #[allow(clippy::too_many_arguments)]
 fn show_layer_context_menu(
@@ -631,10 +630,9 @@ mod tests {
             "图层页行高应小于通用列表行高"
         );
     }
-    /// 眼睛图标右键必须弹出与 AR 共享的音轨右键菜单，而不是图层独奏；
-    /// 喇叭图标点击切换静音并推入 undo。
+    /// 眼睛左键切换 PR 显隐，喇叭左键切换静音并产生 undo。
     #[test]
-    fn layer_eye_context_menu_and_mute_toggle() {
+    fn layer_eye_click_toggles_visibility_and_mute_toggle() {
         use egui_kittest::kittest::Queryable;
         struct State {
             doc: Document,
@@ -660,22 +658,11 @@ mod tests {
             .expect("应有无障碍可见性开关")
             .rect()
             .center();
-        crate::test_support::right_click_at(&mut h, vis_center);
-        let add_below = t!("arrange.add_below").to_string();
+        crate::test_support::click_button_at(&mut h, vis_center, egui::PointerButton::Primary);
         assert!(
-            h.query_all_by_label_contains(&add_below).next().is_some(),
-            "眼睛右键应弹出音轨右键菜单（含添加音轨）"
+            !h.state().doc.edit.track_pianoroll_visible[1],
+            "点击眼睛应隐藏该图层的 PR 可见性"
         );
-        h.state().doc.edit.track_selected.contains(&1);
-        // 关闭菜单后点击第一个普通轨的喇叭。
-        h.event(egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run();
         let mute_label = t!("hint.info.layer_mute").to_string();
         let mute_center = h
             .query_all_by_label(&mute_label)
@@ -724,6 +711,55 @@ mod tests {
         for i in 1..=4 {
             assert!(doc.edit.track_selected.contains(&i), "Shift 连选应覆盖 {i}");
         }
+    }
+
+    /// 眼睛右键同样是独奏：不弹音轨右键菜单，只留目标轨发声并产生 undo。
+    #[test]
+    fn layer_eye_right_click_solos_without_context_menu() {
+        use egui_kittest::kittest::Queryable;
+        struct State {
+            doc: Document,
+            info: Option<crate::right_panel::InfoContent>,
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 600.0))
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let _ = show(ui, &mut state.doc, None, &mut state.info, true);
+                },
+                State {
+                    doc: Document::empty(),
+                    info: None,
+                },
+            );
+        h.run();
+        let vis_label = t!("hint.info.layer_visible").to_string();
+        let vis_center = h
+            .query_all_by_label(&vis_label)
+            .next()
+            .expect("应有无障碍可见性开关")
+            .rect()
+            .center();
+        crate::test_support::right_click_at(&mut h, vis_center);
+
+        let add_below = t!("arrange.add_below").to_string();
+        assert!(
+            h.query_all_by_label_contains(&add_below).next().is_none(),
+            "眼睛右键不应弹出音轨右键菜单"
+        );
+        let overrides = &h.state().doc.edit.track_overrides;
+        let tracks = &h.state().doc.data.model.tracks;
+        assert!(!overrides[1].muted, "独奏目标轨应保持发声");
+        assert!(
+            tracks.iter().enumerate().skip(2).all(|(i, tr)| matches!(
+                tr.kind,
+                yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
+            ) || overrides[i].muted),
+            "其余普通音轨应被静音"
+        );
+        assert!(!overrides[0].muted, "Master 轨不参与独奏静音组，保持原状态");
+        assert!(h.state().doc.history.can_undo(), "独奏应产生 undo 条目");
     }
 
     /// 喇叭右键是独奏：不弹音轨右键菜单，只留目标轨发声并产生 undo。

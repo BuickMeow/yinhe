@@ -1287,7 +1287,7 @@ hint.info.tempo_field: "時間範囲：ティック / 小節.拍.ティック / 
 hint.info.flip_vertical: "選択した音符を垂直反転"
 hint.info.flip_horizontal: "選択した音符を水平反転"
 hint.info.layer_lock: "このトラックをロック/解除（ロック中は編集不可だが再生は可能）"
-hint.info.layer_visible: "ピアノロールでこのトラックを表示/非表示"
+hint.info.layer_visible: "クリック: 表示/非表示 · 右クリック: ソロ"
 hint.info.layer_mute: "クリック: ミュート · 右クリック: ソロ"
 hint.anchor.tick: "アンカー位置（ティック）、ドラッグまたは入力"
 hint.anchor.value: "アンカー値、ドラッグまたは入力"
