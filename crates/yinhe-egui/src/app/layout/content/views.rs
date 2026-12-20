@@ -182,9 +182,8 @@ impl App {
         let action = {
             let recent = &self.settings.audio().recent_files;
             let times = &self.settings.audio().recent_file_times;
-            let profile = self.settings.audio().profile;
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                crate::welcome::welcome_content(ui, recent, times, profile)
+                crate::welcome::welcome_content(ui, recent, times)
             })
             .inner
         };

@@ -129,7 +129,6 @@ impl App {
             WelcomeAction::OpenSettings => {
                 self.handle_file_action(action_bar::FileAction::Settings, ctx);
             }
-            WelcomeAction::SetProfile(profile) => self.switch_profile(profile, ctx),
             WelcomeAction::SwitchDocument(idx) => {
                 if idx < self.docs.workspace().documents.len() {
                     self.docs.workspace_mut().active_doc = Some(idx);

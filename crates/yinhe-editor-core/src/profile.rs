@@ -25,8 +25,20 @@ pub enum Profile {
     BlackMidi,
 }
 
+/// DAW 工作区暂时隐藏：当前只开放黑乐谱工作区，相关入口不显示。
+/// 黑乐谱功能完成后改回 `true` 即可恢复工作区切换。
+pub const DAW_WORKSPACE_AVAILABLE: bool = false;
+
 impl Profile {
     pub const ALL: [Self; 2] = [Self::Daw, Self::BlackMidi];
+
+    /// 当前版本是否向用户开放该工作区。
+    pub const fn available(self) -> bool {
+        match self {
+            Self::Daw => DAW_WORKSPACE_AVAILABLE,
+            Self::BlackMidi => true,
+        }
+    }
 
     /// 该工作区是否开放某个能力。
     pub const fn has(self, cap: Cap) -> bool {

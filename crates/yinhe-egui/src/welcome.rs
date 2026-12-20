@@ -14,7 +14,6 @@ use rust_i18n::t;
 use crate::chrome::recent_files::{format_opened_at, recent_display_name, recent_file_icon};
 use crate::ui_kit::layout::{Padding, SlotRow};
 use yinhe_editor_core::document::Document;
-use yinhe_editor_core::profile::Profile;
 
 /// 欢迎页动作（独立窗口 / 主界面占位共用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,8 +22,6 @@ pub(crate) enum WelcomeAction {
     OpenProject,
     OpenRecent(String),
     OpenSettings,
-    /// 在欢迎页直接切换工作区。
-    SetProfile(Profile),
     /// 统一面板：切换到已打开的文档。
     SwitchDocument(usize),
     /// 统一面板：关闭已打开的文档。
@@ -39,8 +36,6 @@ pub(crate) enum WelcomeAction {
 
 /// 主按钮高度（逻辑像素，随字体缩放）。
 const BTN_H: f32 = 38.0;
-/// 顶部工作区卡片高度。
-const WORKSPACE_CARD_H: f32 = 76.0;
 /// 最近列表行高估算（用于垂直居中；实际行高由 MenuItemButton 决定）。
 const ROW_H: f32 = 26.0;
 /// 最近列表最大高度（超出滚动）。
@@ -78,7 +73,6 @@ pub(crate) fn show_window(
     ctx: &egui::Context,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
-    profile: Profile,
 ) -> (bool, Option<WelcomeAction>) {
     let mut closed = false;
     let action = ctx.show_viewport_immediate(
@@ -96,7 +90,7 @@ pub(crate) fn show_window(
                 .show(ui, |ui| {
                     // 先内容（含水印），后标题栏：标题栏的标题/关闭按钮始终在最上层，
                     // 不被水印或背景覆盖。背景由 CentralPanel frame 铺满。
-                    action = welcome_content(ui, recent, recent_times, profile);
+                    action = welcome_content(ui, recent, recent_times);
                     crate::chrome::dialog::title_bar(ui, "Yinhe", &mut closed, false);
                 });
             action
@@ -110,26 +104,24 @@ pub(crate) fn welcome_content(
     ui: &mut egui::Ui,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
-    profile: Profile,
 ) -> Option<WelcomeAction> {
     let rect = ui.max_rect();
     // 装饰（水印/版本号）直接绘制，不参与布局；背景由调用方铺垫
     // （独立窗口 = CentralPanel frame，主界面占位 = 占位面板自行铺底）。
     paint_watermark(ui, rect);
     paint_version(ui, rect);
-    welcome_body(ui, rect, recent, recent_times, profile)
+    welcome_body(ui, rect, recent, recent_times)
 }
 
-/// 欢迎页主体（工作区卡片 + 左侧操作按钮 + 右侧最近列表），
+/// 欢迎页主体（左侧操作按钮 + 右侧最近列表），
 /// 供独立欢迎窗口、主界面无文档占位和标题栏统一面板共用。
 pub(crate) fn welcome_body(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
-    profile: Profile,
 ) -> Option<WelcomeAction> {
-    welcome_body_impl(ui, rect, recent, recent_times, profile, None)
+    welcome_body_impl(ui, rect, recent, recent_times, None)
 }
 
 /// 统一面板主体：在右侧栏「最近修改的文件」上方插入当前窗口已打开文档区。
@@ -141,7 +133,6 @@ pub(crate) fn welcome_body_with_documents(
     rect: egui::Rect,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
-    profile: Profile,
     documents: &[Document],
     active_doc: Option<usize>,
 ) -> Option<WelcomeAction> {
@@ -150,7 +141,6 @@ pub(crate) fn welcome_body_with_documents(
         rect,
         recent,
         recent_times,
-        profile,
         Some((documents, active_doc)),
     )
 }
@@ -160,7 +150,6 @@ fn welcome_body_impl(
     rect: egui::Rect,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
-    profile: Profile,
     documents: Option<(&[Document], Option<usize>)>,
 ) -> Option<WelcomeAction> {
     // 两栏内容：左 = 操作按钮（垂直叠放），右 = 已打开文档 + 最近使用列表；整体垂直居中。
@@ -175,30 +164,14 @@ fn welcome_body_impl(
     let doc_count = documents.map_or(0, |(docs, _)| docs.len());
     let right_h = documents_block_height(&ctx, doc_count) + scale(18.0) + scale(6.0) + list_h;
     let left_h = btn_h * 3.0 + scale(20.0);
-    // 顶部工作区卡片占满一整行，下面才是操作/最近两栏。
-    let card_h = scale(WORKSPACE_CARD_H);
-    let card_gap = scale(26.0);
     let content_h = left_h.max(right_h);
-    let total_h = card_h + card_gap + content_h;
-    let top = ((rect.height() - total_h) * 0.5).max(14.0);
-    let cards_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.center().x - total_w * 0.5, rect.min.y + top),
-        egui::vec2(total_w, card_h),
-    );
+    let top = ((rect.height() - content_h) * 0.5).max(14.0);
     let col_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.center().x - total_w * 0.5,
-            rect.min.y + top + card_h + card_gap,
-        ),
+        egui::pos2(rect.center().x - total_w * 0.5, rect.min.y + top),
         egui::vec2(total_w, content_h),
     );
 
     let mut action = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(cards_rect), |ui| {
-        if let Some(chosen) = workspace_cards(ui, total_w, profile) {
-            action = Some(WelcomeAction::SetProfile(chosen));
-        }
-    });
     ui.scope_builder(egui::UiBuilder::new().max_rect(col_rect), |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         let col_h = ui.available_height();
@@ -360,9 +333,7 @@ pub(crate) fn welcome_body_height(ctx: &egui::Context, recent_len: usize, doc_co
         + scale(18.0)
         + scale(6.0)
         + recent_list_height(ctx, recent_len);
-    let card_h = scale(WORKSPACE_CARD_H);
-    let card_gap = scale(26.0);
-    card_h + card_gap + left_h.max(right_h) + scale(28.0)
+    left_h.max(right_h) + scale(28.0)
 }
 
 /// 统一面板右侧栏「当前窗口」区高度：小节标题行 + 文档行 + 与最近列表的间距。
@@ -411,93 +382,6 @@ fn recent_list_height(ctx: &egui::Context, count: usize) -> f32 {
         let row_h = crate::scaling::scaled_font(ctx, ROW_H);
         (count as f32 * (row_h + 2.0)).min(RECENT_MAX_H)
     }
-}
-
-/// 顶部两个工作区大卡片：占满一整行，点击切换（当前工作区高亮）。
-fn workspace_cards(ui: &mut egui::Ui, width: f32, profile: Profile) -> Option<Profile> {
-    let ctx = ui.ctx().clone();
-    let gap = crate::scaling::scaled_font(&ctx, 12.0);
-    let card_h = crate::scaling::scaled_font(&ctx, WORKSPACE_CARD_H);
-    let card_w = (width - gap) / 2.0;
-    let radius = crate::scaling::scaled_font(&ctx, 10.0);
-    let icon_gap = crate::scaling::scaled_font(&ctx, 10.0);
-    let mut chosen = None;
-
-    crate::ui_kit::layout::SlotRow::new()
-        .fraction(1.0)
-        .fraction(1.0)
-        .gap(gap)
-        .height(card_h)
-        .show(ui, &[], |cells| {
-            for (idx, p) in Profile::ALL.into_iter().enumerate() {
-                cells.child(idx, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    let (label, icon) = match p {
-                        Profile::Daw => (t!("menu.workspace.daw"), ICON_TUNE),
-                        Profile::BlackMidi => (t!("menu.workspace.black_midi"), ICON_PIANO),
-                    };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref())
-                    });
-                    let selected = p == profile;
-                    if ui.is_rect_visible(rect) {
-                        let base = if selected {
-                            crate::theme::selected_bg()
-                        } else {
-                            crate::theme::btn_bg()
-                        };
-                        let fill = if resp.is_pointer_button_down_on() {
-                            crate::theme::pressed_color(base)
-                        } else if resp.hovered() {
-                            crate::theme::hover_color(base)
-                        } else {
-                            base
-                        };
-                        ui.painter().rect_filled(rect, radius, fill);
-
-                        let fg = if selected {
-                            crate::theme::accent_active()
-                        } else {
-                            crate::theme::text_primary()
-                        };
-                        let icon_font = egui::FontId::new(
-                            crate::scaling::scaled_font(&ctx, 26.0),
-                            icon.font_family(),
-                        );
-                        let text_font = egui::FontId::proportional(crate::scaling::scaled_font(
-                            &ctx,
-                            crate::theme::SUB_TITLE_FONT,
-                        ));
-                        let icon_galley =
-                            ui.painter()
-                                .layout_no_wrap(icon.codepoint.to_string(), icon_font, fg);
-                        let text_galley =
-                            ui.painter()
-                                .layout_no_wrap(label.to_string(), text_font, fg);
-                        let icon_w = icon_galley.size().x;
-                        let content_w = icon_w + icon_gap + text_galley.size().x;
-                        let start = rect.center().x - content_w / 2.0;
-                        let cy = rect.center().y;
-                        ui.painter().galley(
-                            egui::pos2(start, cy - icon_galley.size().y / 2.0),
-                            icon_galley,
-                            fg,
-                        );
-                        ui.painter().galley(
-                            egui::pos2(start + icon_w + icon_gap, cy - text_galley.size().y / 2.0),
-                            text_galley,
-                            fg,
-                        );
-                    }
-                    if resp.clicked() && !selected {
-                        chosen = Some(p);
-                    }
-                });
-            }
-        });
-    chosen
 }
 
 /// 欢迎页主按钮：全宽/定宽自绘，视觉与对话框底部按钮一致
@@ -790,7 +674,7 @@ mod tests {
                     }
                     let times = HashMap::new();
                     // 多帧 run 时后续帧返回 None，需累积记录。
-                    if let Some(a) = welcome_content(ui, &recent, &times, Profile::Daw) {
+                    if let Some(a) = welcome_content(ui, &recent, &times) {
                         st.action = Some(a);
                     }
                     // 与 show_window 一致：内容之后绘制标题栏；标题栏只能占顶部
@@ -850,15 +734,18 @@ mod tests {
     }
 
     #[test]
-    fn workspace_card_returns_profile() {
+    fn welcome_has_no_workspace_switcher() {
         let mut h = harness(vec![]);
         h.run();
-        h.get_by_label(leak_label(t!("menu.workspace.black_midi").as_ref()))
-            .click();
-        h.run();
-        assert_eq!(
-            h.state().action,
-            Some(WelcomeAction::SetProfile(Profile::BlackMidi))
+        assert!(
+            h.query_by_label(leak_label(t!("menu.workspace.daw").as_ref()))
+                .is_none(),
+            "欢迎页不应显示 DAW 工作区切换"
+        );
+        assert!(
+            h.query_by_label(leak_label(t!("menu.workspace.black_midi").as_ref()))
+                .is_none(),
+            "欢迎页不应显示工作区切换卡片"
         );
     }
 

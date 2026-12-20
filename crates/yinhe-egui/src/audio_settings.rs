@@ -7,6 +7,16 @@ pub(crate) use yinhe_audio::{discover_sample_rates, list_input_devices, list_out
 /// Load AudioSettings and populate device lists from the system.
 pub(crate) fn load_audio_settings() -> AudioSettings {
     let mut settings = AudioSettings::load();
+    // DAW 工作区暂隐藏：旧配置停留在 DAW 时切回黑乐谱并载入其布局。
+    if !yinhe_editor_core::profile::DAW_WORKSPACE_AVAILABLE
+        && settings.profile == yinhe_editor_core::profile::Profile::Daw
+    {
+        settings.profile = yinhe_editor_core::profile::Profile::BlackMidi;
+        if let Some(layout) = settings.black_midi_layout.clone() {
+            settings.layout = layout;
+        }
+        settings.save();
+    }
     let mut layout_changed = false;
     // 侧栏布局迁移：旧版左右侧栏各自持有面板（可能重复），升级为共用组件池。
     if settings.layout.side_pool_layout_version

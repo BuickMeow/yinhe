@@ -302,7 +302,6 @@ impl App {
             ui.ctx(),
             &self.settings.audio().recent_files,
             &self.settings.audio().recent_file_times,
-            self.settings.audio().profile,
         );
         if closed {
             // 无工程则退出（启动向导语义：关闭欢迎窗口 = 放弃启动）。

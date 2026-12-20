@@ -237,10 +237,14 @@ pub fn show_view_menu(
     let follow_mode = &mut ctx.follow_mode;
     let settings = &mut ctx.settings;
 
-    let workspace_items = [
-        V::Profile(Profile::Daw, profile == Profile::Daw),
-        V::Profile(Profile::BlackMidi, profile == Profile::BlackMidi),
-    ];
+    let workspace_items: Vec<ViewAction> = if Profile::Daw.available() {
+        vec![
+            V::Profile(Profile::Daw, profile == Profile::Daw),
+            V::Profile(Profile::BlackMidi, profile == Profile::BlackMidi),
+        ]
+    } else {
+        Vec::new()
+    };
     let follow_items = [
         V::Follow(FollowMode::None, **follow_mode == FollowMode::None),
         V::Follow(FollowMode::Centered, **follow_mode == FollowMode::Centered),
@@ -258,11 +262,15 @@ pub fn show_view_menu(
             enabled: panels_enabled,
         },
     ];
-    let groups = [
-        MenuGroup::titled("menu.view.group.workspace", &workspace_items),
-        MenuGroup::titled("menu.view.group.follow", &follow_items),
-        MenuGroup::titled("menu.view.group.display", &control_items),
-    ];
+    let mut groups: Vec<MenuGroup<'_, ViewAction>> = Vec::with_capacity(3);
+    if !workspace_items.is_empty() {
+        groups.push(MenuGroup::titled(
+            "menu.view.group.workspace",
+            &workspace_items,
+        ));
+    }
+    groups.push(MenuGroup::titled("menu.view.group.follow", &follow_items));
+    groups.push(MenuGroup::titled("menu.view.group.display", &control_items));
 
     let mut pending: Option<ViewAction> = None;
     show_action_menu(

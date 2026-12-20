@@ -11,7 +11,7 @@ use super::MenuAction;
 use super::accelerator::combo_to_accelerator;
 use super::window::{hide_app, hide_others, show_all_apps};
 use yinhe_editor_core::follow::FollowMode;
-use yinhe_editor_core::profile::Profile;
+use yinhe_editor_core::profile::{DAW_WORKSPACE_AVAILABLE, Profile};
 use yinhe_editor_core::shortcuts::Keybindings;
 
 static MENU_SENDER: Mutex<Option<mpsc::Sender<MenuAction>>> = Mutex::new(None);
@@ -357,28 +357,37 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
     map.insert(panels_item.id().clone(), MenuAction::ToggleAutomationPanels);
     items.push(("menu.automation_panels", Box::new(panels_item.clone())));
 
-    // 工作区子菜单：DAW / 黑乐谱（单选勾选）。
+    // 工作区子菜单：DAW / 黑乐谱（单选勾选）。DAW 暂隐藏时不生成该子菜单。
     const PROFILES: [(Profile, &str); 2] = [
         (Profile::Daw, "menu.workspace.daw"),
         (Profile::BlackMidi, "menu.workspace.black_midi"),
     ];
     let mut profile_checks: Vec<(Profile, CheckMenuItem)> = Vec::new();
-    for (profile, key) in PROFILES {
-        let item = CheckMenuItem::new(t!(key), true, false, None);
-        map.insert(item.id().clone(), MenuAction::SetProfile(profile));
-        items.push((key, Box::new(item.clone())));
-        profile_checks.push((profile, item));
+    let mut profile_menu: Option<Submenu> = None;
+    if DAW_WORKSPACE_AVAILABLE {
+        for (profile, key) in PROFILES {
+            let item = CheckMenuItem::new(t!(key), true, false, None);
+            map.insert(item.id().clone(), MenuAction::SetProfile(profile));
+            items.push((key, Box::new(item.clone())));
+            profile_checks.push((profile, item));
+        }
+        let profile_refs: Vec<&dyn IsMenuItem> = profile_checks
+            .iter()
+            .map(|(_, item)| item as &dyn IsMenuItem)
+            .collect();
+        profile_menu = Some(Submenu::with_items(
+            t!("menu.view.group.workspace"),
+            true,
+            &profile_refs,
+        )?);
     }
-    let profile_refs: Vec<&dyn IsMenuItem> = profile_checks
-        .iter()
-        .map(|(_, item)| item as &dyn IsMenuItem)
-        .collect();
-    let profile_menu = Submenu::with_items(t!("menu.view.group.workspace"), true, &profile_refs)?;
 
     let sep_view = PredefinedMenuItem::separator();
     let mut view_items: Vec<&dyn IsMenuItem> = Vec::new();
-    view_items.push(&profile_menu);
-    view_items.push(&sep_view);
+    if let Some(menu) = &profile_menu {
+        view_items.push(menu);
+        view_items.push(&sep_view);
+    }
     for (_, _, item) in &follow_checks {
         view_items.push(item);
     }
@@ -388,7 +397,9 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
     }
     view_items.push(&panels_item);
     let view_menu = Submenu::with_items(t!("menu.view"), true, &view_items)?;
-    items.push(("menu.view.group.workspace", Box::new(profile_menu.clone())));
+    if let Some(menu) = &profile_menu {
+        items.push(("menu.view.group.workspace", Box::new(menu.clone())));
+    }
 
     // ── 工具子菜单（单选勾选；与 transport bar 工具菜单保持一致）──
     let mut tool_checks: Vec<(crate::widgets::tools_panel::Tool, CheckMenuItem)> = Vec::new();

@@ -428,7 +428,6 @@ pub(crate) fn show(
                     active_doc,
                     &menu_ctx.settings.recent_files,
                     &menu_ctx.settings.recent_file_times,
-                    menu_ctx.settings.profile,
                 );
                 if out.close {
                     popup_state.open = false;
@@ -558,7 +557,6 @@ mod tests {
                             TitleBarAction::Welcome(WelcomeAction::OpenRecentInNewWindow(_)) => {
                                 "recent_new_window"
                             }
-                            TitleBarAction::Welcome(WelcomeAction::SetProfile(_)) => "set_profile",
                             TitleBarAction::ResetAudio => "reset_audio",
                             TitleBarAction::ToggleWindowPin => "toggle_pin",
                             TitleBarAction::OpenSettings => "open_settings",
@@ -885,19 +883,6 @@ mod tests {
         }
     }
 
-    /// 面板工作区卡片：点击返回 SetProfile 动作。
-    #[test]
-    fn launcher_workspace_card_emits_set_profile() {
-        let docs = vec![yinhe_test_helpers::make_test_document()];
-        let mut h = make_harness(&docs, &[]);
-        click_at(&mut h, title_center(), 2.0);
-        h.run();
-        let label = t!("menu.workspace.black_midi").to_string();
-        h.get_by_label_contains(&label).click();
-        h.run();
-        assert_eq!(h.state().action, Some("set_profile"));
-    }
-
     /// 文档行悬停后的 ↗ 图标：返回 DetachDocument 动作。
     #[test]
     fn click_detach_icon_emits_action() {
@@ -1118,9 +1103,10 @@ mod tests {
             .memory(|m| m.area_rect(popup::state_id().with("area")))
             .expect("popup 应有 Area 矩形");
         let last_row = h.get_by_label_contains("song9").rect();
+        let body_h = crate::welcome::welcome_body_height(&h.ctx, recent.len(), docs.len());
         assert!(
-            area.height() > 400.0,
-            "popup 高度不应被 Area 默认父高度 400 卡住：area={area:?}"
+            area.height() + 1.0 >= body_h,
+            "popup 高度应容纳完整内容：area={area:?} body_h={body_h}"
         );
         assert!(
             area.min.y <= last_row.min.y && last_row.max.y <= area.max.y,
@@ -1128,7 +1114,7 @@ mod tests {
         );
     }
 
-    /// 欢迎页 popup 层级：工作区卡片 → 当前窗口文档 → 最近修改的文件，
+    /// 欢迎页 popup 层级：当前窗口文档 → 最近修改的文件，
     /// 已打开文档不得再占整个面板的最顶部。
     #[test]
     fn popup_orders_open_docs_above_recent_files() {
@@ -1142,9 +1128,7 @@ mod tests {
         h.run();
         assert!(popup_open(&h));
 
-        let card_label = t!("menu.workspace.daw").to_string();
         let recent_label = t!("menu.recent_files").to_string();
-        let card = h.get_by_label_contains(&card_label).rect();
         let recent_header = h.get_by_label(&recent_label).rect();
         // 标题读屏节点也含歌名，取标题栏下方（popup 内）的文档行。
         let doc_row = h
@@ -1154,10 +1138,6 @@ mod tests {
             .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
             .expect("popup 内应有当前窗口文档行");
         let recent_row = h.get_by_label_contains("song0").rect();
-        assert!(
-            card.max.y <= doc_row.min.y,
-            "当前窗口文档应位于工作区卡片下方：card={card:?} doc={doc_row:?}"
-        );
         assert!(
             doc_row.max.y <= recent_header.min.y,
             "当前窗口文档应位于最近修改的文件上方：doc={doc_row:?} recent={recent_header:?}"

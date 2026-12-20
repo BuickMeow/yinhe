@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use yinhe_editor_core::document::Document;
-use yinhe_editor_core::profile::Profile;
 
 use super::paint::BarMetrics;
 use crate::welcome::{self, WelcomeAction};
@@ -49,7 +48,6 @@ pub(super) fn show(
     active_doc: Option<usize>,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
-    profile: Profile,
 ) -> PopupOutcome {
     let mut action = None;
     let mut close = false;
@@ -80,7 +78,6 @@ pub(super) fn show(
                             active_doc,
                             recent,
                             recent_times,
-                            profile,
                             &mut action,
                             &mut close,
                         );
@@ -101,7 +98,6 @@ fn populate(
     active_doc: Option<usize>,
     recent: &[String],
     recent_times: &HashMap<String, i64>,
-    profile: Profile,
     action: &mut Option<WelcomeAction>,
     close: &mut bool,
 ) {
@@ -117,7 +113,6 @@ fn populate(
                     rect,
                     recent,
                     recent_times,
-                    profile,
                     documents,
                     active_doc,
                 )
