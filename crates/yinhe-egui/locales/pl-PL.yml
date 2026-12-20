@@ -1535,8 +1535,6 @@ settings.reset.hint: "Resetuje wszystkie ustawienia i skróty; pliki projektów 
 settings.reset.subtitle: "Resetuj ustawienia i skróty"
 settings.saving.note: "Kopie zapasowe są przechowywane w folderze pamięci podręcznej użytkownika i nigdy nie nadpisują oryginalnego projektu."
 settings.saving.subtitle: "Automatyczny zapis i odzyskiwanie"
-settings.shortcuts.keyboard.title: "Korzystanie z klawiatury"
-settings.shortcuts.subtitle: "Wizualizacja klawiatury i skróty dla poszczególnych akcji"
 settings.soundfont.disabled: "Wyłączone"
 settings.soundfont.empty: "(Nie skonfigurowano SoundFont)"
 settings.soundfont.enabled: "Włączone"

@@ -1535,8 +1535,6 @@ settings.reset.hint: "Tüm ayarları ve kısayolları sıfırlar; proje dosyalar
 settings.reset.subtitle: "Ayarları ve kısayolları sıfırla"
 settings.saving.note: "Kurtarma kopyaları kullanıcı önbellek klasöründe saklanır ve orijinal projenin üzerine asla yazmaz."
 settings.saving.subtitle: "Otomatik kaydetme ve kurtarma"
-settings.shortcuts.keyboard.title: "Klavye kullanımı"
-settings.shortcuts.subtitle: "Klavye görselleştirmesi ve eylem başına kısayollar"
 settings.soundfont.disabled: "Devre dışı"
 settings.soundfont.empty: "(Yapılandırılmış SoundFont yok)"
 settings.soundfont.enabled: "Etkin"

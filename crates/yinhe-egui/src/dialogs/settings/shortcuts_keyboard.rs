@@ -11,11 +11,16 @@
 //!
 //! 修饰键状态只读真实输入（`i.modifiers`），不自己维护第二份状态。
 
+use std::collections::HashMap;
+
 use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::shortcuts::{self as sc, KeyCombo};
 
-use super::keyboard_layout::{KeyCap, Modifier, ansi_layout};
+use super::keyboard_layout::{
+    KeyCap, Modifier, ansi_layout, gap_after_row, keyboard_height, layout_row_caps,
+    physical_cap_key, unit_pitch_for_avail,
+};
 use crate::audio_settings::AudioSettings;
 use crate::ui_kit::layout::SlotRow;
 use crate::ui_kit::tokens::Tokens;
@@ -27,6 +32,15 @@ struct Binding {
     action_id: String,
     combo: KeyCombo,
 }
+
+type BindingsByCap = HashMap<egui::Key, Vec<Binding>>;
+
+const KEY_GAP: f32 = 3.0;
+const KEY_ROW_H: f32 = 28.0;
+const KEY_RADIUS: f32 = 4.0;
+const CAP_FONT_SIZE: f32 = 12.0;
+const BOUND_BG_MIX: f32 = 0.12;
+const WARNING_BG_MIX: f32 = 0.18;
 
 /// 键盘视图状态（存 egui 临时数据，不进设置结构体）。
 #[derive(Clone, Default)]
@@ -179,13 +193,16 @@ fn capture_combo(ui: &egui::Ui) -> Option<Option<KeyCombo>> {
     None
 }
 
-/// 全部绑定：动作 id → 组合键（保持 ALL_ACTION_IDS 顺序，显示稳定）。
-fn collect_bindings(settings: &AudioSettings) -> Vec<Binding> {
-    let mut out = Vec::new();
+/// 当帧按键归组：物理键帽 → 绑定列表（保持 ALL_ACTION_IDS 顺序，显示稳定）。
+fn collect_bindings(settings: &AudioSettings) -> BindingsByCap {
+    let mut out: BindingsByCap = HashMap::new();
     let ids = sc::ALL_ACTION_IDS.iter().chain(sc::CONTEXT_ACTION_IDS);
     for &id in ids {
         for combo in settings.keybindings.get(id) {
-            out.push(Binding {
+            let Some(key) = crate::shortcuts::str_to_key(&combo.key) else {
+                continue;
+            };
+            out.entry(physical_cap_key(key)).or_default().push(Binding {
                 action_id: id.to_string(),
                 combo,
             });
@@ -194,21 +211,13 @@ fn collect_bindings(settings: &AudioSettings) -> Vec<Binding> {
     out
 }
 
-/// 某个物理键帽上的绑定。
-///
-/// **按修饰键区分**：`⌘K`、`⌥K`、`K` 是三条不同绑定，都挂在这个 K 键帽上，
-/// 但它们互不冲突。冲突只在「修饰键完全相同」时才算。
-fn bindings_for_cap(cap_key: egui::Key, all: &[Binding]) -> Vec<Binding> {
-    let mut keys = vec![cap_key];
-    keys.extend_from_slice(super::keyboard_layout::alias_keys(cap_key));
-    all.iter()
-        .filter(|b| crate::shortcuts::str_to_key(&b.combo.key).is_some_and(|k| keys.contains(&k)))
-        .cloned()
-        .collect()
+/// 某个物理键帽上的绑定（别名键已归并到同一物理键帽）。
+fn bindings_for_cap(cap_key: egui::Key, all: &BindingsByCap) -> &[Binding] {
+    all.get(&cap_key).map(Vec::as_slice).unwrap_or(&[])
 }
 
 /// 同一物理键上，修饰键完全相同且属于不同动作的组合 —— 真正的冲突。
-fn conflicting_combos(here: &[Binding]) -> Vec<KeyCombo> {
+fn conflicting_combos(here: &[&Binding]) -> Vec<KeyCombo> {
     let mut out: Vec<KeyCombo> = Vec::new();
     for (i, a) in here.iter().enumerate() {
         for b in &here[i + 1..] {
@@ -227,45 +236,30 @@ fn same_modifiers(a: &KeyCombo, b: &KeyCombo) -> bool {
     a.command == b.command && a.shift == b.shift && a.alt == b.alt && a.key == b.key
 }
 
-fn draw_keyboard(ui: &mut egui::Ui, all: &[Binding], state: &mut KeyboardViewState) {
+fn draw_keyboard(ui: &mut egui::Ui, all: &BindingsByCap, state: &mut KeyboardViewState) {
     let ctx = ui.ctx().clone();
-    let gap = crate::scaling::scaled_font(&ctx, 3.0);
-    let row_h = crate::scaling::scaled_font(&ctx, 26.0);
+    let gap = crate::scaling::scaled_font(&ctx, KEY_GAP);
+    let row_h = crate::scaling::scaled_font(&ctx, KEY_ROW_H);
     let rows = ansi_layout();
 
-    // 父到子的布局约束：父容器先根据自身可用宽度解出统一键宽并独占整块键盘
-    // 矩形（宽 × 派生高度）；每一行是父矩形的子条带，每个键帽再按网格从行
-    // 条带内切分。这样各区块共享同一列网格，也不会依赖逐行估算间距而溢出。
+    // 父到子的布局约束：父容器按可用宽度解出统一单位节距，所有键帽共享同一
+    // 逻辑网格（键帽宽度 = 跨度×节距−间距），主键区/导航区/方向键严格对齐。
     let avail = ui.available_width().max(1.0);
-    let unit_w = super::keyboard_layout::unit_width_for_avail(avail, gap);
-    let total_h = super::keyboard_layout::keyboard_height(rows.len(), row_h, gap);
+    let pitch = unit_pitch_for_avail(avail, gap);
+    let total_h = keyboard_height(rows.len(), row_h, gap);
     let (keyboard_rect, _) =
         ui.allocate_exact_size(egui::vec2(avail, total_h), egui::Sense::hover());
 
     let mods = ui.input(|i| i.modifiers);
     let mut row_top = keyboard_rect.min.y;
-    for row in rows {
-        let row_rect = egui::Rect::from_min_size(
-            egui::pos2(keyboard_rect.min.x, row_top),
-            egui::vec2(avail, row_h),
-        );
-        let mut x = row_rect.min.x;
-        for (si, segment) in row.segments.iter().enumerate() {
-            if si > 0 {
-                x += segment.gap_before * unit_w + gap;
-            }
-            for (ci, cap) in segment.caps.iter().enumerate() {
-                if ci > 0 {
-                    x += gap;
-                }
-                let w = unit_w * cap.width;
-                let cap_rect =
-                    egui::Rect::from_min_size(egui::pos2(x, row_rect.min.y), egui::vec2(w, row_h));
-                draw_cap_at(ui, cap, cap_rect, mods, all, state);
-                x += w;
-            }
+    for (row_idx, row) in rows.iter().enumerate() {
+        let origin = egui::pos2(keyboard_rect.min.x, row_top);
+        for (cap, rect) in layout_row_caps(row, origin, row_h, pitch, gap) {
+            draw_cap_at(ui, cap, rect, mods, all, state);
         }
-        row_top += row_h + gap;
+        if row_idx + 1 < rows.len() {
+            row_top += row_h + gap_after_row(row_idx, gap);
+        }
     }
 }
 
@@ -275,7 +269,7 @@ fn draw_cap_at(
     cap: &KeyCap,
     rect: egui::Rect,
     mods: egui::Modifiers,
-    all: &[Binding],
+    all: &BindingsByCap,
     state: &mut KeyboardViewState,
 ) {
     let w = rect.width();
@@ -286,6 +280,9 @@ fn draw_cap_at(
     let id = ui.next_auto_id();
     ui.skip_ahead_auto_ids(1);
     let resp = ui.interact(rect, id, egui::Sense::click());
+    let radius = crate::scaling::scaled_font(ui.ctx(), KEY_RADIUS);
+    let accent = crate::theme::accent_active();
+    let base_bg = crate::theme::btn_bg();
 
     // 纯修饰键：可点选（鼠标锁定）+ 跟随真实键盘状态。
     // 名称随平台变化（macOS 的 ⌘ Command / ⌥ Option vs Windows 的 Win / Alt）。
@@ -294,44 +291,49 @@ fn draw_cap_at(
         let sticky = state.sticky_mod == Some(m);
         let active = pressed || sticky;
         let bg = if active {
-            yinhe_theme::egui_colors::mix(
-                crate::theme::btn_bg(),
-                crate::theme::accent_active(),
-                0.30,
-            )
+            accent
+        } else if resp.hovered() {
+            crate::theme::hover_color(base_bg)
         } else {
-            crate::theme::btn_bg()
+            base_bg
         };
         let fg = if active {
-            crate::theme::accent_active()
+            crate::theme::contrast_text(bg)
         } else {
             crate::theme::text_label()
         };
-        ui.painter().rect_filled(rect, 6.0, bg);
+        ui.painter().rect_filled(rect, radius, bg);
         if sticky {
-            // 鼠标锁定态加一圈描边，与"正在按着"区分开。
-            ui.painter().rect_stroke(
-                rect,
-                4.0,
-                egui::Stroke::new(1.0, crate::theme::accent_active()),
-                egui::StrokeKind::Inside,
+            // 鼠标锁定态用底部短横区分，不加边框。
+            let dash_w = crate::scaling::scaled_font(ui.ctx(), 12.0)
+                .min((rect.width() - crate::scaling::scaled_font(ui.ctx(), 8.0)).max(2.0));
+            let dash_y = rect.max.y - crate::scaling::scaled_font(ui.ctx(), 4.0);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.center().x - dash_w * 0.5, dash_y),
+                    egui::pos2(rect.center().x + dash_w * 0.5, dash_y),
+                ],
+                egui::Stroke::new(crate::scaling::scaled_font(ui.ctx(), 2.0), fg),
             );
         }
         paint_cap_label(ui, rect, m.cap_label(), w, fg);
+        let resp = resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "{} · {}",
+                m.label(),
+                t!("settings.shortcuts.keyboard.modifier_hint")
+            ));
         if resp.clicked() {
             state.sticky_mod = if sticky { None } else { Some(m) };
         }
-        resp.on_hover_text(format!(
-            "{} · {}",
-            m.label(),
-            t!("settings.shortcuts.keyboard.modifier_hint")
-        ));
         return;
     }
 
     let Some(key) = cap.key else {
-        // 装饰键（小键盘等）：画出来但不参与绑定。
-        ui.painter().rect_filled(rect, 6.0, crate::theme::btn_bg());
+        // 装饰键（Menu/占位等）：弱化中性色，画出来但不参与绑定。
+        let bg = yinhe_theme::egui_colors::mix(base_bg, crate::theme::app_bg(), 0.45);
+        ui.painter().rect_filled(rect, radius, bg);
         paint_cap_label(ui, rect, cap.cap_label(), w, crate::theme::text_muted());
         if cap.full_label() != cap.cap_label() {
             resp.on_hover_text(cap.full_label());
@@ -341,43 +343,57 @@ fn draw_cap_at(
 
     let all_here = bindings_for_cap(key, all);
     // 鼠标锁定了修饰键时，只高亮「带这个修饰键」的键（其余视为空）。
-    let here: Vec<Binding> = match state.sticky_mod {
-        Some(m) => all_here
-            .iter()
-            .filter(|b| modifier_matches(m, &b.combo))
-            .cloned()
-            .collect(),
-        None => all_here.clone(),
-    };
+    let here = filtered_bindings(all_here, state.sticky_mod);
     let conflicts = conflicting_combos(&here);
     let selected = state.selected == Some(key);
+    let warning = crate::theme::warning_gold();
 
-    let base_key_bg = crate::theme::btn_bg();
-    let bg = if selected {
-        yinhe_theme::egui_colors::mix(base_key_bg, crate::theme::accent_active(), 0.30)
+    let state_bg = if selected {
+        accent
     } else if !conflicts.is_empty() {
-        yinhe_theme::egui_colors::mix(base_key_bg, crate::theme::warning_gold(), 0.28)
+        yinhe_theme::egui_colors::mix(base_bg, warning, WARNING_BG_MIX)
     } else if !here.is_empty() {
-        yinhe_theme::egui_colors::mix(base_key_bg, crate::theme::accent_active(), 0.22)
-    } else if resp.hovered() {
-        crate::theme::hover_color(base_key_bg)
+        yinhe_theme::egui_colors::mix(base_bg, accent, BOUND_BG_MIX)
     } else {
-        base_key_bg
+        base_bg
     };
-    let fg = if !conflicts.is_empty() {
-        crate::theme::warning_gold()
-    } else if !here.is_empty() || selected {
-        crate::theme::accent_active()
+    let bg = if !selected && resp.hovered() {
+        crate::theme::hover_color(state_bg)
+    } else {
+        state_bg
+    };
+    let fg = if selected {
+        crate::theme::contrast_text(bg)
+    } else if !conflicts.is_empty() {
+        warning
+    } else if !here.is_empty() {
+        accent
     } else {
         crate::theme::text_label()
     };
-    ui.painter().rect_filled(rect, 6.0, bg);
+    ui.painter().rect_filled(rect, radius, bg);
     paint_cap_label(ui, rect, cap.cap_label(), w, fg);
-    // 有多个绑定时右下角画个小点，提示"这个键上不止一个"。
+
+    // 多绑定右下圆点；冲突右上冲突标记（选中态用高对比文字色）。
+    let marker = if selected { fg } else { accent };
+    let marker_r = crate::scaling::scaled_font(ui.ctx(), 1.8);
+    let marker_pad = crate::scaling::scaled_font(ui.ctx(), 4.0);
     if here.len() > 1 {
-        ui.painter()
-            .circle_filled(egui::pos2(rect.max.x - 4.0, rect.max.y - 4.0), 1.8, fg);
+        ui.painter().circle_filled(
+            egui::pos2(rect.max.x - marker_pad, rect.max.y - marker_pad),
+            marker_r,
+            marker,
+        );
     }
+    if !conflicts.is_empty() {
+        let conflict_color = if selected { fg } else { warning };
+        ui.painter().circle_filled(
+            egui::pos2(rect.max.x - marker_pad, rect.min.y + marker_pad),
+            marker_r,
+            conflict_color,
+        );
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     if !here.is_empty() || cap.full_label() != cap.cap_label() {
         let mut lines: Vec<String> = here
@@ -431,7 +447,7 @@ fn filtered_bindings(bindings: &[Binding], sticky: Option<Modifier>) -> Vec<&Bin
 fn paint_cap_label(ui: &egui::Ui, rect: egui::Rect, label: &str, w: f32, color: egui::Color32) {
     // 短标签是首选；剩余空间不足时再按实际字形宽度收缩，避免任何字形被截断。
     let max_w = (w - 2.0).max(1.0);
-    let mut size = crate::scaling::scaled_font(ui.ctx(), 11.0).min(w * 0.40);
+    let mut size = crate::scaling::scaled_font(ui.ctx(), CAP_FONT_SIZE).min(w * 0.40);
     let mut galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), egui::FontId::proportional(size), color);
@@ -453,17 +469,14 @@ fn draw_binding_list(
     ui: &mut egui::Ui,
     settings: &mut AudioSettings,
     key: egui::Key,
-    all: &[Binding],
+    all: &BindingsByCap,
     state: &mut KeyboardViewState,
     changed: &mut bool,
 ) {
     // 鼠标锁定了修饰键时，列表也只显示该修饰键下的绑定
     // （与键帽高亮同一规则，避免「键是亮的但列表里没有」的矛盾）。
     let raw = bindings_for_cap(key, all);
-    let here: Vec<Binding> = filtered_bindings(&raw, state.sticky_mod)
-        .into_iter()
-        .cloned()
-        .collect();
+    let here = filtered_bindings(raw, state.sticky_mod);
     let row_h = crate::widgets::control::h(ui.ctx());
     let gap = ui.spacing().item_spacing.x;
     let row = SlotRow::new()
@@ -577,7 +590,7 @@ fn draw_binding_list(
 /// 行内列表能跟着滚、不遮挡，也不需要处理 popup 生命周期）。
 ///
 /// 返回 `Some("")` = 取消；`Some(action_id)` = 选中；`None` = 仍在选择中。
-fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[Binding]) -> Option<String> {
+fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[&Binding]) -> Option<String> {
     let mut result: Option<String> = None;
     let key_label = crate::shortcuts::key_display(key);
 
@@ -674,6 +687,10 @@ mod tests {
         settings
     }
 
+    fn cap_refs(all: &BindingsByCap, key: egui::Key) -> Vec<&Binding> {
+        bindings_for_cap(key, all).iter().collect()
+    }
+
     /// 同一个字母键上的 ⌘K / ⌥K / K 是三条独立绑定，**不算冲突**。
     /// 这是用户明确要求的「修饰键分开算」。
     #[test]
@@ -684,7 +701,7 @@ mod tests {
             (sc::ACTION_DELETE, vec![combo(false, false, false, "K")]),
         ]);
         let all = collect_bindings(&settings);
-        let here = bindings_for_cap(egui::Key::K, &all);
+        let here = cap_refs(&all, egui::Key::K);
         assert_eq!(here.len(), 3, "三个修饰键变体都应算在这个键上");
         assert!(
             conflicting_combos(&here).is_empty(),
@@ -700,7 +717,7 @@ mod tests {
             (sc::ACTION_OPEN, vec![combo(true, false, false, "K")]),
         ]);
         let all = collect_bindings(&settings);
-        let here = bindings_for_cap(egui::Key::K, &all);
+        let here = cap_refs(&all, egui::Key::K);
         let conflicts = conflicting_combos(&here);
         assert_eq!(conflicts.len(), 1, "完全相同的组合应判为冲突");
     }

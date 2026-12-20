@@ -120,14 +120,8 @@ pub(crate) fn action_groups() -> [(&'static str, &'static [&'static str]); 6] {
 pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     // 键盘常驻顶部（不是二级视图）：先按键盘扫一眼占用情况，
     // 下面的列表用来逐个动作精确配置。
-    super::page_heading(
-        ui,
-        t!("settings.shortcuts.title").as_ref(),
-        t!("settings.shortcuts.subtitle").as_ref(),
-    );
+    super::page_heading(ui, t!("settings.shortcuts.title").as_ref(), "");
     let mut changed = set_card_padded(ui, 12.0, 12.0, |ui| {
-        section_kicker(ui, t!("settings.shortcuts.keyboard.title").as_ref());
-        ui.add_space(crate::scaling::scaled_font(ui.ctx(), 8.0));
         super::shortcuts_keyboard::show(ui, settings)
     });
     set_separator(ui);

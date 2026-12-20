@@ -1540,8 +1540,6 @@ settings.reset.hint: "すべての設定とショートカットをリセット�
 settings.reset.subtitle: "設定とショートカットをリセット"
 settings.saving.note: "リカバリコピーはユーザーのキャッシュフォルダーに保存され、元のプロジェクトを上書きすることはありません。"
 settings.saving.subtitle: "自動保存とリカバリ"
-settings.shortcuts.keyboard.title: "キーボードの使い方"
-settings.shortcuts.subtitle: "キーボードの可視化とアクションごとのキー割り当て"
 settings.soundfont.disabled: "無効"
 settings.soundfont.empty: "(SoundFont未設定)"
 settings.soundfont.enabled: "有効"

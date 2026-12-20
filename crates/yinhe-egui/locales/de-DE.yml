@@ -1530,8 +1530,6 @@ settings.reset.hint: "Setzt alle Einstellungen und Tastenkürzel zurück; Projek
 settings.reset.subtitle: "Einstellungen und Tastenkürzel zurücksetzen"
 settings.saving.note: "Wiederherstellungskopien liegen im Benutzer-Cache und überschreiben nie das Originalprojekt."
 settings.saving.subtitle: "Automatisches Speichern und Wiederherstellung"
-settings.shortcuts.keyboard.title: "Tastaturnutzung"
-settings.shortcuts.subtitle: "Tastaturvisualisierung und Zuordnung pro Aktion"
 settings.soundfont.disabled: "Deaktiviert"
 settings.soundfont.empty: "(Kein SoundFont konfiguriert)"
 settings.soundfont.enabled: "Aktiviert"

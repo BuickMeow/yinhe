@@ -1530,8 +1530,6 @@ settings.reset.hint: "Restablece todos los ajustes y atajos; los archivos de pro
 settings.reset.subtitle: "Restablecer ajustes y atajos"
 settings.saving.note: "Las copias de recuperación se guardan en la carpeta de caché del usuario y nunca sobrescriben el proyecto original."
 settings.saving.subtitle: "Guardado automático y recuperación"
-settings.shortcuts.keyboard.title: "Uso del teclado"
-settings.shortcuts.subtitle: "Visualización del teclado y atajos por acción"
 settings.soundfont.disabled: "Desactivado"
 settings.soundfont.empty: "(No hay SoundFont configurado)"
 settings.soundfont.enabled: "Activado"

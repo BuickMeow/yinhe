@@ -1534,8 +1534,6 @@ settings.reset.hint: "Reimposta tutte le impostazioni e scorciatoie; i file di p
 settings.reset.subtitle: "Reimposta impostazioni e scorciatoie"
 settings.saving.note: "Le copie di recupero sono nella cartella cache dell’utente e non sovrascrivono mai il progetto originale."
 settings.saving.subtitle: "Salvataggio automatico e recupero"
-settings.shortcuts.keyboard.title: "Uso della tastiera"
-settings.shortcuts.subtitle: "Visualizzazione della tastiera e scorciatoie per azione"
 settings.soundfont.disabled: "Disattivato"
 settings.soundfont.empty: "(Nessun SoundFont configurato)"
 settings.soundfont.enabled: "Attivato"

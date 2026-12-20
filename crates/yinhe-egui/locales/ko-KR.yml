@@ -1539,8 +1539,6 @@ settings.reset.hint: "모든 설정과 단축키를 재설정합니다. 프로�
 settings.reset.subtitle: "설정 및 단축키 재설정"
 settings.saving.note: "복구 사본은 사용자 캐시 폴더에 저장되며 원본 프로젝트를 덮어쓰지 않습니다."
 settings.saving.subtitle: "자동 저장 및 복구"
-settings.shortcuts.keyboard.title: "키보드 사용"
-settings.shortcuts.subtitle: "키보드 시각화 및 동작별 단축키 바인딩"
 settings.soundfont.disabled: "비활성화됨"
 settings.soundfont.empty: "(SoundFont가 구성되지 않음)"
 settings.soundfont.enabled: "활성화됨"

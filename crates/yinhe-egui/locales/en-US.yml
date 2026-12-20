@@ -1533,8 +1533,6 @@ settings.reset.hint: "Reset all settings and shortcuts; project files are not mo
 settings.reset.subtitle: "Reset settings and shortcuts"
 settings.saving.note: "Recovery copies are stored in the user cache folder and never overwrite the original project."
 settings.saving.subtitle: "Auto-save and recovery"
-settings.shortcuts.keyboard.title: "Keyboard Usage"
-settings.shortcuts.subtitle: "Keyboard visualization and per-action bindings"
 settings.soundfont.disabled: "Disabled"
 settings.soundfont.empty: "(No SoundFont configured)"
 settings.soundfont.enabled: "Enabled"

@@ -1535,8 +1535,6 @@ settings.reset.hint: "Resetuje všechna nastavení a klávesové zkratky; soubor
 settings.reset.subtitle: "Resetovat nastavení a zkratky"
 settings.saving.note: "Kopie pro obnovení se ukládají do mezipaměti uživatele a nikdy nepřepíšou původní projekt."
 settings.saving.subtitle: "Automatické ukládání a obnovení"
-settings.shortcuts.keyboard.title: "Používání klávesnice"
-settings.shortcuts.subtitle: "Vizualizace klávesnice a zkratky jednotlivých akcí"
 settings.soundfont.disabled: "Vypnuto"
 settings.soundfont.empty: "(Není nakonfigurován žádný SoundFont)"
 settings.soundfont.enabled: "Zapnuto"

@@ -1533,8 +1533,6 @@ settings.reset.hint: "重置所有设置与快捷键，不会修改工程文件�
 settings.reset.subtitle: "重置设置与快捷键"
 settings.saving.note: "恢复副本保存在用户缓存目录，绝不会覆盖原工程文件。"
 settings.saving.subtitle: "自动保存与恢复"
-settings.shortcuts.keyboard.title: "键盘使用"
-settings.shortcuts.subtitle: "键盘可视化与逐动作快捷键绑定"
 settings.soundfont.disabled: "已禁用"
 settings.soundfont.empty: "（未配置音色库）"
 settings.soundfont.enabled: "已启用"

@@ -12,7 +12,7 @@
 //! 修饰键的**称呼随平台变化**（macOS 是 ⌘ Command / ⌥ Option，
 //! Windows/Linux 是 Win / Alt），见 [`Modifier::label`]。
 
-use eframe::egui::Key;
+use eframe::egui::{self, Key};
 
 /// 纯修饰键（不参与绑定，只占位并按真实状态高亮）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +189,7 @@ pub(crate) fn ansi_layout() -> &'static [KeyRow] {
 }
 
 /// 每个区块之间的间隔（单位 u）。
-const BLOCK_GAP: f32 = 0.6;
+const BLOCK_GAP: f32 = 0.5;
 
 static ANSI: [KeyRow; 6] = [
     // ── Row 0：功能键行 + 打印键区 ──
@@ -402,26 +402,79 @@ fn row_cap_count(row: &KeyRow) -> usize {
     row.segments.iter().map(|s| s.caps.len()).sum()
 }
 
-/// 由父容器可用宽度反解统一键宽：保证每一行的「键宽总和 + 键间距」都不超过父宽。
-///
-/// 不能按最宽行等分后再另算间距：各行键帽数量不同，统一按最紧约束解出单位
-/// 宽度后，每行都从左缘按同一网格排布，区块才能上下对齐且不溢出。
-pub(crate) fn unit_width_for_avail(avail_width: f32, gap: f32) -> f32 {
-    let avail_width = avail_width.max(0.0);
-    let mut unit = f32::INFINITY;
+/// 物理键 → 所属键帽（别名键如 `Plus` 归到 `Equals` 键帽）。
+pub(crate) fn physical_cap_key(key: Key) -> Key {
     for row in ansi_layout() {
-        let caps = row_cap_count(row);
-        if caps == 0 {
-            continue;
+        for segment in row.segments {
+            for cap in segment.caps {
+                let Some(cap_key) = cap.key else { continue };
+                if cap_key == key || alias_keys(cap_key).contains(&key) {
+                    return cap_key;
+                }
+            }
         }
-        let units = row_units(row);
-        if units <= f32::EPSILON {
-            continue;
-        }
-        let gaps = gap * caps.saturating_sub(1) as f32;
-        unit = unit.min(((avail_width - gaps) / units).max(0.0));
     }
-    if unit.is_finite() { unit } else { 0.0 }
+    key
+}
+
+/// 由父容器可用宽度反解统一单位节距（1u = 键帽宽度 + 键间距）。
+///
+/// 见 [`cap_rect`]：键帽宽度 = 跨度×节距−间距，因此 2u 键天然包含两个 1u 键
+/// 之间的间距，各行的主键区右缘、导航列与方向键中心严格共享同一网格。
+pub(crate) fn unit_pitch_for_avail(avail_width: f32, gap: f32) -> f32 {
+    let max_units = ansi_layout().iter().map(row_units).fold(0.0, f32::max);
+    if max_units <= f32::EPSILON {
+        return 0.0;
+    }
+    ((avail_width.max(0.0) + gap) / max_units).max(0.0)
+}
+
+/// 某一行的键帽像素矩形：`unit_pos` 为起始单位，`span` 为键宽跨度。
+pub(crate) fn cap_rect(
+    origin: egui::Pos2,
+    row_h: f32,
+    unit_pos: f32,
+    span: f32,
+    pitch: f32,
+    gap: f32,
+) -> egui::Rect {
+    let width = (span * pitch - gap).max(0.0);
+    egui::Rect::from_min_size(
+        egui::pos2(origin.x + unit_pos * pitch, origin.y),
+        egui::vec2(width, row_h),
+    )
+}
+
+/// 按统一单位节距排布一行全部键帽（含空白占位键）。
+pub(crate) fn layout_row_caps(
+    row: &KeyRow,
+    origin: egui::Pos2,
+    row_h: f32,
+    pitch: f32,
+    gap: f32,
+) -> Vec<(&KeyCap, egui::Rect)> {
+    let mut out = Vec::with_capacity(row_cap_count(row));
+    let mut unit_pos = 0.0f32;
+    for (si, segment) in row.segments.iter().enumerate() {
+        if si > 0 {
+            unit_pos += segment.gap_before;
+        }
+        for cap in segment.caps {
+            let rect = cap_rect(origin, row_h, unit_pos, cap.width, pitch, gap);
+            out.push((cap, rect));
+            unit_pos += cap.width;
+        }
+    }
+    out
+}
+
+/// 第 `row_index` 行之后到下一行的垂直间距：功能键行与数字行之间额外留大。
+pub(crate) fn gap_after_row(row_index: usize, gap: f32) -> f32 {
+    if row_index == 0 {
+        gap * (8.0 / 3.0)
+    } else {
+        gap
+    }
 }
 
 /// 交由父容器约束的整块键盘高度（行高 × 行数 + 行间距，不含末尾多余间距）。
@@ -429,18 +482,7 @@ pub(crate) fn keyboard_height(rows: usize, row_h: f32, gap: f32) -> f32 {
     if rows == 0 {
         0.0
     } else {
-        rows as f32 * row_h + (rows - 1) as f32 * gap
-    }
-}
-
-/// 给定统一键宽时某一行的实际像素宽度（几何测试用）。
-#[cfg(test)]
-pub(crate) fn row_pixel_width(row: &KeyRow, unit_w: f32, gap: f32) -> f32 {
-    let caps = row_cap_count(row);
-    if caps == 0 {
-        0.0
-    } else {
-        row_units(row) * unit_w + gap * caps.saturating_sub(1) as f32
+        rows as f32 * row_h + (0..rows - 1).map(|i| gap_after_row(i, gap)).sum::<f32>()
     }
 }
 
@@ -596,56 +638,113 @@ mod tests {
             }
         }
     }
-    /// 父容器给可用宽度后，所有行都必须落在容器内，且区块按同一网格对齐。
-    #[test]
-    fn keyboard_fits_parent_width_and_aligns_blocks() {
-        let gap = 3.0;
-        for avail in [320.0_f32, 480.0, 616.0, 840.0] {
-            let unit = unit_width_for_avail(avail, gap);
-            assert!(unit > 0.0, "可用宽度 {avail} 应得到正键宽");
-            for row in ansi_layout() {
-                let width = row_pixel_width(row, unit, gap);
-                assert!(
-                    width <= avail + 0.01,
-                    "可用宽度 {avail} 下某行宽度 {width} 溢出"
-                );
-            }
-        }
-        let rows = ansi_layout();
-        let reference = row_units(&rows[1]);
-        for idx in [0usize, 2, 4, 5] {
-            assert!(
-                (row_units(&rows[idx]) - reference).abs() < 0.001,
-                "Row {idx} 总单位应与 Row 1 对齐: {} vs {reference}",
-                row_units(&rows[idx])
-            );
-        }
-        let bottom_main: f32 = rows[5].segments[0].caps.iter().map(|c| c.width).sum();
-        assert!((bottom_main - 15.0).abs() < 0.001, "底行主键区应为 15u");
-        let arrow_start = |row: &KeyRow| -> f32 {
-            let mut x = 0.0;
-            for (i, seg) in row.segments.iter().enumerate() {
-                if i > 0 {
-                    x += seg.gap_before;
-                }
-                if seg.caps.iter().any(|c| c.key == Some(Key::ArrowUp))
-                    || seg.caps.iter().any(|c| c.key == Some(Key::ArrowLeft))
-                {
-                    return x;
-                }
-                x += seg.caps.iter().map(|c| c.width).sum::<f32>();
-            }
-            f32::NAN
-        };
-        assert!((arrow_start(&rows[4]) - arrow_start(&rows[5])).abs() < 0.001);
+    fn all_row_rects(
+        avail: f32,
+        gap: f32,
+        row_h: f32,
+    ) -> (f32, Vec<Vec<(&'static KeyCap, egui::Rect)>>) {
+        let pitch = unit_pitch_for_avail(avail, gap);
+        let rows = ansi_layout()
+            .iter()
+            .map(|row| layout_row_caps(row, egui::pos2(0.0, 0.0), row_h, pitch, gap))
+            .collect();
+        (pitch, rows)
     }
 
-    /// 整块键盘高度与行高/间距自洽，不额外吃末尾间距。
+    fn rect_of<'a>(rows: &'a [Vec<(&'static KeyCap, egui::Rect)>], key: Key) -> &'a egui::Rect {
+        rows.iter()
+            .flat_map(|row| row.iter())
+            .find(|(cap, _)| cap.key == Some(key))
+            .map(|(_, rect)| rect)
+            .expect("键帽应存在于布局")
+    }
+
+    /// 父容器宽度反解统一节距后，实际键帽矩形必须对齐且不溢出。
+    #[test]
+    fn keyboard_fits_parent_width_and_aligns_blocks() {
+        for (avail, scale) in [
+            (320.0_f32, 1.0_f32),
+            (480.0, 1.0),
+            (616.0, 1.0),
+            (840.0, 1.0),
+            (616.0, 1.5),
+            (616.0, 2.0),
+        ] {
+            let gap = 3.0 * scale;
+            let row_h = 28.0 * scale;
+            let (pitch, rows) = all_row_rects(avail, gap, row_h);
+            assert!(pitch > gap, "可用宽度 {avail} 应得到正键宽");
+            for (_, rect) in rows.iter().flatten() {
+                assert!(
+                    rect.min.x >= -0.01 && rect.max.x <= avail + 0.01,
+                    "可用宽度 {avail} 下键帽 {}..{} 溢出",
+                    rect.min.x,
+                    rect.max.x
+                );
+            }
+            // 主键区每行右缘必须统一为 15u（不因键帽数量不同而累积间距差）。
+            let main_right = 15.0 * pitch - gap;
+            for idx in [1usize, 2, 3, 4, 5] {
+                let main_caps = ansi_layout()[idx].segments[0].caps.len();
+                let last = rows[idx][main_caps - 1].1;
+                assert!(
+                    (last.max.x - main_right).abs() < 0.01,
+                    "Row {idx} 主键区右缘 {} 应为 {main_right}",
+                    last.max.x
+                );
+            }
+            // 2u 键帽宽度 = 两个 1u 键帽 + 一个间距。
+            let one_u = pitch - gap;
+            let backspace = rect_of(&rows, Key::Backspace);
+            assert!(
+                (backspace.width() - (2.0 * one_u + gap)).abs() < 0.01,
+                "Backspace 2u 宽度应天然包含键间距"
+            );
+            // 功能键/数字/QWERTY 三行导航区首列 x 对齐。
+            let nav_x = 15.5 * pitch;
+            for idx in [0usize, 1, 2] {
+                let main_caps = ansi_layout()[idx].segments[0].caps.len();
+                let first_nav = rows[idx][main_caps].1;
+                assert!(
+                    (first_nav.min.x - nav_x).abs() < 0.01,
+                    "Row {idx} 导航首列 x={} 应为 {nav_x}",
+                    first_nav.min.x
+                );
+            }
+            // 上下箭头中心同列。
+            let up = rect_of(&rows, Key::ArrowUp);
+            let down = rect_of(&rows, Key::ArrowDown);
+            assert!(
+                (up.center().x - down.center().x).abs() < 0.01,
+                "↑ 与 ↓ 中心应对齐: {} vs {}",
+                up.center().x,
+                down.center().x
+            );
+            let row4 = &rows[4];
+            let row5 = &rows[5];
+            let main4 = ansi_layout()[4].segments[0].caps.len();
+            let main5 = ansi_layout()[5].segments[0].caps.len();
+            assert!(
+                ((row4[main4].1.min.x) - (row5[main5].1.min.x)).abs() < 0.01,
+                "方向键区块起始 x 应对齐"
+            );
+        }
+    }
+
+    /// 整块键盘高度与行高/间距自洽，功能键行与数字行之间留更大间距。
     #[test]
     fn keyboard_height_is_derived_from_rows() {
         let rows = ansi_layout().len();
-        let h = keyboard_height(rows, 26.0, 3.0);
-        assert!((h - (rows as f32 * 26.0 + (rows - 1) as f32 * 3.0)).abs() < 0.001);
-        assert_eq!(keyboard_height(0, 26.0, 3.0), 0.0);
+        let h = keyboard_height(rows, 28.0, 3.0);
+        let expected = rows as f32 * 28.0 + 8.0 + (rows - 2) as f32 * 3.0;
+        assert!((h - expected).abs() < 0.001);
+        assert_eq!(keyboard_height(0, 28.0, 3.0), 0.0);
+    }
+
+    /// 别名键归到物理键帽，供当帧绑定分桶使用。
+    #[test]
+    fn physical_key_folds_alias() {
+        assert_eq!(physical_cap_key(Key::Plus), Key::Equals);
+        assert_eq!(physical_cap_key(Key::A), Key::A);
     }
 }

@@ -1534,8 +1534,6 @@ settings.reset.hint: "Redefine todas as configurações e atalhos; os arquivos d
 settings.reset.subtitle: "Redefinir configurações e atalhos"
 settings.saving.note: "As cópias de recuperação ficam na pasta de cache do usuário e nunca sobrescrevem o projeto original."
 settings.saving.subtitle: "Salvamento automático e recuperação"
-settings.shortcuts.keyboard.title: "Uso do teclado"
-settings.shortcuts.subtitle: "Visualização do teclado e atalhos por ação"
 settings.soundfont.disabled: "Desativado"
 settings.soundfont.empty: "(Nenhum SoundFont configurado)"
 settings.soundfont.enabled: "Ativado"

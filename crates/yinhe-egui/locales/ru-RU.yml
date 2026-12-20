@@ -1534,8 +1534,6 @@ settings.reset.hint: "Сбрасывает все настройки и соче
 settings.reset.subtitle: "Сбросить настройки и сочетания клавиш"
 settings.saving.note: "Копии для восстановления хранятся в кэше пользователя и никогда не перезаписывают исходный проект."
 settings.saving.subtitle: "Автосохранение и восстановление"
-settings.shortcuts.keyboard.title: "Использование клавиатуры"
-settings.shortcuts.subtitle: "Визуализация клавиатуры и привязки клавиш к действиям"
 settings.soundfont.disabled: "Отключено"
 settings.soundfont.empty: "(SoundFont не настроен)"
 settings.soundfont.enabled: "Включено"

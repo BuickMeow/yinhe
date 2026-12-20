@@ -1535,8 +1535,6 @@ settings.reset.hint: "重設所有設定與快速鍵，不會修改專案檔案�
 settings.reset.subtitle: "重設設定與快速鍵"
 settings.saving.note: "復原副本儲存在使用者快取資料夾，絕不會覆寫原始專案。"
 settings.saving.subtitle: "自動儲存與復原"
-settings.shortcuts.keyboard.title: "鍵盤使用"
-settings.shortcuts.subtitle: "鍵盤視覺化與各動作快速鍵綁定"
 settings.soundfont.disabled: "已停用"
 settings.soundfont.empty: "（未設定音色庫）"
 settings.soundfont.enabled: "已啟用"

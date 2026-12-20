@@ -1530,8 +1530,6 @@ settings.reset.hint: "Réinitialise tous les réglages et raccourcis ; les fichi
 settings.reset.subtitle: "Réinitialiser les réglages et raccourcis"
 settings.saving.note: "Les copies de récupération sont stockées dans le cache utilisateur et n’écrasent jamais le projet d’origine."
 settings.saving.subtitle: "Sauvegarde automatique et récupération"
-settings.shortcuts.keyboard.title: "Utilisation du clavier"
-settings.shortcuts.subtitle: "Visualisation du clavier et raccourcis par action"
 settings.soundfont.disabled: "Désactivé"
 settings.soundfont.empty: "(Aucune SoundFont configurée)"
 settings.soundfont.enabled: "Activé"
