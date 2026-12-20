@@ -362,18 +362,18 @@ fn automation_lanes_to_delete(doc: &yinhe_editor_core::document::Document) -> Ve
             Some((track_idx, lane_idx))
         })
         .collect();
-    if lanes.is_empty() {
-        if let Some(&track) = doc.edit.track_selected.iter().min() {
-            let track_idx = track as usize;
-            if let Some(lane_idx) = doc
-                .data
-                .model
-                .tracks
-                .get(track_idx)
-                .and_then(|t| t.automation_lanes.len().checked_sub(1))
-            {
-                lanes.push((track_idx, lane_idx));
-            }
+    if lanes.is_empty()
+        && let Some(&track) = doc.edit.track_selected.iter().min()
+    {
+        let track_idx = track as usize;
+        if let Some(lane_idx) = doc
+            .data
+            .model
+            .tracks
+            .get(track_idx)
+            .and_then(|t| t.automation_lanes.len().checked_sub(1))
+        {
+            lanes.push((track_idx, lane_idx));
         }
     }
     lanes.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
