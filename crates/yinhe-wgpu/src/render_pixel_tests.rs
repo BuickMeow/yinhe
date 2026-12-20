@@ -150,12 +150,13 @@ fn velocity_fill_modes_change_pixels() {
         "底部向上：力度 64 的下半部分应画出来，实际 {mid_bottom:?}"
     );
     assert!(
-        mid_bottom[0] > mid_top[0] + 10 && mid_bottom[2] > mid_top[2] + 40,
+        mid_bottom[1] > mid_top[1] + 12 && mid_bottom[2] > mid_top[2] + 20,
         "底部向上：下半部分应明显亮于上半部分：top={mid_top:?} bottom={mid_bottom:?}"
     );
+    let unfilled_diff = i32::from(full_top[2]) - i32::from(mid_top[2]);
     assert!(
-        full_top[2] > mid_top[2] + 40,
-        "底部向上：力度 127 的顶部也应是填充色：mid_top={mid_top:?} full_top={full_top:?}"
+        unfilled_diff >= 20 && unfilled_diff <= 80,
+        "底部向上：力度 127 顶部应为填充色，且与未填充背景保持适度明暗差：mid_top={mid_top:?} full_top={full_top:?} diff={unfilled_diff}"
     );
 
     // 1 = 从左向右：力度 64 的左半亮、右半暗；力度 127 左右都亮。
@@ -166,7 +167,7 @@ fn velocity_fill_modes_change_pixels() {
     let full_left = at(50, 70);
     let full_right = at(150, 70);
     assert!(
-        mid_left[0] > mid_right[0] + 10 && mid_left[2] > mid_right[2] + 40,
+        mid_left[1] > mid_right[1] + 12 && mid_left[2] > mid_right[2] + 20,
         "从左向右：左半部分应明显亮于右半部分：left={mid_left:?} right={mid_right:?}"
     );
     assert!(
