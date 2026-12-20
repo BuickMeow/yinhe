@@ -177,110 +177,62 @@ pub(crate) fn frame(
     }
 
     // ── 右键菜单（不消费左键）──
-    if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
-        && music_rect.contains(pos)
-        && let Some((track, clip)) = hit_test(view, geom, data, pos, rect)
-    {
+    // 命中上下文只在右键时捕获；弹层打开期间即使指针离开片段也要继续绘制，
+    // 否则菜单会因命中条件不再成立而闪退。
+    let menu_ctx_id = ui.scope_id().with("arr_audio_menu_ctx");
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+    let hover_hit = hover_pos
+        .filter(|pos| music_rect.contains(*pos))
+        .and_then(|pos| hit_test(view, geom, data, pos, rect).map(|hit| (pos, hit)));
+    if let Some((pos, (track, clip))) = hover_hit.as_ref() {
+        let pos = *pos;
+        let track = *track;
         crate::widgets::hint::set(ui.ctx(), rust_i18n::t!("hint.arrange.audio_clip"));
-        let id = egui::Id::unique(("arr_audio_ctx", track, clip.id));
-        let resp = ui.interact(rect, id, egui::Sense::click());
-        let selected_ids = selected_ids_for(edit, track, clip.id);
-        let split_at =
-            pointer_seconds(pos.x - rect.min.x, view, data).max(clip.start_seconds + 0.001);
-        let can_split = split_at < clip.end_seconds() - 0.001;
-        let duplicate_target = edit
-            .cursor_tick
-            .map(|t| data.tempo_map.tick_to_seconds(t.max(0.0) as u64))
-            .unwrap_or(clip.start_seconds + clip.duration_seconds);
-        let command = crate::widgets::context_menu::show_for_response(&resp, || {
-            use crate::widgets::context_menu::{Menu, MenuItem};
-            let mut menu = Menu::new();
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_split"),
-                    can_split.then_some(AudioEditCmd::Split {
-                        track,
-                        id: clip.id,
-                        at_seconds: split_at,
-                    }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_SPLIT)
-                .enabled(can_split),
-            );
-            let delta = duplicate_target - clip.start_seconds;
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_duplicate"),
-                    Some(AudioEditCmd::Duplicate {
-                        track,
-                        ids: selected_ids.clone(),
-                        delta_seconds: delta,
-                    }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_DUPLICATE),
-            );
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_reverse"),
-                    Some(AudioEditCmd::Reverse {
-                        track,
-                        ids: selected_ids.clone(),
-                    }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_REVERSE),
-            );
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_normalize"),
-                    Some(AudioEditCmd::Normalize { track, id: clip.id }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_NORMALIZE),
-            );
-            menu.separator();
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_gain_up"),
-                    Some(AudioEditCmd::GainDelta {
-                        track,
-                        id: clip.id,
-                        delta_db: 3.0,
-                    }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_GAIN_UP),
-            );
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_gain_down"),
-                    Some(AudioEditCmd::GainDelta {
-                        track,
-                        id: clip.id,
-                        delta_db: -3.0,
-                    }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_GAIN_DOWN),
-            );
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_gain_reset"),
-                    Some(AudioEditCmd::GainReset { track, id: clip.id }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_GAIN_RESET),
-            );
-            menu.separator();
-            menu.item(
-                MenuItem::new(
-                    rust_i18n::t!("arrange.audio_delete"),
-                    Some(AudioEditCmd::Delete {
-                        track,
-                        ids: selected_ids.clone(),
-                    }),
-                )
-                .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_DELETE),
-            );
-            menu
+        let secondary = ui.input(|i| i.pointer.secondary_clicked());
+        if secondary && !crate::view_interaction::overlay_at(ui.ctx(), pos) {
+            let selected_ids = selected_ids_for(edit, track, clip.id);
+            let split_at =
+                pointer_seconds(pos.x - rect.min.x, view, data).max(clip.start_seconds + 0.001);
+            let can_split = split_at < clip.end_seconds() - 0.001;
+            let duplicate_target = edit
+                .cursor_tick
+                .map(|t| data.tempo_map.tick_to_seconds(t.max(0.0) as u64))
+                .unwrap_or(clip.start_seconds + clip.duration_seconds);
+            let ctx = AudioMenuCtx {
+                doc: crate::context_menu_target::active_doc_identity(ui.ctx()),
+                track: track as u16,
+                clip_id: clip.id,
+                split_at,
+                can_split,
+                duplicate_delta: duplicate_target - clip.start_seconds,
+                selected_ids,
+            };
+            ui.data_mut(|d| d.insert_temp(menu_ctx_id, ctx));
+        }
+    }
+    let audio_ctx = ui.data(|d| d.get_temp::<AudioMenuCtx>(menu_ctx_id));
+    if let Some(ctx) = audio_ctx {
+        let resp_id = egui::Id::unique(("arr_audio_ctx", ctx.track, ctx.clip_id));
+        let popup_open = egui::Popup::is_id_open(ui.ctx(), resp_id.with("popup"));
+        let hovering_same_clip = hover_hit.as_ref().is_some_and(|(_, (track, clip))| {
+            *track == ctx.track as usize && clip.id == ctx.clip_id
         });
-        if let Some(Some(cmd)) = command {
-            edit.audio_commands.push(cmd);
+        if hovering_same_clip || popup_open {
+            let resp = ui.interact(rect, resp_id, egui::Sense::click());
+            let command =
+                crate::widgets::context_menu::show_for_response(&resp, || build_audio_menu(&ctx));
+            if let Some(Some(cmd)) = command {
+                let current = crate::context_menu_target::active_doc_identity(ui.ctx());
+                if crate::context_menu_target::matches_active_doc(
+                    current.doc_id,
+                    current.revision,
+                    ctx.doc,
+                ) {
+                    edit.audio_commands.push(cmd);
+                }
+            }
+        } else {
+            ui.data_mut(|d| d.remove::<AudioMenuCtx>(menu_ctx_id));
         }
     }
 
@@ -333,6 +285,109 @@ pub(crate) fn frame(
         edit.selected_audio_clips.clear();
         false
     }
+}
+
+#[derive(Clone)]
+struct AudioMenuCtx {
+    doc: crate::context_menu_target::MenuDocIdentity,
+    track: u16,
+    clip_id: u32,
+    split_at: f64,
+    can_split: bool,
+    duplicate_delta: f64,
+    selected_ids: Vec<u32>,
+}
+
+fn build_audio_menu(
+    ctx: &AudioMenuCtx,
+) -> crate::widgets::context_menu::Menu<Option<AudioEditCmd>> {
+    use crate::widgets::context_menu::{Menu, MenuItem};
+    let track = ctx.track as usize;
+    let id = ctx.clip_id;
+    let ids = &ctx.selected_ids;
+    let mut menu = Menu::new();
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_split"),
+            ctx.can_split.then_some(AudioEditCmd::Split {
+                track,
+                id,
+                at_seconds: ctx.split_at,
+            }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_SPLIT)
+        .enabled(ctx.can_split),
+    );
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_duplicate"),
+            Some(AudioEditCmd::Duplicate {
+                track,
+                ids: ids.clone(),
+                delta_seconds: ctx.duplicate_delta,
+            }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_DUPLICATE),
+    );
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_reverse"),
+            Some(AudioEditCmd::Reverse {
+                track,
+                ids: ids.clone(),
+            }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_REVERSE),
+    );
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_normalize"),
+            Some(AudioEditCmd::Normalize { track, id }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_NORMALIZE),
+    );
+    menu.separator();
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_gain_up"),
+            Some(AudioEditCmd::GainDelta {
+                track,
+                id,
+                delta_db: 3.0,
+            }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_GAIN_UP),
+    );
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_gain_down"),
+            Some(AudioEditCmd::GainDelta {
+                track,
+                id,
+                delta_db: -3.0,
+            }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_GAIN_DOWN),
+    );
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_gain_reset"),
+            Some(AudioEditCmd::GainReset { track, id }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_GAIN_RESET),
+    );
+    menu.separator();
+    menu.item(
+        MenuItem::new(
+            rust_i18n::t!("arrange.audio_delete"),
+            Some(AudioEditCmd::Delete {
+                track,
+                ids: ids.clone(),
+            }),
+        )
+        .action_id(yinhe_editor_core::shortcuts::ACTION_AUDIO_DELETE),
+    );
+    menu
 }
 
 /// 已选片段 id 列表（命中片段不在选中集时只返回它自己）。
