@@ -15,7 +15,7 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::shortcuts::{self as sc, KeyCombo};
 
-use super::keyboard_layout::{KeyCap, Modifier, ansi_layout, row_units};
+use super::keyboard_layout::{KeyCap, Modifier, ansi_layout};
 use crate::audio_settings::AudioSettings;
 use crate::ui_kit::layout::SlotRow;
 use crate::ui_kit::tokens::Tokens;
@@ -231,50 +231,41 @@ fn draw_keyboard(ui: &mut egui::Ui, all: &[Binding], state: &mut KeyboardViewSta
     let ctx = ui.ctx().clone();
     let gap = crate::scaling::scaled_font(&ctx, 3.0);
     let row_h = crate::scaling::scaled_font(&ctx, 26.0);
-    let avail = ui.available_width();
+    let rows = ansi_layout();
 
-    // 国际标准的键位单位：普通键 1u、Tab 1.5u、Caps 1.75u、Enter 2.25u、
-    // 左右 Shift 2.25u/2.75u、Ctrl/Alt/Cmd 各 1.25u、Space 6.25u。
-    // 以最长一行为基准换算 1u 的像素宽度，保证不超出面板。
-    let max_units = ansi_layout()
-        .iter()
-        .map(row_units)
-        .fold(0.0f32, f32::max)
-        .max(1.0);
-    // 预留键间距：每行最多有多少个键帽，就留多少 gap。
-    let max_caps = ansi_layout()
-        .iter()
-        .map(|r| {
-            r.segments
-                .iter()
-                .map(|s| s.caps.len())
-                .sum::<usize>()
-                .saturating_add(r.segments.len())
-        })
-        .max()
-        .unwrap_or(1) as f32;
-    let unit_w = ((avail - gap * max_caps) / max_units).max(3.0);
+    // 父到子的布局约束：父容器先根据自身可用宽度解出统一键宽并独占整块键盘
+    // 矩形（宽 × 派生高度）；每一行是父矩形的子条带，每个键帽再按网格从行
+    // 条带内切分。这样各区块共享同一列网格，也不会依赖逐行估算间距而溢出。
+    let avail = ui.available_width().max(1.0);
+    let unit_w = super::keyboard_layout::unit_width_for_avail(avail, gap);
+    let total_h = super::keyboard_layout::keyboard_height(rows.len(), row_h, gap);
+    let (keyboard_rect, _) =
+        ui.allocate_exact_size(egui::vec2(avail, total_h), egui::Sense::hover());
 
     let mods = ui.input(|i| i.modifiers);
-
-    // 自绘整块键盘：同一行内不同高度（小键盘 + / Enter 是 2u 高）用绝对矩形
-    // 排布，`ui.horizontal` 无法表达"同行但更高"的键。
-    for row in ansi_layout() {
-        let (row_rect, _) = ui.allocate_exact_size(egui::vec2(avail, row_h), egui::Sense::hover());
+    let mut row_top = keyboard_rect.min.y;
+    for row in rows {
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(keyboard_rect.min.x, row_top),
+            egui::vec2(avail, row_h),
+        );
         let mut x = row_rect.min.x;
         for (si, segment) in row.segments.iter().enumerate() {
             if si > 0 {
-                x += segment.gap_before * unit_w;
+                x += segment.gap_before * unit_w + gap;
             }
-            for cap in segment.caps {
+            for (ci, cap) in segment.caps.iter().enumerate() {
+                if ci > 0 {
+                    x += gap;
+                }
                 let w = unit_w * cap.width;
                 let cap_rect =
                     egui::Rect::from_min_size(egui::pos2(x, row_rect.min.y), egui::vec2(w, row_h));
                 draw_cap_at(ui, cap, cap_rect, mods, all, state);
-                x += w + gap;
+                x += w;
             }
         }
-        ui.add_space(gap);
+        row_top += row_h + gap;
     }
 }
 

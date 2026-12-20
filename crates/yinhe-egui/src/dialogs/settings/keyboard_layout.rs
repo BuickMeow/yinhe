@@ -333,17 +333,19 @@ static ANSI: [KeyRow; 6] = [
         ),
     ]),
     // ── Row 5：底行 + 方向键 ← ↓ → + 小键盘 ──
+    // 主键区底行按 ANSI 标准共 15u，方向键区块才能与上一行上下对齐。
     row(&[
         seg(
             0.0,
             &[
-                KeyCap::modifier(Modifier::Ctrl, 1.5),
-                KeyCap::modifier(Modifier::Cmd, 2.0),
-                KeyCap::modifier(Modifier::Alt, 1.75),
+                KeyCap::modifier(Modifier::Ctrl, 1.25),
+                KeyCap::modifier(Modifier::Cmd, 1.25),
+                KeyCap::modifier(Modifier::Alt, 1.25),
                 KeyCap::wide(Key::Space, "Space", 6.25),
-                KeyCap::modifier(Modifier::Alt, 1.75),
-                KeyCap::modifier(Modifier::Cmd, 2.0),
-                KeyCap::modifier(Modifier::Ctrl, 1.5),
+                KeyCap::modifier(Modifier::Alt, 1.25),
+                KeyCap::modifier(Modifier::Cmd, 1.25),
+                KeyCap::decorative("Menu", 1.25),
+                KeyCap::modifier(Modifier::Ctrl, 1.25),
             ],
         ),
         seg(
@@ -393,6 +395,52 @@ pub(crate) fn row_units(row: &KeyRow) -> f32 {
         total += segment.caps.iter().map(|c| c.width).sum::<f32>();
     }
     total
+}
+
+/// 一行内所有键帽数量（含空白占位键，不含区块间隔）。
+fn row_cap_count(row: &KeyRow) -> usize {
+    row.segments.iter().map(|s| s.caps.len()).sum()
+}
+
+/// 由父容器可用宽度反解统一键宽：保证每一行的「键宽总和 + 键间距」都不超过父宽。
+///
+/// 不能按最宽行等分后再另算间距：各行键帽数量不同，统一按最紧约束解出单位
+/// 宽度后，每行都从左缘按同一网格排布，区块才能上下对齐且不溢出。
+pub(crate) fn unit_width_for_avail(avail_width: f32, gap: f32) -> f32 {
+    let avail_width = avail_width.max(0.0);
+    let mut unit = f32::INFINITY;
+    for row in ansi_layout() {
+        let caps = row_cap_count(row);
+        if caps == 0 {
+            continue;
+        }
+        let units = row_units(row);
+        if units <= f32::EPSILON {
+            continue;
+        }
+        let gaps = gap * caps.saturating_sub(1) as f32;
+        unit = unit.min(((avail_width - gaps) / units).max(0.0));
+    }
+    if unit.is_finite() { unit } else { 0.0 }
+}
+
+/// 交由父容器约束的整块键盘高度（行高 × 行数 + 行间距，不含末尾多余间距）。
+pub(crate) fn keyboard_height(rows: usize, row_h: f32, gap: f32) -> f32 {
+    if rows == 0 {
+        0.0
+    } else {
+        rows as f32 * row_h + (rows - 1) as f32 * gap
+    }
+}
+
+/// 给定统一键宽时某一行的实际像素宽度。
+pub(crate) fn row_pixel_width(row: &KeyRow, unit_w: f32, gap: f32) -> f32 {
+    let caps = row_cap_count(row);
+    if caps == 0 {
+        0.0
+    } else {
+        row_units(row) * unit_w + gap * caps.saturating_sub(1) as f32
+    }
 }
 
 #[cfg(test)]
@@ -546,5 +594,57 @@ mod tests {
                 );
             }
         }
+    }
+    /// 父容器给可用宽度后，所有行都必须落在容器内，且区块按同一网格对齐。
+    #[test]
+    fn keyboard_fits_parent_width_and_aligns_blocks() {
+        let gap = 3.0;
+        for avail in [320.0_f32, 480.0, 616.0, 840.0] {
+            let unit = unit_width_for_avail(avail, gap);
+            assert!(unit > 0.0, "可用宽度 {avail} 应得到正键宽");
+            for row in ansi_layout() {
+                let width = row_pixel_width(row, unit, gap);
+                assert!(
+                    width <= avail + 0.01,
+                    "可用宽度 {avail} 下某行宽度 {width} 溢出"
+                );
+            }
+        }
+        let rows = ansi_layout();
+        let reference = row_units(&rows[1]);
+        for idx in [0usize, 2, 4, 5] {
+            assert!(
+                (row_units(&rows[idx]) - reference).abs() < 0.001,
+                "Row {idx} 总单位应与 Row 1 对齐: {} vs {reference}",
+                row_units(&rows[idx])
+            );
+        }
+        let bottom_main: f32 = rows[5].segments[0].caps.iter().map(|c| c.width).sum();
+        assert!((bottom_main - 15.0).abs() < 0.001, "底行主键区应为 15u");
+        let arrow_start = |row: &KeyRow| -> f32 {
+            let mut x = 0.0;
+            for (i, seg) in row.segments.iter().enumerate() {
+                if i > 0 {
+                    x += seg.gap_before;
+                }
+                if seg.caps.iter().any(|c| c.key == Some(Key::ArrowUp))
+                    || seg.caps.iter().any(|c| c.key == Some(Key::ArrowLeft))
+                {
+                    return x;
+                }
+                x += seg.caps.iter().map(|c| c.width).sum::<f32>();
+            }
+            f32::NAN
+        };
+        assert!((arrow_start(&rows[4]) - arrow_start(&rows[5])).abs() < 0.001);
+    }
+
+    /// 整块键盘高度与行高/间距自洽，不额外吃末尾间距。
+    #[test]
+    fn keyboard_height_is_derived_from_rows() {
+        let rows = ansi_layout().len();
+        let h = keyboard_height(rows, 26.0, 3.0);
+        assert!((h - (rows as f32 * 26.0 + (rows - 1) as f32 * 3.0)).abs() < 0.001);
+        assert_eq!(keyboard_height(0, 26.0, 3.0), 0.0);
     }
 }
