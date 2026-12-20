@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
+use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_types::PianoRollView;
 
 /// 一笔擦除的进行态。
@@ -20,6 +21,10 @@ struct EraseStroke {
     hits: Vec<(u16, u32, u32, u8)>,
     /// 去重集合（`(track, start_tick, key)`）。
     seen: HashSet<(u16, u32, u8)>,
+    /// 本次右键按下是否已判定模式（在按下瞬间锁定，拖拽中途松开 Shift 不改变语义）。
+    started: bool,
+    /// 本次右键按下是否进入擦除。
+    enabled: bool,
 }
 
 impl EraseStroke {
@@ -28,6 +33,8 @@ impl EraseStroke {
         self.last = None;
         self.hits.clear();
         self.seen.clear();
+        self.started = false;
+        self.enabled = false;
     }
 }
 
@@ -53,12 +60,14 @@ pub(crate) fn frame(
     track_visible: &[bool],
     track_selected: &HashSet<u16>,
     track_locked: &[bool],
+    quick_delete_mode: QuickDeleteMode,
 ) -> EraseOutput {
-    let (down, released, pos) = ui.input(|i| {
+    let (down, released, pos, shift) = ui.input(|i| {
         (
             i.pointer.button_down(egui::PointerButton::Secondary),
             i.pointer.button_released(egui::PointerButton::Secondary),
             i.pointer.interact_pos(),
+            i.modifiers.shift,
         )
     });
     // 必须在 `ui.input` 闭包**外**调用：`Context::input` 会先取写锁，
@@ -73,7 +82,12 @@ pub(crate) fn frame(
     ui.data_mut(|d| {
         let stroke = d.get_temp_mut_or_default::<EraseStroke>(id);
         if down {
-            if let Some(p) = pos
+            if !stroke.started {
+                stroke.started = true;
+                stroke.enabled = quick_delete_mode.right_click_erases(shift);
+            }
+            if stroke.enabled
+                && let Some(p) = pos
                 && music_rect.contains(p)
                 && !over_popup
             {

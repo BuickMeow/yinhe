@@ -219,12 +219,12 @@ pub(crate) fn dispatch(
         ghost_notes = ghosts;
         brush_event = event;
     }
-    // 右键拖拽批量擦除（Select/SelectVertical/Pencil 工具；受「右键删除」设置控制）。
-    let (quick_erase_event, erase_preview) = if quick_delete_mode.allows_right_click()
-        && matches!(
-            effective_tool,
-            Tool::Select | Tool::SelectVertical | Tool::Pencil
-        ) {
+    // 右键拖拽批量擦除（Select/SelectVertical/Pencil 工具；右键菜单与擦除由
+    // quick_delete_mode + Shift 决定，按下瞬间锁定本次手势语义）。
+    let (quick_erase_event, erase_preview) = if matches!(
+        effective_tool,
+        Tool::Select | Tool::SelectVertical | Tool::Pencil
+    ) {
         let out = super::quick_erase::frame(
             ui,
             view,
@@ -234,6 +234,7 @@ pub(crate) fn dispatch(
             track_visible,
             track_selected,
             track_locked,
+            quick_delete_mode,
         );
         (
             out.commit.map(|notes| PianoViewEvent::QuickErase { notes }),

@@ -331,14 +331,12 @@ pub(crate) fn show_pr_context_menu(
     default_gate: Option<u32>,
     quick_delete_mode: QuickDeleteMode,
 ) {
-    // 用户开启「右键删除」时保留右键擦除，不抢菜单。
-    if quick_delete_mode.allows_right_click() {
-        return;
-    }
+    let menu_gesture = quick_delete_mode.right_click_opens_menu(ui.input(|i| i.modifiers.shift));
     let id = ui.scope_id().with("pr_context_menu");
     let resp = ui.interact(music_rect, id, egui::Sense::hover());
     let cid = id.with("ctx");
-    if resp.container_secondary_clicked()
+    if menu_gesture
+        && resp.container_secondary_clicked()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         && !crate::view_interaction::overlay_at(ui.ctx(), pos)
     {
@@ -509,6 +507,66 @@ mod tests {
                 }
             )),
             "点击菜单项应产出命令"
+        );
+    }
+
+    /// 快速擦除模式（右键 = 擦除）下，只有 Shift+右键打开 PR 菜单。
+    #[test]
+    fn pr_context_menu_uses_shift_in_quick_erase_mode() {
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(320.0, 240.0))
+            .build_ui(|ui| {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+                let view = yinhe_types::PianoRollView::default();
+                let selected = yinhe_core::Selection::default();
+                let sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+                let track_selected = HashSet::new();
+                show_pr_context_menu(
+                    ui,
+                    screen,
+                    screen,
+                    &view,
+                    None,
+                    &selected,
+                    &sel_rect,
+                    &[],
+                    &track_selected,
+                    &[],
+                    None,
+                    QuantizePreset::Fraction(1, 4),
+                    480,
+                    None,
+                    None,
+                    QuickDeleteMode::Both,
+                );
+            });
+        h.run();
+        let pos = egui::pos2(160.0, 120.0);
+        let label = rust_i18n::t!("menu.paste");
+        crate::test_support::right_click_at(&mut h, pos);
+        assert!(
+            h.query_by_label(label.as_ref()).is_none(),
+            "快速擦除模式下普通右键不应打开菜单"
+        );
+
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        let events = &mut h.input_mut().events;
+        events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::SHIFT,
+            });
+        }
+        h.run();
+        assert!(
+            h.query_by_label(label.as_ref()).is_some(),
+            "Shift+右键应打开 PR 菜单"
         );
     }
 
