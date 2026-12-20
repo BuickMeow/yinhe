@@ -64,6 +64,12 @@ pub(crate) enum TimelineCommand {
     AmEditSelection { action: EditAction, tick: f64 },
     /// 在右键命中的轨道上打开添加自动化选择器。
     PrAddAutomation { track: u16 },
+    /// AR MIDI Clip：在指定 tick 处分割。
+    SplitMidiClip { track: u16, clip_id: u32, tick: u32 },
+    /// AR MIDI Clip：与下一个相邻 Clip 合并。
+    MergeMidiClip { track: u16, clip_id: u32 },
+    /// AR MIDI Clip：切到 PR 的 CLIP 模式编辑该轨该 Clip。
+    OpenClipInPr { track: u16, clip_start: u32 },
 }
 
 /// PR / AM 右键菜单产生的动作队列（egui 临时数据，由 App 在视图渲染后统一取走落地）。
@@ -497,4 +503,92 @@ mod tests {
         assert!(labels.iter().any(|l| *l == t!("menu.paste").as_ref()));
         assert!(!labels.iter().any(|l| *l == t!("menu.delete").as_ref()));
     }
+
+    #[test]
+    fn midi_clip_menu_exposes_split_merge_and_open_in_pr() {
+        let ctx = MidiClipMenuCtx {
+            doc: MenuDocIdentity::default(),
+            track: 0,
+            clip_id: 5,
+            clip_start: 0,
+            clip_end: 1920,
+            tick: 480.0,
+            can_merge: true,
+        };
+        let menu = build_midi_clip(&ctx);
+        let labels = menu.item_labels();
+        for key in [
+            "arrange.midi_clip_split",
+            "arrange.midi_clip_merge",
+            "arrange.midi_clip_open_pr",
+        ] {
+            assert!(labels.iter().any(|l| *l == t!(key).as_ref()), "缺少 {key}");
+        }
+    }
+}
+
+/// AR MIDI Clip 右键菜单上下文。
+#[derive(Clone)]
+pub(crate) struct MidiClipMenuCtx {
+    pub doc: MenuDocIdentity,
+    pub track: u16,
+    pub clip_id: u32,
+    pub clip_start: u32,
+    pub clip_end: u32,
+    pub tick: f64,
+    pub can_merge: bool,
+}
+
+/// 构建 AR MIDI Clip 专属菜单：分割、合并、在 PR 中编辑。
+pub(crate) fn build_midi_clip(
+    ctx: &MidiClipMenuCtx,
+) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
+    use crate::widgets::context_menu::{Menu, MenuItem};
+    let mut menu = Menu::new();
+    let tick = ctx.tick.max(0.0) as u32;
+    let can_split = ctx.clip_start < tick && tick < ctx.clip_end;
+    menu.item(
+        MenuItem::new(
+            t!("arrange.midi_clip_split"),
+            TimelineMenuAction::new(
+                ctx.doc,
+                TimelineCommand::SplitMidiClip {
+                    track: ctx.track,
+                    clip_id: ctx.clip_id,
+                    tick,
+                },
+            ),
+        )
+        .icon(egui_material_icons::icons::ICON_CONTENT_CUT)
+        .enabled(can_split),
+    );
+    menu.item(
+        MenuItem::new(
+            t!("arrange.midi_clip_merge"),
+            TimelineMenuAction::new(
+                ctx.doc,
+                TimelineCommand::MergeMidiClip {
+                    track: ctx.track,
+                    clip_id: ctx.clip_id,
+                },
+            ),
+        )
+        .icon(egui_material_icons::icons::ICON_MERGE_TYPE)
+        .enabled(ctx.can_merge),
+    );
+    menu.separator();
+    menu.item(
+        MenuItem::new(
+            t!("arrange.midi_clip_open_pr"),
+            TimelineMenuAction::new(
+                ctx.doc,
+                TimelineCommand::OpenClipInPr {
+                    track: ctx.track,
+                    clip_start: ctx.clip_start,
+                },
+            ),
+        )
+        .icon(egui_material_icons::icons::ICON_PIANO),
+    );
+    menu
 }

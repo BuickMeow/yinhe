@@ -86,6 +86,35 @@ impl App {
                         self.dialogs.pending_automation_picker = Some(track as usize);
                     }
                 }
+                TimelineCommand::SplitMidiClip {
+                    track,
+                    clip_id,
+                    tick,
+                } => {
+                    let valid = self
+                        .docs
+                        .workspace()
+                        .active_doc
+                        .and_then(|idx| self.docs.workspace().documents.get(idx))
+                        .is_some_and(|doc| {
+                            doc.data.model.tracks.get(track as usize).is_some_and(|td| {
+                                td.clips.iter().any(|clip| {
+                                    clip.id == clip_id
+                                        && clip.start_tick < tick
+                                        && tick < clip.end_tick
+                                })
+                            })
+                        });
+                    if valid {
+                        self.apply_midi_clip_change(|doc| doc.split_clip_at(track, tick));
+                    }
+                }
+                TimelineCommand::MergeMidiClip { track, clip_id } => {
+                    self.apply_midi_clip_change(|doc| doc.merge_clip_with_next(track, clip_id));
+                }
+                TimelineCommand::OpenClipInPr { track, clip_start } => {
+                    self.open_midi_clip_in_pr(track, clip_start);
+                }
             }
         }
     }
@@ -327,6 +356,48 @@ impl App {
         self.with_note_target_undo(&label, selection, sel_rect, |doc| {
             doc_action(doc).map(|action| (action, ()))
         });
+    }
+
+    fn apply_midi_clip_change(
+        &mut self,
+        change: impl FnOnce(
+            &mut yinhe_editor_core::document::Document,
+        ) -> Option<yinhe_editor_core::history::UndoAction>,
+    ) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        let before = doc.capture_snapshot();
+        let label = t!("undo.edit_clip").to_string();
+        if let Some(action) = change(doc) {
+            doc.push_undo(action, &label, before);
+            self.notify_audio_model_changed();
+        }
+    }
+
+    fn open_midi_clip_in_pr(&mut self, track: u16, clip_start: u32) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        if !doc
+            .data
+            .model
+            .tracks
+            .get(track as usize)
+            .is_some_and(|t| t.kind == yinhe_core::TrackKind::Midi)
+        {
+            return;
+        }
+        doc.edit.pr_clip_mode = true;
+        doc.edit.show_controller_panels = false;
+        doc.edit.cursor_tick = Some(clip_start as f64);
+        doc.edit.track_selected.clear();
+        doc.edit.track_selected.insert(track);
+        self.track_selection_anchor = Some(track);
+        self.layout.show_pianoroll_in_arrange = true;
+        self.layout_needs_save = true;
     }
 
     /// 在右键落点新建 1 小节空 MIDI Clip（与 AR 双击空白一致）。

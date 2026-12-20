@@ -481,6 +481,7 @@ fn arrange_context_menu(
     let id = ui.scope_id().with("arr_main_context_menu");
     let resp = ui.interact(music_rect, id, egui::Sense::hover());
     let cid = id.with("ctx");
+    let clip_cid = id.with("clip_ctx");
     if resp.container_secondary_clicked()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
     {
@@ -488,15 +489,45 @@ fn arrange_context_menu(
             layout: row_layout,
             lane_height: view.lane_height(),
         };
-        // 音频片段右键有专用菜单（分割/增益等），通用菜单不抢。
-        if audio_edit::hit_test(view, &track_geom, data, pos, rect).is_some() {
-            ui.data_mut(|d| d.remove::<TimelineMenuCtx>(cid));
-            return;
-        }
         let local = egui::pos2(pos.x - rect.min.x, pos.y - rect.min.y);
         let tick = view.x_to_tick(local.x);
         let tick =
             crate::view_interaction::snap_tick(tick, data.quantize, data.ppq, data.bar_line_data);
+        // 音频片段右键有专用菜单（分割/增益等），通用菜单不抢。
+        if audio_edit::hit_test(view, &track_geom, data, pos, rect).is_some() {
+            ui.data_mut(|d| {
+                d.remove::<TimelineMenuCtx>(cid);
+                d.remove::<context_menu::MidiClipMenuCtx>(clip_cid);
+            });
+            return;
+        }
+        // MIDI Clip 右键有专属菜单（分割/合并/在 PR 中编辑）。
+        if data.clip_enabled
+            && let Some((clip_track, clip)) =
+                midi_clip_edit::hit_test(view, &track_geom, data, pos, rect)
+        {
+            let can_merge = data.tracks.get(clip_track as usize).is_some_and(|td| {
+                td.clips
+                    .iter()
+                    .position(|c| c.id == clip.id)
+                    .is_some_and(|idx| idx + 1 < td.clips.len())
+            });
+            let clip_ctx = context_menu::MidiClipMenuCtx {
+                doc: crate::context_menu_target::active_doc_identity(ui.ctx()),
+                track: clip_track,
+                clip_id: clip.id,
+                clip_start: clip.start_tick,
+                clip_end: clip.end_tick,
+                tick,
+                can_merge,
+            };
+            ui.data_mut(|d| {
+                d.remove::<TimelineMenuCtx>(cid);
+                d.insert_temp(clip_cid, clip_ctx);
+            });
+            return;
+        }
+        ui.data_mut(|d| d.remove::<context_menu::MidiClipMenuCtx>(clip_cid));
         let row = row_layout.hit_at_music_y(local.y + view.base.scroll_y, view.lane_height());
         let track = row
             .and_then(|r| r.track_opt())
@@ -535,7 +566,13 @@ fn arrange_context_menu(
         };
         ui.data_mut(|d| d.insert_temp(cid, ctx));
     }
-    if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
+    if let Some(clip_ctx) = ui.data(|d| d.get_temp::<context_menu::MidiClipMenuCtx>(clip_cid)) {
+        if let Some(action) = crate::widgets::context_menu::show_for_container(&resp, || {
+            context_menu::build_midi_clip(&clip_ctx)
+        }) {
+            edit.menu_actions.push(action);
+        }
+    } else if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
         && let Some(action) =
             crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
     {

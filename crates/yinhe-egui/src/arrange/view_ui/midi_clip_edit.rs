@@ -316,7 +316,7 @@ fn neighbor_bounds(data: &ArrangeData<'_>, track: u16, clip: &Clip) -> (u32, u32
 }
 
 /// 命中测试：返回 (轨道, Clip 克隆)。
-fn hit_test(
+pub(crate) fn hit_test(
     view: &ArrangementView,
     geom: &dyn TrackRowGeom,
     data: &ArrangeData<'_>,
