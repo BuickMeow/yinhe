@@ -177,11 +177,24 @@ pub fn measure_menu_width<T: PopupRow>(
     groups: &[MenuGroup<'_, T>],
     keybindings: &yinhe_editor_core::shortcuts::Keybindings,
 ) -> f32 {
-    let spacing = &ctx.style_of(ctx.theme()).spacing;
-    let pad_x = spacing.button_padding.x * 2.0;
-    let shortcut_gap = spacing.item_spacing.x;
+    use crate::widgets::menu::item_pad;
+
+    let row_h = crate::widgets::control::h(ctx);
+    let pad_x = item_pad(ctx, row_h) * 2.0;
+    let shortcut_gap = crate::scaling::scaled_font(ctx, 4.0);
+    let shortcut_font = egui::TextStyle::Button.resolve(&ctx.global_style());
+    let title_font = egui::FontId::proportional(crate::theme::FILE_MENU_FONT - 1.0);
     let mut max_content = 0.0f32;
     for group in groups {
+        if let Some(title) = group.title {
+            let title = t!(title);
+            let title_w = ctx.fonts_mut(|f| {
+                f.layout_no_wrap(title.to_string(), title_font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            });
+            max_content = max_content.max(title_w + pad_x);
+        }
         for &action in group.items {
             let label = t!(action.label_key());
             let shortcut = keybindings
@@ -195,22 +208,30 @@ pub fn measure_menu_width<T: PopupRow>(
                 crate::theme::FILE_MENU_FONT,
                 egui::Color32::WHITE,
             );
-            let content_w = ctx.fonts_mut(|f| {
-                let icon_label_w = f.layout_job(job).size().x;
+            let (icon_label_w, shortcut_w) = ctx.fonts_mut(|f| {
+                let label_w = f.layout_job(job).size().x;
                 let shortcut_w = if shortcut.is_empty() {
                     0.0
                 } else {
                     f.layout_no_wrap(
                         shortcut.clone(),
-                        egui::FontId::proportional(crate::theme::FILE_MENU_FONT),
+                        shortcut_font.clone(),
                         egui::Color32::WHITE,
                     )
                     .size()
                     .x
+                    .min(120.0)
                 };
-                icon_label_w + shortcut_w
+                (label_w, shortcut_w)
             });
-            max_content = max_content.max(content_w + pad_x + shortcut_gap);
+            let row_w = icon_label_w
+                + pad_x
+                + if shortcut.is_empty() {
+                    0.0
+                } else {
+                    shortcut_gap + shortcut_w
+                };
+            max_content = max_content.max(row_w);
         }
     }
     let has_pin = groups.iter().flat_map(|g| g.items).any(|a| a.has_pin());
@@ -241,15 +262,17 @@ pub fn show_action_menu<T: PopupRow>(
     extra: Option<ActionMenuExtra<'_>>,
 ) -> ActionMenuOutcome {
     let extra_min_width = extra.as_ref().map(|e| e.min_width).unwrap_or(0.0);
-    let menu_w = measure_menu_width(&button.ctx, groups, keybindings).max(extra_min_width);
+    let menu_w = crate::widgets::popup::clamp_width(
+        &button.ctx,
+        measure_menu_width(&button.ctx, groups, keybindings).max(extra_min_width),
+    );
     let mut pinned_changed = false;
     let mut pin_toggled: Option<usize> = None;
     let popup_response = egui::Popup::from_toggle_button_response(button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(menu_w)
         .show(|ui| {
-            ui.set_min_width(menu_w);
-            ui.set_max_width(menu_w);
+            crate::widgets::popup::fit_width(ui, menu_w);
             crate::widgets::menu::popup_scroll(ui, ("action_menu_scroll", button.id), |ui| {
                 let hover_id = button.id.with("menu_extra_hover");
                 let prev_row_hovered: bool =

@@ -47,6 +47,12 @@ impl App {
     pub(crate) fn handle_keyboard_shortcuts(&self, ui: &egui::Ui) -> KeyboardActions {
         let mut actions = KeyboardActions::default();
 
+        // 弹层打开期间屏蔽全局编辑快捷键：Esc 关闭菜单不应顺带停止播放，
+        // Delete 也不应作用到菜单下方被遮挡的选区。
+        if crate::view_interaction::popup_blocks_pointer(ui.ctx()) {
+            return actions;
+        }
+
         // 文本输入焦点（TextEdit/DragValue 等）优先：全局快捷键让位给输入框，
         // 与成熟 DAW 一致（Backspace/Delete/Cmd+C/V/Z 等作用于文本而非选区）。
         // 设置窗口打开或快捷键录制期间同样让位：设置页里不允许任何快捷键触发动作

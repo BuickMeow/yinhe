@@ -29,6 +29,32 @@ fn localized_custom_name(locale: &str, id: u64) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ThemeCardMenu {
+    ToggleFav,
+    Copy,
+    Rename,
+    Delete,
+}
+
+fn build_theme_card_menu(
+    fav_label: &str,
+    copy_label: &str,
+    rename_label: &str,
+    delete_label: &str,
+    is_custom: bool,
+) -> crate::widgets::context_menu::Menu<ThemeCardMenu> {
+    use crate::widgets::context_menu::{Menu, MenuItem};
+    let mut menu = Menu::new();
+    menu.item(MenuItem::new(fav_label, ThemeCardMenu::ToggleFav));
+    menu.item(MenuItem::new(copy_label, ThemeCardMenu::Copy));
+    if is_custom {
+        menu.item(MenuItem::new(rename_label, ThemeCardMenu::Rename));
+        menu.item(MenuItem::new(delete_label, ThemeCardMenu::Delete));
+    }
+    menu
+}
+
 /// 连续参数行：左标题，右「滑杆 + 数值」。返回本帧是否改动了数值。
 fn slider_row(
     ui: &mut egui::Ui,
@@ -500,50 +526,55 @@ pub fn show_theme_tab(
                 if card_clicked {
                     to_apply = Some((eff, item.id_str.clone()));
                 }
-                let mut show_menu = |ui: &mut egui::Ui| {
-                    let is_fav_inner = settings.favorite_themes.contains(&item.id_str);
-                    let fav_label = if is_fav_inner {
-                        t!("settings.theme.unfavorite").to_string()
-                    } else {
-                        t!("settings.theme.favorite").to_string()
-                    };
-                    if crate::ui_kit::compat::flat_button(ui, fav_label).clicked() {
-                        to_toggle_fav = Some(item.id_str.clone());
-                        ui.close();
-                    }
-                    if crate::ui_kit::compat::flat_button(ui, t!("settings.theme.copy").to_string())
-                        .clicked()
-                    {
-                        to_copy = Some((eff, item.display.clone()));
-                        ui.close();
-                    }
-                    if item.is_custom {
-                        if crate::ui_kit::compat::flat_button(
-                            ui,
-                            t!("settings.theme.rename").to_string(),
-                        )
-                        .clicked()
-                        {
-                            if let Some(cid) = item.custom_id {
-                                to_rename = Some(cid);
-                            }
-                            ui.close();
-                        }
-                        if crate::ui_kit::compat::flat_button(
-                            ui,
-                            t!("settings.theme.delete").to_string(),
-                        )
-                        .clicked()
-                        {
-                            if let Some(cid) = item.custom_id {
-                                to_delete = Some(cid);
-                            }
-                            ui.close();
-                        }
-                    }
+                let is_fav_inner = settings.favorite_themes.contains(&item.id_str);
+                let fav_label = if is_fav_inner {
+                    t!("settings.theme.unfavorite").to_string()
+                } else {
+                    t!("settings.theme.favorite").to_string()
                 };
-                card_resp.context_menu(|ui| show_menu(ui));
-                star_resp.context_menu(|ui| show_menu(ui));
+                let copy_label = t!("settings.theme.copy").to_string();
+                let rename_label = t!("settings.theme.rename").to_string();
+                let delete_label = t!("settings.theme.delete").to_string();
+                let mut clicked =
+                    crate::widgets::context_menu::show_for_response(&card_resp, || {
+                        build_theme_card_menu(
+                            fav_label.as_str(),
+                            copy_label.as_str(),
+                            rename_label.as_str(),
+                            delete_label.as_str(),
+                            item.is_custom,
+                        )
+                    });
+                if clicked.is_none() {
+                    clicked = crate::widgets::context_menu::show_for_response(&star_resp, || {
+                        build_theme_card_menu(
+                            fav_label.as_str(),
+                            copy_label.as_str(),
+                            rename_label.as_str(),
+                            delete_label.as_str(),
+                            item.is_custom,
+                        )
+                    });
+                }
+                match clicked {
+                    Some(ThemeCardMenu::ToggleFav) => {
+                        to_toggle_fav = Some(item.id_str.clone());
+                    }
+                    Some(ThemeCardMenu::Copy) => {
+                        to_copy = Some((eff, item.display.clone()));
+                    }
+                    Some(ThemeCardMenu::Rename) => {
+                        if let Some(cid) = item.custom_id {
+                            to_rename = Some(cid);
+                        }
+                    }
+                    Some(ThemeCardMenu::Delete) => {
+                        if let Some(cid) = item.custom_id {
+                            to_delete = Some(cid);
+                        }
+                    }
+                    None => {}
+                }
 
                 col += 1;
                 if col.is_multiple_of(cols) {

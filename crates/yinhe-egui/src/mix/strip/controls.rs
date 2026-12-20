@@ -124,66 +124,71 @@ fn pan_automation_action(target: ChannelId) -> Option<MixAction> {
     (target != ChannelId::Master).then_some(MixAction::AddMixerPanAutomation { channel: target })
 }
 
-/// 音量控件的右键菜单：添加自动化 + 重置 0 dB。
-fn volume_context_menu(ui: &mut egui::Ui, target: ChannelId, actions: &mut Vec<MixAction>) -> bool {
-    let mut reset = false;
-    if let Some(action) = volume_automation_action(target)
-        && ui
-            .add(crate::widgets::menu::menu_item_action(
-                ui,
-                false,
-                t!("mix.add_volume_automation").as_ref(),
-                "",
-            ))
-            .clicked()
-    {
-        actions.push(action);
-        ui.close();
-    }
-    if ui
-        .add(crate::widgets::menu::menu_item_action(
-            ui,
-            false,
-            t!("mix.reset_gain").as_ref(),
-            "",
-        ))
-        .clicked()
-    {
-        reset = true;
-        ui.close();
-    }
-    reset
+enum MixControlChoice {
+    Action(MixAction),
+    Reset,
 }
 
-/// 声像控件的右键菜单：添加自动化 + 居中。
-fn pan_context_menu(ui: &mut egui::Ui, target: ChannelId, actions: &mut Vec<MixAction>) -> bool {
-    let mut reset = false;
-    if let Some(action) = pan_automation_action(target)
-        && ui
-            .add(crate::widgets::menu::menu_item_action(
-                ui,
-                false,
+/// 音量控件的右键菜单：添加自动化 + 重置 0 dB。返回是否重置。
+fn show_volume_context_menu(
+    resp: &egui::Response,
+    target: ChannelId,
+    actions: &mut Vec<MixAction>,
+) -> bool {
+    let clicked = crate::widgets::context_menu::show_for_response(resp, || {
+        use crate::widgets::context_menu::{Menu, MenuItem};
+        let mut menu = Menu::new();
+        if let Some(action) = volume_automation_action(target) {
+            menu.item(MenuItem::new(
+                t!("mix.add_volume_automation").as_ref(),
+                MixControlChoice::Action(action),
+            ));
+        }
+        menu.item(MenuItem::new(
+            t!("mix.reset_gain").as_ref(),
+            MixControlChoice::Reset,
+        ));
+        menu
+    });
+    match clicked {
+        Some(MixControlChoice::Action(action)) => {
+            actions.push(action);
+            false
+        }
+        Some(MixControlChoice::Reset) => true,
+        None => false,
+    }
+}
+
+/// 声像控件的右键菜单：添加自动化 + 居中。返回是否重置。
+fn show_pan_context_menu(
+    resp: &egui::Response,
+    target: ChannelId,
+    actions: &mut Vec<MixAction>,
+) -> bool {
+    let clicked = crate::widgets::context_menu::show_for_response(resp, || {
+        use crate::widgets::context_menu::{Menu, MenuItem};
+        let mut menu = Menu::new();
+        if let Some(action) = pan_automation_action(target) {
+            menu.item(MenuItem::new(
                 t!("mix.add_pan_automation").as_ref(),
-                "",
-            ))
-            .clicked()
-    {
-        actions.push(action);
-        ui.close();
-    }
-    if ui
-        .add(crate::widgets::menu::menu_item_action(
-            ui,
-            false,
+                MixControlChoice::Action(action),
+            ));
+        }
+        menu.item(MenuItem::new(
             t!("mix.reset_pan").as_ref(),
-            "",
-        ))
-        .clicked()
-    {
-        reset = true;
-        ui.close();
+            MixControlChoice::Reset,
+        ));
+        menu
+    });
+    match clicked {
+        Some(MixControlChoice::Action(action)) => {
+            actions.push(action);
+            false
+        }
+        Some(MixControlChoice::Reset) => true,
+        None => false,
     }
-    reset
 }
 
 /// 发送旋钮的 dB 映射：0 = -inf/OFF，1 = 0 dB。
@@ -327,34 +332,42 @@ fn send_context_menu(
     pre_fader: bool,
     actions: &mut Vec<MixAction>,
 ) {
-    crate::widgets::menu::context_menu(resp, 180.0, |ui| {
+    let clicked = crate::widgets::context_menu::show_for_response(resp, || {
+        use crate::widgets::context_menu::{Menu, MenuItem};
+        let mut menu = Menu::new();
         let enable_label = if amount > 0.0 {
             t!("mix.send_disable")
         } else {
             t!("mix.send_enable")
         };
-        crate::widgets::menu::action(ui, enable_label.to_string(), "", |_| {
-            actions.push(MixAction::SetChannelSend {
+        menu.item(MenuItem::new(
+            enable_label.as_ref(),
+            MixAction::SetChannelSend {
                 source,
                 target,
                 amount: if amount > 0.0 { 0.0 } else { 1.0 },
                 pre_fader,
-            });
-        });
+            },
+        ));
         let (pre_label, next_pre) = if pre_fader {
             (t!("mix.send_post_fader"), false)
         } else {
             (t!("mix.pre_fader"), true)
         };
-        crate::widgets::menu::action(ui, pre_label.to_string(), "", |_| {
-            actions.push(MixAction::SetChannelSend {
+        menu.item(MenuItem::new(
+            pre_label.as_ref(),
+            MixAction::SetChannelSend {
                 source,
                 target,
                 amount: amount.max(f32::MIN_POSITIVE),
                 pre_fader: next_pre,
-            });
-        });
+            },
+        ));
+        menu
     });
+    if let Some(action) = clicked {
+        actions.push(action);
+    }
 }
 
 /// 声像旋钮（右列）：旋钮居中，左右分别标 L / R。
@@ -397,10 +410,7 @@ fn pan_knob(
         .inner;
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.pan"));
     crate::widgets::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.pan")));
-    let mut reset = false;
-    crate::widgets::menu::context_menu(&resp, 180.0, |ui| {
-        reset = pan_context_menu(ui, target, actions);
-    });
+    let reset = show_pan_context_menu(&resp, target, actions);
     if reset {
         return Some(0.0);
     }
@@ -447,10 +457,7 @@ fn db_row(
     );
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.fader"));
     crate::widgets::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.gain")));
-    let mut reset = false;
-    crate::widgets::menu::context_menu(&resp, 180.0, |ui| {
-        reset = volume_context_menu(ui, target, actions);
-    });
+    let reset = show_volume_context_menu(&resp, target, actions);
     if reset {
         return Some(1.0);
     }
@@ -510,10 +517,7 @@ pub(super) fn gain_meter(
             format!("{title} · {}", t!("mix.gain")),
         )
     });
-    let mut reset = false;
-    crate::widgets::menu::context_menu(&resp, 180.0, |ui| {
-        reset = volume_context_menu(ui, target, actions);
-    });
+    let reset = show_volume_context_menu(&resp, target, actions);
     if reset {
         return Some(1.0);
     }

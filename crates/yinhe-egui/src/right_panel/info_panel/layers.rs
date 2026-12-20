@@ -146,20 +146,20 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 let over_icons =
                     ui.input(|inp| inp.pointer.hover_pos().is_some_and(|p| p.x >= text_right));
                 if !over_icons {
-                    crate::widgets::menu::context_menu(&resp, 160.0, |ui| {
-                        if ui
-                            .add(crate::widgets::menu::menu_item_action(
-                                ui,
-                                false,
-                                rust_i18n::t!("arrange.rename_track").as_ref(),
-                                yinhe_editor_core::shortcuts::ACTION_TRACK_RENAME,
-                            ))
-                            .clicked()
-                        {
-                            crate::widgets::track_rename::begin(ui, i, &name);
-                            ui.close();
-                        }
+                    let clicked = crate::widgets::context_menu::show_for_response(&resp, || {
+                        let mut menu = crate::widgets::context_menu::Menu::new();
+                        menu.item(
+                            crate::widgets::context_menu::MenuItem::new(
+                                rust_i18n::t!("arrange.rename_track"),
+                                (),
+                            )
+                            .action_id(yinhe_editor_core::shortcuts::ACTION_TRACK_RENAME),
+                        );
+                        menu
                     });
+                    if clicked.is_some() {
+                        crate::widgets::track_rename::begin(ui, i, &name);
+                    }
                 }
 
                 // 右侧 可见 / 锁定 图标（Conductor 轨不提供）。

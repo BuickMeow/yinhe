@@ -534,32 +534,44 @@ impl MeterPanelState {
 
     fn open_add_menu(&mut self, _ui: &mut egui::Ui, resp: &egui::Response) -> bool {
         let mut added = false;
+        let labels: Vec<String> = MeterModuleKind::ALL
+            .iter()
+            .filter(|kind| !self.layout.iter().any(|s| s.kind == **kind))
+            .map(|kind| module_title(*kind))
+            .collect();
+        let width = crate::widgets::menu::measure_labels_width(
+            &resp.ctx,
+            labels.iter().map(String::as_str),
+        );
+        let width = crate::widgets::popup::clamp_width(&resp.ctx, width);
         egui::Popup::from_toggle_button_response(resp)
             .align(egui::RectAlign::TOP_END)
             .gap(4.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(width)
             .show(|ui| {
-                ui.set_min_width(150.0);
-                ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                for kind in MeterModuleKind::ALL {
-                    if self.layout.iter().any(|s| s.kind == kind) {
-                        continue;
+                crate::widgets::popup::fit_width(ui, width);
+                crate::widgets::menu::popup_scroll(ui, ("meter_add_scroll", resp.id), |ui| {
+                    for kind in MeterModuleKind::ALL {
+                        if self.layout.iter().any(|s| s.kind == kind) {
+                            continue;
+                        }
+                        if ui
+                            .add(crate::widgets::menu::menu_item_button(
+                                ui,
+                                false,
+                                module_title(kind),
+                            ))
+                            .clicked()
+                        {
+                            self.layout.push(MeterModuleSlot { kind, weight: 1.0 });
+                            self.modules
+                                .insert(kind, new_module(kind, self.sample_rate));
+                            added = true;
+                            egui::Popup::close_all(ui.ctx());
+                        }
                     }
-                    if ui
-                        .add(crate::widgets::menu::menu_item_button(
-                            ui,
-                            false,
-                            module_title(kind),
-                        ))
-                        .clicked()
-                    {
-                        self.layout.push(MeterModuleSlot { kind, weight: 1.0 });
-                        self.modules
-                            .insert(kind, new_module(kind, self.sample_rate));
-                        added = true;
-                        egui::Popup::close_all(ui.ctx());
-                    }
-                }
+                });
             });
         added
     }
@@ -578,35 +590,45 @@ impl MeterPanelState {
         );
         crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.meter.more"));
         let mut changed = false;
+        let reset_layout = t!("meter.reset_layout");
+        let reset_all = t!("meter.reset_all");
+        let width = crate::widgets::menu::measure_labels_width(
+            &resp.ctx,
+            [reset_layout.as_ref(), reset_all.as_ref()],
+        );
+        let width = crate::widgets::popup::clamp_width(&resp.ctx, width);
         egui::Popup::from_toggle_button_response(&resp)
             .align(egui::RectAlign::TOP_END)
             .gap(4.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .width(width)
             .show(|ui| {
-                ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                if ui
-                    .add(crate::widgets::menu::menu_item_button(
-                        ui,
-                        false,
-                        t!("meter.reset_layout"),
-                    ))
-                    .clicked()
-                {
-                    self.layout = default_meter_modules();
-                    self.modules.clear();
-                    self.ensure_modules(self.sample_rate);
-                    changed = true;
-                }
-                if ui
-                    .add(crate::widgets::menu::menu_item_button(
-                        ui,
-                        false,
-                        t!("meter.reset_all"),
-                    ))
-                    .clicked()
-                {
-                    self.reset_all();
-                }
+                crate::widgets::popup::fit_width(ui, width);
+                crate::widgets::menu::popup_scroll(ui, ("meter_reset_scroll", resp.id), |ui| {
+                    if ui
+                        .add(crate::widgets::menu::menu_item_button(
+                            ui,
+                            false,
+                            reset_layout.as_ref(),
+                        ))
+                        .clicked()
+                    {
+                        self.layout = default_meter_modules();
+                        self.modules.clear();
+                        self.ensure_modules(self.sample_rate);
+                        changed = true;
+                    }
+                    if ui
+                        .add(crate::widgets::menu::menu_item_button(
+                            ui,
+                            false,
+                            reset_all.as_ref(),
+                        ))
+                        .clicked()
+                    {
+                        self.reset_all();
+                    }
+                });
             });
         changed.then_some(true)
     }

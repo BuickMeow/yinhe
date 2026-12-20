@@ -112,7 +112,10 @@ pub fn recent_files_section(
         return;
     }
 
-    let sub_w = measure_recent_submenu_width(ui.ctx(), recent);
+    let sub_w = crate::widgets::popup::clamp_width(
+        ui.ctx(),
+        measure_recent_submenu_width(ui.ctx(), recent),
+    );
     egui::Popup::from_response(&row_resp)
         .id(egui::Id::unique("recent_files_submenu"))
         .open(true)
@@ -122,8 +125,7 @@ pub fn recent_files_section(
         .width(sub_w)
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
         .show(|ui| {
-            ui.set_min_width(sub_w);
-            ui.set_max_width(sub_w);
+            crate::widgets::popup::fit_width(ui, sub_w);
             crate::widgets::menu::popup_scroll(ui, "recent_files_submenu_scroll", |ui| {
                 for path in recent {
                     let (resp, _) = popup_menu_row(

@@ -3,6 +3,9 @@ use rust_i18n::t;
 
 use yinhe_editor_core::quantize::{QuantizePreset, presets_for_ppq};
 
+/// 量化弹窗统一内容宽度。
+pub(crate) const POPUP_W: f32 = 200.0;
+
 /// Quantization popup menu: common presets + custom fraction + custom tick.
 ///
 /// `auto_resolved`：当前视图下 `Auto` 会解析成的具体网格——显示在 Auto 行
@@ -14,8 +17,7 @@ pub fn show(
     auto_resolved: QuantizePreset,
     pending: &mut Option<QuantizePreset>,
 ) {
-    ui.set_min_width(200.0);
-    ui.set_max_width(200.0);
+    crate::widgets::popup::fit_width(ui, POPUP_W);
 
     crate::widgets::menu::popup_scroll(ui, "quantize_popup_scroll", |ui| {
         // ── 特殊档位：关闭吸附 / 自适应 ──

@@ -451,34 +451,49 @@ pub(crate) fn controls(
         )
         .frame(false),
     );
+    let labels: Vec<&str> = EventRowKind::ALL
+        .into_iter()
+        .map(|kind| kind.label())
+        .collect();
+    let width = labels
+        .iter()
+        .map(|label| {
+            crate::widgets::menu::measure_item_width(ui.ctx(), label, None)
+                + crate::scaling::scaled_font(ui.ctx(), 20.0)
+        })
+        .fold(0.0, f32::max);
+    let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
     egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width)
         .show(|ui| {
-            ui.set_min_width(120.0);
-            for kind in EventRowKind::ALL {
-                let mut visible = if kind == EventRowKind::Loop {
-                    playback.loop_enabled()
-                } else {
-                    state.is_visible(kind)
-                };
-                if ui.checkbox(&mut visible, kind.label()).changed() {
-                    if kind == EventRowKind::Loop {
-                        if visible {
-                            // Events 菜单直接开启时给一个四小节默认区间；
-                            // 播放菜单/走带按钮会用光标所在小节覆盖它。
-                            if playback.loop_range().1 <= playback.loop_range().0 {
-                                let _ = playback.set_loop_range(0, tpb.max(1) * 16);
-                            }
-                            let _ = playback.set_loop_enabled(true);
-                        } else {
-                            let _ = playback.set_loop_enabled(false);
-                        }
-                        state.sync_loop(playback.loop_enabled());
+            crate::widgets::popup::fit_width(ui, width);
+            crate::widgets::menu::popup_scroll(ui, ("event_rows_select_scroll", resp.id), |ui| {
+                for kind in EventRowKind::ALL {
+                    let mut visible = if kind == EventRowKind::Loop {
+                        playback.loop_enabled()
                     } else {
-                        state.set_visible(kind, visible);
+                        state.is_visible(kind)
+                    };
+                    if ui.checkbox(&mut visible, kind.label()).changed() {
+                        if kind == EventRowKind::Loop {
+                            if visible {
+                                // Events 菜单直接开启时给一个四小节默认区间；
+                                // 播放菜单/走带按钮会用光标所在小节覆盖它。
+                                if playback.loop_range().1 <= playback.loop_range().0 {
+                                    let _ = playback.set_loop_range(0, tpb.max(1) * 16);
+                                }
+                                let _ = playback.set_loop_enabled(true);
+                            } else {
+                                let _ = playback.set_loop_enabled(false);
+                            }
+                            state.sync_loop(playback.loop_enabled());
+                        } else {
+                            state.set_visible(kind, visible);
+                        }
                     }
                 }
-            }
+            });
         });
 
     if show_quantize && let Some(qc) = quantize {

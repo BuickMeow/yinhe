@@ -534,16 +534,10 @@ fn arrange_context_menu(
         };
         ui.data_mut(|d| d.insert_temp(cid, ctx));
     }
-    crate::widgets::menu::container_context_menu(&resp, 180.0, |ui| {
-        let ctx = ui
-            .data(|d| d.get_temp::<TimelineMenuCtx>(cid))
-            .unwrap_or(TimelineMenuCtx {
-                inside_selection: false,
-                has_selection: false,
-                track: None,
-                can_new_clip: false,
-                tick: 0.0,
-            });
-        context_menu::show(ui, &ctx, edit.menu_actions);
-    });
+    if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
+        && let Some(action) =
+            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
+    {
+        edit.menu_actions.push(action);
+    }
 }

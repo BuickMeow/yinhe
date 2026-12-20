@@ -75,246 +75,183 @@ impl TimelineMenuCtx {
     }
 }
 
-fn item(
-    ui: &mut egui::Ui,
-    label: impl Into<egui::WidgetText>,
-    action_id: &str,
-    actions: &mut Vec<TimelineMenuAction>,
-    action: TimelineMenuAction,
-) {
-    if ui
-        .add(crate::widgets::menu::menu_item_action(
-            ui, false, label, action_id,
-        ))
-        .clicked()
-    {
-        actions.push(action);
-        ui.close();
-    }
-}
-
-fn edit_item(
-    ui: &mut egui::Ui,
-    label: impl Into<egui::WidgetText>,
+fn push_edit(
+    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    label: impl Into<String>,
     action: EditAction,
-    ctx: &TimelineMenuCtx,
-    actions: &mut Vec<TimelineMenuAction>,
+    tick: f64,
 ) {
-    item(
-        ui,
-        label,
-        action.action_id(),
-        actions,
-        TimelineMenuAction::Edit {
-            action,
-            tick: ctx.menu_tick(),
-        },
+    menu.item(
+        crate::widgets::context_menu::MenuItem::new(
+            label,
+            TimelineMenuAction::Edit { action, tick },
+        )
+        .action_id(action.action_id()),
     );
 }
 
-fn context_item(
-    ui: &mut egui::Ui,
-    label: impl Into<egui::WidgetText>,
+fn push_context(
+    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    label: impl Into<String>,
     id: &'static str,
-    ctx: &TimelineMenuCtx,
-    actions: &mut Vec<TimelineMenuAction>,
+    tick: f64,
 ) {
-    item(
-        ui,
-        label,
-        id,
-        actions,
-        TimelineMenuAction::Context {
-            id,
-            tick: ctx.menu_tick(),
-        },
+    menu.item(
+        crate::widgets::context_menu::MenuItem::new(
+            label,
+            TimelineMenuAction::Context { id, tick },
+        )
+        .action_id(id),
     );
 }
 
-/// 绘制时间线右键菜单。
-pub(crate) fn show(
-    ui: &mut egui::Ui,
+/// 构建时间线右键菜单（菜单只声明命令，不直接改文档）。
+pub(crate) fn build(
     ctx: &TimelineMenuCtx,
-    actions: &mut Vec<TimelineMenuAction>,
-) {
+) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
+    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+    let mut menu = Menu::new();
+    let tick = ctx.menu_tick();
     if ctx.inside_selection && ctx.has_selection {
-        edit_item(ui, t!("menu.cut"), EditAction::Cut, ctx, actions);
-        edit_item(ui, t!("menu.copy"), EditAction::Copy, ctx, actions);
-        edit_item(ui, t!("menu.paste"), EditAction::Paste, ctx, actions);
-        edit_item(
-            ui,
+        push_edit(&mut menu, t!("menu.cut"), EditAction::Cut, tick);
+        push_edit(&mut menu, t!("menu.copy"), EditAction::Copy, tick);
+        push_edit(&mut menu, t!("menu.paste"), EditAction::Paste, tick);
+        push_edit(
+            &mut menu,
             t!("menu.paste_at_original"),
             EditAction::PasteAtOriginal,
-            ctx,
-            actions,
+            tick,
         );
-        crate::widgets::menu::separator(ui);
-        edit_item(ui, t!("menu.delete"), EditAction::Delete, ctx, actions);
-        edit_item(
-            ui,
-            t!("menu.duplicate"),
-            EditAction::Duplicate,
-            ctx,
-            actions,
-        );
-        crate::widgets::menu::separator(ui);
-        edit_item(
-            ui,
+        menu.separator();
+        push_edit(&mut menu, t!("menu.delete"), EditAction::Delete, tick);
+        push_edit(&mut menu, t!("menu.duplicate"), EditAction::Duplicate, tick);
+        menu.separator();
+        push_edit(
+            &mut menu,
             t!("menu.octave_up"),
             EditAction::TransposeUp,
-            ctx,
-            actions,
+            tick,
         );
-        edit_item(
-            ui,
+        push_edit(
+            &mut menu,
             t!("menu.octave_down"),
             EditAction::TransposeDown,
-            ctx,
-            actions,
+            tick,
         );
-        edit_item(
-            ui,
+        push_edit(
+            &mut menu,
             t!("menu.length_double"),
             EditAction::LengthDouble,
-            ctx,
-            actions,
+            tick,
         );
-        edit_item(
-            ui,
+        push_edit(
+            &mut menu,
             t!("menu.length_half"),
             EditAction::LengthHalf,
-            ctx,
-            actions,
+            tick,
         );
-        edit_item(
-            ui,
+        push_edit(
+            &mut menu,
             t!("sel.flip_horizontal"),
             EditAction::FlipHorizontal,
-            ctx,
-            actions,
+            tick,
         );
-        edit_item(
-            ui,
+        push_edit(
+            &mut menu,
             t!("sel.flip_vertical"),
             EditAction::FlipVertical,
-            ctx,
-            actions,
+            tick,
         );
-        crate::widgets::menu::separator(ui);
-        edit_item(ui, t!("menu.humanize"), EditAction::Humanize, ctx, actions);
-        edit_item(ui, t!("menu.fill_gaps"), EditAction::FillGaps, ctx, actions);
-        edit_item(
-            ui,
+        menu.separator();
+        push_edit(&mut menu, t!("menu.humanize"), EditAction::Humanize, tick);
+        push_edit(&mut menu, t!("menu.fill_gaps"), EditAction::FillGaps, tick);
+        push_edit(
+            &mut menu,
             t!("menu.merge_notes"),
             EditAction::MergeNotes,
-            ctx,
-            actions,
+            tick,
         );
-        edit_item(
-            ui,
+        push_edit(
+            &mut menu,
             t!("menu.grid_split"),
             EditAction::GridSplit,
-            ctx,
-            actions,
+            tick,
         );
-        crate::widgets::menu::separator(ui);
-        item(
-            ui,
+        menu.separator();
+        menu.item(MenuItem::new(
             t!("panel.tab.batch"),
-            "",
-            actions,
             TimelineMenuAction::Batch,
-        );
-        item(
-            ui,
+        ));
+        menu.item(MenuItem::new(
             t!("menu.select_none"),
-            "",
-            actions,
             TimelineMenuAction::Deselect,
-        );
-        return;
+        ));
+        return menu;
     }
 
-    edit_item(ui, t!("menu.paste"), EditAction::Paste, ctx, actions);
-    edit_item(
-        ui,
+    push_edit(&mut menu, t!("menu.paste"), EditAction::Paste, tick);
+    push_edit(
+        &mut menu,
         t!("menu.paste_at_original"),
         EditAction::PasteAtOriginal,
-        ctx,
-        actions,
+        tick,
     );
-    crate::widgets::menu::separator(ui);
+    menu.separator();
 
-    ui.menu_button(t!("menu.insert").as_ref(), |ui| {
-        for action in InsertAction::ALL {
-            if ui
-                .add(crate::widgets::menu::menu_item_button(
-                    ui,
-                    false,
-                    t!(action.label_key()).as_ref(),
-                ))
-                .clicked()
-            {
-                actions.push(TimelineMenuAction::Insert {
-                    action,
-                    tick: ctx.menu_tick(),
-                });
-                ui.close();
-            }
-        }
-    });
+    let mut insert = Menu::new();
+    for action in InsertAction::ALL {
+        insert.item(
+            MenuItem::new(
+                t!(action.label_key()).as_ref(),
+                TimelineMenuAction::Insert { action, tick },
+            )
+            .icon(action.icon()),
+        );
+    }
+    menu.submenu(Submenu::new(t!("menu.insert").as_ref(), insert));
 
     if ctx.track.is_some() {
-        context_item(
-            ui,
+        push_context(
+            &mut menu,
             t!("arrange.add_automation"),
             yinhe_editor_core::shortcuts::ACTION_ADD_AUTOMATION,
-            ctx,
-            actions,
+            tick,
         );
     }
     if ctx.can_new_clip {
-        item(
-            ui,
+        menu.item(MenuItem::new(
             t!("menu.new_clip"),
-            "",
-            actions,
             TimelineMenuAction::NewMidiClip {
                 track: ctx.track.unwrap_or(0),
-                tick: ctx.menu_tick(),
+                tick,
             },
-        );
+        ));
     }
-    crate::widgets::menu::separator(ui);
-    edit_item(
-        ui,
+    menu.separator();
+    push_edit(
+        &mut menu,
         t!("menu.select_all"),
         EditAction::SelectAll,
-        ctx,
-        actions,
+        tick,
     );
-    context_item(
-        ui,
+    push_context(
+        &mut menu,
         t!("arrange.group_tracks"),
         yinhe_editor_core::shortcuts::ACTION_TRACK_GROUP,
-        ctx,
-        actions,
+        tick,
     );
-    context_item(
-        ui,
+    push_context(
+        &mut menu,
         t!("arrange.track_properties"),
         yinhe_editor_core::shortcuts::ACTION_TRACK_PROPERTIES,
-        ctx,
-        actions,
+        tick,
     );
     if ctx.has_selection {
-        crate::widgets::menu::separator(ui);
-        item(
-            ui,
+        menu.separator();
+        menu.item(MenuItem::new(
             t!("menu.select_none"),
-            "",
-            actions,
             TimelineMenuAction::Deselect,
-        );
+        ));
     }
+    menu
 }

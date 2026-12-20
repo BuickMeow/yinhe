@@ -337,9 +337,36 @@ pub(crate) fn pointer_hits(ui: &egui::Ui, rect: egui::Rect) -> bool {
         && !pointer_over_popup(ui.ctx())
 }
 
-/// Returns true if the pointer is currently over a popup/menu or toast.
-/// When true, lower layers should not process pointer events to avoid click-through.
+fn popup_open_snapshot_id() -> egui::Id {
+    egui::Id::unique("yinhe_popup_open_last_frame")
+}
+
+/// 帧末记录本帧结束时是否有弹层打开，供下一帧底层视图屏蔽指针与快捷键。
+///
+/// 弹层可能在本帧被点外部/菜单项关闭：只查 `Popup::is_any_open` 会因标题栏
+/// 早于内容渲染而在关闭帧漏拦一次点击；保留上一帧快照即可让「关闭弹层的
+/// 那一次点击」不穿透到下层绘制/删除。
+pub(crate) fn record_popup_state(ctx: &egui::Context) {
+    let open = egui::Popup::is_any_open(ctx);
+    ctx.data_mut(|d| d.insert_temp(popup_open_snapshot_id(), open));
+}
+
+/// 当前帧是否应屏蔽底层视图的指针/快捷键：任一弹层正在打开，或本帧开始时
+/// 还有上一帧的弹层打开。
+pub(crate) fn popup_blocks_pointer(ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx)
+        || ctx
+            .data(|d| d.get_temp::<bool>(popup_open_snapshot_id()))
+            .unwrap_or(false)
+}
+
+/// Returns true if the pointer interaction is currently blocked by a popup/menu
+/// or the pointer is over a popup/menu or toast.
+/// When true, lower layers must not process pointer events to avoid click-through.
 pub(crate) fn pointer_over_popup(ctx: &egui::Context) -> bool {
+    if popup_blocks_pointer(ctx) {
+        return true;
+    }
     let pos = ctx.input(|i| i.pointer.hover_pos());
     pos.is_some_and(|pos| overlay_at(ctx, pos))
 }
@@ -606,5 +633,56 @@ mod tests {
             assert!(!overlay_at(&ctx, outside), "空白区域不应识别为浮层");
         })
         .drop_without_applying_deltas();
+    }
+
+    /// 回归：弹层打开期间点击外部关闭的那一次点击不得穿透到底层视图；
+    /// 下一帧弹层已关闭，底层点击才恢复。
+    #[test]
+    fn outside_click_closing_popup_does_not_passthrough() {
+        use egui_kittest::Harness;
+
+        #[derive(Default)]
+        struct St {
+            target_clicks: usize,
+        }
+
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(260.0, 220.0))
+            .build_ui_state(
+                |ui, st: &mut St| {
+                    let top =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(80.0, 24.0));
+                    let btn = ui.interact(
+                        top,
+                        egui::Id::unique("popup_parent_button"),
+                        egui::Sense::click(),
+                    );
+                    egui::Popup::from_toggle_button_response(&btn)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.label("popup item");
+                        });
+                    let target =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 120.0), egui::vec2(180.0, 60.0));
+                    let resp = ui.interact(
+                        target,
+                        egui::Id::unique("popup_underlying_target"),
+                        egui::Sense::click(),
+                    );
+                    if resp.clicked() && pointer_hits(ui, target) {
+                        st.target_clicks += 1;
+                    }
+                    record_popup_state(ui.ctx());
+                },
+                St::default(),
+            );
+        h.run();
+        crate::test_support::click_at(&mut h, egui::pos2(60.0, 32.0));
+        assert!(egui::Popup::is_any_open(&h.ctx), "点击按钮应打开弹层");
+        crate::test_support::click_at(&mut h, egui::pos2(100.0, 150.0));
+        assert_eq!(h.state().target_clicks, 0, "关闭弹层的点击不得穿透到底层");
+        crate::test_support::click_at(&mut h, egui::pos2(100.0, 150.0));
+        assert_eq!(h.state().target_clicks, 1, "弹层关闭后的点击应正常到达底层");
     }
 }

@@ -302,6 +302,8 @@ impl App {
         // 里的选择会误把焦点切到 AR（如量化档位写进错误视图）。
         let press_pos =
             press_pos.filter(|&pos| !crate::view_interaction::overlay_at(ui.ctx(), pos));
+        let press_pos =
+            press_pos.filter(|_| !crate::view_interaction::popup_blocks_pointer(ui.ctx()));
         self.view_focus = resolve_view_focus(
             self.view_focus,
             press_pos,

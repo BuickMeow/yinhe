@@ -1086,6 +1086,9 @@ impl eframe::App for App {
         // ── 帧末提交统一悬停提示（写入值快照给下一帧状态栏渲染）──
         crate::widgets::hint::commit(ui.ctx());
 
+        // ── 记录本帧结束时的弹层打开状态，供下一帧屏蔽底层指针/快捷键 ──
+        crate::view_interaction::record_popup_state(ui.ctx());
+
         // ── 混音台编辑 undo 合并提交（指针空闲时；拖动全程一条 undo）──
         self.commit_pending_mixer_undo(ui.ctx());
 

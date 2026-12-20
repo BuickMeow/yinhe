@@ -172,44 +172,32 @@ pub fn show_soundfont_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
                     });
                 },
             );
-            crate::widgets::menu::context_menu(&row_resp, 120.0, |ui| {
-                if i > 0
-                    && ui
-                        .add(crate::widgets::menu::menu_item_button(
-                            ui,
-                            false,
-                            t!("sf_list.move_up"),
-                        ))
-                        .clicked()
-                {
-                    action = Some((i, RowAction::MoveUp));
-                    ui.close();
+            let clicked = crate::widgets::context_menu::show_for_response(&row_resp, || {
+                let mut menu = crate::widgets::context_menu::Menu::new();
+                if i > 0 {
+                    menu.item(crate::widgets::context_menu::MenuItem::new(
+                        t!("sf_list.move_up"),
+                        (i, RowAction::MoveUp),
+                    ));
                 }
-                if i + 1 < settings.global_sf_config.entries.len()
-                    && ui
-                        .add(crate::widgets::menu::menu_item_button(
-                            ui,
-                            false,
-                            t!("sf_list.move_down"),
-                        ))
-                        .clicked()
-                {
-                    action = Some((i, RowAction::MoveDown));
-                    ui.close();
+                if i + 1 < settings.global_sf_config.entries.len() {
+                    menu.item(crate::widgets::context_menu::MenuItem::new(
+                        t!("sf_list.move_down"),
+                        (i, RowAction::MoveDown),
+                    ));
                 }
-                crate::widgets::menu::separator(ui);
-                if ui
-                    .add(crate::widgets::menu::menu_item_button(
-                        ui,
-                        false,
-                        t!("sf_list.delete"),
-                    ))
-                    .clicked()
-                {
-                    action = Some((i, RowAction::Remove));
-                    ui.close();
+                if i > 0 || i + 1 < settings.global_sf_config.entries.len() {
+                    menu.separator();
                 }
+                menu.item(crate::widgets::context_menu::MenuItem::new(
+                    t!("sf_list.delete"),
+                    (i, RowAction::Remove),
+                ));
+                menu
             });
+            if clicked.is_some() {
+                action = clicked;
+            }
         }
     });
 

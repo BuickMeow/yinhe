@@ -403,20 +403,20 @@ pub(crate) fn marker_band(
             egui::Sense::click_and_drag(),
         );
         let tick = label.tick;
-        crate::widgets::menu::context_menu(&resp, 160.0, |ui| {
-            if ui
-                .add(crate::widgets::menu::menu_item_action(
-                    ui,
-                    false,
-                    rust_i18n::t!("menu.delete_marker").as_ref(),
-                    yinhe_editor_core::shortcuts::ACTION_DELETE_MARKER,
-                ))
-                .clicked()
-            {
-                edit = Some(MarkerEdit::Delete { tick });
-                ui.close();
-            }
+        let clicked = crate::widgets::context_menu::show_for_response(&resp, || {
+            let mut menu = crate::widgets::context_menu::Menu::new();
+            menu.item(
+                crate::widgets::context_menu::MenuItem::new(
+                    rust_i18n::t!("menu.delete_marker"),
+                    (),
+                )
+                .action_id(yinhe_editor_core::shortcuts::ACTION_DELETE_MARKER),
+            );
+            menu
         });
+        if clicked.is_some() {
+            edit = Some(MarkerEdit::Delete { tick });
+        }
         if resp.double_clicked() {
             start_marker_rename(ui, id_salt, tick, markers);
         } else if resp.dragged() {

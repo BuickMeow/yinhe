@@ -97,84 +97,121 @@ pub(crate) fn color_edit_button(
         }
     }
 
+    let picker_w = PANEL_W
+        .max(labeled_values_min_width(&btn.ctx, &["R", "G", "B", "A"]))
+        .max(labeled_values_min_width(&btn.ctx, &["H", "S", "V"]));
+    let picker_w = crate::widgets::popup::clamp_width(&btn.ctx, picker_w);
     egui::Popup::from_toggle_button_response(&btn)
         .id(popup_id)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(picker_w)
         .show(|ui| {
+            crate::widgets::popup::fit_width(ui, picker_w);
             let mut hsva = Hsva::from(*color);
             let mut changed = false;
 
-            // ── RGBA 数值行（0-255，含 alpha）──
-            let mut rgba = hsva.to_srgba_unmultiplied();
-            let rgba_changed = labeled_values_row(ui, &["R", "G", "B", "A"], |ui, i, w| {
-                ui.add(
-                    crate::widgets::numeric_input::decimal_drag_value(&mut rgba[i])
-                        .range(0..=255)
-                        .width(w),
-                )
-                .changed()
-            });
-            changed |= rgba_changed;
-            if rgba_changed {
-                hsva = Hsva::from_srgba_unmultiplied(rgba);
-            }
-
-            // ── HSV 数值行（H 0-360°、S/V 0-100%）──
-            changed |= labeled_values_row(ui, &["H", "S", "V"], |ui, i, w| match i {
-                0 => {
-                    let mut h = hsva.h * 360.0;
-                    let c = ui
-                        .add(
-                            crate::widgets::numeric_input::decimal_drag_value(&mut h)
-                                .range(0.0..=360.0)
-                                .suffix("°")
+            egui::ScrollArea::vertical()
+                .id_salt(popup_id.with("scroll"))
+                .max_height(crate::widgets::popup::max_scroll_height(ui.ctx()))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    // ── RGBA 数值行（0-255，含 alpha）──
+                    let mut rgba = hsva.to_srgba_unmultiplied();
+                    let rgba_changed = labeled_values_row(ui, &["R", "G", "B", "A"], |ui, i, w| {
+                        ui.add(
+                            crate::widgets::numeric_input::decimal_drag_value(&mut rgba[i])
+                                .range(0..=255)
                                 .width(w),
                         )
-                        .changed();
-                    hsva.h = h / 360.0;
-                    c
-                }
-                1 => {
-                    let mut s = hsva.s * 100.0;
-                    let c = ui
-                        .add(
-                            crate::widgets::numeric_input::decimal_drag_value(&mut s)
-                                .range(0.0..=100.0)
-                                .suffix("%")
-                                .width(w),
-                        )
-                        .changed();
-                    hsva.s = s / 100.0;
-                    c
-                }
-                _ => {
-                    let mut v = hsva.v * 100.0;
-                    let c = ui
-                        .add(
-                            crate::widgets::numeric_input::decimal_drag_value(&mut v)
-                                .range(0.0..=100.0)
-                                .suffix("%")
-                                .width(w),
-                        )
-                        .changed();
-                    hsva.v = v / 100.0;
-                    c
-                }
-            });
+                        .changed()
+                    });
+                    changed |= rgba_changed;
+                    if rgba_changed {
+                        hsva = Hsva::from_srgba_unmultiplied(rgba);
+                    }
 
-            // ── SV 色板 ──
-            changed |= sv_panel(ui, &mut hsva);
+                    // ── HSV 数值行（H 0-360°、S/V 0-100%）──
+                    changed |= labeled_values_row(ui, &["H", "S", "V"], |ui, i, w| match i {
+                        0 => {
+                            let mut h = hsva.h * 360.0;
+                            let c = ui
+                                .add(
+                                    crate::widgets::numeric_input::decimal_drag_value(&mut h)
+                                        .range(0.0..=360.0)
+                                        .suffix("°")
+                                        .width(w),
+                                )
+                                .changed();
+                            hsva.h = h / 360.0;
+                            c
+                        }
+                        1 => {
+                            let mut s = hsva.s * 100.0;
+                            let c = ui
+                                .add(
+                                    crate::widgets::numeric_input::decimal_drag_value(&mut s)
+                                        .range(0.0..=100.0)
+                                        .suffix("%")
+                                        .width(w),
+                                )
+                                .changed();
+                            hsva.s = s / 100.0;
+                            c
+                        }
+                        _ => {
+                            let mut v = hsva.v * 100.0;
+                            let c = ui
+                                .add(
+                                    crate::widgets::numeric_input::decimal_drag_value(&mut v)
+                                        .range(0.0..=100.0)
+                                        .suffix("%")
+                                        .width(w),
+                                )
+                                .changed();
+                            hsva.v = v / 100.0;
+                            c
+                        }
+                    });
 
-            // ── 色相条 ──
-            changed |= hue_bar(ui, &mut hsva);
+                    // ── SV 色板 ──
+                    changed |= sv_panel(ui, &mut hsva);
 
-            if changed {
-                *color = egui::Color32::from(hsva);
-                btn.mark_changed();
-            }
+                    // ── 色相条 ──
+                    changed |= hue_bar(ui, &mut hsva);
+
+                    if changed {
+                        *color = egui::Color32::from(hsva);
+                        btn.mark_changed();
+                    }
+                });
         });
 
     btn
+}
+
+/// 数值行最小内容宽：每个标签列 + 每个数值框的最小可用宽 + 列间距。
+fn labeled_values_min_width(ctx: &egui::Context, labels: &[&str]) -> f32 {
+    let font =
+        egui::FontId::proportional(crate::scaling::scaled_font(ctx, crate::theme::BODY_FONT));
+    let label_w = labels
+        .iter()
+        .map(|label| {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    (*label).to_string(),
+                    font.clone(),
+                    crate::theme::text_primary(),
+                )
+                .size()
+                .x
+            })
+        })
+        .fold(0.0_f32, f32::max);
+    let pad_x = crate::scaling::scaled_font(ctx, 6.0).round();
+    let field_min = ctx.global_style().spacing.interact_size.x + 2.0 * pad_x;
+    let gap = 4.0;
+    let n = labels.len() as f32;
+    n * (label_w + field_min) + (2.0 * n - 1.0) * gap
 }
 
 const PANEL_W: f32 = 240.0;

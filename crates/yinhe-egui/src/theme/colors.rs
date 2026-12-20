@@ -243,10 +243,10 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
         // 所有弹窗四边统一 8px 内边距（默认 6 过窄），左右/上下各自对称；
         // 配合行内 `(行高-字高)/2` 的左右/上下对称边距 → 首行文字左=上=下。
         style.spacing.menu_margin = egui::Margin::same(8);
-        // Area 首次测量的默认父尺寸（egui 默认 600×400）：Popup/菜单里的
-        // ScrollArea 会按这个上限收缩，导致窗口够高时内容仍被压进 400px 滚动。
-        // 放大到约束矩形级，由 Area::constrain 与各 ScrollArea 的 max_height 决定真实上限。
-        style.spacing.default_area_size = egui::vec2(4096.0, 4096.0);
+        // 所有弹层必须通过 `widgets::popup` 按内容测量并显式给出宽度：默认宽度设 0，
+        // 未显式给宽的 justified 弹层会收缩而非铺满 4096 像素。高度保持放大，
+        // 让首轮测量的 ScrollArea 由视口约束而不是 egui 默认 400 截断。
+        style.spacing.default_area_size = egui::vec2(0.0, 4096.0);
     });
 }
 
@@ -298,6 +298,10 @@ mod tests {
             assert_eq!(margin.left, margin.right, "弹窗左右内边距对称");
             assert_eq!(margin.top, margin.bottom, "弹窗上下内边距对称");
             assert!(margin.left >= 8, "弹窗内边距不应过窄，实际 {}", margin.left);
+            assert_eq!(
+                style.spacing.default_area_size.x, 0.0,
+                "Area 默认宽度必须为 0，弹层宽度必须显式测量，防止无约束铺满"
+            );
             assert!(
                 style.spacing.default_area_size.y > 400.0,
                 "Area 默认高度不能仍是 400，否则弹窗内 ScrollArea 会被迫滚动"

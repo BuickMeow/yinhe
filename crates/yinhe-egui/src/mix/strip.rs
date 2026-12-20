@@ -446,6 +446,12 @@ pub(crate) fn open_dock_context(
     app.dock_selected = None;
 }
 
+enum HeaderMenuChoice {
+    FocusInfo,
+    OpenDock,
+    Action(MixAction),
+}
+
 /// 通道条色带右键菜单：通道属性 / 设备链 / 自动化 / 重置 / 冻结。
 pub(crate) fn header_context_menu(
     app: &mut App,
@@ -455,68 +461,86 @@ pub(crate) fn header_context_menu(
     actions: &mut Vec<MixAction>,
 ) {
     let ch = context;
-    crate::widgets::menu::context_menu(resp, 180.0, |ui| {
-        crate::widgets::menu::action(ui, t!("panel.section.channel").to_string(), "", |_| {
-            focus_channel_info(app, ch)
-        });
-        crate::widgets::menu::action(ui, t!("arrange.open_device_chain").to_string(), "", |_| {
-            open_dock_context(app, idx, context)
-        });
-        crate::widgets::menu::separator(ui);
+    let mixed_lc = app.docs.workspace().documents[idx]
+        .mixer
+        .channel_sends
+        .iter()
+        .any(|send| send.target == ch);
+    let frozen = app.docs.workspace().documents[idx]
+        .mixer
+        .node(ch)
+        .is_some_and(|node| node.freeze.is_some());
+    let stale = app.docs.workspace().documents[idx].freeze_is_stale(ch);
+    let freeze_label = if stale {
+        t!("mix.refreeze").to_string()
+    } else {
+        t!("mix.freeze").to_string()
+    };
+    let reset_gain = reset_gain_action(app, idx, ch);
+    let reset_pan = if ch != ChannelId::Master {
+        reset_pan_action(app, idx, ch)
+    } else {
+        None
+    };
+
+    let clicked = crate::widgets::context_menu::show_for_response(resp, || {
+        use crate::widgets::context_menu::{Menu, MenuItem};
+        let mut menu = Menu::new();
+        menu.item(MenuItem::new(
+            t!("panel.section.channel"),
+            HeaderMenuChoice::FocusInfo,
+        ));
+        menu.item(MenuItem::new(
+            t!("arrange.open_device_chain"),
+            HeaderMenuChoice::OpenDock,
+        ));
+        menu.separator();
         if let Some(action) = volume_automation(ch) {
-            crate::widgets::menu::action(
-                ui,
-                t!("mix.add_volume_automation").to_string(),
-                "",
-                |_| actions.push(action),
-            );
+            menu.item(MenuItem::new(
+                t!("mix.add_volume_automation"),
+                HeaderMenuChoice::Action(action),
+            ));
         }
         if ch != ChannelId::Master
             && let Some(action) = pan_automation(ch)
         {
-            crate::widgets::menu::action(ui, t!("mix.add_pan_automation").to_string(), "", |_| {
-                actions.push(action)
-            });
+            menu.item(MenuItem::new(
+                t!("mix.add_pan_automation"),
+                HeaderMenuChoice::Action(action),
+            ));
         }
-        let mixed_lc = app.docs.workspace_mut().documents[idx]
-            .mixer
-            .channel_sends
-            .iter()
-            .any(|send| send.target == ch);
         if !mixed_lc && ch != ChannelId::Master {
-            let node = ch;
-            let frozen = app.docs.workspace_mut().documents[idx]
-                .mixer
-                .node(node)
-                .is_some_and(|node| node.freeze.is_some());
-            let stale = app.docs.workspace_mut().documents[idx].freeze_is_stale(node);
-            crate::widgets::menu::separator(ui);
+            menu.separator();
             if frozen {
-                crate::widgets::menu::action(ui, t!("mix.unfreeze").to_string(), "", |_| {
-                    actions.push(MixAction::UnfreezeChannel { node })
-                });
+                menu.item(MenuItem::new(
+                    t!("mix.unfreeze"),
+                    HeaderMenuChoice::Action(MixAction::UnfreezeChannel { node: ch }),
+                ));
             }
-            let label = if stale {
-                t!("mix.refreeze")
-            } else {
-                t!("mix.freeze")
-            };
-            crate::widgets::menu::action(ui, label.to_string(), "", |_| {
-                actions.push(MixAction::FreezeChannel { channel: ch })
-            });
+            menu.item(MenuItem::new(
+                freeze_label.as_str(),
+                HeaderMenuChoice::Action(MixAction::FreezeChannel { channel: ch }),
+            ));
         }
-        crate::widgets::menu::separator(ui);
-        crate::widgets::menu::action(ui, t!("mix.reset_gain").to_string(), "", |_| {
-            actions.push(reset_gain_action(app, idx, ch))
-        });
-        if ch != ChannelId::Master {
-            crate::widgets::menu::action(ui, t!("mix.reset_pan").to_string(), "", |_| {
-                if let Some(action) = reset_pan_action(app, idx, ch) {
-                    actions.push(action);
-                }
-            });
+        menu.separator();
+        menu.item(MenuItem::new(
+            t!("mix.reset_gain"),
+            HeaderMenuChoice::Action(reset_gain),
+        ));
+        if let Some(action) = reset_pan {
+            menu.item(MenuItem::new(
+                t!("mix.reset_pan"),
+                HeaderMenuChoice::Action(action),
+            ));
         }
+        menu
     });
+    match clicked {
+        Some(HeaderMenuChoice::FocusInfo) => focus_channel_info(app, ch),
+        Some(HeaderMenuChoice::OpenDock) => open_dock_context(app, idx, context),
+        Some(HeaderMenuChoice::Action(action)) => actions.push(action),
+        None => {}
+    }
 }
 
 pub(crate) fn volume_automation(ch: ChannelId) -> Option<MixAction> {

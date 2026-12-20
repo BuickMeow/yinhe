@@ -114,15 +114,27 @@ pub fn show(
                 if more.hovered() {
                     hovered_hint = Some(t!("hint.tool_bar.more").to_string());
                 }
+                let width = crate::widgets::popup::clamp_width(&more.ctx, btn_size.x);
                 egui::Popup::from_toggle_button_response(&more)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                    .width(width)
                     .show(|ui| {
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = spacing_x;
-                            for tool in ALL_TOOLS.iter().skip(n_visible) {
-                                tool_button(ui, *tool, active_tool, btn_size);
-                            }
-                        });
+                        crate::widgets::popup::fit_width(ui, width);
+                        crate::widgets::menu::popup_scroll(
+                            ui,
+                            ("pr_tool_overflow_scroll", more.id),
+                            |ui| {
+                                ui.with_layout(
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = spacing_x;
+                                        for tool in ALL_TOOLS.iter().skip(n_visible) {
+                                            tool_button(ui, *tool, active_tool, btn_size);
+                                        }
+                                    },
+                                );
+                            },
+                        );
                     });
             }
             // ── 右侧视图开关：方向 / Scale / 调式选择 ──

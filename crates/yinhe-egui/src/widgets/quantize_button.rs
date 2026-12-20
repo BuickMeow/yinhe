@@ -77,8 +77,11 @@ pub(crate) fn show_ruler(
     ));
 
     let mut pending = None;
+    let width =
+        crate::widgets::popup::clamp_width(&resp.ctx, crate::widgets::quantize_popup::POPUP_W);
     egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width)
         .show(|ui| {
             super::quantize_popup::show(ui, ppq, current, auto_resolved, &mut pending);
         });
@@ -112,8 +115,11 @@ pub(crate) fn show_toolbar(
     }
 
     let mut pending = None;
+    let width =
+        crate::widgets::popup::clamp_width(&resp.ctx, crate::widgets::quantize_popup::POPUP_W);
     egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width)
         .show(|ui| {
             super::quantize_popup::show(ui, ppq, current, auto_resolved, &mut pending);
         });

@@ -174,44 +174,28 @@ pub fn sf_list(ui: &mut egui::Ui, entries: &mut Vec<SfEntry>, salt: &str) -> boo
             }
 
             // ── 右键菜单 ──
-            let mut action: Option<SfAction> = None;
-            crate::widgets::menu::context_menu(&resp, 100.0, |ui| {
-                if i > 0
-                    && ui
-                        .add(crate::widgets::menu::menu_item_button(
-                            ui,
-                            false,
-                            t!("sf_list.move_up"),
-                        ))
-                        .clicked()
-                {
-                    action = Some(SfAction::MoveUp);
-                    ui.close();
+            let action = crate::widgets::context_menu::show_for_response(&resp, || {
+                let mut menu = crate::widgets::context_menu::Menu::new();
+                if i > 0 {
+                    menu.item(crate::widgets::context_menu::MenuItem::new(
+                        t!("sf_list.move_up"),
+                        SfAction::MoveUp,
+                    ));
                 }
-                if i + 1 < total
-                    && ui
-                        .add(crate::widgets::menu::menu_item_button(
-                            ui,
-                            false,
-                            t!("sf_list.move_down"),
-                        ))
-                        .clicked()
-                {
-                    action = Some(SfAction::MoveDown);
-                    ui.close();
+                if i + 1 < total {
+                    menu.item(crate::widgets::context_menu::MenuItem::new(
+                        t!("sf_list.move_down"),
+                        SfAction::MoveDown,
+                    ));
                 }
-                crate::widgets::menu::separator(ui);
-                if ui
-                    .add(crate::widgets::menu::menu_item_button(
-                        ui,
-                        false,
-                        t!("sf_list.delete"),
-                    ))
-                    .clicked()
-                {
-                    action = Some(SfAction::Remove);
-                    ui.close();
+                if i > 0 || i + 1 < total {
+                    menu.separator();
                 }
+                menu.item(crate::widgets::context_menu::MenuItem::new(
+                    t!("sf_list.delete"),
+                    SfAction::Remove,
+                ));
+                menu
             });
             match action {
                 Some(SfAction::MoveUp) => {

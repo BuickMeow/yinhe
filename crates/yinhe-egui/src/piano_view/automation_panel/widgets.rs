@@ -49,12 +49,13 @@ pub(crate) fn handle_split_drag(
 /// combo 列通用的「图标按钮 + 下挂弹出菜单」外壳。
 ///
 /// `content` 返回 `Some(v)` 表示已选择：关闭菜单并把 `v` 返回给调用方。
-/// target 选择器和锚点插值选择器共用这套打开/关闭/点外部关闭逻辑。
+/// 宽度由调用方按内容测量传入，弹层统一按视口夹紧、限制高度并复用 egui
+/// 弹层的定位/关闭生命周期。
 fn combo_menu<T>(
     ui: &mut egui::Ui,
     icon: egui_material_icons::MaterialIcon,
     tooltip: &str,
-    id_suffix: &'static str,
+    width: f32,
     content: impl FnOnce(&mut egui::Ui) -> Option<T>,
 ) -> Option<T> {
     let resp = crate::widgets::hover::hover_button(
@@ -66,35 +67,21 @@ fn combo_menu<T>(
         tooltip,
     );
     crate::widgets::hint::hover(ui.ctx(), &resp, tooltip);
-    let popup_id = ui.scope_id().with(id_suffix);
-    let is_open = ui
-        .data_mut(|d| d.get_persisted::<bool>(popup_id))
-        .unwrap_or(false);
-    if resp.clicked() {
-        ui.data_mut(|d| d.insert_persisted(popup_id, !is_open));
-    }
-    if !is_open {
-        return None;
-    }
+    let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
     let mut chosen = None;
-    let area_resp = egui::Area::new(popup_id)
-        .order(egui::Order::Foreground)
-        .fixed_pos(egui::pos2(resp.rect.left(), resp.rect.bottom()))
-        .show(ui.ctx(), |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                chosen = content(ui);
-                if chosen.is_some() {
-                    ui.ctx().data_mut(|d| d.insert_persisted(popup_id, false));
-                }
+    let _ = egui::Popup::from_toggle_button_response(&resp)
+        .align(egui::RectAlign::BOTTOM_START)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width)
+        .show(|ui| {
+            crate::widgets::popup::fit_width(ui, width);
+            chosen = crate::widgets::menu::popup_scroll(ui, ("auto_combo_scroll", resp.id), |ui| {
+                content(ui)
             });
+            if chosen.is_some() {
+                ui.close();
+            }
         });
-    if ui.input(|i| i.pointer.any_pressed())
-        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-        && !area_resp.response.rect.contains(pos)
-        && !resp.rect.contains(pos)
-    {
-        ui.data_mut(|d| d.insert_persisted(popup_id, false));
-    }
     chosen
 }
 
@@ -120,39 +107,34 @@ pub(crate) fn show_target_combo(
         ui.set_clip_rect(combo_inner.intersect(panels_area_rect));
         let layout = egui::Layout::top_down(egui::Align::Center);
         ui.with_layout(layout, |ui| {
+            let targets = automation_targets(channel);
+            let ctx = ui.ctx().clone();
+            let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+            // 动态宽度：按最宽条目测量（原固定 140 会把长名截断）。
+            let font = egui::TextStyle::Button.resolve(&ctx.global_style());
+            let measure = |s: &str| {
+                ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)
+                        .size()
+                        .x
+                })
+            };
+            let stepper_w = scale(96.0);
+            let mut content_w = measure(t!("automation.velocity").as_ref());
+            for target in &targets {
+                content_w = content_w.max(measure(&target.display_name()));
+            }
+            content_w = content_w
+                .max(measure(t!("automation.custom_cc").as_ref()) + stepper_w + scale(10.0));
+            content_w = content_w
+                .max(measure(t!("automation.custom_rpn").as_ref()) + stepper_w + scale(10.0));
+            let target_w = (content_w + scale(24.0)).clamp(scale(150.0), scale(380.0));
             combo_menu(
                 ui,
                 ICON_TIMELINE,
                 t!("hint.pr.target_combo").as_ref(),
-                "auto_target_popup",
+                target_w,
                 |ui| {
-                    let ctx = ui.ctx().clone();
-                    let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
-                    let targets = automation_targets(channel);
-                    // 动态宽度：按最宽条目测量（原固定 140 会把长名截断）。
-                    let font = egui::TextStyle::Button.resolve(ui.style());
-                    let measure = |s: &str| {
-                        ctx.fonts_mut(|f| {
-                            f.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)
-                                .size()
-                                .x
-                        })
-                    };
-                    let stepper_w = scale(96.0);
-                    let mut content_w = measure(t!("automation.velocity").as_ref());
-                    for target in &targets {
-                        content_w = content_w.max(measure(&target.display_name()));
-                    }
-                    content_w = content_w.max(
-                        measure(t!("automation.custom_cc").as_ref()) + stepper_w + scale(10.0),
-                    );
-                    content_w = content_w.max(
-                        measure(t!("automation.custom_rpn").as_ref()) + stepper_w + scale(10.0),
-                    );
-                    let width = (content_w + scale(24.0)).clamp(scale(150.0), scale(380.0));
-                    ui.set_min_width(width);
-                    ui.set_max_width(width);
-
                     let mut picked = false;
                     // Conductor 与其他轨道显示范围一致（仅 Tempo 可编辑由 dispatch 层限制）
                     let vel_selected = panel.show_velocity;
@@ -273,25 +255,35 @@ pub(crate) fn show_target_combo(
                     .or_else(|| lane.events.first())
                     .map(|e| e.shape)
                     .unwrap_or_else(|| lane.target.default_shape());
+                let step = t!("automation.step");
+                let linear = t!("automation.linear");
+                let selected_text = if has_selection {
+                    t!("automation.shape_selected", n = ticks.len()).to_string()
+                } else {
+                    t!("automation.shape_all", n = ticks.len()).to_string()
+                };
+                let ctx = ui.ctx().clone();
+                let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
+                let text_w = [step.as_ref(), linear.as_ref(), selected_text.as_str()]
+                    .into_iter()
+                    .map(|label| crate::widgets::menu::measure_item_width(&ctx, label, None))
+                    .fold(0.0, f32::max);
+                let easing_w = scale(52.0) + scale(44.0) * 2.0 + scale(2.0) * 2.0;
+                let shape_w = text_w.max(easing_w);
                 if let Some(shape) = combo_menu(
                     ui,
                     ICON_SHOW_CHART,
                     t!("hint.pr.anchor_shape").as_ref(),
-                    "auto_shape_popup",
+                    shape_w,
                     |ui| {
-                        ui.set_min_width(crate::scaling::scaled_font(ui.ctx(), 210.0));
-                        ui.label(if has_selection {
-                            t!("automation.shape_selected", n = ticks.len()).to_string()
-                        } else {
-                            t!("automation.shape_all", n = ticks.len()).to_string()
-                        });
+                        ui.label(selected_text.as_str());
                         ui.separator();
                         let mut chosen: Option<SegmentShape> = None;
                         if ui
                             .add(crate::widgets::menu::menu_item_button(
                                 ui,
                                 current == SegmentShape::Step,
-                                t!("automation.step"),
+                                step.as_ref(),
                             ))
                             .clicked()
                         {
@@ -301,7 +293,7 @@ pub(crate) fn show_target_combo(
                             .add(crate::widgets::menu::menu_item_button(
                                 ui,
                                 current.is_linear(),
-                                t!("automation.linear"),
+                                linear.as_ref(),
                             ))
                             .clicked()
                         {

@@ -60,6 +60,7 @@ pub(crate) fn show_toolbar(
     let mut changed = false;
     egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(crate::widgets::popup::clamp_width(&resp.ctx, POPUP_W))
         .show(|ui| {
             if show_popup(ui, settings, ppq) {
                 changed = true;
@@ -75,8 +76,7 @@ pub(crate) fn show_toolbar(
 fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool {
     ui.spacing_mut().item_spacing.y = 4.0;
     ui.spacing_mut().item_spacing.x = 4.0;
-    ui.set_min_width(POPUP_W);
-    ui.set_max_width(POPUP_W);
+    crate::widgets::popup::fit_width(ui, POPUP_W);
     let mut changed = false;
 
     // ── 启用 / 关闭 ──
@@ -107,9 +107,8 @@ fn show_popup(ui: &mut egui::Ui, settings: &mut AudioSettings, ppq: u32) -> bool
     );
     let row_h = control::h(ui.ctx());
     let pitch = row_h + ui.spacing().item_spacing.y;
-    // 下方还要留一行 tick 输入，滚动视口只吃掉剩下的高度。
-    let avail =
-        (ui.ctx().content_rect().max.y - ui.cursor().min.y - 12.0 - pitch * 2.0).max(pitch * 4.0);
+    // 下方还要留一行 tick 输入，滚动视口只吃掉剩下的视口高度（不依赖弹层落点）。
+    let avail = (crate::widgets::popup::max_scroll_height(ui.ctx()) - pitch * 2.0).max(pitch);
     let max_h = scroll::snap_rows(avail, pitch, None);
     egui::ScrollArea::vertical()
         .id_salt("square_lock_base_scroll")

@@ -321,49 +321,77 @@ pub fn show_events(
                 true,
             );
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("event_browser.filter.title"));
+            let filter_labels = [
+                t!("event_browser.filter.notes"),
+                t!("event_browser.filter.automation"),
+                t!("event_browser.filter.pc"),
+                t!("event_browser.filter.text"),
+                t!("event_browser.filter.tempo"),
+                t!("event_browser.filter.timesig"),
+                t!("event_browser.filter.keysig"),
+                t!("event_browser.filter.markers"),
+            ];
+            let width = filter_labels
+                .iter()
+                .map(|label| {
+                    crate::widgets::menu::measure_item_width(ui.ctx(), label.as_ref(), None)
+                        + crate::scaling::scaled_font(ui.ctx(), 20.0)
+                })
+                .fold(0.0, f32::max);
+            let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
             egui::Popup::from_toggle_button_response(&resp)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .width(width)
                 .show(|ui| {
-                    ui.set_min_width(150.0);
-                    ui.spacing_mut().item_spacing.y = crate::theme::GAP_SM;
-                    ui.label(t!("event_browser.filter.title"));
-                    let f = &mut state.filter;
-                    crate::ui_kit::compat::checkbox(
+                    crate::widgets::popup::fit_width(ui, width);
+                    crate::widgets::menu::popup_scroll(
                         ui,
-                        &mut f.notes,
-                        t!("event_browser.filter.notes"),
-                    );
-                    crate::ui_kit::compat::checkbox(
-                        ui,
-                        &mut f.automation,
-                        t!("event_browser.filter.automation"),
-                    );
-                    crate::ui_kit::compat::checkbox(ui, &mut f.pc, t!("event_browser.filter.pc"));
-                    crate::ui_kit::compat::checkbox(
-                        ui,
-                        &mut f.text,
-                        t!("event_browser.filter.text"),
-                    );
-                    ui.separator();
-                    crate::ui_kit::compat::checkbox(
-                        ui,
-                        &mut f.tempo,
-                        t!("event_browser.filter.tempo"),
-                    );
-                    crate::ui_kit::compat::checkbox(
-                        ui,
-                        &mut f.time_sig,
-                        t!("event_browser.filter.timesig"),
-                    );
-                    crate::ui_kit::compat::checkbox(
-                        ui,
-                        &mut f.key_sig,
-                        t!("event_browser.filter.keysig"),
-                    );
-                    crate::ui_kit::compat::checkbox(
-                        ui,
-                        &mut f.markers,
-                        t!("event_browser.filter.markers"),
+                        ("event_filter_scroll", resp.id),
+                        |ui| {
+                            ui.label(t!("event_browser.filter.title"));
+                            let f = &mut state.filter;
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.notes,
+                                t!("event_browser.filter.notes"),
+                            );
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.automation,
+                                t!("event_browser.filter.automation"),
+                            );
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.pc,
+                                t!("event_browser.filter.pc"),
+                            );
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.text,
+                                t!("event_browser.filter.text"),
+                            );
+                            ui.separator();
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.tempo,
+                                t!("event_browser.filter.tempo"),
+                            );
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.time_sig,
+                                t!("event_browser.filter.timesig"),
+                            );
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.key_sig,
+                                t!("event_browser.filter.keysig"),
+                            );
+                            crate::ui_kit::compat::checkbox(
+                                ui,
+                                &mut f.markers,
+                                t!("event_browser.filter.markers"),
+                            );
+                        },
                     );
                 });
         },

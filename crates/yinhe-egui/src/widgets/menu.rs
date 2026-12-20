@@ -37,43 +37,6 @@ pub(crate) fn menu_item_button(
     }
 }
 
-/// 命令层菜单项：与 [`menu_item_button`] 相同，但按动作 id 自动补上快捷键文本。
-///
-/// 快捷键从 `egui::Context` 的临时数据读取（由 `App` 每帧写入一份），
-/// 这样深层的右键菜单不必为了显示一个快捷键而把整个 `App` 透传下来。
-/// 没有绑定快捷键的动作不显示右侧文本。
-pub(crate) fn menu_item_action(
-    ui: &egui::Ui,
-    selected: bool,
-    text: impl Into<egui::WidgetText>,
-    action_id: &str,
-) -> MenuItemButton {
-    let item = menu_item_button(ui, selected, text);
-    match crate::shortcuts::shortcut_text_for(ui.ctx(), action_id) {
-        Some(label) => item.shortcut_text(label),
-        None => item,
-    }
-}
-
-/// 右键菜单项：点击后执行 `on_click` 并关闭菜单。
-///
-/// 统一「加菜单项 → clicked → 执行 → ui.close()」的样板，避免每个菜单
-/// 重复五段式代码，也保证所有右键菜单的关闭语义一致。
-pub(crate) fn action(
-    ui: &mut egui::Ui,
-    text: impl Into<egui::WidgetText>,
-    action_id: &str,
-    on_click: impl FnOnce(&mut egui::Ui),
-) {
-    if ui
-        .add(menu_item_action(ui, false, text, action_id))
-        .clicked()
-    {
-        on_click(ui);
-        ui.close();
-    }
-}
-
 /// 弹窗菜单统一滚动容器：行距 4、行高 24，视口高度取「行高+行距」整数倍。
 ///
 /// 所有 popup / 右键菜单都走这里，避免矮窗口下 ScrollArea 按像素硬裁出
@@ -90,9 +53,7 @@ pub(crate) fn popup_scroll<R>(
     // 可用高度只由视口决定，不依赖弹层当前落点（cursor.min.y）：
     // 弹层落点由上一帧尺寸决定，若高度又反过来依赖落点，上下翻转时会
     // 一帧变矮、一帧变高，导致首帧跳动和测量震荡。
-    let screen = ui.ctx().content_rect();
-    let edge = crate::scaling::scaled_font(ui.ctx(), 8.0);
-    let avail = (screen.height() - edge * 2.0).max(pitch);
+    let avail = super::popup::max_scroll_height(ui.ctx()).max(pitch);
     let max_h = super::scroll::snap_rows(avail, pitch, None);
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
@@ -100,6 +61,43 @@ pub(crate) fn popup_scroll<R>(
         .auto_shrink([false, true])
         .show(ui, add_contents)
         .inner
+}
+
+/// 按 `MenuItemButton` 的实际字体与行内边距测量一条菜单内容宽。
+///
+/// 菜单宽度必须由内容决定：文本走当前主题的 `Button` 字体（已含字体缩放），
+/// 左右内边距与渲染共用 [`item_pad`]，避免测量和绘制各写一套公式。
+pub(crate) fn measure_item_width(ctx: &egui::Context, label: &str, shortcut: Option<&str>) -> f32 {
+    let font = egui::TextStyle::Button.resolve(&ctx.global_style());
+    let label_w = ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    });
+    let mut width = item_pad(ctx, control::h(ctx)) * 2.0 + label_w;
+    if let Some(shortcut) = shortcut {
+        let shortcut_w = ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(shortcut.to_owned(), font, egui::Color32::WHITE)
+                .size()
+                .x
+                .min(120.0)
+        });
+        width += crate::scaling::scaled_font(ctx, 4.0) + shortcut_w;
+    }
+    width
+}
+
+/// 一组纯文本菜单项所需的内容宽度（取最宽项）。
+pub(crate) fn measure_labels_width<'a>(
+    ctx: &egui::Context,
+    labels: impl IntoIterator<Item = &'a str>,
+) -> f32 {
+    labels
+        .into_iter()
+        .map(|label| measure_item_width(ctx, label, None))
+        .fold(0.0, f32::max)
 }
 
 /// 菜单分隔线：复用行间现有的 4px 间距画一条 1px 细线，不额外占一整行。
@@ -117,49 +115,6 @@ pub(crate) fn separator(ui: &mut egui::Ui) {
     let x_range = egui::Rangef::new(cursor.min.x, cursor.min.x + ui.available_width());
     ui.painter()
         .hline(x_range, y, egui::Stroke::new(1.0, crate::theme::line_fg()));
-}
-
-/// 固定宽度的右键菜单。
-///
-/// egui 0.37 的 `Response::context_menu` 不再读取 `spacing.menu_width`，弹窗内容
-/// 会按 `available_width`（通常是整块屏幕）铺开。这里与 transport bar 的
-/// `Popup::width(menu_w)` 一致，在 popup 层直接给定宽度，菜单项仍铺满菜单。
-pub(crate) fn context_menu(
-    response: &egui::Response,
-    width: f32,
-    add_contents: impl FnOnce(&mut egui::Ui),
-) {
-    egui::Popup::context_menu(response).width(width).show(|ui| {
-        ui.set_min_width(width);
-        ui.set_max_width(width);
-        popup_scroll(ui, ("context_menu_scroll", response.id), add_contents);
-    });
-}
-
-/// 固定宽度的容器右键菜单（等价 `Response::container_context_menu`，
-/// 但在 popup 层给定宽度，避免 egui 0.37 按屏幕宽度铺开）。
-pub(crate) fn container_context_menu(
-    response: &egui::Response,
-    width: f32,
-    add_contents: impl FnOnce(&mut egui::Ui),
-) {
-    use egui::SetOpenCommand;
-    let open = if response.container_secondary_clicked() {
-        Some(SetOpenCommand::Bool(true))
-    } else if response.container_clicked() {
-        Some(SetOpenCommand::Bool(false))
-    } else {
-        None
-    };
-    egui::Popup::menu(response)
-        .open_memory(open)
-        .at_pointer_fixed()
-        .width(width)
-        .show(|ui| {
-            ui.set_min_width(width);
-            ui.set_max_width(width);
-            popup_scroll(ui, ("container_menu_scroll", response.id), add_contents);
-        });
 }
 
 pub(crate) struct MenuItemButton {
@@ -434,49 +389,6 @@ mod tests {
                 "分隔线破坏了行网格: rows={ys:?}, pitch={pitch}"
             );
         }
-    }
-
-    /// 右键菜单由真实右键指针打开，菜单项可由真实左键指针点击。
-    #[test]
-    fn context_menu_opens_on_right_click_and_item_accepts_pointer_click() {
-        use egui_kittest::Harness;
-        use egui_kittest::kittest::Queryable as _;
-
-        #[derive(Default)]
-        struct St {
-            rect: Option<egui::Rect>,
-            clicked: usize,
-        }
-
-        let mut h = Harness::builder()
-            .allow_missing_glyphs()
-            .with_size(egui::vec2(320.0, 200.0))
-            .build_ui_state(
-                |ui, st: &mut St| {
-                    let rect =
-                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(160.0, 80.0));
-                    st.rect = Some(rect);
-                    let resp = ui.interact(
-                        rect,
-                        ui.scope_id().with("menu_test_area"),
-                        egui::Sense::click(),
-                    );
-                    context_menu(&resp, 180.0, |ui| {
-                        if ui.add(menu_item_button(ui, false, "Run")).clicked() {
-                            st.clicked += 1;
-                            ui.close();
-                        }
-                    });
-                },
-                St::default(),
-            );
-        h.run();
-        let area = h.state().rect.expect("测试区域矩形");
-        crate::test_support::right_click_at(&mut h, area.center());
-        assert!(h.query_by_label("Run").is_some(), "右键应打开上下文菜单");
-        let item = h.get_by_label("Run").rect();
-        crate::test_support::click_at(&mut h, item.center());
-        assert_eq!(h.state().clicked, 1, "左键点击菜单项应触发动作");
     }
 
     /// 分隔线画在「下一行顶部 - 行距/2」的行间空隙中部。

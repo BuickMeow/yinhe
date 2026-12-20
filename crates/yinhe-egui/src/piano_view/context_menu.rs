@@ -8,7 +8,7 @@ use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{AutomationPanelView, PianoRollView, TimeSigEvent};
 
-use crate::arrange::context_menu::{self, TimelineMenuAction, TimelineMenuCtx};
+use crate::arrange::context_menu::{self, TimelineMenuCtx};
 
 /// PR 音乐区右键/选框右键菜单。返回是否打开（由 popup 自身持久化）。
 #[allow(clippy::too_many_arguments)]
@@ -74,20 +74,12 @@ pub(crate) fn show_pr_context_menu(
         };
         ui.data_mut(|d| d.insert_temp(cid, ctx));
     }
-    let mut actions: Vec<TimelineMenuAction> = Vec::new();
-    crate::widgets::menu::container_context_menu(&resp, 180.0, |ui| {
-        let ctx = ui
-            .data(|d| d.get_temp::<TimelineMenuCtx>(cid))
-            .unwrap_or(TimelineMenuCtx {
-                inside_selection: false,
-                has_selection: false,
-                track: None,
-                can_new_clip: false,
-                tick: 0.0,
-            });
-        context_menu::show(ui, &ctx, &mut actions);
-    });
-    context_menu::queue_actions(ui.ctx(), actions);
+    if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
+        && let Some(action) =
+            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
+    {
+        context_menu::queue_actions(ui.ctx(), [action]);
+    }
 }
 
 /// AM 自动化面板右键菜单：面板内选框/背景右键，复用同一套时间线菜单。
@@ -132,25 +124,18 @@ pub(crate) fn show_am_context_menu(
         };
         ui.data_mut(|d| d.insert_temp(cid, ctx));
     }
-    let mut actions: Vec<TimelineMenuAction> = Vec::new();
-    crate::widgets::menu::container_context_menu(&resp, 180.0, |ui| {
-        let ctx = ui
-            .data(|d| d.get_temp::<TimelineMenuCtx>(cid))
-            .unwrap_or(TimelineMenuCtx {
-                inside_selection: false,
-                has_selection: false,
-                track: Some(track_idx),
-                can_new_clip: false,
-                tick: 0.0,
-            });
-        context_menu::show(ui, &ctx, &mut actions);
-    });
-    context_menu::queue_actions(ui.ctx(), actions);
+    if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
+        && let Some(action) =
+            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
+    {
+        context_menu::queue_actions(ui.ctx(), [action]);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arrange::context_menu::TimelineMenuAction;
     use crate::chrome::action_bar::EditAction;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
