@@ -2,6 +2,69 @@
 
 use super::*;
 
+/// PR 内被阻止编辑时的中央横幅：展示 3 秒自动消失，不写标题栏通知。
+#[derive(Clone)]
+struct PrBlockedBanner {
+    doc_id: u64,
+    text: String,
+    deadline: std::time::Instant,
+}
+
+fn pr_blocked_banner_id() -> egui::Id {
+    egui::Id::unique("yinhe_pr_blocked_banner")
+}
+
+fn set_pr_blocked_banner(ctx: &egui::Context, doc_id: u64, text: String) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            pr_blocked_banner_id(),
+            PrBlockedBanner {
+                doc_id,
+                text,
+                deadline,
+            },
+        )
+    });
+    ctx.request_repaint_after(std::time::Duration::from_secs(3));
+}
+
+fn paint_pr_blocked_banner(ui: &egui::Ui, rect: egui::Rect, doc_id: u64) {
+    let id = pr_blocked_banner_id();
+    let Some(banner) = ui.ctx().data(|d| d.get_temp::<PrBlockedBanner>(id)) else {
+        return;
+    };
+    if banner.doc_id != doc_id || std::time::Instant::now() >= banner.deadline {
+        ui.ctx().data_mut(|d| d.remove::<PrBlockedBanner>(id));
+        return;
+    }
+    let ctx = ui.ctx();
+    let pad_x = crate::scaling::scaled_font(ctx, 18.0);
+    let pad_y = crate::scaling::scaled_font(ctx, 8.0);
+    let max_w = (rect.width() - crate::scaling::scaled_font(ctx, 48.0)).max(120.0);
+    let font =
+        egui::FontId::proportional(crate::scaling::scaled_font(ctx, crate::theme::BODY_FONT));
+    let painter = ui.painter().with_clip_rect(rect);
+    let galley = painter.layout(
+        banner.text.clone(),
+        font,
+        crate::theme::text_bright(),
+        max_w,
+    );
+    let size = galley.size() + egui::vec2(pad_x * 2.0, pad_y * 2.0);
+    let banner_rect = egui::Rect::from_center_size(rect.center(), size);
+    painter.rect_filled(
+        banner_rect,
+        crate::scaling::scaled_font(ctx, 10.0),
+        crate::theme::btn_bg(),
+    );
+    painter.galley(
+        banner_rect.min + egui::vec2(pad_x, pad_y),
+        galley,
+        crate::theme::warning_gold(),
+    );
+}
+
 impl App {
     /// 工程走带（AR）视图渲染 + 事件落地：主窗口与浮动窗口共用同一路径。
     ///
@@ -212,6 +275,8 @@ impl App {
                 (pr_rect.min.y + crate::theme::PR_TOOL_BAR_H).min(pr_rect.max.y),
             ),
         );
+        let pr_content_rect =
+            egui::Rect::from_min_max(egui::pos2(pr_rect.min.x, tool_rect.max.y), pr_rect.max);
         // Pianoroll GPU view
         let auto_wgpu_state = self.gpu.pr_ctx.wgpu_state().clone();
         while self.gpu.controller.len() <= idx {
@@ -280,8 +345,7 @@ impl App {
                 &mut self.docs.workspace_mut().documents[idx],
             );
             let doc = guard.as_mut();
-            let piano_rect =
-                egui::Rect::from_min_max(egui::pos2(pr_rect.min.x, tool_rect.max.y), pr_rect.max);
+            let piano_rect = pr_content_rect;
 
             let mut event = None;
             let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
@@ -745,33 +809,35 @@ impl App {
         }
 
         // PR 工具在无有效编辑目标（未选轨 / Master / 隐藏 / 锁定）时
-        // 弹出非阻塞提示，不打断用户。
+        // 在 PR 中央横向提示几秒，不打断用户、不占标题栏状态。
         if let Some(blocked) = blocked_edit.take() {
-            use crate::widgets::toast::ToastKind;
-            use crate::widgets::toast::model::toast_text;
             let tool = rust_i18n::t!(blocked.tool.label_key()).to_string();
             let msg = match blocked.reason {
                 piano_view::PrEditBlock::NoSelection => {
-                    toast_text!("toast.pr_blocked_no_track", tool = tool)
+                    rust_i18n::t!("toast.pr_blocked_no_track", tool = tool).to_string()
                 }
                 piano_view::PrEditBlock::Master => {
-                    toast_text!("toast.pr_blocked_master", tool = tool)
+                    rust_i18n::t!("toast.pr_blocked_master", tool = tool).to_string()
                 }
                 piano_view::PrEditBlock::Hidden => {
-                    toast_text!("toast.pr_blocked_hidden", tool = tool)
+                    rust_i18n::t!("toast.pr_blocked_hidden", tool = tool).to_string()
                 }
                 piano_view::PrEditBlock::Locked => {
-                    toast_text!("toast.pr_blocked_locked", tool = tool)
+                    rust_i18n::t!("toast.pr_blocked_locked", tool = tool).to_string()
                 }
                 piano_view::PrEditBlock::Unsupported => {
-                    toast_text!("toast.pr_blocked_unsupported", tool = tool)
+                    rust_i18n::t!("toast.pr_blocked_unsupported", tool = tool).to_string()
                 }
             };
-            self.platform.notifications.push(
-                ToastKind::Warning,
-                toast_text!("toast.pr_blocked_title"),
-                msg,
-            );
+            let doc_id = self
+                .docs
+                .workspace()
+                .documents
+                .get(idx)
+                .map(|d| d.doc_id)
+                .unwrap_or(0);
+            let title = rust_i18n::t!("toast.pr_blocked_title");
+            set_pr_blocked_banner(ui.ctx(), doc_id, format!("{title}: {msg}"));
         }
 
         // Handle note drag
@@ -800,5 +866,72 @@ impl App {
         if !velocity_edits.is_empty() {
             self.handle_velocity_edits(&velocity_edits);
         }
+
+        let doc_id = self
+            .docs
+            .workspace()
+            .documents
+            .get(idx)
+            .map(|d| d.doc_id)
+            .unwrap_or(0);
+        paint_pr_blocked_banner(ui, pr_content_rect, doc_id);
+    }
+}
+
+#[cfg(test)]
+mod banner_tests {
+    use super::*;
+
+    fn has_text(output: &egui::FullOutput, needle: &str) -> bool {
+        output.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text().contains(needle),
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn pr_blocked_banner_paints_and_expires() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_to_ctx(&ctx);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            set_pr_blocked_banner(ui.ctx(), 7, "无法编辑: 测试".into());
+            paint_pr_blocked_banner(ui, rect, 7);
+        });
+        assert!(has_text(&out, "测试"), "横幅应绘制在 PR 中央");
+        out.textures_delta.clear();
+
+        // 文档身份不匹配时不画且清除旧横幅。
+        let mut other = ctx.run_ui(raw.clone(), |ui| {
+            paint_pr_blocked_banner(ui, rect, 8);
+        });
+        assert!(!has_text(&other, "测试"));
+        other.textures_delta.clear();
+        assert!(ctx.data(|d| {
+            d.get_temp::<PrBlockedBanner>(pr_blocked_banner_id())
+                .is_none()
+        }));
+
+        // 过期后自动消失。
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            set_pr_blocked_banner(ui.ctx(), 7, "无法编辑: 过期".into());
+            paint_pr_blocked_banner(ui, rect, 7);
+        });
+        out.textures_delta.clear();
+        let id = pr_blocked_banner_id();
+        ctx.data_mut(|d| {
+            let mut b = d.get_temp::<PrBlockedBanner>(id).expect("banner state");
+            b.deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            d.insert_temp(id, b);
+        });
+        let mut expired = ctx.run_ui(raw, |ui| {
+            paint_pr_blocked_banner(ui, rect, 7);
+        });
+        assert!(!has_text(&expired, "过期"), "过期后横幅不应继续显示");
+        expired.textures_delta.clear();
     }
 }
