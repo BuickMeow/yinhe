@@ -30,9 +30,7 @@ pub(crate) fn show_pr_context_menu(
     quick_delete_mode: QuickDeleteMode,
 ) {
     // 用户开启「右键删除」时保留右键擦除，不抢菜单。
-    if quick_delete_mode.allows_right_click()
-        || crate::view_interaction::pointer_over_popup(ui.ctx())
-    {
+    if quick_delete_mode.allows_right_click() {
         return;
     }
     let id = ui.scope_id().with("pr_context_menu");
@@ -40,6 +38,7 @@ pub(crate) fn show_pr_context_menu(
     let cid = id.with("ctx");
     if resp.container_secondary_clicked()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        && !crate::view_interaction::overlay_at(ui.ctx(), pos)
     {
         let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
         let hit = super::drag::hit_test_note(
@@ -104,14 +103,12 @@ pub(crate) fn show_am_context_menu(
     ppq: u32,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
 ) {
-    if crate::view_interaction::pointer_over_popup(ui.ctx()) {
-        return;
-    }
     let id = ui.scope_id().with("am_context_menu");
     let resp = ui.interact(grid_area, id, egui::Sense::hover());
     let cid = id.with("ctx");
     if resp.container_secondary_clicked()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        && !crate::view_interaction::overlay_at(ui.ctx(), pos)
     {
         let ppu = panel.base.pixels_per_tick.max(f32::EPSILON);
         let raw_tick = ((pos.x - grid_area.min.x + panel.base.scroll_x) / ppu).max(0.0);
@@ -149,4 +146,76 @@ pub(crate) fn show_am_context_menu(
         context_menu::show(ui, &ctx, &mut actions);
     });
     context_menu::queue_actions(ui.ctx(), actions);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chrome::action_bar::EditAction;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+
+    /// 多帧指针回归：PR 右键菜单打开后，指针位于菜单上时不能把菜单自己挡掉，
+    /// 并且仍可点击菜单项产出命令。
+    #[test]
+    fn pr_context_menu_stays_open_while_pointer_moves_over_it() {
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(320.0, 240.0))
+            .build_ui(|ui| {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+                let view = yinhe_types::PianoRollView::default();
+                let selected = yinhe_core::Selection::default();
+                let sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+                let track_selected = HashSet::new();
+                show_pr_context_menu(
+                    ui,
+                    screen,
+                    screen,
+                    &view,
+                    None,
+                    &selected,
+                    &sel_rect,
+                    &[],
+                    &track_selected,
+                    &[],
+                    None,
+                    QuantizePreset::Fraction(1, 4),
+                    480,
+                    None,
+                    QuickDeleteMode::Off,
+                );
+            });
+        h.run();
+        crate::test_support::right_click_at(&mut h, egui::pos2(160.0, 120.0));
+        let label = rust_i18n::t!("menu.select_all");
+        assert!(
+            h.query_by_label(label.as_ref()).is_some(),
+            "右键应打开 PR 菜单"
+        );
+        let item = h.get_by_label(label.as_ref()).rect();
+        crate::test_support::hover_at(&mut h, item.center());
+        assert!(
+            h.query_by_label(label.as_ref()).is_some(),
+            "指针移到菜单上后菜单仍应保持显示"
+        );
+        let hovered_rect = h.get_by_label(label.as_ref()).rect();
+        assert!(
+            (hovered_rect.min - item.min).length() < 0.5
+                && (hovered_rect.max - item.max).length() < 0.5,
+            "菜单项位置应稳定，不能在翻转时跳动: {item:?} -> {hovered_rect:?}"
+        );
+        crate::test_support::click_at(&mut h, item.center());
+        let queued = context_menu::take_queued_actions(&h.ctx);
+        assert!(
+            queued.iter().any(|a| matches!(
+                a,
+                TimelineMenuAction::Edit {
+                    action: EditAction::SelectAll,
+                    ..
+                }
+            )),
+            "点击菜单项应产出命令"
+        );
+    }
 }

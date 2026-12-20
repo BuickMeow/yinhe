@@ -87,7 +87,12 @@ pub(crate) fn popup_scroll<R>(
     ui.spacing_mut().item_spacing.x = 4.0;
     let row_h = control::h(ui.ctx());
     let pitch = row_h + ui.spacing().item_spacing.y;
-    let avail = (ui.ctx().content_rect().max.y - ui.cursor().min.y - 12.0).max(pitch);
+    // 可用高度只由视口决定，不依赖弹层当前落点（cursor.min.y）：
+    // 弹层落点由上一帧尺寸决定，若高度又反过来依赖落点，上下翻转时会
+    // 一帧变矮、一帧变高，导致首帧跳动和测量震荡。
+    let screen = ui.ctx().content_rect();
+    let edge = crate::scaling::scaled_font(ui.ctx(), 8.0);
+    let avail = (screen.height() - edge * 2.0).max(pitch);
     let max_h = super::scroll::snap_rows(avail, pitch, None);
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
