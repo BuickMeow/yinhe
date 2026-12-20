@@ -20,7 +20,7 @@ use super::value::{TEMPO_DISPLAY_MAX, panel_max_val};
 use crate::right_panel::{InfoContent, RightTab};
 use crate::widgets::tools_panel::Tool;
 use eframe::egui;
-use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
+use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget, ChannelId};
 use yinhe_wgpu::AutomationGhost;
 
 pub(crate) enum ToolResult {
@@ -80,6 +80,7 @@ pub(crate) fn handle_automation_interaction(
     automation_lanes: &[AutomationLane],
     tempo_lane: Option<&AutomationLane>,
     track_idx: u16,
+    node: Option<ChannelId>,
     ctx: &AutomationEditCtx<'_>,
     id_base: egui::Id,
     track_colors: &[[f32; 4]],
@@ -331,8 +332,7 @@ pub(crate) fn handle_automation_interaction(
         _ => {}
     }
 
-    // 右键点击锚点 → 记录编辑信息
-    let right_click_id = ui.scope_id().with("auto_right_click").with(id_base);
+    // 右键点击锚点 → 打开锚点编辑 popup（AR / AM 共用）。
     if ictx.pointer_secondary_clicked
         && ictx.in_grid
         && let Some((_, tick)) = ictx.hit_anchor
@@ -340,23 +340,21 @@ pub(crate) fn handle_automation_interaction(
         && let Some(l) = ictx.lane
         && l.events.iter().find(|e| e.tick == tick).is_some()
     {
-        let edit_tick_id = ui.scope_id().with("auto_right_tick").with(id_base);
-        let edit_value_id = ui.scope_id().with("auto_right_value").with(id_base);
-        let was_open_id = ui.scope_id().with("auto_right_was_open").with(id_base);
-        egui_ctx.data_mut(|d| {
-            d.remove::<f64>(edit_tick_id);
-            d.remove::<f64>(edit_value_id);
-            d.remove::<bool>(was_open_id);
-            d.insert_temp(
-                right_click_id,
-                RightClickAnchor {
-                    track_idx,
-                    lane_idx: lidx,
-                    old_tick: tick,
-                    target: ictx.target.clone(),
-                },
-            );
-        });
+        let pos = ictx
+            .pos
+            .unwrap_or_else(|| egui::pos2(panel_rect.min.x, panel_rect.min.y));
+        crate::widgets::anchor_popup::request(
+            &egui_ctx,
+            crate::widgets::anchor_popup::make_request(
+                &egui_ctx,
+                track_idx,
+                lidx,
+                node,
+                ictx.target.clone(),
+                tick,
+                pos,
+            ),
+        );
     }
 
     let ghost = ghost::compute_ghost(&mut ictx);

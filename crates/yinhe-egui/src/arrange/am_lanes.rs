@@ -455,6 +455,7 @@ pub(crate) fn interact_all(
                 lanes,
                 tempo_lane,
                 r.track as u16,
+                r.node,
                 am_ctx,
                 id_base,
                 io.track_colors,

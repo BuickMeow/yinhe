@@ -108,12 +108,3 @@ pub(crate) enum SelOp {
     /// 触发 App 层三视图选框互斥，使其他视图的选框立即消失。
     ClearNoteSelection,
 }
-
-/// 右键点击锚点时记录的编辑信息。
-#[derive(Clone, Debug)]
-pub(crate) struct RightClickAnchor {
-    pub track_idx: u16,
-    pub lane_idx: usize,
-    pub old_tick: u32,
-    pub target: AutomationTarget,
-}

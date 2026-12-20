@@ -377,14 +377,6 @@ pub fn show_panels(
 
     ui.set_clip_rect(old_clip);
 
-    widgets::apply_right_click_anchor(
-        ui,
-        state.panels.len(),
-        data.automation_lanes,
-        edit.info_content,
-        edit.right_tab,
-    );
-
     // PR 在 AM 之前绘制；把本帧 marker hover 暂存到 ctx，供 piano_view 叠加高亮。
     ui.ctx().data_mut(|d| {
         d.insert_temp(

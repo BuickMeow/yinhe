@@ -32,6 +32,8 @@ use super::InfoContent;
 
 // re-export：arrange.rs 通过 `crate::right_panel::info_panel::send_skip_tracks` 调用
 pub(crate) use track::send_skip_tracks;
+// 右键锚点 popup 复用锚点字段编辑的 undo guard / Move 构造。
+pub(crate) use anchor::{LaneUndoGuard, lane_guard, move_anchor_edit};
 
 /// 「音轨属性」选项卡。返回本帧的改动结果。
 ///

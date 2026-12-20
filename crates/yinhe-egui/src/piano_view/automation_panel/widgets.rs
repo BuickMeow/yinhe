@@ -8,12 +8,10 @@ use yinhe_types::automation::{
 };
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 
-use crate::right_panel::{InfoContent, RightTab};
 use crate::theme;
 use crate::ui_kit::layout::SlotRow;
 
 use super::constants::automation_targets;
-use super::interaction;
 
 use yinhe_theme::AutomationTargetLabel;
 
@@ -351,46 +349,6 @@ fn preset_of(family: EasingFamily, direction: EasingDirection) -> Option<&'stati
     EASING_PRESETS
         .iter()
         .find(|p| p.family == family && p.direction == direction)
-}
-
-/// 右键锚点：设置 info_content 打开信息面板，并清理 interaction 记录的 temp data。
-pub(crate) fn apply_right_click_anchor(
-    ui: &mut egui::Ui,
-    panel_count: usize,
-    automation_lanes: &[AutomationLane],
-    info_content: &mut Option<InfoContent>,
-    right_tab: &mut Option<RightTab>,
-) {
-    for i in 0..panel_count {
-        let right_click_id = ui.scope_id().with("auto_right_click").with(i);
-        if let Some(anchor) = ui
-            .ctx()
-            .data(|d| d.get_temp::<interaction::RightClickAnchor>(right_click_id))
-        {
-            let event_idx = automation_lanes
-                .iter()
-                .find(|l| l.target == anchor.target)
-                .and_then(|l| l.events.iter().position(|e| e.tick == anchor.old_tick))
-                .unwrap_or(0);
-            *info_content = Some(InfoContent::Anchor {
-                track_idx: anchor.track_idx,
-                lane_idx: anchor.lane_idx,
-                event_idx,
-                target: anchor.target.clone(),
-                node: None,
-            });
-            *right_tab = Some(RightTab::Info);
-            let edit_tick_id = ui.scope_id().with("auto_right_tick").with(i);
-            let edit_value_id = ui.scope_id().with("auto_right_value").with(i);
-            let was_open_id = ui.scope_id().with("auto_right_was_open").with(i);
-            ui.ctx().data_mut(|d| {
-                d.remove::<interaction::RightClickAnchor>(right_click_id);
-                d.remove::<f64>(edit_tick_id);
-                d.remove::<f64>(edit_value_id);
-                d.remove::<bool>(was_open_id);
-            });
-        }
-    }
 }
 
 /// 面板左侧目标图标（combo 列）底部的关闭按钮：点谁删谁。

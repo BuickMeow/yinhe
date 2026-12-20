@@ -478,6 +478,9 @@ fn arrange_context_menu(
 ) {
     use super::context_menu::{self, TimelineMenuCtx};
 
+    if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
+        return;
+    }
     let id = ui.scope_id().with("arr_main_context_menu");
     let resp = ui.interact(music_rect, id, egui::Sense::hover());
     let cid = id.with("ctx");

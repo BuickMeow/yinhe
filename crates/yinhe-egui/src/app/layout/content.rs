@@ -485,6 +485,19 @@ impl App {
             }
         }
 
+        // 锚点右键编辑 popup（AR / AM 共用）：此处可安全拿到活动文档可变借用。
+        if let Some(idx) = self.docs.workspace_mut().active_doc {
+            let changed = self
+                .docs
+                .workspace_mut()
+                .documents
+                .get_mut(idx)
+                .is_some_and(|doc| crate::widgets::anchor_popup::show(ui.ctx(), doc));
+            if changed {
+                self.notify_audio_model_changed();
+            }
+        }
+
         // Request repaint during playback (or while waiting for audio thread to start)
         let is_audio_playing = self
             .audio

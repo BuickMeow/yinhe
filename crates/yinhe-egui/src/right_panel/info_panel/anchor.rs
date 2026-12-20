@@ -56,7 +56,7 @@ pub(super) fn show_anchor_info(
             );
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.tick"));
             if resp.gained_focus() {
-                guard.gained(ui, doc);
+                guard.gained(ui.ctx(), doc);
             }
             if resp.changed() {
                 let new_tick = edit_tick as u32;
@@ -67,7 +67,7 @@ pub(super) fn show_anchor_info(
                 }
             }
             if resp.lost_focus() {
-                guard.lost(ui, doc, t!("undo.edit_anchor_tick").as_ref());
+                guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_tick").as_ref());
             }
         });
 
@@ -82,7 +82,7 @@ pub(super) fn show_anchor_info(
             );
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.value"));
             if resp.gained_focus() {
-                guard.gained(ui, doc);
+                guard.gained(ui.ctx(), doc);
             }
             if resp.changed() {
                 // 显示值 → 归一化值（写入换算唯一入口）。
@@ -94,7 +94,7 @@ pub(super) fn show_anchor_info(
                 }
             }
             if resp.lost_focus() {
-                guard.lost(ui, doc, t!("undo.edit_anchor_value").as_ref());
+                guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_value").as_ref());
             }
         });
     });
@@ -143,7 +143,7 @@ pub(super) fn show_anchor_info(
                 );
                 crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.x1"));
                 if resp.gained_focus() {
-                    guard.gained(ui, doc);
+                    guard.gained(ui.ctx(), doc);
                 }
                 if resp.changed() && edit != x1 {
                     set_anchor_shape(
@@ -162,7 +162,7 @@ pub(super) fn show_anchor_info(
                     );
                 }
                 if resp.lost_focus() {
-                    guard.lost(ui, doc, t!("undo.edit_anchor_x1").as_ref());
+                    guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_x1").as_ref());
                 }
             });
 
@@ -178,7 +178,7 @@ pub(super) fn show_anchor_info(
                 );
                 crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.y1"));
                 if resp.gained_focus() {
-                    guard.gained(ui, doc);
+                    guard.gained(ui.ctx(), doc);
                 }
                 if resp.changed() && edit != y1 {
                     set_anchor_shape(
@@ -197,7 +197,7 @@ pub(super) fn show_anchor_info(
                     );
                 }
                 if resp.lost_focus() {
-                    guard.lost(ui, doc, t!("undo.edit_anchor_y1").as_ref());
+                    guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_y1").as_ref());
                 }
             });
 
@@ -213,7 +213,7 @@ pub(super) fn show_anchor_info(
                 );
                 crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.x2"));
                 if resp.gained_focus() {
-                    guard.gained(ui, doc);
+                    guard.gained(ui.ctx(), doc);
                 }
                 if resp.changed() && edit != x2 {
                     set_anchor_shape(
@@ -232,7 +232,7 @@ pub(super) fn show_anchor_info(
                     );
                 }
                 if resp.lost_focus() {
-                    guard.lost(ui, doc, t!("undo.edit_anchor_x2").as_ref());
+                    guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_x2").as_ref());
                 }
             });
 
@@ -248,7 +248,7 @@ pub(super) fn show_anchor_info(
                 );
                 crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.y2"));
                 if resp.gained_focus() {
-                    guard.gained(ui, doc);
+                    guard.gained(ui.ctx(), doc);
                 }
                 if resp.changed() && edit != y2 {
                     set_anchor_shape(
@@ -267,7 +267,7 @@ pub(super) fn show_anchor_info(
                     );
                 }
                 if resp.lost_focus() {
-                    guard.lost(ui, doc, t!("undo.edit_anchor_y2").as_ref());
+                    guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_y2").as_ref());
                 }
             });
         });
@@ -310,7 +310,7 @@ pub(super) fn show_anchor_info(
 // 工具函数
 // ────────────────────────────────────────────────────────────────
 
-fn lane_guard(
+pub(crate) fn lane_guard(
     ui: &egui::Ui,
     key: &str,
     node: Option<ChannelId>,
@@ -321,7 +321,7 @@ fn lane_guard(
     LaneUndoGuard::new(ui, key, node, track_idx, lane_idx, target)
 }
 
-fn move_anchor_edit(
+pub(crate) fn move_anchor_edit(
     node: Option<ChannelId>,
     track_idx: u16,
     lane_idx: usize,
@@ -401,7 +401,8 @@ fn set_anchor_shape(
 ///   差异时 push undo entry
 ///
 /// 消除了 Tick / Value / X1 / Y1 / X2 / Y2 六处重复的 undo 样板代码。
-struct LaneUndoGuard {
+#[derive(Clone)]
+pub(crate) struct LaneUndoGuard {
     focus_id: egui::Id,
     before_id: egui::Id,
     snapshot_id: egui::Id,
@@ -432,13 +433,13 @@ impl LaneUndoGuard {
     }
 
     /// 在 DragValue gained_focus 时调用：记录当前 lane events 快照 + 界面状态快照。
-    fn gained(&self, ui: &egui::Ui, doc: &Document) {
+    pub(crate) fn gained(&self, ctx: &egui::Context, doc: &Document) {
         let before = match self.node {
             Some(node) => snapshot_node_lane_events(doc, node, self.lane_idx, &self.target),
             None => snapshot_lane_events(doc, self.track_idx, self.lane_idx, &self.target),
         };
         let snapshot = doc.capture_snapshot();
-        ui.ctx().data_mut(|d| {
+        ctx.data_mut(|d| {
             d.insert_temp(self.before_id, before);
             d.insert_temp(self.snapshot_id, snapshot);
             d.insert_temp(self.focus_id, true);
@@ -446,14 +447,10 @@ impl LaneUndoGuard {
     }
 
     /// 在 DragValue lost_focus 时调用：比较 after 与 before，差异时 push undo。
-    fn lost(&self, ui: &egui::Ui, doc: &mut Document, label: &str) {
-        let before = ui
-            .ctx()
-            .data(|d| d.get_temp::<Vec<AutomationEvent>>(self.before_id));
+    pub(crate) fn lost(&self, ctx: &egui::Context, doc: &mut Document, label: &str) {
+        let before = ctx.data(|d| d.get_temp::<Vec<AutomationEvent>>(self.before_id));
         if let Some(before) = before {
-            let snapshot = ui
-                .ctx()
-                .data(|d| d.get_temp::<EditSnapshot>(self.snapshot_id));
+            let snapshot = ctx.data(|d| d.get_temp::<EditSnapshot>(self.snapshot_id));
             if let Some(snapshot) = snapshot {
                 if let Some(node) = self.node {
                     let after = snapshot_node_lane_events(doc, node, self.lane_idx, &self.target);
@@ -483,7 +480,7 @@ impl LaneUndoGuard {
                 }
             }
         }
-        ui.ctx().data_mut(|d| {
+        ctx.data_mut(|d| {
             d.remove::<Vec<AutomationEvent>>(self.before_id);
             d.remove::<EditSnapshot>(self.snapshot_id);
             d.remove::<bool>(self.focus_id);
