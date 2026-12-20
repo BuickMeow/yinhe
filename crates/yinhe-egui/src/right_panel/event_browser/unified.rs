@@ -309,7 +309,7 @@ pub fn show_events(
             };
             let resp = crate::ui_kit::compat::flat_button_filled_ghost(
                 ui,
-                egui_material_icons::icons::ICON_FILTER
+                egui_material_icons::icons::ICON_FILTER_ALT
                     .rich_text()
                     .size(crate::scaling::scaled_font(
                         ui.ctx(),
