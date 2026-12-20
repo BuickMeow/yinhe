@@ -2,7 +2,7 @@
 //!
 //! 复用 PR 自动化面板的 handle_automation_interaction 与 wgpu 的
 //! prepare_arr_automation：每条可见的 AM 行（展开音轨的子 lane +
-//! Conductor 主行的 Tempo 直显）独立跑一遍交互，结果汇总给 view_ui。
+//! 展开 Conductor 的 Tempo 子行）独立跑一遍交互，结果汇总给 view_ui。
 //!
 //! 坐标约定：
 //! - 交互层用 lane 局部 y（lview.y_offset = 0，panel_rect = lane 屏幕矩形）；
@@ -29,7 +29,7 @@ use yinhe_theme::AutomationTargetLabel;
 pub(crate) struct AmRowRef {
     /// 所属音轨索引（Master 节点 lane 时是 Conductor 索引，仅用于视图状态）。
     pub track: usize,
-    /// 该轨 automation_lanes 的下标；None = Conductor 主行（Tempo 直显）。
+    /// 该轨 automation_lanes 的下标；None = Conductor 的 Tempo 子行。
     pub sub: Option<usize>,
     /// Some = 这条 lane 属于 MixerNode 的 automation。
     pub node: Option<yinhe_types::ChannelId>,
@@ -83,6 +83,16 @@ pub(crate) fn visible_am_rows(
     for row in first_row..last_row.min(layout.total_rows()) {
         let y_top = row as f32 * lane_height;
         match layout.row_hit(row) {
+            Some(ArRow::Automation(track, _sub)) if conductor == Some(track as u16) => {
+                // Conductor 的自动化子行固定为 Tempo lane（sub 0）。
+                out.push(AmRowRef {
+                    track,
+                    sub: None,
+                    node: None,
+                    y_top,
+                    height: lane_height,
+                });
+            }
             Some(ArRow::Automation(track, sub)) => {
                 let track_lanes = tracks.get(track).map(|t| t.automation_lanes.as_slice());
                 let track_lane_count = track_lanes
@@ -119,13 +129,6 @@ pub(crate) fn visible_am_rows(
                     });
                 }
             }
-            Some(ArRow::Track(track)) if conductor == Some(track as u16) => out.push(AmRowRef {
-                track,
-                sub: None,
-                node: None,
-                y_top,
-                height: lane_height,
-            }),
             _ => {}
         }
     }
@@ -441,8 +444,8 @@ pub(crate) fn interact_all(
         lview.show_velocity = false;
 
         let id_base = ui.scope_id().with(("arr_am_lane", r.track, r.sub));
-        // AR conductor 主行 Tempo 空白处不产生锚点框选（交给 sel_drag 选中/跳转）
-        let suppress_blank = r.sub.is_none();
+        // Tempo 现在是独立子行，空白处与普通自动化行一致（框选/点选定位）。
+        let suppress_blank = false;
         let (edits, ghost, drag_info, hover_info, marquee, sel_op, blank_click_tick) =
             interaction::handle_automation_interaction(
                 ui,

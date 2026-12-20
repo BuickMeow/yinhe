@@ -95,18 +95,23 @@ fn targets_label(doc: &yinhe_editor_core::document::Document, tracks: &[u16]) ->
 }
 
 /// 当前 tick 处的 BPM（取 tempo lane 上前一个事件值；剪切段内显示 0）。
+/// 无 Tempo 自动化或被禁用时回退工程默认 BPM。
 fn bpm_at_tick(doc: &yinhe_editor_core::document::Document, tick: u32) -> f64 {
-    if doc.data.model.tempo_map.is_skipped(tick) {
+    let model = &doc.data.model;
+    if model.tempo_automation_muted {
+        return model.meta.default_bpm as f64;
+    }
+    if model.tempo_map.is_skipped(tick) {
         return 0.0;
     }
-    let events = &doc.data.model.conductor.tempo.events;
+    let events = &model.conductor.tempo.events;
     events
         .iter()
         .take_while(|e| e.tick <= tick)
         .last()
         .or_else(|| events.first())
         .map(|e| e.value as f64)
-        .unwrap_or(120.0)
+        .unwrap_or(model.meta.default_bpm as f64)
 }
 
 /// 当前 tick 处的拍号（取 time_sig 上前一个事件；无事件 = 默认拍号）。
@@ -428,6 +433,11 @@ mod tests {
     fn bpm_at_tick_reads_previous_event() {
         let mut d = doc();
         assert_eq!(bpm_at_tick(&d, 0), 120.0);
+        // 无 Tempo 事件时回退工程默认 BPM，而不是硬编码 120。
+        let model = std::sync::Arc::make_mut(&mut d.data.model);
+        model.meta.default_bpm = 128.0;
+        model.rebuild_tempo_map();
+        assert_eq!(bpm_at_tick(&d, 0), 128.0);
         let model = std::sync::Arc::make_mut(&mut d.data.model);
         let conductor = std::sync::Arc::make_mut(&mut model.conductor);
         conductor.tempo.events.clear();
@@ -443,8 +453,12 @@ mod tests {
             value: 140.0,
             shape: yinhe_types::SegmentShape::Step,
         });
+        std::sync::Arc::make_mut(&mut d.data.model).rebuild_tempo_map();
         assert_eq!(bpm_at_tick(&d, 480), 100.0);
         assert_eq!(bpm_at_tick(&d, 960), 140.0);
         assert_eq!(bpm_at_tick(&d, 1920), 140.0);
+        // 禁用 Tempo 自动化时同样回退默认 BPM。
+        assert!(d.set_tempo_automation_muted(true));
+        assert_eq!(bpm_at_tick(&d, 480), 128.0);
     }
 }

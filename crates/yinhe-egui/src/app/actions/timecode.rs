@@ -40,28 +40,48 @@ impl App {
         }
     }
 
-    /// BPM 直接输入（单/相同 tempo 事件 → 改；多个不同 → 光标处插入），进 undo。
+    /// BPM 直接输入：
+    /// - 没有 Tempo 自动化（事件为空或已禁用）：改全曲默认 BPM，进 undo；
+    /// - 有自动化：单/相同 tempo 事件 → 改；多个不同 → 光标处插入，进 undo。
     fn apply_timecode_bpm(&mut self, idx: usize, bpm: f64) {
         let changed = {
             let doc = &mut self.docs.workspace_mut().documents[idx];
-            let at_tick = doc.edit.cursor_tick.unwrap_or(0.0).max(0.0) as u32;
-            let before = doc.data.model.conductor.tempo.events.clone();
-            let snapshot = doc.capture_snapshot();
-            if !doc.set_tempo_bpm(at_tick, bpm) {
-                false
+            let no_tempo_automation = doc.data.model.conductor.tempo.events.is_empty()
+                || doc.data.model.tempo_automation_muted;
+            if no_tempo_automation {
+                let snapshot = doc.capture_snapshot();
+                let old = doc.data.model.meta.default_bpm;
+                if doc.set_default_bpm(bpm) {
+                    let new = doc.data.model.meta.default_bpm;
+                    doc.push_undo(
+                        yinhe_editor_core::history::UndoAction::ProjectDefaultBpm { old, new },
+                        t!("undo.edit_bpm").as_ref(),
+                        snapshot,
+                    );
+                    true
+                } else {
+                    false
+                }
             } else {
-                let after = doc.data.model.conductor.tempo.events.clone();
-                crate::right_panel::automation_undo::push_automation_undo(
-                    doc,
-                    0,
-                    0,
-                    &yinhe_types::AutomationTarget::Tempo,
-                    before,
-                    after,
-                    t!("undo.edit_bpm").as_ref(),
-                    snapshot,
-                );
-                true
+                let at_tick = doc.edit.cursor_tick.unwrap_or(0.0).max(0.0) as u32;
+                let before = doc.data.model.conductor.tempo.events.clone();
+                let snapshot = doc.capture_snapshot();
+                if !doc.set_tempo_bpm(at_tick, bpm) {
+                    false
+                } else {
+                    let after = doc.data.model.conductor.tempo.events.clone();
+                    crate::right_panel::automation_undo::push_automation_undo(
+                        doc,
+                        0,
+                        0,
+                        &yinhe_types::AutomationTarget::Tempo,
+                        before,
+                        after,
+                        t!("undo.edit_bpm").as_ref(),
+                        snapshot,
+                    );
+                    true
+                }
             }
         };
         // tempo map 变了：音频引擎仍按旧 tempo 播放，必须重推模型。

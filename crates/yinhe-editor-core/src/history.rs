@@ -186,6 +186,11 @@ pub enum UndoAction {
         new: u32,
         rescale: bool,
     },
+    /// 工程默认 BPM（无 Tempo 自动化时全曲统一速度）编辑。
+    ProjectDefaultBpm {
+        old: f32,
+        new: f32,
+    },
     CompressionLevel {
         old: i32,
         new: i32,
@@ -440,6 +445,9 @@ impl UndoAction {
                 new: old,
                 rescale,
             },
+            UndoAction::ProjectDefaultBpm { old, new } => {
+                UndoAction::ProjectDefaultBpm { old: new, new: old }
+            }
             UndoAction::CompressionLevel { old, new } => {
                 UndoAction::CompressionLevel { old: new, new: old }
             }

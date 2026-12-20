@@ -163,24 +163,44 @@ impl App {
             if track_idx >= doc.data.model.tracks.len() {
                 return false;
             }
-            let lane_idx = doc.data.model.tracks[track_idx]
-                .automation_lanes
-                .iter()
-                .position(|l| &l.target == target);
-            if add {
-                if lane_idx.is_some() {
-                    return true;
+            let is_master = doc.edit.track_cache.conductor_idx == Some(track_idx as u16)
+                || doc.data.model.tracks[track_idx].kind == yinhe_core::TrackKind::Master;
+            if is_master && matches!(target, AutomationTarget::Tempo) {
+                if add {
+                    if !doc.data.model.conductor.tempo.events.is_empty() {
+                        return true;
+                    }
+                    let snapshot = doc.capture_snapshot();
+                    let action = doc.add_tempo_automation().map(|a| (0usize, a));
+                    (Some(snapshot), action, true)
+                } else {
+                    if doc.data.model.conductor.tempo.events.is_empty() {
+                        return false;
+                    }
+                    let snapshot = doc.capture_snapshot();
+                    let action = doc.delete_tempo_automation().map(|a| (0usize, a));
+                    (Some(snapshot), action, false)
                 }
-                let snapshot = doc.capture_snapshot();
-                let action = doc.add_automation_lane(track_idx, target.clone());
-                (Some(snapshot), action, true)
             } else {
-                let Some(li) = lane_idx else {
-                    return false;
-                };
-                let snapshot = doc.capture_snapshot();
-                let action = doc.remove_automation_lane(track_idx, li).map(|a| (li, a));
-                (Some(snapshot), action, false)
+                let lane_idx = doc.data.model.tracks[track_idx]
+                    .automation_lanes
+                    .iter()
+                    .position(|l| &l.target == target);
+                if add {
+                    if lane_idx.is_some() {
+                        return true;
+                    }
+                    let snapshot = doc.capture_snapshot();
+                    let action = doc.add_automation_lane(track_idx, target.clone());
+                    (Some(snapshot), action, true)
+                } else {
+                    let Some(li) = lane_idx else {
+                        return false;
+                    };
+                    let snapshot = doc.capture_snapshot();
+                    let action = doc.remove_automation_lane(track_idx, li).map(|a| (li, a));
+                    (Some(snapshot), action, false)
+                }
             }
         };
         // 添加后自动展开该轨的自动化面板（移除时保持现状）。

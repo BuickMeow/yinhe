@@ -180,6 +180,44 @@ impl Document {
         }))
     }
 
+    /// 添加 Tempo 自动化：在 tick 0 写入当前默认 BPM，供用户后续在 AR 中编辑。
+    /// 已有 Tempo 事件时返回 None。返回的 UndoAction 需调用方 push。
+    pub fn add_tempo_automation(&mut self) -> Option<UndoAction> {
+        if !self.data.model.conductor.tempo.events.is_empty() {
+            return None;
+        }
+        let event = AutomationEvent {
+            id: 0,
+            tick: 0,
+            value: self.data.model.meta.default_bpm,
+            shape: AutomationTarget::Tempo.default_shape(),
+        };
+        self.add_automation_event(0, AutomationTarget::Tempo, event)
+            .map(|(_, _, action)| action)
+    }
+
+    /// 删除 Tempo 自动化（清空全部 tempo 事件，保留 lane 容器）。
+    /// 无事件时返回 None。返回的 UndoAction 需调用方 push。
+    pub fn delete_tempo_automation(&mut self) -> Option<UndoAction> {
+        let before = self.data.model.conductor.tempo.events.clone();
+        if before.is_empty() {
+            return None;
+        }
+        let model = Arc::make_mut(&mut self.data.model);
+        model.tempo_automation_muted = false;
+        let conductor = Arc::make_mut(&mut model.conductor);
+        conductor.tempo.events.clear();
+        model.commit_automation(&AutomationTarget::Tempo);
+        self.data.bump_revision();
+        Some(UndoAction::Automation(AutomationDelta {
+            track_idx: 0,
+            lane_idx: 0,
+            target: AutomationTarget::Tempo,
+            before,
+            after: Vec::new(),
+        }))
+    }
+
     /// 创建空的 automation lane（同 target 已存在时返回 None）。
     /// 返回 (lane_idx, UndoAction)。lane 插入到该轨 lanes 末尾。
     ///

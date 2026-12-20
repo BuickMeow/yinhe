@@ -113,12 +113,20 @@ impl App {
             }
             sc::ACTION_DELETE_AUTOMATION => {
                 let doc = &mut self.docs.workspace_mut().documents[idx];
+                let tempo_selected = doc.edit.track_cache.conductor_idx.is_some_and(|ci| {
+                    doc.edit
+                        .arr_am_selected
+                        .contains(&(ci, yinhe_types::AutomationTarget::Tempo))
+                });
                 let lanes = automation_lanes_to_delete(doc);
-                if lanes.is_empty() {
+                if lanes.is_empty() && !tempo_selected {
                     return false;
                 }
                 let before = doc.capture_snapshot();
                 let mut actions = Vec::new();
+                if tempo_selected && let Some(undo) = doc.delete_tempo_automation() {
+                    actions.push(undo);
+                }
                 for (track_idx, lane_idx) in lanes {
                     if let Some(undo) = doc.remove_automation_lane(track_idx, lane_idx) {
                         actions.push(undo);

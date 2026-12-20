@@ -309,6 +309,36 @@ impl Document {
         true
     }
 
+    /// 全曲默认 BPM（无 Tempo 自动化时 playback 栏直接修改）。
+    /// 返回是否有实际改动。
+    pub fn set_default_bpm(&mut self, bpm: f64) -> bool {
+        let value = bpm as f32;
+        if !value.is_finite() || value <= 0.0 {
+            return false;
+        }
+        if self.data.model.meta.default_bpm == value {
+            return false;
+        }
+        let model = std::sync::Arc::make_mut(&mut self.data.model);
+        model.meta.default_bpm = value;
+        model.rebuild_tempo_map();
+        self.data.bump_revision();
+        true
+    }
+
+    /// 切换 Tempo 自动化禁用状态。禁用时忽略 Tempo 事件、回退默认 BPM。
+    /// 返回是否有实际改动。
+    pub fn set_tempo_automation_muted(&mut self, muted: bool) -> bool {
+        if self.data.model.tempo_automation_muted == muted {
+            return false;
+        }
+        let model = std::sync::Arc::make_mut(&mut self.data.model);
+        model.tempo_automation_muted = muted;
+        model.rebuild_tempo_map();
+        self.data.bump_revision();
+        true
+    }
+
     /// 时间码拍号输入。
     ///
     /// - time_sig 为空 / 所有事件相同：全部改为新拍号（空则插入 `at_tick` 处）。
@@ -537,5 +567,60 @@ mod tests {
         assert!(!doc.set_marker_with_undo(123, 123, "x".into(), "undo.rename_marker_event"));
         // 没有可撤销的条目。
         assert!(!doc.undo());
+    }
+    /// 全曲默认 BPM 编辑走 ProjectDefaultBpm undo，并重建 tempo_map。
+    #[test]
+    fn default_bpm_edit_undoes_with_tempo_map() {
+        use crate::history::UndoAction;
+        let mut doc = Document::empty();
+        let snapshot = doc.capture_snapshot();
+        let old = doc.data.model.meta.default_bpm;
+        assert!(doc.set_default_bpm(128.0));
+        doc.push_undo(
+            UndoAction::ProjectDefaultBpm { old, new: 128.0 },
+            "bpm",
+            snapshot,
+        );
+        assert_eq!(doc.data.model.meta.default_bpm, 128.0);
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - 128.0).abs() < 1e-4);
+        assert!(!doc.set_default_bpm(128.0), "相同 BPM 不产生改动");
+        assert!(doc.undo());
+        assert_eq!(doc.data.model.meta.default_bpm, old);
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - old as f64).abs() < 1e-4);
+        assert!(doc.redo());
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - 128.0).abs() < 1e-4);
+    }
+
+    /// Tempo 自动化：可添加、可禁用、可删除，且都能撤销。
+    #[test]
+    fn tempo_automation_add_mute_delete_roundtrip() {
+        let mut doc = Document::empty();
+        let default_bpm = doc.data.model.meta.default_bpm as f64;
+
+        let snapshot = doc.capture_snapshot();
+        let action = doc.add_tempo_automation().expect("应可添加 Tempo 自动化");
+        doc.push_undo(action, "create_tempo", snapshot);
+        assert_eq!(doc.data.model.conductor.tempo.events.len(), 1);
+        assert!((doc.data.model.conductor.tempo.events[0].value - default_bpm as f32).abs() < 1e-3);
+
+        assert!(doc.set_tempo_bpm(0, 180.0));
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - 180.0).abs() < 1e-3);
+
+        // 禁用：回退默认 BPM；重新启用恢复 Tempo 自动化。
+        assert!(doc.set_tempo_automation_muted(true));
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - default_bpm).abs() < 1e-3);
+        assert!(doc.set_tempo_automation_muted(false));
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - 180.0).abs() < 1e-3);
+
+        let snapshot = doc.capture_snapshot();
+        let action = doc
+            .delete_tempo_automation()
+            .expect("应可删除 Tempo 自动化");
+        doc.push_undo(action, "delete_tempo", snapshot);
+        assert!(doc.data.model.conductor.tempo.events.is_empty());
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - default_bpm).abs() < 1e-3);
+        assert!(doc.undo());
+        assert_eq!(doc.data.model.conductor.tempo.events.len(), 1);
+        assert!((doc.data.model.tempo_map.bpm_at_time(0.0) as f64 - 180.0).abs() < 1e-3);
     }
 }

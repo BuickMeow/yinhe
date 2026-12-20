@@ -64,6 +64,8 @@ pub(crate) fn show(
     row_layout: &ArRowLayout,
     // 音轨数据（AM 子行画 lane 名 / 右键菜单判断已有 lane）。
     tracks: &[Arc<yinhe_core::TrackData>],
+    // Conductor 的 Tempo lane（Master 子行显示/操作）。
+    tempo_lane: &yinhe_types::AutomationLane,
     // 每轨 LC 的显示标签（LC01..），由调用方按 `mixer.lc_display_map` 算好。
     // 每轨 AM 展开状态（chevron 点击直接翻转，纯视图状态不进 undo）。
     arr_am_expanded: &mut [bool],
@@ -173,32 +175,43 @@ pub(crate) fn show(
 
         // ── AM 行：复用普通轨的行样式（绘制细节见 render::draw_automation_row）。
         if let ArRow::Automation(track, sub) = row_hit {
+            let is_conductor_row = conductor_track_idx == Some(track as u16);
             let track_data = tracks.get(track);
-            let lane = track_data
-                .and_then(|t| {
-                    let idx =
-                        super::am_lanes::source_lane_index(&t.automation_lanes, sub, midi_only)?;
-                    t.automation_lanes.get(idx)
-                })
-                .or_else(|| {
-                    let t = track_data?;
-                    let track_lanes = t.automation_lanes.len();
-                    let (node, lane_idx) = super::am_lanes::track_mixer_lane_at(
-                        track_mixer_lanes.get(track)?,
-                        track_lanes,
-                        sub,
-                    )?;
-                    track_mixer_lanes
-                        .get(track)?
-                        .iter()
-                        .find(|(id, _)| *id == node)
-                        .and_then(|(_, lanes)| lanes.get(lane_idx))
-                });
+            let lane = if is_conductor_row {
+                Some(tempo_lane)
+            } else {
+                track_data
+                    .and_then(|t| {
+                        let idx = super::am_lanes::source_lane_index(
+                            &t.automation_lanes,
+                            sub,
+                            midi_only,
+                        )?;
+                        t.automation_lanes.get(idx)
+                    })
+                    .or_else(|| {
+                        let t = track_data?;
+                        let track_lanes = t.automation_lanes.len();
+                        let (node, lane_idx) = super::am_lanes::track_mixer_lane_at(
+                            track_mixer_lanes.get(track)?,
+                            track_lanes,
+                            sub,
+                        )?;
+                        track_mixer_lanes
+                            .get(track)?
+                            .iter()
+                            .find(|(id, _)| *id == node)
+                            .and_then(|(_, lanes)| lanes.get(lane_idx))
+                    })
+            };
             let Some(lane) = lane else {
                 continue;
             };
-            let lane_targets =
-                super::am_lanes::visible_lane_targets(tracks, track_mixer_lanes, track, midi_only);
+            let lane_targets = if is_conductor_row {
+                vec![AutomationTarget::Tempo]
+            } else {
+                super::am_lanes::visible_lane_targets(tracks, track_mixer_lanes, track, midi_only)
+            };
             let (dirty, acts) = render::draw_automation_row(
                 ui,
                 &painter,
@@ -220,6 +233,7 @@ pub(crate) fn show(
                 &mut no_drag_rects,
                 lane_even,
                 &lane_targets,
+                !is_conductor_row,
             );
             am_ms_dirty |= dirty;
             actions.extend(acts);
@@ -250,14 +264,18 @@ pub(crate) fn show(
         );
         let badge_rect = render::draw_badge(&painter, content_rect, lh, color32);
 
-        if !is_conductor {
+        {
             let expanded = arr_am_expanded.get(idx).copied().unwrap_or(false);
-            let has_any_lane = tracks
-                .get(idx)
-                .is_some_and(|t| !t.automation_lanes.is_empty())
-                || track_mixer_lanes
+            let has_any_lane = if is_conductor {
+                !tempo_lane.events.is_empty()
+            } else {
+                tracks
                     .get(idx)
-                    .is_some_and(|lanes| !lanes.is_empty());
+                    .is_some_and(|t| !t.automation_lanes.is_empty())
+                    || track_mixer_lanes
+                        .get(idx)
+                        .is_some_and(|lanes| !lanes.is_empty())
+            };
             render::draw_badge_icons(
                 ui,
                 &painter,

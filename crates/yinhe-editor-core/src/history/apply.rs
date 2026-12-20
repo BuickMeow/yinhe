@@ -183,6 +183,12 @@ impl UndoAction {
                     model.rebuild_tempo_map();
                 }
             }
+            UndoAction::ProjectDefaultBpm { old: _, new } => {
+                let model = Arc::make_mut(&mut doc.data.model);
+                model.meta.default_bpm = *new;
+                model.rebuild_tempo_map();
+                doc.data.bump_revision();
+            }
             UndoAction::CompressionLevel { old: _, new } => {
                 let model = Arc::make_mut(&mut doc.data.model);
                 model.meta.compression_level = *new;

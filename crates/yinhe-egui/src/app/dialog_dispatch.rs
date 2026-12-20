@@ -627,9 +627,14 @@ impl App {
         else {
             return;
         };
+        let select_tempo =
+            entries.len() == 1 && entries[0].target == yinhe_types::AutomationTarget::Tempo;
         self.dialogs
             .automation_picker
             .open(track_idx, title, device_name, entries);
+        if select_tempo {
+            self.dialogs.automation_picker.select_entry(0);
+        }
         crate::chrome::dialog::raise_viewport(
             ctx,
             egui::ViewportId::from_hash_of("automation_picker"),
@@ -649,6 +654,22 @@ impl App {
     )> {
         use crate::dialogs::automation_picker::AutomationEntry;
         let idx = self.docs.workspace_mut().active_doc?;
+        // Master / Conductor 只有 Tempo 自动化。
+        let master_title = {
+            let doc = &self.docs.workspace_mut().documents[idx];
+            let track = doc.data.model.tracks.get(track_idx)?;
+            (doc.edit.track_cache.conductor_idx == Some(track_idx as u16)
+                || track.kind == yinhe_core::TrackKind::Master)
+                .then(|| track.name.clone())
+        };
+        if let Some(title) = master_title {
+            let target = yinhe_types::AutomationTarget::Tempo;
+            let entries = vec![AutomationEntry {
+                label: crate::arrange::lane_label(&target),
+                target,
+            }];
+            return Some((title, "Tempo".to_string(), entries, 0));
+        }
         // 黑乐谱工作区：只允许纯 MIDI target，忽略工程里可能残留的插件乐器。
         let midi_only = !self.cap(Cap::PluginInstrument) && !self.cap(Cap::MixerAutomation);
         let (title, device_name, mut entries, channel) = {

@@ -19,7 +19,7 @@ pub(crate) struct ArrangeData<'a> {
     pub num_tracks: usize,
     /// 音轨数据（AM lane 渲染/交互读取 automation_lanes）。
     pub tracks: &'a [std::sync::Arc<yinhe_core::TrackData>],
-    /// Conductor 的 Tempo lane（Conductor 主行直显/直编）。
+    /// Conductor 的 Tempo lane（展开后的 Tempo 子行）。
     pub tempo_lane: &'a yinhe_types::AutomationLane,
     /// 每轨 LC / 音频 LC 节点的 automation（与 Track 索引对齐）。
     pub track_mixer_lanes: &'a [Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],

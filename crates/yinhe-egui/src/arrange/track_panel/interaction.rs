@@ -9,10 +9,11 @@ use yinhe_types::{ArRow, ArRowLayout, AutomationTarget};
 use super::types::TrackAction;
 use yinhe_editor_core::shortcuts;
 
-/// 右键菜单命中的对象：普通音轨（含 AM 子行）。
+/// 右键菜单命中的对象：普通音轨（含 AM 子行）或 Master 的 Tempo 子行。
 #[derive(Clone, Copy)]
 enum RowMenuTarget {
     Track(usize, Option<usize>),
+    Tempo(usize),
 }
 
 impl Default for RowMenuTarget {
@@ -53,6 +54,24 @@ fn prepare_track_menu(
     *info_content = Some(crate::right_panel::InfoContent::Track);
 }
 
+/// 右键 Master 的 Tempo 子行：选中该 lane 与 Master 轨。
+fn prepare_tempo_menu(
+    idx: usize,
+    track_info: &[TrackInfo],
+    track_selected: &mut HashSet<u16>,
+    selection_anchor: &mut Option<u16>,
+    am_lane_selected: &mut HashSet<(u16, AutomationTarget)>,
+    info_content: &mut Option<crate::right_panel::InfoContent>,
+) {
+    let track_idx = track_info[idx].index;
+    am_lane_selected.clear();
+    am_lane_selected.insert((track_idx, AutomationTarget::Tempo));
+    track_selected.clear();
+    track_selected.insert(track_idx);
+    *selection_anchor = Some(track_idx);
+    *info_content = Some(crate::right_panel::InfoContent::Track);
+}
+
 enum TrackMenuChoice {
     Action(TrackAction),
     Rename,
@@ -76,6 +95,7 @@ fn track_context_menu(
     resp: &egui::Response,
     idx: usize,
     sub: Option<usize>,
+    tempo_lane: bool,
     track_info: &[TrackInfo],
     tracks: &[Arc<yinhe_core::TrackData>],
     track_selected: &HashSet<u16>,
@@ -148,6 +168,15 @@ fn track_context_menu(
         }
         menu.separator();
 
+        if tempo_lane {
+            push_track_item(
+                &mut menu,
+                t!("arrange.delete_automation").as_ref(),
+                shortcuts::ACTION_DELETE_AUTOMATION,
+                TrackMenuChoice::Action(TrackAction::DeleteTempoAutomation),
+            );
+            return menu;
+        }
         if let Some(lane_idx) = sub {
             push_track_item(
                 &mut menu,
@@ -210,6 +239,14 @@ fn track_context_menu(
                 TrackMenuChoice::Action(TrackAction::OpenAutomationPicker { idx }),
             );
         } else {
+            if is_conductor {
+                push_track_item(
+                    &mut menu,
+                    t!("arrange.add_automation").as_ref(),
+                    shortcuts::ACTION_ADD_AUTOMATION,
+                    TrackMenuChoice::Action(TrackAction::OpenAutomationPicker { idx }),
+                );
+            }
             push_track_item(
                 &mut menu,
                 t!("arrange.add_below").as_ref(),
@@ -305,25 +342,39 @@ pub fn handle_interactions(
         let cmd = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
 
         let lane_hit = match row_hit {
-            ArRow::Automation(t, s) => tracks
-                .get(t)
-                .and_then(|tr| {
-                    super::super::am_lanes::source_lane_index(&tr.automation_lanes, s, midi_only)
-                })
-                .map(|s| (t, s)),
+            ArRow::Automation(t, s) => {
+                if conductor_track_idx == Some(track_info[t].index) {
+                    Some((t, AutomationTarget::Tempo))
+                } else {
+                    tracks
+                        .get(t)
+                        .and_then(|tr| {
+                            super::super::am_lanes::source_lane_index(
+                                &tr.automation_lanes,
+                                s,
+                                midi_only,
+                            )
+                        })
+                        .and_then(|s| {
+                            tracks
+                                .get(t)?
+                                .automation_lanes
+                                .get(s)
+                                .map(|lane| (t, lane.target.clone()))
+                        })
+                }
+            }
             ArRow::Track(_) => None,
         };
-        if let Some((t, s)) = lane_hit {
-            if let Some(lane) = tracks.get(t).and_then(|tr| tr.automation_lanes.get(s)) {
-                let key = (track_info[t].index, lane.target.clone());
-                if cmd {
-                    if !am_lane_selected.remove(&key) {
-                        am_lane_selected.insert(key);
-                    }
-                } else {
-                    am_lane_selected.clear();
+        if let Some((t, target)) = lane_hit {
+            let key = (track_info[t].index, target);
+            if cmd {
+                if !am_lane_selected.remove(&key) {
                     am_lane_selected.insert(key);
                 }
+            } else {
+                am_lane_selected.clear();
+                am_lane_selected.insert(key);
             }
             track_selected.clear();
             track_selected.insert(track_info[t].index);
@@ -392,28 +443,41 @@ pub fn handle_interactions(
                     });
                 }
                 ArRow::Automation(idx, sub) => {
-                    let Some(sub) = tracks.get(idx).and_then(|tr| {
-                        super::super::am_lanes::source_lane_index(
-                            &tr.automation_lanes,
-                            sub,
-                            midi_only,
-                        )
-                    }) else {
-                        return;
-                    };
-                    prepare_track_menu(
-                        idx,
-                        Some(sub),
-                        track_info,
-                        track_selected,
-                        selection_anchor,
-                        am_lane_selected,
-                        tracks,
-                        info_content,
-                    );
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(ctx_target_id, RowMenuTarget::Track(idx, Some(sub)))
-                    });
+                    if conductor_track_idx == Some(track_info[idx].index) {
+                        prepare_tempo_menu(
+                            idx,
+                            track_info,
+                            track_selected,
+                            selection_anchor,
+                            am_lane_selected,
+                            info_content,
+                        );
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(ctx_target_id, RowMenuTarget::Tempo(idx)));
+                    } else {
+                        let Some(sub) = tracks.get(idx).and_then(|tr| {
+                            super::super::am_lanes::source_lane_index(
+                                &tr.automation_lanes,
+                                sub,
+                                midi_only,
+                            )
+                        }) else {
+                            return;
+                        };
+                        prepare_track_menu(
+                            idx,
+                            Some(sub),
+                            track_info,
+                            track_selected,
+                            selection_anchor,
+                            am_lane_selected,
+                            tracks,
+                            info_content,
+                        );
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(ctx_target_id, RowMenuTarget::Track(idx, Some(sub)))
+                        });
+                    }
                 }
             }
         }
@@ -422,12 +486,13 @@ pub fn handle_interactions(
     let target = ui
         .ctx()
         .data(|d| d.get_temp::<RowMenuTarget>(ctx_target_id));
-    if let Some(RowMenuTarget::Track(idx, sub)) = target {
-        track_context_menu(
+    match target {
+        Some(RowMenuTarget::Track(idx, sub)) => track_context_menu(
             ui,
             resp,
             idx,
             sub,
+            false,
             track_info,
             tracks,
             track_selected,
@@ -435,7 +500,22 @@ pub fn handle_interactions(
             num_tracks,
             midi_only,
             actions,
-        );
+        ),
+        Some(RowMenuTarget::Tempo(idx)) => track_context_menu(
+            ui,
+            resp,
+            idx,
+            None,
+            true,
+            track_info,
+            tracks,
+            track_selected,
+            conductor_track_idx,
+            num_tracks,
+            midi_only,
+            actions,
+        ),
+        None => {}
     }
 
     // ── 拖拽排序 ──

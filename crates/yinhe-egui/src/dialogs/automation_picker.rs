@@ -140,6 +140,13 @@ impl AutomationPickerState {
         self.rebuild_filter();
     }
 
+    /// 直接选中设备条目（用于 Master 只有 Tempo 的单项场景）。
+    pub(crate) fn select_entry(&mut self, index: usize) {
+        if index < self.entries.len() {
+            self.selection = Selection::Entry(index);
+        }
+    }
+
     fn rebuild_filter(&mut self) {
         let needle = self.search.trim().to_lowercase();
         self.filtered.clear();

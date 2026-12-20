@@ -87,6 +87,13 @@ pub(crate) fn apply_track_actions(
                     t!("undo.delete_automation_lane").to_string(),
                 )
             }
+            track_panel::TrackAction::DeleteTempoAutomation => {
+                structural = false;
+                (
+                    doc.delete_tempo_automation(),
+                    t!("undo.delete_automation_lane").to_string(),
+                )
+            }
             track_panel::TrackAction::AddTrack { after_idx } => {
                 let idx = after_idx.unwrap_or(doc.data.model.tracks.len() - 1);
                 (doc.add_track(idx), t!("undo.add_track").to_string())

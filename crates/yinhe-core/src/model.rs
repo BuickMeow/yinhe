@@ -862,6 +862,9 @@ pub struct YinModel {
     pub conductor: Arc<ConductorData>,
     pub tracks: Vec<Arc<TrackData>>,
     pub tempo_map: Arc<TempoMap>,
+    /// 是否临时禁用 Tempo 自动化（AR 自动化圆点）。不持久化：
+    /// 禁用时 `build_tempo_map` 忽略 `conductor.tempo.events`，回退 `meta.default_bpm`。
+    pub tempo_automation_muted: bool,
     pub meta: ProjectMeta,
 
     /// 每个源 MIDI 通道（A01..P16，0..256）的默认乐器。
@@ -938,6 +941,7 @@ impl Default for YinModel {
             conductor: Arc::new(ConductorData::default()),
             tracks: Vec::new(),
             tempo_map: Arc::new(TempoMap::default()),
+            tempo_automation_muted: false,
             meta: ProjectMeta::default(),
             channel_instruments: vec![None; yinhe_types::MIDI_CHANNEL_COUNT],
             synth_params: vec![
@@ -1029,14 +1033,18 @@ impl YinModel {
         let default_mpq = mpq_from_bpm(self.meta.default_bpm);
         let tick_length = self.tick_length;
 
+        // 禁用 Tempo 自动化时忽略全部 tempo 事件，回退默认 BPM。
         // 排序 + 同 tick 去重（保留最后一个，与 MIDI 导入一致）。
-        let mut sorted: Vec<(u32, f32)> = self
-            .conductor
-            .tempo
-            .events
-            .iter()
-            .map(|e| (e.tick, e.value))
-            .collect();
+        let mut sorted: Vec<(u32, f32)> = if self.tempo_automation_muted {
+            Vec::new()
+        } else {
+            self.conductor
+                .tempo
+                .events
+                .iter()
+                .map(|e| (e.tick, e.value))
+                .collect()
+        };
         sorted.sort_by_key(|e| e.0);
         let mut tempo_events: Vec<(u32, f32)> = Vec::with_capacity(sorted.len());
         for e in sorted {

@@ -108,7 +108,7 @@ pub fn show(
     let midi_only = cfg.midi_only_automation;
 
     // ── AM 展开状态与行布局：音轨面板与 GPU 视图共用（子行高 = 音轨行高）──
-    // Conductor 不展开（主行直显 Tempo）。
+    // Conductor 与普通轨一样按需展开（子行为 Tempo 自动化）。
     doc.edit.arr_am_expanded.resize(num_tracks, false);
     let conductor_idx = doc.edit.track_cache.conductor_idx;
     let track_mixer_lanes: Vec<Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>> =
@@ -132,6 +132,9 @@ pub fn show(
     );
     // 清理已删除 lane 的残留视图状态（undo 删除 lane 后）
     let lane_exists = |t: u16, target: &yinhe_types::AutomationTarget| {
+        if Some(t) == conductor_idx && matches!(target, yinhe_types::AutomationTarget::Tempo) {
+            return !doc.data.model.conductor.tempo.events.is_empty();
+        }
         doc.data
             .model
             .tracks
@@ -754,6 +757,7 @@ fn draw_track_panel(
                 info_content,
                 row_layout,
                 &doc.data.model.tracks,
+                &doc.data.model.conductor.tempo,
                 &mut doc.edit.arr_am_expanded,
                 &mut doc.edit.arr_am_selected,
                 &mut doc.edit.arr_am_ms,
@@ -765,6 +769,22 @@ fn draw_track_panel(
             )
         })
         .inner;
+
+    // Tempo 自动化的听感圆点（禁用）同步到模型：禁用时 tempo_map 忽略 tempo
+    // 事件、回退默认 BPM，并通知音频引擎重建模型。
+    let desired_tempo_muted = conductor_idx.is_some_and(|ci| {
+        !doc.data.model.conductor.tempo.events.is_empty()
+            && doc
+                .edit
+                .arr_am_ms
+                .get(&(ci, yinhe_types::AutomationTarget::Tempo))
+                .is_some_and(|s| s.mute)
+    });
+    if doc.data.model.tempo_automation_muted != desired_tempo_muted
+        && doc.set_tempo_automation_muted(desired_tempo_muted)
+    {
+        *needs_audio_notify = true;
+    }
 
     if audio_dirty {
         crate::right_panel::info_panel::send_skip_tracks(doc, audio);
@@ -1029,15 +1049,23 @@ fn draw_hover_hint(
             let my = y - tp_rect.min.y + scroll_y;
             match row_layout.hit_at_music_y(my, lh) {
                 Some(yinhe_types::ArRow::Automation(t, sub)) => {
-                    match doc.data.model.tracks.get(t).and_then(|tr| {
-                        let idx =
-                            am_lanes::source_lane_index(&tr.automation_lanes, sub, midi_only)?;
-                        tr.automation_lanes.get(idx)
-                    }) {
-                        Some(lane) => {
-                            format!("{} · {}", track_str(t), am_lanes::lane_label(&lane.target))
+                    if doc.edit.track_cache.conductor_idx == Some(t as u16) {
+                        format!(
+                            "{} · {}",
+                            track_str(t),
+                            am_lanes::lane_label(&yinhe_types::AutomationTarget::Tempo)
+                        )
+                    } else {
+                        match doc.data.model.tracks.get(t).and_then(|tr| {
+                            let idx =
+                                am_lanes::source_lane_index(&tr.automation_lanes, sub, midi_only)?;
+                            tr.automation_lanes.get(idx)
+                        }) {
+                            Some(lane) => {
+                                format!("{} · {}", track_str(t), am_lanes::lane_label(&lane.target))
+                            }
+                            None => track_str(t),
                         }
-                        None => track_str(t),
                     }
                 }
                 Some(yinhe_types::ArRow::Track(t)) => track_str(t),

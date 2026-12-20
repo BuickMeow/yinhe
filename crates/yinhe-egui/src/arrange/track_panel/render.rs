@@ -131,6 +131,8 @@ pub(super) fn draw_automation_row(
     no_drag_rects: &mut Vec<egui::Rect>,
     lane_even: egui::Color32,
     lane_targets: &[yinhe_types::AutomationTarget],
+    // Conductor 的 Tempo 子行不再显示「添加自动化」加号。
+    allow_add: bool,
 ) -> (bool, Vec<super::types::TrackAction>) {
     let mut am_ms_dirty = false;
     let mut actions = Vec::new();
@@ -253,9 +255,10 @@ pub(super) fn draw_automation_row(
     }
 
     // 最后一条自动化行：在该行右侧（圆点旁）显示加号，点击再次添加自动化。
-    let is_last_lane = tracks
-        .get(track)
-        .is_some_and(|t| sub + 1 == t.automation_lanes.len());
+    let is_last_lane = allow_add
+        && tracks
+            .get(track)
+            .is_some_and(|t| sub + 1 == t.automation_lanes.len());
     if is_last_lane && hover_track == Some(track) {
         let plus_color = hover::icon_contrast_color(color);
         let plus_center = egui::pos2(
