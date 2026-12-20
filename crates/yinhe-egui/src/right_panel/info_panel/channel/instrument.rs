@@ -102,6 +102,7 @@ fn show_fields(
         });
     });
 
+    let drum_before = next.is_drum;
     let mut drum_state = next.is_drum;
     crate::right_panel::panel_ui::field_row(ui, t!("track.drum_channel").as_ref(), |ui| {
         if ui
@@ -114,7 +115,11 @@ fn show_fields(
             changed = true;
         }
     });
-    next.is_drum = drum_state;
+    if drum_state != drum_before {
+        next.is_drum = drum_state;
+        // 显式切换鼓通道即结束「跟随 MIDI」，写入通道覆盖。
+        follow_midi = false;
+    }
 
     if !changed {
         return false;

@@ -506,6 +506,59 @@ fn show_inserts(ui: &mut egui::Ui, inserts: Option<&[yinhe_mixer::InsertRef]>) {
 mod tests {
     use super::*;
 
+    /// 回归：跟随 MIDI 开启时切换鼓通道必须写入通道覆盖，不能静默丢弃。
+    #[test]
+    fn drum_switch_while_following_midi_writes_override() {
+        use egui_kittest::kittest::Queryable;
+        let mut doc = yinhe_test_helpers::make_test_document();
+        doc.edit.track_selected.clear();
+        doc.edit.track_selected.insert(1);
+        let ch = doc.data.model.tracks[1].global_channel();
+        let before = doc.history.past_len();
+        let doc = std::cell::RefCell::new(doc);
+        let mut info = None;
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 800.0))
+            .build_ui(|ui| {
+                crate::widgets::control::compact_scope(ui, |ui| {
+                    show_channel_info(ui, &mut doc.borrow_mut(), &mut info, true, Profile::Daw);
+                });
+            });
+        h.step();
+        h.step();
+        let label = t!("track.drum_channel").to_string();
+        let center = h
+            .query_by_role_and_label(egui::Role::CheckBox, &label)
+            .expect("通道属性应有鼓通道开关")
+            .rect()
+            .center();
+        h.event(egui::Event::PointerMoved(center));
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.step();
+        let inherited = doc.borrow();
+        assert_eq!(
+            inherited.data.model.channel_instruments[ch as usize].map(|i| i.is_drum),
+            Some(true),
+            "跟随 MIDI 时切鼓通道应写入覆盖"
+        );
+        assert_eq!(inherited.history.past_len(), before + 1);
+    }
+
     /// 通道面板的分组标题与字段名不重复渲染同一文案。
     #[test]
     fn channel_headers_do_not_repeat_field_labels() {
