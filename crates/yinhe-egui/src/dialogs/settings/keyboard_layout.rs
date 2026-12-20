@@ -433,7 +433,8 @@ pub(crate) fn keyboard_height(rows: usize, row_h: f32, gap: f32) -> f32 {
     }
 }
 
-/// 给定统一键宽时某一行的实际像素宽度。
+/// 给定统一键宽时某一行的实际像素宽度（几何测试用）。
+#[cfg(test)]
 pub(crate) fn row_pixel_width(row: &KeyRow, unit_w: f32, gap: f32) -> f32 {
     let caps = row_cap_count(row);
     if caps == 0 {

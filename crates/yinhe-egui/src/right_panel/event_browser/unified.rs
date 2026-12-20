@@ -678,8 +678,10 @@ mod tests {
             _ => false,
         }));
 
-        let mut state = EventBrowserState::default();
-        state.selected_track = Some(0);
+        let mut state = EventBrowserState {
+            selected_track: Some(0),
+            ..Default::default()
+        };
         doc.edit
             .arr_am_selected
             .insert((track_idx as u16, target.clone()));
