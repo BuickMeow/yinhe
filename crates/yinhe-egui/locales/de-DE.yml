@@ -1255,7 +1255,7 @@ hint.info.tempo_field: "Zeitspanne: Ticks / Takt.Schlag.Tick / Verhältnis einge
 hint.info.flip_vertical: "Ausgewählte Noten vertikal spiegeln"
 hint.info.flip_horizontal: "Ausgewählte Noten horizontal spiegeln"
 hint.info.layer_lock: "Diese Spur sperren/entsperren (gesperrt = nicht editierbar, spielt weiter)"
-hint.info.layer_visible: "Click: show/hide · Right-click: solo"
+hint.info.layer_visible: "Click: show/hide · Right-click: isolate"
 hint.info.layer_mute: "Klick: stumm · Rechtsklick: Solo"
 hint.anchor.tick: "Ankerposition (Tick), ziehen oder eingeben"
 hint.anchor.value: "Ankerwert, ziehen oder eingeben"

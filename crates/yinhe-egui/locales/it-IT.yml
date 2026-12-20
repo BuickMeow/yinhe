@@ -1259,7 +1259,7 @@ hint.info.tempo_field: "Intervallo di tempo: digita tick / battuta.battito.tick 
 hint.info.flip_vertical: "Inverti verticalmente le note selezionate"
 hint.info.flip_horizontal: "Inverti orizzontalmente le note selezionate"
 hint.info.layer_lock: "Blocca/sblocca questa traccia (bloccata = non modificabile, continua a suonare)"
-hint.info.layer_visible: "Click: show/hide · Right-click: solo"
+hint.info.layer_visible: "Click: show/hide · Right-click: isolate"
 hint.info.layer_mute: "Clic: silenzia · Tasto destro: solo"
 hint.anchor.tick: "Posizione ancoraggio (tick), trascina o digita"
 hint.anchor.value: "Valore ancoraggio, trascina o digita"

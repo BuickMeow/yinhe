@@ -3,7 +3,7 @@
 //! - 选中：点击行 = 单选该轨（写 `track_selected`），行用强调色高亮。
 //! - 可见：切换 `track_pianoroll_visible`（PR 显示），可见态用强调色。
 //! - 静音/独奏：左键喇叭切换静音，右键喇叭独奏该轨（与 AR 听感圆点同源）。
-//! - 可见/独奏：左键眼睛切换 PR 显隐，右键眼睛同样独奏该轨。
+//! - 可见/独显：左键眼睛切换 PR 显隐，右键眼睛独显该轨（只显示这一轨）。
 //! - 锁定：切换 `track_locked`（锁定的轨道音符不可选择/编辑，仍播放）。
 //! - 右键：锁与行区域与 AR 音轨面板共用同一套音轨右键菜单。
 
@@ -352,9 +352,9 @@ pub(crate) fn show(
                         doc.edit.track_pianoroll_visible[i] = !visible;
                         doc.edit.pianoroll_view.base.dirty = true;
                     }
-                    // 右击眼睛同样独奏（与喇叭右键、AR 听感圆点一致）。
+                    // 右击眼睛 = 独显：只显示该图层，再次右击且已是唯一可见时恢复全部。
                     if vis_resp.secondary_clicked() {
-                        solo_layer_track(doc, &tracks, i, audio);
+                        solo_layer_visibility(doc, conductor_idx, i);
                     }
                     show_layer_context_menu(
                         ui,
@@ -522,7 +522,7 @@ fn apply_layer_row_click(
     }
 }
 
-/// 图层图标的右键独奏（与 AR 听感圆点同一套 track_overrides 逻辑 + undo）。
+/// 图层喇叭右键独奏（音频听感；与 AR 听感圆点同一套 track_overrides 逻辑 + undo）。
 fn solo_layer_track(
     doc: &mut Document,
     tracks: &[Arc<TrackData>],
@@ -541,6 +541,28 @@ fn solo_layer_track(
         );
         super::send_skip_tracks(doc, audio);
     }
+}
+
+/// 图层眼睛右键独显：只保留目标轨在 PR 中可见；已是唯一可见时恢复全部可见。
+fn solo_layer_visibility(doc: &mut Document, conductor_idx: Option<u16>, idx: usize) -> bool {
+    let n = doc.data.model.tracks.len();
+    if n == 0 || idx >= n {
+        return false;
+    }
+    if doc.edit.track_pianoroll_visible.len() < n {
+        doc.edit.track_pianoroll_visible.resize(n, true);
+    }
+    let changed = yinhe_types::solo_mute_group(
+        &mut doc.edit.track_pianoroll_visible[..n],
+        idx,
+        |i, _| Some(i as u16) != conductor_idx,
+        |visible| !*visible,
+        |visible, hidden| *visible = !hidden,
+    );
+    if changed {
+        doc.edit.pianoroll_view.base.dirty = true;
+    }
+    changed
 }
 
 /// 图层行/图标右键：先按 AR 规则选中目标轨，再弹出共享音轨右键菜单。
@@ -713,9 +735,9 @@ mod tests {
         }
     }
 
-    /// 眼睛右键同样是独奏：不弹音轨右键菜单，只留目标轨发声并产生 undo。
+    /// 眼睛右键是独显（只显示该图层），不是音频独奏；再次右击恢复全部可见。
     #[test]
-    fn layer_eye_right_click_solos_without_context_menu() {
+    fn layer_eye_right_click_isolates_visibility_without_context_menu() {
         use egui_kittest::kittest::Queryable;
         struct State {
             doc: Document,
@@ -748,18 +770,23 @@ mod tests {
             h.query_all_by_label_contains(&add_below).next().is_none(),
             "眼睛右键不应弹出音轨右键菜单"
         );
-        let overrides = &h.state().doc.edit.track_overrides;
-        let tracks = &h.state().doc.data.model.tracks;
-        assert!(!overrides[1].muted, "独奏目标轨应保持发声");
+        let vis = &h.state().doc.edit.track_pianoroll_visible;
+        let conductor = h.state().doc.edit.track_cache.conductor_idx;
+        assert!(vis[1], "独显目标轨应保持可见");
         assert!(
-            tracks.iter().enumerate().skip(2).all(|(i, tr)| matches!(
-                tr.kind,
-                yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
-            ) || overrides[i].muted),
-            "其余普通音轨应被静音"
+            (0..vis.len()).all(|i| Some(i as u16) == conductor || i == 1 || !vis[i]),
+            "其余非 Master 轨应隐藏: {vis:?}"
         );
-        assert!(!overrides[0].muted, "Master 轨不参与独奏静音组，保持原状态");
-        assert!(h.state().doc.history.can_undo(), "独奏应产生 undo 条目");
+        // 音频静音/独奏状态不被眼睛右键修改。
+        assert!(
+            h.state().doc.edit.track_overrides.iter().all(|o| !o.muted),
+            "眼睛独显不应改动声音独奏状态"
+        );
+
+        // 再次右击同一唯一可见轨 → 恢复全部可见。
+        crate::test_support::right_click_at(&mut h, vis_center);
+        let vis = &h.state().doc.edit.track_pianoroll_visible;
+        assert!(vis.iter().all(|&v| v), "再次右键独显轨应恢复全部可见");
     }
 
     /// 喇叭右键是独奏：不弹音轨右键菜单，只留目标轨发声并产生 undo。

@@ -1281,7 +1281,7 @@ hint.info.tempo_field: "时间跨度：输入 tick / 小节.拍.tick / 倍率后
 hint.info.flip_vertical: "垂直翻转选中音符"
 hint.info.flip_horizontal: "水平翻转选中音符"
 hint.info.layer_lock: "锁定/解锁该音轨（锁定后不可编辑，仍播放）"
-hint.info.layer_visible: "左键显示/隐藏 · 右键独奏"
+hint.info.layer_visible: "左键显示/隐藏 · 右键独显"
 hint.info.layer_mute: "左键静音 · 右键独奏"
 hint.anchor.tick: "锚点位置（tick），可拖动或输入"
 hint.anchor.value: "锚点值，可拖动或输入"

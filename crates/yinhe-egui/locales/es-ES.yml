@@ -1255,7 +1255,7 @@ hint.info.tempo_field: "Intervalo de tiempo: escribir ticks / compás.pulso.tick
 hint.info.flip_vertical: "Invertir verticalmente las notas seleccionadas"
 hint.info.flip_horizontal: "Invertir horizontalmente las notas seleccionadas"
 hint.info.layer_lock: "Bloquear/desbloquear esta pista (bloqueada = no editable, sigue sonando)"
-hint.info.layer_visible: "Click: show/hide · Right-click: solo"
+hint.info.layer_visible: "Click: show/hide · Right-click: isolate"
 hint.info.layer_mute: "Clic: silenciar · Clic derecho: solo"
 hint.anchor.tick: "Posición del ancla (tick), arrastrar o escribir"
 hint.anchor.value: "Valor del ancla, arrastrar o escribir"

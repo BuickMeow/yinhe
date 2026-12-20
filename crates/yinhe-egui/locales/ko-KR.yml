@@ -1286,7 +1286,7 @@ hint.info.tempo_field: "시간 범위: 틱 / 마디.박.틱 / 비율 입력 후 
 hint.info.flip_vertical: "선택한 노트 세로 뒤집기"
 hint.info.flip_horizontal: "선택한 노트 가로 뒤집기"
 hint.info.layer_lock: "이 트랙 잠금/해제(잠금 시 편집 불가, 재생은 유지)"
-hint.info.layer_visible: "클릭: 표시/숨기기 · 우클릭: 솔로"
+hint.info.layer_visible: "클릭: 표시/숨기기 · 우클릭: 단독 표시"
 hint.info.layer_mute: "클릭: 음소거 · 우클릭: 솔로"
 hint.anchor.tick: "앵커 위치(틱), 드래그 또는 입력"
 hint.anchor.value: "앵커 값, 드래그 또는 입력"

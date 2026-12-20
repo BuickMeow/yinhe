@@ -1260,7 +1260,7 @@ hint.info.tempo_field: "Časový rozsah: zadejte ticky / takt.doba.tick / poměr
 hint.info.flip_vertical: "Převrátit vybrané noty svisle"
 hint.info.flip_horizontal: "Převrátit vybrané noty vodorovně"
 hint.info.layer_lock: "Zamknout/odemknout tuto stopu (zamčená = needitovatelná, stále přehrává)"
-hint.info.layer_visible: "Click: show/hide · Right-click: solo"
+hint.info.layer_visible: "Click: show/hide · Right-click: isolate"
 hint.info.layer_mute: "Klik: ztlumit · Pravé kliknutí: sólo"
 hint.anchor.tick: "Pozice kotevního bodu (tick), tažením nebo zadáním"
 hint.anchor.value: "Hodnota kotevního bodu, tažením nebo zadáním"
