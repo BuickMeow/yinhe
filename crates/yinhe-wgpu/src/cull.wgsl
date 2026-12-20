@@ -61,7 +61,7 @@ struct Uniforms {
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32,
     velocity_line_width: f32,
-    fold_pad3: f32,
+    unfilled_factor: f32,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 };

@@ -573,6 +573,7 @@ impl App {
                     crate::theme::CONTENT_OPACITY,
                     self.settings.audio_mut().note_outline,
                     self.settings.audio_mut().velocity_fill_mode.shader_code(),
+                    self.settings.audio_mut().note_unfilled_factor,
                     self.settings.audio_mut().use_gpu_cull,
                     self.settings.audio_mut().lod_enabled,
                     &doc.data.model.conductor.tempo,

@@ -1522,6 +1522,8 @@ settings.render.lod_hint: "Noten beim Herauszoomen zu Zusammenfassungsblöcken z
 settings.render.lod_title: "LOD-Zusammenfassungen"
 settings.render.min_border_width_hint: "Minimale Rahmenbreite für Noten"
 settings.render.note_outline_hint: "Notenumrisse zeichnen; Deaktivieren verbessert die Leistung"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Wie die Notenanschlagstärke dargestellt wird"
 settings.render.velocity_style_title: "Anschlagstärke-Anzeige"
 settings.reset.hint: "Setzt alle Einstellungen und Tastenkürzel zurück; Projektdateien werden nicht verändert."

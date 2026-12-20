@@ -1,9 +1,7 @@
 // ── Rendering constants ───────────────────────────────────────────────────
 const BORDER_DARKEN_FACTOR: f32 = 0.4;
-// 力度几何填充的「未填充区」亮度：比边框（BORDER_DARKEN_FACTOR）亮一档，
-// 否则未填充区和边框同色，看不出边框在哪；同时与音符本色保持适中差距，
-// 既不会暗到与边框混淆，也不会因明暗反差过大而刺眼。
-const UNFILLED_FACTOR: f32 = 0.75;
+// 力度几何填充的「未填充区」亮度由 uniform `u.unfilled_factor` 控制（设置页可调）：
+// 默认 0.75，比边框（BORDER_DARKEN_FACTOR=0.4）亮，又与音符本色保持适中差距。
 const MAX_SEL_RECTS: u32 = 32u;
 // 填充色的力度淡化上限：力度 0 → 向背景方向混合 50%，力度 127 → 原色。
 // 方向随主题翻转（暗色向黑、亮色向白），保留色相。仅用于纵向 PR（横向 PR
@@ -84,7 +82,7 @@ struct Uniforms {
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
-    fold_pad3: f32,
+    unfilled_factor: f32, // PR 力度未填充背景亮度系数（1=与音符本色相同）
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 }
@@ -865,13 +863,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 边框环：有描边时保持 0.4；无描边时与未填充体同色，不出现暗边。
     if geometry_fill {
         border_color = base_color.rgb
-            * select(UNFILLED_FACTOR, BORDER_DARKEN_FACTOR, in.border_width > 0.0);
+            * select(u.unfilled_factor, BORDER_DARKEN_FACTOR, in.border_width > 0.0);
     }
-    // 未填充色：有描边或几何填充时比边框亮一档（UNFILLED_FACTOR），未填充区和边框
+    // 未填充色：有描边或几何填充时由 u.unfilled_factor 控制，未填充区和边框
     // 才分得开；无描边（AR 等）沿用 border_color（= 填充色），观感不变。
     var unfilled_color = border_color;
     if in.border_width > 0.0 || geometry_fill {
-        unfilled_color = base_color.rgb * UNFILLED_FACTOR;
+        unfilled_color = base_color.rgb * u.unfilled_factor;
     }
 
     let p = (in.uv - 0.5) * in.half_size * 2.0;

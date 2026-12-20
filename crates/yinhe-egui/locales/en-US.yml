@@ -1525,6 +1525,8 @@ settings.render.lod_hint: "Merge notes into summary blocks when zoomed out, for 
 settings.render.lod_title: "LOD Summaries"
 settings.render.min_border_width_hint: "Minimum border width for notes"
 settings.render.note_outline_hint: "Draw note outlines, disabling improves performance"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "How note velocity is visualized"
 settings.render.velocity_style_title: "Velocity Display"
 settings.reset.hint: "Reset all settings and shortcuts; project files are not modified."

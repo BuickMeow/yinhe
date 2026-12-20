@@ -1527,6 +1527,8 @@ settings.render.lod_hint: "Uzaklaştırıldığında notaları özet bloklarına
 settings.render.lod_title: "LOD Özetleri"
 settings.render.min_border_width_hint: "Notalar için minimum kenarlık genişliği"
 settings.render.note_outline_hint: "Nota ana hatlarını çiz, devre dışı bırakmak performansı artırır"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Not velositesinin görselleştirilmesi"
 settings.render.velocity_style_title: "Velosite gösterimi"
 settings.reset.hint: "Tüm ayarları ve kısayolları sıfırlar; proje dosyaları değiştirilmez."

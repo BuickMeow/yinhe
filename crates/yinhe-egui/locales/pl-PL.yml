@@ -1527,6 +1527,8 @@ settings.render.lod_hint: "Scalaj nuty w bloki podsumowania przy oddaleniu, dla 
 settings.render.lod_title: "Podsumowania LOD"
 settings.render.min_border_width_hint: "Minimalna szerokość obramowania nut"
 settings.render.note_outline_hint: "Rysuj obrysy nut, wyłączenie poprawia wydajność"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Sposób wizualizacji prędkości nut"
 settings.render.velocity_style_title: "Wyświetlanie prędkości"
 settings.reset.hint: "Resetuje wszystkie ustawienia i skróty; pliki projektów nie są modyfikowane."

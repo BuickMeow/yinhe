@@ -1531,6 +1531,8 @@ settings.render.lod_hint: "축소 시 노트를 요약 블록으로 병합하여
 settings.render.lod_title: "LOD 요약"
 settings.render.min_border_width_hint: "노트 테두리의 최소 너비"
 settings.render.note_outline_hint: "노트 외곽선을 그릴지 여부, 끄면 성능 향상"
+settings.render.note_unfilled_title: "미채움 배경 밝기"
+settings.render.note_unfilled_hint: "벨로시티가 부족한 영역의 노트 본색 대비 밝기 계수(0~1)"
 settings.render.velocity_style_hint: "노트 벨로시티 시각화 방식"
 settings.render.velocity_style_title: "벨로시티 표시"
 settings.reset.hint: "모든 설정과 단축키를 재설정합니다. 프로젝트 파일은 수정되지 않습니다."

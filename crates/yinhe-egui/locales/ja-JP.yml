@@ -1532,6 +1532,8 @@ settings.render.lod_hint: "縮小時にノートをサマリーブロックに�
 settings.render.lod_title: "LOD サマリー"
 settings.render.min_border_width_hint: "ノート枠線の最小幅"
 settings.render.note_outline_hint: "ノートの枠線を描画するかどうか，オフでパフォーマンス向上"
+settings.render.note_unfilled_title: "未充填背景の明るさ"
+settings.render.note_unfilled_hint: "ベロシティ不足領域の音符本色に対する明るさ係数（0～1）"
 settings.render.velocity_style_hint: "ノートベロシティの可視化方法"
 settings.render.velocity_style_title: "ベロシティ表示"
 settings.reset.hint: "すべての設定とショートカットをリセットします。プロジェクトファイルは変更されません。"

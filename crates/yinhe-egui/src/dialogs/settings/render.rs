@@ -39,6 +39,25 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
 
         set_row(
             ui,
+            t!("settings.render.note_unfilled_title").as_ref(),
+            t!("settings.render.note_unfilled_hint").as_ref(),
+            |ui| {
+                if crate::ui_kit::compat::stepper(&mut settings.note_unfilled_factor)
+                    .range(0.0..=1.0)
+                    .step(0.05)
+                    .decimals(2)
+                    .width(110.0)
+                    .show(ui)
+                    .changed()
+                {
+                    settings.note_unfilled_factor = settings.note_unfilled_factor.clamp(0.0, 1.0);
+                    changed = true;
+                }
+            },
+        );
+
+        set_row(
+            ui,
             t!("settings.render.velocity_style_title").as_ref(),
             t!("settings.render.velocity_style_hint").as_ref(),
             |ui| {

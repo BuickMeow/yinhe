@@ -66,7 +66,8 @@ pub struct Uniforms {
     pub velocity_marker_radius: f32,
     /// AM gate 横线宽度（屏幕物理像素）。
     pub velocity_line_width: f32,
-    pub fold_pad3: f32,
+    /// PR 力度未填充背景亮度系数（0..=1，1 = 与音符本色一致）。
+    pub unfilled_factor: f32,
     /// 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = `HIDDEN_ROW`）。
     pub row_map: [[u32; 4]; 64],
 }
@@ -88,6 +89,7 @@ impl Default for Uniforms {
         // 桌面默认：圆点直径 8px，gate 线 1px。移动端在 P1 覆盖为更大半径。
         u.velocity_marker_radius = 4.0;
         u.velocity_line_width = 1.0;
+        u.unfilled_factor = 0.75;
         u
     }
 }

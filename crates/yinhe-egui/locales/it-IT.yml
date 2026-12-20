@@ -1526,6 +1526,8 @@ settings.render.lod_hint: "Unisce le note in blocchi riepilogativi quando si è 
 settings.render.lod_title: "Riepiloghi LOD"
 settings.render.min_border_width_hint: "Larghezza minima del bordo per le note"
 settings.render.note_outline_hint: "Disegna i contorni delle note, disabilitarlo migliora le prestazioni"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Come viene visualizzata la velocità delle note"
 settings.render.velocity_style_title: "Visualizzazione della velocità"
 settings.reset.hint: "Reimposta tutte le impostazioni e scorciatoie; i file di progetto non vengono modificati."

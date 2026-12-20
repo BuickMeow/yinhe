@@ -174,6 +174,13 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
     },
     SettingItem {
         cat: 1,
+        zh: "未填充背景亮度",
+        en: "Unfilled background brightness",
+        ja: "未充填背景の明るさ",
+        ko: "미채움 배경 밝기",
+    },
+    SettingItem {
+        cat: 1,
         zh: "GPU 裁剪",
         en: "GPU culling",
         ja: "GPU カリング",

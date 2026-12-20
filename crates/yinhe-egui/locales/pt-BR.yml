@@ -1526,6 +1526,8 @@ settings.render.lod_hint: "Mescla notas em blocos de resumo quando afastado, par
 settings.render.lod_title: "Resumos LOD"
 settings.render.min_border_width_hint: "Largura mínima da borda das notas"
 settings.render.note_outline_hint: "Desenha contornos das notas, desativar melhora o desempenho"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Como a velocidade das notas é visualizada"
 settings.render.velocity_style_title: "Exibição de velocidade"
 settings.reset.hint: "Redefine todas as configurações e atalhos; os arquivos de projeto não são modificados."

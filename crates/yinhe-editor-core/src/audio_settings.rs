@@ -142,6 +142,13 @@ fn default_clip_enabled() -> bool {
     false
 }
 
+/// 横向 PR 力度未填充区域相对音符本色的默认亮度系数。
+pub const DEFAULT_NOTE_UNFILLED_FACTOR: f32 = 0.75;
+
+fn default_note_unfilled_factor() -> f32 {
+    DEFAULT_NOTE_UNFILLED_FACTOR
+}
+
 /// 方形锁定的基准时值默认值：1/16 分音符。
 fn default_square_note_base() -> QuantizePreset {
     QuantizePreset::Fraction(1, 16)
@@ -229,6 +236,9 @@ pub struct AudioSettings {
     pub buffer_size: u32,
     pub automation_event_density: u32,
     pub note_outline: bool,
+    /// PR 力度未填充背景相对音符本色的亮度系数（0..=1）。
+    #[serde(default = "default_note_unfilled_factor")]
+    pub note_unfilled_factor: f32,
     /// PR 音符力度显示方式：底部向上填充 / 从左向右填充 / 深浅颜色。
     pub velocity_fill_mode: VelocityFillMode,
     /// 文件/任务侧配置（自动保存、MIDI 导入导出、重叠策略）。
@@ -345,6 +355,7 @@ impl Default for AudioSettings {
             min_border_width: 0.0,
             automation_event_density: 1,
             note_outline: true,
+            note_unfilled_factor: DEFAULT_NOTE_UNFILLED_FACTOR,
             velocity_fill_mode: VelocityFillMode::BottomUp,
             file_tasks: FileTaskConfig::default(),
             quick_delete_mode: QuickDeleteMode::default(),
@@ -479,6 +490,16 @@ mod tests {
             .remove("velocity_fill_mode");
         let s: AudioSettings = serde_json::from_value(v).expect("old save without flag loads");
         assert_eq!(s.velocity_fill_mode, VelocityFillMode::BottomUp);
+    }
+
+    #[test]
+    fn note_unfilled_factor_defaults_to_75_for_old_saves() {
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize default");
+        v.as_object_mut()
+            .expect("settings serializes to object")
+            .remove("note_unfilled_factor");
+        let s: AudioSettings = serde_json::from_value(v).expect("old save without field loads");
+        assert_eq!(s.note_unfilled_factor, DEFAULT_NOTE_UNFILLED_FACTOR);
     }
 
     #[test]

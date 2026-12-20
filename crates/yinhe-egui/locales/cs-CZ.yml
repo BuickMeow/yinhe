@@ -1527,6 +1527,8 @@ settings.render.lod_hint: "Sloučit noty do souhrnných bloků při oddálení, 
 settings.render.lod_title: "LOD souhrny"
 settings.render.min_border_width_hint: "Minimální šířka okraje not"
 settings.render.note_outline_hint: "Kreslit obrysy not, vypnutí zlepšuje výkon"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Jak se síla úderu not zobrazuje"
 settings.render.velocity_style_title: "Zobrazení síly úderu"
 settings.reset.hint: "Resetuje všechna nastavení a klávesové zkratky; soubory projektů se nezmění."

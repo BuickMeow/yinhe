@@ -1522,6 +1522,8 @@ settings.render.lod_hint: "Fusionner les notes en blocs de résumé en dézoom, 
 settings.render.lod_title: "Résumés LOD"
 settings.render.min_border_width_hint: "Largeur de bordure minimale des notes"
 settings.render.note_outline_hint: "Dessiner les contours des notes, la désactivation améliore les performances"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Comment la vélocité des notes est visualisée"
 settings.render.velocity_style_title: "Affichage de la vélocité"
 settings.reset.hint: "Réinitialise tous les réglages et raccourcis ; les fichiers de projet ne sont pas modifiés."

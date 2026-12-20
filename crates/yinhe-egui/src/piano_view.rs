@@ -93,6 +93,8 @@ pub fn show(
     note_outline: bool,
     // 力度显示方式（`VelocityFillMode::shader_code`）。
     velocity_fill_mode: u32,
+    // PR 力度未填充背景亮度系数（0..=1）。
+    note_unfilled_factor: f32,
     use_gpu_cull: bool,
     lod_enabled: bool,
     tempo_lane: &AutomationLane,
@@ -408,6 +410,7 @@ pub fn show(
         min_border_width,
         note_outline,
         velocity_fill_mode,
+        note_unfilled_factor,
         use_gpu_cull,
         lod_enabled,
         note_label_atlas,

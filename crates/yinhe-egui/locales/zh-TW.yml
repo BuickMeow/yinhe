@@ -1527,6 +1527,8 @@ settings.render.lod_hint: "縮小時用摘要段合併音符，提升大專案�
 settings.render.lod_title: "LOD 摘要"
 settings.render.min_border_width_hint: "音符邊框的最小寬度"
 settings.render.note_outline_hint: "是否繪製音符邊框，關閉可提升效能"
+settings.render.note_unfilled_title: "未填充背景亮度"
+settings.render.note_unfilled_hint: "力度不滿區域相對音符本色的亮度係數（0～1）"
 settings.render.velocity_style_hint: "音符力度的視覺表達方式"
 settings.render.velocity_style_title: "力度顯示"
 settings.reset.hint: "重設所有設定與快速鍵，不會修改專案檔案。"

@@ -1526,6 +1526,8 @@ settings.render.lod_hint: "Объединять ноты в сводные бл�
 settings.render.lod_title: "LOD-сводки"
 settings.render.min_border_width_hint: "Минимальная ширина границы нот"
 settings.render.note_outline_hint: "Рисовать контуры нот, отключение повышает производительность"
+settings.render.note_unfilled_title: "Unfilled background brightness"
+settings.render.note_unfilled_hint: "Brightness factor of the unfilled velocity area relative to the note color (0–1)"
 settings.render.velocity_style_hint: "Как визуализируется velocity нот"
 settings.render.velocity_style_title: "Отображение velocity"
 settings.reset.hint: "Сбрасывает все настройки и сочетания клавиш; файлы проектов не изменяются."

@@ -51,6 +51,7 @@ pub(crate) fn upload_and_prepare(
     min_border_width: f32,
     note_outline: bool,
     velocity_fill_mode: u32,
+    note_unfilled_factor: f32,
     use_gpu_cull: bool,
     lod_enabled: bool,
     note_label_atlas: Option<Arc<yinhe_wgpu::NoteLabelAtlas>>,
@@ -134,6 +135,7 @@ pub(crate) fn upload_and_prepare(
             velocity_fill_mode,
         );
         job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
+        job.uniforms.unfilled_factor = note_unfilled_factor.clamp(0.0, 1.0);
         job.uniforms.exclude_mask = exclude_mask;
         job.exclude_table = exclude_table.to_vec();
         pianoroll.upload_uniforms(job.uniforms);
@@ -179,6 +181,7 @@ pub(crate) fn upload_and_prepare(
             velocity_fill_mode,
         );
         job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
+        job.uniforms.unfilled_factor = note_unfilled_factor.clamp(0.0, 1.0);
         job.uniforms.exclude_mask = exclude_mask;
         job.exclude_table = exclude_table.to_vec();
         let mut notes_instances = Vec::new();

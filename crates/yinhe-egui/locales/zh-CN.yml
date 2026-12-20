@@ -1525,6 +1525,8 @@ settings.render.lod_hint: "缩小时用摘要段合并音符，提升大工程�
 settings.render.lod_title: "LOD 摘要"
 settings.render.min_border_width_hint: "音符边框的最小宽度"
 settings.render.note_outline_hint: "是否绘制音符边框，关闭可提升性能"
+settings.render.note_unfilled_title: "未填充背景亮度"
+settings.render.note_unfilled_hint: "力度不满区域相对音符本色的亮度系数（0～1）"
 settings.render.velocity_style_hint: "音符力度的视觉表达方式"
 settings.render.velocity_style_title: "力度显示"
 settings.reset.hint: "重置所有设置与快捷键，不会修改工程文件。"

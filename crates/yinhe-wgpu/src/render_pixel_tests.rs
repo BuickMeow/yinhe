@@ -130,8 +130,9 @@ fn velocity_fill_modes_change_pixels() {
         });
     });
 
-    let mut render_mode = |mode: u32| {
+    let mut render_mode = |mode: u32, unfilled_factor: f32| {
         uniforms.velocity_fill_mode = mode;
+        uniforms.unfilled_factor = unfilled_factor;
         renderer.upload_uniforms(uniforms);
         let mut enc = device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &target_view, width, height);
@@ -140,7 +141,7 @@ fn velocity_fill_modes_change_pixels() {
     };
 
     // 0 = 底部向上：力度 64 的上半暗、下半亮；力度 127 整个内部都亮。
-    let pixels = render_mode(0);
+    let pixels = render_mode(0, 0.75);
     let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
     let mid_top = at(100, 105);
     let mid_bottom = at(100, 115);
@@ -159,8 +160,16 @@ fn velocity_fill_modes_change_pixels() {
         "底部向上：力度 127 顶部应为填充色，且与未填充背景保持适度明暗差：mid_top={mid_top:?} full_top={full_top:?} diff={unfilled_diff}"
     );
 
+    // 未填充亮度由 uniform 控制：设置更低时应更暗，恢复默认后回到原值。
+    let darker = render_mode(0, 0.35);
+    let dark_top = darker[(105 * width + 100) as usize];
+    assert!(
+        dark_top[2] + 20 < mid_top[2],
+        "降低 unfilled_factor 应让未填充背景变暗：default={mid_top:?} low={dark_top:?}"
+    );
+
     // 1 = 从左向右：力度 64 的左半亮、右半暗；力度 127 左右都亮。
-    let pixels = render_mode(1);
+    let pixels = render_mode(1, 0.75);
     let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
     let mid_left = at(50, 110);
     let mid_right = at(150, 110);
@@ -176,7 +185,7 @@ fn velocity_fill_modes_change_pixels() {
     );
 
     // 2 = 深浅颜色：力度只改整块颜色，不再有高度分界。
-    let pixels = render_mode(2);
+    let pixels = render_mode(2, 0.75);
     let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
     let mid_top = at(100, 105);
     let mid_bottom = at(100, 115);
