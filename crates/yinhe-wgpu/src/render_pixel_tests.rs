@@ -155,7 +155,7 @@ fn velocity_fill_modes_change_pixels() {
     );
     let unfilled_diff = i32::from(full_top[2]) - i32::from(mid_top[2]);
     assert!(
-        unfilled_diff >= 20 && unfilled_diff <= 80,
+        (20..=80).contains(&unfilled_diff),
         "底部向上：力度 127 顶部应为填充色，且与未填充背景保持适度明暗差：mid_top={mid_top:?} full_top={full_top:?} diff={unfilled_diff}"
     );
 
