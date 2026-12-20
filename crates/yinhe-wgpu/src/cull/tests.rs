@@ -3557,6 +3557,167 @@ fn summary_layer_matches_legacy_pixels() {
     );
 }
 
+#[test]
+fn ar_ghost_preview_replaces_original_lane() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (w, h) = (200u32, 120u32);
+    let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
+    let base = yinhe_types::TimelineViewBase {
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+        pixels_per_tick: 0.5,
+        left_panel_width: 20.0,
+        dirty: false,
+        track_panel_row_height: 40.0,
+        track_panel_scroll_y: 0.0,
+        follow_target: None,
+        follow_anim_start: 0.0,
+        follow_anim_elapsed: 0.0,
+    };
+    let lane = yinhe_types::AutomationLane {
+        target: yinhe_types::AutomationTarget::CC { controller: 7 },
+        track: 0,
+        events: vec![yinhe_types::AutomationEvent {
+            id: 1,
+            tick: 40,
+            value: 0.5,
+            shape: yinhe_types::SegmentShape::Step,
+        }],
+    };
+    let ghost_lane = crate::automation::build_lane_multi_move(&lane, &[(40, 120, 0.5)]);
+    // 自动化子行通常位于音轨主行下方（y_top = 40），验证 ghost 跟随 y_offset。
+    let lanes = [crate::ArrAutomationLane {
+        lane: &lane,
+        y_top: 40.0,
+        height: 40.0,
+        max_val: 1.0,
+        highlight_ticks: &[],
+        skip_ticks: &[],
+        show_anchors: true,
+        translucent: false,
+    }];
+    let colors = [[0.8f32, 0.8, 0.8, 1.0]];
+    renderer.upload_uniforms(Uniforms {
+        width: w as f32,
+        height: h as f32,
+        mode: 2,
+        pixels_per_tick: 0.5,
+        keyboard_width: 20.0,
+        track_count: 1,
+        lane_height: 40.0,
+        ..Default::default()
+    });
+    renderer.upload_track_colors(&colors);
+    renderer.upload_track_offsets(&[0.0]);
+    renderer.upload_row_heights(&[40.0]);
+    // 第 1 帧：无 ghost（原位置显示）
+    crate::automation::prepare_arr_automation(
+        &mut renderer,
+        w as f32,
+        h as f32,
+        &base,
+        &lanes,
+        &[true],
+        &colors,
+        true,
+        0.5,
+        None,
+        1,
+    );
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("t"),
+        size: Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &view, w, h);
+    queue.submit([enc.finish()]);
+    // 第 2 帧：有 ghost（旧位置隐藏，新位置绘制）
+    let ghost = Some((
+        crate::AutomationGhost::Move {
+            lane: ghost_lane,
+            color: [1.0, 0.0, 0.0],
+        },
+        40.0,
+        40.0,
+        1.0,
+    ));
+    crate::automation::prepare_arr_automation(
+        &mut renderer,
+        w as f32,
+        h as f32,
+        &base,
+        &lanes,
+        &[true],
+        &colors,
+        true,
+        0.5,
+        ghost,
+        1,
+    );
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &view, w, h);
+    queue.submit([enc.finish()]);
+    let bpr = w * 4;
+    let aligned = bpr.div_ceil(256) * 256;
+    let buf = device.create_buffer(&BufferDescriptor {
+        label: Some("b"),
+        size: (aligned * h) as u64,
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        TexelCopyTextureInfo {
+            texture: &target,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(aligned),
+                rows_per_image: Some(h),
+            },
+        },
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d2 = done.clone();
+    buf.slice(..).map_async(MapMode::Read, move |_| {
+        d2.store(true, Ordering::SeqCst);
+    });
+    device.poll(PollType::wait_indefinitely()).expect("poll");
+    assert!(done.load(Ordering::SeqCst));
+    let mapped = buf.slice(..).get_mapped_range().expect("map");
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let i = y * aligned as usize + x * 4;
+        [mapped[i], mapped[i + 1], mapped[i + 2], mapped[i + 3]]
+    };
+    assert_eq!(px(40, 60)[3], 0, "原位置应被 skip_lane 清掉");
+    assert!(px(80, 60)[3] > 0, "ghost 新位置应绘制在子行 y_offset 上");
+}
+
 /// 折叠预览叠加层（CurveOverlay）必须用预乘 alpha + Max 混合：同一 track
 /// 颜色的线段重复叠画，alpha/颜色都不得累加变深（整层不透明度恒定）。
 #[test]

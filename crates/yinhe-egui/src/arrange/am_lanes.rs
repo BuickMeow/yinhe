@@ -585,6 +585,82 @@ mod tests {
     use yinhe_mixer::MixerParams;
 
     #[test]
+    fn ar_anchor_drag_produces_ghost() {
+        let mut track = yinhe_core::TrackData::new(0, 0);
+        track.automation_lanes = vec![AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![yinhe_types::AutomationEvent {
+                id: 1,
+                tick: 100,
+                value: 0.5,
+                shape: yinhe_types::SegmentShape::Step,
+            }],
+        }];
+        let tracks = vec![Arc::new(track)];
+        let layout = ArRowLayout::new([1u32]);
+        let rows = visible_am_rows(&layout, 0, 2, None, &tracks, &[], 40.0, false);
+        assert_eq!(rows.len(), 1);
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 1.0;
+        view.base.left_panel_width = 0.0;
+        view.base.track_panel_row_height = 40.0;
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 80.0));
+        let mut selected = yinhe_core::Selection::default();
+        let mut info = None;
+        let mut right_tab = None;
+        let mut views = HashMap::new();
+        let mut edits = Vec::new();
+        let am_ctx = AutomationEditCtx {
+            active_tool: crate::widgets::tools_panel::Tool::Select,
+            active_track: None,
+            quantize: yinhe_editor_core::quantize::QuantizePreset::Off,
+            ppq: 480,
+            bar_line_data: None,
+        };
+        let ctx = egui::Context::default();
+        let mut run = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let mut out = AmInteractionOut::default();
+            ctx.run_ui(raw, |ui| {
+                let mut io = AmLanesIo {
+                    tracks: &tracks,
+                    track_mixer_lanes: &[],
+                    tempo_lane: &AutomationLane {
+                        target: AutomationTarget::Tempo,
+                        track: 0,
+                        events: vec![],
+                    },
+                    track_colors: &[[0.8, 0.8, 0.8, 1.0]],
+                    selected: &mut selected,
+                    info_content: &mut info,
+                    right_tab: &mut right_tab,
+                    am_views: &mut views,
+                    edits: &mut edits,
+                };
+                out = interact_all(ui, &rows, &view, rect, rect, &am_ctx, &mut io);
+            })
+            .textures_delta
+            .clear();
+            out
+        };
+        let _ = run(vec![egui::Event::PointerMoved(egui::pos2(100.0, 60.0))]);
+        let out1 = run(vec![egui::Event::PointerButton {
+            pos: egui::pos2(100.0, 60.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        assert!(out1.ghost.is_none(), "按下当帧尚未移动不应产生 ghost");
+        let out2 = run(vec![egui::Event::PointerMoved(egui::pos2(150.0, 50.0))]);
+        assert!(out2.ghost.is_some(), "AR 拖动锚点应产生 ghost");
+    }
+
+    #[test]
     fn track_mixer_lane_offsets_after_track_lanes() {
         let lc = yinhe_types::LogicalChannelId(yinhe_types::TRACK_LC_BASE);
         let mut track = yinhe_core::TrackData::new(0, 0);

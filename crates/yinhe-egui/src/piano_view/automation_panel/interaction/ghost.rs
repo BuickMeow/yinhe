@@ -71,19 +71,17 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
                 return None;
             }
             ctx.lane.and_then(|l| {
-                if ctx.panel.anchor_sel_rects.is_empty() {
+                // 与松手提交同一套成员判定：选区既有“成员位图”形态（复制/粘贴、
+                // 全选等）也有纯选框形态，只看 anchor_sel_rects 会漏掉位图选区，
+                // 导致拖动时看不到 ghost。
+                if ctx.panel.anchor_sel_rects.is_empty() && ctx.panel.anchor_members.is_none() {
                     return None;
                 }
                 let moves: Vec<(u32, u32, f32)> = l
                     .events
                     .iter()
                     .filter_map(|e| {
-                        if !ctx
-                            .panel
-                            .anchor_sel_rects
-                            .iter()
-                            .any(|r| r.contains(e.tick, e.value))
-                        {
+                        if !ctx.panel.accepts_anchor(e) {
                             return None;
                         }
                         let new_tick = (e.tick as i64 + d_tick).max(0) as u32;

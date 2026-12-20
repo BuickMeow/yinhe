@@ -293,3 +293,31 @@ fn blank_click_returns_cursor_tick_but_anchor_click_does_not() {
         run_frame_full(&ctx, release_event(anchor), &panel, &lane, Tool::Select);
     assert_eq!(tick, None, "点击锚点不得输出 tick（不跳转，保留移动锚点）");
 }
+
+/// 成员位图选区（anchor_members）但无几何选框时，拖动锚点也必须生成 ghost；
+/// 旧实现只看 anchor_sel_rects，成员选区下拖动全程无预览。
+#[test]
+fn select_tool_members_only_selection_produces_ghost() {
+    use yinhe_types::NoteBitset;
+    let ctx = egui::Context::default();
+    let mut lane = tempo_lane(vec![(120, 120.0)]);
+    lane.events[0].id = 7;
+    let mut panel = tempo_panel();
+    panel.selected_target = AutomationTarget::Tempo;
+    panel.anchor_sel_rects.clear();
+    let mut bits = NoteBitset::default();
+    bits.insert(7);
+    panel.anchor_members = Some(bits);
+    panel.materialized_anchor_rects = 0;
+
+    let anchor = egui::pos2(120.0, 0.0);
+    let _ = run_frame_full(&ctx, press_event(anchor), &panel, &lane, Tool::Select);
+    let (_, _, _, _, ghost) = run_frame_full(
+        &ctx,
+        drag_event(egui::pos2(180.0, 20.0)),
+        &panel,
+        &lane,
+        Tool::Select,
+    );
+    assert!(ghost.is_some(), "成员位图选区拖动应产生 ghost");
+}
