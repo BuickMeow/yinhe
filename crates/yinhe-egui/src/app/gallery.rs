@@ -42,6 +42,7 @@ impl eframe::App for Preview {
                 false,
                 Profile::Daw,
                 app.docs.workspace_mut().documents.first_mut(),
+                Some(app.settings.audio_mut()),
                 None,
                 &mut app.event_browser_state,
                 &mut Some(crate::right_panel::InfoContent::Track),

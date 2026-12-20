@@ -5,12 +5,14 @@ pub mod info_panel;
 pub(crate) mod panel_ui;
 #[cfg(test)]
 mod panel_ui_tests;
+pub(crate) mod soundfont;
 #[cfg(test)]
 mod track_recovery_tests;
 
 use eframe::egui;
 use rust_i18n::t;
 
+use yinhe_editor_core::audio_settings::AudioSettings;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::right_panel_layout::{PanelKind, RightPanelLayout};
@@ -75,6 +77,7 @@ type PanelShowOut = (
     bool,
     Option<Box<yinhe_mixer::MixerParams>>,
     Option<u8>,
+    bool,
 );
 
 /// Render the right panel (if a tab is active).
@@ -95,6 +98,7 @@ pub fn show(
     is_mix: bool,
     profile: Profile,
     doc: Option<&mut Document>,
+    settings: Option<&mut AudioSettings>,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
     event_browser_state: &mut event_browser::EventBrowserState,
     info_content: &mut Option<InfoContent>,
@@ -102,7 +106,7 @@ pub fn show(
 ) -> PanelShowOut {
     let _ = right_panel_width;
     let Some(tab) = *right_tab else {
-        return (false, None, None, false, false, false, None, None);
+        return (false, None, None, false, false, false, None, None, false);
     };
     // 旧入口（右键/快捷键 focus Info/EventBrowser）→ 仅在切换的那一帧定位选项卡，
     // 避免每帧重置用户手动选择的选项卡。
@@ -154,6 +158,7 @@ pub fn show(
         is_mix,
         profile,
         doc,
+        settings,
         audio,
         event_browser_state,
         info_content,
@@ -172,6 +177,7 @@ pub fn show_left(
     is_mix: bool,
     profile: Profile,
     doc: Option<&mut Document>,
+    settings: Option<&mut AudioSettings>,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
     event_browser_state: &mut event_browser::EventBrowserState,
     info_content: &mut Option<InfoContent>,
@@ -186,6 +192,7 @@ pub fn show_left(
         is_mix,
         profile,
         doc,
+        settings,
         audio,
         event_browser_state,
         info_content,
@@ -205,6 +212,7 @@ fn show_layout(
     is_mix: bool,
     profile: Profile,
     mut doc: Option<&mut Document>,
+    mut settings: Option<&mut AudioSettings>,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
     event_browser_state: &mut event_browser::EventBrowserState,
     info_content: &mut Option<InfoContent>,
@@ -228,6 +236,8 @@ fn show_layout(
     let mut mixer_before: Option<Box<yinhe_mixer::MixerParams>> = None;
     // 通道属性面板请求打开内置音源音色库配置窗口。
     let mut open_synth_config: Option<u8> = None;
+    // 侧栏音色库面板改动了全局音色库：调用方需保存设置并在线同步。
+    let mut soundfont_changed = false;
     // 图层拖动排序等音轨结构变化 → 需 drop 引擎重建（与 port_changed 同路径）。
     let mut structural_changed = false;
     let mut jump_request: Option<event_browser::JumpRequest> = None;
@@ -298,6 +308,13 @@ fn show_layout(
                         structural_changed |= info_panel::show_layers(ui, doc, is_mix);
                     }
                 }
+                PanelKind::Soundfont => {
+                    if let Some(settings) = settings.as_deref_mut() {
+                        soundfont_changed |= soundfont::show(ui, settings);
+                    } else {
+                        crate::widgets::hint::empty_hint(ui, t!("common.no_document").as_ref());
+                    }
+                }
                 PanelKind::History => {
                     if let Some(doc) = doc_ref.as_deref_mut() {
                         history_jump = info_panel::show_history(ui, doc);
@@ -345,5 +362,6 @@ fn show_layout(
         routing_changed,
         mixer_before,
         open_synth_config,
+        soundfont_changed,
     )
 }

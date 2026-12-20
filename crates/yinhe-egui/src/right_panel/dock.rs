@@ -7,8 +7,8 @@
 use eframe::egui;
 use egui_material_icons::icons::{
     ICON_ACCOUNT_TREE, ICON_CHECKLIST, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_DASHBOARD,
-    ICON_EVENT_NOTE, ICON_HISTORY, ICON_LAYERS, ICON_MUSIC_NOTE, ICON_QUERY_STATS, ICON_SELECT_ALL,
-    ICON_TUNE,
+    ICON_EVENT_NOTE, ICON_HISTORY, ICON_LAYERS, ICON_LIBRARY_MUSIC, ICON_MUSIC_NOTE,
+    ICON_QUERY_STATS, ICON_SELECT_ALL, ICON_TUNE,
 };
 use rust_i18n::t;
 
@@ -139,6 +139,7 @@ fn panel_icon(kind: PanelKind) -> egui_material_icons::MaterialIcon {
         PanelKind::Channel => ICON_DASHBOARD,
         PanelKind::Batch => ICON_CHECKLIST,
         PanelKind::Layers => ICON_LAYERS,
+        PanelKind::Soundfont => ICON_LIBRARY_MUSIC,
         PanelKind::ProjectTree => ICON_ACCOUNT_TREE,
         PanelKind::EventBrowser => ICON_EVENT_NOTE,
         PanelKind::History => ICON_HISTORY,

@@ -63,6 +63,7 @@ fn panel_harness(
                     Profile::Daw,
                     Some(doc),
                     None,
+                    None,
                     browser,
                     info,
                     *ghost,

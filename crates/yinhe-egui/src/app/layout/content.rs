@@ -280,6 +280,7 @@ impl App {
                 _routing_changed,
                 _mixer_before,
                 _synth_config,
+                soundfont_changed,
             ) = ui
                 .push_id("left_panel_island", |ui| {
                     crate::right_panel::show_left(
@@ -290,6 +291,7 @@ impl App {
                         is_mix,
                         profile,
                         doc,
+                        Some(self.settings.audio_mut()),
                         self.audio.state.handle.as_ref(),
                         &mut self.event_browser_state,
                         &mut self.layout.info_content,
@@ -305,6 +307,10 @@ impl App {
             );
             if changed {
                 self.notify_audio_model_changed();
+            }
+            if soundfont_changed {
+                self.settings.audio_mut().save();
+                self.sync_soundfonts_online();
             }
             if width_drag_ended {
                 self.layout_needs_save = true;
@@ -376,6 +382,7 @@ impl App {
                 routing_changed,
                 mixer_before,
                 synth_config,
+                soundfont_changed,
             ) = crate::right_panel::show(
                 ui,
                 right_content,
@@ -386,6 +393,7 @@ impl App {
                 is_mix,
                 profile,
                 doc,
+                Some(self.settings.audio_mut()),
                 self.audio.state.handle.as_ref(),
                 &mut self.event_browser_state,
                 &mut self.layout.info_content,
@@ -423,6 +431,10 @@ impl App {
                     self.sync_track_lc_racks(idx);
                     self.push_mixer_state_to_engine(idx);
                 }
+            }
+            if soundfont_changed {
+                self.settings.audio_mut().save();
+                self.sync_soundfonts_online();
             }
             if mixer_changed {
                 // 通道属性面板：推子/声像/听感/主输出等只改混音参数，

@@ -7,6 +7,7 @@ pub(crate) use yinhe_audio::{discover_sample_rates, list_input_devices, list_out
 /// Load AudioSettings and populate device lists from the system.
 pub(crate) fn load_audio_settings() -> AudioSettings {
     let mut settings = AudioSettings::load();
+    let mut layout_changed = false;
     // 侧栏布局迁移：旧版左右侧栏各自持有面板（可能重复），升级为共用组件池。
     if settings.layout.side_pool_layout_version
         < yinhe_editor_core::right_panel_layout::SIDE_POOL_SCHEMA_VERSION
@@ -17,6 +18,24 @@ pub(crate) fn load_audio_settings() -> AudioSettings {
         );
         settings.layout.side_pool_layout_version =
             yinhe_editor_core::right_panel_layout::SIDE_POOL_SCHEMA_VERSION;
+        layout_changed = true;
+    }
+    // 新增面板补齐（幂等）：当前布局与各工作区快照都补上「音色库」，
+    // 不重置用户已调整过的排列。
+    let ensure_soundfont = |layout: &mut yinhe_editor_core::audio_settings::LayoutSettings| {
+        yinhe_editor_core::right_panel_layout::ensure_soundfont_panel(
+            &mut layout.left_panel_layout,
+            &mut layout.right_panel_layout,
+        )
+    };
+    layout_changed |= ensure_soundfont(&mut settings.layout);
+    if let Some(layout) = settings.daw_layout.as_mut() {
+        layout_changed |= ensure_soundfont(layout);
+    }
+    if let Some(layout) = settings.black_midi_layout.as_mut() {
+        layout_changed |= ensure_soundfont(layout);
+    }
+    if layout_changed {
         settings.save();
     }
     // locale 名迁移：旧的非区域代码（en/ja/ko）统一为新格式，避免回退到中文。

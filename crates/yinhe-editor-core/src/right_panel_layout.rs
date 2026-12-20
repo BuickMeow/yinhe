@@ -20,6 +20,8 @@ pub enum PanelKind {
     Batch,
     /// 图层（每轨选中/可见/锁定）。
     Layers,
+    /// 全局音色库（所有未单独配置通道的默认音色库，与应用设置同步）。
+    Soundfont,
     /// 已移除（保留枚举值用于旧配置清理）。
     ProjectTree,
     /// 事件浏览器表格。
@@ -36,11 +38,12 @@ pub enum PanelKind {
 
 impl PanelKind {
     /// 全部面板类型（用于旧布局迁移补齐）。
-    pub const ALL: [PanelKind; 8] = [
+    pub const ALL: [PanelKind; 9] = [
         PanelKind::Track,
         PanelKind::Channel,
         PanelKind::EventBrowser,
         PanelKind::Layers,
+        PanelKind::Soundfont,
         PanelKind::History,
         PanelKind::Summary,
         PanelKind::Song,
@@ -54,6 +57,7 @@ impl PanelKind {
             PanelKind::Channel => "panel.section.channel",
             PanelKind::Batch => "panel.tab.batch",
             PanelKind::Layers => "panel.section.layers",
+            PanelKind::Soundfont => "panel.section.soundfont",
             PanelKind::ProjectTree => "panel.section.tree",
             PanelKind::EventBrowser => "panel.section.events",
             PanelKind::History => "panel.tab.history",
@@ -126,15 +130,46 @@ impl Default for RightPanelLayout {
     }
 }
 
-/// 左栏默认布局：图层 / 事件浏览器 / 历史记录 三栏纵向堆叠。
+/// 左栏默认布局：图层+音色库 / 事件浏览器 / 历史记录 三栏纵向堆叠。
 pub fn default_left_layout() -> RightPanelLayout {
     RightPanelLayout {
         columns: vec![
-            PanelColumn::single(PanelKind::Layers),
+            PanelColumn {
+                tabs: vec![PanelKind::Layers, PanelKind::Soundfont],
+                active: 0,
+                height_weight: 1.0,
+            },
             PanelColumn::single(PanelKind::EventBrowser),
             PanelColumn::single(PanelKind::History),
         ],
     }
+}
+
+/// 给已有共用池布局补齐后来新增的面板（当前为「音色库」），不重置用户
+/// 已调整的排列：左右都没有该面板时，并入含「图层」的栏；没有图层栏则
+/// 在左栏新建一栏。返回是否有改动。
+pub fn ensure_soundfont_panel(left: &mut RightPanelLayout, right: &mut RightPanelLayout) -> bool {
+    if left.contains(PanelKind::Soundfont) || right.contains(PanelKind::Soundfont) {
+        return false;
+    }
+    if let Some(col) = left
+        .columns
+        .iter_mut()
+        .find(|c| c.tabs.contains(&PanelKind::Layers))
+    {
+        col.tabs.push(PanelKind::Soundfont);
+        return true;
+    }
+    if let Some(col) = right
+        .columns
+        .iter_mut()
+        .find(|c| c.tabs.contains(&PanelKind::Layers))
+    {
+        col.tabs.push(PanelKind::Soundfont);
+        return true;
+    }
+    left.columns.push(PanelColumn::single(PanelKind::Soundfont));
+    true
 }
 
 /// 把旧版左右独立侧栏布局迁移到共用组件池（v0 → v1）。
@@ -143,8 +178,9 @@ pub fn default_left_layout() -> RightPanelLayout {
 /// 两侧会出现重复。迁移后左栏统一为默认三栏，上述三个面板归左栏，
 /// 其余面板归右栏；每个面板只出现一次。返回是否有改动。
 pub fn migrate_side_pools(left: &mut RightPanelLayout, right: &mut RightPanelLayout) -> bool {
-    const LEFT_OWNED: [PanelKind; 3] = [
+    const LEFT_OWNED: [PanelKind; 4] = [
         PanelKind::Layers,
+        PanelKind::Soundfont,
         PanelKind::EventBrowser,
         PanelKind::History,
     ];
@@ -258,7 +294,8 @@ impl RightPanelLayout {
     /// 与 `kind` 同属一组、且已存在的栏下标（用于把缺失选项卡补到同类栏）。
     fn sibling_column(&self, kind: PanelKind) -> Option<usize> {
         let siblings: &[PanelKind] = match kind {
-            PanelKind::Layers => &[PanelKind::EventBrowser],
+            PanelKind::Layers => &[PanelKind::Soundfont, PanelKind::EventBrowser],
+            PanelKind::Soundfont => &[PanelKind::Layers],
             PanelKind::EventBrowser => &[PanelKind::Layers],
             PanelKind::History => &[PanelKind::Summary, PanelKind::Song, PanelKind::Selection],
             PanelKind::Summary => &[PanelKind::History, PanelKind::Song, PanelKind::Selection],
@@ -533,7 +570,11 @@ mod tests {
         assert!(l.ensure_all());
         assert_eq!(
             l.columns[1].tabs,
-            vec![PanelKind::EventBrowser, PanelKind::Layers]
+            vec![
+                PanelKind::EventBrowser,
+                PanelKind::Layers,
+                PanelKind::Soundfont
+            ]
         );
         assert!(!l.ensure_all());
     }
@@ -575,6 +616,14 @@ mod tests {
         assert_eq!(l.columns[1].active, 0);
         assert!(l.ensure_all());
         assert_eq!(l.columns.len(), 3);
+        assert_eq!(
+            l.columns[1].tabs,
+            vec![
+                PanelKind::EventBrowser,
+                PanelKind::Layers,
+                PanelKind::Soundfont
+            ]
+        );
         assert!(!l.contains(PanelKind::Batch));
         assert!(!l.contains(PanelKind::ProjectTree));
         assert!(!l.ensure_all());
@@ -604,6 +653,60 @@ mod tests {
             let n = usize::from(left.contains(kind)) + usize::from(right.contains(kind));
             assert_eq!(n, 1, "面板 {kind:?} 应恰好出现一次");
         }
+    }
+
+    #[test]
+    fn ensure_soundfont_panel_adds_to_layers_column_keeping_layout() {
+        let mut left = RightPanelLayout {
+            columns: vec![
+                PanelColumn {
+                    tabs: vec![PanelKind::History, PanelKind::Layers],
+                    active: 0,
+                    height_weight: 2.5,
+                },
+                PanelColumn::single(PanelKind::EventBrowser),
+            ],
+        };
+        let mut right = RightPanelLayout::default();
+        assert!(ensure_soundfont_panel(&mut left, &mut right));
+        assert_eq!(
+            left.columns[0].tabs,
+            vec![PanelKind::History, PanelKind::Layers, PanelKind::Soundfont]
+        );
+        assert_eq!(left.columns[0].active, 0);
+        assert_eq!(left.columns[0].height_weight, 2.5);
+        assert!(!ensure_soundfont_panel(&mut left, &mut right));
+    }
+
+    #[test]
+    fn ensure_soundfont_panel_follows_layers_on_right_or_creates_column() {
+        let mut left = RightPanelLayout::default();
+        let mut right = RightPanelLayout {
+            columns: vec![PanelColumn {
+                tabs: vec![PanelKind::Track, PanelKind::Layers],
+                active: 0,
+                height_weight: 1.0,
+            }],
+        };
+        assert!(ensure_soundfont_panel(&mut left, &mut right));
+        assert_eq!(
+            right.columns[0].tabs,
+            vec![PanelKind::Track, PanelKind::Layers, PanelKind::Soundfont]
+        );
+        assert!(!left.contains(PanelKind::Soundfont));
+
+        // 两侧都没有图层栏时，在左栏新建一栏。
+        let mut left = RightPanelLayout {
+            columns: vec![PanelColumn::single(PanelKind::Track)],
+        };
+        let mut right = RightPanelLayout {
+            columns: vec![PanelColumn::single(PanelKind::Channel)],
+        };
+        assert!(ensure_soundfont_panel(&mut left, &mut right));
+        assert_eq!(
+            left.columns.last().unwrap().tabs,
+            vec![PanelKind::Soundfont]
+        );
     }
 
     #[test]
