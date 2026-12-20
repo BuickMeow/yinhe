@@ -113,22 +113,28 @@ impl App {
             }
             sc::ACTION_DELETE_AUTOMATION => {
                 let doc = &mut self.docs.workspace_mut().documents[idx];
-                let Some(&sel) = doc.edit.track_selected.iter().min() else {
+                let lanes = automation_lanes_to_delete(doc);
+                if lanes.is_empty() {
                     return false;
-                };
-                let Some(lane) = doc
-                    .data
-                    .model
-                    .tracks
-                    .get(sel as usize)
-                    .and_then(|t| t.automation_lanes.len().checked_sub(1))
-                else {
-                    return false;
-                };
-                let before = doc.capture_snapshot();
-                if let Some(undo) = doc.remove_automation_lane(sel as usize, lane) {
-                    doc.push_undo(undo, t!("undo.delete_automation_lane").as_ref(), before);
                 }
+                let before = doc.capture_snapshot();
+                let mut actions = Vec::new();
+                for (track_idx, lane_idx) in lanes {
+                    if let Some(undo) = doc.remove_automation_lane(track_idx, lane_idx) {
+                        actions.push(undo);
+                    }
+                }
+                if actions.is_empty() {
+                    return false;
+                }
+                // 删除后 lane 下标整体前移，清理已失效的 AM 行选择。
+                doc.edit.arr_am_selected.clear();
+                let action = if actions.len() == 1 {
+                    actions.remove(0)
+                } else {
+                    yinhe_editor_core::history::UndoAction::Composite(actions)
+                };
+                doc.push_undo(action, t!("undo.delete_automation_lane").as_ref(), before);
                 self.notify_audio_model_changed();
                 true
             }
@@ -331,5 +337,89 @@ impl App {
         if let Some(doc) = self.docs.workspace_mut().active_doc_mut() {
             doc.edit.pianoroll_view.set_key_count(count);
         }
+    }
+}
+
+/// 解析「删除自动化」的快捷路径目标：
+/// 优先使用轨道面板选中的 AM lane（与右键菜单同一目标），
+/// 没有选中 lane 时才回退到选中轨的最后一条 lane。
+/// 返回 `(轨道下标, lane 下标)`，按 lane 下标降序排列以便逐条删除不串位。
+fn automation_lanes_to_delete(doc: &yinhe_editor_core::document::Document) -> Vec<(usize, usize)> {
+    let mut lanes: Vec<(usize, usize)> = doc
+        .edit
+        .arr_am_selected
+        .iter()
+        .filter_map(|(track, target)| {
+            let track_idx = *track as usize;
+            let lane_idx = doc
+                .data
+                .model
+                .tracks
+                .get(track_idx)?
+                .automation_lanes
+                .iter()
+                .position(|lane| &lane.target == target)?;
+            Some((track_idx, lane_idx))
+        })
+        .collect();
+    if lanes.is_empty() {
+        if let Some(&track) = doc.edit.track_selected.iter().min() {
+            let track_idx = track as usize;
+            if let Some(lane_idx) = doc
+                .data
+                .model
+                .tracks
+                .get(track_idx)
+                .and_then(|t| t.automation_lanes.len().checked_sub(1))
+            {
+                lanes.push((track_idx, lane_idx));
+            }
+        }
+    }
+    lanes.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    lanes.dedup();
+    lanes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::automation_lanes_to_delete;
+
+    #[test]
+    fn delete_automation_shortcut_uses_selected_lane_then_falls_back() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        let (track_idx, lane_idx, lane_target) = doc
+            .data
+            .model
+            .tracks
+            .iter()
+            .enumerate()
+            .find_map(|(i, track)| {
+                track
+                    .automation_lanes
+                    .first()
+                    .map(|lane| (i, 0, lane.target.clone()))
+            })
+            .expect("测试文档应含自动化 lane");
+        let fallback_track = (0..doc.data.model.tracks.len())
+            .find(|&i| i != track_idx && !doc.data.model.tracks[i].automation_lanes.is_empty())
+            .unwrap_or(track_idx);
+        doc.edit
+            .arr_am_selected
+            .insert((track_idx as u16, lane_target));
+        doc.edit.track_selected.insert(fallback_track as u16);
+        assert_eq!(
+            automation_lanes_to_delete(&doc),
+            vec![(track_idx, lane_idx)],
+            "选中 AM lane 时应删除该 lane，而不是选中轨的最后一条 lane"
+        );
+
+        doc.edit.arr_am_selected.clear();
+        let expected_lane = doc.data.model.tracks[fallback_track].automation_lanes.len() - 1;
+        assert_eq!(
+            automation_lanes_to_delete(&doc),
+            vec![(fallback_track, expected_lane)],
+            "没有选中 lane 时回退到选中轨最后一条 lane"
+        );
     }
 }
