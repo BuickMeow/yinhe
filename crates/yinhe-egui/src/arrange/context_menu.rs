@@ -373,6 +373,26 @@ fn push_am_edit(
     );
 }
 
+/// 锚点右键 popup 内融合的原右键菜单类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnchorMenuKind {
+    /// AR 时间线通用菜单（build）。
+    Timeline,
+    /// PR 底部 AM 面板自动化菜单（build_am）。
+    Automation,
+}
+
+/// 按锚点所在视图构建原右键菜单内容。
+pub(crate) fn build_anchor_menu(
+    kind: AnchorMenuKind,
+    ctx: &TimelineMenuCtx,
+) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
+    match kind {
+        AnchorMenuKind::Timeline => build(ctx),
+        AnchorMenuKind::Automation => build_am(ctx),
+    }
+}
+
 /// 构建 AM 自动化右键菜单：只包含自动化锚点可执行的命令。
 pub(crate) fn build_am(
     ctx: &TimelineMenuCtx,

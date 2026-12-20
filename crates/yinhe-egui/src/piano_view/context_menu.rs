@@ -428,7 +428,17 @@ pub(crate) fn show_am_context_menu(
             can_new_clip: false,
             tick,
         };
-        ui.data_mut(|d| d.insert_temp(cid, ctx));
+        if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
+            // 右键命中锚点：原 AM 菜单并入锚点编辑 popup。
+            crate::widgets::anchor_popup::attach_menu(
+                ui.ctx(),
+                context_menu::AnchorMenuKind::Automation,
+                ctx,
+            );
+            ui.data_mut(|d| d.remove::<TimelineMenuCtx>(cid));
+        } else {
+            ui.data_mut(|d| d.insert_temp(cid, ctx));
+        }
     }
     if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
         && let Some(action) =

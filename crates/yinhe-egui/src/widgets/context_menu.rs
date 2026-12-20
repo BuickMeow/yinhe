@@ -315,6 +315,13 @@ fn render_entries<T>(ui: &mut egui::Ui, entries: &mut [MenuEntry<T>], clicked: &
     }
 }
 
+/// 在自定义弹层内渲染菜单内容（例如锚点编辑 popup 的右键菜单部分）。
+pub(crate) fn render_menu<T>(ui: &mut egui::Ui, menu: &mut Menu<T>) -> Option<T> {
+    let mut clicked = None;
+    render_entries(ui, &mut menu.entries, &mut clicked);
+    clicked
+}
+
 #[derive(Clone, Copy)]
 enum PopupTrigger {
     Context,

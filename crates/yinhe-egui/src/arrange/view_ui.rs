@@ -478,9 +478,6 @@ fn arrange_context_menu(
 ) {
     use super::context_menu::{self, TimelineMenuCtx};
 
-    if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
-        return;
-    }
     let id = ui.scope_id().with("arr_main_context_menu");
     let resp = ui.interact(music_rect, id, egui::Sense::hover());
     let cid = id.with("ctx");
@@ -567,7 +564,17 @@ fn arrange_context_menu(
             can_new_clip,
             tick,
         };
-        ui.data_mut(|d| d.insert_temp(cid, ctx));
+        if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
+            // 右键命中自动化锚点：编辑字段 popup 融合原时间线菜单，不另开第二个菜单。
+            crate::widgets::anchor_popup::attach_menu(
+                ui.ctx(),
+                context_menu::AnchorMenuKind::Timeline,
+                ctx,
+            );
+            ui.data_mut(|d| d.remove::<TimelineMenuCtx>(cid));
+        } else {
+            ui.data_mut(|d| d.insert_temp(cid, ctx));
+        }
     }
     if let Some(clip_ctx) = ui.data(|d| d.get_temp::<context_menu::MidiClipMenuCtx>(clip_cid)) {
         if let Some(action) = crate::widgets::context_menu::show_for_container(&resp, || {

@@ -485,16 +485,20 @@ impl App {
             }
         }
 
-        // 锚点右键编辑 popup（AR / AM 共用）：此处可安全拿到活动文档可变借用。
+        // 锚点右键 popup（编辑字段 + 原右键菜单，AR / AM 共用）：此处可安全拿到活动文档可变借用。
         if let Some(idx) = self.docs.workspace_mut().active_doc {
-            let changed = self
+            let outcome = self
                 .docs
                 .workspace_mut()
                 .documents
                 .get_mut(idx)
-                .is_some_and(|doc| crate::widgets::anchor_popup::show(ui.ctx(), doc));
-            if changed {
+                .map(|doc| crate::widgets::anchor_popup::show(ui.ctx(), doc))
+                .unwrap_or_default();
+            if outcome.changed {
                 self.notify_audio_model_changed();
+            }
+            if let Some(action) = outcome.action {
+                self.apply_timeline_menu_actions(ui.ctx(), vec![action]);
             }
         }
 

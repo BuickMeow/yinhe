@@ -177,19 +177,17 @@ pub(crate) fn dispatch_edit_interaction(
         } else {
             1.0
         };
-        if !crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
-            super::super::context_menu::show_am_context_menu(
-                ui,
-                panel,
-                grid_area,
-                panel_rect,
-                max_val,
-                track_idx,
-                ctx.quantize,
-                ctx.ppq,
-                ctx.bar_line_data,
-            );
-        }
+        super::super::context_menu::show_am_context_menu(
+            ui,
+            panel,
+            grid_area,
+            panel_rect,
+            max_val,
+            track_idx,
+            ctx.quantize,
+            ctx.ppq,
+            ctx.bar_line_data,
+        );
     }
 
     // tooltip：拖拽中显示 drag_info，否则 hover 锚点/控制点超时显示 hover_info。
