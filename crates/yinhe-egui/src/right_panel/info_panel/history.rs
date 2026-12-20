@@ -24,11 +24,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document) -> Option<usize> {
     let future = doc.redo_labels();
     let past_len = past.len();
 
-    if past.is_empty() && future.is_empty() {
-        crate::widgets::hint::empty_hint(ui, rust_i18n::t!("panel.history_empty").as_ref());
-        return None;
-    }
-
+    // 历史记录永远不为空：初始状态「开始」也是第 001 步。
+    let step_label = |step: usize, text: &str| format!("{step:03} {text}");
     let mut target = None;
     let row_h = crate::right_panel::panel_ui::list_row_h(ui.ctx());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
@@ -36,26 +33,34 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document) -> Option<usize> {
             // future 栈索引 0 = 最远未来；越靠上越远。
             for (i, label) in future.iter().enumerate() {
                 let row_target = past_len + (future.len() - i);
-                if draw_row(ui, &label_text(label), true, false).clicked() {
+                if draw_row(
+                    ui,
+                    &step_label(row_target + 1, &label_text(label)),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
                     target = Some(row_target);
                 }
             }
             // past 最新在最上方；当前状态 = past 的最后一项。
             for (i, label) in past.iter().enumerate().rev() {
                 let is_current = i + 1 == past_len;
-                if draw_row(ui, &label_text(label), false, is_current).clicked() {
+                if draw_row(
+                    ui,
+                    &step_label(i + 2, &label_text(label)),
+                    false,
+                    is_current,
+                )
+                .clicked()
+                {
                     target = Some(i + 1);
                 }
             }
-            // 最早状态：可直接回到所有操作之前。
-            if draw_row(
-                ui,
-                rust_i18n::t!("history.start").as_ref(),
-                false,
-                past.is_empty(),
-            )
-            .clicked()
-            {
+            // 最早状态：可直接回到所有操作之前（永远显示，编号 001）。
+            let start = step_label(1, rust_i18n::t!("history.start").as_ref());
+            if draw_row(ui, &start, false, past.is_empty()).clicked() {
                 target = Some(0);
             }
         });
@@ -98,4 +103,45 @@ fn draw_row(ui: &mut egui::Ui, text: &str, dimmed: bool, current: bool) -> egui:
         });
     })
     .on_hover_text(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn run_harness<'a>(doc: &'a Document) -> egui_kittest::Harness<'a, ()> {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 600.0))
+            .build_ui(|ui| {
+                show(ui, doc);
+            });
+        h.run();
+        h
+    }
+
+    #[test]
+    fn history_always_shows_numbered_start() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        let start = format!("001 {}", rust_i18n::t!("history.start"));
+        let h = run_harness(&doc);
+        assert!(
+            h.query_all_by_label(&start).next().is_some(),
+            "无历史时也应显示 001 开始"
+        );
+        drop(h);
+
+        yinhe_editor_core::history::begin_edit(&mut doc.edit.pending_edits, 1, "old");
+        yinhe_editor_core::history::commit_track_name(&mut doc, 1, 0, "renamed");
+        let h = run_harness(&doc);
+        assert!(
+            h.query_all_by_label(&start).next().is_some(),
+            "有历史时开始仍为 001"
+        );
+        assert!(
+            h.query_all_by_label_contains("002 ").next().is_some(),
+            "第一步操作应编号为 002"
+        );
+    }
 }
