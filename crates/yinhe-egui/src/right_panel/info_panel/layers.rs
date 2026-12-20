@@ -1,14 +1,26 @@
-//! 图层面板：紧凑列出每个音轨，提供 选中 / 可见 / 锁定。
+//! 图层面板：紧凑列出每个音轨，提供 选中 / 可见 / 静音 / 锁定。
 //!
 //! - 选中：点击行 = 单选该轨（写 `track_selected`），行用强调色高亮。
-//! - 可见：切换 `track_pianoroll_visible`（PR 显示）。
+//! - 可见：切换 `track_pianoroll_visible`（PR 显示），可见态用强调色。
+//! - 静音：切换 `track_overrides[].muted`（静默轨道），未静音用强调色。
 //! - 锁定：切换 `track_locked`（锁定的轨道音符不可选择/编辑，仍播放）。
+//! - 右键：与 AR 音轨面板共用同一套音轨右键菜单（眼睛/喇叭/锁/行右键一致）。
+
+use std::sync::Arc;
 
 use eframe::egui;
-use egui_material_icons::icons::{ICON_LOCK, ICON_LOCK_OPEN, ICON_VISIBILITY, ICON_VISIBILITY_OFF};
+use egui_material_icons::icons::{
+    ICON_LOCK, ICON_LOCK_OPEN, ICON_VISIBILITY, ICON_VISIBILITY_OFF, ICON_VOLUME_OFF,
+    ICON_VOLUME_UP,
+};
+use rust_i18n::t;
 
+use yinhe_core::TrackData;
 use yinhe_editor_core::document::Document;
 
+use super::LayersOutcome;
+use crate::arrange::track_panel::TrackAction;
+use crate::arrange::track_panel::menu::{TrackMenuChoice, show_track_context_menu};
 use crate::scaling::scaled_font;
 use crate::theme;
 
@@ -17,25 +29,39 @@ const ICON_SIZE: f32 = 16.0;
 /// 不影响历史记录/图层混音等仍用 `list_row_h` 的列表。
 const LAYERS_ROW_H: f32 = 28.0;
 
-/// 显示图层列表。返回是否发生「音轨结构变化」（拖动排序），
-/// 调用方据此 drop 音频引擎以便下帧重建。
-pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
-    crate::right_panel::region_hint(ui, rust_i18n::t!("hint.panel.layers"));
+/// 显示图层列表。返回是否需要刷新音频模型（结构变化 / 自动化 / 静音等）。
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    doc: &mut Document,
+    audio: Option<&yinhe_audio::CpalAudioHandle>,
+    info_content: &mut Option<crate::right_panel::InfoContent>,
+    midi_only: bool,
+) -> LayersOutcome {
+    crate::right_panel::region_hint(ui, t!("hint.panel.layers"));
     let num_tracks = doc.data.model.tracks.len();
     if num_tracks == 0 {
-        crate::widgets::hint::empty_hint(ui, rust_i18n::t!("track.no_tracks").as_ref());
-        return false;
+        crate::widgets::hint::empty_hint(ui, t!("track.no_tracks").as_ref());
+        return LayersOutcome::default();
     }
 
-    // 兜底补齐可见/锁定缓存长度（结构变化后可能短暂不足）。
+    // 兜底补齐可见/锁定/静音缓存长度（结构变化后可能短暂不足）。
     while doc.edit.track_pianoroll_visible.len() < num_tracks {
         doc.edit.track_pianoroll_visible.push(true);
     }
     while doc.edit.track_locked.len() < num_tracks {
         doc.edit.track_locked.push(false);
     }
+    while doc.edit.track_overrides.len() < num_tracks {
+        doc.edit
+            .track_overrides
+            .push(yinhe_editor_core::document::TrackOverride::default());
+    }
 
     let conductor_idx = doc.edit.track_cache.conductor_idx;
+    let track_info = doc.edit.track_cache.info.clone();
+    let tracks: Vec<Arc<TrackData>> = doc.data.model.tracks.clone();
+    let mut pending_actions: Vec<TrackAction> = Vec::new();
+    let mut outcome = LayersOutcome::default();
     let row_h = scaled_font(ui.ctx(), LAYERS_ROW_H);
     let pad_x = scaled_font(ui.ctx(), 10.0);
     let text_gap = scaled_font(ui.ctx(), 10.0);
@@ -61,6 +87,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     .copied()
                     .unwrap_or(true);
                 let locked = doc.edit.track_locked.get(i).copied().unwrap_or(false);
+                let muted = doc.edit.track_overrides.get(i).is_some_and(|ov| ov.muted);
                 let name = doc.data.model.tracks[i].name.clone();
                 let color = doc
                     .edit
@@ -79,7 +106,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 crate::right_panel::panel_ui::paint_row_state(ui, &resp, selected);
                 let resp = resp.on_hover_text(format!("{:03} {}", i, name));
                 let lock_x = rect.max.x - pad_x - icon_slot * 0.5;
-                let vis_x = lock_x - icon_slot;
+                let mute_x = lock_x - icon_slot;
+                let vis_x = mute_x - icon_slot;
                 let text_right = vis_x - icon_slot * 0.5 - scaled_font(ui.ctx(), theme::GAP_SM);
                 let text_painter = ui.painter().with_clip_rect(rect.with_max_x(text_right));
                 let full_name = format!("{:03} {}", i, name);
@@ -141,28 +169,27 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     );
                 }
 
-                // 右键：重命名（Conductor 也可改名，同步歌曲标题）。
-                // 右侧锁定/可见图标有自己的右击语义（图层独奏），让开图标区。
+                // 右键：与 AR 音轨面板使用同一套音轨右键菜单（重命名 / 属性 /
+                // 分组 / 增删移动 / 自动化 / 设备链）；眼睛图标右键也走这里。
                 let over_icons =
                     ui.input(|inp| inp.pointer.hover_pos().is_some_and(|p| p.x >= text_right));
                 if !over_icons {
-                    let clicked = crate::widgets::context_menu::show_for_response(&resp, || {
-                        let mut menu = crate::widgets::context_menu::Menu::new();
-                        menu.item(
-                            crate::widgets::context_menu::MenuItem::new(
-                                rust_i18n::t!("arrange.rename_track"),
-                                (),
-                            )
-                            .action_id(yinhe_editor_core::shortcuts::ACTION_TRACK_RENAME),
-                        );
-                        menu
-                    });
-                    if clicked.is_some() {
-                        crate::widgets::track_rename::begin(ui, i, &name);
-                    }
+                    show_layer_context_menu(
+                        ui,
+                        &resp,
+                        i,
+                        doc,
+                        &track_info,
+                        &tracks,
+                        conductor_idx,
+                        num_tracks,
+                        midi_only,
+                        &mut pending_actions,
+                        info_content,
+                    );
                 }
 
-                // 右侧 可见 / 锁定 图标（Conductor 轨不提供）。
+                // 右侧 可见 / 静音 / 锁定 图标（Conductor 轨不提供）。
                 if Some(i as u16) != conductor_idx {
                     let icon_font = egui::FontId::new(
                         scaled_font(ui.ctx(), ICON_SIZE),
@@ -223,7 +250,72 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                         }
                     }
 
-                    // 可见。
+                    // 静音（喇叭）：未静音用强调色。
+                    let mute_rect = egui::Rect::from_center_size(
+                        egui::pos2(mute_x, rect.center().y),
+                        egui::vec2(icon_slot, row_h),
+                    );
+                    let mute_resp = ui.interact(
+                        mute_rect,
+                        ui.scope_id().with(("layer_mute", i)),
+                        egui::Sense::click(),
+                    );
+                    let mute_hover = mute_resp.hovered();
+                    let mute_icon = if muted {
+                        ICON_VOLUME_OFF
+                    } else {
+                        ICON_VOLUME_UP
+                    };
+                    let mute_color = if !muted {
+                        theme::accent_active()
+                    } else if mute_hover {
+                        theme::text_bright()
+                    } else {
+                        theme::text_label()
+                    };
+                    ui.painter().text(
+                        mute_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        mute_icon.codepoint,
+                        icon_font.clone(),
+                        mute_color,
+                    );
+                    crate::widgets::hint::hover(ui.ctx(), &mute_resp, t!("hint.info.layer_mute"));
+                    crate::widgets::a11y::name_checkbox(
+                        &mute_resp,
+                        t!("hint.info.layer_mute"),
+                        !muted,
+                    );
+                    show_layer_context_menu(
+                        ui,
+                        &mute_resp,
+                        i,
+                        doc,
+                        &track_info,
+                        &tracks,
+                        conductor_idx,
+                        num_tracks,
+                        midi_only,
+                        &mut pending_actions,
+                        info_content,
+                    );
+                    if mute_resp.clicked() {
+                        let snapshot = doc.capture_snapshot();
+                        let before = doc.edit.track_overrides.clone();
+                        if let Some(ov) = doc.edit.track_overrides.get_mut(i) {
+                            ov.muted = !muted;
+                        }
+                        // 解除静音不会撤销已有选择；静音/取消静音只改 skip mask。
+                        let after = doc.edit.track_overrides.clone();
+                        doc.push_undo(
+                            yinhe_editor_core::history::UndoAction::TrackMute { before, after },
+                            t!("undo.track_mute_solo").as_ref(),
+                            snapshot,
+                        );
+                        super::send_skip_tracks(doc, audio);
+                    }
+
+                    // 可见（眼睛）：可见态用强调色。
                     let vis_rect = egui::Rect::from_center_size(
                         egui::pos2(vis_x, rect.center().y),
                         egui::vec2(icon_slot, row_h),
@@ -239,11 +331,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     } else {
                         ICON_VISIBILITY_OFF
                     };
-                    let soloed = doc.edit.layer_solo.contains(&(i as u16));
-                    let vis_color = if soloed {
+                    let vis_color = if visible {
                         theme::accent_active()
-                    } else if visible {
-                        theme::text_primary()
                     } else if vis_hover {
                         theme::text_bright()
                     } else {
@@ -256,60 +345,50 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                         icon_font,
                         vis_color,
                     );
-                    crate::widgets::hint::hover(
-                        ui.ctx(),
-                        &vis_resp,
-                        rust_i18n::t!("hint.info.layer_visible"),
-                    );
+                    crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
                     crate::widgets::a11y::name_checkbox(
                         &vis_resp,
-                        rust_i18n::t!("hint.info.layer_visible"),
+                        t!("hint.info.layer_visible"),
                         visible,
+                    );
+                    show_layer_context_menu(
+                        ui,
+                        &vis_resp,
+                        i,
+                        doc,
+                        &track_info,
+                        &tracks,
+                        conductor_idx,
+                        num_tracks,
+                        midi_only,
+                        &mut pending_actions,
+                        info_content,
                     );
                     if vis_resp.clicked() {
                         doc.edit.track_pianoroll_visible[i] = !visible;
-                        // 手动切换可见性时退出图层独奏，避免残留还原状态。
-                        doc.edit.layer_solo.clear();
-                        doc.edit.layer_solo_prev.clear();
                         doc.edit.pianoroll_view.base.dirty = true;
                     }
-                    // 右击眼睛图标 = 图层独奏（可叠加，多轨一起看）。
-                    if vis_resp.secondary_clicked() {
-                        let key = i as u16;
-                        if doc.edit.layer_solo.remove(&key) {
-                            // 取消本轨独奏：全部取消则还原快照，否则本轨隐藏。
-                            if doc.edit.layer_solo.is_empty() {
-                                if doc.edit.layer_solo_prev.len()
-                                    == doc.edit.track_pianoroll_visible.len()
-                                {
-                                    doc.edit.track_pianoroll_visible =
-                                        doc.edit.layer_solo_prev.clone();
-                                } else {
-                                    doc.edit.track_pianoroll_visible.fill(true);
-                                }
-                                doc.edit.layer_solo_prev.clear();
-                            } else {
-                                doc.edit.track_pianoroll_visible[i] = false;
-                            }
-                        } else {
-                            // 加入独奏：首次进入保存快照；只显示独奏集合内的轨。
-                            if doc.edit.layer_solo.is_empty() {
-                                doc.edit.layer_solo_prev = doc.edit.track_pianoroll_visible.clone();
-                            }
-                            doc.edit.layer_solo.insert(key);
-                            let solo = doc.edit.layer_solo.clone();
-                            for (t, v) in doc.edit.track_pianoroll_visible.iter_mut().enumerate() {
-                                *v = solo.contains(&(t as u16));
-                            }
-                            // 独奏即自动选中该轨。
-                            doc.edit.track_selected.clear();
-                            doc.edit.track_selected.insert(key);
-                        }
-                        doc.edit.pianoroll_view.base.dirty = true;
-                    }
+                    show_layer_context_menu(
+                        ui,
+                        &lock_resp,
+                        i,
+                        doc,
+                        &track_info,
+                        &tracks,
+                        conductor_idx,
+                        num_tracks,
+                        midi_only,
+                        &mut pending_actions,
+                        info_content,
+                    );
 
                     // 拖拽排序：从行体（避开图标区）开始拖动。
-                    if resp.drag_started() && drag.is_none() && !lock_hover && !vis_hover {
+                    if resp.drag_started()
+                        && drag.is_none()
+                        && !lock_hover
+                        && !vis_hover
+                        && !mute_hover
+                    {
                         if !doc.edit.track_selected.contains(&(i as u16)) {
                             doc.edit.track_selected.clear();
                             doc.edit.track_selected.insert(i as u16);
@@ -332,7 +411,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     }
 
                     // 行点击（避开图标区、且不在拖拽中）→ 单选该轨。
-                    if resp.clicked() && !lock_hover && !vis_hover && drag.is_none() {
+                    if resp.clicked() && !lock_hover && !vis_hover && !mute_hover && drag.is_none()
+                    {
                         doc.edit.track_selected.clear();
                         doc.edit.track_selected.insert(i as u16);
                     }
@@ -371,7 +451,78 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(drag_id, drag));
-    structural_changed
+    outcome.changed |= structural_changed;
+    if !pending_actions.is_empty() {
+        let mut automation_picker_req = None;
+        let mut dock_req = None;
+        let mut right_tab = None;
+        let mut needs_audio_rebuild = false;
+        let mut needs_audio_notify = false;
+        crate::arrange::actions::apply_track_actions(
+            doc,
+            std::mem::take(&mut pending_actions),
+            crate::arrange::actions::ActionCtx {
+                automation_picker_req: &mut automation_picker_req,
+                info_content,
+                right_tab: &mut right_tab,
+                dock_req: &mut dock_req,
+                needs_audio_rebuild: &mut needs_audio_rebuild,
+                needs_audio_notify: &mut needs_audio_notify,
+            },
+        );
+        outcome.changed |= needs_audio_rebuild || needs_audio_notify;
+        outcome.automation_picker_req = automation_picker_req;
+        outcome.dock_req = dock_req;
+    }
+    outcome
+}
+
+/// 图层行/图标右键：先按 AR 规则选中目标轨，再弹出共享音轨右键菜单。
+#[allow(clippy::too_many_arguments)]
+fn show_layer_context_menu(
+    ui: &mut egui::Ui,
+    response: &egui::Response,
+    idx: usize,
+    doc: &mut Document,
+    track_info: &[yinhe_core::TrackInfo],
+    tracks: &[Arc<TrackData>],
+    conductor_idx: Option<u16>,
+    num_tracks: usize,
+    midi_only: bool,
+    actions: &mut Vec<TrackAction>,
+    info_content: &mut Option<crate::right_panel::InfoContent>,
+) {
+    if response.secondary_clicked() {
+        let key = idx as u16;
+        if !doc.edit.track_selected.contains(&key) {
+            doc.edit.track_selected.clear();
+            doc.edit.track_selected.insert(key);
+        }
+        *info_content = Some(crate::right_panel::InfoContent::Track);
+    }
+    let selected = doc.edit.track_selected.clone();
+    let choice = show_track_context_menu(
+        ui,
+        response,
+        idx,
+        None,
+        false,
+        track_info,
+        tracks,
+        &selected,
+        conductor_idx,
+        num_tracks,
+        midi_only,
+    );
+    match choice {
+        Some(TrackMenuChoice::Action(action)) => actions.push(action),
+        Some(TrackMenuChoice::Rename) => {
+            if let Some(info) = track_info.get(idx) {
+                crate::widgets::track_rename::begin(ui, idx, &info.name);
+            }
+        }
+        None => {}
+    }
 }
 
 /// 把一次拖拽排序（`indices` → `insert_at`）拆成逐个 `move_track`，
@@ -412,5 +563,64 @@ mod tests {
             scaled_font(&ctx, LAYERS_ROW_H) + 1.0 < crate::right_panel::panel_ui::list_row_h(&ctx),
             "图层页行高应小于通用列表行高"
         );
+    }
+    /// 眼睛图标右键必须弹出与 AR 共享的音轨右键菜单，而不是图层独奏；
+    /// 喇叭图标点击切换静音并推入 undo。
+    #[test]
+    fn layer_eye_context_menu_and_mute_toggle() {
+        use egui_kittest::kittest::Queryable;
+        struct State {
+            doc: Document,
+            info: Option<crate::right_panel::InfoContent>,
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 600.0))
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let _ = show(ui, &mut state.doc, None, &mut state.info, true);
+                },
+                State {
+                    doc: Document::empty(),
+                    info: None,
+                },
+            );
+        h.run();
+        let vis_label = t!("hint.info.layer_visible").to_string();
+        let vis_center = h
+            .query_all_by_label(&vis_label)
+            .next()
+            .expect("应有无障碍可见性开关")
+            .rect()
+            .center();
+        crate::test_support::right_click_at(&mut h, vis_center);
+        let add_below = t!("arrange.add_below").to_string();
+        assert!(
+            h.query_all_by_label_contains(&add_below).next().is_some(),
+            "眼睛右键应弹出音轨右键菜单（含添加音轨）"
+        );
+        h.state().doc.edit.track_selected.contains(&1);
+        // 关闭菜单后点击第一个普通轨的喇叭。
+        h.event(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+        let mute_label = t!("hint.info.layer_mute").to_string();
+        let mute_center = h
+            .query_all_by_label(&mute_label)
+            .next()
+            .expect("应有静音开关")
+            .rect()
+            .center();
+        crate::test_support::click_button_at(&mut h, mute_center, egui::PointerButton::Primary);
+        assert!(
+            h.state().doc.edit.track_overrides[1].muted,
+            "点击喇叭应静音该图层"
+        );
+        assert!(h.state().doc.history.can_undo(), "静音切换应产生 undo 条目");
     }
 }

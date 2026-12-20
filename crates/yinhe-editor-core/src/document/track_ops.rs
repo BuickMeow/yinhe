@@ -91,15 +91,11 @@ impl Document {
         while self.edit.track_overrides.len() < old_len {
             self.edit.track_overrides.push(Default::default());
         }
-        while self.edit.layer_solo_prev.len() < old_len {
-            self.edit.layer_solo_prev.push(false);
-        }
 
         remap_indexed(&mut self.edit.track_visible, remap);
         remap_indexed(&mut self.edit.track_pianoroll_visible, remap);
         remap_indexed(&mut self.edit.track_locked, remap);
         remap_indexed(&mut self.edit.track_overrides, remap);
-        remap_indexed(&mut self.edit.layer_solo_prev, remap);
 
         if let Some(i) = insert_idx {
             let i = i.min(self.edit.track_visible.len());
@@ -107,7 +103,6 @@ impl Document {
             self.edit.track_pianoroll_visible.insert(i, true);
             self.edit.track_locked.insert(i, false);
             self.edit.track_overrides.insert(i, Default::default());
-            self.edit.layer_solo_prev.insert(i, false);
         }
 
         if let Some(t) = self.edit.editing_track {
@@ -139,12 +134,6 @@ impl Document {
         }
         self.edit
             .remap_am_track_keys(|t| remap.get(t as usize).copied().filter(|&v| v != u16::MAX));
-        self.edit.layer_solo = self
-            .edit
-            .layer_solo
-            .iter()
-            .filter_map(|&t| remap.get(t as usize).copied().filter(|&v| v != u16::MAX))
-            .collect();
 
         self.edit.selected.clear_rects();
         self.edit.sel_rect.clear();

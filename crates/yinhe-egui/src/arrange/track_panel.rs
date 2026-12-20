@@ -12,6 +12,7 @@ use yinhe_editor_core::document::TrackOverride;
 pub(crate) mod badge;
 pub(crate) mod hover;
 mod interaction;
+pub(crate) mod menu;
 pub(crate) mod render;
 mod types;
 pub(crate) use types::TrackAction;

@@ -226,9 +226,6 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                             *v = target;
                         }
                     }
-                    // 手动切换可见性时退出图层独奏，避免残留还原状态。
-                    doc.edit.layer_solo.clear();
-                    doc.edit.layer_solo_prev.clear();
                     doc.edit.pianoroll_view.base.dirty = true;
                 }
 

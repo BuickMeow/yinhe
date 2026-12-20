@@ -281,6 +281,8 @@ impl App {
                 _mixer_before,
                 _synth_config,
                 soundfont_changed,
+                automation_picker_req,
+                dock_req,
             ) = ui
                 .push_id("left_panel_island", |ui| {
                     crate::right_panel::show_left(
@@ -314,6 +316,15 @@ impl App {
             }
             if width_drag_ended {
                 self.layout_needs_save = true;
+            }
+            if let Some(track_idx) = automation_picker_req {
+                self.open_automation_picker(ui.ctx(), track_idx);
+            }
+            if self.cap(Cap::MixerView)
+                && let Some(context) = dock_req
+                && let Some(idx) = self.docs.workspace_mut().active_doc
+            {
+                crate::mix::open_dock_context(self, idx, context);
             }
             if let Some(req) = jump_request {
                 self.handle_jump_request(req, layout);
@@ -383,6 +394,8 @@ impl App {
                 mixer_before,
                 synth_config,
                 soundfont_changed,
+                automation_picker_req,
+                dock_req,
             ) = crate::right_panel::show(
                 ui,
                 right_content,
@@ -454,6 +467,15 @@ impl App {
             }
             if width_drag_ended {
                 self.layout_needs_save = true;
+            }
+            if let Some(track_idx) = automation_picker_req {
+                self.open_automation_picker(ui.ctx(), track_idx);
+            }
+            if self.cap(Cap::MixerView)
+                && let Some(context) = dock_req
+                && let Some(idx) = self.docs.workspace_mut().active_doc
+            {
+                crate::mix::open_dock_context(self, idx, context);
             }
             if let Some(req) = jump_request {
                 self.handle_jump_request(req, layout);

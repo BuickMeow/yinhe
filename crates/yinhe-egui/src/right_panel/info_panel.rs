@@ -141,13 +141,32 @@ pub(crate) fn show_channels(
     channels::show(ui, doc)
 }
 
+/// 图层面板单帧输出：是否需要刷新音频，以及需要转交 App 的弹窗/设备链请求。
+#[derive(Default)]
+pub(crate) struct LayersOutcome {
+    pub changed: bool,
+    pub automation_picker_req: Option<usize>,
+    pub dock_req: Option<crate::chrome::device_chain::DockContext>,
+}
+
 /// 「图层」选项卡。`is_mix` 时显示 MIX 通道级图层（MIX 图层面板），
-/// 否则显示轨道级图层。返回是否发生音轨结构变化（拖动排序）。
-pub(crate) fn show_layers(ui: &mut egui::Ui, doc: &mut Document, is_mix: bool) -> bool {
+/// 否则显示轨道级图层。
+pub(crate) fn show_layers(
+    ui: &mut egui::Ui,
+    doc: &mut Document,
+    is_mix: bool,
+    audio: Option<&yinhe_audio::CpalAudioHandle>,
+    info_content: &mut Option<InfoContent>,
+    midi_only: bool,
+) -> LayersOutcome {
     if is_mix {
-        layers_mix::show(ui, doc)
+        let _ = (audio, info_content, midi_only);
+        LayersOutcome {
+            changed: layers_mix::show(ui, doc),
+            ..Default::default()
+        }
     } else {
-        layers::show(ui, doc)
+        layers::show(ui, doc, audio, info_content, midi_only)
     }
 }
 

@@ -7,7 +7,6 @@ use yinhe_core::TrackInfo;
 use yinhe_types::{ArRow, ArRowLayout, AutomationTarget};
 
 use super::types::TrackAction;
-use yinhe_editor_core::shortcuts;
 
 /// 右键菜单命中的对象：普通音轨（含 AM 子行）或 Master 的 Tempo 子行。
 #[derive(Clone, Copy)]
@@ -70,203 +69,6 @@ fn prepare_tempo_menu(
     track_selected.insert(track_idx);
     *selection_anchor = Some(track_idx);
     *info_content = Some(crate::right_panel::InfoContent::Track);
-}
-
-enum TrackMenuChoice {
-    Action(TrackAction),
-    Rename,
-}
-
-fn push_track_item(
-    menu: &mut crate::widgets::context_menu::Menu<TrackMenuChoice>,
-    label: &str,
-    id: &'static str,
-    choice: TrackMenuChoice,
-) {
-    menu.item(crate::widgets::context_menu::MenuItem::new(label, choice).action_id(id));
-}
-
-/// 普通音轨右键菜单（原逻辑抽出）。
-///
-/// 菜单只产出本帧点击的命令；改名需要在菜单关闭后对当前 `ui` 写内联编辑状态。
-#[allow(clippy::too_many_arguments)]
-fn track_context_menu(
-    ui: &mut egui::Ui,
-    resp: &egui::Response,
-    idx: usize,
-    sub: Option<usize>,
-    tempo_lane: bool,
-    track_info: &[TrackInfo],
-    tracks: &[Arc<yinhe_core::TrackData>],
-    track_selected: &HashSet<u16>,
-    conductor_track_idx: Option<u16>,
-    num_tracks: usize,
-    midi_only: bool,
-    actions: &mut Vec<TrackAction>,
-) {
-    let track_idx = track_info.get(idx).map(|t| t.index).unwrap_or(0);
-    let is_conductor = conductor_track_idx == Some(track_idx);
-    let track_kind = tracks.get(idx).map(|t| t.kind);
-    let is_folder = track_kind == Some(yinhe_core::TrackKind::Folder);
-    let folder_blocks_reorder = tracks
-        .iter()
-        .any(|t| t.kind == yinhe_core::TrackKind::Folder);
-    let group_indices = if !is_conductor && !is_folder && !track_selected.is_empty() {
-        let mut indices: Vec<usize> = track_selected.iter().map(|&t| t as usize).collect();
-        if !indices.contains(&idx) {
-            indices.push(idx);
-        }
-        indices.sort_unstable();
-        indices.dedup();
-        Some(indices)
-    } else {
-        None
-    };
-
-    let clicked = crate::widgets::context_menu::show_for_response(resp, || {
-        use crate::widgets::context_menu::Menu;
-        let mut menu = Menu::new();
-        if !is_conductor {
-            push_track_item(
-                &mut menu,
-                t!("arrange.rename_track").as_ref(),
-                shortcuts::ACTION_TRACK_RENAME,
-                TrackMenuChoice::Rename,
-            );
-        }
-        push_track_item(
-            &mut menu,
-            t!("arrange.track_properties").as_ref(),
-            shortcuts::ACTION_TRACK_PROPERTIES,
-            TrackMenuChoice::Action(TrackAction::ShowProperties { idx }),
-        );
-        // 设备链是 DAW 专属；黑乐谱没有混音/插件设备链入口。
-        if is_conductor && !midi_only {
-            push_track_item(
-                &mut menu,
-                t!("arrange.open_device_chain").as_ref(),
-                "",
-                TrackMenuChoice::Action(TrackAction::OpenMasterDock),
-            );
-        }
-        if is_folder {
-            push_track_item(
-                &mut menu,
-                t!("arrange.ungroup_folder").as_ref(),
-                "",
-                TrackMenuChoice::Action(TrackAction::UngroupTrack { idx }),
-            );
-        } else if let Some(indices) = &group_indices {
-            push_track_item(
-                &mut menu,
-                t!("arrange.group_tracks").as_ref(),
-                shortcuts::ACTION_TRACK_GROUP,
-                TrackMenuChoice::Action(TrackAction::GroupTracks {
-                    indices: indices.clone(),
-                }),
-            );
-        }
-        menu.separator();
-
-        if tempo_lane {
-            push_track_item(
-                &mut menu,
-                t!("arrange.delete_automation").as_ref(),
-                shortcuts::ACTION_DELETE_AUTOMATION,
-                TrackMenuChoice::Action(TrackAction::DeleteTempoAutomation),
-            );
-            return menu;
-        }
-        if let Some(lane_idx) = sub {
-            push_track_item(
-                &mut menu,
-                t!("arrange.delete_automation").as_ref(),
-                shortcuts::ACTION_DELETE_AUTOMATION,
-                TrackMenuChoice::Action(TrackAction::DeleteAutomation { idx, lane_idx }),
-            );
-            return menu;
-        }
-
-        if !is_conductor && !is_folder {
-            push_track_item(
-                &mut menu,
-                t!("arrange.add_below").as_ref(),
-                shortcuts::ACTION_TRACK_ADD_BELOW,
-                TrackMenuChoice::Action(TrackAction::AddTrack {
-                    after_idx: Some(idx),
-                }),
-            );
-            push_track_item(
-                &mut menu,
-                t!("arrange.add_above").as_ref(),
-                shortcuts::ACTION_TRACK_ADD_ABOVE,
-                TrackMenuChoice::Action(TrackAction::AddTrack {
-                    after_idx: Some(idx.saturating_sub(1)),
-                }),
-            );
-            menu.separator();
-            if !folder_blocks_reorder && idx > 0 && conductor_track_idx != Some((idx - 1) as u16) {
-                push_track_item(
-                    &mut menu,
-                    t!("arrange.move_up").as_ref(),
-                    shortcuts::ACTION_TRACK_MOVE_UP,
-                    TrackMenuChoice::Action(TrackAction::MoveUp { idx }),
-                );
-            }
-            if !folder_blocks_reorder && idx < num_tracks.saturating_sub(1) {
-                push_track_item(
-                    &mut menu,
-                    t!("arrange.move_down").as_ref(),
-                    shortcuts::ACTION_TRACK_MOVE_DOWN,
-                    TrackMenuChoice::Action(TrackAction::MoveDown { idx }),
-                );
-            }
-            if !folder_blocks_reorder {
-                menu.separator();
-            }
-            push_track_item(
-                &mut menu,
-                t!("arrange.delete_track").as_ref(),
-                shortcuts::ACTION_TRACK_DELETE,
-                TrackMenuChoice::Action(TrackAction::RemoveTrack { idx }),
-            );
-            menu.separator();
-            // 「添加自动化」：自动化属于设备（XSynth / 插件），不属于音轨。
-            push_track_item(
-                &mut menu,
-                t!("arrange.add_automation").as_ref(),
-                shortcuts::ACTION_ADD_AUTOMATION,
-                TrackMenuChoice::Action(TrackAction::OpenAutomationPicker { idx }),
-            );
-        } else {
-            if is_conductor {
-                push_track_item(
-                    &mut menu,
-                    t!("arrange.add_automation").as_ref(),
-                    shortcuts::ACTION_ADD_AUTOMATION,
-                    TrackMenuChoice::Action(TrackAction::OpenAutomationPicker { idx }),
-                );
-            }
-            push_track_item(
-                &mut menu,
-                t!("arrange.add_below").as_ref(),
-                shortcuts::ACTION_TRACK_ADD_BELOW,
-                TrackMenuChoice::Action(TrackAction::AddTrack {
-                    after_idx: Some(idx),
-                }),
-            );
-        }
-        menu
-    });
-    match clicked {
-        Some(TrackMenuChoice::Action(action)) => actions.push(action),
-        Some(TrackMenuChoice::Rename) => {
-            if let Some(info) = track_info.get(idx) {
-                crate::widgets::track_rename::begin(ui, idx, &info.name);
-            }
-        }
-        None => {}
-    }
 }
 
 /// 处理行点击、右键菜单、拖拽排序与键盘导航
@@ -486,8 +288,8 @@ pub fn handle_interactions(
     let target = ui
         .ctx()
         .data(|d| d.get_temp::<RowMenuTarget>(ctx_target_id));
-    match target {
-        Some(RowMenuTarget::Track(idx, sub)) => track_context_menu(
+    let choice = match target {
+        Some(RowMenuTarget::Track(idx, sub)) => super::menu::show_track_context_menu(
             ui,
             resp,
             idx,
@@ -499,9 +301,8 @@ pub fn handle_interactions(
             conductor_track_idx,
             num_tracks,
             midi_only,
-            actions,
         ),
-        Some(RowMenuTarget::Tempo(idx)) => track_context_menu(
+        Some(RowMenuTarget::Tempo(idx)) => super::menu::show_track_context_menu(
             ui,
             resp,
             idx,
@@ -513,8 +314,18 @@ pub fn handle_interactions(
             conductor_track_idx,
             num_tracks,
             midi_only,
-            actions,
         ),
+        None => None,
+    };
+    match choice {
+        Some(super::menu::TrackMenuChoice::Action(action)) => actions.push(action),
+        Some(super::menu::TrackMenuChoice::Rename) => {
+            if let Some(RowMenuTarget::Track(idx, _)) = target
+                && let Some(info) = track_info.get(idx)
+            {
+                crate::widgets::track_rename::begin(ui, idx, &info.name);
+            }
+        }
         None => {}
     }
 

@@ -55,7 +55,7 @@ pub(crate) use plugins::{
 };
 pub(crate) use rack::MixerRack;
 pub(crate) use state::{MeterState, MixUiState, SOURCE_CHANNELS};
-pub(crate) use strip::picker_viewport_id;
+pub(crate) use strip::{open_dock_context, picker_viewport_id};
 pub(crate) use view::show;
 
 #[cfg(test)]

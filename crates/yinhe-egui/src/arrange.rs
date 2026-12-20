@@ -1,4 +1,4 @@
-mod actions;
+pub(crate) mod actions;
 pub(crate) mod am_lanes;
 mod edit_cmds;
 mod layout;

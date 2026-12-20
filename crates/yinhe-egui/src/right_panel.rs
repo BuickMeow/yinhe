@@ -14,7 +14,7 @@ use rust_i18n::t;
 
 use yinhe_editor_core::audio_settings::AudioSettings;
 use yinhe_editor_core::document::Document;
-use yinhe_editor_core::profile::Profile;
+use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_editor_core::right_panel_layout::{PanelKind, RightPanelLayout};
 
 use self::dock::DockSide;
@@ -78,6 +78,8 @@ type PanelShowOut = (
     Option<Box<yinhe_mixer::MixerParams>>,
     Option<u8>,
     bool,
+    Option<usize>,
+    Option<crate::chrome::device_chain::DockContext>,
 );
 
 /// Render the right panel (if a tab is active).
@@ -106,7 +108,9 @@ pub fn show(
 ) -> PanelShowOut {
     let _ = right_panel_width;
     let Some(tab) = *right_tab else {
-        return (false, None, None, false, false, false, None, None, false);
+        return (
+            false, None, None, false, false, false, None, None, false, None, None,
+        );
     };
     // 旧入口（右键/快捷键 focus Info/EventBrowser）→ 仅在切换的那一帧定位选项卡，
     // 避免每帧重置用户手动选择的选项卡。
@@ -242,6 +246,9 @@ fn show_layout(
     let mut structural_changed = false;
     let mut jump_request: Option<event_browser::JumpRequest> = None;
     let mut history_jump: Option<usize> = None;
+    let mut automation_picker_req: Option<usize> = None;
+    let mut dock_req: Option<crate::chrome::device_chain::DockContext> = None;
+    let midi_only = !profile.has(Cap::MixerAutomation) && !profile.has(Cap::PluginInstrument);
 
     // 边距由 dock 按「标签卡 / 内容」分别施加：分割线因此能铺满整宽。
     let mut layout_changed = false;
@@ -317,7 +324,21 @@ fn show_layout(
                 }
                 PanelKind::Layers => {
                     if let Some(doc) = doc_ref.as_deref_mut() {
-                        structural_changed |= info_panel::show_layers(ui, doc, is_mix);
+                        let out = info_panel::show_layers(
+                            ui,
+                            doc,
+                            is_mix,
+                            audio,
+                            info_content,
+                            midi_only,
+                        );
+                        structural_changed |= out.changed;
+                        if out.automation_picker_req.is_some() {
+                            automation_picker_req = out.automation_picker_req;
+                        }
+                        if out.dock_req.is_some() {
+                            dock_req = out.dock_req;
+                        }
                     }
                 }
                 PanelKind::Soundfont => {
@@ -375,5 +396,7 @@ fn show_layout(
         mixer_before,
         open_synth_config,
         soundfont_changed,
+        automation_picker_req,
+        dock_req,
     )
 }
