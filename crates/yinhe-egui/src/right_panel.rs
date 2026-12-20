@@ -273,6 +273,7 @@ fn show_layout(
                                 doc_ref.as_deref_mut(),
                                 info_content,
                                 automation_drag_ghost,
+                                profile,
                             );
                             port_changed |= track_out.port_changed;
                             routing_changed |= track_out.routing_changed;

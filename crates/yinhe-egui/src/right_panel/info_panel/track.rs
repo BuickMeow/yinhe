@@ -12,6 +12,7 @@ use egui_material_icons::icons::{ICON_PIANO, ICON_RESTART_ALT};
 
 use yinhe_core::TrackAudioTarget;
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_types::ApGroupId;
 
 use rust_i18n::t;
@@ -33,7 +34,11 @@ pub(crate) struct TrackInfoOut {
 }
 
 /// 显示音轨属性（「音轨」选项卡）。
-pub(crate) fn show_track_info(ui: &mut egui::Ui, doc: &mut Document) -> TrackInfoOut {
+pub(crate) fn show_track_info(
+    ui: &mut egui::Ui,
+    doc: &mut Document,
+    profile: Profile,
+) -> TrackInfoOut {
     crate::right_panel::region_hint(ui, t!("hint.panel.info_track"));
     let num_tracks = doc.data.model.tracks.len();
     if num_tracks == 0 {
@@ -50,7 +55,7 @@ pub(crate) fn show_track_info(ui: &mut egui::Ui, doc: &mut Document) -> TrackInf
         .copied()
         .map(|i| (i as usize).min(num_tracks - 1));
     if let Some(track_idx) = track_idx {
-        show_track_fields(ui, doc, track_idx)
+        show_track_fields(ui, doc, track_idx, profile)
     } else {
         crate::widgets::hint::empty_hint(ui, t!("panel.select_track_hint").as_ref());
         TrackInfoOut::default()
@@ -58,7 +63,12 @@ pub(crate) fn show_track_info(ui: &mut egui::Ui, doc: &mut Document) -> TrackInf
 }
 
 /// 音轨字段（名称 / 端口 / 通道 / 颜色 / 音频目标）。
-fn show_track_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) -> TrackInfoOut {
+fn show_track_fields(
+    ui: &mut egui::Ui,
+    doc: &mut Document,
+    track_idx: usize,
+    profile: Profile,
+) -> TrackInfoOut {
     let mut out = TrackInfoOut::default();
     let num_tracks = doc.data.model.tracks.len();
     let track_idx = track_idx.min(num_tracks - 1);
@@ -84,18 +94,26 @@ fn show_track_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) ->
     row_card(ui, |ui| show_name_row(ui, doc, track_idx));
 
     let kind = doc.data.model.tracks[track_idx].kind;
-    if matches!(
-        kind,
-        yinhe_core::TrackKind::Midi | yinhe_core::TrackKind::Audio
-    ) {
+    if kind == yinhe_core::TrackKind::Midi {
+        // 黑乐谱只有共享 MIDI 源通道：不显示 LC/AP 输出选择，直接把
+        // 端口+通道叫做「通道」；DAW 保留完整的音频输出选择。
+        let header = if profile == Profile::BlackMidi {
+            t!("track.channel")
+        } else {
+            t!("panel.track.group_routing")
+        };
+        group_header(ui, header.as_ref());
+        row_card(ui, |ui| {
+            show_midi_output(ui, doc, track_idx, profile, &mut out)
+        });
+        if out.routing_changed {
+            doc.data.bump_revision();
+        }
+    } else if kind == yinhe_core::TrackKind::Audio && profile.has(Cap::AudioTrack) {
         group_header(ui, t!("panel.track.group_routing").as_ref());
         let mut routing_changed = false;
         row_card(ui, |ui| {
-            if kind == yinhe_core::TrackKind::Midi {
-                show_midi_output(ui, doc, track_idx, &mut out);
-            } else {
-                routing_changed = show_audio_output(ui, doc, track_idx);
-            }
+            routing_changed = show_audio_output(ui, doc, track_idx);
         });
         out.routing_changed |= routing_changed;
         if out.routing_changed {
@@ -206,11 +224,12 @@ fn show_name_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
     }
 }
 
-/// MIDI 轨输出：Master / LC / AP 三层。
+/// MIDI 轨输出：Master / LC / AP 三层（DAW）；黑乐谱只编辑 MIDI 源通道。
 fn show_midi_output(
     ui: &mut egui::Ui,
     doc: &mut Document,
     track_idx: usize,
+    profile: Profile,
     out: &mut TrackInfoOut,
 ) {
     //
@@ -227,6 +246,13 @@ fn show_midi_output(
             track.channel,
         )
     };
+    if profile == Profile::BlackMidi {
+        // 黑乐谱工作区：音轨只按 MIDI 源通道组织，没有 LC/AP 可选；
+        // 若原工程是 AP 目标就同步 AP id，OwnLc 目标保留以便切回 DAW。
+        let is_ap = matches!(target, Some(TrackAudioTarget::Ap { .. }));
+        show_port_channel(ui, doc, track_idx, out, midi_port, midi_channel, "", is_ap);
+        return;
+    }
     show_output_kind(ui, doc, track_idx, out, target, global);
 
     // 当前类型（可能刚切换）→ 决定子选择器。
@@ -234,7 +260,16 @@ fn show_midi_output(
     // 需要"多轨进同一音频流"时走 send 或 AP，而不是改 home LC。
     let target = doc.data.model.tracks[track_idx].effective_audio_target();
     if matches!(target, Some(TrackAudioTarget::Ap { .. })) {
-        show_ap_port_channel(ui, doc, track_idx, out, midi_port, midi_channel);
+        show_port_channel(
+            ui,
+            doc,
+            track_idx,
+            out,
+            midi_port,
+            midi_channel,
+            t!("track.port_channel").as_ref(),
+            true,
+        );
     }
 }
 
@@ -277,19 +312,25 @@ fn show_output_kind(
     }
 }
 
-/// AP 通道：端口 + 通道（改端口/通道即改 AP 的 MIDI 源）。
-fn show_ap_port_channel(
+/// MIDI 源通道选择：端口 + 通道。
+///
+/// `sync_ap_target` 为真时改端口/通道会同步 AP id（AP 必须对应 MIDI 通道）；
+/// 黑乐谱下 OwnLc 轨道保持原音频目标不动，便于切回 DAW 后恢复。
+#[allow(clippy::too_many_arguments)]
+fn show_port_channel(
     ui: &mut egui::Ui,
     doc: &mut Document,
     track_idx: usize,
     out: &mut TrackInfoOut,
     midi_port: u8,
     midi_channel: u8,
+    label: &str,
+    sync_ap_target: bool,
 ) {
     let mut port_changed = false;
     let mut new_port = midi_port;
     let mut new_ch = midi_channel;
-    field_row(ui, t!("track.port_channel").as_ref(), |ui| {
+    field_row(ui, label, |ui| {
         let ch_options: Vec<(usize, String)> =
             (0..16).map(|c| (c, format!("{:02}", c + 1))).collect();
         let port_options: Vec<(usize, String)> = (0..16)
@@ -346,11 +387,13 @@ fn show_ap_port_channel(
                 let td = Arc::make_mut(&mut model.tracks[track_idx]);
                 td.port = new_port;
                 td.channel = new_ch;
-                // AP 目标绑定 MIDI 通道：改端口/通道后同步 AP id。
-                let global = ((new_port & 0x0F) << 4) | (new_ch & 0x0F);
-                td.set_audio_target(TrackAudioTarget::Ap {
-                    ap: ApGroupId::new(u16::from(global)),
-                });
+                if sync_ap_target {
+                    // AP 目标绑定 MIDI 通道：改端口/通道后同步 AP id。
+                    let global = ((new_port & 0x0F) << 4) | (new_ch & 0x0F);
+                    td.set_audio_target(TrackAudioTarget::Ap {
+                        ap: ApGroupId::new(u16::from(global)),
+                    });
+                }
             }
             // A10（索引 9）默认鼓通道；显式关鼓会保存 is_drum=false，不会被覆盖。
             if new_ch == 9 && model.channel_instruments[9].is_none() {
@@ -636,5 +679,60 @@ mod tests {
             track.effective_audio_target(),
             Some(TrackAudioTarget::OwnLc { .. }) | Some(TrackAudioTarget::Ap { .. })
         ));
+    }
+
+    fn track_panel_labels(profile: Profile) -> Vec<String> {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        doc.edit.track_selected.clear();
+        doc.edit.track_selected.insert(1);
+        let doc = std::cell::RefCell::new(doc);
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 700.0))
+            .build_ui(|ui| {
+                crate::widgets::control::compact_scope(ui, |ui| {
+                    let out = show_track_info(ui, &mut doc.borrow_mut(), profile);
+                    let _ = out;
+                });
+            });
+        h.run();
+        h.step();
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 黑乐谱工作区音轨属性：不显示 LC/AP 音频输出选择，直接只显示「通道」。
+    #[test]
+    fn black_midi_track_panel_shows_channel_only() {
+        let labels = track_panel_labels(Profile::BlackMidi);
+        let channel = t!("track.channel").to_string();
+        assert!(
+            labels.iter().any(|l| l == &channel),
+            "黑乐谱应显示「通道」分组：{labels:?}"
+        );
+        let output = t!("track.output").to_string();
+        assert!(
+            !labels.iter().any(|l| l == &output),
+            "黑乐谱不应显示音频输出选择：{labels:?}"
+        );
+        let port_channel = t!("track.port_channel")
+            .trim_end_matches([':', '：', ' '])
+            .to_string();
+        assert!(
+            !labels.iter().any(|l| l == &port_channel),
+            "黑乐谱不应出现旧「端口/通道」字段名：{labels:?}"
+        );
+        // DAW 仍保留 LC/AP 输出选择。
+        let daw = track_panel_labels(Profile::Daw);
+        assert!(
+            daw.iter().any(|l| l == &port_channel),
+            "DAW 应保留端口/通道字段：{daw:?}"
+        );
     }
 }

@@ -41,12 +41,13 @@ pub(crate) fn show_track(
     doc: Option<&mut Document>,
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
+    profile: Profile,
 ) -> track::TrackInfoOut {
     let Some(doc) = doc else {
         crate::widgets::hint::empty_hint(ui, t!("common.no_document").as_ref());
         return track::TrackInfoOut::default();
     };
-    render_track(ui, doc, info_content, automation_drag_ghost)
+    render_track(ui, doc, info_content, automation_drag_ghost, profile)
 }
 
 fn render_track(
@@ -54,6 +55,7 @@ fn render_track(
     doc: &mut Document,
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
+    profile: Profile,
 ) -> track::TrackInfoOut {
     match info_content.clone() {
         Some(InfoContent::Anchor {
@@ -107,7 +109,7 @@ fn render_track(
         }
         // 通道焦点不影响「音轨属性」选项卡：它仍显示当前选中轨。
         Some(InfoContent::Track) | Some(InfoContent::Channel(_)) | None => {
-            track::show_track_info(ui, doc)
+            track::show_track_info(ui, doc, profile)
         }
     }
 }
