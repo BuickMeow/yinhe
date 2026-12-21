@@ -61,11 +61,13 @@ pub(crate) fn single_note_move_frame(
                 view.cross_px_to_key(cross_px) as i32 - orig_key as i32
             };
 
-            if dt != 0 || dk != 0 {
-                state.single_note_had_moved = true;
-            }
             let new_start = (orig_start as i64 + dt).max(0) as u32;
             let new_key = (orig_key as i32 + dk).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
+            let eff_dt = i64::from(new_start) - i64::from(orig_start);
+            let eff_dk = i32::from(new_key) - i32::from(orig_key);
+            if eff_dt != 0 || eff_dk != 0 {
+                state.single_note_had_moved = true;
+            }
             state
                 .ghost_notes
                 .push((new_start, new_start + (orig_end - orig_start), new_key, trk));
@@ -76,9 +78,9 @@ pub(crate) fn single_note_move_frame(
 
             // 音符预览：每变化 1 key 触发一次（gate 长度，原力度）。
             // 力度阈值过滤统一在 `send_note_previews`。
-            if dk != last_dk {
+            if eff_dk != last_dk {
                 state.sel_note_move =
-                    Some((trk, orig_start, orig_key, orig_end, press_tick, dk, alt));
+                    Some((trk, orig_start, orig_key, orig_end, press_tick, eff_dk, alt));
                 if let Some(vel) =
                     crate::piano_view::pencil::note_velocity(midi, trk, orig_start, orig_key)
                 {
@@ -96,8 +98,8 @@ pub(crate) fn single_note_move_frame(
 
             // ── Tooltip：显示 ±tick / ±key（自由区跟手，越过一格后量化）──
             let lines = vec![
-                crate::view_interaction::format_signed("tick", dt),
-                crate::view_interaction::format_signed("key", dk as i64),
+                crate::view_interaction::format_signed("tick", eff_dt),
+                crate::view_interaction::format_signed("key", i64::from(eff_dk)),
             ];
             crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
             ui.ctx().request_repaint();
@@ -112,7 +114,7 @@ pub(crate) fn single_note_move_frame(
                 let raw_tick = main_px_to_tick_dir(view, main_px);
                 let snapped_tick =
                     crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
-                dt = super::free_quant::delta(
+                let raw_dt = super::free_quant::delta(
                     ui,
                     "free_quant_sel_note",
                     raw_tick,
@@ -121,11 +123,17 @@ pub(crate) fn single_note_move_frame(
                     quantize,
                     ppq,
                 );
-                dk = if vertical {
+                let raw_dk = if vertical {
                     0
                 } else {
                     view.cross_px_to_key(cross_px) as i32 - orig_key as i32
                 };
+                // 与拖动预览一致：提交受时间 0 / 音高边界约束后的有效位移。
+                let new_start = (orig_start as i64 + raw_dt).max(0) as u32;
+                let new_key =
+                    (orig_key as i32 + raw_dk).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
+                dt = i64::from(new_start) - i64::from(orig_start);
+                dk = i32::from(new_key) - i32::from(orig_key);
                 if dt != 0 || dk != 0 {
                     state.single_note_had_moved = true;
                 }

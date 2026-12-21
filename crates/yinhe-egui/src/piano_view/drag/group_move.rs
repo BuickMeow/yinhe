@@ -201,6 +201,17 @@ fn collect_visible_drag(
     (ghosts, hidden, previews)
 }
 
+/// 组拖时间位移：约束最早音符不越过 0，返回实际有效位移。
+fn effective_group_dt(
+    drag_notes: Option<&std::sync::Arc<Vec<super::SelDragNoteInfo>>>,
+    raw_dt: i64,
+) -> i64 {
+    match drag_notes.and_then(|notes| notes.iter().map(|n| n.start_tick).min()) {
+        Some(min_start) => (i64::from(min_start) + raw_dt).max(0) - i64::from(min_start),
+        None => raw_dt,
+    }
+}
+
 /// 选区整体移动状态机（note_drag）：拖拽中更新 ghost/预览/选框，
 /// release 提交 delta（普通移动与 Alt 复制共用 `note_drag_delta` 通道）。
 #[allow(clippy::too_many_arguments)]
@@ -250,7 +261,7 @@ pub(crate) fn note_drag_frame(
             let snapped_tick =
                 crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
             let current_key = view.cross_px_to_key(cross_px);
-            let dt = super::free_quant::delta(
+            let raw_dt = super::free_quant::delta(
                 ui,
                 "free_quant_note_drag",
                 raw_tick,
@@ -259,6 +270,7 @@ pub(crate) fn note_drag_frame(
                 quantize,
                 ppq,
             );
+            let dt = effective_group_dt(state.drag_notes.as_ref(), raw_dt);
             // 垂直选框（垂直工具或空区域框选自动生成的全键选框）：只能水平移动。
             let lock_vertical = vertical || sel_rect.has_auto_vertical();
             let pitch = pitch_for_drag(&layout, row_range, origin_key, current_key, lock_vertical);
@@ -300,10 +312,14 @@ pub(crate) fn note_drag_frame(
                 });
             }
 
-            // ── Tooltip：显示 ±tick / ±音级(或半音) ──
+            // ── Tooltip：显示有效 ±tick / ±音级(音阶模式)或半音(半音模式) ──
+            let pitch_label = match &pitch {
+                PitchShift::Rows { .. } => "音级",
+                PitchShift::Semitones(_) => "半音",
+            };
             let lines = vec![
                 crate::view_interaction::format_signed("tick", dt),
-                crate::view_interaction::format_signed("key", i64::from(amount)),
+                crate::view_interaction::format_signed(pitch_label, i64::from(amount)),
             ];
             crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
             ui.ctx().request_repaint();
@@ -318,7 +334,7 @@ pub(crate) fn note_drag_frame(
                 let snapped_tick =
                     crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
                 let current_key = view.cross_px_to_key(cross_px);
-                dt = super::free_quant::delta(
+                let raw_dt = super::free_quant::delta(
                     ui,
                     "free_quant_note_drag",
                     raw_tick,
@@ -327,6 +343,7 @@ pub(crate) fn note_drag_frame(
                     quantize,
                     ppq,
                 );
+                dt = effective_group_dt(state.drag_notes.as_ref(), raw_dt);
                 let lock_vertical = vertical || sel_rect.has_auto_vertical();
                 pitch = pitch_for_drag(&layout, row_range, origin_key, current_key, lock_vertical);
                 if dt != 0 || !pitch.is_zero() {

@@ -438,8 +438,11 @@ pub(crate) fn pencil_frame(
                 );
             }
             if let Some((tick, key)) = preview {
-                let dt = (tick as i64) - (*press_tick as i64);
-                let dk = (key as i32) - (*orig_key as i32);
+                let raw_dt = (tick as i64) - (*press_tick as i64);
+                let new_start = (*orig_tick as i64 + raw_dt).max(0) as u32;
+                let new_key = key.clamp(0, yinhe_types::MAX_KEY);
+                let dt = i64::from(new_start) - i64::from(*orig_tick);
+                let dk = i32::from(new_key) - i32::from(*orig_key);
 
                 // 音符预览：每变化 1 key 触发一次，长度 = 音符 gate，力度 = 音符原值。
                 // 力度阈值过滤统一在 `send_note_previews`。
@@ -449,10 +452,9 @@ pub(crate) fn pencil_frame(
                     if let Some(vel) = note_velocity(midi, *trk, *orig_tick, *orig_key) {
                         preview_req = Some(super::PreviewReq::Note(super::NotePreview {
                             track: *trk,
-                            key: (*orig_key as i32 + dk).clamp(0, yinhe_types::MAX_KEY as i32)
-                                as u8,
+                            key: new_key,
                             velocity: Some(vel),
-                            target_tick: (*orig_tick as i64 + dt).max(0) as u32,
+                            target_tick: new_start,
                             duration_ticks: *orig_end - *orig_tick,
                         }));
                     }
@@ -460,15 +462,14 @@ pub(crate) fn pencil_frame(
 
                 // Show ghost at the dragged position for visual feedback.
                 // The original note stays in place until release.
-                let new_start = (*orig_tick as i64 + dt).max(0) as u32;
                 let new_end = new_start + (*orig_end - *orig_tick);
-                ghost_notes.push((new_start, new_end, key, *trk));
+                ghost_notes.push((new_start, new_end, new_key, *trk));
                 hidden_notes.push((*trk, *orig_tick, *orig_key));
 
-                // ── Tooltip：显示 ±key / ±tick（已按量化 snap）──
+                // ── Tooltip：显示有效 ±key / ±tick（已按量化 snap 与边界约束）──
                 let lines = vec![
                     crate::view_interaction::format_signed("tick", dt),
-                    crate::view_interaction::format_signed("key", dk as i64),
+                    crate::view_interaction::format_signed("key", i64::from(dk)),
                 ];
                 if let Some(pos) = hover_pos {
                     crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
