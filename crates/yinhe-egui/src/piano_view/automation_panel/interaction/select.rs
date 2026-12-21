@@ -48,11 +48,17 @@ pub(crate) fn handle_select(
                 .map(|e| e.value)
                 .unwrap_or(0.0);
             // 成员态按 id 判定（比几何判定精确）；矩形态回退选框几何。
-            let anchor_in_sel = ctx
-                .lane
-                .and_then(|l| l.events.get(event_idx))
-                .is_some_and(|e| ctx.panel.accepts_anchor(e));
-            if ctx.cmd || ctx.shift {
+            let anchor_evt = ctx.lane.and_then(|l| l.events.get(event_idx));
+            let anchor_in_sel = anchor_evt.is_some_and(|e| ctx.panel.accepts_anchor(e));
+            let anchor_id = anchor_evt.map(|e| e.id).unwrap_or(0);
+            if (ctx.cmd || ctx.shift) && anchor_id != 0 {
+                // 身份选择：Cmd 切换成员、Shift 追加成员，不顺带框住中间锚点。
+                ctx.sel_op = Some(if ctx.cmd {
+                    SelOp::ToggleMember(anchor_id)
+                } else {
+                    SelOp::AddMember(anchor_id)
+                });
+            } else if ctx.cmd || ctx.shift {
                 let point_rect = AnchorSelRect {
                     tick_start: tick as f64,
                     tick_end: tick as f64,
@@ -227,7 +233,12 @@ pub(crate) fn handle_select(
                 if let Some((_, cur_tick, cur_value)) = ctx.mouse_info
                     && let Some(l) = ctx.lane
                     && let Some(lidx) = ctx.lane_idx
-                    && !ctx.panel.anchor_sel_rects.is_empty()
+                    && (!ctx.panel.anchor_sel_rects.is_empty()
+                        || ctx
+                            .panel
+                            .anchor_members
+                            .as_ref()
+                            .is_some_and(|b| !b.is_empty()))
                 {
                     let d_tick = cur_tick as i64 - start_tick as i64;
                     let d_value = if vertical

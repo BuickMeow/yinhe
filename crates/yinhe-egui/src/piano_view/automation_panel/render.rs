@@ -1,6 +1,5 @@
 use super::types::PanelOverlayData;
 use crate::render_context::RenderContext;
-use crate::right_panel::InfoContent;
 use eframe::egui;
 use rust_i18n::t;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
@@ -30,7 +29,6 @@ pub(crate) fn render_panel_content(
     max_val_f: f32,
     panel_ghost: Option<AutomationGhost>,
     revision: u64,
-    info_content: &Option<InfoContent>,
     panel_index: usize,
     combo_width: f32,
     selection: Option<&yinhe_core::Selection>,
@@ -49,37 +47,6 @@ pub(crate) fn render_panel_content(
             .copied()
             .collect()
     };
-    let mut highlight_ticks: Vec<u32> = Vec::new();
-    for l in &lanes {
-        for e in &l.events {
-            if panel
-                .anchor_sel_rects
-                .iter()
-                .any(|r| r.contains(e.tick, e.value))
-            {
-                highlight_ticks.push(e.tick);
-            }
-        }
-    }
-    if let Some(InfoContent::Anchor {
-        target: anchor_target,
-        track_idx,
-        event_idx,
-        ..
-    }) = info_content
-        && *anchor_target == panel.selected_target
-        && let Some(tick) = lanes
-            .iter()
-            .find(|l| {
-                l.target == panel.selected_target
-                    && (l.target == AutomationTarget::Tempo || l.track == *track_idx)
-            })
-            .and_then(|l| l.events.get(*event_idx))
-            .map(|e| e.tick)
-        && !highlight_ticks.contains(&tick)
-    {
-        highlight_ticks.push(tick);
-    }
     let gpu_dirty = prepare_automation(
         renderer,
         0,
@@ -99,7 +66,7 @@ pub(crate) fn render_panel_content(
         max_val_f,
         panel_ghost,
         revision,
-        &highlight_ticks,
+        panel.anchor_selection(),
         selection,
         exclude_table,
         exclude_mask,

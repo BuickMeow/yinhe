@@ -232,6 +232,19 @@ pub fn show_panels(
                     };
                     apply_sel_rect_op(panel, rect_op, lane);
                 }
+                SelOp::ToggleMember(id) | SelOp::AddMember(id) => {
+                    let lane = if panel.show_velocity {
+                        None
+                    } else {
+                        panel_lane(panel, data.automation_lanes, Some(data.tempo_lane))
+                    };
+                    interaction::apply_member_op(
+                        panel,
+                        lane,
+                        id,
+                        matches!(op, SelOp::AddMember(_)),
+                    );
+                }
                 SelOp::Clear => {
                     panel.clear_anchor_selection();
                     panel.dirty = true;
@@ -265,7 +278,6 @@ pub fn show_panels(
                 max_val_f,
                 panel_ghost,
                 cfg.revision,
-                edit.info_content,
                 i,
                 lay.combo_width,
                 Some(&*edit.selected),

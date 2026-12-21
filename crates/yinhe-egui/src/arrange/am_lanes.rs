@@ -313,36 +313,6 @@ pub(crate) fn lane_cursor_value(lane: &AutomationLane, cursor_tick: Option<f64>)
     Some((v / max_val).clamp(0.0, 1.0))
 }
 
-/// 高亮锚点 tick 集合（Select 框选的锚点 + Pencil 点选的 info_content 锚点）。
-/// 与 PR automation_panel.rs 的 highlight 计算逻辑一致。
-pub(crate) fn lane_highlight_ticks(
-    lane: &AutomationLane,
-    track: u16,
-    sel_rects: &[yinhe_types::AnchorSelRect],
-    info_content: &Option<InfoContent>,
-) -> Box<[u32]> {
-    let mut out: Vec<u32> = lane
-        .events
-        .iter()
-        .filter(|e| sel_rects.iter().any(|r| r.contains(e.tick, e.value)))
-        .map(|e| e.tick)
-        .collect();
-    if let Some(InfoContent::Anchor {
-        target,
-        track_idx,
-        event_idx,
-        ..
-    }) = info_content
-        && *target == lane.target
-        && (lane.target == AutomationTarget::Tempo || *track_idx == track)
-        && let Some(tick) = lane.events.get(*event_idx).map(|e| e.tick)
-        && !out.contains(&tick)
-    {
-        out.push(tick);
-    }
-    out.into_boxed_slice()
-}
-
 /// 交互所需的外部状态（view_ui 每帧组装）。
 pub(crate) struct AmLanesIo<'a> {
     pub tracks: &'a [Arc<yinhe_core::TrackData>],
@@ -491,6 +461,15 @@ pub(crate) fn interact_all(
                 SelOp::Set(rect_op) => {
                     let lane = interaction::panel_lane(lview, lanes, tempo_lane);
                     interaction::apply_sel_rect_op(lview, rect_op, lane);
+                }
+                SelOp::ToggleMember(id) | SelOp::AddMember(id) => {
+                    let lane = interaction::panel_lane(lview, lanes, tempo_lane);
+                    interaction::apply_member_op(
+                        lview,
+                        lane,
+                        id,
+                        matches!(op, SelOp::AddMember(_)),
+                    );
                 }
                 SelOp::Clear => {
                     lview.clear_anchor_selection();

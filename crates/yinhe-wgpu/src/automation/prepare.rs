@@ -1,5 +1,7 @@
 use yinhe_types::automation::ParamDevice;
-use yinhe_types::{AutomationLane, AutomationTarget, NoteSource, SegmentShape, TimelineViewBase};
+use yinhe_types::{
+    AnchorSelection, AutomationLane, AutomationTarget, NoteSource, SegmentShape, TimelineViewBase,
+};
 
 use super::data_lines;
 use super::ghost;
@@ -118,7 +120,7 @@ fn hash_lane(lane: &AutomationLane) -> u64 {
 ///
 /// `show_anchors`: 在每个事件位置画圆形锚点（铅笔工具下显示）。
 /// `ghost`: 拖拽预览（Layer 1，有 ghost 时每帧重建，无 ghost 时清空后缓存）。
-/// `highlight_ticks`: 这些 tick 位置的锚点渲染为白色高亮（选中锚点，可多选）。
+/// `anchor_selection`: 锚点选中状态（按事件身份/选框判定，选中样式保留轨道色）。
 ///
 /// 返回：本次是否有层真正重建（Layer 0 未命中缓存，或 Layer 1 有 ghost）。
 /// 上层据此在无变化时跳过一次离屏 GPU 重画。
@@ -146,7 +148,7 @@ pub fn prepare(
     max_val: f32,
     ghost: Option<AutomationGhost>,
     revision: u64,
-    highlight_ticks: &[u32],
+    anchor_selection: AnchorSelection<'_>,
     selection: Option<&yinhe_core::Selection>,
     exclude_table: &[[u32; 2]],
     exclude_mask: u32,
@@ -257,12 +259,10 @@ pub fn prepare(
         // 摘要世代：后台摘要重建完成时 revision 不一定变化，必须靠它触发
         // 力度条层重建，否则停在旧摘要（滞后一拍，直到视口移动才刷新）。
         renderer.velocity_summary_gen(),
-        highlight_ticks
-            .iter()
-            .fold(0u64, |acc, &t| acc.wrapping_mul(31).wrapping_add(t as u64)),
+        anchor_selection.state_hash(),
     ]);
     let ghost_for_layer0 = ghost.clone();
-    let highlight_ticks_for_layer0 = highlight_ticks;
+    let anchor_selection_for_layer0 = anchor_selection;
     let theme = renderer.theme();
 
     // Layer 0 是否真正重建（缓存命中时为 false）。上层据此跳过无变化的离屏重画。
@@ -321,7 +321,7 @@ pub fn prepare(
                 show_anchors,
                 anchor_scale,
                 skip_lane,
-                highlight_ticks_for_layer0,
+                anchor_selection_for_layer0,
                 data_lines::LINE_ALPHA,
                 &theme,
             );
@@ -380,8 +380,8 @@ pub struct ArrAutomationLane<'a> {
     pub height: f32,
     /// 值域上限（Tempo 由调用方按事件动态算，其他由调用方按其值域给出）。
     pub max_val: f32,
-    /// 需要白色高亮的锚点 tick（选中的锚点）。
-    pub highlight_ticks: &'a [u32],
+    /// 锚点选中状态（按事件身份/选框判定）。
+    pub selection: AnchorSelection<'a>,
     /// 折叠竖线需要隐藏的 tick（拖动 ghost 时原位置的选中锚点）。
     pub skip_ticks: &'a [u32],
     /// 是否绘制锚点/控制点。折叠预览为纯曲线，不画锚点。
@@ -404,7 +404,9 @@ fn lane_set_hash(lanes: &[ArrAutomationLane]) -> u64 {
             .wrapping_mul(0x9e3779b97f4a7c15)
             .wrapping_add(u64::from(l.lane.track))
             .wrapping_mul(0x9e3779b97f4a7c15)
-            .wrapping_add(l.y_top.to_bits() as u64);
+            .wrapping_add(l.y_top.to_bits() as u64)
+            .wrapping_mul(0x9e3779b97f4a7c15)
+            .wrapping_add(l.selection.state_hash());
         // 拖动 ghost 时 skip_ticks 从空变为选中 tick；不混入 key 的话
         // 折叠层命中缓存，原位置竖线不会被隐藏。
         for &t in l.skip_ticks {
@@ -471,7 +473,7 @@ fn build_lane_data(
             l.show_anchors,
             anchor_scale,
             skip_lane,
-            l.highlight_ticks,
+            l.selection,
             alpha,
             theme,
         );
@@ -845,7 +847,7 @@ mod tests {
             y_top,
             height: 40.0,
             max_val: 1.0,
-            highlight_ticks: &[],
+            selection: AnchorSelection::None,
             skip_ticks: &[],
             show_anchors: false,
             translucent: true,

@@ -88,6 +88,74 @@ pub struct AutomationPanelView {
     pub materialized_anchor_rects: usize,
 }
 
+/// 锚点选中状态的渲染判定。
+///
+/// 桌面端按真实事件身份判定：
+/// - `Members`：显式成员位图（复制/粘贴、Cmd 点选等），O(1) 查 id；
+/// - `Rects`：几何选框（框选完成时的矩形态），按选框坐标判断；
+/// - `Ticks`：仅移动端旧接口按 tick 高亮（桌面渲染不再使用）。
+#[derive(Clone, Copy, Debug, Default)]
+pub enum AnchorSelection<'a> {
+    #[default]
+    None,
+    Members(&'a NoteBitset),
+    Rects(&'a [AnchorSelRect]),
+    Ticks(&'a [u32]),
+}
+
+impl AnchorSelection<'_> {
+    pub fn is_selected(&self, ev: &AutomationEvent) -> bool {
+        match self {
+            AnchorSelection::None => false,
+            AnchorSelection::Members(bits) => ev.id != 0 && bits.contains(ev.id),
+            AnchorSelection::Rects(rects) => rects.iter().any(|r| r.contains(ev.tick, ev.value)),
+            AnchorSelection::Ticks(ticks) => ticks.binary_search(&ev.tick).is_ok(),
+        }
+    }
+
+    /// 渲染层缓存键：选中状态变化（成员位图版本或选框几何）必须使缓存失效。
+    pub fn state_hash(&self) -> u64 {
+        match self {
+            AnchorSelection::None => 0,
+            AnchorSelection::Members(bits) => bits.state_hash(),
+            AnchorSelection::Rects(rects) => rects.iter().fold(1u64, |acc, r| {
+                let mut h = acc.wrapping_mul(0x9e3779b97f4a7c15);
+                for v in [
+                    r.tick_start as f32,
+                    r.tick_end as f32,
+                    r.value_range.map(|(a, _)| a).unwrap_or(f32::NAN),
+                    r.value_range.map(|(_, b)| b).unwrap_or(f32::NAN),
+                ] {
+                    h = h
+                        .wrapping_mul(0x9e3779b97f4a7c15)
+                        .wrapping_add(u64::from(v.to_bits()));
+                }
+                h.wrapping_add(u64::from(r.include_tick_end))
+            }),
+            AnchorSelection::Ticks(ticks) => ticks.iter().fold(17u64, |acc, &t| {
+                acc.wrapping_mul(0x9e3779b97f4a7c15)
+                    .wrapping_add(u64::from(t))
+            }),
+        }
+    }
+}
+
+impl AutomationPanelView {
+    /// 当前锚点选中状态（供渲染层按身份/选框统一判定）。
+    pub fn anchor_selection(&self) -> AnchorSelection<'_> {
+        if let Some(bits) = &self.anchor_members {
+            if !bits.is_empty() {
+                return AnchorSelection::Members(bits);
+            }
+            return AnchorSelection::None;
+        }
+        if !self.anchor_sel_rects.is_empty() {
+            return AnchorSelection::Rects(&self.anchor_sel_rects);
+        }
+        AnchorSelection::None
+    }
+}
+
 impl Default for AutomationPanelView {
     fn default() -> Self {
         Self {
@@ -355,5 +423,62 @@ mod anchor_rect_tests {
         assert!(!r.contains(200, 0.0));
         r.include_tick_end = true;
         assert!(r.contains(200, 0.0), "显式含右端");
+    }
+
+    #[test]
+    fn anchor_selection_uses_members_before_rects_and_identity() {
+        use crate::automation::AutomationTarget;
+        use crate::automation_panel_view::AutomationPanelView;
+        use crate::{AnchorSelection, AutomationEvent, SegmentShape};
+
+        let ev1 = AutomationEvent {
+            id: 1,
+            tick: 480,
+            value: 0.5,
+            shape: SegmentShape::Step,
+        };
+        let ev2 = AutomationEvent {
+            id: 2,
+            tick: 480,
+            value: 0.5,
+            shape: SegmentShape::Step,
+        };
+        let mut bits = crate::NoteBitset::default();
+        bits.insert(2);
+        let view = AutomationPanelView {
+            anchor_sel_rects: vec![rect(0.0, 1000.0)],
+            anchor_members: Some(bits),
+            ..Default::default()
+        };
+        let sel = view.anchor_selection();
+        assert!(matches!(sel, AnchorSelection::Members(_)));
+        assert!(!sel.is_selected(&ev1), "同 tick 的其他锚点不能被误选");
+        assert!(sel.is_selected(&ev2));
+        assert!(view.accepts_anchor(&ev2));
+        let _ = AutomationTarget::Tempo;
+    }
+
+    #[test]
+    fn anchor_selection_rect_fallback_and_hash_changes() {
+        use crate::AnchorSelection;
+        use crate::NoteBitset;
+        use crate::automation_panel_view::AutomationPanelView;
+
+        let rects = vec![rect(100.0, 200.0)];
+        let view = AutomationPanelView {
+            anchor_sel_rects: rects.clone(),
+            ..Default::default()
+        };
+        assert!(matches!(view.anchor_selection(), AnchorSelection::Rects(_)));
+        let mut bits = NoteBitset::default();
+        bits.insert(7);
+        let before = AnchorSelection::Members(&bits).state_hash();
+        bits.insert(8);
+        let after = AnchorSelection::Members(&bits).state_hash();
+        assert_ne!(before, after);
+        assert_eq!(
+            AnchorSelection::Rects(&rects).state_hash(),
+            AnchorSelection::Rects(&rects).state_hash()
+        );
     }
 }

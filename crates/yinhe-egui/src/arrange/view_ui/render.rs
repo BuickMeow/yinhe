@@ -489,7 +489,7 @@ pub(crate) fn collect_folded_previews<'a>(
                 y_top,
                 height: lh,
                 max_val: crate::arrange::am_lanes::lane_max_val(data.tempo_lane),
-                highlight_ticks: &[],
+                selection: yinhe_types::AnchorSelection::None,
                 skip_ticks: &[],
                 show_anchors: false,
                 translucent: true,
@@ -508,7 +508,7 @@ pub(crate) fn collect_folded_previews<'a>(
                 y_top,
                 height: lh,
                 max_val: crate::arrange::am_lanes::lane_max_val(lane),
-                highlight_ticks: &[],
+                selection: yinhe_types::AnchorSelection::None,
                 skip_ticks: &[],
                 show_anchors: false,
                 translucent: true,
@@ -543,8 +543,7 @@ pub(crate) fn prepare_automation(
         Tool::Pencil | Tool::Select | Tool::SelectVertical
     );
     let scroll_y = view.base.scroll_y;
-    let mut am_render: Vec<yinhe_wgpu::ArrAutomationLane> = Vec::new();
-    let mut am_highlights: Vec<Box<[u32]>> = Vec::new();
+    let mut am_render: Vec<yinhe_wgpu::ArrAutomationLane<'_>> = Vec::new();
     for r in am_rows {
         let (lane, track) = match r.sub {
             Some(sub) => match data
@@ -558,46 +557,25 @@ pub(crate) fn prepare_automation(
             None => (data.tempo_lane, r.track as u16),
         };
         let key = (track, lane.target.clone());
-        let sel_rects = edit
+        let selection = edit
             .arr_am_views
             .get(&key)
-            .map(|v| v.anchor_sel_rects.as_slice())
-            .unwrap_or(&[]);
-        am_highlights.push(crate::arrange::am_lanes::lane_highlight_ticks(
-            lane,
-            track,
-            sel_rects,
-            edit.info_content,
-        ));
+            .map(|v| v.anchor_selection())
+            .unwrap_or(yinhe_types::AnchorSelection::None);
         am_render.push(yinhe_wgpu::ArrAutomationLane {
             lane,
             y_top: r.y_top - scroll_y,
             height: r.height,
             max_val: crate::arrange::am_lanes::lane_max_val(lane),
-            highlight_ticks: &[],
+            selection,
             skip_ticks: &[],
             show_anchors,
             translucent: false,
         });
     }
-    for (i, l) in am_render.iter_mut().enumerate() {
-        l.highlight_ticks = &am_highlights[i];
-    }
     // 折叠预览（调用方收集：轨道 AR 按轨、通道 AR 按通道）。
     am_render.extend(folded.iter().copied());
-    let hl_hash = am_highlights.iter().fold(0u64, |acc, hl| {
-        hl.iter()
-            .fold(acc, |a, &tk| a.wrapping_mul(31).wrapping_add(tk as u64))
-    });
-    let am_key = layer_cache_key(&[
-        vh,
-        wh,
-        tv_hash,
-        offsets_hash,
-        show_anchors as u64,
-        revision,
-        hl_hash,
-    ]);
+    let am_key = layer_cache_key(&[vh, wh, tv_hash, offsets_hash, show_anchors as u64, revision]);
     yinhe_wgpu::prepare_arr_automation(
         renderer,
         w,

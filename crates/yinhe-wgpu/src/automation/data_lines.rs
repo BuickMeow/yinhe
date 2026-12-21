@@ -1,7 +1,21 @@
 use crate::vertex::CurveInstance;
 use yinhe_theme::GpuTheme;
 use yinhe_types::AutomationPanelView;
-use yinhe_types::{AutomationEvent, AutomationLane, SegmentShape, TRACK_PALETTE};
+use yinhe_types::{AnchorSelection, AutomationEvent, AutomationLane, SegmentShape, TRACK_PALETTE};
+
+/// 选中锚点的放大倍数与提亮比例：保留轨道色，通过明度与尺寸表达选中。
+const SELECTED_ANCHOR_SCALE: f32 = 1.35;
+const SELECTED_ANCHOR_LIFT: f32 = 0.55;
+
+fn selected_anchor_color(color: [f32; 3], dark_mode: bool) -> [f32; 4] {
+    let target = if dark_mode { 1.0 } else { 0.0 };
+    [
+        color[0] + (target - color[0]) * SELECTED_ANCHOR_LIFT,
+        color[1] + (target - color[1]) * SELECTED_ANCHOR_LIFT,
+        color[2] + (target - color[2]) * SELECTED_ANCHOR_LIFT,
+        1.0,
+    ]
+}
 
 /// 自动化曲线的线宽（SDF 半宽，像素）。视觉宽度 ≈ 2×thickness + 1px AA。
 /// 移动端触屏需要更明显的曲线：比原 0.5 翻倍。
@@ -204,9 +218,9 @@ pub fn build_data_lines(
     show_anchors: bool,
     anchor_scale: f32,
     skip_lane: Option<&AutomationLane>,
-    highlight_ticks: &[u32],
+    selection: AnchorSelection<'_>,
     alpha: f32,
-    _theme: &GpuTheme,
+    theme: &GpuTheme,
 ) {
     if lanes.is_empty() || max_val <= 0.0 {
         return;
@@ -219,6 +233,7 @@ pub fn build_data_lines(
     let x_offset = view.base.left_panel_width - view.base.scroll_x;
     let grid_left_x = view.base.left_panel_width;
 
+    let mut selected_anchors: Vec<CurveInstance> = Vec::new();
     for lane in lanes {
         // 跳过被 ghost 覆盖的 lane（通过 track + target 匹配）
         if skip_lane
@@ -257,23 +272,27 @@ pub fn build_data_lines(
                 // clamp 到 [grid_left_x, w]：锚点不画到 combo 列下方
                 let x = (x_offset + evt.tick as f32 * ppu).clamp(grid_left_x, w);
                 let y = view.value_to_y(evt.value, max_val);
-                // 选中锚点渲染为白色高亮
-                let anchor_color = if highlight_ticks.contains(&evt.tick) {
-                    [1.0, 1.0, 1.0, 1.0]
+                let selected = selection.is_selected(evt);
+                let (anchor_color, scale, target) = if selected {
+                    (
+                        selected_anchor_color(color, theme.dark_mode),
+                        anchor_scale * SELECTED_ANCHOR_SCALE,
+                        &mut selected_anchors,
+                    )
                 } else {
-                    [color[0], color[1], color[2], 1.0]
+                    ([color[0], color[1], color[2], 1.0], anchor_scale, &mut *out)
                 };
                 match evt.shape {
-                    SegmentShape::Step => out.push(CurveInstance::square(
+                    SegmentShape::Step => target.push(CurveInstance::square(
                         x,
                         y,
-                        ANCHOR_SQUARE_HALF * anchor_scale,
+                        ANCHOR_SQUARE_HALF * scale,
                         anchor_color,
                     )),
-                    SegmentShape::Curve { .. } => out.push(CurveInstance::diamond(
+                    SegmentShape::Curve { .. } => target.push(CurveInstance::diamond(
                         x,
                         y,
-                        ANCHOR_DIAMOND_RADIUS * anchor_scale,
+                        ANCHOR_DIAMOND_RADIUS * scale,
                         anchor_color,
                     )),
                 }
@@ -293,6 +312,8 @@ pub fn build_data_lines(
             );
         }
     }
+
+    out.extend(selected_anchors);
 }
 
 /// 画单条 lane 的线段和锚点（用于 ghost 层）。
@@ -716,7 +737,7 @@ mod tests {
             false,
             1.0,
             None,
-            &[],
+            AnchorSelection::None,
             FOLDED_ALPHA,
             &theme,
         );
@@ -739,7 +760,7 @@ mod tests {
             true,
             1.0,
             None,
-            &[],
+            AnchorSelection::None,
             LINE_ALPHA,
             &theme,
         );
@@ -922,7 +943,7 @@ mod tests {
             true,
             1.0,
             None,
-            &[],
+            AnchorSelection::None,
             LINE_ALPHA,
             &theme,
         );
@@ -975,7 +996,7 @@ mod tests {
             true,
             ANCHOR_SCALE_DESKTOP,
             None,
-            &[],
+            AnchorSelection::None,
             LINE_ALPHA,
             &theme,
         );
@@ -990,5 +1011,71 @@ mod tests {
                     < f32::EPSILON),
             "桌面缓动锚点应回到半尺寸"
         );
+    }
+
+    /// 选中锚点：保留轨道色并提亮放大，最后绘制；同 tick 不同 id 不串选。
+    #[test]
+    fn selected_anchor_is_lifted_scaled_and_identity_scoped() {
+        use yinhe_types::{AnchorSelection, NoteBitset};
+        let view = panel_view();
+        let lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 100,
+                    value: 0.5,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 100,
+                    value: 0.5,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let theme = GpuTheme::from_base(BaseColors::default());
+        let colors = [[0.2f32, 0.4, 0.8, 1.0]];
+        let mut bits = NoteBitset::default();
+        bits.insert(2);
+        let selection = AnchorSelection::Members(&bits);
+        let mut out = Vec::new();
+        build_data_lines(
+            &mut out,
+            400.0,
+            40.0,
+            &view,
+            &[&lane],
+            1.0,
+            &[true],
+            &colors,
+            true,
+            1.0,
+            None,
+            selection,
+            LINE_ALPHA,
+            &theme,
+        );
+        let squares: Vec<&CurveInstance> = out.iter().filter(|i| i.shape == 2).collect();
+        assert_eq!(squares.len(), 2, "两个锚点都绘制");
+        let small = squares
+            .iter()
+            .find(|i| (i.thickness - ANCHOR_SQUARE_HALF).abs() < 1e-4)
+            .expect("未选中锚点保持原尺寸");
+        let big = squares
+            .iter()
+            .find(|i| i.thickness > ANCHOR_SQUARE_HALF * 1.2)
+            .expect("选中锚点应放大");
+        assert_ne!(big.rgba_packed, small.rgba_packed, "选中锚点应提亮");
+        let (r, g, b, _) = unpack_rgba(big.rgba_packed);
+        assert!(!(r > 0.99 && g > 0.99 && b > 0.99), "选中不是纯白");
+        assert_eq!(
+            out.last().map(|i| i.shape),
+            Some(2),
+            "选中锚点最后绘制，压在未选中之上"
+        );
+        let _ = (ANCHOR_SQUARE_HALF, selection);
     }
 }

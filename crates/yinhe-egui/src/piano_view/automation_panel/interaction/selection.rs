@@ -1,4 +1,6 @@
-use yinhe_types::{AnchorSelRect, AutomationLane, AutomationPanelView, AutomationTarget};
+use yinhe_types::{
+    AnchorSelRect, AutomationLane, AutomationPanelView, AutomationTarget, NoteBitset,
+};
 
 /// 计算两个 sel_rect 的并集（用于 Shift/Cmd+点击或框选扩展选区）。
 /// - tick 范围：取 min/max
@@ -97,6 +99,30 @@ pub(crate) fn apply_sel_rect_op(
     panel.dirty = true;
 }
 
+/// 切换/追加单个锚点成员（Cmd 点选 / Shift 点选）。`bool` 由 [SelOp] 表达：
+/// `ToggleMember` 切换，`AddMember` 只加不减。
+pub(crate) fn apply_member_op(
+    panel: &mut AutomationPanelView,
+    lane: Option<&AutomationLane>,
+    event_id: u32,
+    add_only: bool,
+) {
+    if event_id == 0 {
+        return;
+    }
+    if let Some(lane) = lane {
+        panel.materialize_anchor_pending(lane);
+    }
+    let bits = panel.anchor_members.get_or_insert_with(NoteBitset::default);
+    if add_only || !bits.remove(event_id) {
+        bits.insert(event_id);
+    }
+    // 身份选区不需要几何选框；清除避免矩形误吸收中间锚点。
+    panel.anchor_sel_rects.clear();
+    panel.materialized_anchor_rects = 0;
+    panel.dirty = true;
+}
+
 /// Select 工具的选区变更操作（由 interaction 返回，caller 应用到 `panel`）。
 #[derive(Clone, Debug)]
 pub(crate) enum SelOp {
@@ -107,4 +133,8 @@ pub(crate) enum SelOp {
     /// 开始新的框选（非加选模式 press）：清空共享音符选区（doc.edit.selected），
     /// 触发 App 层三视图选框互斥，使其他视图的选框立即消失。
     ClearNoteSelection,
+    /// Cmd/Ctrl 点选锚点：按事件身份切换成员（不拉矩形选框）。
+    ToggleMember(u32),
+    /// Shift 点选锚点：按事件身份加入成员。
+    AddMember(u32),
 }

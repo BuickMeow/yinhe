@@ -321,3 +321,77 @@ fn select_tool_members_only_selection_produces_ghost() {
     );
     assert!(ghost.is_some(), "成员位图选区拖动应产生 ghost");
 }
+
+#[test]
+fn cmd_click_toggles_anchor_member_by_id_without_box_gap() {
+    use yinhe_types::NoteBitset;
+    let ctx = egui::Context::default();
+    let mut panel = tempo_panel();
+    let mut lane = tempo_lane(vec![(120, 120.0), (240, 120.0), (360, 120.0)]);
+    for (i, e) in lane.events.iter_mut().enumerate() {
+        e.id = i as u32 + 1;
+    }
+    let mut bits = NoteBitset::default();
+    bits.insert(1);
+    bits.insert(3);
+    panel.anchor_members = Some(bits);
+    let pos = egui::pos2(240.0, 0.0);
+    let mut raw = press_event(pos);
+    // 给按下事件加 Cmd 修饰键
+    let mods = egui::Modifiers {
+        command: true,
+        ..Default::default()
+    };
+    raw.events.insert(0, egui::Event::ModifiersChanged(mods));
+    for ev in &mut raw.events {
+        if let egui::Event::PointerButton { modifiers, .. } = ev {
+            *modifiers = mods;
+        }
+    }
+    let (_, _, sel_op, _, _) = run_frame_full(&ctx, raw, &panel, &lane, Tool::Select);
+    match sel_op {
+        Some(SelOp::ToggleMember(id)) => assert_eq!(id, 2),
+        other => panic!("Cmd 点选应输出 ToggleMember(2)，实际 {other:?}"),
+    }
+    // 应用后只切换 id=2，且不同 tick 的 1/3 仍保持
+    apply_member_op(&mut panel, Some(&lane), 2, false);
+    let selected: Vec<u32> = lane
+        .events
+        .iter()
+        .filter(|e| panel.accepts_anchor(e))
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(selected, vec![1, 2, 3]);
+    assert!(panel.anchor_sel_rects.is_empty(), "身份选区不生成矩形");
+}
+
+#[test]
+fn shift_click_adds_exact_member() {
+    let ctx = egui::Context::default();
+    let mut panel = tempo_panel();
+    let mut lane = tempo_lane(vec![(120, 120.0), (240, 120.0)]);
+    lane.events[0].id = 11;
+    lane.events[1].id = 12;
+    let pos = egui::pos2(240.0, 0.0);
+    let mut raw = press_event(pos);
+    let mods = egui::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    raw.events.insert(0, egui::Event::ModifiersChanged(mods));
+    for ev in &mut raw.events {
+        if let egui::Event::PointerButton { modifiers, .. } = ev {
+            *modifiers = mods;
+        }
+    }
+    let (_, _, sel_op, _, _) = run_frame_full(&ctx, raw, &panel, &lane, Tool::Select);
+    assert!(matches!(sel_op, Some(SelOp::AddMember(12))));
+    apply_member_op(&mut panel, Some(&lane), 11, true);
+    apply_member_op(&mut panel, Some(&lane), 12, true);
+    let n = lane
+        .events
+        .iter()
+        .filter(|e| panel.accepts_anchor(e))
+        .count();
+    assert_eq!(n, 2);
+}
