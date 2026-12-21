@@ -862,22 +862,32 @@ pub(crate) fn handle_input(ui: &egui::Ui, full_rect: egui::Rect, view: &mut impl
 ///
 /// 事件行在 `handle_input` 的命中区之外（它铺在标尺与音轨之间），
 /// 所以必须在这里单独接管，否则鼠标停在这一排上滚轮毫无反应。
+///
+/// `full_rect` 覆盖「左侧行头 + 右侧时间内容」整行；与钢琴键盘/音轨面板
+/// 一样，行头属于表头不参与缩放，命中与主轴锚点都必须扣除 `content_left`。
+/// 否则不仅行头上滚轮会缩放，主轴锚点还会多算一次表头宽度，与标尺/卷帘错位。
 fn handle_row_input(ui: &egui::Ui, full_rect: egui::Rect, view: &mut impl TimeRulerView) {
-    // 指针必须真的在这一排上，且没有被 popup/菜单遮挡。
+    let content_left = (full_rect.min.x + view.content_left()).min(full_rect.max.x);
+    let content_rect =
+        egui::Rect::from_min_max(egui::pos2(content_left, full_rect.min.y), full_rect.max);
+    if content_rect.width() <= 0.0 {
+        return;
+    }
+    // 指针必须真的在右侧时间内容区，且没有被 popup/菜单遮挡。
     let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    if !full_rect.contains(pointer) {
+    if !content_rect.contains(pointer) {
         return;
     }
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
         return;
     }
 
-    let pointer_main = pointer.x - full_rect.min.x;
+    let pointer_main = pointer.x - content_rect.min.x;
     let zoom = ui.input(|i| i.zoom_delta());
     if (zoom - 1.0).abs() > 0.001 {
-        view.zoom_main_around(pointer_main, zoom, full_rect.width());
+        view.zoom_main_around(pointer_main, zoom, content_rect.width());
         view.mark_dirty();
         ui.ctx().request_repaint();
         return;
@@ -892,7 +902,7 @@ fn handle_row_input(ui: &egui::Ui, full_rect: egui::Rect, view: &mut impl TimeRu
         // Ctrl/⌘ + 滚轮：主轴缩放（上滚 = 放大）。
         if scroll.y.abs() > 0.5 {
             let factor = if scroll.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
-            view.zoom_main_around(pointer_main, factor, full_rect.width());
+            view.zoom_main_around(pointer_main, factor, content_rect.width());
             view.mark_dirty();
             ui.ctx().request_repaint();
         }
@@ -1290,6 +1300,73 @@ mod tests {
         view.zoom_main_around(0.0, 1.1, 100.0);
         assert_eq!(view.zooms, vec![1.1]);
     }
+    /// 回归：事件列的缩放只作用于右侧时间内容区，行头不响应；
+    /// 锚点与视口宽度均扣除 `content_left`，与钢琴/音轨表头口径一致。
+    #[test]
+    fn row_zoom_excludes_header_and_uses_content_anchor() {
+        struct RecView {
+            scroll: f32,
+            content_left: f32,
+            calls: Vec<(f32, f32, f32)>,
+        }
+        impl TimeRulerView for RecView {
+            fn tick_to_x(&self, tick: f64) -> f32 {
+                (tick as f32) - self.scroll
+            }
+            fn x_to_tick(&self, x: f32) -> f64 {
+                f64::from(x + self.scroll)
+            }
+            fn pixels_per_tick(&self) -> f32 {
+                1.0
+            }
+            fn content_left(&self) -> f32 {
+                self.content_left
+            }
+            fn zoom_around_x(&mut self, _pointer_x: f32, _factor: f32) {}
+            fn mark_dirty(&mut self) {}
+            fn zoom_main_around(&mut self, main_px: f32, factor: f32, view_size: f32) {
+                self.calls.push((main_px, factor, view_size));
+            }
+            fn scroll_main_mut(&mut self) -> &mut f32 {
+                &mut self.scroll
+            }
+        }
+        let ctx = egui::Context::default();
+        let full = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(600.0, 80.0));
+        let run = |pos: egui::Pos2, view: &mut RecView| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events: vec![egui::Event::PointerMoved(pos), egui::Event::Zoom(1.1)],
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                handle_input(ui, full, view);
+            });
+            out.drop_without_applying_deltas();
+        };
+        let mut view = RecView {
+            scroll: 0.0,
+            content_left: 100.0,
+            calls: Vec::new(),
+        };
+        // 行头（左侧 100px）：不得触发缩放。
+        run(egui::pos2(40.0, 20.0), &mut view);
+        assert!(view.calls.is_empty(), "行头不应触发事件列缩放");
+        // 右侧内容区 x=340 → 相对内容起点 main_px=240，视口宽 500。
+        run(egui::pos2(340.0, 20.0), &mut view);
+        assert_eq!(view.calls.len(), 1);
+        let (main_px, factor, view_size) = view.calls[0];
+        assert!((main_px - 240.0).abs() < 0.01, "锚点应扣除表头: {main_px}");
+        assert!((factor - 1.1).abs() < 0.001);
+        assert!(
+            (view_size - 500.0).abs() < 0.01,
+            "视口宽应扣除表头: {view_size}"
+        );
+    }
+
     /// 循环带拖动按累计位移换算（不能每帧只加当前帧增量导致卡住）。
     #[test]
     fn loop_drag_uses_total_delta_and_preserves_length() {
