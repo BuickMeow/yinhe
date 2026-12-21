@@ -44,6 +44,29 @@ enum RowMenuAction {
     Delete,
 }
 
+#[derive(Clone, Default)]
+struct RowDragPreview {
+    origin: u32,
+    delta: i64,
+    ticks: Vec<u32>,
+}
+
+fn shift_tick(preview: &Option<RowDragPreview>, tick: u32) -> u32 {
+    match preview {
+        Some(p) if p.ticks.contains(&tick) => (i64::from(tick) + p.delta).max(0) as u32,
+        _ => tick,
+    }
+}
+
+fn clear_other_row_selections(ui: &egui::Ui, id_salt: &str, keep: EventRowKind) {
+    for other in EventRowKind::ALL {
+        if other != keep {
+            let id = ui.scope_id().with((id_salt, "row_selected", other.label()));
+            ui.data_mut(|d| d.remove::<Vec<u32>>(id));
+        }
+    }
+}
+
 #[derive(Clone)]
 struct RowInlineEdit {
     tick: u32,
@@ -227,10 +250,13 @@ pub(crate) fn show(
 
         let sel_id = ui.scope_id().with((id_salt, "row_selected", kind.label()));
         let edit_id = ui.scope_id().with((id_salt, "row_edit", kind.label()));
-        let drag_origin_id = ui
+        let preview_id = ui
             .scope_id()
-            .with((id_salt, "row_drag_origin", kind.label()));
-        let selected_tick = ui.data(|d| d.get_temp::<Option<u32>>(sel_id)).flatten();
+            .with((id_salt, "row_drag_preview", kind.label()));
+        let mut selected_ticks: Vec<u32> = ui
+            .data(|d| d.get_temp::<Vec<u32>>(sel_id))
+            .unwrap_or_default();
+        let drag_preview = ui.data(|d| d.get_temp::<RowDragPreview>(preview_id));
         let mut pointer_over_label = false;
         let mut row_hits: Vec<TextEventHit> = Vec::new();
         if kind == EventRowKind::Loop {
@@ -368,6 +394,7 @@ pub(crate) fn show(
                         format_meter,
                         None,
                         crate::theme::text_secondary(),
+                        |t| shift_tick(&drag_preview, t),
                     );
                 }
                 EventRowKind::Key => {
@@ -380,6 +407,7 @@ pub(crate) fn show(
                         format_key,
                         None,
                         crate::theme::text_secondary(),
+                        |t| shift_tick(&drag_preview, t),
                     );
                 }
                 EventRowKind::Tempo => {
@@ -394,6 +422,7 @@ pub(crate) fn show(
                         |e| format_bpm_compact(e.value),
                         head,
                         crate::theme::text_secondary(),
+                        |t| shift_tick(&drag_preview, t),
                     );
                 }
                 EventRowKind::Chord => {
@@ -406,6 +435,7 @@ pub(crate) fn show(
                         |e| e.text.clone(),
                         None,
                         crate::theme::text_muted(),
+                        |t| shift_tick(&drag_preview, t),
                     );
                 }
                 EventRowKind::Lyrics => {
@@ -418,13 +448,14 @@ pub(crate) fn show(
                         |e| e.text.clone(),
                         None,
                         crate::theme::text_muted(),
+                        |t| shift_tick(&drag_preview, t),
                     );
                 }
                 EventRowKind::Marker | EventRowKind::Loop => {}
             }
         }
 
-        // ── 文本事件行交互：选择、双击编辑/新增、拖动移动、右键菜单 ──
+        // ── 文本事件行交互：多选、双击编辑/新增、整体拖动 ghost、右键菜单/Delete ──
         if matches!(
             kind,
             EventRowKind::Meter
@@ -433,8 +464,11 @@ pub(crate) fn show(
                 | EventRowKind::Chord
                 | EventRowKind::Lyrics
         ) {
+            let modifiers = ui.input(|i| i.modifiers);
+            let row_event_ticks: Vec<u32> = row_hits.iter().map(|h| h.original_tick).collect();
             for hit in &row_hits {
-                if selected_tick == Some(hit.tick) {
+                let original_tick = hit.original_tick;
+                if selected_ticks.contains(&original_tick) {
                     painter.rect_filled(
                         hit.rect.expand(1.0),
                         2.0,
@@ -444,47 +478,114 @@ pub(crate) fn show(
                 let resp = ui.interact(
                     hit.rect,
                     ui.scope_id()
-                        .with((id_salt, "row_event", kind.label(), hit.tick)),
+                        .with((id_salt, "row_event", kind.label(), original_tick)),
                     egui::Sense::click_and_drag(),
                 );
                 if resp.clicked() {
-                    ui.data_mut(|d| d.insert_temp(sel_id, Some(hit.tick)));
+                    if modifiers.command || modifiers.ctrl {
+                        if let Some(pos) = selected_ticks.iter().position(|&t| t == original_tick) {
+                            selected_ticks.remove(pos);
+                        } else {
+                            selected_ticks.push(original_tick);
+                            selected_ticks.sort_unstable();
+                        }
+                    } else if modifiers.shift {
+                        let anchor = selected_ticks.last().copied().unwrap_or(original_tick);
+                        let (lo, hi) = (anchor.min(original_tick), anchor.max(original_tick));
+                        for &t in &row_event_ticks {
+                            if (lo..=hi).contains(&t) && !selected_ticks.contains(&t) {
+                                selected_ticks.push(t);
+                            }
+                        }
+                        if !selected_ticks.contains(&original_tick) {
+                            selected_ticks.push(original_tick);
+                        }
+                        selected_ticks.sort_unstable();
+                    } else {
+                        selected_ticks = vec![original_tick];
+                    }
+                    clear_other_row_selections(ui, id_salt, kind);
+                    ui.data_mut(|d| d.insert_temp(sel_id, selected_ticks.clone()));
                     pointer_over_label = true;
                 }
-                if resp.double_clicked()
-                    && let Some(value) = event_value_at(kind, hit.tick, &data)
-                {
-                    let edit = RowInlineEdit {
-                        tick: hit.tick,
-                        is_new: false,
-                        buf: value.edit_text(),
-                        value,
-                        focus: true,
-                    };
-                    ui.data_mut(|d| d.insert_temp(edit_id, edit));
-                    ui.data_mut(|d| d.insert_temp(sel_id, Some(hit.tick)));
-                    pointer_over_label = true;
+                if resp.double_clicked() {
+                    clear_other_row_selections(ui, id_salt, kind);
+                    if let Some(value) = event_value_at(kind, original_tick, &data) {
+                        let edit = RowInlineEdit {
+                            tick: original_tick,
+                            is_new: false,
+                            buf: value.edit_text(),
+                            value,
+                            focus: true,
+                        };
+                        selected_ticks = vec![original_tick];
+                        ui.data_mut(|d| {
+                            d.insert_temp(sel_id, selected_ticks.clone());
+                            d.insert_temp(edit_id, edit);
+                        });
+                        pointer_over_label = true;
+                    }
                 }
                 if resp.drag_started() {
-                    ui.data_mut(|d| d.insert_temp(drag_origin_id, hit.tick));
-                    ui.data_mut(|d| d.insert_temp(sel_id, Some(hit.tick)));
+                    if !selected_ticks.contains(&original_tick) {
+                        selected_ticks = vec![original_tick];
+                    }
+                    clear_other_row_selections(ui, id_salt, kind);
+                    ui.data_mut(|d| {
+                        d.insert_temp(sel_id, selected_ticks.clone());
+                        d.insert_temp(
+                            preview_id,
+                            RowDragPreview {
+                                origin: original_tick,
+                                delta: 0,
+                                ticks: selected_ticks.clone(),
+                            },
+                        );
+                    });
+                    pointer_over_label = true;
+                }
+                if resp.dragged()
+                    && let Some(mut preview) = ui.data(|d| d.get_temp::<RowDragPreview>(preview_id))
+                    && let Some(delta) = resp.total_drag_delta()
+                {
+                    let min_tick = preview
+                        .ticks
+                        .iter()
+                        .copied()
+                        .min()
+                        .unwrap_or(preview.origin);
+                    let target = snap(
+                        f64::from(preview.origin)
+                            + f64::from(delta.x)
+                                / f64::from(view.pixels_per_tick().max(f32::EPSILON)),
+                    );
+                    let mut new_origin = target.max(0.0) as i64;
+                    if new_origin - i64::from(preview.origin) < -i64::from(min_tick) {
+                        new_origin = i64::from(preview.origin) - i64::from(min_tick);
+                    }
+                    preview.delta = new_origin - i64::from(preview.origin);
+                    ui.data_mut(|d| d.insert_temp(preview_id, preview));
+                    ui.ctx().request_repaint();
                     pointer_over_label = true;
                 }
                 if resp.drag_stopped()
-                    && let Some(origin) = ui.data_mut(|d| d.remove_temp::<u32>(drag_origin_id))
-                    && let Some(pos) = resp.interact_pointer_pos()
+                    && let Some(preview) =
+                        ui.data_mut(|d| d.remove_temp::<RowDragPreview>(preview_id))
                 {
-                    let new_tick = snap(view.x_to_tick(pos.x - full_rect.min.x)).max(0.0) as u32;
-                    if new_tick != origin
-                        && let Some(value) = event_value_at(kind, origin, &data)
-                    {
-                        outcome.event_edit = Some(EventRowEdit::Set {
-                            kind,
-                            tick: origin,
-                            new_tick,
-                            value,
-                        });
-                        ui.data_mut(|d| d.insert_temp(sel_id, Some(new_tick)));
+                    if preview.delta != 0 {
+                        let moves: Vec<(u32, u32)> = preview
+                            .ticks
+                            .iter()
+                            .map(|&t| (t, (i64::from(t) + preview.delta).max(0) as u32))
+                            .collect();
+                        outcome.event_edit = Some(EventRowEdit::Move { kind, moves });
+                        selected_ticks = preview
+                            .ticks
+                            .iter()
+                            .map(|&t| (i64::from(t) + preview.delta).max(0) as u32)
+                            .collect();
+                        selected_ticks.sort_unstable();
+                        ui.data_mut(|d| d.insert_temp(sel_id, selected_ticks.clone()));
                     }
                     pointer_over_label = true;
                 }
@@ -501,14 +602,18 @@ pub(crate) fn show(
                     menu
                 }) {
                     pointer_over_label = true;
+                    if !selected_ticks.contains(&original_tick) {
+                        selected_ticks = vec![original_tick];
+                        ui.data_mut(|d| d.insert_temp(sel_id, selected_ticks.clone()));
+                    }
                     match action {
                         RowMenuAction::Edit => {
-                            if let Some(value) = event_value_at(kind, hit.tick, &data) {
+                            if let Some(value) = event_value_at(kind, original_tick, &data) {
                                 ui.data_mut(|d| {
                                     d.insert_temp(
                                         edit_id,
                                         RowInlineEdit {
-                                            tick: hit.tick,
+                                            tick: original_tick,
                                             is_new: false,
                                             buf: value.edit_text(),
                                             value,
@@ -519,13 +624,30 @@ pub(crate) fn show(
                             }
                         }
                         RowMenuAction::Delete => {
-                            outcome.event_edit = Some(EventRowEdit::Delete {
-                                kind,
-                                tick: hit.tick,
-                            });
+                            let ticks = selected_ticks.clone();
+                            outcome.event_edit = Some(EventRowEdit::Delete { kind, ticks });
+                            selected_ticks.clear();
+                            ui.data_mut(|d| d.insert_temp(sel_id, Vec::<u32>::new()));
                         }
                     }
                 }
+            }
+
+            // Delete：删除当前行选中事件（输入框聚焦时不拦截）。
+            let editing = ui.data(|d| d.get_temp::<RowInlineEdit>(edit_id)).is_some();
+            let text_focused = ui.ctx().memory(|m| m.focused().is_some());
+            if !editing
+                && !text_focused
+                && !selected_ticks.is_empty()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+            {
+                outcome.event_edit = Some(EventRowEdit::Delete {
+                    kind,
+                    ticks: selected_ticks.clone(),
+                });
+                selected_ticks.clear();
+                ui.data_mut(|d| d.insert_temp(sel_id, Vec::<u32>::new()));
+                pointer_over_label = true;
             }
 
             // 双击空白：在当前位置新增（打开行内编辑框，Enter/失焦提交，Esc 取消）。
@@ -537,6 +659,8 @@ pub(crate) fn show(
                 if let Some(value) =
                     default_value_for_new_event(kind, tick, &data, default_num, default_den)
                 {
+                    clear_other_row_selections(ui, id_salt, kind);
+                    selected_ticks = vec![tick];
                     ui.data_mut(|d| {
                         d.insert_temp(
                             edit_id,
@@ -548,7 +672,7 @@ pub(crate) fn show(
                                 focus: true,
                             },
                         );
-                        d.insert_temp(sel_id, Some(tick));
+                        d.insert_temp(sel_id, selected_ticks.clone());
                     });
                 }
             }
@@ -557,7 +681,7 @@ pub(crate) fn show(
             if let Some(mut edit) = ui.data(|d| d.get_temp::<RowInlineEdit>(edit_id)) {
                 let rect = row_hits
                     .iter()
-                    .find(|h| h.tick == edit.tick)
+                    .find(|h| h.original_tick == edit.tick)
                     .map(|h| h.rect)
                     .unwrap_or_else(|| {
                         let x = content.min.x + view.tick_to_main_px(edit.tick as f64);
@@ -630,7 +754,7 @@ pub(crate) fn show(
         {
             let tick = view.x_to_tick(pos.x - full_rect.min.x);
             *cursor_tick = Some(snap(tick).max(0.0));
-            ui.data_mut(|d| d.insert_temp(sel_id, Option::<u32>::None));
+            ui.data_mut(|d| d.insert_temp(sel_id, Vec::<u32>::new()));
             ui.ctx().request_repaint();
             outcome.jumped = true;
         }
@@ -700,7 +824,7 @@ fn handle_row_input(ui: &egui::Ui, full_rect: egui::Rect, view: &mut impl TimeRu
 
 /// 文本事件的可交互命中区（tick 线附近 + 绘制成功的标签区域）。
 struct TextEventHit {
-    tick: u32,
+    original_tick: u32,
     rect: egui::Rect,
 }
 
@@ -714,6 +838,7 @@ fn paint_text_events<T>(
     text_of: impl Fn(&T) -> String,
     fallback: Option<(u32, String)>,
     text_color: egui::Color32,
+    display_tick: impl Fn(u32) -> u32,
 ) -> Vec<TextEventHit> {
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let font_id = egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT);
@@ -767,8 +892,9 @@ fn paint_text_events<T>(
     if start > 0 {
         let prev = &events[start - 1];
         if let Some(label_rect) = draw_text(rect.min.x, text_of(prev)) {
+            let orig = tick_of(prev);
             hits.push(TextEventHit {
-                tick: tick_of(prev),
+                original_tick: orig,
                 rect: label_rect,
             });
         }
@@ -781,7 +907,8 @@ fn paint_text_events<T>(
         if (tick as f64) > tick_hi {
             break;
         }
-        let x = rect.min.x + view.tick_to_main_px(tick as f64);
+        let shown_tick = display_tick(tick);
+        let x = rect.min.x + view.tick_to_main_px(shown_tick as f64);
         if x > rect.max.x {
             break;
         }
@@ -799,7 +926,7 @@ fn paint_text_events<T>(
             hit_rect = hit_rect.union(label_rect);
         }
         hits.push(TextEventHit {
-            tick,
+            original_tick: tick,
             rect: hit_rect,
         });
     }

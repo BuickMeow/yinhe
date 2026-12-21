@@ -1,6 +1,6 @@
 //! 事件顶栏行编辑的落地：把 UI 产生的 [`EventRowEdit`] 应用到 Document 并接入 undo。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::history::EventListTarget;
@@ -61,7 +61,12 @@ pub(crate) enum EventRowEdit {
     },
     Delete {
         kind: EventRowKind,
-        tick: u32,
+        ticks: Vec<u32>,
+    },
+    /// 多选整体拖动：`moves = [(old_tick, new_tick)]`，保持各事件值/形状。
+    Move {
+        kind: EventRowKind,
+        moves: Vec<(u32, u32)>,
     },
 }
 
@@ -152,23 +157,104 @@ fn apply_tempo_edit(doc: &mut Document, edit: &EventRowEdit) -> bool {
             }],
             "undo.edit_automation",
         ),
-        EventRowEdit::Delete { tick, .. } => (
-            vec![AutomationEdit::Delete {
-                track_idx: 0,
-                lane_idx: 0,
-                target: AutomationTarget::Tempo,
-                tick: *tick,
-            }],
+        EventRowEdit::Delete { ticks, .. } => (
+            ticks
+                .iter()
+                .map(|&tick| AutomationEdit::Delete {
+                    track_idx: 0,
+                    lane_idx: 0,
+                    target: AutomationTarget::Tempo,
+                    tick,
+                })
+                .collect(),
             "undo.delete_automation_event",
         ),
+        EventRowEdit::Move { moves, .. } => {
+            let lane = &doc.data.model.conductor.tempo.events;
+            let moves: Vec<(u32, u32, f32)> = moves
+                .iter()
+                .filter_map(|&(old, new)| {
+                    lane.iter()
+                        .find(|e| e.tick == old)
+                        .map(|e| (old, new, e.value))
+                })
+                .collect();
+            (
+                if moves.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![AutomationEdit::MoveBatch {
+                        track_idx: 0,
+                        lane_idx: 0,
+                        target: AutomationTarget::Tempo,
+                        moves,
+                    }]
+                },
+                "undo.edit_automation",
+            )
+        }
         _ => return false,
     };
+    if edits.is_empty() {
+        return false;
+    }
     let actions = doc.apply_automation_edits(edits);
     if actions.is_empty() {
         return false;
     }
     let label = rust_i18n::t!(label).to_string();
     crate::right_panel::automation_undo::push_automation_actions(doc, actions, &label, before);
+    true
+}
+
+fn apply_conductor_move(doc: &mut Document, kind: EventRowKind, moves: &[(u32, u32)]) -> bool {
+    if moves.is_empty() {
+        return false;
+    }
+    let map: HashMap<u32, u32> = moves.iter().copied().collect();
+    let model = std::sync::Arc::make_mut(&mut doc.data.model);
+    {
+        let conductor = std::sync::Arc::make_mut(&mut model.conductor);
+        match kind {
+            EventRowKind::Meter => {
+                for e in &mut conductor.time_sig {
+                    if let Some(&nt) = map.get(&e.tick) {
+                        e.tick = nt;
+                    }
+                }
+                conductor.time_sig.sort_by_key(|e| e.tick);
+            }
+            EventRowKind::Key => {
+                for e in &mut conductor.key_sig {
+                    if let Some(&nt) = map.get(&e.tick) {
+                        e.tick = nt;
+                    }
+                }
+                conductor.key_sig.sort_by_key(|e| e.tick);
+            }
+            EventRowKind::Chord => {
+                for e in &mut conductor.chord {
+                    if let Some(&nt) = map.get(&e.tick) {
+                        e.tick = nt;
+                    }
+                }
+                conductor.chord.sort_by_key(|e| e.tick);
+            }
+            EventRowKind::Lyrics => {
+                for e in &mut conductor.lyrics {
+                    if let Some(&nt) = map.get(&e.tick) {
+                        e.tick = nt;
+                    }
+                }
+                conductor.lyrics.sort_by_key(|e| e.tick);
+            }
+            _ => return false,
+        }
+    }
+    if kind == EventRowKind::Meter {
+        model.rebuild_tempo_map();
+    }
+    doc.data.bump_revision();
     true
 }
 
@@ -260,13 +346,13 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
             ),
             _ => false,
         },
-        EventRowEdit::Delete { kind, tick } => match kind {
+        EventRowEdit::Delete { kind, ticks } => match kind {
             EventRowKind::Meter => apply_list_edit(
                 doc,
                 EventListTarget::TimeSig,
                 "undo.delete_timesig_event",
                 |d| {
-                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    let ticks: HashSet<u32> = ticks.into_iter().collect();
                     d.delete_time_sig_events(&ticks);
                 },
             ),
@@ -275,7 +361,7 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
                 EventListTarget::KeySig,
                 "undo.delete_keysig_event",
                 |d| {
-                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    let ticks: HashSet<u32> = ticks.into_iter().collect();
                     d.delete_key_sig_events(&ticks);
                 },
             ),
@@ -284,7 +370,7 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
                 EventListTarget::ConductorChord,
                 "undo.delete_chord_event",
                 |d| {
-                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    let ticks: HashSet<u32> = ticks.into_iter().collect();
                     d.delete_conductor_chord_events(&ticks);
                 },
             ),
@@ -293,11 +379,36 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
                 EventListTarget::ConductorLyrics,
                 "undo.delete_lyrics_event",
                 |d| {
-                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    let ticks: HashSet<u32> = ticks.into_iter().collect();
                     d.delete_conductor_lyrics_events(&ticks);
                 },
             ),
-            EventRowKind::Tempo => apply_tempo_edit(doc, &EventRowEdit::Delete { kind, tick }),
+            EventRowKind::Tempo => apply_tempo_edit(doc, &EventRowEdit::Delete { kind, ticks }),
+            EventRowKind::Loop | EventRowKind::Marker => false,
+        },
+        EventRowEdit::Move { kind, moves } => match kind {
+            EventRowKind::Tempo => apply_tempo_edit(doc, &EventRowEdit::Move { kind, moves }),
+            EventRowKind::Meter
+            | EventRowKind::Key
+            | EventRowKind::Chord
+            | EventRowKind::Lyrics => {
+                let target = match kind {
+                    EventRowKind::Meter => EventListTarget::TimeSig,
+                    EventRowKind::Key => EventListTarget::KeySig,
+                    EventRowKind::Chord => EventListTarget::ConductorChord,
+                    _ => EventListTarget::ConductorLyrics,
+                };
+                let label = match kind {
+                    EventRowKind::Meter => "undo.edit_timesig",
+                    EventRowKind::Key => "undo.edit_keysig",
+                    EventRowKind::Chord => "undo.move_notes",
+                    _ => "undo.move_notes",
+                };
+                let moves2 = moves.clone();
+                apply_list_edit(doc, target, label, move |d| {
+                    let _ = apply_conductor_move(d, kind, &moves2);
+                })
+            }
             EventRowKind::Loop | EventRowKind::Marker => false,
         },
     }
@@ -424,6 +535,72 @@ mod tests {
         assert_eq!(
             parse_event_row_value(EventRowKind::Tempo, "abc", &cur),
             None
+        );
+    }
+
+    #[test]
+    fn multi_move_and_delete_event_row_with_single_undo() {
+        let mut doc = Document::empty();
+        for tick in [480u32, 960] {
+            assert!(apply_event_row_edit(
+                &mut doc,
+                EventRowEdit::Add {
+                    kind: EventRowKind::Meter,
+                    tick,
+                    value: EventRowValue::Meter(4, 2),
+                },
+            ));
+        }
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Move {
+                kind: EventRowKind::Meter,
+                moves: vec![(480, 720), (960, 1200)],
+            },
+        ));
+        let ticks: Vec<u32> = doc
+            .data
+            .model
+            .conductor
+            .time_sig
+            .iter()
+            .map(|e| e.tick)
+            .collect();
+        assert!(ticks.contains(&720) && ticks.contains(&1200));
+        assert!(doc.undo());
+        assert!(
+            !doc.data
+                .model
+                .conductor
+                .time_sig
+                .iter()
+                .any(|e| e.tick == 720)
+        );
+        assert!(doc.redo());
+
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Delete {
+                kind: EventRowKind::Meter,
+                ticks: vec![720, 1200],
+            },
+        ));
+        assert!(
+            !doc.data
+                .model
+                .conductor
+                .time_sig
+                .iter()
+                .any(|e| e.tick == 720 || e.tick == 1200)
+        );
+        assert!(doc.undo());
+        assert!(
+            doc.data
+                .model
+                .conductor
+                .time_sig
+                .iter()
+                .any(|e| e.tick == 720)
         );
     }
 }
