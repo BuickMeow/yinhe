@@ -25,6 +25,8 @@ pub struct ExportProgress {
     pub finished: bool,
     /// 失败原因（None = 无错误；中止时为 "已中止"）。
     pub error: Option<String>,
+    /// 失败是否由真实的磁盘空间不足写盘错误导致。
+    pub error_storage_full: bool,
 }
 
 impl ExportProgress {
@@ -41,6 +43,7 @@ impl ExportProgress {
             overall_speed: 0.0,
             finished: false,
             error: None,
+            error_storage_full: false,
         }))
     }
 
@@ -56,6 +59,7 @@ impl ExportProgress {
         self.overall_speed = 0.0;
         self.finished = false;
         self.error = None;
+        self.error_storage_full = false;
     }
 }
 
@@ -68,15 +72,28 @@ pub enum WavBitDepth {
 
 #[derive(Debug)]
 pub enum ExportError {
-    Io(String),
+    Io { msg: String, storage_full: bool },
     Render(String),
     Cancelled,
+}
+
+impl ExportError {
+    /// 写盘失败是否由磁盘空间不足导致。
+    pub fn is_storage_full(&self) -> bool {
+        matches!(
+            self,
+            ExportError::Io {
+                storage_full: true,
+                ..
+            }
+        )
+    }
 }
 
 impl std::fmt::Display for ExportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ExportError::Io(msg) => write!(f, "IO error: {}", msg),
+            ExportError::Io { msg, .. } => write!(f, "IO error: {}", msg),
             ExportError::Render(msg) => write!(f, "Render error: {}", msg),
             ExportError::Cancelled => write!(f, "Export cancelled"),
         }
@@ -85,7 +102,14 @@ impl std::fmt::Display for ExportError {
 
 impl From<hound::Error> for ExportError {
     fn from(e: hound::Error) -> Self {
-        ExportError::Io(e.to_string())
+        let storage_full = match &e {
+            hound::Error::IoError(err) => yinhe_core::io_util::is_storage_full_error(err),
+            _ => false,
+        };
+        ExportError::Io {
+            msg: e.to_string(),
+            storage_full,
+        }
     }
 }
 

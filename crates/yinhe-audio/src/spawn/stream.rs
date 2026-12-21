@@ -80,6 +80,8 @@ pub(crate) struct RendererStarted {
     reset_generation: Arc<AtomicU64>,
     /// 活跃 voice 数（含 release 尾音）。
     voice_count: Arc<AtomicU64>,
+    /// 真实限声淘汰累计计数。
+    voice_evictions: Arc<AtomicU64>,
     /// 欠载累计样本数（cpal 回调补零）。
     underrun_samples: Arc<AtomicU64>,
     /// 已完成加载的音色库 port 数。
@@ -133,6 +135,7 @@ pub(crate) fn init_renderer(
     let sf_progress = Arc::clone(&renderer_state.sf.progress);
     let audio_ready = Arc::clone(&renderer_state.sf.audio_ready);
     let voice_count = Arc::clone(&renderer_state.playback.voice_count);
+    let voice_evictions = Arc::clone(&renderer_state.playback.voice_evictions);
     // 监听缓冲：容量上限由输入侧（yinhe-egui 的录音回调）控制，
     // 保证监听延迟不随录音时长增长。
     let monitor: Arc<Mutex<std::collections::VecDeque<f32>>> =
@@ -181,6 +184,7 @@ pub(crate) fn init_renderer(
         loop_wrap_offset,
         reset_generation,
         voice_count,
+        voice_evictions,
         sf_loaded,
         sf_loading,
         sf_total,
@@ -381,6 +385,7 @@ pub fn spawn_cpal_audio(
         loop_wrap_offset,
         reset_generation,
         voice_count,
+        voice_evictions,
         sf_loaded,
         sf_loading,
         sf_total,
@@ -445,6 +450,7 @@ pub fn spawn_cpal_audio(
             reset_generation,
             playing,
             voice_count,
+            voice_evictions,
             duration_samples,
             stream_error,
             preview_stop_flag,

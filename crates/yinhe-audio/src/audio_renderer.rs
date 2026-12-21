@@ -117,6 +117,8 @@ pub(crate) struct PlaybackShared {
     /// 活跃 voice 数（渲染线程每块更新）：播放到末尾后据此判断 release 尾音
     /// 是否已经自然消失，决定何时暂停（不能一到 end_tick 就 Stop）。
     pub(crate) voice_count: Arc<AtomicU64>,
+    /// 真实限声淘汰累计计数（全局复音上限/每键上限）。
+    pub(crate) voice_evictions: Arc<AtomicU64>,
 }
 
 /// 音色库加载与就绪相关的共享状态。
@@ -185,6 +187,7 @@ impl RendererSharedState {
                 clear_base_sample: Arc::new(AtomicU64::new(0)),
                 clear_ring_write: Arc::new(AtomicUsize::new(0)),
                 voice_count: Arc::new(AtomicU64::new(0)),
+                voice_evictions: Arc::new(AtomicU64::new(0)),
             },
             sf: SoundfontShared::new(),
             underrun_samples: Arc::new(AtomicU64::new(0)),
@@ -627,6 +630,10 @@ impl AudioRenderer {
             .playback
             .voice_count
             .store(self.engine.voice_count(), Ordering::Relaxed);
+        self.state
+            .playback
+            .voice_evictions
+            .store(self.engine.voice_eviction_count(), Ordering::Relaxed);
         self.state
             .playback
             .playing

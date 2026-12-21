@@ -430,6 +430,11 @@ impl AudioEngine {
         self.synth.cpu_synth.voice_count() as u64
     }
 
+    /// 合成器真实限声淘汰累计计数（全局/每键上限触发的 kill）。
+    pub(crate) fn voice_eviction_count(&self) -> u64 {
+        self.synth.cpu_synth.voice_eviction_count()
+    }
+
     /// 把每轨 LC 的 dense 映射推给 CPU 合成器。
     /// 没有 `lc` 的 Track 保持 `u32::MAX`，继续走共享 MIDI 通道。
     pub(crate) fn sync_track_lc_routing(&mut self) {

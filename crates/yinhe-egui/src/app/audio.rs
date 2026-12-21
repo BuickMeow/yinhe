@@ -361,7 +361,9 @@ impl App {
                 self.audio.state.device_switch_pending = false;
                 self.audio.state.device_switch_required = false;
                 self.audio.state.device_switch_error = None;
-                self.platform.notifications.clear_sticky();
+                self.platform
+                    .notifications
+                    .clear_sticky_key("toast.audio_switch_failed");
 
                 self.audio.state.handle = Some(audio);
                 self.audio.state.loop_sent = None;
@@ -492,7 +494,10 @@ impl App {
         self.audio.state.natural_end = false;
         self.audio.state.pending_playback = false;
         let underrun_now = audio.handle.underrun_samples();
-        self.audio.state.rebase_underrun(underrun_now);
+        let evictions_now = audio.handle.voice_eviction_count();
+        self.audio
+            .state
+            .rebase_underrun(underrun_now, evictions_now);
         progress::set_stage(&self.jobs.load_progress, 1, progress::StageStatus::Done);
         if sf_covered {
             // 引擎与音色库都已就绪：不进入"等音色库加载"的进度卡阶段。
@@ -805,7 +810,9 @@ impl App {
         self.audio.state.device_switch_required = false;
         self.audio.state.device_switch_error = None;
         self.audio.state.spawn_error_doc = None;
-        self.platform.notifications.clear_sticky();
+        self.platform
+            .notifications
+            .clear_sticky_key("toast.audio_switch_failed");
         // respawn_audio 内部清 spawn_error 并重新 spawn。
         self.respawn_audio();
     }
@@ -851,6 +858,19 @@ impl App {
             .handle
             .as_ref()
             .map(|h| h.handle.underrun_samples());
+        let voice_evictions = self
+            .audio
+            .state
+            .handle
+            .as_ref()
+            .map(|h| h.handle.voice_eviction_count());
+        let master_peak = self
+            .audio
+            .state
+            .handle
+            .as_ref()
+            .map(|h| h.handle.master_meter_read())
+            .unwrap_or((0.0, 0.0));
         let engine_playing = self
             .audio
             .state
@@ -877,6 +897,13 @@ impl App {
             stream_error,
             handle_present,
         );
+        // 限声只认真实淘汰事件：记录上一帧累计值，只有新增淘汰才算“正在限声”。
+        let healthy = handle_present && !stream_error && engine_playing;
+        let voice_limited = self
+            .audio
+            .state
+            .observe_voice_evictions(voice_evictions, healthy);
+        let master_overload = healthy && (master_peak.0 > 1.0 || master_peak.1 > 1.0);
 
         let status = |text: String, hint: String, kind: ToastKind, alert: bool| {
             Some(TitleBarLiveStatus {
@@ -898,6 +925,22 @@ impl App {
             return status(
                 t!("status.audio_underrun").to_string(),
                 t!("hint.status.audio_underrun").to_string(),
+                ToastKind::Warning,
+                true,
+            );
+        }
+        if voice_limited {
+            return status(
+                t!("status.voice_limit").to_string(),
+                t!("hint.status.voice_limit").to_string(),
+                ToastKind::Warning,
+                true,
+            );
+        }
+        if master_overload {
+            return status(
+                t!("status.master_overload").to_string(),
+                t!("hint.status.master_overload").to_string(),
                 ToastKind::Warning,
                 true,
             );
@@ -1012,7 +1055,14 @@ impl App {
                 .as_ref()
                 .map(|a| a.handle.underrun_samples())
                 .unwrap_or(0);
-            self.audio.state.rebase_underrun(total);
+            let evictions = self
+                .audio
+                .state
+                .handle
+                .as_ref()
+                .map(|a| a.handle.voice_eviction_count())
+                .unwrap_or(0);
+            self.audio.state.rebase_underrun(total, evictions);
         }
         let (idx, audio) = match (
             self.docs.workspace_mut().active_doc,

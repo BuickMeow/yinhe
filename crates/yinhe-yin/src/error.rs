@@ -16,6 +16,16 @@ pub enum YinError {
     Postcard(#[from] postcard::Error),
 }
 
+impl YinError {
+    /// 写盘失败是否由磁盘空间不足导致（保留原始 io 错误分类）。
+    pub fn is_storage_full(&self) -> bool {
+        match self {
+            YinError::Io(err) => yinhe_core::io_util::is_storage_full_error(err),
+            _ => false,
+        }
+    }
+}
+
 /// 构造 InvalidData 错误（损坏的段数据统一入口）。
 pub(crate) fn invalid_data(msg: impl Into<String>) -> YinError {
     YinError::Io(std::io::Error::new(

@@ -83,13 +83,16 @@ impl CpuSynth {
             }
         }
         let n = victim_count(groups, excess);
+        let mut killed = 0u64;
         for group in &groups[..n] {
             for v in &mut self.voices[group.range.clone()] {
                 if !v.is_killed() {
                     v.signal_kill(self.sample_rate);
+                    killed += 1;
                 }
             }
         }
+        self.voice_eviction_count += killed;
     }
 }
 

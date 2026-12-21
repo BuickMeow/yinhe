@@ -229,6 +229,9 @@ pub struct CpuSynth {
     fx_zero: Vec<f32>,
     /// voice 存活时长直方图（诊断；每次 voice 结束一次增量，开销可忽略）。
     voice_lifetime: VoiceLifetimeStats,
+    /// 真实限声淘汰计数：全局复音上限 + 每键上限导致的 signal_kill。
+    /// 仅用于诊断/UI 实时状态，不参与音频决策。
+    voice_eviction_count: u64,
 }
 
 impl CpuSynth {
@@ -271,6 +274,7 @@ impl CpuSynth {
             fx_tail: Vec::new(),
             fx_zero: Vec::new(),
             voice_lifetime: VoiceLifetimeStats::default(),
+            voice_eviction_count: 0,
         }
     }
 
@@ -394,6 +398,11 @@ impl CpuSynth {
 
     pub fn reset_voice_lifetime_stats(&mut self) {
         self.voice_lifetime.reset();
+    }
+
+    /// 真实限声淘汰累计次数（全局复音上限/每键上限触发的 kill）。
+    pub fn voice_eviction_count(&self) -> u64 {
+        self.voice_eviction_count
     }
 
     /// 登记一个音轨的归属通道（note_on 热路径调用；只在首次/变化时扩容）。

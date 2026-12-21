@@ -72,6 +72,8 @@ pub struct AudioHandle {
     pub(crate) playing: Arc<AtomicBool>,
     /// 活跃 voice 数（含 release 尾音）：播放到末尾后用它判断何时暂停。
     pub(crate) voice_count: Arc<AtomicU64>,
+    /// 真实限声淘汰累计计数（全局复音上限/每键上限）。
+    pub(crate) voice_evictions: Arc<AtomicU64>,
     pub(crate) duration_samples: Arc<AtomicU64>,
     /// 由 cpal 流错误回调置位。UI 每帧查询，若为 true 应弹窗提示用户重启。
     pub(crate) stream_error: Arc<AtomicBool>,
@@ -195,6 +197,11 @@ impl AudioHandle {
     /// 当前活跃 voice 数（含 release 尾音；0 = 声音已自然结束）。
     pub fn voice_count(&self) -> u64 {
         self.voice_count.load(Ordering::Relaxed)
+    }
+
+    /// 合成器真实限声淘汰累计次数（只在真实淘汰事件发生时增加）。
+    pub fn voice_eviction_count(&self) -> u64 {
+        self.voice_evictions.load(Ordering::Relaxed)
     }
 
     pub fn duration_samples(&self) -> u64 {

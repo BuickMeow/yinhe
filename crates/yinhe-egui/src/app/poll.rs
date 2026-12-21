@@ -214,7 +214,7 @@ impl App {
         // Poll async save completion
         if let Some(rx) = self.jobs.save_rx.take() {
             match rx.try_recv() {
-                Ok((doc_id, marker, mixer_revision, path, result)) => {
+                Ok((doc_id, marker, mixer_revision, path, storage_full, result)) => {
                     self.jobs.save_rx = None;
                     self.jobs.save_progress_rx = None;
                     let save_started_secs = self
@@ -286,11 +286,22 @@ impl App {
                             // 失败：不标记已保存、不改路径、不执行延迟动作，
                             // 保留确认弹窗让用户重试/取消（此前失败被当成功，
                             // 可能出现「假保存后退出」丢数据）。
+                            let (title, message) = if storage_full {
+                                (
+                                    toast_text!("toast.disk_full_title"),
+                                    toast_text!("toast.disk_full_save"),
+                                )
+                            } else {
+                                (
+                                    toast_text!("toast.save_failed"),
+                                    crate::widgets::toast::model::LocalizedText::plain(e),
+                                )
+                            };
                             self.platform.notifications.finish_progress(
                                 crate::widgets::toast::SAVE_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Failed,
-                                toast_text!("toast.save_failed"),
-                                e,
+                                title,
+                                message,
                                 None,
                             );
                         }
@@ -362,13 +373,24 @@ impl App {
                                 );
                             }
                         }
-                        Err(e) => {
+                        Err((e, storage_full)) => {
                             tracing::error!("Failed to export MIDI: {e}");
+                            let (title, message) = if storage_full {
+                                (
+                                    toast_text!("toast.disk_full_title"),
+                                    toast_text!("toast.disk_full_export"),
+                                )
+                            } else {
+                                (
+                                    toast_text!("toast.midi_export_failed"),
+                                    crate::widgets::toast::model::LocalizedText::plain(e),
+                                )
+                            };
                             self.platform.notifications.finish_progress(
                                 crate::widgets::toast::MIDI_EXPORT_PROGRESS_ID,
                                 crate::widgets::toast::ProgressOutcome::Failed,
-                                toast_text!("toast.midi_export_failed"),
-                                e,
+                                title,
+                                message,
                                 None,
                             );
                         }
@@ -400,6 +422,7 @@ impl App {
                 p.finished.then(|| {
                     (
                         p.error.clone(),
+                        p.error_storage_full,
                         p.overall_speed,
                         p.started_at
                             .map(|t| t.elapsed().as_secs_f64())
@@ -407,7 +430,7 @@ impl App {
                     )
                 })
             });
-            if let Some((error, speed, elapsed)) = finished {
+            if let Some((error, error_storage_full, speed, elapsed)) = finished {
                 self.jobs.export.running = false;
                 let out_path = self.jobs.export.last_output_path.clone();
                 let cancelled = self
@@ -445,11 +468,22 @@ impl App {
                         );
                     }
                 } else if let Some(e) = error {
+                    let (title, message) = if error_storage_full {
+                        (
+                            toast_text!("toast.disk_full_title"),
+                            toast_text!("toast.disk_full_export"),
+                        )
+                    } else {
+                        (
+                            toast_text!("toast.export_failed"),
+                            crate::widgets::toast::model::LocalizedText::plain(e),
+                        )
+                    };
                     self.platform.notifications.finish_progress(
                         crate::widgets::toast::EXPORT_PROGRESS_ID,
                         crate::widgets::toast::ProgressOutcome::Failed,
-                        toast_text!("toast.export_failed"),
-                        e,
+                        title,
+                        message,
                         None,
                     );
                 } else {

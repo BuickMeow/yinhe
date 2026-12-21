@@ -119,6 +119,8 @@ pub(crate) struct AudioState {
     pub underrun_alert_at: Option<std::time::Instant>,
     /// 欠载恢复提示的起始时刻（显示 2 秒后回到播放状态）。
     pub underrun_recovered_at: Option<std::time::Instant>,
+    /// 上一次读取到的真实限声淘汰累计计数。
+    pub last_voice_evictions: u64,
     /// 诊断：Play/Resume 发出时刻（音频确认播放时打印等待时长）。
     pub pending_playback_since: Option<std::time::Instant>,
     /// teardown 后台线程回收的 insert / instrument 处理器（渲染线程 join
@@ -202,6 +204,7 @@ impl AudioState {
             last_underrun_total: 0,
             underrun_alert_at: None,
             underrun_recovered_at: None,
+            last_voice_evictions: 0,
             pending_playback_since: None,
             pending_teardown_returns: None,
             pending_doc_activate: None,
@@ -235,13 +238,15 @@ impl AudioState {
     /// 引擎销毁/重建时彻底清理欠载状态，避免旧提示覆盖新引擎。
     pub(crate) fn reset_underrun_state(&mut self) {
         self.last_underrun_total = 0;
+        self.last_voice_evictions = 0;
         self.clear_underrun_alerts();
     }
 
     /// 新一轮播放/切换文档时丢弃旧提示并以当前累计值为基线：
     /// 旧累计只作为历史记录，之后新增的欠载才告警。
-    pub(crate) fn rebase_underrun(&mut self, total: u64) {
+    pub(crate) fn rebase_underrun(&mut self, total: u64, voice_evictions: u64) {
         self.last_underrun_total = total;
+        self.last_voice_evictions = voice_evictions;
         self.clear_underrun_alerts();
     }
 
@@ -291,6 +296,25 @@ impl AudioState {
             return UnderrunStatus::Recovered;
         }
         UnderrunStatus::None
+    }
+
+    /// 读取真实限声淘汰计数；只有健康播放中该计数新增时才返回 true。
+    /// 不根据 CPU 占用或复音数猜测限声。
+    pub(crate) fn observe_voice_evictions(&mut self, total: Option<u64>, healthy: bool) -> bool {
+        match total {
+            Some(total) => {
+                if total < self.last_voice_evictions {
+                    self.last_voice_evictions = total;
+                }
+                let increased = total > self.last_voice_evictions;
+                self.last_voice_evictions = total;
+                healthy && increased
+            }
+            None => {
+                self.last_voice_evictions = 0;
+                false
+            }
+        }
     }
 
     /// 引擎创建快照与当前设置不一致（需要 teardown 重建，调用方先确认引擎存在）。
@@ -601,7 +625,7 @@ mod tests {
         let mut state = AudioState::new();
         let t0 = Instant::now();
         state.refresh_underrun(t0, Some(70), true, false, true);
-        state.rebase_underrun(70);
+        state.rebase_underrun(70, 0);
         assert!(state.underrun_alert_at.is_none());
         assert!(state.underrun_recovered_at.is_none());
         // 切换文档后的旧累计不触发告警/恢复。
@@ -626,5 +650,32 @@ mod tests {
             ),
             UnderrunStatus::Alert
         );
+    }
+    #[test]
+    fn rebase_and_reset_clear_voice_eviction_baseline() {
+        let mut state = AudioState::new();
+        state.last_voice_evictions = 5;
+        state.rebase_underrun(10, 12);
+        assert_eq!(state.last_underrun_total, 10);
+        assert_eq!(state.last_voice_evictions, 12);
+        assert!(state.underrun_alert_at.is_none());
+        state.reset_underrun_state();
+        assert_eq!(state.last_voice_evictions, 0);
+    }
+    #[test]
+    fn voice_limit_alert_only_follows_real_eviction_events() {
+        let mut state = AudioState::new();
+        // 复音数增长但无真实淘汰事件：不得报限声。
+        assert!(!state.observe_voice_evictions(Some(0), true));
+        assert!(!state.observe_voice_evictions(Some(0), true));
+        // 真实淘汰事件（计数增加）且健康播放：告警。
+        assert!(state.observe_voice_evictions(Some(2), true));
+        // 没有新增淘汰：下一帧回到正常状态。
+        assert!(!state.observe_voice_evictions(Some(2), true));
+        // 不健康（暂停/设备故障）时计数变化只更新基线，不告警。
+        assert!(!state.observe_voice_evictions(Some(5), false));
+        assert_eq!(state.last_voice_evictions, 5);
+        assert!(!state.observe_voice_evictions(None, true));
+        assert_eq!(state.last_voice_evictions, 0);
     }
 }

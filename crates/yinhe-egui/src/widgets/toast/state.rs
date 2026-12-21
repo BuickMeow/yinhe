@@ -160,7 +160,21 @@ impl Notifications {
         id
     }
 
+    /// 清掉指定 i18n key 的常驻通知（例如音频恢复只清音频失败，不动缺插件）。
+    pub(crate) fn clear_sticky_key(&mut self, key: &'static str) {
+        let target = LocalizedText::key(key);
+        self.items.retain(|n| !(n.sticky && n.title == target));
+        if self
+            .primary
+            .is_some_and(|id| !self.items.iter().any(|n| n.id == id))
+        {
+            self.primary = None;
+        }
+        self.tick();
+    }
+
     /// 清掉所有常驻通知（问题已解决时调用），主槽回退到普通结果/任务。
+    #[cfg(test)]
     pub(crate) fn clear_sticky(&mut self) {
         self.items.retain(|n| !n.sticky);
         if self

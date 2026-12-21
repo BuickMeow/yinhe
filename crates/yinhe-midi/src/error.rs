@@ -9,3 +9,13 @@ pub enum MidiError {
     #[error("MIDI 轨数超限：共 {total} 条 MTrk，超过文件头上限 {max}")]
     TooManyTracks { total: usize, max: usize },
 }
+
+impl MidiError {
+    /// 写盘失败是否由磁盘空间不足导致。
+    pub fn is_storage_full(&self) -> bool {
+        match self {
+            MidiError::Io(err) => yinhe_core::io_util::is_storage_full_error(err),
+            _ => false,
+        }
+    }
+}

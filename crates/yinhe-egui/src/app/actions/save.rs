@@ -91,17 +91,19 @@ impl App {
                     let _ = progress_tx.send(p);
                 },
             );
+            let storage_full = result.as_ref().is_err_and(|e| e.is_storage_full());
             let result = result.map_err(|e| e.to_string());
             if let Err(e) = &result {
                 tracing::error!("Failed to save project: {}", e);
             }
-            // 回传 (目标文档 doc_id, 版本快照, 路径, 结果)：失败不得标记已保存/
+            // 回传 (目标文档 doc_id, 版本快照, 路径, 磁盘满, 结果)：失败不得标记已保存/
             // 不得改路径/不得执行延迟动作（此前失败被当成功，可能丢数据）。
             let _ = tx.send((
                 doc_id,
                 saved_marker,
                 saved_mixer_revision,
                 path_for_thread,
+                storage_full,
                 result,
             ));
         });
@@ -213,7 +215,7 @@ impl App {
                             }
                         })
                     })
-                    .map_err(|e| e.to_string());
+                    .map_err(|e| (e.to_string(), e.is_storage_full()));
                     let _ = tx.send(result);
                 });
             if let Err(e) = spawned {
@@ -301,7 +303,7 @@ impl App {
                                 }
                             },
                         )
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| (error.to_string(), false))?;
                     wait_pause();
                     let result = yinhe_midi::write_to_file_with_progress(
                         &merged,
@@ -316,7 +318,7 @@ impl App {
                             }
                         },
                     )
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| (error.to_string(), error.is_storage_full()));
                     if result.is_ok()
                         && let Ok(mut live) = live.lock()
                     {
@@ -363,12 +365,19 @@ impl App {
             return; // already exporting
         }
 
-        // Show export settings dialog first
+        // 导出设置改为内部模态：绑定当前窗口与发起导出的文档。
+        let Some(doc_id) = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .map(|doc| doc.doc_id)
+        else {
+            return;
+        };
+        self.jobs.export.dialog_owner = ctx.viewport_id();
+        self.jobs.export.dialog_doc_id = Some(doc_id);
         self.jobs.export.show_bit_depth = true;
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of("export_settings_dialog"),
-        );
     }
 
     /// Called after the bit-depth dialog is confirmed.

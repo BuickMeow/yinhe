@@ -125,10 +125,13 @@ impl AudioRenderer {
         let progress = job.progress_handle();
         match result {
             Ok(()) => {
-                let err = job.finalize().err().map(|e| e.to_string());
+                let err = job.finalize().err();
+                let storage_full = err.as_ref().is_some_and(ExportError::is_storage_full);
+                let err = err.map(|e| e.to_string());
                 if let Ok(mut p) = progress.lock() {
                     p.progress = 1.0;
                     p.error = err.clone();
+                    p.error_storage_full = storage_full;
                     p.finished = true;
                     p.status = if err.is_some() {
                         "写入文件失败".into()
@@ -141,8 +144,10 @@ impl AudioRenderer {
             Err(e) => {
                 // 不 finalize：保留不完整文件（与旧导出的中止行为一致）。
                 drop(job);
+                let storage_full = e.is_storage_full();
                 if let Ok(mut p) = progress.lock() {
                     p.finished = true;
+                    p.error_storage_full = storage_full;
                     p.status = match &e {
                         ExportError::Cancelled => "已中止".into(),
                         _ => format!("导出失败: {e}"),

@@ -333,6 +333,7 @@ impl CpuSynth {
             if killed == 0 {
                 return;
             }
+            self.voice_eviction_count += killed;
             crate::cpu_synth::KEY_VOICE_LIMIT_KILLS
                 .fetch_add(killed, std::sync::atomic::Ordering::Relaxed);
         }

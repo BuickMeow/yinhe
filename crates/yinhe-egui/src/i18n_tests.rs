@@ -75,6 +75,112 @@ fn all_locales_have_same_keys() {
     );
 }
 
+/// 提取 locale 的 key -> 单行值（用于占位符与英文占位检查）。
+fn values_of(path: &PathBuf) -> std::collections::BTreeMap<String, String> {
+    let content =
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读取 {path:?} 失败: {e}"));
+    let mut out = std::collections::BTreeMap::new();
+    for line in content.lines() {
+        if line.starts_with(|c: char| c.is_whitespace()) || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let rest = rest.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            continue;
+        }
+        let value = rest
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(rest)
+            .replace("\\\"", "\"");
+        out.insert(key.to_string(), value);
+    }
+    out
+}
+
+fn placeholders(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("%{") {
+        rest = &rest[pos + 2..];
+        if let Some(end) = rest.find('}') {
+            out.insert(rest[..end].to_string());
+            rest = &rest[end + 1..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn placeholders_match_across_locales() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let base = values_of(&dir.join("en-US.yml"));
+    let mut problems = Vec::new();
+    for name in LOCALES.iter().skip(1) {
+        let values = values_of(&dir.join(name));
+        for (key, base_val) in &base {
+            let Some(val) = values.get(key) else {
+                continue;
+            };
+            if placeholders(base_val) != placeholders(val) {
+                problems.push(format!(
+                    "{name} {key}: 期望 {:?}，实际 {:?}",
+                    placeholders(base_val),
+                    placeholders(val)
+                ));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "占位符不一致:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn feature_status_and_result_texts_are_translated() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let en = values_of(&dir.join("en-US.yml"));
+    let feature_keys: Vec<&String> = en
+        .keys()
+        .filter(|k| {
+            k.starts_with("status.")
+                || k.starts_with("hint.status.")
+                || k.starts_with("toast.disk_full")
+                || matches!(
+                    k.as_str(),
+                    "toast.copy_done"
+                        | "toast.cut_done"
+                        | "toast.paste_done"
+                        | "toast.delete_done"
+                        | "toast.undo_done"
+                        | "toast.redo_done"
+                        | "toast.tracks_created"
+                        | "toast.automation_paste_done"
+                        | "toast.automation_delete_done"
+                )
+        })
+        .collect();
+    assert!(feature_keys.len() >= 30);
+    let mut problems = Vec::new();
+    for name in LOCALES.iter().skip(1) {
+        let values = values_of(&dir.join(name));
+        for key in &feature_keys {
+            if values.get(*key) == en.get(*key) {
+                problems.push(format!("{name} {key} 仍是英文占位"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "未翻译占位:\n{}", problems.join("\n"));
+}
+
 /// 源码里引用的 `t!("...")` key 必须在所有语言中存在（防手滑写错 key）。
 #[test]
 fn referenced_keys_exist() {

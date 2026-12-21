@@ -13,10 +13,11 @@ use crate::app::export_state::ExportState;
 use crate::app::rescale_state::RescaleState;
 use crate::dialogs::save_overlay::SharedSaveProgress;
 
-/// 异步保存结果通道：`(目标文档 doc_id, 发起时撤销状态标记, 混音计数, 路径, 结果)`。
+/// 异步保存结果通道：`(目标文档 doc_id, 发起时撤销状态标记, 混音计数, 路径, 是否磁盘空间不足, 结果)`。
 ///
 /// 用 `doc_id` 而不是下标：保存期间关闭/新建/重排文档会让下标指向另一页。
-pub(crate) type SaveResultRx = mpsc::Receiver<(u64, Option<u64>, u64, String, Result<(), String>)>;
+pub(crate) type SaveResultRx =
+    mpsc::Receiver<(u64, Option<u64>, u64, String, bool, Result<(), String>)>;
 
 /// 所有异步任务的运行时状态。
 pub(crate) struct JobCenter {

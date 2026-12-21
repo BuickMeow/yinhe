@@ -395,3 +395,22 @@ fn localized_text_replaces_named_arguments_per_locale() {
     assert_eq!(text.resolve_in("zh-CN"), "已保存 a.yin");
     assert_eq!(text.resolve_in("en-US"), "Saved a.yin");
 }
+
+#[test]
+fn clear_sticky_key_only_removes_matching_sticky() {
+    let mut n = Notifications::new();
+    let audio = n.push_sticky(
+        ToastKind::Warning,
+        LocalizedText::key("toast.audio_switch_failed"),
+        "boom",
+    );
+    let plugins = n.push_sticky(
+        ToastKind::Warning,
+        LocalizedText::key("toast.plugin_missing_title"),
+        "missing",
+    );
+    n.clear_sticky_key("toast.audio_switch_failed");
+    assert!(n.get(audio).is_none());
+    assert!(n.get(plugins).is_some(), "缺插件常驻提示不应被音频恢复清掉");
+    assert_eq!(n.primary, Some(plugins));
+}

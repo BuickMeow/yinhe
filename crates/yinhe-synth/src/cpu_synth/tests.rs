@@ -659,6 +659,7 @@ fn global_evict_kills_whole_layer_group() {
         synth.voices.iter().all(|v| v.is_killed()),
         "全局超限必须整组淘汰，不能只杀一层"
     );
+    assert_eq!(synth.voice_eviction_count(), 2, "真实淘汰事件应计数");
 }
 
 /// dense 通道 40（第 3 个 MIDI port 起）必须能发声：MAX_CHANNELS 是 256，
@@ -996,6 +997,31 @@ fn later_retrigger_can_replace_stronger_note() {
     synth.render_to_mixer(&mut buffers(128));
     assert_eq!(synth.voices.len(), 1);
     assert_eq!(synth.voices[0].velocity, 8);
+    assert!(synth.voice_eviction_count() >= 1, "每键限声淘汰应计数");
+}
+
+/// 非限声的 SF2 互斥掐音（exclusiveClass）不应当被算作“限声淘汰”。
+#[test]
+fn eviction_counter_ignores_non_limit_chokes() {
+    let mut synth = two_hat_layers(1);
+    synth.send_event(SynthEvent::NoteOn {
+        track: 0,
+        sample: 0,
+        channel: 0,
+        key: 42,
+        velocity: 100,
+        end_sample: 48_000,
+    });
+    synth.send_event(SynthEvent::NoteOn {
+        track: 0,
+        sample: 512,
+        channel: 0,
+        key: 46,
+        velocity: 100,
+        end_sample: 48_000,
+    });
+    synth.render_to_mixer(&mut buffers(1024));
+    assert_eq!(synth.voice_eviction_count(), 0);
 }
 
 #[test]

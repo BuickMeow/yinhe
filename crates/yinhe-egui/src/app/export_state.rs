@@ -18,8 +18,12 @@ pub(crate) struct ExportState {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Flag to signal the export thread to pause (true=paused, spin-wait in render loop).
     pub pause: Arc<std::sync::atomic::AtomicBool>,
-    /// Whether the bit-depth dropdown is open.
+    /// Whether the export settings modal is open.
     pub show_bit_depth: bool,
+    /// 打开设置弹窗的所属窗口。
+    pub dialog_owner: egui::ViewportId,
+    /// 打开设置弹窗时绑定的文档；确认导出时必须仍是同一文档。
+    pub dialog_doc_id: Option<u64>,
     /// Selected WAV bit depth for export.
     pub bit_depth: WavBitDepth,
     /// Sample rate for export (0 = follow global audio settings).
@@ -40,6 +44,8 @@ impl ExportState {
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             show_bit_depth: false,
+            dialog_owner: egui::ViewportId::ROOT,
+            dialog_doc_id: None,
             bit_depth: WavBitDepth::Bit24,
             sample_rate: 0,
             write_metadata: true,
@@ -160,8 +166,8 @@ pub(crate) struct MidiExportState {
     pub running: bool,
     /// 导出线程写入、toast 每帧 pull 的实时进度。
     pub live: Arc<Mutex<MidiExportLive>>,
-    /// 完成信号：`Ok(())` / 错误文本。
-    pub rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// 完成信号：`Ok(())` / (错误文本, 是否磁盘空间不足)。
+    pub rx: Option<std::sync::mpsc::Receiver<Result<(), (String, bool)>>>,
     /// 输出路径（完成 toast 的"打开文件夹"用）。
     pub path: String,
     /// 暂停标志：导出线程在进度回调处等待。
