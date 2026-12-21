@@ -13,4 +13,4 @@ pub use prepare::{
     prepare_folded_automation, prepare_folded_automation_ghost,
 };
 pub use velocity_bars::build_selected_velocity_bars;
-pub use velocity_summary::{VelocityBlock, VelocitySummary};
+pub use velocity_summary::{VelocityBlock, VelocitySummary, VelocityViewWindow};

@@ -56,6 +56,7 @@ pub(crate) fn upload_and_prepare(
     note_unfilled_factor: f32,
     use_gpu_cull: bool,
     lod_enabled: bool,
+    need_velocity_summary: bool,
     note_label_atlas: Option<Arc<yinhe_wgpu::NoteLabelAtlas>>,
     perf_on: bool,
     t_prepare_end: &mut Option<Instant>,
@@ -73,22 +74,22 @@ pub(crate) fn upload_and_prepare(
     // 与 GPU cull 无关（AM 面板无论哪条路径都可能走摘要），放在 cull 分支外。
     // track_visible hash 每帧只算一次，AM 摘要与下方 GPU 上传共用。
     let tv_hash = yinhe_wgpu::hash_bools(track_visible);
-    let ppu = view.base.pixels_per_tick;
-    let (tick_lo, tick_hi) = view.visible_tick_range(w as f32);
-    let tick_lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
-    let tick_hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
-    let vs_key = revision
-        ^ tv_hash.rotate_left(32)
-        ^ ((u64::from(tick_lo) << 32) | u64::from(tick_hi))
-        ^ (u64::from(ppu.to_bits()) << 1);
-    pianoroll.poll_velocity_summary(
-        midi_arc,
-        track_visible,
-        vs_key,
-        ppu,
-        tick_lo,
-        tick_hi.max(tick_lo.saturating_add(1)),
-    );
+    if need_velocity_summary && midi_arc.is_some() {
+        let ppu = view.base.pixels_per_tick;
+        let (tick_lo, tick_hi) = view.visible_tick_range(w as f32);
+        let tick_lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let tick_hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
+        if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu, tick_lo, tick_hi) {
+            let vs_key = revision ^ tv_hash.rotate_left(32) ^ window.cache_key().rotate_left(17);
+            pianoroll.poll_velocity_summary(midi_arc, track_visible, vs_key, ppu, tick_lo, tick_hi);
+        } else if pianoroll.velocity_summary().is_some() {
+            pianoroll.clear_velocity_summary();
+        }
+    } else if pianoroll.velocity_summary().is_some() {
+        // AM 收起或只有 CC 曲线时不保留/构建力度摘要。
+        pianoroll.clear_velocity_summary();
+    }
 
     // ── Upload all notes to GPU cull buffer ──
     if use_gpu_cull {

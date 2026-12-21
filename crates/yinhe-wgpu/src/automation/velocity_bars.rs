@@ -37,13 +37,9 @@ pub fn build_velocity_bars(
     if let Some(summary) = summary
         && let Some(level) = summary.level_for_view(view.base.pixels_per_tick, tick_start, tick_end)
     {
+        // 摘要按对齐页构建，物化整页实例；GPU 顶点阶段做视口裁剪，
+        // 页内滚动/同档缩放无需重建实例层。
         for b in summary.level(level) {
-            if f64::from(b.start_tick) > tick_end {
-                break;
-            }
-            if f64::from(b.end_tick) <= tick_start {
-                continue;
-            }
             out.push(VelocityBarInstance {
                 tick: b.start_tick,
                 length: b.end_tick.saturating_sub(b.start_tick),
@@ -52,6 +48,17 @@ pub fn build_velocity_bars(
             });
         }
         sort_velocity_bars(out, track_selected);
+        return;
+    }
+    // 已进入摘要档但摘要尚未构建/尚未覆盖当前页：返回空基础层，由后台
+    // 摘要完成后触发重建；主线程不在这里同步扫描/排序海量原始音符。
+    if super::velocity_summary::VelocitySummary::view_window(
+        view.base.pixels_per_tick,
+        tick_start.max(0.0) as u32,
+        tick_end.max(tick_start + 1.0) as u32,
+    )
+    .is_some()
+    {
         return;
     }
 
@@ -345,6 +352,39 @@ mod tests {
         assert_eq!(out[2].0, 150);
         assert_eq!(out[0].2, 90, "同 tick 响音先画: {out:?}");
         assert_eq!(out[1].2, 20, "同 tick 弱音后画: {out:?}");
+    }
+
+    /// 进入摘要档但摘要尚未就绪：等待后台构建，不同步扫描原始音符。
+    #[test]
+    fn lod_missing_summary_waits_instead_of_raw_scan() {
+        let notes = vec![make_bar(100, 10, 80, 0)];
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        let mut view = AutomationPanelView::default();
+        view.base.pixels_per_tick = 0.005; // 命中摘要档
+        let mut out = Vec::new();
+        build_velocity_bars(
+            &mut out,
+            800.0,
+            &src,
+            &view,
+            &[true; 4],
+            &std::collections::HashSet::new(),
+            None,
+        );
+        assert!(out.is_empty(), "摘要缺失时应等待后台，不回落原始扫描");
+        view.base.pixels_per_tick = 1.0; // 高倍率无摘要档，走原始路径
+        build_velocity_bars(
+            &mut out,
+            800.0,
+            &src,
+            &view,
+            &[true; 4],
+            &std::collections::HashSet::new(),
+            None,
+        );
+        assert_eq!(out.len(), 1, "高倍率仍应构建原始 marker");
     }
 
     /// velocity=1 与其他力度一样显示（完整 1..=127 范围）。

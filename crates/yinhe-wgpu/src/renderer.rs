@@ -105,8 +105,6 @@ pub struct InstanceRenderer {
     note_label_atlas_ready: bool,
     /// AM 力度条 LOD 摘要（CPU 侧，随文档/编辑后台重建）。
     velocity_summary: Option<Arc<crate::automation::VelocitySummary>>,
-    /// 最近一次构建的可见力度 marker（供命中测试，按绘制顺序存放）。
-    velocity_markers: Vec<VelocityBarInstance>,
     /// 上一次 AM 力度层使用的选择指纹（选区变化时触发重画，不重建实例）。
     velocity_selection_hash: u64,
     /// 摘要对应的一致性键（revision ^ tv_hash）；与当前键不同则需重建。
@@ -244,7 +242,6 @@ impl InstanceRenderer {
                 velocity_summary_revision: 0,
                 velocity_summary_gen: 0,
                 velocity_rebuild: None,
-                velocity_markers: Vec::new(),
                 velocity_selection_hash: 0,
                 upload_stats: GpuUploadStats::default(),
                 last_draw_calls: 0,
@@ -801,14 +798,14 @@ impl InstanceRenderer {
         self.velocity_summary.clone()
     }
 
-    /// 保存最近一帧可见力度 marker（按绘制顺序，末尾最上层），供命中测试。
-    pub fn set_velocity_markers(&mut self, markers: Vec<VelocityBarInstance>) {
-        self.velocity_markers = markers;
-    }
-
-    /// 最近一帧可见力度 marker。
+    /// 最近一帧力度基础层实例（按绘制顺序，末尾最上层），供命中测试。
+    ///
+    /// 直接借用 Layer 0 的 CPU 实例数组，不再额外保存一份克隆。
     pub fn velocity_markers(&self) -> &[VelocityBarInstance] {
-        &self.velocity_markers
+        match self.layers.first() {
+            Some(AnyLayer::Velocity(slot)) => slot.instances(),
+            _ => &[],
+        }
     }
 
     /// 上一次 AM 力度层使用的选择指纹。

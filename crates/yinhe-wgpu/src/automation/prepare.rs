@@ -210,6 +210,21 @@ pub fn prepare(
 
     let vh = view.render_hash();
     let wh = crate::hash_f32s(&[w, h]);
+    let summary_arc = if view.show_velocity {
+        renderer.velocity_summary()
+    } else {
+        None
+    };
+    let (vis_lo, vis_hi) = view.base.visible_tick_range(w);
+    let summary_active = summary_arc.as_deref().is_some_and(|s| {
+        s.level_for_view(view.base.pixels_per_tick, vis_lo, vis_hi)
+            .is_some()
+    });
+    let summary_geom_key = if summary_active {
+        0
+    } else {
+        layer_cache_key(&[vh, wh])
+    };
 
     // Layer 0: data lines (curve pipeline) — or velocity bars (velocity pipeline)
     // Tempo 走和 CC/PB/RPN 一样的 curve pipeline，由调用方在 `lanes` 中
@@ -245,8 +260,7 @@ pub fn prepare(
         acc ^ (t as u64).wrapping_mul(0x9e3779b97f4a7c15)
     });
     let bars_key = layer_cache_key(&[
-        vh,
-        wh,
+        summary_geom_key,
         tv_hash,
         tc_hash,
         sel_hash,
@@ -266,13 +280,12 @@ pub fn prepare(
     let theme = renderer.theme();
 
     // Layer 0 是否真正重建（缓存命中时为 false）。上层据此跳过无变化的离屏重画。
-    let mut velocity_markers: Option<Vec<crate::vertex::VelocityBarInstance>> = None;
     let layer0_rebuilt = if is_velocity {
         // Velocity bars via velocity pipeline (VelocityBarInstance, 16B)
         if let Some(midi) = midi {
             // LOD 摘要（Arc clone，不借用 renderer，闭包内可安全使用）。
-            let summary = renderer.velocity_summary();
-            let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
+            let summary = summary_arc.clone();
+            renderer.upload_velocity_layer(layer_base, bars_key, |out| {
                 velocity_bars::build_velocity_bars(
                     out,
                     w,
@@ -282,17 +295,9 @@ pub fn prepare(
                     track_selected,
                     summary.as_deref(),
                 );
-                // 16B/条；只在层重建时克隆一份给命中测试和置顶层。
-                velocity_markers = Some(out.clone());
-            });
-            // 缓存命中时闭包不执行，保留上一帧的 markers 供命中测试。
-            if let Some(markers) = &velocity_markers {
-                renderer.set_velocity_markers(markers.clone());
-            }
-            rebuilt
+            })
         } else {
-            renderer.set_velocity_markers(Vec::new());
-            false
+            renderer.upload_velocity_layer(layer_base, bars_key, |_| {})
         }
     } else {
         // Data lines + anchors via curve pipeline (CurveInstance)
@@ -333,7 +338,14 @@ pub fn prepare(
     // 选区变化只重建本层（key 混入选区指纹），不重建整层未选中 marker。
     // 普通 lane 模式 Layer 1 = ghost 拖拽预览。
     let extra_rebuilt = if is_velocity {
-        let overlay_key = layer_cache_key(&[bars_key, selection_hash]);
+        let selection_geometry =
+            selection.is_some_and(|s| !s.rects.is_empty() || s.has_explicit_members());
+        let overlay_geom_key = if selection_geometry {
+            layer_cache_key(&[vh, wh])
+        } else {
+            0
+        };
+        let overlay_key = layer_cache_key(&[bars_key, selection_hash, overlay_geom_key]);
         if let Some(midi) = midi {
             let members_only =
                 selection.is_some_and(|s| s.has_explicit_members() && s.rects.is_empty());

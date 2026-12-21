@@ -449,6 +449,10 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
             s.document
                 .as_ref()
                 .map(|d| (d.edit.playback.loop_enabled(), d.edit.playback.loop_range())),
+            s.automation_panel.visible
+                && s.automation_panel.target.is_none()
+                && s.automation_panel.w >= 1.0
+                && s.automation_panel.h >= 1.0,
         )
     };
     let (
@@ -470,6 +474,7 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
         preview,
         preview_offset,
         loop_state,
+        need_velocity_summary,
     ) = snapshot;
 
     // 循环区间跟着文档走；每帧只在变化时下发，引擎重建后由 sync_loop 补发。
@@ -486,6 +491,7 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
     // 力度条只在 PR/AM 使用；AR 不预热，避免每次编辑都在后台做 8 遍全曲扫描。
     // load 完成后的 PR 首帧即开始构建，首次打开 AM 时通常已经就绪。
     if view_mode == ViewMode::Pianoroll
+        && need_velocity_summary
         && let Some(model) = model.as_ref()
     {
         let visible = effective_visible(&pr_track_visible, display_track);
@@ -494,18 +500,15 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
         let (tick_lo, tick_hi) = pr_view.visible_tick_range(w);
         let tick_lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
-        let vs_key = revision
-            ^ tv_hash.rotate_left(32)
-            ^ ((u64::from(tick_lo) << 32) | u64::from(tick_hi))
-            ^ (u64::from(ppu.to_bits()) << 1);
-        t.renderer.poll_velocity_summary(
-            Some(model),
-            &visible,
-            vs_key,
-            ppu,
-            tick_lo,
-            tick_hi.max(tick_lo.saturating_add(1)),
-        );
+        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
+        if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu, tick_lo, tick_hi) {
+            let vs_key = revision ^ tv_hash.rotate_left(32) ^ window.cache_key().rotate_left(17);
+            t.renderer
+                .poll_velocity_summary(Some(model), &visible, vs_key, ppu, tick_lo, tick_hi);
+        } else if t.renderer.velocity_summary().is_some() {
+            t.renderer.clear_velocity_summary();
+            crate::velocity_cache::clear();
+        }
         // 把当前摘要发布给 Dart（键 = 摘要实际对应的 vs_key）。
         // 尚未重建完成时发布的是旧摘要，Dart 用键比对后自行重试。
         match t.renderer.velocity_summary() {
@@ -514,6 +517,10 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
             }
             None => crate::velocity_cache::clear(),
         }
+    } else if t.renderer.velocity_summary().is_some() {
+        // AM 收起或非力度面板：不构建/保留力度摘要。
+        t.renderer.clear_velocity_summary();
+        crate::velocity_cache::clear();
     }
 
     // ── 取帧纹理 ──

@@ -181,6 +181,11 @@ impl<T: Pod> LayerSlot<T> {
         self.upload_stats
     }
 
+    /// 当前已上传实例（与 GPU 内容一致；缓存命中时仍是上次构建结果）。
+    pub fn instances(&self) -> &[T] {
+        &self.scratch[..self.count]
+    }
+
     /// Draw this layer into an active render pass.
     /// `index_buffer: Some(..)` 时用 4 顶点 + 共享 index buffer 绘制
     /// （note/velocity 层，顶点 -33%）；None 时普通 6 顶点非索引绘制

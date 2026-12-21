@@ -401,6 +401,9 @@ pub fn show(
 
     // 读取上一帧 AM 命中（本帧由下方 AM 面板更新并在变化时请求重绘），
     // 用独立 GPU 音符实例复用原渲染几何/裁剪/行高，替代 egui 外框。
+    let need_velocity_summary = auto_ctx
+        .as_ref()
+        .is_some_and(|ctx| *ctx.show && ctx.panels.iter().any(|p| p.show_velocity));
     let velocity_hover = ui
         .ctx()
         .data(|d| {
@@ -442,6 +445,7 @@ pub fn show(
         note_unfilled_factor,
         use_gpu_cull,
         lod_enabled,
+        need_velocity_summary,
         note_label_atlas,
         perf_on,
         &mut t_prepare_end,

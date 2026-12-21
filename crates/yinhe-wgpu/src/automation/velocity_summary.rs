@@ -50,8 +50,41 @@ struct ViewBinding {
     tick_hi: u32,
 }
 
-/// 视口摘要最多保留的块数（约等于最宽视口在 2px 块下的可见块数上限）。
+/// 视口摘要分页大小（摘要块数）。摘要按整页对齐构建并缓存，
+/// 视口在页内滚动/缩放不再重建；跨页时后台只重建新页。
 const MAX_VIEW_BLOCKS: u32 = 2048;
+
+/// 一次力度摘要请求对应的档位与对齐后的可见页范围。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VelocityViewWindow {
+    pub level: usize,
+    /// 有效摘要块宽（与 SUMMARY_BLOCK_TICKS[level] 同档；极低 ppu 可能放大）。
+    pub block_ticks: u32,
+    /// 覆盖块范围 `[block_lo, block_hi)`，按 MAX_VIEW_BLOCKS 页对齐。
+    pub block_lo: u32,
+    pub block_hi: u32,
+    /// 覆盖 tick 范围（含视口），用于摘要缓存键与覆盖校验。
+    pub tick_lo: u32,
+    pub tick_hi: u32,
+}
+
+impl VelocityViewWindow {
+    /// 影响摘要内容的全部参数指纹（不含 ppu 细节：同档同页内缩放复用）。
+    pub fn cache_key(&self) -> u64 {
+        let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
+        for v in [
+            self.level as u64,
+            u64::from(self.block_ticks),
+            u64::from(self.block_lo),
+            u64::from(self.block_hi),
+            u64::from(self.tick_lo),
+            u64::from(self.tick_hi),
+        ] {
+            h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(v);
+        }
+        h
+    }
+}
 
 fn level_index_for_ppu(ppu: f32) -> Option<usize> {
     SUMMARY_BLOCK_TICKS
@@ -59,11 +92,13 @@ fn level_index_for_ppu(ppu: f32) -> Option<usize> {
         .position(|&block| block as f32 * ppu <= VELOCITY_SUMMARY_MAX_PX)
 }
 
-/// 块内一个力度层的代表区间（互不包含的真实 gate 区间）。
+/// 块内一个力度层的代表区间：只需保留最早起点与最远终点两个极值，
+/// 遍历时直接维护，避免为互不包含区间保存中间集合（O(n²) 风险）。
 #[derive(Default)]
 struct VelocityGroup {
     velocity: u8,
-    reps: Vec<Best>,
+    first: Option<Best>,
+    last: Option<Best>,
 }
 
 /// 块内代表音符的临时记录。
@@ -85,6 +120,23 @@ impl Best {
             track: self.track,
             key: self.key,
         }
+    }
+
+    /// 最早起点（同起点取更远终点）。
+    fn earlier_than(self, other: Best) -> bool {
+        (self.start, std::cmp::Reverse(self.end)) < (other.start, std::cmp::Reverse(other.end))
+    }
+
+    /// 最远终点（同终点取更早起点）。
+    fn further_than(self, other: Best) -> bool {
+        (self.end, std::cmp::Reverse(self.start)) > (other.end, std::cmp::Reverse(other.start))
+    }
+
+    fn same_as(self, other: Best) -> bool {
+        self.start == other.start
+            && self.end == other.end
+            && self.track == other.track
+            && self.key == other.key
     }
 }
 
@@ -147,7 +199,7 @@ fn build_level(
                         i,
                         VelocityGroup {
                             velocity: note.velocity,
-                            reps: Vec::new(),
+                            ..Default::default()
                         },
                     );
                     i
@@ -160,43 +212,25 @@ fn build_level(
                 track: note.track,
                 key,
             };
-            let reps = &mut groups[pos].reps;
-            if reps
-                .iter()
-                .any(|r| r.start <= cand.start && r.end >= cand.end)
-            {
-                continue;
+            let group = &mut groups[pos];
+            if group.first.is_none_or(|r| cand.earlier_than(r)) {
+                group.first = Some(cand);
             }
-            reps.retain(|r| !(cand.start <= r.start && cand.end >= r.end));
-            reps.push(cand);
+            if group.last.is_none_or(|r| cand.further_than(r)) {
+                group.last = Some(cand);
+            }
         }
     }
     let mut out = Vec::new();
     for groups in &mut blocks {
         for group in groups {
-            if group.reps.len() > 2 {
-                let first = *group
-                    .reps
-                    .iter()
-                    .min_by_key(|r| (r.start, std::cmp::Reverse(r.end)))
-                    .expect("len > 2");
-                let last = *group
-                    .reps
-                    .iter()
-                    .max_by_key(|r| (r.end, std::cmp::Reverse(r.start)))
-                    .expect("len > 2");
-                group.reps.clear();
-                group.reps.push(first);
-                if last.start != first.start
-                    || last.end != first.end
-                    || last.track != first.track
-                    || last.key != first.key
+            if let Some(first) = group.first {
+                out.push(first.to_block());
+                if let Some(last) = group.last
+                    && !last.same_as(first)
                 {
-                    group.reps.push(last);
+                    out.push(last.to_block());
                 }
-            }
-            for rep in &group.reps {
-                out.push(rep.to_block());
             }
         }
     }
@@ -225,6 +259,35 @@ impl VelocitySummary {
     /// 输出上限由可见块数 × 每块最多 252 个代表决定（典型视口 < 1MiB），
     /// 不再随全曲音符数/时间长度线性膨胀。长音符按交点归入可见首块且保留
     /// 真实 start/end，绘制仍由调用方按可见 tick 裁剪。
+    /// 计算请求对应的档位与对齐页范围；ppu 过大（不触发摘要档）返回 None。
+    pub fn view_window(ppu: f32, tick_lo: u32, tick_hi: u32) -> Option<VelocityViewWindow> {
+        let level = level_index_for_ppu(ppu)?;
+        let tick_lo = tick_lo.min(tick_hi.saturating_sub(1));
+        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
+        let base_block = SUMMARY_BLOCK_TICKS[level].max(1);
+        let span = tick_hi.saturating_sub(tick_lo).max(1);
+        // 极低 ppu 下同步放大有效块宽，保证单次摘要输出有确定上界。
+        let effective_block = base_block.max(span.div_ceil(MAX_VIEW_BLOCKS));
+        let first_block = tick_lo / effective_block;
+        let last_block = tick_hi.saturating_sub(1) / effective_block;
+        let block_lo = (first_block / MAX_VIEW_BLOCKS).saturating_mul(MAX_VIEW_BLOCKS);
+        let block_hi = ((last_block / MAX_VIEW_BLOCKS) + 1)
+            .saturating_mul(MAX_VIEW_BLOCKS)
+            .max(block_lo.saturating_add(MAX_VIEW_BLOCKS));
+        let cov_lo = block_lo.saturating_mul(effective_block);
+        let cov_hi = block_hi
+            .saturating_mul(effective_block)
+            .max(cov_lo.saturating_add(1));
+        Some(VelocityViewWindow {
+            level,
+            block_ticks: effective_block,
+            block_lo,
+            block_hi,
+            tick_lo: cov_lo,
+            tick_hi: cov_hi,
+        })
+    }
+
     pub fn build_view(
         midi: &dyn NoteSource,
         track_visible: &[bool],
@@ -234,33 +297,27 @@ impl VelocitySummary {
     ) -> Self {
         let mut levels: Vec<Vec<VelocityBlock>> =
             (0..SUMMARY_BLOCK_TICKS.len()).map(|_| Vec::new()).collect();
-        let Some(level) = level_index_for_ppu(ppu) else {
+        let Some(window) = Self::view_window(ppu, tick_lo, tick_hi) else {
             return Self { levels, view: None };
         };
-        let tick_lo = tick_lo.min(tick_hi.saturating_sub(1));
-        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
-        let base_block = SUMMARY_BLOCK_TICKS[level].max(1);
-        let span = tick_hi.saturating_sub(tick_lo).max(1);
-        // 极低 ppu 下即使 4096 块也可能一屏上千块；同步放大有效块宽，
-        // 保证任何缩放下单次摘要输出有确定上界。档位由 ppu 仍选 level。
-        let effective_block = base_block.max(span.div_ceil(MAX_VIEW_BLOCKS));
-        let block_lo = tick_lo / effective_block;
-        let block_hi = ((tick_hi.saturating_sub(1)) / effective_block)
-            .max(block_lo)
-            .saturating_add(1);
-        levels[level] = build_level(
+        levels[window.level] = build_level(
             midi,
             track_visible,
-            effective_block,
-            block_lo,
-            Some((block_lo, block_hi, tick_lo, tick_hi)),
+            window.block_ticks,
+            window.block_lo,
+            Some((
+                window.block_lo,
+                window.block_hi,
+                window.tick_lo,
+                window.tick_hi,
+            )),
         );
         Self {
             levels,
             view: Some(ViewBinding {
-                level,
-                tick_lo,
-                tick_hi,
+                level: window.level,
+                tick_lo: window.tick_lo,
+                tick_hi: window.tick_hi,
             }),
         }
     }
@@ -491,15 +548,37 @@ mod tests {
         let src = MockSource {
             notes: NoteBucket::from_sorted(notes),
         };
-        // ppu=0.001 命中 1024 tick 档；可见窗口 5000..15000
+        // ppu=0.001 命中 1024 tick 档；请求按 2048 块整页对齐。
+        let window = VelocitySummary::view_window(0.001, 5_000, 15_000).expect("摘要档");
+        assert_eq!(window.level, 1);
+        assert_eq!(window.block_ticks, 1024);
+        assert_eq!(window.block_lo, 0);
+        assert_eq!(window.block_hi, 2048);
+        assert_eq!(window.tick_hi, 2048 * 1024);
         let s = VelocitySummary::build_view(&src, &[true; 4], 0.001, 5_000, 15_000);
         assert_eq!(s.level_for_view(0.001, 5_000.0, 15_000.0), Some(1));
-        assert!(s.level_for_view(0.001, 0.0, 15_000.0).is_none());
+        // 同页内滚动/缩放（同档）仍复用同一摘要。
+        assert_eq!(s.level_for_view(0.001, 10_000.0, 20_000.0), Some(1));
+        let s2 = VelocitySummary::build_view(&src, &[true; 4], 0.001, 10_000, 20_000);
+        assert_eq!(
+            VelocitySummary::view_window(0.001, 5_000, 15_000)
+                .unwrap()
+                .cache_key(),
+            VelocitySummary::view_window(0.001, 10_000, 20_000)
+                .unwrap()
+                .cache_key(),
+            "同页同档请求键一致，不触发后台重建"
+        );
+        assert_eq!(s2.level(1).len(), s.level(1).len());
+        assert!(
+            s.level_for_view(0.001, 0.0, 2_097_153.0).is_none(),
+            "超出已构建页覆盖范围必须回退/重建"
+        );
         assert!(
             s.level(1)
                 .iter()
-                .all(|b| b.end_tick > 5_000 && b.start_tick < 15_000),
-            "视口摘要只含可见窗口相交代表"
+                .all(|b| b.end_tick > window.tick_lo && b.start_tick < window.tick_hi),
+            "摘要只含覆盖页内相交代表"
         );
         assert!(s.level(0).is_empty() && s.level(2).is_empty());
     }
