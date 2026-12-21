@@ -3,6 +3,28 @@ use super::hover::{ControlPointHit, CtrlEnd};
 use eframe::egui;
 use yinhe_types::{AutomationLane, AutomationPanelView, SegmentShape};
 
+/// 计算 tick 落在现有线段上的插值 value 与可继承形状（左事件 shape）。
+///
+/// 用于在线段上插入锚点时保持原线段插值语义（Step 保持左值、Curve 取曲线
+/// 当前值并继承曲率）；不在任何两事件之间返回 `None`。
+pub(crate) fn line_value_and_shape(
+    lane: &AutomationLane,
+    tick: u32,
+) -> Option<(f32, SegmentShape)> {
+    let idx = lane.events.partition_point(|e| e.tick <= tick);
+    if idx == 0 || idx >= lane.events.len() {
+        return None;
+    }
+    let left = &lane.events[idx - 1];
+    let right = &lane.events[idx];
+    if right.tick <= left.tick {
+        return None;
+    }
+    let t = (tick - left.tick) as f32 / (right.tick - left.tick) as f32;
+    let f = left.shape.interpolate(t);
+    Some((left.value + f * (right.value - left.value), left.shape))
+}
+
 /// 检测鼠标是否悬停在两个锚点之间的线段上。
 ///
 /// 如果鼠标位置在插值线附近（阈值 8 像素），返回 `true`。
@@ -196,4 +218,44 @@ pub(crate) fn merge_ctrl_shape(
             SegmentShape::Step => SegmentShape::Step,
         })
         .unwrap_or(SegmentShape::Step)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget};
+
+    fn lane(shape: SegmentShape) -> AutomationLane {
+        AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 0,
+                    value: 0.25,
+                    shape,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 100,
+                    value: 0.75,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn line_insertion_inherits_shape_and_evaluates_value() {
+        let step = lane(SegmentShape::Step);
+        let (v, shape) = line_value_and_shape(&step, 50).unwrap();
+        assert!((v - 0.25).abs() < 1e-6, "Step 段中间保持左值");
+        assert_eq!(shape, SegmentShape::Step);
+
+        let linear = lane(SegmentShape::linear_curve());
+        let (v, shape) = line_value_and_shape(&linear, 50).unwrap();
+        assert!((v - 0.5).abs() < 1e-6, "直线段中间取线性插值");
+        assert!(shape.is_linear());
+    }
 }

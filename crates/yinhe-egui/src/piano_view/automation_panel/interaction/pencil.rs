@@ -1,9 +1,8 @@
 use super::drag::{AutoDrag, commit_anchor_or_ctrl_release};
-use super::hit_test::hit_line_on_lane;
+use super::hit_test::{hit_line_on_lane, line_value_and_shape};
 use super::hover::CtrlEnd;
 use super::{InteractionCtx, ToolResult};
 use crate::right_panel::{InfoContent, RightTab};
-use yinhe_types::SegmentShape;
 
 pub(crate) fn handle_pencil(
     ctx: &mut InteractionCtx<'_>,
@@ -23,14 +22,31 @@ pub(crate) fn handle_pencil(
             }
             ctx.egui_ctx.data_mut(|d| d.remove::<AutoDrag>(ctx.drag_id));
         } else if ctx.hit_ctrl.is_none()
-            && let Some((_, tick, value)) = ctx.mouse_info
+            && let Some((_, tick, mouse_value)) = ctx.mouse_info
         {
+            let from_line = ctx
+                .lane
+                .filter(|l| {
+                    hit_line_on_lane(
+                        l,
+                        tick,
+                        mouse_value,
+                        ctx.ppu,
+                        ctx.scroll_x,
+                        ctx.grid_area.min.x,
+                        ctx.panel_rect.min.y,
+                        ctx.panel,
+                        ctx.max_val,
+                    )
+                })
+                .and_then(|l| line_value_and_shape(l, tick));
+            let (value, shape) = from_line.unwrap_or((mouse_value, ctx.target.default_shape()));
             edits.push(yinhe_types::AutomationEdit::Add {
                 track_idx: ctx.track_idx,
                 target: ctx.target.clone(),
                 tick,
                 value,
-                shape: SegmentShape::Step,
+                shape,
             });
         }
         return ToolResult::Break(None);
@@ -94,12 +110,14 @@ pub(crate) fn handle_pencil(
                 ctx.max_val,
             )
         {
+            let (value, shape) = line_value_and_shape(l, tick)
+                .unwrap_or_else(|| (value, ctx.target.default_shape()));
             edits.push(yinhe_types::AutomationEdit::Add {
                 track_idx: ctx.track_idx,
                 target: ctx.target.clone(),
                 tick,
                 value,
-                shape: SegmentShape::Step,
+                shape,
             });
             ctx.egui_ctx.data_mut(|d| {
                 d.insert_temp(
@@ -148,7 +166,7 @@ pub(crate) fn handle_pencil(
                 target: ctx.target.clone(),
                 tick,
                 value,
-                shape: SegmentShape::Step,
+                shape: ctx.target.default_shape(),
             });
         }
         return ToolResult::Break(None);

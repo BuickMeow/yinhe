@@ -349,7 +349,7 @@ impl App {
                 id: 0,
                 tick,
                 value: target.default_value(),
-                shape: yinhe_types::SegmentShape::Step,
+                shape: target.default_shape(),
             };
             if let Some((_, _, action)) =
                 doc.add_automation_event(track as usize, target.clone(), event)

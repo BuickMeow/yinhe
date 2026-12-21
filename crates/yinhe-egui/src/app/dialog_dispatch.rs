@@ -943,7 +943,7 @@ impl App {
             id: 0,
             tick,
             value: bpm as f32,
-            shape: yinhe_types::SegmentShape::Step,
+            shape: yinhe_types::AutomationTarget::Tempo.default_shape(),
         };
         if let Some((_, _, action)) =
             doc.add_automation_event(0, yinhe_types::AutomationTarget::Tempo, event)

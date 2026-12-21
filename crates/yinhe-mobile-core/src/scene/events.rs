@@ -785,7 +785,7 @@ pub fn event_update(json: &str, value: f64, gate: f64) -> i32 {
                 id: 0,
                 tick,
                 value: (value as f32).clamp(0.0, 60_000_000.0),
-                shape: yinhe_types::SegmentShape::Step,
+                shape: yinhe_types::AutomationTarget::Tempo.default_shape(),
             };
             let Some((_, _, a)) = doc.upsert_automation_event(
                 0,
