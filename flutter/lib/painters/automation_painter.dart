@@ -132,8 +132,9 @@ class AutomationPainter extends CustomPainter {
               : color;
           final top = velocityY(vel01);
           final center = Offset(rawLeft.clamp(markerRadius, size.width), top);
+          // 横线用不透明、略暗的轨道色：重叠多少条都不会继续加深。
           line
-            ..color = c.withValues(alpha: 0.55)
+            ..color = (Color.lerp(Colors.black, c, 0.4) ?? c).withValues(alpha: 1.0)
             ..strokeWidth = 1.0;
           canvas.drawLine(
             center,
