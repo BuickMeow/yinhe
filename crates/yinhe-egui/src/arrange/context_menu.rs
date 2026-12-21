@@ -12,9 +12,10 @@ use crate::chrome::insert_actions::InsertAction;
 use crate::widgets::action_menu::PopupRow;
 
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
+use yinhe_types::AutomationTarget;
 
 /// 时间线右键菜单动作：携带打开菜单时的文档身份，执行前复核。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct TimelineMenuAction {
     pub doc: MenuDocIdentity,
     pub command: TimelineCommand,
@@ -27,7 +28,7 @@ impl TimelineMenuAction {
 }
 
 /// 时间线右键菜单命令（菜单只产出命令，由 App 统一落地）。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum TimelineCommand {
     /// 复用编辑动作分发（AR / AM 的通用选区编辑）。
     Edit { action: EditAction, tick: f64 },
@@ -62,6 +63,13 @@ pub(crate) enum TimelineCommand {
     PrSelectKey { track: u16, key: u8 },
     /// AM 锚点选区编辑（明确按自动化锚点路由，不落到音符命令）。
     AmEditSelection { action: EditAction, tick: f64 },
+    /// AM 空白处按当前自动化显示目标插入新锚点（target 为面板当前选中的 lane）。
+    AmInsertPoint {
+        track: u16,
+        target: AutomationTarget,
+        tick: u32,
+        value: f32,
+    },
     /// 在右键命中的轨道上打开添加自动化选择器。
     PrAddAutomation { track: u16 },
     /// AR MIDI Clip：在指定 tick 处分割。
@@ -113,6 +121,17 @@ pub(crate) struct TimelineMenuCtx {
     pub can_new_clip: bool,
     /// 右键位置的 tick（已吸附）。
     pub tick: f64,
+    /// AM 空白处右键时记录的新建锚点位置；锚点 popup 或其它菜单为 None。
+    pub am_insert: Option<AmInsertPoint>,
+}
+
+/// AM 右键空白处要插入的新锚点：绑定当前面板 target 与点击值。
+#[derive(Clone)]
+pub(crate) struct AmInsertPoint {
+    pub track: u16,
+    pub target: AutomationTarget,
+    pub tick: u32,
+    pub value: f32,
 }
 
 impl TimelineMenuCtx {
@@ -401,7 +420,25 @@ pub(crate) fn build_am(
     let doc = ctx.doc;
     let tick = ctx.menu_tick();
     let mut menu = Menu::new();
+    let push_insert_point = |menu: &mut Menu<TimelineMenuAction>| {
+        if let Some(ins) = ctx.am_insert.clone() {
+            menu.item(MenuItem::new(
+                t!("automation.insert_point"),
+                TimelineMenuAction::new(
+                    doc,
+                    TimelineCommand::AmInsertPoint {
+                        track: ins.track,
+                        target: ins.target,
+                        tick: ins.tick,
+                        value: ins.value,
+                    },
+                ),
+            ));
+            menu.separator();
+        }
+    };
     if ctx.inside_selection && ctx.has_selection {
+        push_insert_point(&mut menu);
         push_am_edit(&mut menu, doc, t!("menu.cut"), EditAction::Cut, tick);
         push_am_edit(&mut menu, doc, t!("menu.copy"), EditAction::Copy, tick);
         push_am_edit(&mut menu, doc, t!("menu.paste"), EditAction::Paste, tick);
@@ -451,6 +488,7 @@ pub(crate) fn build_am(
         return menu;
     }
 
+    push_insert_point(&mut menu);
     push_am_edit(&mut menu, doc, t!("menu.paste"), EditAction::Paste, tick);
     push_am_edit(
         &mut menu,
@@ -494,6 +532,7 @@ mod tests {
             track: Some(0),
             can_new_clip: false,
             tick: 0.0,
+            am_insert: None,
         };
         let menu = build_am(&selected);
         let labels = menu.item_labels();

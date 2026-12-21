@@ -426,6 +426,7 @@ pub(crate) fn handle_automation_interaction(
                     lane_idx: lidx,
                     target: ictx.target.clone(),
                     tick: l.events[idx - 1].tick,
+                    insert_tick: tick,
                 },
             );
         }

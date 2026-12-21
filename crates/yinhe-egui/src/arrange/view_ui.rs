@@ -553,6 +553,7 @@ fn arrange_context_menu(
             track,
             can_new_clip,
             tick,
+            am_insert: None,
         };
         if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
             // 右键命中自动化锚点：编辑字段 popup 融合原时间线菜单，不另开第二个菜单。

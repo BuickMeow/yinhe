@@ -12,7 +12,9 @@ use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{AutomationPanelView, PianoRollView, TimeSigEvent};
 
-use crate::arrange::context_menu::{self, TimelineCommand, TimelineMenuAction, TimelineMenuCtx};
+use crate::arrange::context_menu::{
+    self, AmInsertPoint, TimelineCommand, TimelineMenuAction, TimelineMenuCtx,
+};
 use crate::chrome::action_bar::EditAction;
 use crate::chrome::insert_actions::InsertAction;
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget, active_doc_identity};
@@ -442,6 +444,7 @@ pub(crate) fn show_am_context_menu(
             .iter()
             .any(|r| r.contains(tick as u32, value));
         let has_selection = !panel.anchor_sel_rects.is_empty() || panel.anchor_members.is_some();
+        let hit_anchor = crate::widgets::anchor_popup::opened_this_frame(ui.ctx());
         let ctx = TimelineMenuCtx {
             doc: active_doc_identity(ui.ctx()),
             inside_selection,
@@ -449,8 +452,14 @@ pub(crate) fn show_am_context_menu(
             track: Some(track_idx),
             can_new_clip: false,
             tick,
+            am_insert: (!hit_anchor && !panel.show_velocity).then(|| AmInsertPoint {
+                track: track_idx,
+                target: panel.selected_target.clone(),
+                tick: tick.max(0.0) as u32,
+                value,
+            }),
         };
-        if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
+        if hit_anchor {
             // 右键命中锚点：原 AM 菜单并入锚点编辑 popup。
             crate::widgets::anchor_popup::attach_menu(
                 ui.ctx(),
@@ -540,6 +549,74 @@ mod tests {
             )),
             "点击菜单项应产出命令"
         );
+    }
+
+    /// AM 空白处右键应提供「插入新点」，且动作携带当前面板显示 target/轨/点击值。
+    #[test]
+    fn am_context_menu_insert_point_uses_current_panel_target() {
+        let target = yinhe_types::AutomationTarget::CC { controller: 74 };
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(480.0, 360.0))
+            .build_ui(|ui| {
+                let panel = AutomationPanelView {
+                    selected_target: target.clone(),
+                    show_velocity: false,
+                    panel_height: 300.0,
+                    value_zoom: 1.0,
+                    value_scroll: 0.0,
+                    y_offset: 0.0,
+                    base: yinhe_types::TimelineViewBase {
+                        pixels_per_tick: 1.0,
+                        scroll_x: 0.0,
+                        scroll_y: 0.0,
+                        left_panel_width: 0.0,
+                        dirty: true,
+                        track_panel_row_height: 40.0,
+                        track_panel_scroll_y: 0.0,
+                        follow_target: None,
+                        follow_anim_start: 0.0,
+                        follow_anim_elapsed: 0.0,
+                    },
+                    ..Default::default()
+                };
+                let grid = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
+                show_am_context_menu(
+                    ui,
+                    &panel,
+                    grid,
+                    grid,
+                    1.0,
+                    2,
+                    QuantizePreset::Fraction(1, 16),
+                    480,
+                    None,
+                );
+            });
+        h.run();
+        crate::test_support::right_click_at(&mut h, egui::pos2(240.0, 150.0));
+        let label = t!("automation.insert_point");
+        let item = h.get_by_label(label.as_ref()).rect();
+        assert!(item.bottom() <= 360.0, "插入新点菜单项应在视口内: {item:?}");
+        crate::test_support::click_at(&mut h, item.center());
+        let queued = context_menu::take_queued_actions(&h.ctx);
+        let Some(action) = queued.last() else {
+            panic!("点击插入新点应产出命令");
+        };
+        match &action.command {
+            TimelineCommand::AmInsertPoint {
+                track,
+                target: got,
+                tick,
+                value,
+            } => {
+                assert_eq!(*track, 2);
+                assert_eq!(*got, target);
+                assert_eq!(*tick, 240, "tick 应吸附到 1/16 网格");
+                assert!((*value - 0.5).abs() < 1e-3, "value 应取右键落点: {value}");
+            }
+            _ => panic!("期望 AmInsertPoint 命令"),
+        }
     }
 
     /// 快速擦除模式（右键 = 擦除）下，只有 Shift+右键打开 PR 菜单。

@@ -350,6 +350,7 @@ mod tests {
             track: Some(1),
             can_new_clip: false,
             tick: 100.0,
+            am_insert: None,
         };
         let req = AnchorPopupRequest {
             doc_id: doc.doc_id,

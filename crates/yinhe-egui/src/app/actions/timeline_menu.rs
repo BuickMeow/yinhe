@@ -54,6 +54,14 @@ impl App {
                 TimelineCommand::AmEditSelection { action, tick } => {
                     self.with_menu_cursor_tick(tick, |app| app.handle_am_selection_edit(action));
                 }
+                TimelineCommand::AmInsertPoint {
+                    track,
+                    target,
+                    tick,
+                    value,
+                } => {
+                    self.apply_am_insert_point(track, target, tick, value);
+                }
                 TimelineCommand::PrEditNote {
                     target,
                     action,
@@ -254,6 +262,41 @@ impl App {
             A::FlipHorizontal => self.flip_automation_anchors_horizontal(),
             _ => {}
         }
+    }
+
+    /// AM 空白右键「插入新点」：写入当前面板显示目标所属的自动化事件。
+    fn apply_am_insert_point(
+        &mut self,
+        track: u16,
+        target: yinhe_types::AutomationTarget,
+        tick: u32,
+        value: f32,
+    ) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        let before = doc.capture_snapshot();
+        let shape = target.default_shape();
+        let actions =
+            doc.apply_automation_edits(vec![yinhe_types::automation::AutomationEdit::Add {
+                track_idx: track,
+                target,
+                tick,
+                value,
+                shape,
+            }]);
+        if actions.is_empty() {
+            return;
+        }
+        crate::right_panel::automation_undo::push_automation_actions(
+            doc,
+            actions,
+            t!("undo.insert_automation_event").as_ref(),
+            before,
+        );
+        doc.edit.pianoroll_view.base.dirty = true;
+        self.notify_audio_model_changed();
     }
 
     /// PR 单音符菜单：按 id 精确构造临时选区执行，旁观的用户选区与 undo 快照保持不变。
