@@ -215,11 +215,16 @@ pub fn prepare(
     } else {
         None
     };
+    let tv_hash = crate::hash_bools(track_visible);
+    let velocity_data_key = revision ^ tv_hash.rotate_left(32);
     let (vis_lo, vis_hi) = view.base.visible_tick_range(w);
-    let summary_active = summary_arc.as_deref().is_some_and(|s| {
-        s.level_for_view_or_fallback(view.base.pixels_per_tick, vis_lo, vis_hi)
-            .is_some()
-    });
+    let summary_current =
+        summary_arc.is_some() && renderer.velocity_summary_data_key() == velocity_data_key;
+    let summary_active = summary_current
+        && summary_arc.as_deref().is_some_and(|s| {
+            s.level_for_view_or_fallback(view.base.pixels_per_tick, vis_lo, vis_hi)
+                .is_some()
+        });
     let summary_geom_key = if summary_active {
         0
     } else {
@@ -230,7 +235,23 @@ pub fn prepare(
     // Tempo 走和 CC/PB/RPN 一样的 curve pipeline，由调用方在 `lanes` 中
     // 传入 `conductor.tempo` lane。
     let is_velocity = view.show_velocity;
-    let tv_hash = crate::hash_bools(track_visible);
+    let velocity_view_window = is_velocity.then(|| {
+        let lo = vis_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let hi = vis_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+        crate::automation::VelocitySummary::view_window(
+            view.base.pixels_per_tick,
+            lo,
+            hi.max(lo.saturating_add(1)),
+        )
+    });
+    let velocity_pending = is_velocity
+        && midi.is_some()
+        && velocity_view_window.flatten().is_some()
+        && !summary_active;
+    let sel_hash = track_selected.iter().fold(0u64, |acc, &t| {
+        acc ^ (t as u64).wrapping_mul(0x9e3779b97f4a7c15)
+    });
+    let velocity_data_identity = layer_cache_key(&[velocity_data_key, sel_hash]);
     // Conductor 颜色跟随主题主文字（text_primary）变化时，track_colors 会改变
     // （曲线颜色烘焙在 CurveInstance 里，不在 tc 缓冲），必须让 bars_key 失效重建
     let tc_hash = {
@@ -256,9 +277,6 @@ pub fn prepare(
     // 之前这里有 O(全事件数) 的 fixed_lanes_hash，与 revision 双重检测，纯冗余，已删除。
     // 选中轨道集合的序无关 hash：影响力度条/曲线的绘制顺序（选中置顶），
     // 选区变化时必须使该层缓存失效。
-    let sel_hash = track_selected.iter().fold(0u64, |acc, &t| {
-        acc ^ (t as u64).wrapping_mul(0x9e3779b97f4a7c15)
-    });
     let bars_key = layer_cache_key(&[
         summary_geom_key,
         tv_hash,
@@ -280,24 +298,43 @@ pub fn prepare(
     let theme = renderer.theme();
 
     // Layer 0 是否真正重建（缓存命中时为 false）。上层据此跳过无变化的离屏重画。
+    let mut velocity_retained_redraw = false;
     let layer0_rebuilt = if is_velocity {
         // Velocity bars via velocity pipeline (VelocityBarInstance, 16B)
         if let Some(midi) = midi {
-            // LOD 摘要（Arc clone，不借用 renderer，闭包内可安全使用）。
-            let summary = summary_arc.clone();
-            renderer.upload_velocity_layer(layer_base, bars_key, |out| {
-                velocity_bars::build_velocity_bars(
-                    out,
-                    w,
-                    midi,
-                    view,
-                    track_visible,
-                    track_selected,
-                    summary.as_deref(),
-                );
-            })
+            if velocity_pending {
+                // Pending：后台摘要尚未就绪，区分 Empty/Invalid。
+                // 同文档身份下保留上一份有效 GPU 实例（shader 按新 ppu 实时变换），
+                // 仅数据源/版本失效时清空，绝不用空结果覆盖有效层。
+                if renderer.velocity_layer_identity() == Some(velocity_data_identity) {
+                    velocity_retained_redraw = true;
+                    false
+                } else {
+                    renderer.upload_velocity_layer(layer_base, 0, |_| {});
+                    renderer.set_velocity_layer_identity(Some(velocity_data_identity));
+                    true
+                }
+            } else {
+                // LOD 摘要（Arc clone，不借用 renderer，闭包内可安全使用）。
+                let summary = summary_arc.clone();
+                let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
+                    velocity_bars::build_velocity_bars(
+                        out,
+                        w,
+                        midi,
+                        view,
+                        track_visible,
+                        track_selected,
+                        summary.as_deref(),
+                    );
+                });
+                renderer.set_velocity_layer_identity(Some(velocity_data_identity));
+                rebuilt
+            }
         } else {
-            renderer.upload_velocity_layer(layer_base, bars_key, |_| {})
+            renderer.upload_velocity_layer(layer_base, 0, |_| {});
+            renderer.set_velocity_layer_identity(None);
+            true
         }
     } else {
         // Data lines + anchors via curve pipeline (CurveInstance)
@@ -357,11 +394,13 @@ pub fn prepare(
             renderer.upload_velocity_layer(layer_base + 1, overlay_key, |out| {
                 if let Some(sel) = selection {
                     if sel.rects.is_empty() {
-                        out.extend(
-                            fallback_markers
-                                .iter()
-                                .map(|m| crate::vertex::VelocityBarInstance { reserved: 1, ..*m }),
-                        );
+                        out.extend(fallback_markers.iter().map(|m| {
+                            crate::vertex::VelocityBarInstance {
+                                // 保留合并线/仅圆点类型位，只叠加选中置顶层位。
+                                reserved: (m.reserved & !1) | 1,
+                                ..*m
+                            }
+                        }));
                     } else {
                         velocity_bars::build_selected_velocity_bars(
                             out,
@@ -401,7 +440,7 @@ pub fn prepare(
         )
     };
 
-    layer0_rebuilt || extra_rebuilt || selection_changed
+    layer0_rebuilt || extra_rebuilt || selection_changed || velocity_retained_redraw
 }
 
 /// AR 共享纹理中一条可见的自动化 lane。

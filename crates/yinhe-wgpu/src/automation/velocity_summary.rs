@@ -11,10 +11,14 @@
 //! 档位复用 `pianoroll` 的 `SUMMARY_BLOCK_TICKS`；AM 使用更小的块宽阈值
 //! （`VELOCITY_SUMMARY_MAX_PX = 2px`）。最细档 16 tick。
 
+use std::collections::HashMap;
+
 use rayon::prelude::*;
 use yinhe_types::{MAX_KEY, NoteSource};
 
 use crate::pianoroll::SUMMARY_BLOCK_TICKS;
+
+type LineGroups = HashMap<(u16, u8), Vec<(u32, u32)>>;
 
 /// AM 力度摘要的块宽阈值。比 PR 的 4px 更小：力度条是点状 marker，
 /// 4px 一个点太稀；2px 能让缩小时保留更多可见音符。
@@ -33,12 +37,26 @@ pub struct VelocityBlock {
     pub key: u8,
 }
 
+/// 横线覆盖区间（按 轨道 × 力度 合并后的真实 gate 并集）。
+///
+/// 与圆点摘要分离：圆点按时间块筛选代表；横线始终保留完整覆盖并集，
+/// 不再因为摘要只留代表而丢中间区间。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VelocityLine {
+    pub start_tick: u32,
+    pub end_tick: u32,
+    pub velocity: u8,
+    pub track: u16,
+}
+
 /// 力度条摘要：与 `SUMMARY_BLOCK_TICKS` 对齐的每档块列表。
 ///
 /// 生产路径使用 [`VelocitySummary::build_view`] 只构建当前视口/档位，避免为
 /// 1 亿音符保存全曲全档位的二维单元；`build` 保留给测试与离线全量基准。
 pub struct VelocitySummary {
     levels: Vec<Vec<VelocityBlock>>,
+    /// 当前摘要页内按轨道 × 力度合并的精确横线覆盖区间。
+    lines: Vec<VelocityLine>,
     /// 视口摘要绑定的档位与可见 tick 范围（全量摘要为 None）。
     view: Option<ViewBinding>,
 }
@@ -148,6 +166,7 @@ fn build_level(
     block_ticks: u32,
     block_base: u32,
     block_range: Option<(u32, u32, u32, u32)>,
+    mut line_groups: Option<&mut LineGroups>,
 ) -> Vec<VelocityBlock> {
     let (nblocks, scan_lo, scan_hi) = match block_range {
         Some((lo, hi, tick_lo, tick_hi)) => (hi.saturating_sub(lo) as usize, tick_lo, tick_hi),
@@ -180,6 +199,16 @@ fn build_level(
                 .unwrap_or(true)
             {
                 continue;
+            }
+            if let Some(groups) = line_groups.as_deref_mut() {
+                let start = note.start_tick.max(scan_lo);
+                let end = note.end_tick.min(scan_hi);
+                if end > start {
+                    groups
+                        .entry((note.track, note.velocity))
+                        .or_default()
+                        .push((start, end));
+                }
             }
             let note_block = note.start_tick / block_ticks;
             let idx = if block_range.is_some() {
@@ -238,6 +267,64 @@ fn build_level(
     out
 }
 
+fn merge_line_groups(groups: HashMap<(u16, u8), Vec<(u32, u32)>>) -> Vec<VelocityLine> {
+    let mut lines = Vec::new();
+    for ((track, velocity), mut ranges) in groups {
+        if ranges.is_empty() {
+            continue;
+        }
+        ranges.sort_unstable();
+        let mut cur = ranges[0];
+        for (s, e) in ranges.into_iter().skip(1) {
+            if s <= cur.1 {
+                cur.1 = cur.1.max(e);
+            } else {
+                if cur.1 > cur.0 {
+                    lines.push(VelocityLine {
+                        start_tick: cur.0,
+                        end_tick: cur.1,
+                        velocity,
+                        track,
+                    });
+                }
+                cur = (s, e);
+            }
+        }
+        if cur.1 > cur.0 {
+            lines.push(VelocityLine {
+                start_tick: cur.0,
+                end_tick: cur.1,
+                velocity,
+                track,
+            });
+        }
+    }
+    lines.sort_unstable_by_key(|l| (l.velocity, l.track, l.start_tick, l.end_tick));
+    lines
+}
+
+fn collect_lines_full(midi: &dyn NoteSource, track_visible: &[bool]) -> Vec<VelocityLine> {
+    let mut groups: LineGroups = HashMap::new();
+    for key in 0u8..=MAX_KEY {
+        for note in midi.key_notes(key).iter() {
+            if !track_visible
+                .get(note.track as usize)
+                .copied()
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            if note.end_tick > note.start_tick {
+                groups
+                    .entry((note.track, note.velocity))
+                    .or_default()
+                    .push((note.start_tick, note.end_tick));
+            }
+        }
+    }
+    merge_line_groups(groups)
+}
+
 impl VelocitySummary {
     /// 遍历全量音符构建所有档位。过滤规则与 `build_velocity_bars` 一致：
     /// track_visible 与 velocity > 1。
@@ -249,9 +336,14 @@ impl VelocitySummary {
     pub fn build(midi: &dyn NoteSource, track_visible: &[bool]) -> Self {
         let levels: Vec<Vec<VelocityBlock>> = SUMMARY_BLOCK_TICKS
             .par_iter()
-            .map(|&block_ticks| build_level(midi, track_visible, block_ticks, 0, None))
+            .map(|&block_ticks| build_level(midi, track_visible, block_ticks, 0, None, None))
             .collect();
-        Self { levels, view: None }
+        let lines = collect_lines_full(midi, track_visible);
+        Self {
+            levels,
+            lines,
+            view: None,
+        }
     }
 
     /// 生产路径：只构建当前 ppu 档位 + 可见 tick 范围的摘要。
@@ -298,8 +390,13 @@ impl VelocitySummary {
         let mut levels: Vec<Vec<VelocityBlock>> =
             (0..SUMMARY_BLOCK_TICKS.len()).map(|_| Vec::new()).collect();
         let Some(window) = Self::view_window(ppu, tick_lo, tick_hi) else {
-            return Self { levels, view: None };
+            return Self {
+                levels,
+                lines: Vec::new(),
+                view: None,
+            };
         };
+        let mut line_groups: LineGroups = HashMap::new();
         levels[window.level] = build_level(
             midi,
             track_visible,
@@ -311,15 +408,23 @@ impl VelocitySummary {
                 window.tick_lo,
                 window.tick_hi,
             )),
+            Some(&mut line_groups),
         );
+        let lines = merge_line_groups(line_groups);
         Self {
             levels,
+            lines,
             view: Some(ViewBinding {
                 level: window.level,
                 tick_lo: window.tick_lo,
                 tick_hi: window.tick_hi,
             }),
         }
+    }
+
+    /// 当前摘要页的精确横线覆盖并集（按轨道 × 力度分组）。
+    pub fn lines(&self) -> &[VelocityLine] {
+        &self.lines
     }
 
     /// 按 ppu 选档（块宽 ≤ `VELOCITY_SUMMARY_MAX_PX` 的最大档；未构建的档
@@ -623,6 +728,54 @@ mod tests {
         );
     }
 
+    /// 横线覆盖独立于圆点摘要：中间衔接音符被摘要省略时，横线并集仍完整。
+    #[test]
+    fn lines_keep_union_while_dots_drop_middle_representatives() {
+        let notes = vec![
+            make_gate(10, 20, 80, 0), // A 10..30
+            make_gate(20, 40, 80, 0), // B 20..60 连接 A/C
+            make_gate(50, 30, 80, 0), // C 50..80
+        ];
+        let s = build(notes);
+        let lines = s.lines();
+        assert_eq!(lines.len(), 1, "同轨同力度连续覆盖合并为一段: {lines:?}");
+        assert_eq!((lines[0].start_tick, lines[0].end_tick), (10, 80));
+        assert_eq!((lines[0].track, lines[0].velocity), (0, 80));
+
+        // 不同力度与轨道仍独立保留。
+        let mixed = build(vec![
+            make_gate(10, 20, 80, 0),
+            make_gate(10, 20, 40, 0),
+            make_gate(10, 20, 80, 1),
+        ]);
+        assert_eq!(mixed.lines().len(), 3);
+    }
+
+    /// 当前摘要页的横线覆盖精确到页范围并保留真实并集；视口摘要构建也带出横线。
+    #[test]
+    fn view_summary_builds_exact_line_coverage_for_page() {
+        let notes = vec![
+            make_gate(100, 20, 80, 0),
+            make_gate(110, 40, 80, 0),
+            make_gate(300, 10, 80, 0),
+        ];
+        let mut notes = notes;
+        notes.sort_by_key(|n| n.start_tick);
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        let s = VelocitySummary::build_view(&src, &[true; 4], 0.001, 5_000, 15_000);
+        let lines = s.lines();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.track == 0 && l.velocity == 80)
+                .map(|l| (l.start_tick, l.end_tick))
+                .collect::<Vec<_>>(),
+            vec![(100, 150), (300, 310)]
+        );
+    }
+
     /// 稀疏二维覆盖摘要基准（默认 1M，可用 `YINHE_VELOCITY_BENCH_NOTES` 放大）。
     ///
     /// 运行：
@@ -694,11 +847,15 @@ mod tests {
                 summary.level(level).len()
             );
         }
+        let line_count = summary.lines().len();
+        let output_bytes = total_cells * std::mem::size_of::<VelocityBlock>()
+            + std::mem::size_of_val(summary.lines());
         println!(
-            "notes≈{} build={ms:.1}ms cells_total={} output_bytes≈{:.1}MiB",
+            "notes≈{} build={ms:.1}ms cells_total={} lines={} output_bytes≈{:.1}MiB",
             128 * notes_per_key,
             total_cells,
-            (total_cells * std::mem::size_of::<VelocityBlock>()) as f64 / (1024.0 * 1024.0)
+            line_count,
+            output_bytes as f64 / (1024.0 * 1024.0)
         );
         assert!(total_cells > 0);
     }

@@ -413,6 +413,7 @@ pub fn show(
         })
         .flatten();
     let mut t_prepare_end = None;
+    let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
     let (cull_ready, theme) = gpu::upload_and_prepare(
         pianoroll,
         note_cache,
@@ -450,6 +451,11 @@ pub fn show(
         perf_on,
         &mut t_prepare_end,
     );
+
+    if pianoroll.velocity_summary_gen() != velocity_summary_gen_before {
+        // 后台摘要完成后主动刷新，避免静止时 AM 等不到下一帧。
+        ui.ctx().request_repaint();
+    }
 
     // Static cache was removed — every frame rebuilds + uploads, so always paint.
     view.base.dirty = false;

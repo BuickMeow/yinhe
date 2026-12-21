@@ -38,9 +38,8 @@ pub fn build_velocity_bars(
         && let Some(level) =
             summary.level_for_view_or_fallback(view.base.pixels_per_tick, tick_start, tick_end)
     {
-        // 摘要按对齐页构建，物化整页实例；GPU 顶点阶段做视口裁剪，
-        // 页内滚动/同档缩放无需重建实例层。
-        let bars: Vec<VelocityBarInstance> = summary
+        // 圆点来自圆点摘要档；横线来自独立的精确覆盖并集（不随圆点摘要丢区间）。
+        let dots: Vec<VelocityBarInstance> = summary
             .level(level)
             .iter()
             .map(|b| VelocityBarInstance {
@@ -50,7 +49,18 @@ pub fn build_velocity_bars(
                 reserved: 0,
             })
             .collect();
-        emit_merged_velocity_bars(out, bars, track_selected);
+        let intervals: Vec<LineInterval> = summary
+            .lines()
+            .iter()
+            .map(|l| LineInterval {
+                start: l.start_tick,
+                end: l.end_tick,
+                velocity: l.velocity,
+                track: l.track,
+                overlay: 0,
+            })
+            .collect();
+        emit_velocity_layers(out, dots, intervals, track_selected);
         return;
     }
     // 已进入摘要档但摘要尚未构建/尚未覆盖当前页：返回空基础层，由后台
@@ -100,61 +110,139 @@ pub fn build_velocity_bars(
     // 最普通排列：按 (tick ASC, velocity DESC, track ASC) 排序后直接绘制。
     // rayon 并行收集顺序不确定，此排序保证逐帧确定性；同 tick 响音先画
     // （被覆盖），弱音后画（顶层可见）。
-    emit_merged_velocity_bars(out, bars, track_selected);
+    emit_velocity_layers(out, bars, Vec::new(), track_selected);
 }
 
-/// 输出力度 marker：每个音符保留真实圆点（dot-only），同轨同力度的 gate
-/// 横线按可见覆盖区间合并成 line-only 实例，避免几十条同色线反复 alpha 叠加
-/// 随 LOD/播放切换改变深浅；合并线先画、圆点在上。
-fn emit_merged_velocity_bars(
+type LineGroups = std::collections::HashMap<(u32, u8, u16), Vec<(u32, u32)>>;
+type TrackLines = std::collections::HashMap<u16, Vec<(u32, u32)>>;
+type LayerVelocityLines = std::collections::HashMap<(u32, u8), TrackLines>;
+
+#[derive(Clone, Copy)]
+struct LineInterval {
+    start: u32,
+    end: u32,
+    velocity: u8,
+    track: u16,
+    overlay: u32,
+}
+
+fn merge_intervals(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    if ranges.is_empty() {
+        return ranges;
+    }
+    ranges.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    let mut cur = ranges[0];
+    for (s, e) in ranges.into_iter().skip(1) {
+        if s <= cur.1 {
+            cur.1 = cur.1.max(e);
+        } else {
+            out.push(cur);
+            cur = (s, e);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// 从已合并区间中减去更高优先级轨道已经覆盖的部分。
+fn subtract_intervals(ranges: &[(u32, u32)], covered: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for &(mut s, e) in ranges {
+        let mut j = 0usize;
+        while j < covered.len() && covered[j].1 <= s {
+            j += 1;
+        }
+        let mut j2 = j;
+        while s < e && j2 < covered.len() && covered[j2].0 < e {
+            let (cs, ce) = covered[j2];
+            if cs > s {
+                out.push((s, cs.min(e)));
+            }
+            if ce > s {
+                s = ce;
+            }
+            j2 += 1;
+        }
+        if s < e {
+            out.push((s, e));
+        }
+    }
+    out
+}
+
+fn union_sorted(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut all = Vec::with_capacity(a.len() + b.len());
+    all.extend_from_slice(a);
+    all.extend_from_slice(b);
+    merge_intervals(all)
+}
+
+/// 输出力度层：圆点独立保留；横线按 (图层位, 力度, 轨道) 先同轨并集，
+/// 再按绘制优先级做跨轨遮挡剔除（不同力度永不互相剔除/合并）。
+fn emit_velocity_layers(
     out: &mut Vec<VelocityBarInstance>,
-    bars: Vec<VelocityBarInstance>,
+    dots_input: Vec<VelocityBarInstance>,
+    mut intervals_input: Vec<LineInterval>,
     track_selected: &std::collections::HashSet<u16>,
 ) {
     use std::collections::HashMap;
-    let mut dots: Vec<VelocityBarInstance> = Vec::with_capacity(bars.len());
-    let mut groups: HashMap<(u16, u8), Vec<(u32, u32)>> = HashMap::new();
-    for mut bar in bars {
+    let mut dots: Vec<VelocityBarInstance> = Vec::with_capacity(dots_input.len());
+    let mut grouped: LineGroups = HashMap::new();
+    for mut bar in dots_input {
+        let overlay = bar.reserved & 1;
         let start = bar.tick;
         let end = start.saturating_add(bar.length);
-        let group = (bar.track(), bar.velocity());
-        if let Some(ranges) = groups.get_mut(&group) {
-            ranges.push((start, end));
-        } else {
-            groups.insert(group, vec![(start, end)]);
+        if end > start {
+            grouped
+                .entry((overlay, bar.velocity(), bar.track()))
+                .or_default()
+                .push((start, end));
         }
-        bar.reserved = 4; // dot-only
+        bar.reserved = 4 | overlay;
         dots.push(bar);
     }
-    let mut lines: Vec<VelocityBarInstance> = Vec::with_capacity(groups.len());
-    for ((track, velocity), mut ranges) in groups {
-        if ranges.is_empty() {
-            continue;
+    for line in intervals_input.drain(..) {
+        if line.end > line.start {
+            grouped
+                .entry((line.overlay & 1, line.velocity, line.track))
+                .or_default()
+                .push((line.start, line.end));
         }
-        ranges.sort_unstable();
-        let mut cur = ranges[0];
-        for (s, e) in ranges.into_iter().skip(1) {
-            if s <= cur.1 {
-                cur.1 = cur.1.max(e);
+    }
+    let mut by_layer_velocity: LayerVelocityLines = HashMap::new();
+    for ((overlay, velocity, track), ranges) in grouped {
+        let merged = merge_intervals(ranges);
+        by_layer_velocity
+            .entry((overlay, velocity))
+            .or_default()
+            .insert(track, merged);
+    }
+    let mut lines: Vec<VelocityBarInstance> = Vec::new();
+    for ((overlay, velocity), tracks_map) in by_layer_velocity {
+        let mut tracks: Vec<(u16, Vec<(u32, u32)>)> = tracks_map.into_iter().collect();
+        // 绘制顺序：选中轨道在上，再按轨道号小的在上；上层先画并遮挡下层。
+        tracks.sort_by_key(|(track, _)| (!track_selected.contains(track), *track));
+        let mut covered: Vec<(u32, u32)> = Vec::new();
+        for (track, ranges) in tracks {
+            let visible = if covered.is_empty() {
+                ranges.clone()
             } else {
-                if cur.1 > cur.0 {
-                    lines.push(VelocityBarInstance {
-                        tick: cur.0,
-                        length: cur.1 - cur.0,
-                        packed: VelocityBarInstance::pack(track, velocity, 0),
-                        reserved: 2,
-                    });
-                }
-                cur = (s, e);
+                subtract_intervals(&ranges, &covered)
+            };
+            for (s, e) in visible {
+                lines.push(VelocityBarInstance {
+                    tick: s,
+                    length: e.saturating_sub(s),
+                    packed: VelocityBarInstance::pack(track, velocity, 0),
+                    reserved: 2 | overlay,
+                });
             }
-        }
-        if cur.1 > cur.0 {
-            lines.push(VelocityBarInstance {
-                tick: cur.0,
-                length: cur.1 - cur.0,
-                packed: VelocityBarInstance::pack(track, velocity, 0),
-                reserved: 2,
-            });
+            covered = if covered.is_empty() {
+                ranges
+            } else {
+                union_sorted(&covered, &ranges)
+            };
         }
     }
     let mut all = Vec::with_capacity(lines.len() + dots.len());
@@ -246,7 +334,8 @@ pub fn build_selected_velocity_bars(
             }
         }
     }
-    sort_velocity_bars(out, &std::collections::HashSet::new());
+    let bars = std::mem::take(out);
+    emit_velocity_layers(out, bars, Vec::new(), &std::collections::HashSet::new());
 }
 
 /// 力度条绘制顺序（从下到上）：
@@ -392,9 +481,10 @@ mod tests {
         sel.add_rect_track(0, 1000, 60, 60, 0, 0);
         let mut out = Vec::new();
         build_selected_velocity_bars(&mut out, 400.0, &src, &view, &[true; 4], &sel);
-        assert_eq!(out.len(), 2, "两个选中音符都应在置顶层绘制");
+        let dots: Vec<_> = out.iter().filter(|m| m.reserved & 4 != 0).collect();
+        assert_eq!(dots.len(), 2, "两个选中音符都应在置顶层保留圆点");
         assert!(out.iter().all(|m| m.reserved & 1 == 1));
-        assert!(out.iter().any(|m| m.tick == 20 && m.length == 5));
+        assert!(dots.iter().any(|m| m.tick == 20 && m.length == 5));
     }
 
     #[test]
@@ -468,7 +558,8 @@ mod tests {
             make_bar(100, 10, 80, 0),
             make_bar(105, 20, 80, 0),
             make_bar(50, 10, 80, 0),
-            make_bar(100, 20, 80, 1), // 不同轨不合并
+            make_bar(100, 20, 80, 1), // 不同轨不合并；被轨 0 完全覆盖时剔除
+            make_bar(200, 20, 80, 1), // 轨 1 未被覆盖的段仍保留
             make_bar(100, 20, 40, 0), // 不同力度不合并
         ];
         let src = MockSource {
@@ -487,7 +578,7 @@ mod tests {
         );
         let dots: Vec<_> = out.iter().filter(|b| b.reserved & 4 != 0).collect();
         let lines: Vec<_> = out.iter().filter(|b| b.reserved & 2 != 0).collect();
-        assert_eq!(dots.len(), 5, "每个真实音符保留圆点");
+        assert_eq!(dots.len(), 6, "每个真实音符保留圆点");
         let mut merged: Vec<(u32, u32, u8, u16)> = lines
             .iter()
             .filter(|b| b.track() == 0 && b.velocity() == 80)
@@ -495,13 +586,15 @@ mod tests {
             .collect();
         merged.sort_unstable();
         assert_eq!(merged, vec![(50, 60, 80, 0), (100, 125, 80, 0)]);
+        let track1: Vec<_> = lines
+            .iter()
+            .filter(|b| b.track() == 1 && b.velocity() == 80)
+            .map(|b| (b.tick, b.tick + b.length))
+            .collect();
         assert_eq!(
-            lines
-                .iter()
-                .filter(|b| b.track() == 1 && b.velocity() == 80)
-                .count(),
-            1,
-            "不同轨不合并"
+            track1,
+            vec![(200, 220)],
+            "被上层轨道覆盖的段应剔除，未覆盖段保留"
         );
         assert_eq!(
             lines
@@ -514,6 +607,26 @@ mod tests {
         let first_dot = out.iter().position(|b| b.reserved & 4 != 0).unwrap();
         let last_line = out.iter().rposition(|b| b.reserved & 2 != 0).unwrap();
         assert!(last_line < first_dot, "合并线应在圆点之前绘制");
+    }
+
+    /// 跨轨遮挡遵循绘制优先级：选中轨道置顶，其次轨道号小的在上。
+    #[test]
+    fn line_occlusion_follows_track_draw_priority() {
+        let notes = vec![make_bar(100, 100, 80, 0), make_bar(100, 100, 80, 1)];
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        let view = AutomationPanelView::default();
+        let mut selected = std::collections::HashSet::new();
+        selected.insert(1u16);
+        let mut out = Vec::new();
+        build_velocity_bars(&mut out, 800.0, &src, &view, &[true; 4], &selected, None);
+        let lines: Vec<_> = out
+            .iter()
+            .filter(|b| b.reserved & 2 != 0)
+            .map(|b| b.track())
+            .collect();
+        assert_eq!(lines, vec![1], "选中轨 1 在上，完全遮挡下层轨 0 的同力横线");
     }
 
     /// velocity=1 与其他力度一样显示（完整 1..=127 范围）。

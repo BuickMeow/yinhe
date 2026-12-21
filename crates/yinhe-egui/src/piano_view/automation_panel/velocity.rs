@@ -843,6 +843,8 @@ pub(crate) fn handle_velocity_marker_interaction(
             }
             let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
             bars.into_iter()
+                // 只预览圆点实例（圆点携带原始 gate 长度），合并线会重复。
+                .filter(|b| b.reserved & 4 != 0)
                 .map(|b| {
                     let v = (i32::from(b.velocity()) + delta).clamp(1, 127) as u8;
                     preview_marker(b.tick, b.length, v)

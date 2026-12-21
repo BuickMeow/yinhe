@@ -107,8 +107,14 @@ pub struct InstanceRenderer {
     velocity_summary: Option<Arc<crate::automation::VelocitySummary>>,
     /// 上一次 AM 力度层使用的选择指纹（选区变化时触发重画，不重建实例）。
     velocity_selection_hash: u64,
-    /// 摘要对应的一致性键（revision ^ tv_hash）；与当前键不同则需重建。
+    /// 摘要对应的一致性键（revision ^ tv_hash ^ window_key）；与当前键不同则需重建。
     velocity_summary_revision: u64,
+    /// 已提交摘要的数据身份（revision ^ tv_hash，不含摘要窗口），
+    /// 用于区分同数据跨档兜底与文档/可见轨变化后的失效摘要。
+    velocity_summary_data_key: u64,
+    /// 当前 Layer 0 力度实例对应的文档数据身份（revision ^ visible tracks）。
+    /// None = 无效/未构建；后台摘要 Pending 时仅在身份一致时保留旧实例。
+    velocity_layer_identity: Option<u64>,
     /// 摘要内容世代：`velocity_summary` 的 Arc 实体每次变化 +1。
     /// AM 面板层缓存键必须包含它，否则后台摘要重建完成后（revision 未变）
     /// 层命中缓存不重建，力度条停在旧摘要（滞后一拍），直到视口移动等
@@ -117,6 +123,7 @@ pub struct InstanceRenderer {
     /// 后台摘要构建任务：`(接收端, 构建时的一致性键)`。进行中不重启（防抖）。
     velocity_rebuild: Option<(
         std::sync::mpsc::Receiver<Arc<crate::automation::VelocitySummary>>,
+        u64,
         u64,
     )>,
     upload_stats: GpuUploadStats,
@@ -240,6 +247,8 @@ impl InstanceRenderer {
                 note_label_atlas_ready: false,
                 velocity_summary: None,
                 velocity_summary_revision: 0,
+                velocity_summary_data_key: 0,
+                velocity_layer_identity: None,
                 velocity_summary_gen: 0,
                 velocity_rebuild: None,
                 velocity_selection_hash: 0,
@@ -823,10 +832,24 @@ impl InstanceRenderer {
         self.velocity_summary_gen
     }
 
+    /// 当前 Layer 0 力度实例绑定的数据身份（见字段说明）。
+    pub fn velocity_layer_identity(&self) -> Option<u64> {
+        self.velocity_layer_identity
+    }
+
+    pub fn set_velocity_layer_identity(&mut self, identity: Option<u64>) {
+        self.velocity_layer_identity = identity;
+    }
+
     /// 当前摘要对应的 `vs_key`（`revision ^ visible_hash`）。
     /// 异步重建期间仍是旧值；上层据此判断摘要是否已跟上最新文档。
     pub fn velocity_summary_revision(&self) -> u64 {
         self.velocity_summary_revision
+    }
+
+    /// 已提交摘要绑定的文档/可见性数据身份。
+    pub fn velocity_summary_data_key(&self) -> u64 {
+        self.velocity_summary_data_key
     }
 
     /// 替换摘要并维护世代计数：Arc 实体变化时 +1。
@@ -858,6 +881,8 @@ impl InstanceRenderer {
     pub fn clear_velocity_summary(&mut self) {
         self.replace_velocity_summary(None);
         self.velocity_summary_revision = 0;
+        self.velocity_summary_data_key = 0;
+        self.velocity_layer_identity = None;
         self.velocity_rebuild = None;
     }
 
@@ -866,21 +891,33 @@ impl InstanceRenderer {
     /// `vs_key` = revision ^ tv_hash（hash 由调用方算）。编辑或切轨会让摘要
     /// 过期；任务进行中不重启（防抖），完成后若键再变化则下一帧再启动。
     /// 放入口而非由 UI 层管理，避免穿透多级参数链。
+    #[allow(clippy::too_many_arguments)]
     pub fn poll_velocity_summary(
         &mut self,
         midi: Option<&Arc<yinhe_core::YinModel>>,
         track_visible: &[bool],
         vs_key: u64,
+        data_key: u64,
         ppu: f32,
         tick_lo: u32,
         tick_hi: u32,
     ) {
-        if let Some((rx, _)) = self.velocity_rebuild.as_ref() {
+        if let Some((rx, _, _)) = self.velocity_rebuild.as_ref() {
             match rx.try_recv() {
                 Ok(summary) => {
-                    let key = self.velocity_rebuild.take().map(|(_, k)| k).unwrap_or(0);
-                    self.replace_velocity_summary(Some(summary));
-                    self.velocity_summary_revision = key;
+                    let (key, pending_data) = self
+                        .velocity_rebuild
+                        .take()
+                        .map(|(_, k, d)| (k, d))
+                        .unwrap_or((0, 0));
+                    // 只接受仍命中当前请求身份（文档 revision/可见轨/摘要窗口）
+                    // 的结果；过期任务完成时丢弃旧摘要，保留当前有效数据，
+                    // 随后按当前 vs_key 启动新任务。
+                    if key == vs_key && pending_data == data_key {
+                        self.replace_velocity_summary(Some(summary));
+                        self.velocity_summary_revision = key;
+                        self.velocity_summary_data_key = pending_data;
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -889,7 +926,8 @@ impl InstanceRenderer {
             }
         }
         if self.velocity_rebuild.is_none()
-            && self.velocity_summary_revision != vs_key
+            && (self.velocity_summary_revision != vs_key
+                || self.velocity_summary_data_key != data_key)
             && let Some(model) = midi
         {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -909,7 +947,7 @@ impl InstanceRenderer {
                     let _ = tx.send(summary);
                 });
             if spawned.is_ok() {
-                self.velocity_rebuild = Some((rx, vs_key));
+                self.velocity_rebuild = Some((rx, vs_key, data_key));
             }
         }
     }
@@ -923,6 +961,8 @@ impl InstanceRenderer {
         self.cull.clear_cull();
         self.replace_velocity_summary(None);
         self.velocity_summary_revision = 0;
+        self.velocity_summary_data_key = 0;
+        self.velocity_layer_identity = None;
         self.velocity_rebuild = None;
     }
 

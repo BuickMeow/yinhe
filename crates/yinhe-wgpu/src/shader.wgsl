@@ -1002,9 +1002,11 @@ fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
     let line_hi = in.half_size.x;
     let in_line = select(0.0, 1.0, p.x >= line_lo && p.x <= line_hi);
     let line_d = abs(p.y);
+    // 横线使用不透明轨道色，仅边缘覆盖率保留抗锯齿；避免重叠数量与
+    // LOD 档位改变透明度叠加深度（核心 alpha 恒为 1）。
     let line_a = select(
         0.0,
-        (1.0 - smoothstep(0.5, 1.5, line_d)) * in_line * 0.55,
+        (1.0 - smoothstep(0.5, 1.5, line_d)) * in_line * in.color.a,
         draw_line,
     );
 

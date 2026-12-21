@@ -81,8 +81,17 @@ pub(crate) fn upload_and_prepare(
         let tick_hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
         if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu, tick_lo, tick_hi) {
-            let vs_key = revision ^ tv_hash.rotate_left(32) ^ window.cache_key().rotate_left(17);
-            pianoroll.poll_velocity_summary(midi_arc, track_visible, vs_key, ppu, tick_lo, tick_hi);
+            let data_key = revision ^ tv_hash.rotate_left(32);
+            let vs_key = data_key ^ window.cache_key().rotate_left(17);
+            pianoroll.poll_velocity_summary(
+                midi_arc,
+                track_visible,
+                vs_key,
+                data_key,
+                ppu,
+                tick_lo,
+                tick_hi,
+            );
         }
         // 高倍率原始层期间保留上一份摘要：放大后再缩小时可立即作为兜底，
         // 不必等后台重建，避免缩放阈值处力度层闪空。
