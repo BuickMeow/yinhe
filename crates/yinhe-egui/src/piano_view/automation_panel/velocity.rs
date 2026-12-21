@@ -517,21 +517,20 @@ fn hit_test_velocity_marker(
 /// GPU 绘制顺序一致（tick 大、力度小、轨道小的在上）。圆点几何与 shader 共用：
 /// 逻辑半径 2pt、选中 1.25 倍，命中容差 4pt。
 #[allow(clippy::too_many_arguments)]
-fn hit_test_original_dot(
+fn hit_test_original_dots(
     midi: Option<&dyn NoteSource>,
     track_visible: &[bool],
     pos: egui::Pos2,
     grid_area: egui::Rect,
     panel_rect: egui::Rect,
     panel: &AutomationPanelView,
-    selected: &Selection,
-    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
-    pr_track_selected: &std::collections::HashSet<u16>,
-) -> Option<(yinhe_types::Note, u8)> {
-    let midi = midi?;
+) -> Vec<(yinhe_types::Note, u8)> {
+    let Some(midi) = midi else {
+        return Vec::new();
+    };
     let ppu = panel.base.pixels_per_tick;
     if !ppu.is_finite() || ppu <= 0.0 {
-        return None;
+        return Vec::new();
     }
     let x_offset = grid_area.min.x - panel.base.scroll_x;
     let circle_slop = 2.0 * 1.25 + 4.0;
@@ -544,8 +543,10 @@ fn hit_test_original_dot(
         .min(f64::from(u32::MAX))
         .max(f64::from(lo)) as u32;
     let slop_sq = circle_slop * circle_slop;
-    type DotHitOrder = (bool, u32, u8, u16);
-    let mut best: Option<(DotHitOrder, yinhe_types::Note, u8)> = None;
+    // 稳定绘制顺序（不含选中态）：同点的完全重叠候选切换按这个顺序循环，
+    // 避免“切换后选中态改变顺序”导致只在两个候选间来回跳。
+    type DotStableOrder = (u32, u8, u16, u32);
+    let mut found: Vec<(DotStableOrder, yinhe_types::Note, u8)> = Vec::new();
     for key in 0u8..=yinhe_types::MAX_KEY {
         for note in midi.key_notes(key).range(lo, hi) {
             if note.velocity <= 1 {
@@ -565,21 +566,20 @@ fn hit_test_original_dot(
             if dx * dx + dy * dy > slop_sq {
                 continue;
             }
-            let is_selected =
-                marker_in_selection(note, key, selected, pr_sel_rect, pr_track_selected);
-            // 与 sort_velocity_bars 相反的绘制键：值越大越在上层。
             let order = (
-                is_selected,
                 note.start_tick,
                 127u8.saturating_sub(note.velocity),
                 u16::MAX.saturating_sub(note.track),
+                note.id,
             );
-            if best.as_ref().is_none_or(|(o, ..)| order > *o) {
-                best = Some((order, *note, key));
-            }
+            found.push((order, *note, key));
         }
     }
-    best.map(|(_, note, key)| (note, key))
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
+    found
+        .into_iter()
+        .map(|(_, note, key)| (note, key))
+        .collect()
 }
 
 /// Select 工具在力度区的 marker 交互：点选/拖动 marker。
@@ -621,20 +621,22 @@ pub(crate) fn handle_velocity_marker_interaction(
     }
     // 命中优先查原始音符圆点（不依赖摘要是否保留该音），再回退到可见 marker
     // 的 gate 横线；这样 LOD 只改变视觉表达，不改变可编辑对象。
+    let raw_candidates: Vec<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
+        pos.map(|p| hit_test_original_dots(midi, track_visible, p, grid_area, panel_rect, panel))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let hit: Option<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
+        let raw_hit = raw_candidates
+            .iter()
+            .copied()
+            .find(|(note, key)| {
+                marker_in_selection(note, *key, selected, pr_sel_rect, pr_track_selected)
+            })
+            .or_else(|| raw_candidates.first().copied());
         pos.and_then(|p| {
-            hit_test_original_dot(
-                midi,
-                track_visible,
-                p,
-                grid_area,
-                panel_rect,
-                panel,
-                selected,
-                pr_sel_rect,
-                pr_track_selected,
-            )
-            .or_else(|| {
+            raw_hit.or_else(|| {
                 hit_test_velocity_marker(
                     markers,
                     p,
@@ -658,7 +660,55 @@ pub(crate) fn handle_velocity_marker_interaction(
     let mut tooltip = None;
 
     if pressed && in_grid {
-        if let Some((hit_note, hit_key)) = hit {
+        let cycle_modifier = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        let cycled = if cycle_modifier && raw_candidates.len() > 1 {
+            let current_idx = raw_candidates.iter().position(|(note, key)| {
+                selected.members_contains(note.id)
+                    || marker_in_selection(note, *key, selected, pr_sel_rect, pr_track_selected)
+            });
+            let next_idx = current_idx
+                .map(|i| (i + 1) % raw_candidates.len())
+                .unwrap_or(0);
+            let (next_note, next_key) = raw_candidates[next_idx];
+            let locked = track_locked
+                .get(next_note.track as usize)
+                .copied()
+                .unwrap_or(false);
+            if !locked && next_note.id != 0 {
+                selected.clear_rects();
+                selected.add_rect_track(
+                    next_note.start_tick,
+                    next_note
+                        .start_tick
+                        .saturating_add((next_note.end_tick - next_note.start_tick).max(1)),
+                    next_key,
+                    next_key,
+                    next_note.track,
+                    next_note.track,
+                );
+                selected.set_members([next_note.id]);
+                panel.dirty = true;
+                crate::widgets::hint::set(
+                    ui.ctx(),
+                    format!(
+                        "{} {}/{} · {} {}",
+                        rust_i18n::t!("event_browser.filter.notes"),
+                        next_idx + 1,
+                        raw_candidates.len(),
+                        rust_i18n::t!("event_browser.header.velocity"),
+                        next_note.velocity
+                    ),
+                );
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if cycled {
+            // Cmd/Ctrl 点击只在重叠候选间切换，不开始拖动。
+        } else if let Some((hit_note, hit_key)) = hit {
             if !track_locked
                 .get(hit_note.track as usize)
                 .copied()

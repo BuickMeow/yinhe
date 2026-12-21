@@ -78,6 +78,16 @@ fn find_note(doc: &Document, target: &NoteTarget) -> Option<Note> {
         .copied()
 }
 
+/// 同一键/轨、覆盖当前目标起点的所有候选音符（用于切换完全重叠候选）。
+fn stacked_note_candidates(doc: &Document, target: &NoteTarget) -> Vec<Note> {
+    let start = target.start_tick;
+    (*doc.data.model)
+        .key_notes_in_range(target.key, start, start.saturating_add(1))
+        .filter(|n| n.track == target.track && n.start_tick <= start && n.end_tick > start)
+        .copied()
+        .collect()
+}
+
 fn target_selection(
     target: &NoteTarget,
 ) -> (
@@ -227,14 +237,70 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> NotePopupOutcome 
         req.opened_frame,
         width,
         |ui| {
-            if let Some((_, target)) = note {
+            if let Some((current_note, target)) = note {
                 let header = format!(
                     "{} {}",
                     NOTE_NAMES[(target.key % 12) as usize],
                     i32::from(target.key) / 12 - 1
                 );
                 ui.label(egui::RichText::new(header).color(crate::theme::text_secondary()));
+                let candidates = stacked_note_candidates(doc, &target);
+                let mut switched = false;
+                if candidates.len() > 1 {
+                    ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
+                    let idx = candidates
+                        .iter()
+                        .position(|n| n.id == current_note.id)
+                        .unwrap_or(0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} {}/{} · {} {}",
+                            t!("event_browser.filter.notes"),
+                            idx + 1,
+                            candidates.len(),
+                            t!("event_browser.header.velocity"),
+                            current_note.velocity
+                        ))
+                        .color(crate::theme::text_secondary()),
+                    );
+                    let row_h = crate::widgets::control::h(ui.ctx());
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, cand) in candidates.iter().enumerate() {
+                            let label = format!(
+                                "#{} · {} {}",
+                                i + 1,
+                                t!("event_browser.header.velocity"),
+                                cand.velocity
+                            );
+                            if ui
+                                .add_sized(
+                                    [ui.available_width().min(field_w), row_h],
+                                    crate::widgets::menu::menu_item_button(
+                                        ui,
+                                        cand.id == current_note.id,
+                                        &label,
+                                    ),
+                                )
+                                .clicked()
+                                && cand.id != current_note.id
+                            {
+                                let new_target = NoteTarget::new(cand, target.key);
+                                req.ctx.kind = PrMenuKind::Note(new_target);
+                                req.ctx.tick = f64::from(cand.start_tick);
+                                req.ctx.key = target.key;
+                                req.ctx.gate = cand.end_tick.saturating_sub(cand.start_tick);
+                                req.ctx.track = Some(cand.track);
+                                req.single_init = false;
+                                switched = true;
+                            }
+                        }
+                    });
+                }
                 ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
+                if switched {
+                    ui.close();
+                    return;
+                }
                 let labels = [
                     t!("event_browser.header.tick").to_string(),
                     t!("dialog.filter.key").to_string(),
@@ -478,5 +544,43 @@ mod tests {
             (note.velocity + 10).min(127)
         );
         let _ = old_gate;
+    }
+
+    #[test]
+    fn stacked_candidates_include_fully_overlapping_notes() {
+        let mut doc = Document::empty();
+        for velocity in [70u8, 100, 45] {
+            doc.add_note(
+                1,
+                yinhe_core::NoteEvent {
+                    id: 0,
+                    key: 60,
+                    start_tick: 100,
+                    end_tick: 200,
+                    velocity,
+                },
+            );
+        }
+        doc.add_note(
+            1,
+            yinhe_core::NoteEvent {
+                id: 0,
+                key: 60,
+                start_tick: 100,
+                end_tick: 300,
+                velocity: 90,
+            },
+        );
+        let target = doc
+            .data
+            .model
+            .key_notes_in_range(60, 100, 101)
+            .next()
+            .copied()
+            .expect("音符");
+        let target = NoteTarget::new(&target, 60);
+        let candidates = stacked_note_candidates(&doc, &target);
+        assert_eq!(candidates.len(), 4, "同点覆盖的候选都应可切换");
+        assert!(candidates.iter().any(|n| n.velocity == 45));
     }
 }
