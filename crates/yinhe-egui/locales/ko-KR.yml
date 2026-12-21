@@ -15,6 +15,18 @@ common.add: "추가"
 common.exit_app: "Yinhe 종료"
 
 common.clear_selection: "선택 지우기"
+confirm.clear_soundfonts.title: "사운드폰트 라이브러리를 비울까요?"
+confirm.clear_soundfonts.message: "전역 사운드폰트 항목 %{count}개를 모두 제거합니다. 이 작업은 되돌릴 수 없습니다."
+confirm.clear_channel_soundfonts.title: "이 채널의 사운드폰트를 비울까요?"
+confirm.clear_channel_soundfonts.message: "이 채널용 사운드폰트 항목 %{count}개를 제거합니다. 이 작업은 되돌릴 수 없습니다."
+confirm.use_global_soundfonts.title: "전역 사운드폰트를 사용할까요?"
+confirm.use_global_soundfonts.message: "이 채널용 사운드폰트 항목 %{count}개를 제거합니다. 이 작업은 되돌릴 수 없습니다."
+confirm.factory_reset.title: "공장 초기화할까요?"
+confirm.factory_reset.message: "모든 설정과 단축키가 기본값으로 초기화됩니다. 이 작업은 되돌릴 수 없습니다."
+confirm.reset_shortcuts.title: "단축키를 기본값으로 되돌릴까요?"
+confirm.reset_shortcuts.message: "모든 사용자 정의 단축키가 기본값으로 덮어쓰입니다. 이 작업은 되돌릴 수 없습니다."
+confirm.clear_instruments.title: "채널 악기 플러그인을 비울까요?"
+confirm.clear_instruments.message: "이 채널에 연결된 플러그인 악기 %{count}개와 상태를 제거하고 내장 XSynth로 돌아갑니다."
 
 # ── 모드 바 ──
 

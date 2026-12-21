@@ -14,6 +14,18 @@ common.clear: "Cancella"
 common.add: "Aggiungi"
 common.exit_app: "Esci da Yinhe"
 common.clear_selection: "Deseleziona"
+confirm.clear_soundfonts.title: "Svuotare la libreria SoundFont?"
+confirm.clear_soundfonts.message: "Tutte le %{count} voci globali di SoundFont verranno rimosse. L'operazione non può essere annullata."
+confirm.clear_channel_soundfonts.title: "Svuotare i SoundFont di questo canale?"
+confirm.clear_channel_soundfonts.message: "Le %{count} voci di SoundFont configurate per questo canale verranno rimosse. L'operazione non può essere annullata."
+confirm.use_global_soundfonts.title: "Usare i SoundFont globali?"
+confirm.use_global_soundfonts.message: "Le %{count} voci di SoundFont configurate per questo canale verranno rimosse. L'operazione non può essere annullata."
+confirm.factory_reset.title: "Ripristinare le impostazioni di fabbrica?"
+confirm.factory_reset.message: "Tutte le impostazioni e le scorciatoie verranno riportate ai valori predefiniti. L'operazione non può essere annullata."
+confirm.reset_shortcuts.title: "Ripristinare le scorciatoie predefinite?"
+confirm.reset_shortcuts.message: "Tutte le scorciatoie personalizzate verranno sovrascritte con quelle predefinite. L'operazione non può essere annullata."
+confirm.clear_instruments.title: "Svuotare gli strumenti del canale?"
+confirm.clear_instruments.message: "I %{count} strumenti plugin di questo canale e i relativi stati verranno rimossi, tornando all'XSynth integrato."
 
 # ── Mode bar ──
 # ARRANGE / MIX / EDIT kept as-is, not translated

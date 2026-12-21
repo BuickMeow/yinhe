@@ -75,6 +75,8 @@ struct ListState {
 /// 设置页与侧栏音色库面板共用，保证两处入口操作与样式一致。
 pub fn soundfont_toolbar(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
+    let confirm_id = ui.make_persistent_id("soundfont_clear_confirm");
+    let mut clear_requested = false;
     let add_text = t!("soundfont.add");
     let clear_text = t!("common.clear");
     let add_w = icon_text_button_width(ui, Some(ICON_ADD), add_text.as_ref(), true);
@@ -125,12 +127,29 @@ pub fn soundfont_toolbar(ui: &mut egui::Ui, settings: &mut AudioSettings) -> boo
                     true,
                 )
                 .clicked()
+                    && !settings.global_sf_config.entries.is_empty()
                 {
-                    settings.global_sf_config.entries.clear();
-                    changed = true;
+                    clear_requested = true;
                 }
             });
         });
+    if clear_requested {
+        crate::dialogs::confirm::request(ui.ctx(), confirm_id);
+    }
+    let count = settings.global_sf_config.entries.len();
+    let title = t!("confirm.clear_soundfonts.title");
+    let message = t!("confirm.clear_soundfonts.message", count = count);
+    if crate::dialogs::confirm::show_pending(
+        ui.ctx(),
+        confirm_id,
+        title.as_ref(),
+        message.as_ref(),
+        t!("common.confirm").as_ref(),
+    ) == Some(true)
+    {
+        settings.global_sf_config.entries.clear();
+        changed = true;
+    }
     changed
 }
 

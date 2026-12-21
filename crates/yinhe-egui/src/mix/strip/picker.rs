@@ -147,6 +147,29 @@ impl PickerKind {
     }
 }
 
+fn clear_instruments_confirm_id() -> egui::Id {
+    egui::Id::unique("mix_picker_clear_instruments_confirm")
+}
+
+/// 当前选择会清空通道乐器链时，返回将被移除的插件乐器数量。
+fn clear_instruments_count(app: &App, kind: PickerKind) -> usize {
+    let PickerKind::Instrument { channel } = kind else {
+        return 0;
+    };
+    if app.mix_host.ui.picker_selected.as_deref() != Some(XS_SELECTED_ID) {
+        return 0;
+    }
+    let Some(idx) = app.docs.workspace().active_doc else {
+        return 0;
+    };
+    app.docs
+        .workspace()
+        .documents
+        .get(idx)
+        .and_then(|doc| doc.mixer.racks.get(channel as usize))
+        .map_or(0, |rack| rack.instruments.len())
+}
+
 /// 加载当前选中项（双击 / 「好」共用）：插件按语境分派，XSynth 清空乐器链。
 fn pick_selected(app: &App, kind: PickerKind, actions: &mut Vec<MixAction>) {
     let Some(sel) = app.mix_host.ui.picker_selected.clone() else {
@@ -580,8 +603,12 @@ fn picker_buttons_kit(
         *close = true;
     }
     if ok {
-        pick_selected(app, kind, actions);
-        *close = true;
+        if clear_instruments_count(app, kind) > 0 {
+            crate::dialogs::confirm::request(ui.ctx(), clear_instruments_confirm_id());
+        } else {
+            pick_selected(app, kind, actions);
+            *close = true;
+        }
     }
 }
 
@@ -739,8 +766,12 @@ fn picker_middle_kit(
     }
     if let Some(id) = activated {
         app.mix_host.ui.picker_selected = Some(id);
-        pick_selected(app, kind, actions);
-        *close = true;
+        if clear_instruments_count(app, kind) > 0 {
+            crate::dialogs::confirm::request(ui.ctx(), clear_instruments_confirm_id());
+        } else {
+            pick_selected(app, kind, actions);
+            *close = true;
+        }
     }
 }
 
@@ -820,6 +851,25 @@ fn picker_window(
                     );
                     picker_buttons_kit(ui, &tokens, app, kind, actions, &mut closed, button_rect);
                 });
+            let count = clear_instruments_count(app, kind);
+            let confirm_id = clear_instruments_confirm_id();
+            if count > 0 {
+                let title = t!("confirm.clear_instruments.title");
+                let message = t!("confirm.clear_instruments.message", count = count);
+                if crate::dialogs::confirm::show_pending(
+                    vctx.ctx(),
+                    confirm_id,
+                    title.as_ref(),
+                    message.as_ref(),
+                    t!("common.confirm").as_ref(),
+                ) == Some(true)
+                {
+                    pick_selected(app, kind, actions);
+                    closed = true;
+                }
+            } else {
+                crate::dialogs::confirm::cancel(vctx.ctx(), confirm_id);
+            }
             if closed {
                 close = true;
             }

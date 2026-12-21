@@ -148,15 +148,17 @@ mod tests {
         assert!(h.state().changed, "侧栏音色库改动应返回 changed");
     }
 
-    #[test]
-    fn side_panel_clear_empties_global_soundfont() {
-        let mut h = harness(vec![entry("Piano")]);
-        h.step();
-        h.step();
-        let label = t!("common.clear").to_string();
+    fn click_button(h: &mut egui_kittest::Harness<'_, PanelState>, label: &str) {
         let center = h
-            .query_by_role_and_label(egui::Role::Button, &label)
-            .expect("工具栏应有清空按钮")
+            .query_by_role_and_label(egui::Role::Button, label)
+            .unwrap_or_else(|| {
+                use egui_kittest::kittest::{NodeT as _, Queryable as _};
+                let labels: Vec<_> = h
+                    .query_all_by_role(egui::Role::Button)
+                    .filter_map(|n| n.accesskit_node().label())
+                    .collect();
+                panic!("找不到按钮 {label}，现有按钮: {labels:?}")
+            })
             .rect()
             .center();
         h.event(egui::Event::PointerMoved(center));
@@ -175,6 +177,44 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         h.step();
+    }
+
+    #[test]
+    fn side_panel_clear_requires_confirmation() {
+        let mut h = harness(vec![entry("Piano")]);
+        h.step();
+        h.step();
+        let clear_label = t!("common.clear").to_string();
+        click_button(&mut h, &clear_label);
+        // 首次点击只请求确认，列表尚不能清空。
+        assert_eq!(
+            h.state().settings.global_sf_config.entries.len(),
+            1,
+            "清空音色库应先弹确认框，不能立即执行"
+        );
+        // 弹窗首帧是 Area sizing pass，下一帧才可见/可查询。
+        h.step();
+        h.step();
+        let cancel_label = t!("common.cancel").to_string();
+        click_button(&mut h, &cancel_label);
+        assert_eq!(
+            h.state().settings.global_sf_config.entries.len(),
+            1,
+            "取消确认应保留音色库"
+        );
+        h.step();
+        assert!(
+            h.query_by_role_and_label(egui::Role::Button, cancel_label.as_str())
+                .is_none(),
+            "取消后确认框应关闭"
+        );
+
+        // 再次打开并确认 → 清空。
+        click_button(&mut h, &clear_label);
+        h.step();
+        h.step();
+        let confirm_label = t!("common.confirm").to_string();
+        click_button(&mut h, &confirm_label);
         assert!(h.state().settings.global_sf_config.entries.is_empty());
         assert!(h.state().changed);
     }

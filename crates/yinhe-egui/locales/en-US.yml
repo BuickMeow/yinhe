@@ -14,6 +14,18 @@ common.clear: "Clear"
 common.add: "Add"
 common.exit_app: "Exit Yinhe"
 common.clear_selection: "Clear Selection"
+confirm.clear_soundfonts.title: "Clear soundfont library?"
+confirm.clear_soundfonts.message: "All %{count} global soundfont entries will be removed. This cannot be undone."
+confirm.clear_channel_soundfonts.title: "Clear this channel's soundfonts?"
+confirm.clear_channel_soundfonts.message: "The %{count} soundfont entries configured for this channel will be removed. This cannot be undone."
+confirm.use_global_soundfonts.title: "Use global soundfonts?"
+confirm.use_global_soundfonts.message: "The %{count} soundfont entries configured for this channel will be removed. This cannot be undone."
+confirm.factory_reset.title: "Factory reset?"
+confirm.factory_reset.message: "All settings and shortcuts will be reset to defaults. This cannot be undone."
+confirm.reset_shortcuts.title: "Reset shortcuts to defaults?"
+confirm.reset_shortcuts.message: "All custom shortcuts will be overwritten with defaults. This cannot be undone."
+confirm.clear_instruments.title: "Clear channel instruments?"
+confirm.clear_instruments.message: "The %{count} plugin instruments on this channel and their states will be removed, reverting to the built-in XSynth."
 
 # ── Mode bar ──
 # ARRANGE / MIX / EDIT kept as-is, not translated

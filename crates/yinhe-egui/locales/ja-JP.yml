@@ -15,6 +15,18 @@ common.add: "追加"
 common.exit_app: "Yinhe を終了"
 
 common.clear_selection: "選択をクリア"
+confirm.clear_soundfonts.title: "音色库をクリアしますか？"
+confirm.clear_soundfonts.message: "グローバル音色库の設定 %{count} 件をすべて削除します。この操作は元に戻せません。"
+confirm.clear_channel_soundfonts.title: "このチャンネルの音色库をクリアしますか？"
+confirm.clear_channel_soundfonts.message: "このチャンネル専用の音色库設定 %{count} 件を削除します。この操作は元に戻せません。"
+confirm.use_global_soundfonts.title: "グローバル音色库を使用しますか？"
+confirm.use_global_soundfonts.message: "このチャンネル専用の音色库設定 %{count} 件を削除します。この操作は元に戻せません。"
+confirm.factory_reset.title: "工場出荷状態に戻しますか？"
+confirm.factory_reset.message: "すべての設定とショートカットが既定値に戻ります。この操作は元に戻せません。"
+confirm.reset_shortcuts.title: "ショートカットを既定に戻しますか？"
+confirm.reset_shortcuts.message: "カスタムショートカットはすべて既定の割り当てで上書きされます。この操作は元に戻せません。"
+confirm.clear_instruments.title: "チャンネルの楽器プラグインをクリアしますか？"
+confirm.clear_instruments.message: "このチャンネルのプラグイン楽器 %{count} 件とその状態を削除し、内蔵 XSynth に戻します。"
 
 # ── モードバー ──
 

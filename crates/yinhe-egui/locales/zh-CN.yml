@@ -14,6 +14,18 @@ common.clear: "清空"
 common.add: "添加"
 common.exit_app: "退出 Yinhe"
 common.clear_selection: "清除选择"
+confirm.clear_soundfonts.title: "清空音色库？"
+confirm.clear_soundfonts.message: "将移除全部 %{count} 个全局音色库配置，此操作无法撤销。"
+confirm.clear_channel_soundfonts.title: "清空此通道的音色库？"
+confirm.clear_channel_soundfonts.message: "将移除该通道专用的 %{count} 个音色库配置，此操作无法撤销。"
+confirm.use_global_soundfonts.title: "改用全局音色库？"
+confirm.use_global_soundfonts.message: "该通道专用的 %{count} 个音色库配置将被移除，此操作无法撤销。"
+confirm.factory_reset.title: "恢复出厂设置？"
+confirm.factory_reset.message: "所有设置与快捷键将恢复默认值，此操作无法撤销。"
+confirm.reset_shortcuts.title: "恢复默认快捷键？"
+confirm.reset_shortcuts.message: "所有自定义快捷键将被默认绑定覆盖，此操作无法撤销。"
+confirm.clear_instruments.title: "清空通道乐器插件？"
+confirm.clear_instruments.message: "该通道已挂载的 %{count} 个插件乐器及其状态将被移除，并回到内置 XSynth。"
 
 # ── 模式栏 ──
 # ARRANGE / MIX / EDIT 保留原文，不翻译

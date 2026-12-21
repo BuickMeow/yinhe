@@ -4,6 +4,7 @@ pub mod audio_device_switch;
 pub mod automation_picker;
 pub mod autosave_recovery;
 pub mod batch;
+pub mod confirm;
 pub mod demo;
 pub mod error_modal;
 pub mod export;

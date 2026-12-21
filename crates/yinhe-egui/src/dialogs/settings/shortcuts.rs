@@ -121,6 +121,8 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
     // 键盘常驻顶部（不是二级视图）：先按键盘扫一眼占用情况，
     // 下面的列表用来逐个动作精确配置。
     super::page_heading(ui, t!("settings.shortcuts.title").as_ref(), "");
+    let reset_confirm_id = ui.make_persistent_id("settings_reset_shortcuts_confirm");
+    let mut reset_requested = false;
     let mut changed = set_card_padded(ui, 12.0, 12.0, |ui| {
         super::shortcuts_keyboard::show(ui, settings)
     });
@@ -257,13 +259,28 @@ pub fn show_shortcuts_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bo
         )
         .clicked()
         {
-            settings.keybindings.reset_to_defaults();
-            // 同时取消进行中的录制，避免残留状态干扰
-            ui.data_mut(|d| d.remove::<(String, usize)>(rec_id));
-            settings.ui_session.shortcut_recording = false;
-            changed = true;
+            reset_requested = true;
         }
     });
+    if reset_requested {
+        crate::dialogs::confirm::request(ui.ctx(), reset_confirm_id);
+    }
+    let title = t!("confirm.reset_shortcuts.title");
+    let message = t!("confirm.reset_shortcuts.message");
+    if crate::dialogs::confirm::show_pending(
+        ui.ctx(),
+        reset_confirm_id,
+        title.as_ref(),
+        message.as_ref(),
+        t!("common.confirm").as_ref(),
+    ) == Some(true)
+    {
+        settings.keybindings.reset_to_defaults();
+        // 同时取消进行中的录制，避免残留状态干扰
+        ui.data_mut(|d| d.remove::<(String, usize)>(rec_id));
+        settings.ui_session.shortcut_recording = false;
+        changed = true;
+    }
 
     changed
 }

@@ -14,6 +14,18 @@ common.clear: "Temizle"
 common.add: "Ekle"
 common.exit_app: "Yinhe'den Çık"
 common.clear_selection: "Seçimi Temizle"
+confirm.clear_soundfonts.title: "SoundFont kütüphanesi temizlensin mi?"
+confirm.clear_soundfonts.message: "Tüm %{count} genel SoundFont girdisi kaldırılacak. Bu işlem geri alınamaz."
+confirm.clear_channel_soundfonts.title: "Bu kanalın SoundFont'ları temizlensin mi?"
+confirm.clear_channel_soundfonts.message: "Bu kanal için yapılandırılan %{count} SoundFont girdisi kaldırılacak. Bu işlem geri alınamaz."
+confirm.use_global_soundfonts.title: "Genel SoundFont'lar kullanılsın mı?"
+confirm.use_global_soundfonts.message: "Bu kanal için yapılandırılan %{count} SoundFont girdisi kaldırılacak. Bu işlem geri alınamaz."
+confirm.factory_reset.title: "Fabrika ayarlarına dönülsün mü?"
+confirm.factory_reset.message: "Tüm ayarlar ve kısayollar varsayılan değerlere sıfırlanacak. Bu işlem geri alınamaz."
+confirm.reset_shortcuts.title: "Varsayılan kısayollar geri yüklensin mi?"
+confirm.reset_shortcuts.message: "Tüm özel kısayollar varsayılanlarla değiştirilecek. Bu işlem geri alınamaz."
+confirm.clear_instruments.title: "Kanal enstrümanları temizlensin mi?"
+confirm.clear_instruments.message: "Bu kanaldaki %{count} eklenti enstrümanı ve durumları kaldırılıp yerleşik XSynth'e dönülecek."
 
 # ── Mode bar ──
 # ARRANGE / MIX / EDIT kept as-is, not translated

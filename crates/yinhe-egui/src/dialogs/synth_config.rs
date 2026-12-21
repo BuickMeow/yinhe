@@ -101,12 +101,21 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                             ui.set_width(ui.available_width().max(1.0));
                             ui.spacing_mut().item_spacing.y = tokens.px(10.0);
                             let width = ui.available_width().max(1.0);
+                            let clear_confirm_id =
+                                ui.make_persistent_id(("synth_clear_sf_confirm", channel));
+                            let switch_confirm_id =
+                                ui.make_persistent_id(("synth_use_global_confirm", channel));
+                            let channel_count = overrides
+                                .iter()
+                                .find(|(c, _)| *c == channel)
+                                .map_or(0, |(_, entries)| entries.len());
 
                             // ── 模式选择：默认（全局） / 此通道专用 ──
                             let use_global_label = t!("soundfont.use_global").to_string();
                             let use_channel_label = t!("soundfont.use_channel").to_string();
                             let mut switch_to_global = false;
                             let mut switch_to_channel = false;
+                            let mut request_switch_global = false;
                             components::panel_card(ui, &tokens, 6.0, 6.0, |ui| {
                                 ui.spacing_mut().item_spacing.y = tokens.px(2.0);
                                 if components::radio_row(
@@ -119,8 +128,12 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                                 .clicked()
                                     && !use_global
                                 {
-                                    use_global = true;
-                                    switch_to_global = true;
+                                    if channel_count == 0 {
+                                        use_global = true;
+                                        switch_to_global = true;
+                                    } else {
+                                        request_switch_global = true;
+                                    }
                                 }
                                 if components::radio_row(
                                     ui,
@@ -136,6 +149,25 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                                     switch_to_channel = true;
                                 }
                             });
+                            if request_switch_global {
+                                crate::dialogs::confirm::request(ui.ctx(), switch_confirm_id);
+                            }
+                            let switch_title = t!("confirm.use_global_soundfonts.title");
+                            let switch_message = t!(
+                                "confirm.use_global_soundfonts.message",
+                                count = channel_count
+                            );
+                            if crate::dialogs::confirm::show_pending(
+                                ui.ctx(),
+                                switch_confirm_id,
+                                switch_title.as_ref(),
+                                switch_message.as_ref(),
+                                t!("common.confirm").as_ref(),
+                            ) == Some(true)
+                            {
+                                use_global = true;
+                                switch_to_global = true;
+                            }
                             if switch_to_global {
                                 overrides.retain(|(c, _)| *c != channel);
                                 *changed_rc.borrow_mut() = true;
@@ -210,6 +242,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                                 let Some(entries) = entries else {
                                     return;
                                 };
+                                let mut clear_requested = false;
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(width, tokens.px(28.0)),
                                     egui::Layout::left_to_right(egui::Align::Center),
@@ -257,12 +290,31 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                                             true,
                                         )
                                         .clicked()
+                                            && !entries.is_empty()
                                         {
-                                            entries.clear();
-                                            *changed_rc.borrow_mut() = true;
+                                            clear_requested = true;
                                         }
                                     },
                                 );
+                                if clear_requested {
+                                    crate::dialogs::confirm::request(ui.ctx(), clear_confirm_id);
+                                }
+                                let clear_title = t!("confirm.clear_channel_soundfonts.title");
+                                let clear_message = t!(
+                                    "confirm.clear_channel_soundfonts.message",
+                                    count = entries.len()
+                                );
+                                if crate::dialogs::confirm::show_pending(
+                                    ui.ctx(),
+                                    clear_confirm_id,
+                                    clear_title.as_ref(),
+                                    clear_message.as_ref(),
+                                    t!("common.confirm").as_ref(),
+                                ) == Some(true)
+                                {
+                                    entries.clear();
+                                    *changed_rc.borrow_mut() = true;
+                                }
                                 ui.add_space(tokens.px(2.0));
                                 let salt = format!("chan{channel}");
                                 if crate::dialogs::sf_list::sf_list(ui, entries, &salt) {

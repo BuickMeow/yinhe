@@ -14,6 +14,18 @@ common.clear: "Vymazat"
 common.add: "Přidat"
 common.exit_app: "Ukončit Yinhe"
 common.clear_selection: "Zrušit výběr"
+confirm.clear_soundfonts.title: "Vymazat SoundFont knihovnu?"
+confirm.clear_soundfonts.message: "Bude odstraněno všech %{count} globálních položek SoundFont. Tuto akci nelze vrátit zpět."
+confirm.clear_channel_soundfonts.title: "Vymazat SoundFonty tohoto kanálu?"
+confirm.clear_channel_soundfonts.message: "Bude odstraněno %{count} položek SoundFont nakonfigurovaných pro tento kanál. Tuto akci nelze vrátit zpět."
+confirm.use_global_soundfonts.title: "Použít globální SoundFonty?"
+confirm.use_global_soundfonts.message: "Bude odstraněno %{count} položek SoundFont nakonfigurovaných pro tento kanál. Tuto akci nelze vrátit zpět."
+confirm.factory_reset.title: "Obnovit tovární nastavení?"
+confirm.factory_reset.message: "Všechna nastavení a klávesové zkratky budou obnoveny na výchozí hodnoty. Tuto akci nelze vrátit zpět."
+confirm.reset_shortcuts.title: "Obnovit výchozí klávesové zkratky?"
+confirm.reset_shortcuts.message: "Všechny vlastní klávesové zkratky budou přepsány výchozími. Tuto akci nelze vrátit zpět."
+confirm.clear_instruments.title: "Vymazat nástroje kanálu?"
+confirm.clear_instruments.message: "Bude odstraněno %{count} pluginových nástrojů tohoto kanálu včetně jejich stavu a kanál se vrátí k vestavěnému XSynth."
 
 # ── Mode bar ──
 # ARRANGE / MIX / EDIT kept as-is, not translated

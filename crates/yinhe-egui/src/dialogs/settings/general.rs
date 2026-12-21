@@ -13,6 +13,8 @@ pub fn show_general_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
     );
 
     let ctx = ui.ctx().clone();
+    let confirm_id = ui.make_persistent_id("settings_factory_reset_confirm");
+    let mut reset_requested = false;
     let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
     let accent = crate::theme::danger_text_bright();
     super::set_card_padded(ui, 16.0, 16.0, |ui| {
@@ -32,16 +34,7 @@ pub fn show_general_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
                 )
                 .clicked()
                 {
-                    let default_settings = AudioSettings::default();
-                    let devices = std::mem::take(&mut settings.ui_session.available_devices);
-                    let input_devices =
-                        std::mem::take(&mut settings.ui_session.available_input_devices);
-                    let rates = std::mem::take(&mut settings.ui_session.available_sample_rates);
-                    *settings = default_settings;
-                    settings.ui_session.available_devices = devices;
-                    settings.ui_session.available_input_devices = input_devices;
-                    settings.ui_session.available_sample_rates = rates;
-                    changed = true;
+                    reset_requested = true;
                 }
                 ui.add_space(scale(16.0));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -91,6 +84,29 @@ pub fn show_general_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
             },
         );
     });
+    if reset_requested {
+        crate::dialogs::confirm::request(ui.ctx(), confirm_id);
+    }
+    let title = t!("confirm.factory_reset.title");
+    let message = t!("confirm.factory_reset.message");
+    if crate::dialogs::confirm::show_pending(
+        ui.ctx(),
+        confirm_id,
+        title.as_ref(),
+        message.as_ref(),
+        t!("common.confirm").as_ref(),
+    ) == Some(true)
+    {
+        let default_settings = AudioSettings::default();
+        let devices = std::mem::take(&mut settings.ui_session.available_devices);
+        let input_devices = std::mem::take(&mut settings.ui_session.available_input_devices);
+        let rates = std::mem::take(&mut settings.ui_session.available_sample_rates);
+        *settings = default_settings;
+        settings.ui_session.available_devices = devices;
+        settings.ui_session.available_input_devices = input_devices;
+        settings.ui_session.available_sample_rates = rates;
+        changed = true;
+    }
 
     changed
 }
