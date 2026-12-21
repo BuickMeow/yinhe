@@ -21,7 +21,7 @@ use crate::widgets::action_menu::PopupRow;
 
 /// PR 菜单的命中目标类别。
 #[derive(Clone, Copy)]
-enum PrMenuKind {
+pub(crate) enum PrMenuKind {
     /// 空白处（或选框外）：提供新建音符、粘贴、插入、播放位置等背景命令。
     Background,
     /// 已选音符或选框内：作用于整个有效选区。
@@ -31,15 +31,15 @@ enum PrMenuKind {
 }
 
 #[derive(Clone)]
-struct PrMenuCtx {
-    doc: MenuDocIdentity,
-    tick: f64,
-    key: u8,
-    track: Option<u16>,
-    write_track: Option<u16>,
-    gate: u32,
-    has_selection: bool,
-    kind: PrMenuKind,
+pub(crate) struct PrMenuCtx {
+    pub(crate) doc: MenuDocIdentity,
+    pub(crate) tick: f64,
+    pub(crate) key: u8,
+    pub(crate) track: Option<u16>,
+    pub(crate) write_track: Option<u16>,
+    pub(crate) gate: u32,
+    pub(crate) has_selection: bool,
+    pub(crate) kind: PrMenuKind,
 }
 
 fn item_icon(action: EditAction) -> egui_material_icons::MaterialIcon {
@@ -102,7 +102,9 @@ fn classify_pr_target(
     }
 }
 
-fn build_menu(ctx: &PrMenuCtx) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
+pub(crate) fn build_menu(
+    ctx: &PrMenuCtx,
+) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
     use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
     let doc = ctx.doc;
     let tick = ctx.tick;
@@ -377,6 +379,21 @@ pub(crate) fn show_pr_context_menu(
             has_selection,
             kind,
         };
+        if matches!(kind, PrMenuKind::Note(_) | PrMenuKind::Selection) {
+            let count = selected.explicit_member_count().map(|n| n as usize);
+            crate::widgets::note_popup::request(
+                ui.ctx(),
+                crate::widgets::note_popup::NotePopupRequest::new(
+                    ctx.doc.doc_id,
+                    pos,
+                    ui.ctx().cumulative_frame_nr(),
+                    ctx,
+                    count,
+                ),
+            );
+            ui.data_mut(|d| d.remove::<PrMenuCtx>(cid));
+            return;
+        }
         ui.data_mut(|d| d.insert_temp(cid, ctx));
     }
     if let Some(ctx) = ui.data(|d| d.get_temp::<PrMenuCtx>(cid))

@@ -158,9 +158,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
     }
     let mut menu = req.menu.as_ref().map(|m| build_anchor_menu(m.kind, &m.ctx));
 
-    let frame = ctx.cumulative_frame_nr();
     let mut changed = false;
-    let mut close = false;
     let row_h = crate::widgets::control::h(ctx);
     let label_w = crate::scaling::scaled_font(ctx, 52.0);
     let field_w = crate::scaling::scaled_font(ctx, 112.0);
@@ -173,149 +171,130 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
     let mut value_guard: Option<LaneUndoGuard> = None;
     let mut menu_action: Option<TimelineMenuAction> = None;
 
-    egui::Area::new(egui::Id::unique("yinhe_anchor_edit_popup_area"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(req.pos)
-        .movable(false)
-        .constrain(true)
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                crate::widgets::popup::fit_width(ui, width);
-                ui.label(
-                    egui::RichText::new(target.display_name())
-                        .color(crate::theme::text_secondary()),
+    let shell_close = crate::widgets::object_popup::show_shell(
+        ctx,
+        egui::Id::unique("yinhe_anchor_edit_popup_area"),
+        req.pos,
+        req.opened_frame,
+        width,
+        |ui| {
+            ui.label(
+                egui::RichText::new(target.display_name()).color(crate::theme::text_secondary()),
+            );
+            ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [label_w, row_h],
+                    egui::Label::new(t!("anchor.tick").as_ref()),
                 );
-                ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [label_w, row_h],
-                        egui::Label::new(t!("anchor.tick").as_ref()),
-                    );
-                    let guard = lane_guard(
-                        ui,
-                        "popup_tick",
-                        req.node,
-                        req.track_idx,
-                        req.lane_idx,
-                        &target,
-                    );
-                    tick_guard = Some(guard.clone());
-                    let resp = ui.add(
-                        crate::ui_kit::compat::decimal_drag_value(&mut tick_edit)
-                            .range(0..=u32::MAX as i64)
-                            .speed(1.0)
-                            .width(field_w),
-                    );
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::SpinButton,
-                            resp.enabled(),
-                            t!("anchor.tick").to_string(),
-                        )
-                    });
-                    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.tick"));
-                    if resp.gained_focus() {
-                        guard.gained(ui.ctx(), doc);
-                    }
-                    if resp.changed() {
-                        let new_tick = tick_edit.max(0.0) as u32;
-                        if new_tick != req.tick {
-                            let old_tick = req.tick;
-                            doc.apply_automation_edits(vec![move_anchor_edit(
-                                req.node,
-                                req.track_idx,
-                                req.lane_idx,
-                                &target,
-                                old_tick,
-                                new_tick,
-                                value,
-                            )]);
-                            req.tick = new_tick;
-                            changed = true;
-                        }
-                    }
-                    if resp.lost_focus() {
-                        guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_tick").as_ref());
-                    }
+                let guard = lane_guard(
+                    ui,
+                    "popup_tick",
+                    req.node,
+                    req.track_idx,
+                    req.lane_idx,
+                    &target,
+                );
+                tick_guard = Some(guard.clone());
+                let resp = ui.add(
+                    crate::ui_kit::compat::decimal_drag_value(&mut tick_edit)
+                        .range(0..=u32::MAX as i64)
+                        .speed(1.0)
+                        .width(field_w),
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::SpinButton,
+                        resp.enabled(),
+                        t!("anchor.tick").to_string(),
+                    )
                 });
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [label_w, row_h],
-                        egui::Label::new(t!("anchor.value").as_ref()),
-                    );
-                    let guard = lane_guard(
-                        ui,
-                        "popup_value",
-                        req.node,
-                        req.track_idx,
-                        req.lane_idx,
-                        &target,
-                    );
-                    value_guard = Some(guard.clone());
-                    let resp = ui.add(
-                        crate::ui_kit::compat::decimal_drag_value(&mut value_edit)
-                            .range(0.0..=max_val as f64)
-                            .speed(1.0)
-                            .width(field_w),
-                    );
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::SpinButton,
-                            resp.enabled(),
-                            t!("anchor.value").to_string(),
-                        )
-                    });
-                    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.value"));
-                    if resp.gained_focus() {
-                        guard.gained(ui.ctx(), doc);
+                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.tick"));
+                if resp.gained_focus() {
+                    guard.gained(ui.ctx(), doc);
+                }
+                if resp.changed() {
+                    let new_tick = tick_edit.max(0.0) as u32;
+                    if new_tick != req.tick {
+                        let old_tick = req.tick;
+                        doc.apply_automation_edits(vec![move_anchor_edit(
+                            req.node,
+                            req.track_idx,
+                            req.lane_idx,
+                            &target,
+                            old_tick,
+                            new_tick,
+                            value,
+                        )]);
+                        req.tick = new_tick;
+                        changed = true;
                     }
-                    if resp.changed() {
-                        let new_value = target.from_display_value(value_edit as f32);
-                        if new_value != value {
-                            doc.apply_automation_edits(vec![move_anchor_edit(
-                                req.node,
-                                req.track_idx,
-                                req.lane_idx,
-                                &target,
-                                req.tick,
-                                req.tick,
-                                new_value,
-                            )]);
-                            changed = true;
-                        }
-                    }
-                    if resp.lost_focus() {
-                        guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_value").as_ref());
-                    }
-                });
-                if let Some(menu) = menu.as_mut() {
-                    crate::widgets::menu::separator(ui);
-                    menu_action = crate::widgets::menu::popup_scroll(
-                        ui,
-                        ("anchor_popup_menu_scroll", req.tick),
-                        |ui| crate::widgets::context_menu::render_menu(ui, menu),
-                    );
+                }
+                if resp.lost_focus() {
+                    guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_tick").as_ref());
                 }
             });
-        });
-
-    if menu_action.is_some() {
-        close = true;
-    }
-    if req.opened_frame != frame && !close {
-        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let press_origin = ctx.input(|i| {
-            i.pointer
-                .any_pressed()
-                .then(|| i.pointer.press_origin())
-                .flatten()
-        });
-        let clicked_outside =
-            press_origin.is_some_and(|p| !crate::view_interaction::overlay_at(ctx, p));
-        if esc || clicked_outside {
-            close = true;
-        }
-    }
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [label_w, row_h],
+                    egui::Label::new(t!("anchor.value").as_ref()),
+                );
+                let guard = lane_guard(
+                    ui,
+                    "popup_value",
+                    req.node,
+                    req.track_idx,
+                    req.lane_idx,
+                    &target,
+                );
+                value_guard = Some(guard.clone());
+                let resp = ui.add(
+                    crate::ui_kit::compat::decimal_drag_value(&mut value_edit)
+                        .range(0.0..=max_val as f64)
+                        .speed(1.0)
+                        .width(field_w),
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::SpinButton,
+                        resp.enabled(),
+                        t!("anchor.value").to_string(),
+                    )
+                });
+                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.value"));
+                if resp.gained_focus() {
+                    guard.gained(ui.ctx(), doc);
+                }
+                if resp.changed() {
+                    let new_value = target.from_display_value(value_edit as f32);
+                    if new_value != value {
+                        doc.apply_automation_edits(vec![move_anchor_edit(
+                            req.node,
+                            req.track_idx,
+                            req.lane_idx,
+                            &target,
+                            req.tick,
+                            req.tick,
+                            new_value,
+                        )]);
+                        changed = true;
+                    }
+                }
+                if resp.lost_focus() {
+                    guard.lost(ui.ctx(), doc, t!("undo.edit_anchor_value").as_ref());
+                }
+            });
+            if let Some(menu) = menu.as_mut() {
+                crate::widgets::menu::separator(ui);
+                menu_action = crate::widgets::menu::popup_scroll(
+                    ui,
+                    ("anchor_popup_menu_scroll", req.tick),
+                    |ui| crate::widgets::context_menu::render_menu(ui, menu),
+                );
+            }
+        },
+    );
+    let close = menu_action.is_some() || shell_close;
     outcome.changed = changed;
     outcome.action = menu_action;
     if close {

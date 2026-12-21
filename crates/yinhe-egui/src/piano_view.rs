@@ -13,7 +13,7 @@ mod aspect;
 pub mod automation_panel;
 mod bg;
 mod brush;
-mod context_menu;
+pub(crate) mod context_menu;
 pub(crate) mod drag;
 mod follow;
 mod gpu;
