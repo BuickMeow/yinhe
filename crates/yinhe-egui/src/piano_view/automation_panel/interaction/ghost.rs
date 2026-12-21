@@ -2,6 +2,7 @@ use crate::piano_view::automation_panel::constants::HOVER_DELAY;
 
 use super::InteractionCtx;
 use super::drag::AutoDrag;
+use super::drag::{curve_drag_shape, segment_drag_values};
 use super::hit_test::{compute_ctrl_from_mouse, merge_ctrl_shape};
 use super::hover::{CtrlEnd, HoverTooltip};
 use yinhe_types::SegmentShape;
@@ -103,6 +104,59 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
                 })
             })
         }
+        AutoDrag::DragSegment {
+            left_tick,
+            right_tick,
+            start_mouse_value,
+            left_value,
+            right_value,
+            step,
+        } => {
+            let delta = cur_value - start_mouse_value;
+            if delta.abs() <= 1e-6 {
+                return None;
+            }
+            let (nl, nr) = segment_drag_values(
+                start_mouse_value,
+                cur_value,
+                left_value,
+                right_value,
+                step,
+                ctx.value_cap,
+            );
+            if (nl - left_value).abs() <= 1e-6 && (nr - right_value).abs() <= 1e-6 {
+                return None;
+            }
+            let mut moves = vec![(left_tick, left_tick, nl)];
+            if !step {
+                moves.push((right_tick, right_tick, nr));
+            }
+            ctx.lane.map(|l| AutomationGhost::Move {
+                lane: build_lane_multi_move(l, &moves),
+                color: ctx.track_color,
+            })
+        }
+        AutoDrag::CurveSegment { prev_tick, start_y } => ctx.lane.and_then(|l| {
+            let idx = l.events.iter().position(|e| e.tick == prev_tick)?;
+            let next = l.events.get(idx + 1)?;
+            let prev = &l.events[idx];
+            let shape = curve_drag_shape(
+                prev.shape,
+                start_y,
+                p.y,
+                ctx.panel_rect.height(),
+                ctx.max_val,
+                prev.value,
+                next.value,
+            );
+            if (start_y - p.y).abs() <= 1.0 || shape == prev.shape {
+                return None;
+            }
+            Some(AutomationGhost::Move {
+                lane: yinhe_wgpu::build_lane_shape_override(l, prev_tick, shape),
+                color: ctx.track_color,
+            })
+        }),
         AutoDrag::MarqueeSelect { .. } | AutoDrag::EraserMarquee { .. } => None,
     }
 }

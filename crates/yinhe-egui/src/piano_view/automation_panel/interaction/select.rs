@@ -8,7 +8,7 @@ use super::selection::{SelOp, SelRectOp, union_anchor_sel_rect};
 use super::{InteractionCtx, ToolResult};
 use crate::widgets::tools_panel::Tool;
 use eframe::egui;
-use yinhe_types::AnchorSelRect;
+use yinhe_types::{AnchorSelRect, SegmentShape};
 
 pub(crate) fn handle_select(
     ctx: &mut InteractionCtx<'_>,
@@ -153,7 +153,7 @@ pub(crate) fn handle_select(
             });
         } else if !(ctx.cmd || ctx.shift)
             && let Some(l) = ctx.lane
-            && let Some((_, tick, value)) = ctx.mouse_info
+            && let Some((p, tick, value)) = ctx.mouse_info
             && hit_line_on_lane(
                 l,
                 tick,
@@ -166,19 +166,29 @@ pub(crate) fn handle_select(
                 ctx.max_val,
             )
         {
-            let value =
-                push_line_insertion(edits, ctx.lane_idx, ctx.track_idx, &ctx.target, l, tick)
-                    .unwrap_or(value);
-            ctx.egui_ctx.data_mut(|d| {
-                d.insert_temp(
-                    ctx.drag_id,
-                    AutoDrag::MoveAnchor {
-                        old_tick: tick,
-                        start_tick: tick,
-                        start_value: value,
-                    },
-                );
-            });
+            // 单击线段不再立即插点：纵向拖动改整段数值，Alt+拖动改曲率；
+            // 插点走双击线段（保持原形状）。
+            let idx = l.events.partition_point(|e| e.tick <= tick);
+            if idx > 0 && idx < l.events.len() {
+                let left = &l.events[idx - 1];
+                let right = &l.events[idx];
+                let drag = if ctx.alt {
+                    AutoDrag::CurveSegment {
+                        prev_tick: left.tick,
+                        start_y: p.y,
+                    }
+                } else {
+                    AutoDrag::DragSegment {
+                        left_tick: left.tick,
+                        right_tick: right.tick,
+                        start_mouse_value: value,
+                        left_value: left.value,
+                        right_value: right.value,
+                        step: left.shape == SegmentShape::Step,
+                    }
+                };
+                ctx.egui_ctx.data_mut(|d| d.insert_temp(ctx.drag_id, drag));
+            }
         } else if let Some((p, _, _)) = ctx.mouse_info {
             if ctx.suppress_blank_marquee {
             } else {
@@ -360,6 +370,7 @@ pub(crate) fn handle_select(
                     ctx.panel_rect,
                     ctx.panel,
                     ctx.max_val,
+                    ctx.value_cap,
                     edits,
                     ctx.track_color,
                 );

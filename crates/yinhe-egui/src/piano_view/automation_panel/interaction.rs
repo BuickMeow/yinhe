@@ -365,13 +365,15 @@ pub(crate) fn handle_automation_interaction(
     }
 
     // 右键点击锚点 → 打开锚点编辑 popup（AR / AM 共用）。
+    let mut anchor_requested = false;
     if ictx.pointer_secondary_clicked
         && ictx.in_grid
         && let Some((_, tick)) = ictx.hit_anchor
         && let Some(lidx) = ictx.lane_idx
         && let Some(l) = ictx.lane
-        && l.events.iter().find(|e| e.tick == tick).is_some()
+        && l.events.iter().any(|e| e.tick == tick)
     {
+        anchor_requested = true;
         let pos = ictx
             .pos
             .unwrap_or_else(|| egui::pos2(panel_rect.min.x, panel_rect.min.y));
@@ -387,6 +389,46 @@ pub(crate) fn handle_automation_interaction(
                 pos,
             ),
         );
+    }
+    // 右键点击线段 → 保持/直线/曲线形状菜单。
+    if !anchor_requested
+        && ictx.pointer_secondary_clicked
+        && ictx.in_grid
+        && ictx.hit_anchor.is_none()
+        && ictx.hit_ctrl.is_none()
+        && let Some(l) = ictx.lane
+        && let Some(lidx) = ictx.lane_idx
+        && let Some((_, tick, value)) = ictx.mouse_info
+        && hit_line_on_lane(
+            l,
+            tick,
+            value,
+            ictx.ppu,
+            ictx.scroll_x,
+            ictx.grid_area.min.x,
+            ictx.panel_rect.min.y,
+            ictx.panel,
+            ictx.max_val,
+        )
+    {
+        let idx = l.events.partition_point(|e| e.tick <= tick);
+        if idx > 0 && idx < l.events.len() {
+            let pos = ictx
+                .pos
+                .unwrap_or_else(|| egui::pos2(panel_rect.min.x, panel_rect.min.y));
+            crate::widgets::segment_popup::request(
+                &egui_ctx,
+                crate::widgets::segment_popup::SegmentPopupRequest {
+                    doc_id: crate::context_menu_target::active_doc_identity(&egui_ctx).doc_id,
+                    pos,
+                    opened_frame: egui_ctx.cumulative_frame_nr(),
+                    track_idx,
+                    lane_idx: lidx,
+                    target: ictx.target.clone(),
+                    tick: l.events[idx - 1].tick,
+                },
+            );
+        }
     }
 
     let ghost = ghost::compute_ghost(&mut ictx);

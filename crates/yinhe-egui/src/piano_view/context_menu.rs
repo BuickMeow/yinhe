@@ -417,6 +417,9 @@ pub(crate) fn show_am_context_menu(
     ppq: u32,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
 ) {
+    if crate::widgets::segment_popup::opened_this_frame(ui.ctx()) {
+        return;
+    }
     let id = ui.scope_id().with("am_context_menu");
     let resp = ui.interact(grid_area, id, egui::Sense::hover());
     let cid = id.with("ctx");

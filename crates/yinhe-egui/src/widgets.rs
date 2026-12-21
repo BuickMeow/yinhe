@@ -29,6 +29,7 @@ pub(crate) mod reorder;
 pub(crate) mod rows;
 pub(crate) mod scroll;
 pub mod scrollbar;
+pub(crate) mod segment_popup;
 pub(crate) mod segmented;
 pub mod selection_actions;
 pub mod split_handle;

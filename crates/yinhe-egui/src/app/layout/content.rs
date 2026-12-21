@@ -502,6 +502,20 @@ impl App {
             }
         }
 
+        // 自动化线段右键形状菜单。
+        if let Some(idx) = self.docs.workspace_mut().active_doc {
+            let changed = self
+                .docs
+                .workspace_mut()
+                .documents
+                .get_mut(idx)
+                .map(|doc| crate::widgets::segment_popup::show(ui.ctx(), doc))
+                .unwrap_or(false);
+            if changed {
+                self.notify_audio_model_changed();
+            }
+        }
+
         // 锚点右键 popup（编辑字段 + 原右键菜单，AR / AM 共用）：此处可安全拿到活动文档可变借用。
         if let Some(idx) = self.docs.workspace_mut().active_doc {
             let outcome = self
