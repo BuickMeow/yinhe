@@ -5,7 +5,8 @@
 //! 字符串，复制也不阻塞 UI。
 //!
 //! 文件布局（全小端）：
-//! - header: magic `YHCL` + version u8 + kind u8
+//! - header: magic `YHCL` + version u8 + kind u8 + source_ppq u32（v2 起；
+//!   v1 没有 PPQ，读取时按未知处理）
 //! - notes: count u64，随后每条 12 字节
 //!   `start_tick u32 | end_tick u32 | velocity u8 | key u8 | track u16`
 //! - automation: clip_count u32，随后每个 clip:
@@ -35,7 +36,8 @@ use crate::clipboard::{
 };
 
 const MAGIC: &[u8; 4] = b"YHCL";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+const VERSION_LEGACY_NO_PPQ: u8 = 1;
 const KIND_NOTES: u8 = 0;
 const KIND_AUTOMATION: u8 = 1;
 const NOTE_ENTRY_SIZE: u64 = 12;
@@ -99,6 +101,7 @@ pub fn write_notes(path: &Path, clipboard: &NotesClipboard) -> io::Result<()> {
     let mut w = BufWriter::new(File::create(path)?);
     w.write_all(MAGIC)?;
     w.write_all(&[VERSION, KIND_NOTES])?;
+    w.write_all(&clipboard.source_ppq.unwrap_or(0).to_le_bytes())?;
     match &clipboard.data {
         NotesClipboardData::Materialized(notes) => {
             w.write_all(&(notes.len() as u64).to_le_bytes())?;
@@ -131,6 +134,7 @@ pub fn write_automation(path: &Path, clipboard: &AutomationClipboard) -> io::Res
     let mut w = BufWriter::new(File::create(path)?);
     w.write_all(MAGIC)?;
     w.write_all(&[VERSION, KIND_AUTOMATION])?;
+    w.write_all(&clipboard.source_ppq.unwrap_or(0).to_le_bytes())?;
     w.write_all(&(clips.len() as u32).to_le_bytes())?;
     for clip in &clips {
         write_target(&mut w, &clip.target)?;
@@ -156,11 +160,19 @@ pub fn read(path: &Path) -> io::Result<ClipboardContent> {
     }
     let mut version = [0u8; 1];
     r.read_exact(&mut version)?;
-    if version[0] != VERSION {
-        return Err(invalid("unsupported version"));
-    }
+    let legacy_no_ppq = match version[0] {
+        VERSION => false,
+        VERSION_LEGACY_NO_PPQ => true,
+        _ => return Err(invalid("unsupported version")),
+    };
     let mut kind = [0u8; 1];
     r.read_exact(&mut kind)?;
+    let source_ppq = if legacy_no_ppq {
+        None
+    } else {
+        let ppq = read_u32(&mut r)?;
+        (ppq > 0).then_some(ppq)
+    };
     match kind[0] {
         KIND_NOTES => {
             let count = read_u64(&mut r)?;
@@ -186,7 +198,7 @@ pub fn read(path: &Path) -> io::Result<ClipboardContent> {
                 ));
             }
             Ok(ClipboardContent::Notes(NotesClipboard::from_materialized(
-                notes,
+                notes, source_ppq,
             )))
         }
         KIND_AUTOMATION => {
@@ -211,7 +223,7 @@ pub fn read(path: &Path) -> io::Result<ClipboardContent> {
                 clips.push(AutomationClip { target, events });
             }
             Ok(ClipboardContent::Automation(
-                AutomationClipboard::from_materialized(clips),
+                AutomationClipboard::from_materialized(clips, source_ppq),
             ))
         }
         _ => Err(invalid("unknown clipboard kind")),
@@ -505,12 +517,13 @@ mod tests {
                 127u8,
             ),
         ];
-        let clipboard = NotesClipboard::from_materialized(notes);
+        let clipboard = NotesClipboard::from_materialized(notes, Some(480));
         write_notes(&path, &clipboard).unwrap();
         let back = read(&path).unwrap();
         let _ = fs::remove_file(&path);
         match back {
             ClipboardContent::Notes(cb) => {
+                assert_eq!(cb.source_ppq, Some(480), "v2 文件应保留源 PPQ");
                 let collected = cb.collect();
                 assert_eq!(collected.len(), 2);
                 assert_eq!(collected[0].0.start_tick, 100);
@@ -572,12 +585,14 @@ mod tests {
                     },
                 })
                 .collect(),
+            Some(960),
         );
         write_automation(&path, &clipboard).unwrap();
         let back = read(&path).unwrap();
         let _ = fs::remove_file(&path);
         match back {
             ClipboardContent::Automation(cb) => {
+                assert_eq!(cb.source_ppq, Some(960), "v2 文件应保留源 PPQ");
                 let clips = cb.collect();
                 assert_eq!(clips.len(), targets.len());
                 for (clip, expected) in clips.iter().zip(&targets) {
@@ -599,6 +614,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&[VERSION, KIND_AUTOMATION]);
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // source_ppq
         bytes.extend_from_slice(&1u32.to_le_bytes()); // clip_count
         bytes.push(9); // 未知 target tag
         fs::write(&path, &bytes).unwrap();
@@ -612,6 +628,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&[VERSION, KIND_AUTOMATION]);
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // source_ppq
         bytes.extend_from_slice(&1u32.to_le_bytes()); // clip_count
         bytes.extend_from_slice(&[0, 1, 2]); // Param, PluginInstrument, ch 2
         bytes.extend_from_slice(&7u32.to_le_bytes()); // id
@@ -628,6 +645,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&[VERSION, KIND_AUTOMATION]);
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // source_ppq
         bytes.extend_from_slice(&1u32.to_le_bytes()); // clip_count
         bytes.extend_from_slice(&[0, 9, 0]); // Param，未知 device tag 9
         bytes.extend_from_slice(&1u32.to_le_bytes()); // id
@@ -635,6 +653,29 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         assert!(read(&path).is_err());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reads_legacy_v1_file_with_unknown_source_ppq() {
+        let path = temp_path("legacy-v1");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&[VERSION_LEGACY_NO_PPQ, KIND_NOTES]);
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&100u32.to_le_bytes());
+        bytes.extend_from_slice(&200u32.to_le_bytes());
+        bytes.extend_from_slice(&[90, 60]);
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let back = read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        let ClipboardContent::Notes(cb) = back else {
+            panic!("期望 v1 音符剪贴板");
+        };
+        assert_eq!(cb.source_ppq, None, "v1 无 PPQ 字段，应标记为未知");
+        let notes = cb.collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].0.start_tick, notes[0].0.end_tick), (100, 200));
     }
 
     #[test]

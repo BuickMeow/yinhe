@@ -210,7 +210,8 @@ pub fn to_notes_clipboard(
             ));
         }
     }
-    NotesClipboard::from_materialized(materialized)
+    // 既有 Domino 导入已按目标 PPQ 重采样，转换后的 tick 即目标工程 PPQ。
+    NotesClipboard::from_materialized(materialized, Some(target_ppq))
 }
 
 #[cfg(test)]

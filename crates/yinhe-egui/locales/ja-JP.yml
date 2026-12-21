@@ -1599,3 +1599,12 @@ toast.pr_blocked_master: "Master トラックでは「%{tool}」を使用でき�
 toast.pr_blocked_hidden: "現在のトラックはピアノロールに表示されていないため「%{tool}」を使用できません"
 toast.pr_blocked_locked: "現在のトラックはロックされているため「%{tool}」を使用できません"
 toast.pr_blocked_unsupported: "現在のトラックはこの編集に対応していないため「%{tool}」を使用できません"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ が一致しません"
+dialog.ppq_paste.summary: "クリップボードの内容は PPQ %{source} 由来ですが、このプロジェクトは PPQ %{target} です。"
+dialog.ppq_paste.detail: "内容：%{content}、tick 範囲 %{min}–%{max}、長さ %{span} tick（元のプロジェクトでは約 %{src} 拍、そのまま貼り付けると約 %{dst} 拍）。"
+dialog.ppq_paste.behavior: "PPQ は自動変換されません：元の tick 値をそのまま貼り付けるため、音符の長さやイベント間隔は PPQ の比率に応じて変化します（元位置への貼り付けでは絶対位置も変化します）。元の音楽時間を保つには、キャンセルしてプロジェクトの PPQ を手動で調整するか、貼り付けた後に選択内容を %{ratio}× で手動スケールしてください。"
+dialog.ppq_paste.confirm: "元の tick のまま貼り付ける"
+dialog.ppq_paste.notes: "%{n} 個の音符"
+dialog.ppq_paste.automation: "%{n} 個のオートメーションアンカー"

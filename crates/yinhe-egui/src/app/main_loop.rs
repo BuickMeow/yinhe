@@ -1090,6 +1090,7 @@ impl eframe::App for App {
         self.poll_midi7z(ui.ctx());
         self.show_midi7z_ui(ui.ctx());
         self.show_dialogs(ui);
+        self.show_pending_ppq_paste(ui.ctx());
         self.show_unsaved_dialog(ui);
 
         // ── 阻塞式错误窗口（队列逐条确认；取消/中止不属于错误）──

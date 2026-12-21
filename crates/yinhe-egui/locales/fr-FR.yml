@@ -1589,3 +1589,12 @@ toast.pr_blocked_master: "La piste Master ne peut pas utiliser « %{tool} »"
 toast.pr_blocked_hidden: "La piste actuelle est masquée dans le piano roll ; impossible d'utiliser « %{tool} »"
 toast.pr_blocked_locked: "La piste actuelle est verrouillée ; impossible d'utiliser « %{tool} »"
 toast.pr_blocked_unsupported: "Cette piste ne prend pas en charge cette édition ; impossible d'utiliser « %{tool} »"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ différent"
+dialog.ppq_paste.summary: "Le contenu du presse-papiers provient du PPQ %{source}, alors que ce projet utilise le PPQ %{target}."
+dialog.ppq_paste.detail: "Contenu : %{content}, plage de ticks : %{min}–%{max}, durée : %{span} ticks (environ %{src} temps dans la source, environ %{dst} temps si collé tel quel)."
+dialog.ppq_paste.behavior: "Le PPQ n’est pas converti automatiquement : les valeurs de tick d’origine seront collées, donc les durées des notes et les espacements des événements varieront selon le rapport de PPQ (les positions absolues changent aussi lors d’un collage à l’emplacement d’origine). Pour conserver le timing musical d’origine, annulez et ajustez manuellement le PPQ du projet, ou collez puis redimensionnez manuellement la sélection par %{ratio}×."
+dialog.ppq_paste.confirm: "Coller avec les ticks d’origine"
+dialog.ppq_paste.notes: "%{n} notes"
+dialog.ppq_paste.automation: "%{n} points d’automatisation"

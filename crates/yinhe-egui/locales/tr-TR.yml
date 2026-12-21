@@ -1594,3 +1594,12 @@ toast.pr_blocked_master: "Master parça „%{tool}“ aracını kullanamaz"
 toast.pr_blocked_hidden: "Geçerli parça piyano rulosunda gizli; „%{tool}“ kullanılamıyor"
 toast.pr_blocked_locked: "Geçerli parça kilitli; „%{tool}“ kullanılamıyor"
 toast.pr_blocked_unsupported: "Geçerli parça bu düzenlemeyi desteklemiyor; „%{tool}“ kullanılamıyor"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ uyuşmazlığı"
+dialog.ppq_paste.summary: "Pano içeriği PPQ %{source} değerinden geliyor, ancak bu proje PPQ %{target} kullanıyor."
+dialog.ppq_paste.detail: "İçerik: %{content}, tick aralığı: %{min}–%{max}, uzunluk: %{span} tick (kaynakta yaklaşık %{src} vuruş, olduğu gibi yapıştırılırsa yaklaşık %{dst} vuruş)."
+dialog.ppq_paste.behavior: "PPQ otomatik dönüştürülmez: özgün tick değerleri yapıştırılır, bu nedenle nota uzunlukları ve olay aralıkları PPQ oranına göre ölçeklenir (özgün konuma yapıştırırken mutlak konumlar da değişir). Özgün müzikal zamanlamayı korumak için iptal edip proje PPQ değerini elle ayarlayın ya da yapıştırdıktan sonra seçimi %{ratio}× oranında elle ölçekleyin."
+dialog.ppq_paste.confirm: "Özgün tick değerleriyle yapıştır"
+dialog.ppq_paste.notes: "%{n} nota"
+dialog.ppq_paste.automation: "%{n} otomasyon çapası"

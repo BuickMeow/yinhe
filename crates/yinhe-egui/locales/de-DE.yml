@@ -1589,3 +1589,12 @@ toast.pr_blocked_master: "Die Master-Spur kann „%{tool}“ nicht verwenden"
 toast.pr_blocked_hidden: "Die aktuelle Spur ist im Piano-Roll ausgeblendet; „%{tool}“ nicht verfügbar"
 toast.pr_blocked_locked: "Die aktuelle Spur ist gesperrt; „%{tool}“ nicht verfügbar"
 toast.pr_blocked_unsupported: "Diese Spur unterstützt diese Bearbeitung nicht; „%{tool}“ nicht verfügbar"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ stimmt nicht überein"
+dialog.ppq_paste.summary: "Der Inhalt der Zwischenablage stammt aus PPQ %{source}, dieses Projekt verwendet jedoch PPQ %{target}."
+dialog.ppq_paste.detail: "Inhalt: %{content}, Tick-Bereich: %{min}–%{max}, Länge: %{span} Ticks (im Quellprojekt etwa %{src} Schläge, unverändert eingefügt etwa %{dst} Schläge)."
+dialog.ppq_paste.behavior: "PPQ wird nicht automatisch umgerechnet: Die ursprünglichen Tick-Werte werden eingefügt, sodass sich Notenlängen und Ereignisabstände entsprechend dem PPQ-Verhältnis skalieren (beim Einfügen an der Originalposition ändert sich auch die absolute Position). Um das ursprüngliche musikalische Timing zu erhalten, abbrechen und die Projekt-PPQ manuell anpassen oder nach dem Einfügen die Auswahl manuell um %{ratio}× skalieren."
+dialog.ppq_paste.confirm: "Mit ursprünglichen Ticks einfügen"
+dialog.ppq_paste.notes: "%{n} Noten"
+dialog.ppq_paste.automation: "%{n} Automatisierungsanker"

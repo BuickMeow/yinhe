@@ -1592,3 +1592,12 @@ toast.pr_blocked_master: "Master track can't use \"%{tool}\""
 toast.pr_blocked_hidden: "Current track is hidden in the piano roll; can't use \"%{tool}\""
 toast.pr_blocked_locked: "Current track is locked; can't use \"%{tool}\""
 toast.pr_blocked_unsupported: "Current track doesn't support this edit; can't use \"%{tool}\""
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ Mismatch"
+dialog.ppq_paste.summary: "The clipboard content comes from PPQ %{source}, while this project uses PPQ %{target}."
+dialog.ppq_paste.detail: "Content: %{content}, tick range: %{min}–%{max}, span: %{span} ticks (about %{src} beats in the source, about %{dst} beats if pasted as-is)."
+dialog.ppq_paste.behavior: "PPQ is not converted automatically: original tick values will be pasted, so note lengths and event spacing will scale with the PPQ ratio (absolute positions also change with original-position paste). To keep the original musical timing, cancel and adjust the project PPQ manually, or paste and then manually scale the selected content by %{ratio}×."
+dialog.ppq_paste.confirm: "Paste with original ticks"
+dialog.ppq_paste.notes: "%{n} notes"
+dialog.ppq_paste.automation: "%{n} automation anchors"

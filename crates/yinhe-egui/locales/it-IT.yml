@@ -1593,3 +1593,12 @@ toast.pr_blocked_master: "La traccia Master non può usare «%{tool}»"
 toast.pr_blocked_hidden: "La traccia attuale è nascosta nel piano roll; impossibile usare «%{tool}»"
 toast.pr_blocked_locked: "La traccia attuale è bloccata; impossibile usare «%{tool}»"
 toast.pr_blocked_unsupported: "Questa traccia non supporta questa modifica; impossibile usare «%{tool}»"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ non corrispondente"
+dialog.ppq_paste.summary: "Il contenuto degli appunti proviene da PPQ %{source}, mentre questo progetto usa PPQ %{target}."
+dialog.ppq_paste.detail: "Contenuto: %{content}, intervallo tick: %{min}–%{max}, durata: %{span} tick (circa %{src} battute nella sorgente, circa %{dst} battute se incollato così com’è)."
+dialog.ppq_paste.behavior: "Il PPQ non viene convertito automaticamente: verranno incollati i valori tick originali, quindi durate delle note e intervalli degli eventi cambieranno in base al rapporto PPQ (anche le posizioni assolute cambiano incollando nella posizione originale). Per mantenere il tempo musicale originale, annulla e regola manualmente il PPQ del progetto, oppure incolla e ridimensiona manualmente la selezione di %{ratio}×."
+dialog.ppq_paste.confirm: "Incolla con i tick originali"
+dialog.ppq_paste.notes: "%{n} note"
+dialog.ppq_paste.automation: "%{n} ancore di automazione"

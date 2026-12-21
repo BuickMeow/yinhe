@@ -28,23 +28,28 @@ pub enum NotesClipboardData {
 #[derive(Clone)]
 pub struct NotesClipboard {
     pub data: NotesClipboardData,
+    /// 复制时源工程的 PPQ；旧版跨实例剪贴板文件没有该字段，记为 `None`。
+    pub source_ppq: Option<u32>,
 }
 
 impl NotesClipboard {
-    /// 同实例复制：O(1) 的结构共享快照。
+    /// 同实例复制：O(1) 的结构共享快照；源 PPQ 随快照一起固定。
     pub fn from_snapshot(snapshot: Arc<YinModel>, selection: Selection) -> Self {
+        let source_ppq = Some(snapshot.meta.ppq).filter(|&p| p > 0);
         Self {
             data: NotesClipboardData::Snapshot {
                 snapshot,
                 selection,
             },
+            source_ppq,
         }
     }
 
-    /// 跨实例加载：已物化的音符列表。
-    pub fn from_materialized(notes: Vec<(Note, u8)>) -> Self {
+    /// 跨实例加载：已物化的音符列表；源 PPQ 由文件头/Domino 载荷传入。
+    pub fn from_materialized(notes: Vec<(Note, u8)>, source_ppq: Option<u32>) -> Self {
         Self {
             data: NotesClipboardData::Materialized(notes),
+            source_ppq: source_ppq.filter(|&p| p > 0),
         }
     }
 
@@ -119,6 +124,8 @@ pub enum AutomationClipboardData {
 #[derive(Clone)]
 pub struct AutomationClipboard {
     pub data: AutomationClipboardData,
+    /// 复制时源工程的 PPQ；旧版跨实例剪贴板文件没有该字段，记为 `None`。
+    pub source_ppq: Option<u32>,
 }
 
 impl AutomationClipboard {
@@ -127,6 +134,7 @@ impl AutomationClipboard {
         tracks: Vec<Arc<TrackData>>,
         conductor: Arc<ConductorData>,
         selections: Vec<AutomationSelection>,
+        source_ppq: Option<u32>,
     ) -> Self {
         Self {
             data: AutomationClipboardData::Snapshot {
@@ -134,13 +142,15 @@ impl AutomationClipboard {
                 conductor,
                 selections,
             },
+            source_ppq: source_ppq.filter(|&p| p > 0),
         }
     }
 
     /// 跨实例加载：已物化的事件列表。
-    pub fn from_materialized(clips: Vec<AutomationClip>) -> Self {
+    pub fn from_materialized(clips: Vec<AutomationClip>, source_ppq: Option<u32>) -> Self {
         Self {
             data: AutomationClipboardData::Materialized(clips),
+            source_ppq: source_ppq.filter(|&p| p > 0),
         }
     }
 
@@ -216,6 +226,36 @@ pub enum PasteMode {
     Flipped,
 }
 
+/// 剪贴板内容类别（跨 PPQ 提示文案用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardPasteKind {
+    Notes,
+    Automation,
+}
+
+/// 跨 PPQ 粘贴前检查结果：仅在源/目标 PPQ 不同且当前落点模式会改变音乐时间时产生。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PpqPasteMismatch {
+    pub source_ppq: u32,
+    pub target_ppq: u32,
+    pub kind: ClipboardPasteKind,
+    /// 音符数或自动化锚点数。
+    pub count: usize,
+    /// 内容最小时钟（音符起点 / 自动化最小 tick）。
+    pub min_tick: u32,
+    /// 内容最大时钟（音符最大 end_tick / 自动化最大 tick）。
+    pub max_tick: u32,
+    /// 音符内容是否包含非零时值（gate = end - start）。
+    pub has_duration: bool,
+}
+
+impl PpqPasteMismatch {
+    /// 片段跨度（tick）。
+    pub fn span_ticks(self) -> u32 {
+        self.max_tick.saturating_sub(self.min_tick)
+    }
+}
+
 /// 应用级剪贴板内容。音符与自动化互斥：最后一次复制决定内容类型，
 /// 粘贴按内容类型分派（不再依赖「当前有无锚点选中」猜测）。
 #[derive(Clone, Default)]
@@ -229,6 +269,99 @@ pub enum ClipboardContent {
 impl ClipboardContent {
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
+    }
+
+    /// 复制时记录的源工程 PPQ。
+    pub fn source_ppq(&self) -> Option<u32> {
+        match self {
+            Self::Empty => None,
+            Self::Notes(cb) => cb.source_ppq,
+            Self::Automation(cb) => cb.source_ppq,
+        }
+    }
+
+    /// 跨 PPQ 粘贴预检。
+    ///
+    /// 返回 `Some` 表示默认按原 tick 粘贴会改变音乐时间，需要提示；返回 `None`
+    /// 包括：PPQ 相同、旧剪贴板不知道源 PPQ，以及粘贴到光标时相对 tick 与 gate
+    /// 都为零的纯点内容（如单个/同一 tick 的无 gate 自动化锚点）。
+    pub fn ppq_paste_mismatch(&self, target_ppq: u32, mode: PasteMode) -> Option<PpqPasteMismatch> {
+        let source_ppq = self.source_ppq()?;
+        let target_ppq = target_ppq.max(1);
+        if source_ppq == target_ppq {
+            return None;
+        }
+        match self {
+            Self::Empty => None,
+            Self::Notes(cb) => {
+                let mut count = 0usize;
+                let mut min_start = u32::MAX;
+                let mut max_start = 0u32;
+                let mut max_end = 0u32;
+                let mut has_duration = false;
+                cb.for_each_note(|note, _| {
+                    count += 1;
+                    min_start = min_start.min(note.start_tick);
+                    max_start = max_start.max(note.start_tick);
+                    max_end = max_end.max(note.end_tick);
+                    has_duration |= note.end_tick > note.start_tick;
+                });
+                if count == 0 {
+                    return None;
+                }
+                let affected = match mode {
+                    PasteMode::AtOriginal => min_start > 0 || max_end > 0,
+                    PasteMode::AtCursor | PasteMode::Flipped => {
+                        has_duration || max_start > min_start
+                    }
+                };
+                affected.then_some(PpqPasteMismatch {
+                    source_ppq,
+                    target_ppq,
+                    kind: ClipboardPasteKind::Notes,
+                    count,
+                    min_tick: min_start,
+                    max_tick: max_end,
+                    has_duration,
+                })
+            }
+            Self::Automation(cb) => {
+                let clips = cb.collect();
+                let mut count = 0usize;
+                let mut min_tick = u32::MAX;
+                let mut max_tick = 0u32;
+                let mut any_nonzero = false;
+                let mut any_span = false;
+                for clip in &clips {
+                    if clip.events.is_empty() {
+                        continue;
+                    }
+                    let clip_min = clip.events.iter().map(|(t, _, _)| *t).min().unwrap_or(0);
+                    let clip_max = clip.events.iter().map(|(t, _, _)| *t).max().unwrap_or(0);
+                    min_tick = min_tick.min(clip_min);
+                    max_tick = max_tick.max(clip_max);
+                    count += clip.events.len();
+                    any_nonzero |= clip_max > 0;
+                    any_span |= clip_max > clip_min;
+                }
+                if count == 0 {
+                    return None;
+                }
+                let affected = match mode {
+                    PasteMode::AtOriginal => any_nonzero,
+                    PasteMode::AtCursor | PasteMode::Flipped => any_span,
+                };
+                affected.then_some(PpqPasteMismatch {
+                    source_ppq,
+                    target_ppq,
+                    kind: ClipboardPasteKind::Automation,
+                    count,
+                    min_tick,
+                    max_tick,
+                    has_duration: false,
+                })
+            }
+        }
     }
 }
 
@@ -287,7 +420,7 @@ mod tests {
                 sel_rects: vec![rect(400.0, 600.0)],
             },
         ];
-        let cb = AutomationClipboard::from_snapshot(tracks, conductor, selections);
+        let cb = AutomationClipboard::from_snapshot(tracks, conductor, selections, Some(480));
 
         let clips = cb.collect();
         assert_eq!(clips.len(), 2);
@@ -312,7 +445,8 @@ mod tests {
             target: cc,
             sel_rects: vec![rect(0.0, 1000.0)],
         }];
-        let cb = AutomationClipboard::from_snapshot(tracks.clone(), conductor, selections);
+        let cb =
+            AutomationClipboard::from_snapshot(tracks.clone(), conductor, selections, Some(480));
 
         // 模拟文档编辑：Arc::make_mut 触发 COW
         let mut edited = tracks[0].clone();
@@ -339,7 +473,122 @@ mod tests {
                 target: cc,
                 sel_rects: vec![rect(500.0, 600.0)],
             }],
+            Some(480),
         );
         assert!(cb.collect().is_empty());
+    }
+
+    #[test]
+    fn ppq_mismatch_condition_respects_mode_and_span() {
+        use super::super::clipboard::{ClipboardPasteKind, PasteMode};
+        let note = |start_tick: u32, end_tick: u32| Note {
+            id: 0,
+            start_tick,
+            end_tick,
+            velocity: 100,
+            track: 0,
+        };
+        let notes = ClipboardContent::Notes(NotesClipboard::from_materialized(
+            vec![(note(480, 480), 60)],
+            Some(480),
+        ));
+        assert_eq!(notes.ppq_paste_mismatch(480, PasteMode::AtCursor), None);
+        assert_eq!(
+            notes.ppq_paste_mismatch(960, PasteMode::AtCursor),
+            None,
+            "同 tick、无 gate 的音符粘到光标不改变时间"
+        );
+        assert_eq!(
+            notes.ppq_paste_mismatch(960, PasteMode::AtOriginal),
+            Some(PpqPasteMismatch {
+                source_ppq: 480,
+                target_ppq: 960,
+                kind: ClipboardPasteKind::Notes,
+                count: 1,
+                min_tick: 480,
+                max_tick: 480,
+                has_duration: false,
+            }),
+            "原位粘贴保留绝对 tick，跨 PPQ 会改变拍位置"
+        );
+
+        let gated = ClipboardContent::Notes(NotesClipboard::from_materialized(
+            vec![(note(480, 720), 60)],
+            Some(480),
+        ));
+        let m = gated
+            .ppq_paste_mismatch(960, PasteMode::AtCursor)
+            .expect("音符 gate 会随 PPQ 缩放");
+        assert_eq!(m.kind, ClipboardPasteKind::Notes);
+        assert_eq!(m.count, 1);
+        assert_eq!(m.span_ticks(), 240);
+        assert!(m.has_duration);
+
+        let spaced = ClipboardContent::Notes(NotesClipboard::from_materialized(
+            vec![(note(0, 0), 60), (note(240, 240), 62)],
+            Some(480),
+        ));
+        assert!(
+            spaced
+                .ppq_paste_mismatch(960, PasteMode::AtCursor)
+                .is_some(),
+            "相对 tick 间隔跨 PPQ 会缩放"
+        );
+
+        let unknown = ClipboardContent::Notes(NotesClipboard::from_materialized(
+            vec![(note(480, 720), 60)],
+            None,
+        ));
+        assert_eq!(unknown.ppq_paste_mismatch(960, PasteMode::AtCursor), None);
+
+        let target = AutomationTarget::CC { controller: 74 };
+        let automation = |events: Vec<(u32, f32, SegmentShape)>| {
+            ClipboardContent::Automation(AutomationClipboard::from_materialized(
+                vec![AutomationClip {
+                    target: target.clone(),
+                    events,
+                }],
+                Some(480),
+            ))
+        };
+        let single = automation(vec![(240, 0.5, SegmentShape::Step)]);
+        assert_eq!(
+            single.ppq_paste_mismatch(960, PasteMode::AtCursor),
+            None,
+            "单个无 gate 锚点粘到光标不改变音乐时间"
+        );
+        assert_eq!(single.ppq_paste_mismatch(960, PasteMode::Flipped), None);
+        assert!(
+            single
+                .ppq_paste_mismatch(960, PasteMode::AtOriginal)
+                .is_some()
+        );
+
+        let same_tick = automation(vec![
+            (240, 0.1, SegmentShape::Step),
+            (240, 0.9, SegmentShape::Step),
+        ]);
+        assert_eq!(same_tick.ppq_paste_mismatch(960, PasteMode::AtCursor), None);
+
+        let spaced = automation(vec![
+            (240, 0.1, SegmentShape::Step),
+            (480, 0.9, SegmentShape::Step),
+        ]);
+        let m = spaced
+            .ppq_paste_mismatch(960, PasteMode::AtCursor)
+            .expect("多 tick 锚点相对间隔会缩放");
+        assert_eq!(m.kind, ClipboardPasteKind::Automation);
+        assert_eq!(m.count, 2);
+        assert_eq!(m.span_ticks(), 240);
+        assert!(!m.has_duration);
+    }
+
+    #[test]
+    fn snapshot_notes_capture_model_ppq() {
+        let mut model = YinModel::default();
+        model.meta.ppq = 960;
+        let selection = Selection::default();
+        let cb = NotesClipboard::from_snapshot(Arc::new(model), selection);
+        assert_eq!(cb.source_ppq, Some(960));
     }
 }

@@ -4,6 +4,7 @@ use crate::widgets::toast::model::toast_text;
 use rust_i18n::t;
 
 use crate::app::App;
+use crate::dialogs::ppq_paste::PendingPpqPaste;
 use yinhe_editor_core::{
     ClipboardContent, NotesClipboard, document::Document, history::UndoAction,
 };
@@ -99,8 +100,9 @@ impl App {
         &mut self,
         mode: yinhe_editor_core::clipboard::PasteMode,
     ) {
-        use yinhe_editor_core::clipboard::PasteMode;
-
+        if self.dialogs.pending_ppq_paste.is_some() {
+            return;
+        }
         let Some(idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
@@ -110,27 +112,101 @@ impl App {
         if !self.clipboard.resolve_paste() && !self.load_domino_clipboard(idx) {
             return;
         }
-
-        let doc = &self.docs.workspace_mut().documents[idx];
-        let doc_id = doc.doc_id;
-        let cursor = doc.edit.cursor_tick.unwrap_or(0.0);
-        let chained = mode == PasteMode::AtCursor;
-        let effective_cursor = if chained {
+        let snapshot = self.clipboard.snapshot();
+        if snapshot.is_empty() {
+            return;
+        }
+        let (doc_id, revision, target_ppq, cursor) = {
+            let doc = &self.docs.workspace().documents[idx];
+            (
+                doc.doc_id,
+                doc.data.revision,
+                doc.data.model.meta.ppq,
+                doc.edit.cursor_tick.unwrap_or(0.0),
+            )
+        };
+        let effective_cursor = if mode == yinhe_editor_core::clipboard::PasteMode::AtCursor {
             cursor + f64::from(self.clipboard.offset(doc_id, cursor))
         } else {
             cursor
         };
-        let advance = match self.clipboard.snapshot().as_ref() {
+        if let Some(mismatch) = snapshot.ppq_paste_mismatch(target_ppq, mode) {
+            self.dialogs.pending_ppq_paste = Some(PendingPpqPaste {
+                doc_id,
+                revision,
+                mode,
+                clipboard: snapshot,
+                mismatch,
+                cursor,
+                effective_cursor,
+            });
+            return;
+        }
+        self.perform_paste_snapshot(idx, snapshot, mode, cursor, effective_cursor);
+    }
+
+    /// 显示跨 PPQ 粘贴确认弹窗；确认后按原 tick 执行，取消不做任何修改。
+    pub(crate) fn show_pending_ppq_paste(&mut self, ctx: &eframe::egui::Context) {
+        let Some(mismatch) = self
+            .dialogs
+            .pending_ppq_paste
+            .as_ref()
+            .map(|pending| pending.mismatch)
+        else {
+            return;
+        };
+        let Some(confirm) = crate::dialogs::ppq_paste::show(ctx, &mismatch) else {
+            return;
+        };
+        let Some(pending) = self.dialogs.pending_ppq_paste.take() else {
+            return;
+        };
+        ctx.request_repaint();
+        if !confirm {
+            return;
+        }
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return;
+        };
+        let Some(doc) = self.docs.workspace().documents.get(idx) else {
+            return;
+        };
+        if doc.doc_id != pending.doc_id || doc.data.revision != pending.revision {
+            return;
+        }
+        self.perform_paste_snapshot(
+            idx,
+            pending.clipboard,
+            pending.mode,
+            pending.cursor,
+            pending.effective_cursor,
+        );
+    }
+
+    /// 把已解析的剪贴板快照粘贴到目标文档（跨 PPQ 提示确认后也走这里）。
+    fn perform_paste_snapshot(
+        &mut self,
+        idx: usize,
+        snapshot: std::sync::Arc<ClipboardContent>,
+        mode: yinhe_editor_core::clipboard::PasteMode,
+        cursor: f64,
+        effective_cursor: f64,
+    ) {
+        use yinhe_editor_core::clipboard::PasteMode;
+
+        let doc_id = self.docs.workspace().documents[idx].doc_id;
+        let chained = mode == PasteMode::AtCursor;
+        let advance = match snapshot.as_ref() {
             ClipboardContent::Empty => None,
             ClipboardContent::Notes(cb) => {
-                let track_selected = self.docs.workspace_mut().documents[idx]
+                let track_selected = self.docs.workspace().documents[idx]
                     .edit
                     .track_selected
                     .clone();
                 // 粘贴保留真实 MIDI 音高；若包含当前音阶模式隐藏的调外音，
                 // 落点后展开高亮展示结果（不隐式改音）。
                 let out_of_scale = {
-                    let doc = &self.docs.workspace_mut().documents[idx];
+                    let doc = &self.docs.workspace().documents[idx];
                     let layout = &doc.edit.pianoroll_view.layout;
                     if doc.edit.scale_view_mode == yinhe_types::ScaleViewMode::Scale
                         && layout.mode == yinhe_types::ScaleViewMode::Scale
@@ -269,6 +345,25 @@ mod tests {
             doc.data.model.tracks[track as usize].automation_lanes[0].events,
             cc
         );
+    }
+
+    #[test]
+    fn note_snapshot_records_source_ppq() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        std::sync::Arc::make_mut(&mut doc.data.model).meta.ppq = 960;
+        let track = doc.data.model.notes[60]
+            .iter()
+            .next()
+            .expect("主旋律")
+            .track;
+        doc.edit
+            .selected
+            .add_rect_track(0, 480, 0, yinhe_types::MAX_KEY, track, track);
+        let ClipboardContent::Notes(cb) = super::note_snapshot(&doc).expect("应复制音符")
+        else {
+            panic!("应复制音符");
+        };
+        assert_eq!(cb.source_ppq, Some(960));
     }
 
     #[test]

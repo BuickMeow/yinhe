@@ -1594,3 +1594,12 @@ toast.pr_blocked_master: "Ścieżka Master nie może użyć „%{tool}”"
 toast.pr_blocked_hidden: "Bieżąca ścieżka jest ukryta w piano rollu; nie można użyć „%{tool}”"
 toast.pr_blocked_locked: "Bieżąca ścieżka jest zablokowana; nie można użyć „%{tool}”"
 toast.pr_blocked_unsupported: "Bieżąca ścieżka nie obsługuje tej edycji; nie można użyć „%{tool}”"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "Niezgodny PPQ"
+dialog.ppq_paste.summary: "Zawartość schowka pochodzi z PPQ %{source}, a ten projekt używa PPQ %{target}."
+dialog.ppq_paste.detail: "Zawartość: %{content}, zakres ticków: %{min}–%{max}, długość: %{span} ticków (w źródle około %{src} uderzeń, po wklejeniu bez zmian około %{dst} uderzeń)."
+dialog.ppq_paste.behavior: "PPQ nie jest konwertowane automatycznie: zostaną wklejone oryginalne wartości ticków, więc długości nut i odstępy zdarzeń zmienią się proporcjonalnie do PPQ (przy wklejaniu w pierwotnym miejscu zmienią się też pozycje bezwzględne). Aby zachować oryginalny czas muzyczny, anuluj i ręcznie dostosuj PPQ projektu albo wklej i ręcznie przeskaluj zaznaczenie przez %{ratio}×."
+dialog.ppq_paste.confirm: "Wklej z oryginalnymi tickami"
+dialog.ppq_paste.notes: "%{n} nut"
+dialog.ppq_paste.automation: "%{n} punktów automatyzacji"

@@ -1592,3 +1592,12 @@ toast.pr_blocked_master: "Master 音轨不能使用「%{tool}」"
 toast.pr_blocked_hidden: "当前音轨未在钢琴卷帘中显示，无法使用「%{tool}」"
 toast.pr_blocked_locked: "当前音轨已锁定，无法使用「%{tool}」"
 toast.pr_blocked_unsupported: "当前音轨不支持此编辑，无法使用「%{tool}」"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ 不一致"
+dialog.ppq_paste.summary: "剪贴板片段来自 PPQ %{source}，当前工程 PPQ 为 %{target}。"
+dialog.ppq_paste.detail: "内容：%{content}，tick 范围 %{min}–%{max}，跨度 %{span} tick（源工程约 %{src} 拍，原样粘贴后约 %{dst} 拍）。"
+dialog.ppq_paste.behavior: "默认不会自动换算 PPQ：将保持原 tick 数值粘贴，音符时值与事件间隔会随 PPQ 比例变化（原位粘贴时绝对位置也会变化）。若要保留原音乐时间，请取消后手动调整工程 PPQ，或粘贴后按 %{ratio}× 手动缩放选中片段。"
+dialog.ppq_paste.confirm: "仍按原 tick 粘贴"
+dialog.ppq_paste.notes: "%{n} 个音符"
+dialog.ppq_paste.automation: "%{n} 个自动化锚点"

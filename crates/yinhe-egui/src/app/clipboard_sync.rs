@@ -238,7 +238,10 @@ mod tests {
     fn clipboard_snapshot_shares_materialized_data_until_replaced() {
         let mut clipboard = EditorClipboard::with_system(None);
         clipboard.replace(ClipboardContent::Notes(
-            yinhe_editor_core::NotesClipboard::from_materialized(vec![(Default::default(), 60)]),
+            yinhe_editor_core::NotesClipboard::from_materialized(
+                vec![(Default::default(), 60)],
+                None,
+            ),
         ));
         let snapshot = clipboard.snapshot();
         assert!(Arc::ptr_eq(&snapshot, &clipboard.snapshot()));

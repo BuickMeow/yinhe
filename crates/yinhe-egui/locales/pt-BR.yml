@@ -1593,3 +1593,12 @@ toast.pr_blocked_master: "A trilha Master não pode usar «%{tool}»"
 toast.pr_blocked_hidden: "A trilha atual está oculta no piano roll; não é possível usar «%{tool}»"
 toast.pr_blocked_locked: "A trilha atual está bloqueada; não é possível usar «%{tool}»"
 toast.pr_blocked_unsupported: "Esta trilha não suporta esta edição; não é possível usar «%{tool}»"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "PPQ diferente"
+dialog.ppq_paste.summary: "O conteúdo da área de transferência vem de PPQ %{source}, enquanto este projeto usa PPQ %{target}."
+dialog.ppq_paste.detail: "Conteúdo: %{content}, intervalo de ticks: %{min}–%{max}, duração: %{span} ticks (aproximadamente %{src} tempos na origem, aproximadamente %{dst} tempos se colado como está)."
+dialog.ppq_paste.behavior: "O PPQ não é convertido automaticamente: os valores de tick originais serão colados, então as durações das notas e os intervalos entre eventos mudarão conforme a proporção de PPQ (as posições absolutas também mudam ao colar na posição original). Para manter o tempo musical original, cancele e ajuste manualmente o PPQ do projeto, ou cole e depois redimensione manualmente a seleção em %{ratio}×."
+dialog.ppq_paste.confirm: "Colar com os ticks originais"
+dialog.ppq_paste.notes: "%{n} notas"
+dialog.ppq_paste.automation: "%{n} âncoras de automação"

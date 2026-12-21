@@ -26,4 +26,6 @@ pub(crate) struct DialogState {
     pub insert_pc: crate::dialogs::insert_event::InsertPcState,
     /// 批处理弹窗是否打开。
     pub batch_open: bool,
+    /// 跨 PPQ 粘贴待确认。
+    pub pending_ppq_paste: Option<crate::dialogs::ppq_paste::PendingPpqPaste>,
 }

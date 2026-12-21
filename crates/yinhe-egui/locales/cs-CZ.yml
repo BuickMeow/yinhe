@@ -1594,3 +1594,12 @@ toast.pr_blocked_master: "Stopa Master nemůže použít „%{tool}“"
 toast.pr_blocked_hidden: "Aktuální stopa je skrytá v piano rollu; nelze použít „%{tool}“"
 toast.pr_blocked_locked: "Aktuální stopa je uzamčená; nelze použít „%{tool}“"
 toast.pr_blocked_unsupported: "Aktuální stopa tuto úpravu nepodporuje; nelze použít „%{tool}“"
+
+# ── PPQ paste warning ──
+dialog.ppq_paste.title: "Neshoda PPQ"
+dialog.ppq_paste.summary: "Obsah schránky pochází z PPQ %{source}, ale tento projekt používá PPQ %{target}."
+dialog.ppq_paste.detail: "Obsah: %{content}, rozsah ticků: %{min}–%{max}, délka: %{span} ticků (ve zdroji přibližně %{src} dob, po vložení beze změny přibližně %{dst} dob)."
+dialog.ppq_paste.behavior: "PPQ se nepřevádí automaticky: vloží se původní hodnoty ticků, takže délky not a rozestupy událostí se změní podle poměru PPQ (při vložení na původní pozici se změní i absolutní pozice). Chcete-li zachovat původní hudební časování, zrušte akci a ručně upravte PPQ projektu, nebo po vložení ručně změňte měřítko výběru na %{ratio}×."
+dialog.ppq_paste.confirm: "Vložit s původními ticky"
+dialog.ppq_paste.notes: "%{n} not"
+dialog.ppq_paste.automation: "%{n} bodů automatizace"

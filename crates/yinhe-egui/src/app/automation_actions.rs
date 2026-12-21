@@ -213,6 +213,7 @@ impl App {
                     doc.data.model.tracks.clone(),
                     doc.data.model.conductor.clone(),
                     selections,
+                    Some(doc.data.model.meta.ppq),
                 ),
             ));
     }
