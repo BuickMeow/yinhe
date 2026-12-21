@@ -298,26 +298,8 @@ pub(crate) fn show_target_combo(
                         {
                             chosen = Some(SegmentShape::linear_curve());
                         }
-                        let open_id = ui
-                            .make_persistent_id(("am_shape_curve_presets_open", shape_w.to_bits()));
-                        let mut curves_open = ui
-                            .ctx()
-                            .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-                        let is_curve =
-                            !matches!(current, SegmentShape::Step) && !current.is_linear();
-                        if ui
-                            .add(crate::widgets::menu::menu_item_button(
-                                ui,
-                                is_curve,
-                                curve_label.as_ref(),
-                            ))
-                            .clicked()
-                        {
-                            curves_open = !curves_open;
-                            ui.ctx().data_mut(|d| d.insert_temp(open_id, curves_open));
-                        }
-                        if curves_open {
-                            ui.separator();
+                        ui.menu_button(curve_label.as_ref(), |ui| {
+                            ui.set_min_width(crate::scaling::scaled_font(ui.ctx(), 230.0));
                             let mut row =
                                 SlotRow::new().fixed(crate::scaling::scaled_font(ui.ctx(), 52.0));
                             for _ in EASING_DIRECTIONS {
@@ -357,7 +339,7 @@ pub(crate) fn show_target_combo(
                                     }
                                 });
                             }
-                        }
+                        });
                         chosen
                     },
                 ) {
