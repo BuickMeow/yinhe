@@ -22,10 +22,10 @@ pub(crate) fn picker_viewport_id() -> egui::ViewportId {
 /// 选择器左侧分类页签。
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PickerTab {
-    /// 全部（所有插件 + 内置 XSynth）。
+    /// 全部（所有插件 + 内置合成器）。
     #[default]
     All,
-    /// 乐器（内置 XSynth + 插件乐器）。
+    /// 乐器（内置合成器 + 插件乐器）。
     Instrument,
     /// 效果器（插件效果器）。
     Effect,
@@ -33,8 +33,8 @@ pub(crate) enum PickerTab {
     Extension,
 }
 
-/// 选择器中内置 XSynth 行的选中 id（非插件条目）。
-const XS_SELECTED_ID: &str = "__xsynth__";
+/// 选择器中内置合成器行的选中 id（非插件条目）。
+const BUILTIN_SELECTED_ID: &str = "__builtin__";
 
 impl PickerTab {
     const ALL: [Self; 4] = [Self::All, Self::Instrument, Self::Effect, Self::Extension];
@@ -68,8 +68,8 @@ impl PickerTab {
         }
     }
 
-    /// 是否显示内置 XSynth 项（全部 / 乐器分类）。
-    fn shows_xsynth(self) -> bool {
+    /// 是否显示内置合成器项（全部 / 乐器分类）。
+    fn shows_builtin(self) -> bool {
         matches!(self, Self::All | Self::Instrument)
     }
 }
@@ -79,7 +79,7 @@ impl PickerTab {
 enum PickerKind {
     /// 效果器：选中插件加到 `target` 的 insert 链。
     Effect { target: InsertTarget },
-    /// 乐器：选中插件挂到 MIDI 通道；内置 XSynth 项 = 清除插件挂载。
+    /// 乐器：选中插件挂到 MIDI 通道；内置合成器项 = 清除插件挂载。
     Instrument { channel: u8 },
     /// 重新定位：把选中插件写回 `target` 的指定槽位（保留槽位顺序）。
     Relocate { target: InsertTarget, slot: usize },
@@ -132,7 +132,7 @@ impl PickerKind {
         }
     }
 
-    /// 点击内置 XSynth（仅乐器）：清空该通道的插件乐器链（回到默认 XSynth）。
+    /// 点击内置合成器（仅乐器）：清空该通道的插件乐器链（回到默认内置合成器）。
     fn pick_builtin(self, actions: &mut Vec<MixAction>) {
         if let Self::Instrument { channel } = self {
             actions.push(MixAction::ClearInstruments { channel });
@@ -156,7 +156,7 @@ fn clear_instruments_count(app: &App, kind: PickerKind) -> usize {
     let PickerKind::Instrument { channel } = kind else {
         return 0;
     };
-    if app.mix_host.ui.picker_selected.as_deref() != Some(XS_SELECTED_ID) {
+    if app.mix_host.ui.picker_selected.as_deref() != Some(BUILTIN_SELECTED_ID) {
         return 0;
     }
     let Some(idx) = app.docs.workspace().active_doc else {
@@ -170,12 +170,12 @@ fn clear_instruments_count(app: &App, kind: PickerKind) -> usize {
         .map_or(0, |rack| rack.instruments.len())
 }
 
-/// 加载当前选中项（双击 / 「好」共用）：插件按语境分派，XSynth 清空乐器链。
+/// 加载当前选中项（双击 / 「好」共用）：插件按语境分派，内置合成器清空乐器链。
 fn pick_selected(app: &App, kind: PickerKind, actions: &mut Vec<MixAction>) {
     let Some(sel) = app.mix_host.ui.picker_selected.clone() else {
         return;
     };
-    if sel == XS_SELECTED_ID {
+    if sel == BUILTIN_SELECTED_ID {
         kind.pick_builtin(actions);
         return;
     }
@@ -220,15 +220,22 @@ fn picker_rows(app: &App, kind: PickerKind, tokens: &Tokens) -> Vec<PickerRowVie
     let tab = app.mix_host.ui.picker_tab;
     let selected = app.mix_host.ui.picker_selected.as_deref();
     let favorites = &app.settings.audio().favorite_plugins;
+    let builtin_label = t!("dock.builtin_synth").to_string();
+    let builtin_matches = filter.is_empty()
+        || builtin_label.to_lowercase().contains(&filter)
+        || "builtin".contains(&filter)
+        || "built-in".contains(&filter)
+        || "built in".contains(&filter)
+        || "synth".contains(&filter);
     let mut rows = Vec::new();
-    if tab.shows_xsynth() && !fav_only && (filter.is_empty() || "xsynth".contains(&filter)) {
+    if tab.shows_builtin() && !fav_only && builtin_matches {
         rows.push(PickerRowView {
-            id: XS_SELECTED_ID.to_owned(),
-            label: "XSynth".to_owned(),
+            id: BUILTIN_SELECTED_ID.to_owned(),
+            label: builtin_label,
             format: yinhe_mixer::PluginFormat::Builtin,
             enabled: true,
-            selected: selected == Some(XS_SELECTED_ID),
-            hover: Some(t!("hint.mix.picker_xsynth").to_string()),
+            selected: selected == Some(BUILTIN_SELECTED_ID),
+            hover: Some(t!("hint.mix.picker_builtin").to_string()),
             header: false,
             height: tokens.px(36.0),
         });
@@ -281,11 +288,11 @@ fn picker_rows(app: &App, kind: PickerKind, tokens: &Tokens) -> Vec<PickerRowVie
     rows
 }
 
-fn format_label(format: yinhe_mixer::PluginFormat) -> &'static str {
+fn format_label(format: yinhe_mixer::PluginFormat) -> String {
     match format {
-        yinhe_mixer::PluginFormat::Clap => "CLAP",
-        yinhe_mixer::PluginFormat::Vst3 => "VST3",
-        yinhe_mixer::PluginFormat::Builtin => "Yinhe",
+        yinhe_mixer::PluginFormat::Clap => "CLAP".to_owned(),
+        yinhe_mixer::PluginFormat::Vst3 => "VST3".to_owned(),
+        yinhe_mixer::PluginFormat::Builtin => t!("mix.picker_format_builtin").to_string(),
     }
 }
 
@@ -414,14 +421,14 @@ fn picker_info_kit(ui: &mut egui::Ui, tokens: &Tokens, app: &mut App, area: egui
             );
             painter.galley(top_pos(area, top), g, tokens.palette.text_2);
         }
-        Some(XS_SELECTED_ID) => {
-            let title = "XSynth";
+        Some(BUILTIN_SELECTED_ID) => {
+            let title = t!("dock.builtin_synth");
             let g = typography::layout_no_wrap(
                 &painter,
                 tokens,
                 TypeStyle::H2,
                 tokens.palette.text,
-                title,
+                title.as_ref(),
             );
             painter.galley(
                 egui::pos2(area.min.x, top + (title_h - g.size().y) * 0.5),
@@ -429,7 +436,11 @@ fn picker_info_kit(ui: &mut egui::Ui, tokens: &Tokens, app: &mut App, area: egui
                 tokens.palette.text,
             );
             let meta_y = top + title_h + tokens.px(6.0);
-            let meta = format!("{} · Yinhe", t!("mix.picker_tab_instrument"));
+            let meta = format!(
+                "{} · {}",
+                t!("mix.picker_tab_instrument"),
+                t!("mix.picker_format_builtin")
+            );
             let meta_g = typography::layout_truncated(
                 &painter,
                 tokens,
@@ -738,7 +749,7 @@ fn picker_middle_kit(
                                     &mut child,
                                     tokens,
                                     &row.label,
-                                    right,
+                                    right.as_str(),
                                     row.selected,
                                     row.enabled,
                                 );

@@ -14,7 +14,7 @@ mod tests;
 use super::PickerTab;
 use crate::mix::plugin_instance::PluginEntry;
 
-const XSYNTH_ID: &str = "__xsynth__";
+const BUILTIN_ID: &str = "__builtin__";
 
 fn scaled(ctx: &egui::Context, base: f32) -> f32 {
     crate::scaling::scaled_font(ctx, base)
@@ -261,20 +261,27 @@ impl TrialState {
         let metrics = self.metrics;
         let query = self.filter.to_lowercase();
         let tab = self.tab;
+        let builtin_label = t!("dock.builtin_synth").to_string();
+        let builtin_matches = query.is_empty()
+            || builtin_label.to_lowercase().contains(&query)
+            || "builtin".contains(&query)
+            || "built-in".contains(&query)
+            || "built in".contains(&query)
+            || "synth".contains(&query);
         let mut items = Vec::new();
         if matches!(tab, PickerTab::All | PickerTab::Instrument)
             && !self.fav_only
-            && (query.is_empty() || "xsynth".contains(&query))
+            && builtin_matches
         {
             items.push(PickerItem {
-                id: XSYNTH_ID.into(),
-                label: "XSynth".into(),
+                id: BUILTIN_ID.into(),
+                label: builtin_label,
                 format: yinhe_mixer::PluginFormat::Builtin,
                 enabled: true,
-                selected: self.selected.as_deref() == Some(XSYNTH_ID),
+                selected: self.selected.as_deref() == Some(BUILTIN_ID),
                 header: false,
                 height: metrics.row_h,
-                hover: Some(t!("hint.mix.picker_xsynth").to_string()),
+                hover: Some(t!("hint.mix.picker_builtin").to_string()),
             });
         }
         let mut list: Vec<&PluginEntry> = self

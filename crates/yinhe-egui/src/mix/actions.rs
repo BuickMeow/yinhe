@@ -69,7 +69,7 @@ pub(crate) enum MixAction {
         channel: u8,
         plugin: PluginEntry,
     },
-    /// 清空某 MIDI 通道的全部插件乐器（回到内置 XSynth）。
+    /// 清空某 MIDI 通道的全部插件乐器（回到内置合成器）。
     ClearInstruments {
         channel: u8,
     },

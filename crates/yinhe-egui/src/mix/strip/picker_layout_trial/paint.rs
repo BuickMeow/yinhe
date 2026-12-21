@@ -1,7 +1,7 @@
 //! 两版原型的共用控件绘制与布局入口。
 
 use super::slots::reference_slots;
-use super::{Engine, Geometry, Metrics, PickerItem, TrialState, XSYNTH_ID, list_tops, scaled};
+use super::{BUILTIN_ID, Engine, Geometry, Metrics, PickerItem, TrialState, list_tops, scaled};
 use crate::mix::plugin_instance::PluginEntry;
 use crate::mix::strip::PickerTab;
 use eframe::egui;
@@ -244,9 +244,9 @@ fn paint_plugin_row(
         egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, item.label.clone())
     });
     let fmt = match item.format {
-        yinhe_mixer::PluginFormat::Clap => "CLAP",
-        yinhe_mixer::PluginFormat::Vst3 => "VST3",
-        yinhe_mixer::PluginFormat::Builtin => "Yinhe",
+        yinhe_mixer::PluginFormat::Clap => "CLAP".to_owned(),
+        yinhe_mixer::PluginFormat::Vst3 => "VST3".to_owned(),
+        yinhe_mixer::PluginFormat::Builtin => t!("mix.picker_format_builtin").to_string(),
     };
     let fmt_color = if enabled {
         crate::theme::text_label()
@@ -254,7 +254,7 @@ fn paint_plugin_row(
         crate::theme::text_disabled()
     };
     let fmt_galley = child.painter().layout_no_wrap(
-        fmt.to_owned(),
+        fmt,
         egui::FontId::proportional(scaled(&ctx, crate::theme::SMALL_FONT)),
         fmt_color,
     );
@@ -430,9 +430,9 @@ fn format_kind(entry: &PluginEntry) -> String {
         t!("mix.picker_tab_extension")
     };
     let format = match entry.format {
-        yinhe_mixer::PluginFormat::Clap => "CLAP",
-        yinhe_mixer::PluginFormat::Vst3 => "VST3",
-        yinhe_mixer::PluginFormat::Builtin => "Yinhe",
+        yinhe_mixer::PluginFormat::Clap => "CLAP".to_owned(),
+        yinhe_mixer::PluginFormat::Vst3 => "VST3".to_owned(),
+        yinhe_mixer::PluginFormat::Builtin => t!("mix.picker_format_builtin").to_string(),
     };
     format!("{kind} · {format}")
 }
@@ -451,16 +451,20 @@ fn paint_info_body(ui: &mut egui::Ui, state: &mut TrialState, geo: &mut Geometry
             geo.info_title = Some(resp.rect);
             return;
         };
-        if sel == XSYNTH_ID {
+        if sel == BUILTIN_ID {
             let title = ui.label(
-                egui::RichText::new("XSynth")
+                egui::RichText::new(t!("dock.builtin_synth").to_string())
                     .size(scaled(&ctx, crate::theme::SUB_TITLE_FONT))
                     .color(crate::theme::text_primary()),
             );
             let meta = ui.label(
-                egui::RichText::new(format!("{} · Yinhe", t!("mix.picker_tab_instrument")))
-                    .size(scaled(&ctx, crate::theme::SMALL_FONT))
-                    .color(crate::theme::text_label()),
+                egui::RichText::new(format!(
+                    "{} · {}",
+                    t!("mix.picker_tab_instrument"),
+                    t!("mix.picker_format_builtin")
+                ))
+                .size(scaled(&ctx, crate::theme::SMALL_FONT))
+                .color(crate::theme::text_label()),
             );
             ui.add_space(crate::theme::GAP);
             let body = ui.label(

@@ -419,7 +419,7 @@ fn show_rack_output(
             format!(
                 "{} · {}",
                 t!("rack.output.shared"),
-                t!("rack.output.requires_yinhe_cpu")
+                t!("rack.output.requires_builtin_synth_cpu")
             ),
         );
     } else {

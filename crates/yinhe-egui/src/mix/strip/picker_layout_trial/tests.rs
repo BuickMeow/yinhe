@@ -404,9 +404,10 @@ fn plugin_picker_interactions_trial() {
             .iter()
             .map(|(label, _, _)| label.as_str())
             .collect();
+        let builtin_label = t!("dock.builtin_synth").to_string();
         assert!(
-            !labels.contains(&"XSynth"),
-            "{engine:?} 收藏筛选隐藏 XSynth: {labels:?}"
+            !labels.contains(&builtin_label.as_str()),
+            "{engine:?} 收藏筛选隐藏内置合成器: {labels:?}"
         );
         assert!(
             labels.contains(&"Vital"),
@@ -661,7 +662,7 @@ fn production_screenshot(
             app.mix_host.ui.picker_tab = PickerTab::Instrument;
             app.mix_host.ui.picker_filter.clear();
             app.mix_host.ui.picker_fav_only = false;
-            app.mix_host.ui.picker_selected = Some(selected.unwrap_or("__xsynth__").to_owned());
+            app.mix_host.ui.picker_selected = Some(selected.unwrap_or("__builtin__").to_owned());
             app.mix_host.ui.instrument_picker_for = Some(0);
             ProductionPickerPreview(app)
         });

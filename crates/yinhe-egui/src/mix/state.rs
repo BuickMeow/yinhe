@@ -44,15 +44,15 @@ pub(crate) struct MixUiState {
     /// 本帧 CH 显示编号（ChannelId -> CH n）。
     pub(crate) channel_display: std::collections::HashMap<ChannelId, u32>,
     /// 发送面板打开目标（None = 关闭）。
-    /// XSynth 配置窗口目标（源通道；None = 关闭）。
+    /// 内置合成器配置窗口目标（源通道；None = 关闭）。
     pub(crate) synth_config_for: Option<u8>,
     /// 乐器选择器目标：MIDI 通道（挂载点）；None = 未打开。
     pub(crate) instrument_picker_for: Option<u8>,
     pub(crate) picker_filter: String,
     /// 插件选择器左侧分类页签（打开时按语境初始化）。
     pub(crate) picker_tab: strip::PickerTab,
-    /// 插件选择器当前选中条目 id（`PluginEntry.id`；内置 XSynth 用
-    /// [`strip::XS_SELECTED_ID`]）。
+    /// 插件选择器当前选中条目 id（`PluginEntry.id`；内置合成器用
+    /// [`strip::BUILTIN_SELECTED_ID`]）。
     pub(crate) picker_selected: Option<String>,
     /// 插件选择器星标筛选（点亮 = 只显示已收藏插件）。
     pub(crate) picker_fav_only: bool,

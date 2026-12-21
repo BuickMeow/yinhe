@@ -2,6 +2,7 @@ use crate::widgets::toast::model::toast_text;
 use eframe::egui;
 
 use crate::app::App;
+use rust_i18n::t;
 use yinhe_editor_core::profile::Cap;
 
 use yinhe_theme::AutomationTargetLabel;
@@ -618,9 +619,9 @@ impl App {
         );
     }
 
-    /// 「添加自动化」窗口：按该轨的乐器设备（XSynth / 插件）收集条目并打开。
+    /// 「添加自动化」窗口：按该轨的乐器设备（内置合成器 / 插件）收集条目并打开。
     ///
-    /// 自动化属于设备：XSynth 设备列内置参数（CC/PB/RPN + 自定义 CC）；
+    /// 自动化属于设备：内置合成器设备列内置参数（CC/PB/RPN + 自定义 CC）；
     /// 插件设备列插件参数（数千个走窗口虚拟滚动）。
     pub(crate) fn open_automation_picker(&mut self, ctx: &egui::Context, track_idx: usize) {
         let Some((title, device_name, entries, _)) = self.automation_picker_entries(track_idx)
@@ -677,7 +678,7 @@ impl App {
             let track = doc.data.model.tracks.get(track_idx)?;
             let track_name = track.name.clone();
             let ch = track.global_channel();
-            // 该通道的乐器链（可多个）：空 = 内置 XSynth。
+            // 该通道的乐器链（可多个）：空 = 内置合成器。
             let instruments: Vec<(u64, String)> = doc
                 .mixer
                 .racks
@@ -690,7 +691,7 @@ impl App {
                 })
                 .unwrap_or_default();
             if midi_only || instruments.is_empty() {
-                // XSynth 设备：内置参数（音源 + 通道 DSP；跳过 Tempo，那是工程级）。
+                // 内置合成器设备：内置参数（音源 + 通道 DSP；跳过 Tempo，那是工程级）。
                 // Pitch Bend 单独提到列表首位（见下方统一插入），这里先排除。
                 let pb = pitch_bend_target(ch);
                 let entries = crate::piano_view::automation_panel::automation_targets(Some(ch))
@@ -701,7 +702,12 @@ impl App {
                         target: t,
                     })
                     .collect();
-                (track_name, "XSynth".to_string(), entries, ch)
+                (
+                    track_name,
+                    t!("dock.builtin_synth").to_string(),
+                    entries,
+                    ch,
+                )
             } else {
                 // 插件设备：**按乐器分组**——逐乐器列出其参数；多乐器时标签前缀乐器名。
                 let multi = instruments.len() > 1;
@@ -746,7 +752,7 @@ impl App {
                 (track_name, device_name, entries, ch)
             }
         };
-        // 每个设备（XSynth / 插件）必备的 Pitch Bend，固定放列表首位。
+        // 每个设备（内置合成器 / 插件）必备的 Pitch Bend，固定放列表首位。
         if midi_only {
             entries.retain(|e| e.target.is_midi_native());
         }
@@ -988,7 +994,7 @@ impl App {
     /// 关闭），用户点 X 只关闭弹窗，点「停靠到侧栏」则把内容搬回右侧栏 Info tab。
     /// 工程设置只在浮窗显示（无停靠入口），点 X 即关闭。
     fn show_float_panels(&mut self, ctx: &egui::Context) {
-        // XSynth 配置窗口（独立于 FloatPanel：按源通道打开）。
+        // 内置合成器配置窗口（独立于 FloatPanel：按源通道打开）。
         if crate::dialogs::synth_config::show_viewport(self, ctx) {
             self.teardown_audio();
         }

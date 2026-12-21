@@ -7,10 +7,10 @@ use yinhe_types::automation::{BUILTIN_SYNTH_PARAMS, CHANNEL_DSP_PARAMS};
 use super::knobs::param_knobs;
 use super::*;
 
-/// 音源面板的自动化目标（通道处理参数在前、XSynth 音源参数在后）。
+/// 音源面板的自动化目标（通道处理参数在前、内置合成器音源参数在后）。
 ///
 /// 通道处理（Volume/Expression/Pan/Cutoff/Resonance）已内置到音源的通道
-/// 处理段，与 XSynth 的 CC 绑定参数一样走低层 `CC lane`（回放广播给通道
+/// 处理段，与内置合成器的 CC 绑定参数一样走低层 `CC lane`（回放广播给通道
 /// 处理段/合成器）；PB/RPN 无低层 lane 形态，保留设备参数
 /// （`ChannelInstrument`）。返回 (target, 显示名, 默认值, 是否居中归零)，
 /// 显示名取参数表自己的名字（如 "Sustain"），不用 CC 目标的通用显示名
@@ -393,7 +393,7 @@ pub(super) fn add_column(ui: &mut egui::Ui, height: f32) -> egui::Response {
     resp
 }
 
-/// 乐器大卡片（永远在最左）：XSynth 旋钮列表 / 插件参数入口；
+/// 乐器大卡片（永远在最左）：内置合成器旋钮列表 / 插件参数入口；
 /// 音频语境显示通道信息。参数拖动写 lane，与效果器卡片同一套机制。
 #[allow(clippy::too_many_arguments)] // dock 卡片上下文透传，见 AGENTS 约定
 pub(super) fn instrument_card(
@@ -414,13 +414,13 @@ pub(super) fn instrument_card(
     is_selected: bool,
 ) -> bool {
     let has_instrument = midi_channel.is_some();
-    let use_xsynth = has_instrument && instrument_plugin.is_none();
+    let use_builtin_synth = has_instrument && instrument_plugin.is_none();
     let is_collapsed = collapsed.contains(&INSTRUMENT_KEY);
     let mut clicked = false;
     let title_text = if has_instrument {
         instrument_plugin
             .map(str::to_string)
-            .unwrap_or_else(|| "Yinhe".to_string())
+            .unwrap_or_else(|| t!("dock.builtin_synth").to_string())
     } else {
         context_label(context)
     };
@@ -516,9 +516,9 @@ pub(super) fn instrument_card(
             );
             crate::widgets::hint::hover(ui.ctx(), &name_resp, t!("hint.dock.instrument_name"));
 
-            // 搜索（仅内置 XSynth 的旋钮参数列表）：默认只显示图标按钮，
+            // 搜索（仅内置合成器的旋钮参数列表）：默认只显示图标按钮，
             // 点击才展开输入框；失焦且为空自动收起。
-            if use_xsynth {
+            if use_builtin_synth {
                 let open_id = ui.scope_id().with("dock_search_open");
                 let mut open = ui
                     .data_mut(|d| d.get_temp::<bool>(open_id))
@@ -549,8 +549,8 @@ pub(super) fn instrument_card(
                 ui.data_mut(|d| d.insert_temp(open_id, open));
             }
 
-            // 界面按钮：插件设备打开原生 GUI；XSynth 打开音色库配置窗口。
-            let (icon, hover) = if use_xsynth {
+            // 界面按钮：插件设备打开原生 GUI；内置合成器打开音色库配置窗口。
+            let (icon, hover) = if use_builtin_synth {
                 (
                     egui_material_icons::icons::ICON_LIBRARY_MUSIC,
                     t!("hint.dock.instrument_gui").to_string(),
@@ -565,7 +565,7 @@ pub(super) fn instrument_card(
                 *open_gui = Some(DockDevice::Instrument);
             }
 
-            // 参数面板入口：内置 XSynth 打开工程级音源参数窗口，
+            // 参数面板入口：内置合成器打开工程级音源参数窗口，
             // 插件乐器打开插件参数列表。
             if icon_button(
                 ui,
@@ -576,14 +576,14 @@ pub(super) fn instrument_card(
             )
             .clicked()
             {
-                if use_xsynth {
+                if use_builtin_synth {
                     *open_synth_params = midi_channel;
                 } else {
                     *open_params = Some(DockDevice::Instrument);
                 }
             }
 
-            // 更换乐器：内置 XSynth 与 VST/CLAP 插件在同一个选择器里切换。
+            // 更换乐器：内置合成器与 VST/CLAP 插件在同一个选择器里切换。
             if icon_button(
                 ui,
                 egui_material_icons::icons::ICON_SWAP_HORIZ,
@@ -606,7 +606,7 @@ pub(super) fn instrument_card(
     );
     child.set_clip_rect(rect);
 
-    if use_xsynth {
+    if use_builtin_synth {
         let needle = search.trim().to_lowercase();
         let filtered: Vec<DockParam> = lane_current
             .iter()
@@ -614,7 +614,7 @@ pub(super) fn instrument_card(
             .cloned()
             .collect();
         egui::ScrollArea::vertical()
-            .id_salt("xsynth_knobs")
+            .id_salt("builtin_synth_knobs")
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 param_knobs(ui, &filtered, knob_actions);

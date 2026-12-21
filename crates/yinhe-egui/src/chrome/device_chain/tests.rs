@@ -4,10 +4,10 @@ use super::*;
 use yinhe_editor_core::document::Document;
 use yinhe_types::automation::{BUILTIN_SYNTH_PARAMS, CHANNEL_DSP_PARAMS, MidiBinding};
 
-/// 音源面板列表：通道处理参数（前 5）+ XSynth 参数（后 7）；显示名用参数表
+/// 音源面板列表：通道处理参数（前 5）+ 内置合成器参数（后 7）；显示名用参数表
 /// 名字（如 "Sustain"），CC 绑定参数走低层 CC lane，PB/RPN 保留设备参数。
 #[test]
-fn instrument_targets_merge_channel_dsp_and_xsynth() {
+fn instrument_targets_merge_channel_dsp_and_builtin_synth() {
     let params = instrument_targets(4);
     assert_eq!(
         params.len(),
@@ -27,7 +27,7 @@ fn instrument_targets_merge_channel_dsp_and_xsynth() {
         .chain(BUILTIN_SYNTH_PARAMS)
         .map(|p| p.name)
         .collect();
-    assert_eq!(names, expect, "顺序应为通道处理参数在前、XSynth 在后");
+    assert_eq!(names, expect, "顺序应为通道处理参数在前、内置合成器在后");
 
     let targets: Vec<AutomationTarget> =
         params.into_iter().map(|(target, _, _, _)| target).collect();
@@ -42,7 +42,7 @@ fn instrument_targets_merge_channel_dsp_and_xsynth() {
             "CC{cc} 应列出"
         );
     }
-    // XSynth：全部内置参数统一为低层 MIDI 目标（CC / PitchBend / RPN）。
+    // 内置合成器：全部内置参数统一为低层 MIDI 目标（CC / PitchBend / RPN）。
     for cc in [64u8, 72, 73] {
         assert!(targets.contains(&AutomationTarget::CC { controller: cc }));
     }
@@ -138,7 +138,7 @@ fn vertical_title_is_centered() {
     ctx.run_ui(Default::default(), |ui| {
         let rect = egui::Rect::from_min_size(egui::pos2(20.0, 40.0), egui::vec2(24.0, 180.0));
         let galley = ui.painter().layout_no_wrap(
-            "XSynth".to_owned(),
+            "内置合成器".to_owned(),
             egui::FontId::proportional(13.0),
             egui::Color32::WHITE,
         );

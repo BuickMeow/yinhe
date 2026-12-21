@@ -1,6 +1,6 @@
 //! 乐器机架：每个 MIDI 通道（TrackData.global_channel()）可挂**多个**乐器插件
 //! 实例（叠加），UI/管理线程持有其生命周期。音符事件广播给链内每个乐器，输出
-//! 相加。空链时该通道使用内置 XSynth。
+//! 相加。空链时该通道使用内置合成器。
 //!
 //! 数据流：
 //! - 选择插件：InsertRef 追加到 doc.mixer.racks[channel].instruments（持久化）→ rack.add
