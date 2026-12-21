@@ -397,3 +397,127 @@ fn shift_click_adds_exact_member() {
         .count();
     assert_eq!(n, 2);
 }
+
+fn linear_lane(events: Vec<(u32, f32)>) -> AutomationLane {
+    let mut lane = tempo_lane(events);
+    for e in &mut lane.events {
+        e.shape = SegmentShape::linear_curve();
+    }
+    lane
+}
+
+fn press_event_with_mods(pos: egui::Pos2, mods: egui::Modifiers) -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::ModifiersChanged(mods));
+    raw.events.push(egui::Event::PointerMoved(pos));
+    raw.events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: mods,
+    });
+    raw
+}
+
+fn release_event_with_mods(pos: egui::Pos2, mods: egui::Modifiers) -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::PointerMoved(pos));
+    raw.events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: mods,
+    });
+    raw
+}
+
+/// 回归：Select 工具拖动线段整体抬升，松手必须提交 MoveBatch，不能恢复旧值。
+#[test]
+fn select_tool_segment_drag_commits_on_release() {
+    let ctx = egui::Context::default();
+    let panel = tempo_panel();
+    let lane = linear_lane(vec![(0, 100.0), (200, 0.0)]);
+    let press = egui::pos2(120.0, 48.0);
+    let drag = egui::pos2(120.0, 28.0);
+    let _ = run_frame_full(&ctx, press_event(press), &panel, &lane, Tool::Select);
+    let (_, _, _, _, ghost) = run_frame_full(&ctx, drag_event(drag), &panel, &lane, Tool::Select);
+    assert!(ghost.is_some(), "拖动线段中应有 ghost 预览");
+    let (edits, _, _, _, ghost) =
+        run_frame_full(&ctx, release_event(drag), &panel, &lane, Tool::Select);
+    assert!(ghost.is_some(), "松手帧应保留 ghost 避免旧线闪现");
+    let moves = edits
+        .iter()
+        .find_map(|e| match e {
+            AutomationEdit::MoveBatch { moves, .. } => Some(moves.clone()),
+            _ => None,
+        })
+        .expect("松手应提交 MoveBatch");
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[0].0, 0);
+    assert_eq!(moves[1].0, 200);
+    assert!((moves[0].2 - 125.0).abs() < 1e-3, "左端值 {}", moves[0].2);
+    assert!((moves[1].2 - 25.0).abs() < 1e-3, "右端值 {}", moves[1].2);
+}
+
+/// Alt 拖动线段曲率同样在 Select 松手时提交 SetShape。
+#[test]
+fn select_tool_curve_segment_drag_commits_on_release() {
+    let ctx = egui::Context::default();
+    let panel = tempo_panel();
+    let lane = linear_lane(vec![(0, 100.0), (200, 0.0)]);
+    let press = egui::pos2(120.0, 48.0);
+    let drag = egui::pos2(120.0, 28.0);
+    let alt = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let _ = run_frame_full(
+        &ctx,
+        press_event_with_mods(press, alt),
+        &panel,
+        &lane,
+        Tool::Select,
+    );
+    let _ = run_frame_full(&ctx, drag_event(drag), &panel, &lane, Tool::Select);
+    let (edits, _, _, _, _) = run_frame_full(
+        &ctx,
+        release_event_with_mods(drag, alt),
+        &panel,
+        &lane,
+        Tool::Select,
+    );
+    assert!(
+        edits
+            .iter()
+            .any(|e| matches!(e, AutomationEdit::SetShape { tick: 0, .. })),
+        "Alt 拖动曲率松手应提交 SetShape，实际 {edits:?}"
+    );
+}
+
+/// 回归：双击线段插入新点后不得残留 DragSegment，否则鼠标空闲移动时线段仍跟随鼠标。
+#[test]
+fn double_click_line_insert_clears_segment_drag() {
+    for tool in [Tool::Pencil, Tool::Select] {
+        let ctx = egui::Context::default();
+        let panel = tempo_panel();
+        let lane = linear_lane(vec![(0, 100.0), (200, 0.0)]);
+        let pos = egui::pos2(120.0, 48.0);
+        let _ = run_frame_full(&ctx, press_event(pos), &panel, &lane, tool);
+        let _ = run_frame_full(&ctx, release_event(pos), &panel, &lane, tool);
+        let _ = run_frame_full(&ctx, press_event(pos), &panel, &lane, tool);
+        let (edits, _, _, _, _) = run_frame_full(&ctx, release_event(pos), &panel, &lane, tool);
+        assert!(
+            edits
+                .iter()
+                .any(|e| matches!(e, AutomationEdit::Add { tick: 120, .. })),
+            "双击线段应在落点插入新锚点（{tool:?}），实际 {edits:?}"
+        );
+        // 鼠标抬起后移动：不得再有 ghost 跟随。
+        let moved = egui::pos2(120.0, 20.0);
+        let (_, _, _, _, ghost) = run_frame_full(&ctx, drag_event(moved), &panel, &lane, tool);
+        assert!(
+            ghost.is_none(),
+            "双击加点后拖拽状态应清除，鼠标移动不得产生 ghost（{tool:?}）"
+        );
+    }
+}

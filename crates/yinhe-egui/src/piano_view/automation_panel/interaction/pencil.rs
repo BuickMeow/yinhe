@@ -12,6 +12,11 @@ pub(crate) fn handle_pencil(
     right_tab: &mut Option<RightTab>,
 ) -> ToolResult {
     if ctx.pointer_double_clicked && ctx.in_grid {
+        // 双击立即结束任何按下态残留拖拽，避免加点后线段仍粘在鼠标上。
+        ctx.egui_ctx.data_mut(|d| {
+            d.remove::<AutoDrag>(ctx.drag_id);
+            d.remove::<(i64, f32)>(ctx.move_offset_id);
+        });
         if let Some((_, tick)) = ctx.hit_anchor {
             if let Some(lidx) = ctx.lane_idx {
                 edits.push(yinhe_types::AutomationEdit::Delete {
@@ -21,7 +26,6 @@ pub(crate) fn handle_pencil(
                     tick,
                 });
             }
-            ctx.egui_ctx.data_mut(|d| d.remove::<AutoDrag>(ctx.drag_id));
         } else if ctx.hit_ctrl.is_none()
             && let Some((_, tick, mouse_value)) = ctx.mouse_info
         {
