@@ -680,12 +680,13 @@ fn vs_main_velocity(
     let track = packed & 0xFFFFu;
     let velocity = (packed >> 16u) & 0x7Fu;
     let key = (packed >> 23u) & 0x1FFu;
-    // reserved bit0 = 置顶层：只画 selected，保证选中的 marker 压在所有未选中之上。
+    // reserved bit0 = 置顶层：选中的 marker 单独在 overlay 层绘制（压在所有未选中之上）。
+    // 基础层跳过选中项，避免同一圆点被 alpha 混合两次导致边缘发暗/变粗。
     let is_overlay = (instance.data.w & 1u) != 0u;
     let selected = in_selection_rects(tick, key, track)
         && !in_exclude_table(key | (track << 9u), tick)
         && selection_filter_passes(key, track, velocity, length);
-    if is_overlay && !selected {
+    if (is_overlay && !selected) || (!is_overlay && selected) {
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return out;
     }
@@ -695,12 +696,20 @@ fn vs_main_velocity(
 
     let marker_x = x_offset + f32(tick) * ppu;
     let gate_px = f32(length) * ppu;
-    let r = max(u.velocity_marker_radius, 2.0);
-    // 左边界留出圆点半径；右边界 = 音符 gate 末端（短音符至少一个圆点宽）。
-    let left = max(marker_x - r, u.keyboard_width);
-    let right = max(marker_x + gate_px, marker_x + r);
-    let pixel_x = left;
-    let pixel_w = max(right - left, r * 2.0);
+    // 选中略微放大（CPU 命中留足余量，不依赖此视觉半径）。
+    let r = max(u.velocity_marker_radius * select(1.0, 1.25, selected), 2.0);
+    let true_left = marker_x - r;
+    let true_right = max(marker_x + gate_px, marker_x + r);
+    if true_right <= u.keyboard_width || true_left >= u.width {
+        out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    // quad 左缘可按视口裁剪，但圆心保持真实坐标（通过 label_rect.x 传给片元）。
+    // 旧实现把左缘夹到 keyboard_width 后仍把圆心算在 quad 左端，长音符滑出
+    // 左边界时会在视口最左侧生成一个假圆点。
+    let pixel_x = max(true_left, u.keyboard_width);
+    let pixel_w = max(true_right - pixel_x, 1.0);
+    let center_local_x = marker_x - (pixel_x + pixel_w * 0.5);
 
     // Y from velocity: 126 级映射（vel=1 已由构建过滤，不显示）。
     // vel 2..=127 → 高度 1..=126 单位：y = (vel-1)/126 * panel_h。
@@ -744,9 +753,10 @@ fn vs_main_velocity(
     var line_color = base_color.rgb * BORDER_DARKEN_FACTOR;
     var fill_color = base_color.rgb;
     if selected {
+        // 保留轨道色，仅提亮；不再使用纯白/纯黑描边（与 PR 音符、CC 锚点一致）。
         let selected_target = select(vec3<f32>(0.0), vec3<f32>(1.0), u.dark_theme != 0u);
         fill_color = mix(base_color.rgb, selected_target, SELECTED_CONTRAST);
-        line_color = selected_target;
+        line_color = mix(base_color.rgb * BORDER_DARKEN_FACTOR, selected_target, SELECTED_CONTRAST);
     }
     out.color = vec4<f32>(line_color, base_color.a);
     out.fill_color = fill_color;
@@ -757,7 +767,7 @@ fn vs_main_velocity(
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
-    out.label_rect = vec4<f32>(0.0);
+    out.label_rect = vec4<f32>(center_local_x, 0.0, 0.0, 0.0);
     out.label_uv = vec4<f32>(0.0);
 
     // key 目前未参与着色；保留解析以保证 packed 布局变化时不会静默错位。
@@ -952,8 +962,8 @@ fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
     let r = max(in.radius, 2.0);
     let border = max(in.border_width, 1.0);
 
-    // 圆心在 quad 左端向右偏移 r；y 始终在 quad 中线。
-    let center = vec2<f32>(-in.half_size.x + r, 0.0);
+    // 圆心由顶点阶段传入 quad 局部坐标（quad 左缘被视口裁剪时仍保持真实位置）。
+    let center = vec2<f32>(in.label_rect.x, 0.0);
     let d = length(p - center);
 
     // 圆点：外圈描边 + 内部填充。

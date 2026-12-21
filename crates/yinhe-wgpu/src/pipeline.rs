@@ -592,7 +592,9 @@ impl RenderPipelineState {
                 entry_point: Some("fs_main_velocity"),
                 targets: &[Some(ColorTargetState {
                     format,
-                    blend: None,
+                    // shader 输出未预乘 rgb + 覆盖 alpha（圆边 AA、gate 线 55%）；
+                    // 必须开启标准 alpha 混合，否则低覆盖率边缘以完整 rgb 覆盖底色发白。
+                    blend: Some(BlendState::ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: compilation_options(),

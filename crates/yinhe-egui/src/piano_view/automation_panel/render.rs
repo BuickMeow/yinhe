@@ -59,8 +59,8 @@ pub(crate) fn render_panel_content(
         track_selected,
         track_colors,
         min_border_width,
-        // 桌面圆点直径 4 逻辑 px：shader 坐标是物理像素，乘 ppp。
-        2.0 * ui.ctx().pixels_per_point(),
+        // 桌面圆点半径 2 逻辑 pt（shader 坐标是逻辑点，随纹理分辨率自动缩放）。
+        2.0,
         show_anchors,
         yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
         max_val_f,

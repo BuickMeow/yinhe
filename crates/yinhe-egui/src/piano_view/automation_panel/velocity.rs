@@ -440,34 +440,72 @@ fn collect_group_edits(
     edits
 }
 
-/// 在已构建的可见 marker 上做屏幕空间命中：圆点优先，其次 gate 横线。
-/// 从后往前找（build_velocity_bars 的输出末尾是绘制最上层）。
+/// 在已构建的可见 marker 上做屏幕空间命中。
+///
+/// 顺序与绘制层级一致：
+/// 1. 先找圆点（圆点永远优先于 gate 横线，避免长音符横线盖住别的圆点）；
+/// 2. 同类候选中，选中音符（GPU overlay 层置顶绘制）先于未选中；
+/// 3. 同层从后往前（build 输出末尾 = 绘制最上层）。
+///
+/// 尺寸与 shader 使用同一逻辑坐标：基础半径 2pt、选中 1.25 倍，再加命中容差；
+/// 不随 ppp 变化（egui 指针坐标也是逻辑点）。
+#[allow(clippy::too_many_arguments)]
 fn hit_test_velocity_marker(
     markers: &[VelocityBarInstance],
     pos: egui::Pos2,
     grid_area: egui::Rect,
     panel_rect: egui::Rect,
     panel: &AutomationPanelView,
-    _ppp: f32,
+    midi: Option<&dyn NoteSource>,
+    selected: &Selection,
+    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
+    pr_track_selected: &std::collections::HashSet<u16>,
 ) -> Option<VelocityBarInstance> {
     let ppu = panel.base.pixels_per_tick;
     let x_offset = grid_area.min.x - panel.base.scroll_x;
-    // 与 shader 的 4px 直径对应到 egui 逻辑点：半径 2pt，再给 4pt 容差。
-    let circle_slop = 2.0 + 4.0;
+    let radius = 2.0;
+    let circle_slop = radius * 1.25 + 4.0;
     let circle_slop_sq = circle_slop * circle_slop;
     let line_slop = 3.0;
 
-    for m in markers.iter().rev() {
+    let center_y = |m: &VelocityBarInstance| {
+        panel_rect.min.y + panel.value_to_y((m.velocity().max(2) - 1) as f32, 126.0)
+    };
+    let is_selected = |m: &VelocityBarInstance| {
+        let Some(midi) = midi else {
+            return false;
+        };
+        resolve_marker_note(Some(midi), *m).is_some_and(|note| {
+            marker_in_selection(&note, m.key(), selected, pr_sel_rect, pr_track_selected)
+        })
+    };
+    let circle_hit = |m: &VelocityBarInstance| {
         let cx = x_offset + m.tick as f32 * ppu;
-        let cy = panel_rect.min.y + panel.value_to_y((m.velocity().max(2) - 1) as f32, 126.0);
+        let cy = center_y(m);
         let dx = pos.x - cx;
         let dy = pos.y - cy;
-        if dx * dx + dy * dy <= circle_slop_sq {
-            return Some(*m);
-        }
+        dx * dx + dy * dy <= circle_slop_sq
+    };
+    let line_hit = |m: &VelocityBarInstance| {
+        let cx = x_offset + m.tick as f32 * ppu;
+        let cy = center_y(m);
+        let dy = pos.y - cy;
         let gate_px = m.length as f32 * ppu;
-        if dy.abs() <= line_slop && pos.x >= cx && pos.x <= cx + gate_px {
-            return Some(*m);
+        dy.abs() <= line_slop && pos.x >= cx && pos.x <= cx + gate_px
+    };
+
+    for pass in [false, true] {
+        // 圆点优先：选中层先于未选中层。
+        for m in markers.iter().rev() {
+            if circle_hit(m) && (is_selected(m) == pass) {
+                return Some(*m);
+            }
+        }
+        // 圆点均未命中才检查 gate 横线，避免横线抢走其他 marker 的圆点。
+        for m in markers.iter().rev() {
+            if line_hit(m) && (is_selected(m) == pass) {
+                return Some(*m);
+            }
         }
     }
     None
@@ -500,7 +538,6 @@ pub(crate) fn handle_velocity_marker_interaction(
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     let down = ui.input(|i| i.pointer.primary_down());
     let released = ui.input(|i| i.pointer.primary_released());
-    let ppp = ui.ctx().pixels_per_point();
     let in_grid = pos.is_some_and(|p| grid_area.contains(p));
 
     let mut drag: Option<MarkerDrag> = ui.ctx().data(|d| d.get_temp(drag_id));
@@ -511,7 +548,19 @@ pub(crate) fn handle_velocity_marker_interaction(
         panel.dirty = true;
     }
     let hit = if in_grid && drag.is_none() {
-        pos.and_then(|p| hit_test_velocity_marker(markers, p, grid_area, panel_rect, panel, ppp))
+        pos.and_then(|p| {
+            hit_test_velocity_marker(
+                markers,
+                p,
+                grid_area,
+                panel_rect,
+                panel,
+                midi,
+                selected,
+                pr_sel_rect,
+                pr_track_selected,
+            )
+        })
     } else {
         None
     };
@@ -810,25 +859,90 @@ mod tests {
         let markers = vec![marker(100, 50, 64, 0, 60)];
         // 126 级映射：vel=64 → y=40。
         assert!(
-            hit_test_velocity_marker(&markers, egui::pos2(100.0, 40.0), grid, grid, &panel, 1.0)
-                .is_some(),
+            hit_test_velocity_marker(
+                &markers,
+                egui::pos2(100.0, 40.0),
+                grid,
+                grid,
+                &panel,
+                None,
+                &Selection::default(),
+                &empty_sel(),
+                &std::collections::HashSet::new()
+            )
+            .is_some(),
             "圆点应命中"
         );
         assert!(
-            hit_test_velocity_marker(&markers, egui::pos2(125.0, 40.0), grid, grid, &panel, 1.0)
-                .is_some(),
+            hit_test_velocity_marker(
+                &markers,
+                egui::pos2(125.0, 40.0),
+                grid,
+                grid,
+                &panel,
+                None,
+                &Selection::default(),
+                &empty_sel(),
+                &std::collections::HashSet::new()
+            )
+            .is_some(),
             "gate 横线应命中"
         );
         assert!(
-            hit_test_velocity_marker(&markers, egui::pos2(100.0, 10.0), grid, grid, &panel, 1.0)
-                .is_none(),
+            hit_test_velocity_marker(
+                &markers,
+                egui::pos2(100.0, 10.0),
+                grid,
+                grid,
+                &panel,
+                None,
+                &Selection::default(),
+                &empty_sel(),
+                &std::collections::HashSet::new()
+            )
+            .is_none(),
             "远离 marker 不应命中"
         );
         assert!(
-            hit_test_velocity_marker(&markers, egui::pos2(200.0, 40.0), grid, grid, &panel, 1.0)
-                .is_none(),
+            hit_test_velocity_marker(
+                &markers,
+                egui::pos2(200.0, 40.0),
+                grid,
+                grid,
+                &panel,
+                None,
+                &Selection::default(),
+                &empty_sel(),
+                &std::collections::HashSet::new()
+            )
+            .is_none(),
             "超出 gate 右端不应命中"
         );
+    }
+
+    #[test]
+    fn circle_priority_beats_gate_line_and_selected_layer_wins() {
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 80.0));
+        // 后绘制的长音符 B 横线穿过 A 的圆心；命中圆心必须返回 A。
+        let markers = vec![marker(100, 20, 64, 0, 60), marker(40, 200, 64, 1, 60)];
+        let hit = hit_test_velocity_marker(
+            &markers,
+            egui::pos2(100.0, 40.0),
+            grid,
+            grid,
+            &panel,
+            None,
+            &Selection::default(),
+            &empty_sel(),
+            &std::collections::HashSet::new(),
+        )
+        .expect("圆心应命中");
+        assert_eq!(hit.tick, 100, "圆点优先于其他 marker 的 gate 横线");
     }
 
     #[test]
