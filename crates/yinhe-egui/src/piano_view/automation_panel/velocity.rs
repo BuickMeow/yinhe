@@ -511,6 +511,77 @@ fn hit_test_velocity_marker(
     None
 }
 
+/// 从原始音符分桶查找鼠标附近的圆点候选（不依赖 LOD 摘要是否保留该音符）。
+///
+/// 只在局部 tick 窗口内按 key 做二分区间查询；选中的音符层优先，随后与
+/// GPU 绘制顺序一致（tick 大、力度小、轨道小的在上）。圆点几何与 shader 共用：
+/// 逻辑半径 2pt、选中 1.25 倍，命中容差 4pt。
+#[allow(clippy::too_many_arguments)]
+fn hit_test_original_dot(
+    midi: Option<&dyn NoteSource>,
+    track_visible: &[bool],
+    pos: egui::Pos2,
+    grid_area: egui::Rect,
+    panel_rect: egui::Rect,
+    panel: &AutomationPanelView,
+    selected: &Selection,
+    pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
+    pr_track_selected: &std::collections::HashSet<u16>,
+) -> Option<(yinhe_types::Note, u8)> {
+    let midi = midi?;
+    let ppu = panel.base.pixels_per_tick;
+    if !ppu.is_finite() || ppu <= 0.0 {
+        return None;
+    }
+    let x_offset = grid_area.min.x - panel.base.scroll_x;
+    let circle_slop = 2.0 * 1.25 + 4.0;
+    let tick_radius = f64::from(circle_slop / ppu).max(1.0);
+    let center_tick = f64::from((pos.x - x_offset) / ppu);
+    let lo_f = (center_tick - tick_radius).max(0.0);
+    let hi_f = (center_tick + tick_radius).max(0.0);
+    let lo = lo_f.floor().min(f64::from(u32::MAX)) as u32;
+    let hi = (hi_f.ceil() + 1.0)
+        .min(f64::from(u32::MAX))
+        .max(f64::from(lo)) as u32;
+    let slop_sq = circle_slop * circle_slop;
+    type DotHitOrder = (bool, u32, u8, u16);
+    let mut best: Option<(DotHitOrder, yinhe_types::Note, u8)> = None;
+    for key in 0u8..=yinhe_types::MAX_KEY {
+        for note in midi.key_notes(key).range(lo, hi) {
+            if note.velocity <= 1 {
+                continue;
+            }
+            if !track_visible
+                .get(note.track as usize)
+                .copied()
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let cx = x_offset + note.start_tick as f32 * ppu;
+            let cy = panel_rect.min.y + panel.value_to_y((note.velocity.max(2) - 1) as f32, 126.0);
+            let dx = pos.x - cx;
+            let dy = pos.y - cy;
+            if dx * dx + dy * dy > slop_sq {
+                continue;
+            }
+            let is_selected =
+                marker_in_selection(note, key, selected, pr_sel_rect, pr_track_selected);
+            // 与 sort_velocity_bars 相反的绘制键：值越大越在上层。
+            let order = (
+                is_selected,
+                note.start_tick,
+                127u8.saturating_sub(note.velocity),
+                u16::MAX.saturating_sub(note.track),
+            );
+            if best.as_ref().is_none_or(|(o, ..)| order > *o) {
+                best = Some((order, *note, key));
+            }
+        }
+    }
+    best.map(|(_, note, key)| (note, key))
+}
+
 /// Select 工具在力度区的 marker 交互：点选/拖动 marker。
 ///
 /// 与 Pencil 的笔划分开：Select 不画笔划，只改选区 + 拖动命中的 marker。
@@ -524,6 +595,7 @@ pub(crate) fn handle_velocity_marker_interaction(
     panel: &mut AutomationPanelView,
     markers: &[VelocityBarInstance],
     midi: Option<&dyn NoteSource>,
+    track_visible: &[bool],
     track_locked: &[bool],
     selected: &mut Selection,
     track_colors: &[[f32; 4]],
@@ -547,19 +619,35 @@ pub(crate) fn handle_velocity_marker_interaction(
         ui.ctx().data_mut(|map| map.remove::<Selection>(restore_id));
         panel.dirty = true;
     }
-    let hit = if in_grid && drag.is_none() {
+    // 命中优先查原始音符圆点（不依赖摘要是否保留该音），再回退到可见 marker
+    // 的 gate 横线；这样 LOD 只改变视觉表达，不改变可编辑对象。
+    let hit: Option<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
         pos.and_then(|p| {
-            hit_test_velocity_marker(
-                markers,
+            hit_test_original_dot(
+                midi,
+                track_visible,
                 p,
                 grid_area,
                 panel_rect,
                 panel,
-                midi,
                 selected,
                 pr_sel_rect,
                 pr_track_selected,
             )
+            .or_else(|| {
+                hit_test_velocity_marker(
+                    markers,
+                    p,
+                    grid_area,
+                    panel_rect,
+                    panel,
+                    midi,
+                    selected,
+                    pr_sel_rect,
+                    pr_track_selected,
+                )
+                .and_then(|m| resolve_marker_note(midi, m).map(|note| (note, m.key())))
+            })
         })
     } else {
         None
@@ -570,16 +658,15 @@ pub(crate) fn handle_velocity_marker_interaction(
     let mut tooltip = None;
 
     if pressed && in_grid {
-        if let Some(m) = hit {
+        if let Some((hit_note, hit_key)) = hit {
             if !track_locked
-                .get(m.track() as usize)
+                .get(hit_note.track as usize)
                 .copied()
                 .unwrap_or(false)
-                && let Some(hit_note) = resolve_marker_note(midi, m)
             {
                 let group = marker_in_selection(
                     &hit_note,
-                    m.key(),
+                    hit_key,
                     selected,
                     pr_sel_rect,
                     pr_track_selected,
@@ -593,12 +680,14 @@ pub(crate) fn handle_velocity_marker_interaction(
                     // 选中精确成员；同一矩形范围内的重叠音符不随之误选。
                     selected.clear_rects();
                     selected.add_rect_track(
-                        m.tick,
-                        m.tick.saturating_add(m.length.max(1)),
-                        m.key(),
-                        m.key(),
-                        m.track(),
-                        m.track(),
+                        hit_note.start_tick,
+                        hit_note
+                            .start_tick
+                            .saturating_add((hit_note.end_tick - hit_note.start_tick).max(1)),
+                        hit_key,
+                        hit_key,
+                        hit_note.track,
+                        hit_note.track,
                     );
                     selected.set_members([hit_note.id]);
                 }
@@ -611,12 +700,12 @@ pub(crate) fn handle_velocity_marker_interaction(
                     })),
                     id: hit_note.id,
                     track: hit_note.track,
-                    key: m.key(),
+                    key: hit_key,
                     start_tick: hit_note.start_tick,
                     end_tick: hit_note.end_tick,
                     start_y: p.y,
-                    start_velocity: m.velocity(),
-                    current_velocity: m.velocity(),
+                    start_velocity: hit_note.velocity,
+                    current_velocity: hit_note.velocity,
                     moved: false,
                     group,
                     revision,
@@ -728,11 +817,11 @@ pub(crate) fn handle_velocity_marker_interaction(
     }
 
     let hover_note = if !dragging {
-        hit.map(|m| VelocityHoverNote {
-            track: m.track(),
-            key: m.key(),
-            start_tick: m.tick,
-            end_tick: m.tick.saturating_add(m.length),
+        hit.map(|(note, key)| VelocityHoverNote {
+            track: note.track,
+            key,
+            start_tick: note.start_tick,
+            end_tick: note.end_tick,
         })
     } else {
         None
@@ -832,6 +921,7 @@ mod tests {
                 &mut panel,
                 &markers,
                 Some(&src),
+                &[true; 4],
                 &[],
                 &mut selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
@@ -845,6 +935,34 @@ mod tests {
         assert!(
             selected.contains(0, 100, 60),
             "点击力度 marker 应把对应音符写入 PR Selection"
+        );
+    }
+
+    /// LOD 摘要没有保留某个音符时，圆点命中仍从原始音符分桶找到并编辑它。
+    #[test]
+    fn lod_omitted_marker_click_hits_original_note() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let src = MockSource::key60(vec![note(0, 100, 150, 64)]);
+        let mut selected = Selection::default();
+        let y = panel.value_to_y(63.0, 126.0);
+        let _ = marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y)),
+            &mut panel,
+            &[],
+            &src,
+            &mut selected,
+            &empty_sel(),
+            &Default::default(),
+        );
+        assert!(
+            selected.contains(0, 100, 60),
+            "摘要 marker 为空时也应命中原始音符圆点"
         );
     }
 
@@ -1197,6 +1315,7 @@ mod tests {
                 panel,
                 markers,
                 Some(src),
+                &[true; 4],
                 &[],
                 selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
