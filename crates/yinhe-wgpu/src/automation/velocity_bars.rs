@@ -32,8 +32,8 @@ pub fn build_velocity_bars(
 ) {
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
 
-    // LOD：ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时从预计算摘要切片，
-    // 每块一条 bar = 该块「gate 最长音符」的真实区间（长度仍指示 gate）。
+    // LOD：ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时从预计算摘要切片；
+    // 摘要按「块 × 力度层」保留二维视觉覆盖，每条仍是真实音符的区间。
     if let Some(summary) = summary
         && let Some(level) = summary.level_for_ppu(view.base.pixels_per_tick)
     {
@@ -141,6 +141,10 @@ mod tests {
         fn duration(&self) -> f64 {
             10.0
         }
+
+        fn tick_length(&self) -> Option<u64> {
+            Some(10_000)
+        }
     }
 
     fn make_bar(tick: u32, gate: u32, vel: u8, track: u16) -> Note {
@@ -181,6 +185,36 @@ mod tests {
         // 同 tick 部分重叠：不做去重，两条都画。
         let out = build(vec![make_bar(100, 50, 80, 0), make_bar(100, 10, 80, 1)]);
         assert_eq!(out.len(), 2, "重叠都要画: {out:?}");
+    }
+
+    /// 摘要路径同样保留同时间块的三个力度层（二维覆盖），不因「最长+最响」丢失中间层。
+    #[test]
+    fn lod_summary_keeps_vertical_velocity_layers() {
+        let mut notes = vec![
+            make_bar(100, 300, 30, 0),
+            make_bar(100, 150, 70, 0),
+            make_bar(100, 40, 110, 0),
+        ];
+        notes.sort_by_key(|n| n.start_tick);
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        let summary = crate::automation::VelocitySummary::build(&src, &[true; 4]);
+        let mut view = AutomationPanelView::default();
+        view.base.pixels_per_tick = 0.005;
+        let mut out = Vec::new();
+        build_velocity_bars(
+            &mut out,
+            400.0,
+            &src,
+            &view,
+            &[true; 4],
+            &std::collections::HashSet::new(),
+            Some(&summary),
+        );
+        let mut velocities: Vec<u8> = out.iter().map(|b| b.velocity()).collect();
+        velocities.sort_unstable();
+        assert_eq!(velocities, vec![30, 70, 110], "摘要档也必须保留三个力度层");
     }
 
     #[test]

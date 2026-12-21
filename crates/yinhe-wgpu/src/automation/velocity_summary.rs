@@ -1,16 +1,15 @@
-//! AM 力度条的 LOD 摘要：按 tick 块聚合「块内 gate 最长 + velocity 最大」两个代表。
+//! AM 力度条的 LOD 摘要：按「时间块 × 力度层」保留二维视觉覆盖。
 //!
-//! 缩小时同一条像素列有海量力度条，逐音符构建（读 + 全局排序 + 去重）会到
-//! 数百 ms/帧（ReptilianDarkRitual 全曲 1.6s/帧、常规滚动视口 434ms/帧）。
-//! 摘要把数据量压到「块数 × 最多 2 个代表」：缩小时直接从摘要切片生成 bar。
-//!
-//! 为什么不是每块只留一个「gate 最长」：短而响的主音符会被长而轻的伴奏吞掉，
-//! 全曲视图下每块只显示一个长音，主要音符会整块消失。保留「最长 + 最响」两个
-//! 代表后，长音的 gate 信息和响音符都还在；两个代表是同一音符时只输出一条。
+//! 缩小后同一块宽 ≤ 2px，旧实现每块只留「gate 最长 + 最响」两个代表，
+//! 同块内纵向可区分的多个力度层会无故消失（例如同 tick 力度 30/70/110）。
+//! 摘要现在按每个块内实际出现的力度值分组，每组保留互不包含的 gate 区间代表：
+//! - 圆点：同块同力度在屏幕上横向重叠（块宽 ≤ 2px），每个力度层保留代表即可；
+//! - 横线：只合并/省略被已有区间覆盖的部分（包含关系），真实不重叠区间保留，
+//!   中间可见空隙不会被最长音符填平；
+//! - 代表音符始终携带真实 start/end/track/key，编辑命中仍回查原始音符。
 //!
 //! 档位复用 `pianoroll` 的 `SUMMARY_BLOCK_TICKS`；AM 使用更小的块宽阈值
-//! （`VELOCITY_SUMMARY_MAX_PX = 2px`），缩小时点的密度更接近力度区需求。
-//! 最细档 16 tick（更细档段数会趋近音符数，已移除）。
+//! （`VELOCITY_SUMMARY_MAX_PX = 2px`）。最细档 16 tick。
 
 use rayon::prelude::*;
 use yinhe_types::{MAX_KEY, NoteSource};
@@ -39,6 +38,13 @@ pub struct VelocitySummary {
     levels: Vec<Vec<VelocityBlock>>,
 }
 
+/// 块内一个力度层的代表区间（互不包含的真实 gate 区间）。
+#[derive(Default)]
+struct VelocityGroup {
+    velocity: u8,
+    reps: Vec<Best>,
+}
+
 /// 块内代表音符的临时记录。
 #[derive(Clone, Copy, Default)]
 struct Best {
@@ -47,38 +53,9 @@ struct Best {
     velocity: u8,
     track: u16,
     key: u8,
-    used: bool,
 }
 
 impl Best {
-    fn gate(&self) -> u32 {
-        self.end.saturating_sub(self.start)
-    }
-
-    /// gate 最长优先；gate 相同取 velocity 大者，再取 track 大者。
-    fn better_longest_than(&self, other: &Self) -> bool {
-        if !other.used {
-            return true;
-        }
-        (self.gate(), self.velocity, self.track) > (other.gate(), other.velocity, other.track)
-    }
-
-    /// velocity 最大优先；velocity 相同取 gate 长，再取 track 大者。
-    fn better_loudest_than(&self, other: &Self) -> bool {
-        if !other.used {
-            return true;
-        }
-        (self.velocity, self.gate(), self.track) > (other.velocity, other.gate(), other.track)
-    }
-
-    fn same_note(&self, other: &Self) -> bool {
-        self.start == other.start
-            && self.end == other.end
-            && self.velocity == other.velocity
-            && self.track == other.track
-            && self.key == other.key
-    }
-
     fn to_block(self) -> VelocityBlock {
         VelocityBlock {
             start_tick: self.start,
@@ -107,8 +84,9 @@ impl VelocitySummary {
             .par_iter()
             .map(|&block_ticks| {
                 let nblocks = (total_ticks / block_ticks + 1) as usize;
-                let mut longest = vec![Best::default(); nblocks];
-                let mut loudest = vec![Best::default(); nblocks];
+                // 每个块按力度升序保存非空力度组；块内互不包含的 gate 区间。
+                let mut blocks: Vec<Vec<VelocityGroup>> =
+                    (0..nblocks).map(|_| Vec::new()).collect();
                 for key in 0u8..=MAX_KEY {
                     for note in midi.key_notes(key).iter() {
                         if note.velocity <= 1 {
@@ -122,31 +100,48 @@ impl VelocitySummary {
                             continue;
                         }
                         let idx = (note.start_tick / block_ticks) as usize;
+                        let groups = &mut blocks[idx];
+                        let pos = match groups.binary_search_by_key(&note.velocity, |g| g.velocity)
+                        {
+                            Ok(i) => i,
+                            Err(i) => {
+                                groups.insert(
+                                    i,
+                                    VelocityGroup {
+                                        velocity: note.velocity,
+                                        reps: Vec::new(),
+                                    },
+                                );
+                                i
+                            }
+                        };
                         let cand = Best {
                             start: note.start_tick,
                             end: note.end_tick,
                             velocity: note.velocity,
                             track: note.track,
                             key,
-                            used: true,
                         };
-                        if cand.better_longest_than(&longest[idx]) {
-                            longest[idx] = cand;
+                        let reps = &mut groups[pos].reps;
+                        // 已有区间完整覆盖候选（含完全相同）→ 视觉无新增，省略。
+                        if reps
+                            .iter()
+                            .any(|r| r.start <= cand.start && r.end >= cand.end)
+                        {
+                            continue;
                         }
-                        if cand.better_loudest_than(&loudest[idx]) {
-                            loudest[idx] = cand;
-                        }
+                        // 候选完整覆盖已有区间 → 只保留更长的完整 gate 覆盖；
+                        // 部分重叠/不重叠区间都保留，不填平中间真实空隙。
+                        reps.retain(|r| !(cand.start <= r.start && cand.end >= r.end));
+                        reps.push(cand);
                     }
                 }
                 let mut out = Vec::new();
-                for i in 0..nblocks {
-                    let long = longest[i];
-                    if long.used {
-                        out.push(long.to_block());
-                    }
-                    let loud = loudest[i];
-                    if loud.used && !long.same_note(&loud) {
-                        out.push(loud.to_block());
+                for groups in &blocks {
+                    for group in groups {
+                        for rep in &group.reps {
+                            out.push(rep.to_block());
+                        }
                     }
                 }
                 out.sort_unstable_by_key(|b| {
@@ -233,32 +228,27 @@ mod tests {
         )
     }
 
-    /// 每块保留 gate 最长代表（gate 相同取 velocity 大者）；
+    /// 不同力度层即使在同一时间块也各自保留（二维覆盖），
     /// 代表音符的真实区间和 key 都要保留。
     #[test]
-    fn blocks_take_longest_note_with_real_gate() {
+    fn blocks_keep_each_velocity_layer_with_real_gate() {
         let s = build(vec![
             make(0, 50, 0),
-            make(100, 90, 1), // 同一 block 内（ppu=0.005 → block=256），同 gate 取 vel 大者
+            make(100, 90, 1), // 同一 block 内（ppu=0.005 → block=256），不同力度层
             make(300, 70, 2), // 下一块
         ]);
         let level = s.level_for_ppu(0.005).expect("应触发摘要档");
         let blocks = s.level(level);
         assert_eq!(SUMMARY_BLOCK_TICKS[level], 256);
-        assert_eq!(blocks.len(), 2);
-        // 代表音符是 tick=100 的那个（gate 同为 10，velocity 更大）。
-        assert_eq!((blocks[0].start_tick, blocks[0].end_tick), (100, 110));
-        assert_eq!(blocks[0].velocity, 90);
-        assert_eq!(blocks[0].track, 1);
-        assert_eq!(blocks[0].key, 60);
-        // 第二块的代表音符不从块边界开始，而是音符真实起点。
-        assert_eq!((blocks[1].start_tick, blocks[1].end_tick), (300, 310));
-        assert_eq!(blocks[1].velocity, 70);
-        assert_eq!(blocks[1].key, 60);
-        assert!(
-            blocks[0].start_tick < blocks[1].start_tick,
-            "输出按 tick 升序"
-        );
+        assert_eq!(blocks.len(), 3, "同块两个力度层 + 下一块一层");
+        assert_eq!((blocks[0].start_tick, blocks[0].end_tick), (0, 10));
+        assert_eq!(blocks[0].velocity, 50);
+        assert_eq!((blocks[1].start_tick, blocks[1].end_tick), (100, 110));
+        assert_eq!(blocks[1].velocity, 90);
+        assert_eq!(blocks[1].track, 1);
+        assert_eq!(blocks[2].velocity, 70);
+        assert_eq!((blocks[2].start_tick, blocks[2].end_tick), (300, 310));
+        assert_eq!(blocks[2].key, 60);
     }
 
     /// 同一块内“最长”和“最响”不是同一个音符时，两条都保留：
@@ -278,6 +268,53 @@ mod tests {
         assert_eq!((blocks[1].start_tick, blocks[1].end_tick), (20, 220));
         assert_eq!(blocks[1].velocity, 40);
         assert_eq!(blocks[1].track, 1);
+    }
+
+    /// 回归：同 tick、力度 30/70/110（30 最长），缩放时三行可区分就不能只留一条。
+    #[test]
+    fn same_tick_three_velocity_layers_all_kept() {
+        let s = build(vec![
+            make_gate(100, 960, 30, 0),
+            make_gate(100, 480, 70, 0),
+            make_gate(100, 120, 110, 0),
+        ]);
+        let level = s.level_for_ppu(0.005).expect("应触发摘要档");
+        let blocks = s.level(level);
+        let mut velocities: Vec<u8> = blocks.iter().map(|b| b.velocity).collect();
+        velocities.sort_unstable();
+        assert_eq!(velocities, vec![30, 70, 110], "三个力度层都必须保留");
+        let longest = blocks.iter().find(|b| b.velocity == 30).unwrap();
+        assert_eq!(longest.end_tick - longest.start_tick, 960, "保留真实 gate");
+    }
+
+    /// 同力度不同 gate 的不重叠区间必须都保留，不能合并填平中间空隙；
+    /// 被完整包含的区间可省略（视觉无新增覆盖）。
+    #[test]
+    fn same_velocity_disjoint_gates_keep_gap() {
+        let s = build(vec![
+            make_gate(10, 20, 80, 0),
+            make_gate(80, 20, 80, 0), // 同 block（256），同力度，中间留 50 tick 空隙
+        ]);
+        let level = s.level_for_ppu(0.005).expect("应触发摘要档");
+        let blocks = s.level(level);
+        assert_eq!(blocks.len(), 2, "不重叠的两段横线都保留");
+        assert_eq!((blocks[0].start_tick, blocks[0].end_tick), (10, 30));
+        assert_eq!((blocks[1].start_tick, blocks[1].end_tick), (80, 100));
+        assert!(
+            blocks[1].start_tick > blocks[0].end_tick,
+            "中间空隙不被填平"
+        );
+
+        let contained = build(vec![
+            make_gate(10, 100, 80, 0),
+            make_gate(40, 10, 80, 1), // 完全包含在上一段内
+        ]);
+        let level = contained.level_for_ppu(0.005).expect("应触发摘要档");
+        assert_eq!(
+            contained.level(level).len(),
+            1,
+            "被完整覆盖的区间不重复绘制"
+        );
     }
 
     /// velocity ≤ 1 与隐藏轨道不参与摘要（与渲染过滤一致）→ 无可用档位。
