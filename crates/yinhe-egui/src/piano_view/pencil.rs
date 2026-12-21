@@ -468,8 +468,8 @@ pub(crate) fn pencil_frame(
 
                 // ── Tooltip：显示有效 ±key / ±tick（已按量化 snap 与边界约束）──
                 let lines = vec![
-                    crate::view_interaction::format_signed("tick", dt),
-                    crate::view_interaction::format_signed("key", i64::from(dk)),
+                    crate::widgets::tooltip::drag_line_i("tick", new_start as i64, dt),
+                    crate::widgets::tooltip::drag_line_i("key", i64::from(new_key), i64::from(dk)),
                 ];
                 if let Some(pos) = hover_pos {
                     crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
@@ -527,8 +527,9 @@ pub(crate) fn pencil_frame(
                 // ── Tooltip：显示 ±gate（新长度 - 原长度）──
                 let orig_gate = *orig_end as i64 - *orig_tick as i64;
                 let new_gate = new_end as i64 - *orig_tick as i64;
-                let lines = vec![crate::view_interaction::format_signed(
+                let lines = vec![crate::widgets::tooltip::drag_line_i(
                     "gate",
+                    new_gate,
                     new_gate - orig_gate,
                 )];
                 if let Some(pos) = hover_pos {
@@ -585,8 +586,8 @@ pub(crate) fn pencil_frame(
                 let orig_gate = *orig_end as i64 - *orig_tick as i64;
                 let new_gate = *orig_end as i64 - new_start as i64;
                 let lines = vec![
-                    crate::view_interaction::format_signed("tick", dt),
-                    crate::view_interaction::format_signed("gate", new_gate - orig_gate),
+                    crate::widgets::tooltip::drag_line_i("tick", new_start as i64, dt),
+                    crate::widgets::tooltip::drag_line_i("gate", new_gate, new_gate - orig_gate),
                 ];
                 if let Some(pos) = hover_pos {
                     crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);

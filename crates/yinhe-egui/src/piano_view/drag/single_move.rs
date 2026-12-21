@@ -96,10 +96,10 @@ pub(crate) fn single_note_move_frame(
                 }
             }
 
-            // ── Tooltip：显示 ±tick / ±key（自由区跟手，越过一格后量化）──
+            // ── Tooltip：有效绝对值 + 相对变化量 ──
             let lines = vec![
-                crate::view_interaction::format_signed("tick", eff_dt),
-                crate::view_interaction::format_signed("key", i64::from(eff_dk)),
+                crate::widgets::tooltip::drag_line_i("tick", i64::from(new_start), eff_dt),
+                crate::widgets::tooltip::drag_line_i("key", i64::from(new_key), i64::from(eff_dk)),
             ];
             crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
             ui.ctx().request_repaint();

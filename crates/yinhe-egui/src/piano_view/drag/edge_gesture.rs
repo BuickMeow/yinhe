@@ -205,7 +205,7 @@ pub(crate) fn edge_gesture_frame(
                     let back = ((1.0 - warp_fraction(bend, 0.9)) * 100.0).round() as i32;
                     crate::widgets::tooltip::draw_hover_tooltip(
                         ui.ctx(),
-                        &[format!("front {front}% · back {back}%")],
+                        &[format!("warp front {front}% · back {back}% ({bend:+.2})")],
                         pos.x,
                         pos.y,
                     );
@@ -219,9 +219,20 @@ pub(crate) fn edge_gesture_frame(
                         delta_v,
                         velocity_ghost_notes,
                     );
+                    let base = state
+                        .drag_notes
+                        .as_ref()
+                        .and_then(|notes| notes.first())
+                        .map(|n| i64::from(n.velocity))
+                        .unwrap_or(0);
+                    let abs = (base + i64::from(delta_v)).clamp(1, 127);
                     crate::widgets::tooltip::draw_hover_tooltip(
                         ui.ctx(),
-                        &[format!("vel {delta_v:+}")],
+                        &[crate::widgets::tooltip::drag_line_i(
+                            "velocity",
+                            abs,
+                            i64::from(delta_v),
+                        )],
                         pos.x,
                         pos.y,
                     );

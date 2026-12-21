@@ -27,6 +27,23 @@ pub(crate) fn place_tooltip(
     )
 }
 
+/// 拖拽提示统一行模板：`label 有效绝对值 (相对变化量)`。
+///
+/// 所有移动/伸缩/缩放/力度拖拽都用这一模板，避免同一类提示各写各的
+/// `+ tick` / `span N` / `vel +N` 文案。
+pub(crate) fn drag_line(
+    label: &str,
+    absolute: impl std::fmt::Display,
+    delta: impl std::fmt::Display,
+) -> String {
+    format!("{label} {absolute} ({delta})")
+}
+
+/// 整数版拖拽提示行：`label 绝对值 (+N/-N)`。
+pub(crate) fn drag_line_i(label: &str, absolute: i64, delta: i64) -> String {
+    format!("{label} {absolute} ({delta:+})")
+}
+
 /// 在屏幕坐标 `(x, y)` 附近绘制多行悬浮提示。
 ///
 /// 提示框优先位于鼠标右上方（留 24px 间隙避免盖住指针）；靠近屏幕边缘时
@@ -98,5 +115,12 @@ mod tests {
         let p = place_tooltip(egui::pos2(100.0, 10.0), size, screen, 24.0);
         assert!(p.y >= 34.0, "顶部越界应翻到指针下方: {p:?}");
         assert!(p.y + size.y <= screen.max.y);
+    }
+
+    #[test]
+    fn drag_lines_use_shared_absolute_and_delta_template() {
+        assert_eq!(drag_line_i("tick", 1240, 240), "tick 1240 (+240)");
+        assert_eq!(drag_line_i("gate", 120, -30), "gate 120 (-30)");
+        assert_eq!(drag_line("span", 480, "+96"), "span 480 (+96)");
     }
 }

@@ -106,12 +106,30 @@ pub(crate) fn sel_resize_frame(
 
             sel_rect.update_resize(dt);
 
-            // ── Tooltip：显示 ±gate（gate 变化量：Left 时 start 偏移 dt，gate 变化 = -dt）──
+            // ── Tooltip：首个选中音符的有效 gate + 变化量（Left 时 gate 变化 = -dt）──
             let gate_delta = match side {
                 ResizeSide::Left => -dt,
                 ResizeSide::Right => dt,
             };
-            let lines = vec![crate::view_interaction::format_signed("gate", gate_delta)];
+            let lines = vec![if let Some(info) = notes.first() {
+                let orig_gate = i64::from(info.end_tick) - i64::from(info.start_tick);
+                let new_gate = match side {
+                    ResizeSide::Right => {
+                        let min_gate = i64::from(min_gate);
+                        (i64::from(info.end_tick) + dt).max(i64::from(info.start_tick) + min_gate)
+                            - i64::from(info.start_tick)
+                    }
+                    ResizeSide::Left => {
+                        let new_start = (i64::from(info.start_tick) + dt)
+                            .max(0)
+                            .min(i64::from(info.end_tick) - 1);
+                        i64::from(info.end_tick) - new_start
+                    }
+                };
+                crate::widgets::tooltip::drag_line_i("gate", new_gate, new_gate - orig_gate)
+            } else {
+                crate::widgets::tooltip::drag_line("gate", gate_delta, gate_delta)
+            }];
             crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
             ui.ctx().request_repaint();
         }

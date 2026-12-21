@@ -89,7 +89,11 @@ pub(crate) fn sel_scale_frame(
         }
         crate::widgets::tooltip::draw_hover_tooltip(
             ui.ctx(),
-            &[format!("span {}", new_span.round() as i64)],
+            &[crate::widgets::tooltip::drag_line_i(
+                "span",
+                new_span.round() as i64,
+                dt,
+            )],
             pos.x,
             pos.y,
         );

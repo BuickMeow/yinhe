@@ -312,14 +312,19 @@ pub(crate) fn note_drag_frame(
                 });
             }
 
-            // ── Tooltip：显示有效 ±tick / ±音级(音阶模式)或半音(半音模式) ──
+            // ── Tooltip：有效绝对值 + 相对变化量（以首个选中音符为锚点）──
             let pitch_label = match &pitch {
                 PitchShift::Rows { .. } => "音级",
                 PitchShift::Semitones(_) => "半音",
             };
+            let anchor = state.drag_notes.as_ref().and_then(|notes| notes.first());
+            let abs_tick = anchor.map(|n| i64::from(n.start_tick) + dt).unwrap_or(dt);
+            let abs_pitch = anchor
+                .map(|n| i64::from(pitch.map_key(n.key)))
+                .unwrap_or(i64::from(amount));
             let lines = vec![
-                crate::view_interaction::format_signed("tick", dt),
-                crate::view_interaction::format_signed(pitch_label, i64::from(amount)),
+                crate::widgets::tooltip::drag_line_i("tick", abs_tick, dt),
+                crate::widgets::tooltip::drag_line_i(pitch_label, abs_pitch, i64::from(amount)),
             ];
             crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
             ui.ctx().request_repaint();

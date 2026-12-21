@@ -73,8 +73,9 @@ pub(crate) fn single_note_resize_frame(
                 ResizeSide::Right => new_boundary as i64 - orig_start as i64,
                 ResizeSide::Left => orig_end as i64 - new_boundary as i64,
             };
-            let lines = vec![crate::view_interaction::format_signed(
+            let lines = vec![crate::widgets::tooltip::drag_line_i(
                 "gate",
+                new_gate,
                 new_gate - orig_gate,
             )];
             crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
