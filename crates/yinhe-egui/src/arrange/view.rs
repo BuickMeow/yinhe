@@ -156,6 +156,13 @@ pub fn show(
     doc.edit
         .arr_am_selected
         .retain(|&(t, ref target)| lane_exists(t, target));
+    // 事件行输入必须先于视口确定和全部绘制：绘制途中不再改 scroll/zoom，
+    // 时间标尺、事件行与 GPU 演奏区同帧使用同一份已夹紧的视口。
+    let event_rows_band = egui::Rect::from_min_max(
+        egui::pos2(arr_rect.min.x, arr_rect.min.y + RULER_H),
+        egui::pos2(gpu_rect.max.x, content_top),
+    );
+    crate::widgets::event_rows::handle_input(ui, event_rows_band, &mut doc.edit.arrange_view);
     doc.edit.arrange_view.clamp_scroll(
         gpu_rect.width(),
         gpu_rect.height(),

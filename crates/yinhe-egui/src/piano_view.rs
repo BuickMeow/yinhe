@@ -193,6 +193,24 @@ pub fn show(
     let pw = layout.pw;
     let ph = layout.ph;
     let total_ticks = layout.total_ticks;
+    // 事件行输入先于 GPU 准备：与 AR 一样，绘制期间不再改视口，
+    // 标尺、事件行和主体共用同一份夹紧后的 scroll/zoom。
+    let event_clip_h = if clip_mode {
+        crate::theme::CLIP_ROW_H.min(event_rows_rect.height())
+    } else {
+        0.0
+    };
+    let event_rest_rect = egui::Rect::from_min_max(
+        egui::pos2(event_rows_rect.min.x, event_rows_rect.min.y + event_clip_h),
+        event_rows_rect.max,
+    );
+    if event_rest_rect.height() > 0.0
+        && midi_arc.is_some()
+        && midi.and_then(|m| m.ticks_per_beat()).is_some()
+    {
+        crate::widgets::event_rows::handle_input(ui, event_rest_rect, view);
+        view.clamp_scroll(w as f32, h as f32, total_ticks);
+    }
     let panels_total_h = layout.panels_total_h;
     // ── 工作调式/显示模式同步（手势期间冻结，布局变化后重夹滚动） ──
     if let Some(target) = scale_target {
