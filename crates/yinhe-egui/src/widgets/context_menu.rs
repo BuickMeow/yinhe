@@ -5,7 +5,7 @@
 //! egui 的悬停/键盘/斜向移动意图判断，但宽度同样逐级测量。
 
 use eframe::egui;
-use egui_material_icons::icons::ICON_CHEVRON_RIGHT;
+use egui_material_icons::icons::{ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT};
 
 use super::menu::{item_pad, menu_item_button, popup_scroll, separator};
 use super::popup;
@@ -292,12 +292,18 @@ fn render_entries<T>(ui: &mut egui::Ui, entries: &mut [MenuEntry<T>], clicked: &
                 }
             }
             MenuEntry::Submenu(submenu) => {
-                let chevron = ICON_CHEVRON_RIGHT
-                    .rich_text()
-                    .size(crate::scaling::scaled_font(
-                        ui.ctx(),
-                        crate::theme::FILE_MENU_FONT,
-                    ));
+                let submenu_w = popup::clamp_width(ui.ctx(), submenu.menu.content_width(ui.ctx()));
+                let screen_right =
+                    ui.ctx().content_rect().right() - popup::viewport_margin(ui.ctx());
+                let chevron_icon = if ui.max_rect().right() + submenu_w > screen_right {
+                    ICON_CHEVRON_LEFT
+                } else {
+                    ICON_CHEVRON_RIGHT
+                };
+                let chevron = chevron_icon.rich_text().size(crate::scaling::scaled_font(
+                    ui.ctx(),
+                    crate::theme::FILE_MENU_FONT,
+                ));
                 let mut widget =
                     menu_item_button(ui, false, label_widget(ui.ctx(), &submenu.label, None));
                 if let Some(icon) = submenu.icon {
