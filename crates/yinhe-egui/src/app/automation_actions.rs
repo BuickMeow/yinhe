@@ -14,6 +14,8 @@ use yinhe_types::{
 };
 
 use crate::app::App;
+use crate::widgets::toast::ToastKind;
+use crate::widgets::toast::model::toast_text;
 use crate::widgets::tools_panel::Tool;
 
 /// 选中锚点所属面板：PR 底部面板（`controller_panels` 下标）或
@@ -216,6 +218,9 @@ impl App {
                     Some(doc.data.model.meta.ppq),
                 ),
             ));
+        self.platform
+            .notifications
+            .push(ToastKind::Info, toast_text!("toast.copy_done"), "");
     }
 
     /// 剪切选中锚点：复制到剪贴板后删除。
@@ -297,6 +302,7 @@ impl App {
             return None;
         }
 
+        let pasted_count = edits.len();
         let before = doc.capture_snapshot();
         let actions = doc.apply_automation_edits(edits);
         if actions.is_empty() {
@@ -309,6 +315,11 @@ impl App {
             actions,
             t!("undo.paste_automation").as_ref(),
             before,
+        );
+        self.platform.notifications.push(
+            ToastKind::Info,
+            toast_text!("toast.automation_paste_done", n = pasted_count),
+            "",
         );
         // 粘贴后选中改为根据新锚点范围设置 sel_rect（音符粘贴的选区跟随对齐）
         for (panel_idx, anchors) in &panel_anchors {
@@ -439,6 +450,7 @@ impl App {
             }
         }
 
+        let deleted_count = edits.len();
         let before = doc.capture_snapshot();
         let actions = doc.apply_automation_edits(edits);
         if actions.is_empty() {
@@ -450,6 +462,11 @@ impl App {
             actions,
             t!("undo.delete_automation").as_ref(),
             before,
+        );
+        self.platform.notifications.push(
+            ToastKind::Info,
+            toast_text!("toast.automation_delete_done", n = deleted_count),
+            "",
         );
         for ctx in &ctxs {
             if let Some(view) = Self::panel_ref_view_mut(doc, &ctx.panel) {

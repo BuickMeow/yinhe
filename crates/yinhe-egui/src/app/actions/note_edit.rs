@@ -3,13 +3,25 @@
 use rust_i18n::t;
 
 use crate::app::App;
+use crate::widgets::toast::ToastKind;
+use crate::widgets::toast::model::toast_text;
 
 impl App {
     /// Delete all selected notes from the active document.
     pub(crate) fn delete_selected_notes(&mut self) {
-        self.with_undo(t!("undo.delete_notes").as_ref(), |doc| {
-            doc.delete_selected()
+        let deleted = self.with_undo_result(t!("undo.delete_notes").as_ref(), |doc| {
+            doc.delete_selected().map(|action| {
+                let count = super::history::undo_action_note_count(&action);
+                (action, count)
+            })
         });
+        if let Some(count) = deleted {
+            self.platform.notifications.push(
+                ToastKind::Info,
+                toast_text!("toast.delete_done", n = count),
+                "",
+            );
+        }
     }
 
     /// 右键拖拽擦除：沿路径命中的音符整笔合并为一个 undo 条目。

@@ -4,15 +4,15 @@ use eframe::egui;
 use egui_material_icons::icons::{ICON_FOLDER_OPEN, ICON_PAUSE, ICON_PLAY_ARROW, ICON_STOP};
 
 use super::super::kind::ToastKind;
-use super::super::model::{Notification, ToastAction, ToastActionKind};
+use super::super::model::{Notification, TitleBarLiveStatus, ToastAction, ToastActionKind};
 use super::Notifications;
 
 /// 通知条高度（标题栏 32px，上下各留 3px）。
 const BAR_H: f32 = 28.0;
 /// 左侧全高进度条的宽度（要放得下 100%）。
 const PROGRESS_W: f32 = 64.0;
-/// 与歌曲标题标签卡一致的高度与圆角。
-const PROGRESS_H: f32 = 24.0;
+/// 标题栏百分比进度条可见高度：比通知交互区（28）更轻巧，不撑满标题栏。
+const PROGRESS_H: f32 = 18.0;
 const PROGRESS_RADIUS: f32 = 4.0;
 const MIN_W: f32 = 132.0;
 const MAX_W: f32 = 360.0;
@@ -34,6 +34,8 @@ struct Row {
     cancel: Option<Arc<AtomicBool>>,
     pause: Option<Arc<AtomicBool>>,
     action: Option<ToastAction>,
+    /// true = 生成自实时状态（播放/音频异常），不来自通知队列。
+    live: bool,
 }
 
 impl Row {
@@ -63,6 +65,23 @@ impl Row {
             cancel: n.cancel_flag(),
             pause: n.pause_flag(),
             action: n.action.clone(),
+            live: false,
+        }
+    }
+
+    fn from_live(status: &TitleBarLiveStatus) -> Self {
+        Self {
+            id: 0,
+            kind: status.kind,
+            title: status.text.clone(),
+            message: status.hint.clone(),
+            progress: None,
+            running: false,
+            cancelling: false,
+            cancel: None,
+            pause: None,
+            action: None,
+            live: true,
         }
     }
 }
@@ -166,11 +185,14 @@ impl Notifications {
 
     /// 在歌曲标题右侧的可用区 `area` 内绘制一行状态。
     /// 只用 painter 自绘，不注册布局控件，不会撑高标题栏。
+    ///
+    /// 显示优先级：常驻故障 > 实时音频异常 > 进行中任务 > 结果通知 > 实时播放状态。
     pub fn show_title_bar(
         &mut self,
         ui: &mut egui::Ui,
         area: egui::Rect,
         progress_h: f32,
+        live: Option<&TitleBarLiveStatus>,
     ) -> egui::Rect {
         self.tick();
         // 进行中的任务需要持续刷新百分比。
@@ -179,22 +201,37 @@ impl Notifications {
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
 
-        let Some(row) = self.primary_row() else {
-            self.tasks_open = false;
-            return egui::Rect::NOTHING;
-        };
         let tasks = self.task_rows();
         let task_count = tasks.len();
         if task_count == 0 {
             self.tasks_open = false;
         }
+        let event_row = self.primary_row();
+        let prefer_live_alert = live.is_some_and(|s| s.alert) && !self.primary_is_sticky();
+        let row = if prefer_live_alert {
+            live.map(Row::from_live)
+        } else if let Some(row) = event_row {
+            Some(row)
+        } else {
+            live.map(Row::from_live)
+        };
+        let Some(row) = row else {
+            return egui::Rect::NOTHING;
+        };
 
         let font = egui::FontId::proportional(crate::theme::BODY_FONT);
         let text_color = if row.running {
             crate::theme::text_muted()
+        } else if row.live {
+            match row.kind {
+                ToastKind::Warning => crate::theme::warning_text(),
+                ToastKind::Error => crate::theme::danger_text_bright(),
+                _ => crate::theme::text_secondary(),
+            }
         } else {
             match row.kind {
                 ToastKind::Warning => crate::theme::warning_text(),
+                ToastKind::Error => crate::theme::danger_text_bright(),
                 _ => crate::theme::text_muted(),
             }
         };
@@ -205,6 +242,7 @@ impl Notifications {
             .x;
         let has_progress = row.progress.is_some();
         let progress_w = if has_progress { PROGRESS_W + 8.0 } else { 0.0 };
+        // 实时状态覆盖主槽时，进行中的任务仍以 +N 按钮保留可达性。
         let extra = if row.running {
             task_count.saturating_sub(1)
         } else {
@@ -231,7 +269,7 @@ impl Notifications {
         );
 
         if ui.rect_contains_pointer(rect) {
-            // 结果通知的补充文案（失败原因等）在标题条上放不下，悬停时进讲解行。
+            // 结果/实时状态的补充文案（失败原因、异常处理建议等）悬停时进讲解行。
             let hint = if row.message.is_empty() {
                 rust_i18n::t!("hint.title_bar.notification").to_string()
             } else {

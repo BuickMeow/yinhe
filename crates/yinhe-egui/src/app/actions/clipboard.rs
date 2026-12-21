@@ -1,5 +1,6 @@
 //! 复制 / 剪切 / 粘贴（含系统剪贴板与 Domino 互通）。
 
+use crate::widgets::toast::ToastKind;
 use crate::widgets::toast::model::toast_text;
 use rust_i18n::t;
 
@@ -20,10 +21,11 @@ fn note_snapshot(doc: &Document) -> Option<ClipboardContent> {
 }
 
 /// 音符剪贴板不含 CC 和音频片段。即便焦点在 AR，也只删除快照收录的音符。
-fn cut_notes(doc: &mut Document) -> Option<(UndoAction, ClipboardContent)> {
+fn cut_notes(doc: &mut Document) -> Option<(UndoAction, (ClipboardContent, usize))> {
     let snapshot = note_snapshot(doc)?;
     let action = doc.delete_selected()?;
-    Some((action, snapshot))
+    let count = super::history::undo_action_note_count(&action);
+    Some((action, (snapshot, count)))
 }
 
 impl App {
@@ -43,6 +45,9 @@ impl App {
                 doc.data.model.clone(),
                 doc.edit.selected.clone(),
             )));
+        self.platform
+            .notifications
+            .push(ToastKind::Info, toast_text!("toast.copy_done"), "");
     }
 
     /// 只剪切音符选区（PR 右键菜单用，不受其它视图自动化/音频选择状态改道）。
@@ -58,13 +63,19 @@ impl App {
             doc.data.model.clone(),
             doc.edit.selected.clone(),
         ));
-        let deleted = self
-            .with_undo_result(t!("undo.delete_notes").as_ref(), |doc| {
-                doc.delete_selected().map(|action| (action, ()))
+        let deleted = self.with_undo_result(t!("undo.delete_notes").as_ref(), |doc| {
+            doc.delete_selected().map(|action| {
+                let count = super::history::undo_action_note_count(&action);
+                (action, count)
             })
-            .is_some();
-        if deleted {
+        });
+        if let Some(count) = deleted {
             self.clipboard.publish(snapshot);
+            self.platform.notifications.push(
+                ToastKind::Info,
+                toast_text!("toast.cut_done", n = count),
+                "",
+            );
         }
     }
 
@@ -76,13 +87,23 @@ impl App {
         };
         if let Some(snapshot) = note_snapshot(&self.docs.workspace_mut().documents[idx]) {
             self.clipboard.publish(snapshot);
+            self.platform
+                .notifications
+                .push(ToastKind::Info, toast_text!("toast.copy_done"), "");
         }
     }
 
     pub(crate) fn cut_selection(&mut self) {
         // 没有实际删除（空框、全部被过滤等）时保留原剪贴板和粘贴位置。
-        if let Some(snapshot) = self.with_undo_result(t!("undo.delete_notes").as_ref(), cut_notes) {
+        if let Some((snapshot, count)) =
+            self.with_undo_result(t!("undo.delete_notes").as_ref(), cut_notes)
+        {
             self.clipboard.publish(snapshot);
+            self.platform.notifications.push(
+                ToastKind::Info,
+                toast_text!("toast.cut_done", n = count),
+                "",
+            );
         }
     }
 
@@ -223,13 +244,26 @@ impl App {
                     }
                 };
                 let result = self.with_undo_result(t!("undo.paste").as_ref(), |doc| {
-                    doc.paste_notes(cb, effective_cursor, &track_selected, mode)
+                    let (action, span) =
+                        doc.paste_notes(cb, effective_cursor, &track_selected, mode)?;
+                    let count = super::history::undo_action_note_count(&action);
+                    Some((action, (span, count)))
                 });
-                if result.is_some() && out_of_scale {
-                    let doc = &mut self.docs.workspace_mut().documents[idx];
-                    doc.edit.scale_expand_latched = true;
+                match result {
+                    Some((span, count)) => {
+                        if out_of_scale {
+                            let doc = &mut self.docs.workspace_mut().documents[idx];
+                            doc.edit.scale_expand_latched = true;
+                        }
+                        self.platform.notifications.push(
+                            ToastKind::Info,
+                            toast_text!("toast.paste_done", n = count),
+                            "",
+                        );
+                        Some(span)
+                    }
+                    None => None,
                 }
-                result
             }
             ClipboardContent::Automation(cb) => self
                 .paste_automation_clipboard(cb, mode, effective_cursor)
@@ -320,11 +354,13 @@ mod tests {
         let cc = doc.data.model.tracks[track as usize].automation_lanes[0]
             .events
             .clone();
-        let (action, ClipboardContent::Notes(snapshot)) = cut_notes(&mut doc).expect("剪切")
+        let (action, (ClipboardContent::Notes(snapshot), count)) =
+            cut_notes(&mut doc).expect("剪切")
         else {
             panic!("应复制音符");
         };
         let notes = snapshot.collect();
+        assert_eq!(count, 1);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].0.start_tick, 0);
         assert_eq!(doc.data.model.notes[60].len(), 1);

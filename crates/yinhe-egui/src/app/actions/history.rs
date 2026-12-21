@@ -1,6 +1,8 @@
 //! undo / redo / 历史跳转与统一的编辑收尾。
 
 use crate::app::App;
+use crate::widgets::toast::ToastKind;
+use crate::widgets::toast::model::toast_text;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::history::UndoAction;
 
@@ -107,17 +109,54 @@ impl App {
 
     /// Restore the previous state on the active document's history stack.
     pub(crate) fn undo(&mut self) {
-        self.apply_history_change(|doc| doc.undo());
+        let label = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .and_then(|doc| doc.undo_labels().last().map(|s| (*s).to_owned()));
+        if self.apply_history_change(|doc| doc.undo())
+            && let Some(action) = label
+        {
+            self.platform.notifications.push(
+                ToastKind::Info,
+                toast_text!("toast.undo_done", action = action),
+                "",
+            );
+        }
     }
 
     /// Re-apply the most recently undone state on the active document.
     pub(crate) fn redo(&mut self) {
-        self.apply_history_change(|doc| doc.redo());
+        let label = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .and_then(|doc| doc.redo_labels().last().map(|s| (*s).to_owned()));
+        if self.apply_history_change(|doc| doc.redo())
+            && let Some(action) = label
+        {
+            self.platform.notifications.push(
+                ToastKind::Info,
+                toast_text!("toast.redo_done", action = action),
+                "",
+            );
+        }
     }
 
     /// 点击历史行：跳到指定撤销栈长度，future 保留（新编辑才会覆盖）。
     pub(crate) fn jump_history_to(&mut self, target_past_len: usize) {
         self.apply_history_change(|doc| doc.jump_history_to(target_past_len));
+    }
+}
+
+/// 从 undo action 中提取受影响的音符数量（O(action 规模)，不扫描工程）。
+pub(crate) fn undo_action_note_count(action: &UndoAction) -> usize {
+    match action {
+        UndoAction::Notes(delta) => delta.before.len().max(delta.after.len()),
+        UndoAction::Composite(actions) => actions.iter().map(undo_action_note_count).sum(),
+        _ => 0,
     }
 }
 

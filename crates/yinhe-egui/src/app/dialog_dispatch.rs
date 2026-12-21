@@ -1,3 +1,4 @@
+use crate::widgets::toast::ToastKind;
 use crate::widgets::toast::model::toast_text;
 use eframe::egui;
 
@@ -595,6 +596,11 @@ impl App {
         }
         // 先挂乐器插件，再 teardown 重建音频引擎。
         if created {
+            self.platform.notifications.push(
+                ToastKind::Info,
+                toast_text!("toast.tracks_created", n = created_specs.len()),
+                "",
+            );
             if let Some(plugin) = instrument {
                 let mut seen = std::collections::HashSet::new();
                 for spec in &created_specs {

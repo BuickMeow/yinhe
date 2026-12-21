@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Instant;
 
 use super::kind::ToastKind;
 
@@ -129,6 +130,16 @@ pub(crate) enum ProgressOutcome {
     Aborted,
 }
 
+/// 标题栏实时状态（没有事件通知时显示，或音频异常时临时高于普通任务）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TitleBarLiveStatus {
+    pub text: String,
+    pub hint: String,
+    pub kind: ToastKind,
+    /// true = 实时运行异常（音频欠载/不可用），渲染优先级高于进行中任务但低于常驻故障。
+    pub alert: bool,
+}
+
 /// 阻塞式错误窗口的一条错误。
 #[derive(Clone, Debug)]
 pub(crate) struct ErrorReport {
@@ -157,6 +168,8 @@ pub(crate) struct Notification {
     pub(crate) dismissed: bool,
     /// 常驻通知：不会被普通结果通知顶掉，直到 `Notifications::clear_sticky`。
     pub(crate) sticky: bool,
+    /// 普通结果通知的自动收起时刻；进行中任务 / 常驻通知为 None。
+    pub(crate) expires_at: Option<Instant>,
 }
 
 impl Notification {

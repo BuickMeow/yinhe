@@ -21,7 +21,7 @@ use yinhe_editor_core::document::Document;
 use super::action_bar::{ActionBarContext, ActionBarResponse};
 use crate::welcome::WelcomeAction;
 use crate::widgets::toast::Notifications;
-use crate::widgets::toast::model::ToastActionKind;
+use crate::widgets::toast::model::{TitleBarLiveStatus, ToastActionKind};
 
 /// 标题栏高度（32px，不随菜单/按钮迁移改变）。
 pub(crate) const TITLE_BAR_HEIGHT: f32 = crate::theme::TITLE_BAR_H;
@@ -95,6 +95,7 @@ pub(crate) fn show(
     menu_ctx: &mut ActionBarContext<'_>,
     window_pinned: bool,
     notifications: &mut Notifications,
+    live_status: Option<&TitleBarLiveStatus>,
 ) -> TitleBarOutcome {
     let mut action = None;
     let mut menu = ActionBarResponse::default();
@@ -149,7 +150,7 @@ pub(crate) fn show(
                 egui::pos2(notif_left, m.bar_rect.min.y),
                 egui::pos2(notif_right, m.bar_rect.max.y),
             );
-            let notif_rect = notifications.show_title_bar(ui, notif_area, 26.0);
+            let notif_rect = notifications.show_title_bar(ui, notif_area, 18.0, live_status);
             // 通知条上的「重置音频」等动作只记意图，由主循环执行（通知层拿不到 App）。
             if let Some(kind) = notifications.take_action()
                 && let Some(a) = deferred_action(kind)
@@ -491,6 +492,7 @@ mod tests {
         active_doc: Option<usize>,
         pinned: bool,
         notifications: Notifications,
+        live_status: Option<TitleBarLiveStatus>,
     }
 
     fn make_harness<'a>(documents: &'a [Document], recent: &'a [String]) -> Harness<'a, TbState> {
@@ -529,6 +531,7 @@ mod tests {
                         &mut menu_ctx,
                         st.pinned,
                         &mut st.notifications,
+                        st.live_status.as_ref(),
                     );
                     if let Some(fa) = outcome.menu.pending_file_action {
                         st.action = Some(match fa {
@@ -565,6 +568,19 @@ mod tests {
                 },
                 TbState::default(),
             )
+    }
+
+    struct StaticProgress;
+    impl crate::widgets::toast::model::ProgressSource for StaticProgress {
+        fn title(&self) -> String {
+            rust_i18n::t!("toast.saving").to_string()
+        }
+        fn fraction(&self) -> f32 {
+            0.5
+        }
+        fn cancel(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+            None
+        }
     }
 
     fn event_at(h: &mut Harness<'_, TbState>, time: f64, event: egui::Event) {
@@ -763,6 +779,77 @@ mod tests {
         h.state_mut().notifications.success("加载完成", "a.mid");
         h.step();
         h.get_by_label_contains("加载完成");
+    }
+
+    /// 实时播放/音频状态在没有事件通知时显示；结果通知优先，异常提示可临时压过任务，
+    /// 常驻故障仍保持最高优先级。
+    #[test]
+    fn live_status_priority_and_notification_fallback() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        let playing = t!("status.playing").to_string();
+        h.state_mut().live_status = Some(TitleBarLiveStatus {
+            text: playing.clone(),
+            hint: t!("hint.status.playing").to_string(),
+            kind: ToastKind::Info,
+            alert: false,
+        });
+        h.step();
+        h.get_by_label_contains(&playing);
+
+        // 结果通知出现时临时占主槽。
+        h.state_mut().notifications.success("保存完成", "");
+        h.step();
+        h.get_by_label_contains("保存完成");
+
+        // 实时异常高于普通结果/任务；清掉结果后异常显示。
+        let underrun = t!("status.audio_underrun").to_string();
+        h.state_mut().live_status = Some(TitleBarLiveStatus {
+            text: underrun.clone(),
+            hint: t!("hint.status.audio_underrun").to_string(),
+            kind: ToastKind::Warning,
+            alert: true,
+        });
+        h.step();
+        h.get_by_label_contains(&underrun);
+
+        // 常驻故障最高，不被实时异常覆盖。
+        h.state_mut()
+            .notifications
+            .push_sticky(ToastKind::Warning, "音频输出不可用", "boom");
+        h.step();
+        h.get_by_label_contains("音频输出不可用");
+    }
+
+    /// 标题栏百分比进度条保持紧凑高度（18px），不再占满 32px 标题栏。
+    #[test]
+    fn notification_progress_bar_stays_compact() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.state_mut().notifications.ensure_progress(
+            crate::widgets::toast::SAVE_PROGRESS_ID,
+            ToastKind::Info,
+            std::sync::Arc::new(StaticProgress),
+        );
+        h.step();
+        h.step();
+        let bar = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 64.0).abs() < 0.5 && r.rect.height() >= 12.0 =>
+                {
+                    Some(r.rect.height())
+                }
+                _ => None,
+            })
+            .expect("应绘制 64px 宽的进度条");
+        assert!(
+            (bar - 18.0).abs() <= 0.5,
+            "进度条可见高度应为 18px，实际 {bar}"
+        );
     }
 
     /// 单击标题按钮打开统一面板；再点一次关闭。

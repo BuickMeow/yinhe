@@ -6,7 +6,8 @@ use yinhe_editor_core::progress;
 
 use crate::widgets::toast::ENGINE_PROGRESS_ID;
 use crate::widgets::toast::kind::ToastKind;
-use crate::widgets::toast::model::{ProgressOutcome, ToastActionKind};
+use crate::widgets::toast::model::{ProgressOutcome, TitleBarLiveStatus, ToastActionKind};
+use rust_i18n::t;
 
 impl App {
     /// Notify the audio engine that the active document's model has changed (full
@@ -836,6 +837,182 @@ impl App {
     }
 
     /// Handle playback toggle/pause/stop and cursor sync.
+    /// 生成标题栏实时状态：没有事件通知时显示，音频实时异常可临时压过进行中任务。
+    /// 只读取已有音频引擎统计，不遍历工程数据。
+    pub(crate) fn title_bar_live_status(&mut self) -> Option<TitleBarLiveStatus> {
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let total = self
+            .audio
+            .state
+            .handle
+            .as_ref()
+            .map(|h| h.handle.underrun_samples());
+        let engine_playing = self
+            .audio
+            .state
+            .handle
+            .as_ref()
+            .is_some_and(|h| h.handle.is_playing());
+        let stream_error = self
+            .audio
+            .state
+            .handle
+            .as_ref()
+            .is_some_and(|h| h.handle.stream_error());
+        let audio_ready = self
+            .audio
+            .state
+            .handle
+            .as_ref()
+            .is_some_and(|h| h.handle.audio_ready());
+        let handle_present = self.audio.state.handle.is_some();
+
+        if let Some(total) = total {
+            if total < self.audio.state.last_underrun_total {
+                self.audio.state.last_underrun_total = total;
+            }
+            if total > self.audio.state.last_underrun_total {
+                if engine_playing {
+                    self.audio.state.underrun_alert_at = Some(now);
+                    self.audio.state.underrun_recovered_at = None;
+                }
+                self.audio.state.last_underrun_total = total;
+            }
+        } else {
+            self.audio.state.last_underrun_total = 0;
+        }
+        if let Some(at) = self.audio.state.underrun_alert_at
+            && now.duration_since(at) >= Duration::from_secs(2)
+        {
+            self.audio.state.underrun_alert_at = None;
+            self.audio.state.underrun_recovered_at = Some(now);
+        }
+        if self
+            .audio
+            .state
+            .underrun_recovered_at
+            .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(2))
+        {
+            self.audio.state.underrun_recovered_at = None;
+        }
+
+        let status = |text: String, hint: String, kind: ToastKind, alert: bool| {
+            Some(TitleBarLiveStatus {
+                text,
+                hint,
+                kind,
+                alert,
+            })
+        };
+        if self.audio.state.underrun_alert_at.is_some() {
+            return status(
+                t!("status.audio_underrun").to_string(),
+                t!("hint.status.audio_underrun").to_string(),
+                ToastKind::Warning,
+                true,
+            );
+        }
+        if self.audio.state.underrun_recovered_at.is_some() {
+            return status(
+                t!("status.audio_recovered").to_string(),
+                t!("hint.status.audio_recovered").to_string(),
+                ToastKind::Info,
+                false,
+            );
+        }
+        if self.audio.state.spawn_error.is_some() || stream_error {
+            return status(
+                t!("status.audio_unavailable").to_string(),
+                t!("hint.status.audio_unavailable").to_string(),
+                ToastKind::Warning,
+                true,
+            );
+        }
+        if !handle_present && self.audio.state.spawn_rx.is_some() {
+            return status(
+                t!("status.audio_init").to_string(),
+                t!("hint.title_bar.notification").to_string(),
+                ToastKind::Info,
+                false,
+            );
+        }
+        if self.audio.state.engine_toast.is_some() {
+            return status(
+                t!("status.audio_rebuild").to_string(),
+                t!("hint.title_bar.notification").to_string(),
+                ToastKind::Info,
+                false,
+            );
+        }
+        if handle_present && !audio_ready {
+            if self.audio.state.sf_pending {
+                return status(
+                    t!("status.loading_soundfont").to_string(),
+                    t!("hint.title_bar.notification").to_string(),
+                    ToastKind::Info,
+                    false,
+                );
+            }
+            return status(
+                t!("status.audio_init").to_string(),
+                t!("hint.title_bar.notification").to_string(),
+                ToastKind::Info,
+                false,
+            );
+        }
+        if self.audio.state.sf_pending {
+            return status(
+                t!("status.loading_soundfont").to_string(),
+                t!("hint.title_bar.notification").to_string(),
+                ToastKind::Info,
+                false,
+            );
+        }
+
+        let playing = engine_playing || self.audio.state.pending_playback;
+        if playing {
+            let loop_on = self
+                .docs
+                .workspace()
+                .active_doc
+                .and_then(|idx| self.docs.workspace().documents.get(idx))
+                .is_some_and(|doc| doc.edit.playback.loop_enabled());
+            if loop_on {
+                status(
+                    t!("status.loop_playing").to_string(),
+                    t!("hint.status.loop_playing").to_string(),
+                    ToastKind::Info,
+                    false,
+                )
+            } else {
+                status(
+                    t!("status.playing").to_string(),
+                    t!("hint.status.playing").to_string(),
+                    ToastKind::Info,
+                    false,
+                )
+            }
+        } else if self.audio.state.paused {
+            status(
+                t!("status.paused").to_string(),
+                t!("hint.status.paused").to_string(),
+                ToastKind::Info,
+                false,
+            )
+        } else if self.audio.state.ended {
+            status(
+                t!("status.ended").to_string(),
+                t!("hint.status.ended").to_string(),
+                ToastKind::Info,
+                false,
+            )
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn handle_playback(
         &mut self,
         toggle_play: bool,
@@ -861,6 +1038,8 @@ impl App {
         if starting {
             // 重新播放：丢弃还没落地的「暂停回起点」，光标与实际续播位置保持一致。
             self.audio.state.natural_end = false;
+            self.audio.state.paused = false;
+            self.audio.state.ended = false;
             self.audio.state.pending_return_tick = None;
             if !handle.audio_ready() {
                 // 音频引擎尚未就绪（音色库/采样/管线准备中）：直接告知用户，
@@ -910,6 +1089,10 @@ impl App {
             handle.send(yinhe_audio::AudioCommand::Pause);
             self.audio.state.natural_end = false;
             self.audio.state.pending_playback = false;
+            self.audio.state.paused = was_playing;
+            if was_playing {
+                self.audio.state.ended = false;
+            }
             if was_playing
                 && return_to_start
                 && let Some(start) = play_start_tick
@@ -928,6 +1111,8 @@ impl App {
             handle.send(yinhe_audio::AudioCommand::StopTransport);
             self.audio.state.natural_end = false;
             self.audio.state.pending_playback = false;
+            self.audio.state.paused = false;
+            self.audio.state.ended = false;
             doc.edit.cursor_tick = Some(0.0);
             // 停止 = 回开头：AR/PR 视角一并归位（否则光标在 0 但视图还停在原处）。
             doc.edit.reset_views_to_start();
@@ -1083,6 +1268,8 @@ impl App {
             // release 尾音：继续渲染到 voice_count==0 再发 Pause，光标停在末尾。
             doc.edit.cursor_tick = Some(end_tick);
             self.audio.state.natural_end = true;
+            self.audio.state.paused = false;
+            self.audio.state.ended = true;
             doc.edit.playback.stop();
             self.audio.state.playback_anchor = None;
             if handle.voice_count() == 0 {
@@ -1306,9 +1493,13 @@ impl App {
         // true 导致每帧重绘空转、图标停在播放中。
         self.audio.state.natural_end = false;
         self.audio.state.pending_playback = false;
+        self.audio.state.paused = false;
+        self.audio.state.ended = false;
         self.audio.state.pending_playback_since = None;
         self.audio.state.playback_anchor = None;
         self.audio.state.last_playback_tick = None;
+        self.audio.state.underrun_alert_at = None;
+        self.audio.state.underrun_recovered_at = None;
         if let Some(idx) = bound_doc.or(self.docs.workspace_mut().active_doc)
             && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
         {

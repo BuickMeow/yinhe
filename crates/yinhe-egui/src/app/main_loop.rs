@@ -602,6 +602,7 @@ impl eframe::App for App {
         crate::theme::apply_to_ctx(ui.ctx());
 
         // ── Custom title bar（含左侧常驻菜单条）──
+        let live_status = self.title_bar_live_status();
         let title_outcome = {
             let workspace = self.docs.workspace();
             let active_doc_for_title = workspace
@@ -631,6 +632,7 @@ impl eframe::App for App {
                 &mut menu_ctx,
                 self.window_pinned,
                 &mut self.platform.notifications,
+                live_status.as_ref(),
             )
         };
         let title_menu_response = title_outcome.menu;

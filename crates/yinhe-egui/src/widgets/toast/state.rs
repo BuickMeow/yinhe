@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::kind::ToastKind;
 use super::model::{
@@ -22,6 +23,8 @@ pub const ARCHIVE_PROGRESS_ID: u64 = 0x41524348; // "ARCH"
 
 /// 错误队列上限：阻塞窗口逐条确认，异常情况下也不能无限堆积。
 const MAX_ERRORS: usize = 32;
+/// 普通结果通知自动收起时间；结束后主槽回到实时状态/活动任务。
+const RESULT_TTL: Duration = Duration::from_secs(4);
 
 /// 标题栏通知：最多 6 个进行中的任务 + 1 条结果通知 + 若干常驻通知，
 /// 不保存历史。错误不在这里展示，单独进阻塞队列（`front_error` / `pop_error`）。
@@ -112,6 +115,7 @@ impl Notifications {
             cancelling: false,
             dismissed: false,
             sticky: false,
+            expires_at: Some(Instant::now() + RESULT_TTL),
         });
         self.set_primary(id);
         id
@@ -150,6 +154,7 @@ impl Notifications {
             cancelling: false,
             dismissed: false,
             sticky: true,
+            expires_at: None,
         });
         self.primary = Some(id);
         id
@@ -181,6 +186,13 @@ impl Notifications {
             .map(|n| n.id)
     }
 
+    /// 当前主槽是否为常驻通知（常驻故障优先级最高，不被实时异常覆盖）。
+    pub(super) fn primary_is_sticky(&self) -> bool {
+        self.primary
+            .and_then(|id| self.items.iter().find(|n| n.id == id && !n.dismissed))
+            .is_some_and(|n| n.sticky)
+    }
+
     /// 提升主槽：常驻通知存在时主槽始终留给它（结果/任务不得顶掉）。
     fn set_primary(&mut self, id: u64) {
         if self.sticky_latest().is_none() {
@@ -202,6 +214,7 @@ impl Notifications {
             n.source = Some(source);
             n.cancel = n.source.as_ref().and_then(|s| s.cancel());
             n.cancelling = false;
+            n.expires_at = None;
             if was_done {
                 // 上一任务已结束，同一 key 被重新使用：重置为进行中。
                 n.title = title;
@@ -223,6 +236,7 @@ impl Notifications {
                 cancelling: false,
                 dismissed: false,
                 sticky: false,
+                expires_at: None,
             });
             promote = true;
         }
@@ -283,6 +297,7 @@ impl Notifications {
             n.source = None;
             n.cancelling = false;
             n.dismissed = false;
+            n.expires_at = Some(Instant::now() + RESULT_TTL);
         }
         self.set_primary(promoted);
         promoted
@@ -372,6 +387,22 @@ impl Notifications {
 
     /// 修正主槽指向。每帧由标题栏渲染调用一次。
     pub(super) fn tick(&mut self) {
+        // 普通结果通知到达 TTL 后自动收起，主槽自然回落到常驻通知/任务/实时状态。
+        let now = Instant::now();
+        let primary = self.primary;
+        let mut removed_primary = false;
+        self.items.retain(|n| {
+            let expired = n
+                .expires_at
+                .is_some_and(|expires| expires <= now && n.source.is_none() && !n.sticky);
+            if expired && primary == Some(n.id) {
+                removed_primary = true;
+            }
+            !expired
+        });
+        if removed_primary {
+            self.primary = None;
+        }
         // 常驻通知始终占主槽：普通结果/任务的完成卡都不能把它顶掉。
         if let Some(id) = self.sticky_latest() {
             self.primary = Some(id);

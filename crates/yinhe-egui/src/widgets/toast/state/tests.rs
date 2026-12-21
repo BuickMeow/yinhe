@@ -1,4 +1,5 @@
 use std::sync::{Arc, atomic::AtomicBool};
+use std::time::{Duration, Instant};
 
 use super::super::kind::ToastKind;
 use super::super::model::{LocalizedText, ProgressOutcome, ProgressSource};
@@ -362,6 +363,30 @@ fn notification_text_follows_locale_switch() {
     assert_eq!(err, 0);
     assert_eq!(n.front_error().unwrap().title.resolve(), zh);
     assert_eq!(n.front_error().unwrap().message.resolve(), "boom");
+}
+
+#[test]
+fn result_expires_after_ttl_and_clears_primary() {
+    let mut n = Notifications::new();
+    let id = n.success("保存完成", "a.yin");
+    n.tick();
+    assert_eq!(n.primary, Some(id));
+    if let Some(item) = n.items.iter_mut().find(|item| item.id == id) {
+        item.expires_at = Some(Instant::now() - Duration::from_secs(1));
+    }
+    n.tick();
+    assert!(n.items.is_empty(), "普通结果到达 TTL 后自动收起");
+    assert_eq!(n.primary, None);
+}
+
+#[test]
+fn sticky_and_task_notifications_ignore_result_ttl() {
+    let mut n = Notifications::new();
+    let sticky = n.push_sticky(ToastKind::Warning, "音频输出不可用", "boom");
+    n.ensure_progress(LOADING_PROGRESS_ID, ToastKind::Info, src(0.2));
+    n.tick();
+    assert!(n.get(sticky).is_some(), "常驻故障不自动收起");
+    assert!(n.get(LOADING_PROGRESS_ID).is_some(), "进行中任务不自动收起");
 }
 
 #[test]

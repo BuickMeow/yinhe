@@ -99,6 +99,16 @@ pub(crate) struct AudioState {
     /// Set when Play/Resume is sent but the audio thread hasn't acknowledged yet.
     /// Ensures request_repaint() keeps firing until is_playing() returns true.
     pub pending_playback: bool,
+    /// 用户暂停后停留的暂停态（直到继续播放、停止或重建引擎）。
+    pub paused: bool,
+    /// 播放自然到达末尾后的结束态（直到再次播放或停止）。
+    pub ended: bool,
+    /// 上一次读取的音频欠载累计样本数（用于检测新增欠载）。
+    pub last_underrun_total: u64,
+    /// 最近一次播放中发生欠载的时刻；持续 2 秒无新增欠载后转为恢复提示。
+    pub underrun_alert_at: Option<std::time::Instant>,
+    /// 欠载恢复提示的起始时刻（显示 2 秒后回到播放状态）。
+    pub underrun_recovered_at: Option<std::time::Instant>,
     /// 诊断：Play/Resume 发出时刻（音频确认播放时打印等待时长）。
     pub pending_playback_since: Option<std::time::Instant>,
     /// teardown 后台线程回收的 insert / instrument 处理器（渲染线程 join
@@ -177,6 +187,11 @@ impl AudioState {
             loop_sent: None,
             natural_end: false,
             pending_playback: false,
+            paused: false,
+            ended: false,
+            last_underrun_total: 0,
+            underrun_alert_at: None,
+            underrun_recovered_at: None,
             pending_playback_since: None,
             pending_teardown_returns: None,
             pending_doc_activate: None,
