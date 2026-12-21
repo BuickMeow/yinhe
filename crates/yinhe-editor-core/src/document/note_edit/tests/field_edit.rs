@@ -19,6 +19,25 @@ fn apply_note_field_edit_velocity_add() {
 }
 
 #[test]
+fn apply_note_field_edit_velocity_formula_uses_original_and_single_history() {
+    let mut doc = make_doc_with_note();
+    let ops = crate::num_expr::parse_num_expr("=|v-110|").unwrap();
+    let action = doc
+        .apply_note_field_edit(NoteField::Velocity, &ops)
+        .expect("formula should edit");
+    assert_eq!(doc.data.model.notes[60][0].velocity, 10);
+    match action {
+        UndoAction::Notes(delta) => {
+            assert_eq!(delta.before.len(), 1);
+            assert_eq!(delta.after.len(), 1);
+            assert_eq!(delta.before[0].0.velocity, 100);
+            assert_eq!(delta.after[0].0.velocity, 10);
+        }
+        _ => panic!("expected single Notes undo action"),
+    }
+}
+
+#[test]
 fn apply_note_field_edit_velocity_clamp_127() {
     let mut doc = make_doc_with_note();
     let ops = crate::num_expr::parse_num_expr("x2").unwrap();

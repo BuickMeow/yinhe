@@ -561,7 +561,7 @@ fn tempo_section(ui: &mut egui::Ui, doc: &mut Document, view: SelView, t0: f64, 
                 NumOp::Set(n) => v *= n,
                 NumOp::Mul(n) => v *= n,
                 NumOp::Div(n) => v /= n,
-                NumOp::Add(_) => return None, // 倍率不支持加减
+                NumOp::Add(_) | NumOp::Formula(_) => return None, // 倍率不支持加减/公式
             }
         }
         let v = v.round().max(1.0);

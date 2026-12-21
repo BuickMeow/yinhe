@@ -375,8 +375,12 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
                 tokens.color(ColorRole::Disabled)
             });
             mid_ui.spacing_mut().interact_size.y = h;
+            let base = self.value.to_f64();
             let mut dv = egui::DragValue::new(self.value)
-                .custom_parser(crate::widgets::numeric_input::decimal_parser)
+                .custom_parser(move |s| {
+                    crate::widgets::numeric_input::decimal_parser_with_base(s, base)
+                })
+                .update_while_editing(false)
                 .speed(self.step);
             if let Some((lo, hi)) = self.range {
                 dv = dv.range(lo..=hi);
@@ -455,6 +459,7 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
     fn ui(self, ui: &mut egui::Ui) -> Response {
         let tokens = Tokens::active(ui.ctx());
         let height = crate::widgets::control::h(ui.ctx());
+        let base = self.value.to_f64();
         let mut dv = egui::DragValue::new(self.value);
         if let Some((lo, hi)) = self.range {
             dv = dv.range(lo..=hi);
@@ -474,7 +479,11 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
             let inner_w = (width - 2.0 * pad_x - 4.0).max(1.0);
             dv = dv.min_size(egui::vec2(inner_w, height));
         }
-        dv = dv.custom_parser(crate::widgets::numeric_input::decimal_parser);
+        dv = dv
+            .custom_parser(move |s| {
+                crate::widgets::numeric_input::decimal_parser_with_base(s, base)
+            })
+            .update_while_editing(false);
         let frame = egui::Frame::new()
             .fill(tokens.palette.surface_2)
             .corner_radius(tokens.px(8.0))

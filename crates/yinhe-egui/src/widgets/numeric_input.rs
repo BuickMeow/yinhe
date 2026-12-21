@@ -31,16 +31,23 @@ pub(crate) fn apply_frameless_drag_visuals(ui: &mut egui::Ui) {
     }
 }
 
-/// 带中文句号折算的数值 parser，用于 `DragValue::custom_parser`。
-pub fn decimal_parser(s: &str) -> Option<f64> {
-    let s: String = s.replace('。', ".");
-    let s: String = s
-        .chars()
-        .filter(|c| {
-            *c == '-' || *c == '+' || *c == '.' || *c == 'e' || *c == 'E' || c.is_ascii_digit()
-        })
-        .collect();
-    s.parse().ok()
+/// 带中文句号折算的严格数值/表达式 parser，用于 `DragValue::custom_parser`。
+///
+/// 不再删除无法识别的字符（旧实现会把 `1/2` 误读成 `12`）：
+/// - 普通数字（含 `+2` / `-2` / `1.5`）按字面量解析，保留有符号字段直接输入负数的习惯；
+/// - 其余输入走批量表达式解析器（`=v*2`、`*1.5`、`150%`、`1/2` 等），以 `base` 作为 `v`。
+/// - 非法字符、除零、无实数或非有限结果返回 `None`，控件保留原值。
+pub fn decimal_parser_with_base(s: &str, base: f64) -> Option<f64> {
+    let s: String = s.trim().replace('。', ".");
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(v) = s.parse::<f64>() {
+        return v.is_finite().then_some(v);
+    }
+    let ops = yinhe_editor_core::num_expr::parse_num_expr(&s)?;
+    let v = yinhe_editor_core::num_expr::apply_ops(&ops, base);
+    v.is_finite().then_some(v)
 }
 
 /// 自绘数字框（拖动改值 + 点击进入文本编辑）。用法与 `egui::DragValue` 一致：
@@ -93,7 +100,11 @@ impl<Num: egui::emath::Numeric> ControlDragValue<'_, Num> {
 
 impl<Num: egui::emath::Numeric> egui::Widget for ControlDragValue<'_, Num> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        let mut dv = egui::DragValue::new(self.value).custom_parser(decimal_parser);
+        let base = self.value.to_f64();
+        let mut dv = egui::DragValue::new(self.value)
+            .custom_parser(move |s| decimal_parser_with_base(s, base))
+            // 公式以进入编辑前的原值为 v；关闭逐键提交，避免 `=v*2` 被连续应用。
+            .update_while_editing(false);
         if let Some((lo, hi)) = self.range {
             dv = dv.range(lo..=hi);
         }
@@ -145,5 +156,40 @@ impl<Num: egui::emath::Numeric> egui::Widget for ControlDragValue<'_, Num> {
             egui::StrokeKind::Inside,
         );
         resp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_parser_rejects_trailing_garbage_instead_of_stripping() {
+        assert_eq!(decimal_parser_with_base("12abc", 0.0), None);
+        assert_eq!(decimal_parser_with_base("1..2", 0.0), None);
+        assert_eq!(decimal_parser_with_base("", 0.0), None);
+        assert_eq!(decimal_parser_with_base("abc", 0.0), None);
+    }
+
+    #[test]
+    fn parser_keeps_literal_negative_and_accepts_formulas() {
+        assert_eq!(decimal_parser_with_base("-2", 10.0), Some(-2.0));
+        assert_eq!(decimal_parser_with_base("=-2", 10.0), Some(-2.0));
+        assert_eq!(decimal_parser_with_base("=v-2", 10.0), Some(8.0));
+        assert_eq!(decimal_parser_with_base("=2+3*4", 10.0), Some(14.0));
+        assert_eq!(decimal_parser_with_base("=|v-64|", 30.0), Some(34.0));
+        assert_eq!(decimal_parser_with_base("=sqrt(v)", 81.0), Some(9.0));
+        assert_eq!(decimal_parser_with_base("=√(v)", 81.0), Some(9.0));
+        assert_eq!(decimal_parser_with_base("=v^(1/3)", 27.0), Some(3.0));
+        assert_eq!(decimal_parser_with_base("1/2", 0.0), Some(0.5));
+        assert_eq!(decimal_parser_with_base("150%", 10.0), Some(15.0));
+        assert_eq!(decimal_parser_with_base("*1。5", 10.0), Some(15.0));
+    }
+
+    #[test]
+    fn parser_preserves_original_on_invalid_formula_result() {
+        assert_eq!(decimal_parser_with_base("=sqrt(-1)", 10.0), None);
+        assert_eq!(decimal_parser_with_base("=1/0", 10.0), None);
+        assert_eq!(decimal_parser_with_base("=1/(v-v)", 10.0), Some(10.0));
     }
 }

@@ -1393,8 +1393,9 @@ fn numeric_field_impl<Num: egui::emath::Numeric>(
         tokens.color(ColorRole::Disabled)
     });
     mid_ui.spacing_mut().interact_size.y = h;
+    let base = value.to_f64();
     let mut dv = egui::DragValue::new(value)
-        .custom_parser(crate::widgets::numeric_input::decimal_parser)
+        .custom_parser(move |s| crate::widgets::numeric_input::decimal_parser_with_base(s, base))
         .speed(step)
         .range(lo..=hi);
     if let Some(decimals) = decimals {
