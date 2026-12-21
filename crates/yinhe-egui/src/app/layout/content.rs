@@ -502,6 +502,23 @@ impl App {
             }
         }
 
+        // 事件顶栏 / Loop 右键编辑弹层。
+        if let Some(idx) = self.docs.workspace_mut().active_doc {
+            let outcome = self
+                .docs
+                .workspace_mut()
+                .documents
+                .get_mut(idx)
+                .map(|doc| crate::widgets::event_row_popup::show(ui.ctx(), doc))
+                .unwrap_or_default();
+            if outcome.audio_changed {
+                self.notify_audio_model_changed();
+            }
+            if outcome.loop_changed {
+                self.sync_loop_to_engine();
+            }
+        }
+
         // 自动化线段右键形状菜单。
         if let Some(idx) = self.docs.workspace_mut().active_doc {
             let changed = self

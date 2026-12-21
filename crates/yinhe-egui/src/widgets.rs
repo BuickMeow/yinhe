@@ -7,6 +7,7 @@ pub(crate) mod color_picker;
 pub(crate) mod context_menu;
 pub(crate) mod control;
 pub(crate) mod corner_grip;
+pub(crate) mod event_row_popup;
 pub(crate) mod event_rows;
 pub(crate) mod event_rows_edit;
 pub(crate) mod flat;

@@ -37,13 +37,6 @@ pub(crate) struct EventRowsOutcome {
     pub loop_changed: bool,
 }
 
-/// 行内编辑状态（egui temp data 持久化，跨帧保持输入框内容）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowMenuAction {
-    Edit,
-    Delete,
-}
-
 #[derive(Clone, Default)]
 struct RowDragPreview {
     origin: u32,
@@ -290,7 +283,31 @@ pub(crate) fn show(
                 // 两端手柄在下方后注册，命中时优先，继续负责改边界。
                 let band_id = ui.scope_id().with((id_salt, "loop_band"));
                 let origin_id = band_id.with("origin");
-                let band_resp = ui.interact(band, band_id, egui::Sense::drag());
+                let band_resp = ui.interact(band, band_id, egui::Sense::click_and_drag());
+                if band_resp.secondary_clicked() {
+                    pointer_over_label = true;
+                    let pos = band_resp
+                        .interact_pointer_pos()
+                        .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+                        .unwrap_or(content.left_top());
+                    crate::widgets::event_row_popup::request(
+                        ui.ctx(),
+                        crate::widgets::event_row_popup::EventRowPopupRequest {
+                            doc_id: crate::context_menu_target::active_doc_identity(ui.ctx())
+                                .doc_id,
+                            pos,
+                            opened_frame: 0,
+                            kind: EventRowKind::Loop,
+                            tick: start_tick,
+                            ticks: Vec::new(),
+                            tick_input: String::new(),
+                            value_input: String::new(),
+                            loop_start_input: String::new(),
+                            loop_end_input: String::new(),
+                            initialized: false,
+                        },
+                    );
+                }
                 if band_resp.hovered() || band_resp.dragged() {
                     pointer_over_label = true;
                     ui.ctx().set_cursor_icon(if band_resp.dragged() {
@@ -455,6 +472,30 @@ pub(crate) fn show(
             }
         }
 
+        if kind == EventRowKind::Loop && row_resp.secondary_clicked() {
+            pointer_over_label = true;
+            let pos = row_resp
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+                .unwrap_or(content.left_top());
+            crate::widgets::event_row_popup::request(
+                ui.ctx(),
+                crate::widgets::event_row_popup::EventRowPopupRequest {
+                    doc_id: crate::context_menu_target::active_doc_identity(ui.ctx()).doc_id,
+                    pos,
+                    opened_frame: 0,
+                    kind: EventRowKind::Loop,
+                    tick: playback.loop_range().0,
+                    ticks: Vec::new(),
+                    tick_input: String::new(),
+                    value_input: String::new(),
+                    loop_start_input: String::new(),
+                    loop_end_input: String::new(),
+                    initialized: false,
+                },
+            );
+        }
+
         // ── 文本事件行交互：多选、双击编辑/新增、整体拖动 ghost、右键菜单/Delete ──
         if matches!(
             kind,
@@ -589,47 +630,33 @@ pub(crate) fn show(
                     }
                     pointer_over_label = true;
                 }
-                if let Some(action) = crate::widgets::context_menu::show_for_response(&resp, || {
-                    let mut menu = crate::widgets::context_menu::Menu::new();
-                    menu.item(crate::widgets::context_menu::MenuItem::new(
-                        rust_i18n::t!("menu.edit"),
-                        RowMenuAction::Edit,
-                    ));
-                    menu.item(crate::widgets::context_menu::MenuItem::new(
-                        rust_i18n::t!("menu.delete"),
-                        RowMenuAction::Delete,
-                    ));
-                    menu
-                }) {
+                if resp.secondary_clicked() {
                     pointer_over_label = true;
                     if !selected_ticks.contains(&original_tick) {
                         selected_ticks = vec![original_tick];
                         ui.data_mut(|d| d.insert_temp(sel_id, selected_ticks.clone()));
                     }
-                    match action {
-                        RowMenuAction::Edit => {
-                            if let Some(value) = event_value_at(kind, original_tick, &data) {
-                                ui.data_mut(|d| {
-                                    d.insert_temp(
-                                        edit_id,
-                                        RowInlineEdit {
-                                            tick: original_tick,
-                                            is_new: false,
-                                            buf: value.edit_text(),
-                                            value,
-                                            focus: true,
-                                        },
-                                    )
-                                });
-                            }
-                        }
-                        RowMenuAction::Delete => {
-                            let ticks = selected_ticks.clone();
-                            outcome.event_edit = Some(EventRowEdit::Delete { kind, ticks });
-                            selected_ticks.clear();
-                            ui.data_mut(|d| d.insert_temp(sel_id, Vec::<u32>::new()));
-                        }
-                    }
+                    let pos = resp
+                        .interact_pointer_pos()
+                        .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+                        .unwrap_or(content.left_top());
+                    crate::widgets::event_row_popup::request(
+                        ui.ctx(),
+                        crate::widgets::event_row_popup::EventRowPopupRequest {
+                            doc_id: crate::context_menu_target::active_doc_identity(ui.ctx())
+                                .doc_id,
+                            pos,
+                            opened_frame: 0,
+                            kind,
+                            tick: original_tick,
+                            ticks: selected_ticks.clone(),
+                            tick_input: String::new(),
+                            value_input: String::new(),
+                            loop_start_input: String::new(),
+                            loop_end_input: String::new(),
+                            initialized: false,
+                        },
+                    );
                 }
             }
 

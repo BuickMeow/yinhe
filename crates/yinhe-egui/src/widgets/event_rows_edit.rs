@@ -20,6 +20,58 @@ pub(crate) enum EventRowValue {
     Text(String),
 }
 
+/// 从文档读取事件顶栏某行当前值（供右键编辑弹层使用）。
+pub(crate) fn read_event_row_value(
+    doc: &Document,
+    kind: EventRowKind,
+    tick: u32,
+) -> Option<EventRowValue> {
+    match kind {
+        EventRowKind::Meter => doc
+            .data
+            .model
+            .conductor
+            .time_sig
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Meter(e.numerator, e.denominator)),
+        EventRowKind::Key => doc
+            .data
+            .model
+            .conductor
+            .key_sig
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Key(e.root, e.scale)),
+        EventRowKind::Tempo => doc
+            .data
+            .model
+            .conductor
+            .tempo
+            .events
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Tempo(e.value)),
+        EventRowKind::Chord => doc
+            .data
+            .model
+            .conductor
+            .chord
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Text(e.text.clone())),
+        EventRowKind::Lyrics => doc
+            .data
+            .model
+            .conductor
+            .lyrics
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Text(e.text.clone())),
+        EventRowKind::Loop | EventRowKind::Marker => None,
+    }
+}
+
 impl EventRowValue {
     /// 行内编辑框初始文本。
     pub(crate) fn edit_text(&self) -> String {
@@ -601,6 +653,47 @@ mod tests {
                 .time_sig
                 .iter()
                 .any(|e| e.tick == 720)
+        );
+    }
+
+    #[test]
+    fn popup_value_reader_matches_text_and_tempo() {
+        let mut doc = Document::empty();
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Add {
+                kind: EventRowKind::Meter,
+                tick: 480,
+                value: EventRowValue::Meter(3, 2),
+            },
+        ));
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Add {
+                kind: EventRowKind::Tempo,
+                tick: 480,
+                value: EventRowValue::Tempo(132.5),
+            },
+        ));
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Add {
+                kind: EventRowKind::Chord,
+                tick: 480,
+                value: EventRowValue::Text("Cmaj7".into()),
+            },
+        ));
+        assert_eq!(
+            read_event_row_value(&doc, EventRowKind::Meter, 480),
+            Some(EventRowValue::Meter(3, 2))
+        );
+        assert_eq!(
+            read_event_row_value(&doc, EventRowKind::Tempo, 480),
+            Some(EventRowValue::Tempo(132.5))
+        );
+        assert_eq!(
+            read_event_row_value(&doc, EventRowKind::Chord, 480),
+            Some(EventRowValue::Text("Cmaj7".into()))
         );
     }
 }
