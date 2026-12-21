@@ -21,6 +21,17 @@ const STACK_SIZE: usize = 1024 * 1024;
 ///
 /// Uses `stacker::maybe_grow` to prevent stack overflow when processing
 /// many notes at very low zoom levels.
+/// 本帧力度实例的数据来源（上层只决策一次，构建与上传共同遵循）。
+pub(crate) enum VelocityDrawSource<'a> {
+    Raw,
+    Summary {
+        snapshot: &'a crate::automation::VelocitySnapshot,
+        level: usize,
+    },
+    Retained,
+    Empty,
+}
+
 pub fn build_velocity_bars(
     out: &mut Vec<VelocityBarInstance>,
     w: f32,
@@ -28,16 +39,16 @@ pub fn build_velocity_bars(
     view: &AutomationPanelView,
     track_visible: &[bool],
     track_selected: &std::collections::HashSet<u16>,
-    summary: Option<&super::velocity_summary::VelocitySummary>,
+    source: VelocityDrawSource<'_>,
 ) {
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
 
-    // LOD：ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时从预计算摘要切片；
-    // 摘要按「块 × 力度层」保留二维视觉覆盖，每条仍是真实音符的区间。
-    if let Some(summary) = summary
-        && let Some(level) =
-            summary.level_for_view_or_fallback(view.base.pixels_per_tick, tick_start, tick_end)
-    {
+    let summary_and_level = match source {
+        VelocityDrawSource::Raw => None,
+        VelocityDrawSource::Summary { snapshot, level } => Some((snapshot.summary(), level)),
+        VelocityDrawSource::Retained | VelocityDrawSource::Empty => return,
+    };
+    if let Some((summary, level)) = summary_and_level {
         // 圆点来自圆点摘要档；横线来自独立的精确覆盖并集（不随圆点摘要丢区间）。
         let dots: Vec<VelocityBarInstance> = summary
             .level(level)
@@ -61,17 +72,6 @@ pub fn build_velocity_bars(
             })
             .collect();
         emit_velocity_layers(out, dots, intervals, track_selected);
-        return;
-    }
-    // 已进入摘要档但摘要尚未构建/尚未覆盖当前页：返回空基础层，由后台
-    // 摘要完成后触发重建；主线程不在这里同步扫描/排序海量原始音符。
-    if super::velocity_summary::VelocitySummary::view_window(
-        view.base.pixels_per_tick,
-        tick_start.max(0.0) as u32,
-        tick_end.max(tick_start + 1.0) as u32,
-    )
-    .is_some()
-    {
         return;
     }
 
@@ -415,7 +415,7 @@ mod tests {
             &view,
             &tv,
             &std::collections::HashSet::new(),
-            None,
+            VelocityDrawSource::Raw,
         );
         out.into_iter()
             // 只返回圆点实例供旧断言检查；合并线在专门测试覆盖。
@@ -447,6 +447,10 @@ mod tests {
         let mut view = AutomationPanelView::default();
         view.base.pixels_per_tick = 0.005;
         let mut out = Vec::new();
+        let level = summary.level_for_ppu(0.005).expect("摘要档");
+        let window =
+            crate::automation::VelocitySummary::view_window(0.005, 0, 10_000).expect("窗口");
+        let snapshot = crate::automation::VelocitySnapshot::new(0, window, summary);
         build_velocity_bars(
             &mut out,
             400.0,
@@ -454,7 +458,10 @@ mod tests {
             &view,
             &[true; 4],
             &std::collections::HashSet::new(),
-            Some(&summary),
+            VelocityDrawSource::Summary {
+                snapshot: &snapshot,
+                level,
+            },
         );
         let mut velocities: Vec<u8> = out
             .iter()
@@ -533,7 +540,7 @@ mod tests {
             &view,
             &[true; 4],
             &std::collections::HashSet::new(),
-            None,
+            VelocityDrawSource::Empty,
         );
         assert!(out.is_empty(), "摘要缺失时应等待后台，不回落原始扫描");
         view.base.pixels_per_tick = 1.0; // 高倍率无摘要档，走原始路径
@@ -544,7 +551,7 @@ mod tests {
             &view,
             &[true; 4],
             &std::collections::HashSet::new(),
-            None,
+            VelocityDrawSource::Raw,
         );
         let dots = out.iter().filter(|b| b.reserved & 4 != 0).count();
         let lines = out.iter().filter(|b| b.reserved & 2 != 0).count();
@@ -574,7 +581,7 @@ mod tests {
             &view,
             &[true; 4],
             &std::collections::HashSet::new(),
-            None,
+            VelocityDrawSource::Raw,
         );
         let dots: Vec<_> = out.iter().filter(|b| b.reserved & 4 != 0).collect();
         let lines: Vec<_> = out.iter().filter(|b| b.reserved & 2 != 0).collect();
@@ -620,7 +627,15 @@ mod tests {
         let mut selected = std::collections::HashSet::new();
         selected.insert(1u16);
         let mut out = Vec::new();
-        build_velocity_bars(&mut out, 800.0, &src, &view, &[true; 4], &selected, None);
+        build_velocity_bars(
+            &mut out,
+            800.0,
+            &src,
+            &view,
+            &[true; 4],
+            &selected,
+            VelocityDrawSource::Raw,
+        );
         let lines: Vec<_> = out
             .iter()
             .filter(|b| b.reserved & 2 != 0)
@@ -677,7 +692,7 @@ mod tests {
             &view,
             &tv,
             &std::collections::HashSet::new(),
-            None,
+            VelocityDrawSource::Raw,
         );
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         println!(
@@ -717,7 +732,7 @@ mod tests {
             &view2,
             &tv,
             &std::collections::HashSet::new(),
-            None,
+            VelocityDrawSource::Raw,
         );
         let mut frame_ms = f64::MAX;
         for _ in 0..3 {
@@ -730,7 +745,7 @@ mod tests {
                 &view2,
                 &tv,
                 &std::collections::HashSet::new(),
-                None,
+                VelocityDrawSource::Raw,
             );
             frame_ms = frame_ms.min(t.elapsed().as_secs_f64() * 1e3);
         }

@@ -603,9 +603,10 @@ pub fn velocity_bars() -> Vec<f64> {
 
     let mut bars: Vec<(u32, u32, u8, u16)> = Vec::new();
     if yinhe_wgpu::VelocitySummary::view_window(ppu, scan_lo_tick, scan_hi_tick).is_some() {
-        let Some(summary) = crate::velocity_cache::get(velocity_key(&s)) else {
+        let Some(snapshot) = crate::velocity_cache::get(velocity_key(&s)) else {
             return Vec::new();
         };
+        let summary = snapshot.summary();
         let Some(level) = summary.level_for_view_or_fallback(ppu, scan_lo, scan_hi) else {
             return Vec::new();
         };

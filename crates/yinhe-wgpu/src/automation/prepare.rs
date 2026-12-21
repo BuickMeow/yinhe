@@ -7,7 +7,7 @@ use super::data_lines;
 use super::ghost;
 use super::velocity_bars;
 use crate::layer::layer_cache_key;
-use crate::renderer::InstanceRenderer;
+use crate::renderer::{InstanceRenderer, VelocityGeometry};
 use crate::vertex::Uniforms;
 use yinhe_types::AutomationPanelView;
 
@@ -210,26 +210,18 @@ pub fn prepare(
 
     let vh = view.render_hash();
     let wh = crate::hash_f32s(&[w, h]);
-    let summary_arc = if view.show_velocity {
-        renderer.velocity_summary()
+    let snapshot_arc = if view.show_velocity {
+        renderer.velocity_snapshot()
     } else {
         None
     };
     let tv_hash = crate::hash_bools(track_visible);
     let velocity_data_key = revision ^ tv_hash.rotate_left(32);
     let (vis_lo, vis_hi) = view.base.visible_tick_range(w);
-    let summary_current =
-        summary_arc.is_some() && renderer.velocity_summary_data_key() == velocity_data_key;
-    let summary_active = summary_current
-        && summary_arc.as_deref().is_some_and(|s| {
-            s.level_for_view_or_fallback(view.base.pixels_per_tick, vis_lo, vis_hi)
-                .is_some()
-        });
-    let summary_geom_key = if summary_active {
-        0
-    } else {
-        layer_cache_key(&[vh, wh])
-    };
+    let sel_hash = track_selected.iter().fold(0u64, |acc, &t| {
+        acc ^ (t as u64).wrapping_mul(0x9e3779b97f4a7c15)
+    });
+    let velocity_data_identity = layer_cache_key(&[velocity_data_key, sel_hash]);
 
     // Layer 0: data lines (curve pipeline) — or velocity bars (velocity pipeline)
     // Tempo 走和 CC/PB/RPN 一样的 curve pipeline，由调用方在 `lanes` 中
@@ -244,14 +236,40 @@ pub fn prepare(
             hi.max(lo.saturating_add(1)),
         )
     });
-    let velocity_pending = is_velocity
-        && midi.is_some()
-        && velocity_view_window.flatten().is_some()
-        && !summary_active;
-    let sel_hash = track_selected.iter().fold(0u64, |acc, &t| {
-        acc ^ (t as u64).wrapping_mul(0x9e3779b97f4a7c15)
-    });
-    let velocity_data_identity = layer_cache_key(&[velocity_data_key, sel_hash]);
+    let summary_level = snapshot_arc
+        .as_ref()
+        .filter(|s| s.data_key() == velocity_data_key)
+        .and_then(|s| {
+            s.summary()
+                .level_for_view_or_fallback(view.base.pixels_per_tick, vis_lo, vis_hi)
+        });
+    let geometry_current = renderer
+        .velocity_layer_geometry()
+        .is_some_and(|g| g.data_identity == velocity_data_identity);
+    let velocity_source = if !is_velocity {
+        velocity_bars::VelocityDrawSource::Empty
+    } else if let Some((snapshot, level)) = snapshot_arc
+        .as_ref()
+        .filter(|_| summary_level.is_some())
+        .zip(summary_level)
+    {
+        velocity_bars::VelocityDrawSource::Summary { snapshot, level }
+    } else if velocity_view_window.flatten().is_none() {
+        velocity_bars::VelocityDrawSource::Raw
+    } else if geometry_current {
+        velocity_bars::VelocityDrawSource::Retained
+    } else {
+        velocity_bars::VelocityDrawSource::Empty
+    };
+    let summary_active = matches!(
+        velocity_source,
+        velocity_bars::VelocityDrawSource::Summary { .. }
+    );
+    let summary_geom_key = if summary_active {
+        0
+    } else {
+        layer_cache_key(&[vh, wh])
+    };
     // Conductor 颜色跟随主题主文字（text_primary）变化时，track_colors 会改变
     // （曲线颜色烘焙在 CurveInstance 里，不在 tc 缓冲），必须让 bars_key 失效重建
     let tc_hash = {
@@ -301,40 +319,73 @@ pub fn prepare(
     let mut velocity_retained_redraw = false;
     let layer0_rebuilt = if is_velocity {
         // Velocity bars via velocity pipeline (VelocityBarInstance, 16B)
-        if let Some(midi) = midi {
-            if velocity_pending {
-                // Pending：后台摘要尚未就绪，区分 Empty/Invalid。
-                // 同文档身份下保留上一份有效 GPU 实例（shader 按新 ppu 实时变换），
-                // 仅数据源/版本失效时清空，绝不用空结果覆盖有效层。
-                if renderer.velocity_layer_identity() == Some(velocity_data_identity) {
-                    velocity_retained_redraw = true;
-                    false
+        match velocity_source {
+            velocity_bars::VelocityDrawSource::Retained => {
+                // Pending：保留同数据身份下上一份有效 GPU 实例，shader 按新 ppu 变换。
+                velocity_retained_redraw = true;
+                false
+            }
+            velocity_bars::VelocityDrawSource::Empty => {
+                renderer.upload_velocity_layer(layer_base, 0, |_| {});
+                renderer.set_velocity_layer_geometry(Some(VelocityGeometry {
+                    data_identity: velocity_data_identity,
+                    tick_start: 0,
+                    tick_end: 0,
+                }));
+                true
+            }
+            velocity_bars::VelocityDrawSource::Raw => {
+                if let Some(midi) = midi {
+                    let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
+                        velocity_bars::build_velocity_bars(
+                            out,
+                            w,
+                            midi,
+                            view,
+                            track_visible,
+                            track_selected,
+                            velocity_bars::VelocityDrawSource::Raw,
+                        );
+                    });
+                    renderer.set_velocity_layer_geometry(Some(VelocityGeometry {
+                        data_identity: velocity_data_identity,
+                        tick_start: vis_lo.max(0.0) as u32,
+                        tick_end: vis_hi.max(0.0) as u32,
+                    }));
+                    rebuilt
                 } else {
                     renderer.upload_velocity_layer(layer_base, 0, |_| {});
-                    renderer.set_velocity_layer_identity(Some(velocity_data_identity));
+                    renderer.set_velocity_layer_geometry(None);
                     true
                 }
-            } else {
-                // LOD 摘要（Arc clone，不借用 renderer，闭包内可安全使用）。
-                let summary = summary_arc.clone();
-                let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
-                    velocity_bars::build_velocity_bars(
-                        out,
-                        w,
-                        midi,
-                        view,
-                        track_visible,
-                        track_selected,
-                        summary.as_deref(),
-                    );
-                });
-                renderer.set_velocity_layer_identity(Some(velocity_data_identity));
-                rebuilt
             }
-        } else {
-            renderer.upload_velocity_layer(layer_base, 0, |_| {});
-            renderer.set_velocity_layer_identity(None);
-            true
+            velocity_bars::VelocityDrawSource::Summary { snapshot, level } => {
+                if let Some(midi) = midi {
+                    let source = velocity_bars::VelocityDrawSource::Summary { snapshot, level };
+                    let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
+                        velocity_bars::build_velocity_bars(
+                            out,
+                            w,
+                            midi,
+                            view,
+                            track_visible,
+                            track_selected,
+                            source,
+                        );
+                    });
+                    let window = snapshot.window();
+                    renderer.set_velocity_layer_geometry(Some(VelocityGeometry {
+                        data_identity: velocity_data_identity,
+                        tick_start: window.tick_lo,
+                        tick_end: window.tick_hi,
+                    }));
+                    rebuilt
+                } else {
+                    renderer.upload_velocity_layer(layer_base, 0, |_| {});
+                    renderer.set_velocity_layer_geometry(None);
+                    true
+                }
+            }
         }
     } else {
         // Data lines + anchors via curve pipeline (CurveInstance)

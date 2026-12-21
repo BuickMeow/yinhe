@@ -699,7 +699,10 @@ fn bench_real_midi() {
     use yinhe_types::{AutomationPanelView, TimelineViewBase};
     let track_visible_all = vec![true; model.tracks.len()];
     let t = std::time::Instant::now();
-    let vsum = crate::automation::VelocitySummary::build(&model, &track_visible_all);
+    let vsum = std::sync::Arc::new(crate::automation::VelocitySummary::build(
+        &model,
+        &track_visible_all,
+    ));
     println!(
         "\n力度条摘要构建（全量音符）: {:.0}ms",
         t.elapsed().as_secs_f64() * 1e3
@@ -735,6 +738,23 @@ fn bench_real_midi() {
         for _ in 0..3 {
             bars.clear();
             let t = std::time::Instant::now();
+            let window = crate::automation::VelocitySummary::view_window(
+                ppu,
+                0,
+                total_ticks.min(u64::from(u32::MAX)) as u32,
+            );
+            let snapshot = window.map(|window| {
+                crate::automation::VelocitySnapshot::from_arc(0, window, vsum.clone())
+            });
+            let source = match (level, snapshot.as_ref()) {
+                (Some(level), Some(snapshot)) => {
+                    crate::automation::velocity_bars::VelocityDrawSource::Summary {
+                        snapshot,
+                        level,
+                    }
+                }
+                _ => crate::automation::velocity_bars::VelocityDrawSource::Raw,
+            };
             crate::automation::velocity_bars::build_velocity_bars(
                 &mut bars,
                 main_w,
@@ -742,7 +762,7 @@ fn bench_real_midi() {
                 &view,
                 &track_visible_all,
                 &std::collections::HashSet::new(),
-                Some(&vsum),
+                source,
             );
             min_ms = min_ms.min(t.elapsed().as_secs_f64() * 1e3);
         }

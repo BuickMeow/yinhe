@@ -17,6 +17,9 @@ use wgpu::*;
 
 use yinhe_types::KEY_COUNT;
 
+use crate::automation::{
+    VelocityRequest, VelocitySnapshot, VelocitySummaryManager, VelocityViewWindow,
+};
 use crate::cull::CullState;
 use crate::layer::{AnyLayer, LayerKind};
 use crate::pipeline::RenderPipelineState;
@@ -83,6 +86,20 @@ pub struct CullWorkspaceStats {
     pub last_slot_bytes: u64,
 }
 
+/// 当前 GPU 力度实例层覆盖语义：数据身份 + 真实 tick 范围。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VelocityGeometry {
+    pub data_identity: u64,
+    pub tick_start: u32,
+    pub tick_end: u32,
+}
+
+impl VelocityGeometry {
+    pub fn intersects(&self, tick_lo: u32, tick_hi: u32) -> bool {
+        self.tick_end > tick_lo && self.tick_start < tick_hi
+    }
+}
+
 pub struct InstanceRenderer {
     device: Device,
     queue: Queue,
@@ -103,29 +120,12 @@ pub struct InstanceRenderer {
     lod_enabled: bool,
     /// PR 音名标签图集是否已由 UI 层上传（移动端保持 false）。
     note_label_atlas_ready: bool,
-    /// AM 力度条 LOD 摘要（CPU 侧，随文档/编辑后台重建）。
-    velocity_summary: Option<Arc<crate::automation::VelocitySummary>>,
+    /// AM 力度摘要生命周期（当前快照、世代、后台任务）。
+    velocity_summary: VelocitySummaryManager,
     /// 上一次 AM 力度层使用的选择指纹（选区变化时触发重画，不重建实例）。
     velocity_selection_hash: u64,
-    /// 摘要对应的一致性键（revision ^ tv_hash ^ window_key）；与当前键不同则需重建。
-    velocity_summary_revision: u64,
-    /// 已提交摘要的数据身份（revision ^ tv_hash，不含摘要窗口），
-    /// 用于区分同数据跨档兜底与文档/可见轨变化后的失效摘要。
-    velocity_summary_data_key: u64,
-    /// 当前 Layer 0 力度实例对应的文档数据身份（revision ^ visible tracks）。
-    /// None = 无效/未构建；后台摘要 Pending 时仅在身份一致时保留旧实例。
-    velocity_layer_identity: Option<u64>,
-    /// 摘要内容世代：`velocity_summary` 的 Arc 实体每次变化 +1。
-    /// AM 面板层缓存键必须包含它，否则后台摘要重建完成后（revision 未变）
-    /// 层命中缓存不重建，力度条停在旧摘要（滞后一拍），直到视口移动等
-    /// 其他 key 分量变化才刷新。
-    velocity_summary_gen: u64,
-    /// 后台摘要构建任务：`(接收端, 构建时的一致性键)`。进行中不重启（防抖）。
-    velocity_rebuild: Option<(
-        std::sync::mpsc::Receiver<Arc<crate::automation::VelocitySummary>>,
-        u64,
-        u64,
-    )>,
+    /// 当前 Layer 0 力度实例覆盖的数据身份与 tick 范围。
+    velocity_layer_geometry: Option<VelocityGeometry>,
     upload_stats: GpuUploadStats,
     last_draw_calls: u32,
     last_draw_entries: u32,
@@ -245,12 +245,8 @@ impl InstanceRenderer {
                 last_lod_block: None,
                 lod_enabled: true,
                 note_label_atlas_ready: false,
-                velocity_summary: None,
-                velocity_summary_revision: 0,
-                velocity_summary_data_key: 0,
-                velocity_layer_identity: None,
-                velocity_summary_gen: 0,
-                velocity_rebuild: None,
+                velocity_summary: VelocitySummaryManager::new(),
+                velocity_layer_geometry: None,
                 velocity_selection_hash: 0,
                 upload_stats: GpuUploadStats::default(),
                 last_draw_calls: 0,
@@ -802,9 +798,47 @@ impl InstanceRenderer {
         }
     }
 
-    /// AM 力度条摘要：按 ppu 缩小时 `prepare_automation` 用它切片生成 bar。
-    pub fn velocity_summary(&self) -> Option<Arc<crate::automation::VelocitySummary>> {
-        self.velocity_summary.clone()
+    /// 当前力度摘要快照（含身份与覆盖页）。
+    pub fn velocity_snapshot(&self) -> Option<Arc<VelocitySnapshot>> {
+        self.velocity_summary.snapshot()
+    }
+
+    /// 摘要内容世代：快照实体变化时 +1。上层混入 GPU 层缓存键。
+    pub fn velocity_summary_gen(&self) -> u64 {
+        self.velocity_summary.generation()
+    }
+
+    /// 当前 Layer 0 力度实例覆盖语义。
+    pub fn velocity_layer_geometry(&self) -> Option<VelocityGeometry> {
+        self.velocity_layer_geometry
+    }
+
+    pub fn set_velocity_layer_geometry(&mut self, geometry: Option<VelocityGeometry>) {
+        self.velocity_layer_geometry = geometry;
+    }
+
+    /// 共享另一实例的力度摘要快照（AM 面板只读，不持有生命周期）。
+    pub fn set_velocity_summary_shared(&mut self, snapshot: Option<Arc<VelocitySnapshot>>) {
+        self.velocity_summary.share(snapshot);
+    }
+
+    /// 文档替换 / 关闭力度面板时清空摘要与实例层身份。
+    pub fn clear_velocity_summary(&mut self) {
+        self.velocity_summary.clear();
+        self.velocity_layer_geometry = None;
+    }
+
+    /// 推进 AM 力度摘要后台生命周期；返回摘要是否被替换。
+    pub fn poll_velocity_summary(
+        &mut self,
+        midi: Option<&Arc<yinhe_core::YinModel>>,
+        track_visible: &[bool],
+        data_key: u64,
+        window: VelocityViewWindow,
+    ) -> bool {
+        let request = VelocityRequest { data_key, window };
+        self.velocity_summary
+            .poll(midi, track_visible, Some(request))
     }
 
     /// 最近一帧力度基础层实例（按绘制顺序，末尾最上层），供命中测试。
@@ -826,132 +860,6 @@ impl InstanceRenderer {
         self.velocity_selection_hash = hash;
     }
 
-    /// 摘要内容世代（Arc 实体变化即 +1）。上层把它混入 GPU 层缓存键，
-    /// 保证后台摘要重建完成后力度条层会重建（不依赖 revision 变化）。
-    pub fn velocity_summary_gen(&self) -> u64 {
-        self.velocity_summary_gen
-    }
-
-    /// 当前 Layer 0 力度实例绑定的数据身份（见字段说明）。
-    pub fn velocity_layer_identity(&self) -> Option<u64> {
-        self.velocity_layer_identity
-    }
-
-    pub fn set_velocity_layer_identity(&mut self, identity: Option<u64>) {
-        self.velocity_layer_identity = identity;
-    }
-
-    /// 当前摘要对应的 `vs_key`（`revision ^ visible_hash`）。
-    /// 异步重建期间仍是旧值；上层据此判断摘要是否已跟上最新文档。
-    pub fn velocity_summary_revision(&self) -> u64 {
-        self.velocity_summary_revision
-    }
-
-    /// 已提交摘要绑定的文档/可见性数据身份。
-    pub fn velocity_summary_data_key(&self) -> u64 {
-        self.velocity_summary_data_key
-    }
-
-    /// 替换摘要并维护世代计数：Arc 实体变化时 +1。
-    fn replace_velocity_summary(
-        &mut self,
-        summary: Option<Arc<crate::automation::VelocitySummary>>,
-    ) {
-        let changed = match (&self.velocity_summary, &summary) {
-            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-            (None, None) => false,
-            _ => true,
-        };
-        if changed {
-            self.velocity_summary_gen = self.velocity_summary_gen.wrapping_add(1);
-        }
-        self.velocity_summary = summary;
-    }
-
-    /// 共享另一实例的力度条摘要（AM 面板用独立 renderer，只读不重建）。
-    pub fn set_velocity_summary_shared(
-        &mut self,
-        summary: Option<Arc<crate::automation::VelocitySummary>>,
-    ) {
-        self.replace_velocity_summary(summary);
-    }
-
-    /// 文档替换时清空力度条摘要与进行中的后台任务。
-    /// 旧文档的摘要不能用于新文档，否则 AM 会闪一帧旧数据。
-    pub fn clear_velocity_summary(&mut self) {
-        self.replace_velocity_summary(None);
-        self.velocity_summary_revision = 0;
-        self.velocity_summary_data_key = 0;
-        self.velocity_layer_identity = None;
-        self.velocity_rebuild = None;
-    }
-
-    /// 推进 AM 力度条摘要的后台构建：先收集已完成的结果，再按需启动新任务。
-    ///
-    /// `vs_key` = revision ^ tv_hash（hash 由调用方算）。编辑或切轨会让摘要
-    /// 过期；任务进行中不重启（防抖），完成后若键再变化则下一帧再启动。
-    /// 放入口而非由 UI 层管理，避免穿透多级参数链。
-    #[allow(clippy::too_many_arguments)]
-    pub fn poll_velocity_summary(
-        &mut self,
-        midi: Option<&Arc<yinhe_core::YinModel>>,
-        track_visible: &[bool],
-        vs_key: u64,
-        data_key: u64,
-        ppu: f32,
-        tick_lo: u32,
-        tick_hi: u32,
-    ) {
-        if let Some((rx, _, _)) = self.velocity_rebuild.as_ref() {
-            match rx.try_recv() {
-                Ok(summary) => {
-                    let (key, pending_data) = self
-                        .velocity_rebuild
-                        .take()
-                        .map(|(_, k, d)| (k, d))
-                        .unwrap_or((0, 0));
-                    // 只接受仍命中当前请求身份（文档 revision/可见轨/摘要窗口）
-                    // 的结果；过期任务完成时丢弃旧摘要，保留当前有效数据，
-                    // 随后按当前 vs_key 启动新任务。
-                    if key == vs_key && pending_data == data_key {
-                        self.replace_velocity_summary(Some(summary));
-                        self.velocity_summary_revision = key;
-                        self.velocity_summary_data_key = pending_data;
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.velocity_rebuild = None;
-                }
-            }
-        }
-        if self.velocity_rebuild.is_none()
-            && (self.velocity_summary_revision != vs_key
-                || self.velocity_summary_data_key != data_key)
-            && let Some(model) = midi
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let model = Arc::clone(model);
-            let track_visible = track_visible.to_vec();
-            let spawned = std::thread::Builder::new()
-                .name("yinhe-velocity-summary".into())
-                .stack_size(8 * 1024 * 1024)
-                .spawn(move || {
-                    let summary = Arc::new(crate::automation::VelocitySummary::build_view(
-                        model.as_ref(),
-                        &track_visible,
-                        ppu,
-                        tick_lo,
-                        tick_hi,
-                    ));
-                    let _ = tx.send(summary);
-                });
-            if spawned.is_ok() {
-                self.velocity_rebuild = Some((rx, vs_key, data_key));
-            }
-        }
-    }
-
     /// Drop all per-key GPU cull buffers and reset tracking so the next render
     /// treats the document as fresh (forces full upload on the next frame).
     ///
@@ -959,11 +867,8 @@ impl InstanceRenderer {
     /// note buffers from the previous document don't leak into the next render.
     pub fn clear_cull(&mut self) {
         self.cull.clear_cull();
-        self.replace_velocity_summary(None);
-        self.velocity_summary_revision = 0;
-        self.velocity_summary_data_key = 0;
-        self.velocity_layer_identity = None;
-        self.velocity_rebuild = None;
+        self.velocity_summary.clear();
+        self.velocity_layer_geometry = None;
     }
 
     /// Draw all layers into the given render target.

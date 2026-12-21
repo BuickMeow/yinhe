@@ -338,8 +338,8 @@ impl Target {
     }
 
     /// 供 AM renderer 共享的力度条 LOD 摘要。
-    pub fn velocity_summary(&self) -> Option<Arc<yinhe_wgpu::VelocitySummary>> {
-        self.renderer.velocity_summary()
+    pub fn velocity_snapshot(&self) -> Option<Arc<yinhe_wgpu::VelocitySnapshot>> {
+        self.renderer.velocity_snapshot()
     }
 }
 
@@ -503,26 +503,15 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
         if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu, tick_lo, tick_hi) {
             let data_key = revision ^ tv_hash.rotate_left(32);
-            let vs_key = data_key ^ window.cache_key().rotate_left(17);
-            t.renderer.poll_velocity_summary(
-                Some(model),
-                &visible,
-                vs_key,
-                data_key,
-                ppu,
-                tick_lo,
-                tick_hi,
-            );
+            t.renderer
+                .poll_velocity_summary(Some(model), &visible, data_key, window);
         }
-        // 把当前摘要按文档/可见性基键发布给 Dart；缩放换档/换页期间旧摘要
-        // 仍可由 Dart 按覆盖范围兜底，新摘要完成后替换同一键，不闪空。
-        match t.renderer.velocity_summary() {
-            Some(summary) => {
-                crate::velocity_cache::publish(revision ^ tv_hash.rotate_left(32), summary)
-            }
+        // 把当前快照发布给 Dart；快照自带 data_key，Dart 侧按同一身份校验。
+        match t.renderer.velocity_snapshot() {
+            Some(snapshot) => crate::velocity_cache::publish(snapshot),
             None => crate::velocity_cache::clear(),
         }
-    } else if t.renderer.velocity_summary().is_some() {
+    } else if t.renderer.velocity_snapshot().is_some() {
         // AM 收起或非力度面板：不构建/保留力度摘要。
         t.renderer.clear_velocity_summary();
         crate::velocity_cache::clear();

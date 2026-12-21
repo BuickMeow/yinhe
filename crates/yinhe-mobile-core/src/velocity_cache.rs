@@ -1,27 +1,22 @@
-//! 渲染线程预计算的力度摘要发布区。
+//! 渲染线程预计算的力度摘要快照发布区。
 //!
-//! AM 力度条的数据由渲染线程在后台构建（`Renderer::poll_velocity_summary`），
-//! Dart 不再自己做同步全量扫描：这里按 `vs_key = revision ^ visible_hash`
-//! 发布最新一份摘要，`scene::velocity_bars` 只做切片。
-//!
-//! 键不匹配表示后台还没算完；Dart 侧稍后重试，而不是退回旧的全量遍历。
+//! 快照自带数据身份（`VelocitySnapshot::data_key`）与覆盖窗口；
+//! Dart / 场景侧只按当前文档/可见轨键校验，不依赖额外平行的键字段。
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use yinhe_wgpu::VelocitySummary;
+use yinhe_wgpu::VelocitySnapshot;
 
-type Published = (u64, Arc<VelocitySummary>);
+static CELL: OnceLock<Mutex<Option<Arc<VelocitySnapshot>>>> = OnceLock::new();
 
-static CELL: OnceLock<Mutex<Option<Published>>> = OnceLock::new();
-
-fn cell() -> &'static Mutex<Option<Published>> {
+fn cell() -> &'static Mutex<Option<Arc<VelocitySnapshot>>> {
     CELL.get_or_init(|| Mutex::new(None))
 }
 
-/// 发布一份摘要（渲染线程每帧调用；Arc clone 很便宜）。
-pub fn publish(key: u64, summary: Arc<VelocitySummary>) {
+/// 发布一份快照（渲染线程每帧调用；Arc clone 很便宜）。
+pub fn publish(snapshot: Arc<VelocitySnapshot>) {
     if let Ok(mut slot) = cell().lock() {
-        *slot = Some((key, summary));
+        *slot = Some(snapshot);
     }
 }
 
@@ -32,10 +27,10 @@ pub fn clear() {
     }
 }
 
-/// 取与 `key` 完全匹配的摘要；不匹配（后台未完成或已过期）返回 `None`。
-pub fn get(key: u64) -> Option<Arc<VelocitySummary>> {
+/// 取与当前数据身份匹配的快照；不匹配（后台未完成或已过期）返回 None。
+pub fn get(data_key: u64) -> Option<Arc<VelocitySnapshot>> {
     let slot = cell().lock().ok()?;
     slot.as_ref()
-        .filter(|(k, _)| *k == key)
-        .map(|(_, summary)| Arc::clone(summary))
+        .filter(|snapshot| snapshot.data_key() == data_key)
+        .cloned()
 }

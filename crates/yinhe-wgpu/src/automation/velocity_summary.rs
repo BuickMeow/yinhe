@@ -387,15 +387,24 @@ impl VelocitySummary {
         tick_lo: u32,
         tick_hi: u32,
     ) -> Self {
-        let mut levels: Vec<Vec<VelocityBlock>> =
-            (0..SUMMARY_BLOCK_TICKS.len()).map(|_| Vec::new()).collect();
         let Some(window) = Self::view_window(ppu, tick_lo, tick_hi) else {
             return Self {
-                levels,
+                levels: (0..SUMMARY_BLOCK_TICKS.len()).map(|_| Vec::new()).collect(),
                 lines: Vec::new(),
                 view: None,
             };
         };
+        Self::build_window(midi, track_visible, window)
+    }
+
+    /// 按已对齐的请求窗口构建摘要（后台任务使用，快照直接携带该 window）。
+    pub fn build_window(
+        midi: &dyn NoteSource,
+        track_visible: &[bool],
+        window: VelocityViewWindow,
+    ) -> Self {
+        let mut levels: Vec<Vec<VelocityBlock>> =
+            (0..SUMMARY_BLOCK_TICKS.len()).map(|_| Vec::new()).collect();
         let mut line_groups: LineGroups = HashMap::new();
         levels[window.level] = build_level(
             midi,

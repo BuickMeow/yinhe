@@ -404,7 +404,7 @@ fn render_thread_main(rx: Receiver<Cmd>) {
             if let (Some(g), Some(t)) = (&gpu, &mut target) {
                 render::render_frame(g, t);
             }
-            let summary = target.as_ref().and_then(|t| t.velocity_summary());
+            let summary = target.as_ref().and_then(|t| t.velocity_snapshot());
             if let (Some(g), Some(am)) = (&gpu, &mut am_target) {
                 render::render_automation_frame(g, am, summary);
             }

@@ -43,7 +43,7 @@ pub fn create_external_automation_target(gpu: &Gpu, kind: i32) -> Option<AmTarge
 pub fn render_automation_frame(
     gpu: &Gpu,
     t: &mut AmTarget,
-    summary: Option<Arc<yinhe_wgpu::VelocitySummary>>,
+    summary: Option<Arc<yinhe_wgpu::VelocitySnapshot>>,
 ) {
     let (pw, ph) = match crate::automation_pixel_size() {
         (w, h) if w > 0 && h > 0 => (w, h),
