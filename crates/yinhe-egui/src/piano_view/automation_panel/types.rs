@@ -97,7 +97,7 @@ pub(crate) type PanelsOutput = (
 );
 
 /// 力度 marker 悬停时对应的音符（用于 PR 区域高亮）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VelocityHoverNote {
     pub track: u16,
     pub key: u8,

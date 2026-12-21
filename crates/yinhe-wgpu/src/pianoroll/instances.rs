@@ -563,6 +563,25 @@ pub fn build_ghost_note(
     out.push(inst);
 }
 
+/// 构建 PR 力度 marker 悬停高亮实例：复用音符几何，仅切换填充明度。
+///
+/// 与拖拽 ghost 不同，不设置 GHOST_BIT：不参与 ghost 偏移动画，也不隐藏音名标签。
+pub fn build_hover_note(
+    out: &mut Vec<NoteInstance>,
+    start_tick: u32,
+    end_tick: u32,
+    key: u8,
+    track: u16,
+) {
+    let mut inst = NoteInstance {
+        start_tick,
+        end_tick,
+        packed: NoteInstance::pack(key, track, 127),
+    };
+    inst.set_selected(true);
+    out.push(inst);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,6 +864,19 @@ mod tests {
         assert!(out[0].is_selected(), "选择工具拖动的 ghost 应为选中态");
         assert!(!out[1].is_selected(), "铅笔/刷子预览保持非选中");
         assert_eq!(out[0].velocity(), 127, "ghost 力度位仍为原色基准");
+    }
+
+    #[test]
+    fn hover_note_reuses_note_geometry_with_selected_color() {
+        let mut out = Vec::new();
+        build_hover_note(&mut out, 100, 200, 60, 2);
+        assert_eq!(out.len(), 1);
+        let inst = out[0];
+        assert!(inst.is_selected(), "悬停高亮应切换选中填充色");
+        assert!(!inst.is_ghost(), "悬停高亮不参与 ghost 偏移动画");
+        assert_eq!(inst.start_tick(), 100);
+        assert_eq!(inst.end_tick(), 200);
+        assert_eq!(inst.velocity(), 127, "几何复用不改力度语义");
     }
 
     /// 选中位：传入 Selection 后，成员音符实例带 SELECTED_BIT，力度不被污染。

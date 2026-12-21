@@ -399,6 +399,16 @@ pub fn show(
         None
     };
 
+    // 读取上一帧 AM 命中（本帧由下方 AM 面板更新并在变化时请求重绘），
+    // 用独立 GPU 音符实例复用原渲染几何/裁剪/行高，替代 egui 外框。
+    let velocity_hover = ui
+        .ctx()
+        .data(|d| {
+            d.get_temp::<Option<crate::piano_view::automation_panel::VelocityHoverNote>>(
+                egui::Id::unique("yinhe_am_velocity_hover"),
+            )
+        })
+        .flatten();
     let mut t_prepare_end = None;
     let (cull_ready, theme) = gpu::upload_and_prepare(
         pianoroll,
@@ -421,6 +431,7 @@ pub fn show(
         &ghost_notes,
         ghost_selected,
         &erase_preview,
+        velocity_hover,
         &exclude_table,
         exclude_mask,
         w,
@@ -562,34 +573,6 @@ pub fn show(
         &exclude_table,
         exclude_mask,
     );
-
-    // 力度 marker 悬停 → PR 音符高亮。AM 的命中来自本帧交互，PR 纹理已在
-    // 前面画完，所以用 egui 直接叠一个描边，不重建 GPU 层。
-    let velocity_hover = ui
-        .ctx()
-        .data(|d| {
-            d.get_temp::<Option<crate::piano_view::automation_panel::VelocityHoverNote>>(
-                egui::Id::unique("yinhe_am_velocity_hover"),
-            )
-        })
-        .flatten();
-    if let Some(hover) = velocity_hover {
-        let a = crate::selection::drag::tick_to_main_px_dir(view, hover.start_tick as f64);
-        let b = crate::selection::drag::tick_to_main_px_dir(view, hover.end_tick as f64);
-        let c = view.key_to_cross_px(hover.key);
-        let local = crate::selection::drag::orient_rect(view, a, b, c, c + view.key_height);
-        let rect = local
-            .translate(content_rect.min.to_vec2())
-            .intersect(music_rect);
-        if rect.width() > 0.0 && rect.height() > 0.0 {
-            painter.rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(1.5, crate::theme::contrast_fg()),
-                egui::StrokeKind::Outside,
-            );
-        }
-    }
 
     let pr_orientation = view.orientation();
     let auto_buttons = auto_ctx.as_mut().map(|ctx| {

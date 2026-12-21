@@ -55,12 +55,7 @@ pub fn show_panels(
     let mut feedback = PanelPianorollFeedback::default();
     let mut all_drag_info: Option<(u32, f32)> = None;
     if !*state.show_panels || state.panels.is_empty() {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique("yinhe_am_velocity_hover"),
-                Option::<VelocityHoverNote>::None,
-            )
-        });
+        publish_velocity_hover(ui.ctx(), None);
         return (0.0, edits, velocity_edits, feedback, None);
     }
 
@@ -389,13 +384,9 @@ pub fn show_panels(
 
     ui.set_clip_rect(old_clip);
 
-    // PR 在 AM 之前绘制；把本帧 marker hover 暂存到 ctx，供 piano_view 叠加高亮。
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(
-            egui::Id::unique("yinhe_am_velocity_hover"),
-            feedback.velocity_hover,
-        )
-    });
+    // AM 命中暂存到 ctx：PR 的 GPU 高亮层下一帧读取（命中变化时主动请求重绘，
+    // 帧内保持同一份命中，不让悬停高亮肉眼可见地滞后）。
+    publish_velocity_hover(ui.ctx(), feedback.velocity_hover);
 
     (
         lay.panels_visible_h,
@@ -404,6 +395,23 @@ pub fn show_panels(
         feedback,
         all_drag_info,
     )
+}
+
+/// 发布 AM 力度 marker 命中的 PR 音符（变化时请求下一帧重绘以刷新 GPU 高亮层）。
+fn publish_velocity_hover(ctx: &egui::Context, hover: Option<VelocityHoverNote>) {
+    let id = egui::Id::unique("yinhe_am_velocity_hover");
+    let changed = ctx.data_mut(|d| {
+        let old = d.get_temp::<Option<VelocityHoverNote>>(id);
+        if old != Some(hover) {
+            d.insert_temp(id, hover);
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        ctx.request_repaint();
+    }
 }
 
 #[cfg(test)]

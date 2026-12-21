@@ -236,6 +236,11 @@ impl NoteInstance {
         }
     }
 
+    /// 是否带 ghost 预览位（`end_tick` bit31）。
+    pub fn is_ghost(&self) -> bool {
+        self.end_tick & Self::GHOST_BIT != 0
+    }
+
     /// 真实 start tick（去掉标志位）。
     pub fn start_tick(&self) -> u32 {
         self.start_tick & Self::TICK_MASK
