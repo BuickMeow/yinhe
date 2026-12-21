@@ -137,8 +137,31 @@ impl VelocitySummary {
                     }
                 }
                 let mut out = Vec::new();
-                for groups in &blocks {
+                for groups in &mut blocks {
                     for group in groups {
+                        // 一个块宽 ≤2px；同力度层只保留「最早起点」与「最远终点」
+                        // 两个极值代表即可覆盖可见轮廓，中间被夹住的区间是视觉冗余。
+                        if group.reps.len() > 2 {
+                            let first = *group
+                                .reps
+                                .iter()
+                                .min_by_key(|r| (r.start, std::cmp::Reverse(r.end)))
+                                .expect("len > 2");
+                            let last = *group
+                                .reps
+                                .iter()
+                                .max_by_key(|r| (r.end, std::cmp::Reverse(r.start)))
+                                .expect("len > 2");
+                            group.reps.clear();
+                            group.reps.push(first);
+                            if last.start != first.start
+                                || last.end != first.end
+                                || last.track != first.track
+                                || last.key != first.key
+                            {
+                                group.reps.push(last);
+                            }
+                        }
                         for rep in &group.reps {
                             out.push(rep.to_block());
                         }
@@ -353,5 +376,71 @@ mod tests {
         assert!(s.level_for_ppu(2.0e-3).is_some());
         assert!(s.level_for_ppu(0.1).is_some(), "16 档区间仍走摘要");
         assert!(s.level_for_ppu(1.0).is_none(), "16 块 > 2px 回原始路径");
+    }
+
+    /// 稀疏二维覆盖摘要基准（1M 音符 × 不同力度/gate 分布）。
+    /// 运行：cargo test -p yinhe-wgpu --release velocity_summary_bench -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn velocity_summary_bench() {
+        struct MultiSource {
+            buckets: Vec<NoteBucket>,
+            total_ticks: u64,
+        }
+        impl NoteSource for MultiSource {
+            fn key_notes(&self, key: u8) -> &NoteBucket {
+                self.buckets.get(key as usize).unwrap_or_else(|| {
+                    static EMPTY: std::sync::LazyLock<NoteBucket> =
+                        std::sync::LazyLock::new(NoteBucket::default);
+                    &EMPTY
+                })
+            }
+            fn duration(&self) -> f64 {
+                1000.0
+            }
+            fn tick_length(&self) -> Option<u64> {
+                Some(self.total_ticks)
+            }
+        }
+        let total_ticks = 10_000_000u64;
+        let notes_per_key = 7_812usize; // ≈1M notes across 128 keys
+        let mut buckets = Vec::with_capacity(128);
+        for key in 0..128u16 {
+            let mut notes = Vec::with_capacity(notes_per_key);
+            for i in 0..notes_per_key {
+                let tick = ((i as u64 * total_ticks) / notes_per_key as u64) as u32;
+                let velocity = 2 + ((i * 37 + key as usize * 11) % 126) as u8;
+                let gate = 10 + ((i * 13 + key as usize) % 480) as u32;
+                notes.push(Note {
+                    id: 0,
+                    start_tick: tick,
+                    end_tick: tick.saturating_add(gate),
+                    velocity,
+                    track: key % 8,
+                });
+            }
+            buckets.push(NoteBucket::from_sorted(notes));
+        }
+        let src = MultiSource {
+            buckets,
+            total_ticks,
+        };
+        let t0 = std::time::Instant::now();
+        let summary = VelocitySummary::build(&src, &[true; 8]);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let mut total_cells = 0usize;
+        for (level, &block_ticks) in SUMMARY_BLOCK_TICKS.iter().enumerate() {
+            let cells = summary.level(level).len();
+            total_cells += cells;
+            let nblocks = (total_ticks as usize / block_ticks as usize) + 1;
+            println!("block={block_ticks:>4} blocks={nblocks:>7} cells={cells:>8}");
+        }
+        println!(
+            "notes≈{} build={ms:.1}ms cells_total={} output_bytes≈{:.1}MiB",
+            128 * notes_per_key,
+            total_cells,
+            (total_cells * std::mem::size_of::<VelocityBlock>()) as f64 / (1024.0 * 1024.0)
+        );
+        assert!(total_cells > 0);
     }
 }

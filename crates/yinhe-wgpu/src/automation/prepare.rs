@@ -328,20 +328,42 @@ pub fn prepare(
         })
     };
 
-    // Velocity 模式 Layer 1 = 选中 marker 置顶层：重复同一批实例、reserved=1，
-    // shader 只让 selected 通过。这样选中的 marker 永远画在未选中之上，且
-    // 选区变化不需要重建实例（只更新 uniform）。
+    // Velocity 模式 Layer 1 = 选中 marker 置顶层：基础层跳过选中项，由本层
+    // 从原始音符重新构建选中集合（LOD 摘要遗漏的选中音符也能显示）。
+    // 选区变化只重建本层（key 混入选区指纹），不重建整层未选中 marker。
     // 普通 lane 模式 Layer 1 = ghost 拖拽预览。
     let extra_rebuilt = if is_velocity {
-        if let Some(markers) = &velocity_markers {
-            let overlay: Vec<crate::vertex::VelocityBarInstance> = markers
-                .iter()
-                .map(|m| crate::vertex::VelocityBarInstance { reserved: 1, ..*m })
-                .collect();
-            renderer.upload_velocity_layer(layer_base + 1, bars_key, |out| {
-                out.extend_from_slice(&overlay);
+        let overlay_key = layer_cache_key(&[bars_key, selection_hash]);
+        if let Some(midi) = midi {
+            let members_only =
+                selection.is_some_and(|s| s.has_explicit_members() && s.rects.is_empty());
+            let fallback_markers = if members_only {
+                renderer.velocity_markers().to_vec()
+            } else {
+                Vec::new()
+            };
+            renderer.upload_velocity_layer(layer_base + 1, overlay_key, |out| {
+                if let Some(sel) = selection {
+                    if sel.rects.is_empty() {
+                        out.extend(
+                            fallback_markers
+                                .iter()
+                                .map(|m| crate::vertex::VelocityBarInstance { reserved: 1, ..*m }),
+                        );
+                    } else {
+                        velocity_bars::build_selected_velocity_bars(
+                            out,
+                            w,
+                            midi,
+                            view,
+                            track_visible,
+                            sel,
+                        );
+                    }
+                }
             })
         } else {
+            let _ = renderer.upload_velocity_layer(layer_base + 1, 0, |_| {});
             false
         }
     } else {

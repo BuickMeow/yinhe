@@ -100,10 +100,98 @@ pub fn build_velocity_bars(
     out.extend(bars);
 }
 
+/// 构建选中音符的力度 marker（LOD 摘要省略的选中音符也不丢失显示）。
+///
+/// 只在可见 tick 范围内的选区矩形里扫描原始音符，按真实音符身份输出；
+/// 输出顺序复用 `sort_velocity_bars`，与未选中层绘制顺序一致。
+#[allow(clippy::too_many_arguments)]
+pub fn build_selected_velocity_bars(
+    out: &mut Vec<VelocityBarInstance>,
+    w: f32,
+    midi: &dyn NoteSource,
+    view: &AutomationPanelView,
+    track_visible: &[bool],
+    selection: &yinhe_core::Selection,
+) {
+    let (tick_start, tick_end) = view.base.visible_tick_range(w);
+    if tick_end <= tick_start || selection.rects.is_empty() {
+        return;
+    }
+    let vis_start = tick_start.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+    let vis_end = (tick_end.max(0.0).ceil() + 1.0).min(f64::from(u32::MAX)) as u32;
+    let max_len = midi.max_note_len();
+    let mut seen: std::collections::HashSet<(u16, u32, u8, u32, u8)> =
+        std::collections::HashSet::new();
+    for key in 0u8..=yinhe_types::MAX_KEY {
+        let mut intervals: Vec<(u32, u32)> = Vec::new();
+        for (idx, &(ts, te, kl, kh, _, _)) in selection.rects.iter().enumerate() {
+            if key < kl || key > kh || !selection.key_allowed(idx, key) {
+                continue;
+            }
+            if te <= vis_start || ts >= vis_end {
+                continue;
+            }
+            let lo = ts.max(vis_start.saturating_sub(max_len));
+            let hi = te.min(vis_end);
+            if hi > lo {
+                intervals.push((lo, hi));
+            }
+        }
+        if intervals.is_empty() {
+            continue;
+        }
+        intervals.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(intervals.len());
+        for (lo, hi) in intervals {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        for (lo, hi) in merged {
+            for note in midi.key_notes(key).range(lo, hi) {
+                if note.velocity <= 1 {
+                    continue;
+                }
+                if f64::from(note.end_tick) <= tick_start || f64::from(note.start_tick) >= tick_end
+                {
+                    continue;
+                }
+                if !track_visible
+                    .get(note.track as usize)
+                    .copied()
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                if !selection.accepts_note(note, key) {
+                    continue;
+                }
+                if !seen.insert((
+                    note.track,
+                    note.start_tick,
+                    key,
+                    note.end_tick,
+                    note.velocity,
+                )) {
+                    continue;
+                }
+                out.push(VelocityBarInstance {
+                    tick: note.start_tick,
+                    length: note.end_tick.saturating_sub(note.start_tick),
+                    packed: VelocityBarInstance::pack(note.track, note.velocity, key),
+                    reserved: 1,
+                });
+            }
+        }
+    }
+    sort_velocity_bars(out, &std::collections::HashSet::new());
+}
+
 /// 力度条绘制顺序（从下到上）：
 /// 1. 选中轨道在后（置顶）；2. 同组 `tick` 升序；
 /// 3. `velocity` 降序（响音先画/在下）；4. `track` 降序（轨道号小的在上）。
-fn sort_velocity_bars(
+pub(crate) fn sort_velocity_bars(
     bars: &mut [VelocityBarInstance],
     track_selected: &std::collections::HashSet<u16>,
 ) {
@@ -215,6 +303,27 @@ mod tests {
         let mut velocities: Vec<u8> = out.iter().map(|b| b.velocity()).collect();
         velocities.sort_unstable();
         assert_eq!(velocities, vec![30, 70, 110], "摘要档也必须保留三个力度层");
+    }
+
+    /// 选中层直接从原始音符构建：被摘要区间包含而省略的选中音符仍会出现。
+    #[test]
+    fn selected_overlay_keeps_lod_omitted_selected_note() {
+        let notes = vec![
+            make_bar(10, 100, 80, 0),
+            make_bar(20, 5, 80, 0), // 区间被上一条完整包含（摘要会省略）
+        ];
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        let mut view = AutomationPanelView::default();
+        view.base.pixels_per_tick = 0.005;
+        let mut sel = yinhe_core::Selection::default();
+        sel.add_rect_track(0, 1000, 60, 60, 0, 0);
+        let mut out = Vec::new();
+        build_selected_velocity_bars(&mut out, 400.0, &src, &view, &[true; 4], &sel);
+        assert_eq!(out.len(), 2, "两个选中音符都应在置顶层绘制");
+        assert!(out.iter().all(|m| m.reserved & 1 == 1));
+        assert!(out.iter().any(|m| m.tick == 20 && m.length == 5));
     }
 
     #[test]
