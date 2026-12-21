@@ -27,13 +27,6 @@ pub enum RightTab {
     Info,
 }
 
-/// 工程设置独立窗口的打开状态（浮动 viewport，保留为独立窗口）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FloatPanel {
-    /// 工程设置浮窗（唯一入口）。
-    ProjectSettings,
-}
-
 /// 信息面板中展示的内容类型（多合一设计）。
 #[derive(Clone, Debug)]
 pub enum InfoContent {

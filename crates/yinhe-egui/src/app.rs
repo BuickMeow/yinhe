@@ -290,7 +290,6 @@ impl App {
                 left_panel_open: audio_settings.layout.left_panel_open,
                 left_panel_layout: audio_settings.layout.left_panel_layout.clone(),
                 info_content: None,
-                float_panel: None,
                 show_pianoroll_in_arrange: audio_settings.layout.show_pianoroll_in_arrange,
                 show_arrange: audio_settings.layout.show_arrange,
                 show_bottom_dock: audio_settings.layout.show_bottom_dock,
@@ -407,26 +406,6 @@ impl App {
         app
     }
 
-    /// 打开属性浮窗。
-    ///
-    /// 音轨属性与侧栏 Info 内容互斥：打开时收起右侧栏 Info tab，避免同一内容
-    /// 两边同时显示互相拉扯状态。工程设置只在浮窗显示，不影响侧栏。
-    ///
-    /// raise 统一收敛在这里：浮窗已存在但失焦时，再次点击菜单/右键打开
-    /// egui 不会自动带子窗口到前台，必须显式 Focus（见 `chrome::dialog::raise_viewport`）。
-    pub(crate) fn set_float_panel(
-        &mut self,
-        ctx: &egui::Context,
-        panel: Option<crate::right_panel::FloatPanel>,
-    ) {
-        use crate::right_panel::FloatPanel;
-        if let Some(FloatPanel::ProjectSettings) = panel {
-            let id = egui::ViewportId::from_hash_of("project_settings_dialog");
-            crate::chrome::dialog::raise_viewport(ctx, id);
-        }
-        self.layout.float_panel = panel;
-    }
-
     pub(crate) fn close_document(&mut self, index: usize) {
         if index >= self.docs.workspace_mut().documents.len() {
             return;
@@ -492,6 +471,14 @@ impl App {
         if self.audio.state.active_doc == Some(index) {
             self.teardown_audio();
         }
+        let removed_doc_id = self.docs.workspace().documents[index].doc_id;
+        self.dialogs.cancel_for_doc(removed_doc_id);
+        self.platform
+            .notifications
+            .clear_sticky_key("toast.plugin_missing_title");
+        if self.jobs.export.dialog_doc_id == Some(removed_doc_id) {
+            self.jobs.export.show_bit_depth = false;
+        }
         let doc = self.docs.workspace_mut().documents.remove(index);
         let mixer_rack = if index < self.mix_host.mixer_racks.len() {
             self.mix_host.mixer_racks.remove(index)
@@ -524,8 +511,6 @@ impl App {
             self.audio.state.active_doc = Some(audio_idx - 1);
         }
         if was_active {
-            // 活跃工程移除后浮动面板内容失效，一并关闭
-            self.layout.float_panel = None;
             self.invalidate_cull_state();
             // 强制下一帧走完整文档切换流程（prev 选框计数对齐、view dirty 标记）
             self.docs.workspace_mut().prev_active_doc = None;

@@ -1,4 +1,4 @@
-//! 「添加自动化」窗口（独立 OS viewport）。
+//! 「添加自动化」窗口（内部模态）。
 //!
 //! 自动化属于**乐器设备**（XSynth 或插件），不属于音轨。窗口是**单选**选择器：
 //! - 自定义 CC：数字步进器选控制器号；
@@ -48,8 +48,10 @@ pub(crate) enum AutomationPickerMode {
 #[derive(Default)]
 pub(crate) struct AutomationPickerState {
     pub open: bool,
-    /// 打开后首帧把窗口提到最前。
-    pub just_opened: bool,
+    /// 打开时所属窗口。
+    owner: egui::ViewportId,
+    /// 打开时绑定的文档身份；确认/插入时校验，目标失效自动取消。
+    doc_id: u64,
     /// 目标轨道（lane 建在该轨上；插入模式不使用）。
     pub track_idx: usize,
     /// 窗口用途（添加 lane / 插入事件）。
@@ -77,12 +79,14 @@ pub(crate) enum AutomationPickerAction {
     None,
     /// 添加该目标的 AM lane。
     Toggle {
+        doc_id: u64,
         track_idx: usize,
         target: AutomationTarget,
         add: bool,
     },
     /// 插入菜单模式：在 `tick` 处向 `tracks` 插入该 target 的事件。
     Insert {
+        doc_id: u64,
         tick: u32,
         tracks: Vec<u16>,
         target: AutomationTarget,
@@ -94,18 +98,30 @@ impl AutomationPickerState {
     /// 打开窗口并填入条目（添加 AM lane 模式）。
     pub(crate) fn open(
         &mut self,
+        owner: egui::ViewportId,
+        doc_id: u64,
         track_idx: usize,
         title: String,
         device_name: String,
         entries: Vec<AutomationEntry>,
     ) {
-        self.open_with_mode(title, device_name, entries, AutomationPickerMode::AddLane);
+        self.open_with_mode(
+            owner,
+            doc_id,
+            title,
+            device_name,
+            entries,
+            AutomationPickerMode::AddLane,
+        );
         self.track_idx = track_idx;
     }
 
     /// 打开窗口（插入菜单模式：确认后在 `tick` 处向 `tracks` 插入事件）。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_for_insert(
         &mut self,
+        owner: egui::ViewportId,
+        doc_id: u64,
         tick: u32,
         tracks: Vec<u16>,
         title: String,
@@ -113,6 +129,8 @@ impl AutomationPickerState {
         entries: Vec<AutomationEntry>,
     ) {
         self.open_with_mode(
+            owner,
+            doc_id,
             title,
             device_name,
             entries,
@@ -122,13 +140,16 @@ impl AutomationPickerState {
 
     fn open_with_mode(
         &mut self,
+        owner: egui::ViewportId,
+        doc_id: u64,
         title: String,
         device_name: String,
         entries: Vec<AutomationEntry>,
         mode: AutomationPickerMode,
     ) {
         self.open = true;
-        self.just_opened = true;
+        self.owner = owner;
+        self.doc_id = doc_id;
         self.track_idx = 0;
         self.mode = mode;
         self.title = title;
@@ -145,6 +166,14 @@ impl AutomationPickerState {
         if index < self.entries.len() {
             self.selection = Selection::Entry(index);
         }
+    }
+
+    pub(crate) fn owner(&self) -> egui::ViewportId {
+        self.owner
+    }
+
+    pub(crate) fn doc_id(&self) -> u64 {
+        self.doc_id
     }
 
     fn rebuild_filter(&mut self) {
@@ -177,143 +206,94 @@ impl AutomationPickerState {
     }
 }
 
-/// 显示「添加自动化」窗口。
-pub(crate) fn show_viewport(
+/// 显示「添加自动化」内部模态。
+pub(crate) fn show_modal(
     ctx: &egui::Context,
     state: &mut AutomationPickerState,
 ) -> AutomationPickerAction {
-    let viewport_id = egui::ViewportId::from_hash_of("automation_picker");
+    if !state.open || state.owner != ctx.viewport_id() {
+        return AutomationPickerAction::None;
+    }
     let title = match &state.mode {
         AutomationPickerMode::AddLane => t!("dialog.automation.title", ch = state.title.as_str()),
         AutomationPickerMode::InsertEvent { .. } => {
             t!("dialog.automation.insert_title", ch = state.title.as_str())
         }
-    };
+    }
+    .to_string();
     let primary_label = match &state.mode {
         AutomationPickerMode::AddLane => t!("dialog.automation.add").to_string(),
         AutomationPickerMode::InsertEvent { .. } => t!("dialog.automation.insert").to_string(),
     };
-    let title = title.to_string();
+    let cancel_label = t!("common.cancel").to_string();
+    let doc_id = state.doc_id;
     let mut action = AutomationPickerAction::None;
     let mut closed = false;
-
-    ctx.show_viewport_immediate(
-        viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(
-            ctx,
-            title.as_ref(),
-            [520.0, 520.0],
-            false,
-        ),
-        |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested()) {
+    let outcome = crate::chrome::modal::show(
+        ctx,
+        crate::chrome::modal::ModalOptions {
+            id: egui::Id::unique("automation_picker_modal"),
+            title: &title,
+            width: 520.0,
+            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            alert: false,
+            scope: crate::chrome::modal::ModalScope::Viewport,
+            doc_id: Some(doc_id),
+        },
+        |ui, tokens| {
+            if state.filter_dirty {
+                state.rebuild_filter();
+            }
+            ui.spacing_mut().item_spacing.y = tokens.px(10.0);
+            content(ui, tokens, state);
+            let (cancel_clicked, confirm_clicked) = crate::chrome::modal::footer_buttons(
+                ui,
+                tokens,
+                &primary_label,
+                &cancel_label,
+                true,
+            );
+            if cancel_clicked {
                 closed = true;
             }
-            let mut close = closed;
-            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(tokens.palette.bg)
-                        .inner_margin(egui::Margin::same(0)),
-                )
-                .show(vctx, |ui| {
-                    let window = ui.max_rect();
-                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
-                    let mut title_close = false;
-                    components::dialog_titlebar(
-                        ui,
-                        &tokens,
-                        &title,
-                        "automation_picker",
-                        false,
-                        &mut title_close,
-                    );
-                    if title_close {
-                        close = true;
-                    }
-                    if state.filter_dirty {
-                        state.rebuild_filter();
-                    }
-                    let body = egui::Rect::from_min_max(
-                        egui::pos2(
-                            window.min.x + tokens.px(20.0),
-                            window.min.y + tokens.px(crate::theme::TITLE_BAR_H + 14.0),
-                        ),
-                        egui::pos2(
-                            window.max.x - tokens.px(20.0),
-                            window.max.y - tokens.px(66.0),
-                        ),
-                    );
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(body)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                        |ui| {
-                            ui.set_width(body.width().max(1.0));
-                            ui.spacing_mut().item_spacing.y = tokens.px(10.0);
-                            content(ui, &tokens, state);
+            if confirm_clicked {
+                if let Some(target) = state.selected_target() {
+                    action = match &state.mode {
+                        AutomationPickerMode::AddLane => AutomationPickerAction::Toggle {
+                            doc_id,
+                            track_idx: state.track_idx,
+                            target,
+                            add: true,
                         },
-                    );
-                    let footer = egui::Rect::from_min_max(
-                        egui::pos2(window.min.x, window.max.y - tokens.px(66.0)),
-                        window.max,
-                    );
-                    let cancel = t!("common.cancel").to_string();
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(footer)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                        |ui| {
-                            let (cancel_clicked, confirm_clicked) = components::dialog_footer(
-                                ui,
-                                &tokens,
-                                window.width() / tokens.factor,
-                                None,
-                                &primary_label,
-                                &cancel,
-                                true,
-                            );
-                            if cancel_clicked {
-                                close = true;
+                        AutomationPickerMode::InsertEvent { tick, tracks } => {
+                            AutomationPickerAction::Insert {
+                                doc_id,
+                                tick: *tick,
+                                tracks: tracks.clone(),
+                                target,
                             }
-                            if confirm_clicked {
-                                if let Some(target) = state.selected_target() {
-                                    action = match &state.mode {
-                                        AutomationPickerMode::AddLane => {
-                                            AutomationPickerAction::Toggle {
-                                                track_idx: state.track_idx,
-                                                target,
-                                                add: true,
-                                            }
-                                        }
-                                        AutomationPickerMode::InsertEvent { tick, tracks } => {
-                                            AutomationPickerAction::Insert {
-                                                tick: *tick,
-                                                tracks: tracks.clone(),
-                                                target,
-                                            }
-                                        }
-                                    };
-                                }
-                                close = true;
-                            }
-                        },
-                    );
-                });
-            if close {
-                vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        }
+                    };
+                }
                 closed = true;
             }
         },
     );
-
-    if closed {
-        state.open = false;
-        AutomationPickerAction::Close
+    if let Some(outcome) = outcome {
+        if outcome.dismissed {
+            closed = true;
+        }
     } else {
-        action
+        return AutomationPickerAction::None;
     }
+    if closed {
+        crate::chrome::modal::release_current(ctx);
+        state.open = false;
+        if matches!(action, AutomationPickerAction::None) {
+            return AutomationPickerAction::Close;
+        }
+    }
+    action
 }
 
 /// 内容区：自定义 CC / 自定义 RPN 两行 + 设备参数单选列表。
@@ -430,7 +410,8 @@ fn content(ui: &mut egui::Ui, tokens: &Tokens, state: &mut AutomationPickerState
     ui.add_space(tokens.px(2.0));
 
     let list_top = ui.cursor().min.y;
-    let list_h = (ui.max_rect().max.y - list_top).max(tokens.px(96.0));
+    let list_h = (ui.ctx().input(|i| i.content_rect().height()) * 0.42)
+        .clamp(tokens.px(120.0), tokens.px(250.0));
     let list_rect = egui::Rect::from_min_size(
         egui::pos2(ui.cursor().min.x, list_top),
         egui::vec2(width, list_h),

@@ -152,6 +152,7 @@ pub(crate) fn content_size(
 }
 
 /// 无底部确认区的常驻工具窗口尺寸：内容撑高，不预留按钮区。
+#[cfg(test)]
 pub(crate) fn content_size_without_buttons(
     ctx: &egui::Context,
     width: f32,

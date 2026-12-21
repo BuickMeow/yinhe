@@ -51,11 +51,11 @@ pub(crate) use param_panel::ParamPanel;
 pub(crate) use plugins::strip_builtin_inserts;
 pub(crate) use plugins::{
     assign_instrument_plugin, insert_refs, poll_plugin_scan, show_global_overlays,
-    start_plugin_scan,
+    show_picker_modal, start_plugin_scan,
 };
 pub(crate) use rack::MixerRack;
 pub(crate) use state::{MeterState, MixUiState, SOURCE_CHANNELS};
-pub(crate) use strip::{open_dock_context, picker_viewport_id};
+pub(crate) use strip::{cancel_clear_instruments_confirm, open_dock_context};
 pub(crate) use view::show;
 
 #[cfg(test)]

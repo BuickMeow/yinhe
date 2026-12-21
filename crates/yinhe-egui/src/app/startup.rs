@@ -330,7 +330,7 @@ impl App {
         }
 
         // 关于窗口（菜单「关于 Yinhe」打开的窗口也在此渲染）。
-        crate::dialogs::about::show_viewport(ui.ctx(), &mut self.show_about);
+        crate::dialogs::about::show_modal(ui.ctx(), &mut self.show_about);
 
         if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);

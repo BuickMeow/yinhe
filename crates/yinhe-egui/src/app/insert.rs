@@ -237,11 +237,10 @@ impl App {
         let doc = &self.docs.workspace_mut().documents[doc_idx];
         let current = bpm_at_tick(doc, tick);
         let position = position_label(doc, tick);
-        self.dialogs.insert_bpm.open(tick, current, position);
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of("insert_bpm_dialog"),
-        );
+        let doc_id = doc.doc_id;
+        self.dialogs
+            .insert_bpm
+            .open(ctx.viewport_id(), doc_id, tick, current, position);
     }
 
     /// 打开「插入拍号」窗口。
@@ -249,12 +248,14 @@ impl App {
         let doc = &self.docs.workspace_mut().documents[doc_idx];
         let (numerator, denominator) = time_sig_at_tick(doc, tick);
         let position = position_label(doc, tick);
-        self.dialogs
-            .insert_timesig
-            .open(tick, numerator, denominator, position);
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of("insert_timesig_dialog"),
+        let doc_id = doc.doc_id;
+        self.dialogs.insert_timesig.open(
+            ctx.viewport_id(),
+            doc_id,
+            tick,
+            numerator,
+            denominator,
+            position,
         );
     }
 
@@ -267,32 +268,31 @@ impl App {
         }
         let position = position_label(doc, tick);
         let targets = targets_label(doc, &tracks);
-        self.dialogs.insert_pc.open(tick, position, targets, tracks);
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of("insert_pc_dialog"),
-        );
+        let doc_id = doc.doc_id;
+        self.dialogs
+            .insert_pc
+            .open(ctx.viewport_id(), doc_id, tick, position, targets, tracks);
     }
 
     /// 打开「插入调号 / 调式」窗口（复用调式对话框的插入模式）。
     fn open_insert_keysig(&mut self, doc_idx: usize, tick: u32, ctx: &egui::Context) {
         let doc = &self.docs.workspace_mut().documents[doc_idx];
         let current = key_sig_at_tick(doc, tick);
-        self.dialogs.scale.open_for_insert(tick, current);
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of(crate::dialogs::scale::VIEWPORT_ID),
-        );
+        let doc_id = doc.doc_id;
+        self.dialogs
+            .scale
+            .open_for_insert(ctx.viewport_id(), doc_id, tick, current);
     }
 
-    /// 调式窗口插入模式确认：在 tick 处插入调号事件。
+    /// 调号插入模态确认：只写入打开时绑定的文档，目标失效则取消。
     pub(in crate::app) fn confirm_insert_key_sig(
         &mut self,
+        doc_id: u64,
         tick: u32,
         root: u8,
         scale: yinhe_types::ScaleType,
     ) {
-        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
+        let Some(doc_idx) = self.docs.workspace().index_of_doc(doc_id) else {
             return;
         };
         let doc = &mut self.docs.workspace_mut().documents[doc_idx];
@@ -311,16 +311,19 @@ impl App {
         let Some(&first) = tracks.first() else {
             return;
         };
+        let doc_id = self.docs.workspace().documents[doc_idx].doc_id;
         let Some((title, device_name, entries, _)) = self.automation_picker_entries(first as usize)
         else {
             return;
         };
-        self.dialogs
-            .automation_picker
-            .open_for_insert(tick, tracks, title, device_name, entries);
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of("automation_picker"),
+        self.dialogs.automation_picker.open_for_insert(
+            ctx.viewport_id(),
+            doc_id,
+            tick,
+            tracks,
+            title,
+            device_name,
+            entries,
         );
     }
 
@@ -329,18 +332,29 @@ impl App {
     /// 设备参数（Param）只插到设备所属轨（第一条）。
     pub(in crate::app) fn apply_automation_insert(
         &mut self,
+        doc_id: u64,
         tick: u32,
         tracks: &[u16],
         target: &yinhe_types::AutomationTarget,
     ) {
-        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
+        let Some(doc_idx) = self.docs.workspace().index_of_doc(doc_id) else {
             return;
         };
         let is_param = matches!(target, yinhe_types::AutomationTarget::Param { .. });
         let doc = &mut self.docs.workspace_mut().documents[doc_idx];
+        let track_count = doc.data.model.tracks.len();
+        // 目标轨已失效（轨道被删）：自动取消插入，不回退到其他文档/轨道。
+        let tracks: Vec<u16> = tracks
+            .iter()
+            .copied()
+            .filter(|&t| (t as usize) < track_count)
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
         let before = doc.capture_snapshot();
         let mut actions = Vec::new();
-        for &track in tracks {
+        for &track in &tracks {
             if is_param && !actions.is_empty() {
                 // 设备参数只对设备所属轨生效，多选中只插第一条。
                 break;

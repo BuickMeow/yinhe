@@ -115,7 +115,6 @@ impl crate::app::App {
         match dialog {
             DemoDialog::About => {
                 self.show_about = true;
-                crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::about::viewport_id());
             }
             DemoDialog::Memory => self.show_mem_breakdown = true,
             DemoDialog::ErrorModal => {
@@ -132,7 +131,15 @@ impl crate::app::App {
                 );
             }
             DemoDialog::NewTrack => {
-                self.dialogs.new_track.open();
+                if let Some(doc_id) = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                    .map(|doc| doc.doc_id)
+                {
+                    self.dialogs.new_track.open(ctx.viewport_id(), doc_id);
+                }
             }
             DemoDialog::AutomationPicker => {
                 if let Some(idx) = self.docs.workspace_mut().active_doc {
@@ -148,19 +155,65 @@ impl crate::app::App {
             }
             DemoDialog::TapTempo => self.open_tap_tempo_dialog(ctx),
             DemoDialog::Filter => self.open_filter_dialog(),
-            DemoDialog::Scale => self.dialogs.scale.open_at(None),
+            DemoDialog::Scale => {
+                let doc_id = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                    .map(|doc| doc.doc_id)
+                    .unwrap_or(0);
+                self.dialogs.scale.open_at(ctx.viewport_id(), doc_id, None);
+            }
             DemoDialog::InsertBpm => {
-                self.dialogs.insert_bpm.open(0, 120.0, "1.1.0".to_string());
+                let doc_id = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                    .map(|doc| doc.doc_id)
+                    .unwrap_or(0);
+                self.dialogs.insert_bpm.open(
+                    ctx.viewport_id(),
+                    doc_id,
+                    0,
+                    120.0,
+                    "1.1.0".to_string(),
+                );
             }
             DemoDialog::InsertTimeSig => {
-                self.dialogs
-                    .insert_timesig
-                    .open(0, 4, 2, "1.1.0".to_string());
+                let doc_id = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                    .map(|doc| doc.doc_id)
+                    .unwrap_or(0);
+                self.dialogs.insert_timesig.open(
+                    ctx.viewport_id(),
+                    doc_id,
+                    0,
+                    4,
+                    2,
+                    "1.1.0".to_string(),
+                );
             }
             DemoDialog::InsertPc => {
-                self.dialogs
-                    .insert_pc
-                    .open(0, "1.1.0".to_string(), "Demo".to_string(), Vec::new());
+                let doc_id = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                    .map(|doc| doc.doc_id)
+                    .unwrap_or(0);
+                self.dialogs.insert_pc.open(
+                    ctx.viewport_id(),
+                    doc_id,
+                    0,
+                    "1.1.0".to_string(),
+                    "Demo".to_string(),
+                    Vec::new(),
+                );
             }
             DemoDialog::AudioSwitch => {
                 self.audio.state.device_switch_pending = true;
@@ -216,14 +269,25 @@ impl crate::app::App {
                         false,
                     ));
             }
-            DemoDialog::ExportSettings => self.jobs.export.show_bit_depth = true,
+            DemoDialog::ExportSettings => {
+                self.jobs.export.dialog_owner = ctx.viewport_id();
+                self.jobs.export.dialog_doc_id = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                    .map(|doc| doc.doc_id);
+                self.jobs.export.show_bit_depth = true;
+            }
             DemoDialog::Midi7z => self.jobs.midi7z.choose = true,
             DemoDialog::ProjectSettings => {
-                if self.docs.workspace_mut().active_doc.is_some() {
-                    self.set_float_panel(
-                        ctx,
-                        Some(crate::right_panel::FloatPanel::ProjectSettings),
-                    );
+                if let Some(doc) = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                {
+                    self.dialogs.project_settings.open(ctx.viewport_id(), doc);
                 }
             }
             DemoDialog::SynthConfig => {
@@ -242,6 +306,13 @@ impl crate::app::App {
                     && self.cap(yinhe_editor_core::profile::Cap::PluginInstrument)
                 {
                     self.mix_host.ui.instrument_picker_for = Some(0);
+                    self.mix_host.ui.picker_owner = ctx.viewport_id();
+                    self.mix_host.ui.picker_doc_id = self
+                        .docs
+                        .workspace()
+                        .active_doc
+                        .and_then(|idx| self.docs.workspace().documents.get(idx))
+                        .map(|doc| doc.doc_id);
                 }
             }
             DemoDialog::Batch => {

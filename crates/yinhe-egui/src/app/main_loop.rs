@@ -265,7 +265,9 @@ impl eframe::App for App {
         // 只有文本输入框聚焦时才暂停菜单加速键；任意控件焦点都暂停会让
         // Tab/读屏用户一旦聚焦按钮就失去 Cmd+S/Cmd+Z 等系统快捷键。
         let text_edit_focused = ui.ctx().text_edit_focused();
-        let suspend_menu_accels = self.settings.audio_mut().ui_session.show_settings
+        let modal_open = crate::chrome::modal::any_modal_open(ui.ctx());
+        let suspend_menu_accels = modal_open
+            || self.settings.audio_mut().ui_session.show_settings
             || self.settings.audio_mut().ui_session.shortcut_recording
             || text_edit_focused;
         // 播放菜单触发的播放/暂停/停止（与键盘、transport bar 合并处理）
@@ -307,6 +309,11 @@ impl eframe::App for App {
             view_menu_state,
         ) {
             use crate::platform::MenuAction;
+            // 模态打开期间忽略原生菜单动作（加速键已暂停；手动点菜单也不得
+            // 绕过模态再触发业务弹窗），退出类动作除外。
+            if modal_open && !matches!(action, MenuAction::Exit) {
+                continue;
+            }
             // 输入框聚焦时编辑类菜单动作让位给文本编辑（与 handle_keyboard_shortcuts
             // 的 text_edit_focused 保护一致）。双保险：加速键暂停是上一帧
             // 的焦点状态，菜单动作仍可能在本帧到达。
@@ -560,6 +567,8 @@ impl eframe::App for App {
             }
             // 筛选弹窗绑定当前文档的选区，切换文档时关闭避免作用错对象。
             self.dialogs.filter.open = false;
+            // 文档绑定的编辑弹窗全部取消；旧草稿不得写入新文档。
+            self.cancel_doc_bound_modals(ui.ctx());
             // 旧文档上打开的弹层/右键菜单立即关闭，避免点击执行到新文档。
             egui::Popup::close_all(ui.ctx());
             // 全局 GPU cull buffer 是跨文档共享的，切换后必须清空 + 重置跟踪键，
@@ -707,6 +716,9 @@ impl eframe::App for App {
         // 再 poll 现有异步操作（包括 rescale 完成检测）。
         self.start_rescale_if_requested(ui.ctx());
         self.poll_async_operations();
+        // 阻塞式错误窗口（队列逐条确认；取消/中止不属于错误）：
+        // 先于底层内容与浮动窗口渲染，应用级封锁抢占业务模态草稿，关闭后自动恢复。
+        self.show_blocking_error_modal(ui.ctx());
         self.poll_clipboard_sync();
         // ── 自动保存（间隔到期时后台备份脏文档）──
         self.poll_autosave();
@@ -1091,16 +1103,9 @@ impl eframe::App for App {
         self.show_midi_import_ui(ui.ctx());
         self.poll_midi7z(ui.ctx());
         self.show_midi7z_ui(ui.ctx());
+        self.show_unsaved_dialog(ui);
         self.show_dialogs(ui);
         self.show_pending_ppq_paste(ui.ctx());
-        self.show_unsaved_dialog(ui);
-
-        // ── 阻塞式错误窗口（队列逐条确认；取消/中止不属于错误）──
-        if let Some(err) = self.platform.notifications.front_error().cloned()
-            && crate::dialogs::error_modal::show(ui.ctx(), &err)
-        {
-            self.platform.notifications.pop_error();
-        }
 
         // ── 帧末提交统一悬停提示（写入值快照给下一帧状态栏渲染）──
         crate::widgets::hint::commit(ui.ctx());

@@ -3,13 +3,8 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::ui_kit::components;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
-
-pub(crate) fn viewport_id() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("about_dialog")
-}
 
 /** 渲染完整关于窗口内容（测试与窗口共用）。 */
 pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
@@ -133,58 +128,41 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
     );
 }
 
-pub(crate) fn show_viewport(ctx: &egui::Context, show: &mut bool) {
+pub(crate) fn show_modal(ctx: &egui::Context, show: &mut bool) {
     if !*show {
         return;
     }
     let title = t!("menu.about").to_string();
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id());
-    ctx.show_viewport_immediate(
-        viewport_id(),
-        crate::chrome::dialog::centered_viewport_builder(
-            ctx,
-            title.as_ref(),
-            [400.0, 430.0],
-            false,
-        ),
-        |vctx, _class| {
-            crate::theme::apply_to_ctx(vctx.ctx());
-            if vctx.input(|i| i.viewport().close_requested()) {
-                *show = false;
-                vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
-            let tokens = Tokens::new(vctx.ctx(), crate::theme::dark_mode());
-            let mut hide_requested = false;
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(tokens.palette.bg)
-                        .inner_margin(egui::Margin::same(0)),
-                )
-                .show(vctx, |ui| {
-                    let mut title_close = false;
-                    components::dialog_titlebar(
-                        ui,
-                        &tokens,
-                        title.as_ref(),
-                        "about_title",
-                        false,
-                        &mut title_close,
+    let outcome = crate::chrome::modal::show(
+        ctx,
+        crate::chrome::modal::ModalOptions {
+            id: egui::Id::unique("about_modal"),
+            title: &title,
+            width: 400.0,
+            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            alert: false,
+            scope: crate::chrome::modal::ModalScope::Viewport,
+            doc_id: None,
+        },
+        |ui, tokens| {
+            let width = ui.available_width().max(1.0);
+            egui::ScrollArea::vertical()
+                .max_height(tokens.px(360.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, tokens.px(340.0)),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| content(ui, tokens),
                     );
-                    if title_close {
-                        *show = false;
-                        hide_requested = true;
-                    }
-                    ui.add_space(tokens.px(22.0));
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false; 2])
-                        .show(ui, |ui| content(ui, &tokens));
                 });
-            if hide_requested {
-                vctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
         },
     );
+    if let Some(outcome) = outcome
+        && outcome.dismissed
+    {
+        *show = false;
+    }
 }
 
 #[cfg(test)]

@@ -80,6 +80,7 @@ impl App {
                     self.layout.show_arrange = false;
                     crate::chrome::dialog::raise_viewport(ctx, arrange_id());
                 } else {
+                    self.cancel_owned_modals(ctx, arrange_id());
                     crate::chrome::dialog::close_viewport(ctx, arrange_id());
                     self.layout.show_arrange = true;
                 }
@@ -90,6 +91,7 @@ impl App {
                     self.layout.show_pianoroll_in_arrange = false;
                     crate::chrome::dialog::raise_viewport(ctx, pianoroll_id());
                 } else {
+                    self.cancel_owned_modals(ctx, pianoroll_id());
                     crate::chrome::dialog::close_viewport(ctx, pianoroll_id());
                     self.layout.show_pianoroll_in_arrange = true;
                 }
@@ -100,6 +102,7 @@ impl App {
                     self.layout.show_mixer_panel = false;
                     crate::chrome::dialog::raise_viewport(ctx, mixer_id());
                 } else {
+                    self.cancel_owned_modals(ctx, mixer_id());
                     crate::chrome::dialog::close_viewport(ctx, mixer_id());
                     self.layout.show_mixer_panel = true;
                 }
@@ -110,6 +113,7 @@ impl App {
                     self.layout.show_bottom_dock = false;
                     crate::chrome::dialog::raise_viewport(ctx, dock_id());
                 } else {
+                    self.cancel_owned_modals(ctx, dock_id());
                     crate::chrome::dialog::close_viewport(ctx, dock_id());
                     self.layout.show_bottom_dock = true;
                 }
@@ -120,6 +124,7 @@ impl App {
                     self.layout.show_meter_panel = false;
                     crate::chrome::dialog::raise_viewport(ctx, meter_id());
                 } else {
+                    self.cancel_owned_modals(ctx, meter_id());
                     crate::chrome::dialog::close_viewport(ctx, meter_id());
                     self.layout.show_meter_panel = true;
                 }
@@ -150,8 +155,10 @@ impl App {
             return;
         }
         if self.docs.workspace_mut().active_doc.is_none() {
+            let id = arrange_id();
+            self.cancel_owned_modals(ctx, id);
             self.layout.float_arrange = false;
-            crate::chrome::dialog::close_viewport(ctx, arrange_id());
+            crate::chrome::dialog::close_viewport(ctx, id);
             return;
         }
         let id = arrange_id();
@@ -186,8 +193,11 @@ impl App {
                     let mut follow_mode = self.follow_mode;
                     self.show_arrange_view(ui, rect, rect.height(), &mut follow_mode, true);
                     self.follow_mode = follow_mode;
+                    // 浮动 AR 打开的编辑弹窗显示在本窗口内。
+                    self.show_viewport_owned_modals(ui.ctx());
                 });
             if close {
+                self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_arrange = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
@@ -207,8 +217,10 @@ impl App {
             return;
         }
         let Some(idx) = self.docs.workspace_mut().active_doc else {
+            let id = pianoroll_id();
+            self.cancel_owned_modals(ctx, id);
             self.layout.float_pianoroll = false;
-            crate::chrome::dialog::close_viewport(ctx, pianoroll_id());
+            crate::chrome::dialog::close_viewport(ctx, id);
             return;
         };
         let id = pianoroll_id();
@@ -261,8 +273,11 @@ impl App {
                         sel_hint.as_ref(),
                     );
                     self.follow_mode = follow_mode;
+                    // 浮动 PR 打开的编辑弹窗显示在本窗口内。
+                    self.show_viewport_owned_modals(ui.ctx());
                 });
             if close {
+                self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_pianoroll = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
@@ -282,8 +297,10 @@ impl App {
             return;
         }
         let Some(idx) = self.docs.workspace_mut().active_doc else {
+            let id = dock_id();
+            self.cancel_owned_modals(ctx, id);
             self.layout.float_bottom_dock = false;
-            crate::chrome::dialog::close_viewport(ctx, dock_id());
+            crate::chrome::dialog::close_viewport(ctx, id);
             return;
         };
         let id = dock_id();
@@ -316,8 +333,10 @@ impl App {
                     }
                     let rect = float_content_rect(ui);
                     crate::chrome::device_chain::show_floating(self, idx, ui, rect);
+                    self.show_viewport_owned_modals(ui.ctx());
                 });
             if close {
+                self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_bottom_dock = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
@@ -337,8 +356,10 @@ impl App {
             return;
         }
         if self.docs.workspace_mut().active_doc.is_none() {
+            let id = mixer_id();
+            self.cancel_owned_modals(ctx, id);
             self.layout.float_mixer = false;
-            crate::chrome::dialog::close_viewport(ctx, mixer_id());
+            crate::chrome::dialog::close_viewport(ctx, id);
             return;
         }
         let id = mixer_id();
@@ -371,8 +392,10 @@ impl App {
                     }
                     let rect = float_content_rect(ui);
                     crate::mix::show(self, ui, rect);
+                    self.show_viewport_owned_modals(ui.ctx());
                 });
             if close {
+                self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_mixer = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }
@@ -422,6 +445,7 @@ impl App {
                     crate::chrome::meter_panel::show_content(self, ui, rect);
                 });
             if close {
+                self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_meter = false;
                 crate::chrome::dialog::close_viewport(ui.ctx(), id);
             }

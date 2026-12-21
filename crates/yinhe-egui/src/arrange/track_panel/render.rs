@@ -534,7 +534,7 @@ pub(super) fn draw_add_track_row(
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 egui::Id::unique(crate::dialogs::new_track::OPEN_REQUEST_ID),
-                true,
+                ui.ctx().viewport_id(),
             )
         });
     }

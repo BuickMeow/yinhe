@@ -240,10 +240,17 @@ impl App {
             }
             action_bar::FileAction::About => {
                 self.show_about = true;
-                crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::about::viewport_id());
             }
             action_bar::FileAction::ProjectSettings => {
-                self.set_float_panel(ctx, Some(crate::right_panel::FloatPanel::ProjectSettings));
+                if let Some(doc) = self
+                    .docs
+                    .workspace()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace().documents.get(idx))
+                {
+                    let owner = ctx.viewport_id();
+                    self.dialogs.project_settings.open(owner, doc);
+                }
             }
         }
     }

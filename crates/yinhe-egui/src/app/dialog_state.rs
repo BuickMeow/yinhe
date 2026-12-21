@@ -24,8 +24,75 @@ pub(crate) struct DialogState {
     pub insert_bpm: crate::dialogs::insert_event::InsertBpmState,
     pub insert_timesig: crate::dialogs::insert_event::InsertTimeSigState,
     pub insert_pc: crate::dialogs::insert_event::InsertPcState,
+    /// 工程设置内部模态。
+    pub project_settings: crate::dialogs::prop_panels::ProjectSettingsState,
     /// 批处理弹窗是否打开。
     pub batch_open: bool,
     /// 跨 PPQ 粘贴待确认。
     pub pending_ppq_paste: Option<crate::dialogs::ppq_paste::PendingPpqPaste>,
+}
+
+impl DialogState {
+    /// 所属窗口关闭/收回：普通编辑弹窗安全取消（不写工程/不写历史）。
+    pub(crate) fn cancel_owned_by(&mut self, owner: egui::ViewportId) {
+        if self.new_track.open && self.new_track.owner() == owner {
+            self.new_track.open = false;
+        }
+        if self.insert_bpm.open && self.insert_bpm.owner() == owner {
+            self.insert_bpm.open = false;
+        }
+        if self.insert_timesig.open && self.insert_timesig.owner() == owner {
+            self.insert_timesig.open = false;
+        }
+        if self.insert_pc.open && self.insert_pc.owner() == owner {
+            self.insert_pc.open = false;
+        }
+        if self.automation_picker.open && self.automation_picker.owner() == owner {
+            self.automation_picker.open = false;
+        }
+        if self.scale.open && self.scale.owner() == owner {
+            self.scale.close();
+        }
+        if self.project_settings.open && self.project_settings.owner() == owner {
+            self.project_settings.cancel();
+        }
+    }
+
+    /// 绑定指定文档的编辑弹窗全部取消。
+    pub(crate) fn cancel_for_doc(&mut self, doc_id: u64) {
+        if self.new_track.open && self.new_track.doc_id() == doc_id {
+            self.new_track.open = false;
+        }
+        if self.insert_bpm.open && self.insert_bpm.doc_id() == doc_id {
+            self.insert_bpm.open = false;
+        }
+        if self.insert_timesig.open && self.insert_timesig.doc_id() == doc_id {
+            self.insert_timesig.open = false;
+        }
+        if self.insert_pc.open && self.insert_pc.doc_id() == doc_id {
+            self.insert_pc.open = false;
+        }
+        if self.automation_picker.open && self.automation_picker.doc_id() == doc_id {
+            self.automation_picker.open = false;
+        }
+        if self.scale.open && self.scale.doc_id() == doc_id {
+            self.scale.close();
+        }
+        if self.project_settings.open && self.project_settings.doc_id() == doc_id {
+            self.project_settings.cancel();
+        }
+    }
+
+    /// 活动文档切换：旧文档上的编辑弹窗自动取消，禁止写入新文档。
+    pub(crate) fn cancel_doc_bound(&mut self) {
+        self.new_track.open = false;
+        self.insert_bpm.open = false;
+        self.insert_timesig.open = false;
+        self.insert_pc.open = false;
+        self.automation_picker.open = false;
+        if self.scale.open {
+            self.scale.close();
+        }
+        self.project_settings.cancel();
+    }
 }

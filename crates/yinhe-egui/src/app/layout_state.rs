@@ -22,8 +22,6 @@ pub(crate) struct LayoutHost {
     /// 左栏多栏选项卡布局（默认图层/事件/历史）。
     pub left_panel_layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
     pub info_content: Option<crate::right_panel::InfoContent>,
-    /// 浮动属性面板（独立视口子窗口）。与侧栏 Info 内容互斥切换，见 set_float_panel。
-    pub float_panel: Option<crate::right_panel::FloatPanel>,
 
     // ── 底部设备栏 / 混音台 / 主输出表 ──
     /// 工程走带视图是否显示（至少一个视图必须开着）。

@@ -87,6 +87,3 @@ pub const AUTO_PANEL_COMBO_WIDTH_RATIO: f32 = 1.0;
 
 // ── System monitoring ──
 pub const SYS_REFRESH_INTERVAL_SECS: f64 = 0.5;
-
-// ── 属性浮动面板（工程设置浮窗）──
-pub const PROJECT_SETTINGS_POPUP_SIZE: [f32; 2] = [520.0, 560.0];

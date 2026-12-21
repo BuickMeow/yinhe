@@ -24,6 +24,8 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
             width: 460.0,
             dismiss: crate::chrome::modal::ModalDismiss::ESC_ONLY,
             alert: true,
+            scope: crate::chrome::modal::ModalScope::Application,
+            doc_id: None,
         },
         |ui, tokens| {
             let screen = ctx.input(|i| i.content_rect().size());
@@ -84,8 +86,14 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
             }
         },
     );
+    let Some(outcome) = outcome else {
+        return false;
+    };
     if outcome.dismissed {
         close = true;
+    }
+    if close {
+        crate::chrome::modal::release_current(ctx);
     }
 
     if copy {

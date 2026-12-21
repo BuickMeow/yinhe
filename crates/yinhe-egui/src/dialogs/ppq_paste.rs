@@ -82,6 +82,8 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
             width: 480.0,
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: true,
+            scope: crate::chrome::modal::ModalScope::Viewport,
+            doc_id: None,
         },
         |ui, tokens| {
             let width = ui.available_width().max(1.0);
@@ -136,7 +138,11 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
         },
     );
 
-    choice.or_else(|| outcome.dismissed.then_some(false))
+    let dismissed = outcome.is_some_and(|outcome| outcome.dismissed);
+    if choice.is_some() {
+        crate::chrome::modal::release_current(ctx);
+    }
+    choice.or_else(|| dismissed.then_some(false))
 }
 
 #[cfg(test)]

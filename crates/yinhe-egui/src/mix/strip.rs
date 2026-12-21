@@ -32,7 +32,7 @@ mod tests;
 
 pub(crate) use controls::auto_panel_height;
 pub(crate) use picker::{
-    PickerTab, instrument_picker, picker_viewport_id, plugin_picker, relocate_picker,
+    PickerTab, cancel_clear_instruments_confirm, instrument_picker, plugin_picker, relocate_picker,
 };
 
 /// 通道条宽度（px）。

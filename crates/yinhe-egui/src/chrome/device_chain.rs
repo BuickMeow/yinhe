@@ -662,7 +662,9 @@ fn apply_dock_actions(
             DockAction::SetSelected(selected) => app.dock_selected = selected,
             DockAction::OpenInsertPicker => {
                 app.mix_host.ui.picker_for = Some(state.insert_target);
-                crate::chrome::dialog::raise_viewport(ctx, crate::mix::picker_viewport_id());
+                app.mix_host.ui.picker_owner = ctx.viewport_id();
+                app.mix_host.ui.picker_doc_id =
+                    app.docs.workspace().documents.get(idx).map(|d| d.doc_id);
             }
             DockAction::Knob(action) => {
                 apply_knob_action(app, idx, &state.lane_track_tis, state.tick, action);
@@ -672,7 +674,9 @@ fn apply_dock_actions(
             }
             DockAction::OpenInstrumentPicker(ch) => {
                 app.mix_host.ui.instrument_picker_for = Some(ch);
-                crate::chrome::dialog::raise_viewport(ctx, crate::mix::picker_viewport_id());
+                app.mix_host.ui.picker_owner = ctx.viewport_id();
+                app.mix_host.ui.picker_doc_id =
+                    app.docs.workspace().documents.get(idx).map(|d| d.doc_id);
             }
             DockAction::OpenSynthParams(ch) => {
                 app.mix_host.ui.synth_params_panel =
@@ -690,7 +694,9 @@ fn apply_dock_actions(
             DockAction::RetryInsert(slot) => retry_dock_insert(app, idx, state, slot),
             DockAction::OpenRelocatePicker(slot) => {
                 app.mix_host.ui.relocate_picker_for = Some((state.insert_target, slot));
-                crate::chrome::dialog::raise_viewport(ctx, crate::mix::picker_viewport_id());
+                app.mix_host.ui.picker_owner = ctx.viewport_id();
+                app.mix_host.ui.picker_doc_id =
+                    app.docs.workspace().documents.get(idx).map(|d| d.doc_id);
             }
             DockAction::AutoRelocateInsert(slot) => {
                 crate::mix::apply_auto_relocate_insert(app, idx, state.insert_target, slot);

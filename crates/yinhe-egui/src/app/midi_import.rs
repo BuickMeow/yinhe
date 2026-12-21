@@ -76,10 +76,14 @@ struct ParseJob {
     path: String,
     rx: mpsc::Receiver<Result<Box<YinModel>, String>>,
     progress: Arc<AtomicU32>,
+    /// 发起导入时绑定的文档 id（None = 当时没有打开的文档）。
+    doc_id: Option<u64>,
 }
 
 struct PendingImport {
     path: String,
+    /// 发起导入时绑定的文档 id：确认时复核，关闭/切换则不写入新文档。
+    doc_id: Option<u64>,
     model: Box<YinModel>,
     summary: MidiImportSummary,
     include: Vec<bool>,
@@ -101,6 +105,14 @@ pub(crate) struct MidiImportState {
     apply: Option<ApplyJob>,
 }
 
+impl MidiImportState {
+    /// 文档切换/关闭：取消尚未确认的导入草稿（后台解析/合并任务继续），
+    /// 旧确认框不得写入新文档。
+    pub(crate) fn cancel_pending_confirm(&mut self) {
+        self.pending = None;
+    }
+}
+
 fn frac(progress: &AtomicU32) -> f32 {
     progress.load(Ordering::Relaxed) as f32 / 1000.0
 }
@@ -119,6 +131,12 @@ impl App {
             return;
         }
         let path_str = path.display().to_string();
+        let doc_id = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .map(|doc| doc.doc_id);
         let encoding = self.settings.audio_mut().file_tasks.midi_import_encoding;
         let progress = Arc::new(AtomicU32::new(0));
         let (tx, rx) = mpsc::channel();
@@ -147,6 +165,7 @@ impl App {
             path: path_str,
             rx,
             progress,
+            doc_id,
         });
     }
 
@@ -159,6 +178,7 @@ impl App {
                     let include = vec![true; summary.tracks.len()];
                     self.jobs.midi_import.pending = Some(PendingImport {
                         path: job.path.clone(),
+                        doc_id: job.doc_id,
                         model,
                         summary,
                         include,
@@ -269,6 +289,8 @@ impl App {
                     width: 360.0,
                     dismiss: ModalDismiss::NONE,
                     alert: false,
+                    scope: crate::chrome::modal::ModalScope::Viewport,
+                    doc_id: None,
                 },
                 |ui, _tokens| {
                     ui.label(&job.path);
@@ -299,6 +321,8 @@ impl App {
                     width: 360.0,
                     dismiss: ModalDismiss::NONE,
                     alert: false,
+                    scope: crate::chrome::modal::ModalScope::Viewport,
+                    doc_id: None,
                 },
                 |ui, _tokens| {
                     ui.add(
@@ -311,6 +335,19 @@ impl App {
             return;
         }
 
+        // 绑定的文档已关闭/切换：取消未确认草稿，不回退到当前文档。
+        let pending_doc_id = self
+            .jobs
+            .midi_import
+            .pending
+            .as_ref()
+            .and_then(|p| p.doc_id);
+        if let Some(doc_id) = pending_doc_id
+            && self.docs.workspace().index_of_doc(doc_id).is_none()
+        {
+            self.jobs.midi_import.cancel_pending_confirm();
+            return;
+        }
         let Some(pending) = self.jobs.midi_import.pending.as_mut() else {
             return;
         };
@@ -324,6 +361,8 @@ impl App {
                 width: 560.0,
                 dismiss: ModalDismiss::CANCEL,
                 alert: false,
+                scope: crate::chrome::modal::ModalScope::Viewport,
+                doc_id: pending.doc_id,
             },
             |ui, _tokens| {
                 ui.label(&pending.path);
@@ -408,8 +447,11 @@ impl App {
                     });
             },
         );
-        if outcome.dismissed {
+        if outcome.is_some_and(|outcome| outcome.dismissed) {
             action = Some(false);
+        }
+        if action.is_some() {
+            crate::chrome::modal::release_current(ctx);
         }
         match action {
             Some(true) => self.start_midi_import_apply(),
@@ -422,10 +464,17 @@ impl App {
         let Some(pending) = self.jobs.midi_import.pending.take() else {
             return;
         };
-        let Some(idx) = self.docs.workspace_mut().active_doc else {
+        let Some(doc_id) = pending.doc_id else {
             self.show_error(
                 toast_text!("midi_import.failed"),
                 toast_text!("midi_import.no_doc"),
+            );
+            return;
+        };
+        let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
+            self.show_error(
+                toast_text!("midi_import.failed"),
+                toast_text!("midi_import.doc_closed"),
             );
             return;
         };
@@ -461,7 +510,7 @@ impl App {
             return;
         }
         self.jobs.midi_import.apply = Some(ApplyJob {
-            doc_id: self.docs.workspace_mut().documents[idx].doc_id,
+            doc_id,
             rx,
             progress,
             before,

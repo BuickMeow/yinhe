@@ -5,9 +5,9 @@ use super::*;
 /// 从 MIX 视图的 `show` 里拆出（三视图通用：底部设备栏在 AR/EDIT 下也能打开
 /// 选择器与参数面板），由 main_loop 的 overlay 阶段统一调用。
 pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
-    let Some(idx) = app.docs.workspace_mut().active_doc else {
+    if app.docs.workspace_mut().active_doc.is_none() {
         return;
-    };
+    }
     // 黑乐谱工作区：插件选择器/参数面板不可达；内置音源参数仍可打开。
     if !app.cap(yinhe_editor_core::profile::Cap::PluginInstrument)
         && !app.cap(yinhe_editor_core::profile::Cap::PluginEffect)
@@ -17,6 +17,64 @@ pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
         app.mix_host.ui.relocate_picker_for = None;
         app.mix_host.ui.param_panel = None;
         crate::dialogs::instrument_params::show(app, ctx);
+        return;
+    }
+    show_picker_modal(app, ctx);
+    param_panel::show(app, ctx);
+    crate::dialogs::instrument_params::show(app, ctx);
+}
+
+/// 插件选择器（内部模态）：只属于打开它的窗口与绑定文档；浮动窗口自己调用。
+pub(crate) fn show_picker_modal(app: &mut App, ctx: &egui::Context) {
+    let Some(owner) = app
+        .mix_host
+        .ui
+        .picker_for
+        .map(|_| app.mix_host.ui.picker_owner)
+        .or_else(|| {
+            app.mix_host
+                .ui
+                .instrument_picker_for
+                .map(|_| app.mix_host.ui.picker_owner)
+        })
+        .or_else(|| {
+            app.mix_host
+                .ui
+                .relocate_picker_for
+                .map(|_| app.mix_host.ui.picker_owner)
+        })
+    else {
+        return;
+    };
+    if owner != ctx.viewport_id() {
+        return;
+    }
+    if !app.cap(yinhe_editor_core::profile::Cap::PluginInstrument)
+        && !app.cap(yinhe_editor_core::profile::Cap::PluginEffect)
+    {
+        app.mix_host.ui.picker_for = None;
+        app.mix_host.ui.instrument_picker_for = None;
+        app.mix_host.ui.relocate_picker_for = None;
+        return;
+    }
+    let Some(idx) = app.docs.workspace_mut().active_doc else {
+        app.mix_host.ui.picker_for = None;
+        app.mix_host.ui.instrument_picker_for = None;
+        app.mix_host.ui.relocate_picker_for = None;
+        return;
+    };
+    let active_id = app.docs.workspace().documents[idx].doc_id;
+    if app
+        .mix_host
+        .ui
+        .picker_doc_id
+        .is_some_and(|bound| bound != active_id)
+    {
+        // 文档已切换/关闭：取消旧选择器，不把插件加到新文档。
+        app.mix_host.ui.picker_for = None;
+        app.mix_host.ui.instrument_picker_for = None;
+        app.mix_host.ui.relocate_picker_for = None;
+        crate::chrome::modal::release_current(ctx);
         return;
     }
     let mut actions: Vec<MixAction> = Vec::new();
@@ -32,8 +90,6 @@ pub(crate) fn show_global_overlays(app: &mut App, ctx: &egui::Context) {
     for action in actions {
         actions::apply_action(app, ctx, idx, action);
     }
-    param_panel::show(app, ctx);
-    crate::dialogs::instrument_params::show(app, ctx);
 }
 
 /// insert 目标的持久化链（越界/不存在返回 None）。

@@ -12,13 +12,6 @@ use egui_material_icons::icons::*;
 
 use super::*;
 
-/// 插件选择器窗口 id（打开动作与窗口声明共用一个来源）。
-///
-/// 乐器/效果器两个入口互斥，共用同一个窗口。
-pub(crate) fn picker_viewport_id() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("mix_plugin_picker")
-}
-
 /// 选择器左侧分类页签。
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PickerTab {
@@ -86,11 +79,6 @@ enum PickerKind {
 }
 
 impl PickerKind {
-    fn viewport_id(self) -> egui::ViewportId {
-        // 统一窗口：乐器/效果器共用（两入口互斥，同一时刻只开一个）。
-        picker_viewport_id()
-    }
-
     /// 语境是否允许加载该插件（效果器语境不接受乐器插件）。
     fn can_pick(self, plugin: &PluginEntry) -> bool {
         match self {
@@ -149,6 +137,11 @@ impl PickerKind {
 
 fn clear_instruments_confirm_id() -> egui::Id {
     egui::Id::unique("mix_picker_clear_instruments_confirm")
+}
+
+/// 取消尚未确认的“清空通道乐器”确认（窗口关闭/文档切换/选择器退出）。
+pub(crate) fn cancel_clear_instruments_confirm(ctx: &egui::Context) {
+    crate::dialogs::confirm::cancel(ctx, clear_instruments_confirm_id());
 }
 
 /// 当前选择会清空通道乐器链时，返回将被移除的插件乐器数量。
@@ -792,102 +785,100 @@ fn picker_window(
     kind: PickerKind,
     actions: &mut Vec<MixAction>,
 ) {
-    let id = kind.viewport_id();
-    crate::chrome::dialog::raise_on_open(ctx, id);
+    let confirm_id = clear_instruments_confirm_id();
+    let count = clear_instruments_count(app, kind);
+    // 清空乐器的二次确认作为同一视口的唯一模态：先让位给确认框，
+    // 确认/取消后再恢复选择器。
+    if count > 0 && crate::dialogs::confirm::is_pending(ctx, confirm_id) {
+        let title = t!("confirm.clear_instruments.title");
+        let message = t!("confirm.clear_instruments.message", count = count);
+        if crate::dialogs::confirm::show_pending(
+            ctx,
+            confirm_id,
+            title.as_ref(),
+            message.as_ref(),
+            t!("common.confirm").as_ref(),
+        ) == Some(true)
+        {
+            pick_selected(app, kind, actions);
+            kind.clear_open(app);
+        }
+        return;
+    }
+    if count == 0 {
+        crate::dialogs::confirm::cancel(ctx, confirm_id);
+    }
+
     let title = t!("mix.picker_title").to_string();
-    let mut close = false;
-    let tokens = Tokens::new(ctx, crate::theme::dark_mode());
-    ctx.show_viewport_immediate(
-        id,
-        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [680.0, 460.0], true),
-        |vctx, _class| {
-            if vctx.input(|i| i.viewport().close_requested())
-                || vctx.input(|i| i.key_pressed(egui::Key::Escape))
-            {
-                close = true;
-            }
-            let mut closed = close;
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(tokens.palette.bg)
-                        .inner_margin(egui::Margin::same(0)),
-                )
-                .show(vctx, |ui| {
-                    let window = ui.max_rect();
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    ui.painter().rect_filled(window, 0.0, tokens.palette.bg);
-                    components::dialog_titlebar(
-                        ui,
-                        &tokens,
-                        title.as_ref(),
-                        "picker_kit_title",
-                        true,
-                        &mut closed,
-                    );
-                    let content = egui::Rect::from_min_max(
-                        egui::pos2(
-                            window.min.x,
-                            window.min.y + tokens.px(crate::theme::TITLE_BAR_H),
-                        ),
-                        window.max,
-                    );
-                    let edge = tokens.px(12.0);
-                    let grid = egui::Rect::from_min_max(
-                        content.min,
-                        egui::pos2(content.max.x - edge, content.max.y),
-                    );
-                    let left_w = tokens.px(50.0);
-                    let right_w = tokens.px(196.0);
-                    let gap = tokens.px(12.0);
-                    let middle_w = (grid.width() - left_w - right_w - 2.0 * gap).max(1.0);
-                    let left_rect = egui::Rect::from_min_max(
-                        grid.min,
-                        egui::pos2(grid.min.x + left_w, grid.max.y),
-                    );
-                    let middle_rect = egui::Rect::from_min_max(
-                        egui::pos2(grid.min.x + left_w + gap, grid.min.y),
-                        egui::pos2(grid.min.x + left_w + gap + middle_w, grid.max.y),
-                    );
-                    let right_rect = egui::Rect::from_min_max(
-                        egui::pos2(middle_rect.max.x + gap, grid.min.y),
-                        egui::pos2(grid.max.x, grid.max.y),
-                    );
-                    picker_tabs_kit(ui, &tokens, app, left_rect);
-                    picker_middle_kit(ui, &tokens, app, kind, actions, &mut closed, middle_rect);
-                    picker_info_kit(ui, &tokens, app, right_rect);
-                    let button_rect = egui::Rect::from_min_size(
-                        egui::pos2(right_rect.min.x, right_rect.max.y - tokens.px(32.0)),
-                        egui::vec2(right_rect.width(), tokens.px(32.0)),
-                    );
-                    picker_buttons_kit(ui, &tokens, app, kind, actions, &mut closed, button_rect);
-                });
-            let count = clear_instruments_count(app, kind);
-            let confirm_id = clear_instruments_confirm_id();
-            if count > 0 {
-                let title = t!("confirm.clear_instruments.title");
-                let message = t!("confirm.clear_instruments.message", count = count);
-                if crate::dialogs::confirm::show_pending(
-                    vctx.ctx(),
-                    confirm_id,
-                    title.as_ref(),
-                    message.as_ref(),
-                    t!("common.confirm").as_ref(),
-                ) == Some(true)
-                {
-                    pick_selected(app, kind, actions);
-                    closed = true;
-                }
-            } else {
-                crate::dialogs::confirm::cancel(vctx.ctx(), confirm_id);
-            }
-            if closed {
-                close = true;
-            }
+    let mut closed = false;
+    let doc_id = app
+        .docs
+        .workspace()
+        .active_doc
+        .and_then(|idx| app.docs.workspace().documents.get(idx))
+        .map(|doc| doc.doc_id);
+    let screen = ctx.input(|i| i.content_rect().size());
+    let outcome = crate::chrome::modal::show(
+        ctx,
+        crate::chrome::modal::ModalOptions {
+            id: egui::Id::unique("mix_plugin_picker_modal"),
+            title: &title,
+            width: 668.0,
+            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            alert: false,
+            scope: crate::chrome::modal::ModalScope::Viewport,
+            doc_id,
+        },
+        |ui, tokens| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            let avail = ui.available_rect_before_wrap();
+            let body_h = (screen.y - tokens.px(126.0)).clamp(tokens.px(200.0), tokens.px(400.0));
+            let (content, _) = ui.allocate_exact_size(
+                egui::vec2(avail.width().max(1.0), body_h),
+                egui::Sense::hover(),
+            );
+            let edge = tokens.px(12.0);
+            let grid = egui::Rect::from_min_max(
+                content.min,
+                egui::pos2(content.max.x - edge, content.max.y),
+            );
+            let left_w = tokens.px(50.0);
+            let right_w = tokens.px(196.0);
+            let gap = tokens.px(12.0);
+            let middle_w = (grid.width() - left_w - right_w - 2.0 * gap).max(1.0);
+            let left_rect =
+                egui::Rect::from_min_max(grid.min, egui::pos2(grid.min.x + left_w, grid.max.y));
+            let middle_rect = egui::Rect::from_min_max(
+                egui::pos2(grid.min.x + left_w + gap, grid.min.y),
+                egui::pos2(grid.min.x + left_w + gap + middle_w, grid.max.y),
+            );
+            let right_rect = egui::Rect::from_min_max(
+                egui::pos2(middle_rect.max.x + gap, grid.min.y),
+                egui::pos2(grid.max.x, grid.max.y),
+            );
+            picker_tabs_kit(ui, tokens, app, left_rect);
+            picker_middle_kit(ui, tokens, app, kind, actions, &mut closed, middle_rect);
+            picker_info_kit(ui, tokens, app, right_rect);
+            let button_rect = egui::Rect::from_min_size(
+                egui::pos2(right_rect.min.x, right_rect.max.y - tokens.px(32.0)),
+                egui::vec2(right_rect.width(), tokens.px(32.0)),
+            );
+            picker_buttons_kit(ui, tokens, app, kind, actions, &mut closed, button_rect);
         },
     );
-    if close {
-        crate::chrome::dialog::mark_viewport_closed(ctx, id);
+    let Some(outcome) = outcome else {
+        return;
+    };
+    if outcome.dismissed {
+        closed = true;
+    }
+    if count > 0 && crate::dialogs::confirm::is_pending(ctx, confirm_id) {
+        // 本帧刚请求清空确认：释放选择器模态槽，让下一帧确认框成为唯一模态。
+        crate::chrome::modal::release_current(ctx);
+        return;
+    }
+    if closed {
+        crate::chrome::modal::release_current(ctx);
         kind.clear_open(app);
     }
 }

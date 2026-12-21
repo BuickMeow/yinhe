@@ -9,7 +9,7 @@ use yinhe_editor_core::profile::Cap;
 use yinhe_theme::AutomationTargetLabel;
 
 impl App {
-    /// Show all overlay dialogs as independent OS windows.
+    /// 每帧渲染内部模态与少数保留的独立窗口弹窗（主窗口视口）。
     pub(in crate::app) fn show_dialogs(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
 
@@ -165,7 +165,7 @@ impl App {
         }
 
         // ── About window ──
-        crate::dialogs::about::show_viewport(&ctx, &mut self.show_about);
+        crate::dialogs::about::show_modal(&ctx, &mut self.show_about);
 
         // ── Settings dialog ──
         let prev_allow = self.settings.audio_mut().file_tasks.allow_overlapping_notes;
@@ -224,7 +224,7 @@ impl App {
         };
         #[cfg(not(target_os = "macos"))]
         let metal_size = 0u64;
-        crate::dialogs::memory_breakdown::show_viewport(
+        crate::dialogs::memory_breakdown::show_modal(
             &ctx,
             &mut self.show_mem_breakdown,
             self.sys_monitor.mem_mb,
@@ -232,7 +232,7 @@ impl App {
         );
 
         // ── Loading toast（替代 loading_overlay viewport）──
-        // 保留 archive_picker/password 仍为 dialog，仅文件加载阶段用 toast
+        // 文件加载阶段的 progress 用 toast；archive picker / password 走内部模态
         // 若 toast 正在离开（用户点了 X/取消），不再 upsert，避免复活
         if self
             .platform
@@ -294,7 +294,7 @@ impl App {
         }
 
         // ── Archive picker ──
-        let picker_action = crate::dialogs::archive_picker::show_viewport(
+        let picker_action = crate::dialogs::archive_picker::show_modal(
             &ctx,
             &mut self.jobs.file_loader.archive_picker,
         );
@@ -321,7 +321,7 @@ impl App {
         }
 
         // ── Archive password prompt ──
-        let pwd_action = crate::dialogs::archive_picker::show_password_prompt_viewport(
+        let pwd_action = crate::dialogs::archive_picker::show_password_prompt_modal(
             &ctx,
             &mut self.jobs.file_loader.password_prompt,
         );
@@ -472,25 +472,123 @@ impl App {
         // ── 插件参数自动化选择窗口 ──
         self.show_automation_picker(&ctx);
 
-        // ── 属性浮动面板（音轨属性与侧栏互斥；工程设置仅浮窗）──
+        // ── 内置合成器配置（保留独立窗口）──
         self.show_float_panels(&ctx);
 
+        // ── 工程设置（内部模态）──
+        self.show_project_settings_dialog(&ctx);
+
         // ── Export settings ──
-        if crate::dialogs::export::show_settings_viewport(
-            &ctx,
-            &mut self.jobs.export.show_bit_depth,
-            self.settings.audio_mut().sample_rate,
-            &mut self.jobs.export.bit_depth,
-            &mut self.jobs.export.sample_rate,
-            &mut self.jobs.export.write_metadata,
-        ) {
-            self.start_export();
+        if self.jobs.export.show_bit_depth {
+            let owner_ok = self.jobs.export.dialog_owner == ctx.viewport_id();
+            let doc_ok = self
+                .jobs
+                .export
+                .dialog_doc_id
+                .is_some_and(|id| self.docs.workspace().index_of_doc(id).is_some());
+            let active_ok = match (
+                self.jobs.export.dialog_doc_id,
+                self.docs.workspace().active_doc,
+            ) {
+                (Some(id), Some(idx)) => self
+                    .docs
+                    .workspace()
+                    .documents
+                    .get(idx)
+                    .is_some_and(|doc| doc.doc_id == id),
+                _ => false,
+            };
+            if !doc_ok || !active_ok {
+                // 绑定文档关闭/切换：取消旧导出设置，不把设置应用到新文档。
+                self.jobs.export.show_bit_depth = false;
+            } else if owner_ok
+                && crate::dialogs::export::show_settings_modal(
+                    &ctx,
+                    &mut self.jobs.export.show_bit_depth,
+                    self.settings.audio_mut().sample_rate,
+                    &mut self.jobs.export.bit_depth,
+                    &mut self.jobs.export.sample_rate,
+                    &mut self.jobs.export.write_metadata,
+                    self.jobs.export.dialog_doc_id,
+                )
+            {
+                self.start_export();
+            }
+        }
+    }
+
+    /// 取消归属指定窗口的普通编辑弹窗（窗口关闭/收回时）。
+    pub(in crate::app) fn cancel_owned_modals(
+        &mut self,
+        ctx: &egui::Context,
+        owner: egui::ViewportId,
+    ) {
+        self.dialogs.cancel_owned_by(owner);
+        if self.jobs.export.show_bit_depth && self.jobs.export.dialog_owner == owner {
+            self.jobs.export.show_bit_depth = false;
+        }
+        if self.mix_host.ui.picker_owner == owner {
+            self.mix_host.ui.picker_for = None;
+            self.mix_host.ui.instrument_picker_for = None;
+            self.mix_host.ui.relocate_picker_for = None;
+            crate::mix::cancel_clear_instruments_confirm(ctx);
+        }
+        crate::chrome::modal::release_viewport(ctx, owner);
+    }
+
+    /// 活动文档切换/关闭：取消绑定旧文档的编辑弹窗与导出设置。
+    pub(in crate::app) fn cancel_doc_bound_modals(&mut self, ctx: &egui::Context) {
+        self.dialogs.cancel_doc_bound();
+        self.jobs.export.show_bit_depth = false;
+        self.jobs.midi_import.cancel_pending_confirm();
+        self.dialogs.pending_ppq_paste = None;
+        self.mix_host.ui.picker_for = None;
+        self.mix_host.ui.instrument_picker_for = None;
+        self.mix_host.ui.relocate_picker_for = None;
+        crate::mix::cancel_clear_instruments_confirm(ctx);
+        self.platform
+            .notifications
+            .clear_sticky_key("toast.plugin_missing_title");
+        // 模态元数据仍绑定旧文档时释放当前视口模态槽，避免残留封锁。
+        let active_id = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .map(|doc| doc.doc_id);
+        if crate::chrome::modal::active_modal_doc(ctx).is_some_and(|bound| Some(bound) != active_id)
+        {
+            crate::chrome::modal::release_current(ctx);
+        }
+    }
+
+    /// 阻塞式错误窗口（队列逐条确认）。应用级模态，会抢占业务弹窗但保留其状态。
+    pub(in crate::app) fn show_blocking_error_modal(&mut self, ctx: &egui::Context) {
+        if let Some(err) = self.platform.notifications.front_error().cloned() {
+            if crate::dialogs::error_modal::show(ctx, &err) {
+                self.platform.notifications.pop_error();
+            }
+            // 错误仍在队列前端（或刚关上等待下一帧刷新）：封锁所有窗口输入。
+            if self.platform.notifications.front_error().is_some() {
+                crate::chrome::modal::lock_application(
+                    ctx,
+                    egui::Id::unique("yinhe_blocking_error_lock"),
+                );
+            }
         }
     }
 
     /// 显示未保存确认弹窗（独立窗口）。
     pub(in crate::app) fn show_unsaved_dialog(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+
+        // 未保存确认是应用级决策：登记封锁，禁止其他窗口/快捷键并行开弹窗。
+        if self.jobs.pending_unsaved.is_some() && !self.jobs.is_saving() {
+            crate::chrome::modal::lock_application(
+                &ctx,
+                egui::Id::unique("yinhe_unsaved_dialog_lock"),
+            );
+        }
 
         // ── Unsaved changes confirmation ──
         let action = crate::dialogs::unsaved::show_viewport(
@@ -533,68 +631,76 @@ impl App {
         }
     }
 
-    /// 新建音轨对话框：AR 走带面板「+」按钮把 OPEN_REQUEST_ID 写进 ctx memory
-    /// 触发，这里每帧检测并弹独立 viewport。确认后批量创建音轨并 teardown
-    /// 音频引擎（音轨结构变化 → ChannelLayout 需按新 model 重建，
-    /// 同 arrange.rs 里 add_track 的方案 A，下一帧 rebuild_audio_if_needed 重建）。
+    /// 只渲染归属于当前（浮动）窗口的普通编辑模态；由浮动窗口内容绘制后调用。
+    /// 主窗口仍走 `show_dialogs`（含独立保留窗口），这里避免所有弹窗集中到主窗口。
+    pub(in crate::app) fn show_viewport_owned_modals(&mut self, ctx: &egui::Context) {
+        self.show_new_track_dialog(ctx);
+        self.show_insert_dialogs(ctx);
+        self.show_automation_picker(ctx);
+        self.show_scale_dialog(ctx);
+        self.show_project_settings_dialog(ctx);
+        crate::mix::show_picker_modal(self, ctx);
+    }
+
+    /// 新建音轨对话框（内部模态）：由 AR 走带面板「+」写入本窗口请求，
+    /// 绑定当前文档；确认后批量创建音轨并重建音频引擎。
     fn show_new_track_dialog(&mut self, ctx: &egui::Context) {
-        let open_req = ctx.data_mut(|d| {
-            let id = egui::Id::unique(crate::dialogs::new_track::OPEN_REQUEST_ID);
-            let v = d.get_temp::<bool>(id).unwrap_or(false);
-            d.remove::<bool>(id);
-            v
-        });
-        if open_req {
-            self.dialogs.new_track.open();
-            // 弹窗已存在但失焦时，再次点「+」需显式拉回前台
-            crate::chrome::dialog::raise_viewport(
-                ctx,
-                egui::ViewportId::from_hash_of("new_track_dialog"),
-            );
+        if crate::dialogs::new_track::take_open_request(ctx)
+            && let Some(doc_id) = self
+                .docs
+                .workspace()
+                .active_doc
+                .and_then(|idx| self.docs.workspace().documents.get(idx))
+                .map(|doc| doc.doc_id)
+        {
+            self.dialogs.new_track.open(ctx.viewport_id(), doc_id);
         }
-        if !self.dialogs.new_track.open {
+        if !self.dialogs.new_track.open || self.dialogs.new_track.owner() != ctx.viewport_id() {
             return;
         }
-        // 没有活动文档时不应被触发（「+」按钮在有文档时才渲染），防御性关闭。
-        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
+        let doc_id = self.dialogs.new_track.doc_id();
+        let Some(doc_idx) = self.docs.workspace().index_of_doc(doc_id) else {
             self.dialogs.new_track.open = false;
             return;
         };
 
         let plugins = self.mix_host.ui.scanned.clone().unwrap_or_default();
         let plugins_enabled = self.cap(Cap::PluginInstrument);
+        let tracks = self.docs.workspace().documents[doc_idx]
+            .data
+            .model
+            .tracks
+            .clone();
+        let action = crate::dialogs::new_track::show_modal(
+            ctx,
+            &mut self.dialogs.new_track,
+            &tracks,
+            &plugins,
+            plugins_enabled,
+        );
         let mut created = false;
         let mut created_specs: Vec<yinhe_editor_core::NewTrackSpec> = Vec::new();
         let mut instrument = None;
-        if let Some(doc) = self.docs.workspace_mut().documents.get_mut(doc_idx) {
-            let action = crate::dialogs::new_track::show_viewport(
-                ctx,
-                &mut self.dialogs.new_track,
-                &doc.data.model.tracks,
-                &plugins,
-                plugins_enabled,
-            );
-            match action {
-                crate::dialogs::new_track::NewTrackAction::Confirm {
-                    specs,
-                    instrument: picked,
-                } => {
-                    let before = doc.capture_snapshot();
-                    if let Some(a) = doc.add_tracks_batch(&specs) {
-                        doc.push_undo(a, rust_i18n::t!("undo.add_track").as_ref(), before);
-                        created = true;
-                        created_specs = specs;
-                        instrument = picked;
-                    }
-                    self.dialogs.new_track.open = false;
+        match action {
+            crate::dialogs::new_track::NewTrackAction::Confirm {
+                specs,
+                instrument: picked,
+            } => {
+                let doc = &mut self.docs.workspace_mut().documents[doc_idx];
+                let before = doc.capture_snapshot();
+                if let Some(a) = doc.add_tracks_batch(&specs) {
+                    doc.push_undo(a, rust_i18n::t!("undo.add_track").as_ref(), before);
+                    created = true;
+                    created_specs = specs;
+                    instrument = picked;
                 }
-                crate::dialogs::new_track::NewTrackAction::Cancel => {
-                    self.dialogs.new_track.open = false;
-                }
-                crate::dialogs::new_track::NewTrackAction::None => {}
+                self.dialogs.new_track.open = false;
             }
+            crate::dialogs::new_track::NewTrackAction::Cancel => {
+                self.dialogs.new_track.open = false;
+            }
+            crate::dialogs::new_track::NewTrackAction::None => {}
         }
-        // 先挂乐器插件，再 teardown 重建音频引擎。
         if created {
             self.platform.notifications.push(
                 ToastKind::Info,
@@ -612,7 +718,11 @@ impl App {
                     }
                 }
             }
-            self.teardown_audio();
+            if self.audio.state.active_doc == Some(doc_idx)
+                || self.docs.workspace().active_doc == Some(doc_idx)
+            {
+                self.teardown_audio();
+            }
         }
     }
 
@@ -630,22 +740,32 @@ impl App {
     /// 自动化属于设备：内置合成器设备列内置参数（CC/PB/RPN + 自定义 CC）；
     /// 插件设备列插件参数（数千个走窗口虚拟滚动）。
     pub(crate) fn open_automation_picker(&mut self, ctx: &egui::Context, track_idx: usize) {
+        let Some(doc_id) = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .map(|doc| doc.doc_id)
+        else {
+            return;
+        };
         let Some((title, device_name, entries, _)) = self.automation_picker_entries(track_idx)
         else {
             return;
         };
         let select_tempo =
             entries.len() == 1 && entries[0].target == yinhe_types::AutomationTarget::Tempo;
-        self.dialogs
-            .automation_picker
-            .open(track_idx, title, device_name, entries);
+        self.dialogs.automation_picker.open(
+            ctx.viewport_id(),
+            doc_id,
+            track_idx,
+            title,
+            device_name,
+            entries,
+        );
         if select_tempo {
             self.dialogs.automation_picker.select_entry(0);
         }
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of("automation_picker"),
-        );
     }
 
     /// 收集自动化选择窗口的条目（按该轨的乐器设备）。
@@ -773,38 +893,41 @@ impl App {
         Some((title, device_name, entries, channel))
     }
 
-    /// 「添加自动化」窗口：每帧渲染；点条目添加/移除 AM lane。
+    /// 「添加自动化」窗口：内部模态；点条目添加/插入 AM lane 或事件。
     fn show_automation_picker(&mut self, ctx: &egui::Context) {
         if !self.dialogs.automation_picker.open {
             return;
         }
-        if self.dialogs.automation_picker.just_opened {
-            self.dialogs.automation_picker.just_opened = false;
-            crate::chrome::dialog::raise_viewport(
-                ctx,
-                egui::ViewportId::from_hash_of("automation_picker"),
-            );
+        if self.dialogs.automation_picker.owner() != ctx.viewport_id() {
+            return;
+        }
+        let doc_id = self.dialogs.automation_picker.doc_id();
+        if self.docs.workspace().index_of_doc(doc_id).is_none() {
+            self.dialogs.automation_picker.open = false;
+            return;
         }
         use crate::dialogs::automation_picker::AutomationPickerAction as A;
-        match crate::dialogs::automation_picker::show_viewport(
+        match crate::dialogs::automation_picker::show_modal(
             ctx,
             &mut self.dialogs.automation_picker,
         ) {
             A::None => {}
             A::Toggle {
+                doc_id,
                 track_idx,
                 target,
                 add,
             } => {
-                if let Some(idx) = self.docs.workspace_mut().active_doc {
+                if let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) {
                     let _ = self.apply_automation_toggle(idx, track_idx, &target, add);
                 }
             }
             A::Insert {
+                doc_id,
                 tick,
                 tracks,
                 target,
-            } => self.apply_automation_insert(tick, &tracks, &target),
+            } => self.apply_automation_insert(doc_id, tick, &tracks, &target),
             A::Close => self.dialogs.automation_picker.open = false,
         }
     }
@@ -861,6 +984,26 @@ impl App {
         if !self.dialogs.scale.open {
             return;
         }
+        if self.dialogs.scale.owner() != ctx.viewport_id() {
+            return;
+        }
+        if self.dialogs.scale.is_insert_mode() {
+            let doc_id = self.dialogs.scale.doc_id();
+            if self.docs.workspace().index_of_doc(doc_id).is_none() {
+                self.dialogs.scale.close();
+                return;
+            }
+            if let ScaleAction::InsertEvent {
+                doc_id,
+                tick,
+                root,
+                scale,
+            } = self.dialogs.scale.show_insert_modal(ctx)
+            {
+                self.confirm_insert_key_sig(doc_id, tick, root, scale);
+            }
+            return;
+        }
         if self.dialogs.scale.just_opened {
             self.dialogs.scale.just_opened = false;
             crate::chrome::dialog::raise_viewport(
@@ -870,11 +1013,20 @@ impl App {
         }
         let action = self.dialogs.scale.show_viewport(ctx);
         match action {
-            ScaleAction::InsertEvent { tick, root, scale } => {
-                self.confirm_insert_key_sig(tick, root, scale);
+            ScaleAction::InsertEvent {
+                doc_id,
+                tick,
+                root,
+                scale,
+            } => {
+                self.confirm_insert_key_sig(doc_id, tick, root, scale);
             }
-            ScaleAction::Confirm { root, scale } => {
-                let Some(idx) = self.docs.workspace_mut().active_doc else {
+            ScaleAction::Confirm {
+                doc_id,
+                root,
+                scale,
+            } => {
+                let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
                     return;
                 };
                 let edit = &mut self.docs.workspace_mut().documents[idx].edit;
@@ -887,56 +1039,62 @@ impl App {
     /// 插入菜单参数窗口（BPM / 拍号 / 音色）：每帧渲染与落地。
     fn show_insert_dialogs(&mut self, ctx: &egui::Context) {
         use crate::dialogs::insert_event::{InsertBpmAction, InsertPcAction, InsertTimeSigAction};
-        if self.dialogs.insert_bpm.open {
-            if self.dialogs.insert_bpm.just_opened {
-                self.dialogs.insert_bpm.just_opened = false;
-                crate::chrome::dialog::raise_viewport(
-                    ctx,
-                    egui::ViewportId::from_hash_of("insert_bpm_dialog"),
-                );
+        // 绑定文档已关闭时自动取消，不回退到其他活动文档。
+        let doc_exists = |doc_id: u64| {
+            self.docs
+                .workspace()
+                .documents
+                .iter()
+                .any(|doc| doc.doc_id == doc_id)
+        };
+        if self.dialogs.insert_bpm.open
+            && (!doc_exists(self.dialogs.insert_bpm.doc_id())
+                || self.dialogs.insert_bpm.owner() != ctx.viewport_id())
+        {
+            if !doc_exists(self.dialogs.insert_bpm.doc_id()) {
+                self.dialogs.insert_bpm.open = false;
             }
+        }
+        if self.dialogs.insert_timesig.open && !doc_exists(self.dialogs.insert_timesig.doc_id()) {
+            self.dialogs.insert_timesig.open = false;
+        }
+        if self.dialogs.insert_pc.open && !doc_exists(self.dialogs.insert_pc.doc_id()) {
+            self.dialogs.insert_pc.open = false;
+        }
+        if self.dialogs.insert_bpm.open {
             match self.dialogs.insert_bpm.show(ctx) {
-                InsertBpmAction::Confirm { tick, bpm } => {
+                InsertBpmAction::Confirm { doc_id, tick, bpm } => {
                     self.dialogs.insert_bpm.open = false;
-                    self.confirm_insert_bpm(tick, bpm);
+                    self.confirm_insert_bpm(doc_id, tick, bpm);
                 }
                 InsertBpmAction::Cancel => self.dialogs.insert_bpm.open = false,
                 InsertBpmAction::None => {}
             }
         }
         if self.dialogs.insert_timesig.open {
-            if self.dialogs.insert_timesig.just_opened {
-                self.dialogs.insert_timesig.just_opened = false;
-                crate::chrome::dialog::raise_viewport(
-                    ctx,
-                    egui::ViewportId::from_hash_of("insert_timesig_dialog"),
-                );
-            }
             match self.dialogs.insert_timesig.show(ctx) {
                 InsertTimeSigAction::Confirm {
+                    doc_id,
                     tick,
                     numerator,
                     denominator,
                 } => {
                     self.dialogs.insert_timesig.open = false;
-                    self.confirm_insert_timesig(tick, numerator, denominator);
+                    self.confirm_insert_timesig(doc_id, tick, numerator, denominator);
                 }
                 InsertTimeSigAction::Cancel => self.dialogs.insert_timesig.open = false,
                 InsertTimeSigAction::None => {}
             }
         }
         if self.dialogs.insert_pc.open {
-            if self.dialogs.insert_pc.just_opened {
-                self.dialogs.insert_pc.just_opened = false;
-                crate::chrome::dialog::raise_viewport(
-                    ctx,
-                    egui::ViewportId::from_hash_of("insert_pc_dialog"),
-                );
-            }
             match self.dialogs.insert_pc.show(ctx) {
-                InsertPcAction::Confirm { tick, program } => {
+                InsertPcAction::Confirm {
+                    doc_id,
+                    tick,
+                    program,
+                } => {
                     self.dialogs.insert_pc.open = false;
-                    self.confirm_insert_pc(tick, program);
+                    self.confirm_insert_pc(doc_id, tick, program);
                 }
                 InsertPcAction::Cancel => self.dialogs.insert_pc.open = false,
                 InsertPcAction::None => {}
@@ -944,9 +1102,9 @@ impl App {
         }
     }
 
-    /// 「插入 BPM」确认：在 tick 处插入 tempo 事件（进 undo）。
-    fn confirm_insert_bpm(&mut self, tick: u32, bpm: f64) {
-        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
+    /// 「插入 BPM」确认：只写入打开时绑定的文档，目标失效则取消。
+    fn confirm_insert_bpm(&mut self, doc_id: u64, tick: u32, bpm: f64) {
+        let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
             return;
         };
         let doc = &mut self.docs.workspace_mut().documents[doc_idx];
@@ -964,9 +1122,9 @@ impl App {
         }
     }
 
-    /// 「插入拍号」确认：在 tick 处插入拍号事件（进 undo）。
-    fn confirm_insert_timesig(&mut self, tick: u32, numerator: u8, denominator: u8) {
-        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
+    /// 「插入拍号」确认：只写入打开时绑定的文档，目标失效则取消。
+    fn confirm_insert_timesig(&mut self, doc_id: u64, tick: u32, numerator: u8, denominator: u8) {
+        let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
             return;
         };
         let doc = &mut self.docs.workspace_mut().documents[doc_idx];
@@ -977,15 +1135,32 @@ impl App {
         );
     }
 
-    /// 「插入音色（PC）」确认：向打开时锁定的轨道批量插入 PC 事件（一次 undo）。
-    fn confirm_insert_pc(&mut self, tick: u32, program: u8) {
+    /// 「插入音色（PC）」确认：只写入绑定文档，目标轨道已失效时过滤；
+    /// 文档关闭或切换后不回退到其他活动文档。
+    fn confirm_insert_pc(&mut self, doc_id: u64, tick: u32, program: u8) {
         let tracks = std::mem::take(&mut self.dialogs.insert_pc.tracks);
         if tracks.is_empty() {
             return;
         }
-        let Some(doc_idx) = self.docs.workspace_mut().active_doc else {
+        let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
             return;
         };
+        let tracks: Vec<u16> = tracks
+            .into_iter()
+            .filter(|&t| {
+                self.docs
+                    .workspace()
+                    .documents
+                    .get(doc_idx)
+                    .is_some_and(|doc| {
+                        (t as usize) < doc.data.model.tracks.len()
+                            && Some(t) != doc.edit.track_cache.conductor_idx
+                    })
+            })
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
         let doc = &mut self.docs.workspace_mut().documents[doc_idx];
         doc.track_events_batch_with_undo(
             &tracks,
@@ -1000,41 +1175,51 @@ impl App {
     /// 关闭），用户点 X 只关闭弹窗，点「停靠到侧栏」则把内容搬回右侧栏 Info tab。
     /// 工程设置只在浮窗显示（无停靠入口），点 X 即关闭。
     fn show_float_panels(&mut self, ctx: &egui::Context) {
-        // 内置合成器配置窗口（独立于 FloatPanel：按源通道打开）。
+        // 内置合成器配置窗口（独立系统窗口，暂时保留）。
         if crate::dialogs::synth_config::show_viewport(self, ctx) {
             self.teardown_audio();
         }
-        let Some(panel) = self.layout.float_panel else {
+    }
+
+    /// 工程设置：内部模态，绑定打开时的文档；确认时复核目标文档再提交草稿。
+    fn show_project_settings_dialog(&mut self, ctx: &egui::Context) {
+        use crate::dialogs::prop_panels::ProjectSettingsAction;
+        if !self.dialogs.project_settings.is_open_for(ctx.viewport_id()) {
+            return;
+        }
+        let doc_id = self.dialogs.project_settings.doc_id();
+        let Some(doc_idx) = self.docs.workspace().index_of_doc(doc_id) else {
+            self.dialogs.project_settings.cancel();
             return;
         };
-        let Some(idx) = self.docs.workspace_mut().active_doc else {
-            return;
-        };
-        // 快照封面对话框目录，避免与后面的 doc 可变借用冲突。
         let cover_dir = self
             .settings
             .audio_mut()
             .dialog_dir(yinhe_editor_core::audio_settings::FileDialogKind::CoverImage)
             .map(str::to_owned);
-        let doc = &mut self.docs.workspace_mut().documents[idx];
-        let audio = self.audio.state.handle.as_ref();
-        let mut open = true;
-        let _ = audio;
-
-        use crate::right_panel::FloatPanel;
-        match panel {
-            FloatPanel::ProjectSettings => {
-                crate::dialogs::prop_panels::show_project_settings_viewport(
-                    ctx,
-                    doc,
-                    &mut open,
-                    cover_dir.as_deref(),
-                );
+        let work_time = self.docs.workspace().documents[doc_idx].data.work_time_secs;
+        let action = crate::dialogs::prop_panels::show_project_settings_modal(
+            ctx,
+            &mut self.dialogs.project_settings,
+            work_time,
+            cover_dir.as_deref(),
+        );
+        match action {
+            ProjectSettingsAction::Save => {
+                let Some(draft) = self.dialogs.project_settings.take_draft() else {
+                    return;
+                };
+                if let Some(idx) = self.docs.workspace().index_of_doc(doc_id) {
+                    let doc = &mut self.docs.workspace_mut().documents[idx];
+                    let save_id = egui::Id::unique("project_settings_save").value();
+                    crate::dialogs::project_info::commit_draft(ctx, doc, &draft, save_id);
+                }
+                self.dialogs.project_settings.cancel();
             }
-        }
-
-        if !open {
-            self.layout.float_panel = None;
+            ProjectSettingsAction::Cancel => {
+                self.dialogs.project_settings.cancel();
+            }
+            ProjectSettingsAction::None => {}
         }
     }
 }

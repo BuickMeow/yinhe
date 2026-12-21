@@ -22,6 +22,10 @@ pub struct ScaleDialogState {
     pub open: bool,
     /// 本帧刚打开（dispatch 用于把窗口提升到前台）。
     pub just_opened: bool,
+    /// 所属窗口；插入模式只在该窗口内显示内部模态。
+    owner: egui::ViewportId,
+    /// 打开时绑定的文档身份。
+    doc_id: u64,
     root: u8,
     scale: ScaleType,
     /// 插入菜单模式：Some(tick) = 确认后返回插入动作（不写覆盖、隐藏开关）。
@@ -33,6 +37,8 @@ impl Default for ScaleDialogState {
         Self {
             open: false,
             just_opened: false,
+            owner: egui::ViewportId::ROOT,
+            doc_id: 0,
             root: 0,
             scale: ScaleType::Major,
             insert_tick: None,
@@ -45,11 +51,13 @@ pub enum ScaleAction {
     None,
     /// 确定：选定工作调式（主音 + 音阶）。
     Confirm {
+        doc_id: u64,
         root: u8,
         scale: ScaleType,
     },
-    /// 插入菜单模式确认：在 tick 处插入调号事件。
+    /// 插入菜单模式确认：在绑定文档的 tick 处插入调号事件。
     InsertEvent {
+        doc_id: u64,
         tick: u32,
         root: u8,
         scale: ScaleType,
@@ -60,9 +68,16 @@ pub enum ScaleAction {
 
 impl ScaleDialogState {
     /// 打开对话框，并以当前调式初始化选择。
-    pub fn open_at(&mut self, current: Option<(u8, ScaleType)>) {
+    pub fn open_at(
+        &mut self,
+        owner: egui::ViewportId,
+        doc_id: u64,
+        current: Option<(u8, ScaleType)>,
+    ) {
         self.open = true;
         self.just_opened = true;
+        self.owner = owner;
+        self.doc_id = doc_id;
         let (root, scale) = current.unwrap_or((0, ScaleType::Major));
         self.root = root % 12;
         self.scale = scale;
@@ -70,13 +85,117 @@ impl ScaleDialogState {
     }
 
     /// 插入菜单模式：确认后返回 [`ScaleAction::InsertEvent`]（不写覆盖、隐藏开关）。
-    pub fn open_for_insert(&mut self, tick: u32, current: Option<(u8, ScaleType)>) {
+    /// 使用内部模态，只允许在所属窗口渲染。
+    pub fn open_for_insert(
+        &mut self,
+        owner: egui::ViewportId,
+        doc_id: u64,
+        tick: u32,
+        current: Option<(u8, ScaleType)>,
+    ) {
         self.open = true;
         self.just_opened = true;
+        self.owner = owner;
+        self.doc_id = doc_id;
         let (root, scale) = current.unwrap_or((0, ScaleType::Major));
         self.root = root % 12;
         self.scale = scale;
         self.insert_tick = Some(tick);
+    }
+
+    pub(crate) fn owner(&self) -> egui::ViewportId {
+        self.owner
+    }
+
+    pub(crate) fn doc_id(&self) -> u64 {
+        self.doc_id
+    }
+
+    pub(crate) fn is_insert_mode(&self) -> bool {
+        self.insert_tick.is_some()
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+    }
+
+    /// 插入调号参数：内部模态（复用调式列表与预览主体）。
+    pub(crate) fn show_insert_modal(&mut self, ctx: &egui::Context) -> ScaleAction {
+        let Some(tick) = self.insert_tick else {
+            return ScaleAction::None;
+        };
+        if !self.open || self.owner != ctx.viewport_id() {
+            return ScaleAction::None;
+        }
+        let title = t!("timecode.keysig_dialog_title").to_string();
+        let ok_label = t!("common.ok").to_string();
+        let cancel_label = t!("common.cancel").to_string();
+        let doc_id = self.doc_id;
+        let mut action = ScaleAction::None;
+        let outcome = crate::chrome::modal::show(
+            ctx,
+            crate::chrome::modal::ModalOptions {
+                id: egui::Id::unique("insert_keysig_modal"),
+                title: &title,
+                width: 620.0,
+                dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+                alert: false,
+                scope: crate::chrome::modal::ModalScope::Viewport,
+                doc_id: Some(doc_id),
+            },
+            |ui, tokens| {
+                let content = ui.available_rect_before_wrap();
+                let body_h = tokens.px(16.0 + 4.0 + 12.0 * 26.0 + 6.0 + 12.0 + 18.0);
+                let _ = ui.allocate_exact_size(
+                    egui::vec2(content.width().max(1.0), body_h),
+                    egui::Sense::hover(),
+                );
+                // `body` 以完整窗口坐标排版（自带 TITLE_BAR_H 与左右 20px 边距），
+                // 这里平移出等价坐标，使内容落在模态内容区内。
+                let window = egui::Rect::from_min_max(
+                    egui::pos2(
+                        content.min.x - tokens.px(20.0),
+                        content.min.y - tokens.px(crate::theme::TITLE_BAR_H + 14.0),
+                    ),
+                    egui::pos2(
+                        content.max.x + tokens.px(20.0),
+                        content.min.y - tokens.px(crate::theme::TITLE_BAR_H + 14.0)
+                            + body_h
+                            + tokens.px(crate::theme::TITLE_BAR_H + 14.0),
+                    ),
+                );
+                self.body(ui, tokens, window);
+                let (cancel_clicked, ok_clicked) = crate::chrome::modal::footer_buttons(
+                    ui,
+                    tokens,
+                    &ok_label,
+                    &cancel_label,
+                    true,
+                );
+                if cancel_clicked {
+                    action = ScaleAction::Cancel;
+                } else if ok_clicked {
+                    action = ScaleAction::InsertEvent {
+                        doc_id,
+                        tick,
+                        root: self.root,
+                        scale: self.scale,
+                    };
+                }
+            },
+        );
+        if let Some(outcome) = outcome {
+            if outcome.dismissed && matches!(action, ScaleAction::None) {
+                action = ScaleAction::Cancel;
+            }
+        } else {
+            return ScaleAction::None;
+        }
+        if !matches!(action, ScaleAction::None) {
+            crate::chrome::modal::release_current(ctx);
+            self.open = false;
+        }
+        action
     }
 
     pub fn show_viewport(&mut self, ctx: &egui::Context) -> ScaleAction {
@@ -157,11 +276,13 @@ impl ScaleDialogState {
             Some(1) => {
                 action = match self.insert_tick {
                     Some(tick) => ScaleAction::InsertEvent {
+                        doc_id: self.doc_id,
                         tick,
                         root: self.root,
                         scale: self.scale,
                     },
                     None => ScaleAction::Confirm {
+                        doc_id: self.doc_id,
                         root: self.root,
                         scale: self.scale,
                     },
@@ -380,5 +501,69 @@ mod tests {
         harness.get_by_label("Minor").click();
         harness.step();
         assert_eq!(harness.state().scale, ScaleType::NaturalMinor);
+    }
+    struct InsertModalHarness {
+        state: ScaleDialogState,
+        result: Option<(u64, u32)>,
+        cancelled: bool,
+    }
+
+    fn insert_harness() -> egui_kittest::Harness<'static, InsertModalHarness> {
+        let mut state = ScaleDialogState::default();
+        state.open_for_insert(egui::ViewportId::ROOT, 55, 320, Some((2, ScaleType::Major)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            })
+            .with_size(egui::vec2(800.0, 600.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, st: &mut InsertModalHarness| {
+                    if !st.state.open {
+                        return;
+                    }
+                    match st.state.show_insert_modal(ui.ctx()) {
+                        ScaleAction::InsertEvent { doc_id, tick, .. } => {
+                            st.result = Some((doc_id, tick));
+                        }
+                        ScaleAction::Cancel => st.cancelled = true,
+                        _ => {}
+                    }
+                },
+                InsertModalHarness {
+                    state,
+                    result: None,
+                    cancelled: false,
+                },
+            );
+        h.step();
+        h.step();
+        h
+    }
+
+    #[test]
+    fn insert_keysig_modal_cancel_does_not_emit_event() {
+        let mut h = insert_harness();
+        let cancel = t!("common.cancel").to_string();
+        let rect = h.get_by_label(cancel.as_str()).rect().center();
+        crate::test_support::click_at(&mut h, rect);
+        h.step();
+        h.step();
+        assert!(h.state().cancelled);
+        assert!(h.state().result.is_none());
+        assert!(!h.state().state.open);
+    }
+
+    #[test]
+    fn insert_keysig_modal_confirm_binds_document_and_tick() {
+        let mut h = insert_harness();
+        let ok = t!("common.ok").to_string();
+        let rect = h.get_by_label(ok.as_str()).rect().center();
+        crate::test_support::click_at(&mut h, rect);
+        h.step();
+        h.step();
+        assert_eq!(h.state().result, Some((55, 320)));
+        assert!(!h.state().state.open);
     }
 }

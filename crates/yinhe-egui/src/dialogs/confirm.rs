@@ -27,6 +27,11 @@ pub(crate) fn cancel(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|d| d.remove::<u64>(pending_id(id)));
 }
 
+/// 是否有待确认操作（用于同一视口内单模态切换前让位）。
+pub(crate) fn is_pending(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(pending_id(id)).is_some())
+}
+
 /// 若有待确认操作则显示弹窗；`Some(true)` = 确认，`Some(false)` = 取消。
 pub(crate) fn show_pending(
     ctx: &egui::Context,
@@ -48,6 +53,8 @@ pub(crate) fn show_pending(
             width: 420.0,
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: true,
+            scope: crate::chrome::modal::ModalScope::Viewport,
+            doc_id: None,
         },
         |ui, tokens| {
             let width = ui.available_width().max(1.0);
@@ -86,6 +93,9 @@ pub(crate) fn show_pending(
             (confirm_clicked, cancel_clicked)
         },
     );
+    let Some(outcome) = outcome else {
+        return None;
+    };
     let (confirm_clicked, cancel_clicked) = outcome.inner;
     let should_close = outcome.dismissed;
     let cancelled = cancel_clicked || (!confirm_clicked && should_close);
@@ -99,6 +109,7 @@ pub(crate) fn show_pending(
 
     if result.is_some() {
         ctx.data_mut(|d| d.remove::<u64>(pending_id(id)));
+        crate::chrome::modal::release_current(ctx);
     }
     result
 }
