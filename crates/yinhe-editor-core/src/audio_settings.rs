@@ -256,10 +256,13 @@ pub struct AudioSettings {
     pub locale: String,
     pub theme_base: yinhe_theme::base::BaseColors,
     pub theme_preset: String,
-    /// 新主题配置（OKLCH 连续明度/染色/对比度/强调色/画布明度）。
+    /// 新主题配置（OKLCH 连续明度/染色/对比度/强调色，亮暗各一套明度）。
     /// `None` 仅为旧配置文件未迁移时的回落：按 `theme_base` 派生。
     #[serde(default)]
     pub theme_config: Option<yinhe_theme::ThemeConfig>,
+    /// 明暗显示模式（独立于主题身份，切换模式不修改主题配置）。
+    #[serde(default)]
+    pub theme_mode: yinhe_theme::ThemeMode,
     #[serde(default)]
     pub custom_themes: Vec<CustomTheme>,
     #[serde(default)]
@@ -366,6 +369,7 @@ impl Default for AudioSettings {
             theme_base: yinhe_theme::base::BaseColors::DARK,
             theme_preset: "graphite".to_string(),
             theme_config: Some(yinhe_theme::ThemeConfig::GRAPHITE),
+            theme_mode: yinhe_theme::ThemeMode::Dark,
             custom_themes: Vec::new(),
             favorite_themes: Vec::new(),
             favorite_plugins: Vec::new(),
@@ -684,8 +688,12 @@ mod file_task_config_tests {
     }
 }
 
-/// 旧配置迁移：补齐 `theme_config` 与自定义主题的 `config`，并把旧默认预设名映射到新预设（幂等）。
-pub(crate) fn migrate_legacy_theme(s: &mut AudioSettings) {
+/// 旧配置迁移：补齐 `theme_config` 与自定义主题的 `config`，把旧默认预设名映射到新预设，
+/// 并按 `legacy_mode`（旧配置无 `theme_mode` 字段时由原底色/明度推导）恢复明暗模式（幂等）。
+pub(crate) fn migrate_legacy_theme(
+    s: &mut AudioSettings,
+    legacy_mode: Option<yinhe_theme::ThemeMode>,
+) {
     if s.theme_preset == "ink-wash" {
         s.theme_preset = "graphite".to_string();
     }
@@ -696,13 +704,20 @@ pub(crate) fn migrate_legacy_theme(s: &mut AudioSettings) {
             }
         }
     }
-    if s.theme_config.is_none() {
+    let missing_config = s.theme_config.is_none();
+    if missing_config {
         // 旧预设名能对应到新 7 预设时直接采用预设配置（如默认 ink-wash → graphite），
         // 其余（旧版其余预设名、自定义 id）从旧 base 迁移以保留原外观。
         s.theme_config = Some(
             yinhe_theme::ThemeConfig::preset_by_name(&s.theme_preset)
                 .unwrap_or_else(|| yinhe_theme::ThemeConfig::from_base(s.theme_base)),
         );
+    }
+    if let Some(mode) = legacy_mode {
+        s.theme_mode = mode;
+    } else if missing_config {
+        // 直接反序列化旧 JSON 且未提供隐藏模式提示时，仍按旧底色恢复极性。
+        s.theme_mode = yinhe_theme::ThemeMode::from_legacy_bg(s.theme_base.bg);
     }
     for ct in &mut s.custom_themes {
         if ct.config.is_none() {
@@ -714,8 +729,8 @@ pub(crate) fn migrate_legacy_theme(s: &mut AudioSettings) {
 #[cfg(test)]
 mod theme_migration_tests {
     use super::*;
-    use yinhe_theme::ThemeConfig;
     use yinhe_theme::base::BaseColors;
+    use yinhe_theme::{ThemeConfig, ThemeLightness, ThemeMode};
 
     #[test]
     fn old_save_without_theme_config_migrates_default_preset() {
@@ -731,17 +746,22 @@ mod theme_migration_tests {
             base: BaseColors::LIGHT_WARM,
             config: None,
         });
-        migrate_legacy_theme(&mut s);
+        migrate_legacy_theme(&mut s, Some(ThemeMode::Dark));
         assert_eq!(s.theme_preset, "graphite");
+        assert_eq!(s.theme_mode, ThemeMode::Dark);
         assert_eq!(s.theme_config, Some(ThemeConfig::GRAPHITE));
+        assert_eq!(s.custom_themes[0].id, 7);
+        assert_eq!(s.custom_themes[0].name, "自定义 7");
         assert_eq!(
             s.custom_themes[0].config,
             Some(ThemeConfig::from_base(BaseColors::LIGHT_WARM))
         );
         // 幂等：再跑一次不改变已迁移配置
         let before = s.theme_config;
-        migrate_legacy_theme(&mut s);
+        let before_mode = s.theme_mode;
+        migrate_legacy_theme(&mut s, None);
         assert_eq!(s.theme_config, before);
+        assert_eq!(s.theme_mode, before_mode);
     }
 
     #[test]
@@ -752,8 +772,12 @@ mod theme_migration_tests {
             theme_base: BaseColors::LIGHT_WARM,
             ..AudioSettings::default()
         };
-        migrate_legacy_theme(&mut s);
+        migrate_legacy_theme(&mut s, None);
         assert_eq!(s.theme_preset, "rice-paper");
+        assert_eq!(
+            s.theme_mode,
+            ThemeMode::from_legacy_bg(BaseColors::LIGHT_WARM.bg)
+        );
         assert_eq!(
             s.theme_config,
             Some(ThemeConfig::from_base(BaseColors::LIGHT_WARM))
@@ -765,6 +789,7 @@ mod theme_migration_tests {
         let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize");
         let obj = v.as_object_mut().expect("object");
         obj.remove("theme_config");
+        obj.remove("theme_mode");
         obj.insert("theme_preset".to_string(), serde_json::json!("ink-wash"));
         let mut s: AudioSettings = serde_json::from_value(v).expect("old save loads");
         assert!(s.theme_config.is_none());
@@ -772,7 +797,80 @@ mod theme_migration_tests {
             s.active_theme_config(),
             ThemeConfig::from_base(s.theme_base)
         );
-        migrate_legacy_theme(&mut s);
+        migrate_legacy_theme(&mut s, Some(ThemeMode::Dark));
+        assert_eq!(s.theme_mode, ThemeMode::Dark);
         assert_eq!(s.active_theme_config(), ThemeConfig::GRAPHITE);
+    }
+
+    #[test]
+    fn legacy_json_with_old_theme_config_migrates_light_mode() {
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize");
+        let obj = v.as_object_mut().expect("object");
+        obj.remove("theme_mode");
+        obj.insert(
+            "theme_config".to_string(),
+            serde_json::json!({
+                "lightness": 0.925,
+                "tint_hue": 85.0,
+                "tint_chroma": 0.016,
+                "contrast": 1.0,
+                "accent_hue": 250.0,
+                "accent_chroma": 0.12,
+                "canvas_lightness": 0.925
+            }),
+        );
+        obj.insert("theme_preset".to_string(), serde_json::json!("paper"));
+        let mut s: AudioSettings = serde_json::from_value(v).expect("old save loads");
+        let loaded = s.theme_config.expect("legacy config migrated");
+        assert_eq!(loaded.light.lightness, 0.925);
+        assert_eq!(loaded.light.canvas_lightness, None, "旧跟随值迁移为 None");
+        assert_eq!(loaded.dark, ThemeConfig::GRAPHITE.dark);
+        assert_eq!(s.theme_mode, ThemeMode::Dark, "缺省等待迁移决定");
+
+        let legacy_mode = ThemeMode::from_legacy_lightness(0.925);
+        assert_eq!(legacy_mode, ThemeMode::Light);
+        migrate_legacy_theme(&mut s, Some(legacy_mode));
+        assert_eq!(s.theme_mode, ThemeMode::Light);
+        let resolved = s.active_theme_config().resolve(s.theme_mode);
+        assert!(!resolved.dark_mode, "迁移后保持原亮色外观");
+        assert_eq!(resolved.resolved_lightness, 0.925);
+    }
+
+    #[test]
+    fn custom_theme_ids_and_configs_survive_roundtrip() {
+        let mut s = AudioSettings {
+            theme_mode: ThemeMode::Light,
+            ..AudioSettings::default()
+        };
+        let cfg = ThemeConfig {
+            contrast: 1.1,
+            light: ThemeLightness {
+                lightness: 0.90,
+                canvas_lightness: Some(0.30),
+            },
+            dark: ThemeLightness {
+                lightness: 0.20,
+                canvas_lightness: None,
+            },
+            ..ThemeConfig::PAPER
+        };
+        s.custom_themes.push(CustomTheme {
+            id: 42,
+            name: "自定义 42".to_string(),
+            base: BaseColors::DARK,
+            config: Some(cfg),
+        });
+        let json = serde_json::to_string(&s).expect("serialize");
+        let mut back: AudioSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.theme_mode, ThemeMode::Light);
+        assert_eq!(back.custom_themes.len(), 1);
+        assert_eq!(back.custom_themes[0].id, 42);
+        assert_eq!(back.custom_themes[0].config, Some(cfg));
+        // 新配置迁移幂等，不会合并或改写自定义主题
+        migrate_legacy_theme(&mut back, None);
+        assert_eq!(back.custom_themes.len(), 1);
+        assert_eq!(back.custom_themes[0].id, 42);
+        assert_eq!(back.custom_themes[0].config, Some(cfg));
+        assert_eq!(back.theme_mode, ThemeMode::Light);
     }
 }

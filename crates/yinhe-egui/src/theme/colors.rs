@@ -1,9 +1,9 @@
 #[cfg(not(test))]
 use std::sync::{OnceLock, RwLock};
 
-use yinhe_theme::ThemeConfig;
 use yinhe_theme::base::BaseColors;
 use yinhe_theme::egui_colors::Theme;
+use yinhe_theme::{ThemeConfig, ThemeMode};
 
 pub use yinhe_theme::egui_colors::{contrast_text, derive_theme, rgb_to_color32, rgba_to_color32};
 
@@ -18,15 +18,16 @@ thread_local! {
     static TEST_CURRENT: std::cell::RefCell<Option<Theme>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 切换主题（旧 `BaseColors` 入口，仅测试用）：迁移为 `ThemeConfig` 后走统一解析器。
+/// 切换主题（旧 `BaseColors` 入口，仅测试用）：迁移为 `ThemeConfig` 后按原极性解析。
 #[cfg(test)]
 pub fn set_theme(base: BaseColors) {
-    set_theme_config(&ThemeConfig::from_base(base));
+    let mode = ThemeMode::from_legacy_bg(base.bg);
+    set_theme_config(&ThemeConfig::from_base(base), mode);
 }
 
-/// 切换主题（新配置入口）：解析一次，同时写入 egui 主题与 GPU 主题（同一份 `ResolvedTheme`）。
-pub fn set_theme_config(config: &ThemeConfig) {
-    let resolved = config.resolve();
+/// 切换主题（配置 + 明暗模式入口）：解析一次，同时写入 egui 主题与 GPU 主题（同一份 `ResolvedTheme`）。
+pub fn set_theme_config(config: &ThemeConfig, mode: ThemeMode) {
+    let resolved = config.resolve(mode);
     let theme = Theme::from_resolved(&resolved);
     yinhe_theme::set_current_gpu_theme(yinhe_theme::GpuTheme::from_resolved(&resolved));
     #[cfg(not(test))]

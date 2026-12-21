@@ -8,7 +8,7 @@
 use egui::Color32;
 
 use crate::base::Rgba;
-use crate::config::ThemeConfig;
+use crate::config::{ThemeConfig, ThemeMode};
 use crate::resolve::{GridLevel, ResolvedTheme};
 
 /// [f32;3] 元组（0..1，如 GpuTheme 字段）→ Color32（alpha=255）。
@@ -230,14 +230,15 @@ pub fn contrast_text(bg: Color32) -> Color32 {
     }
 }
 
-/// 旧兼容入口：`BaseColors` 迁移为 `ThemeConfig` 后经统一解析器派生。
+/// 旧兼容入口：`BaseColors` 迁移为 `ThemeConfig` 后按其原极性经统一解析器派生。
 pub fn derive_theme(base: crate::base::BaseColors) -> Theme {
-    derive_theme_config(&ThemeConfig::from_base(base))
+    let mode = ThemeMode::from_legacy_bg(base.bg);
+    derive_theme_config(&ThemeConfig::from_base(base), mode)
 }
 
-/// 从新配置派生 egui 主题。
-pub fn derive_theme_config(config: &ThemeConfig) -> Theme {
-    Theme::from_resolved(&config.resolve())
+/// 从主题配置与明暗模式派生 egui 主题。
+pub fn derive_theme_config(config: &ThemeConfig, mode: ThemeMode) -> Theme {
+    Theme::from_resolved(&config.resolve(mode))
 }
 
 #[cfg(test)]
@@ -256,7 +257,7 @@ mod tests {
 
     #[test]
     fn graphite_defaults_directions_and_readability() {
-        let t = derive_theme_config(&ThemeConfig::GRAPHITE);
+        let t = derive_theme_config(&ThemeConfig::GRAPHITE, ThemeMode::Dark);
         assert!(t.dark_mode);
         assert!(lum(t.text_primary) > lum(t.app_bg));
         assert!(lum(t.surface) > lum(t.app_bg), "岛应比外围亮");
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn paper_light_theme_directions_and_readability() {
-        let t = derive_theme_config(&ThemeConfig::PAPER);
+        let t = derive_theme_config(&ThemeConfig::PAPER, ThemeMode::Light);
         assert!(!t.dark_mode);
         assert!(lum(t.text_primary) < lum(t.app_bg));
         assert!(lum(t.surface) > lum(t.app_bg), "亮色卡片也应比外围亮");
@@ -318,8 +319,11 @@ mod tests {
 
     #[test]
     fn grid_ladder_is_monotonic_and_visible() {
-        for cfg in [ThemeConfig::GRAPHITE, ThemeConfig::PAPER] {
-            let t = derive_theme_config(&cfg);
+        for (cfg, mode) in [
+            (ThemeConfig::GRAPHITE, ThemeMode::Dark),
+            (ThemeConfig::PAPER, ThemeMode::Light),
+        ] {
+            let t = derive_theme_config(&cfg, mode);
             let mut last_alpha = 255u8;
             let base = t.grid[0].to_srgba_unmultiplied();
             for (i, c) in t.grid.iter().enumerate() {
@@ -366,7 +370,8 @@ mod tests {
             border: Rgba::new(90, 100, 90, 255),
             warning: crate::base::FIXED_WARNING,
         };
-        let resolved = ThemeConfig::from_base(base).resolve();
+        let mode = ThemeMode::from_legacy_bg(base.bg);
+        let resolved = ThemeConfig::from_base(base).resolve(mode);
         let t = derive_theme(base);
         assert_eq!(t.dark_mode, resolved.dark_mode);
         // WCAG 相对亮度 0.246 > 0.179 → 暗墨色（light）

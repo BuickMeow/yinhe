@@ -16,6 +16,34 @@ fn migrate_legacy_view_switches(json: &str, s: &mut AudioSettings) {
     }
 }
 
+/// 旧配置没有 `theme_mode`：从旧 `theme_config.lightness` 或 `theme_base.bg`
+/// 的 WCAG 极性恢复当前明暗模式；新配置已有字段时返回 `None`，不覆盖用户选择。
+fn legacy_theme_mode(raw: &serde_json::Value) -> Option<yinhe_theme::ThemeMode> {
+    use yinhe_theme::ThemeMode;
+
+    if raw.get("theme_mode").is_some() {
+        return None;
+    }
+    if let Some(cfg) = raw.get("theme_config")
+        && let Some(lightness) = cfg.get("lightness").and_then(serde_json::Value::as_f64)
+    {
+        return Some(ThemeMode::from_legacy_lightness(lightness as f32));
+    }
+    let bg = raw.get("theme_base")?.get("bg")?;
+    let channel = |key: &str| {
+        bg.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u8::try_from(v).ok())
+    };
+    let color = yinhe_theme::base::Rgba::new(
+        channel("r")?,
+        channel("g")?,
+        channel("b")?,
+        channel("a").unwrap_or(255),
+    );
+    Some(ThemeMode::from_legacy_bg(color))
+}
+
 /// 当前 Unix 时间（秒）；时钟异常时返回 0。
 fn now_unix_secs() -> i64 {
     std::time::SystemTime::now()
@@ -31,6 +59,9 @@ impl AudioSettings {
             match std::fs::read_to_string(&path) {
                 Ok(json) => match serde_json::from_str::<AudioSettings>(&json) {
                     Ok(mut s) => {
+                        let legacy_mode = serde_json::from_str::<serde_json::Value>(&json)
+                            .ok()
+                            .and_then(|raw| legacy_theme_mode(&raw));
                         if !s.default_sf2_path.is_empty() && s.global_sf_config.entries.is_empty() {
                             s.global_sf_config = std::mem::take(&mut s.global_sf_config)
                                 .with_fallback_path(&s.default_sf2_path);
@@ -64,7 +95,7 @@ impl AudioSettings {
                         }
                         s.theme_base.danger = yinhe_theme::base::FIXED_DANGER;
                         s.theme_base.warning = yinhe_theme::base::FIXED_WARNING;
-                        super::migrate_legacy_theme(&mut s);
+                        super::migrate_legacy_theme(&mut s, legacy_mode);
                         migrate_legacy_view_switches(&json, &mut s);
                         return s;
                     }
@@ -133,7 +164,7 @@ impl AudioSettings {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use super::migrate_legacy_view_switches;
+    use super::{legacy_theme_mode, migrate_legacy_view_switches};
 
     #[test]
     fn recent_files_dedup_cap_and_remove() {
@@ -186,5 +217,37 @@ mod tests {
         s.refresh_devices(vec!["dev".into()], vec![44_100]);
         assert_eq!(s.sample_rate, 48_000, "刷新设备不得静默改写采样率");
         assert_eq!(s.ui_session.available_sample_rates, vec![44_100]);
+    }
+
+    #[test]
+    fn legacy_theme_mode_reads_old_config_or_base_and_skips_new_field() {
+        use yinhe_theme::ThemeMode;
+
+        let old_light = serde_json::json!({
+            "theme_config": {
+                "lightness": 0.925,
+                "canvas_lightness": 0.925
+            }
+        });
+        assert_eq!(legacy_theme_mode(&old_light), Some(ThemeMode::Light));
+
+        let old_dark = serde_json::json!({
+            "theme_config": { "lightness": 0.2, "canvas_lightness": 0.2 }
+        });
+        assert_eq!(legacy_theme_mode(&old_dark), Some(ThemeMode::Dark));
+
+        let old_without_config = serde_json::json!({
+            "theme_base": { "bg": { "r": 240, "g": 240, "b": 240, "a": 255 } }
+        });
+        assert_eq!(
+            legacy_theme_mode(&old_without_config),
+            Some(ThemeMode::Light)
+        );
+
+        let new_save = serde_json::json!({
+            "theme_mode": "light",
+            "theme_config": { "lightness": 0.2 }
+        });
+        assert_eq!(legacy_theme_mode(&new_save), None, "新配置不得被旧字段覆盖");
     }
 }

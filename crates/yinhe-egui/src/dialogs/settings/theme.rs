@@ -2,9 +2,9 @@ use std::ops::RangeInclusive;
 
 use eframe::egui;
 use rust_i18n::t;
-use yinhe_theme::ThemeConfig;
 use yinhe_theme::config::{ACCENT_CHROMA_MAX, TINT_CHROMA_MAX};
 use yinhe_theme::egui_colors::{Theme, contrast_text, derive_theme_config, mix};
+use yinhe_theme::{ThemeConfig, ThemeMode};
 
 use super::{filter_tab, icon_segmented, section_kicker, set_card, set_row_slot, value_text};
 use crate::audio_settings::AudioSettings;
@@ -12,10 +12,6 @@ use crate::ui_kit::controls;
 use crate::ui_kit::layout::SlotRow;
 use crate::ui_kit::tokens::Tokens;
 use yinhe_editor_core::audio_settings::CustomTheme;
-
-/// 明暗快捷按钮的落点（OKLCH L）。只切明度，保留色相/染色/对比度/强调色。
-const QUICK_DARK_LIGHTNESS: f32 = 0.2134;
-const QUICK_LIGHT_LIGHTNESS: f32 = 0.937;
 
 fn localized_custom_name(locale: &str, id: u64) -> String {
     if locale.starts_with("zh") {
@@ -107,7 +103,22 @@ fn slider_row(
     changed
 }
 
-/// 面板主入口：明暗快捷 + 连续参数（明度/染色/对比度/强调色/画布明度）+ 环境色预设卡。
+/// 开关行：左标题，右开关。返回本帧是否切换了值。
+fn switch_row(ui: &mut egui::Ui, tokens: &Tokens, title: &str, value: &mut bool) -> bool {
+    let control_w = tokens.px(40.0);
+    let before = *value;
+    set_row_slot(ui, title, control_w, |ui| {
+        let row = SlotRow::new().fixed(control_w).height(tokens.px(32.0));
+        row.show(ui, &[0.0], |cells| {
+            cells
+                .child_centered(0, |ui| controls::switch(ui, tokens, value, title, true))
+                .expect("switch slot");
+        });
+    });
+    *value != before
+}
+
+/// 面板主入口：明暗模式 + 连续参数（明度/染色/对比度/强调色/画布明度）+ 环境色预设卡。
 pub fn show_theme_tab(
     ui: &mut egui::Ui,
     settings: &mut AudioSettings,
@@ -121,14 +132,15 @@ pub fn show_theme_tab(
     );
     let ctx = ui.ctx().clone();
     let tokens = Tokens::active(&ctx);
+    let mut mode = settings.theme_mode;
     let mut cfg = settings.active_theme_config().sanitize();
-    let old_lightness = cfg.lightness;
-    let resolved = cfg.resolve();
+    let mut resolved = cfg.resolve(mode);
+    let changed_mode_before = settings.theme_mode;
 
     // ── 连续调节卡 ──
     let mut edited = false;
     set_card(ui, |ui| {
-        // 明暗快捷：只换主明度，保留色相/染色/对比度/强调色；画布若原本跟随界面则同步。
+        // 明暗模式：只切换显示模式，不修改任何主题参数。
         let seg_h = crate::widgets::control::h(&ctx);
         let light = t!("settings.theme.light").to_string();
         let dark = t!("settings.theme.dark").to_string();
@@ -136,7 +148,7 @@ pub fn show_theme_tab(
             (egui_material_icons::icons::ICON_LIGHT_MODE, light.as_str()),
             (egui_material_icons::icons::ICON_DARK_MODE, dark.as_str()),
         ];
-        let mut quick_clicked = None;
+        let mut mode_clicked = None;
         set_row_slot(
             ui,
             t!("settings.theme.mode").as_ref(),
@@ -145,37 +157,36 @@ pub fn show_theme_tab(
                 if let Some(idx) = icon_segmented(
                     ui,
                     &items,
-                    Some(usize::from(resolved.dark_mode)),
+                    Some(usize::from(mode.is_dark())),
                     seg_h,
                     "theme_mode_segmented",
-                ) && (idx == 1) != resolved.dark_mode
+                ) && (idx == 1) != mode.is_dark()
                 {
-                    quick_clicked = Some(idx == 1);
+                    mode_clicked = Some(if idx == 1 {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    });
                 }
             },
         );
-        if let Some(to_dark) = quick_clicked {
-            let next = if to_dark {
-                QUICK_DARK_LIGHTNESS
-            } else {
-                QUICK_LIGHT_LIGHTNESS
-            };
-            if (cfg.canvas_lightness - old_lightness).abs() < 0.002 {
-                cfg.canvas_lightness = next;
-            }
-            cfg.lightness = next;
-            edited = true;
+        if let Some(next) = mode_clicked {
+            mode = next;
+            resolved = cfg.resolve(mode);
         }
 
+        let mut lightness = cfg.slot(mode).lightness;
+        let (min_l, max_l) = mode.lightness_bounds();
         if slider_row(
             ui,
             &tokens,
             t!("settings.theme.lightness").as_ref(),
-            &mut cfg.lightness,
-            yinhe_theme::config::LIGHTNESS_MIN..=yinhe_theme::config::LIGHTNESS_MAX,
-            ThemeConfig::GRAPHITE.lightness,
+            &mut lightness,
+            min_l..=max_l,
+            ThemeConfig::GRAPHITE.slot(mode).lightness,
             |v| format!("{v:.2}"),
         ) {
+            cfg.slot_mut(mode).lightness = lightness;
             edited = true;
         }
         if slider_row(
@@ -239,34 +250,67 @@ pub fn show_theme_tab(
         }
     });
 
+    if mode != changed_mode_before {
+        // 切换明暗模式只改显示设置，不创建/覆盖自定义主题。
+        settings.theme_mode = mode;
+        settings.theme_config = Some(cfg);
+        crate::theme::set_theme_config(&cfg, mode);
+        resolved = cfg.resolve(mode);
+        changed = true;
+    }
     if edited {
-        // 中灰吸附：把滑杆值立刻收拢到可过 AA 的最近边界，避免显示值与实际生效值不一致。
+        // 可读性吸附：把滑杆值立刻收拢到当前模式可行边界，避免显示值与实际生效值不一致。
         cfg = cfg.sanitize();
-        cfg.lightness = cfg.resolve().resolved_lightness;
-        commit_edit(settings, cfg);
+        let resolved_after = cfg.resolve(mode);
+        cfg.slot_mut(mode).lightness = resolved_after.resolved_lightness;
+        commit_edit(settings, cfg, mode);
+        resolved = resolved_after;
         changed = true;
     } else if settings.theme_config.is_none() {
         // 旧配置首次进入：把迁移结果写回，后续保存不再依赖旧 theme_base。
         settings.theme_config = Some(cfg);
     }
 
-    // ── 画布明度（独立于界面主题）──
+    // ── 画布明度（独立于界面主题，None 表示跟随当前界面明度）──
     ui.add_space(tokens.px(12.0));
+    let mut canvas_changed = false;
     set_card(ui, |ui| {
+        let mut follow = cfg.slot(mode).canvas_lightness.is_none();
+        if switch_row(
+            ui,
+            &tokens,
+            t!("settings.theme.canvas_follow").as_ref(),
+            &mut follow,
+        ) {
+            cfg.slot_mut(mode).canvas_lightness = if follow {
+                None
+            } else {
+                Some(resolved.resolved_canvas_lightness)
+            };
+            canvas_changed = true;
+        }
+        let mut canvas_l = cfg
+            .slot(mode)
+            .canvas_lightness
+            .unwrap_or(resolved.resolved_canvas_lightness);
         if slider_row(
             ui,
             &tokens,
             t!("settings.theme.canvas_lightness").as_ref(),
-            &mut cfg.canvas_lightness,
+            &mut canvas_l,
             yinhe_theme::config::CANVAS_LIGHTNESS_MIN..=yinhe_theme::config::CANVAS_LIGHTNESS_MAX,
-            ThemeConfig::GRAPHITE.canvas_lightness,
+            resolved.resolved_lightness,
             |v| format!("{v:.2}"),
         ) {
-            cfg = cfg.sanitize();
-            commit_edit(settings, cfg);
-            changed = true;
+            cfg.slot_mut(mode).canvas_lightness = Some(canvas_l);
+            canvas_changed = true;
         }
     });
+    if canvas_changed {
+        cfg = cfg.sanitize();
+        commit_edit(settings, cfg, mode);
+        changed = true;
+    }
 
     // ── 预设卡列表（7 个环境色预设 + 自定义）──
     ui.add_space(tokens.px(16.0));
@@ -395,7 +439,7 @@ pub fn show_theme_tab(
                 let card_size = egui::vec2(card_w, card_h);
                 let (card_rect, card_resp) =
                     ui.allocate_exact_size(card_size, egui::Sense::click());
-                let preview = derive_theme_config(&eff);
+                let preview = derive_theme_config(&eff, mode);
                 let accent = crate::theme::accent();
                 let surface = crate::theme::control_bg();
                 let card_fill = if is_selected {
@@ -597,7 +641,7 @@ pub fn show_theme_tab(
     if let Some((config, id_str)) = to_apply {
         settings.theme_config = Some(config);
         settings.theme_preset = id_str;
-        crate::theme::set_theme_config(&config);
+        crate::theme::set_theme_config(&config, settings.theme_mode);
         changed = true;
     }
     if let Some((config, display)) = to_copy {
@@ -631,7 +675,7 @@ pub fn show_theme_tab(
         if settings.theme_preset == id.to_string() {
             settings.theme_config = Some(ThemeConfig::GRAPHITE);
             settings.theme_preset = "graphite".to_string();
-            crate::theme::set_theme_config(&ThemeConfig::GRAPHITE);
+            crate::theme::set_theme_config(&ThemeConfig::GRAPHITE, settings.theme_mode);
         }
         changed = true;
     }
@@ -646,9 +690,10 @@ pub fn show_theme_tab(
 }
 
 /// 把连续调节写回设置：若当前选中自定义主题则就地更新，否则新建自定义主题并选中。
-fn commit_edit(settings: &mut AudioSettings, cfg: ThemeConfig) {
+fn commit_edit(settings: &mut AudioSettings, cfg: ThemeConfig, mode: ThemeMode) {
+    settings.theme_mode = mode;
     settings.theme_config = Some(cfg);
-    crate::theme::set_theme_config(&cfg);
+    crate::theme::set_theme_config(&cfg, mode);
     let selected_custom = settings
         .theme_preset
         .parse::<u64>()
@@ -729,10 +774,9 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+    use yinhe_theme::ThemeLightness;
 
-    #[test]
-    fn theme_tab_exposes_sliders() {
-        let settings = AudioSettings::default();
+    fn theme_harness(settings: AudioSettings) -> egui_kittest::Harness<'static, AudioSettings> {
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
@@ -746,6 +790,12 @@ mod tests {
             );
         h.step();
         h.step();
+        h
+    }
+
+    #[test]
+    fn theme_tab_exposes_sliders() {
+        let h = theme_harness(AudioSettings::default());
         for key in [
             "settings.theme.lightness",
             "settings.theme.tint_hue",
@@ -768,22 +818,79 @@ mod tests {
     fn slider_edit_creates_and_updates_single_custom_theme() {
         let mut settings = AudioSettings::default();
         let cfg = ThemeConfig {
-            lightness: 0.55,
+            dark: ThemeLightness::follow(0.30),
             ..ThemeConfig::GRAPHITE
         };
-        commit_edit(&mut settings, cfg);
+        commit_edit(&mut settings, cfg, ThemeMode::Dark);
         assert_eq!(settings.custom_themes.len(), 1);
+        assert_eq!(settings.theme_mode, ThemeMode::Dark);
         let id = settings.theme_preset.parse::<u64>().unwrap();
         let stored = settings.custom_themes[0].config.unwrap();
-        assert_eq!(stored.lightness, 0.55);
+        assert_eq!(stored.dark.lightness, 0.30);
+        assert_eq!(stored.light, ThemeConfig::GRAPHITE.light);
         assert_eq!(id, settings.custom_themes[0].id);
-        // 再改一次应更新同一条自定义主题，而不是继续新增
+
+        // 再改一次亮色参数应更新同一条自定义主题，并保留暗色槽位
         let cfg2 = ThemeConfig {
-            lightness: 0.50,
+            light: ThemeLightness {
+                lightness: 0.88,
+                canvas_lightness: Some(0.40),
+            },
             ..cfg
         };
-        commit_edit(&mut settings, cfg2);
+        commit_edit(&mut settings, cfg2, ThemeMode::Light);
         assert_eq!(settings.custom_themes.len(), 1);
-        assert_eq!(settings.custom_themes[0].config.unwrap().lightness, 0.50);
+        let stored = settings.custom_themes[0].config.unwrap();
+        assert_eq!(stored.dark.lightness, 0.30);
+        assert_eq!(stored.light.lightness, 0.88);
+        assert_eq!(stored.light.canvas_lightness, Some(0.40));
+        assert_eq!(settings.theme_mode, ThemeMode::Light);
+    }
+
+    #[test]
+    fn mode_switch_never_creates_custom_theme_and_keeps_per_mode_values() {
+        let settings = AudioSettings {
+            theme_preset: "forest".to_string(),
+            theme_mode: ThemeMode::Dark,
+            theme_config: Some(ThemeConfig {
+                light: ThemeLightness::follow(0.82),
+                dark: ThemeLightness::follow(0.25),
+                ..ThemeConfig::FOREST
+            }),
+            ..AudioSettings::default()
+        };
+        let mut h = theme_harness(settings);
+        assert_eq!(h.state().theme_mode, ThemeMode::Dark);
+        assert_eq!(h.state().custom_themes.len(), 0);
+
+        let light_label = t!("settings.theme.light").to_string();
+        h.query_by_role_and_label(egui::Role::Button, &light_label)
+            .expect("应渲染浅色模式按钮")
+            .click();
+        h.step();
+        h.step();
+        assert_eq!(h.state().theme_mode, ThemeMode::Light);
+        assert_eq!(h.state().theme_preset, "forest");
+        assert_eq!(
+            h.state().custom_themes.len(),
+            0,
+            "切换模式不得创建自定义主题"
+        );
+        let cfg = h.state().active_theme_config();
+        assert_eq!(cfg.light.lightness, 0.82);
+        assert_eq!(cfg.dark.lightness, 0.25);
+
+        let dark_label = t!("settings.theme.dark").to_string();
+        h.query_by_role_and_label(egui::Role::Button, &dark_label)
+            .expect("应渲染深色模式按钮")
+            .click();
+        h.step();
+        h.step();
+        assert_eq!(h.state().theme_mode, ThemeMode::Dark);
+        assert_eq!(h.state().custom_themes.len(), 0);
+        let cfg = h.state().active_theme_config();
+        assert_eq!(cfg.light.lightness, 0.82);
+        assert_eq!(cfg.dark.lightness, 0.25);
+        assert!(crate::theme::dark_mode());
     }
 }

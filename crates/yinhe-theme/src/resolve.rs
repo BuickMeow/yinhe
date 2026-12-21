@@ -7,7 +7,7 @@ use crate::base::{FIXED_DANGER, FIXED_WARNING, Rgba};
 use crate::color::{
     Oklch, contrast_ratio_y, contrast_text_rgba, light_ink_wins, mix_oklab, relative_luminance,
 };
-use crate::config::{CANVAS_LIGHTNESS_MAX, CANVAS_LIGHTNESS_MIN, ThemeConfig};
+use crate::config::{CANVAS_LIGHTNESS_MAX, CANVAS_LIGHTNESS_MIN, ThemeConfig, ThemeMode};
 
 // ── 表面阶梯（相对页面底色的 OKLCH L 偏移，按对比度倍率连续缩放）──
 //
@@ -195,7 +195,6 @@ impl NeutralLayout {
 /// 表面与强调色派生结果（不含文字墨色）：供可行性判断与最终解析共用，避免两套口径。
 struct SurfaceDerivation {
     layout: NeutralLayout,
-    dark: bool,
     accent: Rgba,
     accent_text: Rgba,
     selected_bg: Rgba,
@@ -213,9 +212,7 @@ fn scaled_target(contrast: f32, target: f32, floor: f32) -> f32 {
     (1.0 + (target - 1.0) * contrast).max(floor)
 }
 
-fn derive_surfaces(cfg: &ThemeConfig, l_bg: f32) -> SurfaceDerivation {
-    let probe = Oklch::new(l_bg, cfg.tint_chroma, cfg.tint_hue).to_rgba();
-    let dark = light_ink_wins(relative_luminance(probe));
+fn derive_surfaces(cfg: &ThemeConfig, l_bg: f32, dark: bool) -> SurfaceDerivation {
     let layout = NeutralLayout::new(l_bg, cfg.tint_hue, cfg.tint_chroma, dark, cfg.contrast);
     let neutral_worst = carrier_ys(&layout.carriers(), dark);
     // 原色只服务于按钮/填充/指示器（非文字最低 3:1），保留更满的彩度与明度。
@@ -252,7 +249,6 @@ fn derive_surfaces(cfg: &ThemeConfig, l_bg: f32) -> SurfaceDerivation {
     let on_accent = contrast_text_rgba(accent);
     SurfaceDerivation {
         layout,
-        dark,
         accent,
         accent_text,
         selected_bg,
@@ -266,26 +262,30 @@ fn derive_surfaces(cfg: &ThemeConfig, l_bg: f32) -> SurfaceDerivation {
     }
 }
 
-/// 给定底色 L，是否能以某一极性让最坏承载面（含选中底）上的主文字达到 AA 下限。
-fn viable_lightness(l: f32, cfg: &ThemeConfig) -> bool {
-    let s = derive_surfaces(cfg, l);
-    let extreme = if s.dark { 1.0 } else { 0.0 };
+/// 给定底色 L 与明暗模式，是否能让最坏承载面（含选中底）上的主文字达到 AA 下限。
+fn viable_lightness(l: f32, cfg: &ThemeConfig, dark: bool) -> bool {
+    let s = derive_surfaces(cfg, l, dark);
+    let extreme = if dark { 1.0 } else { 0.0 };
     contrast_ratio_y(extreme, s.worst) >= MIN_PRIMARY_CONTRAST
 }
 
-/// 中灰吸附：若给定 L 落在“最坏承载面达不到 AA”的区间，吸附到最近的可通过边界。
-fn resolve_viable_lightness(raw: f32, cfg: &ThemeConfig) -> f32 {
-    use crate::config::{LIGHTNESS_MAX, LIGHTNESS_MIN};
-    let l = raw.clamp(LIGHTNESS_MIN, LIGHTNESS_MAX);
-    if viable_lightness(l, cfg) {
+/// 模式内可读性吸附：暗色模式保留 [min, l] 内最高可行点，亮色模式保留 [l, max] 内最低可行点。
+fn resolve_viable_lightness(raw: f32, cfg: &ThemeConfig, mode: ThemeMode) -> f32 {
+    let (min, max) = mode.lightness_bounds();
+    let dark = mode.is_dark();
+    let l = raw.clamp(min, max);
+    if viable_lightness(l, cfg, dark) {
         return l;
     }
-    // 下方（偏暗）边界：找 [MIN, l] 内最后一个可行点（区间内单调：可行 → 不可行）
-    let below = if viable_lightness(LIGHTNESS_MIN, cfg) {
-        let (mut lo, mut hi) = (LIGHTNESS_MIN, l);
+    if dark {
+        // 暗色：可行区在偏低端，二分找 [min, l] 内最后一个可行点。
+        if !viable_lightness(min, cfg, dark) {
+            return min;
+        }
+        let (mut lo, mut hi) = (min, l);
         for _ in 0..SOLVE_ITERS {
             let mid = (lo + hi) * 0.5;
-            if viable_lightness(mid, cfg) {
+            if viable_lightness(mid, cfg, dark) {
                 lo = mid;
             } else {
                 hi = mid;
@@ -293,24 +293,21 @@ fn resolve_viable_lightness(raw: f32, cfg: &ThemeConfig) -> f32 {
         }
         lo
     } else {
-        LIGHTNESS_MIN
-    };
-    // 上方（偏亮）边界：找 [l, MAX] 内第一个可行点（不可行 → 可行）
-    let above = if viable_lightness(LIGHTNESS_MAX, cfg) {
-        let (mut lo, mut hi) = (l, LIGHTNESS_MAX);
+        // 亮色：可行区在偏高端，二分找 [l, max] 内第一个可行点。
+        if !viable_lightness(max, cfg, dark) {
+            return max;
+        }
+        let (mut lo, mut hi) = (l, max);
         for _ in 0..SOLVE_ITERS {
             let mid = (lo + hi) * 0.5;
-            if viable_lightness(mid, cfg) {
+            if viable_lightness(mid, cfg, dark) {
                 hi = mid;
             } else {
                 lo = mid;
             }
         }
         hi
-    } else {
-        LIGHTNESS_MAX
-    };
-    if l - below <= above - l { below } else { above }
+    }
 }
 
 /// 在固定色相/彩度下反解墨色 L：`dark` 为真求亮墨色（暗底），否则求暗墨色（亮底）。
@@ -362,9 +359,11 @@ fn ink_chroma(tint_chroma: f32) -> f32 {
 pub struct ResolvedTheme {
     /// 界面极性：真 = 亮墨色（暗基底）。
     pub dark_mode: bool,
-    /// 中灰吸附后的页面底色 OKLCH L（可能与配置输入不同）。
+    /// 可读性吸附后的页面底色 OKLCH L（可能与配置输入不同）。
     pub resolved_lightness: f32,
-    /// 画布极性（由 `canvas_lightness` 独立决定，供音符淡化/选中方向使用）。
+    /// 解析后的画布明度（显式配置或跟随界面）。
+    pub resolved_canvas_lightness: f32,
+    /// 画布极性（由画布明度独立决定，供音符淡化/选中方向使用）。
     pub canvas_dark: bool,
 
     // ── 中性表面（岛阶梯：全部比 app_bg 亮）──
@@ -454,15 +453,16 @@ pub struct ResolvedTheme {
 }
 
 impl ResolvedTheme {
-    /// 从配置解析完整主题。纯函数，只在设置切换时调用。
-    pub fn from_config(config: &ThemeConfig) -> Self {
+    /// 从配置与明暗模式解析完整主题。纯函数，只在设置切换时调用。
+    pub fn from_config(config: &ThemeConfig, mode: ThemeMode) -> Self {
         let cfg = config.sanitize();
         let hue = cfg.tint_hue;
         let chroma = cfg.tint_chroma;
-        let l_bg = resolve_viable_lightness(cfg.lightness, &cfg);
-        let surf = derive_surfaces(&cfg, l_bg);
+        let slot = *cfg.slot(mode);
+        let l_bg = resolve_viable_lightness(slot.lightness, &cfg, mode);
+        let dark = mode.is_dark();
+        let surf = derive_surfaces(&cfg, l_bg, dark);
         let layout = &surf.layout;
-        let dark = surf.dark;
         let accent = surf.accent;
         let accent_text = surf.accent_text;
         let selected_bg = surf.selected_bg;
@@ -548,10 +548,11 @@ impl ResolvedTheme {
         let on_danger = contrast_text_rgba(FIXED_DANGER);
         let on_warning = contrast_text_rgba(FIXED_WARNING);
 
-        // 7) 画布子主题：只由 canvas_lightness + 染色/色相决定
-        let canvas_l = cfg
+        // 7) 画布子主题：显式明度，None 跟随当前界面解析明度；色调仍取环境染色
+        let canvas_l = slot
             .canvas_lightness
-            .clamp(CANVAS_LIGHTNESS_MIN, CANVAS_LIGHTNESS_MAX);
+            .map(|v| v.clamp(CANVAS_LIGHTNESS_MIN, CANVAS_LIGHTNESS_MAX))
+            .unwrap_or(l_bg);
         let canvas_bg = Oklch::new(canvas_l, chroma, hue).to_rgba();
         let canvas_dark = light_ink_wins(relative_luminance(canvas_bg));
         let (key_white_l, key_black_l, center_l) = if canvas_dark {
@@ -579,6 +580,7 @@ impl ResolvedTheme {
         Self {
             dark_mode: dark,
             resolved_lightness: l_bg,
+            resolved_canvas_lightness: canvas_l,
             canvas_dark,
             app_bg: layout.app_bg,
             workspace_bg: layout.workspace_bg,
@@ -641,9 +643,9 @@ impl ResolvedTheme {
 }
 
 impl ThemeConfig {
-    /// 解析为完整主题（等价于 `ResolvedTheme::from_config(self)`）。
-    pub fn resolve(&self) -> ResolvedTheme {
-        ResolvedTheme::from_config(self)
+    /// 按明暗模式解析为完整主题。
+    pub fn resolve(&self, mode: ThemeMode) -> ResolvedTheme {
+        ResolvedTheme::from_config(self, mode)
     }
 }
 
@@ -651,6 +653,7 @@ impl ThemeConfig {
 mod tests {
     use super::*;
     use crate::color::contrast_ratio;
+    use crate::config::{CONTRAST_MAX, DARK_LIGHTNESS_MAX, LIGHT_LIGHTNESS_MIN, ThemeLightness};
 
     fn carriers(res: &ResolvedTheme) -> [Rgba; 10] {
         [
@@ -696,10 +699,10 @@ mod tests {
 
     #[test]
     fn graphite_defaults_are_dark_with_aa_text_and_islands() {
-        let res = ResolvedTheme::from_config(&ThemeConfig::GRAPHITE);
+        let res = ThemeConfig::GRAPHITE.resolve(ThemeMode::Dark);
         assert!(res.dark_mode);
-        assert_eq!(res.resolved_lightness, ThemeConfig::GRAPHITE.lightness);
-        // 岛阶梯：全部朝亮端
+        assert_eq!(res.resolved_lightness, ThemeConfig::GRAPHITE.dark.lightness);
+        // 暗色：岛向亮端展开，控件比所在卡片更亮，悬停继续提亮
         let l = |c: Rgba| Oklch::from_rgba(c).l;
         assert!(l(res.workspace_bg) < l(res.app_bg));
         assert!(l(res.bg_elevated) > l(res.app_bg));
@@ -727,8 +730,9 @@ mod tests {
 
     #[test]
     fn paper_light_theme_has_dark_ink_and_lighter_cards() {
-        let res = ResolvedTheme::from_config(&ThemeConfig::PAPER);
+        let res = ThemeConfig::PAPER.resolve(ThemeMode::Light);
         assert!(!res.dark_mode);
+        assert_eq!(res.resolved_lightness, ThemeConfig::PAPER.light.lightness);
         let l = |c: Rgba| Oklch::from_rgba(c).l;
         assert!(l(res.workspace_bg) < l(res.app_bg));
         assert!(l(res.surface) > l(res.app_bg));
@@ -753,7 +757,7 @@ mod tests {
                 target.0, target.1, target.2, actual.r, actual.g, actual.b
             );
         };
-        let dark = ResolvedTheme::from_config(&ThemeConfig::GRAPHITE);
+        let dark = ThemeConfig::GRAPHITE.resolve(ThemeMode::Dark);
         close(dark.workspace_bg, (0x10, 0x10, 0x10), "暗色工作区");
         close(dark.app_bg, (0x19, 0x19, 0x19), "暗色页面");
         close(dark.surface, (0x24, 0x24, 0x24), "暗色卡片");
@@ -761,11 +765,10 @@ mod tests {
         close(dark.surface_hover, (0x45, 0x45, 0x45), "暗色悬停");
 
         let light_cfg = ThemeConfig {
-            lightness: 0.937,
-            canvas_lightness: 0.937,
+            light: ThemeLightness::follow(0.937),
             ..ThemeConfig::GRAPHITE
         };
-        let light = ResolvedTheme::from_config(&light_cfg);
+        let light = light_cfg.resolve(ThemeMode::Light);
         close(light.workspace_bg, (0xD5, 0xD5, 0xD5), "亮色工作区");
         close(light.app_bg, (0xEA, 0xEA, 0xEA), "亮色页面");
         close(light.surface, (0xF8, 0xF8, 0xF8), "亮色卡片");
@@ -774,30 +777,75 @@ mod tests {
     }
 
     #[test]
-    fn mid_gray_lightness_snaps_out_of_dead_band() {
-        for raw in [0.52, 0.54, 0.56] {
-            let cfg = ThemeConfig {
-                lightness: raw,
-                ..ThemeConfig::GRAPHITE
-            };
-            let res = ResolvedTheme::from_config(&cfg);
-            assert!(
-                (res.resolved_lightness - raw).abs() > 0.01,
-                "中灰 {raw} 应被吸附，实际 {}",
-                res.resolved_lightness
-            );
-            assert!(min_contrast_on_carriers(res.text_primary, &res) >= 4.45);
-            assert!(min_contrast_on_carriers(res.text_label, &res) >= 4.4);
+    fn theme_mode_separates_polarity_and_remembers_each_slot() {
+        let cfg = ThemeConfig {
+            light: ThemeLightness {
+                lightness: 0.80,
+                canvas_lightness: None,
+            },
+            dark: ThemeLightness {
+                lightness: 0.30,
+                canvas_lightness: Some(0.15),
+            },
+            ..ThemeConfig::GRAPHITE
+        };
+        let light = cfg.resolve(ThemeMode::Light);
+        let dark = cfg.resolve(ThemeMode::Dark);
+        assert!(!light.dark_mode);
+        assert!(dark.dark_mode);
+        assert_eq!(light.resolved_lightness, 0.80);
+        assert_eq!(dark.resolved_lightness, 0.30);
+        // None 明确跟随当前界面；Some 独立于界面
+        assert_eq!(light.resolved_canvas_lightness, 0.80);
+        assert_eq!(dark.resolved_canvas_lightness, 0.15);
+        assert!(!light.canvas_dark);
+        assert!(dark.canvas_dark);
+        // 同一配置切换模式不需要改动配置本身
+        assert_eq!(cfg.light.lightness, 0.80);
+        assert_eq!(cfg.dark.lightness, 0.30);
+    }
+
+    #[test]
+    fn mode_ranges_exclude_middle_gray_and_presets_do_not_snap() {
+        let cfg = ThemeConfig {
+            light: ThemeLightness::follow(0.5),
+            dark: ThemeLightness::follow(0.5),
+            ..ThemeConfig::GRAPHITE
         }
-        // 可行业远离中灰时不吸附
-        for ok in [0.20, 0.35, 0.70, 0.90] {
-            let cfg = ThemeConfig {
-                lightness: ok,
-                ..ThemeConfig::GRAPHITE
-            };
-            let res = ResolvedTheme::from_config(&cfg);
-            assert!((res.resolved_lightness - ok).abs() < 1e-4, "L={ok}");
+        .sanitize();
+        assert_eq!(cfg.light.lightness, LIGHT_LIGHTNESS_MIN);
+        assert_eq!(cfg.dark.lightness, DARK_LIGHTNESS_MAX);
+        for (name, preset) in ThemeConfig::PRESETS {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let r = preset.resolve(mode);
+                assert_eq!(
+                    r.resolved_lightness,
+                    preset.slot(mode).lightness,
+                    "{name} {mode:?} 预设不应被吸附"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn unviable_extreme_lightness_snaps_inside_mode() {
+        let dark_cfg = ThemeConfig {
+            contrast: CONTRAST_MAX,
+            dark: ThemeLightness::follow(DARK_LIGHTNESS_MAX),
+            ..ThemeConfig::GRAPHITE
+        };
+        let dark = dark_cfg.resolve(ThemeMode::Dark);
+        assert!(dark.resolved_lightness < DARK_LIGHTNESS_MAX - 0.001);
+        assert!(min_contrast_on_carriers(dark.text_primary, &dark) >= 4.45);
+
+        let light_cfg = ThemeConfig {
+            contrast: CONTRAST_MAX,
+            light: ThemeLightness::follow(LIGHT_LIGHTNESS_MIN),
+            ..ThemeConfig::GRAPHITE
+        };
+        let light = light_cfg.resolve(ThemeMode::Light);
+        assert!(light.resolved_lightness > LIGHT_LIGHTNESS_MIN + 0.001);
+        assert!(min_contrast_on_carriers(light.text_primary, &light) >= 4.45);
     }
 
     #[test]
@@ -810,8 +858,8 @@ mod tests {
             contrast: 1.35,
             ..ThemeConfig::GRAPHITE
         };
-        let a = ResolvedTheme::from_config(&low);
-        let b = ResolvedTheme::from_config(&high);
+        let a = low.resolve(ThemeMode::Dark);
+        let b = high.resolve(ThemeMode::Dark);
         assert!(min_contrast_on_carriers(a.text_primary, &a) >= 4.45);
         assert!(
             contrast_ratio(b.text_primary, b.app_bg) >= contrast_ratio(a.text_primary, a.app_bg)
@@ -847,22 +895,30 @@ mod tests {
     #[test]
     fn canvas_lightness_is_independent_from_ui_polarity() {
         let cfg = ThemeConfig {
-            canvas_lightness: 0.90,
+            dark: ThemeLightness {
+                lightness: 0.2134,
+                canvas_lightness: Some(0.90),
+            },
             ..ThemeConfig::GRAPHITE
         };
-        let res = ResolvedTheme::from_config(&cfg);
+        let res = cfg.resolve(ThemeMode::Dark);
         assert!(res.dark_mode, "界面仍为暗色");
         assert!(!res.canvas_dark, "画布独立为亮色");
+        assert_eq!(res.resolved_canvas_lightness, 0.90);
         let l = |c: Rgba| Oklch::from_rgba(c).l;
         assert!(l(res.key_white) > l(res.key_black));
 
         let cfg = ThemeConfig {
-            canvas_lightness: 0.14,
+            light: ThemeLightness {
+                lightness: 0.925,
+                canvas_lightness: Some(0.14),
+            },
             ..ThemeConfig::PAPER
         };
-        let res = ResolvedTheme::from_config(&cfg);
+        let res = cfg.resolve(ThemeMode::Light);
         assert!(!res.dark_mode, "界面仍为亮色");
         assert!(res.canvas_dark, "画布独立为暗色");
+        assert_eq!(res.resolved_canvas_lightness, 0.14);
         let l = |c: Rgba| Oklch::from_rgba(c).l;
         assert!(l(res.key_white) > l(res.key_black));
         // 黑键不能接近纯黑（柔和深灰）
@@ -881,8 +937,8 @@ mod tests {
             accent_chroma: 0.15,
             ..ThemeConfig::GRAPHITE
         };
-        let a = Oklch::from_rgba(ResolvedTheme::from_config(&blue).accent);
-        let b = Oklch::from_rgba(ResolvedTheme::from_config(&red).accent);
+        let a = Oklch::from_rgba(blue.resolve(ThemeMode::Dark).accent);
+        let b = Oklch::from_rgba(red.resolve(ThemeMode::Dark).accent);
         assert!((a.h - 250.0).abs() < 12.0, "blue hue {}", a.h);
         assert!((b.h - 25.0).abs() < 12.0, "red hue {}", b.h);
         assert!(a.c > 0.05 && b.c > 0.05);
@@ -890,8 +946,11 @@ mod tests {
 
     #[test]
     fn accent_reference_ratios_and_text_separation() {
-        for cfg in [ThemeConfig::GRAPHITE, ThemeConfig::PAPER] {
-            let r = ResolvedTheme::from_config(&cfg);
+        for (cfg, mode) in [
+            (ThemeConfig::GRAPHITE, ThemeMode::Dark),
+            (ThemeConfig::PAPER, ThemeMode::Light),
+        ] {
+            let r = cfg.resolve(mode);
             assert_eq!(
                 r.selected_bg,
                 mix_oklab(r.app_bg, r.accent, 0.32),
@@ -921,8 +980,11 @@ mod tests {
 
     #[test]
     fn semantic_families_keep_raw_colors_and_readable_text() {
-        for cfg in [ThemeConfig::GRAPHITE, ThemeConfig::PAPER] {
-            let r = ResolvedTheme::from_config(&cfg);
+        for (cfg, mode) in [
+            (ThemeConfig::GRAPHITE, ThemeMode::Dark),
+            (ThemeConfig::PAPER, ThemeMode::Light),
+        ] {
+            let r = cfg.resolve(mode);
             assert_eq!(r.danger, FIXED_DANGER, "危险原色保持固定鲜红");
             assert_eq!(r.warning, FIXED_WARNING, "警告原色保持固定鲜金");
             assert_eq!(r.mute_active, FIXED_WARNING);
@@ -946,26 +1008,23 @@ mod tests {
             assert_ne!(r.warning_hover, r.warning);
         }
         // 同色相下文字档不再是高饱和原色本身
-        let dark = ResolvedTheme::from_config(&ThemeConfig::GRAPHITE);
+        let dark = ThemeConfig::GRAPHITE.resolve(ThemeMode::Dark);
         assert_ne!(dark.danger_text, dark.danger);
         assert_ne!(dark.warning_text, dark.warning);
         // 电平表等指示器使用的原色在深/浅主题都相同
         let light_cfg = ThemeConfig {
-            lightness: 0.937,
-            canvas_lightness: 0.937,
+            light: ThemeLightness::follow(0.937),
             ..ThemeConfig::GRAPHITE
         };
-        let light = ResolvedTheme::from_config(&light_cfg);
+        let light = light_cfg.resolve(ThemeMode::Light);
         assert_eq!(light.danger, dark.danger);
         assert_eq!(light.warning, dark.warning);
     }
 
-    /// 参数扫描：任意明度/色相/染色/对比度组合都必须满足不变量。
+    /// 参数扫描：任意明度/色相/染色/对比度组合都必须在显式模式下满足不变量。
     #[test]
     fn parameter_sweep_invariants() {
-        let lightnesses = [
-            0.10, 0.18, 0.26, 0.34, 0.42, 0.50, 0.62, 0.70, 0.80, 0.937, 0.95,
-        ];
+        let lightnesses = [0.10, 0.20, 0.36, 0.50, 0.68, 0.80, 0.937, 0.95];
         let hues = [0.0, 110.0, 250.0, 330.0];
         let chromas = [0.0, 0.03, 0.08];
         let contrasts = [0.8, 1.0, 1.3];
@@ -974,87 +1033,94 @@ mod tests {
             for h in hues {
                 for c in chromas {
                     for k in contrasts {
-                        let cfg = ThemeConfig {
-                            lightness: l,
-                            tint_hue: h,
-                            tint_chroma: c,
-                            contrast: k,
-                            accent_hue: (h + 140.0) % 360.0,
-                            accent_chroma: 0.16,
-                            canvas_lightness: l,
-                        };
-                        let r = ResolvedTheme::from_config(&cfg);
-                        checked += 1;
-                        assert!((0.10..=0.95).contains(&r.resolved_lightness));
-                        assert!(r.dark_mode == light_ink_wins(relative_luminance(r.app_bg)));
-                        // 极性一致的前景色
-                        assert_eq!(
-                            r.contrast_fg,
+                        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                            let cfg = ThemeConfig {
+                                tint_hue: h,
+                                tint_chroma: c,
+                                contrast: k,
+                                accent_hue: (h + 140.0) % 360.0,
+                                accent_chroma: 0.16,
+                                light: ThemeLightness::follow(l),
+                                dark: ThemeLightness::follow(l),
+                            };
+                            let r = cfg.resolve(mode);
+                            checked += 1;
+                            let (min_l, max_l) = mode.lightness_bounds();
+                            assert!((min_l..=max_l).contains(&r.resolved_lightness));
+                            assert_eq!(r.dark_mode, mode.is_dark());
+                            assert_eq!(r.resolved_canvas_lightness, r.resolved_lightness);
+                            // 极性一致的前景色
+                            assert_eq!(
+                                r.contrast_fg,
+                                if r.dark_mode {
+                                    Rgba::new(255, 255, 255, 255)
+                                } else {
+                                    Rgba::new(0, 0, 0, 255)
+                                }
+                            );
+                            assert!(
+                                min_contrast_on_carriers(r.text_primary, &r) >= 4.4,
+                                "L={l} h={h} c={c} k={k} {mode:?} primary contrast {}",
+                                min_contrast_on_carriers(r.text_primary, &r)
+                            );
+                            assert!(
+                                min_contrast_on_carriers(r.text_label, &r) >= 4.3,
+                                "L={l} h={h} c={c} k={k} {mode:?} label contrast {}",
+                                min_contrast_on_carriers(r.text_label, &r)
+                            );
+                            assert!(
+                                min_contrast_on_neutral(r.accent, &r) >= 2.85,
+                                "L={l} h={h} c={c} k={k} {mode:?} accent contrast {}",
+                                min_contrast_on_neutral(r.accent, &r)
+                            );
+                            assert!(
+                                min_contrast_on_carriers(r.accent_text, &r) >= 4.4,
+                                "L={l} h={h} c={c} k={k} {mode:?} accent_text contrast {}",
+                                min_contrast_on_carriers(r.accent_text, &r)
+                            );
+                            assert!(
+                                contrast_ratio(r.on_accent, r.accent) >= 4.3,
+                                "L={l} h={h} c={c} k={k} {mode:?} on_accent {}",
+                                contrast_ratio(r.on_accent, r.accent)
+                            );
+                            assert!(
+                                min_contrast_on_carriers(r.danger_text, &r) >= 4.4,
+                                "L={l} h={h} c={c} k={k} {mode:?} danger_text {}",
+                                min_contrast_on_carriers(r.danger_text, &r)
+                            );
+                            assert!(
+                                min_contrast_on_carriers(r.warning_text, &r) >= 4.4,
+                                "L={l} h={h} c={c} k={k} {mode:?} warning_text {}",
+                                min_contrast_on_carriers(r.warning_text, &r)
+                            );
+                            // 岛永远比外围亮；控件方向随极性：暗色更亮、亮色更暗
+                            let lv = |x: Rgba| Oklch::from_rgba(x).l;
+                            assert!(
+                                lv(r.surface) > lv(r.app_bg) - 0.004,
+                                "L={l} h={h} c={c} {mode:?}"
+                            );
+                            assert!(lv(r.bg_elevated) > lv(r.app_bg) - 0.004);
+                            assert!(lv(r.workspace_bg) < lv(r.app_bg) + 0.002);
                             if r.dark_mode {
-                                Rgba::new(255, 255, 255, 255)
+                                assert!(lv(r.surface_2) > lv(r.surface) - 0.004);
+                                assert!(lv(r.surface_3) >= lv(r.surface_2) - 0.004);
+                                assert!(lv(r.surface_hover) >= lv(r.surface_3) - 0.004);
                             } else {
-                                Rgba::new(0, 0, 0, 255)
+                                assert!(lv(r.surface_2) < lv(r.app_bg) + 0.004);
+                                assert!(lv(r.surface_3) <= lv(r.surface_2) + 0.004);
+                                assert!(lv(r.surface_hover) <= lv(r.surface_3) + 0.004);
                             }
-                        );
-                        assert!(
-                            min_contrast_on_carriers(r.text_primary, &r) >= 4.4,
-                            "L={l} h={h} c={c} k={k} primary contrast {}",
-                            min_contrast_on_carriers(r.text_primary, &r)
-                        );
-                        assert!(
-                            min_contrast_on_carriers(r.text_label, &r) >= 4.3,
-                            "L={l} h={h} c={c} k={k} label contrast {}",
-                            min_contrast_on_carriers(r.text_label, &r)
-                        );
-                        assert!(
-                            min_contrast_on_neutral(r.accent, &r) >= 2.85,
-                            "L={l} h={h} c={c} k={k} accent contrast {}",
-                            min_contrast_on_neutral(r.accent, &r)
-                        );
-                        assert!(
-                            min_contrast_on_carriers(r.accent_text, &r) >= 4.4,
-                            "L={l} h={h} c={c} k={k} accent_text contrast {}",
-                            min_contrast_on_carriers(r.accent_text, &r)
-                        );
-                        assert!(
-                            contrast_ratio(r.on_accent, r.accent) >= 4.3,
-                            "L={l} h={h} c={c} k={k} on_accent {}",
-                            contrast_ratio(r.on_accent, r.accent)
-                        );
-                        assert!(
-                            min_contrast_on_carriers(r.danger_text, &r) >= 4.4,
-                            "L={l} h={h} c={c} k={k} danger_text {}",
-                            min_contrast_on_carriers(r.danger_text, &r)
-                        );
-                        assert!(
-                            min_contrast_on_carriers(r.warning_text, &r) >= 4.4,
-                            "L={l} h={h} c={c} k={k} warning_text {}",
-                            min_contrast_on_carriers(r.warning_text, &r)
-                        );
-                        // 岛永远比外围亮；控件方向随极性：暗色更亮、亮色更暗
-                        let lv = |x: Rgba| Oklch::from_rgba(x).l;
-                        assert!(lv(r.surface) > lv(r.app_bg) - 0.004, "L={l} h={h} c={c}");
-                        assert!(lv(r.bg_elevated) > lv(r.app_bg) - 0.004);
-                        assert!(lv(r.workspace_bg) < lv(r.app_bg) + 0.002);
-                        if r.dark_mode {
-                            assert!(lv(r.surface_2) > lv(r.surface) - 0.004);
-                            assert!(lv(r.surface_3) >= lv(r.surface_2) - 0.004);
-                            assert!(lv(r.surface_hover) >= lv(r.surface_3) - 0.004);
-                        } else {
-                            assert!(lv(r.surface_2) < lv(r.app_bg) + 0.004);
-                            assert!(lv(r.surface_3) <= lv(r.surface_2) + 0.004);
-                            assert!(lv(r.surface_hover) <= lv(r.surface_3) + 0.004);
+                            // 画布键色白 > 黑
+                            assert!(
+                                relative_luminance(r.key_white) > relative_luminance(r.key_black),
+                                "L={l} h={h} c={c} k={k} {mode:?} keys"
+                            );
+                            assert!(r.marquee_fill_alpha > 0.0 && r.marquee_stroke_alpha > 0.0);
                         }
-                        // 画布键色白 > 黑
-                        assert!(
-                            relative_luminance(r.key_white) > relative_luminance(r.key_black),
-                            "L={l} h={h} c={c} k={k} keys"
-                        );
-                        assert!(r.marquee_fill_alpha > 0.0 && r.marquee_stroke_alpha > 0.0);
                     }
                 }
             }
         }
-        assert_eq!(checked, 11 * 4 * 3 * 3);
+        assert_eq!(checked, 8 * 4 * 3 * 3 * 2);
     }
 }

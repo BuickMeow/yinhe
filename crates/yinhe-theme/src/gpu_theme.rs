@@ -18,9 +18,10 @@ pub struct GpuTheme {
 }
 
 impl GpuTheme {
-    /// 从旧标准色迁移（内部经 `ThemeConfig::from_base` 走统一解析器，不再本地判明暗）。
+    /// 从旧标准色迁移（内部经 `ThemeConfig::from_base` 按其原极性解析）。
     pub fn from_base(base: crate::base::BaseColors) -> Self {
-        Self::from_resolved(&crate::config::ThemeConfig::from_base(base).resolve())
+        let mode = crate::config::ThemeMode::from_legacy_bg(base.bg);
+        Self::from_resolved(&crate::config::ThemeConfig::from_base(base).resolve(mode))
     }
 
     /// 从统一解析结果投影：key_white/key_black/center_line 来自独立明度的画布子主题，
@@ -45,7 +46,9 @@ impl GpuTheme {
 
 impl Default for GpuTheme {
     fn default() -> Self {
-        Self::from_resolved(&crate::config::ThemeConfig::GRAPHITE.resolve())
+        Self::from_resolved(
+            &crate::config::ThemeConfig::GRAPHITE.resolve(crate::config::ThemeMode::Dark),
+        )
     }
 }
 
@@ -156,7 +159,8 @@ mod tests {
             border: crate::base::Rgba::new(90, 100, 90, 255),
             warning: crate::base::FIXED_WARNING,
         };
-        let resolved = crate::config::ThemeConfig::from_base(base).resolve();
+        let mode = crate::config::ThemeMode::from_legacy_bg(base.bg);
+        let resolved = crate::config::ThemeConfig::from_base(base).resolve(mode);
         let gpu = GpuTheme::from_base(base);
         assert_eq!(gpu.dark_mode, resolved.dark_mode);
         assert_eq!(gpu.dark_mode, base.is_dark(), "极性一致");
