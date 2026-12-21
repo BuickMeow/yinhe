@@ -809,9 +809,26 @@ class _AutomationPanelState extends State<AutomationPanel>
   double _valueAtY(double y) =>
       (1.0 - (y / widget.canvasHeight)).clamp(0.0, 1.0);
 
+  /// 与 wgpu shader / 桌面共用的力度轴：上下按最大圆点半径留白，
+  /// 1..=127 全量程可显示。
+  double _velocityY(double vel01) {
+    const baseRadius = 6.0;
+    const pad = baseRadius * 1.25;
+    final usable =
+        (widget.canvasHeight - pad * 2.0).clamp(0.0, double.infinity);
+    return pad + (1.0 - vel01.clamp(0.0, 1.0)) * usable;
+  }
+
   double _velocityAt(double y) {
-    final v = 1.0 + 126.0 * (1.0 - (y / widget.canvasHeight).clamp(0.0, 1.0));
-    return v.clamp(1.0, 127.0);
+    const baseRadius = 6.0;
+    const pad = baseRadius * 1.25;
+    final usable =
+        (widget.canvasHeight - pad * 2.0).clamp(0.0, double.infinity);
+    if (usable <= 0) {
+      return 1.0;
+    }
+    final t = 1.0 - (y - pad) / usable;
+    return (1.0 + 126.0 * t).clamp(1.0, 127.0);
   }
 
   /// 命中锚点（屏幕欧氏距离 24px 内，触摸目标更大）。
@@ -979,7 +996,7 @@ class _AutomationPanelState extends State<AutomationPanel>
         continue;
       }
       final cx = _xOfTick(tick);
-      final cy = _yOfValue(vel01);
+      final cy = _velocityY(vel01);
       final dx = p.dx - cx;
       final dy = p.dy - cy;
       final d2 = dx * dx + dy * dy;

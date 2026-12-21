@@ -59,8 +59,8 @@ pub(crate) fn render_panel_content(
         track_selected,
         track_colors,
         min_border_width,
-        // 桌面圆点半径 2 逻辑 pt（shader 坐标是逻辑点，随纹理分辨率自动缩放）。
-        2.0,
+        // 桌面圆点基础半径 3 逻辑 pt（选中 3.75pt，shader/预览/命中共用常量）。
+        yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
         show_anchors,
         yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
         max_val_f,

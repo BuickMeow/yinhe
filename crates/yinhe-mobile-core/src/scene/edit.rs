@@ -617,9 +617,6 @@ pub fn velocity_bars() -> Vec<f64> {
         let visible = crate::effective_visible(&s.pr_track_visible, s.display_track);
         for key in 0..=yinhe_types::MAX_KEY {
             for note in model.key_notes_in_range(key, scan_lo_tick, scan_hi_tick) {
-                if note.velocity <= 1 {
-                    continue;
-                }
                 if f64::from(note.end_tick) <= scan_lo || f64::from(note.start_tick) >= scan_hi {
                     continue;
                 }
@@ -732,19 +729,29 @@ pub(super) fn hit_velocity_note_for_doc(
     let tick_radius = (hit_px / ppu).max(1.0);
     let lo = ((center_tick - tick_radius).max(0.0)).floor() as u32;
     let hi = ((center_tick + tick_radius).max(0.0).ceil() + 1.0).min(f64::from(u32::MAX)) as u32;
-    let ptr_y = panel_height * (1.0 - ((pointer_velocity - 1.0) / 126.0).clamp(0.0, 1.0));
+    let base_radius = f64::from(yinhe_types::VELOCITY_MARKER_RADIUS_MOBILE);
+    let pad = f64::from(yinhe_types::velocity_marker_pad(
+        yinhe_types::VELOCITY_MARKER_RADIUS_MOBILE,
+    ));
+    let usable = (panel_height - pad * 2.0).max(0.0);
+    let velocity_y = |velocity: f64| {
+        let t = ((velocity - 1.0) / 126.0).clamp(0.0, 1.0);
+        pad + (1.0 - t) * usable
+    };
+    let _ = base_radius;
+    let ptr_y = velocity_y(pointer_velocity);
     let hit_sq = hit_px * hit_px;
     let mut best: Option<((bool, u32, u8, u16), VelocityNoteHit)> = None;
     for key in 0u8..=yinhe_types::MAX_KEY {
         for note in doc.data.model.key_notes(key).range(lo, hi) {
-            if note.track != track_u16 || note.velocity <= 1 {
+            if note.track != track_u16 {
                 continue;
             }
             if !selection.accepts(note, key) {
                 continue;
             }
             let dx = (f64::from(note.start_tick) - center_tick) * ppu;
-            let cy = panel_height * (1.0 - ((f64::from(note.velocity.max(2)) - 1.0) / 126.0));
+            let cy = velocity_y(f64::from(note.velocity));
             let dy = cy - ptr_y;
             if dx * dx + dy * dy > hit_sq {
                 continue;

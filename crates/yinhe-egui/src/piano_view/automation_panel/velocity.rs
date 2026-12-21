@@ -17,6 +17,10 @@ use super::types::VelocityHoverNote;
 
 /// 笔划命中的像素容差（pt）：单击时也会命中 start 在 ±HIT_PX 内的力度条。
 const HIT_PX: f32 = 2.0;
+/// 桌面力度 marker 基础半径与命中半径（逻辑点）。
+/// 视觉圆点放大到 3pt，命中范围暂时保持 6.5pt 不变，避免扩大误触。
+const MARKER_RADIUS: f32 = yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP;
+const MARKER_HIT_RADIUS: f32 = 6.5;
 type VelocityEdits = Vec<(VelocityEdit, u32)>;
 type MarkerInteractionOut = (
     VelocityEdits,
@@ -103,16 +107,17 @@ fn build_preview(
 ) -> VelocityPreview {
     let ppu = panel.base.pixels_per_tick;
     let scroll_x = panel.base.scroll_x;
-    // egui 坐标是逻辑点；桌面 marker 直径 4pt。
-    let radius = 2.0;
+    // egui 坐标是逻辑点；桌面 marker 基础半径 3pt，选中 1.25 倍。
+    let radius = yinhe_types::velocity_marker_radius(MARKER_RADIUS, false);
     let markers = stroke
         .touched
         .values()
         .map(|b| {
             let x = grid_area.min.x + b.start_tick as f32 * ppu - scroll_x;
             let gate_w = b.length as f32 * ppu;
-            // 126 级映射（与 shader 一致）：vel 2..=127 → 高度 1..=126 单位。
-            let y = panel_rect.min.y + panel.value_to_y((b.new_velocity - 1) as f32, 126.0);
+            // 与 shader 共用 1..=127 力度轴（上下按 marker 半径留白）。
+            let y =
+                panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(b.new_velocity));
             VelocityMarkerPreview {
                 center: egui::pos2(x, y),
                 radius,
@@ -163,8 +168,7 @@ pub(crate) fn handle_velocity_interaction(
     let mouse = pos.map(|p| {
         let tick = (((p.x - grid_area.min.x + panel.base.scroll_x) / ppu) as f64).max(0.0);
         let y = (p.y - panel_rect.min.y).clamp(0.0, panel_rect.height());
-        // 126 级映射（与 shader 一致）：y → vel = y_to_value(y, 126) + 1。
-        let value = (panel.y_to_value(y, 126.0) + 1.0).clamp(1.0, 127.0);
+        let value = panel.velocity_from_y(MARKER_RADIUS, y).clamp(1.0, 127.0);
         (p, tick, value)
     });
     let in_grid = pos.is_some_and(|p| grid_area.contains(p));
@@ -343,8 +347,8 @@ fn velocity_after_drag(
 ) -> u8 {
     let start_y = (drag.start_y - panel_rect.min.y).clamp(0.0, panel_rect.height());
     let current_y = (y - panel_rect.min.y).clamp(0.0, panel_rect.height());
-    let start_value = panel.y_to_value(start_y, 126.0);
-    let current_value = panel.y_to_value(current_y, 126.0);
+    let start_value = panel.velocity_from_y(MARKER_RADIUS, start_y);
+    let current_value = panel.velocity_from_y(MARKER_RADIUS, current_y);
     (f32::from(drag.start_velocity) + current_value - start_value)
         .round()
         .clamp(1.0, 127.0) as u8
@@ -463,13 +467,12 @@ fn hit_test_velocity_marker(
 ) -> Option<VelocityBarInstance> {
     let ppu = panel.base.pixels_per_tick;
     let x_offset = grid_area.min.x - panel.base.scroll_x;
-    let radius = 2.0;
-    let circle_slop = radius * 1.25 + 4.0;
+    let circle_slop = MARKER_HIT_RADIUS;
     let circle_slop_sq = circle_slop * circle_slop;
     let line_slop = 3.0;
 
     let center_y = |m: &VelocityBarInstance| {
-        panel_rect.min.y + panel.value_to_y((m.velocity().max(2) - 1) as f32, 126.0)
+        panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(m.velocity()))
     };
     let is_selected = |m: &VelocityBarInstance| {
         let Some(midi) = midi else {
@@ -542,7 +545,7 @@ fn hit_test_original_dots(
         return Vec::new();
     }
     let x_offset = grid_area.min.x - panel.base.scroll_x;
-    let circle_slop = 2.0 * 1.25 + 4.0;
+    let circle_slop = MARKER_HIT_RADIUS;
     let tick_radius = f64::from(circle_slop / ppu).max(1.0);
     let center_tick = f64::from((pos.x - x_offset) / ppu);
     let lo_f = (center_tick - tick_radius).max(0.0);
@@ -558,9 +561,6 @@ fn hit_test_original_dots(
     let mut found: Vec<(DotStableOrder, yinhe_types::Note, u8)> = Vec::new();
     for key in 0u8..=yinhe_types::MAX_KEY {
         for note in midi.key_notes(key).range(lo, hi) {
-            if note.velocity <= 1 {
-                continue;
-            }
             if !track_visible
                 .get(note.track as usize)
                 .copied()
@@ -569,7 +569,8 @@ fn hit_test_original_dots(
                 continue;
             }
             let cx = x_offset + note.start_tick as f32 * ppu;
-            let cy = panel_rect.min.y + panel.value_to_y((note.velocity.max(2) - 1) as f32, 126.0);
+            let cy =
+                panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(note.velocity));
             let dx = pos.x - cx;
             let dy = pos.y - cy;
             if dx * dx + dy * dy > slop_sq {
@@ -829,11 +830,11 @@ pub(crate) fn handle_velocity_marker_interaction(
         let x_offset = grid_area.min.x - panel.base.scroll_x;
         let preview_marker = |start_tick: u32, length: u32, velocity: u8| {
             let x = x_offset + start_tick as f32 * ppu;
-            let y = panel_rect.min.y + panel.value_to_y((velocity.max(2) - 1) as f32, 126.0);
+            let y = panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(velocity));
             let gate_w = length as f32 * ppu;
             VelocityMarkerPreview {
                 center: egui::pos2(x, y),
-                radius: 2.0,
+                radius: yinhe_types::velocity_marker_radius(MARKER_RADIUS, true),
                 line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
                 selected: true,
             }
@@ -1045,7 +1046,7 @@ mod tests {
         panel.base.pixels_per_tick = 1.0;
         let src = MockSource::key60(vec![note(0, 100, 150, 64)]);
         let mut selected = Selection::default();
-        let y = panel.value_to_y(63.0, 126.0);
+        let y = panel.velocity_to_y(MARKER_RADIUS, 64.0);
         let _ = marker_frame(
             &ctx,
             pointer_press(egui::pos2(100.0, y)),
@@ -1199,8 +1200,8 @@ mod tests {
         let mut selected = Selection::default();
         selected.add_rect_track(100, 721, 60, 60, 0, 0);
         selected.set_members([100]);
-        let start = egui::pos2(100.0, panel.value_to_y(39.0, 126.0));
-        let end = egui::pos2(100.0, panel.value_to_y(59.0, 126.0));
+        let start = egui::pos2(100.0, panel.velocity_to_y(MARKER_RADIUS, 40.0));
+        let end = egui::pos2(100.0, panel.velocity_to_y(MARKER_RADIUS, 60.0));
         let mut frame = |events, selection: &mut Selection| {
             marker_frame(
                 &ctx,
@@ -1228,7 +1229,7 @@ mod tests {
             ..Default::default()
         };
         let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
-        let y = panel.value_to_y(63.0, 126.0);
+        let y = panel.velocity_to_y(MARKER_RADIUS, 64.0);
         let drag = MarkerDrag {
             selection: std::sync::Arc::new(MarkerSelection::capture(VelocitySelection {
                 selected: &Selection::default(),
@@ -1489,8 +1490,8 @@ mod tests {
         selected.set_members([a.id, b.id]);
         let pr_sel = empty_sel();
         let tracks = std::collections::HashSet::new();
-        let y0 = panel.value_to_y(39.0, 126.0);
-        let y1 = panel.value_to_y(59.0, 126.0);
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
 
         let press = pointer_press(egui::pos2(100.0, y0));
         let edits = marker_frame(
@@ -1561,8 +1562,8 @@ mod tests {
         selected.set_members([a.id, b.id]);
         let pr_sel = empty_sel();
         let tracks = std::collections::HashSet::new();
-        let y0 = panel.value_to_y(39.0, 126.0);
-        let y1 = panel.value_to_y(59.0, 126.0);
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
         let _ = marker_frame_full(
             &ctx,
             pointer_press(egui::pos2(100.0, y0)),
@@ -1608,8 +1609,8 @@ mod tests {
         selected.set_members([b.id]);
         let pr_sel = empty_sel();
         let tracks = std::collections::HashSet::new();
-        let y0 = panel.value_to_y(63.0, 126.0);
-        let y1 = panel.value_to_y(83.0, 126.0);
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 64.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 84.0);
         let _ = marker_frame(
             &ctx,
             pointer_press(egui::pos2(100.0, y0)),
@@ -1671,8 +1672,8 @@ mod tests {
         selected.set_members([a.id]);
         let pr_sel = empty_sel();
         let tracks = std::collections::HashSet::new();
-        let y0 = panel.value_to_y(63.0, 126.0);
-        let y1 = panel.value_to_y(83.0, 126.0);
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 64.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 84.0);
         let _ = marker_frame(
             &ctx,
             pointer_press(egui::pos2(300.0, y0)),
@@ -1723,8 +1724,8 @@ mod tests {
         selected.set_members([]);
         let pr_sel = empty_sel();
         let tracks = std::collections::HashSet::new();
-        let y0 = panel.value_to_y(63.0, 126.0);
-        let y1 = panel.value_to_y(83.0, 126.0);
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 64.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 84.0);
         let _ = marker_frame(
             &ctx,
             pointer_press(egui::pos2(100.0, y0)),
@@ -1781,7 +1782,7 @@ mod tests {
         sel.set_members([note_a.id]);
         let hit = hit_test_velocity_marker(
             &markers,
-            egui::pos2(100.0, panel.value_to_y(63.0, 126.0)),
+            egui::pos2(100.0, panel.velocity_to_y(MARKER_RADIUS, 64.0)),
             grid,
             grid,
             &panel,
@@ -1792,6 +1793,38 @@ mod tests {
         )
         .expect("应命中");
         assert_eq!(hit.track(), 0, "选中的 A 优先，即使 B 后绘制");
+    }
+
+    /// 力度 1 现在可见、可命中、可编辑，且 1/127 都落在留白内。
+    #[test]
+    fn velocity_one_is_editable_and_edges_leave_marker_pad() {
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        for velocity in [1u8, 127] {
+            let markers = vec![marker(100, 50, velocity, 0, 60)];
+            let y = panel.velocity_to_y(MARKER_RADIUS, f32::from(velocity));
+            assert!(y >= yinhe_types::velocity_marker_pad(MARKER_RADIUS));
+            assert!(y <= 80.0 - yinhe_types::velocity_marker_pad(MARKER_RADIUS) + 0.01);
+            assert!(
+                hit_test_velocity_marker(
+                    &markers,
+                    egui::pos2(100.0, y),
+                    grid,
+                    grid,
+                    &panel,
+                    None,
+                    &Selection::default(),
+                    &empty_sel(),
+                    &std::collections::HashSet::new()
+                )
+                .is_some(),
+                "vel={velocity} 的圆点应可命中"
+            );
+        }
     }
 
     /// 力度筛选跨越边界：提交按按下时的原值判定，不因新值越界而掉队。
@@ -1812,8 +1845,8 @@ mod tests {
         selected.filter.velocity = Some((1, 50));
         let pr_sel = empty_sel();
         let tracks = std::collections::HashSet::new();
-        let y0 = panel.value_to_y(39.0, 126.0);
-        let y1 = panel.value_to_y(59.0, 126.0);
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
 
         marker_frame(
             &ctx,
@@ -1867,8 +1900,8 @@ mod tests {
         selected.set_members([b.id]);
         let pr_sel = empty_sel();
         let tracks = std::collections::HashSet::new();
-        let y0 = panel.value_to_y(39.0, 126.0);
-        let y1 = panel.value_to_y(59.0, 126.0);
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
 
         marker_frame(
             &ctx,

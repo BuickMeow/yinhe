@@ -86,8 +86,8 @@ impl Default for Uniforms {
             };
             u.row_map[(key >> 2) as usize][(key & 3) as usize] = row;
         }
-        // 桌面默认：圆点直径 8px，gate 线 1px。移动端在 P1 覆盖为更大半径。
-        u.velocity_marker_radius = 4.0;
+        // 桌面默认：基础半径 3pt（选中 3.75pt），移动端由调用方覆盖为 6pt。
+        u.velocity_marker_radius = 3.0;
         u.velocity_line_width = 1.0;
         u.unfilled_factor = 0.75;
         u

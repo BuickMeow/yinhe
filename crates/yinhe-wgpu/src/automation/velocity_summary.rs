@@ -122,9 +122,6 @@ fn build_level(
                 )
             };
         for note in notes {
-            if note.velocity <= 1 {
-                continue;
-            }
             if !track_visible
                 .get(note.track as usize)
                 .copied()
@@ -447,24 +444,21 @@ mod tests {
         );
     }
 
-    /// velocity ≤ 1 与隐藏轨道不参与摘要（与渲染过滤一致）→ 无可用档位。
+    /// velocity 1 也保留；只剩隐藏轨道时才没有可用档位。
     #[test]
-    fn filters_muted_velocity_and_hidden_tracks() {
+    fn filters_hidden_tracks_but_keeps_velocity_one() {
         let mut notes = vec![make(0, 1, 0), make(0, 60, 1)];
         notes.sort_by_key(|n| n.start_tick);
         let s = VelocitySummary::build(
             &MockSource {
-                notes: NoteBucket::from_sorted(notes),
+                notes: NoteBucket::from_sorted(notes.clone()),
             },
             &[true, false],
         );
-        assert!(
-            s.level_for_ppu(0.003).is_none(),
-            "全部被过滤时没有任何档位可用"
-        );
-        // 对照：轨道可见时同一批数据有摘要。
-        let mut notes = vec![make(0, 1, 0), make(0, 60, 1)];
-        notes.sort_by_key(|n| n.start_tick);
+        let level = s.level_for_ppu(0.003).expect("可见轨道 vel=1 应有摘要");
+        assert_eq!(s.level(level).len(), 1);
+        assert_eq!(s.level(level)[0].velocity, 1);
+        // 轨道可见时两条都在（vel=1 不再被过滤）。
         let s = VelocitySummary::build(
             &MockSource {
                 notes: NoteBucket::from_sorted(notes),
@@ -472,8 +466,9 @@ mod tests {
             &[true, true],
         );
         let level = s.level_for_ppu(0.003).expect("轨道可见时应有摘要");
-        assert_eq!(s.level(level).len(), 1);
-        assert_eq!(s.level(level)[0].velocity, 60);
+        let mut velocities: Vec<u8> = s.level(level).iter().map(|b| b.velocity).collect();
+        velocities.sort_unstable();
+        assert_eq!(velocities, vec![1, 60]);
     }
 
     /// 全曲视图 ppu 很小时能选到档位；最细 16 档覆盖到 ppu=0.125。
@@ -549,7 +544,7 @@ mod tests {
             let mut notes = Vec::with_capacity(notes_per_key);
             for i in 0..notes_per_key {
                 let tick = (((i as u64) * total_ticks) / notes_per_key as u64) as u32;
-                let velocity = 2 + ((i * 37 + key as usize * 11) % 126) as u8;
+                let velocity = 1 + ((i * 37 + key as usize * 11) % 127) as u8;
                 let gate = 10 + ((i * 13 + key as usize) % 480) as u32;
                 notes.push(Note {
                     id: 0,

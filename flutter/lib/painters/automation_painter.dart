@@ -93,6 +93,10 @@ class AutomationPainter extends CustomPainter {
     if (l == null) {
       // 力度 marker（与桌面一致）：圆点 + gate 横线；移动端圆点更大。
       const markerRadius = 6.0;
+      const pad = markerRadius * 1.25;
+      final usable = (size.height - pad * 2.0).clamp(0.0, double.infinity);
+      double velocityY(double vel01) =>
+          pad + (1.0 - vel01.clamp(0.0, 1.0)) * usable;
       if (paintBaseData) {
         final fill = Paint()..style = PaintingStyle.fill;
         final edge = Paint()
@@ -126,7 +130,7 @@ class AutomationPainter extends CustomPainter {
           final c = (track >= 0 && track < trackColors.length)
               ? trackColors[track]
               : color;
-          final top = yOf(vel01);
+          final top = velocityY(vel01);
           final center = Offset(rawLeft.clamp(markerRadius, size.width), top);
           line
             ..color = c.withValues(alpha: 0.55)
@@ -149,7 +153,7 @@ class AutomationPainter extends CustomPainter {
         if (right < -4 || left > size.width + 4) {
           continue;
         }
-        final top = yOf(vel01);
+        final top = velocityY(vel01);
         final c = ((track >= 0 && track < trackColors.length)
                 ? trackColors[track]
                 : color)

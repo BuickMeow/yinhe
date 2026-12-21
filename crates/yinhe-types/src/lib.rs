@@ -36,7 +36,10 @@ pub use automation::{
     ParamDevice, SegmentShape, binding_max, builtin_param, builtin_synth_param,
     builtin_synth_param_id_for_midi, channel_dsp_param,
 };
-pub use automation_panel_view::{AnchorSelRect, AnchorSelection, AutomationPanelView};
+pub use automation_panel_view::{
+    AnchorSelRect, AnchorSelection, AutomationPanelView, VELOCITY_MARKER_RADIUS_DESKTOP,
+    VELOCITY_MARKER_RADIUS_MOBILE, velocity_marker_pad, velocity_marker_radius,
+};
 pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
 pub use hash::*;
 pub use hidden_notes::{HiddenFilter, HiddenNotes, HiddenNotesBuilder};

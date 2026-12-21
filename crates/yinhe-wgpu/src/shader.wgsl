@@ -711,11 +711,14 @@ fn vs_main_velocity(
     let pixel_w = max(true_right - pixel_x, 1.0);
     let center_local_x = marker_x - (pixel_x + pixel_w * 0.5);
 
-    // Y from velocity: 126 级映射（vel=1 已由构建过滤，不显示）。
-    // vel 2..=127 → 高度 1..=126 单位：y = (vel-1)/126 * panel_h。
+    // Y from velocity: 1..=127 全量程（含 vel=1），上下留出最大圆点半径，
+    // 与 `AutomationPanelView::velocity_to_y` 共用同一映射。
     let panel_h = u.height;
+    let pad = u.velocity_marker_radius * 1.25;
+    let usable = max(panel_h - pad * 2.0, 0.0);
     let vel_f = f32(max(velocity, 1u) - 1u);
-    let center_y = panel_h - (vel_f - u.value_scroll) * u.value_zoom / 126.0 * panel_h;
+    let t = (vel_f - u.value_scroll) * u.value_zoom / 126.0;
+    let center_y = pad + (1.0 - t) * usable;
     let pixel_y = center_y - r;
     let pixel_h = r * 2.0;
 

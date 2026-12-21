@@ -7,6 +7,34 @@ pub const MIN_PANEL_HEIGHT: f32 = 40.0;
 /// Maximum panel height when dragging.
 pub const MAX_PANEL_HEIGHT: f32 = 200.0;
 
+/// 力度值范围：MIDI velocity 1..=127 全部可显示、可编辑（含静音力度 1）。
+pub const VELOCITY_MIN: f32 = 1.0;
+pub const VELOCITY_MAX: f32 = 127.0;
+/// 1..=127 的步数跨度（126 个区间）。
+pub const VELOCITY_SPAN: f32 = VELOCITY_MAX - VELOCITY_MIN;
+/// 力度 marker 基础半径（逻辑像素，桌面 3pt / 移动端 6pt）。
+pub const VELOCITY_MARKER_RADIUS_DESKTOP: f32 = 3.0;
+pub const VELOCITY_MARKER_RADIUS_MOBILE: f32 = 6.0;
+/// 选中 marker 的视觉放大倍数（3pt → 3.75pt）。
+pub const VELOCITY_MARKER_SELECTED_SCALE: f32 = 1.25;
+
+/// 力度 marker 视觉半径：选中略大，供 shader、预览与命中共用。
+#[inline]
+pub fn velocity_marker_radius(base_radius: f32, selected: bool) -> f32 {
+    base_radius
+        * if selected {
+            VELOCITY_MARKER_SELECTED_SCALE
+        } else {
+            1.0
+        }
+}
+
+/// 力度坐标的上下留白：按最大圆点半径留出空间，保证 velocity 1/127 完整可见。
+#[inline]
+pub fn velocity_marker_pad(base_radius: f32) -> f32 {
+    velocity_marker_radius(base_radius, true)
+}
+
 /// 持久化的锚点选框（音乐坐标）。
 ///
 /// 框选完成后存储在 `AutomationPanelView::anchor_sel_rect` 中，用于：
@@ -255,6 +283,30 @@ impl AutomationPanelView {
         self.value_scroll = self.value_scroll.clamp(0.0, max_scroll);
     }
 
+    /// 力度值（1..=127）→ 面板局部 Y（含 `y_offset`）。
+    ///
+    /// 与 `shader.wgsl` 的力度 marker 顶点映射保持同一公式：上下各留出
+    /// 最大 marker 半径，内部走 `value_zoom`/`value_scroll` 的力度轴。
+    #[inline]
+    pub fn velocity_to_y(&self, base_radius: f32, velocity: f32) -> f32 {
+        let pad = velocity_marker_pad(base_radius);
+        let usable = (self.panel_height - pad * 2.0).max(0.0);
+        let t = (velocity - VELOCITY_MIN - self.value_scroll) * self.value_zoom / VELOCITY_SPAN;
+        self.y_offset + pad + (1.0 - t) * usable
+    }
+
+    /// 面板局部 Y → 力度值（1..=127，未 clamp 由调用方决定）。
+    #[inline]
+    pub fn velocity_from_y(&self, base_radius: f32, y: f32) -> f32 {
+        let pad = velocity_marker_pad(base_radius);
+        let usable = (self.panel_height - pad * 2.0).max(0.0);
+        if usable <= 0.0 {
+            return VELOCITY_MIN;
+        }
+        let t = 1.0 - (y - self.y_offset - pad) / usable;
+        VELOCITY_MIN + self.value_scroll + t * VELOCITY_SPAN / self.value_zoom
+    }
+
     /// 锚点成员数量（矩形态返回 `None`）。
     pub fn anchor_member_count(&self) -> Option<u64> {
         self.anchor_members.as_ref().map(NoteBitset::count)
@@ -480,5 +532,26 @@ mod anchor_rect_tests {
             AnchorSelection::Rects(&rects).state_hash(),
             AnchorSelection::Rects(&rects).state_hash()
         );
+    }
+    #[test]
+    fn velocity_axis_round_trips_full_range_with_pad() {
+        use super::{AutomationPanelView, VELOCITY_MARKER_RADIUS_DESKTOP, velocity_marker_pad};
+        let panel = AutomationPanelView {
+            panel_height: 80.0,
+            value_zoom: 1.0,
+            value_scroll: 0.0,
+            ..Default::default()
+        };
+        let pad = velocity_marker_pad(VELOCITY_MARKER_RADIUS_DESKTOP);
+        for velocity in 1u8..=127 {
+            let y = panel.velocity_to_y(VELOCITY_MARKER_RADIUS_DESKTOP, f32::from(velocity));
+            assert!(y >= pad - 0.01 && y <= 80.0 - pad + 0.01);
+            let back = panel.velocity_from_y(VELOCITY_MARKER_RADIUS_DESKTOP, y);
+            assert!((back - f32::from(velocity)).abs() < 0.01);
+        }
+        let top = panel.velocity_to_y(VELOCITY_MARKER_RADIUS_DESKTOP, 127.0);
+        let bottom = panel.velocity_to_y(VELOCITY_MARKER_RADIUS_DESKTOP, 1.0);
+        assert!((top - pad).abs() < 0.01);
+        assert!((bottom - (80.0 - pad)).abs() < 0.01);
     }
 }

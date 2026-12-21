@@ -167,3 +167,26 @@ fn mobile_curve_insert_and_raw_velocity_hit_share_desktop_rules() {
     s.pr_track_visible.clear();
     drop(s);
 }
+
+/// 移动端力度 1 也能按与 shader 一致的留白坐标命中。
+#[test]
+fn mobile_velocity_one_hit_uses_padded_axis() {
+    let mut doc = yinhe_editor_core::Document::empty();
+    doc.add_note(
+        1,
+        yinhe_core::NoteEvent {
+            id: 0,
+            key: 60,
+            start_tick: 100,
+            end_tick: 200,
+            velocity: 1,
+        },
+    );
+    let hit = super::edit::hit_velocity_note_for_doc(&doc, &[true], 1, 100.0, 1.0, 1.0, 80.0, 3.0)
+        .expect("vel=1 应命中");
+    assert_eq!(hit.velocity, 1);
+    assert!(
+        super::edit::hit_velocity_note_for_doc(&doc, &[true], 1, 100.0, 1.0, 1.0, 80.0, 3.0)
+            .is_some()
+    );
+}
