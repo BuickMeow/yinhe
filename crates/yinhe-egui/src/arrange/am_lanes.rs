@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use yinhe_types::time_format::format_tick_bar_beat_with_time_sig;
 use yinhe_types::{ArRow, ArRowLayout, AutomationLane, AutomationPanelView, AutomationTarget};
 use yinhe_types::{ArrangementView, AutomationEdit};
 use yinhe_wgpu::AutomationGhost;
@@ -514,38 +513,9 @@ pub(crate) fn interact_all(
 
         // tooltip：拖拽中显示 drag_info，否则 hover 超时显示 hover_info（与 PR 一致）。
         if let Some(tip) = drag_info.or(hover_info) {
-            let (lines, x, y): (Vec<String>, f32, f32) = match tip {
-                interaction::HoverTooltip::Anchor { tick, value, pos } => {
-                    let pos_str = if let Some((ppq, num, den, ts_events)) = am_ctx.bar_line_data {
-                        format_tick_bar_beat_with_time_sig(tick as f64, ppq, ts_events, num, den)
-                    } else {
-                        format!("{}", tick)
-                    };
-                    let val_str = if target == AutomationTarget::Tempo {
-                        format!("{:.2} BPM", value)
-                    } else {
-                        crate::piano_view::automation_panel::format_display_value(&target, value)
-                    };
-                    (vec![pos_str, val_str], pos.x, pos.y)
-                }
-                interaction::HoverTooltip::ControlPoint {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    pos,
-                } => (
-                    vec![
-                        format!("X1: {:.2}", x1),
-                        format!("Y1: {:.2}", y1),
-                        format!("X2: {:.2}", x2),
-                        format!("Y2: {:.2}", y2),
-                    ],
-                    pos.x,
-                    pos.y,
-                ),
-            };
-            crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, x, y);
+            let (lines, pos) =
+                interaction::tooltip_lines(&tip, &target, false, am_ctx.bar_line_data);
+            crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
         }
     }
 

@@ -1,6 +1,5 @@
 use eframe::egui;
 
-use yinhe_types::time_format::format_tick_bar_beat_with_time_sig;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 
 use crate::right_panel::{InfoContent, RightTab};
@@ -8,7 +7,6 @@ use crate::widgets::tools_panel::Tool;
 
 use super::interaction;
 use super::types::{AutomationEditCtx, PanelInteractionOut};
-use super::value::format_display_value;
 use super::velocity;
 
 /// 按面板模式分派编辑交互：Tempo / CC / PB / RPN / NRPN 走 lane 编辑；
@@ -194,40 +192,13 @@ pub(crate) fn dispatch_edit_interaction(
 
     // tooltip：拖拽中显示 drag_info，否则 hover 锚点/控制点超时显示 hover_info。
     if let (Some(tip), Some(ctx)) = (tooltip, edit_ctx) {
-        let (lines, x, y): (Vec<String>, f32, f32) = match tip {
-            interaction::HoverTooltip::Anchor { tick, value, pos } => {
-                let pos_str = if let Some((ppq, num, den, ts_events)) = ctx.bar_line_data {
-                    format_tick_bar_beat_with_time_sig(tick as f64, ppq, ts_events, num, den)
-                } else {
-                    format!("{}", tick)
-                };
-                let val_str = if panel.show_velocity {
-                    format!("{}", value.round() as i32)
-                } else if panel.selected_target == AutomationTarget::Tempo {
-                    format!("{:.2} BPM", value)
-                } else {
-                    format_display_value(&panel.selected_target, value)
-                };
-                (vec![pos_str, val_str], pos.x, pos.y)
-            }
-            interaction::HoverTooltip::ControlPoint {
-                x1,
-                y1,
-                x2,
-                y2,
-                pos,
-            } => (
-                vec![
-                    format!("X1: {:.2}", x1),
-                    format!("Y1: {:.2}", y1),
-                    format!("X2: {:.2}", x2),
-                    format!("Y2: {:.2}", y2),
-                ],
-                pos.x,
-                pos.y,
-            ),
-        };
-        crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, x, y);
+        let (lines, pos) = interaction::tooltip_lines(
+            &tip,
+            &panel.selected_target,
+            panel.show_velocity,
+            ctx.bar_line_data,
+        );
+        crate::widgets::tooltip::draw_hover_tooltip(ui.ctx(), &lines, pos.x, pos.y);
     }
     out
 }

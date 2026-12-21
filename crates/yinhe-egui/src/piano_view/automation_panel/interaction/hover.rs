@@ -40,3 +40,78 @@ pub(crate) struct ControlPointHit {
     pub(crate) pos: egui::Pos2,
     pub(crate) dist_sq: f32,
 }
+
+/// 把自动化悬停/拖拽提示统一格式化为多行文本 + 锚点位置。
+///
+/// PR 面板与 AR 展开 lane 共用同一份实现，避免 tick/value 文案分叉。
+pub(crate) fn tooltip_lines(
+    tip: &HoverTooltip,
+    target: &yinhe_types::AutomationTarget,
+    show_velocity: bool,
+    bar_line_data: Option<(u32, u8, u8, &[yinhe_types::TimeSigEvent])>,
+) -> (Vec<String>, egui::Pos2) {
+    use yinhe_types::time_format::format_tick_bar_beat_with_time_sig;
+    match tip {
+        HoverTooltip::Anchor { tick, value, pos } => {
+            let pos_str = if let Some((ppq, num, den, ts_events)) = bar_line_data {
+                format_tick_bar_beat_with_time_sig(*tick as f64, ppq, ts_events, num, den)
+            } else {
+                format!("{tick}")
+            };
+            let val_str = if show_velocity {
+                format!("{}", value.round() as i32)
+            } else if *target == yinhe_types::AutomationTarget::Tempo {
+                format!("{value:.2} BPM")
+            } else {
+                super::super::value::format_display_value(target, *value)
+            };
+            (vec![pos_str, val_str], *pos)
+        }
+        HoverTooltip::ControlPoint {
+            x1,
+            y1,
+            x2,
+            y2,
+            pos,
+        } => (
+            vec![
+                format!("X1: {x1:.2}"),
+                format!("Y1: {y1:.2}"),
+                format!("X2: {x2:.2}"),
+                format!("Y2: {y2:.2}"),
+            ],
+            *pos,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_lines_format_tempo_velocity_and_control_points() {
+        let pos = egui::pos2(10.0, 20.0);
+        let tip = HoverTooltip::Anchor {
+            tick: 480,
+            value: 140.0,
+            pos,
+        };
+        let (lines, p) = tooltip_lines(&tip, &yinhe_types::AutomationTarget::Tempo, false, None);
+        assert_eq!(lines[0], "480");
+        assert_eq!(lines[1], "140.00 BPM");
+        assert_eq!(p, pos);
+        let (lines, _) = tooltip_lines(&tip, &yinhe_types::AutomationTarget::Tempo, true, None);
+        assert_eq!(lines[1], "140");
+        let cp = HoverTooltip::ControlPoint {
+            x1: 0.1,
+            y1: 0.2,
+            x2: 0.3,
+            y2: 0.4,
+            pos,
+        };
+        let (lines, _) = tooltip_lines(&cp, &yinhe_types::AutomationTarget::Tempo, false, None);
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].starts_with("X1:"));
+    }
+}
