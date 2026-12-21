@@ -39,15 +39,17 @@ pub fn build_velocity_bars(
     {
         // 摘要按对齐页构建，物化整页实例；GPU 顶点阶段做视口裁剪，
         // 页内滚动/同档缩放无需重建实例层。
-        for b in summary.level(level) {
-            out.push(VelocityBarInstance {
+        let bars: Vec<VelocityBarInstance> = summary
+            .level(level)
+            .iter()
+            .map(|b| VelocityBarInstance {
                 tick: b.start_tick,
                 length: b.end_tick.saturating_sub(b.start_tick),
                 packed: VelocityBarInstance::pack(b.track, b.velocity, b.key),
                 reserved: 0,
-            });
-        }
-        sort_velocity_bars(out, track_selected);
+            })
+            .collect();
+        emit_merged_velocity_bars(out, bars, track_selected);
         return;
     }
     // 已进入摘要档但摘要尚未构建/尚未覆盖当前页：返回空基础层，由后台
@@ -65,7 +67,7 @@ pub fn build_velocity_bars(
     let pad_start = tick_start.max(0.0) as u32;
     let pad_end = tick_end.max(0.0) as u32;
 
-    let mut bars: Vec<VelocityBarInstance> = (0u8..=yinhe_types::MAX_KEY)
+    let bars: Vec<VelocityBarInstance> = (0u8..=yinhe_types::MAX_KEY)
         .into_par_iter()
         .flat_map_iter(|key| {
             stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
@@ -97,9 +99,68 @@ pub fn build_velocity_bars(
     // 最普通排列：按 (tick ASC, velocity DESC, track ASC) 排序后直接绘制。
     // rayon 并行收集顺序不确定，此排序保证逐帧确定性；同 tick 响音先画
     // （被覆盖），弱音后画（顶层可见）。
-    sort_velocity_bars(&mut bars, track_selected);
+    emit_merged_velocity_bars(out, bars, track_selected);
+}
 
-    out.extend(bars);
+/// 输出力度 marker：每个音符保留真实圆点（dot-only），同轨同力度的 gate
+/// 横线按可见覆盖区间合并成 line-only 实例，避免几十条同色线反复 alpha 叠加
+/// 随 LOD/播放切换改变深浅；合并线先画、圆点在上。
+fn emit_merged_velocity_bars(
+    out: &mut Vec<VelocityBarInstance>,
+    bars: Vec<VelocityBarInstance>,
+    track_selected: &std::collections::HashSet<u16>,
+) {
+    use std::collections::HashMap;
+    let mut dots: Vec<VelocityBarInstance> = Vec::with_capacity(bars.len());
+    let mut groups: HashMap<(u16, u8), Vec<(u32, u32)>> = HashMap::new();
+    for mut bar in bars {
+        let start = bar.tick;
+        let end = start.saturating_add(bar.length);
+        let group = (bar.track(), bar.velocity());
+        if let Some(ranges) = groups.get_mut(&group) {
+            ranges.push((start, end));
+        } else {
+            groups.insert(group, vec![(start, end)]);
+        }
+        bar.reserved = 4; // dot-only
+        dots.push(bar);
+    }
+    let mut lines: Vec<VelocityBarInstance> = Vec::with_capacity(groups.len());
+    for ((track, velocity), mut ranges) in groups {
+        if ranges.is_empty() {
+            continue;
+        }
+        ranges.sort_unstable();
+        let mut cur = ranges[0];
+        for (s, e) in ranges.into_iter().skip(1) {
+            if s <= cur.1 {
+                cur.1 = cur.1.max(e);
+            } else {
+                if cur.1 > cur.0 {
+                    lines.push(VelocityBarInstance {
+                        tick: cur.0,
+                        length: cur.1 - cur.0,
+                        packed: VelocityBarInstance::pack(track, velocity, 0),
+                        reserved: 2,
+                    });
+                }
+                cur = (s, e);
+            }
+        }
+        if cur.1 > cur.0 {
+            lines.push(VelocityBarInstance {
+                tick: cur.0,
+                length: cur.1 - cur.0,
+                packed: VelocityBarInstance::pack(track, velocity, 0),
+                reserved: 2,
+            });
+        }
+    }
+    let mut all = Vec::with_capacity(lines.len() + dots.len());
+    all.extend(lines);
+    all.extend(dots);
+    sort_velocity_bars(&mut all, track_selected);
+    out.extend(all);
 }
 
 /// 构建选中音符的力度 marker（LOD 摘要省略的选中音符也不丢失显示）。
@@ -197,7 +258,11 @@ pub(crate) fn sort_velocity_bars(
     bars.sort_unstable_by(|a, b| {
         let sa = track_selected.contains(&a.track());
         let sb = track_selected.contains(&b.track());
+        let la = (a.reserved & 2) != 0;
+        let lb = (b.reserved & 2) != 0;
         sa.cmp(&sb)
+            // 合并线先画（底层），圆点后画覆盖线端。
+            .then(lb.cmp(&la))
             .then(a.tick.cmp(&b.tick))
             .then(b.velocity().cmp(&a.velocity()))
             .then(b.track().cmp(&a.track()))
@@ -263,6 +328,8 @@ mod tests {
             None,
         );
         out.into_iter()
+            // 只返回圆点实例供旧断言检查；合并线在专门测试覆盖。
+            .filter(|b| b.reserved & 4 != 0)
             .map(|b| (b.tick, b.length, b.velocity(), b.track()))
             .collect()
     }
@@ -299,7 +366,11 @@ mod tests {
             &std::collections::HashSet::new(),
             Some(&summary),
         );
-        let mut velocities: Vec<u8> = out.iter().map(|b| b.velocity()).collect();
+        let mut velocities: Vec<u8> = out
+            .iter()
+            .filter(|b| b.reserved & 4 != 0)
+            .map(|b| b.velocity())
+            .collect();
         velocities.sort_unstable();
         assert_eq!(velocities, vec![30, 70, 110], "摘要档也必须保留三个力度层");
     }
@@ -384,7 +455,64 @@ mod tests {
             &std::collections::HashSet::new(),
             None,
         );
-        assert_eq!(out.len(), 1, "高倍率仍应构建原始 marker");
+        let dots = out.iter().filter(|b| b.reserved & 4 != 0).count();
+        let lines = out.iter().filter(|b| b.reserved & 2 != 0).count();
+        assert_eq!((dots, lines), (1, 1), "高倍率仍应构建圆点与合并线");
+    }
+
+    /// 同轨同力度重叠 gate 合并为一条线，圆点全部保留且线在圆点下方。
+    #[test]
+    fn merged_lines_cover_same_track_velocity_once() {
+        let notes = vec![
+            make_bar(100, 10, 80, 0),
+            make_bar(105, 20, 80, 0),
+            make_bar(50, 10, 80, 0),
+            make_bar(100, 20, 80, 1), // 不同轨不合并
+            make_bar(100, 20, 40, 0), // 不同力度不合并
+        ];
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        let view = AutomationPanelView::default();
+        let mut out = Vec::new();
+        build_velocity_bars(
+            &mut out,
+            800.0,
+            &src,
+            &view,
+            &[true; 4],
+            &std::collections::HashSet::new(),
+            None,
+        );
+        let dots: Vec<_> = out.iter().filter(|b| b.reserved & 4 != 0).collect();
+        let lines: Vec<_> = out.iter().filter(|b| b.reserved & 2 != 0).collect();
+        assert_eq!(dots.len(), 5, "每个真实音符保留圆点");
+        let mut merged: Vec<(u32, u32, u8, u16)> = lines
+            .iter()
+            .filter(|b| b.track() == 0 && b.velocity() == 80)
+            .map(|b| (b.tick, b.tick + b.length, b.velocity(), b.track()))
+            .collect();
+        merged.sort_unstable();
+        assert_eq!(merged, vec![(50, 60, 80, 0), (100, 125, 80, 0)]);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|b| b.track() == 1 && b.velocity() == 80)
+                .count(),
+            1,
+            "不同轨不合并"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|b| b.track() == 0 && b.velocity() == 40)
+                .count(),
+            1,
+            "不同力度不合并"
+        );
+        let first_dot = out.iter().position(|b| b.reserved & 4 != 0).unwrap();
+        let last_line = out.iter().rposition(|b| b.reserved & 2 != 0).unwrap();
+        assert!(last_line < first_dot, "合并线应在圆点之前绘制");
     }
 
     /// velocity=1 与其他力度一样显示（完整 1..=127 范围）。

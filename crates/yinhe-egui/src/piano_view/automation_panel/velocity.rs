@@ -471,56 +471,44 @@ fn hit_test_velocity_marker(
     let circle_slop_sq = circle_slop * circle_slop;
     let line_slop = 3.0;
 
-    let center_y = |m: &VelocityBarInstance| {
-        panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(m.velocity()))
-    };
-    let is_selected = |m: &VelocityBarInstance| {
-        let Some(midi) = midi else {
-            return false;
-        };
-        resolve_marker_note(Some(midi), *m).is_some_and(|note| {
-            marker_in_selection(&note, m.key(), selected, pr_sel_rect, pr_track_selected)
-        })
-    };
-    let circle_hit = |m: &VelocityBarInstance| {
-        let cx = x_offset + m.tick as f32 * ppu;
-        let cy = center_y(m);
-        let dx = pos.x - cx;
-        let dy = pos.y - cy;
-        dx * dx + dy * dy <= circle_slop_sq
-    };
-    let line_hit = |m: &VelocityBarInstance| {
-        let cx = x_offset + m.tick as f32 * ppu;
-        let cy = center_y(m);
-        let dy = pos.y - cy;
-        let gate_px = m.length as f32 * ppu;
-        dy.abs() <= line_slop && pos.x >= cx && pos.x <= cx + gate_px
-    };
-
     let selection_active = VelocitySelection {
         pr_sel_rect,
         pr_track_selected,
         selected,
     }
     .is_active();
-    // 选中层优先；存在选区时只允许命中选区成员，未选中项不参与编辑目标判定。
-    for pass in [true, false] {
-        if selection_active && !pass {
+    // 单遍从绘制最上层向下扫：圆点优先于横线（横线先记 fallback），
+    // 存在选区时只命中选区成员；合并线实例不参与命中。
+    let mut line_fallback: Option<VelocityBarInstance> = None;
+    for m in markers.iter().rev() {
+        if (m.reserved & 2) != 0 {
             continue;
         }
-        for m in markers.iter().rev() {
-            if circle_hit(m) && (is_selected(m) == pass) {
-                return Some(*m);
-            }
+        let cy = panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(m.velocity()));
+        let dy = (pos.y - cy).abs();
+        if dy > circle_slop && dy > line_slop {
+            continue;
         }
-        // 圆点均未命中才检查 gate 横线，避免横线抢走其他 marker 的圆点。
-        for m in markers.iter().rev() {
-            if line_hit(m) && (is_selected(m) == pass) {
-                return Some(*m);
+        if selection_active
+            && !resolve_marker_note(midi, *m).is_some_and(|note| {
+                marker_in_selection(&note, m.key(), selected, pr_sel_rect, pr_track_selected)
+            })
+        {
+            continue;
+        }
+        let cx = x_offset + m.tick as f32 * ppu;
+        let dx = pos.x - cx;
+        if dy <= circle_slop && dx * dx + dy * dy <= circle_slop_sq {
+            return Some(*m);
+        }
+        if line_fallback.is_none() && dy <= line_slop {
+            let gate_px = m.length as f32 * ppu;
+            if pos.x >= cx && pos.x <= cx + gate_px {
+                line_fallback = Some(*m);
             }
         }
     }
-    None
+    line_fallback
 }
 
 /// 从原始音符分桶查找鼠标附近的圆点候选（不依赖 LOD 摘要是否保留该音符）。
@@ -1757,6 +1745,49 @@ mod tests {
             &tracks,
         );
         assert!(edits.is_empty());
+    }
+
+    /// 合并线实例不参与命中，圆点与原始长度 gate 仍由实际 marker 命中。
+    #[test]
+    fn merged_line_instance_does_not_steal_hit() {
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let mut line = marker(50, 100, 64, 0, 0);
+        line.reserved = 2;
+        let mut dot = marker(100, 50, 64, 0, 60);
+        dot.reserved = 4;
+        let markers = [line, dot];
+        let y = panel.velocity_to_y(MARKER_RADIUS, 64.0);
+        let hit = hit_test_velocity_marker(
+            &markers,
+            egui::pos2(100.0, y),
+            grid,
+            grid,
+            &panel,
+            None,
+            &Selection::default(),
+            &empty_sel(),
+            &std::collections::HashSet::new(),
+        )
+        .expect("圆点应命中");
+        assert_eq!(hit.reserved & 4, 4, "应返回真实圆点而非合并线");
+        let line_hit = hit_test_velocity_marker(
+            &markers,
+            egui::pos2(125.0, y),
+            grid,
+            grid,
+            &panel,
+            None,
+            &Selection::default(),
+            &empty_sel(),
+            &std::collections::HashSet::new(),
+        )
+        .expect("gate 横线应命中");
+        assert_eq!(line_hit.tick, 100);
     }
 
     /// 渲染 marker 命中：选中层优先于后绘制的未选中层，横线亦同。

@@ -682,11 +682,16 @@ fn vs_main_velocity(
     let key = (packed >> 23u) & 0x1FFu;
     // reserved bit0 = 置顶层：选中的 marker 单独在 overlay 层绘制（压在所有未选中之上）。
     // 基础层跳过选中项，避免同一圆点被 alpha 混合两次导致边缘发暗/变粗。
+    // reserved: bit0 = 选中置顶层；bit1 = 合并后的线层；bit2 = 仅圆点。
     let is_overlay = (instance.data.w & 1u) != 0u;
+    let line_only = (instance.data.w & 2u) != 0u;
+    let dot_only = (instance.data.w & 4u) != 0u;
     let selected = in_selection_rects(tick, key, track)
         && !in_exclude_table(key | (track << 9u), tick)
         && selection_filter_passes(key, track, velocity, length);
-    if (is_overlay && !selected) || (!is_overlay && selected) {
+    // 合并线层属于基础层且覆盖多个音符，由 CPU 合并后统一绘制，不按代表音符
+    // 的选择态整段丢弃；圆点/选中层仍按精确选择态过滤。
+    if !line_only && ((is_overlay && !selected) || (!is_overlay && selected)) {
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return out;
     }
@@ -695,11 +700,19 @@ fn vs_main_velocity(
     let x_offset = u.keyboard_width - u.scroll_x;
 
     let marker_x = x_offset + f32(tick) * ppu;
-    let gate_px = f32(length) * ppu;
+    let gate_px = select(f32(length) * ppu, 0.0, dot_only || line_only);
     // 选中略微放大（CPU 命中留足余量，不依赖此视觉半径）。
-    let r = max(u.velocity_marker_radius * select(1.0, 1.25, selected), 2.0);
+    let r = select(
+        max(u.velocity_marker_radius * select(1.0, 1.25, selected), 2.0),
+        0.0,
+        line_only,
+    );
     let true_left = marker_x - r;
-    let true_right = max(marker_x + gate_px, marker_x + r);
+    let true_right = select(
+        max(marker_x + gate_px, marker_x + r),
+        marker_x + max(f32(length) * ppu, 1.0),
+        line_only,
+    );
     if true_right <= u.keyboard_width || true_left >= u.width {
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return out;
@@ -709,7 +722,7 @@ fn vs_main_velocity(
     // 左边界时会在视口最左侧生成一个假圆点。
     let pixel_x = max(true_left, u.keyboard_width);
     let pixel_w = max(true_right - pixel_x, 1.0);
-    let center_local_x = marker_x - (pixel_x + pixel_w * 0.5);
+    let center_local_x = select(marker_x - (pixel_x + pixel_w * 0.5), -pixel_w * 0.5, line_only);
 
     // Y from velocity: 1..=127 全量程（含 vel=1），上下留出最大圆点半径，
     // 与 `AutomationPanelView::velocity_to_y` 共用同一映射。
@@ -719,8 +732,8 @@ fn vs_main_velocity(
     let vel_f = f32(max(velocity, 1u) - 1u);
     let t = (vel_f - u.value_scroll) * u.value_zoom / 126.0;
     let center_y = pad + (1.0 - t) * usable;
-    let pixel_y = center_y - r;
-    let pixel_h = r * 2.0;
+    let pixel_y = select(center_y - r, center_y - 2.0, line_only);
+    let pixel_h = select(r * 2.0, 4.0, line_only);
 
     // 4 顶点 + 共享 index buffer（与 note 相同：[0,1,2, 1,3,2]）。
     var pos = array<vec2<f32>, 4>(
@@ -766,7 +779,8 @@ fn vs_main_velocity(
 
     out.radius = r;
     out.border_width = max(u.velocity_line_width, 1.0);
-    out.fill_ratio = 1.0;
+    // fill_ratio 在力度管线里复用为模式：1=圆点+线，2=仅线，3=仅圆点。
+    out.fill_ratio = select(select(1.0, 3.0, dot_only), 2.0, line_only);
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
@@ -966,13 +980,20 @@ fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
     let border = max(in.border_width, 1.0);
 
     // 圆心由顶点阶段传入 quad 局部坐标（quad 左缘被视口裁剪时仍保持真实位置）。
+    let mode = in.fill_ratio;
+    let draw_circle = abs(mode - 2.0) > 0.5;
+    let draw_line = abs(mode - 3.0) > 0.5;
     let center = vec2<f32>(in.label_rect.x, 0.0);
     let d = length(p - center);
 
     // 圆点：外圈描边 + 内部填充。
-    let outer = 1.0 - smoothstep(r - 0.5, r + 0.5, d);
-    let inner_r = max(r - border, 0.0);
-    let inner = 1.0 - smoothstep(inner_r - 0.5, inner_r + 0.5, d);
+    var outer = 0.0;
+    var inner = 0.0;
+    if (draw_circle) {
+        outer = 1.0 - smoothstep(r - 0.5, r + 0.5, d);
+        let inner_r = max(r - border, 0.0);
+        inner = 1.0 - smoothstep(inner_r - 0.5, inner_r + 0.5, d);
+    }
     let border_a = max(outer - inner, 0.0);
     let fill_a = inner;
 
@@ -981,7 +1002,11 @@ fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
     let line_hi = in.half_size.x;
     let in_line = select(0.0, 1.0, p.x >= line_lo && p.x <= line_hi);
     let line_d = abs(p.y);
-    let line_a = (1.0 - smoothstep(0.5, 1.5, line_d)) * in_line * 0.55;
+    let line_a = select(
+        0.0,
+        (1.0 - smoothstep(0.5, 1.5, line_d)) * in_line * 0.55,
+        draw_line,
+    );
 
     var rgb = in.color.rgb;
     var alpha = line_a;
