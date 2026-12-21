@@ -28,15 +28,15 @@ struct SurfaceOffsets {
 }
 
 const DARK_OFFSETS: SurfaceOffsets = SurfaceOffsets {
-    workspace: -0.0339,
-    bg_elevated: 0.0124,
-    surface: 0.0369,
-    control: 0.0804,
-    surface_3: 0.1000,
-    hover: 0.1376,
-    input: -0.0513,
-    stripe: 0.0150,
-    track: -0.0513,
+    workspace: -0.0504,
+    bg_elevated: 0.0163,
+    surface: 0.0323,
+    control: 0.0638,
+    surface_3: 0.0909,
+    hover: 0.1211,
+    input: -0.0678,
+    stripe: 0.0163,
+    track: -0.0678,
 };
 
 const LIGHT_OFFSETS: SurfaceOffsets = SurfaceOffsets {
@@ -52,7 +52,7 @@ const LIGHT_OFFSETS: SurfaceOffsets = SurfaceOffsets {
 };
 
 /// 自动画布相对面板底色的明度偏移：暗色下沉、亮色抬升。
-const DARK_CANVAS_OFFSET: f32 = -0.0646;
+const DARK_CANVAS_OFFSET: f32 = -0.0811;
 const LIGHT_CANVAS_OFFSET: f32 = 0.0681;
 
 /// 画布键色相对画布底色的 OKLCH L 偏移（按画布极性选择）。
@@ -795,6 +795,10 @@ mod tests {
         let l = |c: Rgba| Oklch::from_rgba(c).l;
         // 两套模式统一：外围 < 工具栏 < 面板 < 卡片 < 控件 < 悬停
         assert!(l(res.workspace_bg) < l(res.app_bg));
+        assert!(
+            l(res.app_bg) - l(res.workspace_bg) >= 0.045,
+            "岛与连续窗口底层之间应有明确明度差"
+        );
         assert!(l(res.bg_elevated) > l(res.app_bg));
         assert!(l(res.surface) > l(res.bg_elevated));
         assert!(l(res.surface_2) > l(res.surface));
@@ -852,10 +856,10 @@ mod tests {
             );
         };
         let dark = ThemeConfig::GRAPHITE.resolve(ThemeMode::Dark);
-        close(dark.workspace_bg, (0x1C, 0x1C, 0x1C), "暗色窗口外围", 2);
-        close(dark.bg_elevated, (0x27, 0x27, 0x27), "暗色顶部工具栏", 2);
-        close(dark.app_bg, (0x24, 0x24, 0x24), "暗色面板", 2);
-        close(dark.surface, (0x2D, 0x2D, 0x2D), "暗色卡片", 2);
+        close(dark.workspace_bg, (0x1C, 0x1C, 0x1C), "暗色窗口底层", 2);
+        close(dark.app_bg, (0x28, 0x28, 0x28), "暗色岛主体", 2);
+        close(dark.bg_elevated, (0x2C, 0x2C, 0x2C), "暗色浮起面", 2);
+        close(dark.surface, (0x30, 0x30, 0x30), "暗色岛内卡片", 2);
         close(dark.control_bg, (0x38, 0x38, 0x38), "暗色控件", 2);
         close(dark.surface_hover, (0x47, 0x47, 0x47), "暗色悬停", 2);
         close(dark.input_bg, (0x18, 0x18, 0x18), "暗色输入区", 2);

@@ -151,7 +151,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
         .exact_size(crate::theme::PLAYBACK_BAR_H)
         .frame(egui::Frame {
             inner_margin: egui::Margin::symmetric(crate::theme::WINDOW_EDGE_PAD as i8, 0),
-            fill: crate::theme::bg_elevated(),
+            fill: crate::theme::workspace_bg(),
             ..Default::default()
         })
         .show(ui, |ui| {

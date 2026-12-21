@@ -77,7 +77,6 @@ macro_rules! theme_getters {
 theme_getters! {
     app_bg => app_bg,
     workspace_bg => workspace_bg,
-    bg_elevated => bg_elevated,
     control_bg => control_bg,
     input_bg => input_bg,
     text_primary => text_primary,

@@ -215,7 +215,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
         // 在两帧间跳动（内容区忽高忽低，wgpu 纹理边缘露出一条黑边）。
         .exact_size(crate::theme::ACTION_BAR_H)
         .frame(egui::Frame {
-            fill: crate::theme::bg_elevated(),
+            fill: crate::theme::workspace_bg(),
             inner_margin: egui::Margin {
                 left: 8,
                 right: 8,

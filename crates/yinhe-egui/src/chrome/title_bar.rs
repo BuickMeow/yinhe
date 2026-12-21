@@ -101,7 +101,7 @@ pub(crate) fn show(
     egui::Panel::top("title_bar")
         .show_separator_line(false)
         .frame(egui::Frame {
-            fill: crate::theme::bg_elevated(),
+            fill: crate::theme::workspace_bg(),
             inner_margin: egui::Margin::ZERO,
             outer_margin: egui::Margin::ZERO,
             ..Default::default()
@@ -682,7 +682,7 @@ mod tests {
         h.run();
         let label = t!("menu.file").to_string();
         let rect = h.get_by_label(label.as_str()).rect();
-        let hover_fill = crate::theme::hover_color(crate::theme::bg_elevated());
+        let hover_fill = crate::theme::hover_color(crate::theme::workspace_bg());
         fn has_fill(h: &Harness<'_, TbState>, rect: egui::Rect, fill: egui::Color32) -> bool {
             h.output().shapes.iter().any(|cs| {
                 matches!(&cs.shape, egui::Shape::Rect(r)
@@ -699,6 +699,20 @@ mod tests {
             has_fill(&h, rect, hover_fill),
             "悬停菜单按钮应绘制浅色反馈底 {hover_fill:?}"
         );
+    }
+
+    /// 顶栏属于连续窗口底层：整条标题栏必须使用 workspace_bg，而不是抬升面颜色。
+    #[test]
+    fn title_bar_sits_on_workspace_base() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        h.run();
+        let base = crate::theme::workspace_bg();
+        let filled = h.output().shapes.iter().any(|cs| {
+            matches!(&cs.shape, egui::Shape::Rect(r)
+                if r.fill == base && r.rect.width() >= 1180.0 && r.rect.height() >= TITLE_BAR_HEIGHT - 1.0)
+        });
+        assert!(filled, "标题栏底层应为连续窗口底层 workspace_bg");
     }
 
     /// 空白区按住拖动仍应启动窗口拖动。

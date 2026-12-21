@@ -115,7 +115,7 @@ pub struct ThemeConfig {
 }
 
 impl ThemeConfig {
-    /// 默认：专业石墨暗色（面板 #242424，强调 #0078D4）。
+    /// 默认：专业石墨暗色（窗口底层 #1C1C1C，岛主体 #282828，强调 #0078D4）。
     pub const GRAPHITE: Self = Self {
         tint_hue: 260.0,
         tint_chroma: 0.0,
@@ -123,7 +123,7 @@ impl ThemeConfig {
         accent: DEFAULT_ACCENT,
         grid_strength: GRID_STRENGTH_DEFAULT,
         light: ThemeLightness::follow(0.8172),
-        dark: ThemeLightness::follow(0.2603),
+        dark: ThemeLightness::follow(0.2768),
     };
 
     pub const MOONLIGHT: Self = Self {

@@ -20,7 +20,7 @@ mod tests {
     #[test]
     fn tokens_match_redesign_css() {
         let dark = tokens::Palette::dark();
-        assert_eq!(dark.bg, eframe::egui::Color32::from_rgb(0x24, 0x24, 0x24));
+        assert_eq!(dark.bg, eframe::egui::Color32::from_rgb(0x28, 0x28, 0x28));
         assert_eq!(dark.text, eframe::egui::Color32::from_rgb(0xE8, 0xE8, 0xE8));
         assert_eq!(dark.accent, eframe::egui::Color32::from_rgb(0, 0x78, 0xD4));
         let light = tokens::Palette::light();

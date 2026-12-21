@@ -202,7 +202,7 @@ fn menu_button(ui: &mut egui::Ui, id: &str, label: &str, btn_size: egui::Vec2) -
                 .font(crate::chrome::titlebar_layout::menu_text_font(ui.ctx()))
                 .color(crate::theme::text_primary()),
             btn_size,
-            crate::theme::bg_elevated(),
+            crate::theme::workspace_bg(),
         )
     })
     .inner
