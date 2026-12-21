@@ -378,8 +378,12 @@ mod tests {
         assert!(s.level_for_ppu(1.0).is_none(), "16 块 > 2px 回原始路径");
     }
 
-    /// 稀疏二维覆盖摘要基准（1M 音符 × 不同力度/gate 分布）。
-    /// 运行：cargo test -p yinhe-wgpu --release velocity_summary_bench -- --ignored --nocapture
+    /// 稀疏二维覆盖摘要基准（默认 1M，可用 `YINHE_VELOCITY_BENCH_NOTES` 放大）。
+    ///
+    /// 运行：
+    /// `cargo test -p yinhe-wgpu --release velocity_summary_bench -- --ignored --nocapture`
+    /// 1 亿音符：
+    /// `YINHE_VELOCITY_BENCH_NOTES=100000000 cargo test -p yinhe-wgpu --release velocity_summary_bench -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn velocity_summary_bench() {
@@ -403,12 +407,17 @@ mod tests {
             }
         }
         let total_ticks = 10_000_000u64;
-        let notes_per_key = 7_812usize; // ≈1M notes across 128 keys
+        let total_notes = std::env::var("YINHE_VELOCITY_BENCH_NOTES")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(1_000_000)
+            .max(128);
+        let notes_per_key = (total_notes / 128).max(1);
         let mut buckets = Vec::with_capacity(128);
         for key in 0..128u16 {
             let mut notes = Vec::with_capacity(notes_per_key);
             for i in 0..notes_per_key {
-                let tick = ((i as u64 * total_ticks) / notes_per_key as u64) as u32;
+                let tick = (((i as u64) * total_ticks) / notes_per_key as u64) as u32;
                 let velocity = 2 + ((i * 37 + key as usize * 11) % 126) as u8;
                 let gate = 10 + ((i * 13 + key as usize) % 480) as u32;
                 notes.push(Note {
