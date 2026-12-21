@@ -874,6 +874,9 @@ impl InstanceRenderer {
         midi: Option<&Arc<yinhe_core::YinModel>>,
         track_visible: &[bool],
         vs_key: u64,
+        ppu: f32,
+        tick_lo: u32,
+        tick_hi: u32,
     ) {
         if let Some((rx, _)) = self.velocity_rebuild.as_ref() {
             match rx.try_recv() {
@@ -899,9 +902,12 @@ impl InstanceRenderer {
                 .name("yinhe-velocity-summary".into())
                 .stack_size(8 * 1024 * 1024)
                 .spawn(move || {
-                    let summary = Arc::new(crate::automation::VelocitySummary::build(
+                    let summary = Arc::new(crate::automation::VelocitySummary::build_view(
                         model.as_ref(),
                         &track_visible,
+                        ppu,
+                        tick_lo,
+                        tick_hi,
                     ));
                     let _ = tx.send(summary);
                 });

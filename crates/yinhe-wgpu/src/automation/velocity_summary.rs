@@ -34,8 +34,29 @@ pub struct VelocityBlock {
 }
 
 /// 力度条摘要：与 `SUMMARY_BLOCK_TICKS` 对齐的每档块列表。
+///
+/// 生产路径使用 [`VelocitySummary::build_view`] 只构建当前视口/档位，避免为
+/// 1 亿音符保存全曲全档位的二维单元；`build` 保留给测试与离线全量基准。
 pub struct VelocitySummary {
     levels: Vec<Vec<VelocityBlock>>,
+    /// 视口摘要绑定的档位与可见 tick 范围（全量摘要为 None）。
+    view: Option<ViewBinding>,
+}
+
+#[derive(Clone, Copy)]
+struct ViewBinding {
+    level: usize,
+    tick_lo: u32,
+    tick_hi: u32,
+}
+
+/// 视口摘要最多保留的块数（约等于最宽视口在 2px 块下的可见块数上限）。
+const MAX_VIEW_BLOCKS: u32 = 2048;
+
+fn level_index_for_ppu(ppu: f32) -> Option<usize> {
+    SUMMARY_BLOCK_TICKS
+        .iter()
+        .position(|&block| block as f32 * ppu <= VELOCITY_SUMMARY_MAX_PX)
 }
 
 /// 块内一个力度层的代表区间（互不包含的真实 gate 区间）。
@@ -67,6 +88,125 @@ impl Best {
     }
 }
 
+/// 构建单个档位；`block_range = Some((lo_block, hi_block, tick_lo, tick_hi))`
+/// 时只扫描视口相交音符并沿用非空块列表。
+fn build_level(
+    midi: &dyn NoteSource,
+    track_visible: &[bool],
+    block_ticks: u32,
+    block_base: u32,
+    block_range: Option<(u32, u32, u32, u32)>,
+) -> Vec<VelocityBlock> {
+    let (nblocks, scan_lo, scan_hi) = match block_range {
+        Some((lo, hi, tick_lo, tick_hi)) => (hi.saturating_sub(lo) as usize, tick_lo, tick_hi),
+        None => {
+            let total_ticks = midi
+                .tick_length()
+                .unwrap_or(0)
+                .clamp(1, u64::from(u32::MAX)) as u32;
+            ((total_ticks / block_ticks + 1) as usize, 0, u32::MAX)
+        }
+    };
+    if nblocks == 0 {
+        return Vec::new();
+    }
+    let mut blocks: Vec<Vec<VelocityGroup>> = (0..nblocks).map(|_| Vec::new()).collect();
+    for key in 0u8..=MAX_KEY {
+        let notes: Box<dyn Iterator<Item = &yinhe_types::Note> + '_> =
+            if scan_lo == 0 && scan_hi == u32::MAX {
+                Box::new(midi.key_notes(key).iter())
+            } else {
+                Box::new(
+                    midi.key_notes_in_range(key, scan_lo, scan_hi)
+                        .filter(move |n| n.end_tick > scan_lo && n.start_tick < scan_hi),
+                )
+            };
+        for note in notes {
+            if note.velocity <= 1 {
+                continue;
+            }
+            if !track_visible
+                .get(note.track as usize)
+                .copied()
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let note_block = note.start_tick / block_ticks;
+            let idx = if block_range.is_some() {
+                (note_block.clamp(block_base, block_base + nblocks as u32 - 1) - block_base)
+                    as usize
+            } else {
+                note_block as usize
+            };
+            if idx >= nblocks {
+                continue;
+            }
+            let groups = &mut blocks[idx];
+            let pos = match groups.binary_search_by_key(&note.velocity, |g| g.velocity) {
+                Ok(i) => i,
+                Err(i) => {
+                    groups.insert(
+                        i,
+                        VelocityGroup {
+                            velocity: note.velocity,
+                            reps: Vec::new(),
+                        },
+                    );
+                    i
+                }
+            };
+            let cand = Best {
+                start: note.start_tick,
+                end: note.end_tick,
+                velocity: note.velocity,
+                track: note.track,
+                key,
+            };
+            let reps = &mut groups[pos].reps;
+            if reps
+                .iter()
+                .any(|r| r.start <= cand.start && r.end >= cand.end)
+            {
+                continue;
+            }
+            reps.retain(|r| !(cand.start <= r.start && cand.end >= r.end));
+            reps.push(cand);
+        }
+    }
+    let mut out = Vec::new();
+    for groups in &mut blocks {
+        for group in groups {
+            if group.reps.len() > 2 {
+                let first = *group
+                    .reps
+                    .iter()
+                    .min_by_key(|r| (r.start, std::cmp::Reverse(r.end)))
+                    .expect("len > 2");
+                let last = *group
+                    .reps
+                    .iter()
+                    .max_by_key(|r| (r.end, std::cmp::Reverse(r.start)))
+                    .expect("len > 2");
+                group.reps.clear();
+                group.reps.push(first);
+                if last.start != first.start
+                    || last.end != first.end
+                    || last.track != first.track
+                    || last.key != first.key
+                {
+                    group.reps.push(last);
+                }
+            }
+            for rep in &group.reps {
+                out.push(rep.to_block());
+            }
+        }
+    }
+    out.sort_unstable_by_key(|b| (b.start_tick, b.key, b.track, b.velocity, b.end_tick));
+    out
+}
+
 impl VelocitySummary {
     /// 遍历全量音符构建所有档位。过滤规则与 `build_velocity_bars` 一致：
     /// track_visible 与 velocity > 1。
@@ -76,113 +216,80 @@ impl VelocitySummary {
     /// 每块最多 2 条的稀疏列表并按 tick 排序。按共享档位列表并行，总墙钟约为单遍
     /// 扫描的时间。
     pub fn build(midi: &dyn NoteSource, track_visible: &[bool]) -> Self {
-        let total_ticks = midi
-            .tick_length()
-            .unwrap_or(0)
-            .clamp(1, u64::from(u32::MAX)) as u32;
         let levels: Vec<Vec<VelocityBlock>> = SUMMARY_BLOCK_TICKS
             .par_iter()
-            .map(|&block_ticks| {
-                let nblocks = (total_ticks / block_ticks + 1) as usize;
-                // 每个块按力度升序保存非空力度组；块内互不包含的 gate 区间。
-                let mut blocks: Vec<Vec<VelocityGroup>> =
-                    (0..nblocks).map(|_| Vec::new()).collect();
-                for key in 0u8..=MAX_KEY {
-                    for note in midi.key_notes(key).iter() {
-                        if note.velocity <= 1 {
-                            continue;
-                        }
-                        if !track_visible
-                            .get(note.track as usize)
-                            .copied()
-                            .unwrap_or(true)
-                        {
-                            continue;
-                        }
-                        let idx = (note.start_tick / block_ticks) as usize;
-                        let groups = &mut blocks[idx];
-                        let pos = match groups.binary_search_by_key(&note.velocity, |g| g.velocity)
-                        {
-                            Ok(i) => i,
-                            Err(i) => {
-                                groups.insert(
-                                    i,
-                                    VelocityGroup {
-                                        velocity: note.velocity,
-                                        reps: Vec::new(),
-                                    },
-                                );
-                                i
-                            }
-                        };
-                        let cand = Best {
-                            start: note.start_tick,
-                            end: note.end_tick,
-                            velocity: note.velocity,
-                            track: note.track,
-                            key,
-                        };
-                        let reps = &mut groups[pos].reps;
-                        // 已有区间完整覆盖候选（含完全相同）→ 视觉无新增，省略。
-                        if reps
-                            .iter()
-                            .any(|r| r.start <= cand.start && r.end >= cand.end)
-                        {
-                            continue;
-                        }
-                        // 候选完整覆盖已有区间 → 只保留更长的完整 gate 覆盖；
-                        // 部分重叠/不重叠区间都保留，不填平中间真实空隙。
-                        reps.retain(|r| !(cand.start <= r.start && cand.end >= r.end));
-                        reps.push(cand);
-                    }
-                }
-                let mut out = Vec::new();
-                for groups in &mut blocks {
-                    for group in groups {
-                        // 一个块宽 ≤2px；同力度层只保留「最早起点」与「最远终点」
-                        // 两个极值代表即可覆盖可见轮廓，中间被夹住的区间是视觉冗余。
-                        if group.reps.len() > 2 {
-                            let first = *group
-                                .reps
-                                .iter()
-                                .min_by_key(|r| (r.start, std::cmp::Reverse(r.end)))
-                                .expect("len > 2");
-                            let last = *group
-                                .reps
-                                .iter()
-                                .max_by_key(|r| (r.end, std::cmp::Reverse(r.start)))
-                                .expect("len > 2");
-                            group.reps.clear();
-                            group.reps.push(first);
-                            if last.start != first.start
-                                || last.end != first.end
-                                || last.track != first.track
-                                || last.key != first.key
-                            {
-                                group.reps.push(last);
-                            }
-                        }
-                        for rep in &group.reps {
-                            out.push(rep.to_block());
-                        }
-                    }
-                }
-                out.sort_unstable_by_key(|b| {
-                    (b.start_tick, b.key, b.track, b.velocity, b.end_tick)
-                });
-                out
-            })
+            .map(|&block_ticks| build_level(midi, track_visible, block_ticks, 0, None))
             .collect();
-        Self { levels }
+        Self { levels, view: None }
+    }
+
+    /// 生产路径：只构建当前 ppu 档位 + 可见 tick 范围的摘要。
+    ///
+    /// 输出上限由可见块数 × 每块最多 252 个代表决定（典型视口 < 1MiB），
+    /// 不再随全曲音符数/时间长度线性膨胀。长音符按交点归入可见首块且保留
+    /// 真实 start/end，绘制仍由调用方按可见 tick 裁剪。
+    pub fn build_view(
+        midi: &dyn NoteSource,
+        track_visible: &[bool],
+        ppu: f32,
+        tick_lo: u32,
+        tick_hi: u32,
+    ) -> Self {
+        let mut levels: Vec<Vec<VelocityBlock>> =
+            (0..SUMMARY_BLOCK_TICKS.len()).map(|_| Vec::new()).collect();
+        let Some(level) = level_index_for_ppu(ppu) else {
+            return Self { levels, view: None };
+        };
+        let tick_lo = tick_lo.min(tick_hi.saturating_sub(1));
+        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
+        let base_block = SUMMARY_BLOCK_TICKS[level].max(1);
+        let span = tick_hi.saturating_sub(tick_lo).max(1);
+        // 极低 ppu 下即使 4096 块也可能一屏上千块；同步放大有效块宽，
+        // 保证任何缩放下单次摘要输出有确定上界。档位由 ppu 仍选 level。
+        let effective_block = base_block.max(span.div_ceil(MAX_VIEW_BLOCKS));
+        let block_lo = tick_lo / effective_block;
+        let block_hi = ((tick_hi.saturating_sub(1)) / effective_block)
+            .max(block_lo)
+            .saturating_add(1);
+        levels[level] = build_level(
+            midi,
+            track_visible,
+            effective_block,
+            block_lo,
+            Some((block_lo, block_hi, tick_lo, tick_hi)),
+        );
+        Self {
+            levels,
+            view: Some(ViewBinding {
+                level,
+                tick_lo,
+                tick_hi,
+            }),
+        }
     }
 
     /// 按 ppu 选档（块宽 ≤ `VELOCITY_SUMMARY_MAX_PX` 的最大档；未构建的档
     /// 返回 None，由调用方向更细档/原始路径回退）。
     pub fn level_for_ppu(&self, ppu: f32) -> Option<usize> {
-        let best = SUMMARY_BLOCK_TICKS
-            .iter()
-            .position(|&block| block as f32 * ppu <= VELOCITY_SUMMARY_MAX_PX)?;
+        let best = level_index_for_ppu(ppu)?;
+        if let Some(view) = self.view {
+            return (view.level == best).then_some(best);
+        }
         (best..self.levels.len()).find(|&level| !self.levels[level].is_empty())
+    }
+
+    /// 视口摘要版选档：除 ppu 档位外还要求 summary 覆盖当前可见 tick 范围；
+    /// 不覆盖时返回 None，由渲染走原始音符路径等待后台重建。
+    pub fn level_for_view(&self, ppu: f32, tick_lo: f64, tick_hi: f64) -> Option<usize> {
+        let level = self.level_for_ppu(ppu)?;
+        if let Some(view) = self.view {
+            let lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+            let hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+            if view.tick_lo > lo || view.tick_hi < hi {
+                return None;
+            }
+        }
+        Some(level)
     }
 
     pub fn level(&self, level: usize) -> &[VelocityBlock] {
@@ -378,6 +485,30 @@ mod tests {
         assert!(s.level_for_ppu(1.0).is_none(), "16 块 > 2px 回原始路径");
     }
 
+    /// 视口摘要只保留单档可见窗口，输出不随全曲长度/音符密度增长。
+    #[test]
+    fn view_summary_is_scoped_to_level_and_visible_range() {
+        let mut notes = Vec::new();
+        for i in 0..2000u32 {
+            notes.push(make_gate(i * 10, 20, 50 + (i % 5) as u8, 0));
+        }
+        notes.sort_by_key(|n| n.start_tick);
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        // ppu=0.001 命中 1024 tick 档；可见窗口 5000..15000
+        let s = VelocitySummary::build_view(&src, &[true; 4], 0.001, 5_000, 15_000);
+        assert_eq!(s.level_for_view(0.001, 5_000.0, 15_000.0), Some(1));
+        assert!(s.level_for_view(0.001, 0.0, 15_000.0).is_none());
+        assert!(
+            s.level(1)
+                .iter()
+                .all(|b| b.end_tick > 5_000 && b.start_tick < 15_000),
+            "视口摘要只含可见窗口相交代表"
+        );
+        assert!(s.level(0).is_empty() && s.level(2).is_empty());
+    }
+
     /// 稀疏二维覆盖摘要基准（默认 1M，可用 `YINHE_VELOCITY_BENCH_NOTES` 放大）。
     ///
     /// 运行：
@@ -434,15 +565,20 @@ mod tests {
             buckets,
             total_ticks,
         };
+        // 生产路径：当前屏宽约 1000px、ppu=0.001 命中 1024 tick 档，
+        // 只构建可见 1,000,000 tick 窗口（不再全曲全档位）。
+        let ppu = 0.001f32;
+        let view_span = (1000.0 / ppu).max(1.0) as u32;
         let t0 = std::time::Instant::now();
-        let summary = VelocitySummary::build(&src, &[true; 8]);
+        let summary =
+            VelocitySummary::build_view(&src, &[true; 8], ppu, 1_000_000, 1_000_000 + view_span);
         let ms = t0.elapsed().as_secs_f64() * 1e3;
-        let mut total_cells = 0usize;
+        let total_cells: usize = summary.levels.iter().map(Vec::len).sum();
         for (level, &block_ticks) in SUMMARY_BLOCK_TICKS.iter().enumerate() {
-            let cells = summary.level(level).len();
-            total_cells += cells;
-            let nblocks = (total_ticks as usize / block_ticks as usize) + 1;
-            println!("block={block_ticks:>4} blocks={nblocks:>7} cells={cells:>8}");
+            println!(
+                "block={block_ticks:>4} cells={:>8}",
+                summary.level(level).len()
+            );
         }
         println!(
             "notes≈{} build={ms:.1}ms cells_total={} output_bytes≈{:.1}MiB",

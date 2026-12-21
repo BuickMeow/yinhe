@@ -490,8 +490,22 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
     {
         let visible = effective_visible(&pr_track_visible, display_track);
         let tv_hash = yinhe_wgpu::hash_bools(&visible);
-        t.renderer
-            .poll_velocity_summary(Some(model), &visible, revision ^ tv_hash.rotate_left(32));
+        let ppu = pr_view.base.pixels_per_tick;
+        let (tick_lo, tick_hi) = pr_view.visible_tick_range(w);
+        let tick_lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let tick_hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+        let vs_key = revision
+            ^ tv_hash.rotate_left(32)
+            ^ ((u64::from(tick_lo) << 32) | u64::from(tick_hi))
+            ^ (u64::from(ppu.to_bits()) << 1);
+        t.renderer.poll_velocity_summary(
+            Some(model),
+            &visible,
+            vs_key,
+            ppu,
+            tick_lo,
+            tick_hi.max(tick_lo.saturating_add(1)),
+        );
         // 把当前摘要发布给 Dart（键 = 摘要实际对应的 vs_key）。
         // 尚未重建完成时发布的是旧摘要，Dart 用键比对后自行重试。
         match t.renderer.velocity_summary() {

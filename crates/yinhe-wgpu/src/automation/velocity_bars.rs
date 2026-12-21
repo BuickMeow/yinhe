@@ -35,7 +35,7 @@ pub fn build_velocity_bars(
     // LOD：ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时从预计算摘要切片；
     // 摘要按「块 × 力度层」保留二维视觉覆盖，每条仍是真实音符的区间。
     if let Some(summary) = summary
-        && let Some(level) = summary.level_for_ppu(view.base.pixels_per_tick)
+        && let Some(level) = summary.level_for_view(view.base.pixels_per_tick, tick_start, tick_end)
     {
         for b in summary.level(level) {
             if f64::from(b.start_tick) > tick_end {

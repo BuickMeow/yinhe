@@ -596,7 +596,7 @@ pub fn velocity_bars() -> Vec<f64> {
         let Some(summary) = crate::velocity_cache::get(velocity_key(&s)) else {
             return Vec::new();
         };
-        let Some(level) = summary.level_for_ppu(ppu) else {
+        let Some(level) = summary.level_for_view(ppu, scan_lo, scan_hi) else {
             return Vec::new();
         };
         for b in summary.level(level) {
