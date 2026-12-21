@@ -15,6 +15,7 @@ pub(crate) enum KeySelectReq {
 type OverlayOutcome = (
     Option<SelectionAction>,
     Option<crate::widgets::time_ruler::MarkerEdit>,
+    Option<crate::widgets::event_rows_edit::EventRowEdit>,
     Option<ClipResizeReq>,
     Option<KeySelectReq>,
 );
@@ -561,6 +562,7 @@ pub(crate) fn draw_overlays(
 
     // ── 固定 Clip 边界行 + 可选事件行（横向 PR）──
     let mut marker_edit: Option<crate::widgets::time_ruler::MarkerEdit> = None;
+    let mut event_row_edit: Option<crate::widgets::event_rows_edit::EventRowEdit> = None;
     let mut clip_resize: Option<(u16, u32, u32, u32)> = None;
     if event_rows_rect.height() > 0.0 {
         // 顶部固定行与垂直滚动条之间的夹角补底，避免露出窗口底色。
@@ -764,6 +766,7 @@ pub(crate) fn draw_overlays(
                 cursor_tick,
             );
             marker_edit = rows.marker_edit;
+            event_row_edit = rows.event_edit;
             if rows.jumped {
                 selected.clear_rects();
                 sel_rect.clear();
@@ -788,7 +791,13 @@ pub(crate) fn draw_overlays(
         );
     }
 
-    (sel_action, marker_edit, clip_resize, key_select_req)
+    (
+        sel_action,
+        marker_edit,
+        event_row_edit,
+        clip_resize,
+        key_select_req,
+    )
 }
 
 /// 纵向瀑布流：指针在底部键盘条上时，滚轮/触控板沿音高轴（屏幕 X）缩放。

@@ -1,0 +1,429 @@
+//! 事件顶栏行编辑的落地：把 UI 产生的 [`EventRowEdit`] 应用到 Document 并接入 undo。
+
+use std::collections::HashSet;
+
+use yinhe_editor_core::document::Document;
+use yinhe_editor_core::history::EventListTarget;
+use yinhe_types::automation::AutomationEdit;
+use yinhe_types::{AutomationTarget, EventRowKind, ScaleType};
+
+/// 事件顶栏某一行的编辑值。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum EventRowValue {
+    /// 拍号（分子，分母 2 的幂指数，与 `TimeSigEvent.denominator` 对齐）。
+    Meter(u8, u8),
+    /// 调号（根音 %12，音阶）。
+    Key(u8, ScaleType),
+    /// Tempo（BPM）。
+    Tempo(f32),
+    /// 文本事件（和弦 / 歌词）。
+    Text(String),
+}
+
+impl EventRowValue {
+    /// 行内编辑框初始文本。
+    pub(crate) fn edit_text(&self) -> String {
+        match self {
+            EventRowValue::Meter(num, den) => format!("{}/{}", num, 1u32 << (*den).min(31)),
+            EventRowValue::Key(root, scale) => {
+                format!(
+                    "{} {}",
+                    yinhe_types::NOTE_NAMES[(*root % 12) as usize],
+                    scale.english_name()
+                )
+            }
+            EventRowValue::Tempo(bpm) => {
+                if (*bpm - bpm.round()).abs() < 1e-4 {
+                    format!("{:.0}", bpm)
+                } else {
+                    format!("{:.2}", bpm)
+                }
+            }
+            EventRowValue::Text(text) => text.clone(),
+        }
+    }
+}
+
+/// 事件顶栏一次编辑动作。
+#[derive(Clone, Debug)]
+pub(crate) enum EventRowEdit {
+    Add {
+        kind: EventRowKind,
+        tick: u32,
+        value: EventRowValue,
+    },
+    /// 修改/移动已有事件（`new_tick` 可与 `tick` 相同）。
+    Set {
+        kind: EventRowKind,
+        tick: u32,
+        new_tick: u32,
+        value: EventRowValue,
+    },
+    Delete {
+        kind: EventRowKind,
+        tick: u32,
+    },
+}
+
+/// 解析行内编辑框文本为指定行的值；非法输入返回 `None`（调用方保留原值）。
+pub(crate) fn parse_event_row_value(
+    kind: EventRowKind,
+    text: &str,
+    current: &EventRowValue,
+) -> Option<EventRowValue> {
+    match kind {
+        EventRowKind::Meter => {
+            let (num, den) = text.trim().split_once('/')?;
+            let num: u8 = num.trim().parse().ok()?;
+            let den_val: u32 = den.trim().parse().ok()?;
+            if num == 0 || num > 32 || den_val == 0 || !den_val.is_power_of_two() || den_val > 64 {
+                return None;
+            }
+            Some(EventRowValue::Meter(num, den_val.trailing_zeros() as u8))
+        }
+        EventRowKind::Key => {
+            let mut parts = text.split_whitespace();
+            let root_s = parts.next()?;
+            let root = yinhe_types::NOTE_NAMES
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(root_s))? as u8;
+            let scale_name = parts.collect::<Vec<_>>().join(" ");
+            let scale = ScaleType::ALL
+                .iter()
+                .copied()
+                .find(|s| s.english_name().eq_ignore_ascii_case(&scale_name))?;
+            Some(EventRowValue::Key(root, scale))
+        }
+        EventRowKind::Tempo => {
+            let base = match current {
+                EventRowValue::Tempo(b) => f64::from(*b),
+                _ => 120.0,
+            };
+            let bpm = crate::widgets::numeric_input::decimal_parser_with_base(text, base)?;
+            if !bpm.is_finite() || bpm <= 0.0 || bpm > 60_000_000.0 {
+                return None;
+            }
+            Some(EventRowValue::Tempo(bpm as f32))
+        }
+        EventRowKind::Chord | EventRowKind::Lyrics => Some(EventRowValue::Text(text.to_owned())),
+        EventRowKind::Loop | EventRowKind::Marker => None,
+    }
+}
+
+fn apply_list_edit(
+    doc: &mut Document,
+    target: EventListTarget,
+    label: &str,
+    edit: impl FnOnce(&mut Document),
+) -> bool {
+    doc.event_list_edit_with_undo(target, label, edit)
+}
+
+fn apply_tempo_edit(doc: &mut Document, edit: &EventRowEdit) -> bool {
+    let before = doc.capture_snapshot();
+    let (edits, label) = match edit {
+        EventRowEdit::Add {
+            tick,
+            value: EventRowValue::Tempo(bpm),
+            ..
+        } => (
+            vec![AutomationEdit::Add {
+                track_idx: 0,
+                target: AutomationTarget::Tempo,
+                tick: *tick,
+                value: *bpm,
+                shape: AutomationTarget::Tempo.default_shape(),
+            }],
+            "undo.insert_automation_event",
+        ),
+        EventRowEdit::Set {
+            tick,
+            new_tick,
+            value: EventRowValue::Tempo(bpm),
+            ..
+        } => (
+            vec![AutomationEdit::Move {
+                track_idx: 0,
+                lane_idx: 0,
+                target: AutomationTarget::Tempo,
+                old_tick: *tick,
+                new_tick: *new_tick,
+                new_value: *bpm,
+            }],
+            "undo.edit_automation",
+        ),
+        EventRowEdit::Delete { tick, .. } => (
+            vec![AutomationEdit::Delete {
+                track_idx: 0,
+                lane_idx: 0,
+                target: AutomationTarget::Tempo,
+                tick: *tick,
+            }],
+            "undo.delete_automation_event",
+        ),
+        _ => return false,
+    };
+    let actions = doc.apply_automation_edits(edits);
+    if actions.is_empty() {
+        return false;
+    }
+    let label = rust_i18n::t!(label).to_string();
+    crate::right_panel::automation_undo::push_automation_actions(doc, actions, &label, before);
+    true
+}
+
+/// 把一次事件顶栏编辑应用到文档（自动生成单个 undo entry）。
+/// 返回是否真正产生了改动。
+pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bool {
+    match edit {
+        EventRowEdit::Add { kind, tick, value } => match (kind, value) {
+            (EventRowKind::Meter, EventRowValue::Meter(num, den)) => apply_list_edit(
+                doc,
+                EventListTarget::TimeSig,
+                "undo.insert_timesig_event",
+                |d| d.insert_time_sig_event(tick, num, den),
+            ),
+            (EventRowKind::Key, EventRowValue::Key(root, scale)) => apply_list_edit(
+                doc,
+                EventListTarget::KeySig,
+                "undo.insert_keysig_event",
+                |d| d.insert_key_sig_event(tick, root, scale),
+            ),
+            (EventRowKind::Chord, EventRowValue::Text(text)) => apply_list_edit(
+                doc,
+                EventListTarget::ConductorChord,
+                "undo.insert_chord_event",
+                |d| {
+                    d.insert_conductor_chord_event(tick);
+                    if !text.is_empty() {
+                        d.set_conductor_chord_event(tick, tick, text);
+                    }
+                },
+            ),
+            (EventRowKind::Lyrics, EventRowValue::Text(text)) => apply_list_edit(
+                doc,
+                EventListTarget::ConductorLyrics,
+                "undo.insert_lyrics_event",
+                |d| {
+                    d.insert_conductor_lyrics_event(tick);
+                    if !text.is_empty() {
+                        d.set_conductor_lyrics_event(tick, tick, text);
+                    }
+                },
+            ),
+            (EventRowKind::Tempo, EventRowValue::Tempo(bpm)) => apply_tempo_edit(
+                doc,
+                &EventRowEdit::Add {
+                    kind,
+                    tick,
+                    value: EventRowValue::Tempo(bpm),
+                },
+            ),
+            _ => false,
+        },
+        EventRowEdit::Set {
+            kind,
+            tick,
+            new_tick,
+            value,
+        } => match (kind, value) {
+            (EventRowKind::Meter, EventRowValue::Meter(num, den)) => {
+                apply_list_edit(doc, EventListTarget::TimeSig, "undo.edit_timesig", |d| {
+                    d.set_time_sig_event(tick, new_tick, num, den)
+                })
+            }
+            (EventRowKind::Key, EventRowValue::Key(root, scale)) => {
+                apply_list_edit(doc, EventListTarget::KeySig, "undo.edit_keysig", |d| {
+                    d.set_keysig_event(tick, new_tick, root, scale)
+                })
+            }
+            (EventRowKind::Chord, EventRowValue::Text(text)) => apply_list_edit(
+                doc,
+                EventListTarget::ConductorChord,
+                "undo.edit_chord",
+                |d| d.set_conductor_chord_event(tick, new_tick, text),
+            ),
+            (EventRowKind::Lyrics, EventRowValue::Text(text)) => apply_list_edit(
+                doc,
+                EventListTarget::ConductorLyrics,
+                "undo.edit_lyrics",
+                |d| d.set_conductor_lyrics_event(tick, new_tick, text),
+            ),
+            (EventRowKind::Tempo, EventRowValue::Tempo(bpm)) => apply_tempo_edit(
+                doc,
+                &EventRowEdit::Set {
+                    kind,
+                    tick,
+                    new_tick,
+                    value: EventRowValue::Tempo(bpm),
+                },
+            ),
+            _ => false,
+        },
+        EventRowEdit::Delete { kind, tick } => match kind {
+            EventRowKind::Meter => apply_list_edit(
+                doc,
+                EventListTarget::TimeSig,
+                "undo.delete_timesig_event",
+                |d| {
+                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    d.delete_time_sig_events(&ticks);
+                },
+            ),
+            EventRowKind::Key => apply_list_edit(
+                doc,
+                EventListTarget::KeySig,
+                "undo.delete_keysig_event",
+                |d| {
+                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    d.delete_key_sig_events(&ticks);
+                },
+            ),
+            EventRowKind::Chord => apply_list_edit(
+                doc,
+                EventListTarget::ConductorChord,
+                "undo.delete_chord_event",
+                |d| {
+                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    d.delete_conductor_chord_events(&ticks);
+                },
+            ),
+            EventRowKind::Lyrics => apply_list_edit(
+                doc,
+                EventListTarget::ConductorLyrics,
+                "undo.delete_lyrics_event",
+                |d| {
+                    let ticks: HashSet<u32> = std::iter::once(tick).collect();
+                    d.delete_conductor_lyrics_events(&ticks);
+                },
+            ),
+            EventRowKind::Tempo => apply_tempo_edit(doc, &EventRowEdit::Delete { kind, tick }),
+            EventRowKind::Loop | EventRowKind::Marker => false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_set_delete_timesig_with_single_undo_roundtrip() {
+        let mut doc = Document::empty();
+        let added = apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Add {
+                kind: EventRowKind::Meter,
+                tick: 480,
+                value: EventRowValue::Meter(3, 2),
+            },
+        );
+        assert!(added);
+        assert!(
+            doc.data
+                .model
+                .conductor
+                .time_sig
+                .iter()
+                .any(|e| e.tick == 480 && e.numerator == 3)
+        );
+        let set = apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Set {
+                kind: EventRowKind::Meter,
+                tick: 480,
+                new_tick: 960,
+                value: EventRowValue::Meter(6, 3),
+            },
+        );
+        assert!(set);
+        assert!(
+            doc.data
+                .model
+                .conductor
+                .time_sig
+                .iter()
+                .any(|e| e.tick == 960 && e.numerator == 6 && e.denominator == 3)
+        );
+        assert!(doc.undo());
+        assert!(
+            doc.data
+                .model
+                .conductor
+                .time_sig
+                .iter()
+                .any(|e| e.tick == 480 && e.numerator == 3)
+        );
+        assert!(doc.undo());
+        assert!(
+            !doc.data
+                .model
+                .conductor
+                .time_sig
+                .iter()
+                .any(|e| e.tick == 480)
+        );
+    }
+
+    #[test]
+    fn tempo_and_text_edits_apply_with_undo() {
+        let mut doc = Document::empty();
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Add {
+                kind: EventRowKind::Tempo,
+                tick: 0,
+                value: EventRowValue::Tempo(140.0),
+            },
+        ));
+        assert!((doc.data.model.conductor.tempo.events[0].value - 140.0).abs() < 1e-3);
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Set {
+                kind: EventRowKind::Tempo,
+                tick: 0,
+                new_tick: 0,
+                value: EventRowValue::Tempo(90.0),
+            },
+        ));
+        assert!((doc.data.model.conductor.tempo.events[0].value - 90.0).abs() < 1e-3);
+        assert!(doc.undo());
+        assert!((doc.data.model.conductor.tempo.events[0].value - 140.0).abs() < 1e-3);
+
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Add {
+                kind: EventRowKind::Lyrics,
+                tick: 0,
+                value: EventRowValue::Text("la".into()),
+            },
+        ));
+        assert_eq!(doc.data.model.conductor.lyrics[0].text, "la");
+    }
+
+    #[test]
+    fn parse_edit_text_rejects_invalid_values() {
+        let cur = EventRowValue::Tempo(120.0);
+        assert_eq!(
+            parse_event_row_value(EventRowKind::Meter, "3/4", &cur),
+            Some(EventRowValue::Meter(3, 2))
+        );
+        assert_eq!(
+            parse_event_row_value(EventRowKind::Meter, "3/5", &cur),
+            None
+        );
+        assert!(parse_event_row_value(EventRowKind::Key, "C Major", &cur).is_some());
+        assert_eq!(
+            parse_event_row_value(EventRowKind::Key, "H Nope", &cur),
+            None
+        );
+        assert_eq!(
+            parse_event_row_value(EventRowKind::Tempo, "=v*2", &cur),
+            Some(EventRowValue::Tempo(240.0))
+        );
+        assert_eq!(
+            parse_event_row_value(EventRowKind::Tempo, "abc", &cur),
+            None
+        );
+    }
+}

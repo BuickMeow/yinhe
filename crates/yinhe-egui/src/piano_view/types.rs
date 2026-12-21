@@ -56,6 +56,8 @@ pub enum PianoViewEvent {
     },
     /// 标尺标签（marker）编辑：由 App 层落地到文档（接入 undo）。
     MarkerEdit(crate::widgets::time_ruler::MarkerEdit),
+    /// 事件顶栏行（拍号/调号/Tempo/和弦/歌词）编辑：由 App 层落地。
+    EventRowsEdit(crate::widgets::event_rows_edit::EventRowEdit),
     /// PR 点击/拖动钢琴键：选中该音轨上此音高范围内的全部音符。
     SelectKeys {
         track: u16,

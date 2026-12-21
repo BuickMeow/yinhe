@@ -805,6 +805,16 @@ impl App {
                         );
                     }
                 }
+                PianoViewEvent::EventRowsEdit(edit) => {
+                    if let Some(idx) = self.docs.workspace_mut().active_doc
+                        && crate::widgets::event_rows_edit::apply_event_row_edit(
+                            &mut self.docs.workspace_mut().documents[idx],
+                            edit,
+                        )
+                    {
+                        self.notify_audio_model_changed();
+                    }
+                }
             }
         }
 

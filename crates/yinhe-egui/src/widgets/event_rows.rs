@@ -7,8 +7,10 @@ use eframe::egui;
 
 use yinhe_types::{
     AutomationEvent, ChordEvent, EventRowKind, EventRowsState, KeySigEvent, LyricsEvent,
-    NOTE_NAMES, TimeSigEvent, time_format::format_bpm_compact,
+    NOTE_NAMES, ScaleType, TimeSigEvent, time_format::format_bpm_compact,
 };
+
+use super::event_rows_edit::{EventRowEdit, EventRowValue, parse_event_row_value};
 
 use crate::widgets::time_ruler::{MarkerEdit, TimeRulerView};
 use yinhe_editor_core::PlaybackState;
@@ -29,9 +31,104 @@ pub(crate) struct EventRowsData<'a> {
 
 pub(crate) struct EventRowsOutcome {
     pub marker_edit: Option<MarkerEdit>,
+    pub event_edit: Option<EventRowEdit>,
     pub jumped: bool,
     /// LOOP 行拖动或显隐发生变化（调用方需要把状态推给音频引擎）。
     pub loop_changed: bool,
+}
+
+/// 行内编辑状态（egui temp data 持久化，跨帧保持输入框内容）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowMenuAction {
+    Edit,
+    Delete,
+}
+
+#[derive(Clone)]
+struct RowInlineEdit {
+    tick: u32,
+    is_new: bool,
+    value: EventRowValue,
+    buf: String,
+    focus: bool,
+}
+
+fn event_value_at(
+    kind: EventRowKind,
+    tick: u32,
+    data: &EventRowsData<'_>,
+) -> Option<EventRowValue> {
+    match kind {
+        EventRowKind::Meter => data
+            .time_sig
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Meter(e.numerator, e.denominator)),
+        EventRowKind::Key => data
+            .key_sig
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Key(e.root, e.scale)),
+        EventRowKind::Tempo => data
+            .tempos
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Tempo(e.value)),
+        EventRowKind::Chord => data
+            .chords
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Text(e.text.clone())),
+        EventRowKind::Lyrics => data
+            .lyrics
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Text(e.text.clone())),
+        EventRowKind::Loop | EventRowKind::Marker => None,
+    }
+}
+
+fn default_value_for_new_event(
+    kind: EventRowKind,
+    tick: u32,
+    data: &EventRowsData<'_>,
+    default_num: u8,
+    default_den: u8,
+) -> Option<EventRowValue> {
+    match kind {
+        EventRowKind::Meter => {
+            let cur = data
+                .time_sig
+                .iter()
+                .rev()
+                .find(|e| e.tick <= tick)
+                .map(|e| (e.numerator, e.denominator))
+                .unwrap_or((default_num, default_den));
+            Some(EventRowValue::Meter(cur.0, cur.1))
+        }
+        EventRowKind::Key => {
+            let cur = data
+                .key_sig
+                .iter()
+                .rev()
+                .find(|e| e.tick <= tick)
+                .map(|e| (e.root % 12, e.scale))
+                .unwrap_or((0, ScaleType::Major));
+            Some(EventRowValue::Key(cur.0, cur.1))
+        }
+        EventRowKind::Tempo => {
+            let bpm = data
+                .tempos
+                .iter()
+                .rev()
+                .find(|e| e.tick <= tick)
+                .map(|e| e.value)
+                .unwrap_or(data.default_bpm);
+            Some(EventRowValue::Tempo(bpm))
+        }
+        EventRowKind::Chord | EventRowKind::Lyrics => Some(EventRowValue::Text(String::new())),
+        EventRowKind::Loop | EventRowKind::Marker => None,
+    }
 }
 
 /// 绘制并交互固定事件行。
@@ -59,6 +156,7 @@ pub(crate) fn show(
     if state.visible_count() == 0 || full_rect.height() <= 0.0 {
         return EventRowsOutcome {
             marker_edit: None,
+            event_edit: None,
             jumped: false,
             loop_changed: false,
         };
@@ -74,6 +172,7 @@ pub(crate) fn show(
 
     let mut outcome = EventRowsOutcome {
         marker_edit: None,
+        event_edit: None,
         jumped: false,
         loop_changed: false,
     };
@@ -126,7 +225,14 @@ pub(crate) fn show(
             egui::Sense::click(),
         );
 
+        let sel_id = ui.scope_id().with((id_salt, "row_selected", kind.label()));
+        let edit_id = ui.scope_id().with((id_salt, "row_edit", kind.label()));
+        let drag_origin_id = ui
+            .scope_id()
+            .with((id_salt, "row_drag_origin", kind.label()));
+        let selected_tick = ui.data(|d| d.get_temp::<Option<u32>>(sel_id)).flatten();
         let mut pointer_over_label = false;
+        let mut row_hits: Vec<TextEventHit> = Vec::new();
         if kind == EventRowKind::Loop {
             let (start_tick, end_tick) = playback.loop_range();
             // 用真实 tick 坐标画，只做裁剪，不把端点夹到视口再补 1px 宽：
@@ -252,32 +358,34 @@ pub(crate) fn show(
             outcome.jumped |= marker.jumped;
         } else {
             match kind {
-                EventRowKind::Meter => paint_text_events(
-                    &painter,
-                    content,
-                    view,
-                    data.time_sig,
-                    |e| e.tick,
-                    format_meter,
-                    None,
-                    crate::theme::text_secondary(),
-                ),
-                EventRowKind::Key => paint_text_events(
-                    &painter,
-                    content,
-                    view,
-                    data.key_sig,
-                    |e| e.tick,
-                    format_key,
-                    None,
-                    crate::theme::text_secondary(),
-                ),
+                EventRowKind::Meter => {
+                    row_hits = paint_text_events(
+                        &painter,
+                        content,
+                        view,
+                        data.time_sig,
+                        |e| e.tick,
+                        format_meter,
+                        None,
+                        crate::theme::text_secondary(),
+                    );
+                }
+                EventRowKind::Key => {
+                    row_hits = paint_text_events(
+                        &painter,
+                        content,
+                        view,
+                        data.key_sig,
+                        |e| e.tick,
+                        format_key,
+                        None,
+                        crate::theme::text_secondary(),
+                    );
+                }
                 EventRowKind::Tempo => {
-                    // Conductor 没有 tick 0 的 Tempo 事件时，用工程默认 BPM 占位，
-                    // 避免新工程打开 TEMPO 行是空的。
                     let head = (!data.tempos.first().is_some_and(|e| e.tick == 0))
                         .then(|| (0u32, format_bpm_compact(data.default_bpm)));
-                    paint_text_events(
+                    row_hits = paint_text_events(
                         &painter,
                         content,
                         view,
@@ -288,28 +396,231 @@ pub(crate) fn show(
                         crate::theme::text_secondary(),
                     );
                 }
-                EventRowKind::Chord => paint_text_events(
-                    &painter,
-                    content,
-                    view,
-                    data.chords,
-                    |e| e.tick,
-                    |e| e.text.clone(),
-                    None,
-                    crate::theme::text_muted(),
-                ),
-                EventRowKind::Lyrics => paint_text_events(
-                    &painter,
-                    content,
-                    view,
-                    data.lyrics,
-                    |e| e.tick,
-                    |e| e.text.clone(),
-                    None,
-                    crate::theme::text_muted(),
-                ),
-                EventRowKind::Marker => {}
-                EventRowKind::Loop => {}
+                EventRowKind::Chord => {
+                    row_hits = paint_text_events(
+                        &painter,
+                        content,
+                        view,
+                        data.chords,
+                        |e| e.tick,
+                        |e| e.text.clone(),
+                        None,
+                        crate::theme::text_muted(),
+                    );
+                }
+                EventRowKind::Lyrics => {
+                    row_hits = paint_text_events(
+                        &painter,
+                        content,
+                        view,
+                        data.lyrics,
+                        |e| e.tick,
+                        |e| e.text.clone(),
+                        None,
+                        crate::theme::text_muted(),
+                    );
+                }
+                EventRowKind::Marker | EventRowKind::Loop => {}
+            }
+        }
+
+        // ── 文本事件行交互：选择、双击编辑/新增、拖动移动、右键菜单 ──
+        if matches!(
+            kind,
+            EventRowKind::Meter
+                | EventRowKind::Key
+                | EventRowKind::Tempo
+                | EventRowKind::Chord
+                | EventRowKind::Lyrics
+        ) {
+            for hit in &row_hits {
+                if selected_tick == Some(hit.tick) {
+                    painter.rect_filled(
+                        hit.rect.expand(1.0),
+                        2.0,
+                        crate::theme::accent_active().gamma_multiply(0.18),
+                    );
+                }
+                let resp = ui.interact(
+                    hit.rect,
+                    ui.scope_id()
+                        .with((id_salt, "row_event", kind.label(), hit.tick)),
+                    egui::Sense::click_and_drag(),
+                );
+                if resp.clicked() {
+                    ui.data_mut(|d| d.insert_temp(sel_id, Some(hit.tick)));
+                    pointer_over_label = true;
+                }
+                if resp.double_clicked()
+                    && let Some(value) = event_value_at(kind, hit.tick, &data)
+                {
+                    let edit = RowInlineEdit {
+                        tick: hit.tick,
+                        is_new: false,
+                        buf: value.edit_text(),
+                        value,
+                        focus: true,
+                    };
+                    ui.data_mut(|d| d.insert_temp(edit_id, edit));
+                    ui.data_mut(|d| d.insert_temp(sel_id, Some(hit.tick)));
+                    pointer_over_label = true;
+                }
+                if resp.drag_started() {
+                    ui.data_mut(|d| d.insert_temp(drag_origin_id, hit.tick));
+                    ui.data_mut(|d| d.insert_temp(sel_id, Some(hit.tick)));
+                    pointer_over_label = true;
+                }
+                if resp.drag_stopped()
+                    && let Some(origin) = ui.data_mut(|d| d.remove_temp::<u32>(drag_origin_id))
+                    && let Some(pos) = resp.interact_pointer_pos()
+                {
+                    let new_tick = snap(view.x_to_tick(pos.x - full_rect.min.x)).max(0.0) as u32;
+                    if new_tick != origin
+                        && let Some(value) = event_value_at(kind, origin, &data)
+                    {
+                        outcome.event_edit = Some(EventRowEdit::Set {
+                            kind,
+                            tick: origin,
+                            new_tick,
+                            value,
+                        });
+                        ui.data_mut(|d| d.insert_temp(sel_id, Some(new_tick)));
+                    }
+                    pointer_over_label = true;
+                }
+                if let Some(action) = crate::widgets::context_menu::show_for_response(&resp, || {
+                    let mut menu = crate::widgets::context_menu::Menu::new();
+                    menu.item(crate::widgets::context_menu::MenuItem::new(
+                        rust_i18n::t!("menu.edit"),
+                        RowMenuAction::Edit,
+                    ));
+                    menu.item(crate::widgets::context_menu::MenuItem::new(
+                        rust_i18n::t!("menu.delete"),
+                        RowMenuAction::Delete,
+                    ));
+                    menu
+                }) {
+                    pointer_over_label = true;
+                    match action {
+                        RowMenuAction::Edit => {
+                            if let Some(value) = event_value_at(kind, hit.tick, &data) {
+                                ui.data_mut(|d| {
+                                    d.insert_temp(
+                                        edit_id,
+                                        RowInlineEdit {
+                                            tick: hit.tick,
+                                            is_new: false,
+                                            buf: value.edit_text(),
+                                            value,
+                                            focus: true,
+                                        },
+                                    )
+                                });
+                            }
+                        }
+                        RowMenuAction::Delete => {
+                            outcome.event_edit = Some(EventRowEdit::Delete {
+                                kind,
+                                tick: hit.tick,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 双击空白：在当前位置新增（打开行内编辑框，Enter/失焦提交，Esc 取消）。
+            if row_resp.double_clicked()
+                && !pointer_over_label
+                && let Some(pos) = row_resp.interact_pointer_pos()
+            {
+                let tick = snap(view.x_to_tick(pos.x - full_rect.min.x)).max(0.0) as u32;
+                if let Some(value) =
+                    default_value_for_new_event(kind, tick, &data, default_num, default_den)
+                {
+                    ui.data_mut(|d| {
+                        d.insert_temp(
+                            edit_id,
+                            RowInlineEdit {
+                                tick,
+                                is_new: true,
+                                buf: value.edit_text(),
+                                value,
+                                focus: true,
+                            },
+                        );
+                        d.insert_temp(sel_id, Some(tick));
+                    });
+                }
+            }
+
+            // 行内编辑框：覆盖事件标签区域，提交后生成 Add/Set 编辑。
+            if let Some(mut edit) = ui.data(|d| d.get_temp::<RowInlineEdit>(edit_id)) {
+                let rect = row_hits
+                    .iter()
+                    .find(|h| h.tick == edit.tick)
+                    .map(|h| h.rect)
+                    .unwrap_or_else(|| {
+                        let x = content.min.x + view.tick_to_main_px(edit.tick as f64);
+                        egui::Rect::from_min_size(
+                            egui::pos2(x, content.min.y + 1.0),
+                            egui::vec2(96.0, (content.height() - 2.0).max(1.0)),
+                        )
+                    })
+                    .expand2(egui::vec2(2.0, 0.0))
+                    .intersect(content);
+                if rect.width() > 2.0 {
+                    painter.rect_filled(rect, 2.0, crate::theme::app_bg());
+                    let input_id = edit_id.with("text");
+                    let input_rect = egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2(
+                            rect.max.x.max(rect.min.x + 96.0).min(content.max.x),
+                            rect.max.y,
+                        ),
+                    );
+                    let resp = ui.put(
+                        input_rect,
+                        egui::TextEdit::singleline(&mut edit.buf)
+                            .id(input_id)
+                            .font(egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT))
+                            .frame(egui::Frame::NONE)
+                            .text_color(crate::theme::text_primary())
+                            .desired_width(input_rect.width()),
+                    );
+                    if edit.focus {
+                        resp.request_focus();
+                        edit.focus = false;
+                    }
+                    let escape = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let lost = resp.lost_focus();
+                    if escape {
+                        ui.data_mut(|d| d.remove::<RowInlineEdit>(edit_id));
+                    } else if enter || lost {
+                        if let Some(parsed) = parse_event_row_value(kind, &edit.buf, &edit.value) {
+                            if edit.is_new {
+                                outcome.event_edit = Some(EventRowEdit::Add {
+                                    kind,
+                                    tick: edit.tick,
+                                    value: parsed,
+                                });
+                            } else if parsed != edit.value {
+                                outcome.event_edit = Some(EventRowEdit::Set {
+                                    kind,
+                                    tick: edit.tick,
+                                    new_tick: edit.tick,
+                                    value: parsed,
+                                });
+                            }
+                        }
+                        ui.data_mut(|d| d.remove::<RowInlineEdit>(edit_id));
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(edit_id, edit));
+                    }
+                    pointer_over_label = true;
+                } else {
+                    ui.data_mut(|d| d.remove::<RowInlineEdit>(edit_id));
+                }
             }
         }
 
@@ -319,6 +630,7 @@ pub(crate) fn show(
         {
             let tick = view.x_to_tick(pos.x - full_rect.min.x);
             *cursor_tick = Some(snap(tick).max(0.0));
+            ui.data_mut(|d| d.insert_temp(sel_id, Option::<u32>::None));
             ui.ctx().request_repaint();
             outcome.jumped = true;
         }
@@ -386,6 +698,12 @@ fn handle_row_input(ui: &egui::Ui, full_rect: egui::Rect, view: &mut impl TimeRu
     }
 }
 
+/// 文本事件的可交互命中区（tick 线附近 + 绘制成功的标签区域）。
+struct TextEventHit {
+    tick: u32,
+    rect: egui::Rect,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_text_events<T>(
     painter: &egui::Painter,
@@ -396,25 +714,27 @@ fn paint_text_events<T>(
     text_of: impl Fn(&T) -> String,
     fallback: Option<(u32, String)>,
     text_color: egui::Color32,
-) {
+) -> Vec<TextEventHit> {
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let font_id = egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT);
     let mut last_text_right = f32::NEG_INFINITY;
-    let mut draw_text = |x: f32, text: String| {
+    let mut hits = Vec::new();
+    let mut draw_text = |x: f32, text: String| -> Option<egui::Rect> {
         if text.is_empty() {
-            return;
+            return None;
         }
         let galley = painter.layout_no_wrap(text, font_id.clone(), text_color);
         let text_w = galley.size().x;
         // 贴住左缘的事件标签保留在左侧固定位置，不因起点滑出就整段消失。
         let text_x = (x + 4.0).max(rect.min.x + 4.0);
         if text_x < last_text_right + 6.0 {
-            return;
+            return None;
         }
         let aligned = egui::Align2::LEFT_CENTER
             .anchor_size(egui::pos2(text_x, rect.center().y), galley.size());
         painter.galley(aligned.min, galley, text_color);
         last_text_right = text_x + text_w;
+        Some(egui::Rect::from_min_max(aligned.min, aligned.max))
     };
 
     let draw_tick_line = |x: f32| {
@@ -431,7 +751,7 @@ fn paint_text_events<T>(
     };
 
     if events.is_empty() && fallback.is_none() {
-        return;
+        return hits;
     }
     // 可见 tick 范围由当前视口直接换算，二分跳过屏幕左侧全部事件，
     // 不逐条格式化/判断屏幕外事件。
@@ -446,9 +766,14 @@ fn paint_text_events<T>(
     // 左侧固定显示当前生效（最近一个已滑出左缘）的事件；无真实事件时用默认值。
     if start > 0 {
         let prev = &events[start - 1];
-        draw_text(rect.min.x, text_of(prev));
+        if let Some(label_rect) = draw_text(rect.min.x, text_of(prev)) {
+            hits.push(TextEventHit {
+                tick: tick_of(prev),
+                rect: label_rect,
+            });
+        }
     } else if let Some((_, text)) = fallback {
-        draw_text(rect.min.x, text);
+        let _ = draw_text(rect.min.x, text);
     }
 
     for (idx, event) in events.iter().enumerate().skip(start) {
@@ -461,11 +786,24 @@ fn paint_text_events<T>(
             break;
         }
         draw_tick_line(x);
+        let line_hit = egui::Rect::from_center_size(
+            egui::pos2(x, rect.center().y),
+            egui::vec2(7.0, rect.height().max(1.0)),
+        )
+        .intersect(rect);
+        let mut hit_rect = line_hit;
         // 同一 tick 只有一条可见；文本按真实测量宽度避让，不再用固定 38px。
-        if idx > start || start == 0 || tick as f64 >= tick_lo {
-            draw_text(x, text_of(event));
+        if (idx > start || start == 0 || tick as f64 >= tick_lo)
+            && let Some(label_rect) = draw_text(x, text_of(event))
+        {
+            hit_rect = hit_rect.union(label_rect);
         }
+        hits.push(TextEventHit {
+            tick,
+            rect: hit_rect,
+        });
     }
+    hits
 }
 
 /// 拖动循环带：长度保持不变，位移按累计拖动像素换算并吸附。

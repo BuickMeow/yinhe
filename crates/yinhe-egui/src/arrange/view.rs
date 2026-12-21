@@ -172,7 +172,9 @@ pub fn show(
 
     draw_ruler_band(ui, doc, arr_rect, gpu_rect, tp_w, cfg.is_playing);
 
-    draw_event_rows_band(ui, doc, arr_rect, gpu_rect, content_top);
+    if draw_event_rows_band(ui, doc, arr_rect, gpu_rect, content_top) {
+        *needs_audio_notify = true;
+    }
 
     handle_blank_double_click(
         ui,
@@ -366,7 +368,8 @@ fn draw_event_rows_band(
     arr_rect: egui::Rect,
     gpu_rect: egui::Rect,
     content_top: f32,
-) {
+) -> bool {
+    let mut changed = false;
     // ── 全局事件行（固定，不随 track scroll_y）──
     {
         let event_full = egui::Rect::from_min_max(
@@ -429,7 +432,13 @@ fn draw_event_rows_band(
         if let Some(edit) = rows.marker_edit {
             crate::marker_ops::apply_marker_edit(doc, edit);
         }
+        if let Some(edit) = rows.event_edit
+            && crate::widgets::event_rows_edit::apply_event_row_edit(doc, edit)
+        {
+            changed = true;
+        }
     }
+    changed
 }
 
 /// AR 空白处双击：创建 1 小节空 Clip；双击 Clip 标题栏进入 CLIP 模式。
