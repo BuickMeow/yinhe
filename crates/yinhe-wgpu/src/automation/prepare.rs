@@ -293,30 +293,6 @@ pub fn prepare(
         renderer.velocity_summary_gen(),
         anchor_selection.state_hash(),
     ]);
-    // 层实例缓存命中 ≠ 画面无需重画：滚动/缩放/选区的 uniform 或缓冲区
-    // 变化时仍必须重绘离屏纹理，否则 AM 会停在旧位置/旧倍率不刷新。
-    let automation_uniform_key = layer_cache_key(&[
-        vh,
-        wh,
-        tv_hash,
-        tc_hash,
-        selection_hash,
-        exclude_mask as u64,
-        target_hash(&view.selected_target),
-        crate::hash_f32s(&[
-            max_val,
-            velocity_marker_radius,
-            min_border_width,
-            anchor_scale,
-            h,
-            w,
-        ]),
-        view.value_zoom.to_bits() as u64,
-        view.value_scroll.to_bits() as u64,
-        view.show_velocity as u64,
-        show_anchors as u64,
-    ]);
-    let uniforms_changed = renderer.set_automation_uniform_key(automation_uniform_key);
     let ghost_for_layer0 = ghost.clone();
     let anchor_selection_for_layer0 = anchor_selection;
     let theme = renderer.theme();
@@ -464,11 +440,7 @@ pub fn prepare(
         )
     };
 
-    layer0_rebuilt
-        || extra_rebuilt
-        || selection_changed
-        || velocity_retained_redraw
-        || uniforms_changed
+    layer0_rebuilt || extra_rebuilt || selection_changed || velocity_retained_redraw
 }
 
 /// AR 共享纹理中一条可见的自动化 lane。
