@@ -237,6 +237,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> NotePopupOutcome 
         req.opened_frame,
         width,
         |ui| {
+            let body_top = ui.cursor().min.y;
             if let Some((current_note, target)) = note {
                 let header = format!(
                     "{} {}",
@@ -442,10 +443,12 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> NotePopupOutcome 
                 revision: doc.data.revision,
             };
             let mut menu = build_menu(&req.ctx);
-            menu_action =
-                crate::widgets::menu::popup_scroll(ui, ("note_popup_menu_scroll", area_id), |ui| {
-                    crate::widgets::context_menu::render_menu(ui, &mut menu)
-                });
+            menu_action = crate::widgets::menu::popup_scroll_remaining(
+                ui,
+                ("note_popup_menu_scroll", area_id),
+                body_top,
+                |ui| crate::widgets::context_menu::render_menu(ui, &mut menu),
+            );
         },
     );
 

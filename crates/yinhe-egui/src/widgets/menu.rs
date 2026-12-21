@@ -39,28 +39,54 @@ pub(crate) fn menu_item_button(
     }
 }
 
-/// 弹窗菜单统一滚动容器：行距 4、行高 24，视口高度取「行高+行距」整数倍。
+/// 弹窗菜单统一滚动容器：行距 4、行高 24，视口只包含完整行。
 ///
 /// 所有 popup / 右键菜单都走这里，避免矮窗口下 ScrollArea 按像素硬裁出
 /// 半截行或底部内容溢出圆角；内容不足时自动收缩，尽量整个放下不滚动。
+///
+/// 上限只由视口决定，**不读取 `ui.available_height()`**：Area 的可用高度
+/// 来自上一帧的弹层尺寸，若反过来用它会每帧把内容高度向下对齐到少一行，
+/// 导致内容明明放得下却被永久截断出一行并出现滚动条。
 pub(crate) fn popup_scroll<R>(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    let max_height = super::popup::max_scroll_height(ui.ctx());
+    popup_scroll_with_max(ui, id_salt, max_height, add_contents)
+}
+
+/// 弹层顶部已有固定属性字段时使用：按本次内容区已占用高度从视口上限中扣除，
+/// 剩余高度供下方菜单滚动。`body_top_y` 必须是弹层内容区起始的 `ui.cursor().min.y`，
+/// 这样扣除量只取决于字段本身，不随上一帧菜单高度变化。
+pub(crate) fn popup_scroll_remaining<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    body_top_y: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let used = (ui.cursor().min.y - body_top_y).max(0.0);
+    let max_height = (super::popup::max_scroll_height(ui.ctx()) - used).max(0.0);
+    popup_scroll_with_max(ui, id_salt, max_height, add_contents)
+}
+
+fn popup_scroll_with_max<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    max_height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     ui.spacing_mut().item_spacing.y = 4.0;
     ui.spacing_mut().item_spacing.x = 4.0;
     let row_h = control::h(ui.ctx());
-    let pitch = row_h + ui.spacing().item_spacing.y;
-    // 可用高度只由视口决定，不依赖弹层当前落点（cursor.min.y）：
-    // 弹层落点由上一帧尺寸决定，若高度又反过来依赖落点，上下翻转时会
-    // 一帧变矮、一帧变高，导致首帧跳动和测量震荡。
-    // 同时受视口上限与父弹层已占高度约束：标题/属性字段之后的行才滚动，
-    // 窗口放得下时完整展示整个弹窗。
-    let avail = super::popup::max_scroll_height(ui.ctx())
-        .min(ui.available_height().max(pitch))
-        .max(pitch);
-    let max_h = super::scroll::snap_rows(avail, pitch, None);
+    let spacing = ui.spacing().item_spacing.y;
+    let pitch = row_h + spacing;
+    // 高度为 H 时，能完整放下的行数满足 N*row_h+(N-1)*spacing <= H。
+    // 视口上限取能完整容纳的最大行边界；不要反向向下取整（N 行内容高度是
+    // N*pitch-spacing，直接按 pitch 取整会在刚好放得下时裁掉最后一行）。
+    let avail = max_height.max(row_h);
+    let rows = ((avail + spacing) / pitch).floor().max(1.0);
+    let max_h = (rows * pitch).min(avail);
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
         .max_height(max_h)

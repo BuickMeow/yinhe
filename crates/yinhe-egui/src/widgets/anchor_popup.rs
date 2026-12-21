@@ -178,6 +178,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
         req.opened_frame,
         width,
         |ui| {
+            let body_top = ui.cursor().min.y;
             ui.label(
                 egui::RichText::new(target.display_name()).color(crate::theme::text_secondary()),
             );
@@ -286,9 +287,10 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
             });
             if let Some(menu) = menu.as_mut() {
                 crate::widgets::menu::separator(ui);
-                menu_action = crate::widgets::menu::popup_scroll(
+                menu_action = crate::widgets::menu::popup_scroll_remaining(
                     ui,
                     ("anchor_popup_menu_scroll", req.tick),
+                    body_top,
                     |ui| crate::widgets::context_menu::render_menu(ui, menu),
                 );
             }
@@ -386,7 +388,13 @@ mod tests {
             "原 AM 右键菜单项应保留在锚点 popup 内"
         );
         assert!(h.query_by_label(t!("menu.copy").as_ref()).is_some());
-        let item = h.get_by_label(delete.as_str()).rect();
+        // 最后一项也必须完整可见可点，字段区 + 菜单不得因上帧尺寸回灌被截断。
+        let last = t!("menu.select_none").to_string();
+        let item = h.get_by_label(last.as_str()).rect();
+        assert!(
+            item.bottom() <= 480.0,
+            "锚点弹层最后一项应在视口内: {item:?}"
+        );
         crate::test_support::click_at(&mut h, item.center());
         assert!(h.state().action, "点击原菜单项应产出 TimelineMenuAction");
     }

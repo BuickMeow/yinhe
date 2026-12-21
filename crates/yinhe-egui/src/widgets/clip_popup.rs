@@ -273,141 +273,146 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> ClipPopupOutcome 
         req.pos,
         req.opened_frame,
         width,
-        |ui| match &req.kind {
-            ClipPopupKind::Midi {
-                track,
-                clip_id,
-                tick,
-            } => {
-                ui.label(
-                    egui::RichText::new(format!("Clip #{}", *clip_id))
-                        .color(crate::theme::text_secondary()),
-                );
-                ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
-                let mut submits = [false, false];
-                field_row(
-                    ui,
-                    t!("event_browser.header.tick").as_ref(),
-                    field_w,
-                    |ui| {
-                        submits[0] = text_field(ui, &mut req.inputs[0], field_w);
-                    },
-                );
-                field_row(
-                    ui,
-                    t!("event_browser.header.end_tick").as_ref(),
-                    field_w,
-                    |ui| {
-                        submits[1] = text_field(ui, &mut req.inputs[1], field_w);
-                    },
-                );
-                if submits[0] || submits[1] {
-                    let start = req.inputs[0].trim().parse::<u32>().ok();
-                    let end = req.inputs[1].trim().parse::<u32>().ok();
-                    if let (Some(start), Some(end)) = (start, end)
-                        && end > start
-                    {
-                        let before = doc.capture_snapshot();
-                        if let Some(undo) = doc.resize_clip(*track, *clip_id, start, end) {
-                            doc.push_undo(undo, &t!("undo.edit_clip"), before);
-                            doc.data.bump_revision();
-                            changed = true;
+        |ui| {
+            let body_top = ui.cursor().min.y;
+            match &req.kind {
+                ClipPopupKind::Midi {
+                    track,
+                    clip_id,
+                    tick,
+                } => {
+                    ui.label(
+                        egui::RichText::new(format!("Clip #{}", *clip_id))
+                            .color(crate::theme::text_secondary()),
+                    );
+                    ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
+                    let mut submits = [false, false];
+                    field_row(
+                        ui,
+                        t!("event_browser.header.tick").as_ref(),
+                        field_w,
+                        |ui| {
+                            submits[0] = text_field(ui, &mut req.inputs[0], field_w);
+                        },
+                    );
+                    field_row(
+                        ui,
+                        t!("event_browser.header.end_tick").as_ref(),
+                        field_w,
+                        |ui| {
+                            submits[1] = text_field(ui, &mut req.inputs[1], field_w);
+                        },
+                    );
+                    if submits[0] || submits[1] {
+                        let start = req.inputs[0].trim().parse::<u32>().ok();
+                        let end = req.inputs[1].trim().parse::<u32>().ok();
+                        if let (Some(start), Some(end)) = (start, end)
+                            && end > start
+                        {
+                            let before = doc.capture_snapshot();
+                            if let Some(undo) = doc.resize_clip(*track, *clip_id, start, end) {
+                                doc.push_undo(undo, &t!("undo.edit_clip"), before);
+                                doc.data.bump_revision();
+                                changed = true;
+                            }
+                        }
+                        if let Some(c) = midi_clip(doc, *track, *clip_id) {
+                            req.inputs[0] = c.start_tick.to_string();
+                            req.inputs[1] = c.end_tick.to_string();
                         }
                     }
-                    if let Some(c) = midi_clip(doc, *track, *clip_id) {
-                        req.inputs[0] = c.start_tick.to_string();
-                        req.inputs[1] = c.end_tick.to_string();
-                    }
+                    ui.separator();
+                    let can_merge = doc
+                        .data
+                        .model
+                        .tracks
+                        .get(*track as usize)
+                        .is_some_and(|td| {
+                            td.clips
+                                .iter()
+                                .position(|c| c.id == *clip_id)
+                                .is_some_and(|idx| idx + 1 < td.clips.len())
+                        });
+                    let clip = midi_clip(doc, *track, *clip_id);
+                    let Some(clip) = clip else { return };
+                    let menu_ctx = MidiClipMenuCtx {
+                        doc: MenuDocIdentity {
+                            doc_id: doc.doc_id,
+                            revision: doc.data.revision,
+                        },
+                        track: *track,
+                        clip_id: *clip_id,
+                        clip_start: clip.start_tick,
+                        clip_end: clip.end_tick,
+                        tick: *tick,
+                        can_merge,
+                    };
+                    let mut menu = build_midi_clip(&menu_ctx);
+                    action = crate::widgets::menu::popup_scroll_remaining(
+                        ui,
+                        ("clip_popup_menu_scroll", egui::Id::unique("clip_menu")),
+                        body_top,
+                        |ui| crate::widgets::context_menu::render_menu(ui, &mut menu),
+                    );
                 }
-                ui.separator();
-                let can_merge = doc
-                    .data
-                    .model
-                    .tracks
-                    .get(*track as usize)
-                    .is_some_and(|td| {
-                        td.clips
-                            .iter()
-                            .position(|c| c.id == *clip_id)
-                            .is_some_and(|idx| idx + 1 < td.clips.len())
-                    });
-                let clip = midi_clip(doc, *track, *clip_id);
-                let Some(clip) = clip else { return };
-                let menu_ctx = MidiClipMenuCtx {
-                    doc: MenuDocIdentity {
-                        doc_id: doc.doc_id,
-                        revision: doc.data.revision,
-                    },
-                    track: *track,
-                    clip_id: *clip_id,
-                    clip_start: clip.start_tick,
-                    clip_end: clip.end_tick,
-                    tick: *tick,
-                    can_merge,
-                };
-                let mut menu = build_midi_clip(&menu_ctx);
-                action = crate::widgets::menu::popup_scroll(
-                    ui,
-                    ("clip_popup_menu_scroll", egui::Id::unique("clip_menu")),
-                    |ui| crate::widgets::context_menu::render_menu(ui, &mut menu),
-                );
-            }
-            ClipPopupKind::Audio {
-                track,
-                clip_id,
-                split_at,
-                can_split,
-                duplicate_delta,
-                selected_ids,
-            } => {
-                ui.label(
-                    egui::RichText::new(t!("hint.arrange.audio_clip").as_ref())
-                        .color(crate::theme::text_secondary()),
-                );
-                ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
-                let labels = [
-                    "Start (s)".to_string(),
-                    "End (s)".to_string(),
-                    t!("mix.gain").to_string(),
-                    "Fade In".to_string(),
-                    "Fade Out".to_string(),
-                ];
-                let mut submits = [false; 5];
-                for i in 0..5 {
-                    field_row(ui, &labels[i], field_w, |ui| {
-                        submits[i] = text_field(ui, &mut req.inputs[i], field_w);
-                    });
-                }
-                if submits.iter().any(|s| *s) {
-                    if apply_audio_fields(doc, *track, *clip_id, &req) {
-                        changed = true;
+                ClipPopupKind::Audio {
+                    track,
+                    clip_id,
+                    split_at,
+                    can_split,
+                    duplicate_delta,
+                    selected_ids,
+                } => {
+                    ui.label(
+                        egui::RichText::new(t!("hint.arrange.audio_clip").as_ref())
+                            .color(crate::theme::text_secondary()),
+                    );
+                    ui.add_space(crate::scaling::scaled_font(ui.ctx(), 4.0));
+                    let labels = [
+                        "Start (s)".to_string(),
+                        "End (s)".to_string(),
+                        t!("mix.gain").to_string(),
+                        "Fade In".to_string(),
+                        "Fade Out".to_string(),
+                    ];
+                    let mut submits = [false; 5];
+                    for i in 0..5 {
+                        field_row(ui, &labels[i], field_w, |ui| {
+                            submits[i] = text_field(ui, &mut req.inputs[i], field_w);
+                        });
                     }
-                    if let Some(c) = audio_clip(doc, *track, *clip_id) {
-                        req.inputs = [
-                            format!("{:.3}", c.start_seconds),
-                            format!("{:.3}", c.end_seconds()),
-                            format!("{:.2}", gain_db(c.gain)),
-                            format!("{:.3}", c.fade_in_seconds),
-                            format!("{:.3}", c.fade_out_seconds),
-                        ];
+                    if submits.iter().any(|s| *s) {
+                        if apply_audio_fields(doc, *track, *clip_id, &req) {
+                            changed = true;
+                        }
+                        if let Some(c) = audio_clip(doc, *track, *clip_id) {
+                            req.inputs = [
+                                format!("{:.3}", c.start_seconds),
+                                format!("{:.3}", c.end_seconds()),
+                                format!("{:.2}", gain_db(c.gain)),
+                                format!("{:.3}", c.fade_in_seconds),
+                                format!("{:.3}", c.fade_out_seconds),
+                            ];
+                        }
                     }
+                    ui.separator();
+                    let menu_ctx = AudioMenuCtx {
+                        track: *track,
+                        clip_id: *clip_id,
+                        split_at: *split_at,
+                        can_split: *can_split,
+                        duplicate_delta: *duplicate_delta,
+                        selected_ids: selected_ids.clone(),
+                    };
+                    let mut menu = build_audio_menu(&menu_ctx);
+                    audio_cmd = crate::widgets::menu::popup_scroll_remaining(
+                        ui,
+                        ("audio_popup_menu_scroll", egui::Id::unique("audio_menu")),
+                        body_top,
+                        |ui| crate::widgets::context_menu::render_menu(ui, &mut menu),
+                    )
+                    .flatten();
                 }
-                ui.separator();
-                let menu_ctx = AudioMenuCtx {
-                    track: *track,
-                    clip_id: *clip_id,
-                    split_at: *split_at,
-                    can_split: *can_split,
-                    duplicate_delta: *duplicate_delta,
-                    selected_ids: selected_ids.clone(),
-                };
-                let mut menu = build_audio_menu(&menu_ctx);
-                audio_cmd = crate::widgets::menu::popup_scroll(
-                    ui,
-                    ("audio_popup_menu_scroll", egui::Id::unique("audio_menu")),
-                    |ui| crate::widgets::context_menu::render_menu(ui, &mut menu),
-                )
-                .flatten();
             }
         },
     );

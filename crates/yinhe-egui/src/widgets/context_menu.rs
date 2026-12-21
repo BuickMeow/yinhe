@@ -515,6 +515,51 @@ mod tests {
         );
     }
 
+    /// 回归：内容放得下时不得因 Area 上帧高度回灌而每帧少一行、出现滚动截断。
+    #[test]
+    fn tall_context_menu_keeps_last_item_visible_and_clickable_across_frames() {
+        #[derive(Default)]
+        struct St {
+            clicked: Option<i32>,
+        }
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(600.0, 480.0))
+            .build_ui_state(
+                |ui, st: &mut St| {
+                    let resp = ui.interact(
+                        ui.max_rect(),
+                        egui::Id::unique("tall_context_menu_test_area"),
+                        egui::Sense::click(),
+                    );
+                    if let Some(value) = show_for_response(&resp, || {
+                        let mut menu = Menu::new();
+                        for i in 0..12 {
+                            menu.item(MenuItem::new(format!("Item {i}"), i));
+                        }
+                        menu
+                    }) {
+                        st.clicked = Some(value);
+                    }
+                },
+                St::default(),
+            );
+        h.run();
+        crate::test_support::right_click_at(&mut h, egui::pos2(20.0, 20.0));
+        // 多跑几帧让 Area 尺寸/位置稳定，旧实现会在这里逐帧缩掉一行。
+        for _ in 0..4 {
+            h.run();
+        }
+        let last = h.get_by_label("Item 11").rect();
+        assert!(last.bottom() <= 480.0, "最后一项应在视口内，实际 {last:?}");
+        crate::test_support::click_at(&mut h, last.center());
+        assert_eq!(
+            h.state().clicked,
+            Some(11),
+            "最后一项未被滚动裁剪，应可直接点击"
+        );
+    }
+
     /// 键盘可用性：右键打开后方向键选中首项，Enter 执行，Esc 关闭。
     #[test]
     fn menu_supports_keyboard_navigation_and_escape() {
