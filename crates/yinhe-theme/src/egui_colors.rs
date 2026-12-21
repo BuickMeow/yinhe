@@ -102,6 +102,10 @@ pub struct Theme {
     // ── 光标 / 选框 ──
     pub marquee_fill_alpha: f32,
     pub marquee_stroke_alpha: f32,
+    /// 统一悬停混合比例（由主题对比度缩放）。
+    pub hover_mix: f32,
+    /// 统一按下混合比例（由主题对比度缩放）。
+    pub pressed_mix: f32,
     /// 背景偏暗（亮墨色胜出）时为 true（egui Visuals 选 dark）。
     pub dark_mode: bool,
 }
@@ -156,25 +160,27 @@ impl Theme {
             line_fg: c32(res.line_fg),
             marquee_fill_alpha: res.marquee_fill_alpha,
             marquee_stroke_alpha: res.marquee_stroke_alpha,
+            hover_mix: res.hover_mix,
+            pressed_mix: res.pressed_mix,
             dark_mode: res.dark_mode,
         }
     }
 
-    /// 统一悬浮色：暗色主题向主文字混 12%（提亮）；亮色主题向黑混 6%（压暗）。
+    /// 统一悬浮色：按主题对比度缩放混合比例（暗色向主文字提亮，亮色向黑压暗）。
     pub fn hovered(&self, base: Color32) -> Color32 {
         if self.dark_mode {
-            mix(base, self.text_primary, 0.12)
+            mix(base, self.text_primary, self.hover_mix)
         } else {
-            mix(base, Color32::BLACK, 0.06)
+            mix(base, Color32::BLACK, self.hover_mix)
         }
     }
 
-    /// 统一按下色：暗色主题向主文字混 24%；亮色主题向黑混 10%。
+    /// 统一按下色：比悬浮更重一档，同样随对比度缩放。
     pub fn pressed(&self, base: Color32) -> Color32 {
         if self.dark_mode {
-            mix(base, self.text_primary, 0.24)
+            mix(base, self.text_primary, self.pressed_mix)
         } else {
-            mix(base, Color32::BLACK, 0.10)
+            mix(base, Color32::BLACK, self.pressed_mix)
         }
     }
 }
@@ -251,7 +257,10 @@ mod tests {
         assert!(!t.dark_mode);
         assert!(lum(t.text_primary) < lum(t.app_bg));
         assert!(lum(t.surface) > lum(t.app_bg), "亮色卡片也应比外围亮");
-        assert!(lum(t.surface_3) >= lum(t.surface));
+        assert!(
+            lum(t.surface_3) < lum(t.surface) && lum(t.surface_2) < lum(t.app_bg),
+            "亮色控件应比卡片/页面更暗"
+        );
         assert!(lum(t.workspace_bg) < lum(t.app_bg));
         assert!(lum(t.line_fg) < lum(t.app_bg), "亮底线条应比背景暗");
         assert_eq!(t.contrast_fg, Color32::BLACK);

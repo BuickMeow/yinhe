@@ -14,8 +14,8 @@ use crate::ui_kit::tokens::Tokens;
 use yinhe_editor_core::audio_settings::CustomTheme;
 
 /// 明暗快捷按钮的落点（OKLCH L）。只切明度，保留色相/染色/对比度/强调色。
-const QUICK_DARK_LIGHTNESS: f32 = 0.20;
-const QUICK_LIGHT_LIGHTNESS: f32 = 0.90;
+const QUICK_DARK_LIGHTNESS: f32 = 0.2134;
+const QUICK_LIGHT_LIGHTNESS: f32 = 0.937;
 
 fn localized_custom_name(locale: &str, id: u64) -> String {
     if locale.starts_with("zh") {

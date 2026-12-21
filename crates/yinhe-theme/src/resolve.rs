@@ -9,17 +9,49 @@ use crate::color::{
 };
 use crate::config::{CANVAS_LIGHTNESS_MAX, CANVAS_LIGHTNESS_MIN, ThemeConfig};
 
-// ── 表面阶梯（相对页面底色的 OKLCH L 偏移；全部朝亮端，岛永远比外围亮）──
-const OFFSET_WORKSPACE: f32 = -0.025;
-const OFFSET_TRACK: f32 = -0.030;
-const OFFSET_STRIPE: f32 = -0.020;
-const OFFSET_BG_ELEVATED: f32 = 0.015;
-const OFFSET_BTN: f32 = 0.018;
-const OFFSET_CONTROL: f32 = 0.025;
-const OFFSET_SURFACE: f32 = 0.030;
-const OFFSET_SURFACE_2: f32 = 0.042;
-const OFFSET_SURFACE_HOVER: f32 = 0.050;
-const OFFSET_SURFACE_3: f32 = 0.060;
+// ── 表面阶梯（相对页面底色的 OKLCH L 偏移，按对比度倍率连续缩放）──
+//
+// 岛（卡片/浮层）永远比外围亮；控件不强制朝同一方向：亮色模式控件压暗、
+// 暗色模式控件提亮，让亮色卡片向白靠近时仍有足够的内部明度空间。
+#[derive(Clone, Copy)]
+struct SurfaceOffsets {
+    workspace: f32,
+    track: f32,
+    stripe: f32,
+    bg_elevated: f32,
+    btn_bg: f32,
+    control_bg: f32,
+    surface: f32,
+    surface_2: f32,
+    surface_3: f32,
+    surface_hover: f32,
+}
+
+const DARK_OFFSETS: SurfaceOffsets = SurfaceOffsets {
+    workspace: -0.040,
+    track: -0.048,
+    stripe: -0.015,
+    bg_elevated: 0.020,
+    btn_bg: 0.120,
+    control_bg: 0.120,
+    surface: 0.047,
+    surface_2: 0.120,
+    surface_3: 0.145,
+    surface_hover: 0.177,
+};
+
+const LIGHT_OFFSETS: SurfaceOffsets = SurfaceOffsets {
+    workspace: -0.064,
+    track: -0.078,
+    stripe: -0.015,
+    bg_elevated: 0.015,
+    btn_bg: -0.024,
+    control_bg: -0.024,
+    surface: 0.042,
+    surface_2: -0.024,
+    surface_3: -0.050,
+    surface_hover: -0.067,
+};
 
 /// 中灰吸附的可行性下限：最坏承载面上主文字至少要达到的对比度（AA 4.5 留余量）。
 const MIN_PRIMARY_CONTRAST: f32 = 4.6;
@@ -119,20 +151,23 @@ struct NeutralLayout {
 }
 
 impl NeutralLayout {
-    fn new(l_bg: f32, hue: f32, chroma: f32) -> Self {
-        let n = |l: f32| Oklch::new(l, chroma, hue).to_rgba();
+    fn new(l_bg: f32, hue: f32, chroma: f32, dark: bool, contrast: f32) -> Self {
+        let o = if dark { DARK_OFFSETS } else { LIGHT_OFFSETS };
+        let n = |offset: f32| {
+            Oklch::new((l_bg + offset * contrast).clamp(0.0, 1.0), chroma, hue).to_rgba()
+        };
         Self {
-            app_bg: n(l_bg),
-            workspace_bg: n(l_bg + OFFSET_WORKSPACE),
-            track_bg: n(l_bg + OFFSET_TRACK),
-            stripe_bg: n(l_bg + OFFSET_STRIPE),
-            bg_elevated: n(l_bg + OFFSET_BG_ELEVATED),
-            btn_bg: n(l_bg + OFFSET_BTN),
-            control_bg: n(l_bg + OFFSET_CONTROL),
-            surface: n(l_bg + OFFSET_SURFACE),
-            surface_2: n(l_bg + OFFSET_SURFACE_2),
-            surface_3: n(l_bg + OFFSET_SURFACE_3),
-            surface_hover: n(l_bg + OFFSET_SURFACE_HOVER),
+            app_bg: n(0.0),
+            workspace_bg: n(o.workspace),
+            track_bg: n(o.track),
+            stripe_bg: n(o.stripe),
+            bg_elevated: n(o.bg_elevated),
+            btn_bg: n(o.btn_bg),
+            control_bg: n(o.control_bg),
+            surface: n(o.surface),
+            surface_2: n(o.surface_2),
+            surface_3: n(o.surface_3),
+            surface_hover: n(o.surface_hover),
         }
     }
 
@@ -170,8 +205,9 @@ fn scaled_target(contrast: f32, target: f32, floor: f32) -> f32 {
 }
 
 fn derive_surfaces(cfg: &ThemeConfig, l_bg: f32) -> SurfaceDerivation {
-    let layout = NeutralLayout::new(l_bg, cfg.tint_hue, cfg.tint_chroma);
-    let dark = light_ink_wins(relative_luminance(layout.app_bg));
+    let probe = Oklch::new(l_bg, cfg.tint_chroma, cfg.tint_hue).to_rgba();
+    let dark = light_ink_wins(relative_luminance(probe));
+    let layout = NeutralLayout::new(l_bg, cfg.tint_hue, cfg.tint_chroma, dark, cfg.contrast);
     let neutral_worst = carrier_ys(&layout.carriers(), dark);
     let accent = solve_ink(
         cfg.accent_hue,
@@ -363,6 +399,10 @@ pub struct ResolvedTheme {
     pub grid: [Rgba; GridLevel::COUNT],
     pub marquee_fill_alpha: f32,
     pub marquee_stroke_alpha: f32,
+    /// 统一悬停混合比例（由 `contrast` 连续缩放）。
+    pub hover_mix: f32,
+    /// 统一按下混合比例（由 `contrast` 连续缩放）。
+    pub pressed_mix: f32,
 
     // ── 编辑画布（独立明度）──
     pub key_white: Rgba,
@@ -424,11 +464,12 @@ impl ResolvedTheme {
         );
         let grid = GridLevel::ALL.map(|level| with_alpha(grid_ink, level.alpha()));
 
-        // 5) 边框 / 半透明强调色（RGB 取主文字/强调色，alpha 随极性两档）
-        let border = with_alpha(text_primary, if dark { 17 } else { 20 });
-        let border_strong = with_alpha(text_primary, if dark { 33 } else { 41 });
-        let accent_soft_tint = with_alpha(accent, if dark { 36 } else { 26 });
-        let accent_border = with_alpha(accent, if dark { 140 } else { 133 });
+        // 5) 边框 / 半透明强调色（RGB 取主文字/强调色，alpha 随极性两档并按对比度缩放）
+        let scale_alpha = |a: u8| (a as f32 * cfg.contrast).round().clamp(0.0, 255.0) as u8;
+        let border = with_alpha(text_primary, scale_alpha(if dark { 17 } else { 20 }));
+        let border_strong = with_alpha(text_primary, scale_alpha(if dark { 33 } else { 41 }));
+        let accent_soft_tint = with_alpha(accent, scale_alpha(if dark { 36 } else { 26 }));
+        let accent_border = with_alpha(accent, scale_alpha(if dark { 140 } else { 133 }));
 
         // 6) 语义色：固定色相按对比度反解文字档
         let danger_ok = Oklch::from_rgba(FIXED_DANGER);
@@ -534,6 +575,8 @@ impl ResolvedTheme {
             grid,
             marquee_fill_alpha: 0.15,
             marquee_stroke_alpha: 0.40,
+            hover_mix: (if dark { 0.12 } else { 0.06 }) * cfg.contrast,
+            pressed_mix: (if dark { 0.24 } else { 0.10 }) * cfg.contrast,
             key_white,
             key_black,
             center_line,
@@ -607,7 +650,8 @@ mod tests {
         assert!(l(res.surface) > l(res.bg_elevated));
         assert!(l(res.surface_2) > l(res.surface));
         assert!(l(res.surface_3) > l(res.surface_2));
-        assert!(l(res.surface_hover) > l(res.surface));
+        assert!(l(res.surface_hover) > l(res.surface_3));
+        assert_eq!(res.control_bg, res.surface_2);
         // 文字可读性
         assert!(
             min_contrast_on_carriers(res.text_primary, &res) >= 4.45,
@@ -627,10 +671,45 @@ mod tests {
         let l = |c: Rgba| Oklch::from_rgba(c).l;
         assert!(l(res.workspace_bg) < l(res.app_bg));
         assert!(l(res.surface) > l(res.app_bg));
-        assert!(l(res.surface_3) > l(res.surface));
+        // 亮色：卡片向白靠近，控件压暗，悬停继续压暗
+        assert!(l(res.surface_2) < l(res.app_bg));
+        assert!(l(res.surface_3) < l(res.surface_2));
+        assert!(l(res.surface_hover) < l(res.surface_3));
         assert!(l(res.surface_3) <= 1.0);
         assert!(min_contrast_on_carriers(res.text_primary, &res) >= 4.45);
         assert_eq!(res.contrast_fg, Rgba::new(0, 0, 0, 255));
+    }
+
+    #[test]
+    fn graphite_reference_hierarchy_matches_light_and_dark_targets() {
+        let close = |actual: Rgba, target: (u8, u8, u8), name: &str| {
+            let ok = (actual.r as i16 - target.0 as i16).abs() <= 2
+                && (actual.g as i16 - target.1 as i16).abs() <= 2
+                && (actual.b as i16 - target.2 as i16).abs() <= 2;
+            assert!(
+                ok,
+                "{name}: 期望 #{:02X}{:02X}{:02X}，实际 #{:02X}{:02X}{:02X}",
+                target.0, target.1, target.2, actual.r, actual.g, actual.b
+            );
+        };
+        let dark = ResolvedTheme::from_config(&ThemeConfig::GRAPHITE);
+        close(dark.workspace_bg, (0x10, 0x10, 0x10), "暗色工作区");
+        close(dark.app_bg, (0x19, 0x19, 0x19), "暗色页面");
+        close(dark.surface, (0x24, 0x24, 0x24), "暗色卡片");
+        close(dark.control_bg, (0x36, 0x36, 0x36), "暗色控件");
+        close(dark.surface_hover, (0x45, 0x45, 0x45), "暗色悬停");
+
+        let light_cfg = ThemeConfig {
+            lightness: 0.937,
+            canvas_lightness: 0.937,
+            ..ThemeConfig::GRAPHITE
+        };
+        let light = ResolvedTheme::from_config(&light_cfg);
+        close(light.workspace_bg, (0xD5, 0xD5, 0xD5), "亮色工作区");
+        close(light.app_bg, (0xEA, 0xEA, 0xEA), "亮色页面");
+        close(light.surface, (0xF8, 0xF8, 0xF8), "亮色卡片");
+        close(light.control_bg, (0xE2, 0xE2, 0xE2), "亮色控件");
+        close(light.surface_hover, (0xD4, 0xD4, 0xD4), "亮色悬停");
     }
 
     #[test]
@@ -677,6 +756,21 @@ mod tests {
             contrast_ratio(b.text_primary, b.app_bg) >= contrast_ratio(a.text_primary, a.app_bg)
         );
         assert!(contrast_ratio(a.text_label, a.app_bg) < contrast_ratio(b.text_label, b.app_bg));
+        // 对比度同时拉开背景层级、控件与悬停间隙
+        let lv = |x: Rgba| Oklch::from_rgba(x).l;
+        let gaps = |r: &ResolvedTheme| {
+            (
+                (lv(r.surface) - lv(r.app_bg)).abs(),
+                (lv(r.surface_2) - lv(r.app_bg)).abs(),
+                (lv(r.surface_hover) - lv(r.surface_2)).abs(),
+            )
+        };
+        let (a_surface, a_control, a_hover) = gaps(&a);
+        let (b_surface, b_control, b_hover) = gaps(&b);
+        assert!(b_surface > a_surface, "卡片层级应随对比度拉开");
+        assert!(b_control > a_control, "控件层级应随对比度拉开");
+        assert!(b_hover > a_hover, "悬停间隙应随对比度拉开");
+        assert!(a.hover_mix < b.hover_mix && a.pressed_mix < b.pressed_mix);
         // 层级顺序仍保持：primary >= bright >= secondary >= muted >= label >= disabled >= faint
         for r in [a, b] {
             let c = |x: Rgba| contrast_ratio(x, r.app_bg);
@@ -736,7 +830,9 @@ mod tests {
     /// 参数扫描：任意明度/色相/染色/对比度组合都必须满足不变量。
     #[test]
     fn parameter_sweep_invariants() {
-        let lightnesses = [0.10, 0.18, 0.26, 0.34, 0.42, 0.50, 0.62, 0.70, 0.80, 0.93];
+        let lightnesses = [
+            0.10, 0.18, 0.26, 0.34, 0.42, 0.50, 0.62, 0.70, 0.80, 0.937, 0.95,
+        ];
         let hues = [0.0, 110.0, 250.0, 330.0];
         let chromas = [0.0, 0.03, 0.08];
         let contrasts = [0.8, 1.0, 1.3];
@@ -756,7 +852,7 @@ mod tests {
                         };
                         let r = ResolvedTheme::from_config(&cfg);
                         checked += 1;
-                        assert!((0.10..=0.93).contains(&r.resolved_lightness));
+                        assert!((0.10..=0.95).contains(&r.resolved_lightness));
                         assert!(r.dark_mode == light_ink_wins(relative_luminance(r.app_bg)));
                         // 极性一致的前景色
                         assert_eq!(
@@ -787,11 +883,20 @@ mod tests {
                             "L={l} h={h} c={c} k={k} on_accent {}",
                             contrast_ratio(r.on_accent, r.accent_active)
                         );
-                        // 岛阶梯单调（用 OKLCH L，允许 8-bit 量化误差）
+                        // 岛永远比外围亮；控件方向随极性：暗色更亮、亮色更暗
                         let lv = |x: Rgba| Oklch::from_rgba(x).l;
                         assert!(lv(r.surface) > lv(r.app_bg) - 0.004, "L={l} h={h} c={c}");
-                        assert!(lv(r.surface_3) >= lv(r.surface) - 0.004);
+                        assert!(lv(r.bg_elevated) > lv(r.app_bg) - 0.004);
                         assert!(lv(r.workspace_bg) < lv(r.app_bg) + 0.002);
+                        if r.dark_mode {
+                            assert!(lv(r.surface_2) > lv(r.surface) - 0.004);
+                            assert!(lv(r.surface_3) >= lv(r.surface_2) - 0.004);
+                            assert!(lv(r.surface_hover) >= lv(r.surface_3) - 0.004);
+                        } else {
+                            assert!(lv(r.surface_2) < lv(r.app_bg) + 0.004);
+                            assert!(lv(r.surface_3) <= lv(r.surface_2) + 0.004);
+                            assert!(lv(r.surface_hover) <= lv(r.surface_3) + 0.004);
+                        }
                         // 画布键色白 > 黑
                         assert!(
                             relative_luminance(r.key_white) > relative_luminance(r.key_black),
@@ -802,6 +907,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 10 * 4 * 3 * 3);
+        assert_eq!(checked, 11 * 4 * 3 * 3);
     }
 }

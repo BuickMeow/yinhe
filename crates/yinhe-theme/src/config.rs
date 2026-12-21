@@ -10,8 +10,8 @@ use crate::color::Oklch;
 
 /// 页面底色 OKLCH L 下限（极暗近黑）。
 pub const LIGHTNESS_MIN: f32 = 0.10;
-/// 页面底色 OKLCH L 上限：给“岛比外围亮”留出顶部空间（surface_3 偏移 +0.06）。
-pub const LIGHTNESS_MAX: f32 = 0.93;
+/// 页面底色 OKLCH L 上限：亮色预设与页面接近白色，表面靠偏移继续向白端展开。
+pub const LIGHTNESS_MAX: f32 = 0.95;
 /// 画布底色 OKLCH L 范围（无岛阶梯约束，可更亮）。
 pub const CANVAS_LIGHTNESS_MIN: f32 = 0.10;
 pub const CANVAS_LIGHTNESS_MAX: f32 = 0.96;
@@ -45,15 +45,15 @@ pub struct ThemeConfig {
 }
 
 impl ThemeConfig {
-    /// 默认：石墨暗色。
+    /// 默认：石墨暗色（页面底色约 #191919）。
     pub const GRAPHITE: Self = Self {
-        lightness: 0.20,
+        lightness: 0.2134,
         tint_hue: 260.0,
         tint_chroma: 0.0,
         contrast: 1.0,
         accent_hue: 252.0,
         accent_chroma: 0.13,
-        canvas_lightness: 0.20,
+        canvas_lightness: 0.2134,
     };
 
     pub const MOONLIGHT: Self = Self {
