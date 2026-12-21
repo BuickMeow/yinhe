@@ -1047,13 +1047,8 @@ impl App {
                 .iter()
                 .any(|doc| doc.doc_id == doc_id)
         };
-        if self.dialogs.insert_bpm.open
-            && (!doc_exists(self.dialogs.insert_bpm.doc_id())
-                || self.dialogs.insert_bpm.owner() != ctx.viewport_id())
-        {
-            if !doc_exists(self.dialogs.insert_bpm.doc_id()) {
-                self.dialogs.insert_bpm.open = false;
-            }
+        if self.dialogs.insert_bpm.open && !doc_exists(self.dialogs.insert_bpm.doc_id()) {
+            self.dialogs.insert_bpm.open = false;
         }
         if self.dialogs.insert_timesig.open && !doc_exists(self.dialogs.insert_timesig.doc_id()) {
             self.dialogs.insert_timesig.open = false;

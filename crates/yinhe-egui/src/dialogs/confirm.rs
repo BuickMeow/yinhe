@@ -93,9 +93,7 @@ pub(crate) fn show_pending(
             (confirm_clicked, cancel_clicked)
         },
     );
-    let Some(outcome) = outcome else {
-        return None;
-    };
+    let outcome = outcome?;
     let (confirm_clicked, cancel_clicked) = outcome.inner;
     let should_close = outcome.dismissed;
     let cancelled = cancel_clicked || (!confirm_clicked && should_close);

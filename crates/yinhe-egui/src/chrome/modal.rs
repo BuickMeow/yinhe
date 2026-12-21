@@ -496,9 +496,11 @@ mod tests {
             )),
             ..Default::default()
         };
-        let mut info = egui::ViewportInfo::default();
-        info.native_pixels_per_point = Some(1.0);
-        info.inner_rect = raw.screen_rect;
+        let info = egui::ViewportInfo {
+            native_pixels_per_point: Some(1.0),
+            inner_rect: raw.screen_rect,
+            ..Default::default()
+        };
         raw.viewports.insert(vp, info);
         raw
     }
