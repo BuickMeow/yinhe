@@ -68,7 +68,15 @@ pub(crate) fn read_event_row_value(
             .iter()
             .find(|e| e.tick == tick)
             .map(|e| EventRowValue::Text(e.text.clone())),
-        EventRowKind::Loop | EventRowKind::Marker => None,
+        EventRowKind::Marker => doc
+            .data
+            .model
+            .conductor
+            .markers
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Text(e.text.clone())),
+        EventRowKind::Loop => None,
     }
 }
 
@@ -162,12 +170,23 @@ pub(crate) fn parse_event_row_value(
             }
             Some(EventRowValue::Tempo(bpm as f32))
         }
-        EventRowKind::Chord | EventRowKind::Lyrics => Some(EventRowValue::Text(text.to_owned())),
-        EventRowKind::Loop | EventRowKind::Marker => None,
+        EventRowKind::Chord | EventRowKind::Lyrics | EventRowKind::Marker => {
+            Some(EventRowValue::Text(text.to_owned()))
+        }
+        EventRowKind::Loop => None,
     }
 }
 
 fn apply_list_edit(
+    doc: &mut Document,
+    target: EventListTarget,
+    label: &str,
+    edit: impl FnOnce(&mut Document),
+) -> bool {
+    doc.event_list_edit_with_undo(target, label, edit)
+}
+
+fn event_list_edit_with_undo(
     doc: &mut Document,
     target: EventListTarget,
     label: &str,
@@ -349,6 +368,17 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
                     }
                 },
             ),
+            (EventRowKind::Marker, EventRowValue::Text(text)) => event_list_edit_with_undo(
+                doc,
+                EventListTarget::Marker,
+                "undo.insert_marker_event",
+                |d| {
+                    d.insert_marker_event(tick);
+                    if !text.is_empty() {
+                        d.set_marker_event(tick, tick, text);
+                    }
+                },
+            ),
             (EventRowKind::Tempo, EventRowValue::Tempo(bpm)) => apply_tempo_edit(
                 doc,
                 &EventRowEdit::Add {
@@ -386,6 +416,16 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
                 EventListTarget::ConductorLyrics,
                 "undo.edit_lyrics",
                 |d| d.set_conductor_lyrics_event(tick, new_tick, text),
+            ),
+            (EventRowKind::Marker, EventRowValue::Text(text)) => event_list_edit_with_undo(
+                doc,
+                EventListTarget::Marker,
+                if new_tick == tick {
+                    "undo.rename_marker_event"
+                } else {
+                    "undo.move_marker_event"
+                },
+                |d| d.set_marker_event(tick, new_tick, text),
             ),
             (EventRowKind::Tempo, EventRowValue::Tempo(bpm)) => apply_tempo_edit(
                 doc,
@@ -435,8 +475,17 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
                     d.delete_conductor_lyrics_events(&ticks);
                 },
             ),
+            EventRowKind::Marker => event_list_edit_with_undo(
+                doc,
+                EventListTarget::Marker,
+                "undo.delete_marker_event",
+                |d| {
+                    let ticks: HashSet<u32> = ticks.into_iter().collect();
+                    d.delete_marker_events(&ticks);
+                },
+            ),
             EventRowKind::Tempo => apply_tempo_edit(doc, &EventRowEdit::Delete { kind, ticks }),
-            EventRowKind::Loop | EventRowKind::Marker => false,
+            EventRowKind::Loop => false,
         },
         EventRowEdit::Move { kind, moves } => match kind {
             EventRowKind::Tempo => apply_tempo_edit(doc, &EventRowEdit::Move { kind, moves }),
@@ -461,7 +510,25 @@ pub(crate) fn apply_event_row_edit(doc: &mut Document, edit: EventRowEdit) -> bo
                     let _ = apply_conductor_move(d, kind, &moves2);
                 })
             }
-            EventRowKind::Loop | EventRowKind::Marker => false,
+            EventRowKind::Marker => {
+                let map: HashMap<u32, u32> = moves.iter().copied().collect();
+                event_list_edit_with_undo(
+                    doc,
+                    EventListTarget::Marker,
+                    "undo.move_marker_event",
+                    |d| {
+                        let model = std::sync::Arc::make_mut(&mut d.data.model);
+                        let conductor = std::sync::Arc::make_mut(&mut model.conductor);
+                        for e in &mut conductor.markers {
+                            if let Some(&nt) = map.get(&e.tick) {
+                                e.tick = nt;
+                            }
+                        }
+                        conductor.markers.sort_by_key(|e| e.tick);
+                    },
+                )
+            }
+            EventRowKind::Loop => false,
         },
     }
 }
@@ -695,5 +762,51 @@ mod tests {
             read_event_row_value(&doc, EventRowKind::Chord, 480),
             Some(EventRowValue::Text("Cmaj7".into()))
         );
+    }
+    #[test]
+    fn marker_row_edits_add_set_move_delete_with_undo() {
+        let mut doc = Document::empty();
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Add {
+                kind: EventRowKind::Marker,
+                tick: 240,
+                value: EventRowValue::Text("Intro".into()),
+            },
+        ));
+        assert_eq!(doc.data.model.conductor.markers.len(), 1);
+        assert_eq!(
+            read_event_row_value(&doc, EventRowKind::Marker, 240),
+            Some(EventRowValue::Text("Intro".into()))
+        );
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Set {
+                kind: EventRowKind::Marker,
+                tick: 240,
+                new_tick: 480,
+                value: EventRowValue::Text("Verse".into()),
+            },
+        ));
+        assert_eq!(doc.data.model.conductor.markers[0].tick, 480);
+        assert_eq!(doc.data.model.conductor.markers[0].text, "Verse");
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Move {
+                kind: EventRowKind::Marker,
+                moves: vec![(480, 960)],
+            },
+        ));
+        assert_eq!(doc.data.model.conductor.markers[0].tick, 960);
+        assert!(apply_event_row_edit(
+            &mut doc,
+            EventRowEdit::Delete {
+                kind: EventRowKind::Marker,
+                ticks: vec![960],
+            },
+        ));
+        assert!(doc.data.model.conductor.markers.is_empty());
+        assert!(doc.undo());
+        assert_eq!(doc.data.model.conductor.markers[0].tick, 960);
     }
 }

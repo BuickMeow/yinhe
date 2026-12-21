@@ -12,7 +12,7 @@ use yinhe_types::{
 
 use super::event_rows_edit::{EventRowEdit, EventRowValue, parse_event_row_value};
 
-use crate::widgets::time_ruler::{MarkerEdit, TimeRulerView};
+use crate::widgets::time_ruler::TimeRulerView;
 use yinhe_editor_core::PlaybackState;
 use yinhe_editor_core::quantize::QuantizePreset;
 
@@ -30,7 +30,6 @@ pub(crate) struct EventRowsData<'a> {
 }
 
 pub(crate) struct EventRowsOutcome {
-    pub marker_edit: Option<MarkerEdit>,
     pub event_edit: Option<EventRowEdit>,
     pub jumped: bool,
     /// LOOP 行拖动或显隐发生变化（调用方需要把状态推给音频引擎）。
@@ -100,7 +99,12 @@ fn event_value_at(
             .iter()
             .find(|e| e.tick == tick)
             .map(|e| EventRowValue::Text(e.text.clone())),
-        EventRowKind::Loop | EventRowKind::Marker => None,
+        EventRowKind::Marker => data
+            .markers
+            .iter()
+            .find(|e| e.tick == tick)
+            .map(|e| EventRowValue::Text(e.text.clone())),
+        EventRowKind::Loop => None,
     }
 }
 
@@ -142,8 +146,10 @@ fn default_value_for_new_event(
                 .unwrap_or(data.default_bpm);
             Some(EventRowValue::Tempo(bpm))
         }
-        EventRowKind::Chord | EventRowKind::Lyrics => Some(EventRowValue::Text(String::new())),
-        EventRowKind::Loop | EventRowKind::Marker => None,
+        EventRowKind::Chord | EventRowKind::Lyrics | EventRowKind::Marker => {
+            Some(EventRowValue::Text(String::new()))
+        }
+        EventRowKind::Loop => None,
     }
 }
 
@@ -159,10 +165,10 @@ pub(crate) fn show(
     data: EventRowsData<'_>,
     view: &mut impl TimeRulerView,
     full_rect: egui::Rect,
-    tpb: u32,
+    _tpb: u32,
     default_num: u8,
     default_den: u8,
-    time_sig_events: &[TimeSigEvent],
+    _time_sig_events: &[TimeSigEvent],
     snap: &impl Fn(f64) -> f64,
     id_salt: &str,
     cursor_tick: &mut Option<f64>,
@@ -171,7 +177,6 @@ pub(crate) fn show(
     state.sync_loop(playback.loop_enabled());
     if state.visible_count() == 0 || full_rect.height() <= 0.0 {
         return EventRowsOutcome {
-            marker_edit: None,
             event_edit: None,
             jumped: false,
             loop_changed: false,
@@ -187,7 +192,6 @@ pub(crate) fn show(
     painter.rect_filled(header_rect, 0.0, crate::theme::island_bg());
 
     let mut outcome = EventRowsOutcome {
-        marker_edit: None,
         event_edit: None,
         jumped: false,
         loop_changed: false,
@@ -305,6 +309,8 @@ pub(crate) fn show(
                             loop_start_input: String::new(),
                             loop_end_input: String::new(),
                             initialized: false,
+                            is_new: false,
+                            base_value: None,
                         },
                     );
                 }
@@ -379,27 +385,11 @@ pub(crate) fn show(
                     pointer_over_label = true;
                 }
             }
-        } else if kind == EventRowKind::Marker {
-            let marker = crate::widgets::time_ruler::marker_band(
-                ui,
-                content,
-                view,
-                data.markers,
-                tpb,
-                default_num,
-                default_den,
-                time_sig_events,
-                content.center().y,
-                snap,
-                id_salt,
-                cursor_tick,
-            );
-            pointer_over_label = marker.pointer_over_label;
-            if marker.edit.is_some() {
-                outcome.marker_edit = marker.edit;
-            }
-            outcome.jumped |= marker.jumped;
         } else {
+            let editing_tick = ui
+                .data(|d| d.get_temp::<RowInlineEdit>(edit_id))
+                .map(|e| e.tick);
+            let priority_tick = drag_preview.as_ref().map(|p| p.origin).or(editing_tick);
             match kind {
                 EventRowKind::Meter => {
                     row_hits = paint_text_events(
@@ -412,6 +402,8 @@ pub(crate) fn show(
                         None,
                         crate::theme::text_secondary(),
                         |t| shift_tick(&drag_preview, t),
+                        true,
+                        priority_tick,
                     );
                 }
                 EventRowKind::Key => {
@@ -425,6 +417,8 @@ pub(crate) fn show(
                         None,
                         crate::theme::text_secondary(),
                         |t| shift_tick(&drag_preview, t),
+                        true,
+                        priority_tick,
                     );
                 }
                 EventRowKind::Tempo => {
@@ -440,6 +434,23 @@ pub(crate) fn show(
                         head,
                         crate::theme::text_secondary(),
                         |t| shift_tick(&drag_preview, t),
+                        true,
+                        priority_tick,
+                    );
+                }
+                EventRowKind::Marker => {
+                    row_hits = paint_text_events(
+                        &painter,
+                        content,
+                        view,
+                        data.markers,
+                        |e| e.tick,
+                        |e| e.text.clone(),
+                        None,
+                        crate::theme::text_secondary(),
+                        |t| shift_tick(&drag_preview, t),
+                        false,
+                        priority_tick,
                     );
                 }
                 EventRowKind::Chord => {
@@ -453,6 +464,8 @@ pub(crate) fn show(
                         None,
                         crate::theme::text_muted(),
                         |t| shift_tick(&drag_preview, t),
+                        false,
+                        priority_tick,
                     );
                 }
                 EventRowKind::Lyrics => {
@@ -466,9 +479,11 @@ pub(crate) fn show(
                         None,
                         crate::theme::text_muted(),
                         |t| shift_tick(&drag_preview, t),
+                        false,
+                        priority_tick,
                     );
                 }
-                EventRowKind::Marker | EventRowKind::Loop => {}
+                EventRowKind::Loop => {}
             }
         }
 
@@ -492,6 +507,8 @@ pub(crate) fn show(
                     loop_start_input: String::new(),
                     loop_end_input: String::new(),
                     initialized: false,
+                    is_new: false,
+                    base_value: None,
                 },
             );
         }
@@ -504,6 +521,7 @@ pub(crate) fn show(
                 | EventRowKind::Tempo
                 | EventRowKind::Chord
                 | EventRowKind::Lyrics
+                | EventRowKind::Marker
         ) {
             let modifiers = ui.input(|i| i.modifiers);
             let row_event_ticks: Vec<u32> = row_hits.iter().map(|h| h.original_tick).collect();
@@ -547,6 +565,10 @@ pub(crate) fn show(
                     }
                     clear_other_row_selections(ui, id_salt, kind);
                     ui.data_mut(|d| d.insert_temp(sel_id, selected_ticks.clone()));
+                    if kind == EventRowKind::Marker {
+                        *cursor_tick = Some(original_tick as f64);
+                        outcome.jumped = true;
+                    }
                     pointer_over_label = true;
                 }
                 if resp.double_clicked() {
@@ -655,6 +677,40 @@ pub(crate) fn show(
                             loop_start_input: String::new(),
                             loop_end_input: String::new(),
                             initialized: false,
+                            is_new: false,
+                            base_value: None,
+                        },
+                    );
+                }
+            }
+
+            // 右键空白：在点击位置插入（复用对象编辑弹层，默认值继承左侧生效事件）。
+            if row_resp.secondary_clicked()
+                && let Some(pos) = row_resp.interact_pointer_pos()
+                && !row_hits.iter().any(|h| h.rect.contains(pos))
+            {
+                let tick = snap(view.x_to_tick(pos.x - full_rect.min.x)).max(0.0) as u32;
+                if let Some(value) =
+                    default_value_for_new_event(kind, tick, &data, default_num, default_den)
+                {
+                    pointer_over_label = true;
+                    crate::widgets::event_row_popup::request(
+                        ui.ctx(),
+                        crate::widgets::event_row_popup::EventRowPopupRequest {
+                            doc_id: crate::context_menu_target::active_doc_identity(ui.ctx())
+                                .doc_id,
+                            pos,
+                            opened_frame: 0,
+                            kind,
+                            tick,
+                            ticks: Vec::new(),
+                            tick_input: tick.to_string(),
+                            value_input: value.edit_text(),
+                            loop_start_input: String::new(),
+                            loop_end_input: String::new(),
+                            initialized: true,
+                            is_new: true,
+                            base_value: Some(value),
                         },
                     );
                 }
@@ -850,6 +906,7 @@ fn handle_row_input(ui: &egui::Ui, full_rect: egui::Rect, view: &mut impl TimeRu
 }
 
 /// 文本事件的可交互命中区（tick 线附近 + 绘制成功的标签区域）。
+#[derive(Debug)]
 struct TextEventHit {
     original_tick: u32,
     rect: egui::Rect,
@@ -866,47 +923,53 @@ fn paint_text_events<T>(
     fallback: Option<(u32, String)>,
     text_color: egui::Color32,
     display_tick: impl Fn(u32) -> u32,
+    pin_left_effective: bool,
+    priority_tick: Option<u32>,
 ) -> Vec<TextEventHit> {
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let font_id = egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT);
-    let mut last_text_right = f32::NEG_INFINITY;
-    let mut hits = Vec::new();
-    let mut draw_text = |x: f32, text: String| -> Option<egui::Rect> {
-        if text.is_empty() {
+    let mut hits: Vec<TextEventHit> = Vec::new();
+    let mut hit_labels: Vec<(u32, egui::Rect)> = Vec::new();
+
+    let layout_label = |text: &str,
+                        max_width: f32|
+     -> Option<(std::sync::Arc<egui::Galley>, egui::Vec2)> {
+        if text.is_empty() || max_width <= 1.0 {
             return None;
         }
-        let galley = painter.layout_no_wrap(text, font_id.clone(), text_color);
-        let text_w = galley.size().x;
-        // 贴住左缘的事件标签保留在左侧固定位置，不因起点滑出就整段消失。
-        let text_x = (x + 4.0).max(rect.min.x + 4.0);
-        if text_x < last_text_right + 6.0 {
-            return None;
-        }
-        let aligned = egui::Align2::LEFT_CENTER
-            .anchor_size(egui::pos2(text_x, rect.center().y), galley.size());
-        painter.galley(aligned.min, galley, text_color);
-        last_text_right = text_x + text_w;
-        Some(egui::Rect::from_min_max(aligned.min, aligned.max))
+        let mut job =
+            egui::text::LayoutJob::simple(text.to_owned(), font_id.clone(), text_color, max_width);
+        job.wrap = egui::text::TextWrapping {
+            max_width,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = painter.layout_job(job);
+        let size = galley.size();
+        (size.x <= max_width + 0.5 && size.x > 1.0).then_some((galley, size))
     };
 
-    let draw_tick_line = |x: f32| {
-        if x < rect.min.x || x > rect.max.x {
-            return;
-        }
-        painter.line_segment(
-            [
-                egui::pos2(x, rect.min.y + 2.0),
-                egui::pos2(x, rect.max.y - 2.0),
-            ],
-            egui::Stroke::new(1.0, crate::theme::line_fg()),
-        );
+    let draw_label = |x: f32,
+                      text: &str,
+                      right_limit: f32,
+                      origin: u32,
+                      hit_labels: &mut Vec<(u32, egui::Rect)>|
+     -> Option<egui::Rect> {
+        let text_x = (x + 4.0).max(rect.min.x + 4.0);
+        let max_w = right_limit - 6.0 - text_x;
+        let (galley, size) = layout_label(text, max_w)?;
+        let aligned =
+            egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(text_x, rect.center().y), size);
+        painter.galley(aligned.min, galley, text_color);
+        let label_rect = egui::Rect::from_min_max(aligned.min, aligned.max);
+        hit_labels.push((origin, label_rect));
+        Some(label_rect)
     };
 
     if events.is_empty() && fallback.is_none() {
         return hits;
     }
-    // 可见 tick 范围由当前视口直接换算，二分跳过屏幕左侧全部事件，
-    // 不逐条格式化/判断屏幕外事件。
     let (a, b) = (
         view.main_px_to_tick(0.0),
         view.main_px_to_tick(rect.width().max(0.0)),
@@ -915,20 +978,8 @@ fn paint_text_events<T>(
     let tick_hi = a.max(b);
     let start = events.partition_point(|e| (tick_of(e) as f64) < tick_lo);
 
-    // 左侧固定显示当前生效（最近一个已滑出左缘）的事件；无真实事件时用默认值。
-    if start > 0 {
-        let prev = &events[start - 1];
-        if let Some(label_rect) = draw_text(rect.min.x, text_of(prev)) {
-            let orig = tick_of(prev);
-            hits.push(TextEventHit {
-                original_tick: orig,
-                rect: label_rect,
-            });
-        }
-    } else if let Some((_, text)) = fallback {
-        let _ = draw_text(rect.min.x, text);
-    }
-
+    // 所有可见事件都先画时间刻度（文字隐藏也不丢刻度）。
+    let mut visible: Vec<(u32, u32, f32, String)> = Vec::new();
     for (idx, event) in events.iter().enumerate().skip(start) {
         let tick = tick_of(event);
         if (tick as f64) > tick_hi {
@@ -936,21 +987,115 @@ fn paint_text_events<T>(
         }
         let shown_tick = display_tick(tick);
         let x = rect.min.x + view.tick_to_main_px(shown_tick as f64);
-        if x > rect.max.x {
+        if x < rect.min.x || x > rect.max.x {
+            continue;
+        }
+        painter.line_segment(
+            [
+                egui::pos2(x, rect.min.y + 2.0),
+                egui::pos2(x, rect.max.y - 2.0),
+            ],
+            egui::Stroke::new(1.0, crate::theme::line_fg()),
+        );
+        let text = text_of(event);
+        if !text.is_empty() {
+            visible.push((idx as u32, tick, x, text));
+        }
+    }
+
+    // 左侧固定显示当前生效事件（仅 Meter/Key/Tempo），占用最左空间。
+    let mut left_limit = rect.min.x + 4.0;
+    if pin_left_effective {
+        let pinned = if start > 0 {
+            let prev = &events[start - 1];
+            Some((tick_of(prev), text_of(prev)))
+        } else {
+            fallback
+        };
+        if let Some((origin, text)) = pinned
+            && let Some(label_rect) =
+                draw_label(rect.min.x, &text, rect.max.x, origin, &mut hit_labels)
+        {
+            left_limit = label_rect.max.x + 6.0;
+        }
+    }
+
+    // 优先绘制正在拖动/编辑的事件，其余从右向左排布：后面的（右侧）事件优先保留文字，
+    // 靠左事件空间不足时截短或隐藏；命中矩形只覆盖实际绘制出来的标签。
+    let mut placed_rects: Vec<egui::Rect> = hit_labels.iter().map(|(_, r)| *r).collect();
+    let mut draw_candidate =
+        |origin: u32, x: f32, text: &str, hit_labels: &mut Vec<(u32, egui::Rect)>| {
+            // 右侧最近已放置标签（含左侧固定值）的左边界。
+            let mut right_limit = rect.max.x;
+            for r in &placed_rects {
+                if r.min.x > x && r.min.x < right_limit {
+                    right_limit = r.min.x;
+                } else if r.max.x <= x + 4.0 && r.max.x > left_limit {
+                    // 左侧固定值右边界限制向左延伸。
+                }
+            }
+            // 如果与已放置的左侧固定值重叠，右移或隐藏。
+            let text_x = (x + 4.0).max(left_limit);
+            if text_x + 2.0 >= right_limit {
+                return;
+            }
+            let mut max_w = right_limit - 6.0 - text_x;
+            if max_w <= 1.0 {
+                return;
+            }
+            let mut job =
+                egui::text::LayoutJob::simple(text.to_owned(), font_id.clone(), text_color, max_w);
+            job.wrap = egui::text::TextWrapping {
+                max_width: max_w,
+                max_rows: 1,
+                break_anywhere: true,
+                overflow_character: Some('…'),
+            };
+            let galley = painter.layout_job(job);
+            let size = galley.size();
+            if size.x <= 1.0 || size.x > max_w + 0.5 {
+                return;
+            }
+            let aligned =
+                egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(text_x, rect.center().y), size);
+            painter.galley(aligned.min, galley, text_color);
+            let r = egui::Rect::from_min_max(aligned.min, aligned.max);
+            hit_labels.push((origin, r));
+            placed_rects.push(r);
+            let _ = &mut max_w;
+        };
+    if let Some(priority) = priority_tick
+        && let Some((_, _, x, text)) = visible.iter().find(|(orig, ..)| *orig == priority)
+    {
+        draw_candidate(priority, *x, text, &mut hit_labels);
+    }
+    for (orig, _tick, x, text) in visible.iter().rev() {
+        if Some(*orig) == priority_tick {
+            continue;
+        }
+        draw_candidate(*orig, *x, text, &mut hit_labels);
+    }
+
+    // 命中区：刻度线始终可点；标签仅命中实际绘制区域。
+    for (idx, event) in events.iter().enumerate().skip(start) {
+        let tick = tick_of(event);
+        if (tick as f64) > tick_hi {
             break;
         }
-        draw_tick_line(x);
-        let line_hit = egui::Rect::from_center_size(
+        let shown_tick = display_tick(tick);
+        let x = rect.min.x + view.tick_to_main_px(shown_tick as f64);
+        if x < rect.min.x || x > rect.max.x {
+            continue;
+        }
+        let mut hit_rect = egui::Rect::from_center_size(
             egui::pos2(x, rect.center().y),
             egui::vec2(7.0, rect.height().max(1.0)),
         )
         .intersect(rect);
-        let mut hit_rect = line_hit;
-        // 同一 tick 只有一条可见；文本按真实测量宽度避让，不再用固定 38px。
-        if (idx > start || start == 0 || tick as f64 >= tick_lo)
-            && let Some(label_rect) = draw_text(x, text_of(event))
-        {
-            hit_rect = hit_rect.union(label_rect);
+        for (origin, label) in &hit_labels {
+            if *origin == idx as u32 {
+                hit_rect = hit_rect.union(*label);
+            }
         }
         hits.push(TextEventHit {
             original_tick: tick,
@@ -1154,6 +1299,94 @@ mod tests {
         // 向左越界夹到 0，长度保持
         let (s, e) = loop_drag_range(10, 60, -100.0, 2.0, &snap);
         assert_eq!((s, e), (0, 50));
+    }
+
+    /// 反向排布：右侧事件优先完整显示，左侧空间不足时截短；拖动越过右侧
+    /// 视口的事件不提前终止后续可见事件。
+    #[test]
+    fn reverse_labels_prefer_right_and_skip_offscreen_drag() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_to_ctx(&ctx);
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(320.0, 24.0));
+        let view = FakeView {
+            scroll: 0.0,
+            zooms: Vec::new(),
+        };
+        let events = vec![
+            (100u32, "LEFT-LONG-TEXT".to_string()),
+            (150, "MID".to_string()),
+            (220, "RIGHT-LONG-TEXT".to_string()),
+        ];
+        let mut hits = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 24.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let painter = ui.painter_at(rect);
+                hits = paint_text_events(
+                    &painter,
+                    rect,
+                    &view,
+                    &events,
+                    |e| e.0,
+                    |e| e.1.clone(),
+                    None,
+                    egui::Color32::WHITE,
+                    |t| t,
+                    false,
+                    None,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let right = hits.iter().find(|h| h.original_tick == 220).unwrap();
+        let left = hits.iter().find(|h| h.original_tick == 100).unwrap();
+        assert!(
+            right.rect.width() > left.rect.width() + 4.0,
+            "右侧后出现的事件应保留更完整文字: right={:?} left={:?}",
+            right.rect,
+            left.rect
+        );
+        let line_only = hits.iter().find(|h| h.original_tick == 150).unwrap();
+        assert!(line_only.rect.width() >= 7.0, "刻度命中始终保留");
+
+        let mut moved_hits = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 24.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let painter = ui.painter_at(rect);
+                moved_hits = paint_text_events(
+                    &painter,
+                    rect,
+                    &view,
+                    &events,
+                    |e| e.0,
+                    |e| e.1.clone(),
+                    None,
+                    egui::Color32::WHITE,
+                    |t| if t == 100 { 10_000 } else { t },
+                    false,
+                    None,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            moved_hits.iter().any(|h| h.original_tick == 220)
+                && moved_hits.iter().any(|h| h.original_tick == 150),
+            "拖动事件移出右侧后仍应扫描后续可见事件",
+        );
     }
 
     /// 屏幕外事件不再参与逐条遍历：二分定位可见起点。

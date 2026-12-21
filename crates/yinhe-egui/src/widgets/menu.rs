@@ -171,6 +171,7 @@ impl MenuItemButton {
 }
 
 /// 绘制菜单主列：可选旋转前导图标 + 文本（左对齐、垂直居中）。
+#[allow(clippy::too_many_arguments)]
 fn paint_menu_main(
     ui: &egui::Ui,
     painter: &egui::Painter,

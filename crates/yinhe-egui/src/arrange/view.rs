@@ -429,9 +429,6 @@ fn draw_event_rows_band(
             doc.edit.selected.clear_rects();
             doc.edit.arr_sel_rect.clear();
         }
-        if let Some(edit) = rows.marker_edit {
-            crate::marker_ops::apply_marker_edit(doc, edit);
-        }
         if let Some(edit) = rows.event_edit
             && crate::widgets::event_rows_edit::apply_event_row_edit(doc, edit)
         {

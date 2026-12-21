@@ -10,7 +10,7 @@ use yinhe_editor_core::document::Document;
 use yinhe_types::EventRowKind;
 
 use crate::widgets::event_rows_edit::{
-    EventRowEdit, apply_event_row_edit, parse_event_row_value, read_event_row_value,
+    EventRowEdit, EventRowValue, apply_event_row_edit, parse_event_row_value, read_event_row_value,
 };
 
 #[derive(Clone)]
@@ -26,6 +26,10 @@ pub(crate) struct EventRowPopupRequest {
     pub loop_start_input: String,
     pub loop_end_input: String,
     pub initialized: bool,
+    /// 空白位置右键插入：字段初始为默认值，提交产生 Add。
+    pub is_new: bool,
+    /// 新事件默认值（继承左侧生效事件；解析相对数值时作底）。
+    pub base_value: Option<EventRowValue>,
 }
 
 #[derive(Default)]
@@ -72,7 +76,12 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> EventRowPopupOutc
 
     let is_event = req.kind != EventRowKind::Loop;
     if is_event {
-        let Some(value) = read_event_row_value(doc, req.kind, req.tick) else {
+        let value = if req.is_new {
+            req.base_value.clone()
+        } else {
+            read_event_row_value(doc, req.kind, req.tick)
+        };
+        let Some(value) = value else {
             ctx.data_mut(|d| d.remove::<EventRowPopupRequest>(request_id()));
             return outcome;
         };
@@ -93,6 +102,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> EventRowPopupOutc
     let width = label_w + field_w + crate::scaling::scaled_font(ctx, 48.0);
     let mut delete = false;
     let mut committed_event = false;
+    let mut committed_new = false;
     let mut committed_loop = false;
     let close = crate::widgets::object_popup::show_shell(
         ctx,
@@ -121,8 +131,36 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> EventRowPopupOutc
                     submits[1] = resp.lost_focus()
                         || (resp.has_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter)));
                 });
-                if submits[0] || submits[1] {
-                    let Some(current) = read_event_row_value(doc, req.kind, req.tick) else {
+                ui.separator();
+                let mut button_submit = false;
+                let button_label = if req.is_new {
+                    t!("common.add").to_string()
+                } else {
+                    t!("menu.delete").to_string()
+                };
+                if ui
+                    .add_sized(
+                        [
+                            ui.available_width().max(1.0),
+                            crate::widgets::control::h(ui.ctx()),
+                        ],
+                        crate::widgets::menu::menu_item_button(ui, false, button_label),
+                    )
+                    .clicked()
+                {
+                    if req.is_new {
+                        button_submit = true;
+                    } else {
+                        delete = true;
+                    }
+                }
+                if submits[0] || submits[1] || button_submit {
+                    let current = if req.is_new {
+                        req.base_value.clone()
+                    } else {
+                        read_event_row_value(doc, req.kind, req.tick)
+                    };
+                    let Some(current) = current else {
                         ui.close();
                         return;
                     };
@@ -135,41 +173,38 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> EventRowPopupOutc
                         req.value_input = current.edit_text();
                         return;
                     };
-                    if apply_event_row_edit(
-                        doc,
+                    let edit = if req.is_new {
+                        committed_new = true;
+                        EventRowEdit::Add {
+                            kind: req.kind,
+                            tick: new_tick,
+                            value,
+                        }
+                    } else {
                         EventRowEdit::Set {
                             kind: req.kind,
                             tick: req.tick,
                             new_tick,
                             value,
-                        },
-                    ) {
-                        req.tick = new_tick;
-                        req.ticks = vec![new_tick];
-                        req.tick_input = new_tick.to_string();
-                        req.value_input = read_event_row_value(doc, req.kind, new_tick)
-                            .map(|v| v.edit_text())
-                            .unwrap_or_default();
-                        committed_event = true;
-                        outcome.audio_changed = true;
+                        }
+                    };
+                    if apply_event_row_edit(doc, edit) {
+                        if req.is_new {
+                            outcome.audio_changed = true;
+                            ui.close();
+                        } else {
+                            req.tick = new_tick;
+                            req.ticks = vec![new_tick];
+                            req.tick_input = new_tick.to_string();
+                            req.value_input = read_event_row_value(doc, req.kind, new_tick)
+                                .map(|v| v.edit_text())
+                                .unwrap_or_default();
+                            committed_event = true;
+                            outcome.audio_changed = true;
+                        }
+                    } else {
+                        committed_new = false;
                     }
-                }
-                ui.separator();
-                if ui
-                    .add_sized(
-                        [
-                            ui.available_width().max(1.0),
-                            crate::widgets::control::h(ui.ctx()),
-                        ],
-                        crate::widgets::menu::menu_item_button(
-                            ui,
-                            false,
-                            t!("menu.delete").as_ref(),
-                        ),
-                    )
-                    .clicked()
-                {
-                    delete = true;
                 }
             } else {
                 ui.label(
@@ -212,6 +247,10 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> EventRowPopupOutc
         },
     );
 
+    if committed_new {
+        ctx.data_mut(|d| d.remove::<EventRowPopupRequest>(request_id()));
+        return outcome;
+    }
     if delete {
         let ticks = if req.ticks.contains(&req.tick) {
             req.ticks.clone()
