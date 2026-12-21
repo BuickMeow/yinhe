@@ -99,7 +99,7 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
         ui.painter(),
         tokens,
         TypeStyle::Caption,
-        tokens.palette.accent,
+        tokens.palette.accent_text,
         link_text,
     );
     let link_rect = egui::Rect::from_min_size(
@@ -112,7 +112,7 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
             link_rect.center().y - link_g.size().y * 0.5,
         ),
         link_g,
-        tokens.palette.accent,
+        tokens.palette.accent_text,
     );
     let link_resp = ui.interact(
         link_rect,

@@ -313,7 +313,7 @@ pub(crate) fn pill(ui: &mut egui::Ui, text: &str, height: f32) -> egui::Response
         ui.painter(),
         &tokens,
         TypeStyle::Micro,
-        tokens.palette.accent,
+        tokens.palette.accent_text,
         text,
     );
     let pad_x = tokens.px(8.0);
@@ -327,7 +327,7 @@ pub(crate) fn pill(ui: &mut egui::Ui, text: &str, height: f32) -> egui::Response
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
-        tokens.palette.accent,
+        tokens.palette.accent_text,
     );
     resp
 }

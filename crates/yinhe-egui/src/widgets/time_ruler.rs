@@ -335,7 +335,7 @@ pub(crate) fn interactive_ruler(
         if let Some(points) = play_marker_points(ruler_rect, main_px, main_size, orientation) {
             painter.add(egui::Shape::convex_polygon(
                 points.to_vec(),
-                theme::accent_active(),
+                theme::accent(),
                 egui::Stroke::NONE,
             ));
         }

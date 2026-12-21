@@ -404,7 +404,7 @@ pub fn handle_interactions(
             let x2 = panel_rect.max.x - 4.0;
             painter.line_segment(
                 [egui::pos2(x1, y), egui::pos2(x2, y)],
-                egui::Stroke::new(3.0, crate::theme::accent_active()),
+                egui::Stroke::new(3.0, crate::theme::accent()),
             );
         }
 

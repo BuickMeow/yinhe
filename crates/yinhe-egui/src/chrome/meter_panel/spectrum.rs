@@ -118,7 +118,7 @@ impl MeterModule for SpectrumModule {
         // 扇形三角化，出现大量从左下角发散的斜线。
         self.outline.clear();
         let col_w = body.width() / self.columns as f32 + 0.5;
-        let fill = crate::theme::accent_active().gamma_multiply(0.20);
+        let fill = crate::theme::accent().gamma_multiply(0.20);
         for i in 0..self.columns {
             let db = self.smooth[i].clamp(MIN_DB, 0.0);
             let y = body.max.y - body.height() * (db - MIN_DB) / -MIN_DB;
@@ -137,7 +137,7 @@ impl MeterModule for SpectrumModule {
         grid(ui.painter(), body, 6, 4);
         ui.painter().add(egui::Shape::line(
             std::mem::take(&mut self.outline),
-            egui::Stroke::new(1.0, crate::theme::accent_active()),
+            egui::Stroke::new(1.0, crate::theme::accent()),
         ));
         self.outline.reserve(self.columns);
     }

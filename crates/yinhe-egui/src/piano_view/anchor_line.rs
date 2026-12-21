@@ -195,7 +195,7 @@ pub(crate) fn paint_scissors_cuts(
     view: &PianoRollView,
     cuts: &[(u8, u32)],
 ) {
-    let stroke = egui::Stroke::new(1.5, crate::theme::accent_active().gamma_multiply(0.8));
+    let stroke = egui::Stroke::new(1.5, crate::theme::accent().gamma_multiply(0.8));
     let points: Vec<egui::Pos2> = cuts
         .iter()
         .map(|&(key, cut)| screen_pos(content_rect, point_px(view, cut as f64, key)))

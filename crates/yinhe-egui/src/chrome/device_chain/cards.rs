@@ -68,7 +68,7 @@ pub(super) fn collapsed_power(
     hint: String,
 ) -> (bool, egui::Rect) {
     let color = if powered {
-        crate::theme::accent_active()
+        crate::theme::accent()
     } else {
         crate::theme::text_muted()
     };
@@ -180,7 +180,7 @@ pub(super) fn effect_card(
             let power_color = if ins.bypassed {
                 crate::theme::text_muted()
             } else {
-                crate::theme::accent_active()
+                crate::theme::accent()
             };
             if icon_button(
                 ui,
@@ -492,7 +492,7 @@ pub(super) fn instrument_card(
             }
 
             let power_color = if inst_powered {
-                crate::theme::accent_active()
+                crate::theme::accent()
             } else {
                 crate::theme::text_muted()
             };

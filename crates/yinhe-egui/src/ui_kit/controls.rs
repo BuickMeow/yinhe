@@ -134,9 +134,9 @@ pub(crate) fn button_ex(
             match kind {
                 ButtonKind::Primary => {
                     let bg = if pressed {
-                        mix(tokens.palette.accent_strong, tokens.palette.on_accent, 0.12)
-                    } else if hovered {
                         tokens.palette.accent_strong
+                    } else if hovered {
+                        tokens.palette.accent_hover
                     } else {
                         tokens.palette.accent
                     };
@@ -248,7 +248,7 @@ pub(crate) fn icon_button_sized(
         let color = if !enabled {
             tokens.color(ColorRole::Disabled)
         } else if selected {
-            tokens.palette.accent
+            tokens.palette.accent_text
         } else if resp.hovered() {
             tokens.palette.text_2
         } else {
@@ -612,7 +612,7 @@ pub(crate) fn checkbox_mixed(
             if resp.is_pointer_button_down_on() {
                 tokens.palette.accent_strong
             } else if resp.hovered() {
-                mix(tokens.palette.accent, tokens.palette.text, 0.08)
+                tokens.palette.accent_hover
             } else {
                 tokens.palette.accent
             }
@@ -704,7 +704,7 @@ pub(crate) fn switch(
         let on_fill = if resp.is_pointer_button_down_on() {
             tokens.palette.accent_strong
         } else if resp.hovered() {
-            mix(tokens.palette.accent, tokens.palette.text, 0.08)
+            tokens.palette.accent_hover
         } else {
             tokens.palette.accent
         };
@@ -819,7 +819,7 @@ pub(crate) fn segmented_control(
         let color = if !enabled {
             tokens.color(ColorRole::Disabled)
         } else if selected {
-            tokens.palette.accent
+            tokens.palette.accent_text
         } else if resp.hovered() {
             tokens.palette.text
         } else {
@@ -1172,7 +1172,7 @@ pub(crate) fn combo_item_row(
         }
         let text_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
         let color = if selected {
-            tokens.palette.accent
+            tokens.palette.accent_text
         } else {
             tokens.palette.text
         };

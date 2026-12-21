@@ -202,7 +202,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                             cells.child_centered(0, |ui| {
                                 let label = crate::mix::channel_label(ch);
                                 let color = if selected {
-                                    crate::theme::accent_active()
+                                    crate::theme::accent_text()
                                 } else {
                                     crate::theme::text_primary()
                                 };

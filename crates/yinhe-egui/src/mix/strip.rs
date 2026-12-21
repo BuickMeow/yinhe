@@ -184,7 +184,7 @@ pub(crate) fn audio_strip(
         ui,
         idx,
         node,
-        crate::theme::accent_active(),
+        crate::theme::accent(),
         &title,
         node,
         level,
@@ -233,7 +233,7 @@ pub(crate) fn track_lc_strip(
         .get(track as usize)
         .copied()
         .map(|c| crate::theme::rgba_to_color32((c[0], c[1], c[2], c[3])))
-        .unwrap_or_else(crate::theme::accent_active);
+        .unwrap_or_else(crate::theme::accent);
     let rect = node_strip(
         app, ui, idx, node, color, &title, node, level, hold, height, actions,
     );
@@ -266,7 +266,7 @@ pub(crate) fn master_strip(
     let (rect, card) = strip_frame(
         ui,
         "mix_strip_master",
-        crate::theme::accent_active(),
+        crate::theme::accent(),
         &title,
         height,
         selected,

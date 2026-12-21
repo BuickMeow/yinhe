@@ -174,7 +174,7 @@ pub fn show_drag_mode_selector(ui: &mut egui::Ui, allow_gate: bool) {
                 .rect_filled(rect, 4.0, crate::theme::hover_color(crate::theme::app_bg()));
         }
         let color = if active {
-            crate::theme::accent_active()
+            crate::theme::accent_text()
         } else {
             // 与播放栏播放/停止/循环的默认灰色一致；浅色主题下不再是黑色。
             crate::theme::status_bar_text()

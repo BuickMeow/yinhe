@@ -9,7 +9,7 @@ const SELECTED_RADIUS: f32 = 4.0;
 /// 再 painter 一次画完文字/图标 —— hover 时直接换色，不再叠画第二层
 /// （消除重复绘制与文字位置跳动）。
 ///
-/// 四态颜色：active = accent_active；hover 亮走 text_primary/暗走白；pressed 比 hover 回退一档；inactive = 传入基色。
+/// 四态颜色：active = accent_text；hover 亮走 text_primary/暗走白；pressed 比 hover 回退一档；inactive = 传入基色。
 /// 返回 `Response`（hovered/clicked/rect 供调用方使用）。
 pub(crate) fn hover_button(
     ui: &mut egui::Ui,
@@ -134,7 +134,7 @@ pub(crate) fn hover_button_sized_rotated_with_bg(
     )
 }
 
-/// hover 类控件的统一四态配色：active = accent_active；按下/悬停按暗色/亮色分支；
+/// hover 类控件的统一四态配色：active = accent_text；按下/悬停按暗色/亮色分支；
 /// 常态 = 传入基色。`hover_button` 与自绘组合按钮（文字+图标，如音轨名）共用同一
 /// 逻辑，保证时间码右侧控件配色方案一致。
 pub(crate) fn hover_button_color(
@@ -143,7 +143,7 @@ pub(crate) fn hover_button_color(
     is_active: bool,
 ) -> egui::Color32 {
     if is_active {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else if resp.is_pointer_button_down_on() {
         if crate::theme::dark_mode() {
             crate::theme::text_primary()

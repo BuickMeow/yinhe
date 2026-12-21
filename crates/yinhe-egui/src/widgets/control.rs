@@ -107,7 +107,7 @@ pub fn is_borderless(ctx: &egui::Context) -> bool {
 /// 控件描边：常态一律无边框，只在键盘焦点时画强调色细环。
 pub fn control_stroke(_ctx: &egui::Context, enabled: bool, focused: bool) -> egui::Stroke {
     if focused && enabled {
-        egui::Stroke::new(1.5, crate::theme::accent_active())
+        egui::Stroke::new(1.5, crate::theme::accent())
     } else {
         egui::Stroke::NONE
     }

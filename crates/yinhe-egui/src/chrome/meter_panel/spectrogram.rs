@@ -33,7 +33,7 @@ impl SpectrogramModule {
     fn color_for_db(db: f32) -> egui::Color32 {
         let t = ((db - MIN_DB) / -MIN_DB).clamp(0.0, 1.0);
         let bg = crate::theme::track_bg();
-        let mid = crate::theme::accent_active();
+        let mid = crate::theme::accent();
         let high = crate::theme::text_primary();
         let lerp = |a: egui::Color32, b: egui::Color32, t: f32| {
             egui::Color32::from_rgb(

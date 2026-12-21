@@ -67,13 +67,18 @@ pub struct Theme {
     pub text_2: Color32,
     pub text_3: Color32,
     // ── 强调 / 选中 / hover ──
-    pub accent_active: Color32,
+    /// 原色/指示器/实色按钮用强调色。
+    pub accent: Color32,
+    /// 强调色文字档（满足 AA）。
+    pub accent_text: Color32,
     /// 稍淡的强调色（背景混强调色 50%）：用于需要比 `selected_bg` 更醒目的
     /// 大面积填充（如旋钮扇形），仍跟随主题亮暗与色相。
     pub accent_soft: Color32,
     /// 半透明强调底（UI Kit accent_soft 语义）。
     pub accent_soft_tint: Color32,
-    /// 强调色压暗一档（按钮按下/强强调）。
+    /// 实色强调按钮悬停色。
+    pub accent_hover: Color32,
+    /// 强调色强调/按下档。
     pub accent_strong: Color32,
     pub accent_border: Color32,
     pub on_accent: Color32,
@@ -136,9 +141,11 @@ impl Theme {
             status_bar_text: c32(res.status_bar_text),
             text_2: c32(res.text_secondary),
             text_3: c32(res.text_label),
-            accent_active: c32(res.accent_active),
+            accent: c32(res.accent),
+            accent_text: c32(res.accent_text),
             accent_soft: c32(res.accent_soft),
             accent_soft_tint: c32(res.accent_soft_tint),
+            accent_hover: c32(res.accent_hover),
             accent_strong: c32(res.accent_strong),
             accent_border: c32(res.accent_border),
             on_accent: c32(res.on_accent),

@@ -57,12 +57,11 @@ fn paint_tab_button_content(
     let selected = state.tab == tab;
     let ctx = ui.ctx().clone();
     let color = if selected {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else {
         crate::theme::text_label()
     };
-    let tint =
-        yinhe_theme::egui_colors::mix(crate::theme::app_bg(), crate::theme::accent_active(), 0.16);
+    let tint = yinhe_theme::egui_colors::mix(crate::theme::app_bg(), crate::theme::accent(), 0.16);
     let sel_bg = selected.then_some(tint);
     let m = state.metrics;
     let resp = ui
@@ -227,11 +226,8 @@ fn paint_plugin_row(
         crate::theme::text_primary()
     };
     if selected {
-        let tint = yinhe_theme::egui_colors::mix(
-            crate::theme::control_bg(),
-            crate::theme::accent_active(),
-            0.14,
-        );
+        let tint =
+            yinhe_theme::egui_colors::mix(crate::theme::control_bg(), crate::theme::accent(), 0.14);
         child.painter().rect_filled(row_rect, radius, tint);
     } else if enabled && resp.hovered() {
         child.painter().rect_filled(

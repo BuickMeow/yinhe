@@ -23,7 +23,7 @@ fn icon(
 ) -> egui::Response {
     let resp = ui.interact(rect, id, egui::Sense::click());
     let color = if lit {
-        crate::theme::accent_active()
+        crate::theme::accent()
     } else if resp.hovered() {
         crate::theme::text_primary()
     } else {

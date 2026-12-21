@@ -278,16 +278,16 @@ pub(crate) fn icon_text_button(
     });
 
     if ui.is_rect_visible(rect) {
-        let accent = crate::theme::accent_active();
+        let accent = crate::theme::accent();
         let radius = scale(if small { 7.0 } else { 8.0 });
         let (bg, fg) = match tone {
             ButtonTone::Primary => {
                 let bg = if !enabled {
                     accent.gamma_multiply(0.45)
                 } else if resp.is_pointer_button_down_on() {
-                    crate::theme::pressed_color(accent)
+                    crate::theme::accent_strong()
                 } else if resp.hovered() {
-                    crate::theme::hover_color(accent)
+                    crate::theme::accent_hover()
                 } else {
                     accent
                 };
@@ -440,11 +440,8 @@ pub(crate) fn icon_segmented(
         });
         let selected = Some(i) == active;
         if selected {
-            let tint = yinhe_theme::egui_colors::mix(
-                crate::theme::btn_bg(),
-                crate::theme::accent_active(),
-                0.16,
-            );
+            let tint =
+                yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), crate::theme::accent(), 0.16);
             painter.rect_filled(seg_rect, scale(6.0), tint);
         } else if resp.hovered() {
             painter.rect_filled(
@@ -454,7 +451,7 @@ pub(crate) fn icon_segmented(
             );
         }
         let color = if selected {
-            crate::theme::accent_active()
+            crate::theme::accent_text()
         } else {
             crate::theme::text_secondary()
         };
@@ -527,7 +524,7 @@ pub(crate) fn filter_tab(ui: &mut egui::Ui, text: &str, active: bool) -> egui::R
                 .rect_filled(rect, radius, tokens.palette.surface_hover);
         }
         let color = if active {
-            tokens.palette.accent
+            tokens.palette.accent_text
         } else if resp.hovered() {
             tokens.palette.text
         } else {
@@ -595,7 +592,7 @@ pub(crate) fn text_link_button(
                 .rect_filled(rect, tokens.px(7.0), tokens.palette.surface_hover);
         }
         let color = if resp.hovered() {
-            tokens.palette.accent
+            tokens.palette.accent_text
         } else {
             tokens.palette.text_2
         };

@@ -100,7 +100,7 @@ pub(crate) fn icon_button(
     accent: bool,
 ) -> egui::Response {
     let color = if accent {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else {
         crate::theme::text_primary()
     };

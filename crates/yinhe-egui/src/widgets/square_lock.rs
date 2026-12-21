@@ -32,7 +32,7 @@ pub(crate) fn show_toolbar(
 ) -> egui::Response {
     let enabled = settings.square_note_lock;
     let color = if enabled {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else {
         crate::theme::text_primary()
     };

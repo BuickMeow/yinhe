@@ -19,7 +19,7 @@ pub(crate) fn paint_radio(
     hovered: bool,
 ) {
     let stroke_color = if selected {
-        crate::theme::accent_active()
+        crate::theme::accent()
     } else if hovered {
         crate::theme::text_secondary()
     } else {
@@ -27,6 +27,6 @@ pub(crate) fn paint_radio(
     };
     painter.circle_stroke(center, r, egui::Stroke::new(1.5, stroke_color));
     if selected {
-        painter.circle_filled(center, r * 0.5, crate::theme::accent_active());
+        painter.circle_filled(center, r * 0.5, crate::theme::accent());
     }
 }

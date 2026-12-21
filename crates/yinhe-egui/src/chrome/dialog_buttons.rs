@@ -147,11 +147,9 @@ fn measure_button_width(ui: &egui::Ui, text: &str) -> f32 {
     button_width_for_text(ui, text_w)
 }
 
-/// 主按钮配色：完整对齐 transport bar 播放菜单选中项——
-/// `selected_bg` 底 + 强调色文字（菜单项图标与文字同用 `accent_active`）。
-/// `selected_bg` 由主题派生，亮暗自动适配。
+/// 主按钮配色：完整强调色实底 + WCAG 对比文字（原色不经过文字档降饱和）。
 fn primary_colors() -> (egui::Color32, egui::Color32) {
-    let accent = crate::theme::accent_active();
+    let accent = crate::theme::accent();
     (accent, crate::theme::contrast_text(accent))
 }
 
@@ -228,7 +226,7 @@ pub(crate) fn dialog_button(ui: &mut egui::Ui, spec: &DialogButton<'_>) -> egui:
             painter.rect_stroke(
                 rect.expand(1.5),
                 radius + 1.5,
-                egui::Stroke::new(1.5, crate::theme::accent_active().gamma_multiply(0.9)),
+                egui::Stroke::new(1.5, crate::theme::accent().gamma_multiply(0.9)),
                 egui::StrokeKind::Inside,
             );
         }

@@ -27,7 +27,7 @@ impl KeyHighlights<'_> {
         self.track_colors
             .get(track as usize)
             .map(|tc| crate::theme::rgba_to_color32((tc[0], tc[1], tc[2], tc[3])))
-            .unwrap_or_else(crate::theme::accent_active)
+            .unwrap_or_else(crate::theme::accent)
     }
 }
 
@@ -115,7 +115,7 @@ pub fn paint_mini(
     let theme = yinhe_theme::current_gpu_theme();
     let white = crate::theme::rgb_to_color32(theme.key_white);
     let black = crate::theme::rgb_to_color32(theme.key_black);
-    let note_color = crate::theme::accent_active();
+    let note_color = crate::theme::accent();
     let stroke = egui::Stroke::new(1.0, black);
     let is_black = |key: u8| yinhe_types::is_black_key(key);
     let in_scale = |key: u8| highlight_pc & (1u16 << (key % 12)) != 0;
@@ -494,7 +494,7 @@ fn paint_scale_horizontal(
                 degree.to_string(),
                 degree_font.clone(),
                 if root {
-                    crate::theme::accent_active()
+                    crate::theme::accent_text()
                 } else {
                     crate::theme::text_primary()
                 },
@@ -595,7 +595,7 @@ fn paint_scale_vertical(
                 degree.to_string(),
                 degree_font.clone(),
                 if root {
-                    crate::theme::accent_active()
+                    crate::theme::accent_text()
                 } else {
                     crate::theme::text_primary()
                 },

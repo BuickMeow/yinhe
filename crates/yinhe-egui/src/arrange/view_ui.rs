@@ -359,7 +359,7 @@ pub fn show(
             };
             painter.line_segment(
                 [egui::pos2(cx, y0), egui::pos2(cx, y1)],
-                egui::Stroke::new(crate::theme::CURSOR_WIDTH, crate::theme::accent_active()),
+                egui::Stroke::new(crate::theme::CURSOR_WIDTH, crate::theme::accent()),
             );
         }
     }

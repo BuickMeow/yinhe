@@ -240,7 +240,7 @@ pub fn show(
                     egui::Button::new(
                         egui::RichText::new(format!("{scale_label} ▾"))
                             .size(SCALE_SEG_FONT)
-                            .color(crate::theme::accent_active()),
+                            .color(crate::theme::accent_text()),
                     )
                     .min_size(egui::vec2(label_w, h))
                     .corner_radius(3)
@@ -522,7 +522,7 @@ fn tool_button(
 ) -> Option<String> {
     let is_active = *active_tool == tool;
     let color = if is_active {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else {
         crate::theme::text_primary()
     };
@@ -640,7 +640,7 @@ fn icon_button_at(
     is_active: bool,
 ) -> egui::Response {
     let color = if is_active {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else {
         crate::theme::text_primary()
     };

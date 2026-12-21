@@ -164,7 +164,7 @@ pub(super) fn fill_density_pixels(
     let bucket = d.bucket_ticks.max(1) as f64;
     let inv_scale = 1.0 / scale; // 主轴像素 → tick
     let max_ln = (d.max_count as f32).ln_1p().max(f32::EPSILON);
-    let fallback = theme::accent_active();
+    let fallback = theme::accent();
     let cols = if vertical { h } else { w }; // 主轴像素数
     // 每列覆盖的桶区间与重叠权重（复用缓冲）。
     let mut weights: Vec<f64> = Vec::new();

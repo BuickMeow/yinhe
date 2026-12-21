@@ -216,7 +216,7 @@ pub(crate) fn show(
                     let lock_hover = lock_resp.hovered();
                     let lock_icon = if locked { ICON_LOCK } else { ICON_LOCK_OPEN };
                     let lock_color = if locked {
-                        theme::accent_active()
+                        theme::accent()
                     } else if lock_hover {
                         theme::text_bright()
                     } else {
@@ -273,7 +273,7 @@ pub(crate) fn show(
                         ICON_VOLUME_UP
                     };
                     let mute_color = if !muted {
-                        theme::accent_active()
+                        theme::accent()
                     } else if mute_hover {
                         theme::text_bright()
                     } else {
@@ -329,7 +329,7 @@ pub(crate) fn show(
                         ICON_VISIBILITY_OFF
                     };
                     let vis_color = if visible {
-                        theme::accent_active()
+                        theme::accent()
                     } else if vis_hover {
                         theme::text_bright()
                     } else {
@@ -438,7 +438,7 @@ pub(crate) fn show(
                             egui::pos2(first.min.x + 4.0, y),
                             egui::pos2(last.max.x - 4.0, y),
                         ],
-                        egui::Stroke::new(3.0, theme::accent_active()),
+                        egui::Stroke::new(3.0, theme::accent()),
                     );
                 }
                 if ui.input(|i| i.pointer.any_released()) {

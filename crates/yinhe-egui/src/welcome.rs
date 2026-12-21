@@ -396,7 +396,7 @@ fn welcome_button(
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
     let fg = if primary {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else {
         crate::theme::text_primary()
     };

@@ -17,6 +17,9 @@ pub(crate) struct Palette {
     pub text_2: Color32,
     pub text_3: Color32,
     pub accent: Color32,
+    /// 强调色文字档（选中文字/图标、链接等）。
+    pub accent_text: Color32,
+    pub accent_hover: Color32,
     pub accent_strong: Color32,
     pub accent_soft: Color32,
     pub accent_border: Color32,
@@ -53,7 +56,9 @@ impl Palette {
             text: t.text_primary,
             text_2: t.text_2,
             text_3: t.text_3,
-            accent: t.accent_active,
+            accent: t.accent,
+            accent_text: t.accent_text,
+            accent_hover: t.accent_hover,
             accent_strong: t.accent_strong,
             accent_soft: t.accent_soft_tint,
             accent_border: t.accent_border,
@@ -77,6 +82,8 @@ impl Palette {
             text_2: rgb(180, 180, 188),
             text_3: rgb(143, 144, 153),
             accent: rgb(100, 180, 255),
+            accent_text: rgb(130, 195, 255),
+            accent_hover: rgb(120, 195, 255),
             accent_strong: rgb(61, 150, 230),
             accent_soft: rgba_unmultiplied(100, 180, 255, 36),
             accent_border: rgba_unmultiplied(100, 180, 255, 140),
@@ -101,6 +108,8 @@ impl Palette {
             text_2: rgb(82, 82, 90),
             text_3: rgb(113, 113, 122),
             accent: rgb(30, 110, 220),
+            accent_text: rgb(22, 92, 192),
+            accent_hover: rgb(22, 92, 192),
             accent_strong: rgb(22, 92, 192),
             accent_soft: rgba_unmultiplied(30, 110, 220, 26),
             accent_border: rgba_unmultiplied(30, 110, 220, 133),
@@ -181,7 +190,7 @@ impl Tokens {
             ColorRole::Text => self.palette.text,
             ColorRole::Text2 => self.palette.text_2,
             ColorRole::Text3 => self.palette.text_3,
-            ColorRole::Accent => self.palette.accent,
+            ColorRole::Accent => self.palette.accent_text,
             ColorRole::Disabled => Color32::from_rgba_unmultiplied(
                 self.palette.text_3.r(),
                 self.palette.text_3.g(),
@@ -204,7 +213,7 @@ mod tests {
         crate::theme::set_theme(BaseColors::DARK);
         let dark = Tokens::new(&ctx, true).palette;
         assert_eq!(dark.bg, crate::theme::app_bg());
-        assert_eq!(dark.accent, crate::theme::accent_active());
+        assert_eq!(dark.accent, crate::theme::accent());
         assert_eq!(dark.text, crate::theme::text_primary());
 
         // 局部派生验证各预设的色板投影：不反复改全局主题，避免并行测试互相观察

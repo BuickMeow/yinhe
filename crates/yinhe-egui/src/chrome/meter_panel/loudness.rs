@@ -144,8 +144,7 @@ impl MeterModule for LoudnessModule {
                     egui::pos2(x0, meter_bottom - (meter_bottom - meter_top) * frac),
                     egui::pos2(x0 + bar_w, meter_bottom),
                 );
-                ui.painter()
-                    .rect_filled(fill, 0.0, crate::theme::accent_active());
+                ui.painter().rect_filled(fill, 0.0, crate::theme::accent());
             }
         }
 

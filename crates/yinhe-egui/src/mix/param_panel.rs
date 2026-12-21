@@ -461,7 +461,7 @@ pub(crate) fn param_row(
                 let exists = am_exists == Some(true);
                 let icon = egui_material_icons::icons::ICON_TIMELINE;
                 let color = if exists {
-                    crate::theme::accent_active()
+                    crate::theme::accent()
                 } else {
                     crate::theme::text_secondary()
                 };

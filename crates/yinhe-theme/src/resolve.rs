@@ -70,10 +70,15 @@ const TARGET_TICK: f32 = 3.0;
 const TARGET_LINE: f32 = 1.6;
 /// 网格墨色目标对比度（比界面分隔线更强一档，给多级透明度留出衰减空间）。
 const TARGET_GRID: f32 = 2.0;
-const TARGET_ACCENT: f32 = 5.0;
+/// 原色/指示器强调色目标（非文字只需 ≥3:1，保留更完整的彩度与明度）。
+const TARGET_ACCENT_RAW: f32 = 3.2;
+const TARGET_ACCENT_TEXT: f32 = 5.0;
 const TARGET_DANGER_TEXT: f32 = 4.5;
 const TARGET_DANGER_BRIGHT: f32 = 7.0;
 const TARGET_WARNING_GOLD: f32 = 4.5;
+/// 语义色悬停/按下的混色比例（随对比度连续缩放）。
+const SEMANTIC_HOVER_MIX: f32 = 0.14;
+const SEMANTIC_STRONG_MIX: f32 = 0.10;
 
 /// 墨色/强调色求解的二分次数（24 次约 0.1 L 的 1/1600 精度，足够 8-bit 输出）。
 const SOLVE_ITERS: usize = 24;
@@ -190,9 +195,11 @@ struct SurfaceDerivation {
     layout: NeutralLayout,
     dark: bool,
     accent: Rgba,
+    accent_text: Rgba,
     selected_bg: Rgba,
     control_selected_bg: Rgba,
     accent_soft: Rgba,
+    accent_hover: Rgba,
     accent_strong: Rgba,
     on_accent: Rgba,
     contrast_fg: Rgba,
@@ -209,31 +216,47 @@ fn derive_surfaces(cfg: &ThemeConfig, l_bg: f32) -> SurfaceDerivation {
     let dark = light_ink_wins(relative_luminance(probe));
     let layout = NeutralLayout::new(l_bg, cfg.tint_hue, cfg.tint_chroma, dark, cfg.contrast);
     let neutral_worst = carrier_ys(&layout.carriers(), dark);
+    // 原色只服务于按钮/填充/指示器（非文字最低 3:1），保留更满的彩度与明度。
     let accent = solve_ink(
         cfg.accent_hue,
         cfg.accent_chroma,
         dark,
         neutral_worst,
-        scaled_target(cfg.contrast, TARGET_ACCENT, 4.5),
+        scaled_target(cfg.contrast, TARGET_ACCENT_RAW, 3.0),
     );
-    // 选中/强调底只保留少量强调色染色：大面积仍是中性表面，强调色留给文字/指示器。
-    let selected_bg = mix_oklab(layout.app_bg, accent, 0.20);
-    let control_selected_bg = mix_oklab(layout.app_bg, accent, 0.12);
-    let accent_soft = mix_oklab(layout.app_bg, accent, 0.32);
-    let accent_strong = mix_oklab(accent, Rgba::new(0, 0, 0, 255), 0.12);
-    let on_accent = contrast_text_rgba(accent);
+    // 恢复大面积选中底的强调色存在感，同时保留中性表面主导。
+    let selected_bg = mix_oklab(layout.app_bg, accent, 0.32);
+    let control_selected_bg = mix_oklab(layout.app_bg, accent, 0.28);
     let contrast_fg = contrast_text_rgba(layout.app_bg);
     let mut carriers = layout.carriers().to_vec();
     carriers.push(selected_bg);
     carriers.push(control_selected_bg);
     let worst = carrier_ys(&carriers, dark);
+    // 文字档在全部承载面（含选中底）上满足 AA。
+    let accent_text = solve_ink(
+        cfg.accent_hue,
+        cfg.accent_chroma,
+        dark,
+        worst,
+        scaled_target(cfg.contrast, TARGET_ACCENT_TEXT, 4.5),
+    );
+    let accent_soft = mix_oklab(layout.app_bg, accent, 0.50);
+    let accent_hover = mix_oklab(accent, contrast_fg, SEMANTIC_HOVER_MIX * cfg.contrast);
+    let accent_strong = mix_oklab(
+        accent_hover,
+        contrast_fg,
+        SEMANTIC_STRONG_MIX * cfg.contrast,
+    );
+    let on_accent = contrast_text_rgba(accent);
     SurfaceDerivation {
         layout,
         dark,
         accent,
+        accent_text,
         selected_bg,
         control_selected_bg,
         accent_soft,
+        accent_hover,
         accent_strong,
         on_accent,
         contrast_fg,
@@ -373,10 +396,15 @@ pub struct ResolvedTheme {
     pub measure_label: Rgba,
 
     // ── 强调 / 选中 ──
-    pub accent_active: Rgba,
+    /// 原色/指示器/实色按钮用（非文字场景）。
+    pub accent: Rgba,
+    /// 强调色文字档（全部承载面满足 AA）。
+    pub accent_text: Rgba,
     /// 实心强调填充（bg 混 accent 50%，供老 Theme.accent_soft 语义）。
     pub accent_soft: Rgba,
-    /// 强调色压暗一档（按钮按下/强强调）。
+    /// 实色强调按钮悬停色。
+    pub accent_hover: Rgba,
+    /// 强调色强强调/按下档。
     pub accent_strong: Rgba,
     /// 半透明强调底（Palette accent_soft 语义）。
     pub accent_soft_tint: Rgba,
@@ -421,9 +449,11 @@ impl ResolvedTheme {
         let layout = &surf.layout;
         let dark = surf.dark;
         let accent = surf.accent;
+        let accent_text = surf.accent_text;
         let selected_bg = surf.selected_bg;
         let control_selected_bg = surf.control_selected_bg;
         let accent_soft = surf.accent_soft;
+        let accent_hover = surf.accent_hover;
         let accent_strong = surf.accent_strong;
         let on_accent = surf.on_accent;
         let contrast_fg = surf.contrast_fg;
@@ -557,8 +587,10 @@ impl ResolvedTheme {
             status_bar_text,
             tick_label,
             measure_label,
-            accent_active: accent,
+            accent,
+            accent_text,
             accent_soft,
+            accent_hover,
             accent_strong,
             accent_soft_tint,
             accent_border,
@@ -659,8 +691,13 @@ mod tests {
             min_contrast_on_carriers(res.text_primary, &res)
         );
         assert!(min_contrast_on_carriers(res.text_label, &res) >= 4.4);
-        assert!(min_contrast_on_neutral(res.accent_active, &res) >= 4.3);
-        assert!(contrast_ratio(res.on_accent, res.accent_active) >= 4.3);
+        assert!(
+            min_contrast_on_neutral(res.accent, &res) >= 2.9,
+            "raw accent contrast {}",
+            min_contrast_on_neutral(res.accent, &res)
+        );
+        assert!(min_contrast_on_carriers(res.accent_text, &res) >= 4.4);
+        assert!(contrast_ratio(res.on_accent, res.accent) >= 4.4);
         assert_eq!(res.contrast_fg, Rgba::new(255, 255, 255, 255));
     }
 
@@ -820,11 +857,42 @@ mod tests {
             accent_chroma: 0.15,
             ..ThemeConfig::GRAPHITE
         };
-        let a = Oklch::from_rgba(ResolvedTheme::from_config(&blue).accent_active);
-        let b = Oklch::from_rgba(ResolvedTheme::from_config(&red).accent_active);
+        let a = Oklch::from_rgba(ResolvedTheme::from_config(&blue).accent);
+        let b = Oklch::from_rgba(ResolvedTheme::from_config(&red).accent);
         assert!((a.h - 250.0).abs() < 12.0, "blue hue {}", a.h);
         assert!((b.h - 25.0).abs() < 12.0, "red hue {}", b.h);
         assert!(a.c > 0.05 && b.c > 0.05);
+    }
+
+    #[test]
+    fn accent_reference_ratios_and_text_separation() {
+        for cfg in [ThemeConfig::GRAPHITE, ThemeConfig::PAPER] {
+            let r = ResolvedTheme::from_config(&cfg);
+            assert_eq!(
+                r.selected_bg,
+                mix_oklab(r.app_bg, r.accent, 0.32),
+                "普通选中底染色应为 32%"
+            );
+            assert_eq!(
+                r.control_selected_bg,
+                mix_oklab(r.app_bg, r.accent, 0.28),
+                "控件选中底染色应为 28%"
+            );
+            assert_eq!(
+                r.accent_soft,
+                mix_oklab(r.app_bg, r.accent, 0.50),
+                "强调色实心填充应为 50%"
+            );
+            assert!(
+                min_contrast_on_neutral(r.accent, &r) >= 2.9,
+                "原色/指示器至少满足 3:1 非文字对比度"
+            );
+            assert!(
+                min_contrast_on_carriers(r.accent_text, &r) >= 4.4,
+                "强调文字在全部承载面（含选中底）上满足 AA"
+            );
+            assert!(contrast_ratio(r.on_accent, r.accent) >= 4.4);
+        }
     }
 
     /// 参数扫描：任意明度/色相/染色/对比度组合都必须满足不变量。
@@ -874,14 +942,19 @@ mod tests {
                             min_contrast_on_carriers(r.text_label, &r)
                         );
                         assert!(
-                            min_contrast_on_neutral(r.accent_active, &r) >= 4.2,
+                            min_contrast_on_neutral(r.accent, &r) >= 2.85,
                             "L={l} h={h} c={c} k={k} accent contrast {}",
-                            min_contrast_on_neutral(r.accent_active, &r)
+                            min_contrast_on_neutral(r.accent, &r)
                         );
                         assert!(
-                            contrast_ratio(r.on_accent, r.accent_active) >= 4.2,
+                            min_contrast_on_carriers(r.accent_text, &r) >= 4.4,
+                            "L={l} h={h} c={c} k={k} accent_text contrast {}",
+                            min_contrast_on_carriers(r.accent_text, &r)
+                        );
+                        assert!(
+                            contrast_ratio(r.on_accent, r.accent) >= 4.3,
                             "L={l} h={h} c={c} k={k} on_accent {}",
-                            contrast_ratio(r.on_accent, r.accent_active)
+                            contrast_ratio(r.on_accent, r.accent)
                         );
                         // 岛永远比外围亮；控件方向随极性：暗色更亮、亮色更暗
                         let lv = |x: Rgba| Oklch::from_rgba(x).l;

@@ -85,7 +85,7 @@ impl MeterModule for WaveformModule {
                     egui::pos2((x + col_w).min(body.max.x), y0.max(y1)),
                 ),
                 0.0,
-                crate::theme::accent_active().gamma_multiply(0.7),
+                crate::theme::accent().gamma_multiply(0.7),
             );
         }
         small_label(

@@ -403,11 +403,7 @@ fn kbd_chip_button(
     if ui.is_rect_visible(rect) {
         let radius = scale(6.0);
         let base = if recording {
-            yinhe_theme::egui_colors::mix(
-                crate::theme::btn_bg(),
-                crate::theme::accent_active(),
-                0.16,
-            )
+            yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), crate::theme::accent(), 0.16)
         } else {
             crate::theme::btn_bg()
         };
@@ -422,7 +418,7 @@ fn kbd_chip_button(
         };
         ui.painter().rect_filled(rect, radius, fill);
         let color = if recording {
-            crate::theme::accent_active()
+            crate::theme::accent_text()
         } else if !enabled {
             crate::theme::text_disabled()
         } else if resp.hovered() {
@@ -456,7 +452,7 @@ fn recording_chip(ui: &mut egui::Ui, text: &str) {
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         egui::FontId::proportional(font_size),
-        crate::theme::accent_active(),
+        crate::theme::accent_text(),
     );
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2((galley.size().x + pad_x * 2.0).max(h), h),
@@ -465,12 +461,12 @@ fn recording_chip(ui: &mut egui::Ui, text: &str) {
     ui.painter().rect_filled(
         rect,
         scale(6.0),
-        yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), crate::theme::accent_active(), 0.16),
+        yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), crate::theme::accent(), 0.16),
     );
     ui.painter().with_clip_rect(rect).galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        crate::theme::accent_active(),
+        crate::theme::accent_text(),
     );
 }
 

@@ -275,7 +275,7 @@ fn meter_color(p: f32) -> egui::Color32 {
     } else if gain_to_db(p) > -6.0 {
         crate::theme::warning_gold()
     } else {
-        crate::theme::accent_active()
+        crate::theme::accent()
     }
 }
 

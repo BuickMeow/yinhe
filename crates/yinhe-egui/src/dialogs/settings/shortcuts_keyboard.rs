@@ -129,7 +129,7 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                         .layout_no_wrap(
                             label.clone(),
                             egui::FontId::proportional(crate::theme::BODY_FONT),
-                            crate::theme::accent_active(),
+                            crate::theme::accent_text(),
                         )
                         .size()
                         .x,
@@ -137,7 +137,7 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                 ],
                 |cells| {
                     cells.child_centered(0, |ui| {
-                        ui.label(egui::RichText::new(&label).color(crate::theme::accent_active()));
+                        ui.label(egui::RichText::new(&label).color(crate::theme::accent_text()));
                     });
                     cells.child_centered(1, |ui| {
                         if crate::ui_kit::compat::flat_button_filled_ghost(
@@ -281,7 +281,8 @@ fn draw_cap_at(
     ui.skip_ahead_auto_ids(1);
     let resp = ui.interact(rect, id, egui::Sense::click());
     let radius = crate::scaling::scaled_font(ui.ctx(), KEY_RADIUS);
-    let accent = crate::theme::accent_active();
+    let accent = crate::theme::accent();
+    let accent_text = crate::theme::accent_text();
     let base_bg = crate::theme::btn_bg();
 
     // 纯修饰键：可点选（鼠标锁定）+ 跟随真实键盘状态。
@@ -367,7 +368,7 @@ fn draw_cap_at(
     } else if !conflicts.is_empty() {
         warning
     } else if !here.is_empty() {
-        accent
+        accent_text
     } else {
         crate::theme::text_label()
     };

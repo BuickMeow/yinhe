@@ -267,7 +267,7 @@ pub(crate) fn draw_overlays(
                         egui::pos2(content_rect.min.x, cy),
                         egui::pos2(content_rect.max.x, cy),
                     ],
-                    egui::Stroke::new(crate::theme::CURSOR_WIDTH, crate::theme::accent_active()),
+                    egui::Stroke::new(crate::theme::CURSOR_WIDTH, crate::theme::accent()),
                 );
             }
         } else if kb_w_cur <= w {
@@ -279,7 +279,7 @@ pub(crate) fn draw_overlays(
                         egui::pos2(cx, content_rect.min.y),
                         egui::pos2(cx, content_rect.max.y),
                     ],
-                    egui::Stroke::new(crate::theme::CURSOR_WIDTH, crate::theme::accent_active()),
+                    egui::Stroke::new(crate::theme::CURSOR_WIDTH, crate::theme::accent()),
                 );
             }
         }
@@ -308,7 +308,7 @@ pub(crate) fn draw_overlays(
             .get(track as usize)
             .copied()
             .map(|c| crate::theme::rgba_to_color32((c[0], c[1], c[2], c[3])))
-            .unwrap_or_else(crate::theme::accent_active);
+            .unwrap_or_else(crate::theme::accent);
         let frac = f32::from(velocity.clamp(1, 127)) / 127.0;
         // 先用接近行背景的实色盖住原音符，力度下降时才能看出变短，
         // 而不是旧音符的满格填充从下方透出来。
@@ -387,7 +387,7 @@ pub(crate) fn draw_overlays(
                     content_rect,
                     view,
                     line,
-                    crate::theme::accent_active(),
+                    crate::theme::accent(),
                 );
                 let cuts = yinhe_editor_core::quantize::line_cuts(
                     line.start,
@@ -424,7 +424,7 @@ pub(crate) fn draw_overlays(
                 })
                 .collect();
             let (fill_color, stroke_color) = if grid_preview {
-                (crate::theme::accent_active(), crate::theme::accent_active())
+                (crate::theme::accent(), crate::theme::accent())
             } else {
                 (crate::theme::contrast_fg(), crate::theme::contrast_fg())
             };
@@ -859,7 +859,7 @@ fn paint_rect_grid(
         let (a, b) = view.keys_to_cross_span(key_lo, key_hi);
         (a.min(b), a.max(b))
     };
-    let stroke = egui::Stroke::new(1.0, crate::theme::accent_active().gamma_multiply(0.55));
+    let stroke = egui::Stroke::new(1.0, crate::theme::accent().gamma_multiply(0.55));
     let interval_f = interval as f64;
     let mut t = (lo / interval_f).ceil() * interval_f;
     while t <= hi {

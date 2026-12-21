@@ -140,7 +140,7 @@ pub fn popup_menu_row(
             crate::widgets::a11y::name_button(&resp, t!("hint.menu.pin"));
             crate::widgets::hint::hover_popup(ui_ref.ctx(), &resp, t!("hint.menu.pin"));
             let pin_color = if is_pinned {
-                crate::theme::accent_active()
+                crate::theme::accent()
             } else if resp.is_pointer_button_down_on() {
                 if crate::theme::dark_mode() {
                     crate::theme::text_primary()

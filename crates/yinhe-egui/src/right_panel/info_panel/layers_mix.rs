@@ -155,7 +155,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     ICON_LOCK_OPEN
                 };
                 let lock_color = if any_locked {
-                    theme::accent_active()
+                    theme::accent()
                 } else if lock_hover {
                     theme::text_bright()
                 } else {

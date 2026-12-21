@@ -371,7 +371,7 @@ pub fn show_events(
             });
             let active = !state.filter.is_all() || auto_automation.is_some();
             let color = if active {
-                crate::theme::accent_active()
+                crate::theme::accent()
             } else {
                 crate::theme::text_secondary()
             };

@@ -27,7 +27,7 @@ pub(crate) fn paint(painter: &egui::Painter, rect: egui::Rect, active: bool, hov
 
     // 中心 pan_zoom 图标：拖拽同时缩放横竖两轴，双击 fit。
     let icon_color = if active {
-        crate::theme::accent_active()
+        crate::theme::accent()
     } else if hovered {
         crate::theme::text_primary()
     } else {

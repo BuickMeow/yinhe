@@ -89,7 +89,7 @@ pub(crate) fn segmented(
         .enumerate()
         .map(|(i, label)| {
             let color = if Some(i) == active {
-                crate::theme::accent_active()
+                crate::theme::accent_text()
             } else {
                 crate::theme::text_primary()
             };
@@ -124,7 +124,7 @@ pub(crate) fn segmented_icons(
         .enumerate()
         .map(|(i, &icon)| {
             let color = if Some(i) == active {
-                crate::theme::accent_active()
+                crate::theme::accent_text()
             } else {
                 crate::theme::text_primary()
             };

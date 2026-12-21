@@ -336,7 +336,7 @@ impl MeterPanelState {
                         ui.painter().vline(
                             line_x,
                             r.y_range(),
-                            egui::Stroke::new(2.0, crate::theme::accent_active()),
+                            egui::Stroke::new(2.0, crate::theme::accent()),
                         );
                     }
                 });

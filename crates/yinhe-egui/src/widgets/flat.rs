@@ -156,7 +156,7 @@ fn flat_button_ex(
         } else if let Some(fg) = fg {
             fg
         } else if selected_bg.is_some() {
-            crate::theme::accent_active()
+            crate::theme::accent_text()
         } else {
             crate::theme::text_primary()
         };

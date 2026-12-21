@@ -513,7 +513,7 @@ pub(crate) fn nav_item_sized(
         }
         let pad_x = tokens.px(10.0);
         let icon_color = if active {
-            tokens.palette.accent
+            tokens.palette.accent_text
         } else {
             tokens.palette.text_3
         };

@@ -395,7 +395,7 @@ fn paint_header(
         let selected = ti == col.active;
         let label = tab_label(kind, profile);
         let color = if selected {
-            theme::accent_active()
+            theme::accent_text()
         } else {
             theme::text_primary()
         };

@@ -372,11 +372,8 @@ fn format_option_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
     );
     let radius = scale(8.0);
     if selected {
-        let tint = yinhe_theme::egui_colors::mix(
-            crate::theme::control_bg(),
-            crate::theme::accent_active(),
-            0.16,
-        );
+        let tint =
+            yinhe_theme::egui_colors::mix(crate::theme::control_bg(), crate::theme::accent(), 0.16);
         ui.painter().rect_filled(rect, radius, tint);
     } else if resp.hovered() {
         ui.painter().rect_filled(

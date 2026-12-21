@@ -71,7 +71,7 @@ impl MeterModule for StereometerModule {
             .fold(0.0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()))
             .max(1e-4);
         let scale = radius / peak;
-        let color = crate::theme::accent_active().gamma_multiply(0.65);
+        let color = crate::theme::accent().gamma_multiply(0.65);
         for &(mid, side) in &self.points {
             // 逆时针旋转 45°：side 横向、mid 纵向，和常见 goniometer 一致。
             let p = egui::pos2(center.x + side * scale, center.y - mid * scale);
@@ -97,7 +97,7 @@ impl MeterModule for StereometerModule {
         ui.painter().circle_filled(
             egui::pos2(corr_x, corr_rect.center().y),
             3.0,
-            crate::theme::accent_active(),
+            crate::theme::accent(),
         );
         small_label(
             ui,

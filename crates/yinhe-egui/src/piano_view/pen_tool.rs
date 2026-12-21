@@ -468,7 +468,7 @@ pub(crate) fn paint(
     drawing: bool,
     mouse_pos: Option<egui::Pos2>,
 ) {
-    let color = crate::theme::accent_active();
+    let color = crate::theme::accent();
     let s = |p: Pt| screen(content_rect, point_px(view, p.0, p.1));
 
     // 路径（逐段贝塞尔）。

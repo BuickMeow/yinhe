@@ -86,7 +86,10 @@ theme_getters! {
     text_label => text_label,
     text_disabled => text_disabled,
     status_bar_text => status_bar_text,
-    accent_active => accent_active,
+    accent => accent,
+    accent_text => accent_text,
+    accent_hover => accent_hover,
+    accent_strong => accent_strong,
     accent_soft => accent_soft,
     selected_bg => selected_bg,
     contrast_fg => contrast_fg,
@@ -188,7 +191,7 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
         visuals.selection.bg_fill = selected_bg();
         visuals.selection.stroke = egui::Stroke::new(1.5, text_primary());
         // 闪烁竖线（光标）与 IME 下划线改用强调色
-        let accent = accent_active();
+        let accent = accent();
         visuals.text_cursor.stroke = egui::Stroke::new(2.0, accent);
         visuals.text_cursor.preview = false;
         visuals.ime_composition.active_underline_stroke = egui::Stroke::new(2.0, accent);

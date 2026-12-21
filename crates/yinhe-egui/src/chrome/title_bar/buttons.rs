@@ -39,7 +39,7 @@ fn paint_icon_button(
     };
     ui.painter().rect_filled(rect, 0.0, bg);
     let color = if active {
-        crate::theme::accent_active()
+        crate::theme::accent()
     } else if pressed || hovered {
         crate::theme::contrast_fg()
     } else {

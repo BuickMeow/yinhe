@@ -114,7 +114,7 @@ pub(crate) fn draw_splash(ui: &mut egui::Ui, shared: &StartupShared) {
     );
     egui::Spinner::new()
         .size(spinner_size)
-        .color(crate::theme::accent_active())
+        .color(crate::theme::accent())
         .paint_at(ui, spinner_rect);
 
     // Spinner 动画 + 主线程状态写入的刷新。

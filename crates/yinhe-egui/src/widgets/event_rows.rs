@@ -270,7 +270,7 @@ pub(crate) fn show(
                     egui::pos2(x0.max(content.min.x), content.min.y),
                     egui::pos2(band_span.min(content.max.x), content.max.y),
                 );
-                let accent = crate::theme::accent_active();
+                let accent = crate::theme::accent();
                 if band.width() > 0.0 {
                     content_painter.rect_filled(band, 2.0, accent.gamma_multiply(0.18));
                     content_painter.rect_stroke(
@@ -531,7 +531,7 @@ pub(crate) fn show(
                     painter.rect_filled(
                         hit.rect.expand(1.0),
                         2.0,
-                        crate::theme::accent_active().gamma_multiply(0.18),
+                        crate::theme::accent().gamma_multiply(0.18),
                     );
                 }
                 let resp = ui.interact(

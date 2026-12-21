@@ -1,7 +1,7 @@
 //! iOS 风格开关（Switch），用于设置页复选框的现代替代。
 //!
 //! - 无缓存、无阈值，纯 egui 绘制 + 可打断 `cubic_out`（中途反向从当前位置平滑续播）
-//! - 主题化：`on` 用 `accent_active`，`off` 用 `control_bg`，跟随明暗自动切换
+//! - 主题化：`on` 用原色 `accent`（按下 `accent_strong`、悬停 `accent_hover`），`off` 用 `control_bg`
 //! - 尺寸 38×22，圆角轨道 + 白色圆 thumb，hover/pressed 有轻微明暗反馈
 
 use eframe::egui;

@@ -240,7 +240,7 @@ pub(super) fn send_row_visible(send: &FocusSend) -> bool {
 fn send_toggle(ui: &mut egui::Ui, width: f32, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::click());
     let fill = if on {
-        let base = crate::theme::accent_active();
+        let base = crate::theme::accent();
         if resp.hovered() {
             crate::theme::hover_color(base)
         } else {
@@ -493,7 +493,7 @@ pub(super) fn gain_meter(
     let tip_x = rect.min.x + SCALE_W - 1.0;
     let base_x = tip_x - 7.0;
     let color = if resp.hovered() || resp.dragged() {
-        crate::theme::accent_active()
+        crate::theme::accent()
     } else {
         crate::theme::text_primary()
     };

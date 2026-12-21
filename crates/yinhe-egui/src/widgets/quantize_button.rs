@@ -43,7 +43,7 @@ pub(crate) fn show_ruler(
     let resp = ui.interact(rect, ui.scope_id().with(id_salt), egui::Sense::click());
     super::a11y::name_button(&resp, t!("hint.timecode.quantize"));
     let color = if resp.is_pointer_button_down_on() {
-        crate::theme::accent_active()
+        crate::theme::accent_text()
     } else if resp.hovered() {
         crate::theme::text_primary()
     } else {

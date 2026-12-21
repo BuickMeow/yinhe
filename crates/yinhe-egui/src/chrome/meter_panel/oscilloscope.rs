@@ -71,7 +71,7 @@ impl MeterModule for OscilloscopeModule {
         let painter = ui.painter().with_clip_rect(body);
         painter.add(egui::Shape::line(
             std::mem::take(&mut self.left),
-            egui::Stroke::new(1.2, crate::theme::accent_active()),
+            egui::Stroke::new(1.2, crate::theme::accent()),
         ));
         painter.add(egui::Shape::line(
             std::mem::take(&mut self.right),

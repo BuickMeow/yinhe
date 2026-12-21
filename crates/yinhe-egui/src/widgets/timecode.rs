@@ -302,7 +302,7 @@ pub fn show_timecode_display(
     let widths = slot_widths(ui, doc);
     let total = widths.iter().sum::<f32>() + FIELD_GAP * 5.0 + METER_WIDTH;
     let mut bufs = current_buffers(ui, &values);
-    let accent = crate::theme::accent_active();
+    let accent = crate::theme::accent_text();
 
     // 输入框按单行高布局；父级栏的 interact_size.y 不能让 TextEdit 继承，
     // 否则每个输入框会被撑高。

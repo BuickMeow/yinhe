@@ -396,10 +396,10 @@ pub fn show_theme_tab(
                 let (card_rect, card_resp) =
                     ui.allocate_exact_size(card_size, egui::Sense::click());
                 let preview = derive_theme_config(&eff);
-                let accent = crate::theme::accent_active();
+                let accent = crate::theme::accent();
                 let surface = crate::theme::control_bg();
                 let card_fill = if is_selected {
-                    mix(surface, accent, 0.12)
+                    mix(surface, accent, 0.28)
                 } else if card_resp.hovered() {
                     crate::theme::hover_color(surface)
                 } else {
@@ -706,11 +706,7 @@ fn draw_preview(painter: &egui::Painter, card_rect: egui::Rect, preview: &Theme)
         mock_rect.min + egui::vec2(8.0, 20.0),
         egui::vec2(10.0, 10.0),
     );
-    painter.rect_filled(
-        chip_rect,
-        egui::CornerRadius::same(3),
-        preview.accent_active,
-    );
+    painter.rect_filled(chip_rect, egui::CornerRadius::same(3), preview.accent);
     let r3 = egui::Rect::from_min_size(
         mock_rect.min + egui::vec2(24.0, 23.0),
         egui::vec2(bar_w * 0.40, 4.0),

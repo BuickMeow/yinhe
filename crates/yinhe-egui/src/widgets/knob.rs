@@ -193,7 +193,7 @@ fn knob_impl(ui: &mut egui::Ui, value: &mut f32, diameter: f32, zero: ZeroMode) 
             painter.circle_stroke(
                 center,
                 r_ring + 1.5,
-                egui::Stroke::new(1.5, crate::theme::accent_active().gamma_multiply(0.9)),
+                egui::Stroke::new(1.5, crate::theme::accent().gamma_multiply(0.9)),
             );
         }
     }

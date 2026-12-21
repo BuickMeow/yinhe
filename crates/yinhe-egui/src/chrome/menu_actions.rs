@@ -475,11 +475,11 @@ impl PopupRow for PlayMenuAction {
     fn icon_accent(self) -> Option<egui::Color32> {
         match self {
             PlayMenuAction::Record { .. } => Some(crate::theme::danger()),
-            PlayMenuAction::StepInput { active } if active => Some(crate::theme::accent_active()),
+            PlayMenuAction::StepInput { active } if active => Some(crate::theme::accent_text()),
             PlayMenuAction::AutomationWrite { enabled } if enabled => {
-                Some(crate::theme::accent_active())
+                Some(crate::theme::accent_text())
             }
-            PlayMenuAction::Loop { enabled } if enabled => Some(crate::theme::accent_active()),
+            PlayMenuAction::Loop { enabled } if enabled => Some(crate::theme::accent_text()),
             _ => None,
         }
     }
