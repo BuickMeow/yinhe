@@ -1,8 +1,9 @@
 use crate::piano_view::automation_panel::constants::MARQUEE_THRESHOLD;
 
 use super::drag::{AutoDrag, commit_anchor_or_ctrl_release};
-use super::hit_test::{hit_line_on_lane, line_value_and_shape};
+use super::hit_test::hit_line_on_lane;
 use super::hover::CtrlEnd;
+use super::push_line_insertion;
 use super::selection::{SelOp, SelRectOp, union_anchor_sel_rect};
 use super::{InteractionCtx, ToolResult};
 use crate::widgets::tools_panel::Tool;
@@ -29,7 +30,7 @@ pub(crate) fn handle_select(
         } else if ctx.hit_ctrl.is_none()
             && let Some((_, tick, mouse_value)) = ctx.mouse_info
         {
-            let from_line = ctx
+            let inserted = ctx
                 .lane
                 .filter(|l| {
                     hit_line_on_lane(
@@ -44,15 +45,18 @@ pub(crate) fn handle_select(
                         ctx.max_val,
                     )
                 })
-                .and_then(|l| line_value_and_shape(l, tick));
-            let (value, shape) = from_line.unwrap_or((mouse_value, ctx.target.default_shape()));
-            edits.push(yinhe_types::AutomationEdit::Add {
-                track_idx: ctx.track_idx,
-                target: ctx.target.clone(),
-                tick,
-                value,
-                shape,
-            });
+                .and_then(|l| {
+                    push_line_insertion(edits, ctx.lane_idx, ctx.track_idx, &ctx.target, l, tick)
+                });
+            if inserted.is_none() {
+                edits.push(yinhe_types::AutomationEdit::Add {
+                    track_idx: ctx.track_idx,
+                    target: ctx.target.clone(),
+                    tick,
+                    value: mouse_value,
+                    shape: ctx.target.default_shape(),
+                });
+            }
         }
         return ToolResult::Break(None);
     }
@@ -162,15 +166,9 @@ pub(crate) fn handle_select(
                 ctx.max_val,
             )
         {
-            let (value, shape) = line_value_and_shape(l, tick)
-                .unwrap_or_else(|| (value, ctx.target.default_shape()));
-            edits.push(yinhe_types::AutomationEdit::Add {
-                track_idx: ctx.track_idx,
-                target: ctx.target.clone(),
-                tick,
-                value,
-                shape,
-            });
+            let value =
+                push_line_insertion(edits, ctx.lane_idx, ctx.track_idx, &ctx.target, l, tick)
+                    .unwrap_or(value);
             ctx.egui_ctx.data_mut(|d| {
                 d.insert_temp(
                     ctx.drag_id,

@@ -3,14 +3,20 @@ use super::hover::{ControlPointHit, CtrlEnd};
 use eframe::egui;
 use yinhe_types::{AutomationLane, AutomationPanelView, SegmentShape};
 
-/// 计算 tick 落在现有线段上的插值 value 与可继承形状（左事件 shape）。
+/// 在线段上插入锚点的结果：新点值、左段新形状与新点右段形状。
+pub(crate) struct LineInsertion {
+    pub prev_tick: u32,
+    pub prev_shape: SegmentShape,
+    pub value: f32,
+    pub left_shape: SegmentShape,
+    pub right_shape: SegmentShape,
+}
+
+/// 计算在 `tick` 的线段上插点的结果。
 ///
-/// 用于在线段上插入锚点时保持原线段插值语义（Step 保持左值、Curve 取曲线
-/// 当前值并继承曲率）；不在任何两事件之间返回 `None`。
-pub(crate) fn line_value_and_shape(
-    lane: &AutomationLane,
-    tick: u32,
-) -> Option<(f32, SegmentShape)> {
+/// Step 保持左值；直线插值；Curve 使用 De Casteljau 分割并归一化左右两段，
+/// 保证插点前后整条曲线形状不变。
+pub(crate) fn line_insertion(lane: &AutomationLane, tick: u32) -> Option<LineInsertion> {
     let idx = lane.events.partition_point(|e| e.tick <= tick);
     if idx == 0 || idx >= lane.events.len() {
         return None;
@@ -21,8 +27,23 @@ pub(crate) fn line_value_and_shape(
         return None;
     }
     let t = (tick - left.tick) as f32 / (right.tick - left.tick) as f32;
-    let f = left.shape.interpolate(t);
-    Some((left.value + f * (right.value - left.value), left.shape))
+    let (left_shape, right_shape, f) = left.shape.split_at_x(t);
+    Some(LineInsertion {
+        prev_tick: left.tick,
+        prev_shape: left.shape,
+        value: left.value + f * (right.value - left.value),
+        left_shape,
+        right_shape,
+    })
+}
+
+/// 兼容辅助：返回 tick 处插值 value 与可继承形状（左事件 shape）。
+pub(crate) fn line_value_and_shape(
+    lane: &AutomationLane,
+    tick: u32,
+) -> Option<(f32, SegmentShape)> {
+    let ins = line_insertion(lane, tick)?;
+    Some((ins.value, ins.left_shape))
 }
 
 /// 检测鼠标是否悬停在两个锚点之间的线段上。
@@ -243,6 +264,42 @@ mod tests {
                     shape: SegmentShape::Step,
                 },
             ],
+        }
+    }
+
+    #[test]
+    fn curve_insertion_returns_set_shape_and_add_preserving_curve() {
+        use super::super::push_line_insertion;
+        use yinhe_types::{AutomationEdit, AutomationTarget};
+        let target = AutomationTarget::CC { controller: 7 };
+        let mut lane = lane(SegmentShape::from_css_bezier(0.42, 0.0, 0.58, 1.0));
+        lane.target = target.clone();
+        let mut edits = Vec::new();
+        let v =
+            push_line_insertion(&mut edits, Some(3), 1, &target, &lane, 30).expect("应命中线段");
+        assert_eq!(edits.len(), 2, "Curve 插点需要改左段形状并新增右段");
+        match &edits[0] {
+            AutomationEdit::SetShape {
+                tick,
+                shape,
+                lane_idx,
+                ..
+            } => {
+                assert_eq!(*tick, 0);
+                assert_eq!(*lane_idx, 3);
+                assert_ne!(*shape, SegmentShape::Step);
+            }
+            other => panic!("第一条应为 SetShape，实际 {other:?}"),
+        }
+        match &edits[1] {
+            AutomationEdit::Add {
+                tick, value, shape, ..
+            } => {
+                assert_eq!(*tick, 30);
+                assert!((*value - v).abs() < 1e-6);
+                assert!(*shape != SegmentShape::Step);
+            }
+            other => panic!("第二条应为 Add，实际 {other:?}"),
         }
     }
 

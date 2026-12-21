@@ -89,6 +89,66 @@ impl SegmentShape {
         }
     }
 
+    /// 按时间进度 `t` 拆分本段（用于在曲线上插点保持原形状）。
+    ///
+    /// 返回 `(左段形状, 右段形状, 插值因子 f)`：新点值 = `v0 + f * (v1 - v0)`。
+    /// Curve 使用 De Casteljau 分割并重新归一化到各自端点；Step/直线保持原语义。
+    #[inline]
+    pub fn split_at_x(self, t: f32) -> (Self, Self, f32) {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            SegmentShape::Step => (SegmentShape::Step, SegmentShape::Step, 0.0),
+            _ if self.is_linear() => (
+                SegmentShape::linear_curve(),
+                SegmentShape::linear_curve(),
+                t,
+            ),
+            SegmentShape::Curve { x1, y1, x2, y2 } => {
+                if t <= 1e-5 {
+                    return (self, self, 0.0);
+                }
+                if t >= 1.0 - 1e-5 {
+                    return (self, self, 1.0);
+                }
+                let u = solve_cubic_bezier_u_for_x(t, x1, x2);
+                let p0 = (0.0f32, 0.0f32);
+                let p1 = (x1 * Self::SCALE, y1 * Self::SCALE);
+                let p2 = (1.0 + x2 * Self::SCALE, 1.0 + y2 * Self::SCALE);
+                let p3 = (1.0f32, 1.0f32);
+                let lerp = |a: (f32, f32), b: (f32, f32)| -> (f32, f32) {
+                    (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u)
+                };
+                let a = lerp(p0, p1);
+                let b = lerp(p1, p2);
+                let c = lerp(p2, p3);
+                let d = lerp(a, b);
+                let e = lerp(b, c);
+                let f = lerp(d, e);
+                let split_x = t;
+                let split_y = f.1;
+                let dx_l = split_x;
+                let dx_r = 1.0 - split_x;
+                let dy_l = split_y;
+                let dy_r = 1.0 - split_y;
+                let div =
+                    |n: f32, den: f32| -> f32 { if den.abs() < 1e-5 { 0.0 } else { n / den } };
+                let left = SegmentShape::Curve {
+                    x1: div(a.0, dx_l) / Self::SCALE,
+                    y1: div(a.1, dy_l) / Self::SCALE,
+                    x2: div(d.0 - split_x, dx_l) / Self::SCALE,
+                    y2: div(d.1 - split_y, dy_l) / Self::SCALE,
+                };
+                let right = SegmentShape::Curve {
+                    x1: div(e.0 - split_x, dx_r) / Self::SCALE,
+                    y1: div(e.1 - split_y, dy_r) / Self::SCALE,
+                    x2: div(c.0 - 1.0, dx_r) / Self::SCALE,
+                    y2: div(c.1 - 1.0, dy_r) / Self::SCALE,
+                };
+                (left, right, split_y)
+            }
+        }
+    }
+
     /// 用 CSS `cubic-bezier(x1, y1, x2, y2)` 的绝对控制点构造 Curve。
     ///
     /// CSS 的控制点以段起止点 P0=(0,0)、P3=(1,1) 为参考；本类型存的是
@@ -1749,5 +1809,31 @@ mod easing_presets_tests {
         // NRPN 参数号 0x0120 标准 14-bit：msb=0x02 lsb=0x20
         let (buf, n) = rpn_cc_sequence(0x0120, 0.25, true, true);
         assert_eq!(&buf[..n], &[(99, 0x02), (98, 0x20), (6, 32), (38, 0)][..]);
+    }
+
+    /// De Casteljau 曲线分点后左右两段在任意横坐标上保持原曲线值。
+    #[test]
+    fn split_curve_preserves_shape_on_both_sides() {
+        let curve = SegmentShape::from_css_bezier(0.42, 0.0, 0.58, 1.0);
+        let (left, right, f) = curve.split_at_x(0.3);
+        assert!((f - curve.interpolate(0.3)).abs() < 1e-4);
+        let (v0, v1) = (0.2f32, 0.8f32);
+        let vm = v0 + f * (v1 - v0);
+        for s in [0.02f32, 0.1, 0.2, 0.28] {
+            let orig = v0 + curve.interpolate(s) * (v1 - v0);
+            let got = v0 + left.interpolate(s / 0.3) * (vm - v0);
+            assert!((orig - got).abs() < 2e-3, "left s={s}: {orig} vs {got}");
+        }
+        for s in [0.32f32, 0.5, 0.8, 0.98] {
+            let orig = v0 + curve.interpolate(s) * (v1 - v0);
+            let got = vm + right.interpolate((s - 0.3) / 0.7) * (v1 - vm);
+            assert!((orig - got).abs() < 2e-3, "right s={s}: {orig} vs {got}");
+        }
+        // Step 保持左值；直线拆分仍是直线
+        let (l, r, f) = SegmentShape::Step.split_at_x(0.4);
+        assert_eq!((l, r, f), (SegmentShape::Step, SegmentShape::Step, 0.0));
+        let (l, r, f) = SegmentShape::linear_curve().split_at_x(0.4);
+        assert!(l.is_linear() && r.is_linear());
+        assert!((f - 0.4).abs() < 1e-6);
     }
 }

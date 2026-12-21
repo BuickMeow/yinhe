@@ -67,6 +67,38 @@ pub(crate) struct InteractionCtx<'a> {
     pub hover_ctrl_id: egui::Id,
 }
 
+/// 在某条线段上插入锚点：写入所需 `SetShape`（仅 Curve 形状改变时）和 `Add`。
+///
+/// 返回新点 value（供调用方开始拖拽/放置 ghost）；不在两事件之间返回 `None`。
+pub(crate) fn push_line_insertion(
+    edits: &mut Vec<yinhe_types::AutomationEdit>,
+    lane_idx: Option<usize>,
+    track_idx: u16,
+    target: &AutomationTarget,
+    lane: &AutomationLane,
+    tick: u32,
+) -> Option<f32> {
+    let ins = hit_test::line_insertion(lane, tick)?;
+    if ins.left_shape != ins.prev_shape {
+        let lane_idx = lane_idx?;
+        edits.push(yinhe_types::AutomationEdit::SetShape {
+            track_idx,
+            lane_idx,
+            target: target.clone(),
+            tick: ins.prev_tick,
+            shape: ins.left_shape,
+        });
+    }
+    edits.push(yinhe_types::AutomationEdit::Add {
+        track_idx,
+        target: target.clone(),
+        tick,
+        value: ins.value,
+        shape: ins.right_shape,
+    });
+    Some(ins.value)
+}
+
 /// 返回 `(edits, ghost, drag_info, hover_info, marquee, sel_op, blank_click_tick)`。
 /// `blank_click_tick`：空白单击（无拖动、未命中锚点/控制点）的吸附 tick，
 /// AR 用它移动播放光标（与点击非自动化区域一致）；PR 忽略。锚点点击不产生
