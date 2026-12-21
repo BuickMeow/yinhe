@@ -258,6 +258,7 @@ pub fn show(
         let am_ctx = crate::piano_view::automation_panel::AutomationEditCtx {
             active_tool: *cfg.active_tool,
             active_track: None,
+            can_edit_tempo: true,
             quantize: data.quantize,
             ppq: data.ppq,
             bar_line_data: data.bar_line_data,

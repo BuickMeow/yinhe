@@ -56,21 +56,24 @@ pub(crate) fn dispatch_edit_interaction(
                             .get(track as usize)
                             .copied()
                             .unwrap_or(yinhe_core::DEFAULT_TRACK_COLOR);
-                        let (vel_edits, preview, tip) = velocity::handle_velocity_interaction(
-                            ui,
-                            grid_area,
-                            panel_rect,
-                            panel,
-                            midi_src,
-                            track,
-                            track_color,
-                            panel_index,
-                            pr_sel_rect,
-                            pr_track_selected,
-                            selected,
-                        );
+                        let (vel_edits, preview, tip, hover_note) =
+                            velocity::handle_velocity_interaction(
+                                ui,
+                                grid_area,
+                                panel_rect,
+                                panel,
+                                midi_src,
+                                track_visible,
+                                track,
+                                track_color,
+                                panel_index,
+                                pr_sel_rect,
+                                pr_track_selected,
+                                selected,
+                            );
                         out.velocity_edits = vel_edits;
                         out.preview = preview;
+                        out.velocity_hover = hover_note;
                         tooltip = tip.map(|(tick, value, pos)| interaction::HoverTooltip::Anchor {
                             tick,
                             value,
@@ -90,6 +93,7 @@ pub(crate) fn dispatch_edit_interaction(
                             midi,
                             track_visible,
                             track_locked,
+                            ctx.active_track,
                             selected,
                             track_colors,
                             panel_index,
@@ -109,35 +113,38 @@ pub(crate) fn dispatch_edit_interaction(
                 _ => {}
             }
         } else if panel.selected_target == AutomationTarget::Tempo {
-            // Tempo 不依赖 active_track：无论编辑目标是哪个轨道（甚至没有编辑目标）
-            // 都可编辑。document 层忽略 track_idx，直接操作 conductor.tempo，
-            // 所以这里传 0。非 Tempo 事件绝不能落进 Conductor（曾导致弯音写入别的轨道）。
-            let (panel_edits, ghost, drag_info, hover_info, marquee_rect, sel_op, _blank_click) =
-                interaction::handle_automation_interaction(
-                    ui,
-                    grid_area,
-                    panel_rect,
-                    panel,
-                    automation_lanes,
-                    Some(tempo_lane),
-                    0,
-                    None,
-                    ctx,
-                    ui.scope_id().with(panel_index),
-                    track_colors,
-                    info_content,
-                    right_tab,
-                    false,
-                );
-            out.automation_edits = panel_edits;
-            out.ghost = ghost;
-            out.marquee_rect = marquee_rect;
-            out.sel_op = sel_op;
-            // anchor_drag 只跟锚点拖拽（InfoPanel 用它显示实时 tick/value）
-            if let Some(interaction::HoverTooltip::Anchor { tick, value, .. }) = drag_info {
-                out.anchor_drag = Some((tick, value));
+            if !ctx.can_edit_tempo {
+                out.automation_edits.clear();
+            } else {
+                // Tempo 只允许在存在主音轨选择时编辑（Master 选中例外允许 Tempo）。
+                // document 层忽略 track_idx，直接操作 conductor.tempo，所以这里传 0。
+                let (panel_edits, ghost, drag_info, hover_info, marquee_rect, sel_op, _blank_click) =
+                    interaction::handle_automation_interaction(
+                        ui,
+                        grid_area,
+                        panel_rect,
+                        panel,
+                        automation_lanes,
+                        Some(tempo_lane),
+                        0,
+                        None,
+                        ctx,
+                        ui.scope_id().with(panel_index),
+                        track_colors,
+                        info_content,
+                        right_tab,
+                        false,
+                    );
+                out.automation_edits = panel_edits;
+                out.ghost = ghost;
+                out.marquee_rect = marquee_rect;
+                out.sel_op = sel_op;
+                // anchor_drag 只跟锚点拖拽（InfoPanel 用它显示实时 tick/value）
+                if let Some(interaction::HoverTooltip::Anchor { tick, value, .. }) = drag_info {
+                    out.anchor_drag = Some((tick, value));
+                }
+                tooltip = drag_info.or(hover_info);
             }
-            tooltip = drag_info.or(hover_info);
         } else if let Some(track) = ctx.active_track {
             let (panel_edits, ghost, drag_info, hover_info, marquee_rect, sel_op, _blank_click) =
                 interaction::handle_automation_interaction(
@@ -177,17 +184,26 @@ pub(crate) fn dispatch_edit_interaction(
         } else {
             1.0
         };
-        super::super::context_menu::show_am_context_menu(
-            ui,
-            panel,
-            grid_area,
-            panel_rect,
-            max_val,
-            track_idx,
-            ctx.quantize,
-            ctx.ppq,
-            ctx.bar_line_data,
-        );
+        let allow_menu = if panel.show_velocity {
+            ctx.active_track.is_some()
+        } else if panel.selected_target == AutomationTarget::Tempo {
+            ctx.can_edit_tempo
+        } else {
+            ctx.active_track.is_some()
+        };
+        if allow_menu {
+            super::super::context_menu::show_am_context_menu(
+                ui,
+                panel,
+                grid_area,
+                panel_rect,
+                max_val,
+                track_idx,
+                ctx.quantize,
+                ctx.ppq,
+                ctx.bar_line_data,
+            );
+        }
     }
 
     // tooltip：拖拽中显示 drag_info，否则 hover 锚点/控制点超时显示 hover_info。

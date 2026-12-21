@@ -64,6 +64,12 @@ pub(crate) fn show_panels(
             .filter(|&t| track_visible.get(t as usize).copied().unwrap_or(false))
             .filter(|&t| !track_locked.get(t as usize).copied().unwrap_or(false))
             .filter(|&t| Some(t) != conductor_idx);
+        let main_selected = track_selected.iter().min().copied();
+        let editing_is_conductor = main_selected.is_some() && main_selected == conductor_idx;
+        // Tempo 仅在有音轨选择时编辑：Master 选中仅 Tempo 可编辑；
+        // 普通音轨须满足 PR 可编辑轨权限（可见/未锁/可写 Midi）。
+        let can_edit_tempo =
+            main_selected.is_some() && (editing_is_conductor || active_track.is_some());
         let edit_ctx = if matches!(
             *active_tool,
             Tool::Pencil | Tool::Select | Tool::SelectVertical
@@ -71,6 +77,7 @@ pub(crate) fn show_panels(
             Some(automation_panel::AutomationEditCtx {
                 active_tool: *active_tool,
                 active_track,
+                can_edit_tempo,
                 quantize,
                 ppq,
                 bar_line_data,
@@ -114,7 +121,7 @@ pub(crate) fn show_panels(
             exclude_mask,
             bar_line_data,
             sel_hint,
-            editing_is_conductor: write_track == conductor_idx,
+            editing_is_conductor,
         };
         let mut panels_edit = automation_panel::PanelsEdit {
             selected,

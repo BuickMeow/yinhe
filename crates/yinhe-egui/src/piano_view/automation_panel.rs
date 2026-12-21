@@ -208,6 +208,14 @@ pub fn show_panels(
         edits.extend(out.automation_edits);
         velocity_edits.extend(out.velocity_edits);
         feedback.velocity_hover = out.velocity_hover;
+        if let Some(note) = out.velocity_hover {
+            feedback.status_hint = Some(super::status::format_note_hover(
+                note.key,
+                note.end_tick.saturating_sub(note.start_tick),
+                note.velocity,
+                note.id,
+            ));
+        }
         if out.anchor_drag.is_some() {
             all_drag_info = out.anchor_drag;
         }
@@ -502,12 +510,14 @@ mod tests {
         panel: &mut AutomationPanelView,
         lane: &AutomationLane,
         active_track: Option<u16>,
+        can_edit_tempo: bool,
     ) -> Vec<AutomationEdit> {
         let mut edits = Vec::new();
         ctx.run_ui(raw, |ui| {
             let edit_ctx = AutomationEditCtx {
                 active_tool: Tool::Pencil,
                 active_track,
+                can_edit_tempo,
                 // 1/16 音符网格：interval = 480*4/16 = 120 tick。
                 quantize: QuantizePreset::Fraction(1, 16),
                 ppq: 480,
@@ -546,10 +556,9 @@ mod tests {
         edits
     }
 
-    /// 回归测试：Tempo 编辑不依赖 active_track——没有任何写入目标轨
-    /// （write_track=None）时 Tempo 锚点依然可拖拽（Conductor 下编辑的前提）。
+    /// 无音轨选择时 AM 只读：Tempo 也不得拖拽提交；选中可编辑主轨后 Tempo 可编辑。
     #[test]
-    fn tempo_editable_without_active_track() {
+    fn tempo_requires_track_selection_but_master_track_allows_tempo() {
         let ctx = egui::Context::default();
         let mut panel = tempo_panel();
         let lane = tempo_lane(vec![(0, 120.0)]);
@@ -558,14 +567,19 @@ mod tests {
         // 拖到面板上方 20px、tick 120（1/16 音符量化点）。
         let above = egui::pos2(120.0, -20.0);
 
-        let _ = run_dispatch(&ctx, press_event(anchor), &mut panel, &lane, None);
-        let _ = run_dispatch(&ctx, drag_event(above), &mut panel, &lane, None);
-        let edits = run_dispatch(&ctx, release_event(above), &mut panel, &lane, None);
+        let _ = run_dispatch(&ctx, press_event(anchor), &mut panel, &lane, None, false);
+        let _ = run_dispatch(&ctx, drag_event(above), &mut panel, &lane, None, false);
+        let edits = run_dispatch(&ctx, release_event(above), &mut panel, &lane, None, false);
+        assert!(edits.is_empty(), "未选择音轨时 AM 应只读");
 
+        // Master 选中：没有 active_track，但允许 Tempo。
+        let _ = run_dispatch(&ctx, press_event(anchor), &mut panel, &lane, None, true);
+        let _ = run_dispatch(&ctx, drag_event(above), &mut panel, &lane, None, true);
+        let edits = run_dispatch(&ctx, release_event(above), &mut panel, &lane, None, true);
         let move_edit = edits
             .iter()
             .find(|e| matches!(e, AutomationEdit::Move { .. }))
-            .expect("无 active_track 时 Tempo 拖拽也应提交 Move");
+            .expect("Master 选中时 Tempo 应提交 Move");
         match move_edit {
             AutomationEdit::Move { new_value, .. } => {
                 assert_eq!(*new_value, 150.0, "BPM 应突破显示上限 120");

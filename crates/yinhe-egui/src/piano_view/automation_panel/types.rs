@@ -24,6 +24,8 @@ use super::velocity::VelocityPreview;
 pub struct AutomationEditCtx<'a> {
     pub active_tool: Tool,
     pub active_track: Option<u16>,
+    /// 当前是否允许编辑 Tempo（已选音轨且为可编辑主轨或 Master）。
+    pub can_edit_tempo: bool,
     pub quantize: QuantizePreset,
     pub ppq: u32,
     pub bar_line_data: Option<(u32, u8, u8, &'a [TimeSigEvent])>,
@@ -99,10 +101,12 @@ pub(crate) type PanelsOutput = (
 /// 力度 marker 悬停时对应的音符（用于 PR 区域高亮）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VelocityHoverNote {
+    pub id: u32,
     pub track: u16,
     pub key: u8,
     pub start_tick: u32,
     pub end_tick: u32,
+    pub velocity: u8,
 }
 
 /// automation 面板交互产生的 pianoroll 联动反馈.

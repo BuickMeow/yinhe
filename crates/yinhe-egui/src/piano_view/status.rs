@@ -16,6 +16,20 @@ use crate::view_interaction::FollowMode;
 
 use super::perf;
 
+/// 状态栏讲解行的音符悬停信息：音高 / 长度 / 力度 / ID。
+pub(crate) fn format_note_hover(key: u8, length: u32, velocity: u8, id: u32) -> String {
+    format!(
+        "{} {} · {} {} · {} {} · ID {}",
+        t!("dialog.filter.key"),
+        yinhe_types::key_name(key),
+        t!("dialog.filter.gate"),
+        length,
+        t!("dialog.filter.velocity"),
+        velocity,
+        id
+    )
+}
+
 /// 更新性能探针与状态栏悬停提示（原 `piano_view.rs` 492-553 段）。
 ///
 /// 参数覆盖任务要求的全集：`perf::submit` 时间戳、`panels_status_hint`、`view`、
@@ -36,6 +50,7 @@ pub(crate) fn update_status(
     t_paint_end: Option<Instant>,
     w: f32,
     panels_status_hint: Option<String>,
+    hover_note_hint: Option<String>,
     sel_hint: Option<&SelHintInfo>,
     sel_rect: &SelRectState,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
@@ -53,7 +68,9 @@ pub(crate) fn update_status(
     if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         && rect.contains(pos)
     {
-        let hint = if let Some(h) = panels_status_hint {
+        let hint = if let Some(h) = hover_note_hint {
+            Some(h)
+        } else if let Some(h) = panels_status_hint {
             Some(h)
         } else if music_rect.contains(pos) {
             let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
@@ -129,5 +146,19 @@ pub(crate) fn update_status(
             Some(h) => crate::widgets::hint::set_region(ui.ctx(), h),
             None => crate::widgets::hint::clear_region(ui.ctx()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_hover_format_contains_pitch_length_velocity_id() {
+        let text = format_note_hover(60, 240, 77, 12345);
+        assert!(text.contains("C4"), "{text}");
+        assert!(text.contains("240"), "{text}");
+        assert!(text.contains("77"), "{text}");
+        assert!(text.contains("12345"), "{text}");
     }
 }

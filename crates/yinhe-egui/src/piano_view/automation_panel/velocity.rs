@@ -29,6 +29,17 @@ type MarkerInteractionOut = (
     Option<VelocityHoverNote>,
 );
 
+fn hover_note_from_pair(note: yinhe_types::Note, key: u8) -> VelocityHoverNote {
+    VelocityHoverNote {
+        id: note.id,
+        track: note.track,
+        key,
+        start_tick: note.start_tick,
+        end_tick: note.end_tick,
+        velocity: note.velocity,
+    }
+}
+
 /// 笔划中被触及的力度条（预览 + 提交用）。
 #[derive(Clone, Copy, Debug)]
 struct TouchedBar {
@@ -138,13 +149,14 @@ pub(crate) type VelocityHover = (u32, f32, egui::Pos2);
 /// - `edits`：松开时一次性提交的批量修改（拖拽中为空）；
 /// - `preview`：拖拽中及松开当帧的预览几何（松开当帧仍画，防止模型重渲染前旧条闪现）；
 /// - `tooltip`：拖拽中跟随鼠标显示 (tick, value)。
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn handle_velocity_interaction(
     ui: &mut egui::Ui,
     grid_area: egui::Rect,
     panel_rect: egui::Rect,
     panel: &AutomationPanelView,
     midi: &dyn NoteSource,
+    track_visible: &[bool],
     track: u16,
     track_color: [f32; 4],
     panel_index: usize,
@@ -155,6 +167,7 @@ pub(crate) fn handle_velocity_interaction(
     Vec<(VelocityEdit, u32)>,
     Option<VelocityPreview>,
     Option<VelocityHover>,
+    Option<VelocityHoverNote>,
 ) {
     let stroke_id = ui.scope_id().with("velocity_stroke").with(panel_index);
 
@@ -219,6 +232,23 @@ pub(crate) fn handle_velocity_interaction(
         track_color[3],
     ));
 
+    let hover_note = if !down {
+        pos.filter(|p| grid_area.contains(*p)).and_then(|p| {
+            let candidates =
+                hit_test_original_dots(Some(midi), track_visible, p, grid_area, panel_rect, panel);
+            let chosen = candidates
+                .iter()
+                .copied()
+                .find(|(note, key)| {
+                    marker_in_selection(note, *key, selected, pr_sel_rect, pr_track_selected)
+                })
+                .or_else(|| candidates.first().copied());
+            chosen.map(|(note, key)| hover_note_from_pair(note, key))
+        })
+    } else {
+        None
+    };
+
     let mut edits = Vec::new();
     let mut preview = None;
     let mut tooltip = None;
@@ -269,7 +299,7 @@ pub(crate) fn handle_velocity_interaction(
         }
     }
 
-    (edits, preview, tooltip)
+    (edits, preview, tooltip, hover_note)
 }
 
 // 只记录选区描述，成员位图用已有版本号，避免按音符数复制。
@@ -401,6 +431,7 @@ fn candidate_ranges(
 /// 筛选边界在修改前按原力度求值，越界后不会在拖动中掉队。
 fn collect_group_edits(
     midi: &dyn NoteSource,
+    track: u16,
     selected: &Selection,
     pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     pr_track_selected: &std::collections::HashSet<u16>,
@@ -419,7 +450,7 @@ fn collect_group_edits(
         let key = key as u8;
         for &(lo, hi) in list {
             for note in midi.key_notes(key).range(lo, hi) {
-                if note.id == 0 || !seen.insert(note.id) {
+                if note.track != track || note.id == 0 || !seen.insert(note.id) {
                     continue;
                 }
                 if !selection.accepts(note, key) {
@@ -595,6 +626,7 @@ pub(crate) fn handle_velocity_marker_interaction(
     midi: Option<&dyn NoteSource>,
     track_visible: &[bool],
     track_locked: &[bool],
+    active_track: Option<u16>,
     selected: &mut Selection,
     track_colors: &[[f32; 4]],
     panel_index: usize,
@@ -619,19 +651,29 @@ pub(crate) fn handle_velocity_marker_interaction(
     }
     // 命中优先查原始音符圆点（不依赖摘要是否保留该音），再回退到可见 marker
     // 的 gate 横线；这样 LOD 只改变视觉表达，不改变可编辑对象。
-    let raw_candidates: Vec<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
+    let raw_candidates_all: Vec<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
         pos.map(|p| hit_test_original_dots(midi, track_visible, p, grid_area, panel_rect, panel))
             .unwrap_or_default()
     } else {
         Vec::new()
     };
+    // 编辑命中与 PR 可编辑音轨权限一致：只允许当前主编辑轨（active_track）。
+    let raw_candidates: Vec<(yinhe_types::Note, u8)> = match active_track {
+        Some(track) => raw_candidates_all
+            .iter()
+            .copied()
+            .filter(|(note, _)| note.track == track)
+            .collect(),
+        None => Vec::new(),
+    };
+    let can_edit = active_track.is_some() && midi.is_some();
     let selection_active = VelocitySelection {
         pr_sel_rect,
         pr_track_selected,
         selected,
     }
     .is_active();
-    let hit: Option<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
+    let hit: Option<(yinhe_types::Note, u8)> = if can_edit && in_grid && drag.is_none() {
         let raw_hit = if selection_active {
             // 已有选区：只认选区成员；未选中的重叠候选不能抢走目标或塌缩选区。
             raw_candidates.iter().copied().find(|(note, key)| {
@@ -654,6 +696,7 @@ pub(crate) fn handle_velocity_marker_interaction(
                     pr_track_selected,
                 )
                 .and_then(|m| resolve_marker_note(midi, m).map(|note| (note, m.key())))
+                .filter(|(note, _)| active_track == Some(note.track))
             })
         })
     } else {
@@ -664,7 +707,7 @@ pub(crate) fn handle_velocity_marker_interaction(
     let mut preview = None;
     let mut tooltip = None;
 
-    if pressed && in_grid {
+    if pressed && in_grid && can_edit {
         let cycle_modifier = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         let cycled = if cycle_modifier && raw_candidates.len() > 1 {
             let current_idx = raw_candidates.iter().position(|(note, key)| {
@@ -767,7 +810,7 @@ pub(crate) fn handle_velocity_marker_interaction(
                 });
                 panel.dirty = true;
             }
-        } else if !selection_active || raw_candidates.is_empty() {
+        } else if !selection_active || raw_candidates_all.is_empty() {
             // 点空白清空选择；存在选区时按在未选中的 marker 上只保留原选区，
             // 不塌缩、不开始拖动。
             selected.clear_rects();
@@ -844,7 +887,7 @@ pub(crate) fn handle_velocity_marker_interaction(
             let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
             bars.into_iter()
                 // 只预览圆点实例（圆点携带原始 gate 长度），合并线会重复。
-                .filter(|b| b.reserved & 4 != 0)
+                .filter(|b| b.reserved & 4 != 0 && b.track() == d.track)
                 .map(|b| {
                     let v = (i32::from(b.velocity()) + delta).clamp(1, 127) as u8;
                     preview_marker(b.tick, b.length, v)
@@ -867,6 +910,7 @@ pub(crate) fn handle_velocity_marker_interaction(
                     if let Some(midi_src) = midi {
                         edits = collect_group_edits(
                             midi_src,
+                            d.track,
                             selected,
                             pr_sel_rect,
                             pr_track_selected,
@@ -904,12 +948,35 @@ pub(crate) fn handle_velocity_marker_interaction(
     }
 
     let hover_note = if !dragging {
-        hit.map(|(note, key)| VelocityHoverNote {
-            track: note.track,
-            key,
-            start_tick: note.start_tick,
-            end_tick: note.end_tick,
-        })
+        let hover_pair = raw_candidates_all
+            .iter()
+            .copied()
+            .find(|(note, key)| {
+                marker_in_selection(note, *key, selected, pr_sel_rect, pr_track_selected)
+            })
+            .or_else(|| raw_candidates_all.first().copied())
+            .or(hit)
+            .or_else(|| {
+                // 悬停 gate 横线：只读/其他工具下也给出音符信息，不改变编辑权限。
+                let empty_selected = Selection::default();
+                let empty_rect = yinhe_editor_core::edit_state::SelRectState::default();
+                let empty_tracks = std::collections::HashSet::new();
+                pos.and_then(|p| {
+                    hit_test_velocity_marker(
+                        markers,
+                        p,
+                        grid_area,
+                        panel_rect,
+                        panel,
+                        midi,
+                        &empty_selected,
+                        &empty_rect,
+                        &empty_tracks,
+                    )
+                    .and_then(|m| resolve_marker_note(midi, m).map(|note| (note, m.key())))
+                })
+            });
+        hover_pair.map(|(note, key)| hover_note_from_pair(note, key))
     } else {
         None
     };
@@ -1010,6 +1077,7 @@ mod tests {
                 Some(&src),
                 &[true; 4],
                 &[],
+                Some(0),
                 &mut selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
                 0,
@@ -1405,6 +1473,7 @@ mod tests {
                 Some(src),
                 &[true; 4],
                 &[],
+                Some(0),
                 selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
                 0,
@@ -1790,6 +1859,117 @@ mod tests {
         )
         .expect("gate 横线应命中");
         assert_eq!(line_hit.tick, 100);
+    }
+
+    /// 无主编辑轨（未选音轨 / Master / 隐藏 / 锁定）时 AM 力度只读：不写选区、不提交编辑。
+    #[test]
+    fn marker_without_active_track_is_readonly() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let a = note(0, 100, 200, 64);
+        let src = MockSource::key60(vec![a]);
+        let markers = vec![marker(100, 100, 64, 0, 60)];
+        let mut selected = Selection::default();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 64.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 84.0);
+        let mut run = |events| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut edits = Vec::new();
+            let mut hover_note = None;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let (e, _, _, hover) = handle_velocity_marker_interaction(
+                    ui,
+                    grid,
+                    grid,
+                    &mut panel,
+                    &markers,
+                    Some(&src),
+                    &[true; 4],
+                    &[],
+                    None,
+                    &mut selected,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    0,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                );
+                edits = e;
+                hover_note = hover;
+            });
+            out.textures_delta.clear();
+            (edits, hover_note)
+        };
+        let (_, hover) = run(pointer_press(egui::pos2(100.0, y0)));
+        assert!(hover.is_some(), "只读时仍可悬停显示音符信息");
+        run(vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))]);
+        let (edits, _) = run(pointer_release(egui::pos2(100.0, y1)));
+        assert!(edits.is_empty(), "无主轨时不得提交力度编辑");
+        assert!(selected.is_empty(), "只读不得改写 PR 选区");
+    }
+
+    /// 当前主编辑轨为 0 时，命中其他可见轨道的力度 marker 不得编辑或选中它。
+    #[test]
+    fn marker_ignores_other_track_when_active_track_selected() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let b = note(1, 100, 200, 64);
+        let src = MockSource::new([(62, vec![b])]);
+        let markers = vec![marker(100, 100, 64, 1, 62)];
+        let mut selected = Selection::default();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 64.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 84.0);
+        let mut run = |events| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut edits = Vec::new();
+            let mut out = ctx.run_ui(raw, |ui| {
+                let (e, _, _, _) = handle_velocity_marker_interaction(
+                    ui,
+                    grid,
+                    grid,
+                    &mut panel,
+                    &markers,
+                    Some(&src),
+                    &[true; 4],
+                    &[],
+                    Some(0),
+                    &mut selected,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    0,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                );
+                edits = e;
+            });
+            out.textures_delta.clear();
+            edits
+        };
+        run(pointer_press(egui::pos2(100.0, y0)));
+        run(vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))]);
+        let edits = run(pointer_release(egui::pos2(100.0, y1)));
+        assert!(edits.is_empty(), "不能编辑其他音轨的力度");
+        assert!(!selected.contains(1, 100, 62), "不能选中其他音轨音符");
     }
 
     /// 渲染 marker 命中：选中层优先于后绘制的未选中层，横线亦同。

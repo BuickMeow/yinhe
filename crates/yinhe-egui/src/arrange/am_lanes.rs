@@ -563,6 +563,7 @@ mod tests {
         let am_ctx = AutomationEditCtx {
             active_tool: crate::widgets::tools_panel::Tool::Select,
             active_track: None,
+            can_edit_tempo: true,
             quantize: yinhe_editor_core::quantize::QuantizePreset::Off,
             ppq: 480,
             bar_line_data: None,

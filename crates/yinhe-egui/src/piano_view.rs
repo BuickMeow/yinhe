@@ -607,6 +607,24 @@ pub fn show(
         auto_buttons,
     );
 
+    let hover_note_hint = ui.input(|i| i.pointer.hover_pos()).and_then(|pos| {
+        if crate::view_interaction::pointer_over_popup(ui.ctx()) || !music_rect.contains(pos) {
+            return None;
+        }
+        let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
+        let empty_tracks = std::collections::HashSet::new();
+        drag::hit_test_note_detail(midi, view, local, track_visible, &empty_tracks, &[]).map(
+            |hit| {
+                status::format_note_hover(
+                    hit.key,
+                    hit.note.end_tick.saturating_sub(hit.note.start_tick),
+                    hit.note.velocity,
+                    hit.note.id,
+                )
+            },
+        )
+    });
+
     // ── Perf probe + 状态栏讲解行 ──
     status::update_status(
         ui,
@@ -622,6 +640,7 @@ pub fn show(
         t_paint_end,
         w as f32,
         panels_status_hint,
+        hover_note_hint,
         sel_hint,
         sel_rect,
         bar_line_data,

@@ -46,6 +46,7 @@ fn edit_ctx() -> AutomationEditCtx<'static> {
     AutomationEditCtx {
         active_tool: Tool::Pencil,
         active_track: Some(0),
+        can_edit_tempo: true,
         quantize: QuantizePreset::Fraction(1, 16),
         ppq: 480,
         bar_line_data: None,
@@ -105,6 +106,7 @@ fn edit_ctx_tool(tool: Tool) -> AutomationEditCtx<'static> {
     AutomationEditCtx {
         active_tool: tool,
         active_track: Some(0),
+        can_edit_tempo: true,
         quantize: QuantizePreset::Fraction(1, 16),
         ppq: 480,
         bar_line_data: None,
