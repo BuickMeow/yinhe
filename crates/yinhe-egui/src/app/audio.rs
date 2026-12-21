@@ -491,6 +491,8 @@ impl App {
         self.audio.state.playback_anchor = None;
         self.audio.state.natural_end = false;
         self.audio.state.pending_playback = false;
+        let underrun_now = audio.handle.underrun_samples();
+        self.audio.state.rebase_underrun(underrun_now);
         progress::set_stage(&self.jobs.load_progress, 1, progress::StageStatus::Done);
         if sf_covered {
             // 引擎与音色库都已就绪：不进入"等音色库加载"的进度卡阶段。
@@ -840,7 +842,7 @@ impl App {
     /// 生成标题栏实时状态：没有事件通知时显示，音频实时异常可临时压过进行中任务。
     /// 只读取已有音频引擎统计，不遍历工程数据。
     pub(crate) fn title_bar_live_status(&mut self) -> Option<TitleBarLiveStatus> {
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
 
         let now = Instant::now();
         let total = self
@@ -868,35 +870,13 @@ impl App {
             .as_ref()
             .is_some_and(|h| h.handle.audio_ready());
         let handle_present = self.audio.state.handle.is_some();
-
-        if let Some(total) = total {
-            if total < self.audio.state.last_underrun_total {
-                self.audio.state.last_underrun_total = total;
-            }
-            if total > self.audio.state.last_underrun_total {
-                if engine_playing {
-                    self.audio.state.underrun_alert_at = Some(now);
-                    self.audio.state.underrun_recovered_at = None;
-                }
-                self.audio.state.last_underrun_total = total;
-            }
-        } else {
-            self.audio.state.last_underrun_total = 0;
-        }
-        if let Some(at) = self.audio.state.underrun_alert_at
-            && now.duration_since(at) >= Duration::from_secs(2)
-        {
-            self.audio.state.underrun_alert_at = None;
-            self.audio.state.underrun_recovered_at = Some(now);
-        }
-        if self
-            .audio
-            .state
-            .underrun_recovered_at
-            .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(2))
-        {
-            self.audio.state.underrun_recovered_at = None;
-        }
+        let underrun = self.audio.state.refresh_underrun(
+            now,
+            total,
+            engine_playing,
+            stream_error,
+            handle_present,
+        );
 
         let status = |text: String, hint: String, kind: ToastKind, alert: bool| {
             Some(TitleBarLiveStatus {
@@ -906,7 +886,15 @@ impl App {
                 alert,
             })
         };
-        if self.audio.state.underrun_alert_at.is_some() {
+        if self.audio.state.spawn_error.is_some() || stream_error {
+            return status(
+                t!("status.audio_unavailable").to_string(),
+                t!("hint.status.audio_unavailable").to_string(),
+                ToastKind::Warning,
+                true,
+            );
+        }
+        if underrun == crate::app::audio_state::UnderrunStatus::Alert {
             return status(
                 t!("status.audio_underrun").to_string(),
                 t!("hint.status.audio_underrun").to_string(),
@@ -914,20 +902,12 @@ impl App {
                 true,
             );
         }
-        if self.audio.state.underrun_recovered_at.is_some() {
+        if underrun == crate::app::audio_state::UnderrunStatus::Recovered {
             return status(
                 t!("status.audio_recovered").to_string(),
                 t!("hint.status.audio_recovered").to_string(),
                 ToastKind::Info,
                 false,
-            );
-        }
-        if self.audio.state.spawn_error.is_some() || stream_error {
-            return status(
-                t!("status.audio_unavailable").to_string(),
-                t!("hint.status.audio_unavailable").to_string(),
-                ToastKind::Warning,
-                true,
             );
         }
         if !handle_present && self.audio.state.spawn_rx.is_some() {
@@ -1019,6 +999,21 @@ impl App {
         pause_return: bool,
         stop_play: bool,
     ) {
+        // 新一轮播放必须以引擎当前累计为基线，先复制再借用 handle。
+        let starting_playback = toggle_play
+            && self.audio.state.handle.as_ref().is_some_and(|audio| {
+                playback_starts(audio.handle.is_playing(), self.audio.state.natural_end)
+            });
+        if starting_playback {
+            let total = self
+                .audio
+                .state
+                .handle
+                .as_ref()
+                .map(|a| a.handle.underrun_samples())
+                .unwrap_or(0);
+            self.audio.state.rebase_underrun(total);
+        }
         let (idx, audio) = match (
             self.docs.workspace_mut().active_doc,
             &self.audio.state.handle,
@@ -1090,6 +1085,8 @@ impl App {
             self.audio.state.natural_end = false;
             self.audio.state.pending_playback = false;
             self.audio.state.paused = was_playing;
+            self.audio.state.underrun_alert_at = None;
+            self.audio.state.underrun_recovered_at = None;
             if was_playing {
                 self.audio.state.ended = false;
             }
@@ -1113,6 +1110,8 @@ impl App {
             self.audio.state.pending_playback = false;
             self.audio.state.paused = false;
             self.audio.state.ended = false;
+            self.audio.state.underrun_alert_at = None;
+            self.audio.state.underrun_recovered_at = None;
             doc.edit.cursor_tick = Some(0.0);
             // 停止 = 回开头：AR/PR 视角一并归位（否则光标在 0 但视图还停在原处）。
             doc.edit.reset_views_to_start();
@@ -1270,6 +1269,8 @@ impl App {
             self.audio.state.natural_end = true;
             self.audio.state.paused = false;
             self.audio.state.ended = true;
+            self.audio.state.underrun_alert_at = None;
+            self.audio.state.underrun_recovered_at = None;
             doc.edit.playback.stop();
             self.audio.state.playback_anchor = None;
             if handle.voice_count() == 0 {
@@ -1498,8 +1499,7 @@ impl App {
         self.audio.state.pending_playback_since = None;
         self.audio.state.playback_anchor = None;
         self.audio.state.last_playback_tick = None;
-        self.audio.state.underrun_alert_at = None;
-        self.audio.state.underrun_recovered_at = None;
+        self.audio.state.reset_underrun_state();
         if let Some(idx) = bound_doc.or(self.docs.workspace_mut().active_doc)
             && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
         {

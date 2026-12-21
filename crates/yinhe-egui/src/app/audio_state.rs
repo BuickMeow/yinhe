@@ -1,5 +1,7 @@
 //! Audio subsystem state — fields related to the audio engine and playback.
 
+use std::time::Instant;
+
 use yinhe_audio::channel_layout::ChannelLayout;
 use yinhe_types::Interpolation;
 
@@ -54,6 +56,14 @@ type TeardownReturnBatch = (
     )>,
     usize,
 );
+
+/// 欠载实时状态机结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnderrunStatus {
+    None,
+    Alert,
+    Recovered,
+}
 
 /// All audio-engine-related state, extracted from `App` to reduce the God Object.
 pub(crate) struct AudioState {
@@ -216,6 +226,73 @@ impl AudioState {
 }
 
 impl AudioState {
+    /// 清理欠载/恢复提示，但不改计数基线（暂停、停止、自然结束时调用）。
+    pub(crate) fn clear_underrun_alerts(&mut self) {
+        self.underrun_alert_at = None;
+        self.underrun_recovered_at = None;
+    }
+
+    /// 引擎销毁/重建时彻底清理欠载状态，避免旧提示覆盖新引擎。
+    pub(crate) fn reset_underrun_state(&mut self) {
+        self.last_underrun_total = 0;
+        self.clear_underrun_alerts();
+    }
+
+    /// 新一轮播放/切换文档时丢弃旧提示并以当前累计值为基线：
+    /// 旧累计只作为历史记录，之后新增的欠载才告警。
+    pub(crate) fn rebase_underrun(&mut self, total: u64) {
+        self.last_underrun_total = total;
+        self.clear_underrun_alerts();
+    }
+
+    /// 推进欠载状态机：只在播放中且无设备错误时检测新增欠载；
+    /// 停止/暂停立即清空提示，不产生“已恢复”；持续正常输出 2 秒后才报恢复。
+    pub(crate) fn refresh_underrun(
+        &mut self,
+        now: Instant,
+        total: Option<u64>,
+        engine_playing: bool,
+        stream_error: bool,
+        handle_present: bool,
+    ) -> UnderrunStatus {
+        let healthy = handle_present && !stream_error && engine_playing;
+        if let Some(total) = total {
+            if total < self.last_underrun_total {
+                self.last_underrun_total = total;
+            }
+            if total > self.last_underrun_total {
+                if healthy {
+                    self.underrun_alert_at = Some(now);
+                    self.underrun_recovered_at = None;
+                }
+                self.last_underrun_total = total;
+            }
+        } else {
+            self.last_underrun_total = 0;
+        }
+        if !healthy {
+            self.clear_underrun_alerts();
+            return UnderrunStatus::None;
+        }
+        if let Some(at) = self.underrun_alert_at {
+            if now.duration_since(at) >= std::time::Duration::from_secs(2) {
+                self.underrun_alert_at = None;
+                self.underrun_recovered_at = Some(now);
+                return UnderrunStatus::Recovered;
+            }
+            self.underrun_recovered_at = None;
+            return UnderrunStatus::Alert;
+        }
+        if let Some(at) = self.underrun_recovered_at {
+            if now.duration_since(at) >= std::time::Duration::from_secs(2) {
+                self.underrun_recovered_at = None;
+                return UnderrunStatus::None;
+            }
+            return UnderrunStatus::Recovered;
+        }
+        UnderrunStatus::None
+    }
+
     /// 引擎创建快照与当前设置不一致（需要 teardown 重建，调用方先确认引擎存在）。
     ///
     /// 判断用「引擎创建时的快照 vs 当前设置」，不能用「帧间 diff」：
@@ -315,6 +392,239 @@ mod tests {
         assert!(
             state.engine_spawn_key_stale(&settings),
             "无引擎快照视为 stale（由调用方结合 handle 存在性判断）"
+        );
+    }
+    #[test]
+    fn underrun_pause_does_not_report_recovery() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            state.refresh_underrun(t0, Some(10), true, false, true),
+            UnderrunStatus::Alert
+        );
+        // 暂停后引擎不再 playing：立即清空，两秒后也不得报恢复。
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_millis(500),
+                Some(10),
+                false,
+                false,
+                true
+            ),
+            UnderrunStatus::None
+        );
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(3),
+                Some(10),
+                false,
+                false,
+                true
+            ),
+            UnderrunStatus::None
+        );
+        assert!(state.underrun_recovered_at.is_none());
+    }
+
+    #[test]
+    fn underrun_stream_error_clears_alert_and_never_reports_recovery() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            state.refresh_underrun(t0, Some(5), true, false, true),
+            UnderrunStatus::Alert
+        );
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(1),
+                Some(5),
+                true,
+                true,
+                true
+            ),
+            UnderrunStatus::None
+        );
+        assert!(state.underrun_alert_at.is_none());
+        assert!(state.underrun_recovered_at.is_none());
+    }
+
+    #[test]
+    fn underrun_recovery_requires_continuous_playing_output() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            state.refresh_underrun(t0, Some(5), true, false, true),
+            UnderrunStatus::Alert
+        );
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(1),
+                Some(5),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::Alert
+        );
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_millis(2500),
+                Some(5),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::Recovered
+        );
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(5),
+                Some(5),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::None
+        );
+    }
+
+    #[test]
+    fn engine_rebuild_clears_old_underrun_and_uses_new_baseline() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        state.refresh_underrun(t0, Some(50), true, false, true);
+        assert!(state.underrun_alert_at.is_some());
+        state.reset_underrun_state();
+        assert!(state.underrun_alert_at.is_none());
+        assert_eq!(state.last_underrun_total, 0);
+        // 新引擎从 0 开始累计：第一次出现新增欠载即可告警。
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(3),
+                Some(2),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::Alert
+        );
+    }
+
+    #[test]
+    fn playback_restart_resets_baseline() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        state.refresh_underrun(t0, Some(40), true, false, true);
+        state.last_underrun_total = 40;
+        state.clear_underrun_alerts();
+        assert!(state.underrun_alert_at.is_none());
+        assert_eq!(state.last_underrun_total, 40);
+        // 旧累计不重复触发；从新基线之后的新增才告警。
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(1),
+                Some(40),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::None
+        );
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(2),
+                Some(41),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::Alert
+        );
+    }
+    #[test]
+    fn stopped_output_clears_underrun_without_reporting_recovery() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            state.refresh_underrun(t0, Some(8), true, false, true),
+            UnderrunStatus::Alert
+        );
+        // 输出停止（引擎不再播放）：立刻清空，不得进入恢复提示。
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(3),
+                Some(8),
+                false,
+                false,
+                true
+            ),
+            UnderrunStatus::None
+        );
+        assert!(state.underrun_recovered_at.is_none());
+    }
+
+    #[test]
+    fn device_fault_overrides_existing_recovery_state() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            state.refresh_underrun(t0, Some(3), true, false, true),
+            UnderrunStatus::Alert
+        );
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(3),
+                Some(3),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::Recovered
+        );
+        // 恢复提示存续期间设备故障：立即清空，不得继续报“已恢复”。
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(3),
+                Some(3),
+                true,
+                true,
+                true
+            ),
+            UnderrunStatus::None
+        );
+        assert!(state.underrun_alert_at.is_none());
+        assert!(state.underrun_recovered_at.is_none());
+    }
+
+    #[test]
+    fn document_switch_rebases_underrun_history() {
+        let mut state = AudioState::new();
+        let t0 = Instant::now();
+        state.refresh_underrun(t0, Some(70), true, false, true);
+        state.rebase_underrun(70);
+        assert!(state.underrun_alert_at.is_none());
+        assert!(state.underrun_recovered_at.is_none());
+        // 切换文档后的旧累计不触发告警/恢复。
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(3),
+                Some(70),
+                false,
+                false,
+                true
+            ),
+            UnderrunStatus::None
+        );
+        // 新文档中真正新增的欠载才告警。
+        assert_eq!(
+            state.refresh_underrun(
+                t0 + std::time::Duration::from_secs(4),
+                Some(72),
+                true,
+                false,
+                true
+            ),
+            UnderrunStatus::Alert
         );
     }
 }
