@@ -494,8 +494,17 @@ fn hit_test_velocity_marker(
         dy.abs() <= line_slop && pos.x >= cx && pos.x <= cx + gate_px
     };
 
-    for pass in [false, true] {
-        // 圆点优先：选中层先于未选中层。
+    let selection_active = VelocitySelection {
+        pr_sel_rect,
+        pr_track_selected,
+        selected,
+    }
+    .is_active();
+    // 选中层优先；存在选区时只允许命中选区成员，未选中项不参与编辑目标判定。
+    for pass in [true, false] {
+        if selection_active && !pass {
+            continue;
+        }
         for m in markers.iter().rev() {
             if circle_hit(m) && (is_selected(m) == pass) {
                 return Some(*m);
@@ -627,14 +636,21 @@ pub(crate) fn handle_velocity_marker_interaction(
     } else {
         Vec::new()
     };
+    let selection_active = VelocitySelection {
+        pr_sel_rect,
+        pr_track_selected,
+        selected,
+    }
+    .is_active();
     let hit: Option<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
-        let raw_hit = raw_candidates
-            .iter()
-            .copied()
-            .find(|(note, key)| {
+        let raw_hit = if selection_active {
+            // 已有选区：只认选区成员；未选中的重叠候选不能抢走目标或塌缩选区。
+            raw_candidates.iter().copied().find(|(note, key)| {
                 marker_in_selection(note, *key, selected, pr_sel_rect, pr_track_selected)
             })
-            .or_else(|| raw_candidates.first().copied());
+        } else {
+            raw_candidates.first().copied()
+        };
         pos.and_then(|p| {
             raw_hit.or_else(|| {
                 hit_test_velocity_marker(
@@ -762,8 +778,9 @@ pub(crate) fn handle_velocity_marker_interaction(
                 });
                 panel.dirty = true;
             }
-        } else {
-            // 点空白清空选择；不开始拖动。
+        } else if !selection_active || raw_candidates.is_empty() {
+            // 点空白清空选择；存在选区时按在未选中的 marker 上只保留原选区，
+            // 不塌缩、不开始拖动。
             selected.clear_rects();
             panel.dirty = true;
         }
@@ -809,36 +826,65 @@ pub(crate) fn handle_velocity_marker_interaction(
             .unwrap_or([0.8, 0.8, 0.8, 1.0]);
         let color = crate::theme::rgba_to_color32((c[0], c[1], c[2], c[3]));
         let ppu = panel.base.pixels_per_tick;
-        let x = grid_area.min.x + d.start_tick as f32 * ppu - panel.base.scroll_x;
-        let y = panel_rect.min.y + panel.value_to_y((d.current_velocity.max(2) - 1) as f32, 126.0);
-        let gate_w = (d.end_tick - d.start_tick) as f32 * ppu;
-        preview = Some(VelocityPreview {
-            markers: vec![VelocityMarkerPreview {
+        let x_offset = grid_area.min.x - panel.base.scroll_x;
+        let preview_marker = |start_tick: u32, length: u32, velocity: u8| {
+            let x = x_offset + start_tick as f32 * ppu;
+            let y = panel_rect.min.y + panel.value_to_y((velocity.max(2) - 1) as f32, 126.0);
+            let gate_w = length as f32 * ppu;
+            VelocityMarkerPreview {
                 center: egui::pos2(x, y),
                 radius: 2.0,
                 line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
                 selected: true,
-            }],
-            color,
-        });
+            }
+        };
+        let markers = if d.group {
+            // 组拖动预览整个选中组（只构建当前可见视口内的选区成员），
+            // 与松手时整组同一位移的提交一致。
+            let mut bars = Vec::new();
+            if let Some(midi_src) = midi {
+                yinhe_wgpu::build_selected_velocity_bars(
+                    &mut bars,
+                    grid_area.width(),
+                    midi_src,
+                    panel,
+                    track_visible,
+                    selected,
+                );
+            }
+            let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
+            bars.into_iter()
+                .map(|b| {
+                    let v = (i32::from(b.velocity()) + delta).clamp(1, 127) as u8;
+                    preview_marker(b.tick, b.length, v)
+                })
+                .collect()
+        } else {
+            vec![preview_marker(
+                d.start_tick,
+                d.end_tick.saturating_sub(d.start_tick),
+                d.current_velocity,
+            )]
+        };
+        preview = (!markers.is_empty()).then_some(VelocityPreview { markers, color });
         tooltip = pos.map(|p| (d.start_tick, d.current_velocity as f32, p));
 
         if released {
             if d.moved && d.current_velocity != d.start_velocity {
                 let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
-                if d.group
-                    && let Some(midi_src) = midi
-                {
-                    edits = collect_group_edits(
-                        midi_src,
-                        selected,
-                        pr_sel_rect,
-                        pr_track_selected,
-                        delta,
-                    );
-                }
-                // 单音拖动，或整组扫描没命中（成员态缺少扫描范围时）仍改命中音。
-                if edits.is_empty() {
+                if d.group {
+                    if let Some(midi_src) = midi {
+                        edits = collect_group_edits(
+                            midi_src,
+                            selected,
+                            pr_sel_rect,
+                            pr_track_selected,
+                            delta,
+                        );
+                    }
+                    // 组编辑只提交实际扫描到的选区成员；目标失效时取消，
+                    // 绝不回退去改命中的单音。
+                } else {
                     edits.push((
                         VelocityEdit {
                             track: d.track,
@@ -1341,7 +1387,7 @@ mod tests {
 
     /// 跑一帧 marker 交互，返回本帧提交的编辑。
     #[allow(clippy::too_many_arguments)]
-    fn marker_frame(
+    fn marker_frame_full(
         ctx: &egui::Context,
         events: Vec<egui::Event>,
         panel: &mut AutomationPanelView,
@@ -1350,15 +1396,16 @@ mod tests {
         selected: &mut Selection,
         pr_sel: &yinhe_editor_core::edit_state::SelRectState,
         tracks: &std::collections::HashSet<u16>,
-    ) -> Vec<(VelocityEdit, u32)> {
+    ) -> (Vec<(VelocityEdit, u32)>, Option<VelocityPreview>) {
         let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
         let raw = egui::RawInput {
             events,
             ..Default::default()
         };
         let mut edits = Vec::new();
+        let mut preview = None;
         let mut output = ctx.run_ui(raw, |ui| {
-            let (frame_edits, _, _, _) = handle_velocity_marker_interaction(
+            let (frame_edits, frame_preview, _, _) = handle_velocity_marker_interaction(
                 ui,
                 grid,
                 grid,
@@ -1375,9 +1422,24 @@ mod tests {
                 0,
             );
             edits = frame_edits;
+            preview = frame_preview;
         });
         output.textures_delta.clear();
-        edits
+        (edits, preview)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn marker_frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        panel: &mut AutomationPanelView,
+        markers: &[VelocityBarInstance],
+        src: &dyn NoteSource,
+        selected: &mut Selection,
+        pr_sel: &yinhe_editor_core::edit_state::SelRectState,
+        tracks: &std::collections::HashSet<u16>,
+    ) -> Vec<(VelocityEdit, u32)> {
+        marker_frame_full(ctx, events, panel, markers, src, selected, pr_sel, tracks).0
     }
 
     fn pointer_press(pos: egui::Pos2) -> Vec<egui::Event> {
@@ -1481,6 +1543,257 @@ mod tests {
         assert_eq!(edits.len(), 2, "只提交组内两个目标");
     }
 
+    /// 框选组拖动时预览整个选中组，而不只画命中的单个圆点。
+    #[test]
+    fn marker_drag_preview_includes_selected_group() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 340, 40);
+        let b = note(0, 480, 720, 120);
+        let src = MockSource::new([(60, vec![a]), (64, vec![b])]);
+        let markers = vec![marker(100, 240, 40, 0, 60), marker(480, 240, 120, 0, 64)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 721, 60, 64, 0, 0);
+        selected.set_members([a.id, b.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.value_to_y(39.0, 126.0);
+        let y1 = panel.value_to_y(59.0, 126.0);
+        let _ = marker_frame_full(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y0)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let (_, preview) = marker_frame_full(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let preview = preview.expect("拖动中应有预览");
+        assert_eq!(preview.markers.len(), 2, "组内两个成员都应预览");
+        assert!(preview.markers.iter().all(|m| m.selected));
+    }
+
+    /// 同轨、不同键、同起点、同力度的重叠圆点：选中 A 后拖圆点只改 A。
+    #[test]
+    fn marker_drag_selected_overlap_ignores_other_key() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 200, 64);
+        let b = note(0, 100, 200, 64);
+        // 同起点/轨道会被 note() 分配同 id；显式指定不同 id。
+        let b = Note { id: 777, ..b };
+        let src = MockSource::new([(60, vec![a]), (62, vec![b])]);
+        let markers = vec![marker(100, 100, 64, 0, 60), marker(100, 100, 64, 0, 62)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 201, 62, 62, 0, 0);
+        selected.set_members([b.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.value_to_y(63.0, 126.0);
+        let y1 = panel.value_to_y(83.0, 126.0);
+        let _ = marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y0)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = marker_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(100.0, y1)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let by_id: HashMap<u32, u8> = edits
+            .iter()
+            .map(|(edit, id)| (*id, edit.velocity))
+            .collect();
+        assert_eq!(by_id.len(), 1, "只提交选中的 B: {edits:?}");
+        assert_eq!(by_id.get(&b.id), Some(&84));
+        assert!(!by_id.contains_key(&a.id), "未选中的 A 不得被改");
+        assert!(selected.members_contains(b.id));
+    }
+
+    /// 单选 A 时拖动未选中的 B：不修改 B，也不把选区塌缩成 B。
+    #[test]
+    fn marker_drag_active_selection_ignores_unselected_note() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 200, 64);
+        let b = Note {
+            id: 778,
+            ..note(0, 300, 400, 64)
+        };
+        let src = MockSource::new([(60, vec![a]), (62, vec![b])]);
+        let markers = vec![marker(100, 100, 64, 0, 60), marker(300, 100, 64, 0, 62)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 201, 60, 60, 0, 0);
+        selected.set_members([a.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.value_to_y(63.0, 126.0);
+        let y1 = panel.value_to_y(83.0, 126.0);
+        let _ = marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(300.0, y0)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = marker_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(300.0, y1))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(300.0, y1)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(edits.is_empty(), "选区外音符不得被修改: {edits:?}");
+    }
+
+    /// 显式空成员集：任何力度拖动都不修改音符。
+    #[test]
+    fn marker_edit_rejects_explicit_empty_members() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let b = note(0, 100, 200, 64);
+        let src = MockSource::key60(vec![b]);
+        let markers = vec![marker(100, 100, 64, 0, 60)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 201, 60, 60, 0, 0);
+        selected.set_members([]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y0 = panel.value_to_y(63.0, 126.0);
+        let y1 = panel.value_to_y(83.0, 126.0);
+        let _ = marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y0)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = marker_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y1))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(100.0, y1)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(edits.is_empty());
+    }
+
+    /// 渲染 marker 命中：选中层优先于后绘制的未选中层，横线亦同。
+    #[test]
+    fn marker_hit_selected_layer_wins_over_drawn_order() {
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let a = marker(100, 50, 64, 0, 60);
+        let b = marker(100, 50, 64, 1, 62);
+        let markers = [a, b];
+        let note_a = note(0, 100, 150, 64);
+        let note_b = Note {
+            id: 222,
+            ..note(1, 100, 150, 64)
+        };
+        let src = MockSource::new([(60, vec![note_a]), (62, vec![note_b])]);
+        let mut sel = Selection::default();
+        sel.add_rect_track(100, 151, 60, 60, 0, 0);
+        sel.set_members([note_a.id]);
+        let hit = hit_test_velocity_marker(
+            &markers,
+            egui::pos2(100.0, panel.value_to_y(63.0, 126.0)),
+            grid,
+            grid,
+            &panel,
+            Some(&src),
+            &sel,
+            &empty_sel(),
+            &std::collections::HashSet::new(),
+        )
+        .expect("应命中");
+        assert_eq!(hit.track(), 0, "选中的 A 优先，即使 B 后绘制");
+    }
+
     /// 力度筛选跨越边界：提交按按下时的原值判定，不因新值越界而掉队。
     #[test]
     fn marker_drag_keeps_members_crossing_velocity_filter() {
@@ -1538,7 +1851,7 @@ mod tests {
 
     /// Esc 取消：不提交、不写历史，并恢复按下时被塌缩的旧选区。
     #[test]
-    fn escape_cancels_marker_drag_and_restores_selection() {
+    fn unselected_marker_drag_keeps_selection_and_cancels() {
         let ctx = egui::Context::default();
         let mut panel = AutomationPanelView {
             panel_height: 80.0,
@@ -1568,8 +1881,8 @@ mod tests {
             &tracks,
         );
         assert!(
-            selected.contains(0, 100, 60),
-            "单击未选成员先把选区塌缩到命中音"
+            selected.members_contains(b.id) && !selected.members_contains(a.id),
+            "已有选区时按未选中的 marker 不塌缩选区，也不开始拖动"
         );
         marker_frame(
             &ctx,
@@ -1607,10 +1920,10 @@ mod tests {
             &pr_sel,
             &tracks,
         );
-        assert!(edits.is_empty(), "取消后不提交");
+        assert!(edits.is_empty(), "未选中 marker 不进入拖动，也不提交");
         assert!(
             selected.members_contains(b.id) && !selected.members_contains(a.id),
-            "取消应恢复按下前的选区"
+            "原选区保持不变"
         );
     }
 }

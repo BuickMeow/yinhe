@@ -22,20 +22,39 @@ pub struct VelocitySelection<'a> {
 }
 
 impl VelocitySelection<'_> {
+    /// 当前是否存在任何选择状态（含显式空成员集 / 旧式 PR 选框）。
+    ///
+    /// `Selection::is_empty` 只看矩形；成员态（哪怕显式空集）也必须视为
+    /// 已存在选区，否则力度编辑会绕过成员约束。
+    pub fn is_active(&self) -> bool {
+        !self.selected.is_empty()
+            || self.selected.has_explicit_members()
+            || !self.pr_sel_rect.is_empty()
+    }
+
     pub fn accepts(&self, note: &yinhe_types::Note, key: u8) -> bool {
         if !self.selected.key_editable(key) {
             return false;
         }
-        if !self.selected.is_empty() && !self.selected.accepts_note(note, key) {
-            return false;
+        if self.is_active() {
+            // 成员态优先查位图（显式空集 → 全部拒绝）；矩形态查矩形。
+            if (!self.selected.is_empty() || self.selected.has_explicit_members())
+                && !self.selected.accepts_note(note, key)
+            {
+                return false;
+            }
+            if !self.pr_sel_rect.is_empty() {
+                if !self.pr_track_selected.is_empty()
+                    && !self.pr_track_selected.contains(&note.track)
+                {
+                    return false;
+                }
+                if !self.pr_sel_rect.contains(note.start_tick, key) {
+                    return false;
+                }
+            }
         }
-        if self.pr_sel_rect.is_empty() {
-            return true;
-        }
-        if !self.pr_track_selected.is_empty() && !self.pr_track_selected.contains(&note.track) {
-            return false;
-        }
-        self.pr_sel_rect.contains(note.start_tick, key)
+        true
     }
 }
 
@@ -568,6 +587,33 @@ mod tests {
         assert!(doc.set_note_velocity(99, 100, 60, 80).is_none());
         // 不存在的 key
         assert!(doc.set_note_velocity(0, 100, 99, 80).is_none());
+    }
+
+    #[test]
+    fn explicit_empty_velocity_selection_rejects_all_notes() {
+        use yinhe_types::NoteSource;
+        let doc = make_doc_with_note();
+        let note = doc
+            .data
+            .model
+            .key_notes(60)
+            .iter()
+            .next()
+            .copied()
+            .expect("测试音符");
+        let mut selected = yinhe_core::Selection::default();
+        selected.set_members([]);
+        let sel_rect = crate::edit_state::SelRectState::default();
+        let tracks = std::collections::HashSet::new();
+        assert!(
+            !VelocitySelection {
+                pr_sel_rect: &sel_rect,
+                pr_track_selected: &tracks,
+                selected: &selected,
+            }
+            .accepts(&note, 60),
+            "显式空成员集必须拒绝任何力度目标"
+        );
     }
 
     #[test]

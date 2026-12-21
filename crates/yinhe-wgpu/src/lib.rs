@@ -45,8 +45,8 @@ pub use arrangement::{
 pub use automation::{
     ANCHOR_SCALE_DESKTOP, ANCHOR_SCALE_TOUCH, ArrAutomationLane, AutomationGhost, VelocityBlock,
     VelocitySummary, build_lane_multi_copy, build_lane_multi_move, build_lane_override,
-    build_lane_shape_override, prepare_arr_automation, prepare_automation,
-    prepare_folded_automation, prepare_folded_automation_ghost,
+    build_lane_shape_override, build_selected_velocity_bars, prepare_arr_automation,
+    prepare_automation, prepare_folded_automation, prepare_folded_automation_ghost,
 };
 pub use pianoroll::{
     PianorollRenderJob, SUMMARY_BLOCK_TICKS, SUMMARY_LEVEL_COUNT, SUMMARY_MAX_PX, build_all_notes,

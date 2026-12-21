@@ -749,8 +749,7 @@ pub(super) fn hit_velocity_note_for_doc(
             if dx * dx + dy * dy > hit_sq {
                 continue;
             }
-            let is_selected = !(doc.edit.selected.is_empty() && doc.edit.sel_rect.is_empty())
-                && selection.accepts(note, key);
+            let is_selected = selection.is_active() && selection.accepts(note, key);
             let order = (
                 is_selected,
                 note.start_tick,
