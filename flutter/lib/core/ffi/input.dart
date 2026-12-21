@@ -149,7 +149,69 @@ final VelocityBarsDart velocityBars = bridge
       'yinhe_velocity_bars',
     );
 
-/// 自动保存心跳（约 1 秒一次）。
+typedef HitVelocityNoteNative = ffi.Int32 Function(
+  ffi.Int32,
+  ffi.Double,
+  ffi.Double,
+  ffi.Double,
+  ffi.Double,
+  ffi.Double,
+  ffi.Pointer<ffi.Double>,
+);
+typedef HitVelocityNoteFFIDart = int Function(
+  int,
+  double,
+  double,
+  double,
+  double,
+  double,
+  ffi.Pointer<ffi.Double>,
+);
+
+final HitVelocityNoteFFIDart _hitVelocityNote = bridge
+    .lookupFunction<HitVelocityNoteNative, HitVelocityNoteFFIDart>(
+      'yinhe_hit_velocity_note',
+    );
+
+/// 力度原始音符圆点命中：返回 `(id, key, start_tick, length, velocity, track)`。
+/// 几何用面板逻辑像素；不依赖摘要（LOD）是否保留该音符。
+({int id, int key, double tick, double len, double velocity, int track})?
+hitVelocityNote(
+  int track,
+  double centerTick,
+  double pointerVelocity,
+  double ppu,
+  double panelHeight,
+  double hitPx,
+) {
+  final out = calloc<ffi.Double>(6);
+  try {
+    if (_hitVelocityNote(
+          track,
+          centerTick,
+          pointerVelocity,
+          ppu,
+          panelHeight,
+          hitPx,
+          out,
+        ) !=
+        1) {
+      return null;
+    }
+    return (
+      id: out[0].toInt(),
+      key: out[1].toInt(),
+      tick: out[2],
+      len: out[3],
+      velocity: out[4],
+      track: out[5].toInt(),
+    );
+  } finally {
+    calloc.free(out);
+  }
+}
+
+/// 自动保存心跳（约 1 秒一次）。/// 自动保存心跳（约 1 秒一次）。
 final IntNoArgDart autosaveTick = bridge
     .lookupFunction<IntNoArgNative, IntNoArgDart>('yinhe_autosave_tick');
 

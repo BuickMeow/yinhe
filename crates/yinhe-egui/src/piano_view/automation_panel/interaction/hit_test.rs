@@ -3,38 +3,11 @@ use super::hover::{ControlPointHit, CtrlEnd};
 use eframe::egui;
 use yinhe_types::{AutomationLane, AutomationPanelView, SegmentShape};
 
-/// 在线段上插入锚点的结果：新点值、左段新形状与新点右段形状。
-pub(crate) struct LineInsertion {
-    pub prev_tick: u32,
-    pub prev_shape: SegmentShape,
-    pub value: f32,
-    pub left_shape: SegmentShape,
-    pub right_shape: SegmentShape,
-}
+pub(crate) use yinhe_types::LineInsertion;
 
-/// 计算在 `tick` 的线段上插点的结果。
-///
-/// Step 保持左值；直线插值；Curve 使用 De Casteljau 分割并归一化左右两段，
-/// 保证插点前后整条曲线形状不变。
+/// 计算在 `tick` 的线段上插点的结果（共享规则在 `AutomationLane::line_insertion`）。
 pub(crate) fn line_insertion(lane: &AutomationLane, tick: u32) -> Option<LineInsertion> {
-    let idx = lane.events.partition_point(|e| e.tick <= tick);
-    if idx == 0 || idx >= lane.events.len() {
-        return None;
-    }
-    let left = &lane.events[idx - 1];
-    let right = &lane.events[idx];
-    if right.tick <= left.tick {
-        return None;
-    }
-    let t = (tick - left.tick) as f32 / (right.tick - left.tick) as f32;
-    let (left_shape, right_shape, f) = left.shape.split_at_x(t);
-    Some(LineInsertion {
-        prev_tick: left.tick,
-        prev_shape: left.shape,
-        value: left.value + f * (right.value - left.value),
-        left_shape,
-        right_shape,
-    })
+    lane.line_insertion(tick)
 }
 
 /// 兼容辅助：返回 tick 处插值 value 与可继承形状（左事件 shape）。

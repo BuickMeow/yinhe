@@ -788,6 +788,8 @@ mixin _ShellBuild on _ShellBase {
                                                           _amDeselectTick,
                                                       onVelocityCommit:
                                                           _commitVelocityStroke,
+                                                      onVelocityNoteCommit:
+                                                          _commitVelocityNote,
                                                       velocityDrawEnabled:
                                                           _tool == 2 ||
                                                           _tool == 5,

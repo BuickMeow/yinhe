@@ -646,6 +646,179 @@ pub fn velocity_bars() -> Vec<f64> {
     out
 }
 
+/// 力度原始音符命中结果（与绘制位置无关的稳定身份）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VelocityNoteHit {
+    pub id: u32,
+    pub key: u8,
+    pub start_tick: u32,
+    pub length: u32,
+    pub velocity: u8,
+    pub track: u16,
+}
+
+/// 在力度栏按屏幕几何直接命中原始音符圆点（不依赖 LOD 摘要是否保留该音符）。
+///
+/// 与桌面 `hit_test_original_dot` 同规则：只改 activeTrack、可见且未锁定的
+/// 音符；有选区时沿用 `VelocitySelection::accepts`（与 `velocity_stroke` 一致）。
+/// 同类候选取选中优先、起点更大、力度更高、轨道号更大（与绘制层级一致）。
+pub fn hit_velocity_note(
+    track: usize,
+    center_tick: f64,
+    pointer_velocity: f64,
+    ppu: f64,
+    panel_height: f64,
+    hit_px: f64,
+) -> Option<VelocityNoteHit> {
+    if !center_tick.is_finite()
+        || !pointer_velocity.is_finite()
+        || !ppu.is_finite()
+        || !panel_height.is_finite()
+        || !hit_px.is_finite()
+        || ppu <= 0.0
+        || panel_height <= 1.0
+        || hit_px <= 0.0
+    {
+        return None;
+    }
+    let Ok(s) = scene().lock() else {
+        return None;
+    };
+    let doc = s.document.as_ref()?;
+    let visible = crate::effective_visible(&s.pr_track_visible, s.display_track);
+    hit_velocity_note_for_doc(
+        doc,
+        &visible,
+        track,
+        center_tick,
+        pointer_velocity,
+        ppu,
+        panel_height,
+        hit_px,
+    )
+}
+
+/// 文档级原始力度音符命中（供场景 FFI 单测直接复用，不依赖全局场景）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hit_velocity_note_for_doc(
+    doc: &Document,
+    visible: &[bool],
+    track: usize,
+    center_tick: f64,
+    pointer_velocity: f64,
+    ppu: f64,
+    panel_height: f64,
+    hit_px: f64,
+) -> Option<VelocityNoteHit> {
+    use yinhe_editor_core::document::note_pencil::VelocitySelection;
+    use yinhe_types::NoteSource;
+
+    let track_u16 = u16::try_from(track).ok()?;
+    let t = doc.data.model.tracks.get(track)?;
+    if t.kind == yinhe_core::TrackKind::Master {
+        return None;
+    }
+    if doc.edit.track_locked.get(track).copied().unwrap_or(false) {
+        return None;
+    }
+    if !visible.get(track).copied().unwrap_or(true) {
+        return None;
+    }
+    let selection = VelocitySelection {
+        pr_sel_rect: &doc.edit.sel_rect,
+        pr_track_selected: &doc.edit.track_selected,
+        selected: &doc.edit.selected,
+    };
+    let tick_radius = (hit_px / ppu).max(1.0);
+    let lo = ((center_tick - tick_radius).max(0.0)).floor() as u32;
+    let hi = ((center_tick + tick_radius).max(0.0).ceil() + 1.0).min(f64::from(u32::MAX)) as u32;
+    let ptr_y = panel_height * (1.0 - ((pointer_velocity - 1.0) / 126.0).clamp(0.0, 1.0));
+    let hit_sq = hit_px * hit_px;
+    let mut best: Option<((bool, u32, u8, u16), VelocityNoteHit)> = None;
+    for key in 0u8..=yinhe_types::MAX_KEY {
+        for note in doc.data.model.key_notes(key).range(lo, hi) {
+            if note.track != track_u16 || note.velocity <= 1 {
+                continue;
+            }
+            if !selection.accepts(note, key) {
+                continue;
+            }
+            let dx = (f64::from(note.start_tick) - center_tick) * ppu;
+            let cy = panel_height * (1.0 - ((f64::from(note.velocity.max(2)) - 1.0) / 126.0));
+            let dy = cy - ptr_y;
+            if dx * dx + dy * dy > hit_sq {
+                continue;
+            }
+            let is_selected = !(doc.edit.selected.is_empty() && doc.edit.sel_rect.is_empty())
+                && selection.accepts(note, key);
+            let order = (
+                is_selected,
+                note.start_tick,
+                127u8.saturating_sub(note.velocity),
+                u16::MAX.saturating_sub(note.track),
+            );
+            if best.as_ref().is_none_or(|(o, _)| order > *o) {
+                best = Some((
+                    order,
+                    VelocityNoteHit {
+                        id: note.id,
+                        key,
+                        start_tick: note.start_tick,
+                        length: note.end_tick.saturating_sub(note.start_tick),
+                        velocity: note.velocity,
+                        track: note.track,
+                    },
+                ));
+            }
+        }
+    }
+    best.map(|(_, hit)| hit)
+}
+
+/// 按音符 id 精确设置力度（移动端原始音符 marker 拖动松手）。成功 1。
+pub fn set_velocity_note_by_id(
+    note_id: u32,
+    key: i32,
+    start_tick: f64,
+    track: i32,
+    velocity: f64,
+) -> i32 {
+    if note_id == 0
+        || !(0..=yinhe_types::MAX_KEY as i32).contains(&key)
+        || !start_tick.is_finite()
+        || !velocity.is_finite()
+    {
+        return 0;
+    }
+    let Ok(track) = u16::try_from(track.max(0)) else {
+        return 0;
+    };
+    let start_tick = start_tick.max(0.0).round().min(f64::from(u32::MAX)) as u32;
+    let edit = yinhe_types::VelocityEdit {
+        track,
+        start_tick,
+        key: key as u8,
+        velocity: velocity.round().clamp(1.0, 127.0) as u8,
+    };
+    let Ok(mut s) = scene().lock() else {
+        return 0;
+    };
+    let Some(doc) = s.document.as_mut() else {
+        return 0;
+    };
+    let before = doc.capture_snapshot();
+    let Some(action) = doc.set_notes_velocity_by_id(&[(edit, note_id)]) else {
+        return 0;
+    };
+    doc.push_undo(action, "力度编辑", before);
+    doc.edit.pianoroll_view.base.dirty = true;
+    let model = doc.data.model.clone();
+    refresh_snapshot(&mut s);
+    drop(s);
+    crate::audio::reload_notes(model);
+    1
+}
+
 /// PR 力度栏笔划：按 `(tick, velocity)` 折线命中的音符力度批量修改。
 ///
 /// 与桌面 automation 面板的 velocity 笔划同规则：只改当前编辑轨；有 PR 选框时

@@ -19,6 +19,20 @@ pub extern "C" fn yinhe_insert_automation(
     scene::insert_automation(kind, number, tick, track, value)
 }
 
+/// 铅笔点按插入自动化锚点：落在已有线段容差内时按曲线分割/Step/线性规则插点，
+/// 保持原曲线形状并合成一笔 undo。`value` 与 `snap_tolerance` 均为显示值域。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_insert_automation_point(
+    kind: i32,
+    number: i32,
+    tick: f64,
+    track: i32,
+    value: f64,
+    snap_tolerance: f64,
+) -> i32 {
+    scene::insert_automation_point(kind, number, tick, track, value, snap_tolerance)
+}
+
 /// 复制当前 AM lane 选中的锚点。成功 1。
 #[unsafe(no_mangle)]
 pub extern "C" fn yinhe_automation_copy() -> i32 {

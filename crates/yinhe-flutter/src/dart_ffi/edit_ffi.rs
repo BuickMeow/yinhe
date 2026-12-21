@@ -62,6 +62,60 @@ pub extern "C" fn yinhe_velocity_stroke(points: *const f64, len: u32) -> i32 {
     scene::velocity_stroke(&parse_velocity_stroke(flat))
 }
 
+/// 力度原始音符圆点命中：`out` 写入 6 个 f64
+/// `[id, key, start_tick, length, velocity, track]`。
+/// 几何为面板逻辑像素：`center_tick` / `pointer_velocity`（1..127）/ `ppu` /
+/// `panel_height` / `hit_px`。命中返回 1；不依赖 LOD 摘要是否保留该音符。
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments, clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn yinhe_hit_velocity_note(
+    track: i32,
+    center_tick: f64,
+    pointer_velocity: f64,
+    ppu: f64,
+    panel_height: f64,
+    hit_px: f64,
+    out: *mut f64,
+) -> i32 {
+    if out.is_null() || track < 0 {
+        return 0;
+    }
+    let Some(hit) = scene::hit_velocity_note(
+        track as usize,
+        center_tick,
+        pointer_velocity,
+        ppu,
+        panel_height,
+        hit_px,
+    ) else {
+        return 0;
+    };
+    let values = [
+        f64::from(hit.id),
+        f64::from(hit.key),
+        f64::from(hit.start_tick),
+        f64::from(hit.length),
+        f64::from(hit.velocity),
+        f64::from(hit.track),
+    ];
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len());
+    }
+    1
+}
+
+/// 按音符 id 精确设置力度（移动端力度 marker 拖动松手）。成功 1。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_set_velocity_note(
+    note_id: u32,
+    key: i32,
+    start_tick: f64,
+    track: i32,
+    velocity: f64,
+) -> i32 {
+    scene::set_velocity_note_by_id(note_id, key, start_tick, track, velocity)
+}
+
 /// 选框整体移动增量：`out_dt` tick 差、`out_dk` 半音差、`out_dtr` 轨道差。
 /// 返回 1 = 正在移动态。PR 用 dt/dk，AR 用 dt/dtr。
 #[unsafe(no_mangle)]

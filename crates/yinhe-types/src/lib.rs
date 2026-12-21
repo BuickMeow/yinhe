@@ -32,9 +32,9 @@ pub use arrangement_view::{
 };
 pub use automation::{
     AmMuteState, AutomationEdit, AutomationEvent, AutomationLane, AutomationTarget,
-    BUILTIN_SYNTH_PARAMS, BuiltinParamInfo, CHANNEL_DSP_PARAMS, MidiBinding, ParamDevice,
-    SegmentShape, binding_max, builtin_param, builtin_synth_param, builtin_synth_param_id_for_midi,
-    channel_dsp_param,
+    BUILTIN_SYNTH_PARAMS, BuiltinParamInfo, CHANNEL_DSP_PARAMS, LineInsertion, MidiBinding,
+    ParamDevice, SegmentShape, binding_max, builtin_param, builtin_synth_param,
+    builtin_synth_param_id_for_midi, channel_dsp_param,
 };
 pub use automation_panel_view::{AnchorSelRect, AnchorSelection, AutomationPanelView};
 pub use event_rows::{EventRowKind, EventRowState, EventRowsState};

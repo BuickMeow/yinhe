@@ -45,6 +45,7 @@ class AutomationPanel extends StatefulWidget {
     required this.pencilActive,
     required this.deselectTick,
     required this.onVelocityCommit,
+    required this.onVelocityNoteCommit,
     required this.velocityDrawEnabled,
     required this.lineTool,
     required this.marqueeEnabled,
@@ -87,6 +88,16 @@ class AutomationPanel extends StatefulWidget {
 
   /// 提交一笔力度绘制点 `(tick, velocity 1..127)`。
   final void Function(List<(double, double)> points) onVelocityCommit;
+
+  /// 按音符 id 提交原始力度 marker 拖动（不经过摘要/按 tick 合并）。
+  final void Function(
+    int noteId,
+    int key,
+    double startTick,
+    int track,
+    double velocity,
+  )
+  onVelocityNoteCommit;
 
   /// 铅笔工具下才允许在力度栏落笔，避免手形/刷子误改力度。
   final bool velocityDrawEnabled;
@@ -131,6 +142,8 @@ class _AutomationPanelState extends State<AutomationPanel>
   double _velocityMarkerTick = 0;
   double _velocityMarkerLen = 0;
   int _velocityMarkerTrack = -1;
+  int? _velocityMarkerNoteId;
+  int? _velocityMarkerKey;
   double _velocityMarkerVelocity = 100;
 
   /// AM 锚点选择（按 tick）。
@@ -468,6 +481,8 @@ class _AutomationPanelState extends State<AutomationPanel>
     _velocityTouched.clear();
     _velocityMarkerActive = false;
     _velocityMarkerTrack = -1;
+    _velocityMarkerNoteId = null;
+    _velocityMarkerKey = null;
     _velocityPreview.value = const [];
   }
 
@@ -916,9 +931,13 @@ class _AutomationPanelState extends State<AutomationPanel>
   }
 
   /// 命中移动端力度 marker：圆点优先，其次 gate 横线。返回
-  /// `(tick, len, velocity01, track)`。
-  (double, double, double, int)? _hitVelocityMarker(Offset p) {
-    if (_laneIdx != null || widget.velocity.isEmpty) {
+  /// `(tick, len, velocity01, track, noteId, key)`。
+  ///
+  /// 圆点先查 Rust 原始音符分桶（不受 LOD 摘要是否保留该音影响），未命中
+  /// 再回退到摘要/可见条目的 gate 横线；命中原始音符时带 noteId，
+  /// 松手按身份精确提交。
+  (double, double, double, int, int?, int?)? _hitVelocityMarker(Offset p) {
+    if (_laneIdx != null || widget.isConductor) {
       return null;
     }
     final s = widget.snap.value;
@@ -928,8 +947,30 @@ class _AutomationPanelState extends State<AutomationPanel>
     }
     const radius = 6.0;
     const slop = 6.0;
-    final circleHit = (radius + slop) * (radius + slop);
-    (double, double, double, int)? best;
+    final slopPx = radius + slop;
+    final raw = rust.hitVelocityNote(
+      widget.activeTrack,
+      _tickAt(p.dx),
+      _velocityAt(p.dy),
+      ppu,
+      widget.canvasHeight,
+      slopPx,
+    );
+    if (raw != null) {
+      return (
+        raw.tick,
+        raw.len,
+        ((raw.velocity - 1.0) / 126.0).clamp(0.0, 1.0),
+        raw.track,
+        raw.id,
+        raw.key,
+      );
+    }
+    if (widget.velocity.isEmpty) {
+      return null;
+    }
+    final circleHit = slopPx * slopPx;
+    (double, double, double, int, int?, int?)? best;
     var bestDist = double.infinity;
     for (final bar in widget.velocity.reversed) {
       final (tick, len, vel01, track) = bar;
@@ -947,7 +988,7 @@ class _AutomationPanelState extends State<AutomationPanel>
       if (d2 <= circleHit || lineHit) {
         if (d2 < bestDist) {
           bestDist = d2;
-          best = bar;
+          best = (tick, len, vel01, track, null, null);
         }
       }
     }
@@ -966,11 +1007,13 @@ class _AutomationPanelState extends State<AutomationPanel>
     if (hit == null) {
       return false;
     }
-    final (tick, len, _, track) = hit;
+    final (tick, len, _, track, noteId, key) = hit;
     _velocityMarkerActive = true;
     _velocityMarkerTick = tick;
     _velocityMarkerLen = len;
     _velocityMarkerTrack = track;
+    _velocityMarkerNoteId = noteId;
+    _velocityMarkerKey = key;
     _velocityMarkerVelocity = _velocityAt(p.dy);
     _velocityTouched.clear();
     _velocityPreview.value = [
@@ -1004,11 +1047,20 @@ class _AutomationPanelState extends State<AutomationPanel>
     }
     final tick = _velocityMarkerTick;
     final velocity = _velocityMarkerVelocity;
+    final noteId = _velocityMarkerNoteId;
+    final key = _velocityMarkerKey;
+    final track = _velocityMarkerTrack;
     _velocityMarkerActive = false;
     _velocityMarkerTrack = -1;
+    _velocityMarkerNoteId = null;
+    _velocityMarkerKey = null;
     _velocityPreview.value = const [];
     widget.status.value = null;
-    widget.onVelocityCommit([(tick, velocity)]);
+    if (noteId != null && key != null) {
+      widget.onVelocityNoteCommit(noteId, key, tick, track, velocity);
+    } else {
+      widget.onVelocityCommit([(tick, velocity)]);
+    }
     setState(() {});
   }
 
@@ -1256,12 +1308,16 @@ class _AutomationPanelState extends State<AutomationPanel>
     final tick = _snapTickAt(p.dx).round();
     final max = lane.max > 0 ? lane.max : 1.0;
     final value = _valueAtY(p.dy) * max;
-    if (rust.insertAutomation(
+    // 8px 线段命中容差换算到显示值域；命中已有线段时由 Rust 按曲线分割/
+    // Step/线性规则插点，保持原形状。
+    final tolerance = 8.0 / widget.canvasHeight * max;
+    if (rust.insertAutomationPoint(
           lane.kind,
           lane.number,
           tick.toDouble(),
           widget.activeTrack,
           value,
+          tolerance,
         ) !=
         1) {
       return;

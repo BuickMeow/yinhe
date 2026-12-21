@@ -33,6 +33,45 @@ final InsertAutomationDart insertAutomation = bridge
       'yinhe_insert_automation',
     );
 
+typedef InsertAutomationPointNative = ffi.Int32 Function(
+  ffi.Int32,
+  ffi.Int32,
+  ffi.Double,
+  ffi.Int32,
+  ffi.Double,
+  ffi.Double,
+);
+typedef InsertAutomationPointDart = int Function(
+  int,
+  int,
+  double,
+  int,
+  double,
+  double,
+);
+
+/// 铅笔点按插入自动化锚点：值/容差均为显示值域；落在线段容差内按曲线
+/// 分割/Step/线性规则保持形状并合成一笔 undo。
+final InsertAutomationPointDart insertAutomationPoint = bridge
+    .lookupFunction<InsertAutomationPointNative, InsertAutomationPointDart>(
+      'yinhe_insert_automation_point',
+    );
+
+typedef SetVelocityNoteNative = ffi.Int32 Function(
+  ffi.Uint32,
+  ffi.Int32,
+  ffi.Double,
+  ffi.Int32,
+  ffi.Double,
+);
+typedef SetVelocityNoteDart = int Function(int, int, double, int, double);
+
+/// 按音符 id 精确设置力度（移动端力度 marker 拖动松手）。成功 1。
+final SetVelocityNoteDart setVelocityNote = bridge
+    .lookupFunction<SetVelocityNoteNative, SetVelocityNoteDart>(
+      'yinhe_set_velocity_note',
+    );
+
 typedef AutomationCopyNative = ffi.Int32 Function();
 typedef AutomationCopyDart = int Function();
 

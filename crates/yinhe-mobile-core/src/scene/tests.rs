@@ -78,3 +78,92 @@ fn default_event_rows_are_empty() {
     assert_eq!(settings.event_rows_pr, 0);
     assert_eq!(yinhe_types::EventRowsState::default().visible_count(), 0);
 }
+
+/// 移动端曲线分割插点与原始力度音符命中：共享桌面规则，一次 undo。
+#[test]
+fn mobile_curve_insert_and_raw_velocity_hit_share_desktop_rules() {
+    use yinhe_types::AutomationLane;
+    use yinhe_types::automation::{AutomationEvent, SegmentShape};
+
+    let curve = SegmentShape::from_css_bezier(0.42, 0.0, 0.58, 1.0);
+    let mut doc = yinhe_editor_core::Document::empty();
+    for (tick, value) in [(0u32, 120.0f32), (480, 600.0)] {
+        doc.add_automation_event(
+            0,
+            AutomationTarget::Tempo,
+            AutomationEvent {
+                id: 0,
+                tick,
+                value,
+                shape: curve,
+            },
+        )
+        .expect("添加 Tempo 事件");
+    }
+    doc.add_note(
+        1,
+        yinhe_core::NoteEvent {
+            id: 0,
+            key: 60,
+            start_tick: 100,
+            end_tick: 200,
+            velocity: 100,
+        },
+    );
+    let events = doc.data.model.conductor.tempo.events.clone();
+    let ins = AutomationLane::line_insertion_in(&events, 240).expect("线段内插点");
+    let note_id = doc.data.model.notes[60]
+        .range(100, 101)
+        .next()
+        .expect("音符")
+        .id;
+
+    let mut s = super::scene().lock().expect("scene");
+    s.document = Some(doc);
+    s.pr_track_visible = vec![true; s.document.as_ref().unwrap().data.model.tracks.len()];
+    drop(s);
+
+    let ok = super::automation::insert_automation_point(0, 0, 240.0, 0, f64::from(ins.value), 1.0);
+    assert_eq!(ok, 1, "命中曲线线段应插点");
+    {
+        let s = super::scene().lock().expect("scene");
+        let doc = s.document.as_ref().expect("doc");
+        let ev = &doc.data.model.conductor.tempo.events;
+        assert_eq!(ev.len(), 3);
+        let inserted = ev.iter().find(|e| e.tick == 240).expect("新锚点");
+        assert_eq!(inserted.shape, ins.right_shape);
+        assert_eq!(inserted.value, ins.value);
+        assert_eq!(ev[0].shape, ins.left_shape);
+        assert!(doc.history.can_undo(), "应有一笔 undo");
+        drop(s);
+    }
+
+    let hit = {
+        let s = super::scene().lock().expect("scene");
+        let doc = s.document.as_ref().expect("doc");
+        super::edit::hit_velocity_note_for_doc(doc, &[true], 1, 100.0, 100.0, 1.0, 126.0, 3.0)
+    }
+    .expect("命中原始力度音符");
+    assert_eq!(hit.id, note_id);
+    assert_eq!(hit.velocity, 100);
+
+    assert_eq!(
+        super::edit::set_velocity_note_by_id(note_id, 60, 100.0, 1, 70.0),
+        1
+    );
+    {
+        let s = super::scene().lock().expect("scene");
+        let doc = s.document.as_ref().expect("doc");
+        let note = doc.data.model.notes[60]
+            .range(100, 101)
+            .next()
+            .expect("音符");
+        assert_eq!(note.velocity, 70);
+        assert!(doc.history.can_undo());
+        drop(s);
+    }
+    let mut s = super::scene().lock().expect("scene");
+    s.document = None;
+    s.pr_track_visible.clear();
+    drop(s);
+}

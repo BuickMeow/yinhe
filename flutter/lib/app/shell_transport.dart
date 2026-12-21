@@ -130,6 +130,21 @@ mixin _ShellTransport on _ShellBase {
     }
   }
 
+  /// 提交原始力度音符 marker 拖动（按 id 精确修改，不经过摘要/按 tick 合并）。
+  @override
+  void _commitVelocityNote(
+    int noteId,
+    int key,
+    double startTick,
+    int track,
+    double velocity,
+  ) {
+    if (rust.setVelocityNote(noteId, key, startTick, track, velocity) == 1) {
+      _readDocState();
+      _loadVelocity();
+    }
+  }
+
   @override
   void _setAutoCollapsed(bool collapsed) {
     setState(() {

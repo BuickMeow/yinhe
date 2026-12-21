@@ -1077,7 +1077,47 @@ pub struct AutomationLane {
     pub events: Vec<AutomationEvent>,
 }
 
+/// 在线段上插入锚点的结果：新点值、左段新形状与新点右段形状。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineInsertion {
+    pub prev_tick: u32,
+    pub prev_shape: SegmentShape,
+    pub value: f32,
+    pub left_shape: SegmentShape,
+    pub right_shape: SegmentShape,
+}
+
 impl AutomationLane {
+    /// 计算在 `tick` 的线段上插点的结果。
+    ///
+    /// Step 保持左值；直线插值；Curve 使用 De Casteljau 分割并归一化左右两段，
+    /// 保证插点前后整条曲线形状不变。`tick` 不在两事件之间返回 `None`。
+    pub fn line_insertion(&self, tick: u32) -> Option<LineInsertion> {
+        Self::line_insertion_in(&self.events, tick)
+    }
+
+    /// 与 [`Self::line_insertion`] 同规则，直接作用于有序事件切片（供只持有 slice 的路径复用）。
+    pub fn line_insertion_in(events: &[AutomationEvent], tick: u32) -> Option<LineInsertion> {
+        let idx = events.partition_point(|e| e.tick <= tick);
+        if idx == 0 || idx >= events.len() {
+            return None;
+        }
+        let left = &events[idx - 1];
+        let right = &events[idx];
+        if right.tick <= left.tick {
+            return None;
+        }
+        let t = (tick - left.tick) as f32 / (right.tick - left.tick) as f32;
+        let (left_shape, right_shape, f) = left.shape.split_at_x(t);
+        Some(LineInsertion {
+            prev_tick: left.tick,
+            prev_shape: left.shape,
+            value: left.value + f * (right.value - left.value),
+            left_shape,
+            right_shape,
+        })
+    }
+
     /// 按 `(track 内的) target` 定位 lane 下标。
     ///
     /// AM 面板/AR lane 的唯一寻址方式是 `(track, AutomationTarget)`；

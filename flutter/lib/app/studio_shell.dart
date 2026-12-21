@@ -537,6 +537,13 @@ abstract class _ShellBase extends State<StudioShell>
   void _loadSongTitle();
   void _loadVelocity();
   void _commitVelocityStroke(List<(double, double)> points);
+  void _commitVelocityNote(
+    int noteId,
+    int key,
+    double startTick,
+    int track,
+    double velocity,
+  );
   void _newProject();
   void _openProjectSettings();
   void _openRecent(RecentItem item);

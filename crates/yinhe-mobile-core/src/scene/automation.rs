@@ -714,7 +714,37 @@ pub(super) fn insert_target(
 /// 长按"插入"：`value` 为显示值（PB/CC/RPN 按各自值域，Tempo 为 BPM）。
 /// 成功 1。
 pub fn insert_automation(kind: i32, number: i32, tick: f64, track: i32, value: f64) -> i32 {
-    use yinhe_types::automation::{AutomationEvent, AutomationTarget};
+    insert_automation_inner(kind, number, tick, track, value, -1.0)
+}
+
+/// 铅笔点按插入自动化锚点：`value` 为显示值，`snap_tolerance` 为同一显示值域的
+/// 线段命中容差（< 0 = 不吸附线段）。
+///
+/// 落在已有两事件之间且值在容差内时，按 [`yinhe_types::AutomationLane::line_insertion`]
+/// 的共享规则插点：Step 保持左值、直线线性插值、Curve 用 De Casteljau 分割左右段，
+/// 先 SetShape 旧事件再 Add，新事件与原曲线形状保真，合成一笔 undo。
+pub fn insert_automation_point(
+    kind: i32,
+    number: i32,
+    tick: f64,
+    track: i32,
+    value: f64,
+    snap_tolerance: f64,
+) -> i32 {
+    insert_automation_inner(kind, number, tick, track, value, snap_tolerance)
+}
+
+fn insert_automation_inner(
+    kind: i32,
+    number: i32,
+    tick: f64,
+    track: i32,
+    value: f64,
+    snap_tolerance: f64,
+) -> i32 {
+    use yinhe_types::automation::{
+        AutomationEdit, AutomationEvent, AutomationLane, AutomationTarget,
+    };
 
     let Some(target) = insert_target(kind, number) else {
         return 0;
@@ -726,6 +756,13 @@ pub fn insert_automation(kind: i32, number: i32, tick: f64, track: i32, value: f
         track.max(0) as usize
     };
     let at_tick = tick.max(0.0).round() as u32;
+    let display = value as f32;
+    let mut normalized = target.from_display_value(display);
+    if is_tempo {
+        normalized = normalized.clamp(0.0, 60_000_000.0);
+    } else {
+        normalized = normalized.clamp(0.0, 1.0);
+    }
 
     let Ok(mut s) = scene().lock() else {
         return 0;
@@ -741,13 +778,62 @@ pub fn insert_automation(kind: i32, number: i32, tick: f64, track: i32, value: f
             return 0;
         }
     }
-    let display = value as f32;
-    let mut normalized = target.from_display_value(display);
-    if is_tempo {
-        normalized = normalized.clamp(0.0, 60_000_000.0);
-    } else {
-        normalized = normalized.clamp(0.0, 1.0);
+
+    if snap_tolerance >= 0.0 {
+        let lane_idx_and_events = if is_tempo {
+            Some((0usize, &doc.data.model.conductor.tempo.events))
+        } else {
+            doc.data.model.tracks.get(track_idx).and_then(|t| {
+                let idx = AutomationLane::index_by_target(&t.automation_lanes, &target)?;
+                Some((idx, &t.automation_lanes[idx].events))
+            })
+        };
+        if let Some((lane_idx, events)) = lane_idx_and_events
+            && let Some(ins) = AutomationLane::line_insertion_in(events, at_tick)
+            && (display - target.to_display_value(ins.value)).abs() <= snap_tolerance as f32
+        {
+            let before = doc.capture_snapshot();
+            let mut edits = Vec::new();
+            if ins.left_shape != ins.prev_shape {
+                edits.push(AutomationEdit::SetShape {
+                    track_idx: track_idx as u16,
+                    lane_idx,
+                    target: target.clone(),
+                    tick: ins.prev_tick,
+                    shape: ins.left_shape,
+                });
+            }
+            edits.push(AutomationEdit::Add {
+                track_idx: track_idx as u16,
+                target: target.clone(),
+                tick: at_tick,
+                value: ins.value,
+                shape: ins.right_shape,
+            });
+            let actions = doc.apply_automation_edits(edits);
+            if actions.is_empty() {
+                return 0;
+            }
+            let undo = match actions.len() {
+                1 => actions.into_iter().next(),
+                _ => Some(yinhe_editor_core::history::UndoAction::Composite(actions)),
+            };
+            if let Some(undo) = undo {
+                doc.push_undo(undo, "插入自动化事件", before);
+            }
+            doc.edit.pianoroll_view.base.dirty = true;
+            let model = doc.data.model.clone();
+            refresh_snapshot(&mut s);
+            drop(s);
+            crate::audio::reload_notes(model);
+            log::info!(
+                "插入曲线锚点: kind={kind} number={number} tick={at_tick} track={track_idx} value={}",
+                ins.value
+            );
+            return 1;
+        }
     }
+
     let event = AutomationEvent {
         id: 0,
         tick: at_tick,
