@@ -1326,6 +1326,7 @@ automation.shape_selected: "已选中 %{n} 个锚点"
 automation.shape_all: "未选中锚点，将修改整条 lane 的 %{n} 个锚点"
 automation.step: "离散（Step）"
 automation.linear: "线性"
+automation.curve: "曲线"
 hint.pr.anchor_shape: "锚点插值形状"
 
 # ── MIDI import ──

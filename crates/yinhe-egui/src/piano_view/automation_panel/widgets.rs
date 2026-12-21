@@ -276,6 +276,7 @@ pub(crate) fn show_target_combo(
                     |ui| {
                         ui.label(selected_text.as_str());
                         ui.separator();
+                        let curve_label = t!("automation.curve");
                         let mut chosen: Option<SegmentShape> = None;
                         if ui
                             .add(crate::widgets::menu::menu_item_button(
@@ -297,40 +298,65 @@ pub(crate) fn show_target_combo(
                         {
                             chosen = Some(SegmentShape::linear_curve());
                         }
-                        ui.separator();
-                        let mut row =
-                            SlotRow::new().fixed(crate::scaling::scaled_font(ui.ctx(), 52.0));
-                        for _ in EASING_DIRECTIONS {
-                            row = row.fixed(crate::scaling::scaled_font(ui.ctx(), 44.0));
+                        let open_id = ui
+                            .make_persistent_id(("am_shape_curve_presets_open", shape_w.to_bits()));
+                        let mut curves_open = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+                        let is_curve =
+                            !matches!(current, SegmentShape::Step) && !current.is_linear();
+                        if ui
+                            .add(crate::widgets::menu::menu_item_button(
+                                ui,
+                                is_curve,
+                                curve_label.as_ref(),
+                            ))
+                            .clicked()
+                        {
+                            curves_open = !curves_open;
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, curves_open));
                         }
-                        let row = row.gap(2.0).height(18.0);
-                        for family in EASING_FAMILIES {
-                            row.show(ui, &[], |cells| {
-                                cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    ui.label(family.label());
-                                });
-                                for (idx, direction) in EASING_DIRECTIONS.iter().enumerate() {
+                        if curves_open {
+                            ui.separator();
+                            let mut row =
+                                SlotRow::new().fixed(crate::scaling::scaled_font(ui.ctx(), 52.0));
+                            for _ in EASING_DIRECTIONS {
+                                row = row.fixed(crate::scaling::scaled_font(ui.ctx(), 44.0));
+                            }
+                            let row = row.gap(2.0).height(18.0);
+                            for family in EASING_FAMILIES {
+                                row.show(ui, &[], |cells| {
                                     cells.child(
-                                        idx + 1,
+                                        0,
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
-                                            let Some(preset) = preset_of(family, *direction) else {
-                                                return;
-                                            };
-                                            if ui
-                                                .add_sized(
-                                                    [ui.available_width().max(1.0), 18.0],
-                                                    egui::Button::new(direction.label())
-                                                        .selected(current == preset.curve),
-                                                )
-                                                .clicked()
-                                            {
-                                                chosen = Some(preset.curve);
-                                            }
+                                            ui.label(family.label());
                                         },
                                     );
-                                }
-                            });
+                                    for (idx, direction) in EASING_DIRECTIONS.iter().enumerate() {
+                                        cells.child(
+                                            idx + 1,
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                let Some(preset) = preset_of(family, *direction)
+                                                else {
+                                                    return;
+                                                };
+                                                if ui
+                                                    .add_sized(
+                                                        [ui.available_width().max(1.0), 18.0],
+                                                        egui::Button::new(direction.label())
+                                                            .selected(current == preset.curve),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    chosen = Some(preset.curve);
+                                                }
+                                            },
+                                        );
+                                    }
+                                });
+                            }
                         }
                         chosen
                     },

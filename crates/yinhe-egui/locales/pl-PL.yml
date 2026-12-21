@@ -1334,6 +1334,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "Liniowa"
+automation.curve: "Krzywa"
 automation.shape_all: "Brak zaznaczenia: dotyczy wszystkich %{n} punktów tej ścieżki"
 automation.shape_selected: "Zaznaczono %{n} punktów"
 automation.step: "Krok"

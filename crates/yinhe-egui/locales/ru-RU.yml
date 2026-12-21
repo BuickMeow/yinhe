@@ -1333,6 +1333,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "Линейная"
+automation.curve: "Кривая"
 automation.shape_all: "Нет выделения: применяется ко всем %{n} якорям этой дорожки"
 automation.shape_selected: "Выбрано якорей: %{n}"
 automation.step: "Шаг"

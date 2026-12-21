@@ -1326,6 +1326,7 @@ automation.shape_selected: "%{n} anchor(s) selected"
 automation.shape_all: "No selection: applies to all %{n} anchors in this lane"
 automation.step: "Step"
 automation.linear: "Linear"
+automation.curve: "Curve"
 hint.pr.anchor_shape: "Anchor interpolation"
 
 # ── MIDI import ──

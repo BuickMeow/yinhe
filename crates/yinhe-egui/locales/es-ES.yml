@@ -1329,6 +1329,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "Lineal"
+automation.curve: "Curva"
 automation.shape_all: "Sin selección: se aplica a los %{n} anclajes de esta pista"
 automation.shape_selected: "%{n} anclaje(s) seleccionado(s)"
 automation.step: "Paso"

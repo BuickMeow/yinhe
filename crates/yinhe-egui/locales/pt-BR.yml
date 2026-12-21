@@ -1333,6 +1333,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "Linear"
+automation.curve: "Curva"
 automation.shape_all: "Sem seleção: aplica a todos os %{n} âncoras desta lane"
 automation.shape_selected: "%{n} âncora(s) selecionada(s)"
 automation.step: "Passo"

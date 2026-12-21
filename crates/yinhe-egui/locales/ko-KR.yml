@@ -1360,6 +1360,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "선형"
+automation.curve: "곡선"
 automation.shape_all: "선택 없음: 이 레인의 앵커 %{n}개 전체에 적용"
 automation.shape_selected: "앵커 %{n}개 선택됨"
 automation.step: "스텝"

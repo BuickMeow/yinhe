@@ -1334,6 +1334,7 @@ midi7z.format_zip: "zip（Deflate，兼容优先）"
 midi7z.export: "导出"
 
 automation.linear: "線性"
+automation.curve: "曲線"
 automation.shape_all: "未選取：將修改此 lane 的全部 %{n} 個錨點"
 automation.shape_selected: "已選取 %{n} 個錨點"
 automation.step: "離散（Step）"

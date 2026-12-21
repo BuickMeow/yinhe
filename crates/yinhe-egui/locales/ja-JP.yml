@@ -1361,6 +1361,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "リニア"
+automation.curve: "カーブ"
 automation.shape_all: "未選択：このレーンの %{n} 個のアンカーすべてに適用"
 automation.shape_selected: "%{n} 個のアンカーを選択中"
 automation.step: "ステップ"

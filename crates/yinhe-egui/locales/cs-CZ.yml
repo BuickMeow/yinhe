@@ -1334,6 +1334,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "Lineární"
+automation.curve: "Křivka"
 automation.shape_all: "Bez výběru: použije se na všech %{n} bodech této linky"
 automation.shape_selected: "Vybráno %{n} bodů"
 automation.step: "Krok"

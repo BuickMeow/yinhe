@@ -1334,6 +1334,7 @@ midi7z.format_zip: "zip (Deflate, compatibility)"
 midi7z.export: "Export"
 
 automation.linear: "Doğrusal"
+automation.curve: "Eğri"
 automation.shape_all: "Seçim yok: bu şeritteki %{n} çapaya uygulanır"
 automation.shape_selected: "%{n} çapa seçildi"
 automation.step: "Adım"
