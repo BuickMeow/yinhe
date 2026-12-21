@@ -9,7 +9,6 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::ui_kit::controls::{self, ButtonKind};
-use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
 fn pending_id(id: egui::Id) -> egui::Id {
@@ -40,51 +39,38 @@ pub(crate) fn show_pending(
     if requested == ctx.cumulative_frame_nr() {
         return None;
     }
-    let tokens = Tokens::active(ctx);
-    let screen = ctx.input(|i| i.content_rect().size());
-    let width = tokens
-        .px(420.0)
-        .min((screen.x - tokens.px(96.0)).max(tokens.px(240.0)));
     let cancel_label = t!("common.cancel").to_string();
-    let mut confirm_clicked = false;
-    let mut cancel_clicked = false;
-
-    let modal = egui::Modal::new(id.with("modal"))
-        .frame(
-            egui::Frame::new()
-                .fill(tokens.palette.surface)
-                .corner_radius(egui::CornerRadius::same(tokens.px(14.0).round() as u8))
-                .inner_margin(egui::Margin::same(tokens.px(20.0).round() as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(width);
+    let outcome = crate::chrome::modal::show(
+        ctx,
+        crate::chrome::modal::ModalOptions {
+            id,
+            title,
+            width: 420.0,
+            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            alert: true,
+        },
+        |ui, tokens| {
+            let width = ui.available_width().max(1.0);
             let _ = typography::text_wrapped(
                 ui,
-                &tokens,
-                TypeStyle::InspectorTitle,
-                tokens.palette.text,
-                title,
-                width,
-            );
-            ui.add_space(tokens.px(8.0));
-            let _ = typography::text_wrapped(
-                ui,
-                &tokens,
+                tokens,
                 TypeStyle::Body,
                 tokens.palette.text_2,
                 message,
                 width,
             );
             ui.add_space(tokens.px(20.0));
+            let mut confirm_clicked = false;
+            let mut cancel_clicked = false;
             ui.allocate_ui_with_layout(
                 egui::vec2(width, crate::widgets::control::h(ctx)),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = tokens.px(8.0);
                     let confirm =
-                        controls::button(ui, &tokens, confirm_label, ButtonKind::Danger, true);
+                        controls::button(ui, tokens, confirm_label, ButtonKind::Danger, true);
                     let cancel =
-                        controls::button(ui, &tokens, &cancel_label, ButtonKind::Ghost, true);
+                        controls::button(ui, tokens, &cancel_label, ButtonKind::Ghost, true);
                     if confirm.clicked() {
                         confirm_clicked = true;
                     }
@@ -97,16 +83,11 @@ pub(crate) fn show_pending(
                     }
                 },
             );
-        });
-
-    modal
-        .response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::AlertDialog, true, title.to_owned()));
-    ctx.accesskit_node_builder(modal.response.id, |node| {
-        node.set_live(egui::accesskit::Live::Assertive);
-    });
-
-    let should_close = modal.should_close();
+            (confirm_clicked, cancel_clicked)
+        },
+    );
+    let (confirm_clicked, cancel_clicked) = outcome.inner;
+    let should_close = outcome.dismissed;
     let cancelled = cancel_clicked || (!confirm_clicked && should_close);
     let result = if confirm_clicked {
         Some(true)

@@ -2,6 +2,7 @@
 common.ok: "OK"
 common.copy: "Kopieren"
 common.cancel: "Abbrechen"
+common.close: "Schließen"
 common.save: "Speichern"
 common.confirm: "Bestätigen"
 common.delete: "Löschen"

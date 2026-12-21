@@ -2,6 +2,7 @@
 common.ok: "確定"
 common.copy: "複製"
 common.cancel: "取消"
+common.close: "關閉"
 common.save: "儲存"
 common.confirm: "確認"
 common.delete: "刪除"

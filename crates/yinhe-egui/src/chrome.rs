@@ -8,6 +8,7 @@ pub mod insert_actions;
 pub mod menu_actions;
 pub mod menu_popups;
 pub mod meter_panel;
+pub mod modal;
 pub mod playback_bar;
 pub mod pr_toolbar;
 pub mod recent_files;

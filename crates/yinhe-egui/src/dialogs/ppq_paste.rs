@@ -12,7 +12,6 @@ use yinhe_editor_core::clipboard::{
 };
 
 use crate::ui_kit::controls::{self, ButtonKind};
-use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 待确认的跨 PPQ 粘贴请求（弹窗显示期间冻结剪贴板快照与落点）。
@@ -43,11 +42,6 @@ fn trim_decimal(value: f64, digits: usize) -> String {
 
 /// 显示跨 PPQ 提示；`Some(true)` = 按原 tick 粘贴，`Some(false)` = 取消。
 pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<bool> {
-    let tokens = Tokens::new(ctx, crate::theme::dark_mode());
-    let screen = ctx.input(|i| i.content_rect().size());
-    let width = tokens
-        .px(480.0)
-        .min((screen.x - tokens.px(96.0)).max(tokens.px(260.0)));
     let title = t!("dialog.ppq_paste.title").to_string();
     let summary = t!(
         "dialog.ppq_paste.summary",
@@ -80,27 +74,20 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
     let cancel_label = t!("common.cancel").to_string();
 
     let mut choice = None;
-    let modal = egui::Modal::new(egui::Id::unique("yinhe_ppq_paste_modal"))
-        .frame(
-            egui::Frame::new()
-                .fill(tokens.palette.surface)
-                .corner_radius(egui::CornerRadius::same(tokens.px(14.0).round() as u8))
-                .inner_margin(egui::Margin::same(tokens.px(20.0).round() as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(width);
+    let outcome = crate::chrome::modal::show(
+        ctx,
+        crate::chrome::modal::ModalOptions {
+            id: egui::Id::unique("yinhe_ppq_paste_modal"),
+            title: &title,
+            width: 480.0,
+            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            alert: true,
+        },
+        |ui, tokens| {
+            let width = ui.available_width().max(1.0);
             let _ = typography::text_wrapped(
                 ui,
-                &tokens,
-                TypeStyle::InspectorTitle,
-                tokens.palette.text,
-                &title,
-                width,
-            );
-            ui.add_space(tokens.px(8.0));
-            let _ = typography::text_wrapped(
-                ui,
-                &tokens,
+                tokens,
                 TypeStyle::Body,
                 tokens.palette.text,
                 &summary,
@@ -109,7 +96,7 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
             ui.add_space(tokens.px(6.0));
             let _ = typography::text_wrapped(
                 ui,
-                &tokens,
+                tokens,
                 TypeStyle::Body,
                 tokens.palette.text_2,
                 &detail,
@@ -118,7 +105,7 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
             ui.add_space(tokens.px(6.0));
             let _ = typography::text_wrapped(
                 ui,
-                &tokens,
+                tokens,
                 TypeStyle::Body,
                 tokens.palette.text_2,
                 &behavior,
@@ -131,9 +118,9 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
                 |ui| {
                     ui.spacing_mut().item_spacing.x = tokens.px(8.0);
                     let confirm =
-                        controls::button(ui, &tokens, &confirm_label, ButtonKind::Primary, true);
+                        controls::button(ui, tokens, &confirm_label, ButtonKind::Primary, true);
                     let cancel =
-                        controls::button(ui, &tokens, &cancel_label, ButtonKind::Ghost, true);
+                        controls::button(ui, tokens, &cancel_label, ButtonKind::Ghost, true);
                     if confirm.clicked() {
                         choice = Some(true);
                     }
@@ -146,18 +133,10 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
                     }
                 },
             );
-        });
+        },
+    );
 
-    modal
-        .response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::AlertDialog, true, title.clone()));
-    ctx.accesskit_node_builder(modal.response.id, |node| {
-        node.set_live(egui::accesskit::Live::Assertive);
-    });
-
-    choice.or_else(|| {
-        (modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))).then_some(false)
-    })
+    choice.or_else(|| outcome.dismissed.then_some(false))
 }
 
 #[cfg(test)]

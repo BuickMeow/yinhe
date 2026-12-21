@@ -2,6 +2,7 @@
 common.ok: "OK"
 common.copy: "Kopírovat"
 common.cancel: "Zrušit"
+common.close: "Zavřít"
 common.save: "Uložit"
 common.confirm: "Potvrdit"
 common.delete: "Smazat"

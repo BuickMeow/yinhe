@@ -355,6 +355,7 @@ pub(crate) fn record_popup_state(ctx: &egui::Context) {
 /// 还有上一帧的弹层打开。
 pub(crate) fn popup_blocks_pointer(ctx: &egui::Context) -> bool {
     egui::Popup::is_any_open(ctx)
+        || crate::chrome::modal::blocks_input(ctx)
         || ctx
             .data(|d| d.get_temp::<bool>(popup_open_snapshot_id()))
             .unwrap_or(false)

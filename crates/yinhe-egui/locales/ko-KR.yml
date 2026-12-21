@@ -2,6 +2,7 @@
 common.ok: "확인"
 common.copy: "복사"
 common.cancel: "취소"
+common.close: "닫기"
 common.save: "저장"
 common.confirm: "확인"
 common.delete: "삭제"

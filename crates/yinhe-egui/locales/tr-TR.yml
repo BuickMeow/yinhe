@@ -2,6 +2,7 @@
 common.ok: "Tamam"
 common.copy: "Kopyala"
 common.cancel: "İptal"
+common.close: "Kapat"
 common.save: "Kaydet"
 common.confirm: "Onayla"
 common.delete: "Sil"

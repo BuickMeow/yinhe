@@ -7,7 +7,6 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::ui_kit::controls::{self, ButtonKind};
-use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 use crate::widgets::toast::model::ErrorReport;
 
@@ -17,28 +16,17 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     let mut copy = false;
     let title = err.title.resolve();
     let message = err.message.resolve();
-    let tokens = Tokens::new(ctx, crate::theme::dark_mode());
-
-    let modal = egui::Modal::new(egui::Id::unique("yinhe_error_modal"))
-        .frame(
-            egui::Frame::new()
-                .fill(tokens.palette.surface)
-                .corner_radius(egui::CornerRadius::same(tokens.px(14.0).round() as u8))
-                .inner_margin(egui::Margin::same(tokens.px(20.0).round() as i8)),
-        )
-        .show(ctx, |ui| {
+    let outcome = crate::chrome::modal::show(
+        ctx,
+        crate::chrome::modal::ModalOptions {
+            id: egui::Id::unique("yinhe_error_modal"),
+            title: &title,
+            width: 460.0,
+            dismiss: crate::chrome::modal::ModalDismiss::ESC_ONLY,
+            alert: true,
+        },
+        |ui, tokens| {
             let screen = ctx.input(|i| i.content_rect().size());
-            let width = tokens.px(460.0).min((screen.x - tokens.px(88.0)).max(1.0));
-            ui.set_width(width);
-            let _ = typography::text_wrapped(
-                ui,
-                &tokens,
-                TypeStyle::InspectorTitle,
-                tokens.palette.text,
-                &title,
-                ui.available_width(),
-            );
-            ui.add_space(tokens.px(8.0));
             egui::ScrollArea::vertical()
                 .max_height((screen.y * 0.55).min(tokens.px(260.0)))
                 .auto_shrink([false, true])
@@ -46,7 +34,7 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&message)
-                                .font(typography::font_id(&tokens, TypeStyle::Body))
+                                .font(typography::font_id(tokens, TypeStyle::Body))
                                 .color(tokens.palette.text),
                         )
                         .selectable(true)
@@ -66,14 +54,14 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
                     ui.spacing_mut().item_spacing.x = tokens.px(8.0);
                     ok_resp = Some(controls::button(
                         ui,
-                        &tokens,
+                        tokens,
                         &ok_label,
                         ButtonKind::Primary,
                         true,
                     ));
                     copy_resp = Some(controls::button(
                         ui,
-                        &tokens,
+                        tokens,
                         &copy_label,
                         ButtonKind::Ghost,
                         true,
@@ -94,19 +82,9 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
             if !copy_resp.has_focus() && !ok_resp.has_focus() {
                 ok_resp.request_focus();
             }
-        });
-
-    // 弹窗本身作为 AlertDialog + assertive live region：标题/正文出现时
-    // 读屏主动播报，而不是等用户主动浏览。
-    modal
-        .response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::AlertDialog, true, title.clone()));
-    ctx.accesskit_node_builder(modal.response.id, |node| {
-        node.set_live(egui::accesskit::Live::Assertive);
-    });
-
-    // 键盘退出：阻塞式弹窗也应该能用 Esc 关闭。
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        },
+    );
+    if outcome.dismissed {
         close = true;
     }
 

@@ -2,6 +2,7 @@
 common.ok: "OK"
 common.copy: "コピー"
 common.cancel: "キャンセル"
+common.close: "閉じる"
 common.save: "保存"
 common.confirm: "確認"
 common.delete: "削除"

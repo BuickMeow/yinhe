@@ -255,20 +255,30 @@ impl App {
         }
     }
 
-    /// 解析中 / 确认框 / 合并中的模态 UI。
+    /// 解析中 / 确认框 / 合并中的模态 UI（统一内部模态外壳）。
     pub(crate) fn show_midi_import_ui(&mut self, ctx: &egui::Context) {
+        use crate::chrome::modal::{ModalDismiss, ModalOptions};
         if let Some(job) = &self.jobs.midi_import.parse {
             let f = frac(&job.progress);
-            egui::Modal::new(egui::Id::unique("midi_import_parsing")).show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.heading(t!("midi_import.parsing"));
-                ui.label(&job.path);
-                ui.add(
-                    egui::ProgressBar::new(f)
-                        .show_percentage()
-                        .desired_width(320.0),
-                );
-            });
+            let title = t!("midi_import.parsing").to_string();
+            let _ = crate::chrome::modal::show(
+                ctx,
+                ModalOptions {
+                    id: egui::Id::unique("midi_import_parsing"),
+                    title: &title,
+                    width: 360.0,
+                    dismiss: ModalDismiss::NONE,
+                    alert: false,
+                },
+                |ui, _tokens| {
+                    ui.label(&job.path);
+                    ui.add(
+                        egui::ProgressBar::new(f)
+                            .show_percentage()
+                            .desired_width(320.0),
+                    );
+                },
+            );
             return;
         }
 
@@ -280,108 +290,125 @@ impl App {
                 .as_ref()
                 .map(|j| frac(&j.progress))
                 .unwrap_or(0.0);
-            egui::Modal::new(egui::Id::unique("midi_import_applying")).show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.heading(t!("midi_import.applying"));
-                ui.add(
-                    egui::ProgressBar::new(f)
-                        .show_percentage()
-                        .desired_width(320.0),
-                );
-            });
+            let title = t!("midi_import.applying").to_string();
+            let _ = crate::chrome::modal::show(
+                ctx,
+                ModalOptions {
+                    id: egui::Id::unique("midi_import_applying"),
+                    title: &title,
+                    width: 360.0,
+                    dismiss: ModalDismiss::NONE,
+                    alert: false,
+                },
+                |ui, _tokens| {
+                    ui.add(
+                        egui::ProgressBar::new(f)
+                            .show_percentage()
+                            .desired_width(320.0),
+                    );
+                },
+            );
             return;
         }
 
         let Some(pending) = self.jobs.midi_import.pending.as_mut() else {
             return;
         };
+        let title = t!("midi_import.title").to_string();
         let mut action = None;
-        let response = egui::Modal::new(egui::Id::unique("midi_import_confirm")).show(ctx, |ui| {
-            ui.set_width(560.0);
-            ui.heading(t!("midi_import.title"));
-            ui.label(&pending.path);
-            ui.label(t!(
-                "midi_import.summary",
-                tracks = pending.summary.tracks.len(),
-                notes = pending.summary.note_count,
-                ppq = pending.summary.ppq
-            ));
-            ui.label(t!("midi_import.position"));
-            if pending.summary.tempo_events > 0 || pending.summary.time_sig_events > 0 {
+        let outcome = crate::chrome::modal::show(
+            ctx,
+            ModalOptions {
+                id: egui::Id::unique("midi_import_confirm"),
+                title: &title,
+                width: 560.0,
+                dismiss: ModalDismiss::CANCEL,
+                alert: false,
+            },
+            |ui, _tokens| {
+                ui.label(&pending.path);
                 ui.label(t!(
-                    "midi_import.global_events",
-                    tempo = pending.summary.tempo_events,
-                    sig = pending.summary.time_sig_events
+                    "midi_import.summary",
+                    tracks = pending.summary.tracks.len(),
+                    notes = pending.summary.note_count,
+                    ppq = pending.summary.ppq
                 ));
-            }
-            ui.separator();
-            ui.label(t!("midi_import.tracks"));
-            egui::ScrollArea::vertical()
-                .max_height(240.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (i, track) in pending.summary.tracks.iter().enumerate() {
-                        let mut checked = pending.include.get(i).copied().unwrap_or(false);
-                        let name = if track.name.is_empty() {
-                            format!("Track {}", i + 1)
-                        } else {
-                            track.name.clone()
-                        };
-                        let meta = format!(
-                            "CH {}{} · {} notes{}",
-                            (b'A' + track.port.min(15)) as char,
-                            track.channel + 1,
-                            track.note_count,
-                            if track.has_automation { " · CC" } else { "" }
-                        );
-                        draw_track_row(ui, &mut checked, &name, &meta);
-                        if let Some(slot) = pending.include.get_mut(i) {
-                            *slot = checked;
-                        }
-                    }
-                });
-            ui.separator();
-            ui.radio_value(
-                &mut pending.allocate_free,
-                false,
-                t!("midi_import.keep_channels"),
-            );
-            ui.radio_value(
-                &mut pending.allocate_free,
-                true,
-                t!("midi_import.free_channels"),
-            );
-            ui.separator();
-            let cancel_text = t!("common.cancel");
-            let import_text = t!("midi_import.import");
-            let any = pending.include.iter().any(|v| *v);
-            let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
-            let row_h = crate::widgets::control::h(ui.ctx());
-            let cancel_w = button_text_width(ui, cancel_text.as_ref());
-            let import_w = button_text_width(ui, import_text.as_ref());
-            crate::ui_kit::layout::SlotRow::new()
-                .content()
-                .content()
-                .gap(gap)
-                .height(row_h)
-                .show(ui, &[cancel_w, import_w], |cells| {
-                    cells.child_centered(0, |ui| {
-                        if ui.button(cancel_text.as_ref()).clicked() {
-                            action = Some(false);
+                ui.label(t!("midi_import.position"));
+                if pending.summary.tempo_events > 0 || pending.summary.time_sig_events > 0 {
+                    ui.label(t!(
+                        "midi_import.global_events",
+                        tempo = pending.summary.tempo_events,
+                        sig = pending.summary.time_sig_events
+                    ));
+                }
+                ui.separator();
+                ui.label(t!("midi_import.tracks"));
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (i, track) in pending.summary.tracks.iter().enumerate() {
+                            let mut checked = pending.include.get(i).copied().unwrap_or(false);
+                            let name = if track.name.is_empty() {
+                                format!("Track {}", i + 1)
+                            } else {
+                                track.name.clone()
+                            };
+                            let meta = format!(
+                                "CH {}{} · {} notes{}",
+                                (b'A' + track.port.min(15)) as char,
+                                track.channel + 1,
+                                track.note_count,
+                                if track.has_automation { " · CC" } else { "" }
+                            );
+                            draw_track_row(ui, &mut checked, &name, &meta);
+                            if let Some(slot) = pending.include.get_mut(i) {
+                                *slot = checked;
+                            }
                         }
                     });
-                    cells.child_centered(1, |ui| {
-                        if ui
-                            .add_enabled(any, egui::Button::new(import_text.as_ref()))
-                            .clicked()
-                        {
-                            action = Some(true);
-                        }
+                ui.separator();
+                ui.radio_value(
+                    &mut pending.allocate_free,
+                    false,
+                    t!("midi_import.keep_channels"),
+                );
+                ui.radio_value(
+                    &mut pending.allocate_free,
+                    true,
+                    t!("midi_import.free_channels"),
+                );
+                ui.separator();
+                let cancel_text = t!("common.cancel");
+                let import_text = t!("midi_import.import");
+                let any = pending.include.iter().any(|v| *v);
+                let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
+                let row_h = crate::widgets::control::h(ui.ctx());
+                let cancel_w = button_text_width(ui, cancel_text.as_ref());
+                let import_w = button_text_width(ui, import_text.as_ref());
+                crate::ui_kit::layout::SlotRow::new()
+                    .content()
+                    .content()
+                    .gap(gap)
+                    .height(row_h)
+                    .show(ui, &[cancel_w, import_w], |cells| {
+                        cells.child_centered(0, |ui| {
+                            if ui.button(cancel_text.as_ref()).clicked() {
+                                action = Some(false);
+                            }
+                        });
+                        cells.child_centered(1, |ui| {
+                            if ui
+                                .add_enabled(any, egui::Button::new(import_text.as_ref()))
+                                .clicked()
+                            {
+                                action = Some(true);
+                            }
+                        });
                     });
-                });
-        });
-
-        if response.should_close() {
+            },
+        );
+        if outcome.dismissed {
             action = Some(false);
         }
         match action {

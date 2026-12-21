@@ -2,6 +2,7 @@
 common.ok: "ОК"
 common.copy: "Копировать"
 common.cancel: "Отмена"
+common.close: "Закрыть"
 common.save: "Сохранить"
 common.confirm: "Подтвердить"
 common.delete: "Удалить"
