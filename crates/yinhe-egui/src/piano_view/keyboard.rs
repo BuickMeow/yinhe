@@ -7,7 +7,6 @@
 
 use eframe::egui;
 
-use yinhe_theme::GpuTheme;
 use yinhe_types::{KEY_COUNT, PianoRollView, ScaleViewMode, WorkingScale};
 
 /// 横向键盘里「音名栏」占键盘宽度的比例（左半）。
@@ -38,7 +37,6 @@ pub fn paint(
     kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    theme: &GpuTheme,
     highlights: KeyHighlights<'_>,
 ) {
     match view.layout.mode {
@@ -51,9 +49,9 @@ pub fn paint(
         }
         ScaleViewMode::Chromatic | ScaleViewMode::Highlight => {
             if view.is_vertical() {
-                paint_vertical(painter, keyboard_rect, kb_w, kh, view, theme, highlights);
+                paint_vertical(painter, keyboard_rect, kb_w, kh, view, highlights);
             } else {
-                paint_horizontal(painter, keyboard_rect, kb_w, kh, view, theme, highlights);
+                paint_horizontal(painter, keyboard_rect, kb_w, kh, view, highlights);
             }
         }
     }
@@ -98,7 +96,7 @@ pub fn playing_keys_at(
 /// 迷你钢琴卷帘（**纵向**，低音在下 / 高音在上）：左侧键盘列 + 右侧音符条。
 ///
 /// 每个半音一行（与主钢琴卷帘键盘同为等分行）；调内音在右侧画出音符条。
-/// 全部配色取自主题（键盘黑白键 = `GpuTheme`，音符条 = 强调色）。与 [`paint`]
+/// 全部配色取自主题（键盘黑白键 = 实体琴键色，音符条 = 强调色）。与 [`paint`]
 /// 解耦（不依赖 `PianoRollView`/滚动），供音阶预览等场景复用。
 ///
 /// `highlight_pc`：12 位 pitch-class bitmask（bit i = pc i 在调内；0 = 空）。
@@ -112,11 +110,11 @@ pub fn paint_mini(
     if rect.width() <= 0.0 || rect.height() <= 0.0 || hi_key < lo_key {
         return;
     }
-    let theme = yinhe_theme::current_gpu_theme();
-    let white = crate::theme::rgb_to_color32(theme.key_white);
-    let black = crate::theme::rgb_to_color32(theme.key_black);
+    let white = crate::theme::piano_key_white();
+    let black = crate::theme::piano_key_black();
+    let separator = crate::theme::piano_key_separator();
     let note_color = crate::theme::accent();
-    let stroke = egui::Stroke::new(1.0, black);
+    let stroke = egui::Stroke::new(1.0, separator);
     let is_black = |key: u8| yinhe_types::is_black_key(key);
     let in_scale = |key: u8| highlight_pc & (1u16 << (key % 12)) != 0;
 
@@ -235,11 +233,10 @@ fn paint_key_faces(
     keys_area: egui::Rect,
     kh: f32,
     view: &PianoRollView,
-    theme: &GpuTheme,
     highlights: KeyHighlights<'_>,
     horizontal: bool,
 ) {
-    let stroke_color = crate::theme::rgb_to_color32(theme.key_black);
+    let stroke_color = crate::theme::piano_key_separator();
     let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 2.0), stroke_color);
     let scale_overlay = overlay_color(crate::theme::accent_soft(), 0.28);
     let root_overlay = overlay_color(crate::theme::accent_soft(), 0.62);
@@ -255,9 +252,9 @@ fn paint_key_faces(
                 continue;
             };
             let fill = if black {
-                crate::theme::rgb_to_color32(theme.key_black)
+                crate::theme::piano_key_black()
             } else {
-                crate::theme::rgb_to_color32(theme.key_white)
+                crate::theme::piano_key_white()
             };
             painter.rect_filled(key_rect, 0.0, fill);
             if view.layout.mode == ScaleViewMode::Highlight {
@@ -288,7 +285,6 @@ fn paint_horizontal(
     kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    theme: &GpuTheme,
     highlights: KeyHighlights<'_>,
 ) {
     let gutter_w = kb_w * LABEL_GUTTER_RATIO;
@@ -302,7 +298,7 @@ fn paint_horizontal(
 
     // 八度线 + C 音名（音名栏内）。
     let font = egui::FontId::proportional((kh * 0.5).clamp(8.0, 14.0));
-    let line_color = crate::theme::line_fg();
+    let line_color = crate::theme::piano_key_separator();
     for idx in (0..KEY_COUNT).step_by(12) {
         let key = idx as u8;
         if !view.layout.is_visible_key(key as u16) {
@@ -347,7 +343,6 @@ fn paint_horizontal(
         ),
         kh,
         view,
-        theme,
         highlights,
         true,
     );
@@ -362,7 +357,6 @@ fn paint_vertical(
     kb_w: f32,
     kh: f32,
     view: &PianoRollView,
-    theme: &GpuTheme,
     highlights: KeyHighlights<'_>,
 ) {
     // 与横向一致：键盘条分两半，上半是琴键，下半是音名/八度线 gutter。
@@ -374,7 +368,7 @@ fn paint_vertical(
     );
     painter.rect_filled(gutter, 0.0, crate::theme::island_bg());
     let gutter_font = egui::FontId::proportional((kh * 0.5).clamp(8.0, 14.0));
-    let line_color = crate::theme::line_fg();
+    let line_color = crate::theme::piano_key_separator();
     for idx in (0..KEY_COUNT).step_by(12) {
         let key = idx as u8;
         if !view.layout.is_visible_key(key as u16) {
@@ -416,7 +410,6 @@ fn paint_vertical(
         egui::Rect::from_min_size(keyboard_rect.min, egui::vec2(keyboard_rect.width(), keys_h)),
         kh,
         view,
-        theme,
         highlights,
         false,
     );
@@ -439,11 +432,11 @@ fn degree_of(working: WorkingScale, key: u16) -> u8 {
     0
 }
 
-fn scale_key_color(view: &PianoRollView, key: u16, theme: &GpuTheme) -> egui::Color32 {
+fn scale_key_color(view: &PianoRollView, key: u16) -> egui::Color32 {
     if view.layout.is_root(key) {
         crate::theme::accent_soft()
     } else {
-        crate::theme::rgb_to_color32(theme.key_white)
+        crate::theme::piano_key_white()
     }
 }
 
@@ -456,7 +449,6 @@ fn paint_scale_horizontal(
     view: &PianoRollView,
     highlights: KeyHighlights<'_>,
 ) {
-    let theme = yinhe_theme::current_gpu_theme();
     let gutter_w = kb_w * LABEL_GUTTER_RATIO;
     let keys_x = keyboard_rect.min.x + gutter_w;
     let keys_w = (kb_w - gutter_w).max(0.0);
@@ -470,7 +462,7 @@ fn paint_scale_horizontal(
     );
     painter.rect_filled(gutter, 0.0, crate::theme::island_bg());
 
-    let line_color = crate::theme::line_fg();
+    let line_color = crate::theme::piano_key_separator();
     let separator = line_color.gamma_multiply(0.35);
     let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 1.5), line_color);
     let label_font = egui::FontId::proportional((kh * 0.5).clamp(7.0, 13.0));
@@ -482,7 +474,7 @@ fn paint_scale_horizontal(
             continue;
         };
         let root = view.layout.is_root(key);
-        painter.rect_filled(rect, 0.0, scale_key_color(view, key, &theme));
+        painter.rect_filled(rect, 0.0, scale_key_color(view, key));
         painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
 
         // 音级序号写在琴键内；主音使用强调色。
@@ -561,7 +553,6 @@ fn paint_scale_vertical(
     view: &PianoRollView,
     highlights: KeyHighlights<'_>,
 ) {
-    let theme = yinhe_theme::current_gpu_theme();
     let gutter_h = kb_w * LABEL_GUTTER_RATIO;
     let keys_h = (kb_w - gutter_h).max(0.0);
     let keys_area =
@@ -572,7 +563,7 @@ fn paint_scale_vertical(
     );
     painter.rect_filled(gutter, 0.0, crate::theme::island_bg());
 
-    let line_color = crate::theme::line_fg();
+    let line_color = crate::theme::piano_key_separator();
     let separator = line_color.gamma_multiply(0.35);
     let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 1.5), line_color);
     let label_font = egui::FontId::proportional((kh * 0.5).clamp(7.0, 13.0));
@@ -584,7 +575,7 @@ fn paint_scale_vertical(
             continue;
         };
         let root = view.layout.is_root(key);
-        painter.rect_filled(rect, 0.0, scale_key_color(view, key, &theme));
+        painter.rect_filled(rect, 0.0, scale_key_color(view, key));
         painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
 
         let degree = degree_of(view.layout.working, key);
@@ -680,6 +671,75 @@ mod tests {
         assert_eq!(hidden[64], None);
         let out_of_range = playing_keys_at(&midi, 500.0, &[true, true], (0, 60));
         assert_eq!(out_of_range[64], None);
+    }
+
+    /// 回归：实体键盘绘制必须使用 piano_key_*，不能复用画布白键行/黑键行；
+    /// 自定义画布颜色不得改变实体琴键。横向/纵向与 88/128/256 键都覆盖。
+    #[test]
+    fn keyboard_paints_piano_keys_not_canvas_rows() {
+        for mode in [yinhe_theme::ThemeMode::Dark, yinhe_theme::ThemeMode::Light] {
+            for count in [88u16, 128, 256] {
+                for vertical in [false, true] {
+                    let base = yinhe_theme::ThemeConfig::GRAPHITE;
+                    for canvas in [None, Some(yinhe_theme::base::Rgba::new(12, 180, 90, 255))] {
+                        let cfg = yinhe_theme::ThemeConfig {
+                            dark: yinhe_theme::ThemeLightness {
+                                lightness: base.dark.lightness,
+                                canvas_color: canvas,
+                            },
+                            light: yinhe_theme::ThemeLightness {
+                                lightness: base.light.lightness,
+                                canvas_color: canvas,
+                            },
+                            ..base
+                        };
+                        crate::theme::set_theme_config(&cfg, mode);
+                        let mut view = PianoRollView {
+                            key_height: 10.0,
+                            orientation: if vertical {
+                                yinhe_types::Orientation::Vertical
+                            } else {
+                                yinhe_types::Orientation::Horizontal
+                            },
+                            ..Default::default()
+                        };
+                        view.layout = yinhe_types::PitchLayout::for_key_count(count);
+                        let rect =
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 260.0));
+                        let ctx = egui::Context::default();
+                        let painter = ctx.layer_painter(egui::LayerId::new(
+                            egui::Order::Background,
+                            egui::Id::unique("keyboard_theme_test"),
+                        ));
+                        let highlights = KeyHighlights {
+                            playing: &[None; KEY_COUNT],
+                            select: &[],
+                            track_colors: &[],
+                        };
+                        paint(&painter, rect, 120.0, 10.0, &view, highlights);
+                        let white = crate::theme::piano_key_white();
+                        let black = crate::theme::piano_key_black();
+                        let mut has_white = false;
+                        let mut has_black = false;
+                        let mut has_canvas_row = false;
+                        let canvas_white = crate::theme::canvas_white_row();
+                        let canvas_black = crate::theme::canvas_black_row();
+                        painter.for_each_shape(|cs| {
+                            if let egui::Shape::Rect(r) = &cs.shape {
+                                has_white |= r.fill == white;
+                                has_black |= r.fill == black;
+                                has_canvas_row |= r.fill == canvas_white || r.fill == canvas_black;
+                            }
+                        });
+                        assert!(has_white && has_black, "实体黑白键应实际绘制");
+                        assert!(
+                            !has_canvas_row,
+                            "实体键盘不得绘制画布行颜色（{mode:?} count={count} vertical={vertical}）"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

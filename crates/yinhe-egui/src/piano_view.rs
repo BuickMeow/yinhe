@@ -496,7 +496,6 @@ pub fn show(
         conductor,
         clip_row.as_ref(),
         clip_mode,
-        &theme,
         kh,
         kb_w,
         content_opacity,

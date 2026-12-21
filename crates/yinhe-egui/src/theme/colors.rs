@@ -5,7 +5,7 @@ use yinhe_theme::base::BaseColors;
 use yinhe_theme::egui_colors::Theme;
 use yinhe_theme::{ThemeConfig, ThemeMode};
 
-pub use yinhe_theme::egui_colors::{contrast_text, derive_theme, rgb_to_color32, rgba_to_color32};
+pub use yinhe_theme::egui_colors::{contrast_text, derive_theme, rgba_to_color32};
 
 /// 当前应用主题（阶段 2 运行时层）。启动/设置页通过 [`set_theme_config`] 更新。
 #[cfg(not(test))]
@@ -104,11 +104,14 @@ theme_getters! {
     track_bg => track_bg,
     stripe_bg => stripe_bg,
     line_fg => line_fg,
+    piano_key_white => piano_key_white,
+    piano_key_black => piano_key_black,
+    piano_key_separator => piano_key_separator,
     canvas_bg => canvas_bg,
     canvas_stripe => canvas_stripe,
-    key_white => key_white,
-    key_black => key_black,
-    octave_line => octave_line,
+    canvas_white_row => canvas_white_row,
+    canvas_black_row => canvas_black_row,
+    canvas_octave_line => canvas_octave_line,
 }
 
 /// 网格线明暗阶梯（索引见 [`crate::theme::GridLevel`]）。

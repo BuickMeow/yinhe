@@ -38,7 +38,6 @@ pub(crate) fn draw_overlays(
     conductor: Option<&yinhe_core::ConductorData>,
     clip_row: Option<&super::types::ClipRowView>,
     clip_mode: bool,
-    theme: &yinhe_theme::GpuTheme,
     kh: f32,
     kb_w: f32,
     content_opacity: f32,
@@ -69,7 +68,7 @@ pub(crate) fn draw_overlays(
     let _ = grid_rect;
 
     // ── Background（app_bg 一层，不透明不叠加；条纹/色块自行叠上）──
-    painter.rect_filled(content_rect, 0.0, crate::theme::key_white());
+    painter.rect_filled(content_rect, 0.0, crate::theme::canvas_white_row());
 
     // ── 背景：工作调式/显示模式色带 + 八度或主音分组线 ──
     super::bg::paint(painter, content_rect, kb_w, kh, view, content_opacity);
@@ -151,7 +150,6 @@ pub(crate) fn draw_overlays(
         kb_w,
         kh,
         view,
-        theme,
         super::keyboard::KeyHighlights {
             playing: playing_keys,
             select: &select_ranges,

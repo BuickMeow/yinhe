@@ -55,11 +55,19 @@ const LIGHT_OFFSETS: SurfaceOffsets = SurfaceOffsets {
 const DARK_CANVAS_OFFSET: f32 = -0.0811;
 const LIGHT_CANVAS_OFFSET: f32 = 0.0681;
 
-/// 画布键色相对画布底色的 OKLCH L 偏移（按画布极性选择）。
-const DARK_KEY_WHITE_OFFSET: f32 = 0.0177;
-const DARK_KEY_BLACK_OFFSET: f32 = -0.0227;
-const LIGHT_KEY_WHITE_OFFSET: f32 = 0.0275;
-const LIGHT_KEY_BLACK_OFFSET: f32 = -0.0215;
+/// 画布白键行/黑键行相对画布底色的 OKLCH L 偏移（按画布极性选择）。
+const DARK_CANVAS_WHITE_OFFSET: f32 = 0.0045;
+const DARK_CANVAS_BLACK_OFFSET: f32 = -0.0319;
+const LIGHT_CANVAS_WHITE_OFFSET: f32 = 0.0275;
+const LIGHT_CANVAS_BLACK_OFFSET: f32 = -0.0215;
+
+/// 实体钢琴键盘：不跟随画布，按明暗模式保持现实黑白键关系（所有预设/自定义画布一致）。
+const DARK_PIANO_KEY_WHITE: Rgba = Rgba::new(0xC8, 0xC8, 0xC8, 255);
+const DARK_PIANO_KEY_BLACK: Rgba = Rgba::new(0x28, 0x28, 0x28, 255);
+const DARK_PIANO_KEY_SEPARATOR: Rgba = Rgba::new(0x70, 0x70, 0x70, 255);
+const LIGHT_PIANO_KEY_WHITE: Rgba = Rgba::new(0xF2, 0xF2, 0xF2, 255);
+const LIGHT_PIANO_KEY_BLACK: Rgba = Rgba::new(0x30, 0x30, 0x30, 255);
+const LIGHT_PIANO_KEY_SEPARATOR: Rgba = Rgba::new(0x99, 0x99, 0x99, 255);
 
 /// 中灰吸附的可行性下限：最坏承载面上主文字至少要达到的对比度（AA 4.5 留余量）。
 const MIN_PRIMARY_CONTRAST: f32 = 4.6;
@@ -531,12 +539,17 @@ pub struct ResolvedTheme {
     pub hover_mix: f32,
     pub pressed_mix: f32,
 
+    // ── 实体钢琴键盘（独立于画布）──
+    pub piano_key_white: Rgba,
+    pub piano_key_black: Rgba,
+    pub piano_key_separator: Rgba,
+
     // ── 编辑画布（独立的画布子主题）──
     pub canvas_bg: Rgba,
     pub canvas_stripe: Rgba,
-    pub key_white: Rgba,
-    pub key_black: Rgba,
-    pub octave_line: Rgba,
+    pub canvas_white_row: Rgba,
+    pub canvas_black_row: Rgba,
+    pub canvas_octave_line: Rgba,
     pub center_line: Rgba,
 }
 
@@ -650,35 +663,55 @@ impl ResolvedTheme {
         });
         let canvas_dark = light_ink_wins(relative_luminance(canvas_bg));
         let canvas_l = Oklch::from_rgba(canvas_bg).l;
-        let (key_white_l, key_black_l) = if canvas_dark {
+        let (canvas_white_l, canvas_black_l) = if canvas_dark {
             (
-                canvas_l + DARK_KEY_WHITE_OFFSET,
-                canvas_l + DARK_KEY_BLACK_OFFSET,
+                canvas_l + DARK_CANVAS_WHITE_OFFSET,
+                canvas_l + DARK_CANVAS_BLACK_OFFSET,
             )
         } else {
             (
-                canvas_l + LIGHT_KEY_WHITE_OFFSET,
-                canvas_l + LIGHT_KEY_BLACK_OFFSET,
+                canvas_l + LIGHT_CANVAS_WHITE_OFFSET,
+                canvas_l + LIGHT_CANVAS_BLACK_OFFSET,
             )
         };
         let canvas_c = (chroma * 0.7).min(0.03);
-        let key_white_l = key_white_l.clamp(0.0, 1.0);
-        let key_black_l = if canvas_dark {
-            key_black_l.max(0.155).min((key_white_l - 0.015).max(0.0))
+        let canvas_white_l = canvas_white_l.clamp(0.0, 1.0);
+        let canvas_black_l = if canvas_dark {
+            canvas_black_l
+                .max(0.155)
+                .min((canvas_white_l - 0.015).max(0.0))
         } else {
-            key_black_l.clamp(0.0, 1.0)
+            canvas_black_l.clamp(0.0, 1.0)
         };
-        let key_white = Oklch::new(key_white_l, chroma, hue).to_rgba();
-        let key_black = Oklch::new(key_black_l, chroma, hue).to_rgba();
-        let canvas_stripe = mix_oklab(canvas_bg, key_white, 0.35);
+        let canvas_white_row = Oklch::new(canvas_white_l, chroma, hue).to_rgba();
+        let canvas_black_row = Oklch::new(canvas_black_l, chroma, hue).to_rgba();
+        let canvas_stripe = mix_oklab(canvas_bg, canvas_white_row, 0.35);
+        let (piano_key_white, piano_key_black, piano_key_separator) = if dark {
+            (
+                DARK_PIANO_KEY_WHITE,
+                DARK_PIANO_KEY_BLACK,
+                DARK_PIANO_KEY_SEPARATOR,
+            )
+        } else {
+            (
+                LIGHT_PIANO_KEY_WHITE,
+                LIGHT_PIANO_KEY_BLACK,
+                LIGHT_PIANO_KEY_SEPARATOR,
+            )
+        };
         // 网格与八度线只以画布白键行为基准，不读取界面明度/对比度/强调色/分隔线。
         let grid = GridLevel::ALL.map(|level| {
             let ratio = 1.0 + (GridLevel::CONTRAST_BASE[level.index()] - 1.0) * cfg.grid_strength;
-            solve_canvas_ink(hue, canvas_c, key_white, ratio, canvas_dark)
+            solve_canvas_ink(hue, canvas_c, canvas_white_row, ratio, canvas_dark)
         });
-        let octave_line =
-            solve_canvas_ink(hue, canvas_c, key_white, OCTAVE_CONTRAST_BASE, canvas_dark);
-        let center_line = with_alpha(octave_line, 153);
+        let canvas_octave_line = solve_canvas_ink(
+            hue,
+            canvas_c,
+            canvas_white_row,
+            OCTAVE_CONTRAST_BASE,
+            canvas_dark,
+        );
+        let center_line = with_alpha(canvas_octave_line, 153);
 
         Self {
             dark_mode: dark,
@@ -740,11 +773,14 @@ impl ResolvedTheme {
             marquee_stroke_alpha: 0.40,
             hover_mix: (if dark { 0.12 } else { 0.06 }) * cfg.contrast,
             pressed_mix: (if dark { 0.24 } else { 0.10 }) * cfg.contrast,
+            piano_key_white,
+            piano_key_black,
+            piano_key_separator,
             canvas_bg,
             canvas_stripe,
-            key_white,
-            key_black,
-            octave_line,
+            canvas_white_row,
+            canvas_black_row,
+            canvas_octave_line,
             center_line,
         }
     }
@@ -864,8 +900,26 @@ mod tests {
         close(dark.surface_hover, (0x47, 0x47, 0x47), "暗色悬停", 2);
         close(dark.input_bg, (0x18, 0x18, 0x18), "暗色输入区", 2);
         close(dark.canvas_bg, (0x15, 0x15, 0x15), "暗色 AR 画布", 2);
-        close(dark.key_white, (0x19, 0x19, 0x19), "暗色 PR 白键行", 2);
-        close(dark.key_black, (0x10, 0x10, 0x10), "暗色 PR 黑键行", 2);
+        close(
+            dark.canvas_white_row,
+            (0x16, 0x16, 0x16),
+            "暗色 PR 白键行",
+            2,
+        );
+        close(
+            dark.canvas_black_row,
+            (0x0E, 0x0E, 0x0E),
+            "暗色 PR 黑键行",
+            2,
+        );
+        close(dark.piano_key_white, (0xC8, 0xC8, 0xC8), "暗色实体白键", 1);
+        close(dark.piano_key_black, (0x28, 0x28, 0x28), "暗色实体黑键", 1);
+        close(
+            dark.piano_key_separator,
+            (0x70, 0x70, 0x70),
+            "暗色琴键分隔",
+            1,
+        );
         close(dark.accent, (0x00, 0x78, 0xD4), "默认强调色", 0);
 
         let light = ThemeConfig::GRAPHITE.resolve(ThemeMode::Light);
@@ -877,8 +931,26 @@ mod tests {
         close(light.surface_hover, (0xEE, 0xEE, 0xEE), "亮色悬停", 2);
         close(light.input_bg, (0xF4, 0xF4, 0xF4), "亮色输入区", 2);
         close(light.canvas_bg, (0xD9, 0xD9, 0xD9), "亮色 AR 画布", 2);
-        close(light.key_white, (0xE2, 0xE2, 0xE2), "亮色 PR 白键行", 2);
-        close(light.key_black, (0xD2, 0xD2, 0xD2), "亮色 PR 黑键行", 2);
+        close(
+            light.canvas_white_row,
+            (0xE2, 0xE2, 0xE2),
+            "亮色 PR 白键行",
+            2,
+        );
+        close(
+            light.canvas_black_row,
+            (0xD2, 0xD2, 0xD2),
+            "亮色 PR 黑键行",
+            2,
+        );
+        close(light.piano_key_white, (0xF2, 0xF2, 0xF2), "亮色实体白键", 1);
+        close(light.piano_key_black, (0x30, 0x30, 0x30), "亮色实体黑键", 1);
+        close(
+            light.piano_key_separator,
+            (0x99, 0x99, 0x99),
+            "亮色琴键分隔",
+            1,
+        );
         close(light.accent, (0x00, 0x78, 0xD4), "亮色强调色与暗色相同", 0);
     }
 
@@ -886,34 +958,25 @@ mod tests {
     fn grid_and_octave_follow_canvas_and_ignore_ui_separator() {
         let base = ThemeConfig::GRAPHITE;
         let r = base.resolve(ThemeMode::Dark);
-        let grid_close = |actual: Rgba, target: (u8, u8, u8), name: &str| {
-            let ok = (actual.r as i16 - target.0 as i16).abs() <= 3
-                && (actual.g as i16 - target.1 as i16).abs() <= 3
-                && (actual.b as i16 - target.2 as i16).abs() <= 3;
+        for (level, base_ratio) in GridLevel::ALL.into_iter().zip(GridLevel::CONTRAST_BASE) {
+            let ratio = contrast_ratio(r.grid[level.index()], r.canvas_white_row);
             assert!(
-                ok,
-                "{name}: 期望 #{:02X}{:02X}{:02X}，实际 {}",
-                target.0,
-                target.1,
-                target.2,
-                actual.to_hex_rgb()
+                (ratio - base_ratio).abs() < 0.03,
+                "{level:?} 保持画布对比度基准 {base_ratio}，实际 {ratio}"
             );
-        };
-        grid_close(r.grid[GridLevel::Tick.index()], (0x1E, 0x1E, 0x1E), "tick");
-        grid_close(r.grid[GridLevel::Half.index()], (0x34, 0x34, 0x34), "1/2");
-        grid_close(
-            r.grid[GridLevel::Measure.index()],
-            (0x3C, 0x3C, 0x3C),
-            "小节",
+        }
+        let octave_ratio = contrast_ratio(r.canvas_octave_line, r.canvas_white_row);
+        assert!(
+            (octave_ratio - OCTAVE_CONTRAST_BASE).abs() < 0.03,
+            "八度线保持独立基准对比度 {OCTAVE_CONTRAST_BASE}，实际 {octave_ratio}"
         );
-        grid_close(r.octave_line, (0x30, 0x30, 0x30), "八度线");
         // 网格透镜递增强度，且全为不透明色
         for i in 1..GridLevel::COUNT {
             let prev = r.grid[i - 1];
             let cur = r.grid[i];
             assert_eq!(cur.a, 255);
             assert!(
-                contrast_ratio(prev, r.key_white) > contrast_ratio(cur, r.key_white),
+                contrast_ratio(prev, r.canvas_white_row) > contrast_ratio(cur, r.canvas_white_row),
                 "第 {i} 档应弱于上一档"
             );
         }
@@ -925,10 +988,13 @@ mod tests {
         };
         let r2 = accent_changed.resolve(ThemeMode::Dark);
         assert_eq!(r2.grid, r.grid);
-        assert_eq!(r2.octave_line, r.octave_line);
+        assert_eq!(r2.canvas_octave_line, r.canvas_octave_line);
         let light = base.resolve(ThemeMode::Light);
         assert_ne!(light.grid, r.grid);
-        assert_ne!(light.octave_line, light.line_fg, "八度线不再复用界面分隔线");
+        assert_ne!(
+            light.canvas_octave_line, light.line_fg,
+            "八度线不再复用界面分隔线"
+        );
         // 调整画布颜色只影响画布/网格/八度线，不动界面工具栏。
         let custom_canvas = ThemeConfig {
             dark: ThemeLightness {
@@ -949,10 +1015,10 @@ mod tests {
             ..base
         }
         .resolve(ThemeMode::Dark);
-        assert_eq!(no_grid.grid, [no_grid.key_white; GridLevel::COUNT]);
+        assert_eq!(no_grid.grid, [no_grid.canvas_white_row; GridLevel::COUNT]);
         assert_eq!(no_grid.line_fg, r.line_fg, "网格强度不得改变界面分隔线");
-        assert_ne!(no_grid.octave_line, no_grid.key_white);
-        assert_ne!(no_grid.line_fg, no_grid.octave_line);
+        assert_ne!(no_grid.canvas_octave_line, no_grid.canvas_white_row);
+        assert_ne!(no_grid.line_fg, no_grid.canvas_octave_line);
     }
 
     #[test]
@@ -1137,7 +1203,7 @@ mod tests {
         assert!(!res.canvas_dark, "画布独立为亮色");
         assert_eq!(res.canvas_bg, Rgba::new(236, 236, 236, 255));
         assert!(
-            relative_luminance(res.key_white) > relative_luminance(res.key_black),
+            relative_luminance(res.canvas_white_row) > relative_luminance(res.canvas_black_row),
             "白键始终亮于黑键"
         );
 
@@ -1152,7 +1218,9 @@ mod tests {
         assert!(!res.dark_mode, "界面仍为亮色");
         assert!(res.canvas_dark, "画布独立为暗色");
         assert_eq!(res.canvas_bg, Rgba::new(30, 30, 30, 255));
-        assert!(relative_luminance(res.key_white) > relative_luminance(res.key_black));
+        assert!(
+            relative_luminance(res.canvas_white_row) > relative_luminance(res.canvas_black_row)
+        );
     }
 
     #[test]
@@ -1212,6 +1280,53 @@ mod tests {
         assert_eq!(light.danger, dark.danger);
         assert_eq!(light.warning, dark.warning);
         assert_eq!(light.success, dark.success);
+    }
+
+    #[test]
+    fn piano_keys_follow_mode_not_canvas_color() {
+        let base = ThemeConfig::GRAPHITE;
+        let dark = base.resolve(ThemeMode::Dark);
+        let light = base.resolve(ThemeMode::Light);
+        let custom_dark = ThemeConfig {
+            dark: ThemeLightness {
+                lightness: base.dark.lightness,
+                canvas_color: Some(Rgba::new(250, 250, 250, 255)),
+            },
+            ..base
+        }
+        .resolve(ThemeMode::Dark);
+        let custom_light = ThemeConfig {
+            light: ThemeLightness {
+                lightness: base.light.lightness,
+                canvas_color: Some(Rgba::new(5, 5, 5, 255)),
+            },
+            ..base
+        }
+        .resolve(ThemeMode::Light);
+        for (a, b) in [(&dark, &custom_dark), (&light, &custom_light)] {
+            assert_eq!(a.piano_key_white, b.piano_key_white);
+            assert_eq!(a.piano_key_black, b.piano_key_black);
+            assert_eq!(a.piano_key_separator, b.piano_key_separator);
+            assert_ne!(
+                a.canvas_white_row, a.piano_key_white,
+                "琴键色与画布行必须拆分"
+            );
+            assert_ne!(a.canvas_black_row, a.piano_key_black);
+        }
+        assert_eq!(dark.piano_key_white, Rgba::new(0xC8, 0xC8, 0xC8, 255));
+        assert_eq!(dark.piano_key_black, Rgba::new(0x28, 0x28, 0x28, 255));
+        assert_eq!(light.piano_key_white, Rgba::new(0xF2, 0xF2, 0xF2, 255));
+        assert_eq!(light.piano_key_black, Rgba::new(0x30, 0x30, 0x30, 255));
+        for (name, preset) in ThemeConfig::PRESETS {
+            let d = preset.resolve(ThemeMode::Dark);
+            let l = preset.resolve(ThemeMode::Light);
+            assert_eq!(d.piano_key_white, dark.piano_key_white, "{name} 暗色白键");
+            assert_eq!(d.piano_key_black, dark.piano_key_black, "{name} 暗色黑键");
+            assert_eq!(l.piano_key_white, light.piano_key_white, "{name} 亮色白键");
+            assert_eq!(l.piano_key_black, light.piano_key_black, "{name} 亮色黑键");
+            assert!(relative_luminance(d.piano_key_white) > relative_luminance(d.piano_key_black));
+            assert!(relative_luminance(l.piano_key_white) > relative_luminance(l.piano_key_black));
+        }
     }
 
     /// 参数扫描：任意明度/色相/染色/对比度/强调色组合都必须在显式模式下满足不变量。
@@ -1292,16 +1407,16 @@ mod tests {
                                 assert!(lv(r.surface_hover) >= lv(r.surface_3) - 0.004);
                                 // 画布键色白 > 黑
                                 assert!(
-                                    relative_luminance(r.key_white)
-                                        > relative_luminance(r.key_black),
+                                    relative_luminance(r.canvas_white_row)
+                                        > relative_luminance(r.canvas_black_row),
                                     "L={l} h={h} c={c} k={k} {mode:?} keys"
                                 );
                                 // 网格不透明且强档比弱档更远离白键底色
                                 for i in 1..GridLevel::COUNT {
                                     assert_eq!(r.grid[i].a, 255);
                                     assert!(
-                                        contrast_ratio(r.grid[i - 1], r.key_white)
-                                            >= contrast_ratio(r.grid[i], r.key_white),
+                                        contrast_ratio(r.grid[i - 1], r.canvas_white_row)
+                                            >= contrast_ratio(r.grid[i], r.canvas_white_row),
                                         "L={l} h={h} c={c} k={k} {mode:?} grid {i}"
                                     );
                                 }
