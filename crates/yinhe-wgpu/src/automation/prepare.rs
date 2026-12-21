@@ -217,7 +217,7 @@ pub fn prepare(
     };
     let (vis_lo, vis_hi) = view.base.visible_tick_range(w);
     let summary_active = summary_arc.as_deref().is_some_and(|s| {
-        s.level_for_view(view.base.pixels_per_tick, vis_lo, vis_hi)
+        s.level_for_view_or_fallback(view.base.pixels_per_tick, vis_lo, vis_hi)
             .is_some()
     });
     let summary_geom_key = if summary_active {

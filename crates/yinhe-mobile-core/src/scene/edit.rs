@@ -561,7 +561,17 @@ pub fn velocity_ready() -> i32 {
     let Ok(s) = scene().lock() else {
         return 1;
     };
-    if yinhe_wgpu::pianoroll::select_summary_level(s.pr_view.base.pixels_per_tick).is_none() {
+    let ppu = s.pr_view.base.pixels_per_tick;
+    let (lw, lh) = crate::logical_size();
+    let (scan_lo, scan_hi) = if lw > 0.0 {
+        s.pr_view
+            .visible_main_range(s.pr_view.main_axis_len(lw, lh))
+    } else {
+        (0.0, s.total_ticks.max(1.0))
+    };
+    let lo = scan_lo.max(0.0).floor() as u32;
+    let hi = scan_hi.max(scan_lo + 1.0).ceil().min(u32::MAX as f64) as u32;
+    if yinhe_wgpu::VelocitySummary::view_window(ppu, lo, hi).is_none() {
         return 1;
     }
     i32::from(crate::velocity_cache::get(velocity_key(&s)).is_some())
@@ -592,11 +602,11 @@ pub fn velocity_bars() -> Vec<f64> {
     let scan_hi_tick = scan_hi.max(scan_lo + 1.0).ceil().min(u32::MAX as f64) as u32;
 
     let mut bars: Vec<(u32, u32, u8, u16)> = Vec::new();
-    if yinhe_wgpu::pianoroll::select_summary_level(ppu).is_some() {
+    if yinhe_wgpu::VelocitySummary::view_window(ppu, scan_lo_tick, scan_hi_tick).is_some() {
         let Some(summary) = crate::velocity_cache::get(velocity_key(&s)) else {
             return Vec::new();
         };
-        let Some(level) = summary.level_for_view(ppu, scan_lo, scan_hi) else {
+        let Some(level) = summary.level_for_view_or_fallback(ppu, scan_lo, scan_hi) else {
             return Vec::new();
         };
         for b in summary.level(level) {

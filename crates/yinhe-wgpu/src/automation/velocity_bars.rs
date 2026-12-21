@@ -35,7 +35,8 @@ pub fn build_velocity_bars(
     // LOD：ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时从预计算摘要切片；
     // 摘要按「块 × 力度层」保留二维视觉覆盖，每条仍是真实音符的区间。
     if let Some(summary) = summary
-        && let Some(level) = summary.level_for_view(view.base.pixels_per_tick, tick_start, tick_end)
+        && let Some(level) =
+            summary.level_for_view_or_fallback(view.base.pixels_per_tick, tick_start, tick_end)
     {
         // 摘要按对齐页构建，物化整页实例；GPU 顶点阶段做视口裁剪，
         // 页内滚动/同档缩放无需重建实例层。

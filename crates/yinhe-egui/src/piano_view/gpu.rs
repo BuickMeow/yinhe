@@ -83,9 +83,9 @@ pub(crate) fn upload_and_prepare(
         if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu, tick_lo, tick_hi) {
             let vs_key = revision ^ tv_hash.rotate_left(32) ^ window.cache_key().rotate_left(17);
             pianoroll.poll_velocity_summary(midi_arc, track_visible, vs_key, ppu, tick_lo, tick_hi);
-        } else if pianoroll.velocity_summary().is_some() {
-            pianoroll.clear_velocity_summary();
         }
+        // 高倍率原始层期间保留上一份摘要：放大后再缩小时可立即作为兜底，
+        // 不必等后台重建，避免缩放阈值处力度层闪空。
     } else if pianoroll.velocity_summary().is_some() {
         // AM 收起或只有 CC 曲线时不保留/构建力度摘要。
         pianoroll.clear_velocity_summary();

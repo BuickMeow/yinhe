@@ -346,6 +346,34 @@ impl VelocitySummary {
         Some(level)
     }
 
+    /// 渲染用选档：优先精确档位；后台换档/换页尚未完成时，若旧摘要
+    /// 与当前视口仍有 tick 重叠，则暂用最近的已构建档位，避免缩放瞬间
+    /// 力度层整层消失（视觉上闪一下）。
+    pub fn level_for_view_or_fallback(
+        &self,
+        ppu: f32,
+        tick_lo: f64,
+        tick_hi: f64,
+    ) -> Option<usize> {
+        if let Some(level) = self.level_for_view(ppu, tick_lo, tick_hi) {
+            return Some(level);
+        }
+        let target = level_index_for_ppu(ppu)?;
+        let lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+        if let Some(view) = self.view
+            && (view.tick_hi <= lo || view.tick_lo >= hi)
+        {
+            return None;
+        }
+        self.levels
+            .iter()
+            .enumerate()
+            .filter(|(_, level)| !level.is_empty())
+            .min_by_key(|&(level, _)| level.abs_diff(target))
+            .map(|(level, _)| level)
+    }
+
     pub fn level(&self, level: usize) -> &[VelocityBlock] {
         self.levels.get(level).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -581,6 +609,18 @@ mod tests {
             "摘要只含覆盖页内相交代表"
         );
         assert!(s.level(0).is_empty() && s.level(2).is_empty());
+        // 换档/换页后台重建期间：同覆盖范围内仍用旧档位兜底，不整层消失。
+        assert!(s.level_for_view(0.01, 5_000.0, 15_000.0).is_none());
+        assert_eq!(
+            s.level_for_view_or_fallback(0.01, 5_000.0, 15_000.0),
+            Some(1),
+            "缩放跨档但旧摘要仍覆盖视口时继续绘制旧档"
+        );
+        assert_eq!(
+            s.level_for_view_or_fallback(0.01, 3_000_000.0, 3_100_000.0),
+            None,
+            "视口完全离开旧摘要页时不使用无重叠旧摘要"
+        );
     }
 
     /// 稀疏二维覆盖摘要基准（默认 1M，可用 `YINHE_VELOCITY_BENCH_NOTES` 放大）。

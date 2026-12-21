@@ -505,15 +505,12 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
             let vs_key = revision ^ tv_hash.rotate_left(32) ^ window.cache_key().rotate_left(17);
             t.renderer
                 .poll_velocity_summary(Some(model), &visible, vs_key, ppu, tick_lo, tick_hi);
-        } else if t.renderer.velocity_summary().is_some() {
-            t.renderer.clear_velocity_summary();
-            crate::velocity_cache::clear();
         }
-        // 把当前摘要发布给 Dart（键 = 摘要实际对应的 vs_key）。
-        // 尚未重建完成时发布的是旧摘要，Dart 用键比对后自行重试。
+        // 把当前摘要按文档/可见性基键发布给 Dart；缩放换档/换页期间旧摘要
+        // 仍可由 Dart 按覆盖范围兜底，新摘要完成后替换同一键，不闪空。
         match t.renderer.velocity_summary() {
             Some(summary) => {
-                crate::velocity_cache::publish(t.renderer.velocity_summary_revision(), summary)
+                crate::velocity_cache::publish(revision ^ tv_hash.rotate_left(32), summary)
             }
             None => crate::velocity_cache::clear(),
         }
