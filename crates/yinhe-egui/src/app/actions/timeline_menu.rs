@@ -1,8 +1,8 @@
 //! 时间线右键菜单动作落地（AR / PR / AM 共用）。
 //!
 //! 菜单只产出命令；这里先复核打开菜单时绑定的文档身份与数据版本，再转成既有
-//! 编辑路径。只有显式「设置播放位置」会改光标；粘贴/插入的落点用临时光标，
-//! 执行后恢复，不因点菜单意外移动播放头。
+//! 编辑路径。右键打开菜单时视图已把播放头同步到菜单落点；这里的临时光标仅作为
+//! 其他菜单入口的落点保护，执行后恢复到原值。
 
 use eframe::egui;
 use rust_i18n::t;
@@ -77,12 +77,6 @@ impl App {
                     key,
                     gate,
                 } => self.insert_note_at_menu_point(track, tick, key, gate),
-                TimelineCommand::PrSetPlayhead { tick } => {
-                    if let Some(idx) = self.docs.workspace_mut().active_doc {
-                        self.docs.workspace_mut().documents[idx].edit.cursor_tick =
-                            Some(tick.max(0.0));
-                    }
-                }
                 TimelineCommand::PrSelectKey { track, key } => {
                     if let Some(idx) = self.docs.workspace_mut().active_doc {
                         let doc = &mut self.docs.workspace_mut().documents[idx];

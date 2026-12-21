@@ -484,6 +484,7 @@ fn arrange_context_menu(
     let cid = id.with("ctx");
     if resp.container_secondary_clicked()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        && !crate::view_interaction::overlay_at(ui.ctx(), pos)
     {
         let track_geom = audio_edit::ArTrackGeom {
             layout: row_layout,
@@ -492,7 +493,10 @@ fn arrange_context_menu(
         let local = egui::pos2(pos.x - rect.min.x, pos.y - rect.min.y);
         let tick = view.x_to_tick(local.x);
         let tick =
-            crate::view_interaction::snap_tick(tick, data.quantize, data.ppq, data.bar_line_data);
+            crate::view_interaction::snap_tick(tick, data.quantize, data.ppq, data.bar_line_data)
+                .max(0.0);
+        // 时间线右键菜单落点同步播放头，粘贴/插入后能直接看到精确位置。
+        *edit.cursor_tick = Some(tick);
         // 音频片段右键有专用菜单（分割/增益等），通用菜单不抢。
         if audio_edit::hit_test(view, &track_geom, data, pos, rect).is_some() {
             ui.data_mut(|d| {
@@ -572,5 +576,128 @@ fn arrange_context_menu(
             crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
     {
         edit.menu_actions.push(action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    use eframe::egui;
+    use egui_kittest::Harness;
+    use yinhe_types::{ArrangementView, AutomationLane, AutomationTarget, TimelineViewBase};
+
+    #[test]
+    fn arrange_right_click_menu_syncs_playhead_to_snapped_tick() {
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(320.0, 240.0))
+            .build_ui_state(
+                |ui, cursor_tick: &mut Option<f64>| {
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+                    let view = ArrangementView::with_base(TimelineViewBase {
+                        pixels_per_tick: 1.0,
+                        scroll_x: 0.0,
+                        scroll_y: 0.0,
+                        left_panel_width: 0.0,
+                        dirty: true,
+                        track_panel_row_height: 40.0,
+                        track_panel_scroll_y: 0.0,
+                        follow_target: None,
+                        follow_anim_start: 0.0,
+                        follow_anim_elapsed: 0.0,
+                    });
+                    let tracks = [Arc::new(yinhe_core::TrackData::new(0, 0))];
+                    let tempo_lane = AutomationLane {
+                        target: AutomationTarget::Tempo,
+                        track: 0,
+                        events: Vec::new(),
+                    };
+                    let tempo_map = yinhe_core::TempoMap::default();
+                    let audio_library = crate::app::audio_library::AudioLibrary::new();
+                    let track_colors = [[0.8, 0.8, 0.8, 1.0]];
+                    let track_visible = [true];
+                    let track_info = [yinhe_core::TrackInfo {
+                        index: 0,
+                        name: "Track 1".into(),
+                        note_count: 0,
+                        event_count: 0,
+                        port: 0,
+                        channel: 0,
+                    }];
+                    let track_mixer_lanes: Vec<Vec<(yinhe_types::ChannelId, Vec<AutomationLane>)>> =
+                        vec![Vec::new()];
+                    let row_layout = yinhe_types::ArRowLayout::new([0u32]);
+                    let data = super::super::ArrangeData {
+                        midi: None,
+                        track_visible: &track_visible,
+                        track_colors: &track_colors,
+                        track_info: &track_info,
+                        quantize: yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 16),
+                        ppq: 480,
+                        bar_line_data: None,
+                        total_ticks: 1000.0,
+                        num_tracks: 1,
+                        tracks: &tracks,
+                        tempo_lane: &tempo_lane,
+                        track_mixer_lanes: &track_mixer_lanes,
+                        conductor_track_idx: None,
+                        tempo_map: &tempo_map,
+                        audio_library: &audio_library,
+                        audio_sources: &[],
+                        clip_enabled: false,
+                    };
+                    let mut selected = yinhe_core::Selection::default();
+                    let mut arr_sel_rect = Vec::new();
+                    let mut arr_drag_delta = None;
+                    let mut arr_eraser_rect = None;
+                    let mut arr_scale_span = None;
+                    let mut arr_riff_steps = None;
+                    let mut track_selected = HashSet::new();
+                    let mut selection_anchor = None;
+                    let mut info_content = None;
+                    let mut arr_am_views = HashMap::new();
+                    let mut am_edits = Vec::new();
+                    let mut right_tab = None;
+                    let mut selected_audio_clips = HashSet::new();
+                    let mut audio_commands = Vec::new();
+                    let mut clip_commands = Vec::new();
+                    let mut menu_actions = Vec::new();
+                    let mut edit = super::super::ArrangeEdit {
+                        selected: &mut selected,
+                        cursor_tick,
+                        arr_sel_rect: &mut arr_sel_rect,
+                        arr_drag_delta: &mut arr_drag_delta,
+                        arr_eraser_rect: &mut arr_eraser_rect,
+                        arr_scale_span: &mut arr_scale_span,
+                        arr_riff_steps: &mut arr_riff_steps,
+                        track_selected: &mut track_selected,
+                        selection_anchor: &mut selection_anchor,
+                        info_content: &mut info_content,
+                        arr_am_views: &mut arr_am_views,
+                        am_edits: &mut am_edits,
+                        right_tab: &mut right_tab,
+                        selected_audio_clips: &mut selected_audio_clips,
+                        audio_commands: &mut audio_commands,
+                        clip_commands: &mut clip_commands,
+                        menu_actions: &mut menu_actions,
+                    };
+                    super::arrange_context_menu(
+                        ui,
+                        screen,
+                        screen,
+                        &view,
+                        &row_layout,
+                        &data,
+                        &mut edit,
+                    );
+                },
+                None,
+            );
+        h.run();
+        crate::test_support::right_click_at(&mut h, egui::pos2(120.0, 20.0));
+        assert_eq!(*h.state(), Some(120.0), "AR 右键菜单落点应同步播放头");
     }
 }

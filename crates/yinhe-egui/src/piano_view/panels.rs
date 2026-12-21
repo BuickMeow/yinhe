@@ -53,6 +53,7 @@ pub(crate) fn show_panels(
     selected: &mut yinhe_core::Selection,
     exclude_table: &[[u32; 2]],
     exclude_mask: u32,
+    cursor_tick: &mut Option<f64>,
 ) -> Option<String> {
     let _ = theme;
     let _ = panels_y;
@@ -127,6 +128,7 @@ pub(crate) fn show_panels(
             selected,
             info_content: feedback.info_content,
             right_tab: feedback.right_tab,
+            cursor_tick,
         };
         let (_h, auto_edits, velocity_edits, auto_feedback, auto_drag_info) =
             automation_panel::show_panels(

@@ -166,13 +166,6 @@ pub(crate) fn build_menu(
                 );
             }
             menu.separator();
-            menu.item(
-                MenuItem::new(
-                    t!("menu.set_playhead"),
-                    TimelineMenuAction::new(doc, TimelineCommand::PrSetPlayhead { tick }),
-                )
-                .icon(egui_material_icons::icons::ICON_LOCATION_ON),
-            );
             menu.item(selection_edit(
                 doc,
                 t!("menu.select_all"),
@@ -336,6 +329,7 @@ pub(crate) fn show_pr_context_menu(
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     default_gate: Option<u32>,
     quick_delete_mode: QuickDeleteMode,
+    cursor_tick: &mut Option<f64>,
 ) {
     let menu_gesture = quick_delete_mode.right_click_opens_menu(ui.input(|i| i.modifiers.shift));
     let id = ui.scope_id().with("pr_context_menu");
@@ -369,6 +363,8 @@ pub(crate) fn show_pr_context_menu(
         };
         let tick =
             crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data).max(0.0);
+        // 右键菜单的时间落点同步到播放头，粘贴/插入后可直接看到精确位置。
+        *cursor_tick = Some(tick);
         let gate = default_gate
             .unwrap_or_else(|| quantize.tick_interval(ppq))
             .max(1);
@@ -420,6 +416,7 @@ pub(crate) fn show_am_context_menu(
     quantize: QuantizePreset,
     ppq: u32,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    cursor_tick: &mut Option<f64>,
 ) {
     if crate::widgets::segment_popup::opened_this_frame(ui.ctx()) {
         return;
@@ -436,6 +433,8 @@ pub(crate) fn show_am_context_menu(
         let tick =
             crate::view_interaction::snap_tick(raw_tick as f64, quantize, ppq, bar_line_data)
                 .max(0.0);
+        // 右键落点同步播放头，与菜单创建锚点/粘贴共享同一吸附 tick。
+        *cursor_tick = Some(tick);
         let value = panel
             .y_to_value(pos.y - panel_rect.min.y, max_val.max(f32::EPSILON))
             .clamp(0.0, max_val.max(0.0));
@@ -493,33 +492,39 @@ mod tests {
         let mut h = Harness::builder()
             .allow_missing_glyphs()
             .with_size(egui::vec2(320.0, 240.0))
-            .build_ui(|ui| {
-                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
-                let view = yinhe_types::PianoRollView::default();
-                let selected = yinhe_core::Selection::default();
-                let sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
-                let track_selected = HashSet::new();
-                show_pr_context_menu(
-                    ui,
-                    screen,
-                    screen,
-                    &view,
-                    None,
-                    &selected,
-                    &sel_rect,
-                    &[],
-                    &track_selected,
-                    &[],
-                    None,
-                    QuantizePreset::Fraction(1, 4),
-                    480,
-                    None,
-                    None,
-                    QuickDeleteMode::Off,
-                );
-            });
+            .build_ui_state(
+                |ui, cursor_tick: &mut Option<f64>| {
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+                    let view = yinhe_types::PianoRollView::default();
+                    let selected = yinhe_core::Selection::default();
+                    let sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+                    let track_selected = HashSet::new();
+                    show_pr_context_menu(
+                        ui,
+                        screen,
+                        screen,
+                        &view,
+                        None,
+                        &selected,
+                        &sel_rect,
+                        &[],
+                        &track_selected,
+                        &[],
+                        None,
+                        QuantizePreset::Fraction(1, 4),
+                        480,
+                        None,
+                        None,
+                        QuickDeleteMode::Off,
+                        cursor_tick,
+                    );
+                },
+                None,
+            );
         h.run();
         crate::test_support::right_click_at(&mut h, egui::pos2(160.0, 120.0));
+        assert_eq!(*h.state(), Some(480.0), "右键菜单落点应同步播放头");
         let label = rust_i18n::t!("menu.paste");
         assert!(
             h.query_by_label(label.as_ref()).is_some(),
@@ -558,43 +563,49 @@ mod tests {
         let mut h = Harness::builder()
             .allow_missing_glyphs()
             .with_size(egui::vec2(480.0, 360.0))
-            .build_ui(|ui| {
-                let panel = AutomationPanelView {
-                    selected_target: target.clone(),
-                    show_velocity: false,
-                    panel_height: 300.0,
-                    value_zoom: 1.0,
-                    value_scroll: 0.0,
-                    y_offset: 0.0,
-                    base: yinhe_types::TimelineViewBase {
-                        pixels_per_tick: 1.0,
-                        scroll_x: 0.0,
-                        scroll_y: 0.0,
-                        left_panel_width: 0.0,
-                        dirty: true,
-                        track_panel_row_height: 40.0,
-                        track_panel_scroll_y: 0.0,
-                        follow_target: None,
-                        follow_anim_start: 0.0,
-                        follow_anim_elapsed: 0.0,
-                    },
-                    ..Default::default()
-                };
-                let grid = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
-                show_am_context_menu(
-                    ui,
-                    &panel,
-                    grid,
-                    grid,
-                    1.0,
-                    2,
-                    QuantizePreset::Fraction(1, 16),
-                    480,
-                    None,
-                );
-            });
+            .build_ui_state(
+                |ui, cursor_tick: &mut Option<f64>| {
+                    let panel = AutomationPanelView {
+                        selected_target: target.clone(),
+                        show_velocity: false,
+                        panel_height: 300.0,
+                        value_zoom: 1.0,
+                        value_scroll: 0.0,
+                        y_offset: 0.0,
+                        base: yinhe_types::TimelineViewBase {
+                            pixels_per_tick: 1.0,
+                            scroll_x: 0.0,
+                            scroll_y: 0.0,
+                            left_panel_width: 0.0,
+                            dirty: true,
+                            track_panel_row_height: 40.0,
+                            track_panel_scroll_y: 0.0,
+                            follow_target: None,
+                            follow_anim_start: 0.0,
+                            follow_anim_elapsed: 0.0,
+                        },
+                        ..Default::default()
+                    };
+                    let grid =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
+                    show_am_context_menu(
+                        ui,
+                        &panel,
+                        grid,
+                        grid,
+                        1.0,
+                        2,
+                        QuantizePreset::Fraction(1, 16),
+                        480,
+                        None,
+                        cursor_tick,
+                    );
+                },
+                None,
+            );
         h.run();
         crate::test_support::right_click_at(&mut h, egui::pos2(240.0, 150.0));
+        assert_eq!(*h.state(), Some(240.0), "AM 右键落点应同步播放头");
         let label = t!("automation.insert_point");
         let item = h.get_by_label(label.as_ref()).rect();
         assert!(item.bottom() <= 360.0, "插入新点菜单项应在视口内: {item:?}");
@@ -625,31 +636,36 @@ mod tests {
         let mut h = Harness::builder()
             .allow_missing_glyphs()
             .with_size(egui::vec2(320.0, 240.0))
-            .build_ui(|ui| {
-                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
-                let view = yinhe_types::PianoRollView::default();
-                let selected = yinhe_core::Selection::default();
-                let sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
-                let track_selected = HashSet::new();
-                show_pr_context_menu(
-                    ui,
-                    screen,
-                    screen,
-                    &view,
-                    None,
-                    &selected,
-                    &sel_rect,
-                    &[],
-                    &track_selected,
-                    &[],
-                    None,
-                    QuantizePreset::Fraction(1, 4),
-                    480,
-                    None,
-                    None,
-                    QuickDeleteMode::Both,
-                );
-            });
+            .build_ui_state(
+                |ui, cursor_tick: &mut Option<f64>| {
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 240.0));
+                    let view = yinhe_types::PianoRollView::default();
+                    let selected = yinhe_core::Selection::default();
+                    let sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+                    let track_selected = HashSet::new();
+                    show_pr_context_menu(
+                        ui,
+                        screen,
+                        screen,
+                        &view,
+                        None,
+                        &selected,
+                        &sel_rect,
+                        &[],
+                        &track_selected,
+                        &[],
+                        None,
+                        QuantizePreset::Fraction(1, 4),
+                        480,
+                        None,
+                        None,
+                        QuickDeleteMode::Both,
+                        cursor_tick,
+                    );
+                },
+                None,
+            );
         h.run();
         let pos = egui::pos2(160.0, 120.0);
         let label = rust_i18n::t!("menu.paste");
@@ -658,6 +674,7 @@ mod tests {
             h.query_by_label(label.as_ref()).is_none(),
             "快速擦除模式下普通右键不应打开菜单"
         );
+        assert_eq!(*h.state(), None, "快速擦除的右键不应跳播放头");
 
         h.input_mut()
             .events
@@ -677,6 +694,7 @@ mod tests {
             h.query_by_label(label.as_ref()).is_some(),
             "Shift+右键应打开 PR 菜单"
         );
+        assert_eq!(*h.state(), Some(480.0), "Shift+右键打开菜单应同步播放头");
     }
 
     fn test_note(id: u32) -> yinhe_types::Note {
@@ -731,7 +749,7 @@ mod tests {
         ));
     }
 
-    /// 三种菜单内容互不串项：背景有新建/播放位置，单音没有粘贴/插入，选区有批处理/取消。
+    /// 三种菜单内容互不串项：背景有新建/粘贴/插入，单音没有粘贴/插入，选区有批处理/取消。
     #[test]
     fn pr_menu_kinds_have_distinct_entries() {
         fn labels(menu: &crate::widgets::context_menu::Menu<TimelineMenuAction>) -> Vec<String> {
@@ -753,7 +771,6 @@ mod tests {
             bg.iter()
                 .any(|s| s == &t!("menu.insert_note_here").to_string())
         );
-        assert!(bg.iter().any(|s| s == &t!("menu.set_playhead").to_string()));
 
         let note_ctx = PrMenuCtx {
             kind: PrMenuKind::Note(NoteTarget::new(&test_note(7), 60)),
@@ -786,11 +803,6 @@ mod tests {
             sel_labels
                 .iter()
                 .any(|s| s == &t!("menu.select_none").to_string())
-        );
-        assert!(
-            !sel_labels
-                .iter()
-                .any(|s| s == &t!("menu.set_playhead").to_string())
         );
     }
 }

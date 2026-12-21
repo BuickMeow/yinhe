@@ -582,6 +582,7 @@ pub fn show(
         selected,
         &exclude_table,
         exclude_mask,
+        cursor_tick,
     );
 
     let pr_orientation = view.orientation();
@@ -691,6 +692,7 @@ pub fn show(
         bar_line_data,
         default_gate,
         quick_delete_mode,
+        cursor_tick,
     );
 
     key_event

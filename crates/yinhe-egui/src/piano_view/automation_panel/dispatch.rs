@@ -32,6 +32,7 @@ pub(crate) fn dispatch_edit_interaction(
     selected: &mut yinhe_core::Selection,
     markers: &[yinhe_wgpu::VelocityBarInstance],
     revision: u64,
+    cursor_tick: &mut Option<f64>,
 ) -> PanelInteractionOut {
     let mut out = PanelInteractionOut {
         automation_edits: Vec::new(),
@@ -202,6 +203,7 @@ pub(crate) fn dispatch_edit_interaction(
                 ctx.quantize,
                 ctx.ppq,
                 ctx.bar_line_data,
+                cursor_tick,
             );
         }
     }

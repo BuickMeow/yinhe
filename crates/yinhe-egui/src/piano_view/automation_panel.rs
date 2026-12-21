@@ -204,6 +204,7 @@ pub fn show_panels(
             edit.selected,
             markers,
             cfg.revision,
+            edit.cursor_tick,
         );
         edits.extend(out.automation_edits);
         velocity_edits.extend(out.velocity_edits);
@@ -528,6 +529,7 @@ mod tests {
             let pr_sel = yinhe_editor_core::edit_state::SelRectState::default();
             let pr_tracks = std::collections::HashSet::new();
             let mut selected = yinhe_core::Selection::default();
+            let mut cursor_tick = None;
             edits = dispatch_edit_interaction(
                 ui,
                 panel_rect(),
@@ -548,6 +550,7 @@ mod tests {
                 &mut selected,
                 &[],
                 0,
+                &mut cursor_tick,
             )
             .automation_edits;
         })

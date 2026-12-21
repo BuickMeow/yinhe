@@ -87,6 +87,7 @@ pub(crate) struct PanelsEdit<'a> {
     pub selected: &'a mut Selection,
     pub info_content: &'a mut Option<InfoContent>,
     pub right_tab: &'a mut Option<RightTab>,
+    pub cursor_tick: &'a mut Option<f64>,
 }
 
 /// `show_panels` 的返回：总高度 + 编辑动作列表 + 联动反馈 + (拖拽锚点 tick, value)。

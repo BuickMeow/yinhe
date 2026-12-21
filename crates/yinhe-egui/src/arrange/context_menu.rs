@@ -57,8 +57,6 @@ pub(crate) enum TimelineCommand {
         key: u8,
         gate: u32,
     },
-    /// PR 空白处显式设置播放位置。
-    PrSetPlayhead { tick: f64 },
     /// PR 钢琴键：选择该音高在此轨的全部音符。
     PrSelectKey { track: u16, key: u8 },
     /// AM 锚点选区编辑（明确按自动化锚点路由，不落到音符命令）。
