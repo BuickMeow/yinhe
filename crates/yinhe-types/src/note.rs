@@ -38,6 +38,8 @@ pub struct VelocityEdit {
 pub enum PencilNoteDrag {
     /// Moving a single note by (delta_ticks, delta_keys) from its original position.
     Move {
+        /// 精确目标身份（0 = 旧式按三元组定位）。
+        id: u32,
         track: u16,
         start_tick: u32,
         key: u8,
@@ -46,6 +48,8 @@ pub enum PencilNoteDrag {
     },
     /// Resizing the right edge of a note.
     ResizeRight {
+        /// 精确目标身份（0 = 旧式按三元组定位）。
+        id: u32,
         track: u16,
         start_tick: u32,
         key: u8,
@@ -53,6 +57,8 @@ pub enum PencilNoteDrag {
     },
     /// Resizing the left edge of a note.
     ResizeLeft {
+        /// 精确目标身份（0 = 旧式按三元组定位）。
+        id: u32,
         track: u16,
         start_tick: u32,
         key: u8,

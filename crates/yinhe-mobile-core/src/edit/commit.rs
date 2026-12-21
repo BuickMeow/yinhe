@@ -515,6 +515,7 @@ pub fn commit_note_move(
         return None;
     }
     let drag = yinhe_types::PencilNoteDrag::Move {
+        id: d.note_id,
         track: d.track,
         start_tick: d.start_tick,
         key: d.key,
@@ -559,6 +560,7 @@ pub fn commit_note_resize(
     let drag = if d.side == 1 {
         let new_start = snap.floor(q, geom.x_to_tick(x)) as u32;
         yinhe_types::PencilNoteDrag::ResizeLeft {
+            id: d.note_id,
             track: d.track,
             start_tick: d.start_tick,
             key: d.key,
@@ -567,6 +569,7 @@ pub fn commit_note_resize(
     } else {
         let new_end = snap.ceil(q, geom.x_to_tick(x)).max(1.0) as u32;
         yinhe_types::PencilNoteDrag::ResizeRight {
+            id: d.note_id,
             track: d.track,
             start_tick: d.start_tick,
             key: d.key,

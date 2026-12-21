@@ -110,6 +110,7 @@ pub struct DragState {
     box_ticks: Option<(f64, f64, u8, u8)>,
     box_rows: Option<(f64, f64, usize, usize)>,
     /// 单音符拖动：目标音符。
+    note_id: u32,
     track: u16,
     start_tick: u32,
     end_tick: u32,
@@ -153,6 +154,7 @@ impl Default for DragState {
             anchor_row: 0,
             box_ticks: None,
             box_rows: None,
+            note_id: 0,
             track: 0,
             start_tick: 0,
             end_tick: 0,
@@ -186,6 +188,7 @@ static DRAG: std::sync::Mutex<DragState> = std::sync::Mutex::new(DragState {
     anchor_row: 0,
     box_ticks: None,
     box_rows: None,
+    note_id: 0,
     track: 0,
     start_tick: 0,
     end_tick: 0,

@@ -122,6 +122,21 @@ impl NoteBitset {
         self.version ^ self.count.wrapping_mul(0x9e37_79b9_7f4a_7c15)
     }
 
+    /// 仅当恰好包含一个 id 时返回它（用于“单选候选”快速取身份）。
+    pub fn single_id(&self) -> Option<u32> {
+        if self.count != 1 {
+            return None;
+        }
+        let (&page_idx, page) = self.pages.iter().next()?;
+        for (word_idx, &word) in page.iter().enumerate() {
+            if word != 0 {
+                let bit = word.trailing_zeros();
+                return Some((page_idx << PAGE_SHIFT) + (word_idx as u32 * 64) + bit);
+            }
+        }
+        None
+    }
+
     pub fn contains(&self, id: u32) -> bool {
         let Some(page) = self.pages.get(&(id >> PAGE_SHIFT)) else {
             return false;

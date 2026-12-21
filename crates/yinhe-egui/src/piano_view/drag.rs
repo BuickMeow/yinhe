@@ -24,7 +24,8 @@ pub(crate) use group_move::note_drag_frame;
 pub(crate) use group_resize::sel_resize_frame;
 pub(crate) use group_scale::{sel_riff_frame, sel_scale_frame};
 pub(crate) use hit::{
-    NoteHit, double_click_note, hit_test_note, hit_test_note_detail, rect_has_notes,
+    NoteHit, double_click_note, hit_test_note, hit_test_note_detail,
+    hit_test_note_detail_with_preferred, rect_has_notes, stacked_note_candidates_at,
 };
 pub(crate) use interact::{clamped_local, cursor_tick_from_click, drag_scroll_and_clamp};
 pub(crate) use press::sel_press;

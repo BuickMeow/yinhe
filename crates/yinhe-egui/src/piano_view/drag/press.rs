@@ -6,7 +6,7 @@ use yinhe_editor_core::ResizeSide;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::TimeSigEvent;
 
-use super::hit::hit_test_note;
+use super::hit::{hit_test_note_detail_with_preferred, stacked_note_candidates_at};
 use super::state::{EdgeGestureState, SelDragFrameState};
 use crate::selection::drag::{
     SelectionEdge, collect_selected_notes, collect_selected_notes_in_range,
@@ -52,6 +52,66 @@ pub(crate) fn sel_press(
             pixel_rect.contains(local)
         });
 
+        // Cmd/Ctrl 点击重叠音符：在覆盖同一点的全部候选间循环，精确单选后
+        // 后续拖拽按成员 id 命中与提交，不误改同位置其他音符。
+        if can_edit && ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
+            let candidates = stacked_note_candidates_at(
+                midi,
+                view,
+                local,
+                track_visible,
+                track_selected,
+                track_locked,
+            );
+            if candidates.len() > 1 {
+                let current = selected.single_explicit_member();
+                let next_idx = current
+                    .and_then(|id| candidates.iter().position(|(n, _)| n.id == id))
+                    .map(|i| (i + 1) % candidates.len())
+                    .unwrap_or(0);
+                let (note, key) = candidates[next_idx];
+                let locked = track_locked
+                    .get(note.track as usize)
+                    .copied()
+                    .unwrap_or(false);
+                if !locked && note.id != 0 {
+                    selected.clear();
+                    selected.add_rect_track(
+                        note.start_tick,
+                        note.end_tick.max(note.start_tick.saturating_add(1)),
+                        key,
+                        key,
+                        note.track,
+                        note.track,
+                    );
+                    selected.set_members([note.id]);
+                    sel_rect.clear();
+                    crate::widgets::hint::set(
+                        ui.ctx(),
+                        format!(
+                            "{} {}/{} · {} {}",
+                            rust_i18n::t!("event_browser.filter.notes"),
+                            next_idx + 1,
+                            candidates.len(),
+                            rust_i18n::t!("event_browser.header.velocity"),
+                            note.velocity
+                        ),
+                    );
+                    state.preview_reqs.push(crate::piano_view::PreviewReq::Note(
+                        crate::piano_view::NotePreview {
+                            track: note.track,
+                            key,
+                            velocity: (note.velocity > 1).then_some(note.velocity),
+                            target_tick: note.start_tick,
+                            duration_ticks: note.end_tick.saturating_sub(note.start_tick),
+                        },
+                    ));
+                    ui.ctx().request_repaint();
+                    return;
+                }
+            }
+        }
+
         if !can_edit {
             // 未选音轨（无编辑目标）：按规则不允许选择/拖拽/缩放——
             // 不启动框选、不拖动选框；仅保留点击空白清空选区。
@@ -66,15 +126,22 @@ pub(crate) fn sel_press(
             // Bug 修复：存在选框时禁用单音符移动/缩放，选框整体操作优先。
             let has_selection = !sel_rect.is_empty();
             if !has_selection
-                && let Some((mode, track, start_tick, end_tick, key)) = hit_test_note(
+                && let Some(hit) = hit_test_note_detail_with_preferred(
                     midi,
                     view,
                     local,
                     track_visible,
                     track_selected,
                     track_locked,
+                    selected.single_explicit_member(),
                 )
             {
+                let mode = hit.mode;
+                let track = hit.note.track;
+                let start_tick = hit.note.start_tick;
+                let end_tick = hit.note.end_tick;
+                let key = hit.key;
+                let note_id = hit.note.id;
                 match mode {
                     crate::piano_view::pencil::HitMode::ResizeLeft
                     | crate::piano_view::pencil::HitMode::ResizeRight => {
@@ -82,7 +149,8 @@ pub(crate) fn sel_press(
                             crate::piano_view::pencil::HitMode::ResizeLeft => ResizeSide::Left,
                             _ => ResizeSide::Right,
                         };
-                        state.sel_note_resize = Some((side, track, start_tick, end_tick, key));
+                        state.sel_note_resize =
+                            Some((side, track, start_tick, end_tick, key, note_id));
                     }
                     crate::piano_view::pencil::HitMode::Move => {
                         // 音符中部：未选中时直接移动该音符；已选中交给选区移动。
@@ -99,7 +167,7 @@ pub(crate) fn sel_press(
                             // press 时锁定 alt（复制模式），拖拽中切换不影响本次操作。
                             let alt = ui.input(|i| i.modifiers.alt);
                             state.sel_note_move =
-                                Some((track, start_tick, key, end_tick, tick, 0, alt));
+                                Some((track, start_tick, key, end_tick, tick, 0, alt, note_id));
                             state.single_note_had_moved = false;
                         }
                     }

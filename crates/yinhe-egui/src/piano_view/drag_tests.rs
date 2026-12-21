@@ -1188,6 +1188,7 @@ fn select_tool_resizes_single_note_without_selection() {
                 start_tick: 300,
                 key: 90,
                 new_end_tick: 360,
+                ..
             })
         ),
         "音符右边缘应从 330 伸到 360，实际 {pencil_drag:?}"
@@ -1261,6 +1262,7 @@ fn select_tool_resizes_single_note_left_edge() {
                 start_tick: 300,
                 key: 90,
                 new_start_tick: 240,
+                ..
             })
         ),
         "音符左边缘应从 300 缩到 240，实际 {pencil_drag:?}"
@@ -1397,6 +1399,7 @@ fn select_tool_moves_single_note_without_selection() {
                 key: 90,
                 delta_ticks: 120,
                 delta_keys: 0,
+                ..
             })
         ),
         "未选中音符应直接移动 +120 tick，实际 {pencil_drag:?}"
@@ -1580,7 +1583,7 @@ fn sel_drag_in_progress_reflects_persisted_state() {
         ui.data_mut(|d| {
             d.insert_persisted(
                 ui.scope_id().with("sel_note_move_state"),
-                Some((0u16, 300u32, 90u8, 330u32, 300.0f64, 0i32, true)),
+                Some((0u16, 300u32, 90u8, 330u32, 300.0f64, 0i32, true, 0u32)),
             )
         });
     });
@@ -1594,7 +1597,7 @@ fn sel_drag_in_progress_reflects_persisted_state() {
         ui.data_mut(|d| {
             d.insert_persisted(
                 ui.scope_id().with("sel_note_move_state"),
-                Option::<(u16, u32, u8, u32, f64, i32, bool)>::None,
+                Option::<SelNoteMove>::None,
             );
             d.insert_persisted(
                 ui.scope_id().with("note_drag_origin"),
@@ -2742,5 +2745,179 @@ fn perf_scale_group_drag_large_model() {
     drop(old_notes);
     println!(
         "[drag-perf-old] collect={old_collect:?} old_selected_notes={old_len} single_frame_scan={old_frame_scan:?} audible={old_visible_velocity}"
+    );
+}
+
+/// Cmd/Ctrl 点击重叠音符：循环单选候选，随后拖拽按候选 id 精确提交。
+#[test]
+fn cmd_click_cycles_overlapping_note_candidates_and_drag_uses_id() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 300, 330, 0, 100), (90, 300, 330, 0, 70)]);
+    let mut selected = yinhe_core::Selection::default();
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    let mut cursor_tick: Option<f64> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
+    let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
+    let track_selected = std::collections::HashSet::new();
+    let pos = egui::pos2(315.0, 375.0);
+
+    let candidates = crate::piano_view::drag::stacked_note_candidates_at(
+        Some(&midi),
+        &view,
+        pos,
+        &[true],
+        &track_selected,
+        &[],
+    );
+    assert_eq!(candidates.len(), 2, "同点重叠音符都应列为候选");
+
+    let cmd_raw = |p: egui::Pos2, pressed: bool| {
+        let mut raw = egui::RawInput::default();
+        raw.events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers {
+                command: true,
+                ..Default::default()
+            }));
+        raw.events.push(egui::Event::PointerMoved(p));
+        raw.events.push(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                command: true,
+                ..Default::default()
+            },
+        });
+        raw
+    };
+
+    let _ = run_sel_frame(
+        &ctx,
+        cmd_raw(pos, true),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+    assert_eq!(
+        selected.single_explicit_member(),
+        Some(1),
+        "第一次 Cmd 点击应选中首个候选 id"
+    );
+    assert!(
+        selected.single_explicit_member().is_some(),
+        "循环后应为显式单选候选"
+    );
+    let _ = run_sel_frame(
+        &ctx,
+        cmd_raw(pos, false),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+
+    // 再 Cmd 点击一次切到下一个候选（id 2）。
+    let _ = run_sel_frame(
+        &ctx,
+        cmd_raw(pos, true),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+    assert_eq!(
+        selected.single_explicit_member(),
+        Some(2),
+        "第二次 Cmd 点击应切到第二个候选 id"
+    );
+    let _ = run_sel_frame(
+        &ctx,
+        cmd_raw(pos, false),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+
+    // 普通拖拽 id 2：提交的 PencilNoteDrag 必须携带 id 2 且起点为 300。
+    let mut plain_press = press_event(pos);
+    plain_press
+        .events
+        .insert(0, egui::Event::ModifiersChanged(egui::Modifiers::default()));
+    let _ = run_sel_frame(
+        &ctx,
+        plain_press,
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+    let _ = run_sel_frame(
+        &ctx,
+        drag_event(egui::pos2(435.0, 375.0)),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+    let (_, _, pencil_drag) = run_sel_frame(
+        &ctx,
+        release_event(egui::pos2(435.0, 375.0)),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+    assert!(
+        matches!(
+            pencil_drag,
+            Some(yinhe_types::PencilNoteDrag::Move {
+                id: 2,
+                track: 0,
+                start_tick: 300,
+                key: 90,
+                delta_ticks: 120,
+                delta_keys: 0,
+            })
+        ),
+        "拖拽应提交选中候选 id=2 的精确移动，实际 {pencil_drag:?}"
     );
 }

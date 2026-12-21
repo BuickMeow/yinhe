@@ -27,7 +27,7 @@ pub(crate) fn single_note_resize_frame(
     pointer: &egui::PointerState,
 ) {
     // ── Single-note edge resize: 直接伸缩音符（不用先选中，与铅笔一致）──
-    if let Some((side, trk, orig_start, orig_end, orig_key)) = state.sel_note_resize {
+    if let Some((side, trk, orig_start, orig_end, orig_key, orig_id)) = state.sel_note_resize {
         let (boundary_tick, other_tick) = match side {
             ResizeSide::Right => (orig_end as f64, orig_start as f64),
             ResizeSide::Left => (orig_start as f64, orig_end as f64),
@@ -99,6 +99,7 @@ pub(crate) fn single_note_resize_frame(
                 match side {
                     ResizeSide::Right => {
                         *pencil_note_drag = Some(yinhe_types::PencilNoteDrag::ResizeRight {
+                            id: orig_id,
                             track: trk,
                             start_tick: orig_start,
                             key: orig_key,
@@ -111,6 +112,7 @@ pub(crate) fn single_note_resize_frame(
                     }
                     ResizeSide::Left => {
                         *pencil_note_drag = Some(yinhe_types::PencilNoteDrag::ResizeLeft {
+                            id: orig_id,
                             track: trk,
                             start_tick: orig_start,
                             key: orig_key,

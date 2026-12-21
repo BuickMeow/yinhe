@@ -95,6 +95,19 @@ pub fn collect_velocity_targets(
     out
 }
 
+/// 按精确 id 优先、旧三元组回退定位待拖拽音符。
+fn find_drag_note(
+    model: &yinhe_core::YinModel,
+    track: u16,
+    start_tick: u32,
+    key: u8,
+    id: u32,
+) -> Option<&yinhe_types::Note> {
+    model.notes[key as usize]
+        .range(start_tick, start_tick.saturating_add(1))
+        .find(|n| n.track == track && n.start_tick == start_tick && (id == 0 || n.id == id))
+}
+
 impl Document {
     /// Apply a pencil-tool drag operation (move or resize a single note).
     ///
@@ -104,6 +117,7 @@ impl Document {
     pub fn pencil_drag_note(&mut self, drag: &PencilNoteDrag) -> Option<UndoAction> {
         match drag {
             PencilNoteDrag::Move {
+                id,
                 track,
                 start_tick,
                 key,
@@ -111,11 +125,7 @@ impl Document {
                 delta_keys,
             } => {
                 let model = &self.data.model;
-                let k = *key as usize;
-                let note = model.notes[k]
-                    .range(*start_tick, start_tick.saturating_add(1))
-                    .find(|n| n.track == *track && n.start_tick == *start_tick)?;
-                let orig_note = *note;
+                let orig_note = *find_drag_note(model, *track, *start_tick, *key, *id)?;
                 let new_key =
                     ((*key as i32) + delta_keys).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
                 let new_tick = (orig_note.start_tick as i64 + delta_ticks).max(0) as u32;
@@ -155,16 +165,14 @@ impl Document {
                 None
             }
             PencilNoteDrag::ResizeRight {
+                id,
                 track,
                 start_tick,
                 key,
                 new_end_tick,
             } => {
                 let model = &self.data.model;
-                let k = *key as usize;
-                let note = model.notes[k]
-                    .range(*start_tick, start_tick.saturating_add(1))
-                    .find(|n| n.track == *track && n.start_tick == *start_tick)?;
+                let note = find_drag_note(model, *track, *start_tick, *key, *id)?;
                 if *new_end_tick != note.end_tick {
                     let before = *note;
                     // 「允许新重叠音符」关闭：拉伸后与已有音符重叠 → 拒绝（模型不动）
@@ -201,16 +209,14 @@ impl Document {
                 None
             }
             PencilNoteDrag::ResizeLeft {
+                id,
                 track,
                 start_tick,
                 key,
                 new_start_tick,
             } => {
                 let model = &self.data.model;
-                let k = *key as usize;
-                let note = model.notes[k]
-                    .range(*start_tick, start_tick.saturating_add(1))
-                    .find(|n| n.track == *track && n.start_tick == *start_tick)?;
+                let note = find_drag_note(model, *track, *start_tick, *key, *id)?;
                 if *new_start_tick != note.start_tick {
                     let before = *note;
                     // 「允许新重叠音符」关闭：拉伸后与已有音符重叠 → 拒绝（模型不动）
@@ -464,6 +470,7 @@ mod tests {
         // 左边缘拖到最前（50）→ 被拖音符必须移到桶头，否则桶失序。
         let action = doc
             .pencil_drag_note(&PencilNoteDrag::ResizeLeft {
+                id: 0,
                 track: 0,
                 start_tick: 300,
                 key: 60,
@@ -488,6 +495,7 @@ mod tests {
 
         // 左边缘拖到中间（450）→ 插到 500 之前。
         doc.pencil_drag_note(&PencilNoteDrag::ResizeLeft {
+            id: 0,
             track: 0,
             start_tick: 500,
             key: 60,
@@ -504,6 +512,7 @@ mod tests {
 
         // 左边缘超过 end_tick-1 → clamp 到 end_tick-1，桶仍有序。
         doc.pencil_drag_note(&PencilNoteDrag::ResizeLeft {
+            id: 0,
             track: 0,
             start_tick: 100,
             key: 60,
@@ -858,6 +867,7 @@ mod tests {
         // 右拉：200→400 gate 300
         let action = doc
             .pencil_drag_note(&PencilNoteDrag::ResizeRight {
+                id: 0,
                 track: 0,
                 start_tick: 100,
                 key: 60,
@@ -869,6 +879,7 @@ mod tests {
         // 左拉：start 100→50 gate 350（400-50）
         let action = doc
             .pencil_drag_note(&PencilNoteDrag::ResizeLeft {
+                id: 0,
                 track: 0,
                 start_tick: 100,
                 key: 60,
@@ -877,5 +888,80 @@ mod tests {
             .expect("应产生 UndoAction");
         assert!(matches!(action, UndoAction::Notes(_)));
         assert_eq!(doc.edit.default_gate(0, 120), 350);
+    }
+
+    #[test]
+    fn pencil_drag_by_id_moves_only_duplicate_candidate() {
+        let mut doc = make_doc_with_note(); // id1 100~200 velocity 100
+        doc.add_note(
+            0,
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 200,
+                key: 60,
+                velocity: 70,
+            },
+        );
+        let notes: Vec<yinhe_types::Note> =
+            doc.data.model.notes[60].range(100, 101).copied().collect();
+        assert_eq!(notes.len(), 2, "应有两个完全重叠候选");
+        let target = notes
+            .iter()
+            .find(|n| n.velocity == 70)
+            .copied()
+            .expect("目标候选");
+        let other = notes
+            .iter()
+            .find(|n| n.velocity == 100)
+            .copied()
+            .expect("旁观候选");
+        assert_ne!(target.id, other.id);
+
+        doc.pencil_drag_note(&PencilNoteDrag::Move {
+            id: target.id,
+            track: 0,
+            start_tick: 100,
+            key: 60,
+            delta_ticks: 120,
+            delta_keys: 0,
+        })
+        .expect("按 id 移动应成功");
+        let after: Vec<yinhe_types::Note> = doc.data.model.notes[60].iter().copied().collect();
+        assert_eq!(
+            after
+                .iter()
+                .find(|n| n.id == other.id)
+                .map(|n| n.start_tick),
+            Some(100),
+            "旁观重叠音符不得被误改"
+        );
+        assert_eq!(
+            after
+                .iter()
+                .find(|n| n.id == target.id)
+                .map(|n| n.start_tick),
+            Some(220),
+            "目标候选应精确移动"
+        );
+
+        // 再按 id 拉伸旁观候选右边缘，目标候选保持不动。
+        doc.pencil_drag_note(&PencilNoteDrag::ResizeRight {
+            id: other.id,
+            track: 0,
+            start_tick: 100,
+            key: 60,
+            new_end_tick: 260,
+        })
+        .expect("按 id 拉伸应成功");
+        let after: Vec<yinhe_types::Note> = doc.data.model.notes[60].iter().copied().collect();
+        assert_eq!(
+            after.iter().find(|n| n.id == other.id).map(|n| n.end_tick),
+            Some(260)
+        );
+        assert_eq!(
+            after.iter().find(|n| n.id == target.id).map(|n| n.end_tick),
+            Some(320)
+        );
     }
 }

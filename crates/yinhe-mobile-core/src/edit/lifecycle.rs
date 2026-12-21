@@ -374,6 +374,7 @@ pub fn begin_note_resize(x: f32, y: f32) -> i32 {
     // 按点不在选框内才会走到这里：取消旧选框，专心改这一颗音符。
     clear_selection_for_note_drag(&mut s);
     d.kind = kind::NOTE_RESIZE;
+    d.note_id = id;
     d.track = track;
     d.start_tick = start_tick;
     d.end_tick = end_tick;
@@ -529,6 +530,7 @@ pub fn begin_note_move(x: f32, y: f32) -> i32 {
     let q = quantize_of(&s);
     let snap = scene::SnapCtx::new(&s);
     d.kind = kind::NOTE_MOVE;
+    d.note_id = id;
     d.anchor_tick_raw = geom.x_to_tick(x);
     d.anchor_tick = snap.round(q, d.anchor_tick_raw);
     d.anchor_key = key;
@@ -1013,6 +1015,7 @@ pub fn begin_pr(d: &mut DragState, s: &mut RenderScene, x: f32, y: f32, tool: To
             // 铅笔压在已有音符上：直接拖动该音符；空白处才新建。
             if let Some((track, start, end, key, _, id)) = hit_note(s, &geom, x, y) {
                 d.kind = kind::NOTE_MOVE;
+                d.note_id = id;
                 d.track = track;
                 d.start_tick = start;
                 d.end_tick = end;

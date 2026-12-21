@@ -58,6 +58,43 @@ pub(crate) struct NoteHit {
     pub key: u8,
 }
 
+/// 指针点覆盖的所有音符候选（同 key、按下 tick 落在 [start, end) 内，按 id 排序）。
+///
+/// 用于 Cmd/Ctrl 点击在重叠音符候选间循环；作用域与 `hit_test_note_detail` 相同。
+pub(crate) fn stacked_note_candidates_at(
+    midi: Option<&dyn yinhe_types::NoteSource>,
+    view: &yinhe_types::PianoRollView,
+    local: egui::Pos2,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
+) -> Vec<(yinhe_types::Note, u8)> {
+    use yinhe_types::NoteSource;
+    let Some(midi) = midi else {
+        return Vec::new();
+    };
+    let (main_px, cross_px) = main_cross_x_y(view, (local.x, local.y));
+    let key = view.cross_px_to_key(cross_px);
+    let row_top = view.key_to_cross_px(key);
+    if cross_px < row_top || cross_px > row_top + view.key_height {
+        return Vec::new();
+    }
+    let raw_tick = main_px_to_tick_dir(view, main_px).max(0.0) as u32;
+    let mut out: Vec<(yinhe_types::Note, u8)> = midi
+        .key_notes_in_range(key, raw_tick, raw_tick.saturating_add(1))
+        .filter(|n| {
+            n.start_tick <= raw_tick
+                && n.end_tick > raw_tick
+                && (track_selected.is_empty() || track_selected.contains(&n.track))
+                && track_visible.get(n.track as usize).copied().unwrap_or(true)
+                && !track_locked.get(n.track as usize).copied().unwrap_or(false)
+        })
+        .map(|n| (*n, key))
+        .collect();
+    out.sort_unstable_by_key(|(n, _)| n.id);
+    out
+}
+
 /// 音符 hit-test：边缘→伸缩，中部→移动；作用域 = track_selected(空=全部)∩track_visible∩未锁定。
 pub(crate) fn hit_test_note_detail(
     midi: Option<&dyn yinhe_types::NoteSource>,
@@ -67,6 +104,27 @@ pub(crate) fn hit_test_note_detail(
     track_selected: &std::collections::HashSet<u16>,
     track_locked: &[bool],
 ) -> Option<NoteHit> {
+    hit_test_note_detail_with_preferred(
+        midi,
+        view,
+        local,
+        track_visible,
+        track_selected,
+        track_locked,
+        None,
+    )
+}
+
+/// 同 [`hit_test_note_detail`]，但优先命中显式单选候选 id（重叠候选切换后拖拽精确身份）。
+pub(crate) fn hit_test_note_detail_with_preferred(
+    midi: Option<&dyn yinhe_types::NoteSource>,
+    view: &yinhe_types::PianoRollView,
+    local: egui::Pos2,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
+    preferred_id: Option<u32>,
+) -> Option<NoteHit> {
     const EDGE_THRESHOLD_PX: f32 = 6.0;
     let (main_px, cross_px) = main_cross_x_y(view, (local.x, local.y));
     let (midi, key) = (midi?, view.cross_px_to_key(cross_px));
@@ -75,27 +133,33 @@ pub(crate) fn hit_test_note_detail(
     let row_top = view.key_to_cross_px(key);
     let row_h = view.key_height;
     let in_row = cross_px >= row_top && cross_px <= row_top + row_h;
-    let (note, _) = yinhe_core::best_note_hit(
-        midi,
-        key,
-        raw_tick,
-        0,
-        |note| {
-            let in_scope = (track_selected.is_empty() || track_selected.contains(&note.track))
-                && track_visible
-                    .get(note.track as usize)
-                    .copied()
-                    .unwrap_or(true)
-                && !track_locked
-                    .get(note.track as usize)
-                    .copied()
-                    .unwrap_or(false);
-            in_scope && in_row
-        },
-        |tick| tick_to_main_px_dir(view, f64::from(tick)),
-        main_px,
-        0.0,
-    )?;
+    let find = |prefer: Option<u32>| -> Option<yinhe_types::Note> {
+        yinhe_core::best_note_hit(
+            midi,
+            key,
+            raw_tick,
+            0,
+            |note| {
+                let in_scope = (track_selected.is_empty() || track_selected.contains(&note.track))
+                    && track_visible
+                        .get(note.track as usize)
+                        .copied()
+                        .unwrap_or(true)
+                    && !track_locked
+                        .get(note.track as usize)
+                        .copied()
+                        .unwrap_or(false);
+                in_scope && in_row && prefer.is_none_or(|id| note.id == id)
+            },
+            |tick| tick_to_main_px_dir(view, f64::from(tick)),
+            main_px,
+            0.0,
+        )
+        .map(|(note, _)| *note)
+    };
+    let note = preferred_id
+        .and_then(|id| find(Some(id)))
+        .or_else(|| find(None))?;
     let a = tick_to_main_px_dir(view, note.start_tick as f64);
     let b = tick_to_main_px_dir(view, note.end_tick as f64);
     let dist_start = (main_px - a).abs();
@@ -107,11 +171,7 @@ pub(crate) fn hit_test_note_detail(
     } else {
         crate::piano_view::pencil::HitMode::Move
     };
-    Some(NoteHit {
-        mode,
-        note: *note,
-        key,
-    })
+    Some(NoteHit { mode, note, key })
 }
 
 /// 音符 hit-test：边缘→伸缩，中部→移动；作用域 = track_selected(空=全部)∩track_visible∩未锁定。

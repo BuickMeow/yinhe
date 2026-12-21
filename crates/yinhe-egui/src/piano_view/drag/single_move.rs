@@ -30,7 +30,7 @@ pub(crate) fn single_note_move_frame(
     pointer: &egui::PointerState,
 ) {
     // ── Single-note move: 直接拖动未选中音符（不用先选中，与铅笔一致）──
-    if let Some((trk, orig_start, orig_key, orig_end, press_tick, last_dk, alt)) =
+    if let Some((trk, orig_start, orig_key, orig_end, press_tick, last_dk, alt, orig_id)) =
         state.sel_note_move
     {
         // Drag：实时显示 ghost + hidden + tooltip
@@ -79,8 +79,9 @@ pub(crate) fn single_note_move_frame(
             // 音符预览：每变化 1 key 触发一次（gate 长度，原力度）。
             // 力度阈值过滤统一在 `send_note_previews`。
             if eff_dk != last_dk {
-                state.sel_note_move =
-                    Some((trk, orig_start, orig_key, orig_end, press_tick, eff_dk, alt));
+                state.sel_note_move = Some((
+                    trk, orig_start, orig_key, orig_end, press_tick, eff_dk, alt, orig_id,
+                ));
                 if let Some(vel) =
                     crate::piano_view::pencil::note_velocity(midi, trk, orig_start, orig_key)
                 {
@@ -143,6 +144,9 @@ pub(crate) fn single_note_move_frame(
             if !had_moved && !alt {
                 selected.clear();
                 selected.add_rect_track(orig_start, orig_end, orig_key, orig_key, trk, trk);
+                if orig_id != 0 {
+                    selected.set_members([orig_id]);
+                }
                 state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
                 super::free_quant::clear(ui, "free_quant_sel_note");
                 state.sel_note_move = None;
@@ -155,6 +159,9 @@ pub(crate) fn single_note_move_frame(
                     // （duplicate_selected_to 复制后选区跟随副本，便于连续 Alt+拖动）。
                     selected.clear();
                     selected.add_rect_track(orig_start, orig_end, orig_key, orig_key, trk, trk);
+                    if orig_id != 0 {
+                        selected.set_members([orig_id]);
+                    }
                     *note_drag_delta =
                         Some(crate::piano_view::NoteDragDelta::chromatic(dt, dk, true));
                     // Keep ghost alive on the release frame
@@ -170,6 +177,7 @@ pub(crate) fn single_note_move_frame(
                 }
             } else {
                 *pencil_note_drag = Some(yinhe_types::PencilNoteDrag::Move {
+                    id: orig_id,
                     track: trk,
                     start_tick: orig_start,
                     key: orig_key,

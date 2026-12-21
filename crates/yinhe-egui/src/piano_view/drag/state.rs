@@ -56,8 +56,8 @@ pub(crate) struct SelDragFrameState {
     pub(crate) edge_gesture: Option<EdgeGestureState>,
     /// 单音符边缘伸缩：(side, track, start_tick, end_tick, key)。
     pub(crate) sel_note_resize: Option<SelNoteResize>,
-    /// 单音符移动：(track, orig_start, orig_key, orig_end, press_tick, last_dk, alt)。
-    pub(crate) sel_note_move: Option<(u16, u32, u8, u32, f64, i32, bool)>,
+    /// 单音符移动：(track, orig_start, orig_key, orig_end, press_tick, last_dk, alt, note_id)。
+    pub(crate) sel_note_move: Option<SelNoteMove>,
     /// 单音符移动是否曾产生过位移（同上）。
     pub(crate) single_note_had_moved: bool,
     /// 帧输出：幽灵音符 / 隐藏音符 / 预览请求。

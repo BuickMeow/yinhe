@@ -262,6 +262,11 @@ impl Selection {
         self.members.as_ref().map(NoteBitset::count)
     }
 
+    /// 恰好单选一个显式成员时返回其 id（用于重叠候选命中优先）。
+    pub fn single_explicit_member(&self) -> Option<u32> {
+        self.members.as_ref().and_then(NoteBitset::single_id)
+    }
+
     /// 把尚未物化的矩形（`rects[materialized_rects..]`）采样为显式成员
     /// （PR/AR 框选提交时调用）。
     ///

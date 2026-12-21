@@ -479,6 +479,7 @@ pub(crate) fn pencil_frame(
                 if pointer.primary_released() {
                     preview_req = Some(super::PreviewReq::Stop);
                     pencil_note_drag = Some(PencilNoteDrag::Move {
+                        id: 0,
                         track: *trk,
                         start_tick: *orig_tick,
                         key: *orig_key,
@@ -540,6 +541,7 @@ pub(crate) fn pencil_frame(
                 if pointer.primary_released() {
                     preview_req = Some(super::PreviewReq::Stop);
                     pencil_note_drag = Some(PencilNoteDrag::ResizeRight {
+                        id: 0,
                         track: *trk,
                         start_tick: *orig_tick,
                         key: *orig_key,
@@ -597,6 +599,7 @@ pub(crate) fn pencil_frame(
                 if pointer.primary_released() {
                     preview_req = Some(super::PreviewReq::Stop);
                     pencil_note_drag = Some(PencilNoteDrag::ResizeLeft {
+                        id: 0,
                         track: *trk,
                         start_tick: *orig_tick,
                         key: *orig_key,
@@ -986,6 +989,7 @@ mod tests {
                 key,
                 delta_ticks,
                 delta_keys,
+                ..
             } => {
                 assert_eq!(track, 0);
                 assert_eq!(start_tick, 120, "提交起点应为音符原起点");

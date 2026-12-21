@@ -13,12 +13,16 @@ pub(crate) type GhostNote = (u32, u32, u8, u16);
 /// 拖拽时隐藏的原音符：(track, start_tick, key)。
 pub(crate) type HiddenNote = (u16, u32, u8);
 
+/// 单音符移动拖拽状态：
+/// (track, orig_start, orig_key, orig_end, press_tick, last_dk, alt, note_id)。
+pub(crate) type SelNoteMove = (u16, u32, u8, u32, f64, i32, bool, u32);
+
 /// 双击写音符的提交：(note, track)。
 pub(crate) type SelNoteEvent = Option<(yinhe_core::NoteEvent, u16)>;
 
 /// 选择工具单音符边缘伸缩：(side, track, start_tick, end_tick, key)。
 /// 与选框整体伸缩（sel_resize_state）互斥，音符边缘优先。
-pub(crate) type SelNoteResize = (ResizeSide, u16, u32, u32, u8);
+pub(crate) type SelNoteResize = (ResizeSide, u16, u32, u32, u8, u32);
 
 /// 快速删除的提交：(track, start_tick, key)。
 pub(crate) type QuickDeleteEvent = Option<(u16, u32, u8)>;
