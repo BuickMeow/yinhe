@@ -138,7 +138,7 @@ pub(crate) fn show_viewport(
                                     ui,
                                     &tokens,
                                     TypeStyle::Body,
-                                    tokens.palette.danger,
+                                    tokens.palette.danger_text,
                                     err,
                                     width,
                                 );

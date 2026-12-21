@@ -414,15 +414,15 @@ pub fn show(
                     ui.painter(),
                     rect,
                     snapped,
-                    crate::theme::danger_text_bright(),
-                    crate::theme::danger_text_bright(),
+                    crate::theme::danger(),
+                    crate::theme::danger(),
                 );
             }
         }
     }
     if let Some(mr) = am_marquee {
         let col = if *cfg.active_tool == Tool::Eraser {
-            crate::theme::danger_text_bright()
+            crate::theme::danger()
         } else {
             crate::theme::contrast_fg()
         };

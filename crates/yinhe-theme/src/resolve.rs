@@ -75,10 +75,12 @@ const TARGET_ACCENT_RAW: f32 = 3.2;
 const TARGET_ACCENT_TEXT: f32 = 5.0;
 const TARGET_DANGER_TEXT: f32 = 4.5;
 const TARGET_DANGER_BRIGHT: f32 = 7.0;
-const TARGET_WARNING_GOLD: f32 = 4.5;
+const TARGET_WARNING_TEXT: f32 = 4.5;
 /// 语义色悬停/按下的混色比例（随对比度连续缩放）。
 const SEMANTIC_HOVER_MIX: f32 = 0.14;
 const SEMANTIC_STRONG_MIX: f32 = 0.10;
+/// 语义色浅底：界面底色与语义原色各半（与 accent_soft 同构）。
+const SEMANTIC_SOFT_MIX: f32 = 0.50;
 
 /// 墨色/强调色求解的二分次数（24 次约 0.1 L 的 1/1600 精度，足够 8-bit 输出）。
 const SOLVE_ITERS: usize = 24;
@@ -413,12 +415,25 @@ pub struct ResolvedTheme {
     pub contrast_fg: Rgba,
 
     // ── 语义色 ──
+    /// 危险原色（指示器/实色按钮/填充）。
     pub danger: Rgba,
+    /// 危险色文字档（满足 AA）。
     pub danger_text: Rgba,
     pub danger_text_bright: Rgba,
+    /// 实色危险按钮悬停色。
     pub danger_hover: Rgba,
+    /// 危险色浅底。
+    pub danger_soft: Rgba,
+    pub on_danger: Rgba,
+    /// 警告原色（指示器/标记）。
     pub warning: Rgba,
-    pub warning_gold: Rgba,
+    /// 警告色文字档（满足 AA）。
+    pub warning_text: Rgba,
+    /// 实色警告按钮悬停色。
+    pub warning_hover: Rgba,
+    /// 警告色浅底。
+    pub warning_soft: Rgba,
+    pub on_warning: Rgba,
     pub mute_active: Rgba,
     pub solo_active: Rgba,
 
@@ -501,33 +516,37 @@ impl ResolvedTheme {
         let accent_soft_tint = with_alpha(accent, scale_alpha(if dark { 36 } else { 26 }));
         let accent_border = with_alpha(accent, scale_alpha(if dark { 140 } else { 133 }));
 
-        // 6) 语义色：固定色相按对比度反解文字档
+        // 6) 语义色：原色固定，按用途拆出文字/悬停/浅底/实底文字；文字档按对比度反解
         let danger_ok = Oklch::from_rgba(FIXED_DANGER);
         let warning_ok = Oklch::from_rgba(FIXED_WARNING);
-        let danger_c = danger_ok.c.min(0.20);
-        let warning_c = warning_ok.c.min(0.20);
         let danger_text = solve_ink(
             danger_ok.h,
-            danger_c,
+            danger_ok.c,
             dark,
             worst,
             scaled_floor(TARGET_DANGER_TEXT, 4.5),
         );
         let danger_text_bright = solve_ink(
             danger_ok.h,
-            danger_c,
+            danger_ok.c,
             dark,
             worst,
             scaled_floor(TARGET_DANGER_BRIGHT, 4.5),
         );
-        let danger_hover = mix_oklab(danger_text, contrast_fg, 0.20);
-        let warning_gold = solve_ink(
+        let warning_text = solve_ink(
             warning_ok.h,
-            warning_c,
+            warning_ok.c,
             dark,
             worst,
-            scaled_floor(TARGET_WARNING_GOLD, 4.5),
+            scaled_floor(TARGET_WARNING_TEXT, 4.5),
         );
+        let hover_mix = SEMANTIC_HOVER_MIX * cfg.contrast;
+        let danger_hover = mix_oklab(FIXED_DANGER, contrast_fg, hover_mix);
+        let warning_hover = mix_oklab(FIXED_WARNING, contrast_fg, hover_mix);
+        let danger_soft = mix_oklab(layout.app_bg, FIXED_DANGER, SEMANTIC_SOFT_MIX);
+        let warning_soft = mix_oklab(layout.app_bg, FIXED_WARNING, SEMANTIC_SOFT_MIX);
+        let on_danger = contrast_text_rgba(FIXED_DANGER);
+        let on_warning = contrast_text_rgba(FIXED_WARNING);
 
         // 7) 画布子主题：只由 canvas_lightness + 染色/色相决定
         let canvas_l = cfg
@@ -600,10 +619,15 @@ impl ResolvedTheme {
             danger_text,
             danger_text_bright,
             danger_hover,
+            danger_soft,
+            on_danger,
             warning: FIXED_WARNING,
-            warning_gold,
+            warning_text,
+            warning_hover,
+            warning_soft,
+            on_warning,
             mute_active: FIXED_WARNING,
-            solo_active: danger_text,
+            solo_active: FIXED_DANGER,
             grid,
             marquee_fill_alpha: 0.15,
             marquee_stroke_alpha: 0.40,
@@ -895,6 +919,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn semantic_families_keep_raw_colors_and_readable_text() {
+        for cfg in [ThemeConfig::GRAPHITE, ThemeConfig::PAPER] {
+            let r = ResolvedTheme::from_config(&cfg);
+            assert_eq!(r.danger, FIXED_DANGER, "危险原色保持固定鲜红");
+            assert_eq!(r.warning, FIXED_WARNING, "警告原色保持固定鲜金");
+            assert_eq!(r.mute_active, FIXED_WARNING);
+            assert_eq!(r.solo_active, FIXED_DANGER);
+            for (name, text) in [
+                ("danger_text", r.danger_text),
+                ("danger_text_bright", r.danger_text_bright),
+                ("warning_text", r.warning_text),
+            ] {
+                assert!(
+                    min_contrast_on_carriers(text, &r) >= 4.4,
+                    "{name} 在全部承载面应满足 AA，实际 {}",
+                    min_contrast_on_carriers(text, &r)
+                );
+            }
+            assert!(contrast_ratio(r.on_danger, r.danger) >= 4.4);
+            assert!(contrast_ratio(r.on_warning, r.warning) >= 4.4);
+            assert_eq!(r.danger_soft, mix_oklab(r.app_bg, r.danger, 0.50));
+            assert_eq!(r.warning_soft, mix_oklab(r.app_bg, r.warning, 0.50));
+            assert_ne!(r.danger_hover, r.danger, "悬停色应区别于原色");
+            assert_ne!(r.warning_hover, r.warning);
+        }
+        // 同色相下文字档不再是高饱和原色本身
+        let dark = ResolvedTheme::from_config(&ThemeConfig::GRAPHITE);
+        assert_ne!(dark.danger_text, dark.danger);
+        assert_ne!(dark.warning_text, dark.warning);
+        // 电平表等指示器使用的原色在深/浅主题都相同
+        let light_cfg = ThemeConfig {
+            lightness: 0.937,
+            canvas_lightness: 0.937,
+            ..ThemeConfig::GRAPHITE
+        };
+        let light = ResolvedTheme::from_config(&light_cfg);
+        assert_eq!(light.danger, dark.danger);
+        assert_eq!(light.warning, dark.warning);
+    }
+
     /// 参数扫描：任意明度/色相/染色/对比度组合都必须满足不变量。
     #[test]
     fn parameter_sweep_invariants() {
@@ -955,6 +1020,16 @@ mod tests {
                             contrast_ratio(r.on_accent, r.accent) >= 4.3,
                             "L={l} h={h} c={c} k={k} on_accent {}",
                             contrast_ratio(r.on_accent, r.accent)
+                        );
+                        assert!(
+                            min_contrast_on_carriers(r.danger_text, &r) >= 4.4,
+                            "L={l} h={h} c={c} k={k} danger_text {}",
+                            min_contrast_on_carriers(r.danger_text, &r)
+                        );
+                        assert!(
+                            min_contrast_on_carriers(r.warning_text, &r) >= 4.4,
+                            "L={l} h={h} c={c} k={k} warning_text {}",
+                            min_contrast_on_carriers(r.warning_text, &r)
                         );
                         // 岛永远比外围亮；控件方向随极性：暗色更亮、亮色更暗
                         let lv = |x: Rgba| Oklch::from_rgba(x).l;

@@ -271,9 +271,9 @@ pub(crate) fn automation_meter_fill_rect(
 /// 电平着色：≥0dBFS 红、> -6dB 金、其余强调色。
 fn meter_color(p: f32) -> egui::Color32 {
     if p >= 1.0 {
-        crate::theme::danger_text()
+        crate::theme::danger()
     } else if gain_to_db(p) > -6.0 {
-        crate::theme::warning_gold()
+        crate::theme::warning()
     } else {
         crate::theme::accent()
     }

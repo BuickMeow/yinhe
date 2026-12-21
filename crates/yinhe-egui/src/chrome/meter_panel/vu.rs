@@ -78,7 +78,7 @@ impl MeterModule for VuModule {
         let angle_at = |tt: f32| start + (end - start) * tt;
 
         let arc_color = crate::theme::line_fg().gamma_multiply(0.55);
-        let overload_color = crate::theme::danger_text();
+        let overload_color = crate::theme::danger();
         let steps = 36;
         let mut prev = None;
         for i in 0..=steps {

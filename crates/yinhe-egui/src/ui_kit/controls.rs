@@ -98,9 +98,9 @@ pub(crate) fn button_ex(
     };
     let color = match kind {
         ButtonKind::Primary => tokens.palette.on_accent,
+        ButtonKind::Danger => tokens.palette.on_danger,
         ButtonKind::Secondary => tokens.palette.text,
         ButtonKind::Ghost => tokens.palette.text_2,
-        ButtonKind::Danger => tokens.palette.danger,
     };
     let galley = typography::layout_no_wrap(ui.painter(), tokens, style, color, label);
     let h = crate::widgets::control::h(ui.ctx());
@@ -123,12 +123,10 @@ pub(crate) fn button_ex(
         let pressed = enabled && resp.is_pointer_button_down_on();
         let (bg, fg) = if !enabled {
             match kind {
-                ButtonKind::Primary | ButtonKind::Secondary => {
+                ButtonKind::Primary | ButtonKind::Secondary | ButtonKind::Danger => {
                     (tokens.palette.surface_2, tokens.color(ColorRole::Disabled))
                 }
-                ButtonKind::Ghost | ButtonKind::Danger => {
-                    (Color32::TRANSPARENT, tokens.color(ColorRole::Disabled))
-                }
+                ButtonKind::Ghost => (Color32::TRANSPARENT, tokens.color(ColorRole::Disabled)),
             }
         } else {
             match kind {
@@ -170,12 +168,14 @@ pub(crate) fn button_ex(
                     )
                 }
                 ButtonKind::Danger => {
-                    let bg = if pressed || hovered {
-                        tokens.palette.surface_hover
+                    let bg = if pressed {
+                        mix(tokens.palette.danger_hover, tokens.palette.on_danger, 0.12)
+                    } else if hovered {
+                        tokens.palette.danger_hover
                     } else {
-                        Color32::TRANSPARENT
+                        tokens.palette.danger
                     };
-                    (bg, tokens.palette.danger)
+                    (bg, tokens.palette.on_danger)
                 }
             }
         };

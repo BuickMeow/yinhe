@@ -25,6 +25,9 @@ pub(crate) struct Palette {
     pub accent_border: Color32,
     pub on_accent: Color32,
     pub danger: Color32,
+    pub danger_text: Color32,
+    pub danger_hover: Color32,
+    pub on_danger: Color32,
     pub warning: Color32,
 }
 
@@ -64,7 +67,10 @@ impl Palette {
             accent_border: t.accent_border,
             on_accent: t.on_accent,
             danger: t.danger,
-            warning: t.warning_gold,
+            danger_text: t.danger_text,
+            danger_hover: t.danger_hover,
+            on_danger: t.on_danger,
+            warning: t.warning,
         }
     }
 
@@ -88,8 +94,11 @@ impl Palette {
             accent_soft: rgba_unmultiplied(100, 180, 255, 36),
             accent_border: rgba_unmultiplied(100, 180, 255, 140),
             on_accent: rgb(11, 27, 41),
-            danger: rgb(255, 107, 116),
-            warning: rgb(242, 193, 78),
+            danger: rgb(232, 17, 35),
+            danger_text: rgb(255, 107, 116),
+            danger_hover: rgb(236, 50, 66),
+            on_danger: rgb(255, 255, 255),
+            warning: rgb(240, 200, 60),
         }
     }
 
@@ -114,8 +123,11 @@ impl Palette {
             accent_soft: rgba_unmultiplied(30, 110, 220, 26),
             accent_border: rgba_unmultiplied(30, 110, 220, 133),
             on_accent: rgb(255, 255, 255),
-            danger: rgb(255, 107, 116),
-            warning: rgb(242, 193, 78),
+            danger: rgb(232, 17, 35),
+            danger_text: rgb(176, 22, 34),
+            danger_hover: rgb(205, 15, 30),
+            on_danger: rgb(255, 255, 255),
+            warning: rgb(240, 200, 60),
         }
     }
 }

@@ -347,7 +347,8 @@ fn draw_cap_at(
     let here = filtered_bindings(all_here, state.sticky_mod);
     let conflicts = conflicting_combos(&here);
     let selected = state.selected == Some(key);
-    let warning = crate::theme::warning_gold();
+    let warning = crate::theme::warning();
+    let warning_text = crate::theme::warning_text();
 
     let state_bg = if selected {
         accent
@@ -366,7 +367,7 @@ fn draw_cap_at(
     let fg = if selected {
         crate::theme::contrast_text(bg)
     } else if !conflicts.is_empty() {
-        warning
+        warning_text
     } else if !here.is_empty() {
         accent_text
     } else {
@@ -547,7 +548,7 @@ fn draw_binding_list(
         let is_conflict = conflicts.contains(&b.combo);
         let mut text = egui::RichText::new(format!("{name} · {combo}"));
         if is_conflict {
-            text = text.color(crate::theme::warning_gold());
+            text = text.color(crate::theme::warning_text());
         }
         let row = SlotRow::new()
             .fraction(1.0)

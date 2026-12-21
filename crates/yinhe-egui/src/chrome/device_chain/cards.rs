@@ -195,7 +195,7 @@ pub(super) fn effect_card(
             }
 
             let name_color = if ins.missing {
-                crate::theme::warning_gold()
+                crate::theme::warning_text()
             } else {
                 crate::theme::text_primary()
             };
@@ -273,7 +273,7 @@ pub(super) fn effect_card(
         child.label(
             egui::RichText::new(t!("mix.insert_missing"))
                 .size(crate::theme::SMALL_FONT)
-                .color(crate::theme::warning_gold()),
+                .color(crate::theme::warning_text()),
         );
         child.label(
             egui::RichText::new(&ins.path)

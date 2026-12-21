@@ -149,7 +149,7 @@ fn paint_star_button(ui: &mut egui::Ui, state: &mut TrialState, geo: &mut Geomet
         let (icon, color) = if fav_only {
             (
                 egui_material_icons::icons::ICON_STAR,
-                crate::theme::warning_gold(),
+                crate::theme::warning(),
             )
         } else {
             (
@@ -490,7 +490,7 @@ fn paint_info_body(ui: &mut egui::Ui, state: &mut TrialState, geo: &mut Geometry
                     let (icon, color) = if is_fav {
                         (
                             egui_material_icons::icons::ICON_STAR,
-                            crate::theme::warning_gold(),
+                            crate::theme::warning(),
                         )
                     } else {
                         (

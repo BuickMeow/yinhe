@@ -412,7 +412,7 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
             ui,
             &tokens,
             TypeStyle::Caption,
-            tokens.palette.danger,
+            tokens.palette.danger_text,
             e,
             width,
         );

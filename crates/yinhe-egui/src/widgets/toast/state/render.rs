@@ -194,7 +194,7 @@ impl Notifications {
             crate::theme::text_muted()
         } else {
             match row.kind {
-                ToastKind::Warning => crate::theme::warning_gold(),
+                ToastKind::Warning => crate::theme::warning_text(),
                 _ => crate::theme::text_muted(),
             }
         };
@@ -264,8 +264,8 @@ impl Notifications {
                 info
             });
             let accent = match row.kind {
-                ToastKind::Warning => crate::theme::warning_gold(),
-                ToastKind::Error => crate::theme::danger_text(),
+                ToastKind::Warning => crate::theme::warning(),
+                ToastKind::Error => crate::theme::danger(),
                 _ => crate::theme::accent(),
             };
             ui.painter()

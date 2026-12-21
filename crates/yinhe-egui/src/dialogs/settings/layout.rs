@@ -331,8 +331,10 @@ pub(crate) fn icon_text_button(
             ButtonTone::Danger => {
                 let bg = if !enabled {
                     egui::Color32::TRANSPARENT
-                } else if resp.is_pointer_button_down_on() || resp.hovered() {
-                    crate::theme::hover_color(crate::theme::btn_bg())
+                } else if resp.is_pointer_button_down_on() {
+                    crate::theme::hover_color(crate::theme::danger_soft())
+                } else if resp.hovered() {
+                    crate::theme::danger_soft()
                 } else {
                     egui::Color32::TRANSPARENT
                 };

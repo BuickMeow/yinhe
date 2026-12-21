@@ -61,7 +61,7 @@ fn paint_pr_blocked_banner(ui: &egui::Ui, rect: egui::Rect, doc_id: u64) {
     painter.galley(
         banner_rect.min + egui::vec2(pad_x, pad_y),
         galley,
-        crate::theme::warning_gold(),
+        crate::theme::warning_text(),
     );
 }
 

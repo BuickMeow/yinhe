@@ -360,8 +360,8 @@ pub(crate) fn draw_overlays(
             ppq,
             bar_line_data,
             "eraser_drag",
-            crate::theme::danger_text_bright(),
-            crate::theme::danger_text_bright(),
+            crate::theme::danger(),
+            crate::theme::danger(),
             false,
         );
     }
