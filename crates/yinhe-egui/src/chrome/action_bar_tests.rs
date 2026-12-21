@@ -89,6 +89,7 @@ fn play_menu_rows_have_consistent_spacing() {
                 ui,
                 PopupRowSpec {
                     icon: r.icon(),
+                    icon_rotation: r.icon_rotation(),
                     label: &t!(r.label_key()),
                     shortcut,
                     enabled: true,

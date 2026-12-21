@@ -90,6 +90,7 @@ pub fn recent_files_section(
         ui,
         PopupRowSpec {
             icon: ICON_HISTORY,
+            icon_rotation: 0.0,
             label: &t!("menu.recent_files"),
             shortcut: None,
             enabled: true,
@@ -132,6 +133,7 @@ pub fn recent_files_section(
                         ui,
                         PopupRowSpec {
                             icon: recent_file_icon(path),
+                            icon_rotation: 0.0,
                             label: recent_display_name(path),
                             shortcut: None,
                             enabled: true,

@@ -34,6 +34,8 @@ pub(crate) fn menu_item_button(
         height: control::h(ui.ctx()),
         wrap: None,
         shortcut: None,
+        leading_icon: None,
+        leading_icon_color: None,
     }
 }
 
@@ -53,7 +55,11 @@ pub(crate) fn popup_scroll<R>(
     // 可用高度只由视口决定，不依赖弹层当前落点（cursor.min.y）：
     // 弹层落点由上一帧尺寸决定，若高度又反过来依赖落点，上下翻转时会
     // 一帧变矮、一帧变高，导致首帧跳动和测量震荡。
-    let avail = super::popup::max_scroll_height(ui.ctx()).max(pitch);
+    // 同时受视口上限与父弹层已占高度约束：标题/属性字段之后的行才滚动，
+    // 窗口放得下时完整展示整个弹窗。
+    let avail = super::popup::max_scroll_height(ui.ctx())
+        .min(ui.available_height().max(pitch))
+        .max(pitch);
     let max_h = super::scroll::snap_rows(avail, pitch, None);
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
@@ -124,6 +130,10 @@ pub(crate) struct MenuItemButton {
     height: f32,
     wrap: Option<egui::TextWrapMode>,
     shortcut: Option<egui::WidgetText>,
+    /// 前导图标与旋转角（菜单项/弹窗行共用；旋转用于方向相反的字形）。
+    leading_icon: Option<(egui_material_icons::MaterialIcon, f32)>,
+    /// 前导图标单独着色（不跟随文字色）。
+    leading_icon_color: Option<egui::Color32>,
 }
 
 impl MenuItemButton {
@@ -146,6 +156,76 @@ impl MenuItemButton {
         self.shortcut = Some(text.into());
         self
     }
+
+    /// 在文字左侧绘制 Material 图标；`angle` 非零时绕图标中心旋转。
+    pub fn leading_icon(mut self, icon: egui_material_icons::MaterialIcon, angle: f32) -> Self {
+        self.leading_icon = Some((icon, angle));
+        self
+    }
+
+    /// 单独指定前导图标颜色（缺省跟随文字色）。
+    pub fn leading_icon_color(mut self, color: egui::Color32) -> Self {
+        self.leading_icon_color = Some(color);
+        self
+    }
+}
+
+/// 绘制菜单主列：可选旋转前导图标 + 文本（左对齐、垂直居中）。
+fn paint_menu_main(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    slot: egui::Rect,
+    text: egui::WidgetText,
+    leading: Option<(egui_material_icons::MaterialIcon, f32)>,
+    leading_color: Option<egui::Color32>,
+    wrap: egui::TextWrapMode,
+    color: egui::Color32,
+) {
+    let center_y = slot.center().y;
+    let Some((icon, angle)) = leading else {
+        let galley = text.into_galley(ui, Some(wrap), slot.width(), egui::TextStyle::Button);
+        painter.galley(
+            egui::pos2(slot.min.x, center_y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+        return;
+    };
+    let font = egui::TextStyle::Button.resolve(&ui.ctx().global_style());
+    let icon_color = leading_color.unwrap_or(color);
+    let icon_galley = painter.layout_no_wrap(
+        icon.codepoint.to_string(),
+        egui::FontId::new(font.size, icon.font_family()),
+        egui::Color32::PLACEHOLDER,
+    );
+    let icon_w = icon_galley.size().x;
+    let gap = crate::scaling::scaled_font(ui.ctx(), 4.0);
+    let text_w = (slot.width() - icon_w - gap).max(1.0);
+    let galley = text.into_galley(ui, Some(wrap), text_w, egui::TextStyle::Button);
+    let icon_center = egui::pos2(slot.min.x + icon_w * 0.5, center_y);
+    if angle.abs() > f32::EPSILON {
+        let pos = egui::Align2::CENTER_CENTER
+            .anchor_size(icon_center, icon_galley.size())
+            .min;
+        painter.add(
+            egui::epaint::TextShape::new(pos, icon_galley, icon_color)
+                .with_angle_and_anchor(angle, egui::Align2::CENTER_CENTER),
+        );
+    } else {
+        painter.galley(
+            egui::pos2(
+                icon_center.x - icon_w * 0.5,
+                center_y - icon_galley.size().y * 0.5,
+            ),
+            icon_galley,
+            icon_color,
+        );
+    }
+    painter.galley(
+        egui::pos2(slot.min.x + icon_w + gap, center_y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
 }
 
 impl egui::Widget for MenuItemButton {
@@ -210,19 +290,18 @@ impl egui::Widget for MenuItemButton {
                     let Some(main_slot) = cells.slot_rect(0) else {
                         return;
                     };
-                    let galley = self.text.into_galley(
-                        cells.ui_ref(),
-                        Some(wrap),
-                        main_slot.width(),
-                        egui::TextStyle::Button,
-                    );
                     let painter = cells.painter();
-                    let center_y = main_slot.center().y;
-                    painter.galley(
-                        egui::pos2(main_slot.min.x, center_y - galley.size().y * 0.5),
-                        galley,
+                    paint_menu_main(
+                        cells.ui_ref(),
+                        &painter,
+                        main_slot,
+                        self.text,
+                        self.leading_icon,
+                        self.leading_icon_color,
+                        wrap,
                         text_color,
                     );
+                    let center_y = main_slot.center().y;
                     if let Some(shortcut_slot) = cells.slot_rect(1) {
                         painter.galley(
                             egui::pos2(
@@ -241,19 +320,14 @@ impl egui::Widget for MenuItemButton {
                     let Some(main_slot) = cells.slot_rect(0) else {
                         return;
                     };
-                    let galley = self.text.into_galley(
+                    paint_menu_main(
                         cells.ui_ref(),
-                        Some(wrap),
-                        main_slot.width(),
-                        egui::TextStyle::Button,
-                    );
-                    let painter = cells.painter();
-                    painter.galley(
-                        egui::pos2(
-                            main_slot.min.x,
-                            main_slot.center().y - galley.size().y * 0.5,
-                        ),
-                        galley,
+                        &cells.painter(),
+                        main_slot,
+                        self.text,
+                        self.leading_icon,
+                        self.leading_icon_color,
+                        wrap,
                         text_color,
                     );
                 });

@@ -33,6 +33,7 @@ pub trait PopupRow: Copy {
 
 pub struct PopupRowSpec<'a> {
     pub icon: egui_material_icons::MaterialIcon,
+    pub icon_rotation: f32,
     pub label: &'a str,
     pub shortcut: Option<&'a str>,
     pub enabled: bool,
@@ -107,13 +108,10 @@ pub fn popup_menu_row(
             let main_btn = crate::widgets::menu::menu_item_button(
                 ui,
                 spec.selected,
-                crate::widgets::icon_text::icon_text(
-                    spec.icon,
-                    spec.label,
-                    crate::theme::FILE_MENU_FONT,
-                    icon_color,
-                ),
+                egui::RichText::new(spec.label).size(crate::theme::FILE_MENU_FONT),
             )
+            .leading_icon(spec.icon, spec.icon_rotation)
+            .leading_icon_color(icon_color)
             .min_size(egui::vec2(main_w, row_h))
             .wrap_mode(egui::TextWrapMode::Truncate)
             .shortcut_text(if spec.chevron {
@@ -302,6 +300,7 @@ pub fn show_action_menu<T: PopupRow>(
                             ui,
                             PopupRowSpec {
                                 icon: action.icon(),
+                                icon_rotation: action.icon_rotation(),
                                 label: &t!(action.label_key()),
                                 shortcut: shortcut.as_deref(),
                                 enabled,

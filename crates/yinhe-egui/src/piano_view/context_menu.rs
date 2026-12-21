@@ -58,6 +58,7 @@ fn selection_edit(
     )
     .action_id(action.action_id())
     .icon(item_icon(action))
+    .icon_rotation(action.icon_rotation())
 }
 
 fn note_edit(
@@ -80,6 +81,7 @@ fn note_edit(
     )
     .action_id(action.action_id())
     .icon(item_icon(action))
+    .icon_rotation(action.icon_rotation())
     .enabled(target.id != 0)
 }
 

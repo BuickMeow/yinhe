@@ -23,6 +23,9 @@ pub(crate) fn show_shell(
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 crate::widgets::popup::fit_width(ui, width);
+                // 弹层整体不得超过窗口可用高度：属性区保持可见，
+                // 只有菜单/候选列表在剩余高度内滚动。
+                ui.set_max_height(crate::widgets::popup::max_content_size(ctx).y);
                 body(ui);
             });
         });

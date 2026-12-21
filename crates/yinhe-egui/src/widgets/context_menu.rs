@@ -15,6 +15,7 @@ pub(crate) struct MenuItem<T> {
     label: String,
     action_id: &'static str,
     icon: Option<egui_material_icons::MaterialIcon>,
+    icon_rotation: f32,
     enabled: bool,
     selected: bool,
     payload: Option<T>,
@@ -26,6 +27,7 @@ impl<T> MenuItem<T> {
             label: label.into(),
             action_id: "",
             icon: None,
+            icon_rotation: 0.0,
             enabled: true,
             selected: false,
             payload: Some(payload),
@@ -40,6 +42,12 @@ impl<T> MenuItem<T> {
 
     pub(crate) fn icon(mut self, icon: egui_material_icons::MaterialIcon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// 前导图标旋转角（弧度）。
+    pub(crate) fn icon_rotation(mut self, angle: f32) -> Self {
+        self.icon_rotation = angle;
         self
     }
 
@@ -253,11 +261,11 @@ fn render_entries<T>(ui: &mut egui::Ui, entries: &mut [MenuEntry<T>], clicked: &
         match entry {
             MenuEntry::Separator => separator(ui),
             MenuEntry::Item(item) => {
-                let widget = menu_item_button(
-                    ui,
-                    item.selected,
-                    label_widget(ui.ctx(), &item.label, item.icon),
-                );
+                let mut widget =
+                    menu_item_button(ui, item.selected, label_widget(ui.ctx(), &item.label, None));
+                if let Some(icon) = item.icon {
+                    widget = widget.leading_icon(icon, item.icon_rotation);
+                }
                 let widget = match shortcut_text(ui.ctx(), item.action_id) {
                     Some(shortcut) => widget.shortcut_text(shortcut),
                     None => widget,
@@ -290,12 +298,12 @@ fn render_entries<T>(ui: &mut egui::Ui, entries: &mut [MenuEntry<T>], clicked: &
                         ui.ctx(),
                         crate::theme::FILE_MENU_FONT,
                     ));
-                let widget = menu_item_button(
-                    ui,
-                    false,
-                    label_widget(ui.ctx(), &submenu.label, submenu.icon),
-                )
-                .shortcut_text(chevron);
+                let mut widget =
+                    menu_item_button(ui, false, label_widget(ui.ctx(), &submenu.label, None));
+                if let Some(icon) = submenu.icon {
+                    widget = widget.leading_icon(icon, 0.0);
+                }
+                let widget = widget.shortcut_text(chevron);
                 let resp = ui.add_enabled(submenu.enabled, widget);
                 let label = submenu.label.clone();
                 resp.widget_info(|| {
