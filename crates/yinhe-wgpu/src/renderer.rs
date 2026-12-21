@@ -115,6 +115,9 @@ pub struct InstanceRenderer {
     /// 当前 Layer 0 力度实例对应的文档数据身份（revision ^ visible tracks）。
     /// None = 无效/未构建；后台摘要 Pending 时仅在身份一致时保留旧实例。
     velocity_layer_identity: Option<u64>,
+    /// 自动化面板最近一次的 uniform/视口/配色/选区指纹。
+    /// 层实例缓存命中时，uniform 变化仍必须重画离屏纹理（滚动/缩放）。
+    automation_uniform_key: u64,
     /// 摘要内容世代：`velocity_summary` 的 Arc 实体每次变化 +1。
     /// AM 面板层缓存键必须包含它，否则后台摘要重建完成后（revision 未变）
     /// 层命中缓存不重建，力度条停在旧摘要（滞后一拍），直到视口移动等
@@ -249,6 +252,7 @@ impl InstanceRenderer {
                 velocity_summary_revision: 0,
                 velocity_summary_data_key: 0,
                 velocity_layer_identity: None,
+                automation_uniform_key: 0,
                 velocity_summary_gen: 0,
                 velocity_rebuild: None,
                 velocity_selection_hash: 0,
@@ -839,6 +843,13 @@ impl InstanceRenderer {
 
     pub fn set_velocity_layer_identity(&mut self, identity: Option<u64>) {
         self.velocity_layer_identity = identity;
+    }
+
+    /// 记录自动化面板 uniform/视口指纹；返回是否与上一帧不同。
+    pub fn set_automation_uniform_key(&mut self, key: u64) -> bool {
+        let changed = self.automation_uniform_key != key;
+        self.automation_uniform_key = key;
+        changed
     }
 
     /// 当前摘要对应的 `vs_key`（`revision ^ visible_hash`）。
