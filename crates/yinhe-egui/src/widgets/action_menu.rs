@@ -412,7 +412,7 @@ pub fn pinned_action_buttons<T: PopupRow>(
             action
                 .icon_accent()
                 .map(|c| c.gamma_multiply(0.18))
-                .unwrap_or(crate::theme::control_selected_bg())
+                .unwrap_or(crate::theme::accent_soft())
         } else {
             egui::Color32::TRANSPARENT
         };

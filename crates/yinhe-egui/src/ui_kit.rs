@@ -20,12 +20,12 @@ mod tests {
     #[test]
     fn tokens_match_redesign_css() {
         let dark = tokens::Palette::dark();
-        assert_eq!(dark.bg, eframe::egui::Color32::from_rgb(25, 25, 28));
-        assert_eq!(dark.text, eframe::egui::Color32::from_rgb(220, 220, 220));
-        assert_eq!(dark.accent, eframe::egui::Color32::from_rgb(100, 180, 255));
+        assert_eq!(dark.bg, eframe::egui::Color32::from_rgb(0x24, 0x24, 0x24));
+        assert_eq!(dark.text, eframe::egui::Color32::from_rgb(0xE8, 0xE8, 0xE8));
+        assert_eq!(dark.accent, eframe::egui::Color32::from_rgb(0, 0x78, 0xD4));
         let light = tokens::Palette::light();
-        assert_eq!(light.bg, eframe::egui::Color32::from_rgb(240, 240, 244));
-        assert_eq!(light.accent, eframe::egui::Color32::from_rgb(30, 110, 220));
+        assert_eq!(light.bg, eframe::egui::Color32::from_rgb(0xC3, 0xC3, 0xC3));
+        assert_eq!(light.accent, eframe::egui::Color32::from_rgb(0, 0x78, 0xD4));
     }
 
     #[derive(Default)]

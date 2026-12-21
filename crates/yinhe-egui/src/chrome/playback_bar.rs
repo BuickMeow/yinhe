@@ -151,7 +151,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
         .exact_size(crate::theme::PLAYBACK_BAR_H)
         .frame(egui::Frame {
             inner_margin: egui::Margin::symmetric(crate::theme::WINDOW_EDGE_PAD as i8, 0),
-            fill: crate::theme::workspace_bg(),
+            fill: crate::theme::bg_elevated(),
             ..Default::default()
         })
         .show(ui, |ui| {
@@ -603,7 +603,7 @@ fn label_button(
         egui::vec2(size, size),
         inactive_color,
         is_active,
-        crate::theme::control_selected_bg(),
+        crate::theme::accent_soft(),
         label,
     )
 }
@@ -1866,7 +1866,7 @@ mod tests {
                 egui::Shape::Text(t) if t.galley.text() == "128" => {
                     *key_rect = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
                 }
-                egui::Shape::Rect(r) if r.fill == crate::theme::control_selected_bg() => {
+                egui::Shape::Rect(r) if r.fill == crate::theme::accent_soft() => {
                     frames.push(r.rect);
                 }
                 egui::Shape::Vec(v) => {
@@ -1884,7 +1884,7 @@ mod tests {
         let center = key.center();
         assert!(
             frames.iter().any(|r| r.contains(center)),
-            "选中键数 128 应有 control_selected_bg 淡底框：key={key:?} frames={frames:?}"
+            "选中键数 128 应有 accent_soft 淡底框：key={key:?} frames={frames:?}"
         );
     }
 }

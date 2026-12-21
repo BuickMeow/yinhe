@@ -90,13 +90,9 @@ pub fn radius(ctx: &egui::Context) -> f32 {
     crate::scaling::scaled_font(ctx, style(ctx).radius)
 }
 
-/// 输入类控件底色：主界面沿用旧表面色，新设计作用域使用抬升的控件底色。
-pub fn field_bg(ctx: &egui::Context) -> egui::Color32 {
-    if style(ctx).borderless {
-        crate::theme::btn_bg()
-    } else {
-        crate::theme::control_bg()
-    }
+/// 输入类控件统一底色：暗色下沉 / 亮色提亮，独立于普通控件表面。
+pub fn field_bg(_ctx: &egui::Context) -> egui::Color32 {
+    crate::theme::input_bg()
 }
 
 /// 当前是否处于无边框新设计作用域（用于按钮/颜色块等自绘控件）。

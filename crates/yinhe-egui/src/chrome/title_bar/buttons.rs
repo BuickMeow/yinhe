@@ -31,9 +31,9 @@ fn paint_icon_button(
     let hovered = rect.contains(pointer);
     let pressed = hovered && down;
     let bg = if pressed {
-        crate::theme::pressed_color(crate::theme::app_bg())
+        crate::theme::pressed_color(crate::theme::bg_elevated())
     } else if hovered {
-        crate::theme::hover_color(crate::theme::app_bg())
+        crate::theme::hover_color(crate::theme::bg_elevated())
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -97,9 +97,9 @@ pub(crate) fn paint_window_buttons(
     let max_pressed =
         max_hover && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
     let max_bg = if max_pressed {
-        crate::theme::pressed_color(crate::theme::app_bg())
+        crate::theme::pressed_color(crate::theme::bg_elevated())
     } else if max_hover {
-        crate::theme::hover_color(crate::theme::app_bg())
+        crate::theme::hover_color(crate::theme::bg_elevated())
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -132,9 +132,9 @@ pub(crate) fn paint_window_buttons(
     let min_pressed =
         min_hover && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
     let min_bg = if min_pressed {
-        crate::theme::pressed_color(crate::theme::app_bg())
+        crate::theme::pressed_color(crate::theme::bg_elevated())
     } else if min_hover {
-        crate::theme::hover_color(crate::theme::app_bg())
+        crate::theme::hover_color(crate::theme::bg_elevated())
     } else {
         egui::Color32::TRANSPARENT
     };

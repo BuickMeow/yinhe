@@ -25,7 +25,7 @@ fn metric_value(ui: &mut egui::Ui, value: &str, value_sz: f32) -> egui::Response
         egui::Label::new(
             egui::RichText::new(value)
                 .size(value_sz)
-                .color(crate::theme::accent_text()),
+                .color(crate::theme::text_primary()),
         )
         .selectable(false),
     )
@@ -42,7 +42,7 @@ fn metric_value_clickable(
         egui::Label::new(
             egui::RichText::new(value)
                 .size(value_sz)
-                .color(crate::theme::accent_text()),
+                .color(crate::theme::text_primary()),
         )
         .sense(egui::Sense::click())
         .selectable(false),
@@ -78,7 +78,7 @@ pub fn show(
         .show_separator_line(false)
         .frame(egui::Frame {
             inner_margin: egui::Margin::symmetric(8, 0),
-            fill: crate::theme::workspace_bg(),
+            fill: crate::theme::bg_elevated(),
             ..Default::default()
         })
         .show(ui, |ui| {
@@ -103,7 +103,7 @@ pub fn show(
                     let mem_value = format!("{:.1} MB", mem_mb);
                     let fps_value = format!("{:.1}", fps);
                     let label_color = crate::theme::status_bar_text();
-                    let value_color = crate::theme::accent_text();
+                    let value_color = crate::theme::text_primary();
                     let measures = [
                         0.0,
                         metric_text_width(ui, "CPU", label_color),

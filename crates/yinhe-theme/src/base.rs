@@ -18,9 +18,12 @@ pub struct Rgba {
     pub a: u8,
 }
 
-/// 固定语义色（不随主题可调）：危险红 / 警告金。
-pub const FIXED_DANGER: Rgba = Rgba::new(232, 17, 35, 255);
-pub const FIXED_WARNING: Rgba = Rgba::new(240, 200, 60, 255);
+/// 固定语义色（不随主题可调）：危险红 / 警告金 / 成功绿。
+pub const FIXED_DANGER: Rgba = Rgba::new(255, 69, 69, 255);
+pub const FIXED_WARNING: Rgba = Rgba::new(255, 184, 0, 255);
+pub const FIXED_SUCCESS: Rgba = Rgba::new(32, 200, 117, 255);
+/// 默认强调原色（两套明暗模式共用同一原色）。
+pub const DEFAULT_ACCENT: Rgba = Rgba::new(0, 120, 212, 255);
 
 fn default_danger() -> Rgba {
     FIXED_DANGER
@@ -48,6 +51,47 @@ impl Rgba {
     /// Rec.601 感知亮度（旧诊断/测试用；极性判断请用 `color::relative_luminance`）。
     pub fn luminance(self) -> f32 {
         (0.299 * self.r as f32 + 0.587 * self.g as f32 + 0.114 * self.b as f32) / 255.0
+    }
+
+    /// 规范化为不透明色（主题输入色不允许 alpha 参与派生）。
+    pub const fn opaque(self) -> Self {
+        Self {
+            r: self.r,
+            g: self.g,
+            b: self.b,
+            a: 255,
+        }
+    }
+
+    /// `#RRGGBB` 文本（大写，用于设置页展示）。
+    pub fn to_hex_rgb(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
+    /// 解析 `#RRGGBB` / `RRGGBB` / `#RGB` 为不透明颜色；null/非法输入返回 None。
+    pub fn from_hex(input: &str) -> Option<Self> {
+        let s = input.trim().trim_start_matches('#');
+        let parse = |s: &str| u8::from_str_radix(s, 16).ok();
+        match s.len() {
+            6 => Some(Self {
+                r: parse(&s[0..2])?,
+                g: parse(&s[2..4])?,
+                b: parse(&s[4..6])?,
+                a: 255,
+            }),
+            3 => {
+                let r = parse(&s[0..1])?;
+                let g = parse(&s[1..2])?;
+                let b = parse(&s[2..3])?;
+                Some(Self {
+                    r: r * 17,
+                    g: g * 17,
+                    b: b * 17,
+                    a: 255,
+                })
+            }
+            _ => None,
+        }
     }
 
     #[cfg(feature = "egui")]
@@ -174,5 +218,16 @@ mod tests {
         let inv_dark = light.inverted();
         assert!(inv_dark.is_dark());
         assert!(inv_dark.accent.luminance() > light.accent.luminance());
+    }
+
+    #[test]
+    fn hex_roundtrip_and_shorthand() {
+        let blue = Rgba::new(0, 120, 212, 255);
+        assert_eq!(blue.to_hex_rgb(), "#0078D4");
+        assert_eq!(Rgba::from_hex("#0078d4"), Some(blue));
+        assert_eq!(Rgba::from_hex("0078D4"), Some(blue));
+        assert_eq!(Rgba::from_hex("#08C"), Some(Rgba::new(0, 136, 204, 255)));
+        assert_eq!(Rgba::from_hex("#12"), None);
+        assert_eq!(Rgba::from_hex("#GGGGGG"), None);
     }
 }

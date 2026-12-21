@@ -471,7 +471,7 @@ pub(crate) fn param_row(
                     ui,
                     icon.rich_text().size(size).color(color),
                     egui::vec2(row_h, row_h),
-                    exists.then_some(crate::theme::selected_bg()),
+                    exists.then_some(crate::theme::accent_soft()),
                     true,
                 )
                 .on_hover_text(&hint)

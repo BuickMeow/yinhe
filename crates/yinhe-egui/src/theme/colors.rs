@@ -77,8 +77,9 @@ macro_rules! theme_getters {
 theme_getters! {
     app_bg => app_bg,
     workspace_bg => workspace_bg,
+    bg_elevated => bg_elevated,
     control_bg => control_bg,
-    control_selected_bg => control_selected_bg,
+    input_bg => input_bg,
     text_primary => text_primary,
     text_bright => text_bright,
     text_secondary => text_secondary,
@@ -92,7 +93,6 @@ theme_getters! {
     accent_hover => accent_hover,
     accent_strong => accent_strong,
     accent_soft => accent_soft,
-    selected_bg => selected_bg,
     contrast_fg => contrast_fg,
     btn_bg => btn_bg,
     danger_text_bright => danger_text_bright,
@@ -105,6 +105,11 @@ theme_getters! {
     track_bg => track_bg,
     stripe_bg => stripe_bg,
     line_fg => line_fg,
+    canvas_bg => canvas_bg,
+    canvas_stripe => canvas_stripe,
+    key_white => key_white,
+    key_black => key_black,
+    octave_line => octave_line,
 }
 
 /// 网格线明暗阶梯（索引见 [`crate::theme::GridLevel`]）。
@@ -168,6 +173,10 @@ pub fn danger() -> egui::Color32 {
     current().danger
 }
 
+pub fn success() -> egui::Color32 {
+    current().success
+}
+
 /// 把统一主题应用到 egui Context（主界面与启动页共用同一 Context）。
 ///
 /// 必须用 `set_theme(ThemePreference)` 而非直接 SetTheme，
@@ -187,10 +196,10 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
         // 弹窗/面板背景色统一为程序背景色（egui 默认 gray(27) 与主题不符）
         visuals.window_fill = app_bg();
         visuals.panel_fill = app_bg();
-        // 选中高亮色统一为 ROW_SELECTED_BG。
+        // 选中高亮统一为唯一的 accent_soft 浅底。
         // `selection.stroke` 在 egui 里同时充当「选中文字色」与「聚焦 TextEdit 外框色」，
-        // 取主文字色才能保证选中文字可见（取强调色会蓝字叠蓝底 → 看不见）。
-        visuals.selection.bg_fill = selected_bg();
+        // 取主文字色才能保证选中文字可见。
+        visuals.selection.bg_fill = accent_soft();
         visuals.selection.stroke = egui::Stroke::new(1.5, text_primary());
         // 闪烁竖线（光标）与 IME 下划线改用强调色
         let accent = accent();
@@ -202,7 +211,7 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
         // 输入框/TextEdit 背景呼应主题（egui 默认灰色与主题不搭）
         // 表格斑马纹跟随主题（事件表等数据密集列表）。
         visuals.table.stripe_fill = Some(stripe_bg());
-        visuals.extreme_bg_color = control_bg();
+        visuals.extreme_bg_color = input_bg();
         // egui 原生控件（Button/ComboBox/Slider/Checkbox 等）三态统一：
         // inactive = btn_bg，hover/active 用统一增益；描边统一 line_fg
         let btn = btn_bg();

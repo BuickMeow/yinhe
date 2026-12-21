@@ -79,7 +79,7 @@ pub(crate) fn render_panel_content(
         egui::pos2(grid_rect.min.x + combo_width, grid_rect.min.y),
         grid_rect.max,
     );
-    painter.rect_filled(content_rect, 0.0, crate::theme::app_bg());
+    painter.rect_filled(content_rect, 0.0, crate::theme::canvas_bg());
     if !panel.show_velocity {
         let target = &panel.selected_target;
         // 中心参考线画在归一化的默认值处（Tempo 与无中心线的参数不画）。

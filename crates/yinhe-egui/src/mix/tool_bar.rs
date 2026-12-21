@@ -104,7 +104,7 @@ pub(crate) fn icon_button(
     } else {
         crate::theme::text_primary()
     };
-    let sel_bg = accent.then(crate::theme::selected_bg);
+    let sel_bg = accent.then(crate::theme::accent_soft);
     ui.push_id(("mix_tool", id_salt), |ui| {
         crate::widgets::flat::flat_button_filled_ghost(
             ui,

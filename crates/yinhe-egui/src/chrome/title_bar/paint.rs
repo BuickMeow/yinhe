@@ -207,7 +207,7 @@ pub(super) fn paint_title(painter: &egui::Painter, ui: &egui::Ui, geom: &TitleGe
         painter.rect_filled(
             geom.rect,
             4.0,
-            crate::theme::hover_color(crate::theme::workspace_bg()),
+            crate::theme::hover_color(crate::theme::bg_elevated()),
         );
     }
     if let Some(dot) = geom.dirty_dot {

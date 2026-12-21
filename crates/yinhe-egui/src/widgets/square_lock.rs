@@ -40,7 +40,7 @@ pub(crate) fn show_toolbar(
         ui,
         ICON_GRADIENT.rich_text().size(BTN_FONT).color(color),
         egui::vec2(BTN_W, BTN_H),
-        enabled.then_some(crate::theme::selected_bg()),
+        enabled.then_some(crate::theme::accent_soft()),
         true,
     );
     if resp.hovered() {

@@ -148,8 +148,7 @@ fn knob_impl(ui: &mut egui::Ui, value: &mut f32, diameter: f32, zero: ZeroMode) 
         let start = START_DEG.to_radians();
         let sweep = SWEEP_DEG.to_radians();
         // 值指示：外圈内的大扇形（从中心铺到刻度环内缘）。
-        // 扇形色直接取主题的 `accent_soft`（背景与 accent 以 50% 混合），
-        // 比 selected_bg 更醒目，且不在组件里硬编码系数。
+        // 扇形色直接取主题唯一的选中浅底 `accent_soft`，不在组件里硬编码系数。
         if let Some((from, to)) = arc_span(*value, zero) {
             let steps = 64;
             let mut mesh = egui::Mesh::default();

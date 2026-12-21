@@ -1,19 +1,19 @@
-//! 主题配置：主题身份共享的连续色相/染色/对比度/强调色（OKLCH），
-//! 以及亮/暗两套独立记忆的界面与画布明度。
+//! 主题配置：主题身份共享的连续色相/染色/对比度、固定强调原色与网格强度，
+//! 以及亮/暗两套独立记忆的界面亮度与画布颜色。
 //!
 //! `ThemeConfig` 是主题的唯一输入；解析成完整色板由 [`crate::resolve`] 完成，
-//! 明暗模式由独立的 [`ThemeMode`] 选择。旧的单明度 `BaseColors` 通过
-//! [`ThemeConfig::from_base`] 迁移，旧 JSON 中的 `lightness`/`canvas_lightness`
-//! 也由自定义反序列化迁移到对应极性槽位。
+//! 明暗模式由独立的 [`ThemeMode`] 选择。强调色以完整 sRGB 原色保存，界面亮度、
+//! 对比度、明暗切换与画布调整都不会改写它。旧 JSON 中的 `accent_hue` /
+//! `accent_chroma`、`canvas_lightness` 与单明度 `lightness` 由自定义反序列化迁移。
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::base::{BaseColors, Rgba};
+use crate::base::{BaseColors, DEFAULT_ACCENT, Rgba};
 use crate::color::{Oklch, light_ink_wins, relative_luminance};
 
 /// 页面底色 OKLCH L 下限（极暗近黑）。
 pub const LIGHTNESS_MIN: f32 = 0.10;
-/// 页面底色 OKLCH L 上限：亮色预设与页面接近白色，表面靠偏移继续向白端展开。
+/// 页面底色 OKLCH L 上限。
 pub const LIGHTNESS_MAX: f32 = 0.95;
 /// 暗色模式页面明度范围（保持暗基底与白字可读）。
 pub const DARK_LIGHTNESS_MIN: f32 = LIGHTNESS_MIN;
@@ -21,16 +21,20 @@ pub const DARK_LIGHTNESS_MAX: f32 = 0.36;
 /// 亮色模式页面明度范围（保持亮基底与深字可读）。
 pub const LIGHT_LIGHTNESS_MIN: f32 = 0.68;
 pub const LIGHT_LIGHTNESS_MAX: f32 = LIGHTNESS_MAX;
-/// 画布底色 OKLCH L 范围（无岛阶梯约束）。
+/// 旧画布明度范围（仅用于旧配置迁移）。
 pub const CANVAS_LIGHTNESS_MIN: f32 = 0.10;
 pub const CANVAS_LIGHTNESS_MAX: f32 = 0.96;
 /// 环境染色强度上限（OKLCH C）。
 pub const TINT_CHROMA_MAX: f32 = 0.08;
-/// 强调色彩度上限（OKLCH C）。
+/// 旧强调色彩度上限（仅用于旧配置迁移）。
 pub const ACCENT_CHROMA_MAX: f32 = 0.24;
 /// 对比度倍率范围。
 pub const CONTRAST_MIN: f32 = 0.75;
 pub const CONTRAST_MAX: f32 = 1.35;
+/// 网格强度范围：1 = 设计基准；0 = 完全隐藏；连续缩放网格线对比度。
+pub const GRID_STRENGTH_MIN: f32 = 0.0;
+pub const GRID_STRENGTH_MAX: f32 = 1.0;
+pub const GRID_STRENGTH_DEFAULT: f32 = 1.0;
 
 /// 明暗显示模式：独立于主题身份保存在用户显示设置中。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -70,28 +74,28 @@ impl ThemeMode {
     }
 }
 
-/// 单一明暗模式下的明度参数。
+/// 单一明暗模式下的表面参数。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThemeLightness {
-    /// 页面底色 OKLCH L。
+    /// 面板底色 OKLCH L（界面亮度）。
     pub lightness: f32,
-    /// 画布明度；`None` 明确表示跟随当前界面明度。
+    /// 自定义画布底色；`None` 表示跟随主题/界面自动派生。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub canvas_lightness: Option<f32>,
+    pub canvas_color: Option<Rgba>,
 }
 
 impl ThemeLightness {
-    /// 画布跟随界面的明度配置。
+    /// 画布自动跟随的明度配置。
     pub const fn follow(lightness: f32) -> Self {
         Self {
             lightness,
-            canvas_lightness: None,
+            canvas_color: None,
         }
     }
 }
 
-/// 主题配置（可持久化）。色相/染色/对比度/强调色由亮暗模式共享；
-/// 界面明度与画布明度按模式分别记忆。
+/// 主题配置（可持久化）。强调色保存完整 sRGB 原色，两套明暗模式共用；
+/// 界面亮度与画布颜色按模式分别记忆。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct ThemeConfig {
     /// 环境色相（度，0..360）。
@@ -100,10 +104,10 @@ pub struct ThemeConfig {
     pub tint_chroma: f32,
     /// 界面对比度倍率（0.75..=1.35，1.0 默认）。
     pub contrast: f32,
-    /// 强调色色相（度，0..360）。
-    pub accent_hue: f32,
-    /// 强调色彩度（OKLCH C，0..=0.24）。
-    pub accent_chroma: f32,
+    /// 强调原色（固定 sRGB 色号，不随背景/明暗/亮度/对比度变化）。
+    pub accent: Rgba,
+    /// 网格强度（0..=1，默认 1.0）；只影响画布网格，不影响界面分隔线。
+    pub grid_strength: f32,
     /// 亮色模式参数。
     pub light: ThemeLightness,
     /// 暗色模式参数。
@@ -111,75 +115,75 @@ pub struct ThemeConfig {
 }
 
 impl ThemeConfig {
-    /// 默认：石墨暗色（页面底色约 #191919）。
+    /// 默认：专业石墨暗色（面板 #242424，强调 #0078D4）。
     pub const GRAPHITE: Self = Self {
         tint_hue: 260.0,
         tint_chroma: 0.0,
         contrast: 1.0,
-        accent_hue: 252.0,
-        accent_chroma: 0.13,
-        light: ThemeLightness::follow(0.937),
-        dark: ThemeLightness::follow(0.2134),
+        accent: DEFAULT_ACCENT,
+        grid_strength: GRID_STRENGTH_DEFAULT,
+        light: ThemeLightness::follow(0.8172),
+        dark: ThemeLightness::follow(0.2603),
     };
 
     pub const MOONLIGHT: Self = Self {
         tint_hue: 245.0,
         tint_chroma: 0.015,
         contrast: 1.0,
-        accent_hue: 240.0,
-        accent_chroma: 0.10,
-        light: ThemeLightness::follow(0.93),
-        dark: ThemeLightness::follow(0.16),
+        accent: Rgba::new(63, 140, 255, 255),
+        grid_strength: GRID_STRENGTH_DEFAULT,
+        light: ThemeLightness::follow(0.790),
+        dark: ThemeLightness::follow(0.235),
     };
 
     pub const PAPER: Self = Self {
         tint_hue: 85.0,
-        tint_chroma: 0.016,
+        tint_chroma: 0.018,
         contrast: 1.0,
-        accent_hue: 250.0,
-        accent_chroma: 0.12,
-        light: ThemeLightness::follow(0.925),
-        dark: ThemeLightness::follow(0.22),
+        accent: Rgba::new(27, 110, 156, 255),
+        grid_strength: GRID_STRENGTH_DEFAULT,
+        light: ThemeLightness::follow(0.815),
+        dark: ThemeLightness::follow(0.270),
     };
 
     pub const FOREST: Self = Self {
         tint_hue: 150.0,
-        tint_chroma: 0.022,
+        tint_chroma: 0.025,
         contrast: 1.0,
-        accent_hue: 155.0,
-        accent_chroma: 0.11,
-        light: ThemeLightness::follow(0.92),
-        dark: ThemeLightness::follow(0.22),
+        accent: Rgba::new(46, 157, 110, 255),
+        grid_strength: GRID_STRENGTH_DEFAULT,
+        light: ThemeLightness::follow(0.800),
+        dark: ThemeLightness::follow(0.255),
     };
 
     pub const SAKURA: Self = Self {
         tint_hue: 350.0,
-        tint_chroma: 0.018,
+        tint_chroma: 0.020,
         contrast: 1.0,
-        accent_hue: 345.0,
-        accent_chroma: 0.11,
-        light: ThemeLightness::follow(0.92),
-        dark: ThemeLightness::follow(0.23),
+        accent: Rgba::new(214, 90, 134, 255),
+        grid_strength: GRID_STRENGTH_DEFAULT,
+        light: ThemeLightness::follow(0.810),
+        dark: ThemeLightness::follow(0.270),
     };
 
     pub const LAVENDER: Self = Self {
         tint_hue: 300.0,
-        tint_chroma: 0.022,
+        tint_chroma: 0.025,
         contrast: 1.0,
-        accent_hue: 285.0,
-        accent_chroma: 0.12,
-        light: ThemeLightness::follow(0.915),
-        dark: ThemeLightness::follow(0.235),
+        accent: Rgba::new(122, 107, 224, 255),
+        grid_strength: GRID_STRENGTH_DEFAULT,
+        light: ThemeLightness::follow(0.800),
+        dark: ThemeLightness::follow(0.275),
     };
 
     pub const COFFEE: Self = Self {
         tint_hue: 65.0,
-        tint_chroma: 0.020,
+        tint_chroma: 0.022,
         contrast: 1.0,
-        accent_hue: 70.0,
-        accent_chroma: 0.10,
-        light: ThemeLightness::follow(0.925),
-        dark: ThemeLightness::follow(0.24),
+        accent: Rgba::new(176, 122, 62, 255),
+        grid_strength: GRID_STRENGTH_DEFAULT,
+        light: ThemeLightness::follow(0.815),
+        dark: ThemeLightness::follow(0.280),
     };
 
     /// 7 个内置环境色预设（顺序即 UI 顺序）。
@@ -202,7 +206,7 @@ impl ThemeConfig {
             .map(|(_, c)| *c)
     }
 
-    /// 读取指定模式的明度参数。
+    /// 读取指定模式的参数。
     pub fn slot(&self, mode: ThemeMode) -> &ThemeLightness {
         match mode {
             ThemeMode::Light => &self.light,
@@ -210,7 +214,7 @@ impl ThemeConfig {
         }
     }
 
-    /// 修改指定模式的明度参数。
+    /// 修改指定模式的参数。
     pub fn slot_mut(&mut self, mode: ThemeMode) -> &mut ThemeLightness {
         match mode {
             ThemeMode::Light => &mut self.light,
@@ -218,37 +222,50 @@ impl ThemeConfig {
         }
     }
 
-    /// 数值收拢到合法范围（色相归一化，明度/彩度/对比度裁剪）。
+    /// 数值收拢到合法范围（色相归一化，明度/彩度/对比度裁剪，强调色强制不透明）。
     pub fn sanitize(mut self) -> Self {
         self.tint_hue = normalize_hue(self.tint_hue);
         self.tint_chroma = self.tint_chroma.clamp(0.0, TINT_CHROMA_MAX);
         self.contrast = self.contrast.clamp(CONTRAST_MIN, CONTRAST_MAX);
-        self.accent_hue = normalize_hue(self.accent_hue);
-        self.accent_chroma = self.accent_chroma.clamp(0.0, ACCENT_CHROMA_MAX);
+        self.accent = self.accent.opaque();
+        self.grid_strength = if self.grid_strength.is_finite() {
+            self.grid_strength
+                .clamp(GRID_STRENGTH_MIN, GRID_STRENGTH_MAX)
+        } else {
+            GRID_STRENGTH_DEFAULT
+        };
         self.light = sanitize_slot(self.light, ThemeMode::Light);
         self.dark = sanitize_slot(self.dark, ThemeMode::Dark);
         self
     }
 
-    /// 从旧 `BaseColors` 迁移：底色取 OKLCH 的 L/色相/染色，强调色取色相/彩度；
-    /// 旧底色的极性决定填入亮/暗哪个槽位，另一模式保留石墨默认；画布跟随界面。
-    /// 旧 `text`/`selection`/`border`/`danger`/`warning` 不参与派生。
+    /// 从旧 `BaseColors` 迁移：底色取 OKLCH 的 L/色相/染色，强调色取完整原色；
+    /// 旧底色的极性决定填入亮/暗哪个槽位，另一模式保留石墨默认；画布自动跟随。
     pub fn from_base(base: BaseColors) -> Self {
         let bg = Oklch::from_rgba(base.bg);
-        let accent = Oklch::from_rgba(base.accent);
         let neutral = bg.c < 0.001;
         let mode = ThemeMode::from_legacy_bg(base.bg);
         let mut cfg = Self {
             tint_hue: if neutral { 260.0 } else { bg.h },
             tint_chroma: if neutral { 0.0 } else { bg.c },
-            accent_hue: accent.h,
-            accent_chroma: accent.c,
+            accent: base.accent.opaque(),
             ..Self::GRAPHITE
         };
         let slot = cfg.slot_mut(mode);
         slot.lightness = bg.l;
-        slot.canvas_lightness = None;
+        slot.canvas_color = None;
         cfg.sanitize()
+    }
+
+    /// 旧版只保存色相/彩度时的强调色迁移：固定一个可用的中间明度，
+    /// 保留色相与彩度，不再随背景反求。
+    fn legacy_accent(hue: f32, chroma: f32) -> Rgba {
+        Oklch::new(
+            0.65,
+            chroma.clamp(0.0, ACCENT_CHROMA_MAX),
+            normalize_hue(hue),
+        )
+        .to_rgba()
     }
 }
 
@@ -262,10 +279,7 @@ fn sanitize_slot(slot: ThemeLightness, mode: ThemeMode) -> ThemeLightness {
         } else {
             ThemeConfig::GRAPHITE.light.lightness
         },
-        canvas_lightness: slot
-            .canvas_lightness
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(CANVAS_LIGHTNESS_MIN, CANVAS_LIGHTNESS_MAX)),
+        canvas_color: slot.canvas_color.map(Rgba::opaque),
     }
 }
 
@@ -275,6 +289,33 @@ impl Default for ThemeConfig {
     }
 }
 
+/// 旧 JSON 中 `canvas_lightness` → 新 `canvas_color` 的迁移辅助。
+fn migrate_canvas_color(
+    canvas_color: Option<Rgba>,
+    canvas_lightness: Option<f32>,
+    lightness: f32,
+    tint_hue: f32,
+    tint_chroma: f32,
+) -> Option<Rgba> {
+    if let Some(c) = canvas_color {
+        return Some(c.opaque());
+    }
+    let cl = canvas_lightness?;
+    // 旧版用「与界面明度近似相等」表示跟随界面；迁移后 None 即自动跟随。
+    if (cl - lightness).abs() < 0.002 {
+        return None;
+    }
+    Some(
+        Oklch::new(
+            cl.clamp(CANVAS_LIGHTNESS_MIN, CANVAS_LIGHTNESS_MAX),
+            tint_chroma,
+            tint_hue,
+        )
+        .to_rgba()
+        .opaque(),
+    )
+}
+
 impl<'de> Deserialize<'de> for ThemeConfig {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -282,15 +323,25 @@ impl<'de> Deserialize<'de> for ThemeConfig {
     {
         #[derive(Deserialize, Default)]
         #[serde(default)]
+        struct RawLightness {
+            lightness: Option<f32>,
+            canvas_color: Option<Rgba>,
+            canvas_lightness: Option<f32>,
+        }
+
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
         struct RawThemeConfig {
             tint_hue: Option<f32>,
             tint_chroma: Option<f32>,
             contrast: Option<f32>,
+            accent: Option<Rgba>,
+            grid_strength: Option<f32>,
+            light: Option<RawLightness>,
+            dark: Option<RawLightness>,
+            // 旧配置字段（迁移）
             accent_hue: Option<f32>,
             accent_chroma: Option<f32>,
-            light: Option<ThemeLightness>,
-            dark: Option<ThemeLightness>,
-            // 旧配置单明度字段（迁移到对应极性槽位）
             lightness: Option<f32>,
             canvas_lightness: Option<f32>,
         }
@@ -306,31 +357,55 @@ impl<'de> Deserialize<'de> for ThemeConfig {
         if let Some(v) = raw.contrast {
             cfg.contrast = v;
         }
-        if let Some(v) = raw.accent_hue {
-            cfg.accent_hue = v;
+        if let Some(v) = raw.grid_strength {
+            cfg.grid_strength = v;
         }
-        if let Some(v) = raw.accent_chroma {
-            cfg.accent_chroma = v;
+        if let Some(accent) = raw.accent {
+            cfg.accent = accent.opaque();
+        } else if raw.accent_hue.is_some() || raw.accent_chroma.is_some() {
+            let hue = raw.accent_hue.unwrap_or(cfg.tint_hue);
+            let chroma = raw.accent_chroma.unwrap_or(0.13);
+            cfg.accent = Self::legacy_accent(hue, chroma);
         }
+
+        let parse_slot = |slot: RawLightness, default: ThemeLightness| {
+            let lightness = slot.lightness.unwrap_or(default.lightness);
+            ThemeLightness {
+                lightness,
+                canvas_color: migrate_canvas_color(
+                    slot.canvas_color,
+                    slot.canvas_lightness,
+                    lightness,
+                    cfg.tint_hue,
+                    cfg.tint_chroma,
+                ),
+            }
+        };
+        let has_light = raw.light.is_some();
+        let has_dark = raw.dark.is_some();
         if let Some(light) = raw.light {
-            cfg.light = light;
+            cfg.light = parse_slot(light, cfg.light);
         }
         if let Some(dark) = raw.dark {
-            cfg.dark = dark;
+            cfg.dark = parse_slot(dark, cfg.dark);
         }
         if let Some(lightness) = raw.lightness {
             let mode = ThemeMode::from_legacy_lightness(lightness);
             let slot_missing = match mode {
-                ThemeMode::Light => raw.light.is_none(),
-                ThemeMode::Dark => raw.dark.is_none(),
+                ThemeMode::Light => !has_light,
+                ThemeMode::Dark => !has_dark,
             };
             if slot_missing {
-                let canvas = raw
-                    .canvas_lightness
-                    .filter(|&canvas| (canvas - lightness).abs() >= 0.002);
+                let force_canvas = migrate_canvas_color(
+                    None,
+                    raw.canvas_lightness,
+                    lightness,
+                    cfg.tint_hue,
+                    cfg.tint_chroma,
+                );
                 let slot = cfg.slot_mut(mode);
                 slot.lightness = lightness;
-                slot.canvas_lightness = canvas;
+                slot.canvas_color = force_canvas;
             }
         }
         Ok(cfg)
@@ -356,12 +431,13 @@ mod tests {
         for (name, cfg) in ThemeConfig::PRESETS {
             assert_eq!(cfg.sanitize(), *cfg, "{name} 预设应在合法范围内");
             assert_eq!(ThemeConfig::preset_by_name(name), Some(*cfg));
-            assert!(cfg.light.lightness > 0.68 && cfg.light.lightness <= LIGHTNESS_MAX);
-            assert!(
-                cfg.dark.lightness >= LIGHTNESS_MIN && cfg.dark.lightness <= DARK_LIGHTNESS_MAX
-            );
-            assert_eq!(cfg.light.canvas_lightness, None);
-            assert_eq!(cfg.dark.canvas_lightness, None);
+            assert!(cfg.light.lightness >= LIGHT_LIGHTNESS_MIN);
+            assert!(cfg.light.lightness <= LIGHT_LIGHTNESS_MAX);
+            assert!(cfg.dark.lightness >= DARK_LIGHTNESS_MIN);
+            assert!(cfg.dark.lightness <= DARK_LIGHTNESS_MAX);
+            assert_eq!(cfg.light.canvas_color, None);
+            assert_eq!(cfg.dark.canvas_color, None);
+            assert_eq!(cfg.accent.a, 255);
         }
         assert_eq!(
             ThemeConfig::preset_by_name("ink-wash"),
@@ -376,45 +452,40 @@ mod tests {
             tint_hue: -30.0,
             tint_chroma: -1.0,
             contrast: 9.0,
-            accent_hue: 400.0,
-            accent_chroma: 5.0,
+            accent: Rgba::new(1, 2, 3, 0),
+            grid_strength: 5.0,
             light: ThemeLightness {
                 lightness: 0.1,
-                canvas_lightness: Some(2.0),
+                canvas_color: Some(Rgba::new(10, 20, 30, 0)),
             },
             dark: ThemeLightness {
                 lightness: 0.9,
-                canvas_lightness: Some(-1.0),
+                canvas_color: Some(Rgba::new(40, 50, 60, 128)),
             },
         }
         .sanitize();
         assert_eq!(cfg.tint_hue, 330.0);
         assert_eq!(cfg.tint_chroma, 0.0);
         assert_eq!(cfg.contrast, CONTRAST_MAX);
-        assert_eq!(cfg.accent_hue, 40.0);
-        assert_eq!(cfg.accent_chroma, ACCENT_CHROMA_MAX);
+        assert_eq!(cfg.accent, Rgba::new(1, 2, 3, 255));
+        assert_eq!(cfg.grid_strength, GRID_STRENGTH_MAX);
         assert_eq!(cfg.light.lightness, LIGHT_LIGHTNESS_MIN);
-        assert_eq!(cfg.light.canvas_lightness, Some(CANVAS_LIGHTNESS_MAX));
+        assert_eq!(cfg.light.canvas_color, Some(Rgba::new(10, 20, 30, 255)));
         assert_eq!(cfg.dark.lightness, DARK_LIGHTNESS_MAX);
-        assert_eq!(cfg.dark.canvas_lightness, Some(CANVAS_LIGHTNESS_MIN));
+        assert_eq!(cfg.dark.canvas_color, Some(Rgba::new(40, 50, 60, 255)));
     }
 
     #[test]
-    fn from_base_preserves_bg_lightness_and_accent_family() {
+    fn from_base_preserves_bg_lightness_and_exact_accent() {
         for base in [BaseColors::DARK, BaseColors::LIGHT, BaseColors::LIGHT_COOL] {
             let cfg = ThemeConfig::from_base(base);
             let bg = Oklch::from_rgba(base.bg);
-            let accent = Oklch::from_rgba(base.accent);
             let mode = ThemeMode::from_legacy_bg(base.bg);
             let slot = cfg.slot(mode);
             assert!((slot.lightness - bg.l.clamp(0.10, 0.95)).abs() < 1e-6);
-            assert_eq!(slot.canvas_lightness, None, "画布迁移为跟随界面");
+            assert_eq!(slot.canvas_color, None, "画布迁移为自动跟随");
             assert!((cfg.tint_chroma - bg.c.clamp(0.0, TINT_CHROMA_MAX)).abs() < 1e-6);
-            assert!((cfg.accent_chroma - accent.c.clamp(0.0, ACCENT_CHROMA_MAX)).abs() < 1e-6);
-            if accent.c > 0.01 {
-                assert!((cfg.accent_hue - accent.h).abs() < 1e-3);
-            }
-            // 另一模式保留石墨默认明度
+            assert_eq!(cfg.accent, base.accent.opaque(), "旧强调色完整保留");
             let other = match mode {
                 ThemeMode::Dark => cfg.light.lightness,
                 ThemeMode::Light => cfg.dark.lightness,
@@ -438,28 +509,33 @@ mod tests {
     }
 
     #[test]
-    fn new_config_roundtrips_with_both_modes_and_canvas() {
+    fn new_config_roundtrips_with_exact_accent_and_canvas_color() {
+        let canvas = Rgba::new(20, 40, 60, 255);
         let cfg = ThemeConfig {
             contrast: 1.2,
+            grid_strength: 0.4,
+            accent: Rgba::new(18, 200, 120, 255),
             light: ThemeLightness {
-                lightness: 0.9,
-                canvas_lightness: None,
+                lightness: 0.82,
+                canvas_color: None,
             },
             dark: ThemeLightness {
                 lightness: 0.25,
-                canvas_lightness: Some(0.8),
+                canvas_color: Some(canvas),
             },
             ..ThemeConfig::FOREST
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: ThemeConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cfg);
-        assert_eq!(back.slot(ThemeMode::Light).canvas_lightness, None);
-        assert_eq!(back.slot(ThemeMode::Dark).canvas_lightness, Some(0.8));
+        assert_eq!(back.accent, Rgba::new(18, 200, 120, 255));
+        assert_eq!(back.grid_strength, 0.4);
+        assert_eq!(back.slot(ThemeMode::Light).canvas_color, None);
+        assert_eq!(back.slot(ThemeMode::Dark).canvas_color, Some(canvas));
     }
 
     #[test]
-    fn legacy_light_config_migrates_to_light_slot() {
+    fn legacy_light_config_migrates_to_light_slot_and_legacy_accent() {
         let old = r#"{
             "lightness": 0.925,
             "tint_hue": 85.0,
@@ -472,13 +548,17 @@ mod tests {
         let cfg: ThemeConfig = serde_json::from_str(old).unwrap();
         assert_eq!(ThemeMode::from_legacy_lightness(0.925), ThemeMode::Light);
         assert_eq!(cfg.light.lightness, 0.925);
-        assert_eq!(cfg.light.canvas_lightness, None, "旧跟随值迁移为显式 None");
+        assert_eq!(cfg.light.canvas_color, None, "旧跟随值迁移为自动跟随");
         assert_eq!(cfg.dark, ThemeConfig::GRAPHITE.dark);
         assert_eq!(cfg.tint_hue, 85.0);
+        let migrated = cfg.accent;
+        assert_eq!(migrated, ThemeConfig::legacy_accent(250.0, 0.12));
+        let ok = Oklch::from_rgba(migrated);
+        assert!((ok.h - 250.0).abs() < 12.0, "旧强调色相迁移保留: {ok:?}");
     }
 
     #[test]
-    fn legacy_dark_config_keeps_explicit_canvas() {
+    fn legacy_dark_config_keeps_explicit_canvas_as_color() {
         let old = r#"{
             "lightness": 0.2,
             "tint_hue": 260.0,
@@ -491,8 +571,22 @@ mod tests {
         let cfg: ThemeConfig = serde_json::from_str(old).unwrap();
         assert_eq!(ThemeMode::from_legacy_lightness(0.2), ThemeMode::Dark);
         assert_eq!(cfg.dark.lightness, 0.2);
-        assert_eq!(cfg.dark.canvas_lightness, Some(0.8));
+        assert!(
+            cfg.dark.canvas_color.is_some(),
+            "旧独立画布明度迁移为显式画布颜色"
+        );
         assert_eq!(cfg.light, ThemeConfig::GRAPHITE.light);
+    }
+
+    #[test]
+    fn new_accent_overrides_legacy_fields() {
+        let json = r#"{
+            "accent": {"r": 10, "g": 20, "b": 30, "a": 128},
+            "accent_hue": 250.0,
+            "accent_chroma": 0.12
+        }"#;
+        let cfg: ThemeConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.accent, Rgba::new(10, 20, 30, 255));
     }
 
     #[test]

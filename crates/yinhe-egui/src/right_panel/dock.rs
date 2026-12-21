@@ -493,7 +493,7 @@ fn paint_header(
 
         let radius = tokens.px(4.0);
         if plan.selected {
-            clip_painter.rect_filled(plan.rect, radius, theme::selected_bg());
+            clip_painter.rect_filled(plan.rect, radius, theme::accent_soft());
         } else if hovered {
             clip_painter.rect_filled(plan.rect, radius, theme::hover_color(theme::island_bg()));
         }

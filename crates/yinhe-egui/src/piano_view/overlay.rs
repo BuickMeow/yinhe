@@ -69,7 +69,7 @@ pub(crate) fn draw_overlays(
     let _ = grid_rect;
 
     // ── Background（app_bg 一层，不透明不叠加；条纹/色块自行叠上）──
-    painter.rect_filled(content_rect, 0.0, crate::theme::island_bg());
+    painter.rect_filled(content_rect, 0.0, crate::theme::key_white());
 
     // ── 背景：工作调式/显示模式色带 + 八度或主音分组线 ──
     super::bg::paint(painter, content_rect, kb_w, kh, view, content_opacity);
@@ -583,7 +583,7 @@ pub(crate) fn draw_overlays(
                 clip_rect,
                 0.0,
                 if clip_mode {
-                    crate::theme::control_selected_bg()
+                    crate::theme::accent_soft()
                 } else {
                     crate::theme::control_bg()
                 },
@@ -597,7 +597,7 @@ pub(crate) fn draw_overlays(
                 clip_header,
                 0.0,
                 if clip_mode {
-                    crate::theme::control_selected_bg()
+                    crate::theme::accent_soft()
                 } else {
                     crate::theme::control_bg()
                 },

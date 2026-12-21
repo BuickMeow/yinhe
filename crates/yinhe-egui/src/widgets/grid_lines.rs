@@ -2,7 +2,8 @@
 //!
 //! 与 `time_ruler` 共享同一套 segment 遍历骨架。网格按音乐层级分成 9 档明暗：
 //! 小节 → 二分音 → 四分音（拍）→ 1/8 → 1/16 → 1/32 → 1/64 → 1/128 → 单 tick，
-//! 同一色相透明度逐级递减；最大缩放时单 tick 线仍用有辨识度的最低档绘制。
+//! 9 档颜色全部由独立画布推导（见 `Theme::grid`），只做轻微明度分层，
+//! 与界面分隔线、强调色及界面明度解耦。
 
 use crate::theme::{self, GridLevel};
 use eframe::egui;
@@ -130,44 +131,80 @@ pub fn paint_grid_lines(
         let ticks_per_measure = measure_ticks(tpb, num, den);
         let ticks_per_beat = (ticks_per_measure / num as u32).max(1);
 
-        // 步长统一由 Auto 同源的 `visible_grid_step` 给出，保证网格与自动量化
-        // 永远一致；具体每根线画哪一档由 `grid_level` 按层级决定。
-        let step = yinhe_editor_core::quantize::visible_grid_step(ppu, tpb, num, den, true, true);
+        // 基础步长与 Auto 量化同源；细分网格在其下以连续 alpha 淡入，
+        // 避免缩放跨过阈值时突然出现一整排明显的线（吸附/量化仍用同一份 step）。
+        let visible = yinhe_editor_core::quantize::visible_grid(ppu, tpb, num, den, true, true);
+        let step = visible.step;
+        let paint_step = |step: u32, alpha: u8| {
+            // 对齐到段内网格：变拍子段的 seg_start 通常不在全局 step 网格上，
+            // 必须从 seg_start 开始按 local 对齐，否则段内 tick 全落在错误偏移，整屏无线。
+            let first_tick = seg_start_f.max(tick_start);
+            let step_f = step as f64;
+            let first = seg_start.saturating_add(
+                (((first_tick - seg_start_f) / step_f).floor() as u32).saturating_mul(step),
+            );
 
-        // 对齐到段内网格：变拍子段的 seg_start 通常不在全局 step 网格上，
-        // 必须从 seg_start 开始按 local 对齐，否则段内 tick 全落在错误偏移，整屏无线。
-        let first_tick = seg_start_f.max(tick_start);
-        let step_f = step as f64;
-        let first = seg_start.saturating_add(
-            (((first_tick - seg_start_f) / step_f).floor() as u32).saturating_mul(step),
-        );
+            let mut tick = first;
+            while (tick as f64) <= tick_end && tick < seg_end {
+                let local = tick - seg_start;
+                // 主轴位置：横向 = 屏幕 x（offset_x + tick_to_x）；
+                // 纵向瀑布流 = 屏幕 y，时间轴反转（tick 越大越靠上，tick0 在底部）。
+                let main_pos = match orientation {
+                    Orientation::Horizontal => offset_x + base.tick_to_x(tick as f64),
+                    Orientation::Vertical => {
+                        painter_rect.max.y - (tick as f32 * ppu - base.scroll_y)
+                    }
+                };
 
-        let mut tick = first;
-        while (tick as f64) <= tick_end && tick < seg_end {
-            let local = tick - seg_start;
-            // 主轴位置：横向 = 屏幕 x（offset_x + tick_to_x）；
-            // 纵向瀑布流 = 屏幕 y，时间轴反转（tick 越大越靠上，tick0 在底部）。
-            let main_pos = match orientation {
-                Orientation::Horizontal => offset_x + base.tick_to_x(tick as f64),
-                Orientation::Vertical => painter_rect.max.y - (tick as f32 * ppu - base.scroll_y),
-            };
-
-            if main_pos >= main_lo && main_pos <= main_hi {
-                // 所有层级同宽（1px），仅靠透明度阶梯区分强弱，减少视觉重量。
-                let level = grid_level(local, ticks_per_measure, ticks_per_beat);
-                paint_line(
-                    painter,
-                    orientation,
-                    main_pos,
-                    cross_start,
-                    cross_end,
-                    1.0,
-                    colors.levels[level.index()],
-                );
+                if main_pos >= main_lo && main_pos <= main_hi {
+                    // 所有层级同宽（1px），仅靠轻微明度阶梯区分强弱，减少视觉重量。
+                    let level = grid_level(local, ticks_per_measure, ticks_per_beat);
+                    paint_line(
+                        painter,
+                        orientation,
+                        main_pos,
+                        cross_start,
+                        cross_end,
+                        1.0,
+                        fade_color(colors.levels[level.index()], alpha),
+                    );
+                }
+                tick += step;
             }
-            tick += step;
+        };
+        paint_step(step, 255);
+
+        let extra_step = if visible.show_tick || step <= 1 {
+            None
+        } else if visible.show_sub {
+            (step.is_multiple_of(2) && step > 2).then_some(step / 2)
+        } else {
+            let sub = (tpb / 4).max(1);
+            let fine = yinhe_editor_core::quantize::fine_grid_preset(ppu, tpb)
+                .tick_interval(tpb)
+                .min(sub)
+                .max(1);
+            (fine < step).then_some(fine)
+        };
+        if let Some(extra) = extra_step {
+            // 像素间距越小越透明，连续三次曲线淡入；9.5px 时达到满强度。
+            let spacing = extra as f32 * ppu;
+            let t = (spacing / 9.5).clamp(0.0, 1.0);
+            let alpha = (t * t * t * 255.0).round() as u8;
+            if alpha > 0 {
+                paint_step(extra, alpha);
+            }
         }
     }
+}
+
+fn fade_color(c: egui::Color32, alpha: u8) -> egui::Color32 {
+    if alpha == 255 {
+        return c;
+    }
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    let a = ((a as u16 * alpha as u16) / 255) as u8;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// 画一条网格线：横向 = 竖线、纵向 = 横线（宽度像素的填充矩形）。
@@ -386,26 +423,19 @@ mod tests {
         assert!(base.pixels_per_tick <= 0.0);
     }
 
-    /// 9 档配色必须同色相、alpha 严格递减，且最细 tick 档仍可辨认。
+    /// 9 档网格均为不透明画布色，强度单调递减，且不再依赖界面分隔线。
     #[test]
     fn test_grid_colors_distinct() {
         let colors = GridColors::from_theme();
-        let base = colors.levels[0].to_srgba_unmultiplied();
-        for i in 0..GridLevel::COUNT {
-            let c = colors.levels[i].to_srgba_unmultiplied();
-            for ch in 0..3 {
-                assert!(
-                    (i16::from(c[ch]) - i16::from(base[ch])).abs() <= 2,
-                    "第 {i} 档 RGB 应与基准同色相: {c:?} vs {base:?}"
-                );
-            }
-            if i > 0 {
-                let prev = colors.levels[i - 1].to_srgba_unmultiplied()[3];
-                assert!(c[3] < prev, "第 {i} 档应弱于上一档: {} vs {prev}", c[3]);
-            }
+        for level in colors.levels {
+            let c = level.to_srgba_unmultiplied();
+            assert_eq!(c[3], 255, "网格档应为最终不透明色");
         }
-        let tick_a = colors.levels[GridLevel::Tick.index()].to_srgba_unmultiplied()[3];
-        assert!(tick_a >= 48, "tick 档 alpha 过低: {tick_a}");
+        for i in 1..GridLevel::COUNT {
+            let prev = colors.levels[i - 1];
+            let cur = colors.levels[i];
+            assert_ne!(prev, cur, "第 {i} 档应与上一档可区分");
+        }
     }
 
     /// 网格档位判定覆盖全部层级（4/4、tpb=480）。
@@ -443,6 +473,49 @@ mod tests {
         );
     }
 
+    /// 细分网格随像素间距连续淡入：缩放变大时淡入档 alpha 单调提高，不突然整排出现。
+    #[test]
+    fn subdivision_grid_fades_in_continuously() {
+        let max_faded_alpha = |ppu: f32| -> u8 {
+            let base = make_base(ppu);
+            let rect = egui::Rect::from_min_max(egui::pos2(60.0, 0.0), egui::pos2(2660.0, 50.0));
+            let ctx = egui::Context::default();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Background,
+                egui::Id::unique("grid_fade_test"),
+            ));
+            paint_grid_lines(
+                &painter,
+                rect,
+                &base,
+                480,
+                4,
+                2,
+                &[],
+                &GridColors::from_theme(),
+                Orientation::Horizontal,
+            );
+            let mut max_a = 0u8;
+            painter.for_each_shape(|cs| {
+                if let egui::Shape::Rect(r) = &cs.shape {
+                    let a = r.fill.to_srgba_unmultiplied()[3];
+                    if a > 0 && a < 255 {
+                        max_a = max_a.max(a);
+                    }
+                }
+            });
+            max_a
+        };
+        let low = max_faded_alpha(0.03);
+        let mid = max_faded_alpha(0.05);
+        let high = max_faded_alpha(0.07);
+        assert!(low > 0, "较低缩放也应有极淡的细分线");
+        assert!(
+            low < mid && mid < high,
+            "淡入 alpha 应随间距连续增强: {low} < {mid} < {high}"
+        );
+    }
+
     /// 纵向（瀑布流）：网格线转置为横线，
     /// y = rect.min.y + (tick*ppu - scroll_y)，可见 tick 范围 [scroll_y/ppu, (scroll_y+h)/ppu]。
     #[test]
@@ -472,10 +545,12 @@ mod tests {
             &GridColors::from_theme(),
             Orientation::Vertical,
         );
-        // 收集横线中心 y（横线矩形高度 = 线宽 1/2px）。
+        // 收集基础网格横线中心 y（过滤淡入中的细分线，只校验满强度 beat 线）。
         let mut ys: Vec<f32> = Vec::new();
         painter.for_each_shape(|cs| {
-            if let egui::Shape::Rect(r) = &cs.shape {
+            if let egui::Shape::Rect(r) = &cs.shape
+                && r.fill.to_srgba_unmultiplied()[3] == 255
+            {
                 ys.push(r.rect.center().y);
             }
         });

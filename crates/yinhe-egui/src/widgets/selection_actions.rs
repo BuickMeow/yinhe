@@ -168,7 +168,7 @@ pub fn show_drag_mode_selector(ui: &mut egui::Ui, allow_gate: bool) {
         crate::widgets::a11y::name_button(&resp, m.hint());
         if active {
             ui.painter()
-                .rect_filled(rect, 4.0, crate::theme::control_selected_bg());
+                .rect_filled(rect, 4.0, crate::theme::accent_soft());
         } else if resp.hovered() {
             ui.painter()
                 .rect_filled(rect, 4.0, crate::theme::hover_color(crate::theme::app_bg()));

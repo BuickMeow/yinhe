@@ -24,7 +24,7 @@ impl GpuTheme {
         Self::from_resolved(&crate::config::ThemeConfig::from_base(base).resolve(mode))
     }
 
-    /// 从统一解析结果投影：key_white/key_black/center_line 来自独立明度的画布子主题，
+    /// 从统一解析结果投影：key_white/key_black/center_line 来自独立画布子主题，
     /// `dark_mode` 为画布极性（与界面极性同一判据，不再由 RGB 均值反推）。
     pub fn from_resolved(res: &crate::resolve::ResolvedTheme) -> Self {
         let rgb =
@@ -106,20 +106,29 @@ mod tests {
                 t.key_white,
                 t.key_black
             );
-            // 黑键亮度 >= 0.4（三通道和）：柔和深灰而非纯黑，亮色主题不刺眼
-            assert!(
-                lum(t.key_black) >= 0.4,
-                "{:?} 下黑键不应接近纯黑: {:?}",
-                base,
-                t.key_black
-            );
-            // 亮色下白键应与背景几乎同亮（不显脏）；暗色白键远离背景是设计如此
+            // 亮色下黑键不能接近纯黑；暗色下按设计目标可以是深灰 #10 附近
             let bg = (
                 base.bg.r as f32 / 255.0,
                 base.bg.g as f32 / 255.0,
                 base.bg.b as f32 / 255.0,
             );
             let bg_lum = lum(bg);
+            if bg_lum > 1.5 {
+                assert!(
+                    lum(t.key_black) >= 0.4,
+                    "{:?} 下亮色黑键不应接近纯黑: {:?}",
+                    base,
+                    t.key_black
+                );
+            } else {
+                assert!(
+                    lum(t.key_black) >= 0.12,
+                    "{:?} 下暗色黑键应保留可辨层次: {:?}",
+                    base,
+                    t.key_black
+                );
+            }
+            // 亮色下白键应与背景几乎同亮（不显脏）；暗色白键远离背景是设计如此
             if bg_lum > 1.5 {
                 assert!(
                     bg_lum - lum(t.key_white) < 0.3,

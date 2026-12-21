@@ -244,7 +244,7 @@ pub fn show(
                     )
                     .min_size(egui::vec2(label_w, h))
                     .corner_radius(3)
-                    .fill(crate::theme::selected_bg()),
+                    .fill(crate::theme::accent_soft()),
                 );
                 if scale_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -512,7 +512,7 @@ pub fn show_auto_buttons(
     }
 }
 
-/// 单个工具按钮：图标按钮，选中态用 `selected_bg` 底 + 强调色图标。
+/// 单个工具按钮：图标按钮，选中态用统一的 `accent_soft` 底 + 强调色图标。
 /// 返回悬停时的提示文案（未悬停 = None）。
 fn tool_button(
     ui: &mut egui::Ui,
@@ -526,7 +526,7 @@ fn tool_button(
     } else {
         crate::theme::text_primary()
     };
-    let sel_bg = is_active.then(crate::theme::selected_bg);
+    let sel_bg = is_active.then(crate::theme::accent_soft);
     let resp = ui
         .push_id(("tool_bar_btn", tool.pin_index()), |ui| {
             crate::widgets::flat::flat_button_filled_ghost(
@@ -644,7 +644,7 @@ fn icon_button_at(
     } else {
         crate::theme::text_primary()
     };
-    let sel_bg = is_active.then(crate::theme::selected_bg);
+    let sel_bg = is_active.then(crate::theme::accent_soft);
     let rect = egui::Rect::from_center_size(center, btn_size);
     ui.push_id(id_salt, |ui| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {

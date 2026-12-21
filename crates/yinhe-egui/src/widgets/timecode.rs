@@ -302,7 +302,7 @@ pub fn show_timecode_display(
     let widths = slot_widths(ui, doc);
     let total = widths.iter().sum::<f32>() + FIELD_GAP * 5.0 + METER_WIDTH;
     let mut bufs = current_buffers(ui, &values);
-    let accent = crate::theme::accent_text();
+    let value_color = crate::theme::text_primary();
 
     // 输入框按单行高布局；父级栏的 interact_size.y 不能让 TextEdit 继承，
     // 否则每个输入框会被撑高。
@@ -329,7 +329,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(0),
-            text_edit(bpm_id, &mut bufs.bpm, widths[0], VALUE_H, accent),
+            text_edit(bpm_id, &mut bufs.bpm, widths[0], VALUE_H, value_color),
         )
         .accessible_name(t!("hint.timecode.bpm"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.bpm"));
@@ -347,7 +347,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(1),
-            text_edit(sig_id, &mut bufs.time_sig, widths[1], VALUE_H, accent),
+            text_edit(sig_id, &mut bufs.time_sig, widths[1], VALUE_H, value_color),
         )
         .accessible_name(t!("hint.timecode.timesig"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.timesig"));
@@ -366,7 +366,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(2),
-            text_edit(ppq_id, &mut bufs.ppq, widths[2], VALUE_H, accent),
+            text_edit(ppq_id, &mut bufs.ppq, widths[2], VALUE_H, value_color),
         )
         .accessible_name(t!("hint.timecode.ppq"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.ppq"));
@@ -386,7 +386,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(3),
-            text_edit(pos_id, &mut bufs.pos, widths[3], VALUE_H, accent),
+            text_edit(pos_id, &mut bufs.pos, widths[3], VALUE_H, value_color),
         )
         .accessible_name(t!("hint.timecode.position"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.position"));
@@ -416,7 +416,7 @@ pub fn show_timecode_display(
     let resp = ui
         .put(
             cell(4),
-            text_edit(time_id, &mut bufs.time, widths[4], VALUE_H, accent),
+            text_edit(time_id, &mut bufs.time, widths[4], VALUE_H, value_color),
         )
         .accessible_name(t!("hint.timecode.seconds"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.timecode.seconds"));

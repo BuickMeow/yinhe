@@ -21,7 +21,7 @@ pub(crate) fn draw_track_lanes(
     lh: f32,
     scroll_y: f32,
 ) {
-    painter.rect_filled(rect, 0.0, crate::theme::app_bg());
+    painter.rect_filled(rect, 0.0, crate::theme::canvas_bg());
     let lb_w = view.base.left_panel_width;
     let w = rect.width();
     for row in first_row..last_row {
@@ -36,7 +36,7 @@ pub(crate) fn draw_track_lanes(
             continue;
         }
         let y = rect.min.y + row as f32 * lh - scroll_y;
-        let col = crate::theme::stripe_bg();
+        let col = crate::theme::canvas_stripe();
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(rect.min.x + lb_w, y), egui::vec2(w - lb_w, lh)),
             0.0,

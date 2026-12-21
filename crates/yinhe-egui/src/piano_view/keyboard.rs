@@ -206,7 +206,7 @@ fn paint_highlights(
     highlights: KeyHighlights<'_>,
     horizontal: bool,
 ) {
-    let sel_bg = crate::theme::selected_bg();
+    let sel_bg = crate::theme::accent_soft();
     let sel_overlay = overlay_color(sel_bg, 0.4);
     for (idx, &playing) in highlights.playing.iter().enumerate() {
         let key = idx as u8;
@@ -241,8 +241,8 @@ fn paint_key_faces(
 ) {
     let stroke_color = crate::theme::rgb_to_color32(theme.key_black);
     let stroke = egui::Stroke::new((kh * 0.0833).clamp(0.5, 2.0), stroke_color);
-    let scale_overlay = overlay_color(crate::theme::selected_bg(), 0.28);
-    let root_overlay = overlay_color(crate::theme::selected_bg(), 0.62);
+    let scale_overlay = overlay_color(crate::theme::accent_soft(), 0.28);
+    let root_overlay = overlay_color(crate::theme::accent_soft(), 0.62);
     // 白键先画、黑键后画。
     for black in [false, true] {
         for idx in 0..KEY_COUNT {
@@ -441,7 +441,7 @@ fn degree_of(working: WorkingScale, key: u16) -> u8 {
 
 fn scale_key_color(view: &PianoRollView, key: u16, theme: &GpuTheme) -> egui::Color32 {
     if view.layout.is_root(key) {
-        crate::theme::selected_bg()
+        crate::theme::accent_soft()
     } else {
         crate::theme::rgb_to_color32(theme.key_white)
     }

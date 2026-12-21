@@ -269,7 +269,7 @@ pub(crate) fn icon_button_sized(
     resp
 }
 
-/// 单行文本输入框：CSS `.input`（surface-2、圆角 8、高 32、聚焦环）。
+/// 单行文本输入框：CSS `.input`（独立输入底色、圆角 8、聚焦环）。
 pub(crate) fn text_field(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -308,7 +308,7 @@ pub(crate) fn search_field(
     )
 }
 
-/// 多行文本输入框：surface-2 底、圆角 8，复用 TextEdit 多行编辑。
+/// 多行文本输入框：独立输入底色、圆角 8，复用 TextEdit 多行编辑。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn text_area(
     ui: &mut egui::Ui,
@@ -335,9 +335,9 @@ pub(crate) fn text_area(
             );
         }
         let fill = if !enabled {
-            mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
+            mix(tokens.palette.input, tokens.palette.bg, 0.35)
         } else {
-            tokens.palette.surface_2
+            tokens.palette.input
         };
         ui.painter().rect_filled(rect, radius, fill);
         if focused {
@@ -445,11 +445,11 @@ fn text_field_impl(
             );
         }
         let fill = if !enabled {
-            mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
+            mix(tokens.palette.input, tokens.palette.bg, 0.35)
         } else if hovered {
-            tokens.palette.surface_hover
+            crate::theme::hover_color(tokens.palette.input)
         } else {
-            tokens.palette.surface_2
+            tokens.palette.input
         };
         ui.painter().rect_filled(rect, radius, fill);
         if focused {
@@ -1051,11 +1051,11 @@ pub(crate) fn combo_button(
     resp.widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, enabled, label.to_owned()));
     if ui.is_rect_visible(rect) {
         let bg = if !enabled {
-            mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
+            mix(tokens.palette.input, tokens.palette.bg, 0.35)
         } else if resp.hovered() {
-            tokens.palette.surface_hover
+            crate::theme::hover_color(tokens.palette.input)
         } else {
-            tokens.palette.surface_2
+            tokens.palette.input
         };
         ui.painter().rect_filled(rect, radius, bg);
         if resp.has_focus() && enabled {
@@ -1357,9 +1357,9 @@ fn numeric_field_impl<Num: egui::emath::Numeric>(
 
     if ui.is_rect_visible(rect) {
         let bg = if enabled {
-            tokens.palette.surface_2
+            tokens.palette.input
         } else {
-            mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
+            mix(tokens.palette.input, tokens.palette.bg, 0.35)
         };
         ui.painter().rect_filled(rect, radius, bg);
         for (r, interaction, icon) in [

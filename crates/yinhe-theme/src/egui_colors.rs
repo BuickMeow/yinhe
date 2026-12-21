@@ -40,11 +40,11 @@ fn c32(c: Rgba) -> Color32 {
 pub struct Theme {
     // ── 背景 / 面板 ──
     pub app_bg: Color32,
-    /// 岛间间隙露出的工作区底色（比 `app_bg` 更暗，亮暗主题统一）。
+    /// 岛间间隙/窗口外围。
     pub workspace_bg: Color32,
     pub control_bg: Color32,
-    pub control_selected_bg: Color32,
-    // ── 表面阶梯（岛永远比外围亮）──
+    pub input_bg: Color32,
+    // ── 表面阶梯（外围 < 工具栏 < 面板 < 卡片 < 控件 < 悬停）──
     pub bg_elevated: Color32,
     pub surface: Color32,
     pub surface_2: Color32,
@@ -71,18 +71,15 @@ pub struct Theme {
     pub accent: Color32,
     /// 强调色文字档（满足 AA）。
     pub accent_text: Color32,
-    /// 稍淡的强调色（背景混强调色 50%）：用于需要比 `selected_bg` 更醒目的
-    /// 大面积填充（如旋钮扇形），仍跟随主题亮暗与色相。
+    /// 统一的大面积浅色选中底（面板底色混固定强调原色），
+    /// UI Kit 与旧组件共用同一份颜色语义。
     pub accent_soft: Color32,
-    /// 半透明强调底（UI Kit accent_soft 语义）。
-    pub accent_soft_tint: Color32,
     /// 实色强调按钮悬停色。
     pub accent_hover: Color32,
     /// 强调色强调/按下档。
     pub accent_strong: Color32,
     pub accent_border: Color32,
     pub on_accent: Color32,
-    pub selected_bg: Color32,
     pub contrast_fg: Color32,
     // ── 按钮 / 边框 ──
     pub btn_bg: Color32,
@@ -98,6 +95,9 @@ pub struct Theme {
     pub warning_hover: Color32,
     pub warning_soft: Color32,
     pub on_warning: Color32,
+    pub success: Color32,
+    pub success_text: Color32,
+    pub on_success: Color32,
     pub mute_active: Color32,
     pub solo_active: Color32,
     // ── 标尺 / 网格线 ──
@@ -108,8 +108,14 @@ pub struct Theme {
     /// 标尺/滚动条轨道底色（比背景更暗）。
     pub track_bg: Color32,
     pub stripe_bg: Color32,
-    /// 线条统一色（egui 原生控件描边、分割条、网格、滑块、八度线）。
+    /// 界面线条统一色（egui 原生控件描边、分割条、滑块）；网格/八度线不再引用它。
     pub line_fg: Color32,
+    // ── 独立画布 / 网格 ──
+    pub canvas_bg: Color32,
+    pub canvas_stripe: Color32,
+    pub key_white: Color32,
+    pub key_black: Color32,
+    pub octave_line: Color32,
     // ── 光标 / 选框 ──
     pub marquee_fill_alpha: f32,
     pub marquee_stroke_alpha: f32,
@@ -128,7 +134,7 @@ impl Theme {
             app_bg: c32(res.app_bg),
             workspace_bg: c32(res.workspace_bg),
             control_bg: c32(res.control_bg),
-            control_selected_bg: c32(res.control_selected_bg),
+            input_bg: c32(res.input_bg),
             bg_elevated: c32(res.bg_elevated),
             surface: c32(res.surface),
             surface_2: c32(res.surface_2),
@@ -150,12 +156,10 @@ impl Theme {
             accent: c32(res.accent),
             accent_text: c32(res.accent_text),
             accent_soft: c32(res.accent_soft),
-            accent_soft_tint: c32(res.accent_soft_tint),
             accent_hover: c32(res.accent_hover),
             accent_strong: c32(res.accent_strong),
             accent_border: c32(res.accent_border),
             on_accent: c32(res.on_accent),
-            selected_bg: c32(res.selected_bg),
             contrast_fg: c32(res.contrast_fg),
             btn_bg: c32(res.btn_bg),
             danger: c32(res.danger),
@@ -169,6 +173,9 @@ impl Theme {
             warning_hover: c32(res.warning_hover),
             warning_soft: c32(res.warning_soft),
             on_warning: c32(res.on_warning),
+            success: c32(res.success),
+            success_text: c32(res.success_text),
+            on_success: c32(res.on_success),
             mute_active: c32(res.mute_active),
             solo_active: c32(res.solo_active),
             measure_label: c32(res.measure_label),
@@ -177,6 +184,11 @@ impl Theme {
             track_bg: c32(res.track_bg),
             stripe_bg: c32(res.stripe_bg),
             line_fg: c32(res.line_fg),
+            canvas_bg: c32(res.canvas_bg),
+            canvas_stripe: c32(res.canvas_stripe),
+            key_white: c32(res.key_white),
+            key_black: c32(res.key_black),
+            octave_line: c32(res.octave_line),
             marquee_fill_alpha: res.marquee_fill_alpha,
             marquee_stroke_alpha: res.marquee_stroke_alpha,
             hover_mix: res.hover_mix,
@@ -185,13 +197,9 @@ impl Theme {
         }
     }
 
-    /// 统一悬浮色：按主题对比度缩放混合比例（暗色向主文字提亮，亮色向黑压暗）。
+    /// 统一悬浮色：两套模式都向白端轻微提亮（符合亮色控件「抬升」层级）。
     pub fn hovered(&self, base: Color32) -> Color32 {
-        if self.dark_mode {
-            mix(base, self.text_primary, self.hover_mix)
-        } else {
-            mix(base, Color32::BLACK, self.hover_mix)
-        }
+        mix(base, Color32::WHITE, self.hover_mix)
     }
 
     /// 统一按下色：比悬浮更重一档，同样随对比度缩放。
@@ -260,8 +268,8 @@ mod tests {
         let t = derive_theme_config(&ThemeConfig::GRAPHITE, ThemeMode::Dark);
         assert!(t.dark_mode);
         assert!(lum(t.text_primary) > lum(t.app_bg));
-        assert!(lum(t.surface) > lum(t.app_bg), "岛应比外围亮");
-        assert!(lum(t.bg_elevated) > lum(t.app_bg));
+        assert!(lum(t.bg_elevated) > lum(t.app_bg), "顶部工具栏比面板亮");
+        assert!(lum(t.surface) > lum(t.bg_elevated), "卡片继续向亮端展开");
         assert!(lum(t.workspace_bg) < lum(t.app_bg), "间隙露出更暗底色");
         assert!(lum(t.line_fg) > lum(t.app_bg), "暗底线条应比背景亮");
         assert_eq!(t.contrast_fg, Color32::WHITE);
@@ -276,10 +284,10 @@ mod tests {
         let t = derive_theme_config(&ThemeConfig::PAPER, ThemeMode::Light);
         assert!(!t.dark_mode);
         assert!(lum(t.text_primary) < lum(t.app_bg));
-        assert!(lum(t.surface) > lum(t.app_bg), "亮色卡片也应比外围亮");
+        assert!(lum(t.surface) > lum(t.app_bg), "亮色卡片比面板亮");
         assert!(
-            lum(t.surface_3) < lum(t.surface) && lum(t.surface_2) < lum(t.app_bg),
-            "亮色控件应比卡片/页面更暗"
+            lum(t.surface_hover) > lum(t.surface_2) && lum(t.surface_2) > lum(t.surface),
+            "亮色控件层级也向亮端展开"
         );
         assert!(lum(t.workspace_bg) < lum(t.app_bg));
         assert!(lum(t.line_fg) < lum(t.app_bg), "亮底线条应比背景暗");

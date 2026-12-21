@@ -2,7 +2,9 @@ use std::ops::RangeInclusive;
 
 use eframe::egui;
 use rust_i18n::t;
-use yinhe_theme::config::{ACCENT_CHROMA_MAX, TINT_CHROMA_MAX};
+use yinhe_theme::base::Rgba;
+use yinhe_theme::color::Oklch;
+use yinhe_theme::config::{GRID_STRENGTH_DEFAULT, GRID_STRENGTH_MAX, TINT_CHROMA_MAX};
 use yinhe_theme::egui_colors::{Theme, contrast_text, derive_theme_config, mix};
 use yinhe_theme::{ThemeConfig, ThemeMode};
 
@@ -12,6 +14,17 @@ use crate::ui_kit::controls;
 use crate::ui_kit::layout::SlotRow;
 use crate::ui_kit::tokens::Tokens;
 use yinhe_editor_core::audio_settings::CustomTheme;
+
+/// 强调色常用色块（点击直接替换固定原色）。
+const ACCENT_SWATCHES: [Rgba; 7] = [
+    Rgba::new(0x00, 0x78, 0xD4, 255),
+    Rgba::new(0x7A, 0x6B, 0xE0, 255),
+    Rgba::new(0xD6, 0x5A, 0x86, 255),
+    Rgba::new(0xE5, 0x48, 0x4D, 255),
+    Rgba::new(0xE0, 0x8A, 0x1E, 255),
+    Rgba::new(0x1F, 0x9D, 0x6B, 255),
+    Rgba::new(0x0E, 0x9A, 0xA7, 255),
+];
 
 fn localized_custom_name(locale: &str, id: u64) -> String {
     if locale.starts_with("zh") {
@@ -118,7 +131,193 @@ fn switch_row(ui: &mut egui::Ui, tokens: &Tokens, title: &str, value: &mut bool)
     *value != before
 }
 
-/// 面板主入口：明暗模式 + 连续参数（明度/染色/对比度/强调色/画布明度）+ 环境色预设卡。
+/// 十六进制输入框：颜色外部变化时同步文本，输入合法色号时实时更新颜色。
+fn hex_field(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    color: &mut Rgba,
+    width: f32,
+    id_salt: &str,
+) -> bool {
+    let state_id = ui.make_persistent_id((id_salt, "hex_state"));
+    let mut state: (String, Rgba) = ui
+        .data(|d| d.get_temp(state_id))
+        .unwrap_or_else(|| (color.to_hex_rgb(), *color));
+    if state.1 != *color {
+        state = (color.to_hex_rgb(), *color);
+    }
+    let mut text = state.0.clone();
+    let resp = controls::text_field(
+        ui,
+        tokens,
+        &mut text,
+        width,
+        "#RRGGBB",
+        (id_salt, "field"),
+        true,
+    );
+    let mut changed = false;
+    if resp.changed() {
+        state.0 = text.clone();
+        if let Some(parsed) = Rgba::from_hex(&text) {
+            if parsed != *color {
+                *color = parsed;
+                changed = true;
+            }
+            state.1 = parsed;
+        }
+    } else if resp.lost_focus() {
+        state = (color.to_hex_rgb(), *color);
+    } else if state.0 != text {
+        state.0 = text;
+    }
+    ui.data_mut(|d| d.insert_temp(state_id, state));
+    changed
+}
+
+/// 色块按钮：点击以后直接采用该色号。
+fn color_swatch(ui: &mut egui::Ui, tokens: &Tokens, color: Rgba, selected: bool) -> bool {
+    let side = tokens.px(20.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hex = color.to_hex_rgb();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hex.clone()));
+    if ui.is_rect_visible(rect) {
+        let c = if resp.hovered() {
+            crate::theme::hover_color(color.to_color32())
+        } else {
+            color.to_color32()
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(5), c);
+        if selected {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                egui_material_icons::icons::ICON_CHECK.codepoint,
+                egui::FontId::new(
+                    tokens.px(13.0),
+                    egui_material_icons::icons::ICON_CHECK.font_family(),
+                ),
+                contrast_text(c),
+            );
+        }
+    }
+    resp.clicked()
+}
+
+/// 颜色输入行：色块取色器 + HEX 输入框。
+fn color_row(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    title: &str,
+    color: &mut Rgba,
+    id_salt: &str,
+) -> bool {
+    let control_w = tokens.px(148.0);
+    let mut changed = false;
+    set_row_slot(ui, title, control_w, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width().max(1.0), tokens.px(32.0)),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = tokens.px(6.0);
+                let h = crate::widgets::control::h(ui.ctx());
+                let mut c32 = color.to_color32();
+                let picker = crate::widgets::color_picker::color_edit_button(
+                    ui,
+                    &mut c32,
+                    egui::vec2(h, h),
+                    title,
+                );
+                if picker.changed() {
+                    *color = Rgba::from_color32(c32).opaque();
+                    changed = true;
+                }
+                changed |= hex_field(ui, tokens, color, 84.0, id_salt);
+            },
+        );
+    });
+    changed
+}
+
+/// 强调色行：常用色块 + 自定义取色器 + HEX 输入框。
+fn accent_row(ui: &mut egui::Ui, tokens: &Tokens, title: &str, color: &mut Rgba) -> bool {
+    let control_w = tokens.px(300.0);
+    let mut changed = false;
+    set_row_slot(ui, title, control_w, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width().max(1.0), tokens.px(32.0)),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = tokens.px(4.0);
+                for sw in ACCENT_SWATCHES {
+                    if color_swatch(ui, tokens, sw, *color == sw) {
+                        *color = sw;
+                        changed = true;
+                    }
+                }
+                ui.add_space(tokens.px(2.0));
+                let h = crate::widgets::control::h(ui.ctx());
+                let mut c32 = color.to_color32();
+                let picker = crate::widgets::color_picker::color_edit_button(
+                    ui,
+                    &mut c32,
+                    egui::vec2(h, h),
+                    title,
+                );
+                if picker.changed() {
+                    *color = Rgba::from_color32(c32).opaque();
+                    changed = true;
+                }
+                changed |= hex_field(ui, tokens, color, 78.0, "theme_accent_hex");
+            },
+        );
+    });
+    changed
+}
+
+/// 高级颜色设置折叠标题。返回本帧是否被点击。
+fn advanced_toggle(ui: &mut egui::Ui, tokens: &Tokens, title: &str, open: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(1.0), tokens.px(32.0)),
+        egui::Sense::click(),
+    );
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.to_owned()));
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                egui::CornerRadius::same(8),
+                tokens.palette.surface_hover,
+            );
+        }
+        let font = egui::FontId::proportional(tokens.px(crate::theme::BODY_FONT));
+        ui.painter().text(
+            egui::pos2(rect.min.x + tokens.px(14.0), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            font.clone(),
+            tokens.palette.text,
+        );
+        let icon = if open {
+            egui_material_icons::icons::ICON_EXPAND_LESS
+        } else {
+            egui_material_icons::icons::ICON_EXPAND_MORE
+        };
+        ui.painter().text(
+            egui::pos2(rect.max.x - tokens.px(14.0), rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            icon.codepoint.to_string(),
+            egui::FontId::new(tokens.px(18.0), icon.font_family()),
+            tokens.palette.text_3,
+        );
+    }
+    resp.clicked()
+}
+
+/// 面板主入口：外观基础项（明暗/亮度/强调色/网格强度）+ 预设卡 + 折叠高级颜色设置。
 pub fn show_theme_tab(
     ui: &mut egui::Ui,
     settings: &mut AudioSettings,
@@ -134,13 +333,11 @@ pub fn show_theme_tab(
     let tokens = Tokens::active(&ctx);
     let mut mode = settings.theme_mode;
     let mut cfg = settings.active_theme_config().sanitize();
-    let mut resolved = cfg.resolve(mode);
     let changed_mode_before = settings.theme_mode;
 
-    // ── 连续调节卡 ──
+    // ── 外观基础卡（默认折叠之外）──
     let mut edited = false;
     set_card(ui, |ui| {
-        // 明暗模式：只切换显示模式，不修改任何主题参数。
         let seg_h = crate::widgets::control::h(&ctx);
         let light = t!("settings.theme.light").to_string();
         let dark = t!("settings.theme.dark").to_string();
@@ -172,7 +369,6 @@ pub fn show_theme_tab(
         );
         if let Some(next) = mode_clicked {
             mode = next;
-            resolved = cfg.resolve(mode);
         }
 
         let mut lightness = cfg.slot(mode).lightness;
@@ -189,63 +385,23 @@ pub fn show_theme_tab(
             cfg.slot_mut(mode).lightness = lightness;
             edited = true;
         }
-        if slider_row(
+        if accent_row(
             ui,
             &tokens,
-            t!("settings.theme.tint_hue").as_ref(),
-            &mut cfg.tint_hue,
-            0.0..=360.0,
-            ThemeConfig::GRAPHITE.tint_hue,
-            |v| format!("{v:.0}°"),
-        ) {
-            edited = true;
-        }
-        let mut tint_pct = cfg.tint_chroma / TINT_CHROMA_MAX * 100.0;
-        if slider_row(
-            ui,
-            &tokens,
-            t!("settings.theme.tint_chroma").as_ref(),
-            &mut tint_pct,
-            0.0..=100.0,
-            ThemeConfig::GRAPHITE.tint_chroma / TINT_CHROMA_MAX * 100.0,
-            |v| format!("{v:.0}%"),
-        ) {
-            cfg.tint_chroma = tint_pct / 100.0 * TINT_CHROMA_MAX;
-            edited = true;
-        }
-        if slider_row(
-            ui,
-            &tokens,
-            t!("settings.theme.contrast").as_ref(),
-            &mut cfg.contrast,
-            yinhe_theme::config::CONTRAST_MIN..=yinhe_theme::config::CONTRAST_MAX,
-            ThemeConfig::GRAPHITE.contrast,
-            |v| format!("{v:.2}×"),
+            t!("settings.theme.accent_color").as_ref(),
+            &mut cfg.accent,
         ) {
             edited = true;
         }
         if slider_row(
             ui,
             &tokens,
-            t!("settings.theme.accent_hue").as_ref(),
-            &mut cfg.accent_hue,
-            0.0..=360.0,
-            ThemeConfig::GRAPHITE.accent_hue,
-            |v| format!("{v:.0}°"),
+            t!("settings.theme.grid_strength").as_ref(),
+            &mut cfg.grid_strength,
+            0.0..=GRID_STRENGTH_MAX,
+            GRID_STRENGTH_DEFAULT,
+            |v| format!("{:.0}%", v * 100.0),
         ) {
-            edited = true;
-        }
-        let mut accent_pct = cfg.accent_chroma / ACCENT_CHROMA_MAX * 100.0;
-        if slider_row(
-            ui,
-            &tokens,
-            t!("settings.theme.accent_chroma").as_ref(),
-            &mut accent_pct,
-            0.0..=100.0,
-            ThemeConfig::GRAPHITE.accent_chroma / ACCENT_CHROMA_MAX * 100.0,
-            |v| format!("{v:.0}%"),
-        ) {
-            cfg.accent_chroma = accent_pct / 100.0 * ACCENT_CHROMA_MAX;
             edited = true;
         }
     });
@@ -255,61 +411,18 @@ pub fn show_theme_tab(
         settings.theme_mode = mode;
         settings.theme_config = Some(cfg);
         crate::theme::set_theme_config(&cfg, mode);
-        resolved = cfg.resolve(mode);
         changed = true;
     }
     if edited {
-        // 可读性吸附：把滑杆值立刻收拢到当前模式可行边界，避免显示值与实际生效值不一致。
+        // 可读性吸附：把修改值立刻收拢到当前模式可行边界，再写入自定义主题。
         cfg = cfg.sanitize();
         let resolved_after = cfg.resolve(mode);
         cfg.slot_mut(mode).lightness = resolved_after.resolved_lightness;
         commit_edit(settings, cfg, mode);
-        resolved = resolved_after;
+        let _ = resolved_after;
         changed = true;
     } else if settings.theme_config.is_none() {
-        // 旧配置首次进入：把迁移结果写回，后续保存不再依赖旧 theme_base。
         settings.theme_config = Some(cfg);
-    }
-
-    // ── 画布明度（独立于界面主题，None 表示跟随当前界面明度）──
-    ui.add_space(tokens.px(12.0));
-    let mut canvas_changed = false;
-    set_card(ui, |ui| {
-        let mut follow = cfg.slot(mode).canvas_lightness.is_none();
-        if switch_row(
-            ui,
-            &tokens,
-            t!("settings.theme.canvas_follow").as_ref(),
-            &mut follow,
-        ) {
-            cfg.slot_mut(mode).canvas_lightness = if follow {
-                None
-            } else {
-                Some(resolved.resolved_canvas_lightness)
-            };
-            canvas_changed = true;
-        }
-        let mut canvas_l = cfg
-            .slot(mode)
-            .canvas_lightness
-            .unwrap_or(resolved.resolved_canvas_lightness);
-        if slider_row(
-            ui,
-            &tokens,
-            t!("settings.theme.canvas_lightness").as_ref(),
-            &mut canvas_l,
-            yinhe_theme::config::CANVAS_LIGHTNESS_MIN..=yinhe_theme::config::CANVAS_LIGHTNESS_MAX,
-            resolved.resolved_lightness,
-            |v| format!("{v:.2}"),
-        ) {
-            cfg.slot_mut(mode).canvas_lightness = Some(canvas_l);
-            canvas_changed = true;
-        }
-    });
-    if canvas_changed {
-        cfg = cfg.sanitize();
-        commit_edit(settings, cfg, mode);
-        changed = true;
     }
 
     // ── 预设卡列表（7 个环境色预设 + 自定义）──
@@ -686,6 +799,120 @@ pub fn show_theme_tab(
         settings.ui_session.rename_buffer = ct.name.clone();
     }
 
+    // ── 高级颜色设置（默认折叠）──
+    ui.add_space(tokens.px(12.0));
+    let open_id = ui.make_persistent_id("theme_advanced_open");
+    let mut advanced_open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if advanced_toggle(
+        ui,
+        &tokens,
+        t!("settings.theme.advanced").as_ref(),
+        advanced_open,
+    ) {
+        advanced_open = !advanced_open;
+        ui.data_mut(|d| d.insert_temp(open_id, advanced_open));
+    }
+    if advanced_open {
+        // 预设卡可能在本帧刚刚切换主题，重新读取当前配置再绘制高级项。
+        let mut adv_cfg = settings.active_theme_config().sanitize();
+        let adv_resolved = adv_cfg.resolve(mode);
+        let mut adv_edited = false;
+        let mut reset_requested = false;
+        ui.add_space(tokens.px(8.0));
+        set_card(ui, |ui| {
+            if slider_row(
+                ui,
+                &tokens,
+                t!("settings.theme.contrast").as_ref(),
+                &mut adv_cfg.contrast,
+                yinhe_theme::config::CONTRAST_MIN..=yinhe_theme::config::CONTRAST_MAX,
+                ThemeConfig::GRAPHITE.contrast,
+                |v| format!("{v:.2}×"),
+            ) {
+                adv_edited = true;
+            }
+
+            // 界面底色：通过完整色号反推面板明度/环境染色，保留高级取色自由。
+            let mut base_color = adv_resolved.app_bg;
+            if color_row(
+                ui,
+                &tokens,
+                t!("settings.theme.base_color").as_ref(),
+                &mut base_color,
+                "theme_base_color",
+            ) {
+                let ok = Oklch::from_rgba(base_color);
+                if ok.c > 0.001 {
+                    adv_cfg.tint_hue = ok.h;
+                }
+                adv_cfg.tint_chroma = ok.c.min(TINT_CHROMA_MAX);
+                adv_cfg.slot_mut(mode).lightness = ok.l;
+                adv_edited = true;
+            }
+
+            // 编辑画布：自动跟随主题/亮度，或自定义完整画布色号。
+            let mut canvas_follow = adv_cfg.slot(mode).canvas_color.is_none();
+            if switch_row(
+                ui,
+                &tokens,
+                t!("settings.theme.canvas_follow").as_ref(),
+                &mut canvas_follow,
+            ) {
+                adv_cfg.slot_mut(mode).canvas_color = if canvas_follow {
+                    None
+                } else {
+                    Some(adv_resolved.canvas_bg)
+                };
+                adv_edited = true;
+            }
+            let mut canvas_color = adv_cfg
+                .slot(mode)
+                .canvas_color
+                .unwrap_or(adv_resolved.canvas_bg);
+            if color_row(
+                ui,
+                &tokens,
+                t!("settings.theme.canvas_color").as_ref(),
+                &mut canvas_color,
+                "theme_canvas_color",
+            ) {
+                adv_cfg.slot_mut(mode).canvas_color = Some(canvas_color);
+                adv_edited = true;
+            }
+
+            let mut reset_row = false;
+            set_row_slot(ui, "", tokens.px(108.0), |ui| {
+                let btn = controls::button(
+                    ui,
+                    &tokens,
+                    t!("settings.theme.reset_defaults").as_ref(),
+                    controls::ButtonKind::Secondary,
+                    true,
+                );
+                if btn.clicked() {
+                    reset_row = true;
+                }
+            });
+            if reset_row {
+                reset_requested = true;
+            }
+        });
+        if reset_requested {
+            settings.theme_config = Some(ThemeConfig::GRAPHITE);
+            settings.theme_preset = "graphite".to_string();
+            settings.theme_mode = mode;
+            crate::theme::set_theme_config(&ThemeConfig::GRAPHITE, mode);
+            changed = true;
+        } else if adv_edited {
+            adv_cfg = adv_cfg.sanitize();
+            let res_after = adv_cfg.resolve(mode);
+            adv_cfg.slot_mut(mode).lightness = res_after.resolved_lightness;
+            commit_edit(settings, adv_cfg, mode);
+            let _ = res_after;
+            changed = true;
+        }
+    }
+
     changed
 }
 
@@ -794,17 +1021,9 @@ mod tests {
     }
 
     #[test]
-    fn theme_tab_exposes_sliders() {
+    fn theme_tab_exposes_primary_sliders_and_hides_low_level_parameters() {
         let h = theme_harness(AudioSettings::default());
-        for key in [
-            "settings.theme.lightness",
-            "settings.theme.tint_hue",
-            "settings.theme.tint_chroma",
-            "settings.theme.contrast",
-            "settings.theme.accent_hue",
-            "settings.theme.accent_chroma",
-            "settings.theme.canvas_lightness",
-        ] {
+        for key in ["settings.theme.lightness", "settings.theme.grid_strength"] {
             let label = t!(key).to_string();
             assert!(
                 h.query_by_role_and_label(egui::Role::Slider, &label)
@@ -812,6 +1031,72 @@ mod tests {
                 "主题页应有滑杆 {label}"
             );
         }
+        for key in [
+            "settings.theme.tint_hue",
+            "settings.theme.tint_chroma",
+            "settings.theme.accent_hue",
+            "settings.theme.accent_chroma",
+            "settings.theme.contrast",
+            "settings.theme.canvas_lightness",
+        ] {
+            let label = t!(key).to_string();
+            assert!(
+                h.query_by_role_and_label(egui::Role::Slider, &label)
+                    .is_none(),
+                "底层参数 {label} 不应直接暴露"
+            );
+        }
+        assert!(
+            h.query_all_by_role(egui::Role::TextInput).next().is_some(),
+            "强调色应提供 HEX 输入框"
+        );
+    }
+
+    #[test]
+    fn advanced_section_is_collapsed_until_clicked() {
+        let mut h = theme_harness(AudioSettings::default());
+        let adv = t!("settings.theme.advanced").to_string();
+        let contrast = t!("settings.theme.contrast").to_string();
+        assert!(
+            h.query_by_role_and_label(egui::Role::Slider, &contrast)
+                .is_none(),
+            "高级设置默认折叠"
+        );
+        h.query_by_role_and_label(egui::Role::Button, &adv)
+            .expect("应有高级设置折叠按钮")
+            .click();
+        h.step();
+        h.step();
+        assert!(
+            h.query_by_role_and_label(egui::Role::Slider, &contrast)
+                .is_some(),
+            "展开后应显示对比度滑杆"
+        );
+        let canvas = t!("settings.theme.canvas_follow").to_string();
+        assert!(
+            h.query_by_role_and_label(egui::Role::CheckBox, &canvas)
+                .is_some()
+                || h.query_by_role_and_label(egui::Role::Button, &canvas)
+                    .is_some(),
+            "展开后应显示画布跟随开关"
+        );
+    }
+
+    #[test]
+    fn accent_swatch_updates_fixed_accent_color() {
+        let mut h = theme_harness(AudioSettings::default());
+        let swatch_hex = "#E5484D";
+        h.query_by_role_and_label(egui::Role::Button, swatch_hex)
+            .expect("应渲染常用强调色块")
+            .click();
+        h.step();
+        h.step();
+        let cfg = h.state().active_theme_config();
+        assert_eq!(cfg.accent, Rgba::new(0xE5, 0x48, 0x4D, 255));
+        // 修改强调色应生成自定义主题，且不改变网格/界面底色的依赖关系。
+        assert!(h.state().theme_preset.parse::<u64>().ok().is_some());
+        let resolved = cfg.resolve(h.state().theme_mode);
+        assert_eq!(resolved.accent, cfg.accent);
     }
 
     #[test]
@@ -831,10 +1116,12 @@ mod tests {
         assert_eq!(id, settings.custom_themes[0].id);
 
         // 再改一次亮色参数应更新同一条自定义主题，并保留暗色槽位
+        let canvas = Rgba::new(40, 40, 40, 255);
         let cfg2 = ThemeConfig {
+            grid_strength: 0.4,
             light: ThemeLightness {
                 lightness: 0.88,
-                canvas_lightness: Some(0.40),
+                canvas_color: Some(canvas),
             },
             ..cfg
         };
@@ -843,7 +1130,8 @@ mod tests {
         let stored = settings.custom_themes[0].config.unwrap();
         assert_eq!(stored.dark.lightness, 0.30);
         assert_eq!(stored.light.lightness, 0.88);
-        assert_eq!(stored.light.canvas_lightness, Some(0.40));
+        assert_eq!(stored.light.canvas_color, Some(canvas));
+        assert_eq!(stored.grid_strength, 0.4);
         assert_eq!(settings.theme_mode, ThemeMode::Light);
     }
 

@@ -266,7 +266,8 @@ impl Notifications {
             let accent = match row.kind {
                 ToastKind::Warning => crate::theme::warning(),
                 ToastKind::Error => crate::theme::danger(),
-                _ => crate::theme::accent(),
+                ToastKind::Success => crate::theme::success(),
+                ToastKind::Info => crate::theme::accent(),
             };
             ui.painter()
                 .rect_filled(bar_rect, PROGRESS_RADIUS, accent.gamma_multiply(0.12));

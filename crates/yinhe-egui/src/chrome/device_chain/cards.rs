@@ -142,7 +142,7 @@ pub(super) fn effect_card(
         ),
     );
     paint_card_title(&painter, title_rect, is_selected, is_collapsed);
-    let title_fg = crate::theme::contrast_text(crate::theme::selected_bg());
+    let title_fg = crate::theme::contrast_text(crate::theme::accent_soft());
 
     let title_resp = ui.interact(
         title_rect,
@@ -314,9 +314,9 @@ fn paint_card_frame(painter: &egui::Painter, rect: egui::Rect) {
 /// 普通卡片用很轻的强调底色，选中卡片加深一档。
 fn paint_card_title(painter: &egui::Painter, rect: egui::Rect, selected: bool, collapsed: bool) {
     let fill = if selected {
-        crate::theme::selected_bg()
+        crate::theme::accent_soft()
     } else {
-        crate::theme::control_selected_bg()
+        crate::theme::control_bg()
     };
     // 展开态只有上方两角圆角（下缘接内容区）；收起态整张卡片就是标题条，
     // 四角都圆。
@@ -443,7 +443,7 @@ pub(super) fn instrument_card(
         ),
     );
     paint_card_title(&painter, title_rect, is_selected, is_collapsed);
-    let title_fg = crate::theme::contrast_text(crate::theme::selected_bg());
+    let title_fg = crate::theme::contrast_text(crate::theme::accent_soft());
 
     let title_resp = ui.interact(
         title_rect,

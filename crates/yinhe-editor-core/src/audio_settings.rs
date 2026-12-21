@@ -823,7 +823,7 @@ mod theme_migration_tests {
         let mut s: AudioSettings = serde_json::from_value(v).expect("old save loads");
         let loaded = s.theme_config.expect("legacy config migrated");
         assert_eq!(loaded.light.lightness, 0.925);
-        assert_eq!(loaded.light.canvas_lightness, None, "旧跟随值迁移为 None");
+        assert_eq!(loaded.light.canvas_color, None, "旧跟随值迁移为自动跟随");
         assert_eq!(loaded.dark, ThemeConfig::GRAPHITE.dark);
         assert_eq!(s.theme_mode, ThemeMode::Dark, "缺省等待迁移决定");
 
@@ -846,11 +846,11 @@ mod theme_migration_tests {
             contrast: 1.1,
             light: ThemeLightness {
                 lightness: 0.90,
-                canvas_lightness: Some(0.30),
+                canvas_color: Some(yinhe_theme::base::Rgba::new(30, 30, 30, 255)),
             },
             dark: ThemeLightness {
                 lightness: 0.20,
-                canvas_lightness: None,
+                canvas_color: None,
             },
             ..ThemeConfig::PAPER
         };

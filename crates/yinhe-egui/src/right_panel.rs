@@ -255,7 +255,7 @@ fn show_layout(
     ui.painter().rect_filled(
         content_rect,
         0.0,
-        crate::ui_kit::Tokens::active(ui.ctx()).palette.bg_elevated,
+        crate::ui_kit::Tokens::active(ui.ctx()).palette.bg,
     );
 
     let per_track_supported = audio.is_some();

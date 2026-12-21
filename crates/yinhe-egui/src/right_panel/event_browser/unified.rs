@@ -385,7 +385,7 @@ pub fn show_events(
                     ))
                     .color(color),
                 egui::vec2(icon_w, row_h),
-                active.then_some(crate::theme::selected_bg()),
+                active.then_some(crate::theme::accent_soft()),
                 true,
             );
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("event_browser.filter.title"));

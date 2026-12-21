@@ -827,7 +827,7 @@ mod tests {
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Rect(r)
-                    if r.fill == tokens.palette.surface_2 && r.rect.height() >= 18.0 =>
+                    if r.fill == tokens.palette.input && r.rect.height() >= 18.0 =>
                 {
                     Some(r.rect)
                 }

@@ -101,7 +101,7 @@ pub(crate) fn show(
     egui::Panel::top("title_bar")
         .show_separator_line(false)
         .frame(egui::Frame {
-            fill: crate::theme::workspace_bg(),
+            fill: crate::theme::bg_elevated(),
             inner_margin: egui::Margin::ZERO,
             outer_margin: egui::Margin::ZERO,
             ..Default::default()
@@ -682,7 +682,7 @@ mod tests {
         h.run();
         let label = t!("menu.file").to_string();
         let rect = h.get_by_label(label.as_str()).rect();
-        let hover_fill = crate::theme::hover_color(crate::theme::app_bg());
+        let hover_fill = crate::theme::hover_color(crate::theme::bg_elevated());
         fn has_fill(h: &Harness<'_, TbState>, rect: egui::Rect, fill: egui::Color32) -> bool {
             h.output().shapes.iter().any(|cs| {
                 matches!(&cs.shape, egui::Shape::Rect(r)

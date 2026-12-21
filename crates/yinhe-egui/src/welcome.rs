@@ -411,7 +411,7 @@ fn welcome_button(
 
     if ui.is_rect_visible(rect) {
         let base = if primary {
-            crate::theme::selected_bg()
+            crate::theme::accent_soft()
         } else {
             crate::theme::btn_bg()
         };

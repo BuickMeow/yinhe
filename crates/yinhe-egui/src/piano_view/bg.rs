@@ -88,7 +88,7 @@ fn paint_chromatic(
     kh: f32,
     view: &PianoRollView,
 ) {
-    let bk_color = crate::theme::stripe_bg();
+    let bk_color = crate::theme::key_black();
     for key in view.layout.visible_keys() {
         if !yinhe_types::is_black_key(key as u8) {
             continue;
@@ -108,9 +108,9 @@ fn paint_highlight(
     view: &PianoRollView,
     content_opacity: f32,
 ) {
-    let bk_color = crate::theme::stripe_bg();
-    let root_color = crate::theme::selected_bg().gamma_multiply(content_opacity);
-    let scale_color = crate::theme::selected_bg().gamma_multiply(content_opacity * 0.24);
+    let bk_color = crate::theme::key_black();
+    let root_color = crate::theme::accent_soft().gamma_multiply(content_opacity);
+    let scale_color = crate::theme::accent_soft().gamma_multiply(content_opacity * 0.24);
     for key in view.layout.visible_keys() {
         let Some(rect) = row_rect(content_rect, kb_w, kh, view, key) else {
             continue;
@@ -137,8 +137,8 @@ fn paint_scale(
     view: &PianoRollView,
     content_opacity: f32,
 ) {
-    let root_color = crate::theme::selected_bg().gamma_multiply(content_opacity);
-    let separator = crate::theme::line_fg().gamma_multiply(0.28);
+    let root_color = crate::theme::accent_soft().gamma_multiply(content_opacity);
+    let separator = crate::theme::octave_line().gamma_multiply(0.45);
     for key in view.layout.visible_keys() {
         let Some(rect) = row_rect(content_rect, kb_w, kh, view, key) else {
             continue;
@@ -203,7 +203,7 @@ fn paint_octave_lines(
     _kh: f32,
     view: &PianoRollView,
 ) {
-    let octave_line = crate::theme::line_fg();
+    let octave_line = crate::theme::octave_line();
     let content_left = content_rect.min.x + kb_w;
     let start = view.layout.start as usize;
     let end = view.layout.end() as usize;
@@ -283,7 +283,7 @@ fn paint_root_lines(
     kh: f32,
     view: &PianoRollView,
 ) {
-    let line_color = crate::theme::line_fg();
+    let line_color = crate::theme::octave_line();
     let content_left = content_rect.min.x + kb_w;
     for key in view.layout.visible_keys() {
         if !view.layout.is_root(key) {
