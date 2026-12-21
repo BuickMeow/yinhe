@@ -502,6 +502,29 @@ impl App {
             }
         }
 
+        // AR MIDI Clip / 音频片段右键编辑弹层（字段 + 原专用菜单）。
+        if let Some(idx) = self.docs.workspace_mut().active_doc {
+            let outcome = self
+                .docs
+                .workspace_mut()
+                .documents
+                .get_mut(idx)
+                .map(|doc| crate::widgets::clip_popup::show(ui.ctx(), doc))
+                .unwrap_or_default();
+            if outcome.audio_changed {
+                self.notify_audio_model_changed();
+            }
+            if let Some(action) = outcome.timeline_action {
+                self.apply_timeline_menu_actions(ui.ctx(), vec![action]);
+            }
+            if let Some(cmd) = outcome.audio_command
+                && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
+            {
+                crate::arrange::apply_audio_edit_commands(doc, &self.audio.library, vec![cmd]);
+                self.notify_audio_model_changed();
+            }
+        }
+
         // 事件顶栏 / Loop 右键编辑弹层。
         if let Some(idx) = self.docs.workspace_mut().active_doc {
             let outcome = self

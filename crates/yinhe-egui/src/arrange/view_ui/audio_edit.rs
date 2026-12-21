@@ -176,20 +176,15 @@ pub(crate) fn frame(
         return true;
     }
 
-    // ── 右键菜单（不消费左键）──
-    // 命中上下文只在右键时捕获；弹层打开期间即使指针离开片段也要继续绘制，
-    // 否则菜单会因命中条件不再成立而闪退。
-    let menu_ctx_id = ui.scope_id().with("arr_audio_menu_ctx");
+    // ── 右键：请求统一片段编辑弹层（字段 + 原音频菜单）──
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
-    let hover_hit = hover_pos
-        .filter(|pos| music_rect.contains(*pos))
-        .and_then(|pos| hit_test(view, geom, data, pos, rect).map(|hit| (pos, hit)));
-    if let Some((pos, (track, clip))) = hover_hit.as_ref() {
-        let pos = *pos;
-        let track = *track;
+    if let Some(pos) = hover_pos.filter(|pos| music_rect.contains(*pos))
+        && let Some((track, clip)) = hit_test(view, geom, data, pos, rect)
+    {
         crate::widgets::hint::set(ui.ctx(), rust_i18n::t!("hint.arrange.audio_clip"));
-        let secondary = ui.input(|i| i.pointer.secondary_clicked());
-        if secondary && !crate::view_interaction::overlay_at(ui.ctx(), pos) {
+        if ui.input(|i| i.pointer.secondary_clicked())
+            && !crate::view_interaction::overlay_at(ui.ctx(), pos)
+        {
             let selected_ids = selected_ids_for(edit, track, clip.id);
             let split_at =
                 pointer_seconds(pos.x - rect.min.x, view, data).max(clip.start_seconds + 0.001);
@@ -198,41 +193,19 @@ pub(crate) fn frame(
                 .cursor_tick
                 .map(|t| data.tempo_map.tick_to_seconds(t.max(0.0) as u64))
                 .unwrap_or(clip.start_seconds + clip.duration_seconds);
-            let ctx = AudioMenuCtx {
-                doc: crate::context_menu_target::active_doc_identity(ui.ctx()),
-                track: track as u16,
-                clip_id: clip.id,
-                split_at,
-                can_split,
-                duplicate_delta: duplicate_target - clip.start_seconds,
-                selected_ids,
-            };
-            ui.data_mut(|d| d.insert_temp(menu_ctx_id, ctx));
-        }
-    }
-    let audio_ctx = ui.data(|d| d.get_temp::<AudioMenuCtx>(menu_ctx_id));
-    if let Some(ctx) = audio_ctx {
-        let resp_id = egui::Id::unique(("arr_audio_ctx", ctx.track, ctx.clip_id));
-        let popup_open = egui::Popup::is_id_open(ui.ctx(), resp_id.with("popup"));
-        let hovering_same_clip = hover_hit.as_ref().is_some_and(|(_, (track, clip))| {
-            *track == ctx.track as usize && clip.id == ctx.clip_id
-        });
-        if hovering_same_clip || popup_open {
-            let resp = ui.interact(rect, resp_id, egui::Sense::click());
-            let command =
-                crate::widgets::context_menu::show_for_response(&resp, || build_audio_menu(&ctx));
-            if let Some(Some(cmd)) = command {
-                let current = crate::context_menu_target::active_doc_identity(ui.ctx());
-                if crate::context_menu_target::matches_active_doc(
-                    current.doc_id,
-                    current.revision,
-                    ctx.doc,
-                ) {
-                    edit.audio_commands.push(cmd);
-                }
-            }
-        } else {
-            ui.data_mut(|d| d.remove::<AudioMenuCtx>(menu_ctx_id));
+            crate::widgets::clip_popup::request(
+                ui.ctx(),
+                crate::widgets::clip_popup::ClipPopupRequest::audio(
+                    crate::context_menu_target::active_doc_identity(ui.ctx()).doc_id,
+                    pos,
+                    track as u16,
+                    clip.id,
+                    split_at,
+                    can_split,
+                    duplicate_target - clip.start_seconds,
+                    selected_ids,
+                ),
+            );
         }
     }
 
@@ -288,17 +261,16 @@ pub(crate) fn frame(
 }
 
 #[derive(Clone)]
-struct AudioMenuCtx {
-    doc: crate::context_menu_target::MenuDocIdentity,
-    track: u16,
-    clip_id: u32,
-    split_at: f64,
-    can_split: bool,
-    duplicate_delta: f64,
-    selected_ids: Vec<u32>,
+pub(crate) struct AudioMenuCtx {
+    pub(crate) track: u16,
+    pub(crate) clip_id: u32,
+    pub(crate) split_at: f64,
+    pub(crate) can_split: bool,
+    pub(crate) duplicate_delta: f64,
+    pub(crate) selected_ids: Vec<u32>,
 }
 
-fn build_audio_menu(
+pub(crate) fn build_audio_menu(
     ctx: &AudioMenuCtx,
 ) -> crate::widgets::context_menu::Menu<Option<AudioEditCmd>> {
     use crate::widgets::context_menu::{Menu, MenuItem};

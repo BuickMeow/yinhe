@@ -3,6 +3,7 @@ pub mod action_menu;
 pub(crate) mod anchor_popup;
 pub(crate) mod audibility;
 pub(crate) mod auto_scroll;
+pub(crate) mod clip_popup;
 pub(crate) mod color_picker;
 pub(crate) mod context_menu;
 pub(crate) mod control;
