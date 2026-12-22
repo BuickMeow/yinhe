@@ -404,7 +404,7 @@ pub fn show_panels(
     }
 
     if let Some(remove_i) = remove_panel {
-        state.panels.remove(remove_i);
+        remove_panel_and_sync(state.panels, state.show_panels, remove_i);
     }
 
     ui.set_clip_rect(old_clip);
@@ -436,6 +436,21 @@ fn publish_velocity_hover(ctx: &egui::Context, hover: Option<VelocityHoverNote>)
     });
     if changed {
         ctx.request_repaint();
+    }
+}
+
+/// 移除被叉掉的面板；最后一个面板消失时自动把整个自动化区视为关闭，
+/// 下次打开时由 `set_automation_panels(true)` 补全新默认面板。
+fn remove_panel_and_sync(
+    panels: &mut Vec<AutomationPanelView>,
+    show_panels: &mut bool,
+    index: usize,
+) {
+    if index < panels.len() {
+        panels.remove(index);
+    }
+    if panels.is_empty() {
+        *show_panels = false;
     }
 }
 
@@ -604,5 +619,14 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+    /// 最后一个面板被叉掉后自动视为关闭；再次打开由调用方补新默认面板。
+    #[test]
+    fn closing_last_panel_turns_automation_area_off() {
+        let mut panels = vec![AutomationPanelView::default()];
+        let mut show = true;
+        remove_panel_and_sync(&mut panels, &mut show, 0);
+        assert!(panels.is_empty());
+        assert!(!show, "最后一个面板关闭后 show_panels 应自动为 false");
     }
 }
