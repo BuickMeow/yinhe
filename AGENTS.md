@@ -221,6 +221,7 @@ feat(MIX): 混音通道默认跟随端口/通道
 3. 原则上不允许使用等宽字体，除非某个地方如果没有等宽字体就无法使用（比如这个地方是写代码的），需要经过特别豁免
 4. 原则上不允许使用emoji。
 5. 如果我让你加图标，请注意我们使用Material Icons.
+6. 模态弹窗统一采用岛式居中标题：弹窗背景用岛表面色，内部卡片用岛内卡片色，输入控件与按钮复用公共控件配色，复用岛式圆角，无边框，带轻微浮层阴影；遮罩暗色 35%、亮色 25%，颜色全部跟随主题，不写死色号。标题水平居中并以整个弹窗几何中心对齐，使用标题字重，标题区不单独铺色，标题与正文、正文与底部之间都不加分隔线。布局固定为「固定标题区 + 可滚动正文 + 固定底部操作区」，按父窗口可用宽高夹紧整体大小，优先保证标题区与操作区；极小窗口仍须能访问全部操作。底栏按钮靠右，宽度不足时换行且每行仍贴右；简单确认弹窗不强行嵌套卡片。普通模态不显示右上角 ×，也不为 macOS 单独做红绿灯，依靠底栏取消、Esc 与点击遮罩；大型设置面板可保留明确关闭入口，非模态浮动工具保留关闭入口。
 
 ## 十、桌面 UI 设计还原与验收
 
@@ -258,3 +259,11 @@ feat(MIX): 混音通道默认跟随端口/通道
 4. 桌面控件按 [UI 决策手册](docs/2026-12/desktop-ui-decisions.md) 选择，复用共享组件。替换时检查焦点、键盘、禁用和混合状态。弹窗图册按 [图册 QA](docs/2026-12/desktop-gallery-qa.md) 验证，多会话使用独立输出目录。
 5. 编辑回归参考 [QA 手册](docs/2026-12/yinhe-workflow-qa.md)，覆盖重音、跨轨旁观对象和撤销重做。插件任务参考 [插件健壮性](docs/2026-12/spec-plugin-robustness.md)。
 6. 历史调查、实验与提案按需查阅，使用前核对当前实现。未实施目标和历史版本号不得视为现状。
+
+## 十五、版本与构建规范
+
+1. 用户可见版本名统一为 `Yinhe <Version> Build <Build>`（例如 `Yinhe 0.1.0 Build 3894`），关于、欢迎页、启动页与 GitHub 测试版标题使用同一格式；崩溃报告与问题反馈标识为 `Yinhe <Version> Build <Build> (<Commit>)`。
+2. 字段分开处理，不混用：Version 取自根 `Cargo.toml` 的 `[workspace.package] version`；Build 从 `git rev-list --count HEAD` 动态获取，不硬编码，跨版本继续累加、不清零；Commit 取 Git 短哈希。本地 `cargo xtask app` 与 CI 构建都必须自动得到正确 Build。
+3. 安装包命名统一为 `Yinhe-<Version>-Build-<Build>.dmg`、`Yinhe-<Version>-Build-<Build>-windows.zip`、`Yinhe-<Version>-Build-<Build>-linux.tar.gz`。
+4. 测试版通过 GitHub Pre-release 等发布渠道区分，不把 beta 字符串塞进内部版本字段或数字字段。macOS `CFBundleShortVersionString` 只放语义 Version，`CFBundleVersion` 放数字 Build；Android `versionCode` 放数字 Build，用户可见的 `versionName` 只放语义 Version。
+5. 第 4000 个 commit 时可考虑发布 `0.1.0-beta.4000` 一类的测试版标签；版本标签与发布渠道变化不得改动上述 Version/Build/Commit 字段语义。
