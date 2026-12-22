@@ -16,7 +16,6 @@ pub use super::menu_actions::{
 use super::menu_actions::{PlayActions, PlayMenuAction};
 #[cfg(target_os = "macos")]
 pub(crate) use super::recent_files::recent_display_name;
-#[cfg(target_os = "macos")]
 pub use crate::widgets::action_menu::PopupRow;
 use crate::widgets::action_menu::{MenuGroup, pinned_action_buttons};
 
