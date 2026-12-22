@@ -30,7 +30,6 @@ pub(crate) fn display_name() -> String {
 }
 
 /// 崩溃报告/问题反馈标识：`Yinhe 0.1.0 Build 3894 (4968eda6)`。
-#[allow(dead_code)]
 pub(crate) fn crash_report_version() -> String {
     format!("{} ({})", display_name(), commit())
 }

@@ -41,6 +41,13 @@ mod welcome;
 mod widgets;
 
 fn main() {
+    // 崩溃输出第一行标出版本/构建/提交标识，方便直接从日志定位构建。
+    let default_panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("{}", crate::version::crash_report_version());
+        default_panic_hook(info);
+    }));
+
     // 隔离宿主入口：子进程只跑插件块循环，不初始化 GUI。
     if std::env::args().any(|a| a == "--isolate-identity") {
         isolated_insert::run_identity_host();
