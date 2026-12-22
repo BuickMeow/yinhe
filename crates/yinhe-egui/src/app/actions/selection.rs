@@ -75,6 +75,38 @@ impl App {
         doc.edit.arrange_view.base.dirty = true;
     }
 
+    /// 取消当前编辑器选区（Esc / 取消选择命令 / 点击画布空白共用）。
+    ///
+    /// 清除音符选框、显式成员与属性筛选、自动化锚点选择、AR/PR 同步选框、
+    /// 音频片段选择与当前 AM 上下文选择；保留已选编辑音轨、当前工具、播放头、
+    /// 循环范围与人工音轨显隐。纯编辑状态，不写 undo、不置脏、不重建音频；
+    /// 大选区直接释放 Selection 描述与位图，不遍历音符。
+    pub(crate) fn cancel_selection(&mut self) {
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let (changed, prev_sel) = {
+            let doc = &mut self.docs.workspace_mut().documents[idx];
+            let changed = clear_document_selection(doc);
+            if !changed {
+                return;
+            }
+            doc.data.bump_revision();
+            doc.edit.pianoroll_view.base.dirty = true;
+            doc.edit.arrange_view.base.dirty = true;
+            (changed, crate::app::view_state::PrevSelection::capture(doc))
+        };
+        if changed {
+            self.prev_sel = prev_sel;
+            if matches!(
+                self.layout.info_content,
+                Some(crate::right_panel::InfoContent::Anchor { .. })
+            ) {
+                self.layout.info_content = None;
+            }
+        }
+    }
+
     /// 打开选择筛选对话框（从当前选区/筛选初始化）。
     pub(crate) fn open_filter_dialog(&mut self) {
         let Some(idx) = self.docs.workspace_mut().active_doc else {
@@ -107,6 +139,55 @@ impl App {
         doc.edit.pianoroll_view.base.dirty = true;
         doc.edit.arrange_view.base.dirty = true;
     }
+}
+
+/// 清空文档上的全部编辑器选区；返回是否实际有变化。
+fn clear_document_selection(doc: &mut yinhe_editor_core::document::Document) -> bool {
+    let edit = &mut doc.edit;
+    let mut changed = false;
+    if !edit.selected.is_empty()
+        || edit.selected.has_filter()
+        || edit.selected.has_explicit_members()
+        || edit.selected.has_explicit_automation_members()
+    {
+        edit.selected.clear();
+        changed = true;
+    }
+    if !edit.sel_rect.is_empty() || !edit.sel_rect.rects.is_empty() {
+        edit.sel_rect.cancel_drag();
+        edit.sel_rect.cancel_resize();
+        edit.sel_rect.clear();
+        changed = true;
+    }
+    if !edit.arr_sel_rect.is_empty() {
+        edit.arr_sel_rect.clear();
+        changed = true;
+    }
+    if !edit.chan_ar_sel.is_empty() {
+        edit.chan_ar_sel.clear();
+        changed = true;
+    }
+    if !edit.selected_audio_clips.is_empty() {
+        edit.selected_audio_clips.clear();
+        changed = true;
+    }
+    if !edit.arr_am_selected.is_empty() {
+        edit.arr_am_selected.clear();
+        changed = true;
+    }
+    for panel in edit
+        .controller_panels
+        .iter_mut()
+        .chain(edit.arr_am_views.values_mut())
+    {
+        if !panel.anchor_sel_rects.is_empty() || panel.anchor_members.is_some() {
+            panel.clear_anchor_selection();
+            panel.materialized_anchor_rects = 0;
+            panel.dirty = true;
+            changed = true;
+        }
+    }
+    changed
 }
 
 enum PanelKind {
@@ -264,7 +345,95 @@ fn retain_notes_only(edit: &mut yinhe_editor_core::EditState) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutomationFocus, retain_notes_only, select_all_automation_anchors_in_doc};
+    use super::{
+        AutomationFocus, clear_document_selection, retain_notes_only,
+        select_all_automation_anchors_in_doc,
+    };
+    use yinhe_types::{AnchorSelRect, AutomationPanelView, AutomationTarget};
+
+    #[test]
+    fn cancel_selection_clears_all_selection_state_without_touching_doc_model() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        let track = doc
+            .data
+            .model
+            .tracks
+            .iter()
+            .position(|t| t.kind == yinhe_core::TrackKind::Midi)
+            .expect("测试文档应有 MIDI 轨") as u16;
+        doc.edit.track_selected.insert(track);
+        doc.edit.cursor_tick = Some(480.0);
+        doc.edit.track_visible[track as usize] = false;
+        doc.edit
+            .selected
+            .add_rect_track(0, 480, 60, 60, track, track);
+        doc.edit.selected.filter.velocity = Some((10, 120));
+        doc.edit.selected.set_members([1]);
+        doc.edit.sel_rect.push_rect((0.0, 480.0, 60, 60), false);
+        doc.edit.arr_sel_rect.push((0.0, 480.0, 0, 0));
+        doc.edit
+            .chan_ar_sel
+            .push(yinhe_editor_core::edit_state::ChanSelRect {
+                t_start: 0.0,
+                t_end: 480.0,
+                tracks: vec![track],
+            });
+        doc.edit.selected_audio_clips.insert((track, 1));
+        doc.edit
+            .arr_am_selected
+            .insert((track, AutomationTarget::CC { controller: 7 }));
+        doc.edit.controller_panels[0].show_velocity = false;
+        doc.edit.controller_panels[0].anchor_sel_rects = vec![AnchorSelRect {
+            tick_start: 0.0,
+            tick_end: 480.0,
+            value_range: None,
+            include_tick_end: true,
+        }];
+        doc.edit.arr_am_views.insert(
+            (track, AutomationTarget::CC { controller: 7 }),
+            AutomationPanelView {
+                anchor_sel_rects: vec![AnchorSelRect {
+                    tick_start: 0.0,
+                    tick_end: 480.0,
+                    value_range: None,
+                    include_tick_end: true,
+                }],
+                ..Default::default()
+            },
+        );
+        let model_before = doc.data.model.clone();
+        let revision_before = doc.data.revision;
+        let dirty_before = doc.is_dirty();
+        let undo_len_before = doc.undo_labels().len();
+
+        assert!(clear_document_selection(&mut doc));
+
+        assert!(doc.edit.selected.is_empty());
+        assert!(!doc.edit.selected.has_filter());
+        assert!(!doc.edit.selected.has_explicit_members());
+        assert!(doc.edit.sel_rect.is_empty());
+        assert!(doc.edit.arr_sel_rect.is_empty());
+        assert!(doc.edit.chan_ar_sel.is_empty());
+        assert!(doc.edit.selected_audio_clips.is_empty());
+        assert!(doc.edit.arr_am_selected.is_empty());
+        assert!(
+            doc.edit
+                .controller_panels
+                .iter()
+                .chain(doc.edit.arr_am_views.values())
+                .all(|panel| panel.anchor_sel_rects.is_empty() && panel.anchor_members.is_none())
+        );
+        // 保留：已选编辑音轨、播放头、人工显隐/锁定等；纯编辑状态。
+        assert!(doc.edit.track_selected.contains(&track));
+        assert_eq!(doc.edit.cursor_tick, Some(480.0));
+        assert!(!doc.edit.track_visible[track as usize]);
+        assert!(std::sync::Arc::ptr_eq(&doc.data.model, &model_before));
+        assert_eq!(doc.data.revision, revision_before);
+        assert_eq!(doc.is_dirty(), dirty_before);
+        assert_eq!(doc.undo_labels().len(), undo_len_before);
+        // 已经为空时再次取消不产生变化。
+        assert!(!clear_document_selection(&mut doc));
+    }
 
     #[test]
     fn select_all_am_selects_only_focused_target_lane_and_clears_notes() {

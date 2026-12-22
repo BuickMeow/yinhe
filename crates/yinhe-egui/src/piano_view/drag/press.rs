@@ -116,27 +116,39 @@ pub(crate) fn sel_press(
             // 未选音轨（无编辑目标）：按规则不允许选择/拖拽/缩放——
             // 不启动框选、不拖动选框；仅保留点击空白清空选区。
             if !in_sel_rect && !additive {
-                selected.clear_rects();
+                selected.clear();
                 sel_rect.clear();
             }
         } else {
             // ── 音符 hit-test（不用先选中，与铅笔一致）──
             // 轨道作用域 = track_selected（空 = 全部）∩ track_visible。
             // 边缘 → 单音符伸缩；中部（未选中）→ 单音符移动。
-            // Bug 修复：存在选框时禁用单音符移动/缩放，选框整体操作优先。
+            // 已选中音符命中时交给下方的选区整体移动/缩放；未选中音符命中时
+            // 切换选择目标（先清旧选区）走单音符路径。
             let has_selection = !sel_rect.is_empty();
-            if !has_selection
-                && let Some(hit) = hit_test_note_detail_with_preferred(
-                    midi,
-                    view,
-                    local,
-                    track_visible,
-                    track_selected,
-                    track_locked,
-                    selected.single_explicit_member(),
-                )
+            let note_hit = hit_test_note_detail_with_preferred(
+                midi,
+                view,
+                local,
+                track_visible,
+                track_selected,
+                track_locked,
+                selected.single_explicit_member(),
+            );
+            let hit_selected_note = note_hit
+                .as_ref()
+                .is_some_and(|hit| selected.accepts_note(&hit.note, hit.key));
+            // 只有「存在可视选框且命中选框内已选音符」才交给选区整体移动；
+            // 无选框（含 Cmd 循环出的显式单选成员）或命中未选音符走单音符路径。
+            if let Some(hit) = note_hit
+                .as_ref()
+                .filter(|_| !hit_selected_note || !has_selection)
             {
-                let mode = hit.mode;
+                if has_selection && !hit_selected_note {
+                    selected.clear();
+                    sel_rect.clear();
+                }
+                let mode = hit.mode.clone();
                 let track = hit.note.track;
                 let start_tick = hit.note.start_tick;
                 let end_tick = hit.note.end_tick;
@@ -153,23 +165,20 @@ pub(crate) fn sel_press(
                             Some((side, track, start_tick, end_tick, key, note_id));
                     }
                     crate::piano_view::pencil::HitMode::Move => {
-                        // 音符中部：未选中时直接移动该音符；已选中交给选区移动。
-                        if !in_sel_rect {
-                            let (main_px, _) = main_cross_x_y(view, (local.x, local.y));
-                            let raw_tick = main_px_to_tick_dir(view, main_px);
-                            let tick = crate::view_interaction::snap_tick(
-                                raw_tick,
-                                quantize,
-                                ppq,
-                                bar_line_data,
-                            );
-                            super::free_quant::begin(ui, "free_quant_sel_note", raw_tick);
-                            // press 时锁定 alt（复制模式），拖拽中切换不影响本次操作。
-                            let alt = ui.input(|i| i.modifiers.alt);
-                            state.sel_note_move =
-                                Some((track, start_tick, key, end_tick, tick, 0, alt, note_id));
-                            state.single_note_had_moved = false;
-                        }
+                        let (main_px, _) = main_cross_x_y(view, (local.x, local.y));
+                        let raw_tick = main_px_to_tick_dir(view, main_px);
+                        let tick = crate::view_interaction::snap_tick(
+                            raw_tick,
+                            quantize,
+                            ppq,
+                            bar_line_data,
+                        );
+                        super::free_quant::begin(ui, "free_quant_sel_note", raw_tick);
+                        // press 时锁定 alt（复制模式），拖拽中切换不影响本次操作。
+                        let alt = ui.input(|i| i.modifiers.alt);
+                        state.sel_note_move =
+                            Some((track, start_tick, key, end_tick, tick, 0, alt, note_id));
+                        state.single_note_had_moved = false;
                     }
                 }
                 // 点击音符出声（gate 长度，原力度）。力度阈值过滤统一在
@@ -259,6 +268,8 @@ pub(crate) fn sel_press(
                     super::free_quant::begin(ui, "free_quant_note_drag", raw_tick);
                     let alt = ui.input(|i| i.modifiers.alt);
                     state.note_drag_origin = Some((tick, key, alt));
+                    // 选框内空白按下：松手未拖动则取消选择；命中已选音符仍保留原逻辑。
+                    state.note_drag_blank_in_selection = !hit_selected_note && note_hit.is_none();
                     sel_rect.start_drag();
                     // 不在按下时全量收集选中音符：组拖每帧只按当前视口收集可见音符，
                     // 避免 1 亿全选时按下/拖动扫描并分配 GB 级列表。
@@ -332,9 +343,9 @@ pub(crate) fn sel_press(
                             .collect();
                     }
                 } else if !additive {
-                    // 单击选框外（非加选模式）→ 立即清空选框与选区。
+                    // 单击选框外（非加选模式）→ 立即清空选框与选区（含筛选边界）。
                     // 比 on_press 回调更早触发，覆盖 click（< 3px）的场景。
-                    selected.clear_rects();
+                    selected.clear();
                     sel_rect.clear();
                 }
             }

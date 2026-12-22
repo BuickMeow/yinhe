@@ -230,7 +230,7 @@ pub(crate) fn note_drag_frame(
     note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
     pointer: &egui::PointerState,
     midi: Option<&dyn NoteSource>,
-    selected: &yinhe_core::Selection,
+    selected: &mut yinhe_core::Selection,
     track_visible: &[bool],
     track_selected: &std::collections::HashSet<u16>,
     track_locked: &[bool],
@@ -242,13 +242,6 @@ pub(crate) fn note_drag_frame(
             .clone()
             .unwrap_or_else(|| view.layout.clone());
         let row_range = state.note_drag_row_range;
-        let collect_ctx = DragCollect {
-            midi,
-            selected,
-            track_visible,
-            track_selected,
-            track_locked,
-        };
         if pointer.primary_down()
             && !pointer.primary_pressed()
             && let Some(pos) = pointer.hover_pos()
@@ -279,6 +272,13 @@ pub(crate) fn note_drag_frame(
                 state.note_drag_had_moved = true;
             }
 
+            let collect_ctx = DragCollect {
+                midi,
+                selected: &*selected,
+                track_visible,
+                track_selected,
+                track_locked,
+            };
             let (ghosts, hidden, visible_previews) =
                 collect_visible_drag(view, &layout, &pitch, dt, alt, content_rect, &collect_ctx);
             state.ghost_notes.extend(ghosts);
@@ -356,7 +356,14 @@ pub(crate) fn note_drag_frame(
                 }
             }
             let had_moved = state.note_drag_had_moved;
-            if alt && !had_moved {
+            let blank_in_selection = state.note_drag_blank_in_selection && !alt;
+            if blank_in_selection && !had_moved {
+                // 选框内空白单击（未拖动）→ 松手取消选择。
+                sel_rect.cancel_drag();
+                sel_rect.clear();
+                selected.clear();
+                state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
+            } else if alt && !had_moved {
                 // 纯点击不复制：取消拖动并停止按下时的持续试听。
                 sel_rect.cancel_drag();
                 state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
@@ -367,6 +374,13 @@ pub(crate) fn note_drag_frame(
                     alt,
                 });
                 sel_rect.update_drag_pitch(dt, &pitch);
+                let collect_ctx = DragCollect {
+                    midi,
+                    selected: &*selected,
+                    track_visible,
+                    track_selected,
+                    track_locked,
+                };
                 let (ghosts, hidden, _previews) = collect_visible_drag(
                     view,
                     &layout,
@@ -390,6 +404,7 @@ pub(crate) fn note_drag_frame(
             state.note_drag_row_range = None;
             state.drag_notes = None;
             state.note_drag_had_moved = false;
+            state.note_drag_blank_in_selection = false;
         }
     }
 }

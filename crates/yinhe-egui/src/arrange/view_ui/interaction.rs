@@ -66,6 +66,48 @@ pub(crate) fn sel_drag_frame_arrange(
     let mut riff_state: Option<(f64, f64, usize, usize)> = ui
         .data_mut(|d| d.get_persisted(riff_state_id))
         .unwrap_or(None);
+    let move_blank_id = ui.scope_id().with("arr_move_blank_selection");
+    let mut move_blank: bool = ui
+        .data_mut(|d| d.get_persisted(move_blank_id))
+        .unwrap_or(false);
+    if crate::app::escape::cancel_gesture_if_requested(
+        ui.ctx(),
+        drag.is_some() || move_drag.is_some() || scale_state.is_some() || riff_state.is_some(),
+    ) {
+        // 恢复拖动前的选框/缩放前选框，不提交任何命令。
+        if !move_orig_sel.is_empty() {
+            *edit.arr_sel_rect = move_orig_sel.clone();
+        }
+        if let Some((t0, t1, r0, r1)) = scale_state
+            && let Some(rect) = edit.arr_sel_rect.first_mut()
+        {
+            *rect = (t0, t1, r0, r1);
+        }
+        drag = None;
+        move_drag = None;
+        move_orig_sel.clear();
+        move_had_moved = false;
+        move_blank = false;
+        move_notes = None;
+        move_min_tick = f64::INFINITY;
+        scale_state = None;
+        scale_notes = None;
+        riff_state = None;
+        ui.data_mut(|d| {
+            d.insert_persisted(sel_id, drag);
+            d.insert_persisted(move_drag_id, move_drag);
+            d.insert_persisted(move_orig_id, move_orig_sel);
+            d.insert_persisted(move_had_moved_id, move_had_moved);
+            d.insert_persisted(move_blank_id, move_blank);
+            d.insert_persisted(move_notes_id, move_notes);
+            d.insert_persisted(move_min_tick_id, move_min_tick);
+            d.insert_persisted(scale_state_id, scale_state);
+            d.insert_persisted(scale_notes_id, scale_notes);
+            d.insert_persisted(riff_state_id, riff_state);
+        });
+        view.base.dirty = true;
+        return (Vec::new(), HashSet::new(), None);
+    }
     let pointer = ui.input(|i| i.pointer.clone());
     let cmd = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
     let additive = cmd || ui.input(|i| i.modifiers.shift);
@@ -76,6 +118,7 @@ pub(crate) fn sel_drag_frame_arrange(
         move_drag = None;
         move_orig_sel.clear();
         move_had_moved = false;
+        move_blank = false;
         move_notes = None;
         move_min_tick = f64::INFINITY;
     }
@@ -91,6 +134,7 @@ pub(crate) fn sel_drag_frame_arrange(
         ui.data_mut(|d| d.insert_persisted(move_drag_id, move_drag));
         ui.data_mut(|d| d.insert_persisted(move_orig_id, move_orig_sel));
         ui.data_mut(|d| d.insert_persisted(move_had_moved_id, move_had_moved));
+        ui.data_mut(|d| d.insert_persisted(move_blank_id, move_blank));
         ui.data_mut(|d| d.insert_persisted(move_notes_id, move_notes));
         ui.data_mut(|d| d.insert_persisted(move_min_tick_id, move_min_tick));
         ui.data_mut(|d| d.insert_persisted(scale_state_id, scale_state));
@@ -202,6 +246,9 @@ pub(crate) fn sel_drag_frame_arrange(
             let origin = (click_tick, click_track_f);
             let alt = ui.input(|i| i.modifiers.alt);
             move_drag = Some((origin, origin, alt));
+            // 选框内空白单击：松手未拖动时取消选择；命中已选音符保留选区。
+            move_blank = !ar_pointer_hits_note(data, view, row_layout, local);
+            move_had_moved = false;
             drag = None;
         } else {
             let start_track_y = (local.y + view.base.scroll_y) / view.lane_height();
@@ -431,6 +478,12 @@ pub(crate) fn sel_drag_frame_arrange(
                     })
                     .collect();
                 view.base.dirty = true;
+            } else if !alt && move_blank && !move_had_moved {
+                // 选框内空白单击：松手取消当前编辑器选区。
+                edit.selected.clear();
+                edit.arr_sel_rect.clear();
+                edit.selected_audio_clips.clear();
+                view.base.dirty = true;
             } else {
                 *edit.arr_sel_rect = move_orig_sel.clone();
             }
@@ -438,6 +491,7 @@ pub(crate) fn sel_drag_frame_arrange(
         move_drag = None;
         move_orig_sel.clear();
         move_had_moved = false;
+        move_blank = false;
         move_notes = None;
         move_min_tick = f64::INFINITY;
         drag_rect = None;
@@ -499,7 +553,7 @@ pub(crate) fn sel_drag_frame_arrange(
                         data.ppq,
                         data.bar_line_data,
                     );
-                    edit.selected.clear_rects();
+                    edit.selected.clear();
                     edit.arr_sel_rect.clear();
                     *edit.cursor_tick = Some(snapped.max(0.0));
                     let track_arr_idx = start_music.1.floor() as usize;
@@ -548,12 +602,41 @@ pub(crate) fn sel_drag_frame_arrange(
     ui.data_mut(|d| d.insert_persisted(move_drag_id, move_drag));
     ui.data_mut(|d| d.insert_persisted(move_orig_id, move_orig_sel));
     ui.data_mut(|d| d.insert_persisted(move_had_moved_id, move_had_moved));
+    ui.data_mut(|d| d.insert_persisted(move_blank_id, move_blank));
     ui.data_mut(|d| d.insert_persisted(move_notes_id, move_notes));
     ui.data_mut(|d| d.insert_persisted(move_min_tick_id, move_min_tick));
     ui.data_mut(|d| d.insert_persisted(scale_state_id, scale_state));
     ui.data_mut(|d| d.insert_persisted(scale_notes_id, scale_notes));
     ui.data_mut(|d| d.insert_persisted(riff_state_id, riff_state));
     (ghost_notes, hidden_notes, drag_rect)
+}
+
+/// 指针（content-local）是否命中 AR 某个音符实体；用于区分选框内空白单击与点击音符。
+fn ar_pointer_hits_note(
+    data: &crate::arrange::ArrangeData<'_>,
+    view: &ArrangementView,
+    row_layout: &ArRowLayout,
+    local: egui::Pos2,
+) -> bool {
+    let Some(midi) = data.midi else {
+        return false;
+    };
+    let tick = view.x_to_tick(local.x).max(0.0) as u32;
+    let Some(track) = row_layout
+        .hit_at_music_y(local.y + view.base.scroll_y, view.lane_height())
+        .and_then(|h| h.track_opt())
+    else {
+        return false;
+    };
+    for key in 0u8..=yinhe_types::MAX_KEY {
+        if midi
+            .key_notes_in_range(key, tick, tick.saturating_add(1))
+            .any(|n| n.track as usize == track && n.start_tick <= tick && n.end_tick > tick)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -569,6 +652,11 @@ pub(crate) fn eraser_drag_frame_arrange(
     let drag_id = ui.scope_id().with("eraser_drag_arr");
     let mut drag: Option<((f64, f32), egui::Pos2)> =
         ui.data_mut(|d| d.get_persisted(drag_id)).unwrap_or(None);
+    if drag.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        ui.data_mut(|d| d.insert_persisted(drag_id, Option::<((f64, f32), egui::Pos2)>::None));
+        *edit.arr_eraser_rect = None;
+        return;
+    }
     let pointer = ui.input(|i| i.pointer.clone());
     if drag.is_some() && !pointer.primary_down() && !pointer.primary_released() {
         drag = None;

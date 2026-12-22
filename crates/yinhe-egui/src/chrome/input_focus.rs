@@ -36,21 +36,19 @@ pub(crate) fn publish_viewport_text_focus(ctx: &egui::Context) {
     });
 }
 
-/// 是否存在除当前视口之外的视口正在编辑文本。
+/// 最近登记的任意视口（含当前视口）是否有文本输入框聚焦。
 ///
-/// 只保留最近几帧有登记的条目：窗口关闭后不再调用登记，最多两帧即失效。
-pub(crate) fn any_other_viewport_text_edit_focused(ctx: &egui::Context) -> bool {
+/// 包含当前视口：egui 在 pass 开始时会先按 Esc 清除焦点，若只读实时
+/// `ctx.text_edit_focused()`，Esc 当帧会误判为「没有文本输入」，从而穿透到
+/// 取消选择。帧末登记的上一帧状态保留一帧用于这一判定。
+pub(crate) fn any_text_edit_focused(ctx: &egui::Context) -> bool {
+    if ctx.text_edit_focused() {
+        return true;
+    }
     let root_now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    let current = ctx.viewport_id();
     ctx.data_mut(|d| {
         let map = d.get_temp_mut_or_default::<BTreeMap<egui::ViewportId, Entry>>(registry_id());
-        map.retain(|_, e| root_now <= e.root_frame.saturating_add(2));
-        map.iter()
-            .any(|(viewport, entry)| *viewport != current && entry.focused)
+        map.retain(|_, e| root_now <= e.root_frame.saturating_add(1));
+        map.values().any(|entry| entry.focused)
     })
-}
-
-/// 任意视口（当前视口或独立窗口）是否有文本输入框聚焦。
-pub(crate) fn any_text_edit_focused(ctx: &egui::Context) -> bool {
-    ctx.text_edit_focused() || any_other_viewport_text_edit_focused(ctx)
 }

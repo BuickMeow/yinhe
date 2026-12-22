@@ -60,6 +60,8 @@ pub(crate) struct SelDragFrameState {
     pub(crate) sel_note_move: Option<SelNoteMove>,
     /// 单音符移动是否曾产生过位移（同上）。
     pub(crate) single_note_had_moved: bool,
+    /// 本次 group move 是否从选框内空白按下（未拖动松手时取消选择）。
+    pub(crate) note_drag_blank_in_selection: bool,
     /// 帧输出：幽灵音符 / 隐藏音符 / 预览请求。
     pub(crate) ghost_notes: Vec<super::types::GhostNote>,
     pub(crate) hidden_notes: Vec<super::types::HiddenNote>,
@@ -138,6 +140,9 @@ impl SelDragFrameState {
             single_note_had_moved: ui
                 .data_mut(|d| d.get_persisted(ui.scope_id().with("single_note_had_moved")))
                 .unwrap_or(false),
+            note_drag_blank_in_selection: ui
+                .data_mut(|d| d.get_persisted(ui.scope_id().with("note_drag_blank_in_selection")))
+                .unwrap_or(false),
             ghost_notes: Vec::new(),
             hidden_notes: Vec::new(),
             preview_reqs: Vec::new(),
@@ -160,6 +165,7 @@ impl SelDragFrameState {
             sel_note_resize,
             sel_note_move,
             single_note_had_moved,
+            note_drag_blank_in_selection,
             ..
         } = self;
         ui.data_mut(|d| {
@@ -221,6 +227,49 @@ impl SelDragFrameState {
                 *single_note_had_moved,
             )
         });
+        ui.data_mut(|d| {
+            d.insert_persisted(
+                ui.scope_id().with("note_drag_blank_in_selection"),
+                *note_drag_blank_in_selection,
+            )
+        });
+    }
+
+    /// Esc 取消当前 PR 选择工具手势：清全部拖拽/框选状态并恢复已提交选框。
+    pub(crate) fn cancel_all(
+        &mut self,
+        ui: &mut egui::Ui,
+        sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
+    ) {
+        self.note_drag_origin = None;
+        self.note_drag_layout = None;
+        self.note_drag_row_range = None;
+        self.drag_notes = None;
+        self.preview_last_dk = 0;
+        self.note_drag_had_moved = false;
+        self.note_drag_blank_in_selection = false;
+        self.sel_resize_state = None;
+        self.sel_scale_state = None;
+        self.sel_riff_state = None;
+        self.edge_gesture = None;
+        self.sel_note_resize = None;
+        self.sel_note_move = None;
+        self.single_note_had_moved = false;
+        self.ghost_notes.clear();
+        self.hidden_notes.clear();
+        self.preview_reqs.clear();
+        sel_rect.cancel_drag();
+        sel_rect.cancel_resize();
+        sel_rect.clear_preview_rects();
+        ui.data_mut(|d| {
+            d.insert_persisted(
+                ui.scope_id().with("sel_drag"),
+                Option::<((f64, f32), egui::Pos2, egui::Pos2)>::None,
+            );
+        });
+        super::free_quant::clear(ui, "free_quant_note_drag");
+        super::free_quant::clear(ui, "free_quant_sel_note");
+        self.save(ui);
     }
 
     /// 清理已 stale 的拖拽状态（指针抬起但状态未释放的兜底）。
@@ -236,6 +285,7 @@ impl SelDragFrameState {
             self.note_drag_row_range = None;
             self.drag_notes = None;
             self.note_drag_had_moved = false;
+            self.note_drag_blank_in_selection = false;
             sel_rect.cancel_drag();
         }
         if self.sel_resize_state.is_some() && !pointer.primary_down() && !pointer.primary_released()

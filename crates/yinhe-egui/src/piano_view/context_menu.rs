@@ -174,10 +174,13 @@ pub(crate) fn build_menu(
             ));
             if ctx.has_selection {
                 menu.separator();
-                menu.item(MenuItem::new(
-                    t!("menu.select_none"),
-                    TimelineMenuAction::new(doc, TimelineCommand::Deselect),
-                ));
+                menu.item(
+                    MenuItem::new(
+                        t!("menu.select_none"),
+                        TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+                    )
+                    .action_id(yinhe_editor_core::shortcuts::ACTION_DESELECT),
+                );
             }
         }
         PrMenuKind::Selection => {
@@ -242,10 +245,13 @@ pub(crate) fn build_menu(
                 t!("panel.tab.batch"),
                 TimelineMenuAction::new(doc, TimelineCommand::Batch),
             ));
-            menu.item(MenuItem::new(
-                t!("menu.select_none"),
-                TimelineMenuAction::new(doc, TimelineCommand::Deselect),
-            ));
+            menu.item(
+                MenuItem::new(
+                    t!("menu.select_none"),
+                    TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+                )
+                .action_id(yinhe_editor_core::shortcuts::ACTION_DESELECT),
+            );
         }
         PrMenuKind::Note(target) => {
             menu.item(note_edit(

@@ -286,10 +286,13 @@ pub(crate) fn build(
             t!("panel.tab.batch"),
             TimelineMenuAction::new(ctx.doc, TimelineCommand::Batch),
         ));
-        menu.item(MenuItem::new(
-            t!("menu.select_none"),
-            TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
-        ));
+        menu.item(
+            MenuItem::new(
+                t!("menu.select_none"),
+                TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
+            )
+            .action_id(yinhe_editor_core::shortcuts::ACTION_DESELECT),
+        );
         return menu;
     }
 
@@ -366,10 +369,13 @@ pub(crate) fn build(
     );
     if ctx.has_selection {
         menu.separator();
-        menu.item(MenuItem::new(
-            t!("menu.select_none"),
-            TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
-        ));
+        menu.item(
+            MenuItem::new(
+                t!("menu.select_none"),
+                TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
+            )
+            .action_id(yinhe_editor_core::shortcuts::ACTION_DESELECT),
+        );
     }
     menu
 }
@@ -479,10 +485,13 @@ pub(crate) fn build_am(
             tick,
         );
         menu.separator();
-        menu.item(MenuItem::new(
-            t!("menu.select_none"),
-            TimelineMenuAction::new(doc, TimelineCommand::Deselect),
-        ));
+        menu.item(
+            MenuItem::new(
+                t!("menu.select_none"),
+                TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+            )
+            .action_id(yinhe_editor_core::shortcuts::ACTION_DESELECT),
+        );
         return menu;
     }
 
@@ -509,10 +518,13 @@ pub(crate) fn build_am(
     menu.submenu(Submenu::new(t!("menu.insert").as_ref(), insert));
     if ctx.has_selection {
         menu.separator();
-        menu.item(MenuItem::new(
-            t!("menu.select_none"),
-            TimelineMenuAction::new(doc, TimelineCommand::Deselect),
-        ));
+        menu.item(
+            MenuItem::new(
+                t!("menu.select_none"),
+                TimelineMenuAction::new(doc, TimelineCommand::Deselect),
+            )
+            .action_id(yinhe_editor_core::shortcuts::ACTION_DESELECT),
+        );
     }
     menu
 }

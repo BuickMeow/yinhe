@@ -65,6 +65,19 @@ impl App {
             return actions;
         }
 
+        // 分层 Esc：菜单/模态/文本编辑已在前面的弹层/目标检查中让位；
+        // 自绘菜单/弹层仍打开时把 Esc 留给它关闭（第 ① 层），本帧不触发其它快捷键；
+        // 到这里的无修饰 Esc 先进入分层状态（④ 手势取消 → ⑤ 清除选区）。
+        if ui.input(|i| i.key_pressed(egui::Key::Escape))
+            && crate::app::escape::overlay_visible(ui.ctx())
+        {
+            return actions;
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            crate::app::escape::request(ui.ctx());
+            return actions;
+        }
+
         // 开关/按钮等可点击控件获得焦点时，egui 会把 Space/Enter 合成为一次
         // click；此时不要再触发「空格播放/暂停」，否则一次按键会同时点按钮和播放。
         let any_widget_focused = ui.ctx().egui_wants_keyboard_input();

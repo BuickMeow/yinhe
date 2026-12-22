@@ -296,11 +296,16 @@ pub(crate) fn frame(
     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         mem.drawing = false;
     }
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Esc 取消绘制手势：丢弃尚未确认的路径与拖动状态。
+    if crate::app::escape::cancel_gesture_if_requested(
+        ui.ctx(),
+        mem.drawing || mem.drag.is_some() || path.is_some(),
+    ) {
         mem.drawing = false;
-        if path.as_ref().is_some_and(|p| p.len() < 2) {
-            *path = None;
-        }
+        mem.drag = None;
+        *path = None;
+        ui.data_mut(|d| d.insert_persisted(mem_id, mem));
+        return Vec::new();
     }
 
     // 浮动条上按下不启动拖拽。

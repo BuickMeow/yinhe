@@ -385,6 +385,9 @@ pub fn handle_interactions(
         }
     }
 
+    if drag.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        *drag = None;
+    }
     if let Some(drag_state) = drag {
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             drag_state.update_insert_idx(p.y, item_rects);

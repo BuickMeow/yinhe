@@ -2921,3 +2921,224 @@ fn cmd_click_cycles_overlapping_note_candidates_and_drag_uses_id() {
         "拖拽应提交选中候选 id=2 的精确移动，实际 {pencil_drag:?}"
     );
 }
+
+/// 点击选框内空白并松手：只在松手确认是单击时取消选择。
+#[test]
+fn click_inside_selection_blank_cancels_selection_on_release() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 0, 100, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 480, 80, 100, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 480.0, 80, 100), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let pos = egui::pos2(300.0, 375.0); // tick 300 / key 90，选框内空白
+    let _ = run_sel_frame(
+        &ctx,
+        press_event(pos),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    // 按下当帧保留选区，松手确认为单击后才取消。
+    assert!(!selected.is_empty());
+    assert!(!sel_rect.is_empty());
+    let _ = run_sel_frame(
+        &ctx,
+        release_event(pos),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    assert!(selected.is_empty(), "选框内空白单击松手应取消选择");
+    assert!(sel_rect.is_empty());
+    assert!(note_drag_delta.is_none());
+}
+
+/// 从选框内空白有效拖动：保留原选区拖动行为，不误取消选择。
+#[test]
+fn drag_from_inside_selection_blank_keeps_selection_move() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 0, 100, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 480, 80, 100, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 480.0, 80, 100), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let start = egui::pos2(300.0, 375.0);
+    let end = egui::pos2(420.0, 375.0);
+    for raw in [press_event(start), drag_event(end), release_event(end)] {
+        let _ = run_sel_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        );
+    }
+    assert!(note_drag_delta.is_some(), "选框内空白拖动应提交选区移动");
+    assert!(!selected.is_empty(), "有效拖动不应取消选择");
+    assert_eq!(sel_rect.rects[0].0, 120.0, "选框应随拖动平移 +120");
+}
+
+/// 点击已选音符保留原逻辑；点击未选音符切换选择。
+#[test]
+fn click_selected_note_keeps_selection_and_unselected_note_switches() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    // 两个音符：已选的 A（key90 tick100..200）与未选的 B（key90 tick300..360）。
+    let midi = make_midi(vec![(90, 100, 200, 0, 100), (90, 300, 360, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(100, 200, 90, 90, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((100.0, 200.0, 90, 90), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let click_a = egui::pos2(150.0, 375.0);
+    for raw in [press_event(click_a), release_event(click_a)] {
+        let _ = run_sel_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        );
+    }
+    assert!(selected.contains(0, 150, 90), "点击已选音符应保留选区");
+    assert!(!sel_rect.is_empty());
+
+    let click_b = egui::pos2(330.0, 375.0);
+    for raw in [press_event(click_b), release_event(click_b)] {
+        let _ = run_sel_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        );
+    }
+    assert!(
+        selected.contains(0, 330, 90),
+        "点击未选音符应切换为选中该音符"
+    );
+    assert!(!selected.contains(0, 150, 90), "旧选区应被替换而不是叠加");
+}
+
+/// 选框内拖动中按 Esc：取消手势并恢复拖动前选框，松手不提交。
+#[test]
+fn escape_cancels_active_selection_drag_and_restores_rect() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 0, 100, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 480, 80, 100, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 480.0, 80, 100), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let start = egui::pos2(300.0, 375.0);
+    let end = egui::pos2(420.0, 375.0);
+    let _ = run_sel_frame(
+        &ctx,
+        press_event(start),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    let _ = run_sel_frame(
+        &ctx,
+        drag_event(end),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    let before = sel_rect.rects.clone();
+    crate::app::escape::request(&ctx);
+    let _ = run_sel_frame(
+        &ctx,
+        drag_event(egui::pos2(450.0, 375.0)),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    assert!(
+        !crate::app::escape::finish_frame(&ctx),
+        "活动拖动手势应消费 Esc 第 ④ 层"
+    );
+    assert_eq!(sel_rect.rects, before, "Esc 应恢复拖动前的选框");
+    assert!(!selected.is_empty(), "取消手势不应清除选区");
+    let _ = run_sel_frame(
+        &ctx,
+        release_event(egui::pos2(450.0, 375.0)),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    assert!(note_drag_delta.is_none(), "Esc 取消后松手不得提交移动");
+}

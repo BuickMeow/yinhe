@@ -280,6 +280,7 @@ pub fn show(
                     }
                 }
                 if popup.open {
+                    crate::app::escape::mark_overlay_visible(ui.ctx());
                     let popup_w = SCALE_POPUP_W * tokens_factor(ui);
                     let max_x = (ui.ctx().content_rect().max.x - popup_w - 6.0).max(6.0);
                     let popup_pos = egui::pos2(

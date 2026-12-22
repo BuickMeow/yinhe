@@ -54,6 +54,14 @@ pub(crate) fn marquee_drag_frame(
         drag = None;
     }
 
+    if drag.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        ui.data_mut(|d| {
+            d.insert_persisted(sel_id, Option::<((f64, f32), egui::Pos2, egui::Pos2)>::None)
+        });
+        view.base.dirty = true;
+        return None;
+    }
+
     // 弹窗打开时跳过所有 pointer 处理，避免点击穿透
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
         return None;

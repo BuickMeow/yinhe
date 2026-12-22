@@ -179,6 +179,8 @@ pub enum EditAction {
     PasteAtOriginal,
     PasteFlipped,
     SelectAll,
+    /// 取消选择（清除当前编辑器全部选区，Esc）。
+    Deselect,
     SelectNotesOnly,
     FilterSelection,
     Duplicate,
@@ -206,7 +208,7 @@ pub enum EditAction {
 }
 
 impl EditAction {
-    pub const ALL: [EditAction; 24] = [
+    pub const ALL: [EditAction; 25] = [
         EditAction::Undo,
         EditAction::Redo,
         EditAction::Cut,
@@ -215,6 +217,7 @@ impl EditAction {
         EditAction::PasteAtOriginal,
         EditAction::PasteFlipped,
         EditAction::SelectAll,
+        EditAction::Deselect,
         EditAction::SelectNotesOnly,
         EditAction::FilterSelection,
         EditAction::Duplicate,
@@ -259,6 +262,8 @@ impl EditAction {
             EditAction::FlipHorizontal => 21,
             EditAction::FlipVertical => 22,
             EditAction::GridSplit => 23,
+            // 新增项追加在末尾，保证旧 pin 持久化数据不错位。
+            EditAction::Deselect => 24,
         }
     }
 
@@ -272,6 +277,7 @@ impl EditAction {
             EditAction::PasteAtOriginal => shortcuts::ACTION_PASTE_AT_ORIGINAL,
             EditAction::PasteFlipped => shortcuts::ACTION_PASTE_FLIPPED,
             EditAction::SelectAll => shortcuts::ACTION_SELECT_ALL,
+            EditAction::Deselect => shortcuts::ACTION_DESELECT,
             EditAction::SelectNotesOnly => shortcuts::ACTION_SELECT_NOTES_ONLY,
             EditAction::FilterSelection => shortcuts::ACTION_FILTER_SELECTION,
             EditAction::Duplicate => shortcuts::ACTION_DUPLICATE,
@@ -301,6 +307,7 @@ impl EditAction {
             EditAction::PasteAtOriginal => ICON_LOCATION_ON,
             EditAction::PasteFlipped => ICON_FLIP,
             EditAction::SelectAll => ICON_SELECT_ALL,
+            EditAction::Deselect => ICON_HIGHLIGHT_OFF,
             EditAction::SelectNotesOnly => ICON_MUSIC_NOTE,
             EditAction::FilterSelection => ICON_FILTER_ALT,
             EditAction::Duplicate => ICON_CONTENT_COPY,
@@ -717,6 +724,7 @@ pub const EDIT_GROUPS: [MenuGroup<'static, EditAction>; 3] = [
         "menu.edit.group.select",
         &[
             EditAction::SelectAll,
+            EditAction::Deselect,
             EditAction::SelectNotesOnly,
             EditAction::FilterSelection,
         ],

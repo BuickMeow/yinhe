@@ -28,6 +28,7 @@ pub enum MenuAction {
     PasteAtOriginal,
     PasteFlipped,
     SelectAll,
+    Deselect,
     SelectNotesOnly,
     FilterSelection,
     Duplicate,

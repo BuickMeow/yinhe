@@ -158,6 +158,13 @@ pub(crate) fn handle_automation_interaction(
     let track_color = [track_color4[0], track_color4[1], track_color4[2]];
 
     let drag_state = ui.ctx().data(|d| d.get_temp::<AutoDrag>(drag_id));
+    if drag_state.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        ui.ctx().data_mut(|d| {
+            d.remove::<AutoDrag>(drag_id);
+            d.remove::<(i64, f32)>(move_offset_id);
+        });
+        return (Vec::new(), None, None, None, None, None, None);
+    }
 
     let pointer_hover_pos = ui.input(|i| i.pointer.hover_pos());
     let pointer_pressed = ui.input(|i| i.pointer.primary_pressed());

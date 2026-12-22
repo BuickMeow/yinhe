@@ -124,6 +124,7 @@ impl MenuActionFrom for crate::chrome::action_bar::EditAction {
             EditAction::PasteAtOriginal => MenuAction::PasteAtOriginal,
             EditAction::PasteFlipped => MenuAction::PasteFlipped,
             EditAction::SelectAll => MenuAction::SelectAll,
+            EditAction::Deselect => MenuAction::Deselect,
             EditAction::SelectNotesOnly => MenuAction::SelectNotesOnly,
             EditAction::FilterSelection => MenuAction::FilterSelection,
             EditAction::Duplicate => MenuAction::Duplicate,

@@ -68,11 +68,11 @@ pub const RECENT_FILES_LIMIT: usize = 10;
 /// 旧配置加载时自动扩容，见 `persistence::load`）。
 pub const PINNED_FILE_ACTIONS_LEN: usize = 16;
 /// 编辑菜单图钉数组长度：必须与 `EditAction::ALL.len()` 保持一致。
-pub const PINNED_EDIT_ACTIONS_LEN: usize = 24;
+pub const PINNED_EDIT_ACTIONS_LEN: usize = 25;
 /// 插入菜单图钉数组长度：必须与 `InsertAction::ALL.len()` 保持一致。
 pub const PINNED_INSERT_ACTIONS_LEN: usize = 9;
 /// 操作菜单图钉数组长度：复用 `EditAction::pinned_index()` 的全量索引。
-pub const PINNED_OPERATION_ACTIONS_LEN: usize = 24;
+pub const PINNED_OPERATION_ACTIONS_LEN: usize = 25;
 
 fn default_lod_enabled() -> bool {
     true

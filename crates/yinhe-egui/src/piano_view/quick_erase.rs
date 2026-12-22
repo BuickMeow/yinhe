@@ -78,9 +78,16 @@ pub(crate) fn frame(
     let id = ui.scope_id().with("quick_erase_stroke");
     let mut preview = Vec::new();
     let mut commit = None;
+    let cancel_escape = crate::app::escape::gesture_cancel_requested(ui.ctx());
+    let mut escape_cancelled = false;
     // 就地借用状态，避免每帧 clone 整笔命中集合（黑乐谱里右键划一下可能命中海量音符）。
     ui.data_mut(|d| {
         let stroke = d.get_temp_mut_or_default::<EraseStroke>(id);
+        if cancel_escape && (stroke.started || stroke.last.is_some() || !stroke.hits.is_empty()) {
+            stroke.reset();
+            escape_cancelled = true;
+            return;
+        }
         if down {
             if !stroke.started {
                 stroke.started = true;
@@ -126,6 +133,11 @@ pub(crate) fn frame(
             stroke.reset();
         }
     });
+    if escape_cancelled {
+        crate::app::escape::mark_gesture_cancelled(ui.ctx());
+        preview.clear();
+        commit = None;
+    }
     EraseOutput { preview, commit }
 }
 

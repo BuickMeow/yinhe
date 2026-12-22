@@ -860,6 +860,9 @@ fn float_bubble(
         }
     }
 
+    if st.target.is_some() {
+        crate::app::escape::mark_overlay_visible(ctx);
+    }
     ctx.data_mut(|d| d.insert_temp(state_id, st));
     action
 }

@@ -80,6 +80,11 @@ pub(crate) fn brush_frame(
     let mut stroke: Option<BrushStroke> =
         ui.data_mut(|d| d.get_persisted(state_id)).unwrap_or(None);
 
+    if stroke.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        ui.data_mut(|d| d.insert_persisted(state_id, Option::<BrushStroke>::None));
+        return (Vec::new(), None);
+    }
+
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
         return (Vec::new(), None);
     }

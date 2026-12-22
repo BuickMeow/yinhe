@@ -53,6 +53,19 @@ pub(crate) fn sel_drag_frame(
     let mut pencil_note_drag: Option<yinhe_types::PencilNoteDrag> = None;
     let mut state = SelDragFrameState::load(ui);
     let pointer = ui.input(|i| i.pointer.clone());
+    let marquee_active = ui.data_mut(|d| {
+        d.get_persisted::<Option<((f64, f32), egui::Pos2, egui::Pos2)>>(
+            ui.scope_id().with("sel_drag"),
+        )
+        .is_some_and(|drag| drag.is_some())
+    });
+    if crate::app::escape::cancel_gesture_if_requested(
+        ui.ctx(),
+        state.is_dragging() || marquee_active,
+    ) {
+        state.cancel_all(ui, sel_rect);
+        return (Vec::new(), Vec::new(), Vec::new(), None, None, None);
+    }
     #[cfg(target_os = "macos")]
     let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command);
     #[cfg(not(target_os = "macos"))]

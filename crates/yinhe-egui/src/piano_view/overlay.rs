@@ -208,10 +208,13 @@ pub(crate) fn draw_overlays(
                 .enabled(ctx.track.is_some()),
             );
             menu.separator();
-            menu.item(MenuItem::new(
-                rust_i18n::t!("menu.select_none"),
-                TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
-            ));
+            menu.item(
+                MenuItem::new(
+                    rust_i18n::t!("menu.select_none"),
+                    TimelineMenuAction::new(ctx.doc, TimelineCommand::Deselect),
+                )
+                .action_id(yinhe_editor_core::shortcuts::ACTION_DESELECT),
+            );
             menu
         })
     {

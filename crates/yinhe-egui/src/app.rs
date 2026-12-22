@@ -12,6 +12,7 @@ pub(crate) mod autosave;
 pub(crate) mod clipboard_sync;
 pub(crate) mod dialog_dispatch;
 pub(crate) mod dialog_state;
+pub(crate) mod escape;
 pub(crate) mod export_state;
 pub(crate) mod floating;
 mod freeze;

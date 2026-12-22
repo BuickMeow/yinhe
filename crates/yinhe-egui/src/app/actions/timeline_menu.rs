@@ -47,7 +47,7 @@ impl App {
                 TimelineCommand::NewMidiClip { track, tick } => {
                     self.new_midi_clip_at(track, tick);
                 }
-                TimelineCommand::Deselect => self.clear_context_selection(),
+                TimelineCommand::Deselect => self.cancel_selection(),
                 TimelineCommand::PrEditSelection { action, tick } => {
                     self.with_menu_cursor_tick(tick, |app| {
                         app.handle_pr_selection_edit(action, ctx)
@@ -146,28 +146,6 @@ impl App {
                 doc.edit.cursor_tick = previous;
             }
         }
-    }
-
-    fn clear_context_selection(&mut self) {
-        let Some(idx) = self.docs.workspace_mut().active_doc else {
-            return;
-        };
-        let doc = &mut self.docs.workspace_mut().documents[idx];
-        doc.edit.selected.clear();
-        doc.edit.arr_sel_rect.clear();
-        doc.edit.chan_ar_sel.clear();
-        doc.edit.selected_audio_clips.clear();
-        doc.edit.sel_rect.clear();
-        for panel in &mut doc.edit.controller_panels {
-            panel.clear_anchor_selection();
-            panel.dirty = true;
-        }
-        for view in doc.edit.arr_am_views.values_mut() {
-            view.clear_anchor_selection();
-            view.dirty = true;
-        }
-        doc.edit.pianoroll_view.base.dirty = true;
-        doc.edit.arrange_view.base.dirty = true;
     }
 
     fn can_edit_midi_track(&self, track: u16) -> bool {

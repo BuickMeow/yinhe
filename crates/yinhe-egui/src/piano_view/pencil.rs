@@ -103,6 +103,18 @@ pub(crate) fn pencil_frame(
 
     let pointer = ui.input(|i| i.pointer.clone());
 
+    if drag_state.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        ui.data_mut(|d| d.insert_persisted(pencil_id, Option::<PencilDrag>::None));
+        return (
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(super::PreviewReq::Stop),
+            None,
+        );
+    }
+
     // Clear stale drag state.
     if drag_state.is_some() && !pointer.primary_down() && !pointer.primary_released() {
         ui.data_mut(|d| d.insert_persisted(pencil_id, Option::<PencilDrag>::None));

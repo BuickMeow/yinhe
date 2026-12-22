@@ -44,6 +44,8 @@ pub const ACTION_PASTE: &str = "paste";
 pub const ACTION_PASTE_AT_ORIGINAL: &str = "paste_at_original";
 pub const ACTION_PASTE_FLIPPED: &str = "paste_flipped";
 pub const ACTION_SELECT_ALL: &str = "select_all";
+/// 取消选择（默认 Esc；分层 Esc 也复用同一清除逻辑）。
+pub const ACTION_DESELECT: &str = "deselect";
 pub const ACTION_SELECT_NOTES_ONLY: &str = "select_notes_only";
 pub const ACTION_FILTER_SELECTION: &str = "filter_selection";
 pub const ACTION_DUPLICATE: &str = "duplicate";
@@ -163,6 +165,7 @@ pub const ALL_ACTION_IDS: &[&str] = &[
     ACTION_PASTE_AT_ORIGINAL,
     ACTION_PASTE_FLIPPED,
     ACTION_SELECT_ALL,
+    ACTION_DESELECT,
     ACTION_SELECT_NOTES_ONLY,
     ACTION_FILTER_SELECTION,
     ACTION_DUPLICATE,
@@ -285,6 +288,7 @@ fn default_combo(action_id: &str) -> Option<KeyCombo> {
         ACTION_PASTE_AT_ORIGINAL => combo(true, true, false, "V"),
         ACTION_PASTE_FLIPPED => None,
         ACTION_SELECT_ALL => combo(true, false, false, "A"),
+        ACTION_DESELECT => combo(false, false, false, "Escape"),
         ACTION_SELECT_NOTES_ONLY => None,
         ACTION_FILTER_SELECTION => None,
         ACTION_DUPLICATE => combo(true, false, false, "D"),
@@ -295,7 +299,8 @@ fn default_combo(action_id: &str) -> Option<KeyCombo> {
         ACTION_FILL_GAPS => None,
         ACTION_MERGE_NOTES => None,
         ACTION_TOGGLE_PLAY => combo(false, false, false, "Space"),
-        ACTION_STOP => combo(false, false, false, "Escape"),
+        // Esc 专用于分层取消（菜单/模态/文本/手势/取消选择）；停止不再默认占用 Esc。
+        ACTION_STOP => None,
         ACTION_TRACK_GROUP => combo(true, false, false, "G"),
         // 工具切换默认用主键盘数字键 1-9、0（按工具栏显示顺序）。
         ACTION_TOOL_SELECT => combo(false, false, false, "1"),
@@ -407,6 +412,16 @@ mod tests {
                 default_combo(id).into_iter().collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn deselect_defaults_to_escape_and_stop_does_not_conflict() {
+        let kb = Keybindings::default();
+        assert_eq!(kb.get(ACTION_DESELECT), vec![combo(false, false, "Escape")]);
+        assert!(
+            kb.get(ACTION_STOP).is_empty(),
+            "停止不得默认占用 Esc，否则 Esc 分层取消会与停止冲突"
+        );
     }
 
     #[test]

@@ -24,8 +24,8 @@ const FILE_ACTIONS: [&str; 11] = [
     shortcuts::ACTION_EXIT,
 ];
 
-/// 编辑类动作（历史 / 剪贴板 / 选择，12）。
-const EDIT_ACTIONS: [&str; 12] = [
+/// 编辑类动作（历史 / 剪贴板 / 选择，13）。
+const EDIT_ACTIONS: [&str; 13] = [
     shortcuts::ACTION_UNDO,
     shortcuts::ACTION_REDO,
     shortcuts::ACTION_CUT,
@@ -34,6 +34,7 @@ const EDIT_ACTIONS: [&str; 12] = [
     shortcuts::ACTION_PASTE_AT_ORIGINAL,
     shortcuts::ACTION_PASTE_FLIPPED,
     shortcuts::ACTION_SELECT_ALL,
+    shortcuts::ACTION_DESELECT,
     shortcuts::ACTION_SELECT_NOTES_ONLY,
     shortcuts::ACTION_FILTER_SELECTION,
     shortcuts::ACTION_DUPLICATE,

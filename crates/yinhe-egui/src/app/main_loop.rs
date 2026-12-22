@@ -60,6 +60,7 @@ fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
             | M::PasteAtOriginal
             | M::PasteFlipped
             | M::SelectAll
+            | M::Deselect
             | M::SelectNotesOnly
             | M::FilterSelection
             | M::Duplicate
@@ -394,6 +395,10 @@ impl eframe::App for App {
                 }
                 MenuAction::SelectAll => {
                     self.handle_edit_action(action_bar::EditAction::SelectAll, ui_ctx);
+                    continue;
+                }
+                MenuAction::Deselect => {
+                    self.handle_edit_action(action_bar::EditAction::Deselect, ui_ctx);
                     continue;
                 }
                 MenuAction::SelectNotesOnly => {
@@ -1106,6 +1111,11 @@ impl eframe::App for App {
         // 内容交互层（自动化面板等）登记的编辑器焦点在本帧渲染后生效，
         // 下一帧的键盘/原生菜单/工具栏命令按新目标路由。
         self.apply_pending_editor_focus(ui.ctx());
+        // 分层 Esc：若本帧没有活动手势被取消，则清除当前编辑器选区；
+        // 手势取消、菜单/模态/文本三层已在各自入口消费 Esc。
+        if crate::app::escape::finish_frame(ui.ctx()) {
+            self.cancel_selection();
+        }
         self.show_panels_and_overlays(ui, &layout);
         // ── 浮动面板窗口（PR / 设备链 / 混音台泊出）──
         self.show_floating_panels(ui.ctx());
@@ -1130,6 +1140,10 @@ impl eframe::App for App {
         // ── 布局设置持久化（拖拽结束帧才写盘）──
         self.sync_layout_settings();
         self.sync_automation_density();
+
+        // 帧末登记主视口文本输入焦点：Esc 在 pass 开始时先清焦点，
+        // 下一帧判定分层 Esc ③ 需要上一帧的焦点快照。
+        crate::chrome::input_focus::publish_viewport_text_focus(ui.ctx());
 
         if let Some(t0) = _ui_total_start {
             yinhe_memtrace::perf_probe::record_ui_total(t0.elapsed());

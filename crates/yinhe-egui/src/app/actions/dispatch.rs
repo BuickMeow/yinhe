@@ -206,6 +206,10 @@ impl App {
                 self.redo();
                 return;
             }
+            A::Deselect => {
+                self.cancel_selection();
+                return;
+            }
             _ => {}
         }
         match target {
@@ -247,7 +251,7 @@ impl App {
             A::GridSplit => self.grid_split_pr_selection(),
             A::DedupWithinTrack => self.dedup_overlapping_notes(false),
             A::DedupAcrossTracks => self.dedup_overlapping_notes(true),
-            A::Undo | A::Redo => {}
+            A::Undo | A::Redo | A::Deselect => {}
         }
     }
 
@@ -282,7 +286,7 @@ impl App {
             A::GridSplit => self.handle_selection_action(S::GridConfirm),
             A::DedupWithinTrack => self.dedup_overlapping_notes(false),
             A::DedupAcrossTracks => self.dedup_overlapping_notes(true),
-            A::Undo | A::Redo => {}
+            A::Undo | A::Redo | A::Deselect => {}
         }
     }
 
@@ -307,7 +311,7 @@ impl App {
             A::LengthDouble => self.stretch_automation_anchors(2, 1),
             A::LengthHalf => self.stretch_automation_anchors(1, 2),
             A::FlipHorizontal => self.flip_automation_anchors_horizontal(),
-            A::Undo | A::Redo => {}
+            A::Undo | A::Redo | A::Deselect => {}
             // 音符专用动作在 AM 目标下不得作用到其它对象。
             A::TransposeUp
             | A::TransposeDown

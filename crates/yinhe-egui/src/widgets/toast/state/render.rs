@@ -611,5 +611,8 @@ impl Notifications {
         if clicked_outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.tasks_open = false;
         }
+        if self.tasks_open {
+            crate::app::escape::mark_overlay_visible(ui.ctx());
+        }
     }
 }
