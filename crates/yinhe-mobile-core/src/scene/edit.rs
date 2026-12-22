@@ -214,14 +214,8 @@ pub fn select_all(scope: i32, track: i32) -> i32 {
     let arrange = scope == 1;
     let changed = match track {
         t if t >= 0 => select_track_all(doc, t as u16, arrange),
-        _ if arrange => {
-            doc.select_all_ar();
-            true
-        }
-        _ => {
-            doc.select_all_pr();
-            true
-        }
+        _ if arrange => doc.select_all_ar(),
+        _ => doc.select_all_pr_all_tracks(),
     };
     if !changed {
         return 0;

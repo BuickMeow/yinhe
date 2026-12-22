@@ -209,7 +209,7 @@ impl App {
             _ => {}
         }
         match target {
-            CommandTarget::Pianoroll => self.handle_pr_edit_action(action),
+            CommandTarget::Pianoroll => self.handle_pr_edit_action(action, ctx),
             CommandTarget::Arrange => self.handle_arrange_edit_action(action),
             CommandTarget::Automation => self.handle_automation_edit_action(action),
             CommandTarget::None => {}
@@ -218,7 +218,7 @@ impl App {
     }
 
     /// PR 目标：编辑动作只作用于 PR 音符选区。
-    fn handle_pr_edit_action(&mut self, action: action_bar::EditAction) {
+    fn handle_pr_edit_action(&mut self, action: action_bar::EditAction, ctx: &egui::Context) {
         use action_bar::EditAction as A;
         match action {
             A::Cut => self.cut_selected_notes_only(),
@@ -230,7 +230,7 @@ impl App {
             A::PasteFlipped => {
                 self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::Flipped)
             }
-            A::SelectAll => self.select_all_pr_notes(),
+            A::SelectAll => self.select_all_pr_notes(ctx),
             A::SelectNotesOnly => self.select_notes_only(),
             A::FilterSelection => self.open_filter_dialog(),
             A::Duplicate => self.duplicate_selected_notes(),

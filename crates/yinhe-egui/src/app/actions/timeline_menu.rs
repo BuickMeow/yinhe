@@ -49,7 +49,9 @@ impl App {
                 }
                 TimelineCommand::Deselect => self.clear_context_selection(),
                 TimelineCommand::PrEditSelection { action, tick } => {
-                    self.with_menu_cursor_tick(tick, |app| app.handle_pr_selection_edit(action));
+                    self.with_menu_cursor_tick(tick, |app| {
+                        app.handle_pr_selection_edit(action, ctx)
+                    });
                 }
                 TimelineCommand::AmEditSelection { action, tick } => {
                     self.with_menu_cursor_tick(tick, |app| app.handle_am_selection_edit(action));
@@ -210,7 +212,7 @@ impl App {
     }
 
     /// PR 选区菜单：明确按 PR 音符选区执行，不被其它视图残留选择改道。
-    fn handle_pr_selection_edit(&mut self, action: EditAction) {
+    fn handle_pr_selection_edit(&mut self, action: EditAction, ctx: &egui::Context) {
         use EditAction as A;
         match action {
             A::Cut => self.cut_selected_notes_only(),
@@ -222,7 +224,7 @@ impl App {
             A::PasteFlipped => {
                 self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::Flipped)
             }
-            A::SelectAll => self.select_all_pr_notes(),
+            A::SelectAll => self.select_all_pr_notes(ctx),
             A::Duplicate => self.duplicate_selected_notes(),
             A::Delete => self.delete_selected_notes(),
             A::TransposeUp => self.transpose_selected_notes(12),

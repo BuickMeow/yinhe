@@ -279,6 +279,8 @@ fn desktop_gallery() {
                         case,
                         Case::Panel(PanelKind::Selection) | Case::Dialog(DemoDialog::Batch)
                     ) {
+                        doc.edit.track_selected.clear();
+                        doc.edit.track_selected.insert(1);
                         doc.select_all_pr();
                     }
 

@@ -42,38 +42,41 @@ impl Document {
         Some(self.edit.pianoroll_view.layout.editable_keys())
     }
 
-    /// Select all notes in the currently selected track(s) for Piano Roll.
-    /// Range: tick 0 → last note end (global), keys 0–MAX_KEY.
-    ///
-    /// Uses `model.tick_length` (O(1)) instead of scanning all key buckets (O(N)).
-    /// Sets `sel_rect.rect` to the full global range so the visual selection box
-    /// covers 0 → tick_length, keys 0–MAX_KEY.
-    pub fn select_all_pr(&mut self) {
-        let model = &self.data.model;
-        let max_end = model.tick_length as u32;
-        if max_end == 0 {
-            return;
-        }
-
-        let conductor = self.edit.track_cache.conductor_idx;
-        let mut tracks: Vec<u16> = if self.edit.track_selected.is_empty() {
-            // 没有预选 track 时，全选所有非 conductor track
-            let num_tracks = model.tracks.len() as u16;
-            (0..num_tracks).filter(|&t| Some(t) != conductor).collect()
-        } else {
-            self.edit.track_selected.iter().copied().collect()
+    /// PR 轨道是否属于全选可编辑范围：
+    /// 存在、非 Conductor、MIDI 轨、PR 可见且未锁定。
+    fn pr_selectable_track(&self, track: u16) -> bool {
+        let Some(data) = self.data.model.tracks.get(track as usize) else {
+            return false;
         };
-        tracks.retain(|&t| {
-            Some(t) != conductor
-                && !self
-                    .edit
-                    .track_locked
-                    .get(t as usize)
-                    .copied()
-                    .unwrap_or(false)
-        });
+        Some(track) != self.edit.track_cache.conductor_idx
+            && data.kind == yinhe_core::TrackKind::Midi
+            && self
+                .edit
+                .track_pianoroll_visible
+                .get(track as usize)
+                .copied()
+                .unwrap_or(true)
+            && !self
+                .edit
+                .track_locked
+                .get(track as usize)
+                .copied()
+                .unwrap_or(false)
+    }
+
+    /// 全选指定候选轨道中可编辑的 PR 音符。
+    /// 返回是否实际改变了选区；无有效候选轨时保持原选区不变。
+    fn select_all_pr_candidates(&mut self, candidates: impl IntoIterator<Item = u16>) -> bool {
+        let max_end = self.data.model.tick_length as u32;
+        if max_end == 0 {
+            return false;
+        }
+        let mut tracks: Vec<u16> = candidates
+            .into_iter()
+            .filter(|&track| self.pr_selectable_track(track))
+            .collect();
         if tracks.is_empty() {
-            return;
+            return false;
         }
         // 连续轨道合并成一个矩形。全选通常等价于 1 个 rect，
         // 避免 materialize_pending 对每条轨各扫一遍全部 key 桶（O(轨道数×N)）。
@@ -126,6 +129,38 @@ impl Document {
         // 选中状态在 PR/AR 间互斥，避免切视图后残留另一套选框。
         self.edit.arr_sel_rect.clear();
         self.edit.chan_ar_sel.clear();
+        for panel in self
+            .edit
+            .controller_panels
+            .iter_mut()
+            .chain(self.edit.arr_am_views.values_mut())
+        {
+            if !panel.anchor_sel_rects.is_empty() || panel.anchor_members.is_some() {
+                panel.clear_anchor_selection();
+                panel.materialized_anchor_rects = 0;
+                panel.dirty = true;
+            }
+        }
+        true
+    }
+
+    /// PR 全选：只全选当前选中的有效音轨（非 Conductor、MIDI、PR 可见、未锁定）。
+    ///
+    /// 没有选中音轨或选中轨道全部无效时不执行（不会隐式扩成全轨道），
+    /// 返回是否实际改变了选区。
+    pub fn select_all_pr(&mut self) -> bool {
+        if self.edit.track_selected.is_empty() {
+            return false;
+        }
+        let tracks: Vec<u16> = self.edit.track_selected.iter().copied().collect();
+        self.select_all_pr_candidates(tracks)
+    }
+
+    /// 明确的「全工程 PR 全选」命令（移动端显式 track < 0 入口使用）：
+    /// 枚举全部可编辑音轨，不依赖 `track_selected`。
+    pub fn select_all_pr_all_tracks(&mut self) -> bool {
+        let tracks: Vec<u16> = (0..self.data.model.tracks.len() as u16).collect();
+        self.select_all_pr_candidates(tracks)
     }
 
     /// PR 点击/拖动钢琴键：选中指定音轨上音高落在 `[key_lo, key_hi]` 的全部音符。
@@ -172,25 +207,37 @@ impl Document {
         self.edit.chan_ar_sel.clear();
     }
 
-    /// Select all notes across all tracks for Arrange.
-    /// Range: tick 0 → global last note end, keys 0–MAX_KEY, all tracks except conductor.
-    pub fn select_all_ar(&mut self) {
+    /// AR 全选：当前有效范围内可编辑的音符与自动化对象。
+    ///
+    /// 范围：tick 0 → 全局末尾，keys 0–MAX_KEY；轨道排除 Conductor、Folder、
+    /// 折叠文件夹隐藏轨、AR 隐藏轨与锁定轨。无可用轨道时保持原选区不变。
+    /// 返回是否实际改变了选区。
+    pub fn select_all_ar(&mut self) -> bool {
         let model = &self.data.model;
         let max_end = model.tick_length as u32;
         if max_end == 0 {
-            return;
+            return false;
         }
         let conductor = self.edit.track_cache.conductor_idx;
         let num_tracks = model.tracks.len() as u16;
         let folder_visible = model.folder_visible_mask();
 
-        self.edit.selected.clear();
-        // 锁定轨不参与全选；按连续轨道段生成矩形（Selection 的矩形是
+        // 锁定/隐藏轨不参与全选；按连续轨道段生成矩形（Selection 的矩形是
         // track_lo..=track_hi 的连续区间）。
         let usable: Vec<u16> = (0..num_tracks)
             .filter(|&t| {
+                let Some(track) = model.tracks.get(t as usize) else {
+                    return false;
+                };
                 Some(t) != conductor
+                    && track.kind != yinhe_core::TrackKind::Folder
                     && folder_visible.get(t as usize).copied().unwrap_or(true)
+                    && self
+                        .edit
+                        .track_visible
+                        .get(t as usize)
+                        .copied()
+                        .unwrap_or(true)
                     && !self
                         .edit
                         .track_locked
@@ -199,6 +246,11 @@ impl Document {
                         .unwrap_or(false)
             })
             .collect();
+        if usable.is_empty() {
+            return false;
+        }
+
+        self.edit.selected.clear();
         let mut run_start: Option<u16> = None;
         let mut run_end: u16 = 0;
         for &t in &usable {
@@ -222,9 +274,6 @@ impl Document {
                 .selected
                 .add_rect_track(0, max_end + 1, 0, MAX_KEY, start, run_end);
         }
-        if usable.is_empty() {
-            return;
-        }
         // AR 选框：全范围单矩形（含 conductor track），供 AR 视图绘制。
         self.edit.sel_rect.clear();
         self.edit.track_selected.clear();
@@ -235,6 +284,20 @@ impl Document {
             t_end: (max_end + 1) as f64,
             tracks: usable,
         }];
+        // 自动化面板/AR lane 的独立选框不属于本次全选，清除避免残留。
+        for panel in self
+            .edit
+            .controller_panels
+            .iter_mut()
+            .chain(self.edit.arr_am_views.values_mut())
+        {
+            if !panel.anchor_sel_rects.is_empty() || panel.anchor_members.is_some() {
+                panel.clear_anchor_selection();
+                panel.materialized_anchor_rects = 0;
+                panel.dirty = true;
+            }
+        }
+        true
     }
 
     /// Paste notes from the clipboard snapshot.
@@ -463,6 +526,7 @@ mod tests {
         doc.edit.track_visible = vec![true, true];
         doc.edit.track_pianoroll_visible = vec![true, true];
         doc.edit.track_locked = vec![false, true];
+        doc.edit.track_selected = [0u16, 1].into_iter().collect();
         add(&mut doc, 100, 200, 60);
         doc.add_note(
             1,
@@ -475,7 +539,7 @@ mod tests {
             },
         );
 
-        doc.select_all_pr();
+        assert!(doc.select_all_pr());
 
         assert!(
             doc.edit
@@ -503,9 +567,10 @@ mod tests {
         doc.edit.track_visible = vec![true, true, true];
         doc.edit.track_pianoroll_visible = vec![true, true, true];
         doc.edit.track_locked = vec![false, false, false];
+        doc.edit.track_selected = [0u16, 1, 2].into_iter().collect();
         add(&mut doc, 0, 100, 60);
 
-        doc.select_all_pr();
+        assert!(doc.select_all_pr());
 
         assert_eq!(
             doc.edit.selected.rects.len(),
@@ -514,6 +579,123 @@ mod tests {
         );
         let (_, _, _, _, tr_lo, tr_hi) = doc.edit.selected.rects[0];
         assert_eq!((tr_lo, tr_hi), (0, 2));
+    }
+
+    /// 回归：PR 无选中音轨时不再隐式全选所有轨道；原选区保持不变。
+    #[test]
+    fn select_all_pr_without_selected_tracks_is_noop() {
+        let mut doc = make_doc();
+        add(&mut doc, 100, 200, 60);
+        doc.edit.selected.add_rect_track(10, 20, 60, 60, 0, 0);
+        doc.edit.sel_rect.push_rect((10.0, 20.0, 60, 60), false);
+        let selected_before = doc.edit.selected.rects.clone();
+        let box_before = doc.edit.sel_rect.rects.clone();
+
+        assert!(!doc.select_all_pr());
+        assert_eq!(doc.edit.selected.rects, selected_before);
+        assert_eq!(doc.edit.sel_rect.rects, box_before);
+    }
+
+    #[test]
+    fn select_all_pr_rejects_only_locked_or_hidden_selected_tracks() {
+        let mut doc = make_doc();
+        add(&mut doc, 100, 200, 60);
+        doc.edit.track_selected = [0u16].into_iter().collect();
+
+        doc.edit.track_locked = vec![true];
+        assert!(!doc.select_all_pr(), "仅选中锁定音轨时不执行");
+        assert!(doc.edit.selected.is_empty());
+
+        doc.edit.track_locked = vec![false];
+        doc.edit.track_pianoroll_visible = vec![false];
+        assert!(!doc.select_all_pr(), "仅选中 PR 隐藏音轨时不执行");
+        assert!(doc.edit.selected.is_empty());
+    }
+
+    /// PR 全选只覆盖显式选中的有效音轨，未选中的有效音轨不受影响。
+    #[test]
+    fn select_all_pr_only_covers_selected_tracks() {
+        let mut doc = make_doc();
+        {
+            let model = Arc::make_mut(&mut doc.data.model);
+            model.tracks.push(Arc::new(TrackData::new(1, 1)));
+            model.tracks.push(Arc::new(TrackData::new(2, 2)));
+            model.rebuild();
+        }
+        doc.edit.track_visible = vec![true, true, true];
+        doc.edit.track_pianoroll_visible = vec![true, true, true];
+        doc.edit.track_locked = vec![false, false, false];
+        add(&mut doc, 0, 100, 60);
+        doc.edit.track_selected = [0u16, 2].into_iter().collect();
+
+        assert!(doc.select_all_pr());
+
+        let mut covered: Vec<(u16, u16)> =
+            doc.edit.selected.rects.iter().map(|r| (r.4, r.5)).collect();
+        covered.sort_unstable();
+        assert_eq!(covered, vec![(0, 0), (2, 2)], "未选中的轨道 1 不得被选中");
+    }
+
+    /// 显式全工程命令（移动端 track < 0）仍可全选全部有效音轨。
+    #[test]
+    fn select_all_pr_all_tracks_is_explicit_whole_project_command() {
+        let mut doc = make_doc();
+        {
+            let model = Arc::make_mut(&mut doc.data.model);
+            model.tracks.push(Arc::new(TrackData::new(1, 1)));
+            model.rebuild();
+        }
+        doc.edit.track_visible = vec![true, true];
+        doc.edit.track_pianoroll_visible = vec![true, true];
+        doc.edit.track_locked = vec![false, false];
+        add(&mut doc, 0, 100, 60);
+        assert!(doc.edit.track_selected.is_empty());
+
+        assert!(doc.select_all_pr_all_tracks());
+
+        assert_eq!(doc.edit.selected.rects.len(), 1);
+        assert_eq!(
+            (doc.edit.selected.rects[0].4, doc.edit.selected.rects[0].5),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn select_all_ar_excludes_hidden_and_locked_and_keeps_state_when_empty() {
+        let mut doc = make_doc();
+        {
+            let model = Arc::make_mut(&mut doc.data.model);
+            model.tracks.push(Arc::new(TrackData::new(1, 1)));
+            model.tracks.push(Arc::new(TrackData::new(2, 2)));
+            model.rebuild();
+        }
+        doc.edit.track_visible = vec![true, true, false];
+        doc.edit.track_pianoroll_visible = vec![true, true, true];
+        doc.edit.track_locked = vec![false, true, false];
+        add(&mut doc, 0, 100, 60);
+
+        assert!(doc.select_all_ar());
+        assert_eq!(
+            doc.edit
+                .selected
+                .rects
+                .iter()
+                .map(|r| (r.4, r.5))
+                .collect::<Vec<_>>(),
+            vec![(0, 0)],
+            "隐藏轨与锁定轨不参与 AR 全选"
+        );
+        assert_eq!(
+            doc.edit.chan_ar_sel[0].tracks,
+            vec![0],
+            "通道 AR 选框与有效轨道一致"
+        );
+
+        // 没有可编辑轨道时保持原选区不变。
+        doc.edit.track_visible = vec![false, false, false];
+        let before = doc.edit.selected.rects.clone();
+        assert!(!doc.select_all_ar());
+        assert_eq!(doc.edit.selected.rects, before);
     }
 
     #[test]

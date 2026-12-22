@@ -65,6 +65,7 @@ fn select_all_then_collapse_does_not_touch_hidden_key() {
     }
     // 全部模式下全选（固化当时的可编辑键集）。
     doc.edit.pianoroll_view.layout = PitchLayout::for_key_count(128);
+    doc.edit.track_selected.insert(0);
     doc.select_all_pr();
     assert!(!doc.edit.selected.is_empty());
     // 折叠到 C 大调（模拟视图切到音阶并同步当前可编辑键集）。

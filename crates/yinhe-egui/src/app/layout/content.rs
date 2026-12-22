@@ -20,6 +20,7 @@ mod interaction;
 mod views;
 
 use interaction::*;
+pub(crate) use views::show_pr_blocked_hint;
 use views::*;
 
 impl App {

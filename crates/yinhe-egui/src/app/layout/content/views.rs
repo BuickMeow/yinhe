@@ -29,6 +29,35 @@ fn set_pr_blocked_banner(ctx: &egui::Context, doc_id: u64, text: String) {
     ctx.request_repaint_after(std::time::Duration::from_secs(3));
 }
 
+/// 统一发布 PR 被阻止编辑的中央横幅（工具交互与全选命令共用同一文案）。
+pub(crate) fn show_pr_blocked_hint(
+    ctx: &egui::Context,
+    doc_id: u64,
+    reason: piano_view::PrEditBlock,
+    tool: crate::widgets::tools_panel::Tool,
+) {
+    let tool = rust_i18n::t!(tool.label_key()).to_string();
+    let msg = match reason {
+        piano_view::PrEditBlock::NoSelection => {
+            rust_i18n::t!("toast.pr_blocked_no_track", tool = tool).to_string()
+        }
+        piano_view::PrEditBlock::Master => {
+            rust_i18n::t!("toast.pr_blocked_master", tool = tool).to_string()
+        }
+        piano_view::PrEditBlock::Hidden => {
+            rust_i18n::t!("toast.pr_blocked_hidden", tool = tool).to_string()
+        }
+        piano_view::PrEditBlock::Locked => {
+            rust_i18n::t!("toast.pr_blocked_locked", tool = tool).to_string()
+        }
+        piano_view::PrEditBlock::Unsupported => {
+            rust_i18n::t!("toast.pr_blocked_unsupported", tool = tool).to_string()
+        }
+    };
+    let title = rust_i18n::t!("toast.pr_blocked_title");
+    set_pr_blocked_banner(ctx, doc_id, format!("{title}: {msg}"));
+}
+
 fn paint_pr_blocked_banner(ui: &egui::Ui, rect: egui::Rect, doc_id: u64) {
     let id = pr_blocked_banner_id();
     let Some(banner) = ui.ctx().data(|d| d.get_temp::<PrBlockedBanner>(id)) else {
@@ -813,24 +842,6 @@ impl App {
         // PR 工具在无有效编辑目标（未选轨 / Master / 隐藏 / 锁定）时
         // 在 PR 中央横向提示几秒，不打断用户、不占标题栏状态。
         if let Some(blocked) = blocked_edit.take() {
-            let tool = rust_i18n::t!(blocked.tool.label_key()).to_string();
-            let msg = match blocked.reason {
-                piano_view::PrEditBlock::NoSelection => {
-                    rust_i18n::t!("toast.pr_blocked_no_track", tool = tool).to_string()
-                }
-                piano_view::PrEditBlock::Master => {
-                    rust_i18n::t!("toast.pr_blocked_master", tool = tool).to_string()
-                }
-                piano_view::PrEditBlock::Hidden => {
-                    rust_i18n::t!("toast.pr_blocked_hidden", tool = tool).to_string()
-                }
-                piano_view::PrEditBlock::Locked => {
-                    rust_i18n::t!("toast.pr_blocked_locked", tool = tool).to_string()
-                }
-                piano_view::PrEditBlock::Unsupported => {
-                    rust_i18n::t!("toast.pr_blocked_unsupported", tool = tool).to_string()
-                }
-            };
             let doc_id = self
                 .docs
                 .workspace()
@@ -838,8 +849,7 @@ impl App {
                 .get(idx)
                 .map(|d| d.doc_id)
                 .unwrap_or(0);
-            let title = rust_i18n::t!("toast.pr_blocked_title");
-            set_pr_blocked_banner(ui.ctx(), doc_id, format!("{title}: {msg}"));
+            show_pr_blocked_hint(ui.ctx(), doc_id, blocked.reason, blocked.tool);
         }
 
         // Handle note drag
