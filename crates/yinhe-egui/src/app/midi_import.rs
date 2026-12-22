@@ -21,19 +21,6 @@ use yinhe_editor_core::midi_import::{
 use crate::app::App;
 use crate::ui_kit::layout::SlotRow;
 
-/// 按钮文案宽度（与 egui Button 同字体），作为槽位内容测量值。
-fn button_text_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.to_string(),
-            egui::FontId::proportional(crate::theme::BODY_FONT),
-            crate::theme::text_primary(),
-        )
-        .size()
-        .x
-        + crate::scaling::scaled_font(ui.ctx(), 16.0)
-}
-
 /// 轨道确认行：勾选框固定列 + 名称弹性列 + 元信息内容列。
 fn draw_track_row(ui: &mut egui::Ui, checked: &mut bool, name: &str, meta: &str) {
     let gap = crate::scaling::scaled_font(ui.ctx(), 6.0);
@@ -357,8 +344,10 @@ impl App {
             return;
         };
         let title = t!("midi_import.title").to_string();
-        let mut action = None;
-        let outcome = crate::chrome::modal::show(
+        let cancel_text = t!("common.cancel").to_string();
+        let import_text = t!("midi_import.import").to_string();
+        let any = pending.include.iter().any(|v| *v);
+        let outcome = crate::chrome::modal::show_with_footer(
             ctx,
             ModalOptions {
                 id: egui::Id::unique("midi_import_confirm"),
@@ -422,39 +411,18 @@ impl App {
                     true,
                     t!("midi_import.free_channels"),
                 );
-                ui.separator();
-                let cancel_text = t!("common.cancel");
-                let import_text = t!("midi_import.import");
-                let any = pending.include.iter().any(|v| *v);
-                let gap = crate::scaling::scaled_font(ui.ctx(), 8.0);
-                let row_h = crate::widgets::control::h(ui.ctx());
-                let cancel_w = button_text_width(ui, cancel_text.as_ref());
-                let import_w = button_text_width(ui, import_text.as_ref());
-                crate::ui_kit::layout::SlotRow::new()
-                    .content()
-                    .content()
-                    .gap(gap)
-                    .height(row_h)
-                    .show(ui, &[cancel_w, import_w], |cells| {
-                        cells.child_centered(0, |ui| {
-                            if ui.button(cancel_text.as_ref()).clicked() {
-                                action = Some(false);
-                            }
-                        });
-                        cells.child_centered(1, |ui| {
-                            if ui
-                                .add_enabled(any, egui::Button::new(import_text.as_ref()))
-                                .clicked()
-                            {
-                                action = Some(true);
-                            }
-                        });
-                    });
             },
+            crate::chrome::modal::ModalFooter::cancel_primary(&cancel_text, &import_text, any),
         );
-        if outcome.is_some_and(|outcome| outcome.dismissed) {
-            action = Some(false);
-        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        let action = match outcome.footer_clicked {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ if outcome.dismissed => Some(false),
+            _ => None,
+        };
         if action.is_some() {
             crate::chrome::modal::release_current(ctx);
         }

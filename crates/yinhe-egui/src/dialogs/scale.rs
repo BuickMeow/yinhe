@@ -131,8 +131,7 @@ impl ScaleDialogState {
         let ok_label = t!("common.ok").to_string();
         let cancel_label = t!("common.cancel").to_string();
         let doc_id = self.doc_id;
-        let mut action = ScaleAction::None;
-        let outcome = crate::chrome::modal::show(
+        let outcome = crate::chrome::modal::show_with_footer(
             ctx,
             crate::chrome::modal::ModalOptions {
                 id: egui::Id::unique("insert_keysig_modal"),
@@ -165,32 +164,25 @@ impl ScaleDialogState {
                     ),
                 );
                 self.body(ui, tokens, window);
-                let (cancel_clicked, ok_clicked) = crate::chrome::modal::footer_buttons(
-                    ui,
-                    tokens,
-                    &ok_label,
-                    &cancel_label,
-                    true,
-                );
-                if cancel_clicked {
-                    action = ScaleAction::Cancel;
-                } else if ok_clicked {
-                    action = ScaleAction::InsertEvent {
-                        doc_id,
-                        tick,
-                        root: self.root,
-                        scale: self.scale,
-                    };
-                }
+                (self.root, self.scale)
             },
+            crate::chrome::modal::ModalFooter::cancel_primary(&cancel_label, &ok_label, true),
         );
-        if let Some(outcome) = outcome {
-            if outcome.dismissed && matches!(action, ScaleAction::None) {
-                action = ScaleAction::Cancel;
-            }
-        } else {
+        let Some(outcome) = outcome else {
             return ScaleAction::None;
-        }
+        };
+        let (root, scale) = outcome.inner;
+        let action = match outcome.footer_clicked {
+            Some(0) => ScaleAction::Cancel,
+            Some(1) => ScaleAction::InsertEvent {
+                doc_id,
+                tick,
+                root,
+                scale,
+            },
+            _ if outcome.dismissed => ScaleAction::Cancel,
+            _ => ScaleAction::None,
+        };
         if !matches!(action, ScaleAction::None) {
             crate::chrome::modal::release_current(ctx);
             self.open = false;

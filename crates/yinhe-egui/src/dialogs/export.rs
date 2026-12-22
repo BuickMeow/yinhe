@@ -19,9 +19,9 @@ pub(crate) fn show_settings_modal(
         return false;
     }
     let title = t!("dialog.export.settings_title").to_string();
-    let mut started = false;
-    let mut cancelled = false;
-    let outcome = crate::chrome::modal::show(
+    let cancel = t!("common.cancel").to_string();
+    let start = t!("dialog.export.start").to_string();
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("export_settings_modal"),
@@ -113,24 +113,16 @@ pub(crate) fn show_settings_modal(
                     );
                 },
             );
-
-            let cancel = t!("common.cancel").to_string();
-            let start = t!("dialog.export.start").to_string();
-            let (cancel_clicked, start_clicked) =
-                crate::chrome::modal::footer_buttons(ui, tokens, &start, &cancel, true);
-            if cancel_clicked {
-                cancelled = true;
-            }
-            if start_clicked {
-                started = true;
-            }
         },
+        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &start, true),
     );
-    let dismissed = outcome.is_some_and(|outcome| outcome.dismissed);
-    if started || cancelled || dismissed {
+    let Some(outcome) = outcome else {
+        return false;
+    };
+    let started = outcome.footer_clicked == Some(1);
+    let closed = started || outcome.footer_clicked == Some(0) || outcome.dismissed;
+    if closed {
         *show = false;
-    }
-    if started || cancelled || dismissed {
         crate::chrome::modal::release_current(ctx);
     }
     started

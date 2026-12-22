@@ -24,93 +24,86 @@ pub(crate) fn show_modal(ctx: &egui::Context, open: &mut bool, mem_mb: f64, meta
             doc_id: None,
         },
         |ui, tokens| {
-            egui::ScrollArea::vertical()
-                .max_height(tokens.px(540.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width().max(1.0));
-                    ui.spacing_mut().item_spacing.y = tokens.px(10.0);
-                    if enabled {
-                        components::panel_card(ui, tokens, 0.0, 0.0, |ui| {
-                            metric_row(
-                                ui,
-                                tokens,
-                                t!("dialog.memory.allocator").as_ref(),
-                                &format!("{:.1}", snapshot.total_mb()),
-                                false,
-                            );
-                        });
-                    } else {
-                        components::panel_card(ui, tokens, 12.0, 10.0, |ui| {
-                            let width = ui.available_width().max(1.0);
-                            let _ = typography::text_wrapped(
-                                ui,
-                                tokens,
-                                TypeStyle::Caption,
-                                tokens.palette.text_2,
-                                t!("dialog.memory.not_enabled").as_ref(),
-                                width,
-                            );
-                        });
-                    }
-                    components::panel_card(ui, tokens, 0.0, 0.0, |ui| {
-                        let rss = format!("{:.1}", mem_mb);
-                        metric_row(ui, tokens, t!("dialog.memory.rss").as_ref(), &rss, true);
-                        metric_row(
-                            ui,
-                            tokens,
-                            t!("dialog.memory.gpu").as_ref(),
-                            &format!("{:.1}", snapshot.gpu_mb()),
-                            cfg!(target_os = "macos"),
-                        );
-                        #[cfg(target_os = "macos")]
-                        {
-                            metric_row(
-                                ui,
-                                tokens,
-                                t!("dialog.memory.metal").as_ref(),
-                                &format!("{:.1}", metal_size as f64 / 1_048_576.0),
-                                false,
-                            );
-                        }
-                    });
-                    if enabled {
-                        let _ = typography::text_colored(
-                            ui,
-                            tokens,
-                            TypeStyle::SectionKicker,
-                            tokens.palette.text_3,
-                            t!("dialog.memory.by_subsystem").as_ref(),
-                        );
-                        components::panel_card(ui, tokens, 0.0, 0.0, |ui| {
-                            let mut first = true;
-                            for tag in yinhe_memtrace::AllocTag::ALL {
-                                if tag == yinhe_memtrace::AllocTag::Unknown
-                                    && snapshot.get(tag) <= 0
-                                {
-                                    continue;
-                                }
-                                metric_row(
-                                    ui,
-                                    tokens,
-                                    tag.name(),
-                                    &format!("{:.1} MB", snapshot.mb(tag)),
-                                    !first,
-                                );
-                                first = false;
-                            }
-                        });
-                    }
+            ui.set_width(ui.available_width().max(1.0));
+            ui.spacing_mut().item_spacing.y = tokens.px(10.0);
+            if enabled {
+                components::panel_card(ui, tokens, 0.0, 0.0, |ui| {
+                    metric_row(
+                        ui,
+                        tokens,
+                        t!("dialog.memory.allocator").as_ref(),
+                        &format!("{:.1}", snapshot.total_mb()),
+                        false,
+                    );
+                });
+            } else {
+                components::panel_card(ui, tokens, 12.0, 10.0, |ui| {
                     let width = ui.available_width().max(1.0);
                     let _ = typography::text_wrapped(
                         ui,
                         tokens,
                         TypeStyle::Caption,
                         tokens.palette.text_2,
-                        t!("dialog.memory.note").as_ref(),
+                        t!("dialog.memory.not_enabled").as_ref(),
                         width,
                     );
                 });
+            }
+            components::panel_card(ui, tokens, 0.0, 0.0, |ui| {
+                let rss = format!("{:.1}", mem_mb);
+                metric_row(ui, tokens, t!("dialog.memory.rss").as_ref(), &rss, true);
+                metric_row(
+                    ui,
+                    tokens,
+                    t!("dialog.memory.gpu").as_ref(),
+                    &format!("{:.1}", snapshot.gpu_mb()),
+                    cfg!(target_os = "macos"),
+                );
+                #[cfg(target_os = "macos")]
+                {
+                    metric_row(
+                        ui,
+                        tokens,
+                        t!("dialog.memory.metal").as_ref(),
+                        &format!("{:.1}", metal_size as f64 / 1_048_576.0),
+                        false,
+                    );
+                }
+            });
+            if enabled {
+                let _ = typography::text_colored(
+                    ui,
+                    tokens,
+                    TypeStyle::SectionKicker,
+                    tokens.palette.text_3,
+                    t!("dialog.memory.by_subsystem").as_ref(),
+                );
+                components::panel_card(ui, tokens, 0.0, 0.0, |ui| {
+                    let mut first = true;
+                    for tag in yinhe_memtrace::AllocTag::ALL {
+                        if tag == yinhe_memtrace::AllocTag::Unknown && snapshot.get(tag) <= 0 {
+                            continue;
+                        }
+                        metric_row(
+                            ui,
+                            tokens,
+                            tag.name(),
+                            &format!("{:.1} MB", snapshot.mb(tag)),
+                            !first,
+                        );
+                        first = false;
+                    }
+                });
+            }
+            let width = ui.available_width().max(1.0);
+            let _ = typography::text_wrapped(
+                ui,
+                tokens,
+                TypeStyle::Caption,
+                tokens.palette.text_2,
+                t!("dialog.memory.note").as_ref(),
+                width,
+            );
         },
     );
     if let Some(outcome) = outcome

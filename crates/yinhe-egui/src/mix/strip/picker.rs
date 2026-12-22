@@ -5,7 +5,6 @@ use rust_i18n::t;
 use yinhe_audio::InsertTarget;
 
 use crate::mix::plugin_instance::PluginEntry;
-use crate::ui_kit::controls::ButtonKind;
 use crate::ui_kit::typography::TypeStyle;
 use crate::ui_kit::{ColorRole, Tokens, components, controls, typography};
 use egui_material_icons::icons::*;
@@ -391,12 +390,7 @@ fn picker_info_kit(ui: &mut egui::Ui, tokens: &Tokens, app: &mut App, area: egui
             .iter()
             .any(|f| f == &p.id)
     });
-    let buttons_top = area.max.y - tokens.px(32.0);
-    let clip = egui::Rect::from_min_max(
-        area.min,
-        egui::pos2(area.max.x, (buttons_top - tokens.px(6.0)).max(area.min.y)),
-    );
-    let painter = ui.painter().clone().with_clip_rect(clip);
+    let painter = ui.painter().clone().with_clip_rect(area);
     let top = area.min.y + tokens.px(4.0);
     let title_h = tokens.px(20.0);
     let mut toggle_fav = false;
@@ -561,59 +555,6 @@ fn picker_info_kit(ui: &mut egui::Ui, tokens: &Tokens, app: &mut App, area: egui
 
 fn top_pos(area: egui::Rect, top: f32) -> egui::Pos2 {
     egui::pos2(area.min.x, top)
-}
-
-fn picker_buttons_kit(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    app: &mut App,
-    kind: PickerKind,
-    actions: &mut Vec<MixAction>,
-    close: &mut bool,
-    area: egui::Rect,
-) {
-    let ok_enabled = app.mix_host.ui.picker_selected.is_some();
-    let mut cancel = false;
-    let mut ok = false;
-    slot_ui(
-        ui,
-        area,
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = tokens.px(8.0);
-            let ok_text = t!("mix.picker_ok").to_string();
-            let cancel_text = t!("mix.picker_cancel").to_string();
-            let ok_resp = controls::button_sized(
-                ui,
-                tokens,
-                ok_text.as_str(),
-                ButtonKind::Primary,
-                76.0,
-                ok_enabled,
-            );
-            let cancel_resp = controls::button_sized(
-                ui,
-                tokens,
-                cancel_text.as_str(),
-                ButtonKind::Ghost,
-                76.0,
-                true,
-            );
-            ok = ok_resp.clicked();
-            cancel = cancel_resp.clicked();
-        },
-    );
-    if cancel {
-        *close = true;
-    }
-    if ok {
-        if clear_instruments_count(app, kind) > 0 {
-            crate::dialogs::confirm::request(ui.ctx(), clear_instruments_confirm_id());
-        } else {
-            pick_selected(app, kind, actions);
-            *close = true;
-        }
-    }
 }
 
 fn picker_middle_kit(
@@ -810,15 +751,20 @@ fn picker_window(
     }
 
     let title = t!("mix.picker_title").to_string();
-    let mut closed = false;
     let doc_id = app
         .docs
         .workspace()
         .active_doc
         .and_then(|idx| app.docs.workspace().documents.get(idx))
         .map(|doc| doc.doc_id);
-    let screen = ctx.input(|i| i.content_rect().size());
-    let outcome = crate::chrome::modal::show(
+    let ok_enabled = app.mix_host.ui.picker_selected.is_some();
+    let footer = crate::chrome::modal::ModalFooter::new(vec![
+        crate::chrome::modal::ModalButton::ghost(t!("mix.picker_cancel").to_string()).width(76.0),
+        crate::chrome::modal::ModalButton::primary(t!("mix.picker_ok").to_string())
+            .enabled(ok_enabled)
+            .width(76.0),
+    ]);
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("mix_plugin_picker_modal"),
@@ -832,7 +778,7 @@ fn picker_window(
         |ui, tokens| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             let avail = ui.available_rect_before_wrap();
-            let body_h = (screen.y - tokens.px(126.0)).clamp(tokens.px(200.0), tokens.px(400.0));
+            let body_h = ui.available_height().max(tokens.px(200.0));
             let (content, _) = ui.allocate_exact_size(
                 egui::vec2(avail.width().max(1.0), body_h),
                 egui::Sense::hover(),
@@ -857,22 +803,34 @@ fn picker_window(
                 egui::pos2(grid.max.x, grid.max.y),
             );
             picker_tabs_kit(ui, tokens, app, left_rect);
-            picker_middle_kit(ui, tokens, app, kind, actions, &mut closed, middle_rect);
-            picker_info_kit(ui, tokens, app, right_rect);
-            let button_rect = egui::Rect::from_min_size(
-                egui::pos2(right_rect.min.x, right_rect.max.y - tokens.px(32.0)),
-                egui::vec2(right_rect.width(), tokens.px(32.0)),
+            let mut body_closed = false;
+            picker_middle_kit(
+                ui,
+                tokens,
+                app,
+                kind,
+                actions,
+                &mut body_closed,
+                middle_rect,
             );
-            picker_buttons_kit(ui, tokens, app, kind, actions, &mut closed, button_rect);
+            picker_info_kit(ui, tokens, app, right_rect);
+            body_closed
         },
+        footer,
     );
     let Some(outcome) = outcome else {
         return;
     };
-    if outcome.dismissed {
-        closed = true;
+    let mut closed = outcome.dismissed || outcome.inner || outcome.footer_clicked == Some(0);
+    if outcome.footer_clicked == Some(1) && app.mix_host.ui.picker_selected.is_some() {
+        if clear_instruments_count(app, kind) > 0 {
+            crate::dialogs::confirm::request(ctx, clear_instruments_confirm_id());
+        } else {
+            pick_selected(app, kind, actions);
+            closed = true;
+        }
     }
-    if count > 0 && crate::dialogs::confirm::is_pending(ctx, confirm_id) {
+    if crate::dialogs::confirm::is_pending(ctx, confirm_id) {
         // 本帧刚请求清空确认：释放选择器模态槽，让下一帧确认框成为唯一模态。
         crate::chrome::modal::release_current(ctx);
         return;

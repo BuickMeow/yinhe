@@ -95,27 +95,62 @@ pub(crate) fn show_modal(
         return ArchivePickerAction::None;
     }
     let title = t!("dialog.archive.title").to_string();
-    let mut action = ArchivePickerAction::None;
-    let outcome = crate::chrome::modal::show(
-        ctx,
-        crate::chrome::modal::ModalOptions {
-            id: egui::Id::unique("archive_picker_modal"),
-            title: &title,
-            width: 560.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
-            alert: false,
-            scope: crate::chrome::modal::ModalScope::Viewport,
-            doc_id: None,
-        },
-        |ui, tokens| {
-            if let Some(state_mut) = state.as_mut() {
-                action = show(state_mut, ui, tokens);
-            }
-        },
-    );
+    let opts = crate::chrome::modal::ModalOptions {
+        id: egui::Id::unique("archive_picker_modal"),
+        title: &title,
+        width: 560.0,
+        dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+        alert: false,
+        scope: crate::chrome::modal::ModalScope::Viewport,
+        doc_id: None,
+    };
+    let outcome = match state.as_ref() {
+        Some(ArchivePickerState::Opened(picker)) => {
+            let cancel = t!("common.cancel").to_string();
+            let confirm = t!("common.confirm").to_string();
+            let footer = crate::chrome::modal::ModalFooter::cancel_primary(
+                &cancel,
+                &confirm,
+                picker.selected_idx.is_some(),
+            );
+            crate::chrome::modal::show_with_footer(
+                ctx,
+                opts,
+                |ui, tokens| {
+                    state
+                        .as_mut()
+                        .map_or(ArchivePickerAction::None, |s| show(s, ui, tokens))
+                },
+                footer,
+            )
+        }
+        _ => crate::chrome::modal::show(ctx, opts, |ui, tokens| {
+            state
+                .as_mut()
+                .map_or(ArchivePickerAction::None, |s| show(s, ui, tokens))
+        }),
+    };
     let Some(outcome) = outcome else {
         return ArchivePickerAction::None;
     };
+    let mut action = outcome.inner;
+    match outcome.footer_clicked {
+        Some(0) if matches!(action, ArchivePickerAction::None) => {
+            action = ArchivePickerAction::Cancel;
+        }
+        Some(1) if matches!(action, ArchivePickerAction::None) => {
+            if let Some(ArchivePickerState::Opened(picker)) = state.as_mut()
+                && let Some(idx) = picker.selected_idx
+            {
+                picker.selected_idx = Some(idx);
+                action = ArchivePickerAction::LoadFile {
+                    archive: picker.archive.clone(),
+                    entry: picker.entries[idx].clone(),
+                };
+            }
+        }
+        _ => {}
+    }
     if outcome.dismissed && matches!(action, ArchivePickerAction::None) {
         action = ArchivePickerAction::Cancel;
     }
@@ -254,24 +289,7 @@ fn show(state: &mut ArchivePickerState, ui: &mut egui::Ui, tokens: &Tokens) -> A
                 },
             );
 
-            let cancel = t!("common.cancel").to_string();
-            let confirm = t!("common.confirm").to_string();
-            let (cancel_clicked, confirm_clicked) = crate::chrome::modal::footer_buttons(
-                ui,
-                tokens,
-                &confirm,
-                &cancel,
-                selected_idx.is_some(),
-            );
-            if cancel_clicked {
-                action = ArchivePickerAction::Cancel;
-            } else if confirm_clicked && let Some(idx) = selected_idx {
-                picker.selected_idx = Some(idx);
-                action = ArchivePickerAction::LoadFile {
-                    archive: picker.archive.clone(),
-                    entry: picker.entries[idx].clone(),
-                };
-            }
+            let _ = selected_idx;
             action
         }
     }
@@ -320,8 +338,12 @@ pub(crate) fn show_password_prompt_modal(
         return PasswordPromptAction::None;
     }
     let title = t!("dialog.archive.password_title").to_string();
-    let mut action = PasswordPromptAction::None;
-    let outcome = crate::chrome::modal::show(
+    let cancel = t!("common.cancel").to_string();
+    let confirm = t!("common.confirm").to_string();
+    let confirm_enabled = state
+        .as_ref()
+        .is_some_and(|prompt| !prompt.password.is_empty());
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("archive_password_modal"),
@@ -334,13 +356,34 @@ pub(crate) fn show_password_prompt_modal(
         },
         |ui, tokens| {
             if let Some(prompt) = state.as_mut() {
-                action = show_password_prompt(prompt, ui, tokens);
+                show_password_prompt(prompt, ui, tokens);
             }
         },
+        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &confirm, confirm_enabled),
     );
     let Some(outcome) = outcome else {
         return PasswordPromptAction::None;
     };
+    let mut action = match outcome.footer_clicked {
+        Some(0) => PasswordPromptAction::Cancel,
+        Some(1) => state.as_ref().map_or(PasswordPromptAction::None, |prompt| {
+            PasswordPromptAction::Confirm {
+                path: prompt.path.clone(),
+                password: prompt.password.clone(),
+            }
+        }),
+        _ => PasswordPromptAction::None,
+    };
+    if matches!(action, PasswordPromptAction::None)
+        && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+        && let Some(prompt) = state.as_ref()
+        && !prompt.password.is_empty()
+    {
+        action = PasswordPromptAction::Confirm {
+            path: prompt.path.clone(),
+            password: prompt.password.clone(),
+        };
+    }
     if outcome.dismissed && matches!(action, PasswordPromptAction::None) {
         action = PasswordPromptAction::Cancel;
     }
@@ -350,12 +393,8 @@ pub(crate) fn show_password_prompt_modal(
     action
 }
 
-/// 渲染密码输入模态内容（None 表示对话框继续开启）。
-fn show_password_prompt(
-    prompt: &mut PasswordPrompt,
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-) -> PasswordPromptAction {
+/// 渲染密码输入模态正文。
+fn show_password_prompt(prompt: &mut PasswordPrompt, ui: &mut egui::Ui, tokens: &Tokens) {
     let filename = std::path::Path::new(&prompt.path)
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
@@ -433,32 +472,6 @@ fn show_password_prompt(
     if btn.clicked() {
         prompt.show_password = !prompt.show_password;
     }
-
-    let cancel = t!("common.cancel").to_string();
-    let confirm = t!("common.confirm").to_string();
-    let confirm_enabled = !prompt.password.is_empty();
-    let (cancel_clicked, confirm_clicked) =
-        crate::chrome::modal::footer_buttons(ui, tokens, &confirm, &cancel, confirm_enabled);
-
-    let mut action = PasswordPromptAction::None;
-    if confirm_clicked {
-        action = PasswordPromptAction::Confirm {
-            path: prompt.path.clone(),
-            password: prompt.password.clone(),
-        };
-    } else if cancel_clicked {
-        action = PasswordPromptAction::Cancel;
-    }
-    if matches!(action, PasswordPromptAction::None)
-        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-        && !prompt.password.is_empty()
-    {
-        action = PasswordPromptAction::Confirm {
-            path: prompt.path.clone(),
-            password: prompt.password.clone(),
-        };
-    }
-    action
 }
 
 #[cfg(test)]

@@ -1,10 +1,11 @@
 //! 程序内部模态弹窗统一外壳。
 //!
-//! 统一负责：居中、视口宽度夹紧、遮罩颜色（暗色 35% / 亮色 25%，不做模糊）、
-//! 标题与关闭按钮、浮层底色与阴影、Esc / 点击背景关闭策略、AlertDialog 语义，
+//! 统一负责：三段式布局（固定居中标题、可滚动正文、固定底部操作区）、
+//! 按父窗口可用宽高夹紧、岛式底色/圆角/轻阴影、遮罩颜色（暗色 35% /
+//! 亮色 25%，不做模糊）、Esc / 点击背景关闭策略、AlertDialog 语义，
 //! 以及在弹窗打开（及关闭当帧）期间广播输入封锁，防止快捷键与点击穿透到底层。
 //!
-//! 具体弹窗只负责内容、草稿与动作；不在这里集中管理业务状态。
+//! 具体弹窗只负责内容、草稿与动作；不在这里集中管理业务状态或猜测屏幕高度。
 
 use std::collections::BTreeMap;
 
@@ -75,6 +76,86 @@ pub(crate) struct ModalOutcome<R> {
     pub inner: R,
     /// 本帧是否由 Esc / 点击背景 / 关闭按钮退出（不含内容区按钮动作）。
     pub dismissed: bool,
+    /// 本帧被点击的底栏按钮索引（按 `ModalFooter::buttons` 顺序）。
+    pub footer_clicked: Option<usize>,
+}
+
+/// 模态底栏按钮描述：由外壳统一排版、换行与绘制，弹窗只传语义。
+#[derive(Clone, Debug)]
+pub(crate) struct ModalButton {
+    pub label: String,
+    pub kind: controls::ButtonKind,
+    pub enabled: bool,
+    /// 固定逻辑像素宽度；None 按文字自然宽度（最小 76）。
+    pub width: Option<f32>,
+}
+
+impl ModalButton {
+    pub(crate) fn new(label: impl Into<String>, kind: controls::ButtonKind) -> Self {
+        Self {
+            label: label.into(),
+            kind,
+            enabled: true,
+            width: None,
+        }
+    }
+
+    pub(crate) fn primary(label: impl Into<String>) -> Self {
+        Self::new(label, controls::ButtonKind::Primary)
+    }
+
+    pub(crate) fn ghost(label: impl Into<String>) -> Self {
+        Self::new(label, controls::ButtonKind::Ghost)
+    }
+
+    pub(crate) fn danger(label: impl Into<String>) -> Self {
+        Self::new(label, controls::ButtonKind::Danger)
+    }
+
+    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+}
+
+/// 模态底栏操作区。按钮按从左到右的逻辑顺序给出；壳内贴右排版，
+/// 宽度不足时按此顺序换行，每行仍贴右，主按钮保持在最右/最下。
+#[derive(Clone, Debug)]
+pub(crate) struct ModalFooter {
+    pub buttons: Vec<ModalButton>,
+    /// 若底栏按钮均无焦点时默认聚焦的按钮索引。
+    pub default_focus: Option<usize>,
+}
+
+impl ModalFooter {
+    pub(crate) fn new(buttons: Vec<ModalButton>) -> Self {
+        Self {
+            buttons,
+            default_focus: None,
+        }
+    }
+
+    /// 标准「取消 / 主操作」两键：左取消、右主动作。
+    pub(crate) fn cancel_primary(
+        cancel_label: impl Into<String>,
+        primary_label: impl Into<String>,
+        primary_enabled: bool,
+    ) -> Self {
+        Self::new(vec![
+            ModalButton::ghost(cancel_label),
+            ModalButton::primary(primary_label).enabled(primary_enabled),
+        ])
+    }
+
+    pub(crate) fn focus(mut self, index: usize) -> Self {
+        self.default_focus = Some(index);
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -211,69 +292,188 @@ pub(crate) fn release_viewport(ctx: &egui::Context, vp: egui::ViewportId) {
     });
 }
 
-/// 模态弹窗底部标准按钮行：右对齐主按钮 + 取消按钮（无额外底色，贴合浮层表面）。
-/// 返回 `(cancel_clicked, primary_clicked)`。
-pub(crate) fn footer_buttons(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    primary_label: &str,
-    cancel_label: &str,
-    primary_enabled: bool,
-) -> (bool, bool) {
-    let width = ui.available_width().max(1.0);
-    let mut cancel_clicked = false;
-    let mut primary_clicked = false;
-    ui.add_space(tokens.px(14.0));
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, tokens.px(32.0)),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = tokens.px(8.0);
-            let primary = controls::button(
-                ui,
-                tokens,
-                primary_label,
-                controls::ButtonKind::Primary,
-                primary_enabled,
-            );
-            let cancel =
-                controls::button(ui, tokens, cancel_label, controls::ButtonKind::Ghost, true);
-            primary_clicked = primary.clicked();
-            cancel_clicked = cancel.clicked();
-        },
-    );
-    (cancel_clicked, primary_clicked)
-}
-
 /// 遮罩颜色：暗色 35% / 亮色 25% 黑，保持层次但不过度压暗，不做背景模糊。
 pub(crate) fn backdrop_color(dark: bool) -> egui::Color32 {
     egui::Color32::from_black_alpha(if dark { 89 } else { 64 })
 }
 
-/// 显示统一内部模态弹窗。
+struct FooterLayout {
+    rows: Vec<Vec<usize>>,
+    widths: Vec<f32>,
+    button_gap: f32,
+    row_gap: f32,
+    row_h: f32,
+    height: f32,
+}
+
+impl FooterLayout {
+    fn compute(ui: &egui::Ui, tokens: &Tokens, content_width: f32, footer: &ModalFooter) -> Self {
+        let button_gap = tokens.px(8.0);
+        let row_gap = tokens.px(8.0);
+        let row_h = crate::widgets::control::h(ui.ctx());
+        let widths: Vec<f32> = footer
+            .buttons
+            .iter()
+            .map(|b| controls::normal_button_width(ui, tokens, &b.label, b.width))
+            .collect();
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut row: Vec<usize> = Vec::new();
+        let mut row_w = 0.0f32;
+        for (index, &w) in widths.iter().enumerate() {
+            let extra = if row.is_empty() { w } else { button_gap + w };
+            if !row.is_empty() && row_w + extra > content_width + 0.01 {
+                rows.push(std::mem::take(&mut row));
+                row_w = w;
+            } else {
+                row_w += extra;
+            }
+            row.push(index);
+        }
+        if !row.is_empty() {
+            rows.push(row);
+        }
+        let height = if rows.is_empty() {
+            0.0
+        } else {
+            rows.len() as f32 * row_h + (rows.len() - 1) as f32 * row_gap
+        };
+        Self {
+            rows,
+            widths,
+            button_gap,
+            row_gap,
+            row_h,
+            height,
+        }
+    }
+
+    fn render(
+        &self,
+        ui: &mut egui::Ui,
+        tokens: &Tokens,
+        content_width: f32,
+        footer: &ModalFooter,
+    ) -> Option<usize> {
+        let mut responses: Vec<Option<egui::Response>> =
+            (0..footer.buttons.len()).map(|_| None).collect();
+        let mut clicked = None;
+        for (row_index, row) in self.rows.iter().enumerate() {
+            if row_index > 0 {
+                ui.add_space(self.row_gap);
+            }
+            ui.allocate_ui_with_layout(
+                egui::vec2(content_width, self.row_h),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = self.button_gap;
+                    // 右到左布局：先放逻辑顺序最右的按钮，保持「主操作在最右」。
+                    for &index in row.iter().rev() {
+                        let button = &footer.buttons[index];
+                        let width = self.widths.get(index).copied();
+                        let resp = ui
+                            .push_id(("modal_footer_button", index), |ui| {
+                                controls::button_ex(
+                                    ui,
+                                    tokens,
+                                    &button.label,
+                                    button.kind,
+                                    controls::ButtonSize::Normal,
+                                    // 已按同一公式量好宽度，避免字体缩放差异造成换行错位。
+                                    width.map(|w| w / tokens.factor),
+                                    button.enabled,
+                                )
+                            })
+                            .inner;
+                        if resp.clicked() {
+                            clicked = Some(index);
+                        }
+                        if let Some(slot) = responses.get_mut(index) {
+                            *slot = Some(resp);
+                        }
+                    }
+                },
+            );
+        }
+        if let Some(focus_index) = footer.default_focus
+            && let Some(resp) = responses.get(focus_index).and_then(Option::as_ref)
+            && !responses
+                .iter()
+                .flatten()
+                .any(|response| response.has_focus())
+            && !resp.has_focus()
+        {
+            resp.request_focus();
+        }
+        clicked
+    }
+}
+
+/// 显示统一内部模态弹窗（无底栏操作区）。
 pub(crate) fn show<R>(
     ctx: &egui::Context,
     opts: ModalOptions<'_>,
-    add_contents: impl FnOnce(&mut egui::Ui, &Tokens) -> R,
+    add_body: impl FnOnce(&mut egui::Ui, &Tokens) -> R,
+) -> Option<ModalOutcome<R>> {
+    show_inner(ctx, opts, None, add_body)
+}
+
+/// 显示统一内部模态弹窗：固定居中标题 + 可滚动正文 + 固定底部操作区。
+pub(crate) fn show_with_footer<R>(
+    ctx: &egui::Context,
+    opts: ModalOptions<'_>,
+    add_body: impl FnOnce(&mut egui::Ui, &Tokens) -> R,
+    footer: ModalFooter,
+) -> Option<ModalOutcome<R>> {
+    if footer.buttons.is_empty() {
+        return show_inner(ctx, opts, None, add_body);
+    }
+    show_inner(ctx, opts, Some(footer), add_body)
+}
+
+fn show_inner<R>(
+    ctx: &egui::Context,
+    opts: ModalOptions<'_>,
+    footer: Option<ModalFooter>,
+    add_body: impl FnOnce(&mut egui::Ui, &Tokens) -> R,
 ) -> Option<ModalOutcome<R>> {
     if !claim_modal(ctx, &opts) {
         return None;
     }
     let dark = crate::theme::dark_mode();
     let tokens = Tokens::new(ctx, dark);
-    let screen = ctx.input(|i| i.content_rect().size());
-    let width = tokens
-        .px(opts.width)
-        .min((screen.x - tokens.px(96.0)).max(tokens.px(240.0)));
+    let screen = ctx.content_rect().size();
+    let screen_w = screen.x.max(1.0);
+    let screen_h = screen.y.max(1.0);
+    // 整体按父窗口可用宽高夹紧；极小窗口下边距/内边距按比例收缩，
+    // 但标题与底栏始终优先保留。
+    let outer_margin = tokens
+        .px(24.0)
+        .min(screen_w * 0.08)
+        .min(screen_h * 0.08)
+        .max(0.0);
+    let max_outer_w = (screen_w - outer_margin * 2.0).max(1.0);
+    let max_outer_h = (screen_h - outer_margin * 2.0).max(1.0);
+    let pad_x = tokens.px(20.0).min((max_outer_w * 0.08).max(0.0));
+    let pad_y = tokens.px(16.0).min((max_outer_h * 0.05).max(0.0));
+    let content_max_w = (max_outer_w - pad_x * 2.0).max(1.0);
+    let content_max_h = (max_outer_h - pad_y * 2.0).max(1.0);
+    let content_width = tokens.px(opts.width).min(content_max_w).max(1.0);
+
     let frame = egui::Frame::new()
-        .fill(tokens.palette.surface)
-        .corner_radius(egui::CornerRadius::same(tokens.px(14.0).round() as u8))
-        .inner_margin(egui::Margin::same(tokens.px(20.0).round() as i8))
+        .fill(crate::theme::island_bg())
+        .corner_radius(egui::CornerRadius::same(
+            crate::theme::ISLAND_RADIUS.round() as u8,
+        ))
+        .inner_margin(egui::Margin::symmetric(
+            pad_x.round().clamp(0.0, 127.0) as i8,
+            pad_y.round().clamp(0.0, 127.0) as i8,
+        ))
+        .stroke(egui::Stroke::NONE)
         .shadow(egui::Shadow {
-            offset: [0, 8],
-            blur: 24,
+            offset: [0, 6],
+            blur: 18,
             spread: 0,
-            color: egui::Color32::from_black_alpha(if dark { 88 } else { 48 }),
+            color: egui::Color32::from_black_alpha(if dark { 72 } else { 36 }),
         });
 
     let mut close_button_clicked = false;
@@ -281,61 +481,124 @@ pub(crate) fn show<R>(
         .backdrop_color(backdrop_color(dark))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(width);
-            let header_h = tokens.px(28.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, header_h),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    // 长翻译标题按可用宽度截断，保证不挤压/覆盖关闭按钮。
-                    let gap = ui.spacing().item_spacing.x;
-                    let close_space = if opts.dismiss.close_button {
-                        tokens.px(24.0) + gap
-                    } else {
-                        0.0
-                    };
-                    let title_w = (width - close_space).max(1.0);
-                    let galley = typography::layout_truncated(
-                        ui.painter(),
-                        &tokens,
-                        TypeStyle::InspectorTitle,
-                        tokens.palette.text,
-                        opts.title,
-                        title_w,
-                    );
-                    let (title_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(title_w, header_h), egui::Sense::hover());
+            crate::widgets::control::roomy_scope(ui, |ui| {
+                ui.set_width(content_width);
+                let body_spacing = ui.spacing().item_spacing;
+                // 外壳三段用显式间距，避免继承正文的行距导致标题/底栏偏移。
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+
+                let footer_layout = footer
+                    .as_ref()
+                    .map(|footer| FooterLayout::compute(ui, &tokens, content_width, footer));
+                let footer_h = footer_layout.as_ref().map_or(0.0, |l| l.height);
+                let mut header_h = tokens.px(28.0);
+                let mut body_gap = tokens.px(12.0);
+                let mut footer_gap = if footer_layout.is_some() {
+                    tokens.px(16.0)
+                } else {
+                    0.0
+                };
+                let normal_fixed = header_h + body_gap + footer_gap + footer_h;
+                if normal_fixed > content_max_h {
+                    let mut over = normal_fixed - content_max_h;
+                    let gaps = body_gap + footer_gap;
+                    let cut = over.min(gaps);
+                    if gaps > 0.0 {
+                        let keep = (gaps - cut) / gaps;
+                        body_gap *= keep;
+                        footer_gap *= keep;
+                    }
+                    over -= cut;
+                    if over > 0.0 {
+                        header_h = (header_h - over).max(0.0);
+                    }
+                }
+                let body_max_h =
+                    (content_max_h - header_h - body_gap - footer_gap - footer_h).max(0.0);
+
+                // ── 固定标题区：标题以弹窗内容几何中心对齐，不单独铺色、不加分隔线 ──
+                let close_reserve = if opts.dismiss.close_button {
+                    tokens.px(24.0) + tokens.px(8.0)
+                } else {
+                    0.0
+                };
+                let title_max_w = (content_width - close_reserve * 2.0).max(1.0);
+                let title_galley = typography::layout_truncated(
+                    ui.painter(),
+                    &tokens,
+                    TypeStyle::InspectorTitle,
+                    tokens.palette.text,
+                    opts.title,
+                    title_max_w,
+                );
+                let (header_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(content_width, header_h.max(0.0)),
+                    egui::Sense::hover(),
+                );
+                if header_h > 0.0 {
                     ui.painter().galley(
                         egui::pos2(
-                            title_rect.min.x,
-                            title_rect.center().y - galley.size().y * 0.5,
+                            header_rect.center().x - title_galley.size().x * 0.5,
+                            header_rect.center().y - title_galley.size().y * 0.5,
                         ),
-                        galley,
+                        title_galley,
                         tokens.palette.text,
                     );
-                    if opts.dismiss.close_button {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let name = t!("common.close").to_string();
-                            let resp = controls::icon_button_sized(
-                                ui,
-                                &tokens,
-                                egui_material_icons::icons::ICON_CLOSE,
-                                &name,
-                                false,
-                                true,
-                                24.0,
-                            );
-                            if resp.clicked() {
-                                close_button_clicked = true;
-                            }
-                        });
+                    if opts.dismiss.close_button && header_h >= tokens.px(24.0) {
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(header_rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                            |ui| {
+                                let name = t!("common.close").to_string();
+                                let resp = controls::icon_button_sized(
+                                    ui,
+                                    &tokens,
+                                    egui_material_icons::icons::ICON_CLOSE,
+                                    &name,
+                                    false,
+                                    true,
+                                    24.0,
+                                );
+                                if resp.clicked() {
+                                    close_button_clicked = true;
+                                }
+                            },
+                        );
                     }
-                },
-            );
-            ui.add_space(tokens.px(10.0));
-            add_contents(ui, &tokens)
+                }
+
+                // ── 固定标题与正文间距 ──
+                if body_gap > 0.0 {
+                    ui.add_space(body_gap);
+                }
+
+                // ── 可滚动正文：高度只由外壳扣除标题与底栏后的剩余空间决定 ──
+                let body = egui::ScrollArea::vertical()
+                    .id_salt(opts.id.with("body_scroll"))
+                    .max_height(body_max_h)
+                    .min_scrolled_height(0.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = body_spacing;
+                        ui.set_width(ui.available_width().max(1.0));
+                        add_body(ui, &tokens)
+                    })
+                    .inner;
+
+                // ── 固定底部操作区：按钮贴右，宽度不足时按逻辑顺序换行 ──
+                let mut footer_clicked = None;
+                if let (Some(layout), Some(footer)) = (footer_layout.as_ref(), footer.as_ref()) {
+                    if footer_gap > 0.0 {
+                        ui.add_space(footer_gap);
+                    }
+                    footer_clicked = layout.render(ui, &tokens, content_width, footer);
+                }
+                (body, footer_clicked)
+            })
         });
 
+    let (inner, footer_clicked) = modal.inner;
     let escape = modal.is_top_modal
         && !modal.any_popup_open
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -357,8 +620,9 @@ pub(crate) fn show<R>(
         release_current(ctx);
     }
     Some(ModalOutcome {
-        inner: modal.inner,
+        inner,
         dismissed,
+        footer_clicked,
     })
 }
 
@@ -722,5 +986,316 @@ mod tests {
             "错误关闭后业务模态应恢复渲染"
         );
         assert_eq!(h.state().draft, 9);
+    }
+
+    fn collect_rects(
+        shape: &egui::Shape,
+        out: &mut Vec<(egui::Rect, egui::CornerRadius, egui::Stroke, egui::Color32)>,
+    ) {
+        match shape {
+            egui::Shape::Rect(r) => out.push((r.rect, r.corner_radius, r.stroke, r.fill)),
+            egui::Shape::Vec(items) => {
+                for item in items {
+                    collect_rects(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn modal_frame_shape<State>(
+        h: &Harness<'_, State>,
+    ) -> (egui::Rect, egui::CornerRadius, egui::Stroke) {
+        let mut rects = Vec::new();
+        for cs in &h.output().shapes {
+            collect_rects(&cs.shape, &mut rects);
+        }
+        let mut frames: Vec<_> = rects
+            .into_iter()
+            .filter(|(_, _, _, fill)| *fill == crate::theme::island_bg())
+            .map(|(rect, corner, stroke, _)| (rect, corner, stroke))
+            .collect();
+        frames
+            .sort_by(|a, b| (b.0.width() * b.0.height()).total_cmp(&(a.0.width() * a.0.height())));
+        frames.first().copied().expect("应绘制岛式模态外框")
+    }
+
+    fn painted_text_center<State>(h: &Harness<'_, State>, text: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| find(s, text)),
+                _ => None,
+            }
+        }
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|cs| find(&cs.shape, text))
+    }
+
+    struct FooterState {
+        open: bool,
+        clicked: Option<usize>,
+    }
+
+    impl Default for FooterState {
+        fn default() -> Self {
+            Self {
+                open: true,
+                clicked: None,
+            }
+        }
+    }
+
+    fn footer_harness(
+        size: egui::Vec2,
+        title: &'static str,
+        width: f32,
+        body_h: f32,
+        footer: ModalFooter,
+    ) -> Harness<'static, FooterState> {
+        Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(size)
+            .build_ui_state(
+                move |ui, st: &mut FooterState| {
+                    if !st.open {
+                        return;
+                    }
+                    let out = show_with_footer(
+                        ui.ctx(),
+                        ModalOptions {
+                            id: egui::Id::unique("modal_footer_geom_test"),
+                            title,
+                            width,
+                            dismiss: ModalDismiss::CANCEL,
+                            alert: false,
+                            scope: ModalScope::Viewport,
+                            doc_id: None,
+                        },
+                        |ui, tokens| {
+                            ui.add_space(body_h);
+                            controls::button(
+                                ui,
+                                tokens,
+                                "正文末尾",
+                                controls::ButtonKind::Secondary,
+                                true,
+                            );
+                        },
+                        footer.clone(),
+                    );
+                    if let Some(out) = out {
+                        if out.dismissed {
+                            st.open = false;
+                        }
+                        if let Some(index) = out.footer_clicked {
+                            st.clicked = Some(index);
+                            st.open = false;
+                            release_current(ui.ctx());
+                        }
+                    }
+                },
+                FooterState::default(),
+            )
+    }
+
+    fn scroll_harness(
+        size: egui::Vec2,
+        title: &'static str,
+        width: f32,
+        footer: ModalFooter,
+    ) -> Harness<'static, FooterState> {
+        Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(size)
+            .build_ui_state(
+                move |ui, st: &mut FooterState| {
+                    if !st.open {
+                        return;
+                    }
+                    let out = show_with_footer(
+                        ui.ctx(),
+                        ModalOptions {
+                            id: egui::Id::unique("modal_scroll_geom_test"),
+                            title,
+                            width,
+                            dismiss: ModalDismiss::CANCEL,
+                            alert: false,
+                            scope: ModalScope::Viewport,
+                            doc_id: None,
+                        },
+                        |ui, tokens| {
+                            for index in 0..30 {
+                                let _ = controls::button(
+                                    ui,
+                                    tokens,
+                                    &format!("正文行 {index}"),
+                                    controls::ButtonKind::Secondary,
+                                    true,
+                                );
+                            }
+                        },
+                        footer.clone(),
+                    );
+                    if let Some(out) = out {
+                        if out.dismissed {
+                            st.open = false;
+                        }
+                        if let Some(index) = out.footer_clicked {
+                            st.clicked = Some(index);
+                            st.open = false;
+                            release_current(ui.ctx());
+                        }
+                    }
+                },
+                FooterState::default(),
+            )
+    }
+
+    #[test]
+    fn modal_clamps_height_scrolls_body_and_keeps_title_footer_fixed() {
+        let mut h = scroll_harness(
+            egui::vec2(420.0, 240.0),
+            "布局测试",
+            360.0,
+            ModalFooter::cancel_primary("取消", "保存", true),
+        );
+        h.run();
+        h.run();
+        let (modal, corner, stroke) = modal_frame_shape(&h);
+        assert_eq!(
+            corner,
+            egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8)
+        );
+        assert_eq!(stroke, egui::Stroke::NONE, "模态外框不得加边框");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 240.0));
+        assert!(screen.contains_rect(modal), "模态应夹在父窗口内：{modal:?}");
+        assert!(modal.height() <= 240.0 - 2.0 * 8.0);
+
+        let title = painted_text_center(&h, "布局测试").expect("应绘制标题");
+        assert!(
+            (title.x - modal.center().x).abs() <= 0.75,
+            "标题应以弹窗几何中心对齐：title={title:?} modal={modal:?}"
+        );
+
+        let save_rect = h.get_by_label("保存").rect();
+        let cancel_rect = h.get_by_label("取消").rect();
+        assert!(modal.contains_rect(save_rect));
+        assert!(modal.contains_rect(cancel_rect));
+        assert!(
+            (modal.max.y - save_rect.max.y).abs() <= 24.0,
+            "底栏应固定在弹窗底部：modal={modal:?} save={save_rect:?}"
+        );
+        assert!(save_rect.center().x > cancel_rect.center().x);
+
+        let before_first = painted_text_center(&h, "正文行 0").expect("首行正文应可见");
+        assert!(
+            painted_text_center(&h, "正文行 29").is_none(),
+            "超长正文的末行初始应被滚动区裁掉"
+        );
+        // 指针移到正文区域滚动滚轮：正文行移动，标题与底栏不动。
+        let body_center = egui::pos2(modal.center().x, modal.center().y);
+        h.hover_at(body_center);
+        h.step();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        for _ in 0..8 {
+            h.step();
+        }
+        let after_last = painted_text_center(&h, "正文行 29").expect("滚动后末行应可见");
+        assert!(
+            painted_text_center(&h, "正文行 0").is_none()
+                || painted_text_center(&h, "正文行 0")
+                    .is_some_and(|p| p.y < before_first.y - 100.0),
+            "滚轮应滚动正文"
+        );
+        assert!(after_last.y <= modal.max.y, "末行应滚入可视区域");
+        assert_eq!(
+            painted_text_center(&h, "布局测试"),
+            Some(title),
+            "正文滚动时标题必须固定"
+        );
+        assert_eq!(
+            h.get_by_label("保存").rect(),
+            save_rect,
+            "正文滚动时底栏必须固定"
+        );
+
+        crate::test_support::click_at(&mut h, save_rect.center());
+        assert_eq!(h.state().clicked, Some(1));
+    }
+
+    #[test]
+    fn modal_footer_wraps_in_narrow_window_and_all_actions_remain_reachable() {
+        let footer = ModalFooter::new(vec![
+            ModalButton::ghost("不保存"),
+            ModalButton::ghost("取消"),
+            ModalButton::primary("保存"),
+        ]);
+        let mut h = footer_harness(egui::vec2(260.0, 320.0), "窄窗确认", 360.0, 20.0, footer);
+        h.run();
+        h.run();
+        let (modal, ..) = modal_frame_shape(&h);
+        let discard = h.get_by_label("不保存").rect();
+        let cancel = h.get_by_label("取消").rect();
+        let save = h.get_by_label("保存").rect();
+        for (name, rect) in [("不保存", discard), ("取消", cancel), ("保存", save)] {
+            assert!(
+                modal.contains_rect(rect),
+                "{name} 按钮不得被窄窗裁掉：rect={rect:?} modal={modal:?}"
+            );
+        }
+        assert!(
+            save.center().y > cancel.center().y + 4.0,
+            "放不下时应换行：cancel={cancel:?} save={save:?}"
+        );
+        assert!((discard.center().y - cancel.center().y).abs() <= 0.5);
+        assert!(
+            (save.max.x - cancel.max.x).abs() <= 0.5,
+            "换行后的按钮仍应贴右排列：cancel={cancel:?} save={save:?}"
+        );
+        assert!(
+            discard.center().x < cancel.center().x,
+            "同一行按逻辑顺序从左到右：discard={discard:?} cancel={cancel:?}"
+        );
+        crate::test_support::click_at(&mut h, save.center());
+        assert_eq!(h.state().clicked, Some(2));
+    }
+
+    #[test]
+    fn modal_in_tiny_window_still_exposes_footer_actions() {
+        let mut h = footer_harness(
+            egui::vec2(320.0, 100.0),
+            "极小窗口",
+            400.0,
+            500.0,
+            ModalFooter::cancel_primary("取消", "确定", true),
+        );
+        h.run();
+        h.run();
+        let (modal, ..) = modal_frame_shape(&h);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 100.0));
+        assert!(
+            screen.contains_rect(modal),
+            "极小窗口模态仍应完整可见：{modal:?}"
+        );
+        let cancel = h.get_by_label("取消").rect();
+        let ok = h.get_by_label("确定").rect();
+        assert!(modal.contains_rect(cancel));
+        assert!(modal.contains_rect(ok));
+        assert!(screen.contains_rect(ok));
+        crate::test_support::click_at(&mut h, ok.center());
+        assert_eq!(h.state().clicked, Some(1));
     }
 }

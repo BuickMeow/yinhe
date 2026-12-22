@@ -64,23 +64,25 @@ pub(crate) fn button(
     button_ex(ui, tokens, label, kind, ButtonSize::Normal, None, enabled)
 }
 
-pub(crate) fn button_sized(
-    ui: &mut egui::Ui,
+/// 普通按钮在给定标签与可选固定宽度下的实际占用宽度。
+/// 模态底栏用它提前计算换行行数，保证按钮区高度在正文排版前确定。
+pub(crate) fn normal_button_width(
+    ui: &egui::Ui,
     tokens: &Tokens,
     label: &str,
-    kind: ButtonKind,
-    width: f32,
-    enabled: bool,
-) -> Response {
-    button_ex(
-        ui,
+    width: Option<f32>,
+) -> f32 {
+    if let Some(w) = width {
+        return w * tokens.factor;
+    }
+    let galley = typography::layout_no_wrap(
+        ui.painter(),
         tokens,
+        TypeStyle::Button,
+        tokens.palette.text,
         label,
-        kind,
-        ButtonSize::Normal,
-        Some(width),
-        enabled,
-    )
+    );
+    (galley.size().x + tokens.px(14.0) * 2.0).max(tokens.px(76.0))
 }
 
 pub(crate) fn button_ex(

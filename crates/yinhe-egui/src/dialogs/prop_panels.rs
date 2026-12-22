@@ -79,9 +79,7 @@ pub(crate) fn show_project_settings_modal(
     let save_label = t!("common.save").to_string();
     let cancel_label = t!("common.cancel").to_string();
     let doc_id = state.doc_id;
-    let mut action = ProjectSettingsAction::None;
-    let screen_h = ctx.input(|i| i.content_rect().height());
-    let outcome = crate::chrome::modal::show(
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("project_settings_modal"),
@@ -92,29 +90,20 @@ pub(crate) fn show_project_settings_modal(
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: Some(doc_id),
         },
-        |ui, tokens| {
-            egui::ScrollArea::vertical()
-                .id_salt("project_settings_scroll")
-                .max_height((screen_h * 0.62).clamp(tokens.px(180.0), tokens.px(560.0)))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    crate::dialogs::project_info::show(ui, draft, cover_dir);
-                });
-            let (cancel_clicked, save_clicked) =
-                crate::chrome::modal::footer_buttons(ui, tokens, &save_label, &cancel_label, true);
-            if save_clicked {
-                action = ProjectSettingsAction::Save;
-            } else if cancel_clicked {
-                action = ProjectSettingsAction::Cancel;
-            }
+        |ui, _tokens| {
+            crate::dialogs::project_info::show(ui, draft, cover_dir);
         },
+        crate::chrome::modal::ModalFooter::cancel_primary(&cancel_label, &save_label, true),
     );
     let Some(outcome) = outcome else {
         return ProjectSettingsAction::None;
     };
-    if outcome.dismissed && matches!(action, ProjectSettingsAction::None) {
-        action = ProjectSettingsAction::Cancel;
-    }
+    let action = match outcome.footer_clicked {
+        Some(1) => ProjectSettingsAction::Save,
+        Some(0) => ProjectSettingsAction::Cancel,
+        _ if outcome.dismissed => ProjectSettingsAction::Cancel,
+        _ => ProjectSettingsAction::None,
+    };
     if !matches!(action, ProjectSettingsAction::None) {
         crate::chrome::modal::release_current(ctx);
     }

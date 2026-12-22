@@ -146,16 +146,11 @@ pub(crate) fn show_modal(ctx: &egui::Context, show: &mut bool) {
         },
         |ui, tokens| {
             let width = ui.available_width().max(1.0);
-            egui::ScrollArea::vertical()
-                .max_height(tokens.px(360.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, tokens.px(340.0)),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| content(ui, tokens),
-                    );
-                });
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, tokens.px(340.0)),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| content(ui, tokens),
+            );
         },
     );
     if let Some(outcome) = outcome

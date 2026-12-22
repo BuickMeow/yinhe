@@ -227,9 +227,7 @@ pub(crate) fn show_modal(
     };
     let cancel_label = t!("common.cancel").to_string();
     let doc_id = state.doc_id;
-    let mut action = AutomationPickerAction::None;
-    let mut closed = false;
-    let outcome = crate::chrome::modal::show(
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("automation_picker_modal"),
@@ -246,45 +244,32 @@ pub(crate) fn show_modal(
             }
             ui.spacing_mut().item_spacing.y = tokens.px(10.0);
             content(ui, tokens, state);
-            let (cancel_clicked, confirm_clicked) = crate::chrome::modal::footer_buttons(
-                ui,
-                tokens,
-                &primary_label,
-                &cancel_label,
-                true,
-            );
-            if cancel_clicked {
-                closed = true;
-            }
-            if confirm_clicked {
-                if let Some(target) = state.selected_target() {
-                    action = match &state.mode {
-                        AutomationPickerMode::AddLane => AutomationPickerAction::Toggle {
-                            doc_id,
-                            track_idx: state.track_idx,
-                            target,
-                            add: true,
-                        },
-                        AutomationPickerMode::InsertEvent { tick, tracks } => {
-                            AutomationPickerAction::Insert {
-                                doc_id,
-                                tick: *tick,
-                                tracks: tracks.clone(),
-                                target,
-                            }
-                        }
-                    };
-                }
-                closed = true;
-            }
         },
+        crate::chrome::modal::ModalFooter::cancel_primary(&cancel_label, &primary_label, true),
     );
-    if let Some(outcome) = outcome {
-        if outcome.dismissed {
-            closed = true;
-        }
-    } else {
+    let Some(outcome) = outcome else {
         return AutomationPickerAction::None;
+    };
+    let mut action = AutomationPickerAction::None;
+    let closed =
+        outcome.dismissed || outcome.footer_clicked == Some(0) || outcome.footer_clicked == Some(1);
+    if outcome.footer_clicked == Some(1)
+        && let Some(target) = state.selected_target()
+    {
+        action = match &state.mode {
+            AutomationPickerMode::AddLane => AutomationPickerAction::Toggle {
+                doc_id,
+                track_idx: state.track_idx,
+                target,
+                add: true,
+            },
+            AutomationPickerMode::InsertEvent { tick, tracks } => AutomationPickerAction::Insert {
+                doc_id,
+                tick: *tick,
+                tracks: tracks.clone(),
+                target,
+            },
+        };
     }
     if closed {
         crate::chrome::modal::release_current(ctx);

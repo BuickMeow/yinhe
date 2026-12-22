@@ -6,7 +6,6 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::ui_kit::controls::{self, ButtonKind};
 use crate::ui_kit::typography::{self, TypeStyle};
 use crate::widgets::toast::model::ErrorReport;
 
@@ -16,7 +15,9 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     let mut copy = false;
     let title = err.title.resolve();
     let message = err.message.resolve();
-    let outcome = crate::chrome::modal::show(
+    let copy_label = t!("common.copy").to_string();
+    let ok_label = t!("common.ok").to_string();
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("yinhe_error_modal"),
@@ -28,67 +29,32 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
             doc_id: None,
         },
         |ui, tokens| {
-            let screen = ctx.input(|i| i.content_rect().size());
-            egui::ScrollArea::vertical()
-                .max_height((screen.y * 0.55).min(tokens.px(260.0)))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&message)
-                                .font(typography::font_id(tokens, TypeStyle::Body))
-                                .color(tokens.palette.text),
-                        )
-                        .selectable(true)
-                        .wrap(),
-                    );
-                });
-            ui.add_space(tokens.px(22.0));
-
-            let copy_label = t!("common.copy").to_string();
-            let ok_label = t!("common.ok").to_string();
-            let mut copy_resp = None;
-            let mut ok_resp = None;
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), tokens.px(32.0)),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens.px(8.0);
-                    ok_resp = Some(controls::button(
-                        ui,
-                        tokens,
-                        &ok_label,
-                        ButtonKind::Primary,
-                        true,
-                    ));
-                    copy_resp = Some(controls::button(
-                        ui,
-                        tokens,
-                        &copy_label,
-                        ButtonKind::Ghost,
-                        true,
-                    ));
-                },
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&message)
+                        .font(typography::font_id(tokens, TypeStyle::Body))
+                        .color(tokens.palette.text),
+                )
+                .selectable(true)
+                .wrap(),
             );
-            let copy_resp = copy_resp.expect("error modal copy button");
-            let ok_resp = ok_resp.expect("error modal ok button");
-            if copy_resp.clicked() {
-                copy = true;
-            }
-            if ok_resp.clicked() {
-                close = true;
-            }
-
-            // 弹窗打开后把焦点送到「确定」；如果用户已经 Tab 到「复制」，
-            // 任一按钮有焦点就不再抢。没有这一步，Tab 会从背后的主界面开始。
-            if !copy_resp.has_focus() && !ok_resp.has_focus() {
-                ok_resp.request_focus();
-            }
         },
+        // 弹窗打开后把焦点送到「确定」；如果用户已经 Tab 到「复制」，
+        // 任一按钮有焦点就不再抢。没有这一步，Tab 会从背后的主界面开始。
+        crate::chrome::modal::ModalFooter::new(vec![
+            crate::chrome::modal::ModalButton::ghost(copy_label),
+            crate::chrome::modal::ModalButton::primary(ok_label),
+        ])
+        .focus(1),
     );
     let Some(outcome) = outcome else {
         return false;
     };
+    match outcome.footer_clicked {
+        Some(0) => copy = true,
+        Some(1) => close = true,
+        _ => {}
+    }
     if outcome.dismissed {
         close = true;
     }

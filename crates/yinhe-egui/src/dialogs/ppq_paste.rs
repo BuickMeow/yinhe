@@ -11,7 +11,6 @@ use yinhe_editor_core::clipboard::{
     ClipboardContent, ClipboardPasteKind, PasteMode, PpqPasteMismatch,
 };
 
-use crate::ui_kit::controls::{self, ButtonKind};
 use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 待确认的跨 PPQ 粘贴请求（弹窗显示期间冻结剪贴板快照与落点）。
@@ -73,8 +72,7 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
     let confirm_label = t!("dialog.ppq_paste.confirm").to_string();
     let cancel_label = t!("common.cancel").to_string();
 
-    let mut choice = None;
-    let outcome = crate::chrome::modal::show(
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("yinhe_ppq_paste_modal"),
@@ -113,36 +111,26 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
                 &behavior,
                 width,
             );
-            ui.add_space(tokens.px(20.0));
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, crate::widgets::control::h(ctx)),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens.px(8.0);
-                    let confirm =
-                        controls::button(ui, tokens, &confirm_label, ButtonKind::Primary, true);
-                    let cancel =
-                        controls::button(ui, tokens, &cancel_label, ButtonKind::Ghost, true);
-                    if confirm.clicked() {
-                        choice = Some(true);
-                    }
-                    if cancel.clicked() {
-                        choice = Some(false);
-                    }
-                    // 默认行为不换算，但不应让 Enter 轻易把片段按错误 tick 粘入。
-                    if !confirm.has_focus() && !cancel.has_focus() {
-                        cancel.request_focus();
-                    }
-                },
-            );
         },
+        // 默认行为不换算，但不应让 Enter 轻易把片段按错误 tick 粘入。
+        crate::chrome::modal::ModalFooter::new(vec![
+            crate::chrome::modal::ModalButton::ghost(cancel_label),
+            crate::chrome::modal::ModalButton::primary(confirm_label),
+        ])
+        .focus(0),
     );
 
-    let dismissed = outcome.is_some_and(|outcome| outcome.dismissed);
+    let outcome = outcome?;
+    let choice = match outcome.footer_clicked {
+        Some(1) => Some(true),
+        Some(0) => Some(false),
+        _ if outcome.dismissed => Some(false),
+        _ => None,
+    };
     if choice.is_some() {
         crate::chrome::modal::release_current(ctx);
     }
-    choice.or_else(|| dismissed.then_some(false))
+    choice
 }
 
 #[cfg(test)]

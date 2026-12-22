@@ -34,8 +34,9 @@ fn show_param_window(
     doc_id: u64,
     mut content: impl FnMut(&mut egui::Ui, &Tokens),
 ) -> Option<bool> {
-    let mut result = None;
-    let outcome = crate::chrome::modal::show(
+    let cancel = t!("common.cancel").to_string();
+    let ok = t!("common.ok").to_string();
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique(id_salt),
@@ -47,29 +48,22 @@ fn show_param_window(
             doc_id: Some(doc_id),
         },
         |ui, tokens| {
-            let width = ui.available_width().max(1.0);
             ui.spacing_mut().item_spacing.y = tokens.px(8.0);
             content(ui, tokens);
-            let cancel = t!("common.cancel").to_string();
-            let ok = t!("common.ok").to_string();
-            let (cancel_clicked, ok_clicked) =
-                crate::chrome::modal::footer_buttons(ui, tokens, &ok, &cancel, true);
-            if cancel_clicked {
-                result = Some(false);
-            }
-            if ok_clicked {
-                result = Some(true);
-            }
-            let _ = width;
         },
+        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &ok, true),
     );
-    if let Some(outcome) = outcome {
-        if result.is_none() && outcome.dismissed {
-            result = Some(false);
-        }
-        if result.is_some() {
-            crate::chrome::modal::release_current(ctx);
-        }
+    let outcome = outcome?;
+    let mut result = match outcome.footer_clicked {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    };
+    if result.is_none() && outcome.dismissed {
+        result = Some(false);
+    }
+    if result.is_some() {
+        crate::chrome::modal::release_current(ctx);
     }
     result
 }

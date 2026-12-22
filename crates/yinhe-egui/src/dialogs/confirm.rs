@@ -8,7 +8,6 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::ui_kit::controls::{self, ButtonKind};
 use crate::ui_kit::typography::{self, TypeStyle};
 
 fn pending_id(id: egui::Id) -> egui::Id {
@@ -45,7 +44,7 @@ pub(crate) fn show_pending(
         return None;
     }
     let cancel_label = t!("common.cancel").to_string();
-    let outcome = crate::chrome::modal::show(
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id,
@@ -66,43 +65,20 @@ pub(crate) fn show_pending(
                 message,
                 width,
             );
-            ui.add_space(tokens.px(20.0));
-            let mut confirm_clicked = false;
-            let mut cancel_clicked = false;
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, crate::widgets::control::h(ctx)),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = tokens.px(8.0);
-                    let confirm =
-                        controls::button(ui, tokens, confirm_label, ButtonKind::Danger, true);
-                    let cancel =
-                        controls::button(ui, tokens, &cancel_label, ButtonKind::Ghost, true);
-                    if confirm.clicked() {
-                        confirm_clicked = true;
-                    }
-                    if cancel.clicked() {
-                        cancel_clicked = true;
-                    }
-                    // 危险确认默认把焦点放在「取消」，避免 Enter 直接把破坏性操作执行掉。
-                    if !confirm.has_focus() && !cancel.has_focus() {
-                        cancel.request_focus();
-                    }
-                },
-            );
-            (confirm_clicked, cancel_clicked)
         },
+        // 危险确认默认把焦点放在「取消」，避免 Enter 直接把破坏性操作执行掉。
+        crate::chrome::modal::ModalFooter::new(vec![
+            crate::chrome::modal::ModalButton::ghost(cancel_label),
+            crate::chrome::modal::ModalButton::danger(confirm_label),
+        ])
+        .focus(0),
     );
     let outcome = outcome?;
-    let (confirm_clicked, cancel_clicked) = outcome.inner;
-    let should_close = outcome.dismissed;
-    let cancelled = cancel_clicked || (!confirm_clicked && should_close);
-    let result = if confirm_clicked {
-        Some(true)
-    } else if cancelled {
-        Some(false)
-    } else {
-        None
+    let result = match outcome.footer_clicked {
+        Some(1) => Some(true),
+        Some(0) => Some(false),
+        _ if outcome.dismissed => Some(false),
+        _ => None,
     };
 
     if result.is_some() {

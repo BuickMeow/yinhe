@@ -334,9 +334,8 @@ pub(crate) fn show_modal(
     let title = t!("dialog.new_track.title").to_string();
     let cancel = t!("common.cancel").to_string();
     let confirm = t!("common.confirm").to_string();
-    let mut action: Option<NewTrackAction> = None;
-    let screen_h = ctx.input(|i| i.content_rect().height());
-    let outcome = crate::chrome::modal::show(
+    let can_confirm = !plan(state, tracks).specs.is_empty();
+    let outcome = crate::chrome::modal::show_with_footer(
         ctx,
         crate::chrome::modal::ModalOptions {
             id: egui::Id::unique("new_track_modal"),
@@ -348,260 +347,244 @@ pub(crate) fn show_modal(
             doc_id: Some(doc_id),
         },
         |ui, tokens| {
-            let mut chosen_plan: Option<Plan> = None;
-            egui::ScrollArea::vertical()
-                .max_height((screen_h * 0.62).clamp(tokens.px(160.0), tokens.px(380.0)))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width().max(1.0));
-                    ui.spacing_mut().item_spacing.y = tokens.px(8.0);
-                    let _ = typography::text(
+            ui.set_width(ui.available_width().max(1.0));
+            ui.spacing_mut().item_spacing.y = tokens.px(8.0);
+            let _ = typography::text(
+                ui,
+                tokens,
+                TypeStyle::SectionKicker,
+                t!("dialog.new_track.kind").as_ref(),
+            );
+            let gap = tokens.px(10.0);
+            let card_w = if daw {
+                ((ui.available_width() - gap) * 0.5).max(1.0)
+            } else {
+                ui.available_width()
+            };
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), tokens.px(CARD_HEIGHT)),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    if kind_card(
                         ui,
                         tokens,
-                        TypeStyle::SectionKicker,
-                        t!("dialog.new_track.kind").as_ref(),
-                    );
-                    let gap = tokens.px(10.0);
-                    let card_w = if daw {
-                        ((ui.available_width() - gap) * 0.5).max(1.0)
-                    } else {
-                        ui.available_width()
-                    };
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), tokens.px(CARD_HEIGHT)),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            if kind_card(
-                                ui,
-                                tokens,
-                                ICON_PIANO.codepoint,
-                                ICON_PIANO.font_family(),
-                                t!("dialog.new_track.kind.midi").as_ref(),
-                                t!("dialog.new_track.kind.midi_desc").as_ref(),
-                                state.kind == KindChoice::Midi,
-                                card_w,
-                            ) {
-                                state.kind = KindChoice::Midi;
-                            }
-                            if daw
-                                && kind_card(
-                                    ui,
-                                    tokens,
-                                    ICON_GRAPHIC_EQ.codepoint,
-                                    ICON_GRAPHIC_EQ.font_family(),
-                                    t!("dialog.new_track.kind.audio").as_ref(),
-                                    t!("dialog.new_track.kind.audio_desc").as_ref(),
-                                    state.kind == KindChoice::Audio,
-                                    card_w,
-                                )
-                            {
-                                state.kind = KindChoice::Audio;
-                            }
-                        },
-                    );
-                    ui.add_space(tokens.px(10.0));
+                        ICON_PIANO.codepoint,
+                        ICON_PIANO.font_family(),
+                        t!("dialog.new_track.kind.midi").as_ref(),
+                        t!("dialog.new_track.kind.midi_desc").as_ref(),
+                        state.kind == KindChoice::Midi,
+                        card_w,
+                    ) {
+                        state.kind = KindChoice::Midi;
+                    }
+                    if daw
+                        && kind_card(
+                            ui,
+                            tokens,
+                            ICON_GRAPHIC_EQ.codepoint,
+                            ICON_GRAPHIC_EQ.font_family(),
+                            t!("dialog.new_track.kind.audio").as_ref(),
+                            t!("dialog.new_track.kind.audio_desc").as_ref(),
+                            state.kind == KindChoice::Audio,
+                            card_w,
+                        )
+                    {
+                        state.kind = KindChoice::Audio;
+                    }
+                },
+            );
+            ui.add_space(tokens.px(10.0));
 
-                    // 乐器：仅 MIDI 轨；DAW 工作区列出扫描到的乐器插件
-                    // （与插件选择器同源），黑乐谱工作区只用内置音源。
-                    if daw && state.kind == KindChoice::Midi {
-                        let mut options: Vec<(Option<String>, String)> =
-                            vec![(None, t!("track.instrument_follow_midi").to_string())];
-                        for p in plugins
-                            .iter()
-                            .filter(|p| p.is_instrument && p.error.is_none())
-                        {
-                            options.push((Some(p.id.clone()), p.display_name()));
-                        }
-                        let labels: Vec<String> =
-                            options.iter().map(|(_, label)| label.clone()).collect();
-                        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                        let mut selected = state
-                            .instrument_id
-                            .as_ref()
-                            .and_then(|id| {
-                                options.iter().position(|(pid, _)| pid.as_ref() == Some(id))
-                            })
-                            .unwrap_or(0);
-                        let mut changed = false;
+            // 乐器：仅 MIDI 轨；DAW 工作区列出扫描到的乐器插件
+            // （与插件选择器同源），黑乐谱工作区只用内置音源。
+            if daw && state.kind == KindChoice::Midi {
+                let mut options: Vec<(Option<String>, String)> =
+                    vec![(None, t!("track.instrument_follow_midi").to_string())];
+                for p in plugins
+                    .iter()
+                    .filter(|p| p.is_instrument && p.error.is_none())
+                {
+                    options.push((Some(p.id.clone()), p.display_name()));
+                }
+                let labels: Vec<String> = options.iter().map(|(_, label)| label.clone()).collect();
+                let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let mut selected = state
+                    .instrument_id
+                    .as_ref()
+                    .and_then(|id| options.iter().position(|(pid, _)| pid.as_ref() == Some(id)))
+                    .unwrap_or(0);
+                let mut changed = false;
+                components::form_row(ui, tokens, t!("track.default_instrument").as_ref(), |ui| {
+                    let full = (ui.available_width() / tokens.factor).max(1.0);
+                    changed = controls::combo_box(
+                        ui,
+                        tokens,
+                        &mut selected,
+                        &label_refs,
+                        full,
+                        "new_track_instrument",
+                        true,
+                    );
+                });
+                if changed {
+                    let next = options[selected.min(options.len() - 1)].0.clone();
+                    state.instrument_id = next.clone();
+                }
+            }
+
+            // 数量：1..=64
+            let mut count = state.count as i32;
+            let mut count_changed = false;
+            components::form_row(ui, tokens, t!("dialog.new_track.count").as_ref(), |ui| {
+                let full = (ui.available_width() / tokens.factor).max(1.0);
+                count_changed = controls::number_field(
+                    ui,
+                    tokens,
+                    &mut count,
+                    1..=MAX_COUNT as i32,
+                    1,
+                    full,
+                    t!("dialog.new_track.count").as_ref(),
+                    true,
+                )
+                .changed();
+            });
+            if count_changed {
+                state.count = count.clamp(1, MAX_COUNT as i32) as usize;
+            }
+
+            // 通道分配：自动 / 指定起点（互斥模式用分段切换）
+            let auto = t!("dialog.new_track.assign.auto").to_string();
+            let manual = t!("dialog.new_track.assign.manual").to_string();
+            let seg_labels = [auto.as_str(), manual.as_str()];
+            let mut active = usize::from(matches!(state.mode, AssignMode::Manual));
+            components::form_row(ui, tokens, t!("dialog.new_track.assign").as_ref(), |ui| {
+                if controls::segmented_control(
+                    ui,
+                    tokens,
+                    &seg_labels,
+                    &mut active,
+                    "new_track_assign_mode",
+                    true,
+                ) {
+                    state.mode = if active == 0 {
+                        AssignMode::Auto
+                    } else {
+                        AssignMode::Manual
+                    };
+                }
+            });
+
+            // 手动起点输入
+            if state.mode == AssignMode::Manual {
+                match state.kind {
+                    KindChoice::Midi => {
+                        let ports: Vec<String> = (0..16u8)
+                            .map(|p| ((b'A' + p) as char).to_string())
+                            .collect();
+                        let port_refs: Vec<&str> = ports.iter().map(String::as_str).collect();
+                        let mut port = state.manual_port as usize;
+                        let mut port_changed = false;
                         components::form_row(
                             ui,
                             tokens,
-                            t!("track.default_instrument").as_ref(),
+                            t!("dialog.new_track.port").as_ref(),
                             |ui| {
                                 let full = (ui.available_width() / tokens.factor).max(1.0);
-                                changed = controls::combo_box(
+                                port_changed = controls::combo_box(
                                     ui,
                                     tokens,
-                                    &mut selected,
-                                    &label_refs,
+                                    &mut port,
+                                    &port_refs,
                                     full,
-                                    "new_track_instrument",
+                                    "new_track_port",
                                     true,
                                 );
                             },
                         );
-                        if changed {
-                            let next = options[selected.min(options.len() - 1)].0.clone();
-                            state.instrument_id = next.clone();
+                        if port_changed {
+                            state.manual_port = port.min(15) as u8;
                         }
-                    }
-
-                    // 数量：1..=64
-                    let mut count = state.count as i32;
-                    let mut count_changed = false;
-                    components::form_row(ui, tokens, t!("dialog.new_track.count").as_ref(), |ui| {
-                        let full = (ui.available_width() / tokens.factor).max(1.0);
-                        count_changed = controls::number_field(
+                        let channels: Vec<String> = (1..=16u8).map(|c| c.to_string()).collect();
+                        let channel_refs: Vec<&str> = channels.iter().map(String::as_str).collect();
+                        let mut channel = state.manual_channel as usize;
+                        let mut channel_changed = false;
+                        components::form_row(
                             ui,
                             tokens,
-                            &mut count,
-                            1..=MAX_COUNT as i32,
-                            1,
-                            full,
-                            t!("dialog.new_track.count").as_ref(),
-                            true,
-                        )
-                        .changed();
-                    });
-                    if count_changed {
-                        state.count = count.clamp(1, MAX_COUNT as i32) as usize;
-                    }
-
-                    // 通道分配：自动 / 指定起点（互斥模式用分段切换）
-                    let auto = t!("dialog.new_track.assign.auto").to_string();
-                    let manual = t!("dialog.new_track.assign.manual").to_string();
-                    let seg_labels = [auto.as_str(), manual.as_str()];
-                    let mut active = usize::from(matches!(state.mode, AssignMode::Manual));
-                    components::form_row(
-                        ui,
-                        tokens,
-                        t!("dialog.new_track.assign").as_ref(),
-                        |ui| {
-                            if controls::segmented_control(
-                                ui,
-                                tokens,
-                                &seg_labels,
-                                &mut active,
-                                "new_track_assign_mode",
-                                true,
-                            ) {
-                                state.mode = if active == 0 {
-                                    AssignMode::Auto
-                                } else {
-                                    AssignMode::Manual
-                                };
-                            }
-                        },
-                    );
-
-                    // 手动起点输入
-                    if state.mode == AssignMode::Manual {
-                        match state.kind {
-                            KindChoice::Midi => {
-                                let ports: Vec<String> = (0..16u8)
-                                    .map(|p| ((b'A' + p) as char).to_string())
-                                    .collect();
-                                let port_refs: Vec<&str> =
-                                    ports.iter().map(String::as_str).collect();
-                                let mut port = state.manual_port as usize;
-                                let mut port_changed = false;
-                                components::form_row(
+                            t!("dialog.new_track.channel").as_ref(),
+                            |ui| {
+                                let full = (ui.available_width() / tokens.factor).max(1.0);
+                                channel_changed = controls::combo_box(
                                     ui,
                                     tokens,
-                                    t!("dialog.new_track.port").as_ref(),
-                                    |ui| {
-                                        let full = (ui.available_width() / tokens.factor).max(1.0);
-                                        port_changed = controls::combo_box(
-                                            ui,
-                                            tokens,
-                                            &mut port,
-                                            &port_refs,
-                                            full,
-                                            "new_track_port",
-                                            true,
-                                        );
-                                    },
+                                    &mut channel,
+                                    &channel_refs,
+                                    full,
+                                    "new_track_channel",
+                                    true,
                                 );
-                                if port_changed {
-                                    state.manual_port = port.min(15) as u8;
-                                }
-                                let channels: Vec<String> =
-                                    (1..=16u8).map(|c| c.to_string()).collect();
-                                let channel_refs: Vec<&str> =
-                                    channels.iter().map(String::as_str).collect();
-                                let mut channel = state.manual_channel as usize;
-                                let mut channel_changed = false;
-                                components::form_row(
-                                    ui,
-                                    tokens,
-                                    t!("dialog.new_track.channel").as_ref(),
-                                    |ui| {
-                                        let full = (ui.available_width() / tokens.factor).max(1.0);
-                                        channel_changed = controls::combo_box(
-                                            ui,
-                                            tokens,
-                                            &mut channel,
-                                            &channel_refs,
-                                            full,
-                                            "new_track_channel",
-                                            true,
-                                        );
-                                    },
-                                );
-                                if channel_changed {
-                                    state.manual_channel = channel.min(15) as u8;
-                                }
-                            }
-                            KindChoice::Audio => {
-                                let mut start = state.manual_audio.clamp(1, 65536) as i32;
-                                let mut changed = false;
-                                components::form_row(
-                                    ui,
-                                    tokens,
-                                    t!("dialog.new_track.audio_start").as_ref(),
-                                    |ui| {
-                                        let full = (ui.available_width() / tokens.factor).max(1.0);
-                                        changed = controls::number_field(
-                                            ui,
-                                            tokens,
-                                            &mut start,
-                                            1..=65536,
-                                            1,
-                                            full,
-                                            "Audio Start",
-                                            true,
-                                        )
-                                        .changed();
-                                    },
-                                );
-                                if changed {
-                                    state.manual_audio = start.clamp(1, 65536) as usize;
-                                }
-                            }
-                        }
-                    }
-
-                    let plan_now = plan(state, tracks);
-                    if let Some(err) = &plan_now.error {
-                        let width = ui.available_width().max(1.0);
-                        let _ = typography::text_wrapped(
-                            ui,
-                            tokens,
-                            TypeStyle::Body,
-                            tokens.palette.danger_text,
-                            err,
-                            width,
+                            },
                         );
+                        if channel_changed {
+                            state.manual_channel = channel.min(15) as u8;
+                        }
                     }
-                    chosen_plan = Some(plan_now);
-                });
-            let can_confirm = chosen_plan.as_ref().is_some_and(|p| !p.specs.is_empty());
-            let (cancel_clicked, confirm_clicked) =
-                crate::chrome::modal::footer_buttons(ui, tokens, &confirm, &cancel, can_confirm);
-            if cancel_clicked {
-                action = Some(NewTrackAction::Cancel);
-            } else if confirm_clicked && let Some(p) = chosen_plan.take() {
+                    KindChoice::Audio => {
+                        let mut start = state.manual_audio.clamp(1, 65536) as i32;
+                        let mut changed = false;
+                        components::form_row(
+                            ui,
+                            tokens,
+                            t!("dialog.new_track.audio_start").as_ref(),
+                            |ui| {
+                                let full = (ui.available_width() / tokens.factor).max(1.0);
+                                changed = controls::number_field(
+                                    ui,
+                                    tokens,
+                                    &mut start,
+                                    1..=65536,
+                                    1,
+                                    full,
+                                    "Audio Start",
+                                    true,
+                                )
+                                .changed();
+                            },
+                        );
+                        if changed {
+                            state.manual_audio = start.clamp(1, 65536) as usize;
+                        }
+                    }
+                }
+            }
+
+            let plan_now = plan(state, tracks);
+            if let Some(err) = &plan_now.error {
+                let width = ui.available_width().max(1.0);
+                let _ = typography::text_wrapped(
+                    ui,
+                    tokens,
+                    TypeStyle::Body,
+                    tokens.palette.danger_text,
+                    err,
+                    width,
+                );
+            }
+        },
+        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &confirm, can_confirm),
+    );
+    let Some(outcome) = outcome else {
+        return NewTrackAction::None;
+    };
+    let action = match outcome.footer_clicked {
+        Some(0) => Some(NewTrackAction::Cancel),
+        Some(1) => {
+            let plan_now = plan(state, tracks);
+            if plan_now.specs.is_empty() {
+                None
+            } else {
                 let instrument = state
                     .instrument_id
                     .as_ref()
@@ -611,19 +594,15 @@ pub(crate) fn show_modal(
                             .find(|pl| pl.id == *id && pl.is_instrument && pl.error.is_none())
                     })
                     .cloned();
-                action = Some(NewTrackAction::Confirm {
-                    specs: p.specs,
+                Some(NewTrackAction::Confirm {
+                    specs: plan_now.specs,
                     instrument,
-                });
+                })
             }
-        },
-    );
-    if outcome.is_none() {
-        return NewTrackAction::None;
-    }
-    if action.is_none() && outcome.is_some_and(|o| o.dismissed) {
-        action = Some(NewTrackAction::Cancel);
-    }
+        }
+        _ if outcome.dismissed => Some(NewTrackAction::Cancel),
+        _ => None,
+    };
     if action.is_some() {
         crate::chrome::modal::release_current(ctx);
     }
