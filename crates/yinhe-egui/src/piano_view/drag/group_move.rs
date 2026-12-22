@@ -262,6 +262,7 @@ pub(crate) fn note_drag_frame(
                 snapped_tick,
                 quantize,
                 ppq,
+                main_px,
             );
             let dt = effective_group_dt(state.drag_notes.as_ref(), raw_dt);
             // 垂直选框（垂直工具或空区域框选自动生成的全键选框）：只能水平移动。
@@ -347,6 +348,7 @@ pub(crate) fn note_drag_frame(
                     snapped_tick,
                     quantize,
                     ppq,
+                    main_px,
                 );
                 dt = effective_group_dt(state.drag_notes.as_ref(), raw_dt);
                 let lock_vertical = vertical || sel_rect.has_auto_vertical();

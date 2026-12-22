@@ -53,6 +53,7 @@ pub(crate) fn single_note_move_frame(
                 snapped_tick,
                 quantize,
                 ppq,
+                main_px,
             );
             // 垂直选框工具：只能水平移动，dk 强制为 0
             let dk = if vertical {
@@ -123,6 +124,7 @@ pub(crate) fn single_note_move_frame(
                     snapped_tick,
                     quantize,
                     ppq,
+                    main_px,
                 );
                 let raw_dk = if vertical {
                     0

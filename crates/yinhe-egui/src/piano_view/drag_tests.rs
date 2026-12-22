@@ -2308,6 +2308,135 @@ fn note_move_free_within_one_quantize_then_latches() {
     assert_eq!(rects, vec![(0.0, 480.0, 100, 110)], "选框应回到网格起点");
 }
 
+/// 回归：单音符原本在非网格 tick 493，垂直拖动时的横向抖动不得悄悄改时间。
+#[test]
+fn single_note_vertical_drag_ignores_horizontal_jitter() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 493, 593, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    let mut cursor_tick: Option<f64> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
+    let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
+    let press = egui::pos2(540.0, 375.0);
+    // 横向抖 3px（小于 egui 拖动容差 6px），纵向移动一行。
+    let drag = egui::pos2(543.0, 365.0);
+    let _ = run_sel_frame(
+        &ctx,
+        press_event(press),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    let _ = run_sel_frame(
+        &ctx,
+        drag_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    let (_, _, pencil_drag) = run_sel_frame(
+        &ctx,
+        release_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    assert!(
+        matches!(
+            pencil_drag,
+            Some(yinhe_types::PencilNoteDrag::Move {
+                start_tick: 493,
+                delta_ticks: 0,
+                delta_keys: 1,
+                ..
+            })
+        ),
+        "垂直拖动应保持原 tick 493，只改音高，实际 {pencil_drag:?}"
+    );
+}
+
+/// 回归：选框整体拖动同样在横向抖动时保留组内各音符的原始时间。
+#[test]
+fn group_drag_vertical_jitter_keeps_original_tick() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 493, 593, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(493, 593, 90, 90, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((493.0, 593.0, 90, 90), false);
+    let mut cursor_tick: Option<f64> = None;
+    let mut note_drag_delta: Option<crate::piano_view::NoteDragDelta> = None;
+    let mut note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)> = None;
+    let press = egui::pos2(540.0, 375.0);
+    let drag = egui::pos2(544.0, 365.0);
+    let _ = run_sel_frame(
+        &ctx,
+        press_event(press),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    let _ = run_sel_frame(
+        &ctx,
+        drag_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    let _ = run_sel_frame(
+        &ctx,
+        release_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    let delta = note_drag_delta.expect("应提交选框整体移动");
+    assert_eq!(delta.delta_ticks, 0, "垂直抖动不得移动时间");
+    assert_eq!(delta.pitch, yinhe_types::PitchShift::Semitones(1));
+    assert_eq!(sel_rect.effective_rects(), vec![(493.0, 593.0, 91, 91)]);
+}
+
 /// 时间渐变：左缘上拉 120px → bend=-40，不提交 Gate/Scale/Riff。
 #[test]
 fn left_edge_vertical_drag_commits_time_warp() {
