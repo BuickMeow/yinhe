@@ -165,9 +165,12 @@ pub(crate) fn show(
             .fixed_pos(egui::pos2(x, y))
             .default_size(egui::vec2(popup_w, popup_h))
             .show(ui.ctx(), |ui| {
+                let visuals = ui.visuals().clone();
                 egui::Frame::new()
                     .fill(crate::theme::island_bg())
-                    .corner_radius(8)
+                    .stroke(visuals.window_stroke)
+                    .corner_radius(visuals.window_corner_radius)
+                    .shadow(visuals.popup_shadow)
                     .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
                         let tokens =
