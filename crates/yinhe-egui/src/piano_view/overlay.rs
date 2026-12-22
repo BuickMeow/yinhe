@@ -334,9 +334,7 @@ pub(crate) fn draw_overlays(
     // ── Draw selection box on TOP of GPU content ──
     let mut sel_action = None;
     // marquee::draw_marquee_box
-    if effective_tool == crate::widgets::tools_panel::Tool::Select
-        || effective_tool == crate::widgets::tools_panel::Tool::SelectVertical
-    {
+    if effective_tool.is_selection_tool() {
         let vertical = effective_tool == crate::widgets::tools_panel::Tool::SelectVertical;
         super::marquee::draw_marquee_box(
             ui,
@@ -483,7 +481,9 @@ pub(crate) fn draw_overlays(
     let scissors_buttons = [(ICON_CHECK, SelectionAction::ScissorsConfirm)];
     let bar_spec: Option<(&[BarButton], Option<egui::Rect>)> = match effective_tool {
         crate::widgets::tools_panel::Tool::Select
-        | crate::widgets::tools_panel::Tool::SelectVertical => None,
+        | crate::widgets::tools_panel::Tool::SelectVertical
+        | crate::widgets::tools_panel::Tool::Transform
+        | crate::widgets::tools_panel::Tool::Riff => None,
         crate::widgets::tools_panel::Tool::Line => pen_path.map(|p| {
             (
                 &line_buttons[..],

@@ -189,10 +189,13 @@ pub fn show(
         ghost_notes = Vec::new();
         hidden_notes = HashSet::new();
         drag_rect = None;
-    } else if *cfg.active_tool == Tool::Select || *cfg.active_tool == Tool::SelectVertical {
+    } else if cfg.active_tool.is_selection_tool() {
         let vertical = *cfg.active_tool == Tool::SelectVertical;
+        let drag_mode =
+            crate::widgets::selection_actions::SelectionDragMode::for_tool(*cfg.active_tool, true)
+                .unwrap_or_default();
         let (g, h, d) = interaction::sel_drag_frame_arrange(
-            ui, rect, music_rect, view, row_layout, &data, edit, vertical,
+            ui, rect, music_rect, view, row_layout, &data, edit, vertical, drag_mode,
         );
         ghost_notes = g;
         hidden_notes = h;

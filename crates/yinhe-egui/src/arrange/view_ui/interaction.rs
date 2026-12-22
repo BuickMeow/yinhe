@@ -22,6 +22,7 @@ pub(crate) fn sel_drag_frame_arrange(
     data: &crate::arrange::ArrangeData<'_>,
     edit: &mut crate::arrange::ArrangeEdit<'_>,
     vertical: bool,
+    drag_mode: crate::widgets::selection_actions::SelectionDragMode,
 ) -> (Vec<GhostNote>, HashSet<HiddenNote>, Option<egui::Rect>) {
     let mut ghost_notes: Vec<GhostNote> = Vec::new();
     let mut hidden_notes: HashSet<HiddenNote> = HashSet::new();
@@ -195,7 +196,7 @@ pub(crate) fn sel_drag_frame_arrange(
             None
         };
         if let Some((_, t0, t1, r0, r1)) = edge_hit {
-            match ar_drag_mode(ui.ctx()) {
+            match drag_mode {
                 crate::widgets::selection_actions::SelectionDragMode::Riff => {
                     riff_state = Some((t0, t1, r0, r1));
                 }
@@ -747,26 +748,16 @@ fn arr_single_rect(
     Some((rect, t0, t1, r0, r1))
 }
 
-/// AR 没有 Gate；共享选择器里 Gate 已不可见，残留 Gate 时按 Scale 处理。
-fn ar_drag_mode(ctx: &egui::Context) -> crate::widgets::selection_actions::SelectionDragMode {
-    use crate::widgets::selection_actions::SelectionDragMode as M;
-    match crate::widgets::selection_actions::load_drag_mode(ctx) {
-        M::Gate => M::Scale,
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
-    fn ar_drag_mode_has_no_gate() {
-        use crate::widgets::selection_actions::{SelectionDragMode as M, store_drag_mode};
-        let ctx = egui::Context::default();
-        store_drag_mode(&ctx, M::Gate);
-        assert_eq!(ar_drag_mode(&ctx), M::Scale);
-        store_drag_mode(&ctx, M::Riff);
-        assert_eq!(ar_drag_mode(&ctx), M::Riff);
+    fn ar_tool_mode_mapping_has_no_gate() {
+        use crate::widgets::selection_actions::SelectionDragMode as M;
+        use crate::widgets::tools_panel::Tool;
+        assert_eq!(M::for_tool(Tool::Select, true), Some(M::Scale));
+        assert_eq!(M::for_tool(Tool::Transform, true), Some(M::Scale));
+        assert_eq!(M::for_tool(Tool::Riff, true), Some(M::Riff));
+        assert_eq!(M::for_tool(Tool::Select, false), Some(M::Gate));
     }
 }

@@ -1,7 +1,8 @@
 use eframe::egui;
 use egui_material_icons::MaterialIcon;
-use egui_material_icons::icons::*;
 use rust_i18n::t;
+
+use crate::widgets::tools_panel::Tool;
 
 /// 浮动工具条按钮对应的讲解行 key。
 fn action_hint(action: SelectionAction) -> String {
@@ -52,47 +53,47 @@ pub enum SelectionAction {
     MergeNotes,
 }
 
-/// PR 选框右缘拖动的三种模式。Gate/Scale/Riff 不再各画一个控制点，
-/// 由 transport bar 的三联选择器决定当前拖动语义。
+/// 选区边缘拖动的操作语义。由当前工具决定，不再放在播放栏切换。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelectionDragMode {
+    /// 批量改音符长度（Gate）。
     #[default]
     Gate,
+    /// 整体时间伸缩。
     Scale,
+    /// 重复生成。
     Riff,
 }
 
 impl SelectionDragMode {
-    pub const ALL: [Self; 3] = [Self::Gate, Self::Scale, Self::Riff];
-
-    pub const fn icon(self) -> MaterialIcon {
-        match self {
-            Self::Gate => ICON_STRAIGHTEN,
-            Self::Scale => ICON_LINEAR_SCALE,
-            Self::Riff => ICON_CONTENT_COPY,
-        }
-    }
-
-    pub fn hint(self) -> String {
-        match self {
-            Self::Gate => t!("hint.pr.drag_mode_gate").to_string(),
-            Self::Scale => t!("hint.pr.drag_mode_scale").to_string(),
-            Self::Riff => t!("hint.pr.drag_mode_riff").to_string(),
+    /// 工具映射：选择工具在 PR 改 Gate、在 AR 做 Scale；变换工具做 Scale；
+    /// Riff 工具做 Riff；其余工具不参与选区边缘拖动。
+    pub const fn for_tool(tool: Tool, arrange: bool) -> Option<Self> {
+        match tool {
+            Tool::Select | Tool::SelectVertical => {
+                Some(if arrange { Self::Scale } else { Self::Gate })
+            }
+            Tool::Transform => Some(Self::Scale),
+            Tool::Riff => Some(Self::Riff),
+            _ => None,
         }
     }
 }
 
-const DRAG_MODE_ID: &str = "pr_selection_drag_mode";
+#[cfg(test)]
+const DRAG_MODE_ID: &str = "pr_selection_drag_mode_test";
 
-/// 读取当前 PR 选框拖动模式（默认 Gate）。
-pub fn load_drag_mode(ctx: &egui::Context) -> SelectionDragMode {
+/// 测试辅助：记录选区拖动模式。生产路径由当前工具推导。
+#[cfg(test)]
+pub(crate) fn load_drag_mode(ctx: &egui::Context) -> SelectionDragMode {
     ctx.data_mut(|d| {
         d.get_persisted(egui::Id::unique(DRAG_MODE_ID))
             .unwrap_or_default()
     })
 }
 
-pub fn store_drag_mode(ctx: &egui::Context, mode: SelectionDragMode) {
+#[cfg(test)]
+pub(crate) fn store_drag_mode(ctx: &egui::Context, mode: SelectionDragMode) {
     ctx.data_mut(|d| {
         d.insert_persisted(egui::Id::unique(DRAG_MODE_ID), mode);
     });
@@ -128,75 +129,6 @@ const H_PAD: f32 = 8.0;
 const V_PAD: f32 = 6.0;
 /// Spacing between buttons.
 const BTN_SPACING: f32 = 4.0;
-/// 拖动模式岛四周内边距：与播放栏单按钮岛同拍（32 + 2×2 = 36）。
-pub(crate) const MODE_ISLAND_PAD: f32 = 2.0;
-/// 工具组按钮尺寸：与播放栏键数（88/128/256）按钮完全一致，选中底同大。
-const MODE_BTN_SIZE: f32 = crate::theme::ICON_BTN_SIZE;
-/// transport bar 工具组图标尺寸。
-const MODE_ICON_SIZE: f32 = 22.0;
-
-/// 拖动模式选择器（岛）宽度：2/3 个 26px 按钮 + 2px 间距 + 四周 5px 内边距。
-pub(crate) fn drag_mode_selector_width(allow_gate: bool) -> f32 {
-    let count = if allow_gate { 3.0 } else { 2.0 };
-    count * MODE_BTN_SIZE + (count - 1.0) * 2.0 + MODE_ISLAND_PAD * 2.0
-}
-
-/// 拖动模式选择器内容（由播放栏岛容器包裹，调用方负责岛底与左右内边距）：
-/// PR 为 Gate / Scale / Riff，AR 为 Scale / Riff。
-pub fn show_drag_mode_selector(ui: &mut egui::Ui, allow_gate: bool) {
-    let mut mode = load_drag_mode(ui.ctx());
-    if !allow_gate && mode == SelectionDragMode::Gate {
-        mode = SelectionDragMode::Scale;
-        store_drag_mode(ui.ctx(), mode);
-    }
-    let ar_modes = [SelectionDragMode::Scale, SelectionDragMode::Riff];
-    let modes: &[SelectionDragMode] = if allow_gate {
-        &SelectionDragMode::ALL
-    } else {
-        &ar_modes
-    };
-    ui.spacing_mut().item_spacing.x = 0.0;
-    for (idx, m) in modes.iter().copied().enumerate() {
-        if idx > 0 {
-            ui.add_space(2.0);
-        }
-        let active = m == mode;
-        let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(MODE_BTN_SIZE, MODE_BTN_SIZE),
-            egui::Sense::click(),
-        );
-        crate::widgets::a11y::name_button(&resp, m.hint());
-        if active {
-            ui.painter()
-                .rect_filled(rect, 4.0, crate::theme::accent_soft());
-        } else if resp.hovered() {
-            ui.painter()
-                .rect_filled(rect, 4.0, crate::theme::hover_color(crate::theme::app_bg()));
-        }
-        let color = if active {
-            crate::theme::accent_text()
-        } else {
-            // 与播放栏播放/停止/循环的默认灰色一致；浅色主题下不再是黑色。
-            crate::theme::status_bar_text()
-        };
-        let icon = m.icon();
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon.codepoint,
-            egui::FontId::new(MODE_ICON_SIZE, icon.font_family()),
-            color,
-        );
-        if resp.hovered() {
-            crate::widgets::hint::set(ui.ctx(), m.hint());
-        }
-        if resp.clicked() {
-            mode = m;
-        }
-    }
-    store_drag_mode(ui.ctx(), mode);
-}
-
 /// Compute the screen-space rect of the floating action bar for a given
 /// selection rect, or `None` if the bar would be clipped / off-screen.
 /// `btn_count` 决定条高（直线/剪刀工具各 1 个确认按钮）。

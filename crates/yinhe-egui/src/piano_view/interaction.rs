@@ -101,8 +101,11 @@ pub(crate) fn dispatch(
     let mut pencil_event: Option<PianoViewEvent> = None;
     let mut eraser_event: Option<PianoViewEvent> = None;
     let mut brush_event: Option<PianoViewEvent> = None;
-    if effective_tool == Tool::Select || effective_tool == Tool::SelectVertical {
+    if effective_tool.is_selection_tool() {
         let vertical = effective_tool == Tool::SelectVertical;
+        let drag_mode =
+            crate::widgets::selection_actions::SelectionDragMode::for_tool(effective_tool, false)
+                .unwrap_or_default();
         let (sel_ghosts, sel_hidden, sel_previews, sel_note_event, sel_pencil_drag, sel_quick) =
             super::drag::sel_drag_frame(
                 ui,
@@ -131,6 +134,7 @@ pub(crate) fn dispatch(
                 write_track,
                 conductor_idx,
                 vertical,
+                drag_mode,
                 quick_delete_mode,
                 default_gate,
             );
@@ -243,28 +247,26 @@ pub(crate) fn dispatch(
     }
     // 右键拖拽批量擦除（Select/SelectVertical/Pencil 工具；右键菜单与擦除由
     // quick_delete_mode + Shift 决定，按下瞬间锁定本次手势语义）。
-    let (quick_erase_event, erase_preview) = if matches!(
-        effective_tool,
-        Tool::Select | Tool::SelectVertical | Tool::Pencil
-    ) {
-        let out = super::quick_erase::frame(
-            ui,
-            view,
-            content_rect,
-            music_rect,
-            midi,
-            track_visible,
-            track_selected,
-            track_locked,
-            quick_delete_mode,
-        );
-        (
-            out.commit.map(|notes| PianoViewEvent::QuickErase { notes }),
-            out.preview,
-        )
-    } else {
-        (None, Vec::new())
-    };
+    let (quick_erase_event, erase_preview) =
+        if effective_tool.is_selection_tool() || effective_tool == Tool::Pencil {
+            let out = super::quick_erase::frame(
+                ui,
+                view,
+                content_rect,
+                music_rect,
+                midi,
+                track_visible,
+                track_selected,
+                track_locked,
+                quick_delete_mode,
+            );
+            (
+                out.commit.map(|notes| PianoViewEvent::QuickErase { notes }),
+                out.preview,
+            )
+        } else {
+            (None, Vec::new())
+        };
 
     InteractionOutput {
         effective_tool,
@@ -295,7 +297,7 @@ pub(crate) fn update_hover_cursor(
     conductor_idx: Option<u16>,
     effective_tool: Tool,
 ) {
-    if (effective_tool == Tool::Select || effective_tool == Tool::SelectVertical)
+    if effective_tool.is_selection_tool()
         && !crate::view_interaction::pointer_over_popup(ui.ctx())
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         && music_rect.contains(pos)
@@ -327,7 +329,7 @@ pub(crate) fn update_hover_cursor(
         }
         if !hit_note {
             use crate::selection::drag::SelectionEdge;
-            use crate::widgets::selection_actions::{SelectionDragMode, load_drag_mode};
+            use crate::widgets::selection_actions::SelectionDragMode;
             let edge = (eff_rects.len() == 1)
                 .then(|| crate::selection::drag::selection_edge_hit(view, eff_rects[0], local, 6.0))
                 .flatten();
@@ -344,10 +346,13 @@ pub(crate) fn update_hover_cursor(
                 };
                 let icon = match edge {
                     // Riff 也用左右光标：它的纵向只是平铺，不再暗示斜向缩放。
-                    SelectionEdge::TimeEnd => match load_drag_mode(ui.ctx()) {
-                        SelectionDragMode::Riff => egui::CursorIcon::ResizeHorizontal,
-                        SelectionDragMode::Gate | SelectionDragMode::Scale => main_icon,
-                    },
+                    SelectionEdge::TimeEnd => {
+                        match SelectionDragMode::for_tool(effective_tool, false).unwrap_or_default()
+                        {
+                            SelectionDragMode::Riff => egui::CursorIcon::ResizeHorizontal,
+                            SelectionDragMode::Gate | SelectionDragMode::Scale => main_icon,
+                        }
+                    }
                     // 时间起点只有纵向渐变；力度边只有副轴拖动。
                     SelectionEdge::TimeStart | SelectionEdge::Velocity => cross_icon,
                 };

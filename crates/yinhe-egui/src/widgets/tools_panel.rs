@@ -10,10 +10,14 @@ pub enum Tool {
     Eraser,
     Line,
     Brush,
+    /// 自由变换：整体缩放选区时间/音高与间距。
+    Transform,
+    /// Riff：把选中音符按拖动幅度重复生成。
+    Riff,
 }
 
-/// All currently available tools — shown on the transport bar (right of the timecode).
-pub const ALL_TOOLS: [Tool; 8] = [
+/// All currently available tools — shown in the PR tool island.
+pub const ALL_TOOLS: [Tool; 10] = [
     Tool::Select,
     Tool::SelectVertical,
     Tool::Pan,
@@ -22,9 +26,19 @@ pub const ALL_TOOLS: [Tool; 8] = [
     Tool::Eraser,
     Tool::Line,
     Tool::Brush,
+    Tool::Transform,
+    Tool::Riff,
 ];
 
 impl Tool {
+    /// 该工具是否参与 PR/AR 选区交互（框选、移动、选区边缘拖动）。
+    pub fn is_selection_tool(self) -> bool {
+        matches!(
+            self,
+            Tool::Select | Tool::SelectVertical | Tool::Transform | Tool::Riff
+        )
+    }
+
     pub fn icon(self) -> egui_material_icons::MaterialIcon {
         match self {
             Tool::Select => ICON_SELECT,
@@ -35,6 +49,8 @@ impl Tool {
             Tool::Eraser => ICON_INK_ERASER,
             Tool::Line => ICON_PENTAGON,
             Tool::Brush => ICON_BRUSH,
+            Tool::Transform => ICON_TRANSFORM,
+            Tool::Riff => ICON_REPEAT,
         }
     }
 
@@ -50,6 +66,8 @@ impl Tool {
             Tool::Eraser => sc::ACTION_TOOL_ERASER,
             Tool::Line => sc::ACTION_TOOL_LINE,
             Tool::Brush => sc::ACTION_TOOL_BRUSH,
+            Tool::Transform => sc::ACTION_TOOL_TRANSFORM,
+            Tool::Riff => sc::ACTION_TOOL_RIFF,
         }
     }
 
@@ -69,6 +87,8 @@ impl Tool {
             Tool::Eraser => "tool.eraser",
             Tool::Line => "tool.line",
             Tool::Brush => "tool.brush",
+            Tool::Transform => "tool.transform",
+            Tool::Riff => "tool.riff",
         }
     }
 }

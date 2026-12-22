@@ -453,6 +453,8 @@ pub fn action_label_key(action_id: &str) -> &'static str {
         sc::ACTION_TOOL_ERASER => "shortcuts.tool_eraser",
         sc::ACTION_TOOL_LINE => "shortcuts.tool_line",
         sc::ACTION_TOOL_BRUSH => "shortcuts.tool_brush",
+        sc::ACTION_TOOL_TRANSFORM => "shortcuts.tool_transform",
+        sc::ACTION_TOOL_RIFF => "shortcuts.tool_riff",
         sc::ACTION_PR_SCALE_EXPAND => "shortcuts.pr_scale_expand",
         // 轨道操作（菜单可达，默认无快捷键）
         sc::ACTION_TRACK_ADD_BELOW => "arrange.add_below",

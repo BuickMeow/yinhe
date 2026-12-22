@@ -153,6 +153,7 @@ fn run_sel_frame_full(
     let mut selection_velocity_delta: Option<i16> = None;
     let mut velocity_ghost_notes: Vec<crate::piano_view::VelocityGhostNote> = Vec::new();
     // run_ui 返回的 FullOutput 含字体纹理 delta，丢弃前必须 clear（epaint 断言）。
+    let drag_mode = crate::widgets::selection_actions::load_drag_mode(ctx);
     ctx.run_ui(raw, |ui| {
         let (ghosts, hidden, previews, note_event, pencil_drag, _) = sel_drag_frame(
             ui,
@@ -181,6 +182,7 @@ fn run_sel_frame_full(
             write_track,
             None,
             false,
+            drag_mode,
             yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
             None,
         );
@@ -2195,6 +2197,7 @@ fn note_drag_ghost_survives_viewport_cull() {
                 Some(0),
                 None,
                 false,
+                crate::widgets::selection_actions::SelectionDragMode::Gate,
                 yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
                 None,
             );

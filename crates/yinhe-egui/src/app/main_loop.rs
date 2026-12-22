@@ -880,7 +880,6 @@ impl eframe::App for App {
                 profile: self.profile(),
                 left_panel_open: self.layout.left_panel_open,
                 right_tab: self.layout.right_tab,
-                pianoroll_active: self.layout.show_pianoroll_in_arrange,
             },
         );
         if let Some((switch, on)) = playback_response.set_view {

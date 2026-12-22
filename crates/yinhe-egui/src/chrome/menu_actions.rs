@@ -774,6 +774,8 @@ pub fn tool_hint(tool: crate::widgets::tools_panel::Tool) -> String {
         Tool::Eraser => t!("hint.tool.eraser").to_string(),
         Tool::Line => t!("hint.tool.line").to_string(),
         Tool::Brush => t!("hint.tool.brush").to_string(),
+        Tool::Transform => t!("hint.tool.transform").to_string(),
+        Tool::Riff => t!("hint.tool.riff").to_string(),
     }
 }
 

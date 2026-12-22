@@ -82,6 +82,10 @@ pub const ACTION_TOOL_SCISSORS: &str = "tool_scissors";
 pub const ACTION_TOOL_ERASER: &str = "tool_eraser";
 pub const ACTION_TOOL_LINE: &str = "tool_line";
 pub const ACTION_TOOL_BRUSH: &str = "tool_brush";
+/// 自由变换工具：整体缩放选区的时间/音高。
+pub const ACTION_TOOL_TRANSFORM: &str = "tool_transform";
+/// Riff 工具：重复生成选中音符。
+pub const ACTION_TOOL_RIFF: &str = "tool_riff";
 /// PR 音阶模式：按住临时展开全部半音（松开恢复音阶）。
 pub const ACTION_PR_SCALE_EXPAND: &str = "pr_scale_expand";
 
@@ -192,6 +196,8 @@ pub const ALL_ACTION_IDS: &[&str] = &[
     ACTION_TOOL_ERASER,
     ACTION_TOOL_LINE,
     ACTION_TOOL_BRUSH,
+    ACTION_TOOL_TRANSFORM,
+    ACTION_TOOL_RIFF,
     ACTION_PR_SCALE_EXPAND,
     // 轨道操作（菜单可达，默认无快捷键）
     ACTION_TRACK_ADD_BELOW,
@@ -311,6 +317,8 @@ fn default_combo(action_id: &str) -> Option<KeyCombo> {
         ACTION_TOOL_ERASER => combo(false, false, false, "6"),
         ACTION_TOOL_LINE => combo(false, false, false, "7"),
         ACTION_TOOL_BRUSH => combo(false, false, false, "8"),
+        ACTION_TOOL_TRANSFORM => combo(false, false, false, "9"),
+        ACTION_TOOL_RIFF => combo(false, false, false, "0"),
         ACTION_PR_SCALE_EXPAND => combo(false, false, false, "Backslash"),
         _ => None,
     }

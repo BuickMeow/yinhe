@@ -88,8 +88,6 @@ pub struct PlaybackBarContext<'a> {
     /// 左栏是否展开。
     pub left_panel_open: bool,
     pub right_tab: Option<RightTab>,
-    /// 当前以 PR 为主视图：拖动模式选择器提供 Gate/Scale/Riff；AR 只提供 Scale/Riff。
-    pub pianoroll_active: bool,
 }
 
 /// 播放栏本帧产生的动作（`Some(bool)` = 设为该值）。
@@ -262,21 +260,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         0.0
                     };
                     let w_switches = buttons_island_width(2);
-                    let w_drag = if has_active {
-                        crate::widgets::selection_actions::drag_mode_selector_width(
-                            ctx.pianoroll_active,
-                        )
-                    } else {
-                        0.0
-                    };
                     let mut total = w_transport + w_automation + w_switches + keys_w;
                     let mut islands = if recording { 4 } else { 3 };
                     if let Some(w) = tc_width {
                         total += w + ISLAND_PAD_X * 2.0;
-                        islands += 1;
-                    }
-                    if has_active {
-                        total += w_drag;
                         islands += 1;
                     }
                     total += gap * (islands - 1) as f32;
@@ -395,18 +382,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                                 },
                             );
                             resp.timecode_events.extend(events);
-                        });
-                    }
-
-                    // ── 岛：选框拖动模式（Gate/Scale/Riff；AR 无 Gate）──
-                    if has_active {
-                        ui.add_space(gap);
-                        island(ui, w_drag, |ui| {
-                            ui.add_space(crate::widgets::selection_actions::MODE_ISLAND_PAD);
-                            crate::widgets::selection_actions::show_drag_mode_selector(
-                                ui,
-                                ctx.pianoroll_active,
-                            );
                         });
                     }
 
@@ -935,7 +910,6 @@ mod tests {
                             profile,
                             left_panel_open: false,
                             right_tab: None,
-                            pianoroll_active: false,
                         },
                     ));
                 },
@@ -982,7 +956,6 @@ mod tests {
                             profile,
                             left_panel_open: state.left_panel_open,
                             right_tab: state.right_tab,
-                            pianoroll_active: false,
                         },
                     ));
                 },
@@ -1285,7 +1258,7 @@ mod tests {
         }
     }
 
-    /// 中间六座岛（走带 / 写入自动化 / 时间码 / 拖动模式 / 开关 / 键数）：同色、等高、
+    /// 中间五座岛（走带 / 写入自动化 / 时间码 / 开关 / 键数）：同色、等高、
     /// 岛间 4px、整组水平居中；左右另有视图岛与信息岛贴窗口两侧。
     #[test]
     fn islands_are_centered_and_gapped() {
@@ -1314,8 +1287,8 @@ mod tests {
         islands.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         assert_eq!(
             islands.len(),
-            8,
-            "应有 8 座岛（左视图岛 + 中间 6 座 + 右信息岛）：{islands:?}"
+            7,
+            "应有 7 座岛（左视图岛 + 中间 5 座 + 右信息岛）：{islands:?}"
         );
         for rect in &islands {
             assert!(
@@ -1330,16 +1303,7 @@ mod tests {
             (single_rect.width() - single_rect.height()).abs() < 0.01,
             "单按钮岛 {single_idx} 应为正方形：{single_rect:?}"
         );
-        // 拖动模式岛（islands[4]）宽按 AR 两档按钮（Scale/Riff）计算。
-        assert!(
-            (islands[4].width()
-                - crate::widgets::selection_actions::drag_mode_selector_width(false))
-            .abs()
-                < 0.01,
-            "拖动模式岛宽异常：{:?}",
-            islands[4]
-        );
-        let middle = &islands[1..7];
+        let middle = &islands[1..6];
         for pair in middle.windows(2) {
             let gap = pair[1].min.x - pair[0].max.x;
             assert!(
@@ -1349,8 +1313,8 @@ mod tests {
             );
         }
         // 中间组相对整栏（左右岛外缘之间）水平居中。
-        let center = (middle[0].min.x + middle[5].max.x) * 0.5;
-        let bar_center = (islands[0].min.x + islands[7].max.x) * 0.5;
+        let center = (middle[0].min.x + middle[4].max.x) * 0.5;
+        let bar_center = (islands[0].min.x + islands[6].max.x) * 0.5;
         assert!(
             (center - bar_center).abs() < 1.5,
             "中间岛组应相对整栏居中：center={center} bar_center={bar_center}"
@@ -1358,17 +1322,17 @@ mod tests {
         // 左右岛贴窗口两侧，左右留白对称（信息岛与左岛同边距）。
         assert!(islands[0].min.x < 30.0, "左岛应贴左缘: {:?}", islands[0]);
         let left_margin = islands[0].min.x;
-        let right_margin = bar_width - islands[7].max.x;
+        let right_margin = bar_width - islands[6].max.x;
         assert!(
             (left_margin - right_margin).abs() < 1.0,
             "右信息岛应贴右缘且与左岛边距对称：left={left_margin} right={right_margin} rect={:?}",
-            islands[7]
+            islands[6]
         );
         assert!(
-            islands[7].min.x - middle[5].max.x >= crate::theme::ISLAND_GAP - 0.5,
+            islands[6].min.x - middle[4].max.x >= crate::theme::ISLAND_GAP - 0.5,
             "中间组与右岛不得重叠: {:?} / {:?}",
-            middle[5],
-            islands[7]
+            middle[4],
+            islands[6]
         );
     }
 
@@ -1419,7 +1383,6 @@ mod tests {
                             profile: Profile::Daw,
                             left_panel_open: false,
                             right_tab: None,
-                            pianoroll_active: false,
                         },
                     );
                 },
@@ -1519,55 +1482,6 @@ mod tests {
         assert_eq!(last(&h).set_key_count, Some(256));
     }
 
-    /// 拖动模式选择器在播放栏：PR 三档可点击切换并持久化；AR 只提供 Scale/Riff，
-    /// 存量为 Gate 时归位到 Scale。
-    #[test]
-    fn drag_mode_selector_switches_and_follows_pianoroll() {
-        use crate::widgets::selection_actions::{
-            SelectionDragMode, load_drag_mode, show_drag_mode_selector,
-        };
-        let run = |pianoroll_active: bool, click: Option<&str>| -> SelectionDragMode {
-            let mut first_frame = true;
-            let mut harness = Harness::builder()
-                .allow_missing_glyphs()
-                .with_size(egui::vec2(400.0, 60.0))
-                .build_ui_state(
-                    move |ui, ()| {
-                        if first_frame {
-                            first_frame = false;
-                            ui.ctx().add_font(egui_material_icons::font_insert());
-                            return;
-                        }
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(400.0, 44.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add_space(5.0);
-                                show_drag_mode_selector(ui, pianoroll_active);
-                            },
-                        );
-                    },
-                    (),
-                );
-            harness.step();
-            harness.step();
-            if let Some(label) = click {
-                click_label(&mut harness, label, 1.0);
-            }
-            load_drag_mode(&harness.ctx)
-        };
-        let scale = t!("hint.pr.drag_mode_scale").to_string();
-        let riff = t!("hint.pr.drag_mode_riff").to_string();
-        let gate = t!("hint.pr.drag_mode_gate").to_string();
-        assert_eq!(run(true, Some(&scale)), SelectionDragMode::Scale);
-        assert_eq!(run(true, Some(&riff)), SelectionDragMode::Riff);
-        assert_eq!(run(true, Some(&gate)), SelectionDragMode::Gate);
-        // AR 下 Gate 不可见，存量 Gate 归位到 Scale；点击 Riff 生效。
-        assert_eq!(run(false, None), SelectionDragMode::Scale);
-        assert_eq!(run(false, Some(&riff)), SelectionDragMode::Riff);
-        let _ = gate;
-    }
-
     /// 回归：播放栏必须在状态栏上方（egui 的 bottom Panel 先画的贴最底）。
     #[test]
     fn playback_bar_sits_above_status_bar() {
@@ -1602,7 +1516,6 @@ mod tests {
                             profile: Profile::Daw,
                             left_panel_open: false,
                             right_tab: None,
-                            pianoroll_active: false,
                         },
                     );
                 },

@@ -12,7 +12,7 @@ use crate::selection::drag::{
     SelectionEdge, collect_selected_notes, collect_selected_notes_in_range,
     collect_selected_notes_in_rect_range, main_cross_x_y, main_px_to_tick_dir, selection_edge_hit,
 };
-use crate::widgets::selection_actions::{SelectionDragMode, load_drag_mode};
+use crate::widgets::selection_actions::SelectionDragMode;
 
 /// Press 帧分发：音符 hit-test → 单音符伸缩/移动；选框边缘 → 选区缩放；
 /// 选框内 → 选区整体移动；选框外（非加选）→ 清空选框与选区。
@@ -37,6 +37,7 @@ pub(crate) fn sel_press(
     additive: bool,
     pointer: &egui::PointerState,
     can_edit: bool,
+    drag_mode: SelectionDragMode,
 ) {
     // Start drag (note drag only — marquee is handled by shared function below)
     if pointer.primary_pressed()
@@ -213,7 +214,7 @@ pub(crate) fn sel_press(
 
             if let Some(edge) = edge_hit {
                 let (t0, t1, k0, k1) = eff_rects[0];
-                let mode = load_drag_mode(ui.ctx());
+                let mode = drag_mode;
                 if edge == SelectionEdge::TimeEnd && mode == SelectionDragMode::Riff {
                     // Riff 的纵向拖动是平铺，不参与渐变轴锁定。
                     state.sel_riff_state = Some((t0, t1, k0, k1));

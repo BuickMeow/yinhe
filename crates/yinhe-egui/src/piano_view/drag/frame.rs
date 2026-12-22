@@ -47,6 +47,7 @@ pub(crate) fn sel_drag_frame(
     write_track: Option<u16>,
     conductor_idx: Option<u16>,
     vertical: bool,
+    drag_mode: crate::widgets::selection_actions::SelectionDragMode,
     quick_delete_mode: QuickDeleteMode,
     default_gate: Option<u32>,
 ) -> SelFrameOut {
@@ -109,6 +110,7 @@ pub(crate) fn sel_drag_frame(
         additive,
         &pointer,
         can_edit,
+        drag_mode,
     );
     edge_gesture_frame(
         ui,
