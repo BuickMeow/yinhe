@@ -442,7 +442,7 @@ fn publish_velocity_hover(ctx: &egui::Context, hover: Option<VelocityHoverNote>)
 /// 移除被叉掉的面板；最后一个面板消失时自动把整个自动化区视为关闭，
 /// 下次打开时由 `set_automation_panels(true)` 补全新默认面板。
 fn remove_panel_and_sync(
-    panels: &mut Vec<AutomationPanelView>,
+    panels: &mut Vec<yinhe_types::AutomationPanelView>,
     show_panels: &mut bool,
     index: usize,
 ) {
