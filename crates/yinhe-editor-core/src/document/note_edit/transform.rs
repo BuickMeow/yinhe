@@ -279,6 +279,87 @@ impl Document {
         }
     }
 
+    /// 自由变换：按锚点与比例同时变换选中音符的时间与音高。
+    ///
+    /// `time = (anchor_tick, factor)`：`v' = anchor + (v - anchor) * factor`，
+    /// `pitch = (anchor_key, factor)`：`k' = round(anchor + (k - anchor) * factor)`，
+    /// 结果钳到 `[0, MAX_KEY]`；允许不同音符缩放到同一音高，不做去重。
+    /// 始终从当前原始数据一次计算，避免多次变换累计取整误差。
+    pub fn transform_selected_notes(
+        &mut self,
+        time: Option<(f64, f64)>,
+        pitch: Option<(f32, f32)>,
+    ) -> Option<UndoAction> {
+        let time = time.filter(|(anchor, factor)| {
+            anchor.is_finite() && factor.is_finite() && (*factor - 1.0).abs() > 1e-9
+        });
+        let pitch = pitch.filter(|(anchor, factor)| {
+            anchor.is_finite() && factor.is_finite() && (*factor - 1.0).abs() > 1e-6
+        });
+        if time.is_none() && pitch.is_none() {
+            return None;
+        }
+        if self.edit.selected.is_empty() {
+            return None;
+        }
+        let map_tick = |v: u32| -> u32 {
+            match time {
+                Some((anchor, factor)) => {
+                    let n = (anchor + (f64::from(v) - anchor) * factor).round();
+                    n.clamp(0.0, f64::from(u32::MAX)) as u32
+                }
+                None => v,
+            }
+        };
+        let map_key = |k: u8| -> u8 {
+            match pitch {
+                Some((anchor, factor)) => (anchor + (f32::from(k) - anchor) * factor)
+                    .round()
+                    .clamp(0.0, yinhe_types::MAX_KEY as f32)
+                    as u8,
+                None => k,
+            }
+        };
+        let model = Arc::make_mut(&mut self.data.model);
+        let originals = batch_ops::remove_selected(model, &self.edit.selected);
+        if originals.is_empty() {
+            return None;
+        }
+        let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
+            std::collections::HashMap::new();
+        let mut changed = false;
+        for (note, old_key) in &originals {
+            let new_start = map_tick(note.start_tick);
+            let new_end = map_tick(note.end_tick).max(new_start.saturating_add(1));
+            let new_key = map_key(*old_key);
+            if new_start != note.start_tick || new_end != note.end_tick || new_key != *old_key {
+                changed = true;
+            }
+            new_by_key
+                .entry(new_key)
+                .or_default()
+                .push(yinhe_types::Note {
+                    start_tick: new_start,
+                    end_tick: new_end,
+                    ..*note
+                });
+        }
+        if !changed {
+            batch_ops::insert_batch(model, new_by_key);
+            model.rebuild_dirty();
+            return None;
+        }
+        let after = batch_ops::flatten_by_key(&new_by_key);
+        batch_ops::insert_batch(model, new_by_key);
+        model.rebuild_dirty();
+        self.edit.transform_sel_bounds(time, pitch);
+        self.data.bump_revision();
+        Some(UndoAction::Notes(NoteDelta {
+            before: originals,
+            after,
+        }))
+    }
+
     /// 变速：把选中音符的整体时间跨度按 `num/den` 缩放
     /// （`new_span = 当前跨度 × num / den`）。等价于
     /// [`Self::rescale_selection_span`]，供「快速变速」按钮复用。

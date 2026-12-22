@@ -223,3 +223,53 @@ fn warp_selection_keeps_endpoints_and_moves_inner_notes() {
         _ => panic!("expected Notes"),
     }
 }
+
+/// 自由变换：以选区底边 key 60 为锚点向上拉高，60/64/72 等比放大并允许落到同一音高。
+#[test]
+fn transform_selected_notes_scales_pitch_and_time_from_anchor() {
+    let mut doc = make_doc_with_note(); // key 60, tick 100..200
+    doc.add_note(
+        0,
+        NoteEvent {
+            id: 2,
+            start_tick: 150,
+            end_tick: 250,
+            key: 64,
+            velocity: 100,
+        },
+    );
+    doc.add_note(
+        0,
+        NoteEvent {
+            id: 3,
+            start_tick: 150,
+            end_tick: 250,
+            key: 72,
+            velocity: 100,
+        },
+    );
+    doc.edit.sel_rect.rects = vec![(100.0, 201.0, 60, 72)];
+    doc.edit.selected.add_rect_track(100, 251, 60, 72, 0, 0);
+    let action = doc
+        .transform_selected_notes(Some((100.0, 2.0)), Some((60.0, 0.5)))
+        .expect("should transform");
+    // 时间以 100 为锚点 ×2；音高以 60 为锚点 ×0.5 → 60/62/66
+    let notes = &doc.data.model.notes;
+    assert_eq!(notes[60][0].start_tick, 100);
+    assert_eq!(notes[60][0].end_tick, 300);
+    assert_eq!(notes[62][0].start_tick, 200);
+    assert_eq!(notes[62][0].end_tick, 400);
+    assert_eq!(notes[66][0].start_tick, 200);
+    assert_eq!(notes[66][0].end_tick, 400);
+    assert_eq!(doc.edit.sel_rect.rects[0], (100.0, 302.0, 60, 66));
+    assert!(matches!(action, UndoAction::Notes(_)));
+
+    // 再缩到 0.25 倍：多个音符允许落到同一音高，不做去重。
+    doc.edit.selected.clear_rects();
+    doc.edit.selected.add_rect_track(100, 402, 60, 66, 0, 0);
+    doc.transform_selected_notes(None, Some((60.0, 0.05)))
+        .expect("collapse");
+    let bucket_60 = &doc.data.model.notes[60];
+    assert_eq!(bucket_60.len(), 3, "所有音符允许折叠到同一 key");
+    assert!(doc.data.model.notes[62].is_empty());
+}

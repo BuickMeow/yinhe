@@ -165,4 +165,41 @@ impl EditState {
             }
         }
     }
+
+    /// 自由变换提交后同步选中集合与 PR 选框的时间/音高范围。
+    /// `time = (anchor_tick, factor)`，`pitch = (anchor_key, factor)`。
+    pub fn transform_sel_bounds(&mut self, time: Option<(f64, f64)>, pitch: Option<(f32, f32)>) {
+        let map_t = |v: f64| -> f64 {
+            match time {
+                Some((anchor, factor)) => (anchor + (v - anchor) * factor).round().max(0.0),
+                None => v,
+            }
+        };
+        let map_k = |k: u8| -> u8 {
+            match pitch {
+                Some((anchor, factor)) => (anchor + (f32::from(k) - anchor) * factor)
+                    .round()
+                    .clamp(0.0, MAX_KEY as f32) as u8,
+                None => k,
+            }
+        };
+        for r in &mut self.selected.rects {
+            let nts = map_t(f64::from(r.0)) as u32;
+            let nte = (map_t(f64::from(r.1)) as u32).max(nts.saturating_add(1));
+            r.0 = nts;
+            r.1 = nte;
+            let (a, b) = (map_k(r.2), map_k(r.3));
+            r.2 = a.min(b);
+            r.3 = a.max(b);
+        }
+        for r in &mut self.sel_rect.rects {
+            let nts = map_t(r.0);
+            let nte = map_t(r.1).max(nts + 1.0);
+            r.0 = nts;
+            r.1 = nte;
+            let (a, b) = (map_k(r.2), map_k(r.3));
+            r.2 = a.min(b);
+            r.3 = a.max(b);
+        }
+    }
 }
