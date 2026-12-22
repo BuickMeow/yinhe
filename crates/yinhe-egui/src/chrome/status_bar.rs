@@ -1,4 +1,4 @@
-//! 底部状态栏：左侧悬停讲解行 + 右侧 CPU/MEM/LOD/FPS 指标。
+//! 底部状态栏：左侧悬停讲解行 + 右侧 CPU/MEM/LOD/FPS 指标与版本号。
 //!
 //! 视图/面板开关与信息按钮已迁到上方 `playback_bar`；本栏只剩讲解与指标。
 
@@ -102,6 +102,7 @@ pub fn show(
                     let cpu_value = format!("{:.1}%", cpu_usage);
                     let mem_value = format!("{:.1} MB", mem_mb);
                     let fps_value = format!("{:.1}", fps);
+                    let version_text = crate::version::display_name();
                     let label_color = crate::theme::status_bar_text();
                     let value_color = crate::theme::text_primary();
                     let measures = [
@@ -117,6 +118,8 @@ pub fn show(
                         0.0,
                         metric_text_width(ui, "FPS", label_color),
                         metric_text_width(ui, &fps_value, value_color),
+                        0.0,
+                        metric_text_width(ui, &version_text, value_color),
                     ];
                     SlotRow::new()
                         .fraction(1.0)
@@ -130,6 +133,8 @@ pub fn show(
                         .content()
                         .fixed(12.0)
                         .content()
+                        .content()
+                        .fixed(12.0)
                         .content()
                         .gap(4.0)
                         .height(crate::theme::TITLE_BAR_H)
@@ -171,6 +176,9 @@ pub fn show(
                             cells.child_centered(11, |ui| {
                                 metric_value(ui, &fps_value, crate::theme::STATUS_LABEL_FONT);
                             });
+                            cells.child_centered(13, |ui| {
+                                metric_value(ui, &version_text, crate::theme::STATUS_LABEL_FONT);
+                            });
                         });
 
                     // ── 讲解/状态文字：栏内空白处给区域提示，栏外沿用控件自身的讲解 ──
@@ -198,4 +206,35 @@ pub fn show(
                 },
             );
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+
+    #[test]
+    fn version_is_rightmost_status_bar_item() {
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(1200.0, 120.0))
+            .build_ui(|ui| {
+                let mut show_mem = false;
+                show(ui, 12.3, 456.7, 60.0, Some(16), &mut show_mem);
+            });
+        h.run();
+        h.run();
+        let version = h.get_by_label(&crate::version::display_name()).rect();
+        let fps = h.get_by_label("60.0").rect();
+        assert!(
+            version.min.x > fps.max.x,
+            "版本号应位于状态栏最右侧（FPS 之后）：version={version:?} fps={fps:?}"
+        );
+        assert!(
+            version.max.x >= 1200.0 - 32.0,
+            "版本号应贴近状态栏右缘：version={version:?}"
+        );
+    }
 }
