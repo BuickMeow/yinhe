@@ -473,6 +473,30 @@ pub(crate) fn draw_overlays(
                     );
                 }
             }
+            // 自由变换工具：在选区并集包围盒上绘制 8 个缩放手柄。
+            if effective_tool == crate::widgets::tools_panel::Tool::Transform
+                && let Some(bounds) = super::transform_handle::union_bounds(&eff_rects)
+            {
+                let pixel = crate::selection::drag::music_sel_to_pixel_rect(
+                    view, bounds.0, bounds.1, bounds.2, bounds.3,
+                );
+                let handle_painter = painter.with_clip_rect(music_rect);
+                let size = egui::vec2(
+                    super::transform_handle::HANDLE_SIZE,
+                    super::transform_handle::HANDLE_SIZE,
+                );
+                for (_, local_center) in super::transform_handle::centers(pixel) {
+                    let center = content_rect.min + local_center.to_vec2();
+                    let handle_rect = egui::Rect::from_center_size(center, size);
+                    handle_painter.rect_filled(handle_rect, 1.0, crate::theme::accent());
+                    handle_painter.rect_stroke(
+                        handle_rect,
+                        1.0,
+                        egui::Stroke::new(1.0, crate::theme::island_bg()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
         }
     }
 

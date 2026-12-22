@@ -14,6 +14,13 @@ pub(crate) enum GestureAxis {
     Cross,
 }
 
+/// 自由变换手柄拖动状态：(手柄, 按下时并集包围盒 `(t0, t1, k0, k1)`)。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TransformDrag {
+    pub(crate) handle: crate::piano_view::transform_handle::TransformHandle,
+    pub(crate) bounds: (f64, f64, u8, u8),
+}
+
 /// 边缘手势跨帧状态。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EdgeGestureState {
@@ -52,6 +59,8 @@ pub(crate) struct SelDragFrameState {
     pub(crate) sel_scale_state: Option<(f64, f64)>,
     /// 选区右下角 Riff：(t0, t1, k0, k1)。
     pub(crate) sel_riff_state: Option<(f64, f64, u8, u8)>,
+    /// 自由变换工具手柄拖动。
+    pub(crate) transform_state: Option<TransformDrag>,
     /// 选框边缘的纵向手势：时间渐变 / 力度。
     pub(crate) edge_gesture: Option<EdgeGestureState>,
     /// 单音符边缘伸缩：(side, track, start_tick, end_tick, key)。
@@ -93,6 +102,7 @@ impl SelDragFrameState {
             || self.sel_resize_state.is_some()
             || self.sel_scale_state.is_some()
             || self.sel_riff_state.is_some()
+            || self.transform_state.is_some()
             || self.edge_gesture.is_some()
             || self.sel_note_resize.is_some()
             || self.sel_note_move.is_some()
@@ -128,6 +138,9 @@ impl SelDragFrameState {
             sel_riff_state: ui
                 .data_mut(|d| d.get_persisted(ui.scope_id().with("sel_riff_state")))
                 .unwrap_or(None),
+            transform_state: ui
+                .data_mut(|d| d.get_persisted(ui.scope_id().with("transform_state")))
+                .unwrap_or(None),
             edge_gesture: ui
                 .data_mut(|d| d.get_temp(ui.scope_id().with("sel_edge_gesture")))
                 .unwrap_or(None),
@@ -161,6 +174,7 @@ impl SelDragFrameState {
             sel_resize_state,
             sel_scale_state,
             sel_riff_state,
+            transform_state,
             edge_gesture,
             sel_note_resize,
             sel_note_move,
@@ -208,6 +222,12 @@ impl SelDragFrameState {
         ui.data_mut(|d| {
             d.insert_persisted(ui.scope_id().with("sel_riff_state"), sel_riff_state.take())
         });
+        ui.data_mut(|d| {
+            d.insert_persisted(
+                ui.scope_id().with("transform_state"),
+                transform_state.take(),
+            )
+        });
         ui.data_mut(|d| d.insert_temp(ui.scope_id().with("sel_edge_gesture"), *edge_gesture));
         ui.data_mut(|d| {
             d.insert_persisted(
@@ -251,6 +271,7 @@ impl SelDragFrameState {
         self.sel_resize_state = None;
         self.sel_scale_state = None;
         self.sel_riff_state = None;
+        self.transform_state = None;
         self.edge_gesture = None;
         self.sel_note_resize = None;
         self.sel_note_move = None;
@@ -302,6 +323,11 @@ impl SelDragFrameState {
         }
         if self.sel_riff_state.is_some() && !pointer.primary_down() && !pointer.primary_released() {
             self.sel_riff_state = None;
+            sel_rect.clear_preview_rects();
+        }
+        if self.transform_state.is_some() && !pointer.primary_down() && !pointer.primary_released()
+        {
+            self.transform_state = None;
             sel_rect.clear_preview_rects();
         }
         if self.edge_gesture.is_some() && !pointer.primary_down() && !pointer.primary_released() {

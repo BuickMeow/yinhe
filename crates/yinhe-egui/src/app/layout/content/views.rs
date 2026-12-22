@@ -356,6 +356,7 @@ impl App {
             pencil_note_drag,
             note_resize_delta,
             selection_scale_delta,
+            transform_delta,
             riff_repeat,
             selection_warp,
             selection_velocity_delta,
@@ -372,6 +373,7 @@ impl App {
             let mut pencil_note_drag: Option<crate::piano_view::PencilNoteDrag> = None;
             let mut note_resize_delta: Option<(crate::piano_view::ResizeSide, i64)> = None;
             let mut selection_scale_delta: Option<u64> = None;
+            let mut transform_delta: Option<piano_view::TransformDelta> = None;
             let mut riff_repeat: Option<(i64, i64)> = None;
             let mut selection_warp: Option<(f64, f64, f32)> = None;
             let mut selection_velocity_delta: Option<i16> = None;
@@ -583,6 +585,7 @@ impl App {
                     pencil_note_drag: &mut pencil_note_drag,
                     note_resize_delta: &mut note_resize_delta,
                     selection_scale_delta: &mut selection_scale_delta,
+                    transform_delta: &mut transform_delta,
                     riff_repeat: &mut riff_repeat,
                     selection_warp: &mut selection_warp,
                     selection_velocity_delta: &mut selection_velocity_delta,
@@ -686,6 +689,7 @@ impl App {
                 pencil_note_drag,
                 note_resize_delta,
                 selection_scale_delta,
+                transform_delta,
                 riff_repeat,
                 selection_warp,
                 selection_velocity_delta,
@@ -844,6 +848,7 @@ impl App {
 
         // Handle selection overall time stretch / Riff repeat.
         self.handle_selection_scale(selection_scale_delta);
+        self.handle_transform(transform_delta);
         self.handle_riff_repeat(riff_repeat);
 
         // Handle time warp / batch velocity from selection edges.

@@ -757,6 +757,7 @@ mod tests {
         use crate::widgets::tools_panel::Tool;
         assert_eq!(M::for_tool(Tool::Select, true), Some(M::Scale));
         assert_eq!(M::for_tool(Tool::Transform, true), Some(M::Scale));
+        assert_eq!(M::for_tool(Tool::Transform, false), None);
         assert_eq!(M::for_tool(Tool::Riff, true), Some(M::Riff));
         assert_eq!(M::for_tool(Tool::Select, false), Some(M::Gate));
     }

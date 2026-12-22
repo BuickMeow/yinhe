@@ -25,6 +25,22 @@ impl NoteDragDelta {
     }
 }
 
+/// 自由变换工具提交：时间与音高各自以某个不动边界为锚点按比例缩放。
+///
+/// `time = Some((anchor_tick, factor))` 表示 `v' = anchor + (v - anchor) * factor`；
+/// `pitch = Some((anchor_key, factor))` 同理（音高取整并钳到有效键）。`None` 表示该轴不变。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransformDelta {
+    pub time: Option<(f64, f64)>,
+    pub pitch: Option<(f32, f32)>,
+}
+
+impl TransformDelta {
+    pub fn is_identity(&self) -> bool {
+        self.time.is_none() && self.pitch.is_none()
+    }
+}
+
 /// 钢琴卷帘视图对外发出的事件。
 pub enum PianoViewEvent {
     SelectionAction(SelectionAction),
@@ -183,6 +199,8 @@ pub struct PianoViewFeedback<'a> {
     pub note_resize_delta: &'a mut Option<(yinhe_editor_core::ResizeSide, i64)>,
     /// 选框右缘整体变速：新的时间跨度（tick）。
     pub selection_scale_delta: &'a mut Option<u64>,
+    /// 自由变换工具：时间/音高缩放参数。
+    pub transform_delta: &'a mut Option<TransformDelta>,
     /// 选框右下角 Riff：`(横向延伸 tick, 纵向延伸 key/轨道数)`。
     pub riff_repeat: &'a mut Option<(i64, i64)>,
     /// 选框时间边纵向拖动：时间渐变 `(t0, t1, bend)`。

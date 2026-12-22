@@ -250,21 +250,39 @@ fn transform_selected_notes_scales_pitch_and_time_from_anchor() {
     );
     doc.edit.sel_rect.rects = vec![(100.0, 201.0, 60, 72)];
     doc.edit.selected.add_rect_track(100, 251, 60, 72, 0, 0);
+    let before = doc.capture_snapshot();
     let action = doc
         .transform_selected_notes(Some((100.0, 2.0)), Some((60.0, 0.5)))
         .expect("should transform");
     // 时间以 100 为锚点 ×2；音高以 60 为锚点 ×0.5 → 60/62/66
-    let notes = &doc.data.model.notes;
-    assert_eq!(notes[60][0].start_tick, 100);
-    assert_eq!(notes[60][0].end_tick, 300);
-    assert_eq!(notes[62][0].start_tick, 200);
-    assert_eq!(notes[62][0].end_tick, 400);
-    assert_eq!(notes[66][0].start_tick, 200);
-    assert_eq!(notes[66][0].end_tick, 400);
+    {
+        let notes = &doc.data.model.notes;
+        assert_eq!(notes[60][0].start_tick, 100);
+        assert_eq!(notes[60][0].end_tick, 300);
+        assert_eq!(notes[62][0].start_tick, 200);
+        assert_eq!(notes[62][0].end_tick, 400);
+        assert_eq!(notes[66][0].start_tick, 200);
+        assert_eq!(notes[66][0].end_tick, 400);
+    }
     assert_eq!(doc.edit.sel_rect.rects[0], (100.0, 302.0, 60, 66));
     assert!(matches!(action, UndoAction::Notes(_)));
+    doc.push_undo(action, "transform", before);
+    assert!(doc.undo(), "变换应可撤销");
+    {
+        let notes = &doc.data.model.notes;
+        assert_eq!(notes[60][0].start_tick, 100);
+        assert_eq!(notes[60][0].end_tick, 200);
+        assert_eq!(notes[64][0].start_tick, 150);
+        assert_eq!(notes[64][0].end_tick, 250);
+        assert_eq!(notes[72][0].start_tick, 150);
+        assert_eq!(notes[72][0].end_tick, 250);
+    }
+    assert_eq!(doc.edit.sel_rect.rects[0], (100.0, 201.0, 60, 72));
+    assert!(doc.redo(), "变换应可重做");
+    assert_eq!(doc.data.model.notes[66][0].start_tick, 200);
+    assert_eq!(doc.edit.sel_rect.rects[0], (100.0, 302.0, 60, 66));
 
-    // 再缩到 0.25 倍：多个音符允许落到同一音高，不做去重。
+    // 再缩到 0.05 倍：多个音符允许落到同一音高，不做去重。
     doc.edit.selected.clear_rects();
     doc.edit.selected.add_rect_track(100, 402, 60, 66, 0, 0);
     doc.transform_selected_notes(None, Some((60.0, 0.05)))

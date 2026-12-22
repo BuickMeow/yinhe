@@ -271,6 +271,29 @@ impl App {
         }
     }
 
+    /// 自由变换工具提交：清掉拖动预览选框，再按时间/音高比例一次变换选中音符。
+    pub(super) fn handle_transform(&mut self, delta: Option<crate::piano_view::TransformDelta>) {
+        let Some(delta) = delta else {
+            return;
+        };
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let doc = &mut self.docs.workspace_mut().documents[idx];
+        // 拖动中只写 preview_rects；提交前先清掉，避免覆盖 transform_sel_bounds 的结果。
+        doc.edit.sel_rect.clear_preview_rects();
+        if delta.is_identity() {
+            return;
+        }
+        let before = doc.capture_snapshot();
+        if let Some(action) = doc.transform_selected_notes(delta.time, delta.pitch) {
+            let action = doc.with_clip_normalization(action);
+            doc.edit.pianoroll_view.base.dirty = true;
+            doc.push_undo(action, t!("undo.transform_notes").as_ref(), before);
+            self.notify_notes_changed();
+        }
+    }
+
     /// 选框时间边纵向拖动：保持两端固定，按指数曲线重排内部音符。
     pub(super) fn handle_selection_warp(&mut self, warp: Option<(f64, f64, f32)>) {
         let Some((t0, t1, bend)) = warp else {

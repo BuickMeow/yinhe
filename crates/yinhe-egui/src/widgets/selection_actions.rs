@@ -66,14 +66,21 @@ pub enum SelectionDragMode {
 }
 
 impl SelectionDragMode {
-    /// 工具映射：选择工具在 PR 改 Gate、在 AR 做 Scale；变换工具做 Scale；
-    /// Riff 工具做 Riff；其余工具不参与选区边缘拖动。
+    /// 工具映射：选择工具在 PR 改 Gate、在 AR 做 Scale；变换工具在 AR 做 Scale，
+    /// 在 PR 走专用的 8 手柄自由变换（不占用边缘拖动）；Riff 工具做 Riff；
+    /// 其余工具不参与选区边缘拖动。
     pub const fn for_tool(tool: Tool, arrange: bool) -> Option<Self> {
         match tool {
             Tool::Select | Tool::SelectVertical => {
                 Some(if arrange { Self::Scale } else { Self::Gate })
             }
-            Tool::Transform => Some(Self::Scale),
+            Tool::Transform => {
+                if arrange {
+                    Some(Self::Scale)
+                } else {
+                    None
+                }
+            }
             Tool::Riff => Some(Self::Riff),
             _ => None,
         }

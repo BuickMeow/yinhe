@@ -16,6 +16,7 @@ mod press;
 mod single_move;
 mod single_resize;
 mod state;
+mod transform;
 mod types;
 
 pub(crate) use edge_gesture::edge_gesture_frame;
@@ -32,6 +33,7 @@ pub(crate) use press::sel_press;
 pub(crate) use single_move::single_note_move_frame;
 pub(crate) use single_resize::single_note_resize_frame;
 pub(crate) use state::{SelDragFrameState, sel_drag_in_progress};
+pub(crate) use transform::transform_frame;
 pub(crate) use types::*;
 
 // 通用逻辑已抽取到 crate::selection::drag：

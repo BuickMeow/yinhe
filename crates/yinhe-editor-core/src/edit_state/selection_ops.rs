@@ -171,7 +171,9 @@ impl EditState {
     pub fn transform_sel_bounds(&mut self, time: Option<(f64, f64)>, pitch: Option<(f32, f32)>) {
         let map_t = |v: f64| -> f64 {
             match time {
-                Some((anchor, factor)) => (anchor + (v - anchor) * factor).round().max(0.0),
+                Some((anchor, factor)) => (anchor + (v - anchor) * factor)
+                    .round()
+                    .clamp(0.0, f64::from(u32::MAX)),
                 None => v,
             }
         };

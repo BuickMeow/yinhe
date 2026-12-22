@@ -32,6 +32,7 @@ mod quick_erase;
 mod scrollbar;
 mod status;
 mod tool;
+pub(crate) mod transform_handle;
 mod types;
 pub(crate) use follow::update_follow;
 pub(crate) use layout::{Layout, compute_layout};

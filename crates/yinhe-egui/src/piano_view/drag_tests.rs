@@ -152,6 +152,7 @@ fn run_sel_frame_full(
     let mut selection_warp: Option<(f64, f64, f32)> = None;
     let mut selection_velocity_delta: Option<i16> = None;
     let mut velocity_ghost_notes: Vec<crate::piano_view::VelocityGhostNote> = Vec::new();
+    let mut transform_delta: Option<crate::piano_view::TransformDelta> = None;
     // run_ui 返回的 FullOutput 含字体纹理 delta，丢弃前必须 clear（epaint 断言）。
     let drag_mode = crate::widgets::selection_actions::load_drag_mode(ctx);
     ctx.run_ui(raw, |ui| {
@@ -170,6 +171,7 @@ fn run_sel_frame_full(
             note_drag_delta,
             note_resize_delta,
             selection_scale_delta,
+            &mut transform_delta,
             riff_repeat,
             &mut selection_warp,
             &mut selection_velocity_delta,
@@ -183,6 +185,7 @@ fn run_sel_frame_full(
             None,
             false,
             drag_mode,
+            false,
             yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
             None,
         );
@@ -2160,6 +2163,7 @@ fn note_drag_ghost_survives_viewport_cull() {
     let mut selection_warp = None;
     let mut selection_velocity_delta = None;
     let mut velocity_ghost_notes = Vec::new();
+    let mut transform_delta: Option<crate::piano_view::TransformDelta> = None;
     let track_selected = std::collections::HashSet::new();
 
     // 屏幕坐标：tick 1100 → x = 200 + 1100 = 1300；key 70 → y = (127-70)*10 = 570。
@@ -2184,6 +2188,7 @@ fn note_drag_ghost_survives_viewport_cull() {
                 &mut note_drag_delta,
                 &mut note_resize_delta,
                 &mut selection_scale_delta,
+                &mut transform_delta,
                 &mut riff_repeat,
                 &mut selection_warp,
                 &mut selection_velocity_delta,
@@ -2198,6 +2203,7 @@ fn note_drag_ghost_survives_viewport_cull() {
                 None,
                 false,
                 crate::widgets::selection_actions::SelectionDragMode::Gate,
+                false,
                 yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
                 None,
             );
@@ -3273,4 +3279,207 @@ fn escape_cancels_active_selection_drag_and_restores_rect() {
         Some(0),
     );
     assert!(note_drag_delta.is_none(), "Esc 取消后松手不得提交移动");
+}
+
+/// 自由变换测试辅助：跑一帧 sel_drag_frame，返回 (ghost 数, hidden 数, 变换提交)。
+#[allow(clippy::too_many_arguments)]
+fn run_transform_frame(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    view: &mut yinhe_types::PianoRollView,
+    midi: &dyn yinhe_types::NoteSource,
+    selected: &mut yinhe_core::Selection,
+    sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
+    cursor_tick: &mut Option<f64>,
+    transform_tool: bool,
+) -> (usize, usize, Option<crate::piano_view::TransformDelta>) {
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let mut selection_scale_delta = None;
+    let mut transform_delta = None;
+    let mut riff_repeat = None;
+    let mut selection_warp = None;
+    let mut selection_velocity_delta = None;
+    let mut velocity_ghost_notes = Vec::new();
+    let mut out = (0usize, 0usize, None);
+    let content = content();
+    ctx.run_ui(raw, |ui| {
+        let (ghosts, hidden, _, _, _, _) = sel_drag_frame(
+            ui,
+            content,
+            content,
+            view,
+            Some(midi),
+            selected,
+            QuantizePreset::Fraction(1, 16),
+            480,
+            None,
+            10000.0,
+            cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut selection_scale_delta,
+            &mut transform_delta,
+            &mut riff_repeat,
+            &mut selection_warp,
+            &mut selection_velocity_delta,
+            &mut velocity_ghost_notes,
+            sel_rect,
+            &[[0.5, 0.5, 0.5, 1.0]],
+            &[true],
+            &std::collections::HashSet::new(),
+            &[],
+            Some(0),
+            None,
+            false,
+            crate::widgets::selection_actions::SelectionDragMode::Gate,
+            transform_tool,
+            yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
+            None,
+        );
+        out = (ghosts.len(), hidden.len(), transform_delta);
+    })
+    .textures_delta
+    .clear();
+    out
+}
+
+fn transform_fixture() -> (
+    yinhe_types::PianoRollView,
+    yinhe_test_helpers::MockMidi,
+    yinhe_core::Selection,
+    yinhe_editor_core::edit_state::SelRectState,
+) {
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(100, 100, 300, 0, 100), (110, 100, 300, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(100, 300, 100, 110, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((100.0, 300.0, 100, 110), false);
+    (view, midi, selected, sel_rect)
+}
+
+/// 变换工具：拖右缘中点实时预览时间 ×2，松手提交一次，且不把松手当作点击寻址。
+#[test]
+fn transform_tool_right_handle_scales_time_live_and_commits_once() {
+    let ctx = egui::Context::default();
+    let (mut view, midi, mut selected, mut sel_rect) = transform_fixture();
+    let mut cursor_tick = None;
+    let bounds =
+        crate::piano_view::transform_handle::union_bounds(sel_rect.effective_rects().as_slice())
+            .unwrap();
+    let pixel = crate::selection::drag::music_sel_to_pixel_rect(
+        &view, bounds.0, bounds.1, bounds.2, bounds.3,
+    );
+    let press = crate::piano_view::transform_handle::TransformHandle::Right.center(pixel);
+    let drag = egui::pos2(600.0, press.y);
+
+    let _ = run_transform_frame(
+        &ctx,
+        press_event(press),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+        true,
+    );
+    let (ghosts, hidden, delta) = run_transform_frame(
+        &ctx,
+        drag_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+        true,
+    );
+    assert!(delta.is_none(), "拖动中不提交");
+    assert_eq!(ghosts, 2);
+    assert_eq!(hidden, 2);
+    assert_eq!(
+        sel_rect.effective_rects(),
+        vec![(100.0, 600.0, 100, 110)],
+        "选框应实时预览变换后的范围"
+    );
+
+    let (_, _, delta) = run_transform_frame(
+        &ctx,
+        release_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+        true,
+    );
+    assert_eq!(
+        delta,
+        Some(crate::piano_view::TransformDelta {
+            time: Some((100.0, 2.5)),
+            pitch: None,
+        })
+    );
+    assert_eq!(cursor_tick, None, "变换松手不得移动播放位置");
+}
+
+/// 变换工具：拖顶边中点按音高轴缩放，角/边共享同一提交结构。
+#[test]
+fn transform_tool_top_handle_scales_pitch() {
+    let ctx = egui::Context::default();
+    let (mut view, midi, mut selected, mut sel_rect) = transform_fixture();
+    let mut cursor_tick = None;
+    let bounds =
+        crate::piano_view::transform_handle::union_bounds(sel_rect.effective_rects().as_slice())
+            .unwrap();
+    let pixel = crate::selection::drag::music_sel_to_pixel_rect(
+        &view, bounds.0, bounds.1, bounds.2, bounds.3,
+    );
+    let press = crate::piano_view::transform_handle::TransformHandle::Top.center(pixel);
+    let drag = egui::pos2(press.x, 190.0);
+
+    let _ = run_transform_frame(
+        &ctx,
+        press_event(press),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+        true,
+    );
+    let (ghosts, _, delta) = run_transform_frame(
+        &ctx,
+        drag_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+        true,
+    );
+    assert!(delta.is_none());
+    assert_eq!(ghosts, 2, "两个音高的音符都应生成变换预览");
+    assert_eq!(
+        sel_rect.effective_rects(),
+        vec![(100.0, 300.0, 100, 108)],
+        "顶边拖到 key 108 时高键 110 缩到 108、低键 100 固定"
+    );
+
+    let (_, _, delta) = run_transform_frame(
+        &ctx,
+        release_event(drag),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+        true,
+    );
+    let delta = delta.expect("松手应提交变换");
+    assert!(delta.time.is_none(), "顶边只改音高");
+    let (anchor, factor) = delta.pitch.expect("音高轴应缩放");
+    assert_eq!(anchor, 100.0);
+    assert!((factor - 0.8).abs() < 1e-5);
 }

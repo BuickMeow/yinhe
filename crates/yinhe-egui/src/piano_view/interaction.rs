@@ -122,6 +122,7 @@ pub(crate) fn dispatch(
                 feedback.note_drag_delta,
                 feedback.note_resize_delta,
                 feedback.selection_scale_delta,
+                feedback.transform_delta,
                 feedback.riff_repeat,
                 feedback.selection_warp,
                 feedback.selection_velocity_delta,
@@ -135,6 +136,7 @@ pub(crate) fn dispatch(
                 conductor_idx,
                 vertical,
                 drag_mode,
+                effective_tool == Tool::Transform,
                 quick_delete_mode,
                 default_gate,
             );
@@ -308,7 +310,22 @@ pub(crate) fn update_hover_cursor(
             super::pencil::valid_pencil_track(write_track, track_visible, conductor_idx).is_some();
         let mut hit_note = false;
         let has_selection = !sel_rect.is_empty();
-        if can_hover_edit
+        let transform_tool = effective_tool == Tool::Transform;
+        let handle_hit = transform_tool
+            .then(|| {
+                super::transform_handle::hit_test(
+                    view,
+                    &eff_rects,
+                    local,
+                    super::transform_handle::HANDLE_HIT_RADIUS,
+                )
+            })
+            .flatten();
+        if let Some(handle) = handle_hit {
+            ui.ctx().set_cursor_icon(handle.cursor_icon());
+        }
+        if handle_hit.is_none()
+            && can_hover_edit
             && !has_selection
             && let Some((mode, _, _, _, _)) = super::drag::hit_test_note(
                 midi,
@@ -327,10 +344,10 @@ pub(crate) fn update_hover_cursor(
             }
             hit_note = true;
         }
-        if !hit_note {
+        if handle_hit.is_none() && !hit_note {
             use crate::selection::drag::SelectionEdge;
             use crate::widgets::selection_actions::SelectionDragMode;
-            let edge = (eff_rects.len() == 1)
+            let edge = (!transform_tool && eff_rects.len() == 1)
                 .then(|| crate::selection::drag::selection_edge_hit(view, eff_rects[0], local, 6.0))
                 .flatten();
             if let Some(edge) = edge {
@@ -452,6 +469,7 @@ mod tests {
         let mut pencil_note_drag = None;
         let mut note_resize_delta = None;
         let mut selection_scale_delta = None;
+        let mut transform_delta = None;
         let mut riff_repeat = None;
         let mut selection_warp = None;
         let mut selection_velocity_delta = None;
@@ -469,6 +487,7 @@ mod tests {
                 pencil_note_drag: &mut pencil_note_drag,
                 note_resize_delta: &mut note_resize_delta,
                 selection_scale_delta: &mut selection_scale_delta,
+                transform_delta: &mut transform_delta,
                 riff_repeat: &mut riff_repeat,
                 selection_warp: &mut selection_warp,
                 selection_velocity_delta: &mut selection_velocity_delta,

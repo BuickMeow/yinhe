@@ -81,6 +81,7 @@ pub(crate) fn handle_sel_marquee(
     note_drag_delta: &Option<crate::piano_view::NoteDragDelta>,
     note_resize_delta: &Option<(yinhe_editor_core::ResizeSide, i64)>,
     selection_scale_delta: &Option<u64>,
+    transform_delta: &Option<crate::piano_view::TransformDelta>,
     riff_repeat: &Option<(i64, i64)>,
     selection_warp: &Option<(f64, f64, f32)>,
     selection_velocity_delta: &Option<i16>,
@@ -104,6 +105,7 @@ pub(crate) fn handle_sel_marquee(
     let release_was_drag = note_drag_delta.is_some()
         || note_resize_delta.is_some()
         || selection_scale_delta.is_some()
+        || transform_delta.is_some()
         || riff_repeat.is_some()
         || selection_warp.is_some()
         || selection_velocity_delta.is_some()

@@ -38,6 +38,7 @@ pub(crate) fn sel_press(
     pointer: &egui::PointerState,
     can_edit: bool,
     drag_mode: SelectionDragMode,
+    transform_tool: bool,
 ) {
     // Start drag (note drag only — marquee is handled by shared function below)
     if pointer.primary_pressed()
@@ -121,6 +122,20 @@ pub(crate) fn sel_press(
                 sel_rect.clear();
             }
         } else {
+            // 变换工具：先命中 8 个缩放手柄，优先于音符 hit-test 与选框边缘。
+            if transform_tool
+                && let Some(handle) = crate::piano_view::transform_handle::hit_test(
+                    view,
+                    eff_rects,
+                    local,
+                    crate::piano_view::transform_handle::HANDLE_HIT_RADIUS,
+                )
+                && let Some(bounds) = crate::piano_view::transform_handle::union_bounds(eff_rects)
+            {
+                state.transform_state = Some(super::state::TransformDrag { handle, bounds });
+                return;
+            }
+
             // ── 音符 hit-test（不用先选中，与铅笔一致）──
             // 轨道作用域 = track_selected（空 = 全部）∩ track_visible。
             // 边缘 → 单音符伸缩；中部（未选中）→ 单音符移动。
@@ -203,7 +218,8 @@ pub(crate) fn sel_press(
             // 时间终点边横向仍按选择器走 Gate/Scale/Riff；Riff 本身要用
             // 上下拖动平铺，因此 Riff 模式不参与纵向渐变，按下即进入 Riff。
             // 已命中音符（伸缩/移动）时跳过——单音符操作优先于选框整体操作。
-            let edge_hit = if state.sel_note_resize.is_none()
+            let edge_hit = if !transform_tool
+                && state.sel_note_resize.is_none()
                 && state.sel_note_move.is_none()
                 && eff_rects.len() == 1
             {

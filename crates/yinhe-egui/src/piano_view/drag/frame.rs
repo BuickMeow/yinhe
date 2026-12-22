@@ -35,6 +35,7 @@ pub(crate) fn sel_drag_frame(
     note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
     note_resize_delta: &mut Option<(ResizeSide, i64)>,
     selection_scale_delta: &mut Option<u64>,
+    transform_delta: &mut Option<crate::piano_view::TransformDelta>,
     riff_repeat: &mut Option<(i64, i64)>,
     selection_warp: &mut Option<(f64, f64, f32)>,
     selection_velocity_delta: &mut Option<i16>,
@@ -48,6 +49,7 @@ pub(crate) fn sel_drag_frame(
     conductor_idx: Option<u16>,
     vertical: bool,
     drag_mode: crate::widgets::selection_actions::SelectionDragMode,
+    transform_tool: bool,
     quick_delete_mode: QuickDeleteMode,
     default_gate: Option<u32>,
 ) -> SelFrameOut {
@@ -79,18 +81,22 @@ pub(crate) fn sel_drag_frame(
     let can_edit =
         crate::piano_view::pencil::valid_pencil_track(write_track, track_visible, conductor_idx)
             .is_some();
-    let quick_delete = quick_delete_early(
-        ui,
-        &pointer,
-        music_rect,
-        content_rect,
-        view,
-        midi,
-        track_visible,
-        track_selected,
-        track_locked,
-        quick_delete_mode,
-    );
+    let quick_delete = if transform_tool {
+        None
+    } else {
+        quick_delete_early(
+            ui,
+            &pointer,
+            music_rect,
+            content_rect,
+            view,
+            midi,
+            track_visible,
+            track_selected,
+            track_locked,
+            quick_delete_mode,
+        )
+    };
     sel_press(
         ui,
         &mut state,
@@ -111,6 +117,7 @@ pub(crate) fn sel_drag_frame(
         &pointer,
         can_edit,
         drag_mode,
+        transform_tool,
     );
     edge_gesture_frame(
         ui,
@@ -185,6 +192,26 @@ pub(crate) fn sel_drag_frame(
         sel_rect,
         &pointer,
     );
+    // 放在 Riff 之后：Riff 无状态时会清理 preview_rects，不能清掉变换预览。
+    super::transform::transform_frame(
+        ui,
+        &mut state,
+        view,
+        content_rect,
+        music_rect,
+        quantize,
+        ppq,
+        bar_line_data,
+        total_ticks,
+        sel_rect,
+        transform_delta,
+        &pointer,
+        midi,
+        selected,
+        track_visible,
+        track_selected,
+        track_locked,
+    );
     if can_edit {
         single_note_resize_frame(
             ui,
@@ -217,23 +244,27 @@ pub(crate) fn sel_drag_frame(
             &pointer,
         );
     }
-    let note_event: SelNoteEvent = handle_double_click_create(
-        ui,
-        &pointer,
-        &mut state,
-        &quick_delete,
-        music_rect,
-        content_rect,
-        view,
-        midi,
-        write_track,
-        track_visible,
-        conductor_idx,
-        quantize,
-        ppq,
-        bar_line_data,
-        default_gate,
-    );
+    let note_event: SelNoteEvent = if transform_tool {
+        None
+    } else {
+        handle_double_click_create(
+            ui,
+            &pointer,
+            &mut state,
+            &quick_delete,
+            music_rect,
+            content_rect,
+            view,
+            midi,
+            write_track,
+            track_visible,
+            conductor_idx,
+            quantize,
+            ppq,
+            bar_line_data,
+            default_gate,
+        )
+    };
     handle_sel_marquee(
         ui,
         &state,
@@ -249,6 +280,7 @@ pub(crate) fn sel_drag_frame(
         note_drag_delta,
         note_resize_delta,
         selection_scale_delta,
+        transform_delta,
         riff_repeat,
         selection_warp,
         selection_velocity_delta,
