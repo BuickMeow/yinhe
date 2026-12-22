@@ -125,10 +125,7 @@ impl crate::app::App {
             DemoDialog::Unsaved => {
                 // 不存在的 doc_id：保存/丢弃分支都找不到文档而无副作用，仅用于展示。
                 self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(u64::MAX));
-                crate::chrome::dialog::raise_viewport(
-                    ctx,
-                    egui::ViewportId::from_hash_of("unsaved_dialog"),
-                );
+                let _ = ctx;
             }
             DemoDialog::NewTrack => {
                 if let Some(doc_id) = self

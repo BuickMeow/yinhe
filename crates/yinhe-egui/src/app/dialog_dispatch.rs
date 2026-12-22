@@ -578,20 +578,12 @@ impl App {
         }
     }
 
-    /// 显示未保存确认弹窗（独立窗口）。
+    /// 显示未保存确认内部模态（应用级，封锁全部窗口）。
     pub(in crate::app) fn show_unsaved_dialog(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
 
-        // 未保存确认是应用级决策：登记封锁，禁止其他窗口/快捷键并行开弹窗。
-        if self.jobs.pending_unsaved.is_some() && !self.jobs.is_saving() {
-            crate::chrome::modal::lock_application(
-                &ctx,
-                egui::Id::unique("yinhe_unsaved_dialog_lock"),
-            );
-        }
-
         // ── Unsaved changes confirmation ──
-        let action = crate::dialogs::unsaved::show_viewport(
+        let action = crate::dialogs::unsaved::show_modal(
             &ctx,
             &self.jobs.pending_unsaved,
             self.jobs.is_saving(),
@@ -616,7 +608,8 @@ impl App {
                 {
                     self.save_project_async(idx, path);
                 } else {
-                    self.save_as_dialog_for(idx);
+                    // 另存为取消返回 false：保留 pending_unsaved，下一帧重新显示确认。
+                    let _ = self.save_as_dialog_for(idx);
                 }
             }
             crate::dialogs::unsaved::Action::Discard => {

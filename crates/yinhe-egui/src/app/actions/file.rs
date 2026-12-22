@@ -59,12 +59,6 @@ impl App {
                 _ => unreachable!(), // filtered above
             };
             self.jobs.pending_unsaved = Some(pending);
-            // 用户通过菜单/快捷键主动触发需要决策的操作，立刻把 unsaved 弹窗
-            // 拉到主窗口前台（防止之前取消后弹窗被遮挡在主窗口后方）
-            crate::chrome::dialog::raise_viewport(
-                ctx,
-                egui::ViewportId::from_hash_of("unsaved_dialog"),
-            );
             return;
         }
 
@@ -144,10 +138,6 @@ impl App {
                 if let Some((doc_id, dirty)) = doc_id {
                     if dirty {
                         self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(doc_id));
-                        crate::chrome::dialog::raise_viewport(
-                            ctx,
-                            egui::ViewportId::from_hash_of("unsaved_dialog"),
-                        );
                     } else {
                         self.close_document(idx);
                     }

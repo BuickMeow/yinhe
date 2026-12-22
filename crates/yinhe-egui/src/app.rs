@@ -62,6 +62,17 @@ impl PendingFileAction {
             Self::NewProject | Self::Exit => true,
         }
     }
+
+    /// 保存结果回来后是否推进延迟动作：保存失败时任何待办都不推进，
+    /// 保留 pending 让确认框重新出现，避免失败后继续关闭/退出丢数据。
+    pub(crate) fn advance_on_save_result(
+        &self,
+        save_succeeded: bool,
+        doc_id: u64,
+        saved_clean: bool,
+    ) -> bool {
+        save_succeeded && self.follows_saved_doc(doc_id, saved_clean)
+    }
 }
 
 /// 当前聚焦的编辑视图：最近一次点击落在哪个视图，编辑命令就作用于哪个。
@@ -718,6 +729,45 @@ mod pending_action_tests {
         );
         assert!(PendingFileAction::Exit.follows_saved_doc(9, true));
         assert!(PendingFileAction::NewProject.follows_saved_doc(9, true));
+    }
+
+    #[test]
+    fn save_failure_never_advances_pending_close_or_exit() {
+        let actions = [
+            PendingFileAction::CloseDocument(7),
+            PendingFileAction::NewProject,
+            PendingFileAction::Exit,
+        ];
+        for action in actions {
+            assert!(
+                !action.advance_on_save_result(false, 7, true),
+                "保存失败后不得继续关闭/新建/退出：{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_dirty_documents_advance_only_their_own_pending_action() {
+        for id in [1u64, 2, 3] {
+            let close = PendingFileAction::CloseDocument(id);
+            assert!(close.advance_on_save_result(true, id, true));
+            for other in [1u64, 2, 3] {
+                if other != id {
+                    assert!(
+                        !close.advance_on_save_result(true, other, true),
+                        "保存文档 {other} 不能推进关闭文档 {id}"
+                    );
+                }
+            }
+            assert!(
+                !close.advance_on_save_result(true, id, false),
+                "保存期间又编辑后必须重新确认关闭文档 {id}"
+            );
+        }
+        // 退出待办保存完任一文档后继续扫描其余脏文档。
+        for id in [1u64, 2, 3] {
+            assert!(PendingFileAction::Exit.advance_on_save_result(true, id, false));
+        }
     }
 }
 

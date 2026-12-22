@@ -866,10 +866,10 @@ mod tests {
     }
 
     #[test]
-    fn unsaved_dialog_registers_application_lock_for_independent_viewport() {
+    fn application_lock_blocks_independent_viewport() {
         let ctx = egui::Context::default();
-        let floating = egui::ViewportId::from_hash_of("float_unsaved_test");
-        let lock_id = egui::Id::unique("unsaved_external_lock");
+        let floating = egui::ViewportId::from_hash_of("float_application_lock_test");
+        let lock_id = egui::Id::unique("external_application_lock");
         let out = ctx.run_ui(viewport_input(egui::ViewportId::ROOT), |ui| {
             lock_application(ui.ctx(), lock_id);
             assert!(blocks_input(ui.ctx()));

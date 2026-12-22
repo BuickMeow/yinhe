@@ -273,11 +273,10 @@ impl App {
                             // 保存成功才执行延迟动作（关闭/退出等）。
                             // 只推进与本次保存文档对应的动作：保存 A 期间用户关闭
                             // B 时，不能拿 A 的结果去关闭未保存的 B。
-                            let pending_matches = self
-                                .jobs
-                                .pending_unsaved
-                                .as_ref()
-                                .is_some_and(|p| p.follows_saved_doc(doc_id, saved_clean));
+                            let pending_matches =
+                                self.jobs.pending_unsaved.as_ref().is_some_and(|p| {
+                                    p.advance_on_save_result(true, doc_id, saved_clean)
+                                });
                             if pending_matches {
                                 self.execute_pending_file_action();
                             }

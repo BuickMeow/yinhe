@@ -268,12 +268,6 @@ impl eframe::App for App {
                 self.jobs.pending_unsaved = Some(PendingFileAction::Exit);
                 // 让 Dock 栏图标跳动，提示用户注意
                 crate::platform::request_user_attention();
-                // 把 unsaved 弹窗拉到主窗口前台（取消/切换其他工程后再次触发时
-                // egui 不会自动 raise 已存在的 viewport，必须显式 raise 一次）
-                crate::chrome::dialog::raise_viewport(
-                    ui.ctx(),
-                    egui::ViewportId::from_hash_of("unsaved_dialog"),
-                );
             }
             // If no dirty documents, let the close proceed normally
         }
