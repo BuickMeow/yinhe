@@ -733,6 +733,18 @@ pub(crate) fn checkbox_mixed(
     resp
 }
 
+/// 开关移动点的两个端点圆心与直径。
+///
+/// 端点圆心取胶囊两端半圆的圆心，thumb 在胶囊内上下、左右留白相同；
+/// 不同控件高度（标准 24 / 紧凑 20）都按同一公式等距。
+fn switch_thumb_geometry(track: egui::Rect, tokens: &Tokens) -> (f32, f32, f32) {
+    let pad = tokens.px(3.0);
+    let thumb_size = (track.height() - pad * 2.0).max(1.0);
+    let left_center = track.min.x + track.height() * 0.5;
+    let right_center = track.max.x - track.height() * 0.5;
+    (left_center, right_center, thumb_size)
+}
+
 pub(crate) fn switch(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -777,7 +789,7 @@ pub(crate) fn switch(
         let off_fill = if resp.hovered() {
             tokens.palette.surface_hover
         } else {
-            tokens.palette.surface_3
+            tokens.palette.surface_2
         };
         let on_fill = if resp.is_pointer_button_down_on() {
             tokens.palette.accent_strong
@@ -787,7 +799,7 @@ pub(crate) fn switch(
             tokens.palette.accent
         };
         let fill = if !enabled {
-            mix(tokens.palette.surface_3, tokens.palette.bg, 0.4)
+            mix(tokens.palette.surface_2, tokens.palette.bg, 0.4)
         } else {
             lerp_color(off_fill, on_fill, how_on)
         };
@@ -805,22 +817,16 @@ pub(crate) fn switch(
             ui.painter()
                 .rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
-        let thumb_size = tokens.px(16.0);
-        let thumb_x = egui::lerp(
-            (rect.min.x + tokens.px(3.0))..=(rect.max.x - tokens.px(3.0) - thumb_size),
-            how_on,
-        );
-        let thumb_rect = egui::Rect::from_min_size(
-            egui::pos2(thumb_x, rect.center().y - thumb_size * 0.5),
-            egui::vec2(thumb_size, thumb_size),
-        );
+        let (left_center, right_center, thumb_size) = switch_thumb_geometry(track, tokens);
+        let thumb_x = egui::lerp(left_center..=right_center, how_on);
+        let thumb_center = egui::pos2(thumb_x, track.center().y);
         let thumb_color = if !enabled {
             tokens.color(ColorRole::Disabled)
         } else {
-            lerp_color(tokens.palette.text_2, tokens.palette.on_accent, how_on)
+            egui::Color32::WHITE
         };
         ui.painter()
-            .circle_filled(thumb_rect.center(), thumb_size * 0.5, thumb_color);
+            .circle_filled(thumb_center, thumb_size * 0.5, thumb_color);
         if resp.has_focus() && enabled {
             focus_ring(ui.painter(), rect, radius, tokens);
         }
@@ -2130,5 +2136,29 @@ mod tests {
             (value - 0.51).abs() < 1e-5,
             "ArrowRight 应加一个默认步长（量程/100）: {value}"
         );
+    }
+    /// 不同高度下开关移动点两端圆心与胶囊两端半圆圆心重合，且上下左右留白一致。
+    #[test]
+    fn switch_thumb_endpoints_match_capsule_centers_for_all_sizes() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::new(&ctx, false);
+        for h in [tokens.px(24.0), tokens.px(20.0), tokens.px(28.0)] {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(10.0, 20.0),
+                egui::vec2(h + tokens.px(16.0), h),
+            );
+            let track = rect.shrink2(egui::vec2(tokens.px(1.0), tokens.px(1.0)));
+            let (left, right, thumb) = switch_thumb_geometry(track, &tokens);
+            assert!((left - (track.min.x + track.height() * 0.5)).abs() < 0.01);
+            assert!((right - (track.max.x - track.height() * 0.5)).abs() < 0.01);
+            let pad = (track.height() - thumb) * 0.5;
+            assert!(
+                (pad - tokens.px(3.0)).abs() < 0.01,
+                "上下留白应等于水平留白"
+            );
+            assert!((left - thumb * 0.5 - (track.min.x + pad)).abs() < 0.01);
+            assert!((right + thumb * 0.5 - (track.max.x - pad)).abs() < 0.01);
+            assert!((rect.center().y - track.center().y).abs() < 0.01);
+        }
     }
 }

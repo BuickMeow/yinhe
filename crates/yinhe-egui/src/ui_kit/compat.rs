@@ -331,10 +331,11 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
             resp.mark_changed();
         }
         if ui.is_rect_visible(rect) {
+            // 与下拉框/数字框同用 input 底色，避免同一排控件深浅不一。
             let bg = if enabled {
-                tokens.palette.surface_2
+                tokens.palette.input
             } else {
-                yinhe_theme::egui_colors::mix(tokens.palette.surface_2, tokens.palette.bg, 0.35)
+                yinhe_theme::egui_colors::mix(tokens.palette.input, tokens.palette.bg, 0.35)
             };
             ui.painter().rect_filled(rect, radius, bg);
             for (btn_rect, btn, icon) in [
