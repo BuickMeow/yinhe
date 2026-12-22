@@ -163,9 +163,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
             ..Default::default()
         })
         .show(ui, |ui| {
+            // 岛贴播放栏底边（靠下），高度差留在上方与主工作区分隔。
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), crate::theme::PLAYBACK_BAR_H),
-                egui::Layout::left_to_right(egui::Align::Center),
+                egui::Layout::left_to_right(egui::Align::Max),
                 |ui| {
                     // 间距全部显式给（按钮间 / 岛间 / 居中留白），不用 item_spacing。
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -1433,6 +1434,10 @@ mod tests {
             assert!(
                 (rect.height() - crate::theme::PLAYBACK_ISLAND_H).abs() < 0.01,
                 "岛高应统一：{rect:?}"
+            );
+            assert!(
+                (rect.max.y - 392.0).abs() <= 0.5,
+                "播放栏岛应贴底（kittest 根 UI 留 8px 边距 → 岛底 392）：{rect:?}"
             );
         }
         // 单按钮岛（写入自动化 = islands[4]）必须是正方形。

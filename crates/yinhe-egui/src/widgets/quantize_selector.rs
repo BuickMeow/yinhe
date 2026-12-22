@@ -8,8 +8,9 @@ use egui_material_icons::icons::ICON_GRID_ON;
 use rust_i18n::t;
 use yinhe_editor_core::quantize::QuantizePreset;
 
-const CONTROL_H: f32 = 28.0;
-const MAGNET_W: f32 = 26.0;
+/// 控件高与磁吸按钮宽都取 32：放进 36px 高岛里上下左右各留 2px，等距。
+const CONTROL_H: f32 = crate::theme::ICON_BTN_SIZE;
+const MAGNET_W: f32 = crate::theme::ICON_BTN_SIZE;
 const FONT: f32 = 12.0;
 
 /// 单个量化控件固定宽度（跟随界面字体缩放）。
@@ -49,14 +50,15 @@ pub(crate) fn show(
     let on = *current != QuantizePreset::Off;
 
     // 不再给整个选择器铺 control_bg：外层操作栏已经是岛，再铺一层会形成
-    // 岛中岛。只有磁吸开启/悬停时给磁吸按钮本身一层底色。
+    // 岛中岛。只有磁吸开启/悬停时给 32×32 的磁吸按钮本身一层底色，
+    // 与岛边缘保持上下左右各 2px 等距。
     if on {
         ui.painter()
-            .rect_filled(magnet_rect.shrink(1.0), 5.0, crate::theme::accent_soft());
+            .rect_filled(magnet_rect, 6.0, crate::theme::accent_soft());
     } else if magnet.hovered() {
         ui.painter().rect_filled(
-            magnet_rect.shrink(1.0),
-            5.0,
+            magnet_rect,
+            6.0,
             crate::theme::hover_color(crate::theme::island_bg()),
         );
     }

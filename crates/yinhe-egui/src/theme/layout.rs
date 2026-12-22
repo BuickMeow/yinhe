@@ -54,8 +54,8 @@ pub const PR_TOOL_BTN_FONT: f32 = 16.0;
 /// 时间码字号（底部播放栏；比快捷操作栏读数大一号）。
 pub const TIMECODE_FONT: f32 = 16.0;
 
-/// 快捷操作栏固定高度：按钮 32 / 时间码 36 + 底部 8px 边距。
-pub const ACTION_BAR_H: f32 = 44.0;
+/// 快捷操作栏固定高度：按钮 32 / 时间码 36 + 底部 4px 边距（靠窗口边距的一半）。
+pub const ACTION_BAR_H: f32 = PLAYBACK_ISLAND_H + WINDOW_EDGE_PAD * 0.5;
 pub const FILE_MENU_FONT: f32 = 14.0;
 
 // ── Layout defaults ──

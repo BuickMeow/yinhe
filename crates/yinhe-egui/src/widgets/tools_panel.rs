@@ -49,8 +49,8 @@ impl Tool {
             Tool::Eraser => ICON_INK_ERASER,
             Tool::Line => ICON_PENTAGON,
             Tool::Brush => ICON_BRUSH,
-            Tool::Transform => ICON_TRANSFORM,
-            Tool::Riff => ICON_REPEAT,
+            Tool::Transform => ICON_RESIZE,
+            Tool::Riff => ICON_WEB_STORIES,
         }
     }
 

@@ -148,10 +148,10 @@ pub fn show_with_top(
         .frame(egui::Frame {
             fill: crate::theme::workspace_bg(),
             inner_margin: egui::Margin {
-                left: 8,
-                right: 8,
+                left: crate::theme::WINDOW_EDGE_PAD as i8,
+                right: crate::theme::WINDOW_EDGE_PAD as i8,
                 top: 0,
-                bottom: 8,
+                bottom: (crate::theme::WINDOW_EDGE_PAD * 0.5) as i8,
             },
             stroke: egui::Stroke::NONE,
             ..Default::default()
