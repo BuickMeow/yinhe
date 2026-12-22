@@ -35,6 +35,8 @@ pub struct TopToolbarResponse {
     pub set_quantize_arrange_last: Option<QuantizePreset>,
     pub set_quantize_pianoroll: Option<QuantizePreset>,
     pub set_quantize_pianoroll_last: Option<QuantizePreset>,
+    /// 指针是否悬停在任一工具/量化控件上（供操作栏空白右键判定）。
+    pub hovered_control: bool,
 }
 
 fn tools_width() -> f32 {
@@ -77,7 +79,7 @@ fn tool_button(
     active_tool: Tool,
     enabled: bool,
     interactive: bool,
-) -> Option<Tool> {
+) -> (Option<Tool>, bool) {
     let is_active = active_tool == tool;
     let color = if is_active {
         crate::theme::accent_text()
@@ -106,7 +108,8 @@ fn tool_button(
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    (interactive && resp.clicked()).then_some(tool)
+    let hovered = resp.contains_pointer();
+    ((interactive && resp.clicked()).then_some(tool), hovered)
 }
 
 /// 渲染左侧工具岛 + 量化岛。
@@ -124,7 +127,10 @@ pub(crate) fn show(
             if idx > 0 {
                 ui.add_space(TOOL_GAP);
             }
-            if let Some(t) = tool_button(ui, tool, state.active_tool, state.has_doc, interactive) {
+            let (clicked, hovered) =
+                tool_button(ui, tool, state.active_tool, state.has_doc, interactive);
+            out.hovered_control |= hovered;
+            if let Some(t) = clicked {
                 out.set_tool = Some(t);
             }
         }
@@ -136,7 +142,7 @@ pub(crate) fn show(
         ui.add_space(QUANT_PAD);
         let mut ar = state.quantize_arrange;
         let mut ar_last = state.quantize_arrange_last;
-        if quantize_selector::show(
+        let (ar_changed, ar_hovered) = quantize_selector::show(
             ui,
             "AR",
             &mut ar,
@@ -145,15 +151,16 @@ pub(crate) fn show(
             state.ar_auto,
             "top_quantize_ar",
             interactive,
-        ) && state.has_doc
-        {
+        );
+        out.hovered_control |= ar_hovered;
+        if ar_changed && state.has_doc {
             out.set_quantize_arrange = Some(ar);
             out.set_quantize_arrange_last = Some(ar_last);
         }
         ui.add_space(QUANT_GAP);
         let mut pr = state.quantize_pianoroll;
         let mut pr_last = state.quantize_pianoroll_last;
-        if quantize_selector::show(
+        let (pr_changed, pr_hovered) = quantize_selector::show(
             ui,
             "PR",
             &mut pr,
@@ -162,8 +169,9 @@ pub(crate) fn show(
             state.pr_auto,
             "top_quantize_pr",
             interactive,
-        ) && state.has_doc
-        {
+        );
+        out.hovered_control |= pr_hovered;
+        if pr_changed && state.has_doc {
             out.set_quantize_pianoroll = Some(pr);
             out.set_quantize_pianoroll_last = Some(pr_last);
         }

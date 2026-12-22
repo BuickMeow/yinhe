@@ -133,6 +133,7 @@ pub fn show_with_top(
     let mut hovered_hint: Option<String> = None;
     let mut bar_rect = egui::Rect::NOTHING;
     let mut customize_top_bar = false;
+    let mut bar_control_hovered = false;
     let drag_key = egui::Id::unique("top_bar_item_drag");
     let modal_hover = if customizing {
         super::top_bar_customize::hovered_item(ui.ctx(), false)
@@ -168,6 +169,7 @@ pub fn show_with_top(
                 let mut left_used = 0.0f32;
                 if let Some(state) = top_state {
                     top_response = super::top_toolbar::show(ui, state, !customizing);
+                    bar_control_hovered = top_response.hovered_control;
                     if customizing {
                         top_response = super::top_toolbar::TopToolbarResponse::default();
                     }
@@ -270,6 +272,9 @@ pub fn show_with_top(
                                 highlighted,
                                 !customizing,
                             );
+                            if resp.contains_pointer() {
+                                bar_control_hovered = true;
+                            }
                             if resp.hovered() {
                                 bar_hover_id = Some(id.to_string());
                             }
@@ -305,6 +310,9 @@ pub fn show_with_top(
                                 )
                             })
                             .inner;
+                        if more_resp.contains_pointer() {
+                            bar_control_hovered = true;
+                        }
                         crate::widgets::a11y::name_button(&more_resp, t!("hint.top_bar.more"));
                         crate::widgets::hint::hover(ui.ctx(), &more_resp, t!("hint.top_bar.more"));
                         crate::widgets::corner_triangle::paint(
@@ -416,10 +424,14 @@ pub fn show_with_top(
                 }
             });
             bar_rect = ui.max_rect();
-            if ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
+            // 右键空白打开自定义：不能用 egui_wants_pointer_input（面板区域位于
+            // root UI 可用区之外，它恒为 true），改用本帧交互快照判断指针是否
+            // 悬停在某个控件上；按钮自身的右键仍由 secondary_clicked 处理。
+            if !customizing
+                && !bar_control_hovered
+                && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
                 && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
                 && bar_rect.contains(pos)
-                && !ui.ctx().egui_wants_pointer_input()
             {
                 customize_top_bar = true;
             }

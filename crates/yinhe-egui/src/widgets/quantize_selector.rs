@@ -29,7 +29,7 @@ pub(crate) fn show(
     auto_resolved: QuantizePreset,
     id_salt: &str,
     interactive: bool,
-) -> bool {
+) -> (bool, bool) {
     let mut changed = false;
     let width = width(ui);
     let before = (*current, *last);
@@ -142,5 +142,6 @@ pub(crate) fn show(
         }
     }
     changed |= (*current, *last) != before;
-    changed
+    let hovered = magnet.contains_pointer() || value.contains_pointer();
+    (changed, hovered)
 }

@@ -782,3 +782,104 @@ fn pinned_icons_use_legacy_glyphs_and_playback_style() {
         "图标应按播放栏 20px 字号渲染，实际 galley 高 {icon_h}"
     );
 }
+
+/// 右键空白区域应请求打开「自定义顶部栏」。
+struct SecondaryHarnessState {
+    customize: bool,
+}
+
+fn make_secondary_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, SecondaryHarnessState> {
+    let mut file_loader = FileLoader::new(yinhe_editor_core::progress::new_shared());
+    let mut follow_mode = FollowMode::None;
+    let mut settings = AudioSettings::default();
+    let mut first_frame = true;
+    Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1200.0, 60.0))
+        .build_ui_state(
+            move |ui, state: &mut SecondaryHarnessState| {
+                if first_frame {
+                    first_frame = false;
+                    ui.ctx().add_font(egui_material_icons::font_insert());
+                    return;
+                }
+                let mut ctx = ActionBarContext {
+                    file_loader: &mut file_loader,
+                    doc,
+                    follow_mode: &mut follow_mode,
+                    settings: &mut settings,
+                    is_recording: false,
+                    step_input: false,
+                    orientation_vertical: false,
+                    selection_available: false,
+                };
+                let q = yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 16);
+                let top = crate::chrome::top_toolbar::TopToolbarState {
+                    has_doc: doc.is_some(),
+                    active_tool: crate::widgets::tools_panel::Tool::Select,
+                    quantize_arrange: yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 4),
+                    quantize_arrange_last: yinhe_editor_core::quantize::QuantizePreset::Fraction(
+                        1, 4,
+                    ),
+                    quantize_pianoroll: q,
+                    quantize_pianoroll_last: q,
+                    ppq: 480,
+                    ar_auto: q,
+                    pr_auto: q,
+                };
+                let resp = show_with_top(ui, &mut ctx, Some(&top));
+                state.customize |= resp.customize_top_bar;
+            },
+            SecondaryHarnessState { customize: false },
+        )
+}
+
+fn secondary_click_at(h: &mut Harness<'_, SecondaryHarnessState>, pos: egui::Pos2, time: f64) {
+    for (t, event) in [
+        (time, egui::Event::PointerMoved(pos)),
+        (
+            time + 0.001,
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ),
+        (
+            time + 0.05,
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ),
+    ] {
+        h.input_mut().time = Some(t);
+        h.event(event);
+        h.step();
+    }
+}
+
+#[test]
+fn right_click_blank_area_opens_top_bar_customize() {
+    let doc = yinhe_test_helpers::make_test_document();
+    let mut h = make_secondary_harness(Some(&doc));
+    h.step();
+    h.step();
+    // 左侧工具/量化岛（结束于 ~580）与右侧 12 个钉住动作岛（起点 ~774）之间为空白。
+    secondary_click_at(&mut h, egui::pos2(680.0, 20.0), 1.0);
+    assert!(h.state().customize, "右键顶部栏空白应请求打开自定义顶部栏");
+}
+
+#[test]
+fn right_click_tool_button_does_not_open_top_bar_customize() {
+    let doc = yinhe_test_helpers::make_test_document();
+    let mut h = make_secondary_harness(Some(&doc));
+    h.step();
+    h.step();
+    let tool = h.get_by_label(t!("tool.select").as_ref()).rect().center();
+    secondary_click_at(&mut h, tool, 1.0);
+    assert!(!h.state().customize, "右键工具按钮不应误开自定义顶部栏");
+}
