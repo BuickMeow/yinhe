@@ -102,6 +102,10 @@ fn default_record_monitor() -> bool {
     true
 }
 
+fn default_show_note_labels() -> bool {
+    true
+}
+
 fn default_ignore_velocity() -> u8 {
     1
 }
@@ -236,6 +240,9 @@ pub struct AudioSettings {
     pub buffer_size: u32,
     pub automation_event_density: u32,
     pub note_outline: bool,
+    /// PR 音符上是否显示音名标签（默认显示；关闭后跳过图集与文本绘制）。
+    #[serde(default = "default_show_note_labels")]
+    pub show_note_labels: bool,
     /// PR 力度未填充背景相对音符本色的亮度系数（0..=1）。
     #[serde(default = "default_note_unfilled_factor")]
     pub note_unfilled_factor: f32,
@@ -358,6 +365,7 @@ impl Default for AudioSettings {
             min_border_width: 0.0,
             automation_event_density: 1,
             note_outline: true,
+            show_note_labels: true,
             note_unfilled_factor: DEFAULT_NOTE_UNFILLED_FACTOR,
             velocity_fill_mode: VelocityFillMode::BottomUp,
             file_tasks: FileTaskConfig::default(),

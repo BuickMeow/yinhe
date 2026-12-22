@@ -917,6 +917,29 @@ impl eframe::App for App {
         if let Some(mode) = playback_response.set_follow_mode {
             self.follow_mode = mode;
         }
+        if let Some(scale) = playback_response.set_working_scale
+            && let Some(idx) = self.docs.workspace().active_doc
+            && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
+        {
+            doc.edit.working_scale = Some((scale.root, scale.scale));
+        }
+        if let Some(rows) = playback_response.set_event_rows_ar
+            && let Some(idx) = self.docs.workspace().active_doc
+            && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
+        {
+            doc.edit.event_rows_ar = rows;
+        }
+        if let Some(rows) = playback_response.set_event_rows_pr
+            && let Some(idx) = self.docs.workspace().active_doc
+            && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
+        {
+            doc.edit.event_rows_pr = rows;
+        }
+        if let Some(show) = playback_response.set_show_note_labels {
+            let settings = self.settings.audio_mut();
+            settings.show_note_labels = show;
+            settings.save();
+        }
 
         // ── 循环：菜单 / 走带按钮 / LOOP 行拖拽统一落到文档状态 ──
         if menu_toggle_loop {

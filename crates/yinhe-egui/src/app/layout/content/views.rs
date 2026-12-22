@@ -393,15 +393,7 @@ impl App {
                 scale: project_tuple.1,
             };
             // 未手选/未采样时（全部模式）跟随当前光标工程调号；
-            // 首次进入高亮/音阶或手动选调时采样并固定，此后不自动换轴。
-            let mut working = match doc.edit.working_scale {
-                Some((root, scale)) => yinhe_types::WorkingScale {
-                    root: root % 12,
-                    scale,
-                },
-                None => project_key,
-            };
-            let working_before = working;
+            // 首次进入高亮/音阶时采样并固定，此后不自动换轴。
             let expand_allowed = !ui.ctx().text_edit_focused()
                 && !self.settings.audio().ui_session.show_settings
                 && !self.settings.audio().ui_session.shortcut_recording;
@@ -419,13 +411,11 @@ impl App {
             }
             let clip_enabled =
                 self.settings.audio().profile.has(Cap::Clip) && self.settings.audio().clip_enabled;
-            let working_choice = crate::chrome::pr_toolbar::show(
+            crate::chrome::pr_toolbar::show(
                 ui,
                 tool_rect,
                 &mut self.active_tool,
                 &mut doc.edit.pianoroll_view,
-                &mut working,
-                project_key,
                 &mut doc.edit.scale_view_mode,
                 &mut doc.edit.scale_expand_latched,
                 expand_held,
@@ -438,13 +428,10 @@ impl App {
                 doc.data.model.meta.ppq,
                 self.settings.audio_mut(),
             );
-            if working != working_before || working_choice {
-                doc.edit.working_scale = Some((working.root, working.scale));
-            } else if doc.edit.scale_view_mode != yinhe_types::ScaleViewMode::Chromatic
+            if doc.edit.scale_view_mode != yinhe_types::ScaleViewMode::Chromatic
                 && doc.edit.working_scale.is_none()
             {
                 doc.edit.working_scale = Some((project_key.root, project_key.scale));
-                working = project_key;
             }
             let base_mode = doc.edit.scale_view_mode;
             let effective_mode = if base_mode == yinhe_types::ScaleViewMode::Scale
@@ -634,6 +621,14 @@ impl App {
                     self.piano_square_prev = None;
                     self.piano_square_doc = Some(doc.doc_id);
                 }
+                let show_note_labels = self.settings.audio().show_note_labels;
+                let working = match doc.edit.working_scale {
+                    Some((root, scale)) => yinhe_types::WorkingScale {
+                        root: root % 12,
+                        scale,
+                    },
+                    None => project_key,
+                };
                 event = piano_view::show(
                     ui,
                     ui.available_size(),
@@ -665,6 +660,7 @@ impl App {
                     self.settings.audio_mut().min_border_width,
                     crate::theme::CONTENT_OPACITY,
                     self.settings.audio_mut().note_outline,
+                    show_note_labels,
                     self.settings.audio_mut().velocity_fill_mode.shader_code(),
                     self.settings.audio_mut().note_unfilled_factor,
                     self.settings.audio_mut().use_gpu_cull,

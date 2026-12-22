@@ -136,8 +136,8 @@ pub(crate) fn upload_and_prepare(
     );
     // 音名标签只在横向 PR 原始层显示：有 LOD 摘要 / 纵向 / 未上传图集时关闭。
     // 桌面 egui 在进入原始层前已上传图集；移动端永不置位。
-    let note_labels_enabled = !view.is_vertical()
-        && pianoroll.has_note_label_atlas()
+    let note_labels_enabled = note_label_atlas.is_some()
+        && !view.is_vertical()
         && !(lod_enabled && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick).is_some());
 
     if cull_ready {

@@ -91,6 +91,8 @@ pub fn show(
     min_border_width: f32,
     content_opacity: f32,
     note_outline: bool,
+    // 是否显示音名标签（关闭后跳过图集上传与绘制）。
+    show_note_labels: bool,
     // 力度显示方式（`VelocityFillMode::shader_code`）。
     velocity_fill_mode: u32,
     // PR 力度未填充背景亮度系数（0..=1）。
@@ -391,7 +393,8 @@ pub fn show(
 
     // 音名标签图集只在横向原始层（无 LOD 摘要）才需要；进入原始层前懒上传一次。
     // 默认缩放走 16 tick 摘要时不触碰字体栈；纵向/移动端不走这里。
-    let want_note_labels = !view.is_vertical()
+    let want_note_labels = show_note_labels
+        && !view.is_vertical()
         && !(lod_enabled && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick).is_some());
     let note_label_atlas = if want_note_labels {
         note_labels::ensure_atlas(ui.ctx(), pianoroll)
