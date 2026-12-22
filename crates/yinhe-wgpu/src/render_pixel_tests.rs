@@ -304,3 +304,104 @@ fn note_label_draws_when_fits_and_hides_when_too_wide() {
         "note_label_enabled=0 时不应画标签，实际 {off_px:?}"
     );
 }
+
+/// 纵向瀑布流也必须遵守底部向上/从左向右/深浅颜色三种力度样式。
+#[test]
+fn vertical_velocity_fill_modes_change_pixels() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (width, height) = (200u32, 200u32);
+    let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("vertical_velocity_target"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+
+    // 纵向：key 60 落在 x∈[0,20)，key 62 落在 x∈[40,60)；两个音符纵向铺满 200px。
+    let mut uniforms = Uniforms {
+        width: width as f32,
+        height: height as f32,
+        scroll_x: 1200.0,
+        scroll_y: 0.0,
+        pixels_per_tick: 2.0,
+        key_height: 20.0,
+        keyboard_width: 0.0,
+        mode: 1,
+        orientation: 1,
+        note_outline: 1,
+        track_count: 1,
+        ..Default::default()
+    };
+    renderer.upload_track_colors(&[[0.2, 0.7, 1.0, 1.0]]);
+    renderer.upload_selection(&SelectionUniform {
+        rects: [[0; 4]; MAX_SEL_RECTS * 2],
+    });
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |out| {
+        out.push(NoteInstance {
+            start_tick: 0,
+            end_tick: 100,
+            packed: NoteInstance::pack(60, 0, 64),
+        });
+        out.push(NoteInstance {
+            start_tick: 0,
+            end_tick: 100,
+            packed: NoteInstance::pack(62, 0, 127),
+        });
+    });
+
+    let mut render_mode = |mode: u32| {
+        uniforms.velocity_fill_mode = mode;
+        uniforms.unfilled_factor = 0.75;
+        renderer.upload_uniforms(uniforms);
+        let mut enc = device.create_command_encoder(&Default::default());
+        renderer.draw(&mut enc, &target_view, width, height);
+        queue.submit([enc.finish()]);
+        read_rgba(&device, &queue, &target, width, height)
+    };
+
+    // 0 = 底部向上：纵向也沿屏幕下方填充；上半暗、下半亮。
+    let pixels = render_mode(0);
+    let at = |pixels: &[[u8; 4]], x: u32, y: u32| pixels[(y * width + x) as usize];
+    let top = at(&pixels, 10, 50);
+    let bottom = at(&pixels, 10, 150);
+    assert!(
+        bottom[1] > top[1] + 12 && bottom[2] > top[2] + 20,
+        "纵向底部向上：下半应亮于上半：top={top:?} bottom={bottom:?}"
+    );
+
+    // 1 = 从左向右：左半亮、右半暗。
+    let pixels = render_mode(1);
+    let left = at(&pixels, 5, 100);
+    let right = at(&pixels, 16, 100);
+    assert!(
+        left[1] > right[1] + 12 && left[2] > right[2] + 20,
+        "纵向从左向右：左半应亮于右半：left={left:?} right={right:?}"
+    );
+
+    // 2 = 深浅颜色：力度只改整块颜色，上下应一致。
+    let pixels = render_mode(2);
+    let top = at(&pixels, 10, 50);
+    let bottom = at(&pixels, 10, 150);
+    assert!(
+        top[2] > 150 && bottom[2] > 150,
+        "纵向深浅颜色：力度 64 上下都应整体变浅：top={top:?} bottom={bottom:?}"
+    );
+    assert!(
+        top[0].abs_diff(bottom[0]) <= 2,
+        "纵向深浅颜色：上下颜色应基本一致：top={top:?} bottom={bottom:?}"
+    );
+}

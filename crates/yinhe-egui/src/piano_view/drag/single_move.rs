@@ -33,6 +33,8 @@ pub(crate) fn single_note_move_frame(
     if let Some((trk, orig_start, orig_key, orig_end, press_tick, last_dk, alt, orig_id)) =
         state.sel_note_move
     {
+        let note_vel = crate::piano_view::pencil::note_velocity(midi, trk, orig_start, orig_key)
+            .unwrap_or(100);
         // Drag：实时显示 ghost + hidden + tooltip
         if pointer.primary_down()
             && !pointer.primary_pressed()
@@ -69,9 +71,13 @@ pub(crate) fn single_note_move_frame(
             if eff_dt != 0 || eff_dk != 0 {
                 state.single_note_had_moved = true;
             }
-            state
-                .ghost_notes
-                .push((new_start, new_start + (orig_end - orig_start), new_key, trk));
+            state.ghost_notes.push((
+                new_start,
+                new_start + (orig_end - orig_start),
+                new_key,
+                trk,
+                note_vel,
+            ));
             // Alt（复制模式）：原音符保留可见，不 push hidden_notes。
             if !alt {
                 state.hidden_notes.push((trk, orig_start, orig_key));
@@ -175,6 +181,7 @@ pub(crate) fn single_note_move_frame(
                         new_start + (orig_end - orig_start),
                         new_key,
                         trk,
+                        note_vel,
                     ));
                 }
             } else {
@@ -194,6 +201,7 @@ pub(crate) fn single_note_move_frame(
                     new_start + (orig_end - orig_start),
                     new_key,
                     trk,
+                    note_vel,
                 ));
                 state.hidden_notes.push((trk, orig_start, orig_key));
             }

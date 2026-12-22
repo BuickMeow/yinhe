@@ -4,8 +4,9 @@ const BORDER_DARKEN_FACTOR: f32 = 0.4;
 // 默认 0.75，比边框（BORDER_DARKEN_FACTOR=0.4）亮，又与音符本色保持适中差距。
 const MAX_SEL_RECTS: u32 = 32u;
 // 填充色的力度淡化上限：力度 0 → 向背景方向混合 50%，力度 127 → 原色。
-// 方向随主题翻转（暗色向黑、亮色向白），保留色相。仅用于纵向 PR（横向 PR
-// 改用填充高度，见 fill_ratio）；ghost 层 vel=127 保持原色。
+// 方向随主题翻转（暗色向黑、亮色向白），保留色相。用于 PR 的深浅颜色模式；
+// 底部向上/从左向右模式改用 fill_ratio 几何填充（横纵向 PR 一致）。
+// ghost 层保留源音符力度以沿用同一套样式。
 const MAX_FILL_FADE: f32 = 0.5;
 // 选中填充：向「与背景对比最强的一极」混合的比例（暗色偏白、亮色偏黑）。
 const SELECTED_CONTRAST: f32 = 0.7;
@@ -258,10 +259,10 @@ struct VertexOutput {
     @location(2) half_size: vec2<f32>,
     @location(3) radius: f32,
     @location(4) border_width: f32,
-    /// 填充色（描边仍用 color）：PR/AR 音符按选中计算；横向 PR 的力度改由
-    /// fill_ratio 表达，其余路径等于 color.rgb。
+    /// 填充色（描边仍用 color）：PR 音符按选中/颜色淡化模式计算；
+    /// AR 等其它路径等于 color.rgb。
     @location(5) fill_color: vec3<f32>,
-    /// PR 横向的力度填充高度（0..1）；AR、纵向 PR、decor 恒为 1。
+    /// PR 几何填充模式的力度比例（0..1，横纵向一致）；AR、decor 恒为 1。
     @location(6) @interpolate(flat) fill_ratio: f32,
     /// 音名标签矩形 (left, top, width, height)，局部坐标（与 fragment 的 p 同系）；
     /// width<=0 表示不显示（非 PR/纵向/ghost/文字放不下）。
@@ -566,28 +567,27 @@ fn note_geometry(
 
     // 填充色：仅 PR（mode==1）按选中/力度变化；AR 等其它模式保持原色。
     // 几何填充模式：力度由 fill_ratio 表达，填充色保持稳定；
-    // 深浅颜色模式：保留最初的整块颜色淡化。
+    // 深浅颜色模式：整块颜色淡化。横/纵向都遵守同一设置，选中态只是换个
+    // 高对比底色，仍然叠加力度淡化，改动力度时立刻能看出来。
     let fade_target = select(vec3<f32>(1.0), vec3<f32>(0.0), u.dark_theme != 0u);
     let selected_target = select(vec3<f32>(0.0), vec3<f32>(1.0), u.dark_theme != 0u);
-    // 纵向 PR 保持原来的整块颜色淡化：纵向音符的长边是时间长度，
-    // 按长边填充会把力度和 gate 混在一起。
-    let geometry_fill = u.mode == 1u && u.orientation == 0u && u.velocity_fill_mode != 2u;
-    if u.mode == 1u && (u.velocity_fill_mode == 2u || u.orientation == 1u) {
+    let geometry_fill = u.mode == 1u && u.velocity_fill_mode != 2u;
+    if u.mode == 1u {
+        var fill_source = base_color.rgb;
         if selected {
-            out.fill_color = mix(base_color.rgb, selected_target, SELECTED_CONTRAST);
-        } else {
-            let fade = (1.0 - f32(vel) / 127.0) * MAX_FILL_FADE;
-            out.fill_color = mix(base_color.rgb, fade_target, fade);
+            fill_source = mix(base_color.rgb, selected_target, SELECTED_CONTRAST);
         }
-    } else if u.mode == 1u && selected {
-        out.fill_color = mix(base_color.rgb, selected_target, SELECTED_CONTRAST);
-    } else if u.mode == 1u {
-        out.fill_color = base_color.rgb;
+        if u.velocity_fill_mode == 2u {
+            let fade = (1.0 - f32(vel) / 127.0) * MAX_FILL_FADE;
+            out.fill_color = mix(fill_source, fade_target, fade);
+        } else {
+            out.fill_color = fill_source;
+        }
     } else {
         out.fill_color = base_color.rgb;
     }
 
-    // 几何填充只用于横向 PR；纵向 PR / 深浅颜色模式保持整块。
+    // 几何填充：力度沿短轴填充，横/纵向 PR 都启用。
     if geometry_fill {
         out.fill_ratio = clamp(f32(vel) / 127.0, 0.0, 1.0);
     } else {
@@ -876,8 +876,8 @@ fn apply_note_label(in: VertexOutput, p: vec2<f32>, color: vec4<f32>) -> vec4<f3
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let base_color = in.color;
-    // 几何填充模式（横向 PR + 力度高度/宽度）：未填充体也是一块可见面积。
-    let geometry_fill = u.mode == 1u && u.orientation == 0u && u.velocity_fill_mode != 2u;
+    // 几何填充模式（PR + 力度高度/宽度，横纵向一致）：未填充体也是一块可见面积。
+    let geometry_fill = u.mode == 1u && u.velocity_fill_mode != 2u;
     // 边框色：有描边时向黑加深；无描边（border_width==0，如 AR）时直接用填充色，
     // 否则抗锯齿边缘仍会混入暗化色（BORDER_DARKEN_FACTOR=0.4），窄音符整体偏暗。
     var border_color = select(

@@ -6,7 +6,8 @@ use yinhe_types::{ArRowLayout, ArrangementView};
 use yinhe_wgpu::{InstanceRenderer, layer_cache_key};
 use yinhe_wgpu::{build_arr_notes_culled, build_ghost_notes};
 
-use crate::piano_view::drag::{GhostNote, HiddenNote};
+use super::types::GhostNote;
+use crate::piano_view::drag::HiddenNote;
 
 /// 绘制轨道条纹背景。
 #[allow(clippy::too_many_arguments)]

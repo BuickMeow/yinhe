@@ -25,9 +25,12 @@ pub(crate) fn single_note_resize_frame(
     total_ticks: f64,
     pencil_note_drag: &mut Option<yinhe_types::PencilNoteDrag>,
     pointer: &egui::PointerState,
+    midi: Option<&dyn yinhe_types::NoteSource>,
 ) {
     // ── Single-note edge resize: 直接伸缩音符（不用先选中，与铅笔一致）──
     if let Some((side, trk, orig_start, orig_end, orig_key, orig_id)) = state.sel_note_resize {
+        let note_vel = crate::piano_view::pencil::note_velocity(midi, trk, orig_start, orig_key)
+            .unwrap_or(100);
         let (boundary_tick, other_tick) = match side {
             ResizeSide::Right => (orig_end as f64, orig_start as f64),
             ResizeSide::Left => (orig_start as f64, orig_end as f64),
@@ -55,14 +58,22 @@ pub(crate) fn single_note_resize_frame(
             // ghost = 新形状，hidden = 原音符
             match side {
                 ResizeSide::Right => {
-                    state
-                        .ghost_notes
-                        .push((orig_start, new_boundary as u32, orig_key, trk));
+                    state.ghost_notes.push((
+                        orig_start,
+                        new_boundary as u32,
+                        orig_key,
+                        trk,
+                        note_vel,
+                    ));
                 }
                 ResizeSide::Left => {
-                    state
-                        .ghost_notes
-                        .push((new_boundary as u32, orig_end, orig_key, trk));
+                    state.ghost_notes.push((
+                        new_boundary as u32,
+                        orig_end,
+                        orig_key,
+                        trk,
+                        note_vel,
+                    ));
                 }
             }
             state.hidden_notes.push((trk, orig_start, orig_key));
@@ -106,9 +117,13 @@ pub(crate) fn single_note_resize_frame(
                             new_end_tick: new_boundary as u32,
                         });
                         // Keep ghost/hidden alive on the release frame
-                        state
-                            .ghost_notes
-                            .push((orig_start, new_boundary as u32, orig_key, trk));
+                        state.ghost_notes.push((
+                            orig_start,
+                            new_boundary as u32,
+                            orig_key,
+                            trk,
+                            note_vel,
+                        ));
                     }
                     ResizeSide::Left => {
                         *pencil_note_drag = Some(yinhe_types::PencilNoteDrag::ResizeLeft {
@@ -118,9 +133,13 @@ pub(crate) fn single_note_resize_frame(
                             key: orig_key,
                             new_start_tick: new_boundary as u32,
                         });
-                        state
-                            .ghost_notes
-                            .push((new_boundary as u32, orig_end, orig_key, trk));
+                        state.ghost_notes.push((
+                            new_boundary as u32,
+                            orig_end,
+                            orig_key,
+                            trk,
+                            note_vel,
+                        ));
                     }
                 }
                 state.hidden_notes.push((trk, orig_start, orig_key));

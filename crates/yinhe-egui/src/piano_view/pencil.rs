@@ -305,6 +305,7 @@ pub(crate) fn pencil_frame(
             (tick + default_gate_len) as u32,
             key,
             track_idx,
+            100,
         ));
     }
 
@@ -394,7 +395,7 @@ pub(crate) fn pencil_frame(
                             duration_ticks: (current_end - *s_tick) as u32,
                         }));
                     }
-                    ghost_notes.push((*s_tick as u32, current_end as u32, *s_key, track_idx));
+                    ghost_notes.push((*s_tick as u32, current_end as u32, *s_key, track_idx, 100));
 
                     // ── Tooltip：显示 key / tick / gate ──
                     let gate = (current_end - *s_tick) as u32;
@@ -475,7 +476,13 @@ pub(crate) fn pencil_frame(
                 // Show ghost at the dragged position for visual feedback.
                 // The original note stays in place until release.
                 let new_end = new_start + (*orig_end - *orig_tick);
-                ghost_notes.push((new_start, new_end, new_key, *trk));
+                ghost_notes.push((
+                    new_start,
+                    new_end,
+                    new_key,
+                    *trk,
+                    note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
+                ));
                 hidden_notes.push((*trk, *orig_tick, *orig_key));
 
                 // ── Tooltip：显示有效 ±key / ±tick（已按量化 snap 与边界约束）──
@@ -534,7 +541,13 @@ pub(crate) fn pencil_frame(
                     .min(u32::MAX as f64) as u32;
 
                 // Show ghost and hide original note
-                ghost_notes.push((*orig_tick, new_end, *orig_key, *trk));
+                ghost_notes.push((
+                    *orig_tick,
+                    new_end,
+                    *orig_key,
+                    *trk,
+                    note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
+                ));
                 hidden_notes.push((*trk, *orig_tick, *orig_key));
 
                 // ── Tooltip：显示 ±gate（新长度 - 原长度）──
@@ -592,7 +605,13 @@ pub(crate) fn pencil_frame(
                 let new_start = new_start.min(max_start);
 
                 // Show ghost and hide original note
-                ghost_notes.push((new_start, *orig_end, *orig_key, *trk));
+                ghost_notes.push((
+                    new_start,
+                    *orig_end,
+                    *orig_key,
+                    *trk,
+                    note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
+                ));
                 hidden_notes.push((*trk, *orig_tick, *orig_key));
 
                 // ── Tooltip：显示 ±tick / ±gate（左端变化量 + 长度变化量）──

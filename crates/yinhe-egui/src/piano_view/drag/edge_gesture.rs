@@ -99,7 +99,7 @@ fn rebuild_warp_ghost(
         }
         state
             .ghost_notes
-            .push((new_start, new_end, info.key, info.track));
+            .push((new_start, new_end, info.key, info.track, info.velocity));
         if f64::from(info.start_tick) < tick_hi && f64::from(info.end_tick) > tick_lo {
             state
                 .hidden_notes

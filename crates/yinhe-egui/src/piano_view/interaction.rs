@@ -16,7 +16,7 @@ use super::types::{PianoViewEvent, PianoViewFeedback, PrBlockedEdit, PrEditBlock
 
 pub(crate) struct InteractionOutput {
     pub(crate) effective_tool: Tool,
-    pub(crate) ghost_notes: Vec<(u32, u32, u8, u16)>,
+    pub(crate) ghost_notes: Vec<(u32, u32, u8, u16, u8)>,
     /// ghost 是否为「选中态预览」（选择工具拖动）：渲染时按选中样式加深，
     /// 与选框/深色选区一起移动（铅笔/刷子预览保持原色）。
     pub(crate) ghost_selected: bool,
@@ -58,7 +58,7 @@ pub(crate) fn dispatch(
     feedback: &mut PianoViewFeedback<'_>,
     default_gate: Option<u32>,
 ) -> InteractionOutput {
-    let mut ghost_notes: Vec<(u32, u32, u8, u16)> = Vec::new();
+    let mut ghost_notes: Vec<(u32, u32, u8, u16, u8)> = Vec::new();
     let mut ghost_selected = false;
     let mut hidden_notes: HashSet<(u16, u32, u8)> = HashSet::new();
     let effective_tool = super::tool::effective_tool(

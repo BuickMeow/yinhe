@@ -337,7 +337,7 @@ fn fill_transform_ghost(
         }
         state
             .ghost_notes
-            .push((new_start, new_end, new_key, info.track));
+            .push((new_start, new_end, new_key, info.track, info.velocity));
     }
 }
 

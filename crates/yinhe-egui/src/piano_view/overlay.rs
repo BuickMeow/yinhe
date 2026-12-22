@@ -1,6 +1,18 @@
 use eframe::egui;
 use egui_material_icons::icons::ICON_CHECK;
 
+/// 与 shader `mix(base_color, fade_target, fade)` 对应的 sRGB 颜色混合。
+fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| egui::lerp(f32::from(x)..=f32::from(y), t).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
 use yinhe_types::{PianoRollView, TimeSigEvent};
 
 use super::types::RULER_H;
@@ -52,6 +64,9 @@ pub(crate) fn draw_overlays(
     playing_keys: &[Option<u16>; yinhe_types::KEY_COUNT],
     track_colors: &[[f32; 4]],
     velocity_ghost_notes: &[super::types::VelocityGhostNote],
+    velocity_fill_mode: u32,
+    note_unfilled_factor: f32,
+    note_outline: bool,
     cursor_tick: &mut Option<f64>,
     effective_tool: crate::widgets::tools_panel::Tool,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
@@ -287,8 +302,8 @@ pub(crate) fn draw_overlays(
     }
 
     // ── 力度拖动 ghost：PR 下缘拖动的实时力度预览 ──
-    // 画在 GPU 内容与选框之上，避免依赖 ghost 层的力度填充路径；
-    // 横向 PR 用底部向上填充，纵向 PR 用整块透明度表达。
+    // 与音符 shader 使用同一套力度显示设置（底部向上 / 从左向右 / 颜色淡化，
+    // 未填充亮度与描边），横纵向 PR 一致；不再写死成半透明或固定比例。
     for &(start, end, key, track, velocity) in velocity_ghost_notes {
         let local = crate::selection::drag::music_sel_to_pixel_rect(
             view,
@@ -311,24 +326,48 @@ pub(crate) fn draw_overlays(
             .map(|c| crate::theme::rgba_to_color32((c[0], c[1], c[2], c[3])))
             .unwrap_or_else(crate::theme::accent);
         let frac = f32::from(velocity.clamp(1, 127)) / 127.0;
-        // 先用接近行背景的实色盖住原音符，力度下降时才能看出变短，
-        // 而不是旧音符的满格填充从下方透出来。
+        // 先用接近行背景的实色盖住原音符，避免旧音符透出来干扰预览。
         painter.rect_filled(rect, 0.0, crate::theme::island_bg().gamma_multiply(0.92));
-        if view.is_vertical() {
-            painter.rect_filled(rect, 0.0, color.gamma_multiply(0.25 + 0.55 * frac));
+        let unfilled = color.gamma_multiply(note_unfilled_factor.clamp(0.0, 1.0));
+        let border = if note_outline {
+            color.gamma_multiply(0.4)
         } else {
-            let fill = egui::Rect::from_min_max(
-                egui::pos2(rect.min.x, rect.max.y - rect.height() * frac),
-                rect.max,
-            );
-            painter.rect_filled(fill, 0.0, color.gamma_multiply(0.55));
+            unfilled
+        };
+        if velocity_fill_mode == 2 {
+            // 深浅颜色：整块按力度淡化到亮/暗极（与 shader MAX_FILL_FADE 一致）。
+            let fade = (1.0 - frac) * 0.5;
+            let target = if crate::theme::dark_mode() {
+                egui::Color32::BLACK
+            } else {
+                egui::Color32::WHITE
+            };
+            painter.rect_filled(rect, 0.0, mix_color(color, target, fade));
+        } else {
+            painter.rect_filled(rect, 0.0, unfilled);
+            let fill_rect = if velocity_fill_mode == 1 {
+                // 从左向右。
+                egui::Rect::from_min_max(
+                    rect.min,
+                    egui::pos2(rect.min.x + rect.width() * frac, rect.max.y),
+                )
+            } else {
+                // 底部向上（默认；横纵向 PR 都按屏幕方向）。
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x, rect.max.y - rect.height() * frac),
+                    rect.max,
+                )
+            };
+            painter.rect_filled(fill_rect, 0.0, color);
         }
-        painter.rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, color.gamma_multiply(0.9)),
-            egui::StrokeKind::Inside,
-        );
+        if note_outline || velocity_fill_mode != 2 {
+            painter.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 
     // ── Draw selection box on TOP of GPU content ──

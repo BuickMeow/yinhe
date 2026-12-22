@@ -278,7 +278,7 @@ pub(crate) fn frame(
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     total_ticks: f64,
     write_track: Option<u16>,
-) -> Vec<(u32, u32, u8, u16)> {
+) -> Vec<(u32, u32, u8, u16, u8)> {
     let mem_id = ui.scope_id().with("pen_tool");
     let mut mem: PenMemory = ui.data_mut(|d| d.get_persisted(mem_id)).unwrap_or_default();
 
@@ -457,7 +457,7 @@ pub(crate) fn frame(
         (Some(p), Some(track)) => {
             yinhe_editor_core::pen::note_slots(p, quantize, ppq, bar_line_data)
                 .into_iter()
-                .map(|(key, start, end)| (start, end, key, track))
+                .map(|(key, start, end)| (start, end, key, track, 100u8))
                 .collect()
         }
         _ => Vec::new(),

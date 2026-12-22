@@ -541,13 +541,16 @@ pub fn build_key_notes(
 /// on top of the existing notes. Color is fetched from track_colors storage
 /// buffer in the shader (same as regular notes).
 ///
-/// `vel=127` 表示"不参与力度着色"（填充 = 原色），见 shader `MAX_FILL_LIGHTEN`。
+/// `velocity` 保留源音符力度，让 ghost 沿用当前力度显示样式；新建预览可传 127
+/// 表示不参与力度着色。
+#[allow(clippy::too_many_arguments)]
 pub fn build_ghost_note(
     out: &mut Vec<NoteInstance>,
     start_tick: u32,
     end_tick: u32,
     key: u8,
     track: u16,
+    velocity: u8,
     // true = 选中态预览（选择工具拖动）：按选中样式加深，与选框同步移动；
     // false = 新建预览（铅笔/刷子）：保持原色。
     selected: bool,
@@ -556,7 +559,7 @@ pub fn build_ghost_note(
     let mut inst = NoteInstance {
         start_tick,
         end_tick,
-        packed: NoteInstance::pack(key, track, 127),
+        packed: NoteInstance::pack(key, track, velocity),
     };
     inst.set_ghost(true);
     inst.set_selected(selected);
@@ -859,11 +862,11 @@ mod tests {
     fn ghost_note_selected_bit() {
         let theme = GpuTheme::from_base(yinhe_theme::base::BaseColors::DARK);
         let mut out = Vec::new();
-        build_ghost_note(&mut out, 100, 200, 60, 0, true, &theme);
-        build_ghost_note(&mut out, 300, 400, 62, 0, false, &theme);
+        build_ghost_note(&mut out, 100, 200, 60, 0, 90, true, &theme);
+        build_ghost_note(&mut out, 300, 400, 62, 0, 127, false, &theme);
         assert!(out[0].is_selected(), "选择工具拖动的 ghost 应为选中态");
         assert!(!out[1].is_selected(), "铅笔/刷子预览保持非选中");
-        assert_eq!(out[0].velocity(), 127, "ghost 力度位仍为原色基准");
+        assert_eq!(out[0].velocity(), 90, "ghost 应保留源音符力度");
     }
 
     #[test]

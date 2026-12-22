@@ -38,7 +38,7 @@ pub(crate) fn upload_and_prepare(
     note_revisions: &[u64; KEY_COUNT],
     pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
     upload_sync: &mut gpu_upload::UploadSyncState,
-    ghost_notes: &[(u32, u32, u8, u16)],
+    ghost_notes: &[(u32, u32, u8, u16, u8)],
     ghost_selected: bool,
     // 右键擦除拖拽中的深色预览音符 `(start_tick, end_tick, key, track)`：
     // 以选中态深色叠加在音符原位（ghost 层最顶），提示哪些会被删。
@@ -164,7 +164,7 @@ pub(crate) fn upload_and_prepare(
         pianoroll.upload_selection_exclude(&job.exclude_table);
         pianoroll.ensure_layers(1);
         pianoroll.upload_note_layer(0, 0, |out| {
-            for &(start_tick, end_tick, key, track) in ghost_notes {
+            for &(start_tick, end_tick, key, track, velocity) in ghost_notes {
                 if !view.layout.is_visible_key(u16::from(key)) {
                     continue;
                 }
@@ -174,6 +174,7 @@ pub(crate) fn upload_and_prepare(
                     end_tick,
                     key,
                     track,
+                    velocity,
                     ghost_selected,
                     &theme,
                 );
@@ -183,7 +184,9 @@ pub(crate) fn upload_and_prepare(
                 if !view.layout.is_visible_key(u16::from(key)) {
                     continue;
                 }
-                yinhe_wgpu::build_ghost_note(out, start_tick, end_tick, key, track, true, &theme);
+                yinhe_wgpu::build_ghost_note(
+                    out, start_tick, end_tick, key, track, 127, true, &theme,
+                );
             }
             if let Some(h) = velocity_hover
                 && view.layout.is_visible_key(u16::from(h.key))
@@ -234,7 +237,7 @@ pub(crate) fn upload_and_prepare(
             1
         };
         let mut ghost_instances = Vec::new();
-        for &(start_tick, end_tick, key, track) in ghost_notes {
+        for &(start_tick, end_tick, key, track, velocity) in ghost_notes {
             if !view.layout.is_visible_key(u16::from(key)) {
                 continue;
             }
@@ -244,6 +247,7 @@ pub(crate) fn upload_and_prepare(
                 end_tick,
                 key,
                 track,
+                velocity,
                 ghost_selected,
                 &theme,
             );
@@ -259,6 +263,7 @@ pub(crate) fn upload_and_prepare(
                 end_tick,
                 key,
                 track,
+                127,
                 true,
                 &theme,
             );

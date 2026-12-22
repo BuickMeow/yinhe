@@ -4,7 +4,11 @@ use eframe::egui;
 
 use yinhe_types::{ArRow, ArRowLayout, ArrangementView};
 
-use crate::piano_view::drag::{GhostNote, HiddenNote};
+use crate::piano_view::drag::HiddenNote;
+
+/// 走带视图拖拽预览：(start_tick, end_tick, key, track)。
+/// 走带音符不参与 PR 力度填充，不需要力度字段。
+pub(crate) type GhostNote = (u32, u32, u8, u16);
 
 /// 吸附后的选框边界：view 局部坐标 + tick/track 范围。
 pub(crate) struct ArrSnappedBounds {

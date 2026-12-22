@@ -225,6 +225,7 @@ pub(crate) fn sel_drag_frame(
             total_ticks,
             &mut pencil_note_drag,
             &pointer,
+            midi,
         );
         single_note_move_frame(
             ui,

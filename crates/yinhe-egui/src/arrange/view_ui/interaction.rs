@@ -4,7 +4,8 @@ use eframe::egui;
 
 use yinhe_types::{ArRowLayout, ArrangementView};
 
-use crate::piano_view::drag::{GhostNote, HiddenNote};
+use super::types::GhostNote;
+use crate::piano_view::drag::HiddenNote;
 use crate::selection::drag::rect_main_edge_hit;
 
 use super::types::{

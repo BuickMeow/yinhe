@@ -8,8 +8,9 @@ use crate::selection::drag::CollectedNote;
 /// Built once at drag start, reused every frame — eliminates O(N×M) midi lookups.
 pub(crate) type SelDragNoteInfo = CollectedNote;
 
-/// 拖拽预览的幽灵音符：(start_tick, end_tick, key, track)。
-pub(crate) type GhostNote = (u32, u32, u8, u16);
+/// 拖拽预览的幽灵音符：(start_tick, end_tick, key, track, velocity)。
+/// velocity 保留源音符力度，让 ghost 沿用当前力度显示样式。
+pub(crate) type GhostNote = (u32, u32, u8, u16, u8);
 /// 拖拽时隐藏的原音符：(track, start_tick, key)。
 pub(crate) type HiddenNote = (u16, u32, u8);
 

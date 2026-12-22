@@ -187,7 +187,7 @@ pub(crate) fn brush_frame(
             let track = track.unwrap_or(0);
             s.cells
                 .iter()
-                .map(|&(key, start)| (start, start.saturating_add(interval), key, track))
+                .map(|&(key, start)| (start, start.saturating_add(interval), key, track, 100u8))
                 .collect()
         })
         .unwrap_or_default();

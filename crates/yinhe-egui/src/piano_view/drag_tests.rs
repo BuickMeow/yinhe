@@ -1678,7 +1678,7 @@ fn run_pen_frame(
     raw: egui::RawInput,
     view: &mut yinhe_types::PianoRollView,
     path: &mut Option<yinhe_editor_core::pen::PenPath>,
-) -> Vec<(u32, u32, u8, u16)> {
+) -> Vec<(u32, u32, u8, u16, u8)> {
     let mut ghosts = Vec::new();
     ctx.run_ui(raw, |ui| {
         ghosts = crate::piano_view::pen_tool::frame(
@@ -1895,14 +1895,14 @@ fn pen_preview_ghosts_match_generated_slots() {
     );
 
     assert!(!ghosts.is_empty(), "两锚点线段应产生预览 ghost");
-    let expected: Vec<(u32, u32, u8, u16)> = yinhe_editor_core::pen::note_slots(
+    let expected: Vec<(u32, u32, u8, u16, u8)> = yinhe_editor_core::pen::note_slots(
         path.as_ref().unwrap(),
         QuantizePreset::Fraction(1, 16),
         480,
         None,
     )
     .into_iter()
-    .map(|(key, start, end)| (start, end, key, 0))
+    .map(|(key, start, end)| (start, end, key, 0, 100))
     .collect();
     assert_eq!(ghosts, expected, "预览应与生成完全一致");
 }
@@ -2171,7 +2171,7 @@ fn note_drag_ghost_survives_viewport_cull() {
     // 拖到视口内（避免触发 auto-scroll）：tick 1080→1050，位移 -30。
     let drag = egui::pos2(1250.0, 570.0);
     let mut run = |raw: egui::RawInput, inject: bool| {
-        let mut out = (0usize, 0usize, Vec::<(u32, u32, u8, u16)>::new());
+        let mut out = (0usize, 0usize, Vec::<(u32, u32, u8, u16, u8)>::new());
         ctx.run_ui(raw, |ui| {
             let (ghosts, hidden, _, _, _, _) = sel_drag_frame(
                 ui,
@@ -2245,11 +2245,11 @@ fn note_drag_ghost_survives_viewport_cull() {
     );
     assert!(hidden_count > 0, "拖动帧必须隐藏原音符");
     // ghost 必须跟随拖动（tick/key 随指针/auto-scroll 变化，而非停在原位）。
-    // 原位快照为 (1080, 1380, 70, 0)（press 帧）；拖动到 (1250, 570) 后
+    // 原位快照为 (1080, 1380, 70, 0, 100)（press 帧）；拖动到 (1250, 570) 后
     // tick/key 都应改变。
     assert_ne!(
         ghosts[0],
-        (1080, 1380, 70, 0),
+        (1080, 1380, 70, 0, 100),
         "ghost 应随拖动移动，实际 {ghosts:?}"
     );
 }

@@ -67,7 +67,7 @@ struct DragCollect<'a> {
 
 /// 可见 ghost / hidden / 试听候选批次。
 type VisibleDragBatch = (
-    Vec<(u32, u32, u8, u16)>,
+    Vec<(u32, u32, u8, u16, u8)>,
     Vec<(u16, u32, u8)>,
     Vec<(u8, u16, u32, u32, u8)>,
 );
@@ -193,7 +193,7 @@ fn collect_visible_drag(
         {
             continue;
         }
-        ghosts.push((new_tick, new_end, new_key, info.track));
+        ghosts.push((new_tick, new_end, new_key, info.track, info.velocity));
         if info.velocity > 1 {
             previews.push((new_key, info.track, new_tick, length, info.velocity));
         }

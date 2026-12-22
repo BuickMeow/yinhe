@@ -74,6 +74,7 @@ pub(crate) fn sel_resize_frame(
                                 new_end,
                                 info.key,
                                 info.track,
+                                info.velocity,
                             ));
                         }
                         if (info.start_tick as f64) < tick_hi && (info.end_tick as f64) > tick_lo {
@@ -93,6 +94,7 @@ pub(crate) fn sel_resize_frame(
                                 info.end_tick,
                                 info.key,
                                 info.track,
+                                info.velocity,
                             ));
                         }
                         if (info.start_tick as f64) < tick_hi && (info.end_tick as f64) > tick_lo {
@@ -172,6 +174,7 @@ pub(crate) fn sel_resize_frame(
                                     new_end,
                                     info.key,
                                     info.track,
+                                    info.velocity,
                                 ));
                             }
                             if (info.start_tick as f64) < tick_hi
@@ -193,6 +196,7 @@ pub(crate) fn sel_resize_frame(
                                     info.end_tick,
                                     info.key,
                                     info.track,
+                                    info.velocity,
                                 ));
                             }
                             if (info.start_tick as f64) < tick_hi

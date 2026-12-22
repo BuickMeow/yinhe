@@ -184,7 +184,16 @@ pub(super) fn upload_pianoroll(
     let theme = yinhe_theme::current_gpu_theme();
     t.renderer.upload_note_layer(2, ghost_key, |out| {
         for &(start, end, key, track) in preview.ghost.iter() {
-            yinhe_wgpu::build_ghost_note(out, start, end, key, track, preview.selected, &theme);
+            yinhe_wgpu::build_ghost_note(
+                out,
+                start,
+                end,
+                key,
+                track,
+                127,
+                preview.selected,
+                &theme,
+            );
         }
     });
 
