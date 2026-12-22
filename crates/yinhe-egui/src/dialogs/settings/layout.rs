@@ -612,32 +612,6 @@ pub(crate) fn text_link_button(
     resp
 }
 
-/// 搜索框（UI Kit）：未在设置页主流程使用，保留给后续设置搜索工具。
-#[allow(dead_code)]
-pub(crate) fn settings_search_box(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    width: f32,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    hint: &str,
-) -> bool {
-    let tokens = Tokens::active(ui.ctx());
-    let te_id = ui.scope_id().with(&id_salt);
-    let resp = controls::search_field(
-        ui,
-        &tokens,
-        text,
-        width / tokens.factor,
-        hint,
-        id_salt,
-        true,
-    );
-    if ui.input(|i| i.key_pressed(egui::Key::K) && (i.modifiers.command || i.modifiers.ctrl)) {
-        ui.memory_mut(|m| m.request_focus(te_id));
-    }
-    resp.changed()
-}
-
 /// 按候选文案实测下拉宽度（含左右内边距与右侧箭头），贴合设计稿的内容宽度。
 pub(crate) fn combo_width_for<'a>(ui: &egui::Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
     let tokens = crate::ui_kit::tokens::Tokens::active(ui.ctx());

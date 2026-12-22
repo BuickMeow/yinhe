@@ -25,3 +25,8 @@ pub(crate) fn mod_key() -> &'static str {
         "Ctrl+"
     }
 }
+
+/// 搜索输入框的聚焦快捷键显示文本：macOS 为 `⌘K`，其他平台为 `Ctrl+K`。
+pub(crate) fn search_shortcut_label() -> String {
+    format!("{}K", mod_key())
+}

@@ -282,8 +282,15 @@ pub(crate) fn text_field(
     enabled: bool,
 ) -> Response {
     text_field_impl(
-        ui, tokens, text, width, hint, None, id_salt, false, false, enabled,
+        ui, tokens, text, width, hint, None, id_salt, false, false, None, enabled,
     )
+}
+
+/// 输入框尾部快捷键提示：显示在控件内部右侧，并占用输入区空间。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InputShortcut<'a> {
+    pub label: &'a str,
+    pub key: egui::Key,
 }
 
 /// 带搜索图标的输入框（设置侧栏搜索样式）。
@@ -306,6 +313,35 @@ pub(crate) fn search_field(
         id_salt,
         true,
         false,
+        None,
+        enabled,
+    )
+}
+
+/// 带尾部快捷键的搜索输入框：快捷键与文字共享控件真实垂直中心，
+/// 输入区右侧为快捷键预留空间，按下主修饰键 + 快捷键时聚焦输入框。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_field_with_shortcut(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    text: &mut String,
+    width: f32,
+    hint: &str,
+    shortcut: InputShortcut<'_>,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    enabled: bool,
+) -> Response {
+    text_field_impl(
+        ui,
+        tokens,
+        text,
+        width,
+        hint,
+        Some(egui_material_icons::icons::ICON_SEARCH),
+        id_salt,
+        true,
+        false,
+        Some(shortcut),
         enabled,
     )
 }
@@ -410,7 +446,7 @@ pub(crate) fn password_field(
     enabled: bool,
 ) -> Response {
     text_field_impl(
-        ui, tokens, text, width, hint, None, id_salt, false, true, enabled,
+        ui, tokens, text, width, hint, None, id_salt, false, true, None, enabled,
     )
 }
 
@@ -425,6 +461,7 @@ fn text_field_impl(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     compact_text: bool,
     password: bool,
+    trailing_shortcut: Option<InputShortcut<'_>>,
     enabled: bool,
 ) -> Response {
     let h = crate::widgets::control::h(ui.ctx());
@@ -485,25 +522,58 @@ fn text_field_impl(
         } else {
             pad_x
         };
-    let right = rect.max.x - pad_x;
+    // 尾部快捷键与输入框共享控件真实垂直中心；输入区右侧为它预留空间。
+    let trailing = trailing_shortcut.map(|shortcut| {
+        let color = if enabled {
+            tokens.palette.text_3
+        } else {
+            tokens.color(ColorRole::Disabled)
+        };
+        let galley = typography::layout_no_wrap(
+            ui.painter(),
+            tokens,
+            TypeStyle::Micro,
+            color,
+            shortcut.label,
+        );
+        let right = rect.max.x - pad_x;
+        let shortcut_left = (right - galley.size().x).max(rect.min.x);
+        (shortcut, galley, shortcut_left, color)
+    });
+    let right = trailing
+        .as_ref()
+        .map_or(rect.max.x - pad_x, |t| t.2 - tokens.px(8.0));
+    let right = right.max(left + 1.0);
     let inner = egui::Rect::from_min_max(
         egui::pos2(left, rect.center().y - text_h * 0.5),
         egui::pos2(right, rect.center().y + text_h * 0.5),
     );
+    if let Some((_, galley, shortcut_left, color)) = &trailing {
+        ui.painter().galley(
+            egui::pos2(*shortcut_left, rect.center().y - galley.size().y * 0.5),
+            galley.clone(),
+            *color,
+        );
+    }
     if text.is_empty() && !hint.is_empty() {
         let style = if compact_text {
             TypeStyle::Label
         } else {
             TypeStyle::Body
         };
-        let _ = typography::paint_line(
+        let color = tokens.color(ColorRole::Disabled);
+        let galley = typography::layout_truncated(
             ui.painter(),
             tokens,
             style,
-            tokens.color(ColorRole::Disabled),
+            color,
             hint,
-            inner,
-            false,
+            inner.width().max(1.0),
+        );
+        ui.painter().galley(
+            egui::pos2(inner.min.x, inner.center().y - galley.size().y * 0.5),
+            galley,
+            color,
         );
     }
     let mut te = egui::TextEdit::singleline(text)
@@ -530,6 +600,12 @@ fn text_field_impl(
     let resp = ui.put(inner, te);
     ui.visuals_mut().override_text_color = prev_override;
     ui.spacing_mut().interact_size.y = prev_interact_y;
+    if enabled
+        && let Some(shortcut) = trailing_shortcut
+        && ui.input(|i| i.key_pressed(shortcut.key) && (i.modifiers.command || i.modifiers.ctrl))
+    {
+        ui.memory_mut(|m| m.request_focus(te_id));
+    }
     if focused {
         ui.painter().rect_stroke(
             rect,
@@ -1534,16 +1610,33 @@ mod tests {
         );
     }
 
-    fn painted_text_center_y(h: &egui_kittest::Harness<'_, String>, text: &str) -> f32 {
-        h.output()
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(t) if t.galley.text() == text => {
-                    Some(t.pos.y + t.galley.size().y * 0.5)
+    fn collect_text_rects(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_owned(),
+                egui::Rect::from_min_size(t.pos, t.galley.size()),
+            )),
+            egui::Shape::Vec(items) => {
+                for item in items {
+                    collect_text_rects(item, out);
                 }
-                _ => None,
-            })
+            }
+            _ => {}
+        }
+    }
+
+    fn painted_text_rects(h: &egui_kittest::Harness<'_, String>) -> Vec<(String, egui::Rect)> {
+        let mut out = Vec::new();
+        for clipped in &h.output().shapes {
+            collect_text_rects(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn painted_text_center_y(h: &egui_kittest::Harness<'_, String>, text: &str) -> f32 {
+        painted_text_rects(h)
+            .into_iter()
+            .find_map(|(painted, rect)| (painted == text).then_some(rect.center().y))
             .unwrap_or_else(|| panic!("未绘制文字 {text:?}"))
     }
 
@@ -1585,6 +1678,90 @@ mod tests {
         assert!(
             (cleared_hint_cy - hint_cy).abs() < 0.75,
             "清空后占位提示应回到原位：cleared={cleared_hint_cy} first={hint_cy}"
+        );
+    }
+
+    #[test]
+    fn search_shortcut_label_matches_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        assert_eq!(crate::chrome::search_shortcut_label(), expected);
+    }
+
+    #[test]
+    fn search_shortcut_shares_control_center_reserves_input_space_and_focuses() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(260.0, 120.0))
+            .build_ui_state(
+                |ui, text: &mut String| {
+                    let tokens = Tokens::new(ui.ctx(), false);
+                    // 模拟设置侧栏：父槽位 32 高，真实输入控件 24 高并贴槽位顶部。
+                    let slot =
+                        egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(220.0, 32.0));
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(slot)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                        |ui| {
+                            let label = crate::chrome::search_shortcut_label();
+                            search_field_with_shortcut(
+                                ui,
+                                &tokens,
+                                text,
+                                200.0,
+                                "这是一个非常非常长的搜索提示文字，用来验证不会压到快捷键",
+                                InputShortcut {
+                                    label: &label,
+                                    key: egui::Key::K,
+                                },
+                                "shortcut_search",
+                                true,
+                            );
+                        },
+                    );
+                },
+                String::new(),
+            );
+        h.step();
+        h.step();
+        let shortcut_label = crate::chrome::search_shortcut_label();
+        let shortcut = painted_text_rects(&h)
+            .into_iter()
+            .find_map(|(text, rect)| (text == shortcut_label).then_some(rect))
+            .expect("应绘制平台搜索快捷键");
+        let input_rect = h.get_by_role(egui::Role::TextInput).rect();
+        assert!(
+            (shortcut.center().y - input_rect.center().y).abs() < 0.5,
+            "快捷键应与真实控件同垂直中心：shortcut={shortcut:?} input={input_rect:?}"
+        );
+        let tokens = Tokens::new(&h.ctx, false);
+        let reserved_gap = tokens.px(8.0);
+        assert!(
+            input_rect.max.x <= shortcut.min.x - reserved_gap + 0.5,
+            "输入区应为尾部快捷键预留空间：input={input_rect:?} shortcut={shortcut:?}"
+        );
+        let placeholder = painted_text_rects(&h)
+            .into_iter()
+            .find(|(text, _)| text.contains('…'))
+            .expect("长占位提示应截断");
+        assert!(
+            placeholder.1.max.x <= input_rect.max.x + 0.5,
+            "长占位提示不得压到快捷键：placeholder={:?} input={input_rect:?}",
+            placeholder.1
+        );
+
+        assert!(!h.get_by_role(egui::Role::TextInput).is_focused());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.step();
+        h.step();
+        assert!(
+            h.get_by_role(egui::Role::TextInput).is_focused(),
+            "平台搜索快捷键应聚焦输入框"
         );
     }
 

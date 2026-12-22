@@ -88,17 +88,22 @@ fn draw_sidebar(
     );
     let mut search = settings.ui_session.settings_search.clone();
     let hint = t!("settings.search_hint").to_string();
+    let shortcut_label = crate::chrome::search_shortcut_label();
     let resp = slot_ui(
         ui,
         search_rect,
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
-            controls::search_field(
+            controls::search_field_with_shortcut(
                 ui,
                 tokens,
                 &mut search,
                 w / tokens.factor,
                 &hint,
+                controls::InputShortcut {
+                    label: &shortcut_label,
+                    key: egui::Key::K,
+                },
                 "settings_kit_search",
                 true,
             )
@@ -108,21 +113,6 @@ fn draw_sidebar(
         settings.ui_session.settings_search = search;
         *changed = true;
     }
-    let kbd = typography::layout_no_wrap(
-        ui.painter(),
-        tokens,
-        TypeStyle::Micro,
-        tokens.palette.text_3,
-        "⌘K",
-    );
-    ui.painter().galley(
-        egui::pos2(
-            search_rect.max.x - tokens.px(10.0) - kbd.size().x,
-            search_rect.center().y - kbd.size().y * 0.5,
-        ),
-        kbd,
-        tokens.palette.text_3,
-    );
 
     // 分类导航独立纵向滚动：矮窗或大字号下仍能滚到并点击最后一个分类；
     // 搜索框固定在顶部不随导航滚动。
@@ -271,5 +261,61 @@ mod tests {
             assert_eq!(slots.content.min.x, 176.0);
             assert_eq!(slots.content.max.x, width);
         }
+    }
+
+    #[test]
+    fn settings_search_shortcut_aligns_with_input_and_focuses_it() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(840.0, 620.0))
+            .build_ui_state(
+                |ui, settings: &mut AudioSettings| {
+                    let ctx = ui.ctx().clone();
+                    let tokens = Tokens::new(&ctx, false);
+                    let mut close = false;
+                    let _ = show_category_page(ui, settings, &ctx, &tokens, &mut close);
+                },
+                AudioSettings::default(),
+            );
+        h.run();
+        h.run();
+        let hint = t!("settings.search_hint").to_string();
+        let input = h.get_by_role_and_label(egui::Role::TextInput, hint.as_str());
+        let input_rect = input.rect();
+        let shortcut_label = crate::chrome::search_shortcut_label();
+        let mut shortcut_rect = None;
+        fn find_text(shape: &egui::Shape, text: &str, rect: &mut Option<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    *rect = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        find_text(item, text, rect);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &h.output().shapes {
+            find_text(&clipped.shape, &shortcut_label, &mut shortcut_rect);
+        }
+        let shortcut_rect = shortcut_rect.expect("设置侧栏应绘制平台搜索快捷键");
+        assert!(
+            (shortcut_rect.center().y - input_rect.center().y).abs() < 0.5,
+            "设置侧栏快捷键应与控件中心对齐：shortcut={shortcut_rect:?} input={input_rect:?}"
+        );
+        assert!(!input.is_focused());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.step();
+        h.step();
+        assert!(
+            h.get_by_role_and_label(egui::Role::TextInput, hint.as_str())
+                .is_focused(),
+            "设置侧栏按平台搜索快捷键应聚焦搜索框"
+        );
     }
 }
