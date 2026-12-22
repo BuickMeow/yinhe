@@ -819,8 +819,10 @@ fn prof_tau_voice_caps() {
         }
         cs.set_key_voice_limit(layer);
         engine.synth.cpu_synth = cs;
-        engine.set_max_voices(cap);
-        engine.set_key_voice_limit(layer);
+        engine.set_polyphony(yinhe_types::PolyphonyLimits::new(
+            layer,
+            cap.unwrap_or(yinhe_types::DEFAULT_MAX_VOICES),
+        ));
         engine.handle_command(AudioCommand::Play {
             from_sample: start_sample,
         });

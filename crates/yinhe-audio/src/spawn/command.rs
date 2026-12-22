@@ -61,9 +61,10 @@ pub enum AudioCommand {
     SetAmMs {
         am_ms: Arc<AmMuteMap>,
     },
-    /// Set per-(channel,key) active voice limit (None = unlimited).
-    SetKeyVoiceLimit {
-        limit: Option<usize>,
+    /// 统一设置全局与每键复音上限（已解析，无歧义）。
+    /// 主引擎与试听预览同步应用，并重置自适应预算到新上限。
+    SetPolyphony {
+        limits: yinhe_types::PolyphonyLimits,
     },
     /// 忽略力度 ≤ threshold 的音符（0 = 不忽略）。dispatch 时实时判断，立即生效。
     SetIgnoreVelocity {
@@ -72,10 +73,6 @@ pub enum AudioCommand {
     /// 黑乐谱工作区：自动化只展平纯 MIDI target（CC/PB/RPN/NRPN/Tempo）。
     SetMidiOnlyAutomation {
         midi_only: bool,
-    },
-    /// Set global max voices (None = automatic / system recommended).
-    SetMaxVoices {
-        max: Option<usize>,
     },
     /// Set automation Linear/Curve intermediate event density (tick interval).
     /// Triggers a cc_events rebuild if a model is loaded.
@@ -251,10 +248,9 @@ impl AudioCommand {
             AudioCommand::SetSynthParams { .. } => ("SetSynthParams", false),
             AudioCommand::SkipTracks { .. } => ("SkipTracks", false),
             AudioCommand::SetAmMs { .. } => ("SetAmMs", false),
-            AudioCommand::SetKeyVoiceLimit { .. } => ("SetKeyVoiceLimit", true),
+            AudioCommand::SetPolyphony { .. } => ("SetPolyphony", true),
             AudioCommand::SetIgnoreVelocity { .. } => ("SetIgnoreVelocity", true),
             AudioCommand::SetMidiOnlyAutomation { .. } => ("SetMidiOnlyAutomation", true),
-            AudioCommand::SetMaxVoices { .. } => ("SetMaxVoices", true),
             AudioCommand::SetAutomationDensity { .. } => ("SetAutomationDensity", true),
             AudioCommand::PreviewNotes { .. } => ("PreviewNotes", false),
             AudioCommand::PreviewStop => ("PreviewStop", false),

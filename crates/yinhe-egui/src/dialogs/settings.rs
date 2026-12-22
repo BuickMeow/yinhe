@@ -152,26 +152,16 @@ pub(crate) fn show_viewport(
 
     if let Some(s) = std::rc::Rc::into_inner(settings_rc).and_then(|rc| rc.into_inner()) {
         *settings = s;
-        if settings.key_voice_limit != prev_key_voice_limit
+        let old_polyphony =
+            yinhe_types::PolyphonyConfig::from_raw(prev_key_voice_limit, prev_max_voices)
+                .resolve(yinhe_types::DEFAULT_MAX_VOICES);
+        let new_polyphony = settings.polyphony_limits();
+        if new_polyphony != old_polyphony
             && let Some(audio) = audio
         {
-            audio
-                .handle
-                .send(yinhe_audio::AudioCommand::SetKeyVoiceLimit {
-                    limit: settings.key_voice_limit_option(),
-                });
-        }
-        if settings.max_voices != prev_max_voices
-            && let Some(audio) = audio
-        {
-            let max = if settings.max_voices == 0 {
-                None
-            } else {
-                Some(settings.max_voices as usize)
-            };
-            audio
-                .handle
-                .send(yinhe_audio::AudioCommand::SetMaxVoices { max });
+            audio.handle.send(yinhe_audio::AudioCommand::SetPolyphony {
+                limits: new_polyphony,
+            });
         }
         if (settings.ui_scale - prev_ui_scale).abs() > f32::EPSILON {
             crate::scaling::apply_ui_scale(ctx, settings.ui_scale);

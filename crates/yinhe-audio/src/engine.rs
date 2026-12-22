@@ -459,11 +459,16 @@ impl AudioEngine {
         self.mix.mixer.has_inserts() || self.plugins.instruments.iter().any(|i| i.is_some())
     }
 
-    pub(crate) fn set_max_voices(&mut self, max: Option<usize>) {
-        self.synth.max_voices = max.unwrap_or(crate::DEFAULT_MAX_VOICES);
+    /// 应用统一解析后的复音上限：全局/每键、主合成器与试听预览同口径。
+    pub(crate) fn set_polyphony(&mut self, limits: yinhe_types::PolyphonyLimits) {
+        self.synth.max_voices = limits.global_limit();
         self.synth.cpu_synth.set_max_voices(self.synth.max_voices);
+        self.synth
+            .cpu_synth
+            .set_key_voice_limit(limits.per_key_limit());
         if let Some(preview) = self.synth.preview.as_mut() {
             preview.set_max_voices(self.synth.max_voices);
+            preview.set_key_voice_limit(limits.per_key_limit());
         }
         // 用户显式改上限：清掉自适应状态，预算回到新上限。
         self.synth.voice_budget.reset(self.synth.max_voices);
@@ -496,15 +501,6 @@ impl AudioEngine {
 
     pub(crate) fn set_pending_play(&mut self, from_sample: u64) {
         self.playback.pending_play_from_sample = Some(from_sample);
-    }
-
-    /// 每 (channel, key) 活跃 voice 上限（含 release 层；None = 不限制）。
-    /// 主合成器与预览合成器同步应用，保证试听与播放口径一致。
-    pub(crate) fn set_key_voice_limit(&mut self, limit: Option<usize>) {
-        self.synth.cpu_synth.set_key_voice_limit(limit);
-        if let Some(preview) = self.synth.preview.as_mut() {
-            preview.set_key_voice_limit(limit);
-        }
     }
 
     pub(crate) fn handle_command(&mut self, cmd: AudioCommand) {
@@ -560,17 +556,14 @@ impl AudioEngine {
                         crate::audio_model::build_am_lane_skip(&model, &self.playback.am_ms);
                 }
             }
-            AudioCommand::SetKeyVoiceLimit { limit } => {
-                self.set_key_voice_limit(limit);
+            AudioCommand::SetPolyphony { limits } => {
+                self.set_polyphony(limits);
             }
             AudioCommand::SetIgnoreVelocity { threshold } => {
                 self.synth.ignore_velocity = threshold;
             }
             AudioCommand::SetMidiOnlyAutomation { midi_only } => {
                 self.playback.midi_only_automation = midi_only;
-            }
-            AudioCommand::SetMaxVoices { max } => {
-                self.set_max_voices(max);
             }
             AudioCommand::SetAutomationDensity { density } => {
                 self.playback.automation_density = density.max(1);

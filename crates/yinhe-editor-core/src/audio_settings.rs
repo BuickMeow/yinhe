@@ -413,9 +413,20 @@ impl AudioSettings {
             .unwrap_or_else(|| yinhe_theme::ThemeConfig::from_base(self.theme_base))
     }
 
+    /// 统一复音配置：保留持久化编码语义，由调用方按平台解析默认上限。
+    pub fn polyphony_config(&self) -> yinhe_types::PolyphonyConfig {
+        yinhe_types::PolyphonyConfig::from_raw(self.key_voice_limit, self.max_voices)
+    }
+
+    /// 桌面默认上限下解析后的复音上限（启动/设置/预览/导出共用）。
+    pub fn polyphony_limits(&self) -> yinhe_types::PolyphonyLimits {
+        self.polyphony_config()
+            .resolve(yinhe_types::DEFAULT_MAX_VOICES)
+    }
+
     /// 每键活跃 voice 上限（0 编码为无限制 None）。
     pub fn key_voice_limit_option(&self) -> Option<usize> {
-        (self.key_voice_limit != 0).then_some(self.key_voice_limit as usize)
+        self.polyphony_config().per_key_limit()
     }
 
     /// 力度是否可听：≤ `ignore_velocity` 的音符不发声（播放与编辑器试听一致）。
@@ -472,6 +483,21 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(unlimited.key_voice_limit_option(), None);
+        assert_eq!(unlimited.polyphony_limits().per_key_limit(), None);
+        assert_eq!(
+            unlimited.polyphony_limits().global_limit(),
+            yinhe_types::DEFAULT_MAX_VOICES,
+            "max_voices=0 必须解析为默认上限"
+        );
+        let fixed = AudioSettings {
+            key_voice_limit: 8,
+            max_voices: 512,
+            ..Default::default()
+        };
+        assert_eq!(
+            fixed.polyphony_limits(),
+            yinhe_types::PolyphonyLimits::new(Some(8), 512)
+        );
     }
 
     #[test]

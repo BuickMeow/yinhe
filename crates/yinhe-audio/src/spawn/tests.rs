@@ -45,8 +45,12 @@ fn structural_commands_use_reliable_channel() {
         }
         .is_reliable()
     );
-    assert!(AudioCommand::SetKeyVoiceLimit { limit: Some(4) }.is_reliable());
-    assert!(AudioCommand::SetMaxVoices { max: None }.is_reliable());
+    assert!(
+        AudioCommand::SetPolyphony {
+            limits: yinhe_types::PolyphonyLimits::new(Some(4), 14336),
+        }
+        .is_reliable()
+    );
     assert!(AudioCommand::SetIgnoreVelocity { threshold: 1 }.is_reliable());
     assert!(AudioCommand::SetAutomationDensity { density: 1 }.is_reliable());
     // 可重发/可合并的普通命令仍走有界通道（满了丢弃、下一次操作自愈）。
@@ -103,18 +107,15 @@ fn command_meta_classifies_every_variant() {
             false,
         ),
         (
-            AudioCommand::SetKeyVoiceLimit { limit: None },
-            "SetKeyVoiceLimit",
+            AudioCommand::SetPolyphony {
+                limits: yinhe_types::PolyphonyLimits::new(None, 512),
+            },
+            "SetPolyphony",
             true,
         ),
         (
             AudioCommand::SetIgnoreVelocity { threshold: 0 },
             "SetIgnoreVelocity",
-            true,
-        ),
-        (
-            AudioCommand::SetMaxVoices { max: None },
-            "SetMaxVoices",
             true,
         ),
         (

@@ -20,6 +20,7 @@ pub mod palette;
 pub mod pc_event;
 pub mod piano_roll_view;
 pub mod pitch_layout;
+pub mod polyphony;
 mod source;
 pub mod synth;
 pub mod synth_params;
@@ -59,6 +60,9 @@ pub use piano_roll_view::{Orientation, PianoRollView};
 pub use pitch_layout::{
     HIDDEN_ROW, KeySet, PIANO88_START, PitchLayout, PitchShift, ScaleViewMode, WorkingScale,
 };
+pub use polyphony::{
+    DEFAULT_KEY_VOICE_LIMIT, DEFAULT_MAX_VOICES, GlobalVoiceLimit, PolyphonyConfig, PolyphonyLimits,
+};
 pub use source::NoteSource;
 pub use synth::Interpolation;
 pub use synth_params::{
@@ -69,13 +73,6 @@ pub use time_format::{
     measure_ticks,
 };
 pub use view_base::{PIXELS_PER_TICK_MAX, PIXELS_PER_TICK_MIN, TimelineViewBase};
-
-/// 默认全局 voice 上限（桌面“自动”档）。这是基于 bar148 基准实测的性能目标，
-/// 与容量/槽位无关；实时播放另有 `AdaptiveVoiceBudget` 在该上限以下动态收缩。
-pub const DEFAULT_MAX_VOICES: usize = 14336;
-
-/// 默认每键（每 channel + key）活跃 voice 上限（含 release 层）。
-pub const DEFAULT_KEY_VOICE_LIMIT: usize = 4;
 
 /// 内部音高空间的 key 总数（桶数）。标准 MIDI 只有 128 键（0-127），
 /// yinhe 内部支持 256 键（0-255）：128-255 是扩展音域，数据无损保存，

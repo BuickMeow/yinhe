@@ -479,13 +479,14 @@ pub fn settings_json() -> String {
 
 fn apply_runtime_settings(st: &AudioState) {
     let cfg = settings();
-    st.handle.handle.send(AudioCommand::SetMaxVoices {
-        max: Some(if cfg.max_voices == 0 {
-            auto_max_voices()
-        } else {
-            cfg.max_voices as usize
-        }),
-    });
+    // 移动端没有独立的每键上限设置，沿用合成器默认 4；
+    // 全局 0 按移动端默认上限（512）解析，与桌面共用同一配置解析路径。
+    let limits = yinhe_types::PolyphonyConfig::from_raw(
+        yinhe_types::DEFAULT_KEY_VOICE_LIMIT as u32,
+        cfg.max_voices,
+    )
+    .resolve(auto_max_voices());
+    st.handle.handle.send(AudioCommand::SetPolyphony { limits });
     st.handle.handle.send(AudioCommand::SetIgnoreVelocity {
         threshold: cfg.ignore_velocity,
     });

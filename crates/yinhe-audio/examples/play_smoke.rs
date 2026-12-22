@@ -137,7 +137,12 @@ fn main() {
         if let Ok(cap) = std::env::var("YINHE_BENCH_MAX_VOICES") {
             let max = cap.parse::<usize>().expect("复音数必须是正整数");
             assert!(max > 0);
-            audio.send(AudioCommand::SetMaxVoices { max: Some(max) });
+            audio.send(AudioCommand::SetPolyphony {
+                limits: yinhe_types::PolyphonyLimits::new(
+                    Some(yinhe_types::DEFAULT_KEY_VOICE_LIMIT),
+                    max,
+                ),
+            });
             println!("max_voices={max}");
         }
         let before = audio.underrun_samples();
