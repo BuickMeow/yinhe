@@ -642,7 +642,7 @@ impl App {
                 limit: self.settings.audio().key_voice_limit_option(),
             });
 
-        // 最大复音数（0 = 自动/系统推荐）
+        // 最大复音数（0 = 默认上限）
         let max = if self.settings.audio().max_voices == 0 {
             None
         } else {
