@@ -172,8 +172,8 @@ pub(crate) fn show(
     id_salt: &str,
     cursor_tick: &mut Option<f64>,
 ) -> EventRowsOutcome {
-    // LOOP 行是走带循环的镜像：循环开启自动出现；关闭自动隐藏。
-    state.sync_loop(playback.loop_enabled());
+    // LOOP 行的可见性由各视图自有的 EventRowsState 决定（事件矩阵可分别勾选），
+    // 不能再每帧用 playback.loop_enabled() 覆盖，否则独立复选框会被弹回。
     if state.visible_count() == 0 || full_rect.height() <= 0.0 {
         return EventRowsOutcome {
             event_edit: None,

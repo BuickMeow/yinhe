@@ -26,6 +26,7 @@ pub(crate) fn hover_button(
         inactive_color,
         is_active,
         0.0,
+        false,
         accessible_name,
         None,
         None,
@@ -51,6 +52,7 @@ pub(crate) fn hover_button_sized(
         inactive_color,
         is_active,
         0.0,
+        false,
         accessible_name,
         Some(size),
         None,
@@ -77,6 +79,7 @@ pub(crate) fn hover_button_sized_with_bg(
         inactive_color,
         is_active,
         0.0,
+        false,
         accessible_name,
         Some(size),
         Some(selected_bg),
@@ -102,6 +105,7 @@ pub(crate) fn hover_button_sized_rotated(
         inactive_color,
         is_active,
         angle,
+        false,
         accessible_name,
         Some(size),
         None,
@@ -128,9 +132,38 @@ pub(crate) fn hover_button_sized_rotated_with_bg(
         inactive_color,
         is_active,
         angle,
+        false,
         accessible_name,
         Some(size),
         Some(selected_bg),
+    )
+}
+
+/// 与 [`hover_button_sized_rotated`] 同款，并可沿水平轴镜像图标。
+/// 先绕中心旋转 `angle`，再以按钮中心为轴做左右镜像。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hover_button_sized_transformed(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_id: egui::FontId,
+    size: egui::Vec2,
+    inactive_color: egui::Color32,
+    is_active: bool,
+    angle: f32,
+    mirror_x: bool,
+    accessible_name: &str,
+) -> egui::Response {
+    hover_button_impl(
+        ui,
+        text,
+        font_id,
+        inactive_color,
+        is_active,
+        angle,
+        mirror_x,
+        accessible_name,
+        Some(size),
+        None,
     )
 }
 
@@ -169,6 +202,7 @@ fn hover_button_impl(
     inactive_color: egui::Color32,
     is_active: bool,
     angle: f32,
+    mirror_x: bool,
     accessible_name: &str,
     fixed_size: Option<egui::Vec2>,
     selected_bg: Option<egui::Color32>,
@@ -196,7 +230,7 @@ fn hover_button_impl(
     {
         ui.painter().rect_filled(rect, SELECTED_RADIUS, bg);
     }
-    if angle == 0.0 {
+    if angle == 0.0 && !mirror_x {
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -205,15 +239,34 @@ fn hover_button_impl(
             color,
         );
     } else {
-        // 旋转绘制（与 selection_actions 的 ICON_FLIP 旋转同款写法）：
-        // galley 已排版，直接用 TextShape 绕中心旋转。
         let pos = egui::Align2::CENTER_CENTER
             .anchor_size(rect.center(), galley.size())
             .min;
-        ui.painter().add(
-            egui::epaint::TextShape::new(pos, galley, color)
-                .with_angle_and_anchor(angle, egui::Align2::CENTER_CENTER),
-        );
+        let shape = egui::epaint::TextShape::new(pos, galley, color)
+            .with_angle_and_anchor(angle, egui::Align2::CENTER_CENTER);
+        if mirror_x {
+            // epaint 只支持旋转不支持镜像：把单个字形 tessellate 成 mesh 后
+            // 以按钮中心为轴翻转顶点 x 坐标，再交回 painter 绘制。
+            let primitives = ui.ctx().tessellate(
+                vec![egui::epaint::ClippedShape::new(
+                    ui.painter().clip_rect(),
+                    egui::Shape::Text(shape),
+                )],
+                ui.ctx().pixels_per_point(),
+            );
+            for primitive in primitives {
+                if let egui::epaint::Primitive::Mesh(mut mesh) = primitive.primitive {
+                    let center_x = rect.center().x;
+                    for vertex in &mut mesh.vertices {
+                        vertex.pos.x = center_x * 2.0 - vertex.pos.x;
+                    }
+                    ui.painter()
+                        .add(egui::Shape::Mesh(std::sync::Arc::new(mesh)));
+                }
+            }
+        } else {
+            ui.painter().add(shape);
+        }
     }
     if resp.has_focus() {
         let radius = crate::scaling::scaled_font(ui.ctx(), 4.0);

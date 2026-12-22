@@ -65,16 +65,19 @@ pub(crate) fn show(
             let (rect, resp) =
                 ui.allocate_exact_size(egui::vec2(width, BUTTON_H), egui::Sense::click());
             if ui.is_rect_visible(rect) {
+                // 工作调式是常驻音乐上下文，不是激活开关：使用中性控件底色，
+                // 不标强调色（强调色留给视图/开关等激活态）。
+                let base = crate::theme::control_bg();
                 let fill = if resp.is_pointer_button_down_on() {
-                    crate::theme::pressed_color(crate::theme::accent_soft())
+                    crate::theme::pressed_color(base)
                 } else if resp.hovered() {
-                    crate::theme::hover_color(crate::theme::accent_soft())
+                    crate::theme::hover_color(base)
                 } else {
-                    crate::theme::accent_soft()
+                    base
                 };
                 ui.painter().rect_filled(rect, 6.0, fill);
                 let font = egui::FontId::proportional(FONT);
-                let color = crate::theme::accent_text();
+                let color = crate::theme::text_primary();
                 let arrow_w = 22.0;
                 let text_max = (rect.width() - arrow_w - 12.0).max(0.0);
                 let mut shown = label.clone();

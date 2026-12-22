@@ -6,8 +6,8 @@
 /// 全局事件行的种类。顺序即默认显示顺序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EventRowKind {
-    /// 走带循环区间。可见性由 `PlaybackState.loop_enabled` 单向驱动：
-    /// 开启循环自动显示；在 Events 菜单取消勾选 = 关闭循环。
+    /// 走带循环区间。切换走带循环开关时会同步显隐，也可在事件显示矩阵中
+    /// 按走带/卷帘分别独立勾选可见性（不改变循环播放开关）。
     Loop,
     Marker,
     Meter,
@@ -114,7 +114,7 @@ impl EventRowsState {
         }
     }
 
-    /// LOOP 行跟随走带循环开关自动显隐（唯一数据源 = `PlaybackState`）。
+    /// 走带循环开关切换时同步 LOOP 行显隐；事件矩阵内的独立勾选不再经过这里。
     pub fn sync_loop(&mut self, enabled: bool) {
         self.set_visible(EventRowKind::Loop, enabled);
     }

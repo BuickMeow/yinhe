@@ -1,8 +1,8 @@
 //! 底部常驻播放控制栏：状态栏上方、岛外，占满整宽，与快捷操作栏同高。
 //!
 //! 从左到右：左岛（视图/面板开关：走带 / 钢琴卷帘 / 混音台 / 设备链 / 主输出表，
-//! 按工作区能力显示）｜走带动作（播放/暂停、停止、循环、录音）｜写入自动化｜
-//! 单行时间码｜选框拖动模式（PR 为 Gate/Scale/Riff，AR 为 Scale/Riff）｜
+//! 按工作区能力显示）｜左标签岛（音符标签 / 事件显示矩阵）｜工作调式｜
+//! 走带动作（播放/暂停、停止、循环、录音）｜写入自动化｜单行时间码｜
 //! 播放行为开关（「暂停回到起点」、跟随档位）｜键数（88/128/256）｜右岛（左栏 / 右栏开关）。
 //! 岛与主工作区同色同圆角；悬停视图按钮可把视图泊出为独立窗口。
 //!
@@ -119,7 +119,7 @@ pub struct PlaybackBarResponse {
     pub float_request: Option<(ViewSwitch, bool)>,
     /// 工作调式选择（写回当前文档）。
     pub set_working_scale: Option<WorkingScale>,
-    /// 事件显示矩阵：AR / PR 各自的行可见性更新。
+    /// 事件显示矩阵：走带 / 卷帘各自的行可见性更新。
     pub set_event_rows_ar: Option<EventRowsState>,
     pub set_event_rows_pr: Option<EventRowsState>,
     /// 音符标签显示开关。
@@ -138,16 +138,17 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
     let text_color = crate::theme::status_bar_text();
     let gap = crate::theme::ISLAND_GAP;
 
-    // 左岛：视图/面板开关（按能力显示）。
-    let mut left_count = 2; // AR + PR
+    // 左岛一：视图/面板开关（按能力显示）；左岛二：两个标签图标。
+    let mut left_count = 2; // 走带 + 卷帘
     if ctx.profile.has(Cap::MixerView) {
         left_count += 2; // MIX + 设备链
     }
     if ctx.profile.has(Cap::MeterPanel) {
         left_count += 1; // 主输出表
     }
-    left_count += 2; // 音符标签 + 事件显示矩阵
     let w_left = buttons_island_width(left_count);
+    let w_labels = buttons_island_width(2); // 音符标签 + 事件显示矩阵
+    let left_total = w_left + gap + w_labels;
     let w_right = buttons_island_width(2);
     // 气泡按钮本帧信息（闭包内收集，面板外消费）。
     let mut bubble_buttons: Vec<PanelButtonInfo> = Vec::new();
@@ -253,14 +254,21 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                                 t!("hint.meter_toggle").to_string(),
                             );
                         }
-                        // ── 音符标签开关（普通开关，无下拉三角）──
-                        ui.add_space(BTN_GAP);
+                    });
+
+                    // ── 左岛二：两个标签图标独立成岛，不占用视图岛 ──
+                    ui.add_space(gap);
+                    island(ui, w_labels, |ui| {
+                        ui.add_space(button_island_pad_x(2));
+                        // ── 音符标签开关（普通开关，无下拉三角；图标旋转 90° 后镜像）──
                         let note_labels_on = ctx.settings.show_note_labels;
-                        let tag_resp = icon_button(
+                        let tag_resp = transformed_icon_button(
                             ui,
                             ICON_TAG,
                             text_color,
                             note_labels_on,
+                            std::f32::consts::FRAC_PI_2,
+                            true,
                             t!("hint.playback.note_labels").as_ref(),
                             t!("hint.playback.note_labels"),
                         );
@@ -300,11 +308,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                             &event_resp,
                             ar_rows,
                             pr_rows,
-                            loop_enabled,
                         );
-                        if let Some(enabled) = matrix.loop_enabled {
-                            resp.set_loop = Some(enabled);
-                        }
                         if matrix.event_rows_ar.is_some() {
                             resp.set_event_rows_ar = matrix.event_rows_ar;
                         }
@@ -337,11 +341,11 @@ pub fn show(ui: &mut egui::Ui, ctx: &PlaybackBarContext<'_>) -> PlaybackBarRespo
                         islands += 1;
                     }
                     total += gap * (islands - 1) as f32;
-                    // 中间组相对整栏水平居中；空间不足时至少让开左岛，并不压右岛。
-                    let centered = ((avail - total) * 0.5).max(w_left + gap);
-                    let max_left = (avail - w_right - gap - total).max(w_left + gap);
+                    // 中间组相对整栏水平居中；空间不足时至少让开左岛组，并不压右岛。
+                    let centered = ((avail - total) * 0.5).max(left_total + gap);
+                    let max_left = (avail - w_right - gap - total).max(left_total + gap);
                     let center_left = centered.min(max_left);
-                    ui.add_space((center_left - w_left).max(0.0));
+                    ui.add_space((center_left - left_total).max(0.0));
 
                     // ── 岛：工作调式（播放按键左侧，音乐上下文）──
                     {
@@ -660,6 +664,35 @@ fn icon_button(
         egui::vec2(size, size),
         inactive_color,
         is_active,
+        accessible_name,
+    );
+    crate::widgets::hint::hover(ui.ctx(), &resp, hint);
+    resp
+}
+
+/// 与 [`icon_button`] 同尺寸同配色，可绕中心旋转并沿水平轴镜像图标。
+#[allow(clippy::too_many_arguments)]
+fn transformed_icon_button(
+    ui: &mut egui::Ui,
+    icon: egui_material_icons::MaterialIcon,
+    inactive_color: egui::Color32,
+    is_active: bool,
+    angle: f32,
+    mirror_x: bool,
+    accessible_name: &str,
+    hint: impl Into<String>,
+) -> egui::Response {
+    let size = crate::theme::ICON_BTN_SIZE;
+    let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
+    let resp = crate::widgets::hover::hover_button_sized_transformed(
+        ui,
+        icon.codepoint,
+        font,
+        egui::vec2(size, size),
+        inactive_color,
+        is_active,
+        angle,
+        mirror_x,
         accessible_name,
     );
     crate::widgets::hint::hover(ui.ctx(), &resp, hint);
@@ -1364,8 +1397,8 @@ mod tests {
         }
     }
 
-    /// 中间六座岛（调式 / 走带 / 写入自动化 / 时间码 / 开关 / 键数）：同色、等高、
-    /// 岛间 4px、整组水平居中；左右另有视图岛与信息岛贴窗口两侧。
+    /// 左视图岛 + 左标签岛 + 中间六座岛（调式 / 走带 / 写入自动化 / 时间码 / 开关 / 键数）
+    /// + 右信息岛：同色、等高、岛间 4px、中间整组水平居中，两侧岛贴窗口两侧。
     #[test]
     fn islands_are_centered_and_gapped() {
         let doc = yinhe_test_helpers::make_test_document();
@@ -1393,8 +1426,8 @@ mod tests {
         islands.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         assert_eq!(
             islands.len(),
-            8,
-            "应有 8 座岛（左视图岛 + 中间 6 座 + 右信息岛）：{islands:?}"
+            9,
+            "应有 9 座岛（左视图岛 + 左标签岛 + 中间 6 座 + 右信息岛）：{islands:?}"
         );
         for rect in &islands {
             assert!(
@@ -1402,14 +1435,26 @@ mod tests {
                 "岛高应统一：{rect:?}"
             );
         }
-        // 单按钮岛（写入自动化 = islands[3]）必须是正方形。
-        let single_idx = 3usize;
+        // 单按钮岛（写入自动化 = islands[4]）必须是正方形。
+        let single_idx = 4usize;
         let single_rect = islands[single_idx];
         assert!(
             (single_rect.width() - single_rect.height()).abs() < 0.01,
             "单按钮岛 {single_idx} 应为正方形：{single_rect:?}"
         );
-        let middle = &islands[1..7];
+        // 左视图岛与左标签岛之间同样是标准岛间距，且标签岛不并入视图岛。
+        assert!(
+            (islands[1].min.x - islands[0].max.x - crate::theme::ISLAND_GAP).abs() < 0.01,
+            "左视图岛与标签岛之间应有岛间距: left={:?} labels={:?}",
+            islands[0],
+            islands[1]
+        );
+        assert!(
+            (islands[1].width() - buttons_island_width(2)).abs() < 0.01,
+            "标签岛宽度应只容纳两个标签图标: {:?}",
+            islands[1]
+        );
+        let middle = &islands[2..8];
         for pair in middle.windows(2) {
             let gap = pair[1].min.x - pair[0].max.x;
             assert!(
@@ -1420,7 +1465,7 @@ mod tests {
         }
         // 中间组相对整栏（左右岛外缘之间）水平居中。
         let center = (middle[0].min.x + middle[5].max.x) * 0.5;
-        let bar_center = (islands[0].min.x + islands[7].max.x) * 0.5;
+        let bar_center = (islands[0].min.x + islands[8].max.x) * 0.5;
         assert!(
             (center - bar_center).abs() < 1.5,
             "中间岛组应相对整栏居中：center={center} bar_center={bar_center}"
@@ -1428,17 +1473,17 @@ mod tests {
         // 左右岛贴窗口两侧，左右留白对称（信息岛与左岛同边距）。
         assert!(islands[0].min.x < 30.0, "左岛应贴左缘: {:?}", islands[0]);
         let left_margin = islands[0].min.x;
-        let right_margin = bar_width - islands[7].max.x;
+        let right_margin = bar_width - islands[8].max.x;
         assert!(
             (left_margin - right_margin).abs() < 1.0,
             "右信息岛应贴右缘且与左岛边距对称：left={left_margin} right={right_margin} rect={:?}",
-            islands[7]
+            islands[8]
         );
         assert!(
-            islands[7].min.x - middle[5].max.x >= crate::theme::ISLAND_GAP - 0.5,
+            islands[8].min.x - middle[5].max.x >= crate::theme::ISLAND_GAP - 0.5,
             "中间组与右岛不得重叠: {:?} / {:?}",
             middle[5],
-            islands[7]
+            islands[8]
         );
     }
 
@@ -1600,7 +1645,7 @@ mod tests {
         assert_eq!(last(&h).set_show_note_labels, Some(false));
     }
 
-    /// 事件矩阵：打开后 AR/PR 列独立控制，点击 MARKER AR 只改 AR 状态。
+    /// 事件矩阵：打开后走带/卷帘两列独立控制，点击 MARKER 走带只改走带状态。
     #[test]
     fn event_matrix_merges_ar_and_pr_rows() {
         let doc = yinhe_test_helpers::make_test_document();
@@ -1610,17 +1655,85 @@ mod tests {
         let label = t!("hint.playback.events_menu").to_string();
         click_label(&mut h, &label, 1.0);
         h.step();
-        click_label(&mut h, "MARKER AR", 2.0);
+        let ar = t!("sel.pos_ar");
+        let pr = t!("sel.pos_pr");
+        let marker_ar = format!("MARKER {ar}");
+        click_label(&mut h, &marker_ar, 2.0);
         let resp = last(&h);
         assert!(
             resp.set_event_rows_ar
                 .as_ref()
                 .is_some_and(|s| s.is_visible(yinhe_types::EventRowKind::Marker)),
-            "AR 应开启 MARKER 行"
+            "走带应开启 MARKER 行"
         );
         assert!(
             resp.set_event_rows_pr.is_none(),
-            "PR 状态不应被 AR 点击改动"
+            "卷帘状态不应被走带点击改动"
+        );
+
+        // LOOP 行两列也必须独立：点击走带列只改走带的 Loop 可见性。
+        let loop_ar = format!("LOOP {ar}");
+        click_label(&mut h, &loop_ar, 3.0);
+        let resp = last(&h);
+        assert!(
+            resp.set_event_rows_ar
+                .as_ref()
+                .is_some_and(|s| s.is_visible(yinhe_types::EventRowKind::Loop)),
+            "走带应可独立开启 LOOP 行"
+        );
+        assert!(
+            resp.set_event_rows_pr.is_none(),
+            "卷帘 LOOP 状态不应跟随走带点击"
+        );
+        let loop_pr = format!("LOOP {pr}");
+        click_label(&mut h, &loop_pr, 4.0);
+        let resp = last(&h);
+        assert!(
+            resp.set_event_rows_pr
+                .as_ref()
+                .is_some_and(|s| s.is_visible(yinhe_types::EventRowKind::Loop)),
+            "卷帘应可独立开启 LOOP 行"
+        );
+        assert!(
+            resp.set_event_rows_ar.is_none(),
+            "走带 LOOP 状态不应被卷帘点击改动"
+        );
+    }
+
+    /// 事件矩阵必须完整显示最后一行并保持表头与复选框列对齐。
+    #[test]
+    fn event_matrix_popup_shows_all_rows_and_aligns_columns() {
+        let doc = yinhe_test_helpers::make_test_document();
+        let mut h = make_bar_harness(Some(&doc), false, FollowMode::None);
+        h.step();
+        h.step();
+        let label = t!("hint.playback.events_menu").to_string();
+        click_label(&mut h, &label, 1.0);
+        h.step();
+        let ar = t!("sel.pos_ar").to_string();
+        let pr = t!("sel.pos_pr").to_string();
+        let events_btn = h
+            .get_by_label(t!("hint.playback.events_menu").as_ref())
+            .rect();
+        for kind in yinhe_types::EventRowKind::ALL {
+            let row = h.get_by_label(kind.label()).rect();
+            assert!(
+                row.max.y <= events_btn.min.y && row.min.y >= 0.0,
+                "事件行 {} 必须完整显示在弹层内且不压到播放栏: row={row:?} button={events_btn:?}",
+                kind.label()
+            );
+        }
+        let header_ar = h.get_by_label(&ar).rect();
+        let header_pr = h.get_by_label(&pr).rect();
+        let marker_ar = h.get_by_label(&format!("MARKER {ar}")).rect();
+        let marker_pr = h.get_by_label(&format!("MARKER {pr}")).rect();
+        assert!(
+            (header_ar.center().x - marker_ar.center().x).abs() <= 0.6,
+            "走带表头与复选框列应中心对齐: header={header_ar:?} row={marker_ar:?}"
+        );
+        assert!(
+            (header_pr.center().x - marker_pr.center().x).abs() <= 0.6,
+            "卷帘表头与复选框列应中心对齐: header={header_pr:?} row={marker_pr:?}"
         );
     }
 

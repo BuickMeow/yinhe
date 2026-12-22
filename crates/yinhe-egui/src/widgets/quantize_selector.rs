@@ -48,8 +48,8 @@ pub(crate) fn show(
     let value = ui.interact(value_rect, value_id, sense);
     let on = *current != QuantizePreset::Off;
 
-    ui.painter()
-        .rect_filled(rect, 6.0, crate::theme::control_bg());
+    // 不再给整个选择器铺 control_bg：外层操作栏已经是岛，再铺一层会形成
+    // 岛中岛。只有磁吸开启/悬停时给磁吸按钮本身一层底色。
     if on {
         ui.painter()
             .rect_filled(magnet_rect.shrink(1.0), 5.0, crate::theme::accent_soft());
@@ -57,7 +57,7 @@ pub(crate) fn show(
         ui.painter().rect_filled(
             magnet_rect.shrink(1.0),
             5.0,
-            crate::theme::hover_color(crate::theme::control_bg()),
+            crate::theme::hover_color(crate::theme::island_bg()),
         );
     }
     let magnet_color = if on {
