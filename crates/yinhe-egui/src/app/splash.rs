@@ -96,6 +96,19 @@ pub(crate) fn draw_splash(ui: &mut egui::Ui, shared: &StartupShared) {
     );
     painter.galley(title_pos, title, title_color);
 
+    // 右上角：与关于/欢迎一致的完整版本名。
+    let version_color = crate::theme::text_muted();
+    let version = painter.layout_no_wrap(
+        crate::version::display_name(),
+        egui::FontId::proportional(11.0),
+        version_color,
+    );
+    let version_pos = egui::pos2(
+        inner.right() - version.mesh_bounds.right(),
+        inner.top() - version.mesh_bounds.top(),
+    );
+    painter.galley(version_pos, version, version_color);
+
     // 右下角：Spinner + 当前流程文案。
     let text_color = crate::theme::text_secondary();
     let status = painter.layout_no_wrap(status, egui::FontId::proportional(14.0), text_color);
@@ -156,6 +169,21 @@ mod tests {
         // 不用 `run`（会因持续重绘请求触发 max_steps 断言）。
         h.step();
         h.step();
+        fn contains_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text() == needle,
+                egui::Shape::Vec(items) => items.iter().any(|s| contains_text(s, needle)),
+                _ => false,
+            }
+        }
+        let version = crate::version::display_name();
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|clipped| contains_text(&clipped.shape, &version)),
+            "启动页应显示统一版本名 {version}"
+        );
         if std::env::var("YINHE_SPLASH_PREVIEW").is_ok()
             && let Ok(img) = h.render()
         {

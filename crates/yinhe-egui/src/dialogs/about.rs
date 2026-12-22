@@ -56,7 +56,7 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
         &mut y,
         TypeStyle::Micro,
         tokens.palette.text_3,
-        t!("about.version", v = crate::version::version()).as_ref(),
+        &crate::version::display_name(),
         true,
     );
     y += tokens.px(10.0);
@@ -186,6 +186,21 @@ mod tests {
             );
         h.step();
         h.step();
+        fn contains_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text() == needle,
+                egui::Shape::Vec(items) => items.iter().any(|s| contains_text(s, needle)),
+                _ => false,
+            }
+        }
+        let version = crate::version::display_name();
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|clipped| contains_text(&clipped.shape, &version)),
+            "关于窗口应显示统一版本名 {version}"
+        );
         let image = h.render().expect("渲染关于窗口");
         assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)));
     }

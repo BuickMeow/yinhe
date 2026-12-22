@@ -633,7 +633,7 @@ fn paint_watermark(ui: &egui::Ui, rect: egui::Rect) {
 
 /// 右下角版本号。
 fn paint_version(ui: &egui::Ui, rect: egui::Rect) {
-    let text = crate::version::version().to_owned();
+    let text = crate::version::display_name();
     let font = egui::FontId::proportional(crate::scaling::scaled_font(
         ui.ctx(),
         crate::theme::SMALL_FONT,
@@ -768,5 +768,26 @@ mod tests {
         h.run();
         let hint = leak_label(t!("welcome.no_recent").as_ref());
         assert!(h.query_by_label(hint).is_some());
+    }
+
+    #[test]
+    fn welcome_shows_unified_version_name() {
+        let mut h = harness(vec![]);
+        h.run();
+        fn contains_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text() == needle,
+                egui::Shape::Vec(items) => items.iter().any(|s| contains_text(s, needle)),
+                _ => false,
+            }
+        }
+        let version = crate::version::display_name();
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|clipped| contains_text(&clipped.shape, &version)),
+            "欢迎页应显示统一版本名 {version}"
+        );
     }
 }

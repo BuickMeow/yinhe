@@ -45,7 +45,7 @@ pub(crate) fn run(argv: &[String]) -> Option<i32> {
 
 fn print_help() {
     println!(
-        "Yinhe {}\n\
+        "{}\n\
          \n\
          用法:\n\
          \x20 yinhe <project.yin|song.mid>   启动 GUI 并打开文件\n\
@@ -57,12 +57,12 @@ fn print_help() {
          说明:\n\
          \x20 --inspect 只读 project.json 与 mapping.json，耗时不随音符数增长。\n\
          \x20 写操作/实时控制尚未开放；协议草案见 docs/2026-11/spec-agent-composition.md。",
-        env!("CARGO_PKG_VERSION")
+        crate::version::display_name()
     );
 }
 
 fn print_version() {
-    println!("Yinhe {}", env!("CARGO_PKG_VERSION"));
+    println!("{}", crate::version::display_name());
     println!("yinhe-yin format: {}", yinhe_yin::VERSION);
 }
 

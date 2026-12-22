@@ -116,15 +116,22 @@ fn build(debug: bool, install: bool) -> Result<(), ExitCode> {
     })?;
 
     // 3) Flutter APK。
+    let info = crate::version::version_info();
     let mut f = cmd::cmd("flutter");
     // 只打 arm64：Rust 侧也只构建了 arm64；universal APK 里的
     // armeabi-v7a/x86_64 Flutter 库没有对应 Rust 库，纯属死重量。
+    // build-name 只放语义 Version，build-number 放数字 Build（git 提交数），
+    // 测试版由发布渠道区分，不把 beta 字符串塞进数字字段。
     f.args([
         "build",
         "apk",
         if debug { "--debug" } else { "--release" },
         "--target-platform",
         "android-arm64",
+        "--build-name",
+        &info.version,
+        "--build-number",
+        &info.build,
     ]);
     if !debug {
         // Dart AOT 快照的符号表分离到 target/ 下（git 已忽略），libapp.so 因此

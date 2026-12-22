@@ -74,7 +74,10 @@ fn run_app_inner() -> Result<(), ExitCode> {
     let plist = format!("{app}/Contents/Info.plist");
     build_and_bundle()?;
     patch_info_plist(&app, &plist)?;
-    println!("已生成: {app}");
+    println!(
+        "已生成: {app}（{}）",
+        crate::version::version_info().crash_report_version()
+    );
     println!("控制台运行: {app}/Contents/MacOS/{EXEC_NAME}");
     Ok(())
 }
@@ -100,22 +103,24 @@ fn patch_info_plist(app: &str, plist: &str) -> Result<(), ExitCode> {
             .arg(plist),
     )?;
 
-    // CI 注入的版本号写进 Info.plist（Finder/系统显示正确的构建版本）。
-    // 本地构建没有 YINHE_VERSION，保持 cargo-bundle 用 Cargo.toml 写的版本。
-    if let Ok(version) = std::env::var("YINHE_VERSION")
-        && !version.is_empty()
-    {
-        status(
-            cmd("plutil")
-                .args([
-                    "-replace",
-                    "CFBundleShortVersionString",
-                    "-string",
-                    &version,
-                ])
-                .arg(plist),
-        )?;
-    }
+    // 版本字段分开：ShortVersionString 只放语义 Version；CFBundleVersion 放累加 Build。
+    // 本地 `cargo xtask app` 与 CI 打包共用同一来源，不把 beta 字符串塞进系统字段。
+    let info = crate::version::version_info();
+    status(
+        cmd("plutil")
+            .args([
+                "-replace",
+                "CFBundleShortVersionString",
+                "-string",
+                &info.version,
+            ])
+            .arg(plist),
+    )?;
+    status(
+        cmd("plutil")
+            .args(["-replace", "CFBundleVersion", "-string", &info.build])
+            .arg(plist),
+    )?;
 
     // .lproj 兜底：部分系统组件只认 Resources 下的 .lproj 目录，目录存在即可
     // 让 CFBundle 的 knownLocalizations 包含该语言。
@@ -154,7 +159,8 @@ fn patch_info_plist(app: &str, plist: &str) -> Result<(), ExitCode> {
 
 fn run_inner() -> Result<(), ExitCode> {
     let app = format!("{BUNDLE_DIR}/{APP_NAME}.app");
-    let dmg = format!("{DMG_DIR}/{APP_NAME}.dmg");
+    let info = crate::version::version_info();
+    let dmg = format!("{DMG_DIR}/{}.dmg", info.package_stem());
     let plist = format!("{app}/Contents/Info.plist");
 
     // 1) 构建 + cargo-bundle + Info.plist（本地化/文档类型/UTI）。
@@ -208,7 +214,7 @@ fn run_inner() -> Result<(), ExitCode> {
     )?;
     let _ = fs::remove_dir_all(staging);
 
-    println!("打包完成: {dmg}");
+    println!("打包完成: {dmg}（{}）", info.crash_report_version());
     Ok(())
 }
 

@@ -23,11 +23,19 @@ android {
         // DT_NEEDED 直接指向 libaaudio.so：minSdk 低于 26 装上也起不来。
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        versionCode = flutter.versionCode
+        // 版本字段分开处理：versionName 只放语义 Version（cargo xtask android 用
+        // --build-name 注入，根 Cargo.toml），versionCode 放数字 Build（git 提交总数；
+        // xtask 用 --build-number 注入，这里也直接读 git 兜底，IDE 构建不会停在静态值）。
+        // 测试版由发布渠道区分，不把 beta 字符串塞进数字字段。
+        val repoRoot = rootProject.projectDir.parentFile.parentFile
+        val gitBuildNumber = runCatching {
+            val proc = ProcessBuilder(
+                "git", "-C", repoRoot.absolutePath, "rev-list", "--count", "HEAD"
+            ).redirectErrorStream(true).start()
+            val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (proc.waitFor() == 0) output.toIntOrNull() else null
+        }.getOrNull()
+        versionCode = gitBuildNumber ?: flutter.versionCode
         versionName = flutter.versionName
     }
 

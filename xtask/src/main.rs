@@ -18,6 +18,7 @@ mod ios;
 mod layers;
 mod ohos;
 mod verify;
+mod version;
 
 use std::process::ExitCode;
 

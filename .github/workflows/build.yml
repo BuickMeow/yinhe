@@ -1,15 +1,20 @@
 name: build
 
-# 两种触发，版本号都走"裸 x.y.z"体系：
-#   push v* tag → 正式版（版本号 = tag 去 v 前缀，如 v0.1.0 → 0.1.0）；
-#   手动触发    → 快照 <workspace 版本>-beta.N（N 按已有 tag 自动排），挂 Pre-release。
+# 版本字段分开处理：
+#   Version 取根 Cargo.toml 的 [workspace.package] version（语义版本，如 0.1.0）；
+#   Build   取 git rev-list --count HEAD（跨版本持续累加，不清零）；
+#   Commit  取 Git 短哈希；
+#   用户可见名统一为 `Yinhe <Version> Build <Build>`，安装包为
+#   `Yinhe-<Version>-Build-<Build>[-windows|-linux].<ext>`。
+#   push v* tag → 正式版（tag 必须与 Cargo.toml 的 Version 一致）；
+#   手动触发    → 测试版，tag 为 <Version>-beta.<Build>，挂 Pre-release。
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
 
-# 同一 ref 串行：两次手动触发不会算出同一个 beta.N（tag 在 release job 才创建）。
+# 同一 ref 串行：两次手动触发不会同时创建同一 tag 的 release。
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false
@@ -23,12 +28,14 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.calc.outputs.version }}
+      build: ${{ steps.calc.outputs.build }}
+      commit: ${{ steps.calc.outputs.commit }}
       tag: ${{ steps.calc.outputs.tag }}
       prerelease: ${{ steps.calc.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # 全量历史 + tag：快照号要从已有 tag 里排 beta.N。
+          # 全量历史：Build 来自 git rev-list --count HEAD。
           fetch-depth: 0
 
       - name: 计算版本号
@@ -36,33 +43,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          base="$(awk -F'"' '/^\[workspace\.package\]/{f=1; next} /^\[/{f=0} f&&/^version =/{print $2; exit}' Cargo.toml)"
+          if [[ ! "${base}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::无法从根 Cargo.toml 的 [workspace.package] 读到纯 x.y.z 格式的 version（读到：${base}）"
+            exit 1
+          fi
+          build="$(git rev-list --count HEAD)"
+          commit="$(git rev-parse --short HEAD)"
+          version="${base}"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            # 正式版：v0.1.0 → 0.1.0
-            version="${GITHUB_REF_NAME#v}"
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [[ "${tag_version}" != "${version}" ]]; then
+              echo "::error::tag ${GITHUB_REF_NAME} 与根 Cargo.toml Version ${version} 不一致，请先更新 Cargo.toml"
+              exit 1
+            fi
             tag="${GITHUB_REF_NAME}"
             prerelease=false
           else
-            # 快照：基准版本取根 Cargo.toml 的 [workspace.package] version，后缀 -beta.N 自动排。
-            base="$(awk -F'"' '/^\[workspace\.package\]/{f=1; next} /^\[/{f=0} f&&/^version =/{print $2; exit}' Cargo.toml)"
-            if [[ ! "${base}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::无法从根 Cargo.toml 的 [workspace.package] 读到纯 x.y.z 格式的 version（读到：${base}）"
-              exit 1
-            fi
-            if [[ -n "$(git tag -l "v${base}")" ]]; then
-              echo "::error::正式版 v${base} 已发布，请先更新根 Cargo.toml 的 [workspace.package] version"
-              exit 1
-            fi
-            last_n="$(git tag -l "${base}-beta.*" | sed 's/.*-beta\.//' | grep -E '^[0-9]+$' | sort -n | tail -n1 || true)"
-            version="${base}-beta.$(( ${last_n:-0} + 1 ))"
-            tag="${version}"
+            # 测试版只通过 tag/Pre-release 渠道区分，不污染 Version 与 Build。
+            tag="${version}-beta.${build}"
             prerelease=true
           fi
           {
             echo "version=${version}"
+            echo "build=${build}"
+            echo "commit=${commit}"
             echo "tag=${tag}"
             echo "prerelease=${prerelease}"
           } >> "$GITHUB_OUTPUT"
-          echo "本次版本号: ${version}（prerelease=${prerelease}）"
+          echo "本次版本: Yinhe ${version} Build ${build} (${commit})，tag=${tag}，prerelease=${prerelease}"
 
   macos:
     name: macOS (dmg)
@@ -70,8 +79,11 @@ jobs:
     runs-on: macos-latest
     env:
       YINHE_VERSION: ${{ needs.version.outputs.version }}
+      YINHE_BUILD: ${{ needs.version.outputs.build }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -83,14 +95,11 @@ jobs:
       - name: Bundle, sign and package dmg
         run: cargo xtask bundle-macos
 
-      - name: Rename dmg with version
-        run: mv target/release/bundle/dmg/Yinhe.dmg "Yinhe-${YINHE_VERSION}.dmg"
-
       - name: Upload dmg
         uses: actions/upload-artifact@v4
         with:
           name: Yinhe-macos
-          path: Yinhe-${{ env.YINHE_VERSION }}.dmg
+          path: target/release/bundle/dmg/Yinhe-${{ env.YINHE_VERSION }}-Build-${{ env.YINHE_BUILD }}.dmg
 
   windows:
     name: Windows (zip)
@@ -98,8 +107,11 @@ jobs:
     runs-on: windows-latest
     env:
       YINHE_VERSION: ${{ needs.version.outputs.version }}
+      YINHE_BUILD: ${{ needs.version.outputs.build }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -109,13 +121,13 @@ jobs:
 
       - name: Package zip
         shell: pwsh
-        run: Compress-Archive -Path target/release/yinhe-egui.exe -DestinationPath "Yinhe-$env:YINHE_VERSION-windows.zip"
+        run: Compress-Archive -Path target/release/yinhe-egui.exe -DestinationPath "Yinhe-${env:YINHE_VERSION}-Build-${env:YINHE_BUILD}-windows.zip"
 
       - name: Upload zip
         uses: actions/upload-artifact@v4
         with:
           name: Yinhe-windows
-          path: Yinhe-${{ env.YINHE_VERSION }}-windows.zip
+          path: Yinhe-${{ env.YINHE_VERSION }}-Build-${{ env.YINHE_BUILD }}-windows.zip
 
   linux:
     name: Linux (tar.gz, 构建冒烟测试)
@@ -123,8 +135,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       YINHE_VERSION: ${{ needs.version.outputs.version }}
+      YINHE_BUILD: ${{ needs.version.outputs.build }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install system deps (ALSA for cpal, fontconfig/freetype for font-kit)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config
@@ -136,13 +151,13 @@ jobs:
         run: cargo build --release -p yinhe-egui
 
       - name: Package tarball
-        run: tar -czf "Yinhe-${YINHE_VERSION}-linux.tar.gz" -C target/release yinhe-egui
+        run: tar -czf "Yinhe-${YINHE_VERSION}-Build-${YINHE_BUILD}-linux.tar.gz" -C target/release yinhe-egui
 
       - name: Upload tarball
         uses: actions/upload-artifact@v4
         with:
           name: Yinhe-linux
-          path: Yinhe-${{ env.YINHE_VERSION }}-linux.tar.gz
+          path: Yinhe-${{ env.YINHE_VERSION }}-Build-${{ env.YINHE_BUILD }}-linux.tar.gz
 
   release:
     name: 挂到 GitHub Release
@@ -160,7 +175,7 @@ jobs:
         with:
           # 手动触发时 tag 还不存在，由本 action 创建（指向当前 commit）。
           tag_name: ${{ needs.version.outputs.tag }}
-          name: ${{ needs.version.outputs.version }}
+          name: Yinhe ${{ needs.version.outputs.version }} Build ${{ needs.version.outputs.build }}
           prerelease: ${{ needs.version.outputs.prerelease }}
           generate_release_notes: true
           files: artifacts/*

@@ -102,7 +102,8 @@ fn build(release: bool, device: bool, install: bool) -> Result<(), ExitCode> {
     //    所以必须显式列进 -exported_symbols_list（既是导出表也是保活根）。
     write_exports(&built, &engine_dir.join("exports.txt"))?;
 
-    // 4) Flutter 壳。
+    // 4) Flutter 壳（版本字段分离：语义 Version + 数字 Build）。
+    let info = crate::version::version_info();
     let mut f = cmd::cmd("flutter");
     f.current_dir(root.join("flutter"));
     f.arg("build").arg("ios");
@@ -113,6 +114,7 @@ fn build(release: bool, device: bool, install: bool) -> Result<(), ExitCode> {
         f.arg("--simulator");
     }
     f.arg(if release { "--release" } else { "--debug" });
+    f.args(["--build-name", &info.version, "--build-number", &info.build]);
     cmd::status(&mut f)?;
 
     if install {
