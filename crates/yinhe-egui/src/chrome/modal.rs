@@ -10,41 +10,36 @@
 use std::collections::BTreeMap;
 
 use eframe::egui;
-use rust_i18n::t;
 
 use crate::ui_kit::controls;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
 /// 弹窗关闭方式。不同场景按语义选择，而不是由外壳统一假设。
+/// 普通模态不绘制标题栏关闭按钮，统一依赖底栏取消 / Esc / 点击遮罩。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ModalDismiss {
     /// Esc 关闭（等价取消）。
     pub escape: bool,
     /// 点击遮罩关闭（等价取消）。
     pub backdrop: bool,
-    /// 标题栏右上角显示关闭按钮。
-    pub close_button: bool,
 }
 
 impl ModalDismiss {
-    /// 普通可取消弹窗：Esc、点击背景、关闭按钮都按取消处理。
+    /// 普通可取消弹窗：Esc、点击背景都按取消处理。
     pub const CANCEL: Self = Self {
         escape: true,
         backdrop: true,
-        close_button: true,
     };
-    /// 只能 Esc/关闭按钮退出，点击背景不关闭（错误提示等）。
+    /// 只能 Esc 退出，点击背景不关闭（错误提示等）。
     pub const ESC_ONLY: Self = Self {
         escape: true,
         backdrop: false,
-        close_button: true,
     };
     /// 不可取消（执行过程 / 必须处理的故障）。
     pub const NONE: Self = Self {
         escape: false,
         backdrop: false,
-        close_button: false,
     };
 }
 
@@ -476,7 +471,6 @@ fn show_inner<R>(
             color: egui::Color32::from_black_alpha(if dark { 72 } else { 36 }),
         });
 
-    let mut close_button_clicked = false;
     let modal = egui::Modal::new(opts.id.with("modal"))
         .backdrop_color(backdrop_color(dark))
         .frame(frame)
@@ -517,19 +511,13 @@ fn show_inner<R>(
                     (content_max_h - header_h - body_gap - footer_gap - footer_h).max(0.0);
 
                 // ── 固定标题区：标题以弹窗内容几何中心对齐，不单独铺色、不加分隔线 ──
-                let close_reserve = if opts.dismiss.close_button {
-                    tokens.px(24.0) + tokens.px(8.0)
-                } else {
-                    0.0
-                };
-                let title_max_w = (content_width - close_reserve * 2.0).max(1.0);
                 let title_galley = typography::layout_truncated(
                     ui.painter(),
                     &tokens,
                     TypeStyle::InspectorTitle,
                     tokens.palette.text,
                     opts.title,
-                    title_max_w,
+                    content_width,
                 );
                 let (header_rect, _) = ui.allocate_exact_size(
                     egui::vec2(content_width, header_h.max(0.0)),
@@ -544,28 +532,6 @@ fn show_inner<R>(
                         title_galley,
                         tokens.palette.text,
                     );
-                    if opts.dismiss.close_button && header_h >= tokens.px(24.0) {
-                        ui.scope_builder(
-                            egui::UiBuilder::new()
-                                .max_rect(header_rect)
-                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                            |ui| {
-                                let name = t!("common.close").to_string();
-                                let resp = controls::icon_button_sized(
-                                    ui,
-                                    &tokens,
-                                    egui_material_icons::icons::ICON_CLOSE,
-                                    &name,
-                                    false,
-                                    true,
-                                    24.0,
-                                );
-                                if resp.clicked() {
-                                    close_button_clicked = true;
-                                }
-                            },
-                        );
-                    }
                 }
 
                 // ── 固定标题与正文间距 ──
@@ -603,9 +569,7 @@ fn show_inner<R>(
         && !modal.any_popup_open
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let backdrop = modal.backdrop_response.clicked();
-    let dismissed = (opts.dismiss.escape && escape)
-        || (opts.dismiss.backdrop && backdrop)
-        || (opts.dismiss.close_button && close_button_clicked);
+    let dismissed = (opts.dismiss.escape && escape) || (opts.dismiss.backdrop && backdrop);
 
     if opts.alert {
         modal.response.widget_info(|| {
@@ -699,6 +663,26 @@ mod tests {
         assert_eq!(h.state().background_clicks, 0, "点击背景不得穿透到底层");
         h.run();
         assert!(!blocks_input(&h.ctx), "弹窗关闭两帧后不再封锁输入");
+    }
+
+    #[test]
+    fn ordinary_cancel_modal_has_no_close_button() {
+        let mut h = footer_harness(
+            egui::vec2(640.0, 420.0),
+            "确认",
+            360.0,
+            20.0,
+            ModalFooter::cancel_primary("取消", "保存", true),
+        );
+        h.run();
+        h.run();
+        let close_label = rust_i18n::t!("common.close").to_string();
+        assert!(
+            h.query_by_label(close_label.as_str()).is_none(),
+            "普通模态不得绘制标题栏关闭按钮"
+        );
+        // 取消仍可通过底栏、Esc 与点击遮罩关闭。
+        assert!(h.get_by_label("取消").rect().width() > 0.0);
     }
 
     #[test]
