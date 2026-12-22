@@ -472,7 +472,13 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
         let cur = current_track_color(doc, track_idx);
         let stored_color = doc.data.model.tracks[track_idx].color;
         let color32 = crate::theme::rgba_to_color32((cur[0], cur[1], cur[2], cur[3]));
-        let hex = format!("#{:02X}{:02X}{:02X}", color32.r(), color32.g(), color32.b());
+        // 未自定义（模型存默认哨兵）时显示「默认」，不把调色板推导出的
+        // 实际色号当成用户已设置的颜色展示。
+        let value_text = if stored_color == yinhe_core::DEFAULT_TRACK_COLOR {
+            t!("track.color_default").to_string()
+        } else {
+            format!("#{:02X}{:02X}{:02X}", color32.r(), color32.g(), color32.b())
+        };
         // 尺寸需求：色块固定、重置按钮按内容实测宽，#HEX 吃剩余并可截断；
         // 窄窗时由弹性 HEX 列吸收收缩，不再让三个固定宽度元素挤出控件槽。
         let tokens = crate::ui_kit::tokens::Tokens::active(ui.ctx());
@@ -515,7 +521,7 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
                     }
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(hex)
+                            egui::RichText::new(value_text)
                                 .size(crate::scaling::scaled_font(
                                     ui.ctx(),
                                     crate::theme::SMALL_FONT,
@@ -733,6 +739,41 @@ mod tests {
         assert!(
             daw.iter().any(|l| l == &port_channel),
             "DAW 应保留端口/通道字段：{daw:?}"
+        );
+    }
+    /// 未自定义颜色（默认哨兵）时显示「默认」，不显示调色板推导出的 #HEX。
+    #[test]
+    fn track_color_row_shows_default_label_when_unset() {
+        let mut doc = yinhe_test_helpers::make_test_document();
+        doc.edit.track_selected.clear();
+        doc.edit.track_selected.insert(1);
+        let doc = std::cell::RefCell::new(doc);
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 500.0))
+            .build_ui(|ui| {
+                crate::widgets::control::compact_scope(ui, |ui| {
+                    let _ = show_track_info(ui, &mut doc.borrow_mut(), Profile::Daw);
+                });
+            });
+        h.run();
+        h.step();
+        let texts: Vec<String> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&t!("track.color_default").to_string()),
+            "默认色应显示默认文案：{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|s| s.starts_with('#') && s.len() == 7),
+            "未设颜色时不得显示 #HEX 色号：{texts:?}"
         );
     }
 }
