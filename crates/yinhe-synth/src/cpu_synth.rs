@@ -156,12 +156,11 @@ fn render_thread_count() -> usize {
 
 mod events;
 mod eviction;
+mod stats;
 #[cfg(test)]
 mod tests;
 
-/// 每键 voice 上限/全局上限淘汰的杀音计数（诊断）。
-pub static KEY_VOICE_LIMIT_KILLS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+pub use stats::VoiceStats;
 
 pub struct CpuSynth {
     sample_rate: u32,
@@ -229,9 +228,8 @@ pub struct CpuSynth {
     fx_zero: Vec<f32>,
     /// voice 存活时长直方图（诊断；每次 voice 结束一次增量，开销可忽略）。
     voice_lifetime: VoiceLifetimeStats,
-    /// 真实限声淘汰计数：全局复音上限 + 每键上限导致的 signal_kill。
-    /// 仅用于诊断/UI 实时状态，不参与音频决策。
-    voice_eviction_count: u64,
+    /// 声部/限声统计快照（块末随 retain 一并更新，不额外扫描）。
+    voice_stats: VoiceStats,
 }
 
 impl CpuSynth {
@@ -274,7 +272,7 @@ impl CpuSynth {
             fx_tail: Vec::new(),
             fx_zero: Vec::new(),
             voice_lifetime: VoiceLifetimeStats::default(),
-            voice_eviction_count: 0,
+            voice_stats: VoiceStats::default(),
         }
     }
 
@@ -348,6 +346,9 @@ impl CpuSynth {
         self.events = events;
         self.event_cursor = 0;
         self.voices.clear();
+        // 声部已清空：活跃/淡出计数同步归零；累计淘汰与拒绝计数保留（UI 按基线做增量）。
+        self.voice_stats.active = 0;
+        self.voice_stats.fading = 0;
         // 索引表与 voices 同生命周期：不清空则残留索引在后续 note_on/off
         // 的 enforce/查找中越界（重复 load_events 必崩；与 seek 一致）。
         for v in self.key_indices.iter_mut() {
@@ -364,9 +365,9 @@ impl CpuSynth {
         self.sample_position
     }
 
-    /// 当前活跃 voice 数（未结束）。
+    /// 当前存活 voice 数（活跃 + 淡出，使用块末统计快照，不扫描 voices）。
     pub fn voice_count(&self) -> usize {
-        self.voices.iter().filter(|v| !v.finished()).count()
+        self.voice_stats.alive()
     }
 
     /// 设置全局 voice 上限。
@@ -400,9 +401,14 @@ impl CpuSynth {
         self.voice_lifetime.reset();
     }
 
-    /// 真实限声淘汰累计次数（全局复音上限/每键上限触发的 kill）。
-    pub fn voice_eviction_count(&self) -> u64 {
-        self.voice_eviction_count
+    /// 最近一次块末统计快照（Copy；读取不扫描声部）。
+    pub fn voice_stats(&self) -> VoiceStats {
+        self.voice_stats
+    }
+
+    /// 记录过载起音筛选提前丢掉的音符数（由音频派发层回调）。
+    pub fn add_rejected_onsets(&mut self, count: u64) {
+        self.voice_stats.rejected_onsets = self.voice_stats.rejected_onsets.saturating_add(count);
     }
 
     /// 登记一个音轨的归属通道（note_on 热路径调用；只在首次/变化时扩容）。
@@ -506,6 +512,8 @@ impl CpuSynth {
         self.event_cursor = 0;
         self.chase_base = 0;
         self.voices.clear();
+        self.voice_stats.active = 0;
+        self.voice_stats.fading = 0;
         for v in self.key_indices.iter_mut() {
             v.clear();
         }
@@ -648,7 +656,7 @@ impl CpuSynth {
         let voice_end = sample_start + frames as u64;
         let sample_rate = self.sample_rate;
         let lifetime = &mut self.voice_lifetime;
-        let mut active = 0usize;
+        let mut active_before = 0usize;
         // 存活数（含淡出中的 killed）在同一遍扫里统计，替代块末再一次
         // O(V) 的 `voice_count()`（voice 结构体约 400B，14336 声部时每块
         // 多扫 5.7MB 冷数据）。
@@ -665,7 +673,7 @@ impl CpuSynth {
                 false
             } else {
                 // 已进入淡出的声部仍要渲染，但不能在下一段重复扣减预算。
-                active += usize::from(!v.is_killed());
+                active_before += usize::from(!v.is_killed());
                 alive += 1;
                 true
             }
@@ -674,10 +682,19 @@ impl CpuSynth {
             *mask |= bits;
         }
         // 全局 voice 上限：块末摊销淘汰（只在超限时对活跃组分区）。
-        let excess = active.saturating_sub(self.max_voices);
-        if excess > 0 {
-            self.evict_excess(excess);
-        }
+        let excess = active_before.saturating_sub(self.max_voices);
+        let global_killed = if excess > 0 {
+            self.evict_excess(excess)
+        } else {
+            0
+        };
+        // 淘汰把活跃声部转入淡出；alive 不变，无需再次扫描 voices。
+        let active = active_before.saturating_sub(global_killed as usize);
+        let fading = alive.saturating_sub(active);
+        self.voice_stats.active = active;
+        self.voice_stats.fading = fading;
+        self.voice_stats.peak_active = self.voice_stats.peak_active.max(active);
+        self.peak_voices = self.peak_voices.max(alive);
         prof_add(&PROF_RETAIN_NS, t_ret);
         let t_reb = prof_start();
         // 重建 per-key 索引表（O(V) 一次/段；保留 Vec 容量）。仅当 retain
@@ -695,7 +712,6 @@ impl CpuSynth {
             }
         }
         prof_add(&PROF_REBUILD_NS, t_reb);
-        self.peak_voices = self.peak_voices.max(alive);
         self.sample_position = sample_start + frames as u64;
         prof_add(&PROF_BLOCK_END_NS, t_end);
         prof_add(&PROF_RENDER_NS, t_prof);

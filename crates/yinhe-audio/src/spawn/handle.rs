@@ -70,10 +70,8 @@ pub struct AudioHandle {
     /// seek/reload 等清空 ring 的代次（主输出表重置历史用）。
     pub(crate) reset_generation: Arc<AtomicU64>,
     pub(crate) playing: Arc<AtomicBool>,
-    /// 活跃 voice 数（含 release 尾音）：播放到末尾后用它判断何时暂停。
-    pub(crate) voice_count: Arc<AtomicU64>,
-    /// 真实限声淘汰累计计数（全局复音上限/每键上限）。
-    pub(crate) voice_evictions: Arc<AtomicU64>,
+    /// 复音诊断快照（活跃/淡出/限声原因/实时预算）。
+    pub(crate) diagnostics: Arc<crate::diagnostics::VoiceDiagnosticsShared>,
     pub(crate) duration_samples: Arc<AtomicU64>,
     /// 由 cpal 流错误回调置位。UI 每帧查询，若为 true 应弹窗提示用户重启。
     pub(crate) stream_error: Arc<AtomicBool>,
@@ -194,14 +192,14 @@ impl AudioHandle {
         self.playing.load(Ordering::Relaxed)
     }
 
-    /// 当前活跃 voice 数（含 release 尾音；0 = 声音已自然结束）。
+    /// 当前存活 voice 数（活跃 + 淡出；0 = 声音已自然结束）。
     pub fn voice_count(&self) -> u64 {
-        self.voice_count.load(Ordering::Relaxed)
+        self.voice_diagnostics().alive() as u64
     }
 
-    /// 合成器真实限声淘汰累计次数（只在真实淘汰事件发生时增加）。
-    pub fn voice_eviction_count(&self) -> u64 {
-        self.voice_evictions.load(Ordering::Relaxed)
+    /// 复音诊断快照：活跃/淡出/峰值、按原因拆分的淘汰、起音过滤与实时预算。
+    pub fn voice_diagnostics(&self) -> crate::diagnostics::VoiceDiagnostics {
+        self.diagnostics.load()
     }
 
     pub fn duration_samples(&self) -> u64 {

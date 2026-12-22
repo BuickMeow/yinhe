@@ -10,6 +10,7 @@ mod channel;
 mod channel_dsp;
 pub mod channel_layout;
 pub mod clap_insert;
+mod diagnostics;
 pub mod engine;
 mod engine_mixer;
 mod engine_preview;
@@ -27,7 +28,7 @@ mod voice_budget;
 
 // 音源 crate re-export
 pub use yinhe_synth as synth;
-pub use yinhe_synth::DEFAULT_MAX_VOICES;
+pub use yinhe_synth::{DEFAULT_MAX_VOICES, VoiceStats};
 
 pub use audio_out::BufferSize;
 pub use audio_renderer::log_playing_midi;
@@ -37,6 +38,7 @@ pub use audio_source::{
 };
 pub use builtin_insert::BuiltinInsert;
 pub use clap_insert::ClapInsert;
+pub use diagnostics::VoiceDiagnostics;
 pub use engine::MAX_ENGINE_BLOCK_FRAMES;
 pub use spawn::{
     AudioCommand, AudioHandle, CpalAudioHandle, InsertTarget, InstrumentPreviewNote,

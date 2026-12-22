@@ -320,6 +320,11 @@ impl AudioEngine {
             }
             self.synth.onsets = batch;
         }
+        // 起音筛选丢掉的音符不进合成器；统一并入 VoiceStats 诊断计数。
+        let rejected = self.synth.onsets.take_rejected();
+        if rejected > 0 {
+            self.synth.cpu_synth.add_rejected_onsets(rejected);
+        }
         true
     }
 

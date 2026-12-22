@@ -44,9 +44,9 @@ impl CpuSynth {
     /// 全局 voice 超限淘汰（块末调用）：按**组**淘汰（同一次 NoteOn 的多层
     /// 整组消失，避免鼓只剩左声道这类音色突变）。优先 release 中的组，
     /// 再按组中最强层的力度与包络乘积排序，平局先淘汰弱音、旧音。
-    pub(super) fn evict_excess(&mut self, excess: usize) {
+    pub(super) fn evict_excess(&mut self, excess: usize) -> u64 {
         if excess == 0 {
-            return;
+            return 0;
         }
         // 起音和释放采样均连续追加，合批不移动 voice，retain 保序。
         // 直接保存连续区间，避免按组号重排和对每个 voice 二分查找。
@@ -92,7 +92,8 @@ impl CpuSynth {
                 }
             }
         }
-        self.voice_eviction_count += killed;
+        self.voice_stats.evicted_global = self.voice_stats.evicted_global.saturating_add(killed);
+        killed
     }
 }
 

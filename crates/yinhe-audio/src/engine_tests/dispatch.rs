@@ -1083,10 +1083,16 @@ fn realtime_burst_protects_accent_without_filtering_sparse_or_exported_notes() {
             1000,
         );
         engine.export.export_mode = offline;
+        let rejected_before = engine.voice_stats().rejected_onsets;
         engine.dispatch_and_find_next(0, 300);
         assert_eq!(
             engine.playback.active_notes.len(),
             if offline { 101 } else { 64 }
+        );
+        // 起音筛选只在实时模式生效；被筛掉的音符必须计入统一诊断（单位：音符）。
+        assert_eq!(
+            engine.voice_stats().rejected_onsets - rejected_before,
+            if offline { 0 } else { 37 }
         );
         assert!(engine.playback.active_notes.iter().any(|n| n.0.key == 120));
         engine.dispatch_and_find_next(100, 300);

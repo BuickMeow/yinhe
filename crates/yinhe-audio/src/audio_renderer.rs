@@ -12,6 +12,7 @@ use crate::export::ExportJob;
 use crate::freeze::FreezeJob;
 
 use crate::audio_ring::AudioRingProducer;
+use crate::diagnostics::VoiceDiagnosticsShared;
 use crate::engine::AudioEngine;
 use crate::spawn::{AmMuteMap, AudioCommand, WorkerCmd, WorkerResult};
 
@@ -114,11 +115,19 @@ pub(crate) struct PlaybackShared {
     /// 清空瞬间 ring 的写入计数。cpal 回调 ack 时丢弃该值之前的全部内容
     /// （旧音频），保留之后推入的新音频 —— 比整体 clear 更竞态安全。
     pub(crate) clear_ring_write: Arc<AtomicUsize>,
-    /// 活跃 voice 数（渲染线程每块更新）：播放到末尾后据此判断 release 尾音
-    /// 是否已经自然消失，决定何时暂停（不能一到 end_tick 就 Stop）。
-    pub(crate) voice_count: Arc<AtomicU64>,
-    /// 真实限声淘汰累计计数（全局复音上限/每键上限）。
-    pub(crate) voice_evictions: Arc<AtomicU64>,
+    /// 复音诊断快照（渲染线程每块更新，UI 无锁读取）。
+    pub(crate) diagnostics: Arc<VoiceDiagnosticsShared>,
+}
+
+impl PlaybackShared {
+    /// 把引擎块末统计与实时预算一次性发布给 UI 线程。
+    fn publish_diagnostics(&self, engine: &AudioEngine) {
+        self.diagnostics.store(
+            engine.voice_stats(),
+            engine.configured_max_voices(),
+            engine.effective_voice_budget(),
+        );
+    }
 }
 
 /// 音色库加载与就绪相关的共享状态。
@@ -186,8 +195,7 @@ impl RendererSharedState {
                 reset_generation: Arc::new(AtomicU64::new(0)),
                 clear_base_sample: Arc::new(AtomicU64::new(0)),
                 clear_ring_write: Arc::new(AtomicUsize::new(0)),
-                voice_count: Arc::new(AtomicU64::new(0)),
-                voice_evictions: Arc::new(AtomicU64::new(0)),
+                diagnostics: Arc::new(VoiceDiagnosticsShared::default()),
             },
             sf: SoundfontShared::new(),
             underrun_samples: Arc::new(AtomicU64::new(0)),
@@ -514,7 +522,9 @@ impl AudioRenderer {
         }
 
         // 实时负载反馈：块耗时相对块时长 + ring 预缓冲余量 → 复音预算。
-        // 快速收缩、持续低负载后平滑恢复；用户上限与合成器淘汰优先级不变。
+        // 快速收缩、持续低负载后平滑恢复；输入使用块末统计中的活跃声部
+        // （排除已淘汰仍在淡出的声部），复用同一次渲染扫描，不再遍历 voices。
+        let voice_stats = self.engine.voice_stats();
         if adapting {
             let frames = self.scratch.len() / STEREO_CHANNELS;
             let block_duration =
@@ -524,7 +534,7 @@ impl AudioRenderer {
                 t_block.elapsed(),
                 block_duration,
                 headroom,
-                self.engine.voice_count() as usize,
+                voice_stats.active,
             );
         }
 
@@ -532,7 +542,7 @@ impl AudioRenderer {
             self.play_probe -= 1;
             let peak = self.scratch.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
             self.play_peak_max = self.play_peak_max.max(peak);
-            self.play_voices_max = self.play_voices_max.max(self.engine.voice_count());
+            self.play_voices_max = self.play_voices_max.max(voice_stats.alive() as u64);
             if peak == 0.0 {
                 self.play_zero_chunks += 1;
             } else {
@@ -544,7 +554,7 @@ impl AudioRenderer {
                     "[play] 首块 peak={peak:.4} pos={:.3}s tick={} voices={}",
                     self.engine.sample_position() as f64 / self.engine.sample_rate as f64,
                     self.engine.current_tick(),
-                    self.engine.voice_count()
+                    voice_stats.alive()
                 ));
             }
             if self.play_probe == 0 {
@@ -626,14 +636,7 @@ impl AudioRenderer {
             .playback
             .loop_wrap_offset
             .store(self.engine.playback.loop_wrap_offset, Ordering::Release);
-        self.state
-            .playback
-            .voice_count
-            .store(self.engine.voice_count(), Ordering::Relaxed);
-        self.state
-            .playback
-            .voice_evictions
-            .store(self.engine.voice_eviction_count(), Ordering::Relaxed);
+        self.state.playback.publish_diagnostics(&self.engine);
         self.state
             .playback
             .playing
@@ -790,5 +793,41 @@ mod tests {
         assert!(sf.try_mark_audio_ready(), "加载完成后必须能就绪");
         assert!(sf.audio_ready.load(Ordering::Acquire));
         assert!(!sf.try_mark_audio_ready(), "幂等：重复调用不再上报");
+    }
+
+    /// 诊断发布必须同时带上配置上限与自适应后的有效预算，且设置变更会重置预算。
+    #[test]
+    fn publish_diagnostics_exposes_configured_and_effective_budget() {
+        let state = RendererSharedState::new();
+        let mut engine = AudioEngine::new(
+            48_000,
+            crate::channel_layout::ChannelLayout::from_mask(vec![true; 1]),
+        );
+        engine.set_polyphony(yinhe_types::PolyphonyLimits::new(Some(2), 1024));
+        state.playback.publish_diagnostics(&engine);
+        let d = state.playback.diagnostics.load();
+        assert_eq!(d.configured_max_voices, 1024);
+        assert_eq!(d.effective_voice_budget, 1024);
+        assert_eq!(d.alive(), 0);
+
+        // 实时过载：有效预算低于用户配置上限，配置值保持不变。
+        engine.adapt_voice_budget(
+            Duration::from_millis(80),
+            Duration::from_millis(10),
+            0.0,
+            1000,
+        );
+        state.playback.publish_diagnostics(&engine);
+        let d = state.playback.diagnostics.load();
+        assert_eq!(d.configured_max_voices, 1024);
+        assert!(d.effective_voice_budget < 1024);
+        assert!(d.effective_voice_budget >= 64);
+
+        // 用户重新设置复音上限：预算恢复到新上限。
+        engine.set_polyphony(yinhe_types::PolyphonyLimits::new(Some(2), 512));
+        state.playback.publish_diagnostics(&engine);
+        let d = state.playback.diagnostics.load();
+        assert_eq!(d.configured_max_voices, 512);
+        assert_eq!(d.effective_voice_budget, 512);
     }
 }

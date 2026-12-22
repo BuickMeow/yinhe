@@ -23,6 +23,11 @@ pub(crate) struct AdaptiveVoiceBudget {
 }
 
 impl AdaptiveVoiceBudget {
+    /// 当前生效的实时复音预算（≤ 用户配置的全局上限）。
+    pub(crate) fn effective(&self) -> usize {
+        self.budget
+    }
+
     pub(crate) fn onset_limit(&self) -> Option<usize> {
         (self.budget < self.user_max).then_some(self.budget)
     }

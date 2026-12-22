@@ -424,15 +424,25 @@ impl AudioEngine {
         self.playback.duration_samples
     }
 
-    /// 当前活跃 voice 数（当前合成后端）。
+    /// 当前存活 voice 数（活跃 + 淡出；读取 CpuSynth 块末统计快照）。
     /// 导出尾音判定用它（`export.rs`）：后端切换后语义保持不变。
     pub(crate) fn voice_count(&self) -> u64 {
         self.synth.cpu_synth.voice_count() as u64
     }
 
-    /// 合成器真实限声淘汰累计计数（全局/每键上限触发的 kill）。
-    pub(crate) fn voice_eviction_count(&self) -> u64 {
-        self.synth.cpu_synth.voice_eviction_count()
+    /// 复音诊断快照（活跃/淡出/分原因淘汰/起音过滤）。
+    pub(crate) fn voice_stats(&self) -> yinhe_synth::VoiceStats {
+        self.synth.cpu_synth.voice_stats()
+    }
+
+    /// 用户配置的全局上限（自适应预算收缩前）。
+    pub(crate) fn configured_max_voices(&self) -> usize {
+        self.synth.max_voices
+    }
+
+    /// 自适应预算当前生效值。
+    pub(crate) fn effective_voice_budget(&self) -> usize {
+        self.synth.voice_budget.effective()
     }
 
     /// 把每轨 LC 的 dense 映射推给 CPU 合成器。

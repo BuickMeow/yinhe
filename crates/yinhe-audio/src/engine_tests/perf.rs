@@ -391,7 +391,7 @@ fn run_round(
                 elapsed,
                 Duration::from_secs_f64(FRAMES as f64 / SR as f64),
                 (buffered / capacity) as f32,
-                engine.voice_count() as usize,
+                engine.voice_stats().active,
             );
             buffered = ((buffered - elapsed.as_secs_f64() * SR as f64).max(0.) + FRAMES as f64)
                 .min(capacity);

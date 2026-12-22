@@ -494,10 +494,10 @@ impl App {
         self.audio.state.natural_end = false;
         self.audio.state.pending_playback = false;
         let underrun_now = audio.handle.underrun_samples();
-        let evictions_now = audio.handle.voice_eviction_count();
+        let diagnostics_now = audio.handle.voice_diagnostics();
         self.audio
             .state
-            .rebase_underrun(underrun_now, evictions_now);
+            .rebase_underrun(underrun_now, diagnostics_now);
         progress::set_stage(&self.jobs.load_progress, 1, progress::StageStatus::Done);
         if sf_covered {
             // 引擎与音色库都已就绪：不进入"等音色库加载"的进度卡阶段。
@@ -846,12 +846,12 @@ impl App {
             .handle
             .as_ref()
             .map(|h| h.handle.underrun_samples());
-        let voice_evictions = self
+        let voice_diagnostics = self
             .audio
             .state
             .handle
             .as_ref()
-            .map(|h| h.handle.voice_eviction_count());
+            .map(|h| h.handle.voice_diagnostics());
         let master_peak = self
             .audio
             .state
@@ -885,12 +885,12 @@ impl App {
             stream_error,
             handle_present,
         );
-        // 限声只认真实淘汰事件：记录上一帧累计值，只有新增淘汰才算“正在限声”。
+        // 限声只认真实计数：每键/全局淘汰与提前过滤起音任一新增才算“正在限声”。
         let healthy = handle_present && !stream_error && engine_playing;
         let voice_limited = self
             .audio
             .state
-            .observe_voice_evictions(voice_evictions, healthy);
+            .observe_voice_evictions(voice_diagnostics, healthy);
         let master_overload = healthy && (master_peak.0 > 1.0 || master_peak.1 > 1.0);
 
         let status = |text: String, hint: String, kind: ToastKind, alert: bool| {
@@ -1043,14 +1043,14 @@ impl App {
                 .as_ref()
                 .map(|a| a.handle.underrun_samples())
                 .unwrap_or(0);
-            let evictions = self
+            let diagnostics = self
                 .audio
                 .state
                 .handle
                 .as_ref()
-                .map(|a| a.handle.voice_eviction_count())
-                .unwrap_or(0);
-            self.audio.state.rebase_underrun(total, evictions);
+                .map(|a| a.handle.voice_diagnostics())
+                .unwrap_or_default();
+            self.audio.state.rebase_underrun(total, diagnostics);
         }
         let (idx, audio) = match (
             self.docs.workspace_mut().active_doc,

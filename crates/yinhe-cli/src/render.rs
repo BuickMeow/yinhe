@@ -1258,7 +1258,7 @@ fn render_impl(
             right: vec![0.0; BLOCK_FRAMES],
         })
         .collect();
-    let kills_before = yinhe_synth::cpu_synth::KEY_VOICE_LIMIT_KILLS.swap(0, Ordering::Relaxed);
+    let stats_before = synth.voice_stats();
     let render_start = std::time::Instant::now();
     let gain_linear = 10f64.powf(opts.gain_db / 20.0);
     let raw_tmp = raw_temp_beside(tmp);
@@ -1502,7 +1502,7 @@ fn render_impl(
     let peak_abs = stats.post_clip_peak;
     let sum_sq = stats.output_sum_sq;
     let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
-    let kills_after = yinhe_synth::cpu_synth::KEY_VOICE_LIMIT_KILLS.load(Ordering::Relaxed);
+    let stats_after = synth.voice_stats();
     let output_bytes = std::fs::metadata(&opts.output)
         .map(|m| m.len())
         .unwrap_or(0);
@@ -1648,12 +1648,15 @@ fn render_impl(
             "notes_rendered": built.notes_rendered,
         },
         "dropped_voices": {
-            "key_voice_limit_kills": kills_after.saturating_sub(0),
-            "key_voice_limit_kills_previous_global_counter": kills_before,
+            "key_voice_limit_kills": stats_after.evicted_per_key.saturating_sub(stats_before.evicted_per_key),
+            "key_voice_limit_kills_previous_global_counter": stats_before.evicted_per_key,
+            "evicted_per_key": stats_after.evicted_per_key.saturating_sub(stats_before.evicted_per_key),
+            "evicted_global": stats_after.evicted_global.saturating_sub(stats_before.evicted_global),
+            "rejected_onsets": stats_after.rejected_onsets.saturating_sub(stats_before.rejected_onsets),
             "peak_voices": synth.peak_voices(),
             "max_voices": opts.max_voices,
             "key_voice_limit": opts.key_voice_limit,
-            "note": "peak_voices/key_voice_limit_kills 来自 CpuSynth 诊断计数",
+            "note": "peak_voices/evicted_per_key/evicted_global/rejected_onsets 来自 CpuSynth 统计快照",
         },
         "unsupported_content": {
             "audio_sources": audio_sources,

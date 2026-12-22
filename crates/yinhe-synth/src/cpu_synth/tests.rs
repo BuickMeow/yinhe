@@ -659,7 +659,12 @@ fn global_evict_kills_whole_layer_group() {
         synth.voices.iter().all(|v| v.is_killed()),
         "全局超限必须整组淘汰，不能只杀一层"
     );
-    assert_eq!(synth.voice_eviction_count(), 2, "真实淘汰事件应计数");
+    let stats = synth.voice_stats();
+    assert_eq!(stats.evicted_global, 2, "全局淘汰应单独计数");
+    assert_eq!(stats.evicted_per_key, 0, "不得混入每键计数");
+    assert_eq!(stats.active, 0, "被淘汰声部不再算活跃");
+    assert_eq!(stats.fading, 2, "淡出中的整组仍计入 fading");
+    assert_eq!(stats.alive(), 2);
 }
 
 /// dense 通道 40（第 3 个 MIDI port 起）必须能发声：MAX_CHANNELS 是 256，
@@ -958,6 +963,10 @@ fn fading_voice_does_not_evict_survivor_in_next_short_block() {
         assert_eq!(synth.voices.len(), 2);
         assert!(synth.voices[0].is_killed());
         assert!(!synth.voices[1].is_killed());
+        let stats = synth.voice_stats();
+        assert_eq!(stats.active, 1, "淡出声部不能算入活跃数");
+        assert_eq!(stats.fading, 1);
+        assert_eq!(stats.alive(), 2);
     }
 }
 
@@ -997,7 +1006,10 @@ fn later_retrigger_can_replace_stronger_note() {
     synth.render_to_mixer(&mut buffers(128));
     assert_eq!(synth.voices.len(), 1);
     assert_eq!(synth.voices[0].velocity, 8);
-    assert!(synth.voice_eviction_count() >= 1, "每键限声淘汰应计数");
+    let stats = synth.voice_stats();
+    assert!(stats.evicted_per_key >= 1, "每键限声淘汰应计数");
+    assert_eq!(stats.evicted_global, 0, "不得混入全局计数");
+    assert_eq!(stats.evicted_total(), stats.evicted_per_key);
 }
 
 /// 非限声的 SF2 互斥掐音（exclusiveClass）不应当被算作“限声淘汰”。
@@ -1021,7 +1033,9 @@ fn eviction_counter_ignores_non_limit_chokes() {
         end_sample: 48_000,
     });
     synth.render_to_mixer(&mut buffers(1024));
-    assert_eq!(synth.voice_eviction_count(), 0);
+    let stats = synth.voice_stats();
+    assert_eq!(stats.evicted_total(), 0);
+    assert_eq!(stats.rejected_onsets, 0);
 }
 
 #[test]

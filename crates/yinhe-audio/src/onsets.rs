@@ -29,6 +29,8 @@ impl Onset {
 pub(crate) struct Onsets {
     notes: Vec<Onset>,
     serial: usize,
+    /// 因实时预算收缩而被提前筛掉的起音数（尚未被派发层取走）。
+    rejected: u64,
 }
 
 impl Onsets {
@@ -45,8 +47,15 @@ impl Onsets {
     fn trim(&mut self, limit: usize) {
         if self.notes.len() > limit {
             self.notes.select_nth_unstable_by(limit, |a, b| b.cmp(a));
+            let dropped = self.notes.len() - limit;
             self.notes.truncate(limit);
+            self.rejected = self.rejected.saturating_add(dropped as u64);
         }
+    }
+
+    /// 取走自上次调用以来被筛选丢掉的起音数。
+    pub fn take_rejected(&mut self) -> u64 {
+        std::mem::take(&mut self.rejected)
     }
 
     pub fn take_batch(&mut self, limit: usize) -> impl Iterator<Item = Onset> + '_ {
@@ -144,6 +153,25 @@ fn bench_onset_selection() {
             times[4]
         );
     }
+}
+
+#[test]
+fn rejected_count_matches_dropped_onsets_across_trim_paths() {
+    let mut batch = Onsets::default();
+    for key in 0..100u8 {
+        batch.push(Onset::new(key, 1, key, 0, 1), 3);
+    }
+    // push 阶段的 2x 触发裁剪 + take_batch 的最终裁剪，总拒绝数必须等于
+    // 输入 100 - 最终保留 3，且只统计一次。
+    let kept = batch.take_batch(3).count();
+    assert_eq!(kept, 3);
+    assert_eq!(batch.take_rejected(), 97);
+    assert_eq!(batch.take_rejected(), 0, "取走后必须清零");
+    for key in 0..5u8 {
+        batch.push(Onset::new(key, 1, key, 0, 1), 2);
+    }
+    assert_eq!(batch.take_batch(2).count(), 2);
+    assert_eq!(batch.take_rejected(), 3);
 }
 
 #[test]
