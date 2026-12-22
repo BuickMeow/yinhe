@@ -16,6 +16,8 @@ pub mod recent_files;
 pub mod status_bar;
 pub mod title_bar;
 pub mod titlebar_layout;
+pub mod top_bar_customize;
+pub mod top_bar_registry;
 pub mod top_toolbar;
 
 /// 平台主修饰键：macOS 用 ⌘，其他平台用 Ctrl+。

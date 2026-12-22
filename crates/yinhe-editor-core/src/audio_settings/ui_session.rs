@@ -18,6 +18,12 @@ pub struct SettingsUiSession {
     pub settings_search: String,
     /// 快捷键录制中（录制期间全局快捷键让位）。
     pub shortcut_recording: bool,
+    /// 顶部栏自定义大号模态是否打开（打开时顶部栏进入布局编辑态）。
+    pub show_top_bar_customize: bool,
+    /// 打开自定义弹窗前的布局快照（取消/Esc 时恢复）。
+    pub top_bar_customize_original: Option<Vec<String>>,
+    /// 自定义顶部栏搜索词。
+    pub top_bar_customize_search: String,
     /// 可用输出设备（运行时刷新）。
     pub available_devices: Vec<String>,
     /// 可用录音输入设备（运行时刷新）。

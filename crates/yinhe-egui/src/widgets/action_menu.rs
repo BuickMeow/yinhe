@@ -7,6 +7,8 @@ use crate::ui_kit::layout::{Padding, SlotRow};
 /// 菜单 popup 行的统一接口
 pub trait PopupRow: Copy {
     fn pinned_index(self) -> usize;
+    /// 统一顶部栏布局中的稳定 ID（与 `audio_settings::top_bar` 常量一致）。
+    fn top_bar_id(self) -> &'static str;
     fn action_id(self) -> &'static str;
     fn icon(self) -> egui_material_icons::MaterialIcon;
     /// 图标旋转角（弧度）。同一字形表达两个方向时用（升八度/变速/垂直翻转）。
@@ -255,7 +257,7 @@ pub fn show_action_menu<T: PopupRow>(
     selection_available: bool,
     loading: bool,
     keybindings: &yinhe_editor_core::shortcuts::Keybindings,
-    pinned: Option<&mut [bool]>,
+    pinned: Option<&mut yinhe_editor_core::audio_settings::TopBarLayout>,
     pending_action: &mut Option<T>,
     extra: Option<ActionMenuExtra<'_>>,
 ) -> ActionMenuOutcome {
@@ -265,7 +267,7 @@ pub fn show_action_menu<T: PopupRow>(
         measure_menu_width(&button.ctx, groups, keybindings).max(extra_min_width),
     );
     let mut pinned_changed = false;
-    let mut pin_toggled: Option<usize> = None;
+    let mut pin_toggled: Option<&'static str> = None;
     let popup_response = egui::Popup::from_toggle_button_response(button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(menu_w)
@@ -289,9 +291,9 @@ pub fn show_action_menu<T: PopupRow>(
                     for &action in group.items {
                         let enabled = action.is_enabled(has_active, loading)
                             && (!action.needs_selection() || selection_available);
-                        let is_pinned = pinned.as_ref().is_some_and(|p| {
-                            p.get(action.pinned_index()).copied().unwrap_or(false)
-                        });
+                        let is_pinned = pinned
+                            .as_ref()
+                            .is_some_and(|p| p.contains(action.top_bar_id()));
                         let shortcut = keybindings
                             .get(action.action_id())
                             .first()
@@ -324,7 +326,7 @@ pub fn show_action_menu<T: PopupRow>(
                             ui.close();
                         }
                         if pin_resp.is_some_and(|r| r.clicked()) {
-                            pin_toggled = Some(action.pinned_index());
+                            pin_toggled = Some(action.top_bar_id());
                         }
                     }
                     if let Some(extra) = extra.take()
@@ -337,12 +339,10 @@ pub fn show_action_menu<T: PopupRow>(
                     .data_mut(|d| d.insert_temp(hover_id, any_row_hovered));
             });
         });
-    if let Some(idx) = pin_toggled
-        && let Some(p) = pinned
+    if let Some(id) = pin_toggled
+        && let Some(layout) = pinned
     {
-        if let Some(v) = p.get_mut(idx) {
-            *v = !*v;
-        }
+        layout.toggle(id);
         pinned_changed = true;
     }
     ActionMenuOutcome {
@@ -378,88 +378,79 @@ fn show_group_title(ui: &mut egui::Ui, title: &str) {
     });
 }
 
-/// 按图钉数组渲染已钉住的菜单动作；返回网格切割按钮是否悬停（供 PR 网格预览）。
-///
-/// `pinned` 按 `action.pinned_index()` 索引，与菜单图钉写入的索引一致（与 `actions` 顺序无关）。
+/// 渲染一个已钉住的菜单动作按钮；返回按钮响应（供悬停同步/右键菜单/编辑排序）。
 #[allow(clippy::too_many_arguments)]
-pub fn pinned_action_buttons<T: PopupRow>(
+pub fn pinned_action_button<T: PopupRow>(
     ui: &mut egui::Ui,
     id_prefix: &str,
-    actions: &[T],
-    pinned: &[bool],
+    action: T,
     has_active: bool,
     selection_available: bool,
     loading: bool,
     hovered_hint: &mut Option<String>,
     pending: &mut Option<T>,
-) -> bool {
+    highlighted: bool,
+    interactive: bool,
+) -> egui::Response {
     let btn_size = egui::vec2(crate::theme::ICON_BTN_SIZE, crate::theme::ICON_BTN_SIZE);
-    let mut grid_hovered = false;
-    for &action in actions {
-        let pin_idx = action.pinned_index();
-        if !pinned.get(pin_idx).copied().unwrap_or(false) {
-            continue;
-        }
-        let enabled = action.is_enabled(has_active, loading)
-            && (!action.needs_selection() || selection_available);
-        let icon = action.icon();
-        let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
-        let base_color = action
+    let enabled = action.is_enabled(has_active, loading)
+        && (!action.needs_selection() || selection_available);
+    let icon = action.icon();
+    let font = egui::FontId::new(crate::theme::PLAYBACK_ICON_FONT, icon.font_family());
+    let base_color = action
+        .icon_accent()
+        .unwrap_or(crate::theme::status_bar_text());
+    let selected = action.is_selected();
+    let sel_bg = if highlighted {
+        crate::theme::accent_soft()
+    } else if selected {
+        action
             .icon_accent()
-            .unwrap_or(crate::theme::status_bar_text());
-        let selected = action.is_selected();
-        let sel_bg = if selected {
-            action
-                .icon_accent()
-                .map(|c| c.gamma_multiply(0.18))
-                .unwrap_or(crate::theme::accent_soft())
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        let label = t!(action.label_key());
-        let rotation = action.icon_rotation();
-        let resp = ui
-            .push_id((id_prefix, pin_idx), |ui| {
-                ui.add_enabled_ui(enabled, |ui| {
-                    if rotation.abs() > f32::EPSILON {
-                        crate::widgets::hover::hover_button_sized_rotated_with_bg(
-                            ui,
-                            icon.codepoint,
-                            font,
-                            btn_size,
-                            base_color,
-                            selected,
-                            rotation,
-                            sel_bg,
-                            label.as_ref(),
-                        )
-                    } else {
-                        crate::widgets::hover::hover_button_sized_with_bg(
-                            ui,
-                            icon.codepoint,
-                            font,
-                            btn_size,
-                            base_color,
-                            selected,
-                            sel_bg,
-                            label.as_ref(),
-                        )
-                    }
-                })
-                .inner
+            .map(|c| c.gamma_multiply(0.18))
+            .unwrap_or(crate::theme::accent_soft())
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let label = t!(action.label_key());
+    let rotation = action.icon_rotation();
+    let resp = ui
+        .push_id((id_prefix, action.top_bar_id()), |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                if rotation.abs() > f32::EPSILON {
+                    crate::widgets::hover::hover_button_sized_rotated_with_bg(
+                        ui,
+                        icon.codepoint,
+                        font,
+                        btn_size,
+                        base_color,
+                        selected || highlighted,
+                        rotation,
+                        sel_bg,
+                        label.as_ref(),
+                    )
+                } else {
+                    crate::widgets::hover::hover_button_sized_with_bg(
+                        ui,
+                        icon.codepoint,
+                        font,
+                        btn_size,
+                        base_color,
+                        selected || highlighted,
+                        sel_bg,
+                        label.as_ref(),
+                    )
+                }
             })
-            .inner;
-        crate::widgets::a11y::name_button(&resp, t!(action.label_key()));
-        crate::widgets::a11y::set_command_id(&resp, action.action_id());
-        if resp.clicked() {
-            *pending = Some(action);
-        }
-        if resp.hovered() {
-            *hovered_hint = Some(t!(action.label_key()).to_string());
-            if action.action_id() == yinhe_editor_core::shortcuts::ACTION_GRID_SPLIT {
-                grid_hovered = true;
-            }
-        }
+            .inner
+        })
+        .inner;
+    crate::widgets::a11y::name_button(&resp, t!(action.label_key()));
+    crate::widgets::a11y::set_command_id(&resp, action.action_id());
+    if interactive && resp.clicked() {
+        *pending = Some(action);
     }
-    grid_hovered
+    if resp.hovered() {
+        *hovered_hint = Some(t!(action.label_key()).to_string());
+    }
+    resp
 }

@@ -71,7 +71,13 @@ fn island<R>(ui: &mut egui::Ui, width: f32, add_contents: impl FnOnce(&mut egui:
     inner
 }
 
-fn tool_button(ui: &mut egui::Ui, tool: Tool, active_tool: Tool, enabled: bool) -> Option<Tool> {
+fn tool_button(
+    ui: &mut egui::Ui,
+    tool: Tool,
+    active_tool: Tool,
+    enabled: bool,
+    interactive: bool,
+) -> Option<Tool> {
     let is_active = active_tool == tool;
     let color = if is_active {
         crate::theme::accent_text()
@@ -100,11 +106,15 @@ fn tool_button(ui: &mut egui::Ui, tool: Tool, active_tool: Tool, enabled: bool) 
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.clicked().then_some(tool)
+    (interactive && resp.clicked()).then_some(tool)
 }
 
 /// 渲染左侧工具岛 + 量化岛。
-pub(crate) fn show(ui: &mut egui::Ui, state: &TopToolbarState) -> TopToolbarResponse {
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    state: &TopToolbarState,
+    interactive: bool,
+) -> TopToolbarResponse {
     let mut out = TopToolbarResponse::default();
     let tools_w = tools_width();
     island(ui, tools_w, |ui| {
@@ -114,7 +124,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &TopToolbarState) -> TopToolbarResp
             if idx > 0 {
                 ui.add_space(TOOL_GAP);
             }
-            if let Some(t) = tool_button(ui, tool, state.active_tool, state.has_doc) {
+            if let Some(t) = tool_button(ui, tool, state.active_tool, state.has_doc, interactive) {
                 out.set_tool = Some(t);
             }
         }
@@ -134,6 +144,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &TopToolbarState) -> TopToolbarResp
             state.ppq,
             state.ar_auto,
             "top_quantize_ar",
+            interactive,
         ) && state.has_doc
         {
             out.set_quantize_arrange = Some(ar);
@@ -150,6 +161,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &TopToolbarState) -> TopToolbarResp
             state.ppq,
             state.pr_auto,
             "top_quantize_pr",
+            interactive,
         ) && state.has_doc
         {
             out.set_quantize_pianoroll = Some(pr);
@@ -193,7 +205,7 @@ mod tests {
                             .show(ui, |ui| {
                                 ui.with_layout(
                                     egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| show(ui, &top),
+                                    |ui| show(ui, &top, true),
                                 )
                                 .inner
                             })

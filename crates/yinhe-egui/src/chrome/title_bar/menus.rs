@@ -165,6 +165,7 @@ pub(super) fn show(
             &mut response.set_orientation,
             &mut response.set_automation_panels,
             &mut response.set_profile,
+            &mut response.customize_top_bar,
         );
         if let Some(action) = show_insert_menu(&insert_btn, has_active, ctx.settings) {
             response.pending_insert_action = Some(action);

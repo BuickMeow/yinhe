@@ -22,7 +22,7 @@ pub fn show_file_menu(
     pending_open_path: &mut Option<String>,
 ) {
     let keybindings = &settings.keybindings;
-    let pinned = &mut settings.pinned_file_actions;
+    let top_bar = &mut settings.top_bar;
     let recent = &settings.recent_files;
     let recent_times = &settings.recent_file_times;
 
@@ -50,7 +50,7 @@ pub fn show_file_menu(
         false,
         file_loader.is_loading(),
         keybindings,
-        Some(pinned),
+        Some(top_bar),
         pending_action,
         has_recent.then(|| ActionMenuExtra {
             after_group: 0,
@@ -63,7 +63,7 @@ pub fn show_file_menu(
             .ctx
             .data_mut(|d| d.remove::<bool>(egui::Id::unique(RECENT_SUBMENU_OPEN_ID)));
     }
-    if outcome.pinned_changed {
+    if outcome.pinned_changed && !settings.ui_session.show_top_bar_customize {
         settings.save();
     }
 }
@@ -76,7 +76,7 @@ pub fn show_edit_menu(
     pending_action: &mut Option<EditAction>,
 ) {
     let keybindings = &settings.keybindings;
-    let pinned = &mut settings.pinned_edit_actions;
+    let top_bar = &mut settings.top_bar;
     if show_action_menu(
         button,
         &EDIT_GROUPS,
@@ -84,11 +84,12 @@ pub fn show_edit_menu(
         selection_available,
         false,
         keybindings,
-        Some(pinned),
+        Some(top_bar),
         pending_action,
         None,
     )
     .pinned_changed
+        && !settings.ui_session.show_top_bar_customize
     {
         settings.save();
     }
@@ -103,20 +104,21 @@ pub fn show_operation_menu(
     pending_action: &mut Option<EditAction>,
 ) {
     let outcome = {
-        let pinned = &mut settings.pinned_operation_actions;
+        let keybindings = &settings.keybindings;
+        let top_bar = &mut settings.top_bar;
         show_action_menu(
             button,
             &OPERATION_GROUPS,
             has_active,
             selection_available,
             false,
-            &settings.keybindings,
-            Some(pinned),
+            keybindings,
+            Some(top_bar),
             pending_action,
             None,
         )
     };
-    if outcome.pinned_changed {
+    if outcome.pinned_changed && !settings.ui_session.show_top_bar_customize {
         settings.save();
     }
 }
@@ -161,37 +163,23 @@ pub fn show_play_menu(
         .collect();
     let groups = [MenuGroup::titled("menu.play.group.control", &play_items)];
     let mut pending = None;
-    let mut pinned = [
-        settings.pinned_play_pause,
-        settings.pinned_stop,
-        settings.pinned_record,
-        settings.pinned_step_input,
-        settings.pinned_tap_tempo,
-        settings.pinned_automation_write,
-        settings.pinned_loop,
-        settings.pinned_loop_selection,
-    ];
-    if show_action_menu(
-        button,
-        &groups,
-        has_active,
-        false,
-        false,
-        &settings.keybindings,
-        Some(&mut pinned),
-        &mut pending,
-        None,
-    )
-    .pinned_changed
-    {
-        settings.pinned_play_pause = pinned[0];
-        settings.pinned_stop = pinned[1];
-        settings.pinned_record = pinned[2];
-        settings.pinned_step_input = pinned[3];
-        settings.pinned_tap_tempo = pinned[4];
-        settings.pinned_automation_write = pinned[5];
-        settings.pinned_loop = pinned[6];
-        settings.pinned_loop_selection = pinned[7];
+    let pinned_changed = {
+        let keybindings = &settings.keybindings;
+        let top_bar = &mut settings.top_bar;
+        show_action_menu(
+            button,
+            &groups,
+            has_active,
+            false,
+            false,
+            keybindings,
+            Some(top_bar),
+            &mut pending,
+            None,
+        )
+        .pinned_changed
+    };
+    if pinned_changed && !settings.ui_session.show_top_bar_customize {
         settings.save();
     }
     if let Some(action) = pending {
@@ -225,6 +213,7 @@ pub fn show_view_menu(
     set_orientation: &mut Option<yinhe_types::Orientation>,
     set_automation_panels: &mut Option<bool>,
     set_profile: &mut Option<Profile>,
+    customize_top_bar: &mut bool,
 ) {
     use super::menu_actions::{ViewAction, ViewAction as V};
     let has_active = ctx.doc.is_some();
@@ -261,6 +250,7 @@ pub fn show_view_menu(
             show: panels.unwrap_or(false),
             enabled: panels_enabled,
         },
+        V::CustomizeTopBar,
     ];
     let mut groups: Vec<MenuGroup<'_, ViewAction>> = Vec::with_capacity(3);
     if !workspace_items.is_empty() {
@@ -290,6 +280,7 @@ pub fn show_view_menu(
             V::Follow(mode, _) => **follow_mode = mode,
             V::Orientation(orientation, _) => *set_orientation = Some(orientation),
             V::AutomationPanels { show, .. } => *set_automation_panels = Some(!show),
+            V::CustomizeTopBar => *customize_top_bar = true,
         }
     }
 }

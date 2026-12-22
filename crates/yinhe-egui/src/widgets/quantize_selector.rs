@@ -27,6 +27,7 @@ pub(crate) fn show(
     ppq: u32,
     auto_resolved: QuantizePreset,
     id_salt: &str,
+    interactive: bool,
 ) -> bool {
     let mut changed = false;
     let width = width(ui);
@@ -38,8 +39,13 @@ pub(crate) fn show(
         egui::Rect::from_min_max(egui::pos2(rect.min.x + MAGNET_W, rect.min.y), rect.max);
     let magnet_id = ui.make_persistent_id((id_salt, "magnet"));
     let value_id = ui.make_persistent_id((id_salt, "value"));
-    let magnet = ui.interact(magnet_rect, magnet_id, egui::Sense::click());
-    let value = ui.interact(value_rect, value_id, egui::Sense::click());
+    let sense = if interactive {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let magnet = ui.interact(magnet_rect, magnet_id, sense);
+    let value = ui.interact(value_rect, value_id, sense);
     let on = *current != QuantizePreset::Off;
 
     ui.painter()

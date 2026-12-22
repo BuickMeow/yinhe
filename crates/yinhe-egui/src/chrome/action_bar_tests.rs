@@ -137,6 +137,14 @@ fn make_transport_harness_with_settings<'a>(
     doc: Option<&'a Document>,
     settings: AudioSettings,
 ) -> Harness<'a, ()> {
+    make_transport_harness_sized(doc, settings, egui::vec2(1200.0, 60.0))
+}
+
+fn make_transport_harness_sized<'a>(
+    doc: Option<&'a Document>,
+    settings: AudioSettings,
+    size: egui::Vec2,
+) -> Harness<'a, ()> {
     let mut file_loader = FileLoader::new(yinhe_editor_core::progress::new_shared());
     let mut follow_mode = FollowMode::None;
     let mut settings = settings;
@@ -144,7 +152,7 @@ fn make_transport_harness_with_settings<'a>(
     let mut first_frame = true;
     Harness::builder()
         .allow_missing_glyphs()
-        .with_size(egui::vec2(1200.0, 60.0))
+        .with_size(size)
         .build_ui_state(
             move |ui, _| {
                 // 第一帧只注册 material-icons 字体（add_font 下一 pass 才生效，
@@ -177,7 +185,7 @@ fn make_transport_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, ()> {
 /// 清空默认 12 个操作图钉，得到“没有任何钉住动作”的设置。
 fn settings_without_pins() -> AudioSettings {
     let mut settings = AudioSettings::default();
-    settings.pinned_operation_actions.fill(false);
+    settings.top_bar.items.clear();
     settings
 }
 
@@ -585,13 +593,13 @@ fn islands_follow_playback_style_and_align_right() {
 #[test]
 fn pinned_actions_group_by_menu_and_align_right() {
     let doc = yinhe_test_helpers::make_test_document();
-    let mut settings = AudioSettings {
-        pinned_play_pause: true,
-        pinned_stop: true,
-        ..Default::default()
-    };
-    settings.pinned_file_actions[FileAction::Save.pinned_index()] = true;
-    settings.pinned_edit_actions[EditAction::Undo.pinned_index()] = true;
+    let mut settings = AudioSettings::default();
+    settings.top_bar.items.extend([
+        "play.play_pause".to_string(),
+        "play.stop".to_string(),
+        "file.save".to_string(),
+        "edit.undo".to_string(),
+    ]);
     let mut h = make_transport_harness_with_settings(Some(&doc), settings);
     h.step();
     h.step();
@@ -628,10 +636,12 @@ fn pinned_actions_group_by_menu_and_align_right() {
 fn pinned_lookup_uses_pinned_index_and_filters_recording_only() {
     let doc = yinhe_test_helpers::make_test_document();
     let mut settings = settings_without_pins();
-    settings.pinned_file_actions[FileAction::ImportMidi.pinned_index()] = true;
-    settings.pinned_play_pause = true;
-    settings.pinned_loop = true;
-    settings.pinned_record = true;
+    settings.top_bar.items = vec![
+        "file.import_midi".to_string(),
+        "play.play_pause".to_string(),
+        "play.loop".to_string(),
+        "play.record".to_string(),
+    ];
     settings.profile = yinhe_editor_core::profile::Profile::BlackMidi;
     let mut h = make_transport_harness_with_settings(Some(&doc), settings);
     h.step();
@@ -675,15 +685,39 @@ fn empty_action_bar_hides_panel_and_grows_main_area() {
         "清空图钉后不应认为有钉住动作"
     );
     let mut non_daw = settings_without_pins();
-    non_daw.pinned_record = true;
+    non_daw.top_bar.items.push("play.record".to_string());
     non_daw.profile = yinhe_editor_core::profile::Profile::BlackMidi;
     assert!(
         !has_any_pinned(&non_daw),
         "黑乐谱的录音图钉不可见，不应撑出操作栏"
     );
     let mut daw = settings_without_pins();
-    daw.pinned_record = true;
+    daw.top_bar.items.push("play.record".to_string());
     assert!(has_any_pinned(&daw), "DAW 可见的录音图钉应撑出操作栏");
+}
+
+/// 顶部栏放不下时出现「更多」溢出按钮，配置本身不变。
+#[test]
+fn overflow_more_button_appears_when_pinned_items_exceed_width() {
+    let doc = yinhe_test_helpers::make_test_document();
+    let mut settings = AudioSettings::default();
+    settings.top_bar.items = yinhe_editor_core::audio_settings::top_bar::TOP_BAR_ITEM_ORDER
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect();
+    let mut h = make_transport_harness_sized(Some(&doc), settings, egui::vec2(900.0, 520.0));
+    h.step();
+    h.step();
+    assert!(
+        h.query_by_label(t!("hint.top_bar.more").as_ref()).is_some(),
+        "超宽时应收拢进更多菜单"
+    );
+    h.get_by_label(t!("hint.top_bar.more").as_ref()).click();
+    h.step();
+    assert!(
+        h.query_by_label(t!("hint.top_bar.more").as_ref()).is_some(),
+        "更多按钮点击后仍用于菜单锚点"
+    );
 }
 
 /// 回归：图钉图标用回旧快捷栏字形（不是改版后的箭头/展开图标），

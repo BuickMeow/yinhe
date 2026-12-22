@@ -4,6 +4,7 @@ use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::shortcuts;
 
 use crate::widgets::action_menu::{MenuGroup, PopupRow};
+use yinhe_editor_core::audio_settings::top_bar::{EDIT_PIN_IDS, FILE_PIN_IDS, PLAY_PIN_IDS};
 
 /// 文件菜单动作
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +154,9 @@ impl FileAction {
 impl PopupRow for FileAction {
     fn pinned_index(self) -> usize {
         self.pinned_index()
+    }
+    fn top_bar_id(self) -> &'static str {
+        FILE_PIN_IDS[self.pinned_index()]
     }
     fn action_id(self) -> &'static str {
         self.action_id()
@@ -340,6 +344,9 @@ impl PopupRow for EditAction {
     fn pinned_index(self) -> usize {
         self.pinned_index()
     }
+    fn top_bar_id(self) -> &'static str {
+        EDIT_PIN_IDS[self.pinned_index()]
+    }
     fn action_id(self) -> &'static str {
         self.action_id()
     }
@@ -426,6 +433,10 @@ impl PlayMenuAction {
 }
 
 impl PopupRow for PlayMenuAction {
+    fn top_bar_id(self) -> &'static str {
+        PLAY_PIN_IDS[self.pinned_index()]
+    }
+
     fn pinned_index(self) -> usize {
         match self {
             PlayMenuAction::PlayPause { .. } => 0,
@@ -518,11 +529,16 @@ pub enum ViewAction {
     /// 自动化面板显隐开关：`show` = 当前是否显示；`enabled` = 当前是否可切换
     /// （纵向瀑布流不提供 AM 视图，始终不可选）。
     AutomationPanels { show: bool, enabled: bool },
+    /// 打开「自定义顶部栏」大号模态。
+    CustomizeTopBar,
 }
 
 impl PopupRow for ViewAction {
     fn pinned_index(self) -> usize {
         0
+    }
+    fn top_bar_id(self) -> &'static str {
+        ""
     }
 
     fn has_pin(self) -> bool {
@@ -543,6 +559,7 @@ impl PopupRow for ViewAction {
                 yinhe_types::Orientation::Vertical => ICON_SOUTH,
             },
             ViewAction::AutomationPanels { .. } => ICON_BAR_CHART,
+            ViewAction::CustomizeTopBar => ICON_TUNE,
         }
     }
 
@@ -559,6 +576,7 @@ impl PopupRow for ViewAction {
                 yinhe_types::Orientation::Vertical => "menu.orientation.vertical",
             },
             ViewAction::AutomationPanels { .. } => "menu.automation_panels",
+            ViewAction::CustomizeTopBar => "menu.view.customize_top_bar",
         }
     }
 
@@ -568,6 +586,7 @@ impl PopupRow for ViewAction {
             ViewAction::Follow(_, selected) => selected,
             ViewAction::Orientation(_, selected) => selected,
             ViewAction::AutomationPanels { show, .. } => show,
+            ViewAction::CustomizeTopBar => false,
         }
     }
 
@@ -579,6 +598,7 @@ impl PopupRow for ViewAction {
             ViewAction::Follow(..) => true,
             ViewAction::Orientation(..) => has_active,
             ViewAction::AutomationPanels { enabled, .. } => has_active && enabled,
+            ViewAction::CustomizeTopBar => true,
         }
     }
 }
@@ -638,6 +658,8 @@ pub struct ActionBarResponse {
     /// 插入菜单点击（None = 未点击）。
     pub pending_insert_action: Option<super::insert_actions::InsertAction>,
     pub pending_open_path: Option<String>,
+    /// 请求打开「自定义顶部栏」模态（顶部栏右键 / 视图菜单）。
+    pub customize_top_bar: bool,
     /// 顶部操作栏工具切换。
     pub set_tool: Option<crate::widgets::tools_panel::Tool>,
     /// 顶部操作栏 AR / PR 量化（值与磁吸关闭时保留的上次网格）。
@@ -664,6 +686,7 @@ impl ActionBarResponse {
         self.pending_file_action = other.pending_file_action.or(self.pending_file_action);
         self.pending_edit_action = other.pending_edit_action.or(self.pending_edit_action);
         self.pending_insert_action = other.pending_insert_action.or(self.pending_insert_action);
+        self.customize_top_bar |= other.customize_top_bar;
         self.set_tool = other.set_tool.or(self.set_tool);
         self.set_quantize_arrange = other.set_quantize_arrange.or(self.set_quantize_arrange);
         self.set_quantize_arrange_last = other
@@ -799,36 +822,37 @@ pub fn tool_hint(tool: crate::widgets::tools_panel::Tool) -> String {
 mod tests {
     use super::*;
 
-    /// 图钉数组长度必须覆盖全部菜单动作：新加动作后忘了同步
-    /// （`PINNED_FILE_ACTIONS_LEN` / `PINNED_EDIT_ACTIONS_LEN`）会让该项的
-    /// pin 点击静默失效（越界被 `get_mut` 忽略）。
+    /// 统一顶部栏动作 ID 必须覆盖全部菜单动作且一一对应。
     #[test]
-    fn pinned_arrays_cover_all_actions() {
-        let s = crate::audio_settings::AudioSettings::default();
-        assert!(
-            s.pinned_file_actions.len() >= FileAction::ALL.len(),
-            "pinned_file_actions({}) < FileAction::ALL({})",
-            s.pinned_file_actions.len(),
-            FileAction::ALL.len()
-        );
-        assert!(
-            s.pinned_edit_actions.len() >= EditAction::ALL.len(),
-            "pinned_edit_actions({}) < EditAction::ALL({})",
-            s.pinned_edit_actions.len(),
-            EditAction::ALL.len()
-        );
-        assert!(
-            s.pinned_insert_actions.len() >= crate::chrome::insert_actions::InsertAction::ALL.len(),
-            "pinned_insert_actions({}) < InsertAction::ALL({})",
-            s.pinned_insert_actions.len(),
+    fn pinned_ids_cover_all_actions() {
+        use yinhe_editor_core::audio_settings::top_bar::{
+            EDIT_PIN_IDS, FILE_PIN_IDS, INSERT_PIN_IDS, PLAY_PIN_IDS, TOP_BAR_ITEM_ORDER,
+        };
+        assert_eq!(FILE_PIN_IDS.len(), FileAction::ALL.len());
+        assert_eq!(EDIT_PIN_IDS.len(), EditAction::ALL.len());
+        assert_eq!(
+            INSERT_PIN_IDS.len(),
             crate::chrome::insert_actions::InsertAction::ALL.len()
         );
-        assert!(
-            s.pinned_operation_actions.len() >= EditAction::ALL.len(),
-            "pinned_operation_actions({}) < EditAction::ALL({})",
-            s.pinned_operation_actions.len(),
-            EditAction::ALL.len()
+        assert_eq!(PLAY_PIN_IDS.len(), 8);
+        let mut ids: Vec<&str> = Vec::new();
+        ids.extend(FILE_PIN_IDS);
+        ids.extend(EDIT_PIN_IDS);
+        ids.extend(INSERT_PIN_IDS);
+        ids.extend(PLAY_PIN_IDS);
+        let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "顶部栏动作 ID 必须唯一");
+        assert_eq!(
+            TOP_BAR_ITEM_ORDER.len(),
+            ids.len(),
+            "默认顺序需覆盖全部动作"
         );
+        for action in FileAction::ALL {
+            assert_eq!(action.top_bar_id(), FILE_PIN_IDS[action.pinned_index()]);
+        }
+        for action in EditAction::ALL {
+            assert_eq!(action.top_bar_id(), EDIT_PIN_IDS[action.pinned_index()]);
+        }
     }
 
     #[test]
@@ -852,7 +876,7 @@ mod tests {
         assert!(!action.is_enabled(true, true));
     }
 
-    /// 默认配置钉住原快捷操作栏的 12 个选区动作（不钉住去重两项），其余菜单无默认图钉。
+    /// 默认配置钉住原快捷操作栏的 12 个选区操作（不含去重两项），其余菜单无默认图钉。
     #[test]
     fn default_settings_pin_legacy_twelve_operations() {
         let s = crate::audio_settings::AudioSettings::default();
@@ -870,33 +894,21 @@ mod tests {
             EditAction::MergeNotes,
             EditAction::GridSplit,
         ];
-        let pinned: Vec<EditAction> = OPERATION_GROUPS
-            .iter()
-            .flat_map(|g| g.items.iter().copied())
-            .filter(|a| {
-                s.pinned_operation_actions
-                    .get(a.pinned_index())
-                    .copied()
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert_eq!(pinned, expected);
+        let expected_ids: Vec<&str> = expected.iter().map(|a| a.top_bar_id()).collect();
         assert_eq!(
-            s.pinned_operation_actions.iter().filter(|p| **p).count(),
-            12
+            s.top_bar
+                .items
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            expected_ids
         );
-        assert!(s.pinned_file_actions.iter().all(|p| !*p));
-        assert!(s.pinned_edit_actions.iter().all(|p| !*p));
-        assert!(s.pinned_insert_actions.iter().all(|p| !*p));
+        assert_eq!(s.top_bar.items.len(), 12);
+        assert!(!s.top_bar.contains("op.dedup_within_track"));
+        assert!(!s.top_bar.contains("op.dedup_across_tracks"));
         assert!(
-            !s.pinned_play_pause
-                && !s.pinned_stop
-                && !s.pinned_record
-                && !s.pinned_step_input
-                && !s.pinned_tap_tempo
-                && !s.pinned_automation_write
-                && !s.pinned_loop
-                && !s.pinned_loop_selection
+            s.top_bar.items.iter().all(|id| id.starts_with("op.")),
+            "默认只钉住操作菜单动作"
         );
     }
 }

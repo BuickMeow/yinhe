@@ -10,6 +10,7 @@ pub mod edit;
 pub mod layout;
 pub mod persistence;
 pub mod theme;
+pub mod top_bar;
 pub mod ui_session;
 
 pub use edit::{OverlapBlockedBehavior, QuickDeleteMode};
@@ -17,6 +18,7 @@ pub use layout::{
     FloatPanelState, LayoutSettings, MeterModuleKind, MeterModuleSlot, default_meter_modules,
 };
 pub use theme::CustomTheme;
+pub use top_bar::{TopBarIsland, TopBarLayout};
 pub use ui_session::SettingsUiSession;
 
 /// 文件对话框类别：每类可单独配置默认起始目录。
@@ -63,17 +65,6 @@ impl FileDialogKind {
 /// "最近修改的文件"列表上限
 pub const RECENT_FILES_LIMIT: usize = 10;
 
-/// 文件菜单图钉数组长度：必须与 egui 层 `FileAction::ALL.len()` 保持一致
-/// （egui 层的 `pinned_arrays_cover_all_actions` 测试防漏改；
-/// 旧配置加载时自动扩容，见 `persistence::load`）。
-pub const PINNED_FILE_ACTIONS_LEN: usize = 16;
-/// 编辑菜单图钉数组长度：必须与 `EditAction::ALL.len()` 保持一致。
-pub const PINNED_EDIT_ACTIONS_LEN: usize = 25;
-/// 插入菜单图钉数组长度：必须与 `InsertAction::ALL.len()` 保持一致。
-pub const PINNED_INSERT_ACTIONS_LEN: usize = 9;
-/// 操作菜单图钉数组长度：复用 `EditAction::pinned_index()` 的全量索引。
-pub const PINNED_OPERATION_ACTIONS_LEN: usize = 25;
-
 fn default_lod_enabled() -> bool {
     true
 }
@@ -84,18 +75,6 @@ fn default_auto_save_enabled() -> bool {
 
 fn default_auto_save_interval_secs() -> u64 {
     300
-}
-
-/// 默认钉住的操作菜单动作：与原快捷操作栏 12 个选区动作一致
-/// （`EditAction::pinned_index`：Delete 11 / Duplicate 10 / TransposeUp 12 /
-/// TransposeDown 13 / LengthHalf 20 / LengthDouble 19 / FlipHorizontal 21 /
-/// FlipVertical 22 / Humanize 16 / FillGaps 17 / MergeNotes 18 / GridSplit 23）。
-fn default_pinned_operation_actions() -> Vec<bool> {
-    let mut pins = vec![false; PINNED_OPERATION_ACTIONS_LEN];
-    for idx in [11usize, 10, 12, 13, 20, 19, 21, 22, 16, 17, 18, 23] {
-        pins[idx] = true;
-    }
-    pins
 }
 
 fn default_record_monitor() -> bool {
@@ -302,34 +281,13 @@ pub struct AudioSettings {
     #[serde(default)]
     pub black_midi_layout: Option<LayoutSettings>,
     pub keybindings: Keybindings,
-    pub pinned_file_actions: Vec<bool>,
-    pub pinned_edit_actions: Vec<bool>,
-    /// 插入菜单图钉（transport bar 上显示被 pin 的插入动作）。
+    /// 顶部操作栏统一图钉布局（所有菜单动作唯一数据源）。
     #[serde(default)]
-    pub pinned_insert_actions: Vec<bool>,
-    /// 操作菜单图钉（框选后的批量操作，transport bar 上显示被 pin 的动作）。
-    #[serde(default)]
-    pub pinned_operation_actions: Vec<bool>,
-    pub pinned_play_pause: bool,
-    pub pinned_stop: bool,
-    pub pinned_record: bool,
-    pub pinned_step_input: bool,
-    /// 「敲击测速」图钉（显示在 transport bar）。
-    #[serde(default)]
-    pub pinned_tap_tempo: bool,
+    pub top_bar: TopBarLayout,
     /// 「写入自动化」开关：开 = 拖动效果器旋钮时写入自动化 lane；
     /// 关（默认）= 只实时预览声音，不改自动化。
     #[serde(default)]
     pub automation_write: bool,
-    /// 「写入自动化」图钉（显示在 transport bar）。
-    #[serde(default)]
-    pub pinned_automation_write: bool,
-    /// 「循环」图钉（显示在 transport bar）。
-    #[serde(default)]
-    pub pinned_loop: bool,
-    /// 「循环选区」图钉。
-    #[serde(default)]
-    pub pinned_loop_selection: bool,
     /// 「暂停回到起点」开关：开 = 暂停后光标回到本次播放的起点；
     /// 关（默认）= 停在原地，可从暂停处继续播放。只影响暂停，停止仍回到工程开头。
     #[serde(default)]
@@ -392,19 +350,8 @@ impl Default for AudioSettings {
             daw_layout: None,
             black_midi_layout: None,
             keybindings: Keybindings::default(),
-            pinned_file_actions: vec![false; PINNED_FILE_ACTIONS_LEN],
-            pinned_edit_actions: vec![false; PINNED_EDIT_ACTIONS_LEN],
-            pinned_insert_actions: vec![false; PINNED_INSERT_ACTIONS_LEN],
-            pinned_operation_actions: default_pinned_operation_actions(),
-            pinned_play_pause: false,
-            pinned_stop: false,
-            pinned_record: false,
-            pinned_step_input: false,
-            pinned_tap_tempo: false,
+            top_bar: TopBarLayout::default(),
             automation_write: false,
-            pinned_automation_write: false,
-            pinned_loop: false,
-            pinned_loop_selection: false,
             pause_return_to_start: false,
             recent_files: Vec::new(),
             dialog_dirs: std::collections::HashMap::new(),

@@ -10,6 +10,7 @@ use egui_material_icons::icons::*;
 
 use crate::audio_settings::AudioSettings;
 use crate::widgets::action_menu::{MenuGroup, PopupRow, show_action_menu};
+use yinhe_editor_core::audio_settings::top_bar::INSERT_PIN_IDS;
 
 /// 插入菜单动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +67,10 @@ impl InsertAction {
 impl PopupRow for InsertAction {
     fn pinned_index(self) -> usize {
         self.pinned_index()
+    }
+
+    fn top_bar_id(self) -> &'static str {
+        INSERT_PIN_IDS[self.pinned_index()]
     }
 
     fn has_pin(self) -> bool {
@@ -139,7 +144,8 @@ pub fn show_insert_menu(
 ) -> Option<InsertAction> {
     let mut pending = None;
     let outcome = {
-        let pinned = &mut settings.pinned_insert_actions;
+        let keybindings = &settings.keybindings;
+        let top_bar = &mut settings.top_bar;
         show_action_menu(
             button,
             &INSERT_GROUPS,
@@ -147,13 +153,13 @@ pub fn show_insert_menu(
             // 插入不需要既有选择：无选中时音轨类项回退到最后一条普通轨。
             false,
             false,
-            &settings.keybindings,
-            Some(pinned),
+            keybindings,
+            Some(top_bar),
             &mut pending,
             None,
         )
     };
-    if outcome.pinned_changed {
+    if outcome.pinned_changed && !settings.ui_session.show_top_bar_customize {
         settings.save();
     }
     pending

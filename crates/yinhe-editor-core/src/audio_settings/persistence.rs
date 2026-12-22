@@ -52,6 +52,61 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// 旧配置迁移：把分散的 `pinned_*` 数组/布尔字段合成统一 `TopBarLayout`。
+/// 新配置已有 `top_bar` 时只做 normalize。
+fn migrate_legacy_top_bar(json: &str, s: &mut AudioSettings) {
+    use super::top_bar::{EDIT_PIN_IDS, FILE_PIN_IDS, INSERT_PIN_IDS, PLAY_PIN_IDS, TopBarLayout};
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(json) else {
+        s.top_bar.normalize();
+        return;
+    };
+    if raw.get("top_bar").is_none() {
+        let push_from_array = |items: &mut Vec<String>, key: &str, ids: &[&str]| {
+            if let Some(arr) = raw.get(key).and_then(serde_json::Value::as_array) {
+                for (i, v) in arr.iter().enumerate() {
+                    if v.as_bool() == Some(true)
+                        && let Some(id) = ids.get(i)
+                        && !items.iter().any(|x| x == id)
+                    {
+                        items.push((*id).to_string());
+                    }
+                }
+            }
+        };
+        let has_legacy = raw.get("pinned_file_actions").is_some()
+            || raw.get("pinned_edit_actions").is_some()
+            || raw.get("pinned_operation_actions").is_some()
+            || raw.get("pinned_insert_actions").is_some()
+            || raw.get("pinned_play_pause").is_some();
+        if has_legacy {
+            let mut items = Vec::new();
+            push_from_array(&mut items, "pinned_file_actions", &FILE_PIN_IDS);
+            push_from_array(&mut items, "pinned_edit_actions", &EDIT_PIN_IDS);
+            push_from_array(&mut items, "pinned_operation_actions", &EDIT_PIN_IDS);
+            push_from_array(&mut items, "pinned_insert_actions", &INSERT_PIN_IDS);
+            let play_keys = [
+                "pinned_play_pause",
+                "pinned_stop",
+                "pinned_record",
+                "pinned_step_input",
+                "pinned_tap_tempo",
+                "pinned_automation_write",
+                "pinned_loop",
+                "pinned_loop_selection",
+            ];
+            for (id, key) in PLAY_PIN_IDS.iter().zip(play_keys) {
+                if raw.get(key).and_then(serde_json::Value::as_bool) == Some(true)
+                    && !items.iter().any(|x| x == id)
+                {
+                    items.push((*id).to_string());
+                }
+            }
+            s.top_bar = TopBarLayout { items };
+        }
+    }
+    s.top_bar.normalize();
+}
+
 impl AudioSettings {
     pub fn load() -> Self {
         let path = config_path();
@@ -68,22 +123,7 @@ impl AudioSettings {
                         }
                         s.ui_scale = s.ui_scale.clamp(0.75, 2.0);
                         s.font_scale = s.font_scale.clamp(0.75, 2.0);
-                        if s.pinned_file_actions.len() < super::PINNED_FILE_ACTIONS_LEN {
-                            s.pinned_file_actions
-                                .resize(super::PINNED_FILE_ACTIONS_LEN, false);
-                        }
-                        if s.pinned_edit_actions.len() < super::PINNED_EDIT_ACTIONS_LEN {
-                            s.pinned_edit_actions
-                                .resize(super::PINNED_EDIT_ACTIONS_LEN, false);
-                        }
-                        if s.pinned_insert_actions.len() < super::PINNED_INSERT_ACTIONS_LEN {
-                            s.pinned_insert_actions
-                                .resize(super::PINNED_INSERT_ACTIONS_LEN, false);
-                        }
-                        if s.pinned_operation_actions.len() < super::PINNED_OPERATION_ACTIONS_LEN {
-                            s.pinned_operation_actions
-                                .resize(super::PINNED_OPERATION_ACTIONS_LEN, false);
-                        }
+                        migrate_legacy_top_bar(&json, &mut s);
                         let before_len = s.recent_files.len();
                         s.recent_files
                             .retain(|p| std::path::Path::new(p).is_absolute());
@@ -164,7 +204,7 @@ impl AudioSettings {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use super::{legacy_theme_mode, migrate_legacy_view_switches};
+    use super::{legacy_theme_mode, migrate_legacy_top_bar, migrate_legacy_view_switches};
 
     #[test]
     fn recent_files_dedup_cap_and_remove() {
@@ -205,6 +245,43 @@ mod tests {
         let current_json = serde_json::to_string(&current).unwrap();
         migrate_legacy_view_switches(&current_json, &mut current);
         assert!(current.layout.show_mixer_panel, "新配置应原样保留");
+    }
+
+    #[test]
+    fn legacy_pin_arrays_migrate_to_unified_top_bar_layout() {
+        let mut file = vec![false; 16];
+        file[3] = true; // file.save
+        let mut edit = vec![false; 25];
+        edit[0] = true; // edit.undo
+        let mut op = vec![false; 25];
+        op[11] = true; // op.delete
+        let mut insert = vec![false; 9];
+        insert[1] = true; // insert.marker
+        let raw = serde_json::json!({
+            "pinned_file_actions": file,
+            "pinned_edit_actions": edit,
+            "pinned_operation_actions": op,
+            "pinned_insert_actions": insert,
+            "pinned_play_pause": true,
+            "pinned_loop": true,
+        });
+        let mut s = AudioSettings::default();
+        migrate_legacy_top_bar(&raw.to_string(), &mut s);
+        assert!(s.top_bar.contains("file.save"));
+        assert!(s.top_bar.contains("edit.undo"));
+        assert!(s.top_bar.contains("op.delete"));
+        assert!(s.top_bar.contains("insert.marker"));
+        assert!(s.top_bar.contains("play.play_pause"));
+        assert!(s.top_bar.contains("play.loop"));
+
+        // 新配置已有 top_bar：不会被旧字段覆盖，只做 normalize。
+        let raw_new = serde_json::json!({
+            "top_bar": { "items": ["edit.redo", "bogus", "edit.redo"] },
+            "pinned_file_actions": [true, true],
+        });
+        let mut fresh: AudioSettings = serde_json::from_value(raw_new.clone()).unwrap();
+        migrate_legacy_top_bar(&raw_new.to_string(), &mut fresh);
+        assert_eq!(fresh.top_bar.items, vec!["edit.redo"]);
     }
 
     #[test]
