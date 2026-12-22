@@ -7,16 +7,11 @@
 use eframe::egui;
 use egui_material_icons::icons::{
     ICON_ADD_CHART, ICON_BAR_CHART, ICON_KEYBOARD_ARROW_DOWN, ICON_KEYBOARD_ARROW_RIGHT,
-    ICON_MORE_HORIZ,
 };
 use rust_i18n::t;
 
 use crate::audio_settings::AudioSettings;
-use crate::widgets::segmented::{
-    segment_label_width, segmented, segmented_icons, segmented_icons_width, segmented_labels_width,
-};
-use crate::widgets::tools_panel::{ALL_TOOLS, Tool};
-use yinhe_editor_core::quantize::QuantizePreset;
+use crate::widgets::segmented::{segment_label_width, segmented, segmented_icons};
 use yinhe_types::{AutomationPanelView, Orientation, PianoRollView, ScaleViewMode};
 
 /// 右侧分段开关的字体与最小段宽。
@@ -29,15 +24,13 @@ const SCALE_SEG_MIN_W: f32 = 40.0;
 const SCALE_SEG_FONT: f32 = 11.0;
 const SCALE_EXPAND_W: f32 = 24.0;
 
-/// 顶部横向工具栏（由 PR 布局扣出的整条顶部带）。
+/// PR 视图顶部右侧视图控制条：方向、CLIP/SONG、显示模式、♯ 展开、方形锁定与和弦。
 ///
-/// 右侧常驻视图开关：方向、CLIP/SONG、显示模式（全部/高亮/音阶）、临时展开 ♯、
-/// 工作调式选择器与方形锁定/AUTO/和弦。
+/// 编辑工具与 AR/PR 量化已统一迁到顶部操作栏；这里只保留 PR 视图专属的视图状态。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn show(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    active_tool: &mut Tool,
     view: &mut PianoRollView,
     scale_mode: &mut ScaleViewMode,
     scale_expand_latched: &mut bool,
@@ -46,208 +39,140 @@ pub fn show(
     clip_enabled: bool,
     chord: Option<&str>,
     playing: bool,
-    quantize_raw: &mut QuantizePreset,
-    quantize_auto_resolved: QuantizePreset,
     ppq: u32,
     settings: &mut AudioSettings,
 ) {
-    let btn_size = egui::vec2(
-        crate::theme::PR_TOOL_BTN_SIZE,
-        crate::theme::PR_TOOL_BTN_SIZE,
-    );
-    let mut hovered_hint: Option<String> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.painter()
             .rect_filled(rect, 0.0, crate::theme::island_bg());
         ui.spacing_mut().item_spacing.x = 2.0;
-        // 横向放得下多少工具就显示多少，放不下的收进末尾「…」。
         let pad_x = 6.0;
-        let spacing_x = 2.0;
-        let slot = btn_size.x + spacing_x;
-        // 右侧常驻开关（方向 / CLIP·SONG / Scale / 调式名 / 方形锁定 / AUTO / 和弦）
-        // 按实际字形宽度预留，
-        // 避免窄窗口下工具按钮与右侧分组重叠。
-        // 分配固定槽位，休止和转位变化时左侧工具不会反复进出折叠菜单。
         let chord_w = if playing || chord.is_some() {
             segment_label_width(ui, "G#m(maj7)/A#", crate::theme::BODY_FONT, 0.0)
         } else {
             0.0
         };
-        let right_reserve = right_group_width(ui, clip_enabled, chord_w, spacing_x, pad_x);
-        let avail = (rect.width() - pad_x * 2.0 - right_reserve).max(0.0);
-        let fit = (((avail + spacing_x) / slot).floor() as usize).max(1);
-        let n_visible = if fit >= ALL_TOOLS.len() {
-            ALL_TOOLS.len()
-        } else {
-            fit.saturating_sub(1)
-        };
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        // ── 右侧视图开关：方向 / Scale / 调式选择 ──
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(pad_x);
-            for tool in ALL_TOOLS.iter().take(n_visible) {
-                if let Some(hint) = tool_button(ui, *tool, active_tool, btn_size) {
-                    hovered_hint = Some(hint);
-                }
-            }
-            if n_visible < ALL_TOOLS.len() {
-                let more = tool_more_button(ui, btn_size);
-                if more.hovered() {
-                    hovered_hint = Some(t!("hint.tool_bar.more").to_string());
-                }
-                let width = crate::widgets::popup::clamp_width(&more.ctx, btn_size.x);
-                egui::Popup::from_toggle_button_response(&more)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-                    .width(width)
-                    .show(|ui| {
-                        crate::widgets::popup::fit_width(ui, width);
-                        crate::widgets::menu::popup_scroll(
-                            ui,
-                            ("pr_tool_overflow_scroll", more.id),
-                            |ui| {
-                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    ui.spacing_mut().item_spacing.y = spacing_x;
-                                    for tool in ALL_TOOLS.iter().skip(n_visible) {
-                                        tool_button(ui, *tool, active_tool, btn_size);
-                                    }
-                                });
-                            },
-                        );
-                    });
-            }
-            // ── 右侧视图开关：方向 / Scale / 调式选择 ──
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(pad_x);
-                let h = 22.0;
-                // [→|↓]：卷帘方向双联按钮（Material Icons，双段并列）。
-                let orient_active = usize::from(view.is_vertical());
-                if let Some(i) = segmented_icons(
-                    ui,
-                    &[ICON_KEYBOARD_ARROW_RIGHT, ICON_KEYBOARD_ARROW_DOWN],
-                    Some(orient_active),
-                    ORIENT_SEG_MIN_W,
-                    h,
-                    ORIENT_ICON_FONT,
-                    "pr_orientation",
-                ) {
-                    view.set_orientation(if i == 0 {
-                        Orientation::Horizontal
-                    } else {
-                        Orientation::Vertical
-                    });
-                }
-
-                // [CLIP|SONG]：分段开关，小字号，带背景。总开关关闭时只保留 SONG。
-                if clip_enabled {
-                    let scope_active = usize::from(!*clip_mode);
-                    let clip_label = t!("tool_bar.scope.clip");
-                    let song_label = t!("tool_bar.scope.song");
-                    if let Some(i) = segmented(
-                        ui,
-                        &[clip_label.as_ref(), song_label.as_ref()],
-                        Some(scope_active),
-                        SCOPE_SEG_MIN_W,
-                        h,
-                        SCOPE_SEG_FONT,
-                        "pr_scope_seg",
-                    ) {
-                        *clip_mode = i == 0;
-                    }
+            let h = 22.0;
+            // [→|↓]：卷帘方向双联按钮（Material Icons，双段并列）。
+            let orient_active = usize::from(view.is_vertical());
+            if let Some(i) = segmented_icons(
+                ui,
+                &[ICON_KEYBOARD_ARROW_RIGHT, ICON_KEYBOARD_ARROW_DOWN],
+                Some(orient_active),
+                ORIENT_SEG_MIN_W,
+                h,
+                ORIENT_ICON_FONT,
+                "pr_orientation",
+            ) {
+                view.set_orientation(if i == 0 {
+                    Orientation::Horizontal
                 } else {
-                    *clip_mode = false;
-                }
+                    Orientation::Vertical
+                });
+            }
 
-                // 显示模式：全部 / 高亮 / 音阶（三段互斥）。
-                let all_label = t!("pr.scale_mode.all");
-                let highlight_label = t!("pr.scale_mode.highlight");
-                let scale_word = t!("pr.scale_mode.scale");
-                let effective_mode = if *scale_mode == ScaleViewMode::Scale
-                    && (*scale_expand_latched || scale_expand_held)
-                {
-                    ScaleViewMode::Highlight
-                } else {
-                    *scale_mode
-                };
-                let active_mode_idx = match effective_mode {
-                    ScaleViewMode::Chromatic => 0,
-                    ScaleViewMode::Highlight => 1,
-                    ScaleViewMode::Scale => 2,
-                };
+            // [CLIP|SONG]：分段开关，小字号，带背景。总开关关闭时只保留 SONG。
+            if clip_enabled {
+                let scope_active = usize::from(!*clip_mode);
+                let clip_label = t!("tool_bar.scope.clip");
+                let song_label = t!("tool_bar.scope.song");
                 if let Some(i) = segmented(
                     ui,
-                    &[
-                        all_label.as_ref(),
-                        highlight_label.as_ref(),
-                        scale_word.as_ref(),
-                    ],
-                    Some(active_mode_idx),
-                    SCALE_SEG_MIN_W,
+                    &[clip_label.as_ref(), song_label.as_ref()],
+                    Some(scope_active),
+                    SCOPE_SEG_MIN_W,
+                    h,
+                    SCOPE_SEG_FONT,
+                    "pr_scope_seg",
+                ) {
+                    *clip_mode = i == 0;
+                }
+            } else {
+                *clip_mode = false;
+            }
+
+            // 显示模式：全部 / 高亮 / 音阶（三段互斥）。
+            let all_label = t!("pr.scale_mode.all");
+            let highlight_label = t!("pr.scale_mode.highlight");
+            let scale_word = t!("pr.scale_mode.scale");
+            let effective_mode = if *scale_mode == ScaleViewMode::Scale
+                && (*scale_expand_latched || scale_expand_held)
+            {
+                ScaleViewMode::Highlight
+            } else {
+                *scale_mode
+            };
+            let active_mode_idx = match effective_mode {
+                ScaleViewMode::Chromatic => 0,
+                ScaleViewMode::Highlight => 1,
+                ScaleViewMode::Scale => 2,
+            };
+            if let Some(i) = segmented(
+                ui,
+                &[
+                    all_label.as_ref(),
+                    highlight_label.as_ref(),
+                    scale_word.as_ref(),
+                ],
+                Some(active_mode_idx),
+                SCALE_SEG_MIN_W,
+                h,
+                SCALE_SEG_FONT,
+                "pr_scale_mode",
+            ) {
+                *scale_mode = match i {
+                    0 => ScaleViewMode::Chromatic,
+                    1 => ScaleViewMode::Highlight,
+                    _ => ScaleViewMode::Scale,
+                };
+                *scale_expand_latched = false;
+            }
+
+            // 音阶模式下临时展开 ♯（锁存，再点返回音阶）。
+            if *scale_mode == ScaleViewMode::Scale
+                && segmented(
+                    ui,
+                    &["#"],
+                    effective_mode.eq(&ScaleViewMode::Highlight).then_some(0),
+                    SCALE_EXPAND_W,
                     h,
                     SCALE_SEG_FONT,
-                    "pr_scale_mode",
-                ) {
-                    *scale_mode = match i {
-                        0 => ScaleViewMode::Chromatic,
-                        1 => ScaleViewMode::Highlight,
-                        _ => ScaleViewMode::Scale,
-                    };
-                    *scale_expand_latched = false;
-                }
+                    "pr_scale_expand",
+                )
+                .is_some()
+            {
+                *scale_expand_latched = !*scale_expand_latched;
+            }
 
-                // 音阶模式下临时展开 ♯（锁存，再点返回音阶）。
-                if *scale_mode == ScaleViewMode::Scale
-                    && segmented(
-                        ui,
-                        &["#"],
-                        effective_mode.eq(&ScaleViewMode::Highlight).then_some(0),
-                        SCALE_EXPAND_W,
-                        h,
-                        SCALE_SEG_FONT,
-                        "pr_scale_expand",
-                    )
-                    .is_some()
-                {
-                    *scale_expand_latched = !*scale_expand_latched;
-                }
+            // 方形比例锁定：调式名与 AUTO 之间的图标按钮，点击打开基准时值弹窗。
+            crate::widgets::square_lock::show_toolbar(ui, settings, ppq);
 
-                // 方形比例锁定：调式名与 AUTO 之间的图标按钮，点击打开基准时值弹窗。
-                crate::widgets::square_lock::show_toolbar(ui, settings, ppq);
-
-                // AUTO 量化：右起倒数第二个（调式名右侧、和弦左侧）。
-                if let Some(q) = crate::widgets::quantize_button::show_toolbar(
-                    ui,
-                    *quantize_raw,
-                    ppq,
-                    quantize_auto_resolved,
-                    "pr_quantize_toolbar",
-                ) {
-                    *quantize_raw = q;
+            // 和弦指示器：右起最后一个（最靠中间，只读文本）。
+            if chord_w > 0.0 {
+                let (slot, resp) =
+                    ui.allocate_exact_size(egui::vec2(chord_w, h), egui::Sense::hover());
+                if let Some(text) = chord {
+                    ui.painter().text(
+                        slot.right_center(),
+                        egui::Align2::RIGHT_CENTER,
+                        text,
+                        egui::FontId::proportional(crate::theme::BODY_FONT),
+                        crate::theme::text_primary(),
+                    );
+                    crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.chord_indicator"));
                 }
-
-                // 和弦指示器：右起最后一个（最靠中间，只读文本）。
-                if chord_w > 0.0 {
-                    let (slot, resp) =
-                        ui.allocate_exact_size(egui::vec2(chord_w, h), egui::Sense::hover());
-                    if let Some(text) = chord {
-                        ui.painter().text(
-                            slot.right_center(),
-                            egui::Align2::RIGHT_CENTER,
-                            text,
-                            egui::FontId::proportional(crate::theme::BODY_FONT),
-                            crate::theme::text_primary(),
-                        );
-                        crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.chord_indicator"));
-                    }
-                }
-            });
+            }
         });
     });
 
     let over_bar = ui
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|p| rect.contains(p));
-    if let Some(hint) = hovered_hint {
-        crate::widgets::hint::set(ui.ctx(), hint);
-    } else if over_bar {
+    if over_bar {
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.tool_bar"));
     }
 }
@@ -326,121 +251,6 @@ pub fn show_auto_buttons(
     }
 }
 
-/// 单个工具按钮：图标按钮，选中态用统一的 `accent_soft` 底 + 强调色图标。
-/// 返回悬停时的提示文案（未悬停 = None）。
-fn tool_button(
-    ui: &mut egui::Ui,
-    tool: Tool,
-    active_tool: &mut Tool,
-    btn_size: egui::Vec2,
-) -> Option<String> {
-    let is_active = *active_tool == tool;
-    let color = if is_active {
-        crate::theme::accent_text()
-    } else {
-        crate::theme::text_primary()
-    };
-    let sel_bg = is_active.then(crate::theme::accent_soft);
-    let resp = ui
-        .push_id(("tool_bar_btn", tool.pin_index()), |ui| {
-            crate::widgets::flat::flat_button_filled_ghost(
-                ui,
-                tool.icon()
-                    .rich_text()
-                    .size(crate::theme::PR_TOOL_BTN_FONT)
-                    .color(color),
-                btn_size,
-                sel_bg,
-                true,
-            )
-        })
-        .inner;
-    if resp.clicked() {
-        *active_tool = tool;
-    }
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp.hovered()
-        .then(|| crate::chrome::menu_actions::tool_hint(tool))
-}
-
-/// 溢出「…」按钮：点击弹出子悬浮栏放剩余工具。
-fn tool_more_button(ui: &mut egui::Ui, btn_size: egui::Vec2) -> egui::Response {
-    ui.push_id("tool_bar_more", |ui| {
-        crate::widgets::flat::flat_button_filled_ghost(
-            ui,
-            ICON_MORE_HORIZ
-                .rich_text()
-                .size(crate::theme::PR_TOOL_BTN_FONT)
-                .color(crate::theme::text_primary()),
-            btn_size,
-            None,
-            true,
-        )
-    })
-    .inner
-}
-
-/// 右侧整组（方向 / CLIP·SONG / Scale / 方形锁定 / AUTO / 和弦）占用的宽度。
-///
-/// 与绘制共用同一套实测宽度，工具区据此计算还能放几个按钮，避免两组重叠。
-fn right_group_width(
-    ui: &egui::Ui,
-    clip_enabled: bool,
-    chord_w: f32,
-    spacing_x: f32,
-    pad_x: f32,
-) -> f32 {
-    let orient_w = segmented_icons_width(
-        ui,
-        &[ICON_KEYBOARD_ARROW_RIGHT, ICON_KEYBOARD_ARROW_DOWN],
-        ORIENT_ICON_FONT,
-        ORIENT_SEG_MIN_W,
-    );
-    let scope_w = if clip_enabled {
-        let clip_label = t!("tool_bar.scope.clip");
-        let song_label = t!("tool_bar.scope.song");
-        segmented_labels_width(
-            ui,
-            &[clip_label.as_ref(), song_label.as_ref()],
-            SCOPE_SEG_FONT,
-            SCOPE_SEG_MIN_W,
-        )
-    } else {
-        0.0
-    };
-    let all_label = t!("pr.scale_mode.all");
-    let highlight_label = t!("pr.scale_mode.highlight");
-    let scale_word = t!("pr.scale_mode.scale");
-    let scale_w = segmented_labels_width(
-        ui,
-        &[
-            all_label.as_ref(),
-            highlight_label.as_ref(),
-            scale_word.as_ref(),
-        ],
-        SCALE_SEG_FONT,
-        SCALE_SEG_MIN_W,
-    ) + SCALE_EXPAND_W;
-    let quantize_w = crate::widgets::quantize_button::TOOL_W;
-    let square_w = crate::widgets::square_lock::BTN_W;
-    // 组内间隔数 = 项数 - 1，额外留一格作为工具区与右侧分组之间的保底间距。
-    let mut items = 2.0 + if clip_enabled { 1.0 } else { 0.0 } + 1.0;
-    items += 2.0;
-    if chord_w > 0.0 {
-        items += 1.0;
-    }
-    orient_w
-        + scope_w
-        + scale_w
-        + square_w
-        + quantize_w
-        + chord_w
-        + spacing_x * (items + 1.0)
-        + pad_x
-}
-
 /// 固定中心点的图标按钮：与工具按钮同款选中底 + 强调色图标。
 fn icon_button_at(
     ui: &mut egui::Ui,
@@ -488,7 +298,6 @@ mod tests {
             egui::vec2(width, crate::theme::PR_TOOL_BAR_H),
         );
         let mut view = PianoRollView::default();
-        let mut tool = Tool::Select;
         let mut clip_mode = false;
         let mut settings = crate::audio_settings::AudioSettings::default();
         let mut scale_mode = ScaleViewMode::Chromatic;
@@ -498,7 +307,6 @@ mod tests {
                 show(
                     ui,
                     rect,
-                    &mut tool,
                     &mut view,
                     &mut scale_mode,
                     &mut expand_latched,
@@ -507,8 +315,6 @@ mod tests {
                     true,
                     chord,
                     true,
-                    &mut QuantizePreset::Auto,
-                    QuantizePreset::Auto,
                     480,
                     &mut settings,
                 );
@@ -533,7 +339,6 @@ mod tests {
         use egui_kittest::kittest::Queryable as _;
         struct State {
             view: PianoRollView,
-            tool: Tool,
             clip_mode: bool,
             settings: crate::audio_settings::AudioSettings,
             scale_mode: ScaleViewMode,
@@ -555,7 +360,6 @@ mod tests {
                     show(
                         ui,
                         rect,
-                        &mut state.tool,
                         &mut state.view,
                         &mut state.scale_mode,
                         &mut state.expand_latched,
@@ -564,15 +368,12 @@ mod tests {
                         true,
                         None,
                         true,
-                        &mut QuantizePreset::Auto,
-                        QuantizePreset::Auto,
                         480,
                         &mut state.settings,
                     );
                 },
                 State {
                     view: PianoRollView::default(),
-                    tool: Tool::Select,
                     clip_mode: false,
                     settings: crate::audio_settings::AudioSettings::default(),
                     scale_mode: ScaleViewMode::Chromatic,
@@ -591,7 +392,7 @@ mod tests {
         assert!(!harness.state().expand_latched, "再点返回音阶");
     }
 
-    /// 回归：右侧文字分段组不得互相压住，且必须完整落在工具栏内。
+    /// 回归：视图控制条的调式分段组与和弦指示器不互相压住，且完整落在工具栏内。
     #[test]
     fn right_text_groups_stay_separated() {
         let ctx = egui::Context::default();
@@ -600,14 +401,6 @@ mod tests {
             .drop_without_applying_deltas();
         for width in [1600.0, 1400.0, 1200.0, 1000.0, 900.0] {
             let rects = text_rects(&ctx, width, Some("Cmaj7"));
-            let mut expected = rects.clone();
-            expected.retain(|(text, _)| text != "Cmaj7");
-            for chord in [None, Some("C"), Some("G#m(maj7)/A#")] {
-                let mut actual = text_rects(&ctx, width, chord);
-                actual.retain(|(text, _)| Some(text.as_str()) != chord);
-                assert_eq!(actual, expected, "和弦变化不应改变工具位置与数量");
-            }
-
             let find = |needle: &str| {
                 rects
                     .iter()
@@ -615,20 +408,11 @@ mod tests {
                     .map(|(_, r)| *r)
                     .unwrap_or_else(|| panic!("缺少文字 {needle}: {rects:?}"))
             };
-            // 右起顺序：和弦（最靠中间）→ AUTO。
-            let auto_text = format!("{} ▾", t!("quantize.auto_short"));
-            let auto = find(&auto_text);
             let chord = find("Cmaj7");
             assert!(
-                chord.max.x <= auto.min.x + 0.5,
-                "和弦应在 AUTO 左侧 (width={width}): {chord:?} {auto:?}"
+                chord.min.x >= 0.0 && chord.max.x <= width,
+                "文字超出工具栏 (width={width}): {chord:?}"
             );
-            for r in [auto, chord] {
-                assert!(
-                    r.min.x >= 0.0 && r.max.x <= width,
-                    "文字超出工具栏 (width={width}): {r:?}"
-                );
-            }
             for (text, r) in &rects {
                 assert!(
                     r.min.x >= 0.0 && r.max.x <= width,

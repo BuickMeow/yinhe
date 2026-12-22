@@ -187,11 +187,23 @@ impl Document {
                 .map(|t| TrackOverride { muted: t.muted })
                 .collect();
 
+            let quantize_arrange_last = if quantize_arrange == QuantizePreset::Off {
+                QuantizePreset::Fraction(1, 4)
+            } else {
+                quantize_arrange
+            };
+            let quantize_pianoroll_last = if quantize_pianoroll == QuantizePreset::Off {
+                QuantizePreset::Fraction(1, 16)
+            } else {
+                quantize_pianoroll
+            };
             let mut doc = Document {
                 data,
                 edit: EditState {
                     quantize_arrange,
+                    quantize_arrange_last,
                     quantize_pianoroll,
+                    quantize_pianoroll_last,
                     track_visible: vec![true; num_tracks],
                     track_pianoroll_visible: vec![true; num_tracks],
                     track_locked: vec![false; num_tracks],

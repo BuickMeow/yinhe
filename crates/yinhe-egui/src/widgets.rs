@@ -28,6 +28,7 @@ pub(crate) mod object_popup;
 pub(crate) mod popup;
 pub mod quantize_button;
 pub mod quantize_popup;
+pub(crate) mod quantize_selector;
 pub(crate) mod radio;
 pub(crate) mod reorder;
 pub(crate) mod rows;

@@ -107,7 +107,11 @@ pub struct EditState {
     pub track_selected: HashSet<u16>,
     pub cursor_tick: Option<f64>,
     pub quantize_arrange: QuantizePreset,
+    /// AR 上次非 Off 的网格值（磁吸开关临时关闭时仍显示它）。
+    pub quantize_arrange_last: QuantizePreset,
     pub quantize_pianoroll: QuantizePreset,
+    /// PR 上次非 Off 的网格值（磁吸开关临时关闭时仍显示它）。
+    pub quantize_pianoroll_last: QuantizePreset,
     pub allow_overlapping_notes: bool,
     pub overlap_blocked_behavior: crate::audio_settings::OverlapBlockedBehavior,
     pub playback: PlaybackState,
@@ -186,7 +190,9 @@ impl Default for EditState {
             track_selected: HashSet::new(),
             cursor_tick: Some(0.0),
             quantize_arrange: QuantizePreset::Fraction(1, 4),
+            quantize_arrange_last: QuantizePreset::Fraction(1, 4),
             quantize_pianoroll: QuantizePreset::Fraction(1, 16),
+            quantize_pianoroll_last: QuantizePreset::Fraction(1, 16),
             allow_overlapping_notes: true,
             overlap_blocked_behavior: crate::audio_settings::OverlapBlockedBehavior::default(),
             playback: PlaybackState::default(),

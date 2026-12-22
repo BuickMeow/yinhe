@@ -638,6 +638,13 @@ pub struct ActionBarResponse {
     /// 插入菜单点击（None = 未点击）。
     pub pending_insert_action: Option<super::insert_actions::InsertAction>,
     pub pending_open_path: Option<String>,
+    /// 顶部操作栏工具切换。
+    pub set_tool: Option<crate::widgets::tools_panel::Tool>,
+    /// 顶部操作栏 AR / PR 量化（值与磁吸关闭时保留的上次网格）。
+    pub set_quantize_arrange: Option<yinhe_editor_core::quantize::QuantizePreset>,
+    pub set_quantize_arrange_last: Option<yinhe_editor_core::quantize::QuantizePreset>,
+    pub set_quantize_pianoroll: Option<yinhe_editor_core::quantize::QuantizePreset>,
+    pub set_quantize_pianoroll_last: Option<yinhe_editor_core::quantize::QuantizePreset>,
 }
 
 impl ActionBarResponse {
@@ -657,6 +664,15 @@ impl ActionBarResponse {
         self.pending_file_action = other.pending_file_action.or(self.pending_file_action);
         self.pending_edit_action = other.pending_edit_action.or(self.pending_edit_action);
         self.pending_insert_action = other.pending_insert_action.or(self.pending_insert_action);
+        self.set_tool = other.set_tool.or(self.set_tool);
+        self.set_quantize_arrange = other.set_quantize_arrange.or(self.set_quantize_arrange);
+        self.set_quantize_arrange_last = other
+            .set_quantize_arrange_last
+            .or(self.set_quantize_arrange_last);
+        self.set_quantize_pianoroll = other.set_quantize_pianoroll.or(self.set_quantize_pianoroll);
+        self.set_quantize_pianoroll_last = other
+            .set_quantize_pianoroll_last
+            .or(self.set_quantize_pianoroll_last);
         if other.pending_open_path.is_some() {
             self.pending_open_path = other.pending_open_path;
         }

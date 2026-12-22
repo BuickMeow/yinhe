@@ -316,9 +316,9 @@ impl App {
             Vec::new();
         let mut velocity_edits: Vec<(yinhe_types::VelocityEdit, u32)> = Vec::new();
 
-        // 和弦指示器 / AUTO 量化的解析结果：都依赖文档只读状态，
-        // 在拿到可变 guard 之前算好，避免和后面的 `ReplaceGuard` 借用冲突。
-        let (chord, quantize_auto_resolved) = {
+        // 和弦指示器依赖文档只读状态，在拿到可变 guard 之前算好，
+        // 避免和后面的 `ReplaceGuard` 借用冲突。
+        let chord = {
             let doc = &self.docs.workspace_mut().documents[idx];
             let source = (doc.doc_id, doc.edit.main_track());
             let analyze = || {
@@ -333,7 +333,7 @@ impl App {
                     doc.edit.track_cache.conductor_idx,
                 )
             };
-            let chord = if is_playing
+            if is_playing
                 && self.audio.midi_thru_keys.is_empty()
                 && let Some(tick) = doc.edit.cursor_tick
             {
@@ -347,16 +347,7 @@ impl App {
                 self.audio.chord_source = None;
                 self.audio.chord_readout.reset();
                 analyze()
-            };
-            let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
-            let quantize = yinhe_editor_core::quantize::auto_preset_with_time_sig(
-                doc.edit.pianoroll_view.base.pixels_per_tick,
-                doc.data.model.meta.ppq,
-                sig_num,
-                sig_den,
-                true,
-            );
-            (chord, quantize)
+            }
         };
         let mut blocked_edit: Option<piano_view::PrBlockedEdit> = None;
         let (
@@ -414,7 +405,6 @@ impl App {
             crate::chrome::pr_toolbar::show(
                 ui,
                 tool_rect,
-                &mut self.active_tool,
                 &mut doc.edit.pianoroll_view,
                 &mut doc.edit.scale_view_mode,
                 &mut doc.edit.scale_expand_latched,
@@ -423,8 +413,6 @@ impl App {
                 clip_enabled,
                 chord.as_deref(),
                 is_playing,
-                &mut doc.edit.quantize_pianoroll,
-                quantize_auto_resolved,
                 doc.data.model.meta.ppq,
                 self.settings.audio_mut(),
             );

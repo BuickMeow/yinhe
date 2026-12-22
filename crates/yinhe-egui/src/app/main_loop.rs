@@ -760,34 +760,83 @@ impl eframe::App for App {
         let meter_dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
         let master_meter = crate::mix::update_master_meter(self, meter_dt);
         crate::mix::update_track_meters(self, meter_dt);
-        let active_doc = self
+        let action_doc = self
             .docs
             .workspace()
             .active_doc
             .and_then(|idx| self.docs.workspace().documents.get(idx));
         // 选择动作按钮可用性：PR 框选 / AR 框选 / 通道 AR 框选 / 自动化锚点选中。
-        let selection_available = active_doc.is_some_and(|d| {
+        let selection_available = action_doc.is_some_and(|d| {
             !d.edit.sel_rect.effective_rects().is_empty()
                 || !d.edit.arr_sel_rect.is_empty()
                 || !d.edit.chan_ar_sel.is_empty()
         }) || self.has_selected_automation_anchors()
             || self.has_selected_ar_automation();
-        let mut transport_response = action_bar::show(
+        let top_state = action_doc.map(|doc| {
+            let ppq = doc.data.model.meta.ppq;
+            let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
+            let ar_auto = doc.edit.quantize_arrange.resolved_with_time_sig(
+                doc.edit.arrange_view.base.pixels_per_tick,
+                ppq,
+                sig_num,
+                sig_den,
+                false,
+            );
+            let pr_auto = doc.edit.quantize_pianoroll.resolved_with_time_sig(
+                doc.edit.pianoroll_view.base.pixels_per_tick,
+                ppq,
+                sig_num,
+                sig_den,
+                true,
+            );
+            crate::chrome::top_toolbar::TopToolbarState {
+                has_doc: true,
+                active_tool: self.active_tool,
+                quantize_arrange: doc.edit.quantize_arrange,
+                quantize_arrange_last: doc.edit.quantize_arrange_last,
+                quantize_pianoroll: doc.edit.quantize_pianoroll,
+                quantize_pianoroll_last: doc.edit.quantize_pianoroll_last,
+                ppq,
+                ar_auto,
+                pr_auto,
+            }
+        });
+        let mut transport_response = action_bar::show_with_top(
             ui,
             &mut action_bar::ActionBarContext {
                 file_loader: &mut self.jobs.file_loader,
-                doc: active_doc,
+                doc: action_doc,
                 follow_mode: &mut self.follow_mode,
                 settings: self.settings.audio_mut(),
                 is_recording: self.audio.midi_recording.is_some() || self.audio.recorder.is_some(),
                 step_input: self.audio.step_input,
-                orientation_vertical: active_doc
+                orientation_vertical: action_doc
                     .is_some_and(|d| d.edit.pianoroll_view.is_vertical()),
                 selection_available,
             },
+            top_state.as_ref(),
         );
         // 标题栏菜单与快捷操作栏 pinned/选区动作同帧合并落地。
         transport_response.merge(title_menu_response);
+        if let Some(tool) = transport_response.set_tool {
+            self.active_tool = tool;
+        }
+        if let Some(idx) = self.docs.workspace().active_doc
+            && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
+        {
+            if let Some(q) = transport_response.set_quantize_arrange {
+                doc.edit.quantize_arrange = q;
+            }
+            if let Some(q) = transport_response.set_quantize_arrange_last {
+                doc.edit.quantize_arrange_last = q;
+            }
+            if let Some(q) = transport_response.set_quantize_pianoroll {
+                doc.edit.quantize_pianoroll = q;
+            }
+            if let Some(q) = transport_response.set_quantize_pianoroll_last {
+                doc.edit.quantize_pianoroll_last = q;
+            }
+        }
 
         // status_bar 的 MEM 数字：memtrace 开启时用分类追踪的堆内存，
         // 关闭时用系统 RSS（sys_monitor）。
@@ -860,6 +909,11 @@ impl eframe::App for App {
             float_dock: self.layout.float_bottom_dock,
             float_meter: self.layout.float_meter,
         };
+        let active_doc = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx));
         let playback_response = playback_bar::show(
             ui,
             &playback_bar::PlaybackBarContext {

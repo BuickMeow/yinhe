@@ -965,26 +965,12 @@ fn draw_corner_panels(ui: &mut egui::Ui, doc: &mut Document, arr_rect: egui::Rec
     ui.painter()
         .rect_filled(events_corner, 0.0, crate::theme::island_bg());
     let tpb = doc.data.model.meta.ppq;
-    let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
-    let ar_quantize = doc.edit.quantize_arrange.resolved_with_time_sig(
-        doc.edit.arrange_view.base.pixels_per_tick,
-        tpb,
-        sig_num,
-        sig_den,
-        true,
-    );
     crate::widgets::event_rows::controls(
         ui,
         events_corner,
         &mut doc.edit.event_rows_ar,
         &mut doc.edit.playback,
         tpb,
-        Some(crate::widgets::event_rows::QuantizeControl {
-            current: &mut doc.edit.quantize_arrange,
-            ppq: tpb,
-            auto_resolved: ar_quantize,
-            id_salt: "arr_quantize",
-        }),
     );
 
     // ── 底部角落（音轨面板下方、横向滚动条左侧）：只铺背景 ──

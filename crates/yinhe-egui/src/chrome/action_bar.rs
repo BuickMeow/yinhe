@@ -149,10 +149,21 @@ fn gap_before(ui: &mut egui::Ui, placed: &mut bool) {
 /// 视觉与播放栏一致：内容按菜单分为岛（island_bg + 6px 圆角、36px 高、无描边），
 /// 整组贴右缘排列。没有任何钉住动作时直接返回、不建面板，主区域随之扩展。
 pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarResponse {
-    if !has_any_pinned(ctx.settings) {
+    show_with_top(ui, ctx, None)
+}
+
+/// 顶部操作栏：左侧常驻 PR 工具岛 + AR/PR 双量化岛，右侧承接菜单图钉快捷动作。
+pub fn show_with_top(
+    ui: &mut egui::Ui,
+    ctx: &mut ActionBarContext<'_>,
+    top_state: Option<&super::top_toolbar::TopToolbarState>,
+) -> ActionBarResponse {
+    let has_pins = has_any_pinned(ctx.settings);
+    if !has_pins && top_state.is_none() {
         crate::widgets::selection_actions::set_grid_preview_hover(ui.ctx(), false);
         return ActionBarResponse::default();
     }
+    let mut top_response = super::top_toolbar::TopToolbarResponse::default();
 
     let has_active = ctx.doc.is_some();
     let selection_available = ctx.selection_available;
@@ -231,7 +242,15 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                 // 整行间距显式管理：岛内 2px，岛间 4px（与播放栏一致），外层不再叠 item_spacing。
                 ui.spacing_mut().item_spacing.x = 0.0;
 
-                // 岛组整体贴右对齐：先量出各非空岛宽与岛间距，再垫左侧空白。
+                let avail = ui.available_width();
+                // 左侧：工具岛 + AR/PR 双量化岛。
+                let mut left_used = 0.0f32;
+                if let Some(state) = top_state {
+                    top_response = super::top_toolbar::show(ui, state);
+                    left_used = super::top_toolbar::width(ui);
+                }
+
+                // 岛组整体贴右对齐：先量出各非空岛宽与岛间距，再垫中间空白。
                 let island_count = counts.iter().filter(|&&c| c > 0).count();
                 let mut total_w: f32 = counts
                     .iter()
@@ -242,8 +261,17 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
                     total_w += crate::theme::ISLAND_GAP * (island_count - 1) as f32;
                 }
                 if total_w > 0.0 {
-                    let avail = ui.available_width();
-                    ui.add_space((avail - total_w).max(0.0));
+                    let min_gap = if left_used > 0.0 {
+                        crate::theme::ISLAND_GAP
+                    } else {
+                        0.0
+                    };
+                    let space = if left_used > 0.0 {
+                        (avail - left_used - total_w).max(min_gap)
+                    } else {
+                        (avail - total_w).max(0.0)
+                    };
+                    ui.add_space(space);
                 }
 
                 let mut placed = false;
@@ -400,10 +428,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     if let Some(hint) = hovered_hint {
         crate::widgets::hint::set(ui.ctx(), hint);
-    } else if pointer_pos.is_some_and(|p| bar_rect.contains(p)) {
-        crate::widgets::hint::set(ui.ctx(), t!("hint.action_blank"));
     } else if pointer_pos.is_some_and(|p| panel.response.rect.contains(p)) {
         crate::widgets::hint::set_region(ui.ctx(), t!("hint.panel.action_bar"));
+    } else if pointer_pos.is_some_and(|p| bar_rect.contains(p)) {
+        crate::widgets::hint::set_region(ui.ctx(), t!("hint.action_blank"));
     }
 
     if let Some(action) = pending_play {
@@ -451,5 +479,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarRespo
         pending_edit_action,
         pending_insert_action,
         pending_open_path: None,
+        set_tool: top_response.set_tool,
+        set_quantize_arrange: top_response.set_quantize_arrange,
+        set_quantize_arrange_last: top_response.set_quantize_arrange_last,
+        set_quantize_pianoroll: top_response.set_quantize_pianoroll,
+        set_quantize_pianoroll_last: top_response.set_quantize_pianoroll_last,
     }
 }

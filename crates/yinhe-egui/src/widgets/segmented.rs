@@ -44,30 +44,6 @@ fn segment_icon_width(
         + 1.0
 }
 
-pub(crate) fn segmented_labels_width(
-    ui: &egui::Ui,
-    labels: &[&str],
-    font_size: f32,
-    min_w: f32,
-) -> f32 {
-    labels
-        .iter()
-        .map(|label| segment_label_width(ui, label, font_size, min_w))
-        .sum()
-}
-
-pub(crate) fn segmented_icons_width(
-    ui: &egui::Ui,
-    icons: &[egui_material_icons::MaterialIcon],
-    font_size: f32,
-    min_w: f32,
-) -> f32 {
-    icons
-        .iter()
-        .map(|&icon| segment_icon_width(ui, icon, font_size, min_w))
-        .sum()
-}
-
 /// 分段开关：整组带背景，选中段填统一的 accent_soft；段间竖线为直角，不随圆角弯曲。
 ///
 /// 每段宽度按实际字形测量后再分配：字体度量偏大时把整组撑到右缘外，

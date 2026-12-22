@@ -785,7 +785,6 @@ pub(crate) fn draw_overlays(
             event_rows,
             playback,
             tpb.unwrap_or(480),
-            None,
         );
     }
 
