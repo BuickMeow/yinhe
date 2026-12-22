@@ -46,6 +46,41 @@ impl<'a, T> Drop for ReplaceGuard<'a, T> {
     }
 }
 
+/// 会改动文档选择或内容的编辑/选区类原生菜单命令。
+/// 文本输入框聚焦时这些命令必须让位给文本编辑（例如 macOS 的 ⌘A/⌘C/⌘V）。
+fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
+    use crate::platform::MenuAction as M;
+    matches!(
+        action,
+        M::Undo
+            | M::Redo
+            | M::Cut
+            | M::Copy
+            | M::Paste
+            | M::PasteAtOriginal
+            | M::PasteFlipped
+            | M::SelectAll
+            | M::SelectNotesOnly
+            | M::FilterSelection
+            | M::Duplicate
+            | M::Delete
+            | M::TransposeUp
+            | M::TransposeDown
+            | M::DedupWithinTrack
+            | M::DedupAcrossTracks
+            | M::Humanize
+            | M::FillGaps
+            | M::MergeNotes
+            | M::LengthDouble
+            | M::LengthHalf
+            | M::FlipHorizontal
+            | M::FlipVertical
+            | M::GridSplit
+            | M::TrackGroup
+            | M::Insert(_)
+    )
+}
+
 impl eframe::App for App {
     /// 正常退出：清理自动保存备份（异常退出时保留，供下次启动恢复）。
     /// device lost 自动重启例外：备份要留给新进程恢复，绝不能删。
@@ -257,19 +292,14 @@ impl eframe::App for App {
         crate::platform::disable_background_window_drag(frame);
 
         // ── macOS: poll native menu bar actions ──
-        // 设置窗口打开、快捷键录制或输入框聚焦期间暂停原生菜单加速键：
-        // - 设置/录制：macOS 的菜单加速键由 AppKit 在系统层面拦截（不经过 egui），
-        //   不暂停会导致设置页内按 Cmd+S 等组合直接触发菜单动作、录制器收不到按键；
-        // - 输入框聚焦：同样会被 AppKit 拦截（TextEdit 收不到 Cmd+A/C/V 等），
-        //   必须清空加速键让按键直达 egui，由输入框自身消费（全选/复制/粘贴文本）。
-        // 只有文本输入框聚焦时才暂停菜单加速键；任意控件焦点都暂停会让
-        // Tab/读屏用户一旦聚焦按钮就失去 Cmd+S/Cmd+Z 等系统快捷键。
-        let text_edit_focused = ui.ctx().text_edit_focused();
-        let modal_open = crate::chrome::modal::any_modal_open(ui.ctx());
-        let suspend_menu_accels = modal_open
-            || self.settings.audio_mut().ui_session.show_settings
-            || self.settings.audio_mut().ui_session.shortcut_recording
-            || text_edit_focused;
+        // 输入焦点与编辑命令目标统一判定：
+        // - 文本输入（含独立设置窗口）、快捷键录制、模态弹窗期间暂停原生菜单加速键；
+        // - 已到达的菜单事件也按同一目标过滤：
+        //   · 录制器/模态：除退出外全部忽略（命令属于弹窗/录制器内部）；
+        //   · 文本输入框：编辑/选区类命令让位给文本编辑（全选/复制/粘贴文本）；
+        //   · 没有有效编辑器目标：编辑命令由 dispatch 直接 no-op，绝不默认落到 AR/PR。
+        let command_target = self.command_target(ui.ctx());
+        let suspend_menu_accels = command_target.blocks_application_commands();
         // 播放菜单触发的播放/暂停/停止（与键盘、transport bar 合并处理）
         let mut menu_toggle_play = false;
         let mut menu_pause_return = false;
@@ -309,45 +339,17 @@ impl eframe::App for App {
             view_menu_state,
         ) {
             use crate::platform::MenuAction;
-            // 模态打开期间忽略原生菜单动作（加速键已暂停；手动点菜单也不得
-            // 绕过模态再触发业务弹窗），退出类动作除外。
-            if modal_open && !matches!(action, MenuAction::Exit) {
+            // 录制器/模态除退出外全部拦截；文本输入框聚焦时编辑/选区类动作
+            // 让位给文本编辑。双保险：加速键暂停依据上一帧焦点状态，菜单事件
+            // 仍可能本帧到达。
+            if !crate::app::input_target::allow_native_menu_action(
+                command_target,
+                is_editor_menu_action(&action),
+                matches!(action, MenuAction::Exit),
+            ) {
                 continue;
             }
-            // 输入框聚焦时编辑类菜单动作让位给文本编辑（与 handle_keyboard_shortcuts
-            // 的 text_edit_focused 保护一致）。双保险：加速键暂停是上一帧
-            // 的焦点状态，菜单动作仍可能在本帧到达。
-            if text_edit_focused
-                && matches!(
-                    action,
-                    MenuAction::Undo
-                        | MenuAction::Redo
-                        | MenuAction::Cut
-                        | MenuAction::Copy
-                        | MenuAction::Paste
-                        | MenuAction::PasteAtOriginal
-                        | MenuAction::PasteFlipped
-                        | MenuAction::SelectAll
-                        | MenuAction::SelectNotesOnly
-                        | MenuAction::FilterSelection
-                        | MenuAction::Duplicate
-                        | MenuAction::Delete
-                        | MenuAction::TransposeUp
-                        | MenuAction::TransposeDown
-                        | MenuAction::DedupWithinTrack
-                        | MenuAction::DedupAcrossTracks
-                        | MenuAction::Humanize
-                        | MenuAction::FillGaps
-                        | MenuAction::MergeNotes
-                        | MenuAction::LengthDouble
-                        | MenuAction::LengthHalf
-                        | MenuAction::FlipHorizontal
-                        | MenuAction::FlipVertical
-                        | MenuAction::GridSplit
-                )
-            {
-                continue;
-            }
+            let ui_ctx = ui.ctx();
             let file_action = match action {
                 MenuAction::NewProject => action_bar::FileAction::NewProject,
                 MenuAction::Open => action_bar::FileAction::Open,
@@ -363,103 +365,106 @@ impl eframe::App for App {
                 MenuAction::ExportMidiMerge => action_bar::FileAction::ExportMidiMerge,
                 MenuAction::ProjectSettings => action_bar::FileAction::ProjectSettings,
                 MenuAction::Undo => {
-                    self.handle_edit_action(action_bar::EditAction::Undo);
+                    self.handle_edit_action(action_bar::EditAction::Undo, ui_ctx);
                     continue;
                 }
                 MenuAction::Redo => {
-                    self.handle_edit_action(action_bar::EditAction::Redo);
+                    self.handle_edit_action(action_bar::EditAction::Redo, ui_ctx);
                     continue;
                 }
                 MenuAction::Cut => {
-                    self.handle_edit_action(action_bar::EditAction::Cut);
+                    self.handle_edit_action(action_bar::EditAction::Cut, ui_ctx);
                     continue;
                 }
                 MenuAction::Copy => {
-                    self.handle_edit_action(action_bar::EditAction::Copy);
+                    self.handle_edit_action(action_bar::EditAction::Copy, ui_ctx);
                     continue;
                 }
                 MenuAction::Paste => {
-                    self.handle_edit_action(action_bar::EditAction::Paste);
+                    self.handle_edit_action(action_bar::EditAction::Paste, ui_ctx);
                     continue;
                 }
                 MenuAction::PasteAtOriginal => {
-                    self.handle_edit_action(action_bar::EditAction::PasteAtOriginal);
+                    self.handle_edit_action(action_bar::EditAction::PasteAtOriginal, ui_ctx);
                     continue;
                 }
                 MenuAction::PasteFlipped => {
-                    self.handle_edit_action(action_bar::EditAction::PasteFlipped);
+                    self.handle_edit_action(action_bar::EditAction::PasteFlipped, ui_ctx);
                     continue;
                 }
                 MenuAction::SelectAll => {
-                    self.handle_edit_action(action_bar::EditAction::SelectAll);
+                    self.handle_edit_action(action_bar::EditAction::SelectAll, ui_ctx);
                     continue;
                 }
                 MenuAction::SelectNotesOnly => {
-                    self.handle_edit_action(action_bar::EditAction::SelectNotesOnly);
+                    self.handle_edit_action(action_bar::EditAction::SelectNotesOnly, ui_ctx);
                     continue;
                 }
                 MenuAction::FilterSelection => {
-                    self.handle_edit_action(action_bar::EditAction::FilterSelection);
+                    self.handle_edit_action(action_bar::EditAction::FilterSelection, ui_ctx);
                     continue;
                 }
                 MenuAction::Duplicate => {
-                    self.handle_edit_action(action_bar::EditAction::Duplicate);
+                    self.handle_edit_action(action_bar::EditAction::Duplicate, ui_ctx);
                     continue;
                 }
                 MenuAction::Delete => {
-                    self.handle_edit_action(action_bar::EditAction::Delete);
+                    self.handle_edit_action(action_bar::EditAction::Delete, ui_ctx);
                     continue;
                 }
                 MenuAction::TransposeUp => {
-                    self.handle_edit_action(action_bar::EditAction::TransposeUp);
+                    self.handle_edit_action(action_bar::EditAction::TransposeUp, ui_ctx);
                     continue;
                 }
                 MenuAction::TransposeDown => {
-                    self.handle_edit_action(action_bar::EditAction::TransposeDown);
+                    self.handle_edit_action(action_bar::EditAction::TransposeDown, ui_ctx);
                     continue;
                 }
                 MenuAction::DedupWithinTrack => {
-                    self.handle_edit_action(action_bar::EditAction::DedupWithinTrack);
+                    self.handle_edit_action(action_bar::EditAction::DedupWithinTrack, ui_ctx);
                     continue;
                 }
                 MenuAction::DedupAcrossTracks => {
-                    self.handle_edit_action(action_bar::EditAction::DedupAcrossTracks);
+                    self.handle_edit_action(action_bar::EditAction::DedupAcrossTracks, ui_ctx);
                     continue;
                 }
                 MenuAction::Humanize => {
-                    self.handle_edit_action(action_bar::EditAction::Humanize);
+                    self.handle_edit_action(action_bar::EditAction::Humanize, ui_ctx);
                     continue;
                 }
                 MenuAction::FillGaps => {
-                    self.handle_edit_action(action_bar::EditAction::FillGaps);
+                    self.handle_edit_action(action_bar::EditAction::FillGaps, ui_ctx);
                     continue;
                 }
                 MenuAction::MergeNotes => {
-                    self.handle_edit_action(action_bar::EditAction::MergeNotes);
+                    self.handle_edit_action(action_bar::EditAction::MergeNotes, ui_ctx);
                     continue;
                 }
                 MenuAction::LengthDouble => {
-                    self.handle_edit_action(action_bar::EditAction::LengthDouble);
+                    self.handle_edit_action(action_bar::EditAction::LengthDouble, ui_ctx);
                     continue;
                 }
                 MenuAction::LengthHalf => {
-                    self.handle_edit_action(action_bar::EditAction::LengthHalf);
+                    self.handle_edit_action(action_bar::EditAction::LengthHalf, ui_ctx);
                     continue;
                 }
                 MenuAction::FlipHorizontal => {
-                    self.handle_edit_action(action_bar::EditAction::FlipHorizontal);
+                    self.handle_edit_action(action_bar::EditAction::FlipHorizontal, ui_ctx);
                     continue;
                 }
                 MenuAction::FlipVertical => {
-                    self.handle_edit_action(action_bar::EditAction::FlipVertical);
+                    self.handle_edit_action(action_bar::EditAction::FlipVertical, ui_ctx);
                     continue;
                 }
                 MenuAction::GridSplit => {
-                    self.handle_edit_action(action_bar::EditAction::GridSplit);
+                    self.handle_edit_action(action_bar::EditAction::GridSplit, ui_ctx);
                     continue;
                 }
                 MenuAction::TrackGroup => {
-                    self.handle_context_action(yinhe_editor_core::shortcuts::ACTION_TRACK_GROUP);
+                    self.handle_context_action(
+                        yinhe_editor_core::shortcuts::ACTION_TRACK_GROUP,
+                        ui_ctx,
+                    );
                     continue;
                 }
                 MenuAction::Insert(action) => {
@@ -576,6 +581,9 @@ impl eframe::App for App {
             // upload，渲染出上一个文档的音符（见 close_document 同根修复）。
             self.invalidate_cull_state();
             self.docs.workspace_mut().prev_active_doc = self.docs.workspace_mut().active_doc;
+            // 编辑器焦点绑定上一份文档：切文档后不能沿用旧目标把命令落到新文档。
+            self.view_focus = crate::app::ViewFocus::None;
+            self.automation_focus = None;
             // 三视图选框互斥：切换文档后把 prev 计数对齐到新文档当前状态，
             // 避免把"已有选框"误判为"新创建的选框"而清除其他视图。
             // 选框本身都存于 doc.edit，切文档后状态自然随文档走。
@@ -680,12 +688,12 @@ impl eframe::App for App {
         crate::shortcuts::publish_shortcut_text(ui.ctx(), &self.settings.audio().keybindings);
         let kb = self.handle_keyboard_shortcuts(ui);
         // 编辑动作用与顶栏菜单 / macOS 原生菜单同一条分发路径。
-        // 自动化锚点 / AR 选择的路由在 `handle_edit_action` 内部处理。
+        // 命令目标（文本/录制/模态/PR/AR/AM/无）统一在 dispatch 内判定。
         if let Some(action) = kb.edit_action {
-            self.handle_edit_action(action);
+            self.handle_edit_action(action, ui.ctx());
         }
         if let Some(action_id) = kb.context_action {
-            self.handle_context_action(action_id);
+            self.handle_context_action(action_id, ui.ctx());
         }
         // 上下文动作请求了自动化参数选择器：这里才有 `ui.ctx()`。
         if let Some(track_idx) = self.dialogs.pending_automation_picker.take() {
@@ -1014,7 +1022,7 @@ impl eframe::App for App {
 
         // ── Handle edit menu actions（传输栏编辑 popup / 图钉）──
         if let Some(action) = transport_response.pending_edit_action {
-            self.handle_edit_action(action);
+            self.handle_edit_action(action, ui.ctx());
         }
 
         // ── Handle 插入菜单（传输栏插入 popup / macOS 原生菜单）──
@@ -1095,6 +1103,9 @@ impl eframe::App for App {
         });
         crate::context_menu_target::publish_active_doc(ui.ctx(), menu_doc_identity);
         self.show_main_content(ui, &layout);
+        // 内容交互层（自动化面板等）登记的编辑器焦点在本帧渲染后生效，
+        // 下一帧的键盘/原生菜单/工具栏命令按新目标路由。
+        self.apply_pending_editor_focus(ui.ctx());
         self.show_panels_and_overlays(ui, &layout);
         // ── 浮动面板窗口（PR / 设备链 / 混音台泊出）──
         self.show_floating_panels(ui.ctx());

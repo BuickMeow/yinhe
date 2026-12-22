@@ -53,18 +53,15 @@ impl App {
             return actions;
         }
 
-        // 文本输入焦点（TextEdit/DragValue 等）优先：全局快捷键让位给输入框，
-        // 与成熟 DAW 一致（Backspace/Delete/Cmd+C/V/Z 等作用于文本而非选区）。
-        // 设置窗口打开或快捷键录制期间同样让位：设置页里不允许任何快捷键触发动作
-        // （Esc 例外：由设置页录制器消费用于取消录制）。
+        // 统一输入目标：文本输入框（含独立设置窗口）、快捷键录制器、模态弹窗
+        // 优先接管输入，全局快捷键一律让位。没有有效编辑器目标（None）时
+        // 仍允许全局播放/文件/工具快捷键，但编辑命令在 dispatch 中不会默认
+        // 落到 AR/PR。
         //
-        // 注意用 `text_edit_focused()` 而不是 `egui_wants_keyboard_input()`：后者
+        // 注意判定用跨视口文本焦点而不是 `egui_wants_keyboard_input()`：后者
         // 在任意控件（按钮/Tab/表格 cell）有焦点时都为 true，会让 Tab 用户
         // 一旦聚焦就失去全部全局快捷键。
-        if ui.ctx().text_edit_focused()
-            || self.settings.audio().ui_session.show_settings
-            || self.settings.audio().ui_session.shortcut_recording
-        {
+        if self.command_target(ui.ctx()).blocks_application_commands() {
             return actions;
         }
 

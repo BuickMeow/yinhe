@@ -233,7 +233,7 @@ impl App {
     /// `Auto` 先用该视图的缩放解析出具体网格；然后清空选框（一个 undo entry）。
     /// 无切点时保留选框，方便换档/调框重试。
     pub(crate) fn grid_split_selection(&mut self) {
-        let is_pr = self.view_focus == crate::app::ViewFocus::Pianoroll;
+        let is_pr = self.focus_is_pr_host();
         self.grid_split_selection_mode(is_pr);
     }
 

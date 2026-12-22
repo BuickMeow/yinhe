@@ -109,6 +109,9 @@ pub(crate) fn show_viewport(
             true,
         ),
         move |vctx, _class| {
+            // 设置是独立 egui viewport：登记本视口文本焦点，主循环的原生菜单
+            // 事件过滤才能看到设置搜索框等输入框正在编辑。
+            crate::chrome::input_focus::publish_viewport_text_focus(vctx);
             // 设置视口的窗口深浅需与主窗口同步，否则 IME 候选窗跟随焦点窗口深浅，主题切换后需退出才生效
             vctx.set_theme(if crate::theme::dark_mode() {
                 egui::ThemePreference::Dark

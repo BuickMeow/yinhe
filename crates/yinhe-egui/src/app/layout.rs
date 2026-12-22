@@ -284,11 +284,17 @@ impl App {
     }
 
     /// 维护聚焦视图：记录最近一次鼠标按下（"最近点过哪里"）所在的视图；
-    /// 焦点视图不可见时切到可见的那个。Ctrl+A 等快捷键按 `view_focus` 路由。
+    /// 焦点视图不可见时切到可见的那个；没有任何可见编辑器时为 `None`。
+    /// 键盘、原生菜单、工具栏与右键菜单共用该目标。
     pub(in crate::app) fn update_view_focus(&mut self, ui: &egui::Ui, layout: &LayoutInfo) {
         let has_doc = self.docs.workspace_mut().active_doc.is_some();
         let has_arr = has_doc && self.layout.show_arrange;
         let has_piano = has_doc && self.layout.show_pianoroll_in_arrange;
+        if !has_doc {
+            self.view_focus = ViewFocus::None;
+            self.automation_focus = None;
+            return;
+        }
         // 仅在按下的那一帧读取按下位置：指针移动/拖拽不会漂移焦点。
         let press_pos = ui.input(|i| {
             if i.pointer.any_pressed() {
@@ -304,19 +310,54 @@ impl App {
             press_pos.filter(|&pos| !crate::view_interaction::overlay_at(ui.ctx(), pos));
         let press_pos =
             press_pos.filter(|_| !crate::view_interaction::popup_blocks_pointer(ui.ctx()));
-        self.view_focus = resolve_view_focus(
-            self.view_focus,
-            press_pos,
-            layout.arr_rect,
-            layout.piano_rect,
-            has_arr,
-            has_piano,
-        );
+        if let Some(pos) = press_pos {
+            if has_piano && layout.piano_rect.contains(pos) {
+                self.view_focus = ViewFocus::Pianoroll;
+                self.automation_focus = None;
+            } else if has_arr && layout.arr_rect.contains(pos) {
+                self.view_focus = ViewFocus::Arrange;
+                self.automation_focus = None;
+            }
+            // 按下工具栏/播放栏/菜单等区域不改变编辑器焦点，保留现有选区与目标。
+        }
+        match self.view_focus {
+            ViewFocus::Automation => {
+                let host_visible = match &self.automation_focus {
+                    Some(crate::app::AutomationFocus::Pr { .. }) => has_piano,
+                    Some(crate::app::AutomationFocus::Ar { .. }) => has_arr,
+                    None => false,
+                };
+                if !host_visible {
+                    self.view_focus = if has_piano {
+                        ViewFocus::Pianoroll
+                    } else if has_arr {
+                        ViewFocus::Arrange
+                    } else {
+                        ViewFocus::None
+                    };
+                    self.automation_focus = None;
+                }
+            }
+            focus => {
+                self.view_focus = resolve_view_focus(
+                    focus,
+                    None,
+                    layout.arr_rect,
+                    layout.piano_rect,
+                    has_arr,
+                    has_piano,
+                );
+                if self.view_focus != focus {
+                    self.automation_focus = None;
+                }
+            }
+        }
     }
 }
 
 /// 聚焦视图决策（纯函数，便于测试）：
-/// 最近一次按下在可见视图内 → 该视图；否则保持当前焦点；焦点视图不可见 → 切到可见视图。
+/// 最近一次按下在可见视图内 → 该视图；否则保持当前焦点；焦点视图不可见 → 切到可见视图，
+/// 都不可见则 `None`（绝不默认落到另一个视图）。
 pub(in crate::app) fn resolve_view_focus(
     current: ViewFocus,
     press_pos: Option<egui::Pos2>,
@@ -334,8 +375,20 @@ pub(in crate::app) fn resolve_view_focus(
         }
     }
     match current {
-        ViewFocus::Arrange if !has_arr && has_piano => ViewFocus::Pianoroll,
-        ViewFocus::Pianoroll if !has_piano && has_arr => ViewFocus::Arrange,
+        ViewFocus::Arrange if !has_arr => {
+            if has_piano {
+                ViewFocus::Pianoroll
+            } else {
+                ViewFocus::None
+            }
+        }
+        ViewFocus::Pianoroll if !has_piano => {
+            if has_arr {
+                ViewFocus::Arrange
+            } else {
+                ViewFocus::None
+            }
+        }
         _ => current,
     }
 }
@@ -380,14 +433,28 @@ mod tests {
             resolve_view_focus(ViewFocus::Pianoroll, None, arr, pr, true, false),
             ViewFocus::Arrange
         );
-        // 都不可见（MIX）→ 保持
+        // 都不可见（仅 MIX / 无编辑器）→ 无有效目标，不默认回落
         assert_eq!(
             resolve_view_focus(ViewFocus::Pianoroll, in_pr, arr, pr, false, false),
-            ViewFocus::Pianoroll
+            ViewFocus::None
         );
-        // 指针落在不可见视图区域内 → 忽略
+        assert_eq!(
+            resolve_view_focus(ViewFocus::None, None, arr, pr, true, true),
+            ViewFocus::None,
+            "从未点击过编辑器时不得默认落到 AR/PR"
+        );
+        // 指针落在不可见视图区域内 → 忽略，保持原有焦点
         assert_eq!(
             resolve_view_focus(ViewFocus::Arrange, in_pr, arr, pr, true, false),
+            ViewFocus::Arrange
+        );
+        // 按下可见视图 → 切到该视图
+        assert_eq!(
+            resolve_view_focus(ViewFocus::None, in_pr, arr, pr, true, true),
+            ViewFocus::Pianoroll
+        );
+        assert_eq!(
+            resolve_view_focus(ViewFocus::None, in_arr, arr, pr, true, true),
             ViewFocus::Arrange
         );
     }

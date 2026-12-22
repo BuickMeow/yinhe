@@ -412,6 +412,21 @@ pub(crate) fn interact_all(
         lview.selected_target = target.clone();
         lview.show_velocity = false;
 
+        if ui.input(|i| i.pointer.primary_pressed())
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|pos| lane_rect.contains(pos))
+            && !crate::view_interaction::pointer_over_popup(ui.ctx())
+        {
+            crate::app::input_target::request_editor_focus(
+                ui.ctx(),
+                crate::app::ViewFocus::Automation,
+                Some(crate::app::AutomationFocus::Ar {
+                    track: r.track as u16,
+                    target: target.clone(),
+                }),
+            );
+        }
         let id_base = ui.scope_id().with(("arr_am_lane", r.track, r.sub));
         // Tempo 现在是独立子行，空白处与普通自动化行一致（框选/点选定位）。
         let suppress_blank = false;

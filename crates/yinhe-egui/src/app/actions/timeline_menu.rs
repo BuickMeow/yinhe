@@ -27,11 +27,11 @@ impl App {
             }
             match action.command {
                 TimelineCommand::Edit { action, tick } => {
-                    self.with_menu_cursor_tick(tick, |app| app.handle_edit_action(action));
+                    self.with_menu_cursor_tick(tick, |app| app.handle_edit_action(action, ctx));
                 }
                 TimelineCommand::Context { id, tick } => {
                     self.with_menu_cursor_tick(tick, |app| {
-                        app.handle_context_action(id);
+                        app.handle_context_action(id, ctx);
                     });
                 }
                 TimelineCommand::Insert { action, tick } => {

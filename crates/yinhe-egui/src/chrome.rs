@@ -4,6 +4,7 @@ pub mod dialog;
 pub mod dialog_buttons;
 #[cfg(test)]
 mod dialog_layout_tests;
+pub mod input_focus;
 pub mod insert_actions;
 pub mod menu_actions;
 pub mod menu_popups;

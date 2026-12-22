@@ -13,8 +13,11 @@ impl App {
     /// 键盘和右键菜单都调用这一个入口，保证两边行为一致。
     ///
     /// 返回是否真的执行了（`false` = 当前上下文不适用，例如没选中轨道）。
-    pub(crate) fn handle_context_action(&mut self, action_id: &str) -> bool {
+    pub(crate) fn handle_context_action(&mut self, action_id: &str, ctx: &egui::Context) -> bool {
         use yinhe_editor_core::shortcuts as sc;
+        if !self.command_target(ctx).is_editor() {
+            return false;
+        }
         let Some(idx) = self.docs.workspace_mut().active_doc else {
             return false;
         };
@@ -175,32 +178,51 @@ impl App {
         }
     }
 
-    /// 处理编辑动作（transport bar 编辑 popup / 图钉与 macOS 菜单共用）。
-    /// 与选择按钮共用的动作（删除/重复/移调/变速/翻转/人性化/填缝/合并/
-    /// 网格切割）统一转发 `handle_selection_action`，避免两套实现漂移；
-    /// copy/cut 在自动化锚点选中时作用于锚点；
-    /// paste 按剪贴板内容类型分派（见 paste_clipboard）。
-    pub(crate) fn handle_edit_action(&mut self, action: action_bar::EditAction) {
-        use crate::widgets::selection_actions::SelectionAction as S;
+    /// 处理编辑动作（键盘 / 自绘菜单 / 原生菜单 / 图钉与时间线菜单共用）。
+    ///
+    /// 先按统一命令目标判定：
+    /// - 文本输入 / 快捷键录制 / 模态弹窗：命令归输入控件或弹窗内部，直接忽略；
+    /// - PR：只作用于 PR 音符与 PR 选区；
+    /// - AR：只作用于 AR 联合选区 / 音频片段；
+    /// - AM：只作用于自动化锚点，绝不回退到音符；
+    /// - `None`：除全局 undo/redo 外不执行，绝不默认落到 AR/PR。
+    pub(crate) fn handle_edit_action(
+        &mut self,
+        action: action_bar::EditAction,
+        ctx: &egui::Context,
+    ) {
+        use crate::app::input_target::CommandTarget;
         use action_bar::EditAction as A;
-        let route_to_automation = self.has_selected_automation_anchors();
+        let target = self.command_target(ctx);
+        if target.blocks_application_commands() {
+            return;
+        }
         match action {
-            A::Undo => self.undo(),
-            A::Redo => self.redo(),
-            A::Cut => {
-                if route_to_automation {
-                    self.cut_automation_anchors();
-                } else {
-                    self.cut_selection();
-                }
+            A::Undo => {
+                self.undo();
+                return;
             }
-            A::Copy => {
-                if route_to_automation {
-                    self.copy_automation_anchors();
-                } else {
-                    self.copy_selection();
-                }
+            A::Redo => {
+                self.redo();
+                return;
             }
+            _ => {}
+        }
+        match target {
+            CommandTarget::Pianoroll => self.handle_pr_edit_action(action),
+            CommandTarget::Arrange => self.handle_arrange_edit_action(action),
+            CommandTarget::Automation => self.handle_automation_edit_action(action),
+            CommandTarget::None => {}
+            CommandTarget::TextInput | CommandTarget::ShortcutRecorder | CommandTarget::Modal => {}
+        }
+    }
+
+    /// PR 目标：编辑动作只作用于 PR 音符选区。
+    fn handle_pr_edit_action(&mut self, action: action_bar::EditAction) {
+        use action_bar::EditAction as A;
+        match action {
+            A::Cut => self.cut_selected_notes_only(),
+            A::Copy => self.copy_selected_notes_only(),
             A::Paste => self.paste_clipboard(),
             A::PasteAtOriginal => {
                 self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::AtOriginal)
@@ -208,10 +230,44 @@ impl App {
             A::PasteFlipped => {
                 self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::Flipped)
             }
-            A::SelectAll => self.select_all(),
+            A::SelectAll => self.select_all_pr_notes(),
             A::SelectNotesOnly => self.select_notes_only(),
             A::FilterSelection => self.open_filter_dialog(),
-            // ── 与 transport bar 选择按钮共用：单一实现 ──
+            A::Duplicate => self.duplicate_selected_notes(),
+            A::Delete => self.delete_selected_notes(),
+            A::TransposeUp => self.transpose_selected_notes(12),
+            A::TransposeDown => self.transpose_selected_notes(-12),
+            A::LengthDouble => self.scale_selected_length(2, 1),
+            A::LengthHalf => self.scale_selected_length(1, 2),
+            A::FlipHorizontal => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal),
+            A::FlipVertical => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical),
+            A::Humanize => self.humanize_selected_notes(),
+            A::FillGaps => self.fill_gaps_selected_notes(),
+            A::MergeNotes => self.merge_selected_notes(),
+            A::GridSplit => self.grid_split_pr_selection(),
+            A::DedupWithinTrack => self.dedup_overlapping_notes(false),
+            A::DedupAcrossTracks => self.dedup_overlapping_notes(true),
+            A::Undo | A::Redo => {}
+        }
+    }
+
+    /// AR 目标：保持 AR 主框选对音符 / 自动化事件 / 音频片段的联合语义。
+    fn handle_arrange_edit_action(&mut self, action: action_bar::EditAction) {
+        use crate::widgets::selection_actions::SelectionAction as S;
+        use action_bar::EditAction as A;
+        match action {
+            A::Cut => self.cut_selection(),
+            A::Copy => self.copy_selection(),
+            A::Paste => self.paste_clipboard(),
+            A::PasteAtOriginal => {
+                self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::AtOriginal)
+            }
+            A::PasteFlipped => {
+                self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::Flipped)
+            }
+            A::SelectAll => self.select_all_ar_objects(),
+            A::SelectNotesOnly => self.select_notes_only(),
+            A::FilterSelection => self.open_filter_dialog(),
             A::Duplicate => self.handle_selection_action(S::Duplicate),
             A::Delete => self.handle_selection_action(S::Delete),
             A::TransposeUp => self.handle_selection_action(S::TransposeUp),
@@ -226,6 +282,42 @@ impl App {
             A::GridSplit => self.handle_selection_action(S::GridConfirm),
             A::DedupWithinTrack => self.dedup_overlapping_notes(false),
             A::DedupAcrossTracks => self.dedup_overlapping_notes(true),
+            A::Undo | A::Redo => {}
+        }
+    }
+
+    /// AM 目标：只操作自动化锚点，不支持的动作保持 no-op，绝不回退到音符。
+    fn handle_automation_edit_action(&mut self, action: action_bar::EditAction) {
+        use action_bar::EditAction as A;
+        match action {
+            A::Cut => self.cut_automation_anchors(),
+            A::Copy => self.copy_automation_anchors(),
+            A::Paste => self.paste_clipboard(),
+            A::PasteAtOriginal => {
+                self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::AtOriginal)
+            }
+            A::PasteFlipped => {
+                self.paste_clipboard_with_mode(yinhe_editor_core::clipboard::PasteMode::Flipped)
+            }
+            A::SelectAll => self.select_all_automation_anchors(),
+            A::SelectNotesOnly => self.select_notes_only(),
+            A::FilterSelection => self.open_filter_dialog(),
+            A::Delete => self.delete_automation_anchors(),
+            A::Duplicate => self.duplicate_automation_anchors(),
+            A::LengthDouble => self.stretch_automation_anchors(2, 1),
+            A::LengthHalf => self.stretch_automation_anchors(1, 2),
+            A::FlipHorizontal => self.flip_automation_anchors_horizontal(),
+            A::Undo | A::Redo => {}
+            // 音符专用动作在 AM 目标下不得作用到其它对象。
+            A::TransposeUp
+            | A::TransposeDown
+            | A::FlipVertical
+            | A::Humanize
+            | A::FillGaps
+            | A::MergeNotes
+            | A::GridSplit
+            | A::DedupWithinTrack
+            | A::DedupAcrossTracks => {}
         }
     }
 

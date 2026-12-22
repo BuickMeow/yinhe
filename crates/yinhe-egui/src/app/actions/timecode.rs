@@ -28,7 +28,7 @@ impl App {
                     self.docs.workspace_mut().documents[idx].edit.cursor_tick = Some(t.max(0.0));
                 }
                 TimecodeEvent::Quantize(preset) => {
-                    let is_pr = self.view_focus == crate::app::ViewFocus::Pianoroll;
+                    let is_pr = self.focus_is_pr_host();
                     let edit = &mut self.docs.workspace_mut().documents[idx].edit;
                     if is_pr {
                         edit.quantize_pianoroll = preset;

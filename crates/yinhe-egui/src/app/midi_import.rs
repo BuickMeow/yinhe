@@ -111,6 +111,11 @@ impl MidiImportState {
     pub(crate) fn cancel_pending_confirm(&mut self) {
         self.pending = None;
     }
+
+    /// 是否有导入进度/确认模态占用输入。
+    pub(crate) fn is_modal_active(&self) -> bool {
+        self.parse.is_some() || self.pending.is_some() || self.apply.is_some()
+    }
 }
 
 fn frac(progress: &AtomicU32) -> f32 {

@@ -253,9 +253,9 @@ impl App {
         crate::mix::poll_plugin_scan(self);
 
         // macOS 原生菜单：与主界面同一套入口（新建/打开/设置/最近/退出）；
-        // 设置窗口打开或快捷键录制时暂停加速键（与主循环一致）。
-        let suspend_menu_accels = self.settings.audio().ui_session.show_settings
-            || self.settings.audio().ui_session.shortcut_recording;
+        // 设置窗口/快捷键录制/文本输入等统一按命令目标阻塞加速键与已到达事件。
+        let command_target = self.command_target(ui.ctx());
+        let suspend_menu_accels = command_target.blocks_application_commands();
         // 用户是否已做出选择（决定何时进入主界面）。
         let mut chosen = false;
         for action in self.platform.menu_bar.poll(
@@ -270,6 +270,13 @@ impl App {
             },
         ) {
             use crate::platform::MenuAction;
+            if !crate::app::input_target::allow_native_menu_action(
+                command_target,
+                false,
+                matches!(action, MenuAction::Exit),
+            ) {
+                continue;
+            }
             match action {
                 MenuAction::Exit => self.jobs.should_exit = true,
                 MenuAction::NewProject => {

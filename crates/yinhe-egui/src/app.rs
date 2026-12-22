@@ -16,6 +16,7 @@ pub(crate) mod export_state;
 pub(crate) mod floating;
 mod freeze;
 pub(crate) mod hosts;
+pub(crate) mod input_target;
 pub(crate) mod insert;
 pub(crate) mod jobs;
 pub(crate) mod layout;
@@ -62,11 +63,27 @@ impl PendingFileAction {
     }
 }
 
-/// 当前聚焦的编辑视图：鼠标悬停在哪个视图，快捷键（如 Ctrl+A）就作用于哪个。
+/// 当前聚焦的编辑视图：最近一次点击落在哪个视图，编辑命令就作用于哪个。
+/// `None` 表示尚未点击任何编辑器，命令不会默认落到 AR 或 PR。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewFocus {
+    None,
     Arrange,
     Pianoroll,
+    Automation,
+}
+
+/// 自动化焦点：PR 底部控制器面板或 AR 展开的自动化 lane。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AutomationFocus {
+    Pr {
+        index: usize,
+        target: yinhe_types::AutomationTarget,
+    },
+    Ar {
+        track: u16,
+        target: yinhe_types::AutomationTarget,
+    },
 }
 
 pub struct App {
@@ -90,9 +107,11 @@ pub struct App {
     pub(crate) jobs: jobs::JobCenter,
 
     // ── View focus ──
-    /// 当前聚焦的编辑视图（鼠标所在视图；Ctrl+A 等快捷键按它路由）。
-    /// 由 `update_view_focus` 每帧根据指针位置与视图可见性维护。
+    /// 当前聚焦的编辑视图（最近点击所在视图；Ctrl+A 等快捷键按它路由）。
+    /// 由 `update_view_focus` 与交互层焦点登记维护。
     pub(crate) view_focus: ViewFocus,
+    /// `view_focus == Automation` 时指向的具体面板 / lane。
+    pub(crate) automation_focus: Option<AutomationFocus>,
 
     /// 拖拽锚点时的 ghost 值（tick, value），供信息面板实时显示
     pub(crate) automation_drag_ghost: Option<(u32, f32)>,
@@ -347,7 +366,8 @@ impl App {
             jobs,
             dialogs: dialog_state::DialogState::default(),
 
-            view_focus: ViewFocus::Arrange,
+            view_focus: ViewFocus::None,
+            automation_focus: None,
             mixer_undo_pending: None,
             dock_selected: None,
             dock_context: None,
@@ -458,6 +478,14 @@ impl App {
             .push(crate::mix::InstrumentRack::default());
         self.docs.workspace_mut().active_doc = Some(idx);
         self.teardown_audio();
+    }
+
+    /// 当前编辑器焦点是否由 PR 承载（PR 画布或其自动化面板）。
+    /// 用于量化档位、网格切割等按 PR/AR 宿主二选一的视图参数。
+    pub(crate) fn focus_is_pr_host(&self) -> bool {
+        matches!(self.view_focus, ViewFocus::Pianoroll)
+            || (self.view_focus == ViewFocus::Automation
+                && matches!(self.automation_focus, Some(AutomationFocus::Pr { .. })))
     }
 
     /// 移除指定索引的文档及平行数组，修正 active/audio 索引。

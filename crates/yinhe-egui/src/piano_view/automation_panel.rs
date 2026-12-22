@@ -179,6 +179,21 @@ pub fn show_panels(
             &mut feedback,
         );
 
+        if ui.input(|i| i.pointer.primary_pressed())
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|pos| panel_rect.contains(pos))
+            && !crate::view_interaction::pointer_over_popup(ui.ctx())
+        {
+            crate::app::input_target::request_editor_focus(
+                ui.ctx(),
+                crate::app::ViewFocus::Automation,
+                Some(crate::app::AutomationFocus::Pr {
+                    index: i,
+                    target: panel.selected_target.clone(),
+                }),
+            );
+        }
         let markers = state
             .renderers
             .get(i)
