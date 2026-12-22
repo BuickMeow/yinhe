@@ -9,10 +9,11 @@ use crate::ui_kit::typography::{self, TypeStyle};
 /** 渲染完整关于窗口内容（测试与窗口共用）。 */
 pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
     let width = ui.available_width();
+    let top = ui.next_widget_position().y;
     let center_x = ui.max_rect().center().x;
     let logo_side = tokens.px(82.0);
     let logo_rect = egui::Rect::from_min_size(
-        egui::pos2(center_x - logo_side * 0.5, ui.next_widget_position().y),
+        egui::pos2(center_x - logo_side * 0.5, top),
         egui::vec2(logo_side, logo_side),
     );
     crate::welcome::logo_image()
@@ -126,6 +127,9 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
         t!("about.license").as_ref(),
         true,
     );
+    // 内容全部由 painter 绝对定位，显式占用实际高度，
+    // 否则父级 ScrollArea 量到 0 高会把正文全部裁掉。
+    let _ = ui.allocate_space(egui::vec2(width.max(1.0), (y - top).max(1.0)));
 }
 
 pub(crate) fn show_modal(ctx: &egui::Context, show: &mut bool) {
@@ -144,14 +148,7 @@ pub(crate) fn show_modal(ctx: &egui::Context, show: &mut bool) {
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: None,
         },
-        |ui, tokens| {
-            let width = ui.available_width().max(1.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, tokens.px(340.0)),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| content(ui, tokens),
-            );
-        },
+        content,
     );
     if let Some(outcome) = outcome
         && outcome.dismissed
@@ -203,5 +200,44 @@ mod tests {
         );
         let image = h.render().expect("渲染关于窗口");
         assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)));
+    }
+
+    #[test]
+    fn about_modal_shows_body_and_unified_version() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, open: &mut bool| {
+                    show_modal(ui.ctx(), open);
+                },
+                true,
+            );
+        h.step();
+        h.step();
+        fn contains_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text() == needle,
+                egui::Shape::Vec(items) => items.iter().any(|s| contains_text(s, needle)),
+                _ => false,
+            }
+        }
+        let version = crate::version::display_name();
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|clipped| contains_text(&clipped.shape, &version)),
+            "关于模态正文应显示版本名 {version}"
+        );
+        let author = t!("about.author").to_string();
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|clipped| contains_text(&clipped.shape, &author)),
+            "关于模态正文不应被 ScrollArea 裁成 0 高"
+        );
     }
 }
