@@ -227,6 +227,75 @@ fn evaluate(anim: &Tween, now: f64) -> f32 {
     egui::lerp(anim.from..=anim.to, ease_out(elapsed(anim, now)))
 }
 
+#[derive(Clone, Copy)]
+struct ResetTween {
+    from: f32,
+    to: f32,
+    start: f64,
+    duration: f32,
+}
+
+/// 开始一次「重置到默认值」的过渡：从当前值缓出到目标值。
+/// 返回 `true` 表示无需动画（已直接落到目标）；调用方据此决定是否立即保存。
+pub(crate) fn start_reset_anim(
+    ctx: &egui::Context,
+    id: egui::Id,
+    value: &mut f32,
+    target: f32,
+    duration: f32,
+) -> bool {
+    if duration <= 0.0 || !target.is_finite() || (*value - target).abs() <= 0.01 {
+        *value = target;
+        ctx.data_mut(|d| d.remove::<ResetTween>(id));
+        return true;
+    }
+    let start = effective_now(ctx);
+    let from = *value;
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            ResetTween {
+                from,
+                to: target,
+                start,
+                duration,
+            },
+        )
+    });
+    ctx.request_repaint();
+    false
+}
+
+/// 取消重置过渡（例如用户中途拖拽接管，后续直接跟手，不继续缓动）。
+pub(crate) fn cancel_reset_anim(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| d.remove::<ResetTween>(id));
+}
+
+/// 推进一帧重置过渡并写回 `value`；返回 `true` 表示本帧刚好到达目标。
+pub(crate) fn step_reset_anim(ctx: &egui::Context, id: egui::Id, value: &mut f32) -> bool {
+    let now = effective_now(ctx);
+    let mut finished = false;
+    let stepped = ctx.data_mut(|d| {
+        let Some(tween) = d.get_temp::<ResetTween>(id) else {
+            return false;
+        };
+        let elapsed = ((now - tween.start) as f32 / tween.duration).clamp(0.0, 1.0);
+        if elapsed >= 1.0 {
+            *value = tween.to;
+            d.remove::<ResetTween>(id);
+            finished = true;
+        } else {
+            *value = egui::lerp(tween.from..=tween.to, ease_out(elapsed));
+        }
+        true
+    });
+    if stepped {
+        // 完成帧也要再绘一帧，确保下一帧使用最终值。
+        ctx.request_repaint();
+    }
+    finished
+}
+
 /// 与 `animate_f32` 配套的颜色插值：两色均按预乘通道线性插值，
 /// 从透明色过渡时不会出现亮度跳变。
 pub(crate) fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -296,5 +365,51 @@ mod tests {
             reversed >= mid,
             "反向时应从当前值续播：mid={mid} reversed={reversed}"
         );
+    }
+
+    #[test]
+    fn reset_anim_steps_to_target_and_can_be_cancelled() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("reset_anim_test");
+        let mut value = 0.0;
+        step(&ctx, 0.0, || {
+            assert!(!start_reset_anim(
+                &ctx,
+                id,
+                &mut value,
+                1.0,
+                duration::PANEL
+            ));
+        });
+        let mid = step(&ctx, 0.05, || {
+            assert!(!step_reset_anim(&ctx, id, &mut value));
+            value
+        });
+        assert!(mid > 0.0 && mid < 1.0, "重置中段应缓动：{mid}");
+        let done = step(&ctx, 0.25, || {
+            assert!(step_reset_anim(&ctx, id, &mut value));
+            value
+        });
+        assert_eq!(done, 1.0);
+
+        let mut cancelled = 4.0;
+        step(&ctx, 0.3, || {
+            assert!(!start_reset_anim(
+                &ctx,
+                id,
+                &mut cancelled,
+                1.0,
+                duration::PANEL
+            ));
+        });
+        step(&ctx, 0.32, || {
+            let _ = step_reset_anim(&ctx, id, &mut cancelled);
+        });
+        let held = cancelled;
+        cancel_reset_anim(&ctx, id);
+        step(&ctx, 0.5, || {
+            assert!(!step_reset_anim(&ctx, id, &mut cancelled));
+        });
+        assert_eq!(cancelled, held, "取消后不再写入过渡值");
     }
 }

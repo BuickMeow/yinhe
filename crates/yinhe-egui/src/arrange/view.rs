@@ -1,6 +1,9 @@
 use super::layout::build_row_layout;
 use super::*;
 
+/// 双击 AR 竖向分割线（轨道头/主区）重置宽度的过渡 key。
+const RESET_TRANSPORT_WIDTH_ID: &str = "layout_reset_transport_panel_width";
+
 /// 编排视图协调器：聚合 doc/布局/渲染/配置/编辑原料/信号六个职责面的输入，
 /// 内部按只读数据、可变编辑状态、视图配置三轴分发（见 ArrangeData 等）。
 #[allow(clippy::too_many_arguments)]
@@ -42,6 +45,14 @@ pub fn show(
     menu_actions: &mut Vec<context_menu::TimelineMenuAction>,
 ) {
     *last_cursor_tick = doc.edit.cursor_tick;
+
+    if crate::ui_kit::animation::step_reset_anim(
+        ui.ctx(),
+        egui::Id::unique(RESET_TRANSPORT_WIDTH_ID),
+        &mut *layout.transport_panel_width,
+    ) {
+        *layout.drag_ended = true;
+    }
 
     let arr_total_w = layout.remaining.width();
     let tp_w = layout
@@ -1015,14 +1026,27 @@ fn draw_vertical_splitter(
     let v_resp = crate::widgets::split_handle::vertical(ui, "__v_split__", v_handle);
     crate::widgets::hint::hover(ui.ctx(), &v_resp, t!("hint.arrange.split_v"));
     if v_resp.dragged() {
+        crate::ui_kit::animation::cancel_reset_anim(
+            ui.ctx(),
+            egui::Id::unique(RESET_TRANSPORT_WIDTH_ID),
+        );
         *layout.transport_panel_width =
             (*layout.transport_panel_width + v_resp.drag_delta().x).clamp(60.0, arr_total_w - 60.0);
     }
     if v_resp.double_clicked() {
-        // 双击分割线 → 还原走带面板默认宽度
-        *layout.transport_panel_width = LayoutSettings::default().transport_panel_width;
+        // 双击分割线 → 缓出还原走带面板默认宽度
+        let immediate = crate::ui_kit::animation::start_reset_anim(
+            ui.ctx(),
+            egui::Id::unique(RESET_TRANSPORT_WIDTH_ID),
+            &mut *layout.transport_panel_width,
+            LayoutSettings::default().transport_panel_width,
+            crate::ui_kit::animation::duration::PANEL,
+        );
+        if immediate {
+            *layout.drag_ended = true;
+        }
     }
-    if v_resp.drag_stopped() || v_resp.double_clicked() {
+    if v_resp.drag_stopped() {
         *layout.drag_ended = true;
     }
 }

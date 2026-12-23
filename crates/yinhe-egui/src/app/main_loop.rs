@@ -1176,6 +1176,9 @@ impl eframe::App for App {
             crate::theme::workspace_bg(),
         );
 
+        // 双击岛分割线/侧栏边缘重置默认布局的缓动先于占位计算。
+        self.apply_layout_reset_animations(ui.ctx());
+
         // ── 左右栏布局占位（必须先于 dock）──
         // 侧栏优先级高于 dock：占满对应侧整条（快捷操作栏下沿→底栏上沿），
         // dock 只能在两侧栏之间展开（与 PR 同规则）。

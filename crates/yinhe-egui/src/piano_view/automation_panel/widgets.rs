@@ -22,6 +22,14 @@ pub(crate) fn handle_split_drag(
     handle_rect: egui::Rect,
     index: usize,
 ) {
+    let reset_id = egui::Id::unique(("am_panel_height_reset", index));
+    let before = panel.panel_height;
+    let finished =
+        crate::ui_kit::animation::step_reset_anim(ui.ctx(), reset_id, &mut panel.panel_height);
+    if finished || (panel.panel_height - before).abs() > f32::EPSILON {
+        panel.dirty = true;
+        ui.ctx().request_repaint();
+    }
     let handle_resp =
         crate::widgets::split_handle::horizontal(ui, format!("auto_handle_{}", index), handle_rect);
     crate::widgets::hint::hover(ui.ctx(), &handle_resp, t!("hint.pr.auto_split"));
@@ -29,6 +37,7 @@ pub(crate) fn handle_split_drag(
         .input(|i| i.pointer.press_origin())
         .is_some_and(|p| handle_rect.contains(p));
     if press_on_handle && handle_resp.dragged() {
+        crate::ui_kit::animation::cancel_reset_anim(ui.ctx(), reset_id);
         let delta = handle_resp.drag_delta().y;
         panel.panel_height = (panel.panel_height - delta).clamp(
             yinhe_types::automation_panel_view::MIN_PANEL_HEIGHT,
@@ -38,9 +47,18 @@ pub(crate) fn handle_split_drag(
         ui.ctx().request_repaint();
     }
     if handle_resp.double_clicked() {
-        panel.panel_height = yinhe_types::automation_panel_view::DEFAULT_PANEL_HEIGHT;
-        panel.dirty = true;
-        ui.ctx().request_repaint();
+        let immediate = crate::ui_kit::animation::start_reset_anim(
+            ui.ctx(),
+            reset_id,
+            &mut panel.panel_height,
+            yinhe_types::automation_panel_view::DEFAULT_PANEL_HEIGHT,
+            crate::ui_kit::animation::duration::PANEL,
+        );
+        if immediate {
+            panel.panel_height = yinhe_types::automation_panel_view::DEFAULT_PANEL_HEIGHT;
+            panel.dirty = true;
+            ui.ctx().request_repaint();
+        }
     }
 }
 

@@ -23,7 +23,76 @@ use interaction::*;
 pub(crate) use views::show_pr_blocked_hint;
 use views::*;
 
+/// 双击岛分割线重置布局字段的过渡状态 key（egui temp data）。
+const RESET_LEFT_WIDTH_ID: &str = "layout_reset_left_panel_width";
+const RESET_RIGHT_WIDTH_ID: &str = "layout_reset_right_panel_width";
+const RESET_ARR_SPLIT_ID: &str = "layout_reset_arr_split";
+const RESET_MIX_HEIGHT_ID: &str = "layout_reset_mix_height";
+
 impl App {
+    /// 推进左右栏宽度、AR 分割比例、混音台高度的双击重置缓动。
+    /// 必须在占位/布局计算之前调用；用户中途拖拽会取消对应过渡。
+    pub(in crate::app) fn apply_layout_reset_animations(&mut self, ctx: &egui::Context) {
+        use crate::ui_kit::animation;
+        if animation::step_reset_anim(
+            ctx,
+            egui::Id::unique(RESET_LEFT_WIDTH_ID),
+            &mut self.layout.left_panel_width,
+        ) {
+            self.layout_needs_save = true;
+        }
+        if animation::step_reset_anim(
+            ctx,
+            egui::Id::unique(RESET_RIGHT_WIDTH_ID),
+            &mut self.layout.right_panel_width,
+        ) {
+            self.layout_needs_save = true;
+        }
+        if animation::step_reset_anim(
+            ctx,
+            egui::Id::unique(RESET_ARR_SPLIT_ID),
+            &mut self.layout.arr_split,
+        ) {
+            self.layout_needs_save = true;
+        }
+        if animation::step_reset_anim(
+            ctx,
+            egui::Id::unique(RESET_MIX_HEIGHT_ID),
+            &mut self.layout.mix_height,
+        ) {
+            self.layout.mix_height_auto = true;
+            self.layout_needs_save = true;
+        }
+    }
+
+    /// 双击混音台分割线：从当前高度缓出到随通道数自动高度。
+    fn start_mix_height_reset(&mut self, ctx: &egui::Context, layout: &LayoutInfo) {
+        use crate::ui_kit::animation;
+        let auto = crate::mix::auto_panel_height();
+        let heights = super::stack_heights(
+            layout.remaining.height(),
+            layout.arr_rect.is_positive(),
+            layout.piano_rect.is_positive(),
+            true,
+            self.layout.arr_split,
+            auto,
+        );
+        // 动画期间先保持手动标记，避免 compute_layout 立即覆盖为自动高度；
+        // 到目标后恢复自动标记并保存最终值。
+        self.layout.mix_height_auto = false;
+        let immediate = animation::start_reset_anim(
+            ctx,
+            egui::Id::unique(RESET_MIX_HEIGHT_ID),
+            &mut self.layout.mix_height,
+            heights.mixer,
+            animation::duration::PANEL,
+        );
+        if immediate {
+            self.layout.mix_height_auto = true;
+            self.layout_needs_save = true;
+        }
+    }
+
     /// Show the main content area: arrangement view, pianoroll, and note drag handling.
     pub(in crate::app) fn show_main_content(&mut self, ui: &mut egui::Ui, layout: &LayoutInfo) {
         let has_arr = layout.arr_rect.is_positive();
@@ -111,25 +180,42 @@ impl App {
                 let total_y = layout.remaining.size().y;
                 let delta = h_split_resp.drag_delta().y;
                 if has_piano {
+                    crate::ui_kit::animation::cancel_reset_anim(
+                        ui.ctx(),
+                        egui::Id::unique(RESET_ARR_SPLIT_ID),
+                    );
                     // arr_split 是 AR 的高度比例：向下拖（delta > 0）AR 变高、PR 变矮。
                     let ratio = ((layout.arr_rect.height() + delta) / total_y)
                         .clamp(crate::theme::SPLIT_CLAMP_MIN, crate::theme::SPLIT_CLAMP_MAX);
                     self.layout.arr_split = ratio;
                 } else {
                     // 只有混音台：间隙在 AR 与混音台之间，拖拽改混音台高度。
+                    crate::ui_kit::animation::cancel_reset_anim(
+                        ui.ctx(),
+                        egui::Id::unique(RESET_MIX_HEIGHT_ID),
+                    );
                     self.drag_mixer_height(layout, delta);
                 }
             }
             if h_split_resp.double_clicked() {
                 if has_piano {
-                    // 双击岛间隙 → 还原默认分割
-                    self.layout.arr_split = LayoutSettings::default().arr_split;
+                    // 双击岛间隙 → 缓出还原默认分割
+                    let immediate = crate::ui_kit::animation::start_reset_anim(
+                        ui.ctx(),
+                        egui::Id::unique(RESET_ARR_SPLIT_ID),
+                        &mut self.layout.arr_split,
+                        LayoutSettings::default().arr_split,
+                        crate::ui_kit::animation::duration::PANEL,
+                    );
+                    if immediate {
+                        self.layout_needs_save = true;
+                    }
                 } else {
-                    // 混音台恢复「随通道数自动高度」。
-                    self.layout.mix_height_auto = true;
+                    // 混音台缓出恢复「随通道数自动高度」。
+                    self.start_mix_height_reset(ui.ctx(), layout);
                 }
             }
-            if h_split_resp.drag_stopped() || h_split_resp.double_clicked() {
+            if h_split_resp.drag_stopped() {
                 self.layout_needs_save = true;
             }
         }
@@ -146,12 +232,16 @@ impl App {
             }
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.pr.auto_split"));
             if resp.dragged() {
+                crate::ui_kit::animation::cancel_reset_anim(
+                    ui.ctx(),
+                    egui::Id::unique(RESET_MIX_HEIGHT_ID),
+                );
                 self.drag_mixer_height(layout, resp.drag_delta().y);
             }
             if resp.double_clicked() {
-                self.layout.mix_height_auto = true;
+                self.start_mix_height_reset(ui.ctx(), layout);
             }
-            if resp.drag_stopped() || resp.double_clicked() {
+            if resp.drag_stopped() {
                 self.layout_needs_save = true;
             }
         }
@@ -260,6 +350,10 @@ impl App {
                     }
                     crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.left_split"));
                     if gap_resp.dragged() {
+                        crate::ui_kit::animation::cancel_reset_anim(
+                            ui.ctx(),
+                            egui::Id::unique(RESET_LEFT_WIDTH_ID),
+                        );
                         let pad = gap + edge;
                         let max_w = ((ui.ctx().viewport_rect().width() * 0.45) - pad)
                             .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
@@ -267,12 +361,20 @@ impl App {
                             + gap_resp.drag_delta().x)
                             .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
                     }
-                    if gap_resp.drag_stopped() || gap_resp.double_clicked() {
-                        if gap_resp.double_clicked() {
-                            self.layout.left_panel_width =
-                                LayoutSettings::default().left_panel_width;
-                        }
+                    if gap_resp.drag_stopped() {
                         self.layout_needs_save = true;
+                    }
+                    if gap_resp.double_clicked() {
+                        let immediate = crate::ui_kit::animation::start_reset_anim(
+                            ui.ctx(),
+                            egui::Id::unique(RESET_LEFT_WIDTH_ID),
+                            &mut self.layout.left_panel_width,
+                            LayoutSettings::default().left_panel_width,
+                            crate::ui_kit::animation::duration::PANEL,
+                        );
+                        if immediate {
+                            self.layout_needs_save = true;
+                        }
                     }
                 }
                 ui.painter()
@@ -386,6 +488,10 @@ impl App {
                     }
                     crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.right_split"));
                     if gap_resp.dragged() {
+                        crate::ui_kit::animation::cancel_reset_anim(
+                            ui.ctx(),
+                            egui::Id::unique(RESET_RIGHT_WIDTH_ID),
+                        );
                         let pad = gap + edge;
                         let max_w = (ui.ctx().viewport_rect().width() - 60.0 - pad)
                             .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
@@ -393,12 +499,20 @@ impl App {
                             - gap_resp.drag_delta().x)
                             .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
                     }
-                    if gap_resp.drag_stopped() || gap_resp.double_clicked() {
-                        if gap_resp.double_clicked() {
-                            self.layout.right_panel_width =
-                                LayoutSettings::default().right_panel_width;
-                        }
+                    if gap_resp.drag_stopped() {
                         self.layout_needs_save = true;
+                    }
+                    if gap_resp.double_clicked() {
+                        let immediate = crate::ui_kit::animation::start_reset_anim(
+                            ui.ctx(),
+                            egui::Id::unique(RESET_RIGHT_WIDTH_ID),
+                            &mut self.layout.right_panel_width,
+                            LayoutSettings::default().right_panel_width,
+                            crate::ui_kit::animation::duration::PANEL,
+                        );
+                        if immediate {
+                            self.layout_needs_save = true;
+                        }
                     }
                 }
 

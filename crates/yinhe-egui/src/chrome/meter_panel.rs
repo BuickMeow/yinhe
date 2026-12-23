@@ -145,6 +145,11 @@ impl MeterPanelState {
 
 /// 底部停靠入口：Panel::bottom + 可拖高度。必须在 compute_layout 之前调用。
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    const RESET_METER_HEIGHT_ID: &str = "layout_reset_meter_height";
+    let reset_id = egui::Id::unique(RESET_METER_HEIGHT_ID);
+    if crate::ui_kit::animation::step_reset_anim(ui.ctx(), reset_id, &mut app.layout.meter_height) {
+        app.layout_needs_save = true;
+    }
     if !app.layout.show_meter_panel {
         return;
     }
@@ -169,13 +174,23 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             let handle =
                 crate::widgets::split_handle::horizontal(ui, "__meter_split__", handle_rect);
             if handle.dragged() {
+                crate::ui_kit::animation::cancel_reset_anim(ui.ctx(), reset_id);
                 app.layout.meter_height =
                     (app.layout.meter_height - handle.drag_delta().y).clamp(MIN_PANEL_H, max_h);
             }
             if handle.double_clicked() {
-                app.layout.meter_height = DEFAULT_PANEL_H;
+                let immediate = crate::ui_kit::animation::start_reset_anim(
+                    ui.ctx(),
+                    reset_id,
+                    &mut app.layout.meter_height,
+                    DEFAULT_PANEL_H,
+                    crate::ui_kit::animation::duration::PANEL,
+                );
+                if immediate {
+                    app.layout_needs_save = true;
+                }
             }
-            if handle.drag_stopped() || handle.double_clicked() {
+            if handle.drag_stopped() {
                 app.layout_needs_save = true;
             }
             crate::widgets::hint::hover(ui.ctx(), &handle, t!("hint.meter.split"));
