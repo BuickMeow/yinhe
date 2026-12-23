@@ -183,7 +183,8 @@ impl HumanizeDialogState {
 
     fn body(&mut self, ui: &mut egui::Ui, tokens: &Tokens) {
         // 起始时间：毫秒 / tick 两套值分别保留，切换单位不丢失已调数值。
-        let mut timing_ticks = self.timing_unit == HumanizeTimingUnit::Ticks;
+        let timing_was_ticks = self.timing_unit == HumanizeTimingUnit::Ticks;
+        let mut timing_ticks = timing_was_ticks;
         let mut timing_value = if timing_ticks {
             self.timing_ticks
         } else {
@@ -222,14 +223,15 @@ impl HumanizeDialogState {
                 }
             },
         );
-        if timing_ticks {
+        if timing_was_ticks {
             self.timing_ticks = timing_value.min(120);
         } else {
             self.timing_ms = timing_value.min(100);
         }
 
         // 音符长度：百分比 / tick。
-        let mut gate_ticks = self.gate_unit == HumanizeGateUnit::Ticks;
+        let gate_was_ticks = self.gate_unit == HumanizeGateUnit::Ticks;
+        let mut gate_ticks = gate_was_ticks;
         let mut gate_value = if gate_ticks {
             self.gate_ticks
         } else {
@@ -268,7 +270,7 @@ impl HumanizeDialogState {
                 }
             },
         );
-        if gate_ticks {
+        if gate_was_ticks {
             self.gate_ticks = gate_value.min(120);
         } else {
             self.gate_percent = gate_value.min(100);
