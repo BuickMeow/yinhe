@@ -206,12 +206,21 @@ impl Document {
         model.rebuild_dirty();
         self.data.bump_revision();
 
-        // 选框跟随：加减 uniform 时平移，乘除/赋值（非 uniform）不动
+        // 选框跟随：加减 uniform 时平移；非 uniform 时逐个补齐成员所在范围，
+        // 避免成员态选区出现「显式成员仍在、矩形扫描却找不到」。
         if let Some(dt) = uniform_tick {
             self.edit.offset_sel_ticks(dt);
+        } else if field == NoteField::Tick {
+            for (note, key) in &after {
+                self.edit.selected.follow_member_note(note, *key);
+            }
         }
         if let Some(dk) = uniform_key {
             self.edit.offset_sel_keys(dk);
+        } else if field == NoteField::Key {
+            for (note, key) in &after {
+                self.edit.selected.follow_member_note(note, *key);
+            }
         }
         Some(UndoAction::Notes(NoteDelta {
             before: originals,

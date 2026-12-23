@@ -319,6 +319,54 @@ impl Selection {
         self.materialized_rects = self.rects.len();
     }
 
+    /// 音符编辑提交后，保证仍属于显式选区的音符落在至少一个扫描矩形内。
+    ///
+    /// 选区矩形既用于显示也用于按空间扫描候选音符；单音符移动/拉伸若只改
+    /// 模型不改选区范围，会出现「成员仍在、批量查询却找不到」的失同步。
+    /// 单选成员时矩形直接跟随新范围；多成员时仅在未覆盖时补一个紧致矩形，
+    /// 避免把旧矩形扩成跨越大段空白的大框。
+    pub fn follow_member_note(&mut self, note: &Note, key: u8) -> bool {
+        if !self.members_contains(note.id) {
+            return false;
+        }
+        let end = note.end_tick.max(note.start_tick.saturating_add(1));
+        let covered = self.rects.iter().any(|&(ts, te, kl, kh, tl, th)| {
+            note.track >= tl
+                && note.track <= th
+                && key >= kl
+                && key <= kh
+                && note.start_tick >= ts
+                && note.start_tick < te
+        });
+        if covered && self.explicit_member_count() != Some(1) {
+            return false;
+        }
+        if self.explicit_member_count() == Some(1) {
+            self.rects.clear();
+            if let Some(st) = self.key_filter.as_deref_mut() {
+                st.rect_keys.clear();
+            }
+            self.rects
+                .push((note.start_tick, end, key, key, note.track, note.track));
+            if let Some(st) = self.key_filter.as_deref_mut() {
+                while st.rect_keys.len() < self.rects.len() {
+                    st.rect_keys.push(None);
+                }
+            }
+            self.materialized_rects = self.rects.len();
+        } else {
+            self.rects
+                .push((note.start_tick, end, key, key, note.track, note.track));
+            if let Some(st) = self.key_filter.as_deref_mut() {
+                while st.rect_keys.len() < self.rects.len() {
+                    st.rect_keys.push(None);
+                }
+            }
+            self.materialized_rects = self.rects.len();
+        }
+        true
+    }
+
     /// 用批量构建的成员位图替换当前成员集（移动/复制/拉伸提交后让选区
     /// 精确跟随「实际被操作音符」，不吸收落点路人）。
     pub fn set_members_bitset(&mut self, bits: NoteBitset) {

@@ -175,6 +175,7 @@ impl Document {
                     ) else {
                         return None; // 刚定位到，理论不可达（防御，不 panic）
                     };
+                    self.edit.selected.follow_member_note(&moved, new_key);
                     self.data.bump_revision();
                     return Some(UndoAction::Notes(NoteDelta {
                         before: vec![(before, *key)],
@@ -216,6 +217,7 @@ impl Document {
                         before.id,
                         |n| n.end_tick = (*new_end_tick).max(n.start_tick + 1),
                     )?;
+                    self.edit.selected.follow_member_note(&after, *key);
                     self.data.bump_revision();
                     let gate = after.end_tick - after.start_tick;
                     self.edit
@@ -261,6 +263,7 @@ impl Document {
                         before.id,
                         |n| n.start_tick = (*new_start_tick).min(n.end_tick - 1),
                     )?;
+                    self.edit.selected.follow_member_note(&after, *key);
                     self.data.bump_revision();
                     let gate = after.end_tick - after.start_tick;
                     // 左拉伸后 start_tick 变早，用原 start_tick 做“最晚时间”比较，避免越拉越早导致不记忆
@@ -934,6 +937,55 @@ mod tests {
             .expect("应产生 UndoAction");
         assert!(matches!(action, UndoAction::Notes(_)));
         assert_eq!(doc.edit.default_gate(0, 120), 350);
+    }
+
+    /// 回归：单选成员经单音符拖拽移出旧选框后，选区查询仍能找到它，
+    /// 后续批量移动/力度编辑与撤销重做都以同一音符为目标。
+    #[test]
+    fn pencil_drag_selected_single_note_keeps_selection_queryable() {
+        let mut doc = make_doc_with_note();
+        let id = doc.data.model.notes[60][0].id;
+        doc.edit.selected.set_members([id]);
+        let before = doc.capture_snapshot();
+        let action = doc
+            .pencil_drag_note(&PencilNoteDrag::Move {
+                id,
+                track: 0,
+                start_tick: 100,
+                key: 60,
+                delta_ticks: 300,
+                delta_keys: 2,
+            })
+            .expect("单音符移动应成功");
+        doc.push_undo(action, "move", before);
+
+        let collected = crate::batch_ops::collect_selected(&doc.data.model, &doc.edit.selected);
+        assert_eq!(collected.len(), 1, "移动后选区查询必须仍命中成员");
+        assert_eq!((collected[0].0.id, collected[0].0.start_tick), (id, 400));
+        assert_eq!(collected[0].1, 62);
+        assert_eq!(
+            doc.edit.selected.rects,
+            vec![(400, 500, 62, 62, 0, 0)],
+            "单选成员矩形应跟随到新位置"
+        );
+
+        let snap2 = doc.capture_snapshot();
+        let action = doc
+            .move_selected_notes(25, 0)
+            .expect("移动后仍可继续批量移动");
+        doc.push_undo(action, "move-again", snap2);
+        let collected = crate::batch_ops::collect_selected(&doc.data.model, &doc.edit.selected);
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].0.start_tick, 425);
+
+        assert!(doc.undo());
+        let collected = crate::batch_ops::collect_selected(&doc.data.model, &doc.edit.selected);
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].0.start_tick, 400);
+        assert!(doc.redo());
+        let collected = crate::batch_ops::collect_selected(&doc.data.model, &doc.edit.selected);
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].0.start_tick, 425);
     }
 
     #[test]
