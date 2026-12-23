@@ -6,6 +6,7 @@ use yinhe_types::{
 // ── Constants ──
 
 use crate::theme;
+use crate::widgets::relative_drag::RelativeDrag;
 const MIN_LABEL_SPACING: f32 = 38.0;
 const SUB_BEAT_DIV: u32 = 4;
 /// 暂停时标尺上的播放起点三角：半宽 / 高度（沿内容方向）。
@@ -16,6 +17,15 @@ const PLAY_MARKER_H: f32 = 8.0;
 pub(crate) struct RulerOutcome {
     /// 本帧标尺被点击/拖动（用于清除选框）。
     pub jumped: bool,
+}
+
+/// 一次标尺拖动在首次判定后固定到松手的意图。
+#[derive(Clone, Copy)]
+enum RulerDragMode {
+    /// 跳转播放位置（绝对坐标，沿用普通指针行为）。
+    Seek,
+    /// 时间缩放（相对拖动并锁定指针），锚定首次按下时的固定主轴位置。
+    Zoom { anchor_main: f32 },
 }
 
 // ── TimeRulerView trait ──
@@ -221,51 +231,70 @@ pub(crate) fn interactive_ruler(
         Orientation::Vertical => ruler_rect.height(),
     };
 
-    let ruler_resp = ui.interact(
-        ruler_rect,
-        ui.scope_id().with(id_salt),
-        egui::Sense::click_and_drag(),
-    );
+    let ruler_id = ui.scope_id().with(id_salt);
+    let ruler_resp = ui.interact(ruler_rect, ruler_id, egui::Sense::click_and_drag());
+    let mode_id = ruler_id.with("drag_mode");
+    let zoom_relative = RelativeDrag::new(ruler_id);
 
     let pointer_over_label = false;
     let mut jumped = false;
 
-    // ── 按下标尺后沿副轴拖动 → 时间缩放（防误触：仅起点在标尺内才生效）──
-    // 参考 scrollbar 的 press_origin 守卫，避免别处按下拖到标尺上误缩放。
+    // ── 按下标尺后拖动：首次移动决定一次意图，直到松手都不再切换 ──
+    // 副轴位移主导 → 时间缩放；否则 → 跳转播放位置。
+    // 参考 scrollbar 的 press_origin 守卫，避免别处按下拖到标尺上误操作。
     let press_on_ruler = ui
         .input(|i| i.pointer.press_origin())
         .is_some_and(|p| ruler_rect.contains(p));
-    let mut is_zoom_drag = false;
-    if press_on_ruler && !pointer_over_label && ruler_resp.dragged() {
-        let d = ruler_resp.drag_delta();
-        let cross = match orientation {
-            Orientation::Horizontal => d.y,
-            Orientation::Vertical => d.x,
-        };
-        let main = match orientation {
-            Orientation::Horizontal => d.x,
-            Orientation::Vertical => d.y,
-        };
-        // 副轴位移需显著且大于主轴，才视为缩放意图，避免与光标跳转冲突
-        if cross.abs() > 1.0 && cross.abs() > main.abs() {
-            let factor = 1.0 + cross * 0.005; // 倒转：上拖缩小、下拖放大（与之前相反）
-            // 锚定在当前指针的主轴位置，保持指针下 tick 不动
-            if let Some(pos) = ruler_resp
-                .interact_pointer_pos()
-                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
-            {
-                let pointer_main = main_px(pos);
-                if factor.is_finite() && factor > 0.0 && factor != 1.0 {
-                    view.zoom_main_around(pointer_main, factor, view_size);
-                    view.mark_dirty();
-                    ui.ctx().request_repaint();
-                    is_zoom_drag = true;
+    let pointer_down = ui.input(|i| i.pointer.primary_down());
+    let escape_requested = ui.input(|i| i.key_pressed(egui::Key::Escape))
+        || crate::app::escape::gesture_cancel_requested(ui.ctx());
+
+    if press_on_ruler && ruler_resp.dragged() {
+        let existing = ui.data_mut(|d| d.get_temp::<RulerDragMode>(mode_id));
+        if existing.is_none() {
+            let total = ruler_resp.total_drag_delta().unwrap_or_default();
+            let (main, cross) = match orientation {
+                Orientation::Horizontal => (total.x, total.y),
+                Orientation::Vertical => (total.y, total.x),
+            };
+            let mode = if cross.abs() > 1.0 && cross.abs() > main.abs() {
+                let anchor_pos = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| ruler_resp.interact_pointer_pos())
+                    .unwrap_or(ruler_rect.min);
+                RulerDragMode::Zoom {
+                    anchor_main: main_px(anchor_pos),
                 }
+            } else {
+                RulerDragMode::Seek
+            };
+            ui.data_mut(|d| d.insert_temp(mode_id, mode));
+        }
+    }
+
+    let drag_mode = ui.data_mut(|d| d.get_temp::<RulerDragMode>(mode_id));
+    let mut is_zoom_drag = false;
+    if let Some(RulerDragMode::Zoom { anchor_main }) = drag_mode {
+        if let Some(delta) = zoom_relative.update(ui, &ruler_resp, press_on_ruler) {
+            let cross = match orientation {
+                Orientation::Horizontal => delta.y,
+                Orientation::Vertical => delta.x,
+            };
+            // 倒转：上拖缩小、下拖放大（与之前相反）
+            let factor = 1.0 + cross * 0.005;
+            if factor.is_finite() && factor > 0.0 && factor != 1.0 {
+                view.zoom_main_around(anchor_main, factor, view_size);
+                view.mark_dirty();
+                ui.ctx().request_repaint();
             }
+            is_zoom_drag = true;
+        } else if zoom_relative.is_active(ui) {
+            is_zoom_drag = true;
         }
     }
 
     if !is_zoom_drag
+        && !matches!(drag_mode, Some(RulerDragMode::Zoom { .. }))
         && !pointer_over_label
         && (ruler_resp.clicked() || ruler_resp.dragged())
         && let Some(pos) = ruler_resp.interact_pointer_pos()
@@ -277,9 +306,10 @@ pub(crate) fn interactive_ruler(
     }
 
     // ── 拖出窗口边缘自动滚动（主轴）──
-    // 仅当起点在标尺内才生效，避免别处按下拖入误触发；复用共享 delta（MARGIN/BASE_SPEED）。
+    // 仅跳转手势可以边缘自动滚动；缩放手势固定锚点，不触发自动滚动。
+    // 仅当起点在标尺内才生效，避免别处按下拖入误触发。
     if press_on_ruler
-        && !pointer_over_label
+        && matches!(drag_mode, Some(RulerDragMode::Seek))
         && ruler_resp.dragged()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
     {
@@ -293,6 +323,16 @@ pub(crate) fn interactive_ruler(
             view.mark_dirty();
             ui.ctx().request_repaint();
         }
+    }
+
+    if drag_mode.is_some()
+        && (!pointer_down
+            || escape_requested
+            || !ui.input(|i| i.focused)
+            || ruler_resp.drag_stopped()
+            || (!ruler_resp.dragged() && !zoom_relative.is_active(ui)))
+    {
+        ui.data_mut(|d| d.remove::<RulerDragMode>(mode_id));
     }
 
     // ── 滚轮 / 触摸板上下滑动 → 沿主轴缩放 ──
@@ -681,6 +721,277 @@ mod tests {
         fn scroll_main_mut(&mut self) -> &mut f64 {
             &mut self.base.scroll_x
         }
+    }
+
+    struct RecordingRuler {
+        base: TimelineViewBase,
+        zooms: Vec<(f32, f32)>,
+    }
+
+    impl TimeRulerView for RecordingRuler {
+        fn tick_to_x(&self, tick: f64) -> f32 {
+            self.base.tick_to_x(tick)
+        }
+        fn x_to_tick(&self, x: f32) -> f64 {
+            self.base.x_to_tick(x)
+        }
+        fn pixels_per_tick(&self) -> f64 {
+            self.base.pixels_per_tick
+        }
+        fn content_left(&self) -> f32 {
+            self.base.left_panel_width
+        }
+        fn zoom_around_x(&mut self, pointer_x: f32, factor: f32) {
+            self.zooms.push((pointer_x, factor));
+        }
+        fn mark_dirty(&mut self) {
+            self.base.dirty = true;
+        }
+        fn scroll_main_mut(&mut self) -> &mut f64 {
+            &mut self.base.scroll_x
+        }
+    }
+
+    fn ruler_raw(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        }
+    }
+
+    fn ruler_pointer(pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerMoved(pos)
+    }
+
+    fn ruler_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn run_recording_ruler(
+        ctx: &egui::Context,
+        raw: egui::RawInput,
+        view: &mut RecordingRuler,
+        rect: egui::Rect,
+        cursor_tick: &mut Option<f64>,
+        salt: &str,
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = interactive_ruler(
+                ui,
+                rect,
+                view,
+                480,
+                4,
+                2,
+                &[],
+                |t| t,
+                salt,
+                cursor_tick,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn ruler_commands(out: &egui::FullOutput) -> Vec<egui::ViewportCommand> {
+        out.viewport_output
+            .values()
+            .flat_map(|v| v.commands.iter().cloned())
+            .collect()
+    }
+
+    /// 缩放意图一经判定就保持到松手：之后主轴位移占优也不跳转光标；
+    /// 缩放围绕固定初始锚点，且不触发标尺边缘自动滚动。
+    #[test]
+    fn ruler_zoom_gesture_locks_intent_anchor_and_skips_auto_scroll() {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(500.0, 30.0));
+        let mut view = RecordingRuler {
+            base: TimelineViewBase {
+                scroll_x: 50.0,
+                ..make_base(0.25)
+            },
+            zooms: Vec::new(),
+        };
+        let mut cursor_tick = None;
+
+        // 起点贴近左边缘（margin 20px 内）：若触发边缘自动滚动，scroll_x 会变化。
+        let press_pos = egui::pos2(105.0, 10.0);
+        let _ = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_pointer(press_pos)]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_zoom_lock_test",
+        );
+        let _ = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_button(press_pos, true)]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_zoom_lock_test",
+        );
+
+        // 副轴下拖 18px → 锁定为缩放；锚点 = 按下位置主轴 5px（+content_left 60 = 65）
+        let out = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_pointer(egui::pos2(105.0, 28.0))]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_zoom_lock_test",
+        );
+        assert_eq!(view.zooms.len(), 1, "首次副轴拖动应缩放");
+        assert!(
+            (view.zooms[0].0 - 65.0).abs() < 0.01,
+            "锚点错误: {:?}",
+            view.zooms
+        );
+        assert!(
+            (view.zooms[0].1 - 1.09).abs() < 0.001,
+            "系数错误: {:?}",
+            view.zooms
+        );
+        assert!(cursor_tick.is_none(), "缩放手势不得跳转播放位置");
+        assert_eq!(view.base.scroll_x, 50.0, "缩放期间不得触发边缘自动滚动");
+        let cmds = ruler_commands(&out);
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            egui::ViewportCommand::CursorGrab(egui::CursorGrab::Locked)
+        )));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, egui::ViewportCommand::CursorVisible(false)))
+        );
+
+        // 下一帧主轴移动 75px、副轴仅 -3px：仍保持缩放，不切换为跳转，锚点不变。
+        let out = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_pointer(egui::pos2(180.0, 25.0))]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_zoom_lock_test",
+        );
+        assert_eq!(view.zooms.len(), 2, "意图应固定为缩放直到松手");
+        assert!(
+            (view.zooms[1].0 - 65.0).abs() < 0.01,
+            "缩放锚点应固定: {:?}",
+            view.zooms
+        );
+        assert!(cursor_tick.is_none(), "缩放期间主轴拖动不得跳转光标");
+        assert_eq!(view.base.scroll_x, 50.0, "缩放期间不得自动滚动");
+        let cmds = ruler_commands(&out);
+        assert!(
+            cmds.iter()
+                .all(|c| !matches!(c, egui::ViewportCommand::CursorPosition(_)))
+        );
+
+        // 松手：解锁、显示、恢复到按下位置。
+        let out = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_button(egui::pos2(180.0, 25.0), false)]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_zoom_lock_test",
+        );
+        let cmds = ruler_commands(&out);
+        let unlock = cmds
+            .iter()
+            .position(|c| matches!(c, egui::ViewportCommand::CursorGrab(egui::CursorGrab::None)))
+            .expect("应解除锁定");
+        let visible = cmds
+            .iter()
+            .position(|c| matches!(c, egui::ViewportCommand::CursorVisible(true)))
+            .expect("应显示指针");
+        let restore = cmds
+            .iter()
+            .position(|c| matches!(c, egui::ViewportCommand::CursorPosition(p) if *p == press_pos))
+            .expect("应恢复按下位置");
+        assert!(
+            unlock < visible && visible < restore,
+            "恢复顺序错误: {cmds:?}"
+        );
+    }
+
+    /// 一旦判定为跳转播放位置，后续副轴大幅移动也不能切到缩放。
+    #[test]
+    fn ruler_seek_gesture_never_switches_to_zoom() {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(500.0, 30.0));
+        let mut view = RecordingRuler {
+            base: make_base(0.25),
+            zooms: Vec::new(),
+        };
+        let mut cursor_tick = None;
+        let press_pos = egui::pos2(200.0, 10.0);
+        let _ = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_pointer(press_pos)]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_seek_lock_test",
+        );
+        let _ = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_button(press_pos, true)]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_seek_lock_test",
+        );
+
+        // 主轴位移主导：判定为跳转。
+        let out = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_pointer(egui::pos2(220.0, 12.0))]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_seek_lock_test",
+        );
+        assert!(cursor_tick.is_some(), "跳转手势应设置光标");
+        assert!(view.zooms.is_empty(), "跳转手势不应缩放");
+        let cmds = ruler_commands(&out);
+        assert!(
+            cmds.iter()
+                .all(|c| !matches!(c, egui::ViewportCommand::CursorGrab(_))),
+            "跳转不应锁定指针: {cmds:?}"
+        );
+
+        // 后续副轴大移动：仍保持跳转，不再切到缩放。
+        let out = run_recording_ruler(
+            &ctx,
+            ruler_raw(vec![ruler_pointer(egui::pos2(220.0, 45.0))]),
+            &mut view,
+            rect,
+            &mut cursor_tick,
+            "ruler_seek_lock_test",
+        );
+        assert!(
+            view.zooms.is_empty(),
+            "已判定跳转后不得改判缩放: {:?}",
+            view.zooms
+        );
+        let cmds = ruler_commands(&out);
+        assert!(
+            cmds.iter()
+                .all(|c| !matches!(c, egui::ViewportCommand::CursorGrab(_)))
+        );
     }
 
     /// 变拍子段（seg_start 不在主步长网格上）的标签必须正常显示：
