@@ -439,11 +439,10 @@ fn paint_header(
             egui::Color32::PLACEHOLDER,
             &label,
         );
-        let target_w = if selected {
-            tab_size + title_gap + galley.size().x
-        } else {
-            tab_size
-        };
+        // 展开宽度与选中状态无关：旧标签收起时目标宽度仍是它在展开态的宽度，
+        // 否则切走后会立刻缩成方形而不是按进度收回。
+        let expanded_w = tab_size + title_gap + galley.size().x;
+        let target_w = if selected { expanded_w } else { tab_size };
         let progress = crate::ui_kit::animation::animate_f32(
             ui.ctx(),
             egui::Id::unique(("rpanel_tab_select", side, ci, kind)),
@@ -451,7 +450,7 @@ fn paint_header(
             TAB_ANIM_TIME,
             true,
         );
-        let width = tab_size + (target_w - tab_size).max(0.0) * progress.clamp(0.0, 1.0);
+        let width = tab_size + (expanded_w - tab_size).max(0.0) * progress.clamp(0.0, 1.0);
         plans.push(TabPlan {
             kind,
             label,
@@ -932,6 +931,10 @@ mod tests {
             mid[1].width() > TAB_H + 0.1 && mid[1].width() < before[0].width() - 0.5,
             "切换后首帧应在展开动画途中：{mid:?} active={}",
             h.state().columns[0].active
+        );
+        assert!(
+            mid[0].width() > TAB_H + 0.1 && mid[0].width() < before[0].width() - 0.5,
+            "旧标签应同时在收起动画途中，而不是瞬间缩成方形：{mid:?}"
         );
         for _ in 0..40 {
             h.step();
