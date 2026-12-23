@@ -45,6 +45,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         app.mix_host.ui.send_source = available.first().copied();
     }
     let colors = channel_strip_colors(app, idx, &model, &active);
+    let selected_channels = strip::selected_channels(&app.docs.workspace().documents[idx]);
 
     let dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
     // 引擎重建后通道数变化 → 重置滑动峰值。
@@ -79,6 +80,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect) {
         &active,
         &colors,
         &layout,
+        &selected_channels,
         dt,
         &mut actions,
     );
@@ -129,6 +131,7 @@ pub(crate) fn draw_mixer_body(
     active: &[u8],
     colors: &[egui::Color32],
     layout: &ChannelLayout,
+    selected_channels: &std::collections::HashSet<ChannelId>,
     dt: f32,
     actions: &mut Vec<MixAction>,
 ) {
@@ -147,10 +150,20 @@ pub(crate) fn draw_mixer_body(
                 .height(ui.available_height().max(1.0));
             row.show(ui, &[], |cells| {
                 cells.child(0, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    draw_channel_strips(app, ui, idx, active, colors, layout, dt, actions);
+                    draw_channel_strips(
+                        app,
+                        ui,
+                        idx,
+                        active,
+                        colors,
+                        layout,
+                        selected_channels,
+                        dt,
+                        actions,
+                    );
                 });
                 cells.child(1, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    draw_master_strip(app, ui, idx, actions);
+                    draw_master_strip(app, ui, idx, selected_channels, actions);
                 });
             });
         },
@@ -166,6 +179,7 @@ pub(crate) fn draw_channel_strips(
     active: &[u8],
     colors: &[egui::Color32],
     layout: &ChannelLayout,
+    selected_channels: &std::collections::HashSet<ChannelId>,
     dt: f32,
     actions: &mut Vec<MixAction>,
 ) {
@@ -188,10 +202,28 @@ pub(crate) fn draw_channel_strips(
                         ((0.0, 0.0), (0.0, 0.0))
                     };
                     strip::channel_strip(
-                        app, ui, idx, ch, colors[i], level, hold, strip_h, actions,
+                        app,
+                        ui,
+                        idx,
+                        ch,
+                        colors[i],
+                        level,
+                        hold,
+                        strip_h,
+                        selected_channels,
+                        actions,
                     );
                 }
-                draw_audio_and_track_strips(app, ui, idx, layout, dt, strip_h, actions);
+                draw_audio_and_track_strips(
+                    app,
+                    ui,
+                    idx,
+                    layout,
+                    selected_channels,
+                    dt,
+                    strip_h,
+                    actions,
+                );
             });
         });
 }
@@ -202,12 +234,31 @@ pub(crate) fn draw_audio_and_track_strips(
     ui: &mut egui::Ui,
     idx: usize,
     layout: &ChannelLayout,
+    selected_channels: &std::collections::HashSet<ChannelId>,
     dt: f32,
     strip_h: f32,
     actions: &mut Vec<MixAction>,
 ) {
-    draw_audio_strips(app, ui, idx, layout, dt, strip_h, actions);
-    draw_track_lc_strips(app, ui, idx, layout, dt, strip_h, actions);
+    draw_audio_strips(
+        app,
+        ui,
+        idx,
+        layout,
+        selected_channels,
+        dt,
+        strip_h,
+        actions,
+    );
+    draw_track_lc_strips(
+        app,
+        ui,
+        idx,
+        layout,
+        selected_channels,
+        dt,
+        strip_h,
+        actions,
+    );
 }
 
 /// 音频通道条：MIDI 条后分隔，每个音频通道一条。
@@ -216,6 +267,7 @@ fn draw_audio_strips(
     ui: &mut egui::Ui,
     idx: usize,
     layout: &ChannelLayout,
+    selected_channels: &std::collections::HashSet<ChannelId>,
     dt: f32,
     strip_h: f32,
     actions: &mut Vec<MixAction>,
@@ -251,7 +303,10 @@ fn draw_audio_strips(
             .get(&node)
             .copied()
             .unwrap_or(0);
-        strip::audio_strip(app, ui, idx, node, display, level, hold, strip_h, actions);
+        let selected = selected_channels.contains(&node);
+        strip::audio_strip(
+            app, ui, idx, node, display, level, hold, strip_h, selected, actions,
+        );
     }
 }
 
@@ -261,6 +316,7 @@ fn draw_track_lc_strips(
     ui: &mut egui::Ui,
     idx: usize,
     layout: &ChannelLayout,
+    selected_channels: &std::collections::HashSet<ChannelId>,
     dt: f32,
     strip_h: f32,
     actions: &mut Vec<MixAction>,
@@ -282,16 +338,10 @@ fn draw_track_lc_strips(
         } else {
             ((0.0, 0.0), (0.0, 0.0))
         };
+        let node = ChannelId::Lc(lc);
+        let selected = selected_channels.contains(&node);
         strip::track_lc_strip(
-            app,
-            ui,
-            idx,
-            track,
-            ChannelId::Lc(lc),
-            level,
-            hold,
-            strip_h,
-            actions,
+            app, ui, idx, track, node, level, hold, strip_h, selected, actions,
         );
     }
 }
@@ -301,11 +351,13 @@ pub(crate) fn draw_master_strip(
     app: &mut App,
     ui: &mut egui::Ui,
     idx: usize,
+    selected_channels: &std::collections::HashSet<ChannelId>,
     actions: &mut Vec<MixAction>,
 ) {
     let (master_level, master_hold) = app.mix_host.ui.master_display;
     let rect = ui.max_rect();
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let selected = selected_channels.contains(&ChannelId::Master);
     strip::master_strip(
         app,
         ui,
@@ -313,6 +365,7 @@ pub(crate) fn draw_master_strip(
         master_level,
         master_hold,
         rect.height(),
+        selected,
         actions,
     );
 }

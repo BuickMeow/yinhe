@@ -108,13 +108,13 @@ pub(crate) fn node_strip(
     level: (f32, f32),
     hold: (f32, f32),
     height: f32,
+    selected: bool,
     actions: &mut Vec<MixAction>,
 ) -> egui::Rect {
     let params = app.docs.workspace_mut().documents[idx]
         .mixer
         .node_strip(node);
     let send = focus_send_info(app, idx, node);
-    let selected = strip_selected(app, idx, node);
     let (rect, card) = strip_frame(
         ui,
         ("mix_strip", node),
@@ -146,12 +146,14 @@ pub(crate) fn channel_strip(
     level: (f32, f32),
     hold: (f32, f32),
     height: f32,
+    selected_channels: &std::collections::HashSet<ChannelId>,
     actions: &mut Vec<MixAction>,
 ) {
     let node = ChannelId::Ap(ApChannelId::new(ApGroupId(u16::from(channel)), 0));
     let title = crate::mix::channel_title(&app.docs.workspace_mut().documents[idx].mixer, channel);
+    let selected = selected_channels.contains(&node);
     let rect = node_strip(
-        app, ui, idx, node, color, &title, node, level, hold, height, actions,
+        app, ui, idx, node, color, &title, node, level, hold, height, selected, actions,
     );
     // 双击色带：打开底部设备链并选中该通道。
     header_double_click_opens_dock(
@@ -176,6 +178,7 @@ pub(crate) fn audio_strip(
     level: (f32, f32),
     hold: (f32, f32),
     height: f32,
+    selected: bool,
     actions: &mut Vec<MixAction>,
 ) {
     let title = crate::mix::lc_label(display);
@@ -190,6 +193,7 @@ pub(crate) fn audio_strip(
         level,
         hold,
         height,
+        selected,
         actions,
     );
     // 双击色带：打开底部设备链并选中该音频通道。
@@ -215,6 +219,7 @@ pub(crate) fn track_lc_strip(
     level: (f32, f32),
     hold: (f32, f32),
     height: f32,
+    selected: bool,
     actions: &mut Vec<MixAction>,
 ) {
     // 每轨 LC 与音轨一一对应：标题直接写轨号（037），和音轨面板对齐。
@@ -235,7 +240,7 @@ pub(crate) fn track_lc_strip(
         .map(|c| crate::theme::rgba_to_color32((c[0], c[1], c[2], c[3])))
         .unwrap_or_else(crate::theme::accent);
     let rect = node_strip(
-        app, ui, idx, node, color, &title, node, level, hold, height, actions,
+        app, ui, idx, node, color, &title, node, level, hold, height, selected, actions,
     );
     header_double_click_opens_dock(
         app,
@@ -256,13 +261,13 @@ pub(crate) fn master_strip(
     level: (f32, f32),
     hold: (f32, f32),
     height: f32,
+    selected: bool,
     actions: &mut Vec<MixAction>,
 ) {
     let params = app.docs.workspace_mut().documents[idx].mixer.master.strip;
     let title = "Master".to_string();
     let send = focus_send_info(app, idx, ChannelId::Master);
 
-    let selected = strip_selected(app, idx, ChannelId::Master);
     let (rect, card) = strip_frame(
         ui,
         "mix_strip_master",
@@ -336,19 +341,24 @@ pub(crate) fn header_double_click_opens_master_dock(
     app.dock_selected = None;
 }
 
-/// 该混音通道是否被选中（同一套 `doc.edit.track_selected`，与 AR 行一致）。
-pub(crate) fn strip_selected(app: &App, idx: usize, ch: ChannelId) -> bool {
-    strip_selected_doc(&app.docs.workspace().documents[idx], ch)
+/// 本帧被选中的混音通道集合：遍历轨道一次建立，通道条绘制时 O(1) 查询，
+/// 避免每条通道都全量扫描音轨（原先最坏 O(通道数 × 轨道数)）。
+pub(crate) fn selected_channels(
+    doc: &yinhe_editor_core::document::Document,
+) -> std::collections::HashSet<ChannelId> {
+    doc.edit
+        .track_selected
+        .iter()
+        .filter_map(|&track| doc.track_channel_id(track as usize))
+        .collect()
 }
 
-/// 纯函数版本（测试用）。
+/// 该混音通道是否被选中（同一套 `doc.edit.track_selected`，与 AR 行一致）。
 pub(crate) fn strip_selected_doc(
     doc: &yinhe_editor_core::document::Document,
     ch: ChannelId,
 ) -> bool {
-    doc.data.model.tracks.iter().enumerate().any(|(i, _)| {
-        doc.track_channel_id(i) == Some(ch) && doc.edit.track_selected.contains(&(i as u16))
-    })
+    selected_channels(doc).contains(&ch)
 }
 
 /// 点击通道条时把该通道对应的轨道设为选中（让通道条亮起，同时保持
