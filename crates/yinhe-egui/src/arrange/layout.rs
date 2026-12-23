@@ -1,5 +1,5 @@
 /// AR 自动化子行展开/收起动画时长（秒，设计稿 150ms）。
-const AM_EXPAND_TIME: f32 = 0.15;
+const AM_EXPAND_TIME: f32 = crate::ui_kit::animation::duration::AR_EXPAND;
 
 #[derive(Clone, Copy)]
 struct ExpandTween {

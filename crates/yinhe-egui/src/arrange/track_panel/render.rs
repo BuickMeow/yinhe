@@ -646,7 +646,7 @@ pub(super) fn draw_badge_icons(
                 ui.ctx(),
                 ui.scope_id().with(("am_chevron_visible", idx)),
                 if family_hovered || expanded { 1.0 } else { 0.0 },
-                crate::ui_kit::animation::duration::STATE,
+                crate::ui_kit::animation::duration::AR_EXPAND,
                 true,
             );
             let angle = crate::ui_kit::animation::animate_f32(
@@ -657,7 +657,7 @@ pub(super) fn draw_badge_icons(
                 } else {
                     0.0
                 },
-                crate::ui_kit::animation::duration::STATE,
+                crate::ui_kit::animation::duration::AR_EXPAND,
                 true,
             );
             if arrow_t > 0.01 {

@@ -21,6 +21,12 @@ pub(crate) mod duration {
     pub(crate) const SELECTION_BAR: f32 = 0.08;
     /// 标题栏通知的状态切换与到期淡出。
     pub(crate) const TOAST: f32 = 0.15;
+    /// AR 自动化子行展开/收起与箭头旋转。
+    pub(crate) const AR_EXPAND: f32 = 0.15;
+    /// 模态弹窗入场。
+    pub(crate) const MODAL_IN: f32 = 0.14;
+    /// 模态弹窗退场。
+    pub(crate) const MODAL_OUT: f32 = 0.10;
 }
 
 const EPS: f32 = 1e-4;

@@ -307,8 +307,7 @@ pub(crate) fn backdrop_color(dark: bool) -> egui::Color32 {
 }
 
 /// 模态入场、退场时长（秒）。后续统一收敛到动效时长档位。
-const MODAL_IN: f32 = 0.14;
-const MODAL_OUT: f32 = 0.10;
+use crate::ui_kit::animation::duration::{MODAL_IN, MODAL_OUT};
 /// 入场/退场时弹窗内容的起止缩放。
 const MODAL_SCALE_FROM: f32 = 0.97;
 
