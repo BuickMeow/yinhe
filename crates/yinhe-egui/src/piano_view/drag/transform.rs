@@ -451,6 +451,20 @@ pub(crate) fn transform_frame(
                 .collect();
             sel_rect.set_preview_rects(preview);
         }
+        // 松手帧保留最终预览：模型尚未刷新，不重建 ghost 会闪回旧位置。
+        fill_transform_ghost(
+            state,
+            view,
+            content_rect,
+            drag.bounds,
+            time,
+            pitch,
+            midi,
+            selected,
+            track_visible,
+            track_selected,
+            track_locked,
+        );
         // 即使无变化也发出 Some：调用方需要清预览并阻止松手帧触发点击寻址。
         *transform_delta = Some(TransformDelta { time, pitch });
         state.transform_state = None;

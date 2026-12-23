@@ -22,6 +22,45 @@ fn snapped_main_tick(
     (tick, cross_px)
 }
 
+/// 按最终跨度重建选区变速 ghost 与 hidden（拖拽帧与松手帧共用）。
+#[allow(clippy::too_many_arguments)]
+fn rebuild_scale_ghost(
+    state: &mut SelDragFrameState,
+    view: &yinhe_types::PianoRollView,
+    content_rect: egui::Rect,
+    music_rect: egui::Rect,
+    t0: f64,
+    old_span: f64,
+    new_span: f64,
+) {
+    state.ghost_notes.clear();
+    state.hidden_notes.clear();
+    let Some(notes) = state.drag_notes.as_ref() else {
+        return;
+    };
+    let factor = new_span / old_span;
+    let (tick_lo, tick_hi) = view.visible_tick_range(music_rect.width());
+    let (key_lo, key_hi) =
+        view.visible_cross_range(view.cross_axis_len(content_rect.width(), content_rect.height()));
+    let scale = |v: f64| (t0 + (v - t0) * factor).round().max(t0);
+    for info in notes.iter() {
+        if info.key < key_lo || info.key > key_hi {
+            continue;
+        }
+        let new_start = scale(f64::from(info.start_tick)) as u32;
+        let new_end = (scale(f64::from(info.end_tick)) as u32).max(new_start.saturating_add(1));
+        if f64::from(new_start) >= tick_hi || f64::from(new_end) <= tick_lo {
+            continue;
+        }
+        state
+            .ghost_notes
+            .push((new_start, new_end, info.key, info.track, info.velocity));
+        if f64::from(info.start_tick) < tick_hi && f64::from(info.end_tick) > tick_lo {
+            state.hidden_notes.push((info.id, info.key));
+        }
+    }
+}
+
 /// 选区右缘整体变速：左边界固定，右边界按量化跟随指针。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sel_scale_frame(
@@ -58,33 +97,15 @@ pub(crate) fn sel_scale_frame(
         sel_rect.update_resize(dt);
 
         // ghost：选中音符相对 t0 等比缩放，原位置隐藏。
-        state.ghost_notes.clear();
-        state.hidden_notes.clear();
-        if let Some(notes) = state.drag_notes.as_ref() {
-            let factor = new_span / old_span;
-            let (tick_lo, tick_hi) = view.visible_tick_range(music_rect.width());
-            let (key_lo, key_hi) = view.visible_cross_range(
-                view.cross_axis_len(content_rect.width(), content_rect.height()),
-            );
-            let scale = |v: f64| (t0 + (v - t0) * factor).round().max(t0);
-            for info in notes.iter() {
-                if info.key < key_lo || info.key > key_hi {
-                    continue;
-                }
-                let new_start = scale(f64::from(info.start_tick)) as u32;
-                let new_end =
-                    (scale(f64::from(info.end_tick)) as u32).max(new_start.saturating_add(1));
-                if f64::from(new_start) >= tick_hi || f64::from(new_end) <= tick_lo {
-                    continue;
-                }
-                state
-                    .ghost_notes
-                    .push((new_start, new_end, info.key, info.track, info.velocity));
-                if f64::from(info.start_tick) < tick_hi && f64::from(info.end_tick) > tick_lo {
-                    state.hidden_notes.push((info.id, info.key));
-                }
-            }
-        }
+        rebuild_scale_ghost(
+            state,
+            view,
+            content_rect,
+            music_rect,
+            t0,
+            old_span,
+            new_span,
+        );
         crate::widgets::tooltip::draw_hover_tooltip(
             ui.ctx(),
             &[crate::widgets::tooltip::drag_line_i(
@@ -104,9 +125,34 @@ pub(crate) fn sel_scale_frame(
             let local = egui::pos2(local_x, local_y);
             let (tick, _) = snapped_main_tick(view, local, quantize, ppq, bar_line_data);
             let new_span = (tick - t0).max(min_span);
-            *selection_scale_delta = Some(new_span.round().max(1.0) as u64);
+            let committed_span = new_span.round().max(1.0);
+            *selection_scale_delta = Some(committed_span as u64);
+            // 松手帧保留最终预览：ghost/hidden 按提交后的整数跨度生成，
+            // 选框用 preview_rects 显示最终范围，等模型刷新后再撤掉。
+            rebuild_scale_ghost(
+                state,
+                view,
+                content_rect,
+                music_rect,
+                t0,
+                old_span,
+                committed_span,
+            );
+            let factor = committed_span / old_span;
+            let preview: Vec<_> = sel_rect
+                .rects
+                .iter()
+                .map(|&(ts, te, kl, kh)| {
+                    let nts = (t0 + (ts - t0) * factor).round().max(0.0);
+                    let nte = (t0 + (te - t0) * factor).round().max(nts + 1.0);
+                    (nts, nte, kl, kh)
+                })
+                .collect();
+            sel_rect.cancel_resize();
+            sel_rect.set_preview_rects(preview);
+        } else {
+            sel_rect.cancel_resize();
         }
-        sel_rect.cancel_resize();
         state.sel_scale_state = None;
         state.drag_notes = None;
     }

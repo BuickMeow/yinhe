@@ -263,6 +263,9 @@ impl App {
             return;
         };
         let doc = &mut self.docs.workspace_mut().documents[idx];
+        // 组件在松手帧用 preview_rects 显示最终选框；先清预览再拍快照，
+        // 避免把临时预览写进 undo 快照；正式选框由 rescale_selection_span 缩放。
+        doc.edit.sel_rect.clear_preview_rects();
         let before = doc.capture_snapshot();
         if let Some(action) = doc.rescale_selection_span(new_span) {
             doc.edit.pianoroll_view.base.dirty = true;

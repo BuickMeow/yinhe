@@ -164,20 +164,6 @@ pub(crate) fn sel_drag_frame(
         note_resize_delta,
         &pointer,
     );
-    sel_scale_frame(
-        ui,
-        &mut state,
-        view,
-        content_rect,
-        music_rect,
-        quantize,
-        ppq,
-        bar_line_data,
-        total_ticks,
-        sel_rect,
-        selection_scale_delta,
-        &pointer,
-    );
     sel_riff_frame(
         ui,
         &mut state,
@@ -192,7 +178,21 @@ pub(crate) fn sel_drag_frame(
         sel_rect,
         &pointer,
     );
-    // 放在 Riff 之后：Riff 无状态时会清理 preview_rects，不能清掉变换预览。
+    // 放在 Riff 之后：Riff 无状态时会清理 preview_rects，不能清掉变速/变换预览。
+    sel_scale_frame(
+        ui,
+        &mut state,
+        view,
+        content_rect,
+        music_rect,
+        quantize,
+        ppq,
+        bar_line_data,
+        total_ticks,
+        sel_rect,
+        selection_scale_delta,
+        &pointer,
+    );
     super::transform::transform_frame(
         ui,
         &mut state,

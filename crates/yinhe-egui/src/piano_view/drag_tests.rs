@@ -116,6 +116,7 @@ struct SelFrameOutFull {
     warp: Option<(f64, f64, f32)>,
     velocity_delta: Option<i16>,
     ghost_count: usize,
+    ghosts: Vec<(u32, u32, u8, u16, u8)>,
     hidden_count: usize,
     hidden: Vec<crate::piano_view::drag::HiddenNote>,
     velocity_ghosts: Vec<crate::piano_view::VelocityGhostNote>,
@@ -147,6 +148,7 @@ fn run_sel_frame_full(
         warp: None,
         velocity_delta: None,
         ghost_count: 0,
+        ghosts: Vec::new(),
         hidden_count: 0,
         hidden: Vec::new(),
         velocity_ghosts: Vec::new(),
@@ -200,6 +202,7 @@ fn run_sel_frame_full(
             warp: selection_warp,
             velocity_delta: selection_velocity_delta,
             ghost_count: ghosts.len(),
+            ghosts: ghosts.clone(),
             hidden_count: hidden.len(),
             hidden,
             velocity_ghosts: std::mem::take(&mut velocity_ghost_notes),
@@ -508,6 +511,69 @@ fn selection_edge_drag_does_not_add_second_rect() {
             }
         }
     }
+}
+
+/// 回归：右缘整体变速松手帧必须保留最终位置的 ghost/hidden 与选框预览，
+/// 不能先闪回原位置等下一帧模型刷新。
+#[test]
+fn scale_drag_release_keeps_final_ghost_and_selection_preview() {
+    let ctx = egui::Context::default();
+    store_drag_mode(&ctx, SelectionDragMode::Scale);
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(100, 0, 240, 0, 100), (110, 240, 480, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 480, 100, 110, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 480.0, 100, 110), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let mut selection_scale_delta = None;
+    let mut riff_repeat = None;
+    let mut frame = |raw| {
+        run_sel_frame_full(
+            &ctx,
+            raw,
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut selection_scale_delta,
+            &mut riff_repeat,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        )
+    };
+    let press = egui::pos2(480.0, 225.0);
+    let drag = egui::pos2(600.0, 225.0);
+    let _ = frame(press_event(press));
+    let drag_out = frame(drag_event(drag));
+    assert_eq!(drag_out.ghost_count, 2, "拖动中应有变速 ghost");
+    let out = frame(release_event(drag));
+    assert_eq!(out.scale_delta, Some(600));
+    assert_eq!(out.ghost_count, 2, "松手帧应保留最终 ghost 数量");
+    assert_eq!(out.hidden_count, 2, "松手帧应继续隐藏原音符");
+    let mut ghosts = out.ghosts;
+    ghosts.sort_unstable();
+    assert_eq!(
+        ghosts,
+        vec![(0, 300, 100, 0, 100), (300, 600, 110, 0, 100)],
+        "松手帧 ghost 必须落在提交后的跨度位置"
+    );
+    assert_eq!(
+        sel_rect.effective_rects(),
+        vec![(0.0, 600.0, 100, 110)],
+        "松手帧选框应显示最终跨度"
+    );
+    assert_eq!(
+        sel_rect.rects,
+        vec![(0.0, 480.0, 100, 110)],
+        "正式选框仍为原值，由提交缩放正式落位"
+    );
 }
 
 /// Riff 拖动时选框必须像新建选框一样实时扩大，而不是等松手才更新。
@@ -2501,6 +2567,10 @@ fn left_edge_vertical_drag_commits_time_warp() {
     );
     let out = frame(release_event(drag));
 
+    assert!(
+        out.ghost_count > 0 && out.hidden_count > 0,
+        "松手帧仍应保留最终渐变 ghost 并隐藏原音符"
+    );
     let (t0, t1, bend) = out.warp.expect("上拉应提交时间渐变");
     assert_eq!((t0, t1), (0.0, 600.0));
     assert!((bend + 40.0).abs() < 1e-4, "上拉 120px 应到 bend=-40");
@@ -3477,7 +3547,7 @@ fn transform_tool_right_handle_scales_time_live_and_commits_once() {
         "选框应实时预览变换后的范围"
     );
 
-    let (_, _, delta) = run_transform_frame(
+    let (release_ghosts, release_hidden, delta) = run_transform_frame(
         &ctx,
         release_event(drag),
         &mut view,
@@ -3487,6 +3557,8 @@ fn transform_tool_right_handle_scales_time_live_and_commits_once() {
         &mut cursor_tick,
         true,
     );
+    assert_eq!(release_ghosts, 2, "松手帧应保留最终变换 ghost");
+    assert_eq!(release_hidden, 2, "松手帧应继续隐藏原音符");
     assert_eq!(
         delta,
         Some(crate::piano_view::TransformDelta {

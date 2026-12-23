@@ -255,6 +255,8 @@ pub(crate) fn edge_gesture_frame(
                         SelectionEdge::TimeStart | SelectionEdge::TimeEnd => {
                             let bend = bend_from_dy(cross);
                             if bend.abs() > 1e-4 {
+                                // 松手帧仍画最终渐变预览，等模型刷新后再撤掉。
+                                rebuild_warp_ghost(state, gesture, view, content_rect, bend);
                                 *selection_warp = Some((gesture.t0, gesture.t1, bend));
                             }
                         }
