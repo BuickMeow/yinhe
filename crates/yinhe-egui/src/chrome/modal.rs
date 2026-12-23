@@ -271,6 +271,15 @@ fn claim_modal(ctx: &egui::Context, opts: &ModalOptions<'_>) -> bool {
     })
 }
 
+fn release_slot(ctx: &egui::Context, vp: egui::ViewportId) -> Option<ModalSlot> {
+    ctx.data_mut(|d| {
+        let reg = d.get_temp_mut_or_default::<ModalRegistry>(registry_id());
+        let slot = reg.slots.remove(&vp)?;
+        reg.global_locks.remove(&slot.id.value());
+        Some(slot)
+    })
+}
+
 /// 释放当前视口的主模态（以及它注册的应用级封锁）。
 /// 内容区按钮关闭弹窗时调用；Esc/遮罩关闭由 `show` 自动释放。
 pub(crate) fn release_current(ctx: &egui::Context) {
@@ -279,17 +288,244 @@ pub(crate) fn release_current(ctx: &egui::Context) {
 
 /// 释放指定视口的主模态（浮动窗口关闭/收回时调用）。
 pub(crate) fn release_viewport(ctx: &egui::Context, vp: egui::ViewportId) {
+    let Some(slot) = release_slot(ctx, vp) else {
+        return;
+    };
+    let entry_key = entry_start_key(slot.id);
     ctx.data_mut(|d| {
-        let reg = d.get_temp_mut_or_default::<ModalRegistry>(registry_id());
-        if let Some(slot) = reg.slots.remove(&vp) {
-            reg.global_locks.remove(&slot.id.value());
-        }
+        d.remove::<f64>(entry_key);
     });
+    if vp == ctx.viewport_id() {
+        let layer_id = egui::LayerId::new(egui::Order::Foreground, slot.id.with("modal"));
+        capture_exit_snapshot(ctx, layer_id, ctx.content_rect().center(), entry_key);
+    }
 }
 
 /// 遮罩颜色：暗色 35% / 亮色 25% 黑，保持层次但不过度压暗，不做背景模糊。
 pub(crate) fn backdrop_color(dark: bool) -> egui::Color32 {
     egui::Color32::from_black_alpha(if dark { 89 } else { 64 })
+}
+
+/// 模态入场、退场时长（秒）。后续统一收敛到动效时长档位。
+const MODAL_IN: f32 = 0.14;
+const MODAL_OUT: f32 = 0.10;
+/// 入场/退场时弹窗内容的起止缩放。
+const MODAL_SCALE_FROM: f32 = 0.97;
+
+#[derive(Clone, Default)]
+struct ModalAnimState {
+    exits: Vec<ModalExit>,
+}
+
+/// 关闭帧捕获的模态层快照：下一帧起即使调用方不再调用 `show`，也能继续播放退场。
+#[derive(Clone)]
+struct ModalExit {
+    viewport: egui::ViewportId,
+    layer_id: egui::LayerId,
+    close_frame: u64,
+    start: f64,
+    center: egui::Pos2,
+    entry_key: egui::Id,
+    /// 整屏遮罩，只淡出、不参与内容缩放。
+    backdrop: egui::epaint::ClippedShape,
+    content: Vec<egui::epaint::ClippedShape>,
+}
+
+fn modal_anim_state_id() -> egui::Id {
+    egui::Id::unique("yinhe_internal_modal_animation")
+}
+
+fn entry_start_key(modal_id: egui::Id) -> egui::Id {
+    modal_id.with("modal_entry_start")
+}
+
+fn ensure_animation_hook(ctx: &egui::Context) {
+    let installed_id = egui::Id::unique("yinhe_internal_modal_animation_hook");
+    let installed = ctx.data_mut(|data| {
+        if data.get_temp::<bool>(installed_id).is_some() {
+            true
+        } else {
+            data.insert_temp(installed_id, true);
+            false
+        }
+    });
+    if !installed {
+        let callback: egui::plugin::ContextCallback =
+            std::sync::Arc::new(|ui| paint_exit_animations(ui.ctx()));
+        ctx.on_end_pass("yinhe_internal_modal_animation", callback);
+    }
+}
+
+fn scale_transform(center: egui::Pos2, scale: f32) -> egui::emath::TSTransform {
+    egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale)
+}
+
+fn multiply_shape_opacity(shape: &mut egui::Shape, opacity: f32) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity >= 1.0 {
+        return;
+    }
+    egui::epaint::shape_transform::adjust_colors(shape, move |color| {
+        if *color != egui::Color32::PLACEHOLDER {
+            *color = color.gamma_multiply(opacity);
+        }
+    });
+}
+
+fn push_clipped_shape(list: &mut egui::layers::PaintList, clipped: egui::epaint::ClippedShape) {
+    let egui::epaint::ClippedShape {
+        clip_rect,
+        shape,
+        transform_after_tessellation,
+    } = clipped;
+    let index = list.add(clip_rect, shape);
+    list.mutate_shape(index, |stored| {
+        stored.transform_after_tessellation = transform_after_tessellation;
+    });
+}
+
+fn capture_exit_snapshot(
+    ctx: &egui::Context,
+    layer_id: egui::LayerId,
+    center: egui::Pos2,
+    entry_key: egui::Id,
+) {
+    let viewport = ctx.viewport_id();
+    let frame = ctx.cumulative_frame_nr();
+    let already_captured = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<ModalAnimState>(modal_anim_state_id());
+        state.exits.iter().any(|exit| {
+            exit.viewport == viewport && exit.layer_id == layer_id && exit.close_frame == frame
+        })
+    });
+    if already_captured {
+        return;
+    }
+    let shapes: Vec<egui::epaint::ClippedShape> = ctx.graphics(|graphics| {
+        graphics
+            .get(layer_id)
+            .map(|list| list.all_entries().cloned().collect())
+            .unwrap_or_default()
+    });
+    let mut shapes = shapes.into_iter();
+    // `Modal::show` 先绘制整屏遮罩，再绘制岛式弹窗内容，因此本层第 0 项是遮罩。
+    let Some(backdrop) = shapes.next() else {
+        return;
+    };
+    let content: Vec<egui::epaint::ClippedShape> = shapes.collect();
+    let exit = ModalExit {
+        viewport,
+        layer_id,
+        close_frame: frame,
+        start: ctx.input(|input| input.time),
+        center,
+        entry_key,
+        backdrop,
+        content,
+    };
+    ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<ModalAnimState>(modal_anim_state_id());
+        state
+            .exits
+            .retain(|existing| !(existing.viewport == viewport && existing.layer_id == layer_id));
+        state.exits.push(exit);
+    });
+    ensure_animation_hook(ctx);
+    ctx.request_repaint();
+}
+
+fn draw_exit_shapes(
+    list: &mut egui::layers::PaintList,
+    exit: &ModalExit,
+    fade: f32,
+    transform: egui::emath::TSTransform,
+) {
+    let mut backdrop = exit.backdrop.clone();
+    multiply_shape_opacity(&mut backdrop.shape, fade);
+    push_clipped_shape(list, backdrop);
+    for clipped in &exit.content {
+        let mut clipped = clipped.clone();
+        multiply_shape_opacity(&mut clipped.shape, fade);
+        clipped.clip_rect = transform.mul_rect(clipped.clip_rect);
+        clipped.transform_after_tessellation = transform * clipped.transform_after_tessellation;
+        push_clipped_shape(list, clipped);
+    }
+}
+
+fn paint_exit_animations(ctx: &egui::Context) {
+    let viewport = ctx.viewport_id();
+    let now = ctx.input(|input| input.time);
+    let frame = ctx.cumulative_frame_nr();
+    let exits = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<ModalAnimState>(modal_anim_state_id());
+        std::mem::take(&mut state.exits)
+    });
+    if exits.is_empty() {
+        return;
+    }
+    let mut kept = Vec::new();
+    let mut needs_repaint = false;
+    for exit in exits {
+        if exit.viewport != viewport {
+            kept.push(exit);
+            continue;
+        }
+        if frame <= exit.close_frame {
+            kept.push(exit);
+            needs_repaint = true;
+            continue;
+        }
+        ctx.data_mut(|data| {
+            data.remove::<f64>(exit.entry_key);
+        });
+        let progress = ((now - exit.start) as f32 / MODAL_OUT).clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            continue;
+        }
+        let fade = 1.0 - progress;
+        let scale = MODAL_SCALE_FROM + (1.0 - MODAL_SCALE_FROM) * fade;
+        let transform = scale_transform(exit.center, scale);
+        ctx.graphics_mut(|graphics| {
+            let list = graphics.entry(exit.layer_id);
+            draw_exit_shapes(list, &exit, fade, transform);
+        });
+        needs_repaint = true;
+        kept.push(exit);
+    }
+    ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<ModalAnimState>(modal_anim_state_id());
+        state.exits.extend(kept);
+    });
+    if needs_repaint {
+        ctx.request_repaint();
+    }
+}
+
+/// 新模态出现时丢弃该视口残留的退场快照；不同模态层的旧入场计时一并清理。
+fn discard_viewport_exits(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    keep_layer: egui::LayerId,
+) {
+    let stale_keys: Vec<egui::Id> = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<ModalAnimState>(modal_anim_state_id());
+        let mut stale = Vec::new();
+        state.exits.retain(|exit| {
+            if exit.viewport != viewport {
+                return true;
+            }
+            if exit.layer_id != keep_layer {
+                stale.push(exit.entry_key);
+            }
+            false
+        });
+        stale
+    });
+    for key in stale_keys {
+        ctx.data_mut(|data| {
+            data.remove::<f64>(key);
+        });
+    }
 }
 
 struct FooterLayout {
@@ -434,9 +670,26 @@ fn show_inner<R>(
     if !claim_modal(ctx, &opts) {
         return None;
     }
+    let viewport = ctx.viewport_id();
+    let modal_id = opts.id.with("modal");
+    let entry_key = entry_start_key(opts.id);
+    let now = ctx.input(|input| input.time);
+    let entry_start = ctx.data_mut(|data| {
+        if let Some(start) = data.get_temp::<f64>(entry_key) {
+            start
+        } else {
+            data.insert_temp(entry_key, now);
+            now
+        }
+    });
+    let entry_progress = ((now - entry_start) as f32 / MODAL_IN).clamp(0.0, 1.0);
+    let entry_ease = egui::emath::easing::cubic_out(entry_progress);
+
     let dark = crate::theme::dark_mode();
     let tokens = Tokens::new(ctx, dark);
-    let screen = ctx.content_rect().size();
+    let content_rect = ctx.content_rect();
+    let center = content_rect.center();
+    let screen = content_rect.size();
     let screen_w = screen.x.max(1.0);
     let screen_h = screen.y.max(1.0);
     // 整体按父窗口可用宽高夹紧；极小窗口下边距/内边距按比例收缩，
@@ -471,8 +724,15 @@ fn show_inner<R>(
             color: egui::Color32::from_black_alpha(if dark { 72 } else { 36 }),
         });
 
-    let modal = egui::Modal::new(opts.id.with("modal"))
-        .backdrop_color(backdrop_color(dark))
+    let backdrop = crate::ui_kit::animation::lerp_color(
+        egui::Color32::TRANSPARENT,
+        backdrop_color(dark),
+        entry_ease,
+    );
+    let modal = egui::Modal::new(modal_id)
+        // 弹窗自身的淡入由外壳统一控制，避免 egui 默认 Area 淡入叠加成双份曲线。
+        .area(egui::Modal::default_area(modal_id).fade_in(false))
+        .backdrop_color(backdrop)
         .frame(frame)
         .show(ctx, |ui| {
             crate::widgets::control::roomy_scope(ui, |ui| {
@@ -564,12 +824,42 @@ fn show_inner<R>(
             })
         });
 
+    let layer_id = modal.response.layer_id;
+    if entry_progress < 1.0 {
+        let scale = MODAL_SCALE_FROM + (1.0 - MODAL_SCALE_FROM) * entry_ease;
+        let transform = scale_transform(center, scale);
+        ctx.graphics_mut(|graphics| {
+            let Some(list) = graphics.get_mut(layer_id) else {
+                return;
+            };
+            let end = list.next_idx().0;
+            // 第 0 项是整屏遮罩（已按进度单独插值颜色），只淡入并缩放后续内容形状。
+            if end <= 1 {
+                return;
+            }
+            if entry_ease < 1.0 {
+                for index in 1..end {
+                    list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                        multiply_shape_opacity(&mut clipped.shape, entry_ease);
+                    });
+                }
+            }
+            list.transform_after_rounding_range(
+                egui::layers::ShapeIdx(1),
+                egui::layers::ShapeIdx(end),
+                transform,
+            );
+        });
+        ctx.request_repaint();
+    }
+    discard_viewport_exits(ctx, viewport, layer_id);
+
     let (inner, footer_clicked) = modal.inner;
     let escape = modal.is_top_modal
         && !modal.any_popup_open
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let backdrop = modal.backdrop_response.clicked();
-    let dismissed = (opts.dismiss.escape && escape) || (opts.dismiss.backdrop && backdrop);
+    let backdrop_clicked = modal.backdrop_response.clicked();
+    let dismissed = (opts.dismiss.escape && escape) || (opts.dismiss.backdrop && backdrop_clicked);
 
     if opts.alert {
         modal.response.widget_info(|| {
@@ -580,6 +870,11 @@ fn show_inner<R>(
         });
     }
 
+    if dismissed || footer_clicked.is_some() {
+        // 底栏点击不一定真的关闭（例如错误弹窗的“复制”）：先抓关闭帧快照；
+        // 若下一帧仍调用 show，会在开头丢弃快照并保持入场状态，不会重播动画。
+        capture_exit_snapshot(ctx, layer_id, center, entry_key);
+    }
     if dismissed {
         release_current(ctx);
     }
@@ -1281,5 +1576,304 @@ mod tests {
         assert!(screen.contains_rect(ok));
         crate::test_support::click_at(&mut h, ok.center());
         assert_eq!(h.state().clicked, Some(1));
+    }
+
+    fn collect_rect_shapes(
+        shape: &egui::Shape,
+        transform: egui::emath::TSTransform,
+        out: &mut Vec<(
+            egui::Rect,
+            egui::CornerRadius,
+            egui::Color32,
+            egui::emath::TSTransform,
+        )>,
+    ) {
+        match shape {
+            egui::Shape::Rect(rect) => {
+                out.push((rect.rect, rect.corner_radius, rect.fill, transform));
+            }
+            egui::Shape::Vec(items) => {
+                for item in items {
+                    collect_rect_shapes(item, transform, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn output_rects<State>(
+        h: &Harness<'_, State>,
+    ) -> Vec<(
+        egui::Rect,
+        egui::CornerRadius,
+        egui::Color32,
+        egui::emath::TSTransform,
+    )> {
+        let mut out = Vec::new();
+        for clipped in &h.output().shapes {
+            collect_rect_shapes(
+                &clipped.shape,
+                clipped.transform_after_tessellation,
+                &mut out,
+            );
+        }
+        out
+    }
+
+    fn modal_frame_visual<State>(
+        h: &Harness<'_, State>,
+    ) -> Option<(egui::Rect, egui::Color32, egui::emath::TSTransform)> {
+        let radius = egui::CornerRadius::same(crate::theme::ISLAND_RADIUS.round() as u8);
+        output_rects(h)
+            .into_iter()
+            .filter(|(_, corner, _, _)| *corner == radius)
+            .max_by(|a, b| (a.0.width() * a.0.height()).total_cmp(&(b.0.width() * b.0.height())))
+            .map(|(rect, _, fill, transform)| (rect, fill, transform))
+    }
+
+    fn backdrop_alpha<State>(h: &Harness<'_, State>) -> Option<u8> {
+        let screen = h.ctx.content_rect();
+        output_rects(h)
+            .into_iter()
+            .find(|(rect, _, fill, _)| {
+                (rect.width() - screen.width()).abs() < 0.5
+                    && (rect.height() - screen.height()).abs() < 0.5
+                    && fill.r() == 0
+                    && fill.g() == 0
+                    && fill.b() == 0
+            })
+            .map(|(_, _, fill, _)| fill.a())
+    }
+
+    #[derive(Default)]
+    struct AnimState {
+        open: bool,
+        background_clicks: usize,
+        footer_click: Option<usize>,
+        copy_clicks: usize,
+    }
+
+    fn anim_harness(keep_open_on_copy: bool) -> Harness<'static, AnimState> {
+        Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(640.0, 420.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(60)
+            .build_ui_state(
+                move |ui, st: &mut AnimState| {
+                    let background =
+                        ui.allocate_response(ui.available_size(), egui::Sense::click());
+                    if background.clicked() {
+                        st.background_clicks += 1;
+                    }
+                    if !st.open {
+                        return;
+                    }
+                    let footer = if keep_open_on_copy {
+                        ModalFooter::new(vec![
+                            ModalButton::ghost("复制"),
+                            ModalButton::ghost("取消"),
+                            ModalButton::primary("保存"),
+                        ])
+                    } else {
+                        ModalFooter::cancel_primary("取消", "保存", true)
+                    };
+                    let outcome = show_with_footer(
+                        ui.ctx(),
+                        ModalOptions {
+                            id: egui::Id::unique("modal_anim_test"),
+                            title: "动画测试",
+                            width: 360.0,
+                            dismiss: ModalDismiss::CANCEL,
+                            alert: false,
+                            scope: ModalScope::Viewport,
+                            doc_id: None,
+                        },
+                        |ui, tokens| {
+                            controls::button(
+                                ui,
+                                tokens,
+                                "正文",
+                                controls::ButtonKind::Secondary,
+                                true,
+                            );
+                        },
+                        footer,
+                    );
+                    let Some(outcome) = outcome else {
+                        return;
+                    };
+                    if outcome.dismissed {
+                        st.open = false;
+                    }
+                    if let Some(index) = outcome.footer_clicked {
+                        if keep_open_on_copy && index == 0 {
+                            st.copy_clicks += 1;
+                        } else {
+                            st.footer_click = Some(index);
+                            st.open = false;
+                        }
+                    }
+                },
+                AnimState::default(),
+            )
+    }
+
+    fn click_at_one_frame<State>(h: &mut Harness<'_, State>, pos: egui::Pos2) {
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+
+    #[test]
+    fn modal_entry_scales_fades_in_and_lands_on_final_appearance() {
+        let mut h = anim_harness(false);
+        h.state_mut().open = true;
+        // 首帧是 Area 的尺寸测量帧，第二帧起可见并处于入场中段。
+        h.step();
+        h.step();
+        let (_, frame_fill, frame_transform) =
+            modal_frame_visual(&h).expect("入场中应已绘制岛式外框");
+        assert!(
+            frame_fill.a() > 0 && frame_fill.a() < 255,
+            "入场内容应从透明淡入：{frame_fill:?}"
+        );
+        assert!(
+            frame_transform.scaling >= MODAL_SCALE_FROM && frame_transform.scaling < 1.0,
+            "入场应从 97% 缩放向 100%：{}",
+            frame_transform.scaling
+        );
+        let final_backdrop_alpha = backdrop_color(crate::theme::dark_mode()).a();
+        let entry_backdrop_alpha = backdrop_alpha(&h).expect("入场中应绘制遮罩");
+        assert!(
+            entry_backdrop_alpha > 0 && entry_backdrop_alpha < final_backdrop_alpha,
+            "遮罩应从透明淡入到最终透明度：{entry_backdrop_alpha} / {final_backdrop_alpha}"
+        );
+
+        for _ in 0..12 {
+            h.step();
+        }
+        let (_, frame_fill, frame_transform) =
+            modal_frame_visual(&h).expect("入场结束后应保留岛式外框");
+        assert_eq!(
+            frame_fill,
+            crate::theme::island_bg(),
+            "入场结束内容应恢复原色"
+        );
+        assert_eq!(
+            frame_transform,
+            egui::emath::TSTransform::IDENTITY,
+            "入场结束缩放应回到 100%"
+        );
+        assert_eq!(
+            backdrop_alpha(&h),
+            Some(final_backdrop_alpha),
+            "入场结束遮罩应落到主题最终色"
+        );
+    }
+
+    #[test]
+    fn modal_footer_close_plays_exit_snapshot_without_reshow() {
+        let mut h = anim_harness(false);
+        h.state_mut().open = true;
+        for _ in 0..12 {
+            h.step();
+        }
+        let final_backdrop_alpha = backdrop_color(crate::theme::dark_mode()).a();
+        assert_eq!(
+            modal_frame_visual(&h).map(|(_, fill, _)| fill),
+            Some(crate::theme::island_bg())
+        );
+        assert_eq!(backdrop_alpha(&h), Some(final_backdrop_alpha));
+
+        let cancel = h.get_by_label("取消").rect();
+        click_at_one_frame(&mut h, cancel.center());
+        h.step();
+        assert_eq!(h.state().footer_click, Some(0), "底栏按钮点击应返回索引");
+        assert!(!h.state().open, "调用方在底栏按钮点击后立即关闭");
+        assert_eq!(
+            modal_frame_visual(&h).map(|(_, fill, _)| fill),
+            Some(crate::theme::island_bg()),
+            "关闭帧仍按原样绘制完整模态"
+        );
+
+        // 下一帧调用方不再调用 show，外壳用关闭帧快照继续播放退场。
+        h.step();
+        let (frame_rect, frame_fill, frame_transform) =
+            modal_frame_visual(&h).expect("关闭后仍应绘制退场快照");
+        assert!(
+            frame_fill.a() > 0 && frame_fill.a() < 255,
+            "退场内容应淡出：{frame_fill:?}"
+        );
+        assert!(
+            frame_transform.scaling >= MODAL_SCALE_FROM && frame_transform.scaling < 1.0,
+            "退场应从 100% 缩放到 97%：{}",
+            frame_transform.scaling
+        );
+        let exit_backdrop_alpha = backdrop_alpha(&h).expect("退场应绘制遮罩");
+        assert!(
+            exit_backdrop_alpha < final_backdrop_alpha,
+            "退场遮罩应淡出：{exit_backdrop_alpha} / {final_backdrop_alpha}"
+        );
+        assert!(!blocks_input(&h.ctx), "退场快照不延长输入封锁");
+
+        // 退场快照没有交互控件：点击弹窗原位置应落到背景，不被幽灵层拦截。
+        let before = h.state().background_clicks;
+        click_at_one_frame(&mut h, frame_rect.center());
+        h.step();
+        assert_eq!(
+            h.state().background_clicks,
+            before + 1,
+            "退场期间不应产生幽灵点击拦截"
+        );
+
+        // 超过 100ms 后快照结束并移除。
+        for _ in 0..8 {
+            h.step();
+        }
+        assert!(
+            modal_frame_visual(&h).is_none(),
+            "退场结束后不再绘制弹窗内容"
+        );
+        assert!(backdrop_alpha(&h).is_none(), "退场结束后不再绘制遮罩");
+    }
+
+    #[test]
+    fn modal_footer_click_that_keeps_modal_open_does_not_replay_entry() {
+        let mut h = anim_harness(true);
+        h.state_mut().open = true;
+        for _ in 0..12 {
+            h.step();
+        }
+        let copy = h.get_by_label("复制").rect();
+        click_at_one_frame(&mut h, copy.center());
+        h.step();
+        assert_eq!(h.state().copy_clicks, 1);
+        assert!(h.state().open, "复制按钮不关闭模态");
+        h.step();
+        let (_, frame_fill, frame_transform) = modal_frame_visual(&h).expect("弹窗仍显示");
+        assert_eq!(
+            frame_fill,
+            crate::theme::island_bg(),
+            "非关闭底栏点击不得触发表层淡出或重播入场"
+        );
+        assert_eq!(frame_transform, egui::emath::TSTransform::IDENTITY);
+        assert_eq!(
+            backdrop_alpha(&h),
+            Some(backdrop_color(crate::theme::dark_mode()).a())
+        );
     }
 }
