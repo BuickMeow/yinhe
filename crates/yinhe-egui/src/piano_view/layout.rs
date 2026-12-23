@@ -21,6 +21,8 @@ pub(crate) struct Layout {
     pub ph: u32,
     pub total_ticks: f64,
     pub panels_total_h: f32,
+    /// 自动化面板展开完成的自然高度（已按可用高度夹紧），用于收起动画。
+    pub panels_full_h: f32,
 }
 
 /// 计算钢琴卷帘布局（含横竖分支、面板高度、视口尺寸与滚动 clamp）。
@@ -33,6 +35,7 @@ pub(crate) fn compute_layout(
     view: &mut PianoRollView,
     rect: egui::Rect,
     panels_natural_h: f32,
+    panels_open: f32,
     event_rows_h: f32,
     ppp: f32,
     total_ticks: f64,
@@ -53,7 +56,8 @@ pub(crate) fn compute_layout(
             .max(0.0)
     };
     let panels_max_h = (avail_h * 0.65).max(0.0);
-    let panels_total_h = panels_natural_h.min(panels_max_h);
+    let panels_full_h = panels_natural_h.min(panels_max_h);
+    let panels_total_h = panels_full_h * panels_open.clamp(0.0, 1.0);
 
     // 音乐区位置：横向顶部从 ruler 之下开始；纵向顶部从内容顶部开始。
     let ruler_band_y = rect.min.y;
@@ -140,5 +144,26 @@ pub(crate) fn compute_layout(
         ph,
         total_ticks,
         panels_total_h,
+        panels_full_h,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automation_panel_height_scales_with_open_progress() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut view = PianoRollView::default();
+        let open = compute_layout(&mut view, rect, 120.0, 1.0, 0.0, 1.0, 1000.0).unwrap();
+        let mid = compute_layout(&mut view, rect, 120.0, 0.5, 0.0, 1.0, 1000.0).unwrap();
+        let closed = compute_layout(&mut view, rect, 120.0, 0.0, 0.0, 1.0, 1000.0).unwrap();
+        assert!((open.panels_total_h - 120.0).abs() < 0.01);
+        assert!((mid.panels_total_h - 60.0).abs() < 0.01);
+        assert_eq!(closed.panels_total_h, 0.0);
+        assert!(mid.content_bottom > open.content_bottom);
+        assert!(closed.content_bottom > mid.content_bottom);
+        assert!((closed.panels_full_h - 120.0).abs() < 0.01);
+    }
 }

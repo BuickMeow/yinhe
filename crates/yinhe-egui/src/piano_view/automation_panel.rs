@@ -54,7 +54,9 @@ pub fn show_panels(
     let mut velocity_edits = Vec::new();
     let mut feedback = PanelPianorollFeedback::default();
     let mut all_drag_info: Option<(u32, f32)> = None;
-    if !*state.show_panels || state.panels.is_empty() {
+    // 关闭动画期间 panels_visible_h 仍为正，继续绘制做高度过渡；
+    // 高度归零（或没有面板）才真正跳过。
+    if lay.panels_visible_h <= 0.0 || state.panels.is_empty() {
         publish_velocity_hover(ui.ctx(), None);
         return (0.0, edits, velocity_edits, feedback, None);
     }

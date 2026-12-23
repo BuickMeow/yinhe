@@ -134,12 +134,39 @@ pub fn show(
 
     // Compute automation panel natural total height.
     // First panel has no leading handle; subsequent panels have SPLIT_H above them.
-    let panels_natural_h: f32 = match &auto_ctx {
-        Some(ctx) if *ctx.show && !ctx.panels.is_empty() => {
+    let panels_anim_id = ui.scope_id().with("pr_am_panels_anim");
+    let panels_last_id = panels_anim_id.with("last_full_h");
+    let panels_has_content = auto_ctx.as_ref().is_some_and(|ctx| !ctx.panels.is_empty());
+    let panels_raw_h: f32 = match &auto_ctx {
+        Some(ctx) if !ctx.panels.is_empty() => {
             ctx.panels.iter().map(|p| p.panel_height).sum::<f32>()
                 + (ctx.panels.len() as f32 * automation_panel::SPLIT_H)
         }
         _ => 0.0,
+    };
+    let panels_open_target = auto_ctx
+        .as_ref()
+        .is_some_and(|ctx| *ctx.show && !ctx.panels.is_empty());
+    // 纵向瀑布流不提供 AM 面板，直接按关闭处理。
+    let panels_open = if view.is_vertical() {
+        0.0
+    } else {
+        crate::ui_kit::animation::animate_f32(
+            ui.ctx(),
+            panels_anim_id.with("open"),
+            if panels_open_target { 1.0 } else { 0.0 },
+            crate::ui_kit::animation::duration::MOVE,
+            true,
+        )
+    };
+    let panels_natural_h = if panels_has_content {
+        panels_raw_h
+    } else if panels_open > 0.0 {
+        ui.ctx()
+            .data(|d| d.get_temp::<f32>(panels_last_id))
+            .unwrap_or(0.0)
+    } else {
+        0.0
     };
 
     let total_ticks = super::view_interaction::total_ticks_padded(
@@ -174,6 +201,7 @@ pub fn show(
         view,
         rect,
         panels_natural_h,
+        panels_open,
         if view.is_vertical() || midi_arc.is_none() {
             0.0
         } else {
@@ -215,6 +243,14 @@ pub fn show(
         view.clamp_scroll(w as f32, h as f32, total_ticks);
     }
     let panels_total_h = layout.panels_total_h;
+    if !view.is_vertical() {
+        if layout.panels_full_h > 0.0 && (panels_has_content || panels_open > 0.0) {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(panels_last_id, layout.panels_full_h));
+        } else if !panels_has_content && panels_open <= 0.0 {
+            ui.ctx().data_mut(|d| d.remove::<f32>(panels_last_id));
+        }
+    }
     // ── 工作调式/显示模式同步（手势期间冻结，布局变化后重夹滚动） ──
     if let Some(target) = scale_target {
         apply_scale_target(ui, view, content_rect, target);
