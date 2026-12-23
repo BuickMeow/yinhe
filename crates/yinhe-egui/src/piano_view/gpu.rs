@@ -12,6 +12,46 @@ use yinhe_types::{HiddenFilter, KEY_COUNT, PianoRollView};
 
 use super::gpu_upload;
 
+/// 构建 PR ghost 层实例：拖拽/铅笔预览 + 右键擦除预览 + 力度悬停高亮。
+///
+/// GPU cull 与 CPU/异步渲染两条路径共用，避免 ghost 组装逻辑分叉。
+#[allow(clippy::too_many_arguments)]
+fn build_pr_ghost_layer(
+    out: &mut Vec<yinhe_wgpu::NoteInstance>,
+    view: &PianoRollView,
+    ghost_notes: &[(u32, u32, u8, u16, u8)],
+    ghost_selected: bool,
+    erase_preview: &[(u32, u32, u8, u16)],
+    velocity_hover: Option<crate::piano_view::automation_panel::VelocityHoverNote>,
+) {
+    for &(start_tick, end_tick, key, track, velocity) in ghost_notes {
+        if !view.layout.is_visible_key(u16::from(key)) {
+            continue;
+        }
+        yinhe_wgpu::build_ghost_note(
+            out,
+            start_tick,
+            end_tick,
+            key,
+            track,
+            velocity,
+            ghost_selected,
+        );
+    }
+    // 右键擦除深色预览：始终按选中态叠加。
+    for &(start_tick, end_tick, key, track) in erase_preview {
+        if !view.layout.is_visible_key(u16::from(key)) {
+            continue;
+        }
+        yinhe_wgpu::build_ghost_note(out, start_tick, end_tick, key, track, 127, true);
+    }
+    if let Some(h) = velocity_hover
+        && view.layout.is_visible_key(u16::from(h.key))
+    {
+        yinhe_wgpu::build_hover_note(out, h.start_tick, h.end_tick, h.key, h.track);
+    }
+}
+
 /// 上传并准备 GPU 数据（原 `piano_view.rs` 241-376 段）。
 ///
 /// 参数覆盖任务要求的全集：`pianoroll, render_ctx, render_thread, view, midi,
@@ -166,35 +206,14 @@ pub(crate) fn upload_and_prepare(
         pianoroll.upload_selection_exclude(&job.exclude_table);
         pianoroll.ensure_layers(1);
         pianoroll.upload_note_layer(0, 0, |out| {
-            for &(start_tick, end_tick, key, track, velocity) in ghost_notes {
-                if !view.layout.is_visible_key(u16::from(key)) {
-                    continue;
-                }
-                yinhe_wgpu::build_ghost_note(
-                    out,
-                    start_tick,
-                    end_tick,
-                    key,
-                    track,
-                    velocity,
-                    ghost_selected,
-                    &theme,
-                );
-            }
-            // 右键擦除深色预览：始终按选中态叠加。
-            for &(start_tick, end_tick, key, track) in erase_preview {
-                if !view.layout.is_visible_key(u16::from(key)) {
-                    continue;
-                }
-                yinhe_wgpu::build_ghost_note(
-                    out, start_tick, end_tick, key, track, 127, true, &theme,
-                );
-            }
-            if let Some(h) = velocity_hover
-                && view.layout.is_visible_key(u16::from(h.key))
-            {
-                yinhe_wgpu::build_hover_note(out, h.start_tick, h.end_tick, h.key, h.track);
-            }
+            build_pr_ghost_layer(
+                out,
+                view,
+                ghost_notes,
+                ghost_selected,
+                erase_preview,
+                velocity_hover,
+            );
         });
     } else if let Some(rt) = render_thread {
         // Async path (no cull): build instances on this thread, send to render thread
@@ -239,48 +258,14 @@ pub(crate) fn upload_and_prepare(
             1
         };
         let mut ghost_instances = Vec::new();
-        for &(start_tick, end_tick, key, track, velocity) in ghost_notes {
-            if !view.layout.is_visible_key(u16::from(key)) {
-                continue;
-            }
-            yinhe_wgpu::build_ghost_note(
-                &mut ghost_instances,
-                start_tick,
-                end_tick,
-                key,
-                track,
-                velocity,
-                ghost_selected,
-                &theme,
-            );
-        }
-        // 右键擦除深色预览：始终按选中态叠加。
-        for &(start_tick, end_tick, key, track) in erase_preview {
-            if !view.layout.is_visible_key(u16::from(key)) {
-                continue;
-            }
-            yinhe_wgpu::build_ghost_note(
-                &mut ghost_instances,
-                start_tick,
-                end_tick,
-                key,
-                track,
-                127,
-                true,
-                &theme,
-            );
-        }
-        if let Some(h) = velocity_hover
-            && view.layout.is_visible_key(u16::from(h.key))
-        {
-            yinhe_wgpu::build_hover_note(
-                &mut ghost_instances,
-                h.start_tick,
-                h.end_tick,
-                h.key,
-                h.track,
-            );
-        }
+        build_pr_ghost_layer(
+            &mut ghost_instances,
+            view,
+            ghost_notes,
+            ghost_selected,
+            erase_preview,
+            velocity_hover,
+        );
         let note_layers = vec![
             yinhe_wgpu::NoteLayerData {
                 instances: notes_instances,

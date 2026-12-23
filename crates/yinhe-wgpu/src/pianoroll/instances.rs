@@ -1,6 +1,5 @@
 use rayon::prelude::*;
 use yinhe_core::Selection;
-use yinhe_theme::GpuTheme;
 use yinhe_types::{KEY_COUNT, MAX_KEY, NoteSource};
 
 use crate::vertex::NoteInstance;
@@ -536,13 +535,11 @@ pub fn build_key_notes(
     local
 }
 
-/// Build a single ghost note instance for the pencil tool preview (layer 4).
-/// Uses the note's track color at full opacity so it appears as a solid preview
-/// on top of the existing notes. Color is fetched from track_colors storage
-/// buffer in the shader (same as regular notes).
+/// 追加一个 ghost 音符实例（PR 拖拽/铅笔/刷子预览共用）。
 ///
-/// `velocity` 保留源音符力度，让 ghost 沿用当前力度显示样式；新建预览可传 127
-/// 表示不参与力度着色。
+/// 统一设置 `GHOST_BIT`（参与 ghost 动画偏移并隐藏音名标签）；颜色由 shader
+/// 从 track_colors 读取。`velocity` 保留源音符力度以沿用力度显示样式，
+/// 新建预览可传 127。`selected` 为 true 时按选中样式加深。
 #[allow(clippy::too_many_arguments)]
 pub fn build_ghost_note(
     out: &mut Vec<NoteInstance>,
@@ -551,10 +548,7 @@ pub fn build_ghost_note(
     key: u8,
     track: u16,
     velocity: u8,
-    // true = 选中态预览（选择工具拖动）：按选中样式加深，与选框同步移动；
-    // false = 新建预览（铅笔/刷子）：保持原色。
     selected: bool,
-    _theme: &GpuTheme,
 ) {
     let mut inst = NoteInstance {
         start_tick,
@@ -860,13 +854,16 @@ mod tests {
     /// 铅笔/刷子预览保持原色。
     #[test]
     fn ghost_note_selected_bit() {
-        let theme = GpuTheme::from_base(yinhe_theme::base::BaseColors::DARK);
         let mut out = Vec::new();
-        build_ghost_note(&mut out, 100, 200, 60, 0, 90, true, &theme);
-        build_ghost_note(&mut out, 300, 400, 62, 0, 127, false, &theme);
+        build_ghost_note(&mut out, 100, 200, 60, 0, 90, true);
+        build_ghost_note(&mut out, 300, 400, 62, 0, 127, false);
         assert!(out[0].is_selected(), "选择工具拖动的 ghost 应为选中态");
         assert!(!out[1].is_selected(), "铅笔/刷子预览保持非选中");
         assert_eq!(out[0].velocity(), 90, "ghost 应保留源音符力度");
+        assert!(
+            out[0].is_ghost() && out[1].is_ghost(),
+            "ghost 统一带 GHOST_BIT"
+        );
     }
 
     #[test]

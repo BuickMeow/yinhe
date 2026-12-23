@@ -294,45 +294,11 @@ fn vs_main(
 ) -> VertexOutput {
     var out: VertexOutput;
 
-    let vel = instance.packed.z;
-    let tag = instance.packed.w;
-
-    // Convert tick→pixel for note instances when mode is 1 or 2
-    var pixel_x = instance.xywh.x;
-    var pixel_y = instance.xywh.y;
-    var pixel_w = instance.xywh.z;
-    var pixel_h = instance.xywh.w;
-
-    if u.mode == 1u && vel > 0u {
-        // PR notes: x=start_tick, y=key_number, w=end_tick, h=unused
-        // tag stores track_index (u16 in lower bits)
-        // x/w → pixel via ppu + scroll_x; y/h → pixel via key_height + scroll_y
-        let start_tick = pixel_x - f32(u.tick_origin);
-        let key = pixel_y;
-        let end_tick = pixel_w - f32(u.tick_origin);
-        let ppu = u.pixels_per_tick;
-        let x_offset = u.keyboard_width - u.scroll_x;
-        pixel_x = x_offset + start_tick * ppu;
-        // 视口左边界 = keyboard_width（见 note_geometry 同注释）。
-        pixel_x = max(pixel_x, u.keyboard_width);
-        pixel_w = max(x_offset + end_tick * ppu - pixel_x, 2.0);
-        let kpx = pr_key_px(u32(key));
-        pixel_y = kpx.x;
-        pixel_h = kpx.y;
-    }
-
-    if u.mode == 2u && vel > 0u {
-        // AR notes: x=start_tick, w=end_tick (y/h are pixel, unchanged)
-        let start_tick = pixel_x - f32(u.tick_origin);
-        let end_tick = pixel_w - f32(u.tick_origin);
-        let ppu = u.pixels_per_tick;
-        let x_offset = u.keyboard_width - u.scroll_x;
-        pixel_x = x_offset + start_tick * ppu;
-        // 视口左边界 = keyboard_width（见 note_geometry 同注释）。
-        pixel_x = max(pixel_x, u.keyboard_width);
-        // AR 保留 1px 可视下限：短音符不消失，但不会像 2px 那样明显拉长。
-        pixel_w = max(x_offset + end_tick * ppu - pixel_x, 1.0);
-    }
+    // Decor（网格/键盘/光标等）一律使用像素坐标；音符走 NoteInstance 管线。
+    let pixel_x = instance.xywh.x;
+    let pixel_y = instance.xywh.y;
+    let pixel_w = instance.xywh.z;
+    let pixel_h = instance.xywh.w;
 
     var pos = array<vec2<f32>, 6>(
         vec2<f32>(pixel_x + pixel_w, pixel_y),
@@ -358,51 +324,15 @@ fn vs_main(
 
     out.clip_position = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
 
-    // Color: mode=1 (PR notes) uses track_index from tag, mode=2/0 uses packed rgba
-    var base_color: vec4<f32>;
-    if u.mode == 1u && vel > 0u {
-        // PR notes: get color from track_colors uniform via track_index (tag)
-        let track_idx = tag;
-        if track_idx < u.track_count {
-            base_color = tc[track_idx];
-        } else {
-            // Fallback: use packed rgba if track_index out of range
-            base_color = unpack_rgba(instance.packed.x);
-        }
-    } else {
-        // AR notes, decor, grid, keyboard: use packed rgba
-        base_color = unpack_rgba(instance.packed.x);
-    }
-    base_color = to_target_space(base_color);
+    // Decor 颜色与圆角/边框直接取实例自带字段，不参与力度/选区逻辑。
+    let base_color = to_target_space(unpack_rgba(instance.packed.x));
     out.color = base_color;
-    let pr_note = u.mode == 1u && vel > 0u;
-    if pr_note && u.velocity_fill_mode == 2u {
-        let fade_target = select(vec3<f32>(1.0), vec3<f32>(0.0), u.dark_theme != 0u);
-        let fade = (1.0 - f32(vel) / 127.0) * MAX_FILL_FADE;
-        out.fill_color = mix(base_color.rgb, fade_target, fade);
-    } else {
-        out.fill_color = base_color.rgb;
-    }
+    out.fill_color = base_color.rgb;
 
-    // Unpack props from packed u32 (2x f16), or compute for PR notes
     let props = instance.packed.y;
-    var radius = unpack2x16float(props).x;
-    var border_width = unpack2x16float(props).y;
-
-    if u.mode == 1u && vel > 0u {
-        // PR notes: no rounded corners, border based on key height
-        radius = 0.0;
-        border_width = select(0.0, max(0.1 * u.key_height, u.min_border_width), u.note_outline != 0u);
-    }
-
-    out.radius = radius;
-    out.border_width = border_width;
-    // 旧 32B PR 路径（若仍被调用）也按当前力度模式；其他模式保持整块。
-    out.fill_ratio = select(
-        1.0,
-        clamp(f32(vel) / 127.0, 0.0, 1.0),
-        pr_note && u.velocity_fill_mode != 2u,
-    );
+    out.radius = unpack2x16float(props).x;
+    out.border_width = unpack2x16float(props).y;
+    out.fill_ratio = 1.0;
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
@@ -660,8 +590,8 @@ fn vs_main_note(
     return note_geometry(vertex_index, inst.start_tick, inst.end_tick, inst.packed);
 }
 
-// CPU-built note layers (ghost notes / legacy path): full 12B instance data
-// comes straight from the vertex buffer — no index indirection.
+// CPU-built note layers（ghost / legacy CPU 渲染路径）：12B 实例数据直接从
+// 顶点缓冲读取，无需索引间接。
 @vertex
 fn vs_main_note_direct(
     @builtin(vertex_index) vertex_index: u32,

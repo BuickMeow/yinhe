@@ -181,19 +181,9 @@ pub(super) fn upload_pianoroll(
         model_epoch,
     ])
     .max(1);
-    let theme = yinhe_theme::current_gpu_theme();
     t.renderer.upload_note_layer(2, ghost_key, |out| {
         for &(start, end, key, track) in preview.ghost.iter() {
-            yinhe_wgpu::build_ghost_note(
-                out,
-                start,
-                end,
-                key,
-                track,
-                127,
-                preview.selected,
-                &theme,
-            );
+            yinhe_wgpu::build_ghost_note(out, start, end, key, track, 127, preview.selected);
         }
     });
 
@@ -349,9 +339,6 @@ pub(super) fn upload_arrangement(
             (0, num_tracks),
             &visible,
         );
-        for inst in out.iter_mut() {
-            inst.set_ghost(true);
-        }
     });
 
     // 折叠自动化竖线：只给可见轨道、只生成可见 tick 的事件，画在 layer 3。

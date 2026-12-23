@@ -3,7 +3,7 @@
 //! Manages three pipelines sharing one uniform buffer:
 //!   - **decor pipeline** (32B `DrawInstance`, `vs_main`): decor, grid, keyboard, cursor
 //!   - **curve pipeline** (32B `CurveInstance`, `vs_main_curve`): automation SDF lines/curves
-//!   - **note pipeline** (16B `NoteInstance`, `vs_main_note`): PR notes, AR notes, ghost notes
+//!   - **note pipeline** (12B `NoteInstance`, `vs_main_note_direct`): PR notes, AR notes, ghost notes
 //!
 //! With GPU compute cull enabled, notes are uploaded once to a persistent
 //! buffer and culled on the GPU each frame instead of rebuilt on the CPU.

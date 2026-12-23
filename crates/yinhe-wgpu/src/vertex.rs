@@ -155,9 +155,9 @@ pub struct DrawInstance {
     pub rgba_packed: u32,
     /// corner_radius (f16 high) | border_width (f16 low)
     pub props_packed: u32,
-    /// Reserved
+    /// Reserved（decor 兼容布局字段）
     pub velocity: u32,
-    /// Semantic tag: grid lines store tick, notes store selection state
+    /// Reserved（decor 兼容布局字段；旧 DrawInstance 音符 tag 路径已移除）
     pub tag: u32,
 }
 

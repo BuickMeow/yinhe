@@ -15,8 +15,8 @@ const STACK_SIZE: usize = 1024 * 1024; // 1MB per segment
 
 /// 子像素合并 + 视口裁剪 + track_visible 过滤，输出 NoteInstance。
 ///
-/// 共享给 `build_notes`（固定层）和 `build_ghost_notes`（拖拽预览层），
-/// 保证两者像素级一致。
+/// 用于 `build_notes`（固定层）；拖拽 ghost 走专用共享合并函数
+/// [`emit_ghost_group`]，两者采用相同的合并/裁剪规则。
 ///
 /// `entries`：同一 (key, track) 下按 start_tick 升序的 (start, end, vel)。
 /// 合并条件：相邻条目间距 ≤ `merge_gap_ticks` 个 tick（≤1 像素时合并）。
@@ -70,6 +70,62 @@ fn flush_track_bucket(
     }
     if let Some((ms, me, mv)) = state {
         flush(out, ms, me, mv);
+    }
+}
+
+/// 输出一个已合并的 ghost 音符段（带 GHOST_BIT，固定 vel=127）。
+fn flush_ghost_segment(
+    out: &mut Vec<NoteInstance>,
+    start: u32,
+    end: u32,
+    key: u8,
+    row: u16,
+    tick_start: f64,
+    tick_end: f64,
+) {
+    let s = (start as f64).max(tick_start) as u32;
+    let e = (end as f64).min(tick_end).max(start as f64) as u32;
+    if s >= e {
+        return;
+    }
+    let mut inst = NoteInstance {
+        start_tick: s,
+        end_tick: e,
+        packed: NoteInstance::pack(key, row, 127),
+    };
+    inst.set_ghost(true);
+    out.push(inst);
+}
+
+/// 合并同一 `(key, row)` 内按 start 有序的 ghost 线段并输出。
+///
+/// 轨道 AR ghost 与通道 AR ghost 共用，统一子像素合并、视口裁剪与 ghost 标志。
+fn emit_ghost_group(
+    out: &mut Vec<NoteInstance>,
+    entries: impl IntoIterator<Item = (u32, u32)>,
+    key: u8,
+    row: u16,
+    tick_start: f64,
+    tick_end: f64,
+    merge_gap_ticks: u32,
+) {
+    let mut state: Option<(u32, u32)> = None;
+    for (s, e) in entries {
+        let e = e.max(s);
+        match state {
+            None => state = Some((s, e)),
+            Some((ms, me)) => {
+                if s <= me.saturating_add(merge_gap_ticks) {
+                    state = Some((ms, me.max(e)));
+                } else {
+                    flush_ghost_segment(out, ms, me, key, row, tick_start, tick_end);
+                    state = Some((s, e));
+                }
+            }
+        }
+    }
+    if let Some((ms, me)) = state {
+        flush_ghost_segment(out, ms, me, key, row, tick_start, tick_end);
     }
 }
 
@@ -401,12 +457,11 @@ fn push_summary(
 
 /// Build ghost note instances for move-drag preview (layer 3, no cache).
 ///
-/// 与 `build_notes` 走同一条 `flush_track_bucket` 路径，因此 ghost 也会有
-/// 子像素合并、tick/track 视口裁剪、track_visible 过滤，像素级与固定层一致。
+/// 与固定层采用相同的子像素合并、tick/track 视口裁剪、track_visible 过滤，
+/// 输出统一带 `GHOST_BIT`、vel=127。
 ///
 /// `ghost_notes`：`(start_tick, end_tick, key, track)`，会被原地按
-/// (key, track, start_tick) 排序以供合并。vel 恒为 127（= 原色，
-/// 不参与力度着色，见 shader `MAX_FILL_LIGHTEN`）。
+/// (key, track, start_tick) 排序以供合并。
 pub fn build_ghost_notes(
     out: &mut Vec<NoteInstance>,
     ghost_notes: &mut [(u32, u32, u8, u16)],
@@ -435,21 +490,21 @@ pub fn build_ghost_notes(
         while j < ghost_notes.len() && ghost_notes[j].2 == key && ghost_notes[j].3 == track {
             j += 1;
         }
-        let bucket = ghost_notes[i..j]
-            .iter()
-            .map(|&(s, e, _, _)| (s, e.max(s), 127u8));
-        flush_track_bucket(
-            out,
-            bucket,
-            key,
-            track as usize,
-            tick_start,
-            tick_end,
-            trk_first,
-            trk_last,
-            track_visible,
-            merge_gap_ticks,
-        );
+        let track_idx = track as usize;
+        if track_idx >= trk_first
+            && track_idx < trk_last
+            && track_visible.get(track_idx).copied().unwrap_or(true)
+        {
+            emit_ghost_group(
+                out,
+                ghost_notes[i..j].iter().map(|&(s, e, _, _)| (s, e)),
+                key,
+                track,
+                tick_start,
+                tick_end,
+                merge_gap_ticks,
+            );
+        }
         i = j;
     }
 }
@@ -570,7 +625,7 @@ fn flush_row_entry(
 /// 通道 AR 拖拽 ghost 实例构建（layer 1，无缓存）。
 ///
 /// `ghost_notes`：`(start_tick, end_tick, key, 行 id)`，会被原地按
-/// `(key, 行 id, start_tick)` 排序以供合并。vel 恒为 127（原色）。
+/// `(key, 行 id, start_tick)` 排序以供合并。vel 恒为 127（原色），统一带 GHOST_BIT。
 /// 行可画性与轨道可见性由调用方在收集 ghost 时已过滤，这里不再过 `track_visible`。
 pub fn build_channel_ghost_notes(
     out: &mut Vec<NoteInstance>,
@@ -595,24 +650,15 @@ pub fn build_channel_ghost_notes(
         while j < ghost_notes.len() && ghost_notes[j].2 == key && ghost_notes[j].3 == row {
             j += 1;
         }
-        // 组内按 start 有序（排序保证），与 build_channel_notes 同一合并路径。
-        let mut state: Option<(u32, u32, u8)> = None;
-        for &(s, e, _, _) in &ghost_notes[i..j] {
-            match state {
-                None => state = Some((s, e.max(s), 127)),
-                Some((ms, me, mv)) => {
-                    if s <= me + merge_gap_ticks {
-                        state = Some((ms, me.max(e.max(s)), mv));
-                    } else {
-                        flush_row_entry(out, ms, me, mv, key, row, tick_start, tick_end);
-                        state = Some((s, e.max(s), 127));
-                    }
-                }
-            }
-        }
-        if let Some((ms, me, mv)) = state {
-            flush_row_entry(out, ms, me, mv, key, row, tick_start, tick_end);
-        }
+        emit_ghost_group(
+            out,
+            ghost_notes[i..j].iter().map(|&(s, e, _, _)| (s, e)),
+            key,
+            row,
+            tick_start,
+            tick_end,
+            merge_gap_ticks,
+        );
         i = j;
     }
 }
@@ -870,5 +916,6 @@ mod tests {
         build_channel_ghost_notes(&mut out, &mut ghosts, 2000.0, &view);
         assert_eq!(out.len(), 1, "同 (key,row) 子像素间隙应合并");
         assert_eq!(packed_track(out[0].packed), 3);
+        assert!(out[0].is_ghost(), "ghost 实例统一带 GHOST_BIT");
     }
 }
