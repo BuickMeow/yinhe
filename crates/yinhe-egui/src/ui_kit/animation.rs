@@ -19,6 +19,8 @@ pub(crate) mod duration {
     pub(crate) const PANEL: f32 = 0.18;
     /// PR 选区浮动操作栏首次出现。
     pub(crate) const SELECTION_BAR: f32 = 0.08;
+    /// 标题栏通知的状态切换与到期淡出。
+    pub(crate) const TOAST: f32 = 0.15;
 }
 
 const EPS: f32 = 1e-4;

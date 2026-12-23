@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use super::kind::ToastKind;
 use super::model::{
-    ErrorReport, LocalizedText, Notification, ProgressOutcome, ProgressSource, ToastActionKind,
+    ErrorReport, LocalizedText, Notification, ProgressFade, ProgressOutcome, ProgressSource,
+    ToastActionKind,
 };
 
 mod render;
@@ -27,10 +28,17 @@ const MAX_ERRORS: usize = 32;
 /// 普通结果通知自动收起时间；结束后主槽回到实时状态/活动任务。
 const RESULT_TTL: Duration = Duration::from_secs(4);
 
+/// 结果通知到期后的淡出时长；淡出期间条目保留供渲染层渐隐。
+fn result_fade() -> Duration {
+    Duration::from_secs_f32(crate::ui_kit::animation::duration::TOAST)
+}
+
 /// 标题栏通知：最多 6 个进行中的任务 + 1 条结果通知 + 若干常驻通知，
 /// 不保存历史。错误不在这里展示，单独进阻塞队列（`front_error` / `pop_error`）。
 pub struct Notifications {
     next_id: u64,
+    /// 纯视觉过渡标识，不参与通知身份/队列语义。
+    next_anim_id: u64,
     /// 进行中的任务 + 至多一条普通结果通知 + 常驻（sticky）通知。
     items: Vec<Notification>,
     /// 主槽显示的条目；失效时自动回退到最新的常驻通知，其次最后一个活动任务/结果通知。
@@ -53,6 +61,7 @@ impl Notifications {
     pub fn new() -> Self {
         Self {
             next_id: 1,
+            next_anim_id: 1,
             items: Vec::new(),
             primary: None,
             tasks_open: false,
@@ -64,6 +73,12 @@ impl Notifications {
     pub(super) fn alloc_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        id
+    }
+
+    fn alloc_anim_id(&mut self) -> u64 {
+        let id = self.next_anim_id;
+        self.next_anim_id += 1;
         id
     }
 
@@ -104,12 +119,15 @@ impl Notifications {
         // 普通结果只保留最新一条；进行中的任务与常驻通知不受影响。
         self.items.retain(|n| n.source.is_some() || n.sticky);
         let id = self.alloc_id();
+        let anim_id = self.alloc_anim_id();
         self.items.push(Notification {
             id,
+            anim_id,
             kind,
             title: title.into(),
             message: message.into(),
             progress: None,
+            progress_fade: None,
             cancel: None,
             source: None,
             action: None,
@@ -143,12 +161,15 @@ impl Notifications {
             return id;
         }
         let id = self.alloc_id();
+        let anim_id = self.alloc_anim_id();
         self.items.push(Notification {
             id,
+            anim_id,
             kind,
             title,
             message,
             progress: None,
+            progress_fade: None,
             cancel: None,
             source: None,
             action: None,
@@ -230,6 +251,7 @@ impl Notifications {
             n.cancel = n.source.as_ref().and_then(|s| s.cancel());
             n.cancelling = false;
             n.expires_at = None;
+            n.progress_fade = None;
             if was_done {
                 // 上一任务已结束，同一 key 被重新使用：重置为进行中。
                 n.title = title;
@@ -239,12 +261,15 @@ impl Notifications {
                 promote = true;
             }
         } else {
+            let anim_id = self.alloc_anim_id();
             self.items.push(Notification {
                 id,
+                anim_id,
                 kind,
                 title,
                 message: LocalizedText::Plain(String::new()),
                 progress: None,
+                progress_fade: None,
                 cancel: source.cancel(),
                 source: Some(source),
                 action: None,
@@ -294,6 +319,20 @@ impl Notifications {
         let promoted = self.alloc_id();
         {
             let n = &mut self.items[idx];
+            let paused = n
+                .pause_flag()
+                .is_some_and(|p| p.load(std::sync::atomic::Ordering::Relaxed));
+            let old_title = if n.cancelling {
+                LocalizedText::key("toast.cancelling")
+            } else if paused {
+                LocalizedText::key("toast.paused")
+            } else if let Some(source) = &n.source {
+                LocalizedText::plain(source.title())
+            } else {
+                n.title.clone()
+            };
+            let old_fraction = n.snapshot_fraction().unwrap_or(0.0);
+            let old_kind = n.kind;
             n.id = promoted;
             n.kind = match outcome {
                 ProgressOutcome::Completed => ToastKind::Success,
@@ -308,6 +347,11 @@ impl Notifications {
                 ProgressOutcome::Aborted => n.snapshot_fraction(),
                 ProgressOutcome::Failed => None,
             };
+            n.progress_fade = Some(ProgressFade {
+                title: old_title,
+                fraction: old_fraction,
+                kind: old_kind,
+            });
             n.cancel = None;
             n.source = None;
             n.cancelling = false;
@@ -402,14 +446,21 @@ impl Notifications {
 
     /// 修正主槽指向。每帧由标题栏渲染调用一次。
     pub(super) fn tick(&mut self) {
-        // 普通结果通知到达 TTL 后自动收起，主槽自然回落到常驻通知/任务/实时状态。
-        let now = Instant::now();
+        self.tick_at(Instant::now());
+    }
+
+    /// 普通结果通知到达 TTL 后先进入 150ms 淡出窗口，淡出结束再清理并回落主槽。
+    fn tick_at(&mut self, now: Instant) {
+        let fade = result_fade();
         let primary = self.primary;
         let mut removed_primary = false;
         self.items.retain(|n| {
-            let expired = n
-                .expires_at
-                .is_some_and(|expires| expires <= now && n.source.is_none() && !n.sticky);
+            let expired = n.expires_at.is_some_and(|expires| {
+                n.source.is_none()
+                    && !n.sticky
+                    && expires <= now
+                    && now.saturating_duration_since(expires) >= fade
+            });
             if expired && primary == Some(n.id) {
                 removed_primary = true;
             }

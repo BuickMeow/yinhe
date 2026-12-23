@@ -147,15 +147,26 @@ pub(crate) struct ErrorReport {
     pub message: LocalizedText,
 }
 
+/// 进度任务原地转成结果通知时保留的旧进度快照，仅用于 150ms 交叉淡出。
+pub(crate) struct ProgressFade {
+    pub(crate) title: LocalizedText,
+    pub(crate) fraction: f32,
+    pub(crate) kind: ToastKind,
+}
+
 /// 通知条目：进行中的任务（`source = Some`）或一条结果通知（`source = None`）。
 /// 结果通知只保留一条，新结果覆盖旧结果；`sticky` 条目例外，常驻到显式清除。
 pub(crate) struct Notification {
     pub(crate) id: u64,
+    /// 视觉过渡标识：原地从进度卡转成结果后保持不变，避免过渡重新从首帧开始。
+    pub(crate) anim_id: u64,
     pub(crate) kind: ToastKind,
     pub(crate) title: LocalizedText,
     pub(crate) message: LocalizedText,
     /// 进度：None=普通通知，Some(0.0..1.0)=进度条
     pub(crate) progress: Option<f32>,
+    /// 进度任务转结果前的进度快照（进度条/文案淡出用）。
+    pub(crate) progress_fade: Option<ProgressFade>,
     /// 取消句柄快照（进行中由 source 提供 live 句柄）。
     pub(crate) cancel: Option<Arc<AtomicBool>>,
     /// 进度任务进行中为 Some，渲染时 pull；结束后快照并清空。

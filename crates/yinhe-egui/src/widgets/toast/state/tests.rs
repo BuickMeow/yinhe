@@ -137,6 +137,35 @@ fn finish_aborted_keeps_fraction() {
     let r = find(&n, id);
     assert_eq!(r.kind, ToastKind::Warning);
     assert!((r.progress.unwrap() - 0.42).abs() < 1e-6);
+    let fade = r.progress_fade.as_ref().expect("保留旧进度快照用于淡出");
+    assert!((fade.fraction - 0.42).abs() < 1e-6);
+    assert_eq!(fade.title.resolve(), "任务");
+    assert_eq!(fade.kind, ToastKind::Info);
+}
+
+#[test]
+fn finish_progress_preserves_anim_id_and_reused_task_gets_new_one() {
+    let mut n = Notifications::new();
+    n.ensure_progress(SAVE_PROGRESS_ID, ToastKind::Info, src(0.5));
+    let old_anim = find(&n, SAVE_PROGRESS_ID).anim_id;
+    let id = n.finish_progress(
+        SAVE_PROGRESS_ID,
+        ProgressOutcome::Completed,
+        "保存完成",
+        "a.yin",
+        None,
+    );
+    assert_eq!(
+        find(&n, id).anim_id,
+        old_anim,
+        "原地转结果应复用视觉过渡标识，才能从进度态连续淡入"
+    );
+    n.ensure_progress(SAVE_PROGRESS_ID, ToastKind::Info, src(0.1));
+    assert_ne!(
+        find(&n, SAVE_PROGRESS_ID).anim_id,
+        old_anim,
+        "同一进度 key 再次使用时应分配新过渡标识，避免继承旧结果的透明状态"
+    );
 }
 
 #[test]
@@ -368,15 +397,40 @@ fn notification_text_follows_locale_switch() {
 #[test]
 fn result_expires_after_ttl_and_clears_primary() {
     let mut n = Notifications::new();
+    let base = Instant::now();
     let id = n.success("保存完成", "a.yin");
-    n.tick();
-    assert_eq!(n.primary, Some(id));
     if let Some(item) = n.items.iter_mut().find(|item| item.id == id) {
-        item.expires_at = Some(Instant::now() - Duration::from_secs(1));
+        item.expires_at = Some(base);
     }
-    n.tick();
-    assert!(n.items.is_empty(), "普通结果到达 TTL 后自动收起");
+    n.tick_at(base);
+    assert!(n.get(id).is_some(), "到期瞬间进入淡出窗口，条目暂留");
+    assert_eq!(n.primary, Some(id), "淡出期间主槽仍显示该通知");
+    n.tick_at(base + result_fade() - Duration::from_millis(1));
+    assert!(n.get(id).is_some(), "淡出未结束时不得提前清理");
+    assert_eq!(n.primary, Some(id));
+    n.tick_at(base + result_fade());
+    assert!(n.get(id).is_none(), "淡出结束后清理普通结果通知");
     assert_eq!(n.primary, None);
+}
+
+#[test]
+fn expired_result_falls_back_to_running_task_after_fade() {
+    let mut n = Notifications::new();
+    n.ensure_progress(SAVE_PROGRESS_ID, ToastKind::Info, src(0.5));
+    let base = Instant::now();
+    let result = n.success("保存完成", "a.yin");
+    if let Some(item) = n.items.iter_mut().find(|item| item.id == result) {
+        item.expires_at = Some(base);
+    }
+    n.tick_at(base);
+    assert_eq!(n.primary, Some(result), "淡出期间仍保持结果主槽");
+    n.tick_at(base + result_fade());
+    assert!(n.get(result).is_none(), "淡出结束清理结果条目");
+    assert_eq!(
+        n.primary,
+        Some(SAVE_PROGRESS_ID),
+        "主槽回落到仍在进行的任务"
+    );
 }
 
 #[test]

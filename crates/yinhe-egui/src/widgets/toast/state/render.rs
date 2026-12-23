@@ -1,11 +1,16 @@
 use std::sync::{Arc, atomic::AtomicBool};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui_material_icons::icons::{ICON_FOLDER_OPEN, ICON_PAUSE, ICON_PLAY_ARROW, ICON_STOP};
+use egui_material_icons::icons::{
+    ICON_CHECK_CIRCLE, ICON_ERROR, ICON_FOLDER_OPEN, ICON_INFO, ICON_PAUSE, ICON_PLAY_ARROW,
+    ICON_STOP, ICON_WARNING,
+};
 
 use super::super::kind::ToastKind;
 use super::super::model::{Notification, TitleBarLiveStatus, ToastAction, ToastActionKind};
-use super::Notifications;
+use super::{Notifications, result_fade};
+use crate::ui_kit::animation::{animate_f32, duration, lerp_color};
 
 /// 通知条高度（标题栏 32px，上下各留 3px）。
 const BAR_H: f32 = 28.0;
@@ -14,6 +19,9 @@ const PROGRESS_W: f32 = 64.0;
 /// 标题栏百分比进度条可见高度：比通知交互区（28）更轻巧，不撑满标题栏。
 const PROGRESS_H: f32 = 18.0;
 const PROGRESS_RADIUS: f32 = 4.0;
+/// 结果通知左侧紧凑状态图标的槽宽与和标题的间距。
+const RESULT_ICON_W: f32 = 14.0;
+const RESULT_ICON_GAP: f32 = 4.0;
 const MIN_W: f32 = 132.0;
 const MAX_W: f32 = 360.0;
 const PAD_X: f32 = 8.0;
@@ -21,14 +29,23 @@ const BTN_W: f32 = 22.0;
 const TASKS_W: f32 = 300.0;
 const TASKS_ROW_H: f32 = 24.0;
 
+struct RowProgressFade {
+    title: String,
+    fraction: f32,
+    kind: ToastKind,
+}
+
 /// 一帧的渲染快照：避免在绘制闭包里与 `&mut self` 打架。
 struct Row {
     id: u64,
+    anim_id: u64,
     kind: ToastKind,
     title: String,
     /// 结果通知的补充文案（如失败原因 / 文件名），悬停时进状态栏讲解行。
     message: String,
     progress: Option<f32>,
+    progress_fade: Option<RowProgressFade>,
+    expires_at: Option<Instant>,
     running: bool,
     cancelling: bool,
     cancel: Option<Arc<AtomicBool>>,
@@ -54,12 +71,20 @@ impl Row {
         } else {
             n.title.resolve()
         };
+        let progress_fade = n.progress_fade.as_ref().map(|fade| RowProgressFade {
+            title: fade.title.resolve(),
+            fraction: fade.fraction,
+            kind: fade.kind,
+        });
         Self {
             id: n.id,
+            anim_id: n.anim_id,
             kind: n.kind,
             title,
             message: n.message.resolve(),
             progress: n.snapshot_fraction(),
+            progress_fade,
+            expires_at: n.expires_at,
             running: n.source.is_some(),
             cancelling: n.cancelling,
             cancel: n.cancel_flag(),
@@ -72,10 +97,13 @@ impl Row {
     fn from_live(status: &TitleBarLiveStatus) -> Self {
         Self {
             id: 0,
+            anim_id: 0,
             kind: status.kind,
             title: status.text.clone(),
             message: status.hint.clone(),
             progress: None,
+            progress_fade: None,
+            expires_at: None,
             running: false,
             cancelling: false,
             cancel: None,
@@ -133,6 +161,7 @@ fn draw_button(
     icon: &str,
     font: egui::FontId,
     color: egui::Color32,
+    opacity: f32,
     hint: &str,
     id_salt: &str,
 ) -> egui::Response {
@@ -150,22 +179,88 @@ fn draw_button(
         ui.painter().rect_filled(
             rect,
             3.0,
-            crate::theme::pressed_color(crate::theme::app_bg()),
+            lerp_color(
+                egui::Color32::TRANSPARENT,
+                crate::theme::pressed_color(crate::theme::app_bg()),
+                opacity,
+            ),
         );
     } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, 3.0, crate::theme::hover_color(crate::theme::app_bg()));
+        ui.painter().rect_filled(
+            rect,
+            3.0,
+            lerp_color(
+                egui::Color32::TRANSPARENT,
+                crate::theme::hover_color(crate::theme::app_bg()),
+                opacity,
+            ),
+        );
     }
-    let c = if resp.hovered() || resp.is_pointer_button_down_on() {
+    let base = if resp.hovered() || resp.is_pointer_button_down_on() {
         crate::theme::text_primary()
     } else {
         color
     };
+    let c = lerp_color(egui::Color32::TRANSPARENT, base, opacity);
     ui.painter()
         .text(rect.center(), egui::Align2::CENTER_CENTER, icon, font, c);
     crate::widgets::hint::hover(ui.ctx(), &resp, hint);
     crate::widgets::a11y::name_button(&resp, hint);
     resp
+}
+
+fn progress_accent(kind: ToastKind) -> egui::Color32 {
+    match kind {
+        ToastKind::Warning => crate::theme::warning(),
+        ToastKind::Error => crate::theme::danger(),
+        ToastKind::Success => crate::theme::success(),
+        ToastKind::Info => crate::theme::accent(),
+    }
+}
+
+fn result_icon(kind: ToastKind) -> (egui_material_icons::MaterialIcon, egui::Color32) {
+    match kind {
+        ToastKind::Success => (ICON_CHECK_CIRCLE, crate::theme::success()),
+        ToastKind::Warning => (ICON_WARNING, crate::theme::warning()),
+        ToastKind::Error => (ICON_ERROR, crate::theme::danger()),
+        ToastKind::Info => (ICON_INFO, crate::theme::accent()),
+    }
+}
+
+/// 绘制左侧百分比进度条（底、填充与文案）；`alpha` 用于完成/中止时的淡出。
+fn paint_progress(ui: &egui::Ui, bar_rect: egui::Rect, fraction: f32, kind: ToastKind, alpha: f32) {
+    let accent = progress_accent(kind);
+    let fraction = fraction.clamp(0.0, 1.0);
+    let bg = lerp_color(
+        egui::Color32::TRANSPARENT,
+        accent.gamma_multiply(0.12),
+        alpha,
+    );
+    ui.painter().rect_filled(bar_rect, PROGRESS_RADIUS, bg);
+    let fg = egui::Rect::from_min_size(
+        bar_rect.min,
+        egui::vec2(bar_rect.width() * fraction, bar_rect.height()),
+    );
+    if fg.width() > 0.0 {
+        let fill = lerp_color(
+            egui::Color32::TRANSPARENT,
+            accent.gamma_multiply(0.35),
+            alpha,
+        );
+        ui.painter().rect_filled(fg, PROGRESS_RADIUS, fill);
+    }
+    let text_color = lerp_color(
+        egui::Color32::TRANSPARENT,
+        crate::theme::text_muted(),
+        alpha,
+    );
+    ui.painter().text(
+        bar_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        format!("{:.0}%", fraction * 100.0),
+        egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT),
+        text_color,
+    );
 }
 
 impl Notifications {
@@ -183,6 +278,31 @@ impl Notifications {
             .collect()
     }
 
+    /// 结果通知临近到期或处于淡出窗口时安排重绘：到期帧启动淡出，
+    /// 淡出结束帧再触发 `tick` 清理，避免无输入时停在半透明或已过期状态。
+    fn schedule_expiry_repaint(&self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let fade = result_fade();
+        let mut next: Option<Duration> = None;
+        for n in &self.items {
+            if n.sticky || n.source.is_some() {
+                continue;
+            }
+            let Some(expires_at) = n.expires_at else {
+                continue;
+            };
+            let wait = if expires_at <= now {
+                (expires_at + fade).saturating_duration_since(now)
+            } else {
+                expires_at - now
+            };
+            next = Some(next.map_or(wait, |cur| cur.min(wait)));
+        }
+        if let Some(wait) = next {
+            ctx.request_repaint_after(wait + Duration::from_millis(1));
+        }
+    }
+
     /// 在歌曲标题右侧的可用区 `area` 内绘制一行状态。
     /// 只用 painter 自绘，不注册布局控件，不会撑高标题栏。
     ///
@@ -195,6 +315,7 @@ impl Notifications {
         live: Option<&TitleBarLiveStatus>,
     ) -> egui::Rect {
         self.tick();
+        self.schedule_expiry_repaint(ui.ctx());
         // 进行中的任务需要持续刷新百分比。
         if self.items.iter().any(|n| n.source.is_some()) {
             ui.ctx()
@@ -240,8 +361,19 @@ impl Notifications {
             .layout_no_wrap(row.title.clone(), font.clone(), text_color)
             .size()
             .x;
-        let has_progress = row.progress.is_some();
-        let progress_w = if has_progress { PROGRESS_W + 8.0 } else { 0.0 };
+        // 进度条只属于进行中的任务；完成/中止后的残余快照在淡出期单独绘制。
+        let progress = if row.running { row.progress } else { None };
+        let progress_w = if progress.is_some() {
+            PROGRESS_W + 8.0
+        } else {
+            0.0
+        };
+        let show_result_icon = !row.running && !row.live;
+        let icon_w = if show_result_icon {
+            RESULT_ICON_W + RESULT_ICON_GAP
+        } else {
+            0.0
+        };
         // 实时状态覆盖主槽时，进行中的任务仍以 +N 按钮保留可达性。
         let extra = if row.running {
             task_count.saturating_sub(1)
@@ -260,12 +392,23 @@ impl Notifications {
         if area.width() < MIN_W {
             return egui::Rect::NOTHING;
         }
-        let w = (PAD_X * 2.0 + progress_w + text_w + btn_w)
+        let w = (PAD_X * 2.0 + progress_w + icon_w + text_w + btn_w)
             .clamp(MIN_W, MAX_W)
             .min(area.width());
         let rect = egui::Rect::from_min_size(
             egui::pos2(area.min.x, area.center().y - BAR_H / 2.0),
             egui::vec2(w, BAR_H),
+        );
+
+        // 0 = 仅显示进度内容，1 = 结果内容完全显示。
+        // 进度任务原地转结果时目标 0→1 并行走 150ms；结果到期后目标 1→0 淡出。
+        let expired = row.expires_at.is_some_and(|at| at <= Instant::now());
+        let result_alpha = animate_f32(
+            ui.ctx(),
+            egui::Id::unique(("yinhe_toast_visibility", row.anim_id)),
+            if row.running || expired { 0.0 } else { 1.0 },
+            duration::TOAST,
+            true,
         );
 
         if ui.rect_contains_pointer(rect) {
@@ -278,10 +421,11 @@ impl Notifications {
             crate::widgets::hint::set(ui.ctx(), hint);
         }
 
-        // 左侧全高进度条：淡强调色底 + 实心进度 + 百分比居中。
-        let text_left = if let Some(p) = row.progress {
-            let bar_h = progress_h.clamp(12.0, PROGRESS_H);
-            let bar_pad = (BAR_H - bar_h) / 2.0;
+        let text_right = rect.max.x - PAD_X - btn_w;
+        let bar_h = progress_h.clamp(12.0, PROGRESS_H);
+        let bar_pad = (BAR_H - bar_h) / 2.0;
+        let mut text_left = rect.min.x + PAD_X;
+        if let Some(p) = progress {
             let bar_rect = egui::Rect::from_min_size(
                 egui::pos2(rect.min.x + bar_pad, rect.center().y - bar_h / 2.0),
                 egui::vec2(PROGRESS_W, bar_h),
@@ -301,45 +445,71 @@ impl Notifications {
                 info.value = Some(fraction as f64);
                 info
             });
-            let accent = match row.kind {
-                ToastKind::Warning => crate::theme::warning(),
-                ToastKind::Error => crate::theme::danger(),
-                ToastKind::Success => crate::theme::success(),
-                ToastKind::Info => crate::theme::accent(),
-            };
-            ui.painter()
-                .rect_filled(bar_rect, PROGRESS_RADIUS, accent.gamma_multiply(0.12));
-            let fg = egui::Rect::from_min_size(
-                bar_rect.min,
-                egui::vec2(bar_rect.width() * p.clamp(0.0, 1.0), bar_rect.height()),
-            );
-            if fg.width() > 0.0 {
-                ui.painter()
-                    .rect_filled(fg, PROGRESS_RADIUS, accent.gamma_multiply(0.35));
-            }
-            ui.painter().text(
-                bar_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0),
-                egui::FontId::proportional(crate::theme::SMALL_LABEL_FONT),
-                crate::theme::text_muted(),
-            );
-            bar_rect.max.x + 8.0
-        } else {
-            rect.min.x + PAD_X
-        };
+            paint_progress(ui, bar_rect, fraction, row.kind, 1.0);
+            text_left = bar_rect.max.x + 8.0;
+        }
 
-        let text_right = rect.max.x - PAD_X - btn_w;
-        let galley = one_line(
-            ui,
-            &row.title,
-            font,
-            text_color,
-            (text_right - text_left).max(0.0),
-        );
-        let text_y = rect.min.y + (BAR_H - galley.size().y) / 2.0;
-        ui.painter()
-            .galley(egui::pos2(text_left, text_y), galley, text_color);
+        // 进度任务转结果：旧进度条/旧进度文案随 result_alpha 淡出。
+        if !expired
+            && result_alpha < 1.0
+            && let Some(fade) = &row.progress_fade
+        {
+            let fade_alpha = 1.0 - result_alpha;
+            if fade_alpha > 0.0 {
+                let old_bar = egui::Rect::from_min_size(
+                    egui::pos2(rect.min.x + bar_pad, rect.center().y - bar_h / 2.0),
+                    egui::vec2(PROGRESS_W, bar_h),
+                );
+                paint_progress(ui, old_bar, fade.fraction, fade.kind, fade_alpha);
+                let old_text_left = old_bar.max.x + 8.0;
+                let old_color = lerp_color(
+                    egui::Color32::TRANSPARENT,
+                    crate::theme::text_muted(),
+                    fade_alpha,
+                );
+                let galley = one_line(
+                    ui,
+                    &fade.title,
+                    font.clone(),
+                    old_color,
+                    (text_right - old_text_left).max(0.0),
+                );
+                let old_y = rect.min.y + (BAR_H - galley.size().y) / 2.0;
+                ui.painter()
+                    .galley(egui::pos2(old_text_left, old_y), galley, old_color);
+            }
+        }
+
+        // 结果通知左侧紧凑状态图标（成功/警告/错误/提示），随结果内容淡入淡出。
+        if show_result_icon {
+            let (icon, icon_color) = result_icon(row.kind);
+            if result_alpha > 0.0 {
+                let color = lerp_color(egui::Color32::TRANSPARENT, icon_color, result_alpha);
+                ui.painter().text(
+                    egui::pos2(rect.min.x + PAD_X + RESULT_ICON_W / 2.0, rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    icon.codepoint,
+                    egui::FontId::new(crate::theme::ICON_FONT, icon.font_family()),
+                    color,
+                );
+            }
+            text_left = rect.min.x + PAD_X + RESULT_ICON_W + RESULT_ICON_GAP;
+        }
+
+        let main_alpha = if row.running { 1.0 } else { result_alpha };
+        if main_alpha > 0.0 {
+            let main_color = lerp_color(egui::Color32::TRANSPARENT, text_color, main_alpha);
+            let galley = one_line(
+                ui,
+                &row.title,
+                font,
+                main_color,
+                (text_right - text_left).max(0.0),
+            );
+            let text_y = rect.min.y + (BAR_H - galley.size().y) / 2.0;
+            ui.painter()
+                .galley(egui::pos2(text_left, text_y), galley, main_color);
+        }
         // 自绘文本不在 AccessKit 树里：给文本区注册一个 Label 名称（供测试/读屏）。
         let label_rect = egui::Rect::from_min_max(
             egui::pos2(text_left, rect.min.y),
@@ -363,6 +533,7 @@ impl Notifications {
         let mut dismiss = false;
         let mut run_action = false;
         let mut toggle_tasks = false;
+        let buttons_alpha = if row.running { 1.0 } else { result_alpha };
 
         if let Some(cancel) = &row.cancel.filter(|_| row.running) {
             let resp = draw_button(
@@ -372,6 +543,7 @@ impl Notifications {
                 ICON_STOP.codepoint,
                 egui::FontId::new(crate::theme::ICON_FONT, ICON_STOP.font_family()),
                 crate::theme::text_muted(),
+                buttons_alpha,
                 rust_i18n::t!("hint.toast.cancel").as_ref(),
                 "stop",
             );
@@ -390,6 +562,7 @@ impl Notifications {
                 icon.codepoint,
                 egui::FontId::new(crate::theme::ICON_FONT, icon.font_family()),
                 crate::theme::text_muted(),
+                buttons_alpha,
                 rust_i18n::t!("hint.toast.pause").as_ref(),
                 "pause",
             );
@@ -407,6 +580,7 @@ impl Notifications {
                 icon.codepoint,
                 egui::FontId::new(crate::theme::ICON_FONT, icon.font_family()),
                 crate::theme::text_muted(),
+                buttons_alpha,
                 &action_label,
                 "action",
             );
@@ -417,9 +591,6 @@ impl Notifications {
         if extra > 0 {
             let text = format!("+{extra}");
             let font = egui::FontId::proportional(crate::theme::SMALL_FONT);
-            let galley = ui
-                .painter()
-                .layout_no_wrap(text, font, crate::theme::text_muted());
             let rect = egui::Rect::from_min_size(
                 egui::pos2(cursor_x - BTN_W, rect.center().y - BTN_W / 2.0),
                 egui::vec2(BTN_W, BTN_W),
@@ -433,20 +604,30 @@ impl Notifications {
                 ui.painter().rect_filled(
                     rect,
                     3.0,
-                    crate::theme::pressed_color(crate::theme::app_bg()),
+                    lerp_color(
+                        egui::Color32::TRANSPARENT,
+                        crate::theme::pressed_color(crate::theme::app_bg()),
+                        buttons_alpha,
+                    ),
                 );
             } else if resp.hovered() {
                 ui.painter().rect_filled(
                     rect,
                     3.0,
-                    crate::theme::hover_color(crate::theme::app_bg()),
+                    lerp_color(
+                        egui::Color32::TRANSPARENT,
+                        crate::theme::hover_color(crate::theme::app_bg()),
+                        buttons_alpha,
+                    ),
                 );
             }
-            let c = if resp.hovered() || resp.is_pointer_button_down_on() {
+            let base = if resp.hovered() || resp.is_pointer_button_down_on() {
                 crate::theme::text_primary()
             } else {
                 crate::theme::text_muted()
             };
+            let c = lerp_color(egui::Color32::TRANSPARENT, base, buttons_alpha);
+            let galley = ui.painter().layout_no_wrap(text, font, c);
             ui.painter().galley(
                 egui::pos2(
                     rect.center().x - galley.size().x / 2.0,
@@ -614,5 +795,131 @@ impl Notifications {
         if self.tasks_open {
             crate::app::escape::mark_overlay_visible(ui.ctx());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::super::model::{ProgressOutcome, ProgressSource};
+    use super::super::SAVE_PROGRESS_ID;
+    use super::*;
+
+    struct TaskSource;
+
+    impl ProgressSource for TaskSource {
+        fn title(&self) -> String {
+            "Task".to_string()
+        }
+        fn fraction(&self) -> f32 {
+            0.4
+        }
+        fn cancel(&self) -> Option<Arc<AtomicBool>> {
+            None
+        }
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        n: &mut Notifications,
+        time: f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 100.0),
+            )),
+            time: Some(time),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let area = egui::Rect::from_min_size(egui::pos2(100.0, 2.0), egui::vec2(700.0, 32.0));
+            n.show_title_bar(ui, area, 18.0, None);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn text_color(shape: &egui::Shape, needle: &str) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => Some(t.fallback_color),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| text_color(s, needle)),
+            _ => None,
+        }
+    }
+
+    fn find_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Color32> {
+        shapes.iter().find_map(|cs| text_color(&cs.shape, needle))
+    }
+
+    fn has_progress_bar(shapes: &[egui::epaint::ClippedShape]) -> bool {
+        fn walk(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => {
+                    (r.rect.width() - PROGRESS_W).abs() < 0.5 && r.rect.height() >= 12.0
+                }
+                egui::Shape::Vec(v) => v.iter().any(walk),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| walk(&cs.shape))
+    }
+
+    /// 进度任务原地转结果：150ms 内旧进度条/旧文案淡出，结果图标与文案淡入。
+    #[test]
+    fn progress_finish_crossfades_to_result() {
+        let ctx = egui::Context::default();
+        ctx.add_font(egui_material_icons::font_insert());
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+            out.textures_delta.clear();
+        }
+
+        let mut n = Notifications::new();
+        n.ensure_progress(SAVE_PROGRESS_ID, ToastKind::Info, Arc::new(TaskSource));
+        let shapes = frame(&ctx, &mut n, 1.0);
+        assert!(has_progress_bar(&shapes), "进度任务应绘制进度条");
+        let task_alpha = find_text(&shapes, "Task").expect("进度文案").a();
+        assert!(task_alpha > 0);
+
+        n.finish_progress(
+            SAVE_PROGRESS_ID,
+            ProgressOutcome::Completed,
+            "Done",
+            "a.yin",
+            None,
+        );
+        // 过渡首帧从 0 开始，仍是旧进度内容。
+        let shapes = frame(&ctx, &mut n, 1.0);
+        assert!(find_text(&shapes, "Done").is_none(), "结果文案首帧尚未淡入");
+        assert!(find_text(&shapes, "Task").is_some());
+
+        let shapes = frame(&ctx, &mut n, 1.075);
+        let done = find_text(&shapes, "Done").expect("过渡中应绘制结果文案");
+        let task = find_text(&shapes, "Task").expect("过渡中仍应绘制旧进度文案");
+        assert!(
+            done.a() > 0 && done.a() < 255,
+            "结果文案应处于淡入中间态：{done:?}"
+        );
+        assert!(
+            task.a() > 0 && task.a() < task_alpha,
+            "旧进度文案应处于淡出中间态：{task:?}"
+        );
+        assert!(
+            find_text(&shapes, ICON_CHECK_CIRCLE.codepoint).is_some(),
+            "结果成功图标应随结果淡入"
+        );
+
+        let shapes = frame(&ctx, &mut n, 1.2);
+        assert!(!has_progress_bar(&shapes), "过渡结束后进度条消失");
+        assert!(find_text(&shapes, "Task").is_none(), "旧进度文案淡出后移除");
+        let done = find_text(&shapes, "Done").expect("结果文案");
+        assert_eq!(done.a(), 255);
+        assert!(
+            find_text(&shapes, ICON_CHECK_CIRCLE.codepoint).is_some(),
+            "结果图标保留"
+        );
     }
 }
