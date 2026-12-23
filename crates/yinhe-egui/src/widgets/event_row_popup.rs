@@ -234,8 +234,6 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> EventRowPopupOutc
                     let end = parse_tick(&req.loop_end_input).unwrap_or(cur_e);
                     if end > start && doc.edit.playback.set_loop_range(start, end) {
                         let _ = doc.edit.playback.set_loop_enabled(true);
-                        doc.edit.event_rows_ar.sync_loop(true);
-                        doc.edit.event_rows_pr.sync_loop(true);
                         committed_loop = true;
                         outcome.loop_changed = true;
                     }

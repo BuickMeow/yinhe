@@ -1142,15 +1142,10 @@ fn format_key(e: &KeySigEvent) -> String {
 
 /// AR/PR 左上角（标尺与轨道面板交界）的 Events 下拉按钮。
 ///
-/// 勾选控制事件行显示；默认全部关闭，不占用音轨区域高度。
+/// 勾选只控制事件行显示（与播放栏事件矩阵同源），默认全部关闭，
+/// 不占用音轨区域高度；LOOP 行的显隐不再反向开关走带循环。
 /// 全局 AR/PR 双量化选择器已统一迁到顶部操作栏。
-pub(crate) fn controls(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    state: &mut EventRowsState,
-    playback: &mut PlaybackState,
-    tpb: u32,
-) {
+pub(crate) fn controls(ui: &mut egui::Ui, rect: egui::Rect, state: &mut EventRowsState) {
     let button_rect = egui::Rect::from_min_size(
         rect.min + egui::vec2(6.0, 1.0),
         egui::vec2(
@@ -1186,27 +1181,9 @@ pub(crate) fn controls(
             crate::widgets::popup::fit_width(ui, width);
             crate::widgets::menu::popup_scroll(ui, ("event_rows_select_scroll", resp.id), |ui| {
                 for kind in EventRowKind::ALL {
-                    let mut visible = if kind == EventRowKind::Loop {
-                        playback.loop_enabled()
-                    } else {
-                        state.is_visible(kind)
-                    };
+                    let mut visible = state.is_visible(kind);
                     if crate::ui_kit::compat::checkbox(ui, &mut visible, kind.label()).changed() {
-                        if kind == EventRowKind::Loop {
-                            if visible {
-                                // Events 菜单直接开启时给一个四小节默认区间；
-                                // 播放菜单/走带按钮会用光标所在小节覆盖它。
-                                if playback.loop_range().1 <= playback.loop_range().0 {
-                                    let _ = playback.set_loop_range(0, tpb.max(1) * 16);
-                                }
-                                let _ = playback.set_loop_enabled(true);
-                            } else {
-                                let _ = playback.set_loop_enabled(false);
-                            }
-                            state.sync_loop(playback.loop_enabled());
-                        } else {
-                            state.set_visible(kind, visible);
-                        }
+                        state.set_visible(kind, visible);
                     }
                 }
             });

@@ -42,12 +42,6 @@ impl App {
         (hi > lo).then_some((lo, hi))
     }
 
-    fn sync_loop_rows(doc: &mut Document) {
-        let enabled = doc.edit.playback.loop_enabled();
-        doc.edit.event_rows_ar.sync_loop(enabled);
-        doc.edit.event_rows_pr.sync_loop(enabled);
-    }
-
     /// 播放菜单/快捷操作栏/快捷键：切换循环开关。
     pub(crate) fn toggle_loop(&mut self) {
         let enabled = self
@@ -75,7 +69,6 @@ impl App {
             }
         }
         let _ = doc.edit.playback.set_loop_enabled(enabled);
-        Self::sync_loop_rows(doc);
     }
 
     /// 播放菜单「循环选区」：把循环区间设为当前框选范围并开启。
@@ -92,7 +85,6 @@ impl App {
         if doc.edit.playback.set_loop_range(s, e) {
             let _ = doc.edit.playback.set_loop_enabled(true);
         }
-        Self::sync_loop_rows(doc);
     }
 
     /// 每帧把当前文档的 loop 状态推给音频引擎（只在变化时发送）。

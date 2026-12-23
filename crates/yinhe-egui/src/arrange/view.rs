@@ -977,14 +977,7 @@ fn draw_corner_panels(ui: &mut egui::Ui, doc: &mut Document, arr_rect: egui::Rec
     );
     ui.painter()
         .rect_filled(events_corner, 0.0, crate::theme::island_bg());
-    let tpb = doc.data.model.meta.ppq;
-    crate::widgets::event_rows::controls(
-        ui,
-        events_corner,
-        &mut doc.edit.event_rows_ar,
-        &mut doc.edit.playback,
-        tpb,
-    );
+    crate::widgets::event_rows::controls(ui, events_corner, &mut doc.edit.event_rows_ar);
 
     // ── 底部角落（音轨面板下方、横向滚动条左侧）：只铺背景 ──
     // 「添加音轨」入口已移到音轨列表末尾的占位行（与移动端一致）。

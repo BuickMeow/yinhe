@@ -842,13 +842,7 @@ pub(crate) fn draw_overlays(
             egui::pos2(rect.min.x, rect.min.y),
             egui::pos2(rect.min.x + view.keyboard_width(), rect.min.y + RULER_H),
         );
-        crate::widgets::event_rows::controls(
-            ui,
-            controls_rect,
-            event_rows,
-            playback,
-            tpb.unwrap_or(480),
-        );
+        crate::widgets::event_rows::controls(ui, controls_rect, event_rows);
     }
 
     (sel_action, event_row_edit, clip_resize, key_select_req)
