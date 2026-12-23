@@ -15,6 +15,7 @@ pub mod insert_event;
 pub mod instrument_params;
 pub mod memory_breakdown;
 pub mod new_track;
+pub mod overlap_remover;
 pub mod ppq_paste;
 pub mod project_info;
 pub mod prop_panels;

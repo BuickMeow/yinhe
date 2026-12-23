@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use yinhe_core::{TrackAudioTarget, TrackKind, YinModel};
+use yinhe_core::{
+    OrCommand, OrGrouping, OrInput, OrMode, OrOptions, OrPriority, TrackAudioTarget, TrackKind,
+    YinModel,
+};
 use yinhe_types::{AutomationTarget, PcEvent};
 
 use crate::args::{OptionDef, ParsedArgs, parse_u64_str};
@@ -450,7 +453,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
             "curve_interpolate": { "value": opts.curve_interpolate, "default": false, "description": "Linear/Curve 自动化段是否插值补事件" },
             "curve_density": { "value": opts.curve_density, "default": 1, "unit": "tick" },
             "strip_empty_tracks": { "value": opts.strip_empty_tracks, "default": true, "description": "--keep-empty-tracks 可关闭" },
-            "dedup_overlaps": { "value": opts.dedup_overlaps, "default": false, "description": "默认保留同音重叠；开启后丢弃同 key 与上一个音重叠的音符" },
+            "dedup_overlaps": { "value": opts.dedup_overlaps, "default": false, "description": "默认保留同音重叠；开启后移除同轨同 key 被完全覆盖的音符" },
             "midi_only_automation": { "value": opts.midi_only_automation, "default": false },
             "skip_muted": { "value": skip_muted, "default": false },
             "ports": { "value": "preserve_source_route", "default": "preserve_source_route", "description": "AP 轨保留源 port/channel；OwnLc 独立轨按桌面导出规则分配 Port A 空闲通道" },
@@ -470,7 +473,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
         "skipped_or_approximated": {
             "items": skipped,
             "note_overlaps": {
-                "policy": if opts.dedup_overlaps { "dedup_overlaps=true：同轨同 key 重叠音符被丢弃" } else { "默认保留全部同音叠加，不静默去重" },
+                "policy": if opts.dedup_overlaps { "dedup_overlaps=true：同轨同 key 被完全覆盖的音符被移除" } else { "默认保留全部同音叠加，不静默去重" },
                 "same_key_overlapping_note_pairs": overlap_stats.0,
                 "overlap_involving_notes": overlap_stats.1,
             },
@@ -662,16 +665,46 @@ fn collect_semantic(
         let mut notes = std::mem::take(&mut per_track_notes[track_idx]);
         if dedup_overlaps && notes.len() > 1 {
             notes.sort_unstable_by_key(|n| (n.0, n.1, n.2));
+            let opts = OrOptions {
+                grouping: OrGrouping::SameTrack,
+                mode: OrMode::RemoveCovered,
+                priority: OrPriority::OriginalOrder,
+            };
             let mut out: Vec<(u8, u32, u32, u8)> = Vec::with_capacity(notes.len());
-            let mut last_key = 0u8;
-            let mut last_end = 0u32;
-            for n in notes {
-                if !out.is_empty() && n.0 == last_key && n.1 < last_end {
-                    continue;
+            let mut start = 0usize;
+            while start < notes.len() {
+                let key = notes[start].0;
+                let mut end = start + 1;
+                while end < notes.len() && notes[end].0 == key {
+                    end += 1;
                 }
-                last_key = n.0;
-                last_end = n.2;
-                out.push(n);
+                let seg = &notes[start..end];
+                let mut keep = vec![false; seg.len()];
+                yinhe_core::run_overlap_remover(
+                    seg.iter().enumerate().map(|(i, n)| OrInput {
+                        handle: i as u32,
+                        track: 0,
+                        port: 0,
+                        channel: 0,
+                        start_tick: n.1,
+                        end_tick: n.2,
+                        velocity: n.3,
+                    }),
+                    opts,
+                    &mut |cmd| {
+                        if let OrCommand::Keep { handle } = cmd
+                            && let Some(slot) = keep.get_mut(handle as usize)
+                        {
+                            *slot = true;
+                        }
+                    },
+                );
+                for (i, n) in seg.iter().enumerate() {
+                    if keep[i] {
+                        out.push(*n);
+                    }
+                }
+                start = end;
             }
             notes = out;
         }

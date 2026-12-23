@@ -498,33 +498,66 @@ fn build_note_index(
     per_track
 }
 
-/// `dedup_overlaps`：丢弃同 key 上与上一个音符重叠的音符。
+/// `dedup_overlaps`：使用共享 OR 算法（同轨同键、移除被完全覆盖的音符）
+/// 清理导出副本；不改工程。与编辑内核共用 `yinhe_core::run_overlap_remover`，
+/// 不再维护独立的整音丢弃实现。
 fn dedup_note_index(notes: &mut Vec<NoteRef>, mut on_scan: impl FnMut(u64)) {
     if notes.len() <= 1 {
         on_scan(notes.len() as u64);
         return;
     }
-    // 桶内只保证 start_tick 有序，同 start 的 end 顺序不定；按
-    // `(key, start, end)` 排序后重叠判定与旧实现一致。相同三元组的
-    // 音符互相重叠，保留哪一个都不影响结果，用不稳定排序省临时缓冲。
+    // 按 (key, start, end) 排序，保证每个 key 段内按 start 有序。
     notes.sort_unstable_by_key(|n| (n.key, n.start_tick, n.end_tick));
-    let mut write = 0;
-    let mut last_key = 0u8;
-    let mut last_end = 0u32;
-    for read in 0..notes.len() {
-        if (read as u64).is_multiple_of(PROGRESS_NOTE_INTERVAL) {
-            on_scan(read as u64);
-        }
-        let n = notes[read];
-        if write > 0 && n.key == last_key && n.start_tick < last_end {
-            continue;
-        }
-        last_key = n.key;
-        last_end = n.end_tick;
-        notes[write] = n;
-        write += 1;
-    }
     let scanned = notes.len() as u64;
+    let opts = yinhe_core::OrOptions {
+        grouping: yinhe_core::OrGrouping::SameTrack,
+        mode: yinhe_core::OrMode::RemoveCovered,
+        priority: yinhe_core::OrPriority::OriginalOrder,
+    };
+    let mut write = 0usize;
+    let mut start = 0usize;
+    let mut out_seg: Vec<NoteRef> = Vec::new();
+    while start < notes.len() {
+        let key = notes[start].key;
+        let mut end = start + 1;
+        while end < notes.len() && notes[end].key == key {
+            end += 1;
+        }
+        out_seg.clear();
+        {
+            let seg = &notes[start..end];
+            let mut sink = |cmd: yinhe_core::OrCommand| match cmd {
+                yinhe_core::OrCommand::Keep { handle } => {
+                    if let Some(n) = seg.get(handle as usize) {
+                        out_seg.push(*n);
+                    }
+                }
+                yinhe_core::OrCommand::Remove { .. } => {}
+                // RemoveCovered 模式只产生 Keep / Remove。
+                yinhe_core::OrCommand::Modify { .. } | yinhe_core::OrCommand::AddSegment { .. } => {
+                }
+            };
+            yinhe_core::run_overlap_remover(
+                seg.iter().enumerate().map(|(i, n)| yinhe_core::OrInput {
+                    handle: i as u32,
+                    track: 0,
+                    port: 0,
+                    channel: 0,
+                    start_tick: n.start_tick,
+                    end_tick: n.end_tick,
+                    velocity: n.velocity,
+                }),
+                opts,
+                &mut sink,
+            );
+        }
+        for n in &out_seg {
+            notes[write] = *n;
+            write += 1;
+        }
+        start = end;
+        on_scan(end as u64);
+    }
     notes.truncate(write);
     on_scan(scanned);
 }

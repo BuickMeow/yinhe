@@ -458,6 +458,9 @@ impl App {
         // ── 类人化参数弹窗 ──
         self.show_humanize_dialog(&ctx);
 
+        // ── 音符去重（OR）弹窗 ──
+        self.show_overlap_remover_dialog(&ctx);
+
         // ── 新建音轨对话框 ──
         self.show_new_track_dialog(&ctx);
 
@@ -636,10 +639,45 @@ impl App {
         self.show_new_track_dialog(ctx);
         self.show_insert_dialogs(ctx);
         self.show_humanize_dialog(ctx);
+        self.show_overlap_remover_dialog(ctx);
         self.show_automation_picker(ctx);
         self.show_scale_dialog(ctx);
         self.show_project_settings_dialog(ctx);
         crate::mix::show_picker_modal(self, ctx);
+    }
+
+    /// 音符去重（OR）弹窗：后台分析、选项重算与确认应用。
+    fn show_overlap_remover_dialog(&mut self, ctx: &egui::Context) {
+        use crate::dialogs::overlap_remover::OverlapRemoverAction;
+        if !self.dialogs.overlap_remover.open {
+            return;
+        }
+        let doc_id = self.dialogs.overlap_remover.doc_id();
+        let Some(idx) = self.docs.workspace().index_of_doc(doc_id) else {
+            self.dialogs.overlap_remover.close();
+            return;
+        };
+        if self.docs.workspace().active_doc != Some(idx) {
+            self.dialogs.overlap_remover.close();
+            return;
+        }
+        let (model, revision) = {
+            let doc = &self.docs.workspace().documents[idx];
+            (doc.data.model.clone(), doc.data.revision)
+        };
+        match self
+            .dialogs
+            .overlap_remover
+            .show_modal(ctx, &model, revision)
+        {
+            OverlapRemoverAction::Apply {
+                doc_id,
+                options,
+                revision,
+            } => self.apply_overlap_remover_dialog(doc_id, options, revision),
+            OverlapRemoverAction::Cancel => self.dialogs.overlap_remover.close(),
+            OverlapRemoverAction::None => {}
+        }
     }
 
     /// 类人化参数弹窗：每帧渲染并在确认时按打开时绑定的文档/目标执行。

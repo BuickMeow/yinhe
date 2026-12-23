@@ -41,8 +41,8 @@ const EDIT_ACTIONS: [&str; 13] = [
     shortcuts::ACTION_DELETE,
 ];
 
-/// 操作类动作（框选后的批量变换，12）。
-const OPERATION_ACTIONS: [&str; 12] = [
+/// 操作类动作（框选后的批量变换 + 全局 OR，11）。
+const OPERATION_ACTIONS: [&str; 11] = [
     shortcuts::ACTION_TRANSPOSE_UP,
     shortcuts::ACTION_TRANSPOSE_DOWN,
     shortcuts::ACTION_LENGTH_DOUBLE,
@@ -53,8 +53,7 @@ const OPERATION_ACTIONS: [&str; 12] = [
     shortcuts::ACTION_FILL_GAPS,
     shortcuts::ACTION_MERGE_NOTES,
     shortcuts::ACTION_GRID_SPLIT,
-    shortcuts::ACTION_DEDUP_WITHIN_TRACK,
-    shortcuts::ACTION_DEDUP_ACROSS_TRACKS,
+    shortcuts::ACTION_OVERLAP_REMOVER,
 ];
 
 /// 播放类动作（2）。

@@ -52,8 +52,8 @@ pub const ACTION_DUPLICATE: &str = "duplicate";
 pub const ACTION_DELETE: &str = "delete";
 pub const ACTION_TRANSPOSE_UP: &str = "transpose_up";
 pub const ACTION_TRANSPOSE_DOWN: &str = "transpose_down";
-pub const ACTION_DEDUP_WITHIN_TRACK: &str = "dedup_within_track";
-pub const ACTION_DEDUP_ACROSS_TRACKS: &str = "dedup_across_tracks";
+/// 音符去重（OR）：全曲分析弹窗。
+pub const ACTION_OVERLAP_REMOVER: &str = "overlap_remover";
 /// 人性化：给选中音符注入随机偏差（时间/力度/时值）。
 pub const ACTION_HUMANIZE: &str = "humanize";
 /// 填缝：把框选内音符的终点贴合到同轨道「下一个不同的起点」。
@@ -176,8 +176,7 @@ pub const ALL_ACTION_IDS: &[&str] = &[
     ACTION_DELETE,
     ACTION_TRANSPOSE_UP,
     ACTION_TRANSPOSE_DOWN,
-    ACTION_DEDUP_WITHIN_TRACK,
-    ACTION_DEDUP_ACROSS_TRACKS,
+    ACTION_OVERLAP_REMOVER,
     ACTION_HUMANIZE,
     ACTION_FILL_GAPS,
     ACTION_MERGE_NOTES,

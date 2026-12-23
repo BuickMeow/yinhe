@@ -13,6 +13,7 @@ mod duplicate;
 mod field_edit;
 mod humanize_cleanup;
 mod move_resize;
+mod overlap_remover;
 mod scale_mode;
 mod tools;
 mod transform;

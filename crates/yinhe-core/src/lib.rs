@@ -21,6 +21,7 @@ mod model_stats;
 mod model_transform;
 mod note_hit;
 mod note_write;
+pub mod overlap_remover;
 mod selection;
 mod selection_highlight;
 mod source;
@@ -38,6 +39,10 @@ pub use model::{
 pub use model_stats::{NoteLoader, RescaleProgress};
 pub use model_transform::remove_notes_by_id_range;
 pub use note_hit::best_note_hit;
+pub use overlap_remover::{
+    OrCommand, OrGrouping, OrInput, OrMode, OrOptions, OrPriority, OrStats,
+    analyze_overlap_remover, run_overlap_remover,
+};
 pub use selection::{Selection, SelectionFilter};
 pub use selection_highlight::{
     build_exclude_table_gpu, build_selection_exclude_set, exclude_hash, exclude_key,

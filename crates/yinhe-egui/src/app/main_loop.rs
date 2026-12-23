@@ -67,8 +67,7 @@ fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
             | M::Delete
             | M::TransposeUp
             | M::TransposeDown
-            | M::DedupWithinTrack
-            | M::DedupAcrossTracks
+            | M::OverlapRemover
             | M::Humanize
             | M::FillGaps
             | M::MergeNotes
@@ -427,12 +426,8 @@ impl eframe::App for App {
                     self.handle_edit_action(action_bar::EditAction::TransposeDown, ui_ctx);
                     continue;
                 }
-                MenuAction::DedupWithinTrack => {
-                    self.handle_edit_action(action_bar::EditAction::DedupWithinTrack, ui_ctx);
-                    continue;
-                }
-                MenuAction::DedupAcrossTracks => {
-                    self.handle_edit_action(action_bar::EditAction::DedupAcrossTracks, ui_ctx);
+                MenuAction::OverlapRemover => {
+                    self.handle_edit_action(action_bar::EditAction::OverlapRemover, ui_ctx);
                     continue;
                 }
                 MenuAction::Humanize => {

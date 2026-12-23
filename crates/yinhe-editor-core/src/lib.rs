@@ -41,6 +41,9 @@ pub use document::automation_edit::AnchorField;
 pub use document::note_edit::{
     FlipAxis, HumanizeDistribution, HumanizeGateUnit, HumanizeParams, HumanizeTimingUnit, NoteField,
 };
+pub use document::note_edit::{
+    analyze_overlap_removal_on_model, analyze_overlap_removal_on_model_cancellable,
+};
 pub use document::track_ops::NewTrackSpec;
 pub use document::{Document, TrackOverride};
 pub use edit_state::{EditState, ResizeSide, SelRectState};

@@ -141,27 +141,35 @@ impl App {
         });
     }
 
-    /// 全曲去重重叠音符（黑乐谱叠音清理）；不依赖选框，无选框时同样可用。
-    pub(crate) fn dedup_overlapping_notes(&mut self, cross_track: bool) {
-        use crate::widgets::toast::model::toast_text;
-        let label = if cross_track {
-            t!("undo.dedup_across_tracks")
-        } else {
-            t!("undo.dedup_within_track")
+    /// 打开音符去重（OR）弹窗：全曲范围，不依赖选区与焦点视图。
+    pub(crate) fn open_overlap_remover_dialog(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return;
         };
-        let removed = self.with_undo_result(label.as_ref(), |doc| {
-            doc.dedup_overlapping_notes(cross_track).map(|action| {
-                let count = super::history::undo_action_note_count(&action);
-                (action, count)
-            })
-        });
-        if let Some(count) = removed {
-            self.platform.notifications.push(
-                ToastKind::Info,
-                toast_text!("toast.dedup_done", n = count),
-                "",
-            );
+        let doc = &self.docs.workspace().documents[idx];
+        self.dialogs
+            .overlap_remover
+            .open(ctx.viewport_id(), doc.doc_id);
+    }
+
+    /// OR 弹窗确认：复核文档身份与数据版本后一次应用、一条撤销。
+    pub(crate) fn apply_overlap_remover_dialog(
+        &mut self,
+        doc_id: u64,
+        options: yinhe_core::OrOptions,
+        expected_revision: u64,
+    ) {
+        let Some(idx) = self.docs.workspace().index_of_doc(doc_id) else {
+            return;
+        };
+        if self.docs.workspace().active_doc != Some(idx) {
+            return;
         }
+        if self.docs.workspace().documents[idx].data.revision != expected_revision {
+            return;
+        }
+        let label = t!("undo.overlap_remover");
+        self.with_undo(label.as_ref(), |doc| doc.overlap_removal(options));
     }
 
     /// 打开类人化参数弹窗：作用于当前明确选中的音符。

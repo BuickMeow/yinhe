@@ -74,7 +74,7 @@ pub const FILE_PIN_IDS: [&str; 17] = [
 ];
 
 /// 编辑/操作菜单按 `EditAction::pinned_index()` 排列的稳定 ID。
-pub const EDIT_PIN_IDS: [&str; 25] = [
+pub const EDIT_PIN_IDS: [&str; 24] = [
     "edit.undo",
     "edit.redo",
     "edit.cut",
@@ -89,8 +89,7 @@ pub const EDIT_PIN_IDS: [&str; 25] = [
     "op.delete",
     "op.transpose_up",
     "op.transpose_down",
-    "op.dedup_within_track",
-    "op.dedup_across_tracks",
+    "op.overlap_remover",
     "op.humanize",
     "op.fill_gaps",
     "op.merge_notes",
@@ -188,8 +187,7 @@ pub const TOP_BAR_ITEM_ORDER: &[&str] = &[
     "op.fill_gaps",
     "op.merge_notes",
     "op.grid_split",
-    "op.dedup_within_track",
-    "op.dedup_across_tracks",
+    "op.overlap_remover",
     // 插入
     "insert.track",
     "insert.marker",
@@ -320,11 +318,11 @@ mod tests {
             TopBarIsland::of_id(&layout.items[save_pos]),
             Some(TopBarIsland::File)
         );
-        layout.toggle("op.dedup_within_track");
+        layout.toggle("op.overlap_remover");
         let dedup_pos = layout
             .items
             .iter()
-            .position(|x| x == "op.dedup_within_track")
+            .position(|x| x == "op.overlap_remover")
             .unwrap();
         assert_eq!(
             layout.items[dedup_pos - 1],

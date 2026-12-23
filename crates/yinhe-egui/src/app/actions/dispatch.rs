@@ -210,14 +210,10 @@ impl App {
                 self.cancel_selection();
                 return;
             }
-            // 去重始终作用于全曲，不依赖当前焦点视图或选区；菜单、原生菜单、
-            // 工具栏和快捷键共用这一入口。
-            A::DedupWithinTrack => {
-                self.dedup_overlapping_notes(false);
-                return;
-            }
-            A::DedupAcrossTracks => {
-                self.dedup_overlapping_notes(true);
+            // OR 始终作用于全曲，不依赖当前焦点视图或选区；菜单、原生菜单、
+            // 工具栏和快捷键共用这一入口，打开分析弹窗。
+            A::OverlapRemover => {
+                self.open_overlap_remover_dialog(ctx);
                 return;
             }
             _ => {}
@@ -259,7 +255,7 @@ impl App {
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
-            A::Undo | A::Redo | A::Deselect | A::DedupWithinTrack | A::DedupAcrossTracks => {}
+            A::Undo | A::Redo | A::Deselect | A::OverlapRemover => {}
         }
     }
 
@@ -292,7 +288,7 @@ impl App {
             A::FillGaps => self.handle_selection_action(S::FillGaps, ctx),
             A::MergeNotes => self.handle_selection_action(S::MergeNotes, ctx),
             A::GridSplit => self.handle_selection_action(S::GridConfirm, ctx),
-            A::Undo | A::Redo | A::Deselect | A::DedupWithinTrack | A::DedupAcrossTracks => {}
+            A::Undo | A::Redo | A::Deselect | A::OverlapRemover => {}
         }
     }
 
@@ -326,8 +322,7 @@ impl App {
             | A::FillGaps
             | A::MergeNotes
             | A::GridSplit
-            | A::DedupWithinTrack
-            | A::DedupAcrossTracks => {}
+            | A::OverlapRemover => {}
         }
     }
 

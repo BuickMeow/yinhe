@@ -199,8 +199,8 @@ pub enum EditAction {
     Delete,
     TransposeUp,
     TransposeDown,
-    DedupWithinTrack,
-    DedupAcrossTracks,
+    /// 音符去重（OR）：全曲分析弹窗。
+    OverlapRemover,
     /// 人性化：给选中音符注入随机偏差（时间/力度/时值）。
     Humanize,
     /// 填缝：把框选内音符终点贴合到同轨道下一个不同起点（消除断续与叠音）。
@@ -220,7 +220,7 @@ pub enum EditAction {
 }
 
 impl EditAction {
-    pub const ALL: [EditAction; 25] = [
+    pub const ALL: [EditAction; 24] = [
         EditAction::Undo,
         EditAction::Redo,
         EditAction::Cut,
@@ -236,8 +236,7 @@ impl EditAction {
         EditAction::Delete,
         EditAction::TransposeUp,
         EditAction::TransposeDown,
-        EditAction::DedupWithinTrack,
-        EditAction::DedupAcrossTracks,
+        EditAction::OverlapRemover,
         EditAction::Humanize,
         EditAction::FillGaps,
         EditAction::MergeNotes,
@@ -264,18 +263,17 @@ impl EditAction {
             EditAction::Delete => 11,
             EditAction::TransposeUp => 12,
             EditAction::TransposeDown => 13,
-            EditAction::DedupWithinTrack => 14,
-            EditAction::DedupAcrossTracks => 15,
-            EditAction::Humanize => 16,
-            EditAction::FillGaps => 17,
-            EditAction::MergeNotes => 18,
-            EditAction::LengthDouble => 19,
-            EditAction::LengthHalf => 20,
-            EditAction::FlipHorizontal => 21,
-            EditAction::FlipVertical => 22,
-            EditAction::GridSplit => 23,
+            EditAction::OverlapRemover => 14,
+            EditAction::Humanize => 15,
+            EditAction::FillGaps => 16,
+            EditAction::MergeNotes => 17,
+            EditAction::LengthDouble => 18,
+            EditAction::LengthHalf => 19,
+            EditAction::FlipHorizontal => 20,
+            EditAction::FlipVertical => 21,
+            EditAction::GridSplit => 22,
             // 新增项追加在末尾，保证旧 pin 持久化数据不错位。
-            EditAction::Deselect => 24,
+            EditAction::Deselect => 23,
         }
     }
 
@@ -296,8 +294,7 @@ impl EditAction {
             EditAction::Delete => shortcuts::ACTION_DELETE,
             EditAction::TransposeUp => shortcuts::ACTION_TRANSPOSE_UP,
             EditAction::TransposeDown => shortcuts::ACTION_TRANSPOSE_DOWN,
-            EditAction::DedupWithinTrack => shortcuts::ACTION_DEDUP_WITHIN_TRACK,
-            EditAction::DedupAcrossTracks => shortcuts::ACTION_DEDUP_ACROSS_TRACKS,
+            EditAction::OverlapRemover => shortcuts::ACTION_OVERLAP_REMOVER,
             EditAction::Humanize => shortcuts::ACTION_HUMANIZE,
             EditAction::FillGaps => shortcuts::ACTION_FILL_GAPS,
             EditAction::MergeNotes => shortcuts::ACTION_MERGE_NOTES,
@@ -326,8 +323,7 @@ impl EditAction {
             EditAction::Delete => ICON_DELETE,
             EditAction::TransposeUp => ICON_DOWNLOAD,
             EditAction::TransposeDown => ICON_DOWNLOAD,
-            EditAction::DedupWithinTrack => ICON_STACK_OFF,
-            EditAction::DedupAcrossTracks => ICON_STACK_OFF,
+            EditAction::OverlapRemover => ICON_STACK_OFF,
             EditAction::Humanize => ICON_PERSON,
             EditAction::FillGaps => ICON_COMPARE_ARROWS,
             EditAction::MergeNotes => ICON_LINE_STYLE,
@@ -803,10 +799,7 @@ pub const OPERATION_GROUPS: [MenuGroup<'static, EditAction>; 4] = [
             EditAction::GridSplit,
         ],
     ),
-    MenuGroup::titled(
-        "menu.operation.group.dedup",
-        &[EditAction::DedupWithinTrack, EditAction::DedupAcrossTracks],
-    ),
+    MenuGroup::titled("menu.operation.group.dedup", &[EditAction::OverlapRemover]),
 ];
 
 pub fn tool_hint(tool: crate::widgets::tools_panel::Tool) -> String {
@@ -886,8 +879,7 @@ mod tests {
     /// 全曲去重不依赖选区：无选框、PR/AR/AM 焦点下都可用。
     #[test]
     fn dedup_actions_do_not_require_selection() {
-        assert!(!EditAction::DedupWithinTrack.needs_selection());
-        assert!(!EditAction::DedupAcrossTracks.needs_selection());
+        assert!(!EditAction::OverlapRemover.needs_selection());
         assert!(EditAction::Humanize.needs_selection());
     }
 
@@ -939,8 +931,7 @@ mod tests {
             expected_ids
         );
         assert_eq!(s.top_bar.items.len(), 12);
-        assert!(!s.top_bar.contains("op.dedup_within_track"));
-        assert!(!s.top_bar.contains("op.dedup_across_tracks"));
+        assert!(!s.top_bar.contains("op.overlap_remover"));
         assert!(
             s.top_bar.items.iter().all(|id| id.starts_with("op.")),
             "默认只钉住操作菜单动作"

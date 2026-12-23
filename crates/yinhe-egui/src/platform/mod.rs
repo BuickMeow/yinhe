@@ -36,8 +36,7 @@ pub enum MenuAction {
     Delete,
     TransposeUp,
     TransposeDown,
-    DedupWithinTrack,
-    DedupAcrossTracks,
+    OverlapRemover,
     /// 编辑菜单「人性化」：给选中音符注入随机偏差（时间/力度/时值）。
     Humanize,
     /// 编辑菜单「填缝」：把框选内音符终点贴合到下一个起点。
