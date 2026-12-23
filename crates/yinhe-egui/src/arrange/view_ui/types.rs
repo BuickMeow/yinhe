@@ -64,9 +64,7 @@ pub(crate) fn arrange_snapped_bounds(
         let ey = start.y.max(end.y);
         let lo_y = (scroll_y as f32 + sy).max(0.0);
         let hi_y = (scroll_y as f32 + ey).max(0.0);
-        let Some(hit_lo) = row_layout.hit_at_music_y(lo_y, lh) else {
-            return None;
-        };
+        let hit_lo = row_layout.hit_at_music_y(lo_y, lh)?;
         let track_lo = hit_lo.track();
         let track_hi = row_layout
             .hit_at_music_y(hi_y, lh)

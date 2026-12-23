@@ -254,6 +254,7 @@ pub(crate) fn track_lc_strip(
 }
 
 /// Master 条：固定高度电平表 + dB + SEND（无听感圆点/声像）。
+#[allow(clippy::too_many_arguments)] // 选中态由调用方预计算传入，避免每条通道扫描轨道
 pub(crate) fn master_strip(
     app: &mut App,
     ui: &mut egui::Ui,

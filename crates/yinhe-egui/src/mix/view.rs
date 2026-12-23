@@ -229,6 +229,7 @@ pub(crate) fn draw_channel_strips(
 }
 
 /// 音频通道条与每轨 LC 条。
+#[allow(clippy::too_many_arguments)] // 选中通道集合由调用方每帧预计算传入
 pub(crate) fn draw_audio_and_track_strips(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -262,6 +263,7 @@ pub(crate) fn draw_audio_and_track_strips(
 }
 
 /// 音频通道条：MIDI 条后分隔，每个音频通道一条。
+#[allow(clippy::too_many_arguments)] // 选中通道集合由调用方每帧预计算传入
 fn draw_audio_strips(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -311,6 +313,7 @@ fn draw_audio_strips(
 }
 
 /// 每轨独立 LC 条（Rack per-track 输出）。
+#[allow(clippy::too_many_arguments)] // 选中通道集合由调用方每帧预计算传入
 fn draw_track_lc_strips(
     app: &mut App,
     ui: &mut egui::Ui,
