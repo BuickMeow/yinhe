@@ -123,6 +123,17 @@ pub(crate) fn button_ex(
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
         let pressed = enabled && resp.is_pointer_button_down_on();
+        let hover_t = if enabled {
+            crate::ui_kit::animation::animate_f32(
+                ui.ctx(),
+                resp.id.with("hover_anim"),
+                if hovered && !pressed { 1.0 } else { 0.0 },
+                crate::ui_kit::animation::duration::HOVER,
+                true,
+            )
+        } else {
+            0.0
+        };
         let (bg, fg) = if !enabled {
             match kind {
                 ButtonKind::Primary | ButtonKind::Secondary | ButtonKind::Danger => {
@@ -131,51 +142,42 @@ pub(crate) fn button_ex(
                 ButtonKind::Ghost => (Color32::TRANSPARENT, tokens.color(ColorRole::Disabled)),
             }
         } else {
+            let lerp = crate::ui_kit::animation::lerp_color;
             match kind {
                 ButtonKind::Primary => {
                     let bg = if pressed {
                         tokens.palette.accent_strong
-                    } else if hovered {
-                        tokens.palette.accent_hover
                     } else {
-                        tokens.palette.accent
+                        lerp(tokens.palette.accent, tokens.palette.accent_hover, hover_t)
                     };
                     (bg, tokens.palette.on_accent)
                 }
                 ButtonKind::Secondary => {
                     let bg = if pressed {
                         tokens.palette.surface_3
-                    } else if hovered {
-                        tokens.palette.surface_hover
                     } else {
-                        tokens.palette.surface_2
+                        lerp(
+                            tokens.palette.surface_2,
+                            tokens.palette.surface_hover,
+                            hover_t,
+                        )
                     };
                     (bg, tokens.palette.text)
                 }
                 ButtonKind::Ghost => {
                     let bg = if pressed {
                         tokens.palette.surface_3
-                    } else if hovered {
-                        tokens.palette.surface_hover
                     } else {
-                        Color32::TRANSPARENT
+                        lerp(Color32::TRANSPARENT, tokens.palette.surface_hover, hover_t)
                     };
-                    (
-                        bg,
-                        if hovered {
-                            tokens.palette.text
-                        } else {
-                            tokens.palette.text_2
-                        },
-                    )
+                    let fg = lerp(tokens.palette.text_2, tokens.palette.text, hover_t);
+                    (bg, fg)
                 }
                 ButtonKind::Danger => {
                     let bg = if pressed {
                         mix(tokens.palette.danger_hover, tokens.palette.on_danger, 0.12)
-                    } else if hovered {
-                        tokens.palette.danger_hover
                     } else {
-                        tokens.palette.danger
+                        lerp(tokens.palette.danger, tokens.palette.danger_hover, hover_t)
                     };
                     (bg, tokens.palette.on_danger)
                 }
@@ -233,16 +235,33 @@ pub(crate) fn icon_button_sized(
     });
     if ui.is_rect_visible(rect) {
         let radius = tokens.px(8.0);
+        let hover_t = if enabled && !selected {
+            crate::ui_kit::animation::animate_f32(
+                ui.ctx(),
+                resp.id.with("hover_anim"),
+                if resp.hovered() && !resp.is_pointer_button_down_on() {
+                    1.0
+                } else {
+                    0.0
+                },
+                crate::ui_kit::animation::duration::HOVER,
+                true,
+            )
+        } else {
+            0.0
+        };
         let bg = if !enabled {
             Color32::TRANSPARENT
         } else if selected {
             tokens.palette.accent_soft
         } else if resp.is_pointer_button_down_on() {
             tokens.palette.surface_3
-        } else if resp.hovered() {
-            tokens.palette.surface_hover
         } else {
-            Color32::TRANSPARENT
+            crate::ui_kit::animation::lerp_color(
+                Color32::TRANSPARENT,
+                tokens.palette.surface_hover,
+                hover_t,
+            )
         };
         if bg != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, radius, bg);
