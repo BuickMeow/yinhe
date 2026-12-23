@@ -139,15 +139,28 @@ const DOCK_PAD_X: f32 = 8.0;
 
 /// 每帧绘制设备链（状态栏/播放栏之后、compute_layout 之前调用）。
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    if !app.layout.show_bottom_dock {
+    let max_h = (ui.available_height() - 160.0).max(200.0);
+    let open = app.layout.show_bottom_dock;
+    let open_t = crate::ui_kit::animation::animate_f32(
+        ui.ctx(),
+        egui::Id::unique("bottom_dock_open_anim"),
+        if open { 1.0 } else { 0.0 },
+        crate::ui_kit::animation::duration::PANEL,
+        true,
+    );
+    if !open && open_t <= 0.0 {
         return;
     }
     let Some(idx) = app.docs.workspace_mut().active_doc else {
         return;
     };
+    if open_t <= 0.0 {
+        // 打开首帧进度仍为 0：本帧先不占高度，下一帧开始 180ms 展开。
+        return;
+    }
 
-    let max_h = (ui.available_height() - 160.0).max(200.0);
-    let h = app.layout.bottom_dock_height.clamp(DOCK_MIN_H, max_h);
+    let target_h = app.layout.bottom_dock_height.clamp(DOCK_MIN_H, max_h);
+    let h = target_h * open_t;
 
     // 顶部 2px 用项目统一的 `split_handle::horizontal`（同右栏/PR 样式与交互），
     // 不用 egui Panel 原生 resizable 分隔线——它的颜色取自全局 Visuals，
