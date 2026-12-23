@@ -4,7 +4,7 @@
 //! - 设置关闭直通/未选设备 → 断开连接；
 //! - 设置选中设备 → 打开连接（设备名变更时重连）；
 //! - 连接存活 → drain 缓冲：
-//!   - 直通：NoteOn → `PreviewReq::Note`（持续音），NoteOff → Stop + 重发仍按住的键；
+//!   - 直通：NoteOn → 独立试听会话持续音，NoteOff → 只结束该键会话；
 //!   - 录音：NoteOn → 立即写入当前轨（gate=1 占位），NoteOff → 闭合 gate；
 //!     停止录音时残留音符补默认 gate，全部动作合并为一次 undo。
 
@@ -14,7 +14,7 @@ use std::time::Instant;
 use rust_i18n::t;
 
 use crate::app::App;
-use crate::piano_view::{NotePreview, PreviewReq};
+use crate::piano_view::NotePreview;
 use yinhe_editor_core::history::UndoAction;
 use yinhe_midi_io::{MidiEvent, MidiInputStream};
 
@@ -52,6 +52,7 @@ impl App {
         let device = self.settings.audio_mut().midi_input_device.clone();
         if device.is_none() {
             if self.audio.midi_input.take().is_some() {
+                self.end_all_midi_previews();
                 self.audio.midi_thru_keys.clear();
                 self.audio.midi_connected_device = None;
             }
@@ -61,6 +62,7 @@ impl App {
             return;
         };
         if self.audio.midi_connected_device.as_deref() != Some(name.as_str()) {
+            self.end_all_midi_previews();
             self.audio.midi_input = MidiInputStream::open(&name).ok();
             self.audio.midi_connected_device = if self.audio.midi_input.is_some() {
                 Some(name)
@@ -147,8 +149,6 @@ impl App {
             return;
         }
 
-        let mut previews: Vec<PreviewReq> = Vec::new();
-        let mut released: Vec<u8> = Vec::new();
         for msg in &raw {
             let Some(ev) = yinhe_midi_io::parse_event(msg) else {
                 continue;
@@ -161,18 +161,19 @@ impl App {
                     } else if self.audio.step_input {
                         self.handle_step_input_note_on(key, velocity);
                     }
-                    // 直通发声
+                    // 直通发声：每个按下的键独占一个试听会话（和弦互不影响）。
                     if let std::collections::hash_map::Entry::Vacant(e) =
                         self.audio.midi_thru_keys.entry(key)
                     {
                         e.insert(velocity);
-                        previews.push(PreviewReq::Note(NotePreview {
+                        let preview = NotePreview {
                             track: self.current_write_track(),
                             key,
                             velocity: Some(velocity),
                             target_tick: self.current_preview_tick(),
                             duration_ticks: 0,
-                        }));
+                        };
+                        self.begin_midi_preview(key, preview);
                     }
                 }
                 MidiEvent::NoteOff { key, .. } => {
@@ -180,19 +181,12 @@ impl App {
                         self.handle_recording_note_off(key);
                     }
                     if self.audio.midi_thru_keys.remove(&key).is_some() {
-                        released.push(key);
+                        self.end_midi_preview_key(key);
                     }
                 }
                 _ => {}
             }
         }
-
-        // 单键停止（只停松开的键；按住的键不受影响，和弦保持连续）。
-        for key in released {
-            self.stop_preview_key(key);
-        }
-        // MIDI 直通：叠加式（和弦保持，单键停止另发）。
-        self.send_note_previews(&previews, false);
     }
 
     /// 录音 NoteOn：向当前轨写入 gate=1 占位音符，记录 id 待闭合。

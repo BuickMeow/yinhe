@@ -389,6 +389,9 @@ impl AudioEngine {
             }
             return;
         };
+        // 乐器宿主上的插件链发生变化：该宿主的在途试听音符全部失效，
+        // 避免旧预览的 NoteOff 落到新处理器或残留卡音。
+        self.plugins.plugin_previews.retain(|p| p.dense != dense);
         if dense >= self.plugins.instruments.len() {
             // 命令与模型不同步（dense 越界）：直接退回，不越界写。
             if let Some(p) = processor {

@@ -113,12 +113,12 @@ pub struct AutomationPanelsCtx<'a> {
     pub wgpu_state: &'a Arc<eframe::egui_wgpu::RenderState>,
 }
 
-/// 音符听觉预览请求（UI 交互 → App → AudioCommand）。
-/// 预览音从目标音轨的通道发出，通道状态按目标位置（target_tick）的自动化。
+/// 音符听觉预览请求（UI 交互 → App → 试听会话命令）。
+/// 预览音跟随目标音轨的乐器/路由，通道状态按 target_tick 的自动化。
 pub(crate) enum PreviewReq {
-    /// 播放/重触发一个音符预览。`duration_ticks == 0` 表示持续音（直到 `Stop`）。
+    /// 在当前 PR 手势会话内播放/替换一组音符预览；`duration_ticks == 0` 为持续音。
     Note(NotePreview),
-    /// 停止持续音预览。
+    /// 结束当前 PR 手势试听会话（只影响 PR，不影响 MIDI 键盘会话）。
     Stop,
 }
 
@@ -130,7 +130,7 @@ pub(crate) struct NotePreview {
     pub velocity: Option<u8>,
     /// 目标位置 tick：自动化状态采样点（音符起点）。
     pub target_tick: u32,
-    /// 预览时长（tick），0 = 持续音（配合 `PreviewReq::Stop`）。
+    /// 预览时长（tick），0 = 持续音（直到当前试听会话结束）。
     pub duration_ticks: u32,
 }
 

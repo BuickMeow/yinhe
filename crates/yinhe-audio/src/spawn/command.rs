@@ -2,6 +2,9 @@ use super::*;
 
 pub type InsertTarget = yinhe_types::ChannelId;
 
+/// UI 分配的单调递增试听会话标识（临时状态，不落盘，与音符 ID 无关）。
+pub type PreviewSession = u64;
+
 pub type AmMuteMap =
     std::collections::HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMuteState>;
 
@@ -79,38 +82,20 @@ pub enum AudioCommand {
     SetAutomationDensity {
         density: u32,
     },
-    /// 音符听觉预览：替换旧组的待触发音符；已在响的旧组音符继续响满自己的 gate
-    /// （快速拖拽时若立即 NoteOff，音符会在被渲染前死掉，永远听不到）。
-    /// 每组音符应用目标位置自动化状态并 NoteOn。停止由 PreviewStop（释放）负责。
-    /// 预览走独立合成器（PreviewEngine）：不占主引擎 voice、不改播放状态。
+    /// 音符听觉预览：在 `session` 会话内设置/替换整组音符（统一内置音源与插件路由）。
+    ///
+    /// 同会话旧待触发/已响音符先停止再由新组替换；其他会话不受影响。
+    /// 所有音符共享同一预览时钟原点，目标位置自动化状态逐个跟随。
     PreviewNotes {
+        session: PreviewSession,
         notes: Vec<PreviewNoteParams>,
-        /// 替换模式（PR 拖动/铅笔）：先停掉旧组全部预览音再触发新组，
-        /// 避免拖动时多个音叠加；false（MIDI 直通）= 叠加式，和弦保持。
-        exclusive: bool,
     },
-    /// 停止全部预览音（余音自然衰减完才停）。
-    PreviewStop,
-    /// 停止单个键的预览音（MIDI 直通单键 NoteOff：只停松开的键，和弦保持）。
-    PreviewStopKey {
-        key: u8,
+    /// 结束单个试听会话：清除待触发音符，对已触发音符发正常 NoteOff/释放。
+    PreviewEnd {
+        session: PreviewSession,
     },
-    /// 乐器插件预览：把音符直接送进 MIDI 通道上挂载的插件实例（停止状态下空闲渲染出声）。
-    /// 与 `PreviewNotes`（xsynth 预览）并列：挂了插件的通道预览走这条，音色与播放一致。
-    /// 组替换语义与 `PreviewNotes` 一致（替换旧组待触发音符；已响的保留）。
-    PreviewInstrumentNotes {
-        /// MIDI 全局通道（0..256，与 `TrackData::global_channel()` 对齐）。
-        channel: u8,
-        notes: Vec<InstrumentPreviewNote>,
-        /// 替换模式：先停掉该通道旧组全部预览音再触发新组（PR 拖动不叠加）。
-        exclusive: bool,
-    },
-    /// 停止乐器插件预览。`channel` 限定 MIDI 通道（None = 全部）；
-    /// `key` 限定单个键（None = 全部，MIDI 直通单键停止用）。
-    PreviewInstrumentStop {
-        channel: Option<u8>,
-        key: Option<u8>,
-    },
+    /// 结束全部试听会话（走带 seek/stop/切文档等安全兜底）。
+    PreviewStopAll,
     /// 全量同步混音台参数（引擎 spawn / 工程加载后由 UI 推一次；Box 避免命令枚举过大）。
     SetMixerParams {
         params: Box<MixerParams>,
@@ -186,26 +171,17 @@ pub enum AudioCommand {
     },
 }
 
+#[derive(Clone, Debug)]
 pub struct PreviewNoteParams {
+    /// 音轨索引：用于 OwnLc 每轨乐器路由与内置预览输出路由。
+    pub track: u16,
     /// 全局通道（port<<4 | channel）。
     pub channel: u8,
     pub key: u8,
     pub velocity: u8,
     /// 目标位置 tick：该处的自动化状态（volume/pan/PBS/Program 等）用于预览。
     pub target_tick: u32,
-    /// 预览时长（tick）；0 = 持续音（等 `PreviewStop`）。
-    pub duration_ticks: u32,
-}
-
-pub struct InstrumentPreviewNote {
-    /// 通道内 MIDI 通道（低 4 位，与播放路径一致）。
-    pub midi_channel: u8,
-    pub key: u8,
-    /// 1 ~ 127（与编辑层一致）。
-    pub velocity: u8,
-    /// 目标位置 tick：组内音符按此差错开触发（与 xsynth 预览一致）。
-    pub target_tick: u32,
-    /// 预览时长（tick）；0 = 持续音（等 `PreviewInstrumentStop`）。
+    /// 预览时长（tick）；0 = 持续音（等 `PreviewEnd`）。
     pub duration_ticks: u32,
 }
 
@@ -252,11 +228,9 @@ impl AudioCommand {
             AudioCommand::SetIgnoreVelocity { .. } => ("SetIgnoreVelocity", true),
             AudioCommand::SetMidiOnlyAutomation { .. } => ("SetMidiOnlyAutomation", true),
             AudioCommand::SetAutomationDensity { .. } => ("SetAutomationDensity", true),
-            AudioCommand::PreviewNotes { .. } => ("PreviewNotes", false),
-            AudioCommand::PreviewStop => ("PreviewStop", false),
-            AudioCommand::PreviewStopKey { .. } => ("PreviewStopKey", false),
-            AudioCommand::PreviewInstrumentNotes { .. } => ("PreviewInstrumentNotes", false),
-            AudioCommand::PreviewInstrumentStop { .. } => ("PreviewInstrumentStop", false),
+            AudioCommand::PreviewNotes { .. } => ("PreviewNotes", true),
+            AudioCommand::PreviewEnd { .. } => ("PreviewEnd", true),
+            AudioCommand::PreviewStopAll => ("PreviewStopAll", true),
             AudioCommand::SetMixerParams { .. } => ("SetMixerParams", true),
             AudioCommand::SetNodeStrip { .. } => ("SetNodeStrip", false),
             AudioCommand::SetMasterParams { .. } => ("SetMasterParams", false),

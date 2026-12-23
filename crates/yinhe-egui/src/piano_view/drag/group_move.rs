@@ -192,9 +192,7 @@ fn collect_visible_drag(
             continue;
         }
         ghosts.push((new_tick, new_end, new_key, info.track, info.velocity));
-        if info.velocity > 1 {
-            previews.push((new_key, info.track, new_tick, length, info.velocity));
-        }
+        previews.push((new_key, info.track, new_tick, length, info.velocity));
     }
     (ghosts, hidden, previews)
 }

@@ -239,6 +239,7 @@ pub fn preview_note(
     };
     crate::audio::preview_notes(
         vec![yinhe_audio::PreviewNoteParams {
+            track,
             channel: t.global_channel(),
             key,
             velocity,
@@ -338,6 +339,7 @@ pub fn preview_group(s: &RenderScene, d: &DragState, dt: i64, dk: i32) {
                 return;
             };
             notes.push(yinhe_audio::PreviewNoteParams {
+                track: note.track,
                 channel: t.global_channel(),
                 key: new_key,
                 velocity: note.velocity,

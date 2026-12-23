@@ -1,4 +1,4 @@
-//! 预览合成器后端（方案 C：XSynth 已移除，只用 yinhe CPU 预览）。
+//! 预览合成器后端：独立 Yinhe CPU 预览合成器与试听会话调度。
 //!
 //! `chase_channel_states` 计算目标位置的自动化状态，供 PR/MIDI 预览组装音符。
 //! `PreviewEngine` 包裹 `YinhePreview`，与主引擎共享 key map 音色。
@@ -49,18 +49,22 @@ pub(crate) fn chase_channel_states(
     states
 }
 
-/// 预览组中的一个音符（渲染器组装好后提交）。
+/// 预览组中的一个音符（引擎统一路由后提交给内置预览合成器）。
 pub(crate) struct PreviewNoteIn {
+    pub(crate) session: crate::spawn::PreviewSession,
+    /// 全局 MIDI 通道（port<<4 | channel）。
     pub(crate) channel: u8,
+    /// 音轨索引（OwnLc 输出路由）。
+    pub(crate) track: u16,
     pub(crate) key: u8,
     pub(crate) velocity: u8,
     pub(crate) duration: Option<u64>,
-    /// 目标位置自动化状态。
+    /// 目标位置自动化状态（已清洗掉 CC64 踏板）。
     pub(crate) state: ChannelState,
     /// 工程级内置音源参数（预览也跟随旋钮）。
     pub(crate) synth_params: yinhe_types::SynthParams,
-    /// 目标位置 sample（组内相对时值依据）。
-    pub(crate) target_sample: u64,
+    /// 在统一预览时钟上的绝对触发位置（所有乐器共享同一时间原点）。
+    pub(crate) trigger_at: u64,
 }
 
 /// 预览合成器后端：只用 yinhe CPU（与主引擎同族，共享 key map 音色）。
@@ -101,9 +105,15 @@ impl PreviewEngine {
         }
     }
 
-    pub(crate) fn preview_notes(&mut self, notes: Vec<PreviewNoteIn>, exclusive: bool) {
+    pub(crate) fn preview_notes(&mut self, notes: Vec<PreviewNoteIn>) {
         match self {
-            PreviewEngine::Yinhe(p) => p.preview_notes(notes, exclusive),
+            PreviewEngine::Yinhe(p) => p.preview_notes(notes),
+        }
+    }
+
+    pub(crate) fn end_session(&mut self, session: crate::spawn::PreviewSession, now: u64) {
+        match self {
+            PreviewEngine::Yinhe(p) => p.end_session(session, now),
         }
     }
 
@@ -111,9 +121,10 @@ impl PreviewEngine {
         &mut self,
         targets: &mut [B],
         frames: usize,
+        start_position: u64,
     ) {
         match self {
-            PreviewEngine::Yinhe(p) => p.render_add(targets, frames),
+            PreviewEngine::Yinhe(p) => p.render_add(targets, frames, start_position),
         }
     }
 
@@ -123,15 +134,22 @@ impl PreviewEngine {
         }
     }
 
-    pub(crate) fn stop_all(&mut self) {
+    pub(crate) fn stop_all(&mut self, now: u64) {
         match self {
-            PreviewEngine::Yinhe(p) => p.stop_all(),
+            PreviewEngine::Yinhe(p) => p.stop_all(now),
         }
     }
 
-    pub(crate) fn stop_key(&mut self, key: u8) {
+    pub(crate) fn set_track_output_dense(&mut self, map: Vec<u32>) {
         match self {
-            PreviewEngine::Yinhe(p) => p.stop_key(key),
+            PreviewEngine::Yinhe(p) => p.set_track_output_dense(map),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_triggers(&self) -> Vec<u64> {
+        match self {
+            PreviewEngine::Yinhe(p) => p.pending_triggers(),
         }
     }
 }

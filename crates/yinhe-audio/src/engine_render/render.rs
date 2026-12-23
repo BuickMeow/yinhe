@@ -51,6 +51,8 @@ impl AudioEngine {
         // 音频轨缓冲是覆盖写；整块只清一次，之后各 span 按 offset 写入。
         self.clear_audio_buffers(frames);
         self.playback.loop_wrap_offsets.clear();
+        // 本输出块内预览调度时钟的起点（块内按输出偏移推进，块末注入预览时统一前进）。
+        let preview_block_start = self.preview_clock;
 
         let mut done = 0usize;
         while done < frames {
@@ -59,7 +61,7 @@ impl AudioEngine {
                 self.rewind_to_loop_start();
                 continue;
             }
-            self.render_span(done, span);
+            self.render_span(done, span, preview_block_start + done as u64);
             done += span;
             if wrapped {
                 self.playback.loop_wrap_offsets.push(done);
@@ -185,7 +187,8 @@ impl AudioEngine {
     }
 
     /// 渲染一个连续 span 到输出缓冲的 `offset..offset+frames`。
-    fn render_span(&mut self, offset: usize, frames: usize) {
+    /// `preview_span_start` 为统一预览时钟在本段起点的绝对采样位置。
+    fn render_span(&mut self, offset: usize, frames: usize, preview_span_start: u64) {
         if frames == 0 {
             return;
         }
@@ -223,7 +226,8 @@ impl AudioEngine {
         }
 
         // 乐器插件：把本 span 累积的事件喂给各自实例，输出写进对应乐器 dense 通道。
-        self.dispatch_plugin_previews(block_start_sample, frames);
+        // 插件试听使用统一预览时钟调度，与内置预览共享时间原点。
+        self.dispatch_plugin_previews(preview_span_start, frames);
         self.render_instruments(block_start_sample, offset, frames);
         // 音频片段回放：按绝对时间混进对应音频 dense 通道（无状态）。
         self.render_audio_tracks(block_start_sample, offset, frames);
@@ -366,10 +370,13 @@ impl AudioEngine {
         }
         let block_start = self.playback.sample_position;
         self.block_start_sample = block_start;
+        let preview_start = self.preview_clock;
         self.mix.mixer.clear_channel_buffers();
-        self.dispatch_plugin_previews(block_start, frames);
+        self.dispatch_plugin_previews(preview_start, frames);
         self.render_instruments(block_start, 0, frames);
         self.inject_preview(frames);
+        // 内置预览同样经过通道 DSP（CC7/10/11/71/74），与播放和纯预览路径一致。
+        self.render_channel_dsp(frames, &[]);
         let (master_l, master_r) = self.mix.mixer.process();
         write_master(output, master_l, master_r);
     }

@@ -37,7 +37,7 @@ impl AudioEngine {
         }
         self.playback.active_notes = remaining;
         // 试听音同样停掉（暂停不该有预览在响）。
-        self.preview_instrument_stop(None, None);
+        self.stop_preview_all();
     }
 
     /// 停止（Stop）：先按暂停语义释放挂音，再回到 0；**不重置 insert /
@@ -48,7 +48,7 @@ impl AudioEngine {
     }
 
     /// 恢复（Pause 后）：重启 pause 期间被杀掉的**乐器**跨点音符。
-    /// xsynth 音符不受影响（暂停不杀 xsynth voice，恢复自然续响）。
+    /// 内置合成器音符不受影响（暂停不杀 voice，恢复自然续响）。
     pub(crate) fn resume(&mut self) {
         self.playback.playing = true;
         self.restart_crossing_instrument_notes();

@@ -704,7 +704,7 @@ impl App {
 
         // 音符听觉预览（铅笔新建/拖拽、选框拖拽触发）。
         // PR 拖动/铅笔：替换式预览（拖动时不叠加，只响当前组）。
-        self.send_note_previews(&preview_reqs, true);
+        self.send_note_previews(&preview_reqs);
 
         // Handle piano-view events
         if let Some(event) = piano_event {

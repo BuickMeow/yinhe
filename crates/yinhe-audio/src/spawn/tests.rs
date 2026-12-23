@@ -53,9 +53,11 @@ fn structural_commands_use_reliable_channel() {
     );
     assert!(AudioCommand::SetIgnoreVelocity { threshold: 1 }.is_reliable());
     assert!(AudioCommand::SetAutomationDensity { density: 1 }.is_reliable());
+    // 试听会话控制必须保序必达（松手停止不能因有界通道满被丢弃）。
+    assert!(AudioCommand::PreviewEnd { session: 1 }.is_reliable());
+    assert!(AudioCommand::PreviewStopAll.is_reliable());
     // 可重发/可合并的普通命令仍走有界通道（满了丢弃、下一次操作自愈）。
     assert!(!AudioCommand::RefreshLatency.is_reliable());
-    assert!(!AudioCommand::PreviewStop.is_reliable());
 }
 
 /// 命令分类单点定义回归：每个变体都必须有具体诊断名（不再有 "Other"
@@ -125,35 +127,14 @@ fn command_meta_classifies_every_variant() {
         ),
         (
             AudioCommand::PreviewNotes {
+                session: 1,
                 notes: Vec::new(),
-                exclusive: false,
             },
             "PreviewNotes",
-            false,
+            true,
         ),
-        (AudioCommand::PreviewStop, "PreviewStop", false),
-        (
-            AudioCommand::PreviewStopKey { key: 60 },
-            "PreviewStopKey",
-            false,
-        ),
-        (
-            AudioCommand::PreviewInstrumentNotes {
-                channel: 0,
-                notes: Vec::new(),
-                exclusive: false,
-            },
-            "PreviewInstrumentNotes",
-            false,
-        ),
-        (
-            AudioCommand::PreviewInstrumentStop {
-                channel: None,
-                key: None,
-            },
-            "PreviewInstrumentStop",
-            false,
-        ),
+        (AudioCommand::PreviewEnd { session: 1 }, "PreviewEnd", true),
+        (AudioCommand::PreviewStopAll, "PreviewStopAll", true),
         (
             AudioCommand::SetMixerParams {
                 params: Box::new(MixerParams::default()),

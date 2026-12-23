@@ -103,7 +103,7 @@ pub(crate) fn sel_press(
                         crate::piano_view::NotePreview {
                             track: note.track,
                             key,
-                            velocity: (note.velocity > 1).then_some(note.velocity),
+                            velocity: Some(note.velocity),
                             target_tick: note.start_tick,
                             duration_ticks: note.end_tick.saturating_sub(note.start_tick),
                         },
@@ -323,7 +323,7 @@ pub(crate) fn sel_press(
                         )
                     });
                     // 点击选中音符出声：立即预览当前可见的选中音符（dk=0）。
-                    // 先剔除哑音（vel ≤ 1），精确力度阈值过滤在 `send_note_previews`。
+                    // 力度阈值统一在 `send_note_previews` 按设置过滤。
                     let main_len = view.main_axis_len(content_rect.width(), content_rect.height());
                     let (tick_lo_f, tick_hi_f) = view.visible_main_range(main_len);
                     let tick_lo = tick_lo_f.max(0.0).floor().min(u32::MAX as f64) as u32;
@@ -345,7 +345,6 @@ pub(crate) fn sel_press(
                         );
                         state.preview_reqs = visible_notes
                             .into_iter()
-                            .filter(|info| info.velocity > 1)
                             .map(|info| {
                                 crate::piano_view::PreviewReq::Note(
                                     crate::piano_view::NotePreview {

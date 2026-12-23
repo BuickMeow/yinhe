@@ -33,7 +33,7 @@ mod handle;
 mod stream;
 mod worker;
 
-pub use command::{AudioCommand, InsertTarget, InstrumentPreviewNote, PreviewNoteParams};
+pub use command::{AudioCommand, InsertTarget, PreviewNoteParams, PreviewSession};
 pub use device::{discover_sample_rates, list_input_devices, list_output_devices};
 pub use handle::{AudioHandle, CpalAudioHandle};
 pub use stream::spawn_cpal_audio;

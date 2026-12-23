@@ -456,6 +456,7 @@ impl App {
 
         // 过户：把新文档状态推给现有引擎（`send_initial_audio_state` 的增量
         // 版本——音色库已覆盖，跳过 SetSoundFonts/SetPolyphony）。
+        self.reset_preview_sessions();
         let doc = &self.docs.workspace().documents[idx];
         let Some(audio) = self.audio.state.handle.as_ref() else {
             return false;
@@ -1321,71 +1322,37 @@ impl App {
         self.audio.state.last_playback_tick = doc.edit.cursor_tick;
     }
 
-    /// 发送音符听觉预览请求（铅笔新建/拖拽、选框拖拽产生）。
+    /// 把 PR 框架产生的试听请求映射到当前 PR 手势会话。
     ///
-    /// - 通道 = 目标音轨的全局通道；
-    /// - 目标位置自动化状态 = `target_tick` 处的自动化（渲染器按 target_tick chase）；
-    /// - 时长换算用目标位置的 Tempo（tempo_map 自动变速）；
-    /// - 力度缺省时用该音轨最近修改力度（default_velocity）。
-    ///
-    /// 整组合并成一条 `PreviewNotes` 命令发送（替换旧组待触发音符；正在响的音符
-    /// 继续响满 gate，松手时由 Stop 统一停止；且不占命令通道额度）。
-    /// 时刻全在 tick 域（与编辑层一致），渲染线程内部转 sample。
-    /// `exclusive`：PR 拖动/铅笔的替换式预览（同一时刻只响当前组）；
-    /// MIDI 直通用 false（叠加式，和弦保持）。
-    pub(crate) fn send_note_previews(
-        &self,
-        reqs: &[crate::piano_view::PreviewReq],
-        exclusive: bool,
-    ) {
+    /// - 同一连续手势内的多个 Note 复用同一会话（替换当前组，不叠加）；
+    /// - `Stop` 只结束 PR 会话，不影响 MIDI 键盘会话；
+    /// - 力度筛选统一走设置（`ignore_velocity`），所有试听入口共用同一规则。
+    pub(crate) fn send_note_previews(&mut self, reqs: &[crate::piano_view::PreviewReq]) {
         if reqs.is_empty() {
             return;
         }
-        let (Some(idx), Some(audio)) = (
-            self.docs.workspace().active_doc,
-            self.audio.state.handle.as_ref(),
-        ) else {
-            return;
-        };
-        let doc = &self.docs.workspace().documents[idx];
-        let model = &doc.data.model;
+        let ignore_velocity = self.settings.audio().ignore_velocity;
+        let active_doc = self.docs.workspace().active_doc;
         let mut notes: Vec<yinhe_audio::PreviewNoteParams> = Vec::new();
-        // 该 MIDI 通道挂载了可用插件实例 → 插件预览（音色与播放一致）；
-        // 否则 XSynth 预览。
-        let mut plugin_notes: Vec<(u8, Vec<yinhe_audio::InstrumentPreviewNote>)> = Vec::new();
-        let rack = self.mix_host.instrument_racks.get(idx);
+        let mut had_note_req = false;
         let mut stop = false;
-        for req in reqs {
-            match req {
-                crate::piano_view::PreviewReq::Note(p) => {
-                    let Some(track) = model.tracks.get(p.track as usize) else {
-                        continue;
-                    };
-                    let velocity = p
-                        .velocity
-                        .unwrap_or_else(|| doc.edit.default_velocity(p.track));
-                    // 忽略力度 ≤ 设置阈值的音符（黑乐谱隐藏音符），与播放筛除一致。
-                    // 统一在此过滤：所有预览产生点（PR 点击/拖动/铅笔/MIDI 直通）共用。
-                    if !self.settings.audio().is_velocity_audible(velocity) {
-                        continue;
-                    }
-                    let plugin_channel = rack
-                        .is_some_and(|r| r.has_instance(track.global_channel()))
-                        .then_some(track.global_channel());
-                    if let Some(ch) = plugin_channel {
-                        let note = yinhe_audio::InstrumentPreviewNote {
-                            midi_channel: track.channel,
-                            key: p.key,
-                            velocity,
-                            target_tick: p.target_tick,
-                            duration_ticks: p.duration_ticks,
+        if let Some(idx) = active_doc {
+            let doc = &self.docs.workspace().documents[idx];
+            for req in reqs {
+                match req {
+                    crate::piano_view::PreviewReq::Note(p) => {
+                        had_note_req = true;
+                        let Some(track) = doc.data.model.tracks.get(p.track as usize) else {
+                            continue;
                         };
-                        match plugin_notes.iter_mut().find(|(c, _)| *c == ch) {
-                            Some((_, list)) => list.push(note),
-                            None => plugin_notes.push((ch, vec![note])),
+                        let velocity = p
+                            .velocity
+                            .unwrap_or_else(|| doc.edit.default_velocity(p.track));
+                        if velocity <= ignore_velocity {
+                            continue;
                         }
-                    } else {
                         notes.push(yinhe_audio::PreviewNoteParams {
+                            track: p.track,
                             channel: track.global_channel(),
                             key: p.key,
                             velocity,
@@ -1393,78 +1360,119 @@ impl App {
                             duration_ticks: p.duration_ticks,
                         });
                     }
+                    crate::piano_view::PreviewReq::Stop => stop = true,
                 }
-                crate::piano_view::PreviewReq::Stop => stop = true,
             }
         }
-        // 同帧出现 Stop（Create 松手）时优先停止；否则整组替换。
-        if stop {
-            // Stop 走快速路径标志（渲染忙时命令通道满会丢命令，标志保证松手即停）。
-            audio.handle.request_preview_stop();
-            audio.handle.send(yinhe_audio::AudioCommand::PreviewStop);
+
+        // Stop 与 Note 分别映射到 PR 会话的结束/替换；每个命令都走可靠保序通道。
+        let end_session = if stop {
+            self.audio.previews.end_pr()
+        } else if notes.is_empty() && had_note_req {
+            // 当前组全部被力度筛选过滤：结束旧组，避免上一帧声音残留。
+            self.audio.previews.end_pr()
+        } else {
+            None
+        };
+        let new_session = if notes.is_empty() {
+            None
+        } else {
+            Some(self.audio.previews.pr_session())
+        };
+        let Some(audio) = self.audio.state.handle.as_ref() else {
+            return;
+        };
+        if let Some(session) = end_session {
             audio
                 .handle
-                .send(yinhe_audio::AudioCommand::PreviewInstrumentStop {
-                    channel: None,
-                    key: None,
-                });
-        } else if !notes.is_empty() || !plugin_notes.is_empty() {
-            // 新预览组：清除待消费的 Stop 请求，避免被渲染器当作"松手后的堆积旧组"跳过。
-            audio.handle.clear_preview_stop();
-            if !notes.is_empty() {
-                audio
-                    .handle
-                    .send(yinhe_audio::AudioCommand::PreviewNotes { notes, exclusive });
+                .send(yinhe_audio::AudioCommand::PreviewEnd { session });
+        }
+        if let Some(session) = new_session {
+            audio
+                .handle
+                .send(yinhe_audio::AudioCommand::PreviewNotes { session, notes });
+        }
+    }
+
+    /// 在指定试听会话内提交单条 MIDI 直通音符（独立会话，按力度设置过滤）。
+    pub(crate) fn send_preview_session_notes(
+        &mut self,
+        session: yinhe_audio::PreviewSession,
+        previews: &[crate::piano_view::NotePreview],
+    ) {
+        let ignore_velocity = self.settings.audio().ignore_velocity;
+        let active_doc = self.docs.workspace().active_doc;
+        let Some(idx) = active_doc else {
+            return;
+        };
+        let doc = &self.docs.workspace().documents[idx];
+        let mut notes = Vec::with_capacity(previews.len());
+        for p in previews {
+            let Some(track) = doc.data.model.tracks.get(p.track as usize) else {
+                continue;
+            };
+            let velocity = p
+                .velocity
+                .unwrap_or_else(|| doc.edit.default_velocity(p.track));
+            if velocity <= ignore_velocity {
+                continue;
             }
-            for (channel, notes) in plugin_notes {
+            notes.push(yinhe_audio::PreviewNoteParams {
+                track: p.track,
+                channel: track.global_channel(),
+                key: p.key,
+                velocity,
+                target_tick: p.target_tick,
+                duration_ticks: p.duration_ticks,
+            });
+        }
+        if notes.is_empty() {
+            return;
+        }
+        if let Some(audio) = self.audio.state.handle.as_ref() {
+            audio
+                .handle
+                .send(yinhe_audio::AudioCommand::PreviewNotes { session, notes });
+        }
+    }
+
+    /// 开始一个 MIDI 直通单键会话并发送持续音。
+    pub(crate) fn begin_midi_preview(&mut self, key: u8, preview: crate::piano_view::NotePreview) {
+        let session = self.audio.previews.begin_midi(key);
+        self.send_preview_session_notes(session, &[preview]);
+    }
+
+    /// 结束指定 MIDI 键的试听会话（只影响该键，不误伤 PR 或其他按键）。
+    pub(crate) fn end_midi_preview_key(&mut self, key: u8) {
+        let Some(session) = self.audio.previews.end_midi(key) else {
+            return;
+        };
+        if let Some(audio) = self.audio.state.handle.as_ref() {
+            audio
+                .handle
+                .send(yinhe_audio::AudioCommand::PreviewEnd { session });
+        }
+    }
+
+    /// 结束所有 MIDI 直通会话（设备断开/切换、文档切换用）。
+    pub(crate) fn end_all_midi_previews(&mut self) {
+        let sessions = self.audio.previews.end_all_midi();
+        if sessions.is_empty() {
+            return;
+        }
+        if let Some(audio) = self.audio.state.handle.as_ref() {
+            for session in sessions {
                 audio
                     .handle
-                    .send(yinhe_audio::AudioCommand::PreviewInstrumentNotes {
-                        channel,
-                        notes,
-                        exclusive,
-                    });
+                    .send(yinhe_audio::AudioCommand::PreviewEnd { session });
             }
         }
     }
 
-    /// MIDI 直通单键 NoteOff：只停该键的预览音（xsynth + 乐器插件通道），和弦保持。
-    pub(crate) fn stop_preview_key(&self, key: u8) {
-        let (Some(idx), Some(audio)) = (
-            self.docs.workspace().active_doc,
-            self.audio.state.handle.as_ref(),
-        ) else {
-            return;
-        };
-        audio
-            .handle
-            .send(yinhe_audio::AudioCommand::PreviewStopKey { key });
-        let doc = &self.docs.workspace().documents[idx];
-        let Some(track) = doc
-            .data
-            .model
-            .tracks
-            .get(self.current_write_track() as usize)
-        else {
-            return;
-        };
-        if track.kind != yinhe_core::TrackKind::Midi {
-            return;
-        }
-        let ch = track.global_channel();
-        if self
-            .mix_host
-            .instrument_racks
-            .get(idx)
-            .is_some_and(|r| r.has_instance(ch))
-        {
-            audio
-                .handle
-                .send(yinhe_audio::AudioCommand::PreviewInstrumentStop {
-                    channel: Some(ch),
-                    key: Some(key),
-                });
-        }
+    /// 清空试听会话归属（引擎重建/切文档后新引擎从零开始）。
+    pub(crate) fn reset_preview_sessions(&mut self) {
+        self.audio.previews.reset();
+        self.audio.midi_thru_keys.clear();
     }
 
     /// Tear down audio (e.g. on new project or settings change).
@@ -1520,6 +1528,7 @@ impl App {
                 .unwrap_or(usize::MAX);
             self.audio.state.pending_teardown_returns = Some((rx, return_doc));
         }
+        self.reset_preview_sessions();
         self.audio.state.active_doc = None;
         self.audio.state.last_channel_layout = None;
         self.audio.state.engine_key = None;

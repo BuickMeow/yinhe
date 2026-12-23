@@ -75,9 +75,6 @@ pub struct AudioHandle {
     pub(crate) duration_samples: Arc<AtomicU64>,
     /// 由 cpal 流错误回调置位。UI 每帧查询，若为 true 应弹窗提示用户重启。
     pub(crate) stream_error: Arc<AtomicBool>,
-    /// 预览 Stop 快速路径标志：渲染线程每轮消费。命令通道满（渲染忙时
-    /// `PreviewStop` 命令可能被丢弃）也保证松手即停。
-    pub(crate) preview_stop_flag: Arc<AtomicBool>,
     /// 欠载累计样本数（立体声交错）：播放中 cpal 回调补零的总量。
     pub(crate) underrun_samples: Arc<AtomicU64>,
     /// 已完成加载的音色库 port 数（worker 每完成一 port +1）。
@@ -139,12 +136,6 @@ impl AudioHandle {
         }
     }
 
-    /// 请求立即停止全部预览音。不依赖命令通道（渲染忙时通道满会丢命令），
-    /// 由渲染线程每轮消费标志，保证松手即停。
-    pub fn request_preview_stop(&self) {
-        self.preview_stop_flag.store(true, Ordering::Release);
-    }
-
     /// latest-wins：轨道 mute/solo 掩码必达。命令通道满合并时 `SkipTracks`
     /// 命令可能被丢弃，本槽保证 renderer 每轮总能拿到**最新**掩码。
     pub fn set_skip_tracks(&self, skip: Vec<bool>) {
@@ -154,12 +145,6 @@ impl AudioHandle {
     /// latest-wins：AM lane M/S 旁通集必达（见 [`Self::set_skip_tracks`]）。
     pub fn set_am_ms(&self, am_ms: Arc<AmMuteMap>) {
         *self.pending_am_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(am_ms);
-    }
-
-    /// 开始新预览组时清除待消费的停止请求，避免新组被渲染器当作
-    /// "松手后的堆积旧组"跳过。
-    pub fn clear_preview_stop(&self) {
-        self.preview_stop_flag.store(false, Ordering::Release);
     }
 
     pub fn sample_position(&self) -> u64 {

@@ -2406,6 +2406,41 @@ fn note_drag_release_stops_preview_even_with_no_visible_ghost() {
     );
 }
 
+/// 回归：PR 预览产生点不再写死 velocity > 1；力度筛选只由 App 的音频设置决定。
+#[test]
+fn note_drag_preview_emits_velocity_one_for_app_filter() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 0, 100, 0, 1)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 480, 80, 100, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 480.0, 80, 100), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let out = run_sel_frame(
+        &ctx,
+        press_event(egui::pos2(120.0, 375.0)),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &std::collections::HashSet::new(),
+        Some(0),
+    );
+    assert!(
+        out.1
+            .iter()
+            .any(|p| matches!(p, crate::piano_view::PreviewReq::Note(n) if n.velocity == Some(1))),
+        "力度 1 应交给 App 按设置决定是否可听"
+    );
+}
+
 /// 回归：拖动 ghost 的视口裁剪必须与渲染层同源（方向感知 API + 内容区尺寸）。
 /// 曾误用 `visible_tick_range(music_rect.width())` / `visible_cross_range(...height())`
 /// —— music_rect 比 content_rect 少一个面板宽度，对应 tick 被当作视口外，
@@ -3589,7 +3624,7 @@ fn escape_cancels_active_selection_drag_and_restores_rect() {
     );
     let before = sel_rect.rects.clone();
     crate::app::escape::request(&ctx);
-    let _ = run_sel_frame(
+    let (_, escape_previews, _) = run_sel_frame(
         &ctx,
         drag_event(egui::pos2(450.0, 375.0)),
         &mut view,
@@ -3601,6 +3636,12 @@ fn escape_cancels_active_selection_drag_and_restores_rect() {
         &mut sel_rect,
         &std::collections::HashSet::new(),
         Some(0),
+    );
+    assert!(
+        escape_previews
+            .iter()
+            .any(|p| matches!(p, crate::piano_view::PreviewReq::Stop)),
+        "Esc 取消手势必须结束当前试听会话"
     );
     assert!(
         !crate::app::escape::finish_frame(&ctx),

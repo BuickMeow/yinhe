@@ -710,6 +710,7 @@ fn tap_note_impl(x: f32, y: f32, delete_on_hit: bool, add_on_empty: bool) -> i32
                 && let Some(t) = doc.data.model.tracks.get(track)
             {
                 preview = Some(yinhe_audio::PreviewNoteParams {
+                    track: track as u16,
                     channel: t.global_channel(),
                     key,
                     velocity: DEFAULT_VELOCITY,
@@ -894,6 +895,7 @@ pub fn end(x: f32, y: f32) {
             && let Some(t) = doc.data.model.tracks.get(track)
         {
             pencil_preview = Some(yinhe_audio::PreviewNoteParams {
+                track: track as u16,
                 channel: t.global_channel(),
                 key: d.key,
                 velocity: DEFAULT_VELOCITY,

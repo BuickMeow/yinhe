@@ -6,7 +6,7 @@ use crate::engine::AudioEngine;
 
 impl AudioEngine {
     /// MIDI 通道 `channel` 上已挂载插件乐器时的 dense 索引；
-    /// 通道未激活或使用默认 XSynth（未挂插件）时返回 None。
+    /// 通道未激活或使用内置合成器（未挂插件）时返回 None。
     pub(crate) fn channel_plugin_dense(&self, channel: u8) -> Option<usize> {
         let dense = self.channel_layout.dense_for(channel as usize);
         if dense == u32::MAX {
@@ -24,91 +24,68 @@ impl AudioEngine {
         self.plugins.instruments.iter().any(|s| s.is_some())
     }
 
-    /// 插件预览：登记音符，NoteOn/NoteOff 由 `dispatch_plugin_previews` 按块调度。
-    /// 组替换语义与 xsynth 预览一致：清掉该通道旧的**待触发**音符；
-    /// 已触发的保留（快速拖动时每个音都能听到）。组内按 target_tick 错开触发。
-    pub(crate) fn preview_instrument_notes(
-        &mut self,
-        channel: u8,
-        notes: Vec<crate::spawn::InstrumentPreviewNote>,
-        exclusive: bool,
-    ) {
-        let Some(dense) = self.channel_plugin_dense(channel) else {
-            return;
-        };
-        if exclusive {
-            // 拖动替换：旧组该通道的全部预览音（含已响）停掉，只保留当前组。
-            self.preview_instrument_stop(Some(channel), None);
-        }
-        self.plugins
-            .plugin_previews
-            .retain(|p| !(p.dense == dense && !p.triggered));
-        if notes.is_empty() {
-            return;
-        }
-        // 位置换算：模型未加载（无 tempo map）时全部立即触发。
-        let has_tempo = self.playback.yin_model.is_some();
-        let min_tick = notes.iter().map(|n| n.target_tick).min().unwrap_or(0);
-        let base_sample = self.tick_to_sample(min_tick);
-        let base_on = self.playback.sample_position;
-        for n in notes {
-            let on_sample = if has_tempo {
-                base_on
-                    + self
-                        .tick_to_sample(n.target_tick)
-                        .saturating_sub(base_sample)
-            } else {
-                base_on
-            };
-            let off_sample = if n.duration_ticks > 0 && has_tempo {
-                let start = self.tick_to_sample(n.target_tick);
-                let end = self.tick_to_sample(n.target_tick.saturating_add(n.duration_ticks));
-                Some(on_sample + end.saturating_sub(start))
-            } else {
-                None
-            };
-            self.plugins
-                .plugin_previews
-                .push(crate::engine::PluginPreviewNote {
-                    dense,
-                    midi_channel: n.midi_channel,
-                    key: n.key,
-                    velocity: n.velocity,
-                    on_sample,
-                    off_sample,
-                    triggered: false,
-                });
-        }
-    }
-
-    /// 停止插件预览：清除匹配的待触发音符 + 对已触发音符发 NoteOff。
-    /// `channel` 限定 MIDI 通道（None = 全部），`key` 限定单个键（None = 全部）。
-    pub(crate) fn preview_instrument_stop(&mut self, channel: Option<u8>, key: Option<u8>) {
-        if self.plugins.plugin_previews.is_empty() {
-            return;
-        }
-        let target_dense = channel.and_then(|ch| self.channel_plugin_dense(ch));
+    /// 停止某试听会话的插件预览：清除待触发音符，对已触发音符发 NoteOff。
+    pub(crate) fn stop_plugin_preview_session(&mut self, session: crate::spawn::PreviewSession) {
+        let mut triggered_keys = Vec::new();
         let mut i = 0;
         while i < self.plugins.plugin_previews.len() {
-            let p = &self.plugins.plugin_previews[i];
-            let matches = target_dense.map(|d| d == p.dense).unwrap_or(true)
-                && key.map(|k| k == p.key).unwrap_or(true);
-            if !matches {
+            if self.plugins.plugin_previews[i].session != session {
                 i += 1;
                 continue;
             }
             let p = self.plugins.plugin_previews.swap_remove(i);
-            if p.triggered
-                && let Some(slot) = self
-                    .plugins
-                    .instruments
-                    .get_mut(p.dense)
-                    .and_then(|s| s.as_mut())
+            if p.triggered {
+                triggered_keys.push((p.dense, p.midi_channel, p.key));
+            }
+        }
+        triggered_keys.sort_unstable();
+        triggered_keys.dedup();
+        for (dense, midi_channel, key) in triggered_keys {
+            // 同键仍有其他会话的已触发预览在响：插件 NoteOff 会掐掉同键所有
+            // 发声，延迟到最后一个持有该键的会话结束再发，不误伤其他会话。
+            let still_owned = self.plugins.plugin_previews.iter().any(|o| {
+                o.triggered && o.dense == dense && o.midi_channel == midi_channel && o.key == key
+            });
+            if still_owned {
+                continue;
+            }
+            if let Some(slot) = self
+                .plugins
+                .instruments
+                .get_mut(dense)
+                .and_then(|s| s.as_mut())
             {
                 slot.events.push(PluginEvent::NoteOff {
                     time: 0,
-                    channel: p.midi_channel,
-                    key: p.key,
+                    channel: midi_channel,
+                    key,
+                    velocity: 0.0,
+                });
+            }
+        }
+    }
+
+    /// 停止全部插件预览（走带/切文档安全兜底）。
+    pub(crate) fn stop_all_plugin_previews(&mut self) {
+        let notes = std::mem::take(&mut self.plugins.plugin_previews);
+        let mut keys: Vec<(usize, u8, u8)> = notes
+            .iter()
+            .filter(|p| p.triggered)
+            .map(|p| (p.dense, p.midi_channel, p.key))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for (dense, midi_channel, key) in keys {
+            if let Some(slot) = self
+                .plugins
+                .instruments
+                .get_mut(dense)
+                .and_then(|s| s.as_mut())
+            {
+                slot.events.push(PluginEvent::NoteOff {
+                    time: 0,
+                    channel: midi_channel,
+                    key,
                     velocity: 0.0,
                 });
             }
@@ -116,11 +93,14 @@ impl AudioEngine {
     }
 
     /// 每块调度插件预览的 NoteOn/NoteOff（在 `render_instruments` 之前调用）。
+    ///
+    /// `block_start` 是统一预览时钟的块/段起点；`frames` 为本段帧数。
     pub(super) fn dispatch_plugin_previews(&mut self, block_start: u64, frames: usize) {
-        if self.plugins.plugin_previews.is_empty() {
+        if frames == 0 || self.plugins.plugin_previews.is_empty() {
             return;
         }
-        let block_end = block_start + frames as u64;
+        let block_end = block_start.saturating_add(frames as u64);
+        let max_time = frames.saturating_sub(1) as u64;
         let mut i = 0;
         while i < self.plugins.plugin_previews.len() {
             let (dense, midi_channel, key, velocity, on_sample, off_sample, triggered) = {
@@ -136,17 +116,20 @@ impl AudioEngine {
                 )
             };
             if !triggered {
-                if on_sample > block_end {
+                if on_sample >= block_end {
                     i += 1;
                     continue;
                 }
-                let time = on_sample.saturating_sub(block_start).min(frames as u64) as u32;
+                let time = on_sample.saturating_sub(block_start).min(max_time) as u32;
                 if let Some(slot) = self
                     .plugins
                     .instruments
                     .get_mut(dense)
                     .and_then(|s| s.as_mut())
                 {
+                    for data in &self.plugins.plugin_previews[i].state_events {
+                        slot.events.push(PluginEvent::Midi { time, data: *data });
+                    }
                     slot.events.push(PluginEvent::NoteOn {
                         time,
                         channel: midi_channel,
@@ -155,32 +138,44 @@ impl AudioEngine {
                     });
                 }
                 self.plugins.plugin_previews[i].triggered = true;
-                i += 1;
-                continue;
             }
-            let Some(off) = off_sample else {
-                i += 1;
-                continue;
-            };
-            if off > block_end {
-                i += 1;
-                continue;
-            }
-            let time = off.saturating_sub(block_start).min(frames as u64) as u32;
-            if let Some(slot) = self
-                .plugins
-                .instruments
-                .get_mut(dense)
-                .and_then(|s| s.as_mut())
+            // 已触发音符到期（同一段内可触发并结束短音符）。
+            if let Some(off) = off_sample
+                && (off < block_end || off <= block_start)
             {
-                slot.events.push(PluginEvent::NoteOff {
-                    time,
-                    channel: midi_channel,
-                    key,
-                    velocity: 0.0,
-                });
+                let time = off.saturating_sub(block_start).min(max_time) as u32;
+                // 同键还有其他会话在响：本次到期不发 NoteOff（避免掐掉别的会话），
+                // 等最后一个持有者结束/到期时统一释放。
+                let still_owned = self
+                    .plugins
+                    .plugin_previews
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| {
+                        j != i
+                            && o.triggered
+                            && o.dense == dense
+                            && o.midi_channel == midi_channel
+                            && o.key == key
+                    });
+                if !still_owned
+                    && let Some(slot) = self
+                        .plugins
+                        .instruments
+                        .get_mut(dense)
+                        .and_then(|s| s.as_mut())
+                {
+                    slot.events.push(PluginEvent::NoteOff {
+                        time,
+                        channel: midi_channel,
+                        key,
+                        velocity: 0.0,
+                    });
+                }
+                self.plugins.plugin_previews.swap_remove(i);
+            } else {
+                i += 1;
             }
-            self.plugins.plugin_previews.swap_remove(i);
         }
     }
 
@@ -200,8 +195,8 @@ impl AudioEngine {
     }
 
     /// 把本块累积的通道事件广播给链内各乐器实例，输出**求和**写进该通道缓冲。
-    /// 在 xsynth 段渲染之后、mixer.process() 之前调用。
-    /// 第一个乐器直接覆盖写入通道缓冲（该通道 xsynth 此时静音），后续乐器写入
+    /// 在内置合成器段渲染之后、mixer.process() 之前调用。
+    /// 第一个乐器直接覆盖写入通道缓冲（该通道内置合成器此时静音），后续乐器写入
     /// scratch 再累加。
     pub(crate) fn render_instruments(
         &mut self,

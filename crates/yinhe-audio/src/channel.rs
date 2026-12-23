@@ -258,6 +258,13 @@ impl ChannelState {
         }
     }
 
+    /// 编辑试听的状态清洗：忽略工程的 CC64 延音踏板，避免 NoteOff 后声音被踏板
+    /// 永久 hold 住。其余音色/音量/声像/弯音/音源参数照常跟随。
+    pub(crate) fn sanitize_for_preview(&mut self) {
+        self.sustain = 0;
+        self.cc_values[64] = 0;
+    }
+
     /// 计算 chase 应用时要发送的事件列表；`skip` 中标记的控制器跳过。
     /// 独立为纯函数，便于单元测试直接观察跳过行为。
     pub(crate) fn events_to_send(&self, channel: usize, skip: &ChaseSkip) -> Vec<AudioEvent> {
@@ -581,5 +588,35 @@ mod tests {
         assert!((state.pitch_bend_sensitivity - 2.0).abs() < f32::EPSILON);
         assert!((state.fine_tune - 0.0).abs() < f32::EPSILON);
         assert!((state.coarse_tune - 0.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn preview_state_clears_sustain_before_replaying_events() {
+        let mut st = ChannelState::default();
+        st.apply(&AudioEvent::Cc {
+            controller: 64,
+            value: 127.0,
+        });
+        st.apply(&AudioEvent::Cc {
+            controller: 7,
+            value: 100.0,
+        });
+        assert_eq!(st.sustain, 127);
+        st.sanitize_for_preview();
+        assert_eq!(st.sustain, 0);
+        assert_eq!(st.cc_values[64], 0);
+        let skip = ChaseSkip::default();
+        let events = st.events_to_send(0, &skip);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AudioEvent::Cc { controller: 64, value } if *value == 0.0)),
+            "编辑试听必须发送 CC64=0，不能继承工程的 127 踏板"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AudioEvent::Cc { controller: 64, value } if *value > 0.0))
+        );
     }
 }

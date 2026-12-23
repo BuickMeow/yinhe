@@ -162,6 +162,9 @@ pub(crate) struct AudioEngine {
     /// 当前渲染块的起始 sample：dispatch 时把 tick 域事件换算成块内 frame offset
     /// 喂乐器插件（`PluginEvent::time`）。render() 每块开头设置。
     pub(crate) block_start_sample: u64,
+    /// 试听调度统一时钟：只随输出渲染块推进，与走带位置无关；
+    /// 内置预览与插件预览共享同一时间原点与触发/到期判定。
+    pub(crate) preview_clock: u64,
     /// 不可变通道布局：active_mask + channel_map + num_channels。
     /// 创建后定型，若 model 结构变化必须 teardown + 重建引擎。
     pub(crate) channel_layout: ChannelLayout,
@@ -176,8 +179,10 @@ pub(crate) struct LoopChase {
     pub plugin_params: Vec<(u8, u64, u32, f32)>,
 }
 
-/// 插件预览的一条活动音符（引擎侧调度 NoteOn/NoteOff）。
+/// 插件预览的一条活动音符（引擎侧按统一预览时钟调度 NoteOn/NoteOff）。
 pub(crate) struct PluginPreviewNote {
+    /// 所属试听会话。
+    pub session: crate::spawn::PreviewSession,
     /// 乐器 dense 通道索引。
     pub dense: usize,
     /// 通道内 MIDI 通道（低 4 位）。
@@ -185,11 +190,13 @@ pub(crate) struct PluginPreviewNote {
     pub key: u8,
     /// 1 ~ 127（发送时转 0..1）。
     pub velocity: u8,
-    /// 触发位置（采样；组内按 target_tick 差错开）。
+    /// 触发位置（统一预览时钟采样；组内按 target_tick 错开）。
     pub on_sample: u64,
-    /// None = 持续音（等 `PreviewInstrumentStop`）。
+    /// None = 持续音（等 `PreviewEnd`）。
     pub off_sample: Option<u64>,
-    /// 是否已发 NoteOn（未触发的音符在新组到来时被替换）。
+    /// 触发同一时刻先发给插件的目标位置控制状态（Program/Bank/CC/PB/RPN）。
+    pub state_events: Vec<[u8; 3]>,
+    /// 是否已发 NoteOn（未触发的音符在同会话替换/结束时直接丢弃）。
     pub triggered: bool,
 }
 
@@ -314,6 +321,7 @@ impl AudioEngine {
                     channel_active: Vec::new(),
                 },
                 block_start_sample: 0,
+                preview_clock: 0,
                 channel_layout: layout,
                 sample_rate,
             }
@@ -452,10 +460,13 @@ impl AudioEngine {
             return;
         };
         let count = model.tracks.len();
-        let map = (0..count)
+        let map: Vec<u32> = (0..count)
             .map(|track| self.channel_layout.track_lc_dense(track))
             .collect();
-        self.synth.cpu_synth.set_track_output_dense(map);
+        self.synth.cpu_synth.set_track_output_dense(map.clone());
+        if let Some(preview) = self.synth.preview.as_mut() {
+            preview.set_track_output_dense(map);
+        }
     }
 
     pub(crate) fn model_loaded(&self) -> bool {
@@ -463,7 +474,7 @@ impl AudioEngine {
     }
 
     /// 是否有插件（insert/乐器）参与当前渲染。
-    /// 插件的尾音无法像 xsynth 那样用 voice_count 探测，导出尾音阶段据此
+    /// 插件的尾音无法像内置合成器那样用 voice_count 探测，导出尾音阶段据此
     /// 决定是否渲染满上限。
     pub(crate) fn has_active_plugins(&self) -> bool {
         self.mix.mixer.has_inserts() || self.plugins.instruments.iter().any(|i| i.is_some())
@@ -551,8 +562,8 @@ impl AudioEngine {
                 self.apply_synth_params(channel, params);
             }
             AudioCommand::SetSoundFonts { .. } => {
-                // 方案 C：只有 YinheCpu。音色库由 worker 预热 key map 后经
-                // `SetSoundFonts` 的异步结果路径登记；这里不直接加载 xsynth 版。
+                // 只有 YinheCpu。音色库由 worker 预热 key map 后经
+                // `SetSoundFonts` 的异步结果路径登记。
             }
             AudioCommand::SkipTracks { skip } => {
                 self.playback.skip_track = skip;
@@ -603,20 +614,15 @@ impl AudioEngine {
                 self.plugins.audio_sources.insert(uuid, decoded);
             }
             AudioCommand::RefreshLatency => self.refresh_latency(),
-            // 预览命令由渲染器处理（独立预览合成器 + 渲染时钟），引擎层忽略。
-            AudioCommand::PreviewNotes { .. }
-            | AudioCommand::PreviewStop
-            | AudioCommand::PreviewStopKey { .. } => {}
-            // 插件预览：引擎直接调度（乐器通道 NoteOn/NoteOff，停止状态空闲渲染出声）。
-            AudioCommand::PreviewInstrumentNotes {
-                channel,
-                notes,
-                exclusive,
-            } => {
-                self.preview_instrument_notes(channel, notes, exclusive);
+            // 试听预览：统一会话调度（内置预览合成器 + 乐器插件共享同一时钟）。
+            AudioCommand::PreviewNotes { session, notes } => {
+                self.apply_preview_notes(session, notes);
             }
-            AudioCommand::PreviewInstrumentStop { channel, key } => {
-                self.preview_instrument_stop(channel, key);
+            AudioCommand::PreviewEnd { session } => {
+                self.end_preview_session(session);
+            }
+            AudioCommand::PreviewStopAll => {
+                self.stop_preview_all();
             }
             // 导出由渲染器执行（导出模式状态机 + WAV 写盘），引擎层忽略。
             AudioCommand::FreezeStart { .. } => {

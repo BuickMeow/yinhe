@@ -35,6 +35,9 @@ struct AudioState {
     smooth_sample: u64,
     smooth_raw: u64,
     smooth_at: Option<Instant>,
+    /// 移动端 PR 试听会话（同一连续手势复用，stop 时结束）。
+    preview_session: Option<u64>,
+    preview_next_session: u64,
 }
 
 impl AudioState {
@@ -83,7 +86,7 @@ impl AudioState {
 /// 全局音色库条目：设置页可拖动排序 / 启用停用。
 ///
 /// 顺序即优先级：列表靠前的库先被查询，命中即覆盖靠后的库
-/// （xsynth `ChannelSoundfont` 按 `soundfonts` 顺序找第一个非空 spawner）。
+/// （内置合成器按路径列表顺序合并加载 key map）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoundfontEntry {
     pub path: String,
@@ -649,6 +652,8 @@ fn spawn_audio(layout: ChannelLayout, cursor_tick: f64, skip: Vec<bool>) -> Opti
                 smooth_sample: 0,
                 smooth_raw: 0,
                 smooth_at: None,
+                preview_session: None,
+                preview_next_session: 0,
             };
             apply_soundfonts(&mut st);
             if !st.skip.is_empty() {
@@ -817,7 +822,7 @@ pub fn sf_loading_json() -> String {
 
 /// 音色库表 JSON（设置页用）：`[{"path":..,"name":..,"enabled":..,"warnings":[..]}, ...]`。
 ///
-/// `warnings` 是该 SFZ 里 xsynth 不支持的 opcode（空数组表示没有或不是 SFZ）。
+/// `warnings` 是该 SFZ 里未支持 opcode 的提示（空数组表示没有或不是 SFZ）。
 pub fn soundfonts_json() -> String {
     let items: Vec<serde_json::Value> = soundfonts()
         .into_iter()
@@ -873,7 +878,7 @@ pub fn set_soundfonts_json(json: &str) -> i32 {
 ///
 /// 预览走音频引擎内独立的 PreviewEngine：不占主引擎 voice、不移动播放位置。
 /// 力度阈值在这里统一过滤，和真正播放的 `ignore_velocity` 一致。
-pub fn preview_notes(notes: Vec<yinhe_audio::PreviewNoteParams>, exclusive: bool) {
+pub fn preview_notes(notes: Vec<yinhe_audio::PreviewNoteParams>, _exclusive: bool) {
     let threshold = settings().ignore_velocity;
     let notes: Vec<yinhe_audio::PreviewNoteParams> = notes
         .into_iter()
@@ -896,14 +901,21 @@ pub fn preview_notes(notes: Vec<yinhe_audio::PreviewNoteParams>, exclusive: bool
     let Some(st) = guard.as_mut() else {
         return;
     };
-    // 新组提交前清掉“松手 Stop”标志，避免渲染线程把新组当成旧组丢掉。
-    st.handle.handle.clear_preview_stop();
+    let session = match st.preview_session {
+        Some(session) => session,
+        None => {
+            st.preview_next_session = st.preview_next_session.wrapping_add(1).max(1);
+            let session = st.preview_next_session;
+            st.preview_session = Some(session);
+            session
+        }
+    };
     st.handle
         .handle
-        .send(AudioCommand::PreviewNotes { notes, exclusive });
+        .send(AudioCommand::PreviewNotes { session, notes });
 }
 
-/// 停止全部音符预览（松手、取消拖拽、双指介入）。
+/// 停止当前音符预览会话（松手、取消拖拽、双指介入）。
 pub fn stop_preview() {
     let Some(mut guard) = lock_audio() else {
         return;
@@ -911,9 +923,9 @@ pub fn stop_preview() {
     let Some(st) = guard.as_mut() else {
         return;
     };
-    // 快速路径：即使普通命令通道满，松手也能立即停止。
-    st.handle.handle.request_preview_stop();
-    st.handle.handle.send(AudioCommand::PreviewStop);
+    if let Some(session) = st.preview_session.take() {
+        st.handle.handle.send(AudioCommand::PreviewEnd { session });
+    }
 }
 
 /// 音符编辑（移动/增删/改长度）：只重建 audible_notes，不中断播放。

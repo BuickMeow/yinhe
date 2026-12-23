@@ -104,7 +104,6 @@ pub(crate) fn init_renderer(
     worker_tx: Sender<WorkerCmd>,
     prepared_rx: crossbeam_channel::Receiver<WorkerResult>,
     shutdown: Arc<AtomicBool>,
-    preview_stop_flag: Arc<AtomicBool>,
     sample_position: Arc<AtomicU64>,
     playing: Arc<AtomicBool>,
     duration_samples: Arc<AtomicU64>,
@@ -163,7 +162,6 @@ pub(crate) fn init_renderer(
         worker_tx,
         prepared_rx,
         shutdown,
-        preview_stop_flag,
         sample_position,
         pending_skip,
         pending_am_ms,
@@ -323,7 +321,6 @@ pub fn spawn_cpal_audio(
     let playing = Arc::new(AtomicBool::new(false));
     let duration_samples = Arc::new(AtomicU64::new(0));
     let stream_error = Arc::new(AtomicBool::new(false));
-    let preview_stop_flag = Arc::new(AtomicBool::new(false));
 
     let device = select_output_device(device_name)?;
     let supported = device.default_format()?;
@@ -396,7 +393,6 @@ pub fn spawn_cpal_audio(
         worker_tx,
         prepared_rx,
         Arc::clone(&shutdown),
-        Arc::clone(&preview_stop_flag),
         Arc::clone(&sample_position),
         Arc::clone(&playing),
         Arc::clone(&duration_samples),
@@ -447,7 +443,6 @@ pub fn spawn_cpal_audio(
             diagnostics,
             duration_samples,
             stream_error,
-            preview_stop_flag,
             underrun_samples: Arc::clone(&underrun_samples),
             sf_loaded,
             sf_loading,

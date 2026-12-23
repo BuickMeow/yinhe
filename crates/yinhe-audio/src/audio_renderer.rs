@@ -221,8 +221,6 @@ struct AudioRenderer {
     tailing: bool,
     /// 连续静音块计数（尾音结束时停渲染）。
     tail_silent_blocks: u32,
-    /// 预览 Stop 快速路径标志（与 AudioHandle 共享）：每轮消费，通道满丢命令也必达。
-    preview_stop_flag: Arc<AtomicBool>,
     /// cpal 回调已消费的采样位置（听音位置，由回调线程更新）。
     /// 非显式 reload / 掩码切换 / 音色加载完成时，seek 与 ring 清空都锚定它，
     /// 保证播放中的编辑/切换**不移动**听音位置（只有 Play/Seek/Stop 才动）。
@@ -267,7 +265,6 @@ impl AudioRenderer {
         worker_tx: Sender<WorkerCmd>,
         prepared_rx: Receiver<WorkerResult>,
         shutdown: Arc<AtomicBool>,
-        preview_stop_flag: Arc<AtomicBool>,
         consumer_position: Arc<AtomicU64>,
         pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
         pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
@@ -295,7 +292,6 @@ impl AudioRenderer {
             fade_in_frames: 0,
             tailing: false,
             tail_silent_blocks: 0,
-            preview_stop_flag,
             consumer_position,
             pending_skip,
             pending_am_ms,
@@ -346,13 +342,6 @@ impl AudioRenderer {
             let mut did_work = self.process_commands() | self.process_worker_results();
             self.flush_insert_returns();
             self.flush_instrument_returns();
-            // 预览 Stop 快速路径：命令通道满（渲染忙时 PreviewStop 可能被丢弃）也保证
-            // 松手即停。必须在 process_commands 之后消费：处理命令期间 flag 保持置位，
-            // PreviewNotes 分支借此跳过堆积的旧预览组（松手后不再触发）。
-            if self.preview_stop_flag.swap(false, Ordering::AcqRel) {
-                self.engine.stop_preview_all();
-                did_work = true;
-            }
             if self.export.is_some() {
                 // 导出模式：不推 ring、不发布播放状态（UI 保持停止外观），
                 // 连续离线渲染；每轮仍处理命令（取消/参数/编辑）。
@@ -654,7 +643,6 @@ pub(crate) fn spawn_renderer(
     worker_tx: Sender<WorkerCmd>,
     prepared_rx: Receiver<WorkerResult>,
     shutdown: Arc<AtomicBool>,
-    preview_stop_flag: Arc<AtomicBool>,
     consumer_position: Arc<AtomicU64>,
     pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
     pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
@@ -678,7 +666,6 @@ pub(crate) fn spawn_renderer(
                 worker_tx,
                 prepared_rx,
                 shutdown,
-                preview_stop_flag,
                 consumer_position,
                 pending_skip,
                 pending_am_ms,
