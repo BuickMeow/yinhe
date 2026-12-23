@@ -370,18 +370,23 @@ pub(crate) fn sel_drag_frame_arrange(
         riff_state = None;
     }
 
+    // 释放帧先用释放点刷新 move_drag：快速拖动时最后一次移动与释放可能
+    // 合并到同一帧，否则下面的 ghost 与提交都会停在上一帧的位置。
+    if move_drag.is_some()
+        && pointer.primary_released()
+        && let Some(pos) = pointer.hover_pos()
+        && let Some((origin, _, alt)) = move_drag
+    {
+        let current = arr_move_cursor_at(view, row_layout, content_rect, data.num_tracks, pos);
+        move_drag = Some((origin, current, alt));
+    }
     if let Some((origin, _, alt)) = move_drag
         && pointer.primary_down()
         && !pointer.primary_pressed()
         && let Some(pos) = pointer.hover_pos()
     {
-        let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
-        let current_tick = view.x_to_tick(local.x);
-        let current_track_f = row_layout
-            .hit_at_music_y(local.y + view.base.scroll_y, view.lane_height())
-            .and_then(|h| h.track_opt())
-            .map(|t| t as f32)
-            .unwrap_or_else(|| data.num_tracks.saturating_sub(1) as f32);
+        let (current_tick, current_track_f) =
+            arr_move_cursor_at(view, row_layout, content_rect, data.num_tracks, pos);
         move_drag = Some((origin, (current_tick, current_track_f), alt));
         {
             let dt = super::types::snapped_selection_delta(
@@ -610,6 +615,24 @@ pub(crate) fn sel_drag_frame_arrange(
     ui.data_mut(|d| d.insert_persisted(scale_notes_id, scale_notes));
     ui.data_mut(|d| d.insert_persisted(riff_state_id, riff_state));
     (ghost_notes, hidden_notes, drag_rect)
+}
+
+/// 指针位置 → AR 移动/缩放使用的 (tick, 轨道浮点索引)。
+fn arr_move_cursor_at(
+    view: &ArrangementView,
+    row_layout: &ArRowLayout,
+    content_rect: egui::Rect,
+    num_tracks: usize,
+    pos: egui::Pos2,
+) -> (f64, f32) {
+    let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
+    let tick = view.x_to_tick(local.x);
+    let track = row_layout
+        .hit_at_music_y(local.y + view.base.scroll_y, view.lane_height())
+        .and_then(|h| h.track_opt())
+        .map(|t| t as f32)
+        .unwrap_or_else(|| num_tracks.saturating_sub(1) as f32);
+    (tick, track)
 }
 
 /// 指针（content-local）是否命中 AR 某个音符实体；用于区分选框内空白单击与点击音符。
