@@ -268,7 +268,10 @@ impl App {
         ui.painter().rect_stroke(
             area,
             crate::theme::ISLAND_RADIUS,
-            egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+            egui::Stroke::new(
+                crate::theme::ISLAND_CORNER_MASK,
+                crate::theme::workspace_bg(),
+            ),
             egui::StrokeKind::Outside,
         );
         let action = {

@@ -31,8 +31,8 @@ impl App {
         let has_mixer = layout.mixer_rect.is_positive();
 
         // 主内容区背景和 Title/Transport/Mode Bar 统一用 workspace_bg。
-        // 岛与岛之间的分隔不靠矩形填缝，而是靠每座岛向外 2px 的描边拼成 4px；
-        // 描边与背景同色，只负责把内容四角裁圆。
+        // 岛与岛之间的分隔不靠矩形填缝，而是靠每座岛向外 ISLAND_CORNER_MASK 的遮罩描边：
+        // 描边与背景同色，只负责把贴边内容的方角裁成圆形。
         ui.painter()
             .rect_filled(layout.workspace_rect, 0.0, crate::theme::workspace_bg());
 
@@ -181,14 +181,17 @@ impl App {
             crate::mix::show(self, ui, layout.mixer_rect);
         }
 
-        // 岛外描边：内容贴边画完后沿圆角向外描 2px。
-        // 相邻两岛的描边正好铺满 4px 间隙，角落沿弧走，不会形成厚楔形。
+        // 岛外圆角遮罩：内容贴边画完后沿圆角向外描 workspace_bg。
+        // 宽度必须盖过圆角弧外的方形角（见 ISLAND_CORNER_MASK），否则方角会漏出内容色。
         for island in [layout.arr_rect, layout.piano_rect, layout.mixer_rect] {
             if island.is_positive() {
                 ui.painter().rect_stroke(
                     island,
                     crate::theme::ISLAND_RADIUS,
-                    egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+                    egui::Stroke::new(
+                        crate::theme::ISLAND_CORNER_MASK,
+                        crate::theme::workspace_bg(),
+                    ),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -305,7 +308,10 @@ impl App {
             ui.painter().rect_stroke(
                 left_rect,
                 crate::theme::ISLAND_RADIUS,
-                egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+                egui::Stroke::new(
+                    crate::theme::ISLAND_CORNER_MASK,
+                    crate::theme::workspace_bg(),
+                ),
                 egui::StrokeKind::Outside,
             );
             if changed {
@@ -416,7 +422,10 @@ impl App {
             ui.painter().rect_stroke(
                 right_rect,
                 crate::theme::ISLAND_RADIUS,
-                egui::Stroke::new(crate::theme::ISLAND_OUTLINE, crate::theme::workspace_bg()),
+                egui::Stroke::new(
+                    crate::theme::ISLAND_CORNER_MASK,
+                    crate::theme::workspace_bg(),
+                ),
                 egui::StrokeKind::Outside,
             );
             if let Some(ch) = synth_config {

@@ -16,9 +16,10 @@ pub const ISLAND_GAP: f32 = 4.0;
 pub const ISLAND_RADIUS: f32 = 6.0;
 /// 靠窗口边缘的留白：主视图/右栏岛、播放栏、快捷操作栏/状态栏共用。
 pub const WINDOW_EDGE_PAD: f32 = 8.0;
-/// 岛外描边宽度 = 间隙的一半：相邻两岛的描边正好拼满 4px 间隙，
-/// 圆角处描边沿圆弧走，不会像矩形填缝那样张开成楔形。
-pub const ISLAND_OUTLINE: f32 = ISLAND_GAP * 0.5;
+/// 岛外圆角遮罩宽度：用背景色描边盖住方形内容溢到圆角外的方角。
+/// 半径 R 的圆角方形角顶点距圆心 R√2，遮罩至少要向外伸出 R(√2−1) ≈ 0.414R；
+/// 取 R/2，留出抗锯齿余量。宽度不得超过 `ISLAND_GAP`，避免相邻岛的遮罩压到对方内容。
+pub const ISLAND_CORNER_MASK: f32 = ISLAND_RADIUS * 0.5;
 /// 钢琴卷帘内容层（调式色带等）不透明度。固定值，不再暴露为设置项。
 pub const CONTENT_OPACITY: f32 = 0.7;
 
@@ -87,3 +88,20 @@ pub const AUTO_PANEL_COMBO_WIDTH_RATIO: f32 = 1.0;
 
 // ── System monitoring ──
 pub const SYS_REFRESH_INTERVAL_SECS: f64 = 0.5;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：圆角遮罩必须盖住方形角顶点（否则方角漏出内容色），且不侵入相邻岛。
+    #[test]
+    fn island_corner_mask_covers_square_corner_within_gap() {
+        let required = ISLAND_RADIUS * (std::f32::consts::SQRT_2 - 1.0);
+        let (mask, gap) = (ISLAND_CORNER_MASK, ISLAND_GAP);
+        assert!(
+            mask >= required,
+            "遮罩宽度 {mask} 盖不住圆角外方角（至少需要 {required}）"
+        );
+        assert!(mask <= gap, "遮罩宽度 {mask} 不应超过岛间隙 {gap}");
+    }
+}

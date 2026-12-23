@@ -20,7 +20,7 @@ pub(crate) fn paint(painter: &egui::Painter, rect: egui::Rect, active: bool, hov
 
     // 只在左、上两条边描 workspace_bg（基线落在内侧半个线宽处，等效 Inside 描边）；
     // 右边、下边与岛外沿齐平，不描。
-    let edge = crate::theme::ISLAND_OUTLINE;
+    let edge = crate::theme::ISLAND_GAP * 0.5;
     let stroke = egui::Stroke::new(edge, crate::theme::workspace_bg());
     painter.vline(rect.min.x + edge * 0.5, rect.y_range(), stroke);
     painter.hline(rect.x_range(), rect.min.y + edge * 0.5, stroke);
