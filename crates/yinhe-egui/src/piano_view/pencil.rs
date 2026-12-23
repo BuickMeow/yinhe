@@ -116,9 +116,17 @@ pub(crate) fn pencil_frame(
         );
     }
 
-    // Clear stale drag state.
+    // Clear stale drag state：手势消失但没经过 release，同样结束本次试听。
     if drag_state.is_some() && !pointer.primary_down() && !pointer.primary_released() {
         ui.data_mut(|d| d.insert_persisted(pencil_id, Option::<PencilDrag>::None));
+        return (
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(super::PreviewReq::Stop),
+            None,
+        );
     }
 
     // 弹窗打开时跳过所有 pointer 处理，避免点击穿透

@@ -67,13 +67,22 @@ pub(crate) fn sel_drag_frame(
         state.is_dragging() || marquee_active,
     ) {
         state.cancel_all(ui, sel_rect);
-        return (Vec::new(), Vec::new(), Vec::new(), None, None, None);
+        return (
+            Vec::new(),
+            Vec::new(),
+            vec![crate::piano_view::PreviewReq::Stop],
+            None,
+            None,
+            None,
+        );
     }
     #[cfg(target_os = "macos")]
     let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command);
     #[cfg(not(target_os = "macos"))]
     let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command || i.modifiers.ctrl);
-    state.clear_stale(sel_rect, &pointer);
+    if state.clear_stale(sel_rect, &pointer) {
+        state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
+    }
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
         return (Vec::new(), Vec::new(), Vec::new(), None, None, None);
     }

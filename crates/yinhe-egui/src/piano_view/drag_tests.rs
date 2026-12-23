@@ -2349,6 +2349,63 @@ fn no_track_selection_blocks_marquee_and_drag() {
     );
 }
 
+/// 回归：松手帧原位置与目标位置都不在视口内（ghost/hidden 都为空）时，
+/// 框选移动仍必须发出 Stop，结束按下时开始的试听。
+#[test]
+fn note_drag_release_stops_preview_even_with_no_visible_ghost() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 0, 100, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 480, 80, 100, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 480.0, 80, 100), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let mut selection_scale_delta = None;
+    let mut riff_repeat = None;
+    let track_selected = std::collections::HashSet::new();
+    let mut frame = |view: &mut yinhe_types::PianoRollView, raw| {
+        run_sel_frame_full(
+            &ctx,
+            raw,
+            view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut selection_scale_delta,
+            &mut riff_repeat,
+            &mut sel_rect,
+            &track_selected,
+            Some(0),
+        )
+    };
+    let press = egui::pos2(120.0, 375.0);
+    let press_out = frame(&mut view, press_event(press));
+    assert!(
+        press_out
+            .previews
+            .iter()
+            .any(|p| matches!(p, crate::piano_view::PreviewReq::Note(_))),
+        "按下已选音符组应开始试听"
+    );
+    // 松手前视口滚到远处：原音符与目标音符都落在可见窗口外。
+    view.base.scroll_x = 6000.0;
+    let out = frame(&mut view, release_event(egui::pos2(0.0, 375.0)));
+    assert_eq!(out.ghost_count, 0, "目标位置不在视口内");
+    assert_eq!(out.hidden_count, 0, "原位置不在视口内");
+    assert!(
+        out.previews
+            .iter()
+            .any(|p| matches!(p, crate::piano_view::PreviewReq::Stop)),
+        "即使没有可见 ghost/hidden，松手也必须 Stop"
+    );
+}
+
 /// 回归：拖动 ghost 的视口裁剪必须与渲染层同源（方向感知 API + 内容区尺寸）。
 /// 曾误用 `visible_tick_range(music_rect.width())` / `visible_cross_range(...height())`
 /// —— music_rect 比 content_rect 少一个面板宽度，对应 tick 被当作视口外，

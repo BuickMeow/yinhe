@@ -294,11 +294,14 @@ impl SelDragFrameState {
     }
 
     /// 清理已 stale 的拖拽状态（指针抬起但状态未释放的兜底）。
+    /// 清理指针已抬起但状态未释放的陈旧手势，返回是否清掉了手势
+    /// （调用方据此结束可能仍在进行的试听会话）。
     pub(crate) fn clear_stale(
         &mut self,
         sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
         pointer: &egui::PointerState,
-    ) {
+    ) -> bool {
+        let mut cleared = false;
         if self.note_drag_origin.is_some() && !pointer.primary_down() && !pointer.primary_released()
         {
             self.note_drag_origin = None;
@@ -308,39 +311,48 @@ impl SelDragFrameState {
             self.note_drag_had_moved = false;
             self.note_drag_blank_in_selection = false;
             sel_rect.cancel_drag();
+            cleared = true;
         }
         if self.sel_resize_state.is_some() && !pointer.primary_down() && !pointer.primary_released()
         {
             self.sel_resize_state = None;
             self.drag_notes = None;
             sel_rect.cancel_resize();
+            cleared = true;
         }
         if self.sel_scale_state.is_some() && !pointer.primary_down() && !pointer.primary_released()
         {
             self.sel_scale_state = None;
             self.drag_notes = None;
             sel_rect.cancel_resize();
+            cleared = true;
         }
         if self.sel_riff_state.is_some() && !pointer.primary_down() && !pointer.primary_released() {
             self.sel_riff_state = None;
             sel_rect.clear_preview_rects();
+            cleared = true;
         }
         if self.transform_state.is_some() && !pointer.primary_down() && !pointer.primary_released()
         {
             self.transform_state = None;
             sel_rect.clear_preview_rects();
+            cleared = true;
         }
         if self.edge_gesture.is_some() && !pointer.primary_down() && !pointer.primary_released() {
             self.edge_gesture = None;
             self.drag_notes = None;
+            cleared = true;
         }
         if self.sel_note_resize.is_some() && !pointer.primary_down() && !pointer.primary_released()
         {
             self.sel_note_resize = None;
+            cleared = true;
         }
         if self.sel_note_move.is_some() && !pointer.primary_down() && !pointer.primary_released() {
             self.sel_note_move = None;
             self.single_note_had_moved = false;
+            cleared = true;
         }
+        cleared
     }
 }

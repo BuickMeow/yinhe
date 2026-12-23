@@ -408,12 +408,10 @@ pub(crate) fn note_drag_frame(
                     content_rect,
                     &collect_ctx,
                 );
-                let had_visible = !ghosts.is_empty() || !hidden.is_empty();
                 state.ghost_notes.extend(ghosts);
                 state.hidden_notes.extend(hidden);
-                if had_visible {
-                    state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
-                }
+                // 手势结束必须结束本次试听，与松手帧是否仍能查到可见 ghost 无关。
+                state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
                 sel_rect.end_drag();
             }
             super::free_quant::clear(ui, "free_quant_note_drag");
