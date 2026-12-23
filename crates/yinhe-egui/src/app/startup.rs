@@ -88,7 +88,7 @@ impl App {
             .send_viewport_cmd(egui::ViewportCommand::Visible(false));
 
         // 必要后台流程（与主循环同一调用顺序；纯渲染/交互相关一概跳过）。
-        self.poll_async_operations();
+        self.poll_async_operations(ui.ctx());
         self.rebuild_audio_if_needed();
         self.poll_audio_spawn();
         self.poll_audio_progress();
@@ -238,7 +238,7 @@ impl App {
             .send_viewport_cmd(egui::ViewportCommand::Visible(false));
 
         // 必要后台流程（与启动阶段同一调用集合）。
-        self.poll_async_operations();
+        self.poll_async_operations(ui.ctx());
         self.rebuild_audio_if_needed();
         self.poll_audio_spawn();
         self.poll_audio_progress();
@@ -288,7 +288,6 @@ impl App {
                 }
                 MenuAction::Open => {
                     self.handle_file_action(crate::chrome::action_bar::FileAction::Open, ui.ctx());
-                    chosen = self.jobs.file_loader.is_loading();
                 }
                 MenuAction::Settings => self
                     .handle_file_action(crate::chrome::action_bar::FileAction::Settings, ui.ctx()),
@@ -297,7 +296,6 @@ impl App {
                 }
                 MenuAction::OpenRecent(path) => {
                     self.open_recent_file(&path);
-                    chosen = self.jobs.file_loader.is_loading();
                 }
                 // 其余动作无处落地（无文档），丢弃。
                 _ => {}
@@ -319,8 +317,6 @@ impl App {
                 chosen = true;
             }
             self.handle_welcome_action(action, ui.ctx());
-            // 打开/最近：文件已开始加载才算选择成功（文件选择器取消则留在欢迎窗口）。
-            chosen |= self.jobs.file_loader.is_loading();
         }
 
         // 设置窗口：欢迎页「设置」按钮打开的窗口也在此渲染
@@ -346,7 +342,11 @@ impl App {
 
         // 用户已做出选择（新建完成 / 打开或最近文件已开始加载）→ 进入主界面；
         // 加载进度、失败提示等反馈都由主界面的 toast 承担。
-        if chosen {
+        //
+        // 打开对话框是异步 sheet：点击「打开」的当帧还没有开始加载，选定文件后
+        // 文件加载才启动（取消则始终不启动）。因此这里同时以「正在加载」为准，
+        // 对话框完成后下一帧自然进入主界面，取消则留在欢迎窗口。
+        if chosen || self.jobs.file_loader.is_loading() {
             self.startup.welcome = false;
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Visible(true));

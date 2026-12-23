@@ -75,6 +75,24 @@ struct ListState {
 /// 设置页与侧栏音色库面板共用，保证两处入口操作与样式一致。
 pub fn soundfont_toolbar(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
+    let dialog_id = egui::Id::unique("yinhe_global_soundfont_dialog");
+    if let Some(paths) = crate::file_dialog::take_ui_result(ui.ctx(), dialog_id)
+        .and_then(crate::file_dialog::DialogAnswer::into_multiple)
+    {
+        for path in paths {
+            let name = path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("SoundFont")
+                .to_string();
+            settings.global_sf_config.entries.push(SfEntry {
+                path: path.to_string_lossy().to_string(),
+                name,
+                enabled: true,
+            });
+        }
+        changed = true;
+    }
     let confirm_id = ui.make_persistent_id("soundfont_clear_confirm");
     let mut clear_requested = false;
     let add_text = t!("soundfont.add");
@@ -98,24 +116,14 @@ pub fn soundfont_toolbar(ui: &mut egui::Ui, settings: &mut AudioSettings) -> boo
                     true,
                 )
                 .clicked()
-                    && let Some(paths) =
-                        crate::file_dialog::dialog(settings, FileDialogKind::SoundFont)
-                            .add_filter("SoundFont", &["sf2", "sfz"])
-                            .pick_files()
                 {
-                    for path in paths {
-                        let name = path
-                            .file_stem()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("SoundFont")
-                            .to_string();
-                        settings.global_sf_config.entries.push(SfEntry {
-                            path: path.to_string_lossy().to_string(),
-                            name,
-                            enabled: true,
-                        });
-                    }
-                    changed = true;
+                    let dialog = crate::file_dialog::dialog(settings, FileDialogKind::SoundFont)
+                        .add_filter("SoundFont", &["sf2", "sfz"]);
+                    crate::file_dialog::request_ui(
+                        ui.ctx(),
+                        dialog_id,
+                        crate::file_dialog::multiple(dialog.pick_files()),
+                    );
                 }
             });
             cells.child_centered(1, |ui| {

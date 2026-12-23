@@ -66,6 +66,9 @@ pub(crate) struct JobCenter {
 
     // ── 异步 PPQ 重采样 ──
     pub rescale: RescaleState,
+
+    // ── 异步文件对话框（rfd 非阻塞 sheet）──
+    pub dialogs: crate::file_dialog::DialogQueue,
 }
 
 impl JobCenter {
@@ -89,6 +92,7 @@ impl JobCenter {
             freeze: crate::app::export_state::FreezeState::new(),
             midi_export: crate::app::export_state::MidiExportState::new(),
             rescale: RescaleState::new(),
+            dialogs: Default::default(),
         }
     }
 

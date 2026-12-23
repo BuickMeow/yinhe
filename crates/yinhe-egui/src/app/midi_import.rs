@@ -112,13 +112,24 @@ fn frac(progress: &AtomicU32) -> f32 {
 impl App {
     /// 文件菜单入口：选文件并开始后台解析。
     pub(crate) fn import_midi_dialog(&mut self, _ctx: &egui::Context) {
-        let Some(path) =
-            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ImportMidi)
-                .add_filter("MIDI", &["mid", "midi"])
-                .pick_file()
-        else {
+        if self.jobs.midi_import.parse.is_some() || self.jobs.midi_import.apply.is_some() {
             return;
-        };
+        }
+        let dialog =
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ImportMidi)
+                .add_filter("MIDI", &["mid", "midi"]);
+        self.begin_file_dialog(
+            move || crate::file_dialog::single(dialog.pick_file()),
+            |app, answer| {
+                let Some(path) = answer.into_single() else {
+                    return;
+                };
+                app.start_midi_import_parse(path);
+            },
+        );
+    }
+
+    fn start_midi_import_parse(&mut self, path: std::path::PathBuf) {
         if self.jobs.midi_import.parse.is_some() || self.jobs.midi_import.apply.is_some() {
             return;
         }

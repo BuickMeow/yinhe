@@ -608,8 +608,8 @@ impl App {
                 {
                     self.save_project_async(idx, path);
                 } else {
-                    // 另存为取消返回 false：保留 pending_unsaved，下一帧重新显示确认。
-                    let _ = self.save_as_dialog_for(idx);
+                    // 另存为走异步对话框；取消时保留 pending_unsaved，确认弹窗继续显示。
+                    self.save_as_dialog_for(idx);
                 }
             }
             crate::dialogs::unsaved::Action::Discard => {

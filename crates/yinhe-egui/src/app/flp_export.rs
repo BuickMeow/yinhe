@@ -69,17 +69,33 @@ impl App {
         let Some(idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
+        let Some(doc_id) = self.docs.workspace().documents.get(idx).map(|d| d.doc_id) else {
+            return;
+        };
         let default_name = self.docs.workspace_mut().documents[idx].file_name.clone();
-        let Some(path) =
+        let dialog =
             crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportFlp)
                 .add_filter(t!("file_dialog.flp").as_ref(), &["flp"])
                 .add_filter(t!("file_dialog.flp_zip").as_ref(), &["zip"])
-                .set_file_name(&default_name)
-                .save_file()
-        else {
+                .set_file_name(&default_name);
+        self.begin_file_dialog(
+            move || crate::file_dialog::single(dialog.save_file()),
+            move |app, answer| {
+                let Some(path) = answer.into_single() else {
+                    return;
+                };
+                app.start_flp_export(doc_id, path);
+            },
+        );
+    }
+
+    fn start_flp_export(&mut self, doc_id: u64, mut path: PathBuf) {
+        if self.jobs.flp_export.running {
+            return;
+        }
+        let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
             return;
         };
-        let mut path = path;
         let ext = path
             .extension()
             .and_then(|ext| ext.to_str())

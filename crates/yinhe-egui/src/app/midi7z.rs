@@ -75,6 +75,9 @@ impl App {
         let Some(idx) = self.docs.workspace_mut().active_doc else {
             return;
         };
+        let Some(doc_id) = self.docs.workspace().documents.get(idx).map(|d| d.doc_id) else {
+            return;
+        };
         let default_name = {
             let name = &self.docs.workspace_mut().documents[idx].file_name;
             let stem = std::path::Path::new(name)
@@ -88,12 +91,31 @@ impl App {
         } else {
             "7z"
         };
-        let Some(path) =
+        let dialog =
             crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportArchive)
                 .add_filter(filter_name, &[format.extension()])
-                .set_file_name(&default_name)
-                .save_file()
-        else {
+                .set_file_name(&default_name);
+        self.begin_file_dialog(
+            move || crate::file_dialog::single(dialog.save_file()),
+            move |app, answer| {
+                let Some(path) = answer.into_single() else {
+                    return;
+                };
+                app.start_midi_archive_export_to(format, doc_id, path);
+            },
+        );
+    }
+
+    fn start_midi_archive_export_to(
+        &mut self,
+        format: MidiArchiveFormat,
+        doc_id: u64,
+        path: PathBuf,
+    ) {
+        if self.jobs.midi7z.job.is_some() {
+            return;
+        }
+        let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
             return;
         };
         let path = path.with_extension(format.extension());

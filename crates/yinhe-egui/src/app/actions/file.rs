@@ -13,8 +13,6 @@ enum ExitSaveStep {
     Started,
     /// 所有脏文档都已保存，可以退出。
     Done,
-    /// 无路径文档的另存为对话框被取消：取消退出。
-    Cancelled,
 }
 
 impl App {
@@ -168,9 +166,22 @@ impl App {
             action_bar::FileAction::Open => {
                 // 打开意图是"进入编辑"，关闭可能显示中的统一面板。
                 crate::chrome::title_bar::close_launcher(ctx);
-                self.jobs.file_loader.pick_file(
-                    self.settings.audio_mut().file_tasks.midi_import_encoding,
-                    self.settings.audio_mut(),
+                if self.jobs.file_loader.is_loading() {
+                    return;
+                }
+                let encoding = self.settings.audio_mut().file_tasks.midi_import_encoding;
+                let dialog = crate::file_loader::FileLoader::open_dialog(self.settings.audio_mut());
+                self.begin_file_dialog(
+                    move || crate::file_dialog::single(dialog.pick_file()),
+                    move |app, answer| {
+                        if let Some(path) = answer.into_single()
+                            && !app.jobs.file_loader.is_loading()
+                        {
+                            app.jobs
+                                .file_loader
+                                .load_path(path.to_string_lossy().to_string(), encoding);
+                        }
+                    },
                 );
             }
             action_bar::FileAction::ImportAudio => {
@@ -274,7 +285,6 @@ impl App {
                     ExitSaveStep::Done => {
                         self.jobs.should_exit = true;
                     }
-                    ExitSaveStep::Cancelled => {}
                 }
             }
         }
@@ -296,11 +306,12 @@ impl App {
         }
     }
 
-    /// 退出流程：保存下一个脏文档。全部保存完返回 `Done`；无路径文档的
-    /// “另存为”被取消时返回 `Cancelled`（取消退出，避免死循环弹窗）。
+    /// 退出流程：保存下一个脏文档。全部保存完返回 `Done`。
+    /// 无路径文档的“另存为”走非阻塞对话框，这里返回 `Started` 等回调推进；
+    /// 用户取消对话框时由 `save_as_dialog_for_exit` 清掉 pending，取消退出。
     fn save_next_dirty_for_exit(&mut self) -> ExitSaveStep {
-        // 上一个保存任务还没结束：保持 pending，等回调推进。
-        if self.jobs.is_saving() {
+        // 上一个保存任务或另存为对话框还没结束：保持 pending，等回调推进。
+        if self.jobs.is_saving() || self.jobs.dialogs.is_busy() {
             return ExitSaveStep::Started;
         }
         let Some(idx) = self
@@ -318,11 +329,8 @@ impl App {
                 ExitSaveStep::Started
             }
             None => {
-                if self.save_as_dialog_for(idx) {
-                    ExitSaveStep::Started
-                } else {
-                    ExitSaveStep::Cancelled
-                }
+                self.save_as_dialog_for_exit(idx);
+                ExitSaveStep::Started
             }
         }
     }

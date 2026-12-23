@@ -9,6 +9,9 @@ use yinhe_editor_core::audio_settings::FileDialogKind;
 
 use crate::app::App;
 
+/// 另存为取消时的补偿动作（退出队列据此取消退出）。
+type SaveAsCancel = Box<dyn FnOnce(&mut App)>;
+
 /// 离线保存所需的文档快照（用户保存与自动保存共用）。
 /// 抓取后不再借用 `App`，可整体移动到后台线程。
 pub(crate) struct SaveSnapshot {
@@ -121,29 +124,64 @@ impl App {
 
     /// 另存为（指定文档；未保存确认弹窗的目标可能是非 active 文档）。
     /// 路径/文件名在**保存成功后**才写入（见 poll 的保存完成处理）。
-    /// 返回是否已发起保存（`false` = 用户取消了文件对话框）。
-    pub(crate) fn save_as_dialog_for(&mut self, idx: usize) -> bool {
-        let default_name = if let Some(doc) = self.docs.workspace_mut().documents.get(idx) {
-            format!("{}.yin", doc.file_name)
-        } else {
-            t!("file_dialog.untitled").to_string()
+    ///
+    /// 对话框走非阻塞 sheet：这里立即返回，选定路径后在主循环回调里发起保存；
+    /// 取消时保持原状态（未保存确认弹窗会继续显示）。
+    pub(crate) fn save_as_dialog_for(&mut self, idx: usize) {
+        self.begin_save_as(idx, None);
+    }
+
+    /// 退出队列里的另存为：取消对话框即取消退出（清掉等待推进的动作）。
+    pub(crate) fn save_as_dialog_for_exit(&mut self, idx: usize) {
+        self.begin_save_as(
+            idx,
+            Some(Box::new(|app| {
+                app.jobs.pending_unsaved = None;
+            })),
+        );
+    }
+
+    fn begin_save_as(&mut self, idx: usize, on_cancel: Option<SaveAsCancel>) {
+        let Some(doc_id) = self
+            .docs
+            .workspace()
+            .documents
+            .get(idx)
+            .map(|doc| doc.doc_id)
+        else {
+            if let Some(on_cancel) = on_cancel {
+                on_cancel(self);
+            }
+            return;
         };
-        if let Some(path) =
+        let default_name = match self.docs.workspace().documents.get(idx) {
+            Some(doc) => format!("{}.yin", doc.file_name),
+            None => t!("file_dialog.untitled").to_string(),
+        };
+        let dialog =
             crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::SaveProject)
                 .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
-                .set_file_name(&default_name)
-                .save_file()
-        {
-            let mut path_str = path.to_string_lossy().to_string();
-            // Ensure .yin extension
-            if !path_str.ends_with(".yin") {
-                path_str.push_str(".yin");
-            }
-            self.save_project_async(idx, path_str);
-            true
-        } else {
-            false
-        }
+                .set_file_name(&default_name);
+        self.begin_file_dialog(
+            move || crate::file_dialog::single(dialog.save_file()),
+            move |app, answer| {
+                if let Some(path) = answer.into_single() {
+                    let mut path_str = path.to_string_lossy().to_string();
+                    // Ensure .yin extension
+                    if !path_str.ends_with(".yin") {
+                        path_str.push_str(".yin");
+                    }
+                    if let Some(idx) = app.docs.workspace_mut().index_of_doc(doc_id) {
+                        app.save_project_async(idx, path_str);
+                        return;
+                    }
+                }
+                // 取消，或对话框期间目标文档已不存在：交给调用方处理。
+                if let Some(on_cancel) = on_cancel {
+                    on_cancel(app);
+                }
+            },
+        );
     }
 
     /// 当前 MIDI 导出选项（普通导出与合并多工程导出共用）。
@@ -176,58 +214,70 @@ impl App {
         } else {
             t!("file_dialog.export_mid").to_string()
         };
-        if let Some(path) =
+        let dialog =
             crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportMidi)
                 .add_filter("MIDI", &["mid", "midi"])
-                .set_file_name(&default_name)
-                .save_file()
-        {
-            let Some(idx) = self.docs.workspace_mut().active_doc else {
-                return;
-            };
-            let path_str = path.to_string_lossy().to_string();
-            let model = std::sync::Arc::clone(&self.docs.workspace().documents[idx].data.model);
-            let opts = self.current_midi_export_options();
-            let live = std::sync::Arc::new(std::sync::Mutex::new(
-                crate::app::export_state::MidiExportLive {
-                    progress: None,
-                    fraction: None,
-                },
-            ));
-            self.jobs.midi_export.live = std::sync::Arc::clone(&live);
-            self.jobs.midi_export.path = path_str;
-            let (tx, rx) = mpsc::channel();
-            self.jobs.midi_export.rx = Some(rx);
-            self.jobs.midi_export.running = true;
-            let path_buf = path.clone();
-            let pause = self.jobs.midi_export.pause.clone();
-            pause.store(false, std::sync::atomic::Ordering::Relaxed);
-            let spawned = std::thread::Builder::new()
-                .name("midi-export".into())
-                .spawn(move || {
-                    let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
-                        yinhe_midi::write_to_file_with_progress(&model, &path_buf, &opts, |p| {
-                            while pause.load(std::sync::atomic::Ordering::Relaxed) {
-                                std::thread::sleep(std::time::Duration::from_millis(20));
-                            }
-                            if let Ok(mut l) = live.lock() {
-                                l.progress = Some(p);
-                            }
-                        })
+                .set_file_name(&default_name);
+        self.begin_file_dialog(
+            move || crate::file_dialog::single(dialog.save_file()),
+            |app, answer| {
+                let Some(path) = answer.into_single() else {
+                    return;
+                };
+                app.start_midi_export(path);
+            },
+        );
+    }
+
+    fn start_midi_export(&mut self, path: std::path::PathBuf) {
+        if self.jobs.is_midi_exporting() {
+            return;
+        }
+        let Some(idx) = self.docs.workspace_mut().active_doc else {
+            return;
+        };
+        let path_str = path.to_string_lossy().to_string();
+        let model = std::sync::Arc::clone(&self.docs.workspace().documents[idx].data.model);
+        let opts = self.current_midi_export_options();
+        let live = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::app::export_state::MidiExportLive {
+                progress: None,
+                fraction: None,
+            },
+        ));
+        self.jobs.midi_export.live = std::sync::Arc::clone(&live);
+        self.jobs.midi_export.path = path_str;
+        let (tx, rx) = mpsc::channel();
+        self.jobs.midi_export.rx = Some(rx);
+        self.jobs.midi_export.running = true;
+        let path_buf = path.clone();
+        let pause = self.jobs.midi_export.pause.clone();
+        pause.store(false, std::sync::atomic::Ordering::Relaxed);
+        let spawned = std::thread::Builder::new()
+            .name("midi-export".into())
+            .spawn(move || {
+                let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
+                    yinhe_midi::write_to_file_with_progress(&model, &path_buf, &opts, |p| {
+                        while pause.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        if let Ok(mut l) = live.lock() {
+                            l.progress = Some(p);
+                        }
                     })
-                    .map_err(|e| (e.to_string(), e.is_storage_full()));
-                    let _ = tx.send(result);
-                });
-            if let Err(e) = spawned {
-                self.jobs.midi_export.running = false;
-                self.jobs.midi_export.rx = None;
-                self.platform.notifications.error(
-                    toast_text!("toast.midi_export_failed"),
-                    toast_text!("toast.export_thread_start_failed", e = e),
-                );
-            } else {
-                self.warn_midi_mix_automation_losses(idx);
-            }
+                })
+                .map_err(|e| (e.to_string(), e.is_storage_full()));
+                let _ = tx.send(result);
+            });
+        if let Err(e) = spawned {
+            self.jobs.midi_export.running = false;
+            self.jobs.midi_export.rx = None;
+            self.platform.notifications.error(
+                toast_text!("toast.midi_export_failed"),
+                toast_text!("toast.export_thread_start_failed", e = e),
+            );
+        } else {
+            self.warn_midi_mix_automation_losses(idx);
         }
     }
 
@@ -237,30 +287,46 @@ impl App {
         if self.jobs.is_midi_exporting() {
             return;
         }
-        let Some(files) =
-            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::Open)
-                .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
-                .pick_files()
-        else {
-            return;
-        };
-        if files.is_empty() {
+        let dialog = crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::Open)
+            .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"]);
+        self.begin_file_dialog(
+            move || crate::file_dialog::multiple(dialog.pick_files()),
+            |app, answer| {
+                let Some(files) = answer.into_multiple() else {
+                    return;
+                };
+                if files.is_empty() {
+                    return;
+                }
+                let default_name = files
+                    .first()
+                    .and_then(|path| path.file_stem())
+                    .and_then(|stem| stem.to_str())
+                    .map(|stem| format!("{stem}.mid"))
+                    .unwrap_or_else(|| "merged.mid".to_string());
+                let dialog = crate::file_dialog::dialog(
+                    app.settings.audio_mut(),
+                    FileDialogKind::ExportMidi,
+                )
+                .add_filter("MIDI", &["mid", "midi"])
+                .set_file_name(&default_name);
+                app.begin_file_dialog(
+                    move || crate::file_dialog::single(dialog.save_file()),
+                    move |app, answer| {
+                        let Some(path) = answer.into_single() else {
+                            return;
+                        };
+                        app.start_midi_merge_export(&files, path);
+                    },
+                );
+            },
+        );
+    }
+
+    fn start_midi_merge_export(&mut self, files: &[std::path::PathBuf], path: std::path::PathBuf) {
+        if self.jobs.is_midi_exporting() {
             return;
         }
-        let default_name = files
-            .first()
-            .and_then(|path| path.file_stem())
-            .and_then(|stem| stem.to_str())
-            .map(|stem| format!("{stem}.mid"))
-            .unwrap_or_else(|| "merged.mid".to_string());
-        let Some(path) =
-            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportMidi)
-                .add_filter("MIDI", &["mid", "midi"])
-                .set_file_name(&default_name)
-                .save_file()
-        else {
-            return;
-        };
         let mut path_str = path.to_string_lossy().to_string();
         if !path_str.ends_with(".mid") && !path_str.ends_with(".midi") {
             path_str.push_str(".mid");
@@ -394,17 +460,25 @@ impl App {
         // 真实计时起点：点击「开始导出」按钮的瞬间（包含后续文件对话框等待）。
         let button_time = std::time::Instant::now();
         let default_name = format!("{}.wav", self.docs.workspace_mut().documents[idx].file_name);
-        let path = match crate::file_dialog::dialog(
-            self.settings.audio_mut(),
-            FileDialogKind::ExportAudio,
-        )
-        .add_filter("WAV", &["wav"])
-        .set_file_name(&default_name)
-        .save_file()
-        {
-            Some(p) => p,
-            None => return,
-        };
+        let dialog =
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ExportAudio)
+                .add_filter("WAV", &["wav"])
+                .set_file_name(&default_name);
+        self.begin_file_dialog(
+            move || crate::file_dialog::single(dialog.save_file()),
+            move |app, answer| {
+                let Some(path) = answer.into_single() else {
+                    return;
+                };
+                app.start_export_to_path(path, button_time);
+            },
+        );
+    }
+
+    fn start_export_to_path(&mut self, path: std::path::PathBuf, button_time: std::time::Instant) {
+        if self.docs.workspace_mut().active_doc.is_none() {
+            return;
+        }
         let mut path_str = path.to_string_lossy().to_string();
         if !path_str.ends_with(".wav") {
             path_str.push_str(".wav");

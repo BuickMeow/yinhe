@@ -49,6 +49,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
     let title = format!("{} · {label}", t!("dock.builtin_synth"));
 
     let viewport_id = viewport_id(channel);
+    let sf_dialog_id = egui::Id::unique(("yinhe_synth_sf_dialog", channel));
     crate::chrome::dialog::raise_on_open(ctx, viewport_id);
     let open_rc = Rc::new(RefCell::new(true));
     let open_out = Rc::clone(&open_rc);
@@ -64,6 +65,27 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
         crate::chrome::dialog::centered_viewport_builder(&ctx_clone, &title, [400.0, 420.0], true),
         move |vctx, _class| {
             let mut overrides = overrides_rc.borrow_mut();
+            if let Some(paths) = crate::file_dialog::take_ui_result(vctx.ctx(), sf_dialog_id)
+                .and_then(crate::file_dialog::DialogAnswer::into_multiple)
+                && let Some(entries) = overrides
+                    .iter_mut()
+                    .find(|(c, _)| *c == channel)
+                    .map(|(_, entries)| entries)
+            {
+                for path in paths {
+                    let name = path
+                        .file_stem()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("SoundFont")
+                        .to_string();
+                    entries.push(SfEntry {
+                        path: path.to_string_lossy().to_string(),
+                        name,
+                        enabled: true,
+                    });
+                }
+                *changed_rc.borrow_mut() = true;
+            }
             let mut use_global = !overrides.iter().any(|(c, _)| *c == channel);
             let mut close = false;
             if vctx.input(|i| i.viewport().close_requested()) {
@@ -259,25 +281,16 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
                                             true,
                                         )
                                         .clicked()
-                                            && let Some(paths) = crate::file_dialog::with_dir(
+                                        {
+                                            let dialog = crate::file_dialog::with_dir(
                                                 soundfont_dir.as_deref(),
                                             )
-                                            .add_filter("SoundFont", &["sf2", "sfz"])
-                                            .pick_files()
-                                        {
-                                            for path in paths {
-                                                let name = path
-                                                    .file_stem()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or("SoundFont")
-                                                    .to_string();
-                                                entries.push(SfEntry {
-                                                    path: path.to_string_lossy().to_string(),
-                                                    name,
-                                                    enabled: true,
-                                                });
-                                            }
-                                            *changed_rc.borrow_mut() = true;
+                                            .add_filter("SoundFont", &["sf2", "sfz"]);
+                                            crate::file_dialog::request_ui(
+                                                ui.ctx(),
+                                                sf_dialog_id,
+                                                crate::file_dialog::multiple(dialog.pick_files()),
+                                            );
                                         }
                                         let clear_label = t!("common.clear").to_string();
                                         if controls::button_ex(

@@ -725,7 +725,7 @@ impl eframe::App for App {
         // 先检测是否有 rescale 请求待启动（由 project_info 弹框确认后写入），
         // 再 poll 现有异步操作（包括 rescale 完成检测）。
         self.start_rescale_if_requested(ui.ctx());
-        self.poll_async_operations();
+        self.poll_async_operations(ui.ctx());
         // 阻塞式错误窗口（队列逐条确认；取消/中止不属于错误）：
         // 先于底层内容与浮动窗口渲染，应用级封锁抢占业务模态草稿，关闭后自动恢复。
         self.show_blocking_error_modal(ui.ctx());

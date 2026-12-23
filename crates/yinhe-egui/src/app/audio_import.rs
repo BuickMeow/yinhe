@@ -28,15 +28,18 @@ impl App {
         if self.docs.workspace_mut().active_doc.is_none() {
             return;
         }
-        let files =
+        let dialog =
             crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ImportAudio)
-                .add_filter(t!("file_dialog.audio").as_ref(), AUDIO_EXTENSIONS)
-                .pick_files();
-        let Some(files) = files else {
-            return;
-        };
-        let paths: Vec<PathBuf> = files.into_iter().collect();
-        self.import_audio_files(&paths);
+                .add_filter(t!("file_dialog.audio").as_ref(), AUDIO_EXTENSIONS);
+        self.begin_file_dialog(
+            move || crate::file_dialog::multiple(dialog.pick_files()),
+            |app, answer| {
+                let Some(paths) = answer.into_multiple() else {
+                    return;
+                };
+                app.import_audio_files(&paths);
+            },
+        );
     }
 
     /// 导入给定音频文件到目标音频轨（选中音频轨 → 首个音频轨 → 新建）。

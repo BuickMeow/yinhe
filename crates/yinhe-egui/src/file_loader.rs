@@ -79,13 +79,9 @@ impl FileLoader {
         self.core.cancel_flag()
     }
 
-    /// Show file dialog and start loading in a background thread.
-    pub fn pick_file(&mut self, encoding: MidiImportEncoding, settings: &AudioSettings) {
-        if self.is_loading() {
-            return;
-        }
-
-        if let Some(path) = crate::file_dialog::dialog(settings, FileDialogKind::Open)
+    /// 打开工程/音频文件选择器（非阻塞 sheet，结果由主循环回调）。
+    pub fn open_dialog(settings: &AudioSettings) -> rfd::AsyncFileDialog {
+        crate::file_dialog::dialog(settings, FileDialogKind::Open)
             .add_filter(
                 t!("file_dialog.all_supported").as_ref(),
                 &[
@@ -104,11 +100,6 @@ impl FileLoader {
                     "zip", "7z", "rar", "lzh", "lha", "tar", "gz", "xz", "tgz", "txz", "tbz", "bz2",
                 ],
             )
-            .pick_file()
-        {
-            let path_str = path.to_string_lossy().to_string();
-            self.load_path(path_str, encoding);
-        }
     }
 
     /// 加载指定路径的文件（文件对话框 / Finder 打开方式共用）。

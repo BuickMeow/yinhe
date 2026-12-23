@@ -89,6 +89,20 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
     let tokens = Tokens::active(ui.ctx());
     ui.spacing_mut().item_spacing.y = tokens.px(10.0);
 
+    // 封面图片选择走异步 sheet，完成后在这里落进草稿。
+    let cover_dialog_id = egui::Id::unique("yinhe_project_cover_dialog");
+    if let Some(path) = crate::file_dialog::take_ui_result(ui.ctx(), cover_dialog_id)
+        .and_then(crate::file_dialog::DialogAnswer::into_single)
+    {
+        match yinhe_editor_core::cover::load_cover(&path) {
+            Ok(cover) => {
+                draft.cover = Some(cover);
+                draft.cover_error = None;
+            }
+            Err(e) => draft.cover_error = Some(e),
+        }
+    }
+
     // ── Project name ──
     components::card(ui, &tokens, tokens.palette.surface, 12.0, 0.0, |ui| {
         components::settings_row(
@@ -369,17 +383,14 @@ pub fn show(ui: &mut egui::Ui, draft: &mut ProjectSettingsDraft, cover_dir: Opti
                     true,
                 )
                 .clicked()
-                    && let Some(path) = crate::file_dialog::with_dir(cover_dir)
-                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
-                        .pick_file()
                 {
-                    match yinhe_editor_core::cover::load_cover(&path) {
-                        Ok(c) => {
-                            draft.cover = Some(c);
-                            draft.cover_error = None;
-                        }
-                        Err(e) => draft.cover_error = Some(e),
-                    }
+                    let dialog = crate::file_dialog::with_dir(cover_dir)
+                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"]);
+                    crate::file_dialog::request_ui(
+                        ui.ctx(),
+                        cover_dialog_id,
+                        crate::file_dialog::single(dialog.pick_file()),
+                    );
                 }
                 if draft.cover.is_some()
                     && controls::button_ex(

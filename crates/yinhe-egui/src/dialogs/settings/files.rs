@@ -89,6 +89,15 @@ pub fn show_files_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
 
     set_card(ui, |ui| {
         for kind in FileDialogKind::ALL {
+            let dialog_id = egui::Id::unique("yinhe_settings_file_dir_dialog").with(kind);
+            if let Some(dir) = crate::file_dialog::take_ui_result(ui.ctx(), dialog_id)
+                .and_then(crate::file_dialog::DialogAnswer::into_single)
+            {
+                settings
+                    .dialog_dirs
+                    .insert(kind, dir.to_string_lossy().to_string());
+                changed = true;
+            }
             let (title, desc) = kind_copy(kind);
             set_row(ui, &title, &desc, |ui| {
                 // 右侧布局下先加的在最右：选择 → 清除 → 路径。
@@ -102,13 +111,12 @@ pub fn show_files_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
                 .clicked()
                 {
                     let start = settings.dialog_dir(kind).map(str::to_owned);
-                    let picked = crate::file_dialog::with_dir(start.as_deref()).pick_folder();
-                    if let Some(dir) = picked {
-                        settings
-                            .dialog_dirs
-                            .insert(kind, dir.to_string_lossy().to_string());
-                        changed = true;
-                    }
+                    let dialog = crate::file_dialog::with_dir(start.as_deref());
+                    crate::file_dialog::request_ui(
+                        ui.ctx(),
+                        dialog_id,
+                        crate::file_dialog::single(dialog.pick_folder()),
+                    );
                 }
                 let can_clear = settings.dialog_dir(kind).is_some();
                 let clear_resp = ui
