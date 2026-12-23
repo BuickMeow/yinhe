@@ -142,15 +142,34 @@ pub(in crate::app) fn stack_heights(
     }
 }
 
+const LEFT_PANEL_ANIM_ID: &str = "left_panel_slide_anim";
+const RIGHT_PANEL_ANIM_ID: &str = "right_panel_slide_anim";
+
+/// 侧栏展开/收起进度（0..=1，180ms 可打断）。占位与内容绘制共用同一进度。
+pub(in crate::app) fn panel_slide_progress(ctx: &egui::Context, anim_id: &str, open: bool) -> f32 {
+    crate::ui_kit::animation::animate_f32(
+        ctx,
+        egui::Id::unique(anim_id),
+        if open { 1.0 } else { 0.0 },
+        crate::ui_kit::animation::duration::PANEL,
+        true,
+    )
+}
+
+/// 侧栏实际占用宽度：关闭态主内容外缘留白保持 8px，展开到全目标宽。
+/// 只缩放占用宽度，不改 `*_panel_width`，手动拖分割条仍直接写目标宽。
+pub(in crate::app) fn panel_slide_width(total: f32, t: f32) -> f32 {
+    let edge = crate::theme::WINDOW_EDGE_PAD;
+    edge + (total - edge).max(0.0) * t.clamp(0.0, 1.0)
+}
+
 impl App {
-    /// 右栏总宽（= 属性栏岛宽 + 岛间 gap）；未打开时返回 0。
+    /// 右栏总宽（= 属性栏岛宽 + 岛间 gap + 右缘留白）；始终按保存宽度计算，
+    /// 打开/关闭动画只缩放实际占用宽度，不修改该值。
     ///
     /// 宽度 clamp 的唯一来源：布局（`right_panel_placeholder`）与右栏拖拽共用，
     /// 避免两处 clamp 基准不一致（Dock/主内容依赖这里扣出的宽度）。
     pub(in crate::app) fn right_panel_total_width(&mut self, avail_w: f32) -> f32 {
-        if self.layout.right_tab.is_none() {
-            return 0.0;
-        }
         // 占位宽 = 岛间 gap + 右栏岛宽 + 窗口右缘留白；岛本身保持 right_panel_width。
         let pad = crate::theme::ISLAND_GAP + crate::theme::WINDOW_EDGE_PAD;
         let min_total = crate::theme::RIGHT_PANEL_MIN_WIDTH + pad;
@@ -164,18 +183,17 @@ impl App {
     /// `Panel::right` 占满右侧整条，之后 show 的底栏只能占左区，主内容也在左区；
     /// 内容仍由 `right_panel::show` 按返回的同一 rect 手绘（拖拽/持久化不变）。
     pub(in crate::app) fn right_panel_placeholder(&mut self, ui: &mut egui::Ui) -> egui::Rect {
-        if self.layout.right_tab.is_none() {
+        let open = self.layout.right_tab.is_some();
+        let total_w = self.right_panel_total_width(ui.available_width());
+        let t = panel_slide_progress(ui.ctx(), RIGHT_PANEL_ANIM_ID, open);
+        if !open && t <= 0.0 {
             return egui::Rect::NOTHING;
         }
-        let total_w = self.right_panel_total_width(ui.available_width());
-        show_right_panel_placeholder(ui, total_w)
+        show_right_panel_placeholder(ui, panel_slide_width(total_w, t))
     }
 
-    /// 左栏总宽（= 左栏岛宽 + 岛间 gap）；未打开时返回 0。
+    /// 左栏总宽（= 左栏岛宽 + 岛间 gap + 左缘留白）；始终按保存宽度计算。
     pub(in crate::app) fn left_panel_total_width(&mut self, avail_w: f32) -> f32 {
-        if !self.layout.left_panel_open {
-            return 0.0;
-        }
         let pad = crate::theme::ISLAND_GAP + crate::theme::WINDOW_EDGE_PAD;
         let min_total = crate::theme::RIGHT_PANEL_MIN_WIDTH + pad;
         let max_w = (avail_w * 0.45).max(min_total);
@@ -186,11 +204,13 @@ impl App {
 
     /// 左栏布局占位：只做可用区扣减（不绘制内容），必须在 dock 之前调用。
     pub(in crate::app) fn left_panel_placeholder(&mut self, ui: &mut egui::Ui) -> egui::Rect {
-        if !self.layout.left_panel_open {
+        let open = self.layout.left_panel_open;
+        let total_w = self.left_panel_total_width(ui.available_width());
+        let t = panel_slide_progress(ui.ctx(), LEFT_PANEL_ANIM_ID, open);
+        if !open && t <= 0.0 {
             return egui::Rect::NOTHING;
         }
-        let total_w = self.left_panel_total_width(ui.available_width());
-        show_left_panel_placeholder(ui, total_w)
+        show_left_panel_placeholder(ui, panel_slide_width(total_w, t))
     }
 
     /// 主内容区几何。`left_panel_rect` / `right_panel_rect` 由占位函数返回，
@@ -538,7 +558,19 @@ mod tests {
         );
     }
 
-    /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。    /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。
+    /// 侧栏展开动画占用宽度：关闭态保持主视图外缘 8px 留白，展开态吃满目标宽。
+    #[test]
+    fn panel_slide_width_matches_closed_and_open_geometry() {
+        let total = 312.0;
+        let edge = crate::theme::WINDOW_EDGE_PAD;
+        assert!((panel_slide_width(total, 0.0) - edge).abs() < 0.01);
+        assert!((panel_slide_width(total, 1.0) - total).abs() < 0.01);
+        let mid = panel_slide_width(total, 0.5);
+        assert!(mid > edge && mid < total);
+        assert!((mid - (edge + (total - edge) * 0.5)).abs() < 0.01);
+    }
+
+    /// 三块视图全开：矩形互不重叠、高度为正，AR 不低于 MIN_ARR_HEIGHT。
     /// `arr_split` 仍是 AR 的高度比例（0.3 → AR 占 30%）。
     #[test]
     fn three_views_stack_without_overlap() {

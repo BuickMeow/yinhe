@@ -237,261 +237,293 @@ impl App {
             let full = layout.left_panel_rect;
             let gap = crate::theme::ISLAND_GAP;
             let edge = crate::theme::WINDOW_EDGE_PAD;
-            let left_rect = egui::Rect::from_min_max(
-                egui::pos2(full.min.x + edge, full.min.y),
-                egui::pos2(full.max.x - gap, full.max.y),
-            );
-            let gap_rect = egui::Rect::from_min_max(
-                egui::pos2(left_rect.max.x, layout.remaining.min.y),
-                egui::pos2(layout.remaining.min.x, layout.remaining.max.y),
-            );
-            let gap_resp = crate::widgets::split_handle::gap(ui, "__left_island_gap__", gap_rect);
-            if gap_resp.hovered() || gap_resp.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.left_split"));
-            if gap_resp.dragged() {
-                let pad = gap + edge;
-                let max_w = ((ui.ctx().viewport_rect().width() * 0.45) - pad)
-                    .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
-                self.layout.left_panel_width = (self.layout.left_panel_width
-                    + gap_resp.drag_delta().x)
-                    .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
-            }
-            if gap_resp.drag_stopped() || gap_resp.double_clicked() {
-                if gap_resp.double_clicked() {
-                    self.layout.left_panel_width = LayoutSettings::default().left_panel_width;
+            let open = self.layout.left_panel_open;
+            let slide = super::panel_slide_progress(ui.ctx(), super::LEFT_PANEL_ANIM_ID, open);
+            if slide > 0.0 {
+                // 岛保持完整目标宽度，随进度从左侧滑入/滑出；主内容区域由占位宽平滑变化。
+                let island_w = self.layout.left_panel_width;
+                let left_x = full.min.x + edge - (1.0 - slide) * (edge + island_w);
+                let left_rect = egui::Rect::from_min_max(
+                    egui::pos2(left_x, full.min.y),
+                    egui::pos2(left_x + island_w, full.max.y),
+                );
+                let visible = left_rect.intersect(full);
+                if open {
+                    let gap_rect = egui::Rect::from_min_max(
+                        egui::pos2(left_rect.max.x, layout.remaining.min.y),
+                        egui::pos2(layout.remaining.min.x, layout.remaining.max.y),
+                    );
+                    let gap_resp =
+                        crate::widgets::split_handle::gap(ui, "__left_island_gap__", gap_rect);
+                    if gap_resp.hovered() || gap_resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    }
+                    crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.left_split"));
+                    if gap_resp.dragged() {
+                        let pad = gap + edge;
+                        let max_w = ((ui.ctx().viewport_rect().width() * 0.45) - pad)
+                            .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+                        self.layout.left_panel_width = (self.layout.left_panel_width
+                            + gap_resp.drag_delta().x)
+                            .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
+                    }
+                    if gap_resp.drag_stopped() || gap_resp.double_clicked() {
+                        if gap_resp.double_clicked() {
+                            self.layout.left_panel_width =
+                                LayoutSettings::default().left_panel_width;
+                        }
+                        self.layout_needs_save = true;
+                    }
                 }
-                self.layout_needs_save = true;
-            }
-            ui.painter()
-                .rect_filled(full, 0.0, crate::theme::workspace_bg());
-            ui.painter()
-                .rect_filled(left_rect, 0.0, crate::theme::island_bg());
-            let profile = self.profile();
-            let is_mix = self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
-            let doc = self
-                .docs
-                .workspace_mut()
-                .active_doc
-                .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
-            let (
-                changed,
-                jump_request,
-                history_jump,
-                width_drag_ended,
-                _mixer_changed,
-                _routing_changed,
-                _mixer_before,
-                _synth_config,
-                soundfont_changed,
-                automation_picker_req,
-                dock_req,
-            ) = ui
-                .push_id("left_panel_island", |ui| {
-                    crate::right_panel::show_left(
-                        ui,
-                        left_rect,
-                        &mut self.layout.left_panel_layout,
-                        &mut self.layout.right_panel_layout,
-                        is_mix,
-                        profile,
-                        doc,
-                        Some(self.settings.audio_mut()),
-                        self.audio.state.handle.as_ref(),
-                        &mut self.event_browser_state,
-                        &mut self.layout.info_content,
-                        self.automation_drag_ghost,
-                    )
-                })
-                .inner;
-            ui.painter().rect_stroke(
-                left_rect,
-                crate::theme::ISLAND_RADIUS,
-                egui::Stroke::new(
-                    crate::theme::ISLAND_CORNER_MASK,
-                    crate::theme::workspace_bg(),
-                ),
-                egui::StrokeKind::Outside,
-            );
-            if changed {
-                self.notify_audio_model_changed();
-            }
-            if soundfont_changed {
-                self.settings.audio_mut().save();
-                self.sync_soundfonts_online();
-            }
-            if width_drag_ended {
-                self.layout_needs_save = true;
-            }
-            if let Some(track_idx) = automation_picker_req {
-                self.open_automation_picker(ui.ctx(), track_idx);
-            }
-            if self.cap(Cap::MixerView)
-                && let Some(context) = dock_req
-                && let Some(idx) = self.docs.workspace_mut().active_doc
-            {
-                crate::mix::open_dock_context(self, idx, context);
-            }
-            if let Some(req) = jump_request {
-                self.handle_jump_request(req, layout);
-            }
-            if let Some(target) = history_jump {
-                self.jump_history_to(target);
+                ui.painter()
+                    .rect_filled(full, 0.0, crate::theme::workspace_bg());
+                ui.painter()
+                    .rect_filled(left_rect, 0.0, crate::theme::island_bg());
+                let profile = self.profile();
+                let is_mix = self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
+                let doc = self
+                    .docs
+                    .workspace_mut()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
+                let (
+                    changed,
+                    jump_request,
+                    history_jump,
+                    width_drag_ended,
+                    _mixer_changed,
+                    _routing_changed,
+                    _mixer_before,
+                    _synth_config,
+                    soundfont_changed,
+                    automation_picker_req,
+                    dock_req,
+                ) = ui
+                    .push_id("left_panel_island", |ui| {
+                        ui.set_clip_rect(visible.intersect(ui.clip_rect()));
+                        crate::right_panel::show_left(
+                            ui,
+                            left_rect,
+                            &mut self.layout.left_panel_layout,
+                            &mut self.layout.right_panel_layout,
+                            is_mix,
+                            profile,
+                            doc,
+                            Some(self.settings.audio_mut()),
+                            self.audio.state.handle.as_ref(),
+                            &mut self.event_browser_state,
+                            &mut self.layout.info_content,
+                            self.automation_drag_ghost,
+                        )
+                    })
+                    .inner;
+                ui.painter().with_clip_rect(full).rect_stroke(
+                    left_rect,
+                    crate::theme::ISLAND_RADIUS,
+                    egui::Stroke::new(
+                        crate::theme::ISLAND_CORNER_MASK,
+                        crate::theme::workspace_bg(),
+                    ),
+                    egui::StrokeKind::Outside,
+                );
+                if changed {
+                    self.notify_audio_model_changed();
+                }
+                if soundfont_changed {
+                    self.settings.audio_mut().save();
+                    self.sync_soundfonts_online();
+                }
+                if width_drag_ended {
+                    self.layout_needs_save = true;
+                }
+                if let Some(track_idx) = automation_picker_req {
+                    self.open_automation_picker(ui.ctx(), track_idx);
+                }
+                if self.cap(Cap::MixerView)
+                    && let Some(context) = dock_req
+                    && let Some(idx) = self.docs.workspace_mut().active_doc
+                {
+                    crate::mix::open_dock_context(self, idx, context);
+                }
+                if let Some(req) = jump_request {
+                    self.handle_jump_request(req, layout);
+                }
+                if let Some(target) = history_jump {
+                    self.jump_history_to(target);
+                }
             }
         }
 
         // Right panel（rect 来自 Panel::right 占位：整条，dock 不截断）
-        if self.layout.right_tab.is_some() {
+        let right_open = self.layout.right_tab.is_some();
+        if layout.right_panel_rect.is_positive() {
             let full = layout.right_panel_rect;
             let gap = crate::theme::ISLAND_GAP;
             let edge = crate::theme::WINDOW_EDGE_PAD;
-            // 右栏 full 含「左侧 gap + 岛 + 右缘 8px 留白」；岛本身与主视图同高。
-            let right_rect = egui::Rect::from_min_max(
-                egui::pos2(full.min.x + gap, full.min.y),
-                egui::pos2(full.max.x - edge, full.max.y),
-            );
-            // 内容贴边，分隔带就是主内容岛与右栏岛之间的 4px gap；
-            // 不能再向两侧扩命中区，否则会压到 PR 垂直滚动条和右栏标签。
-            let gap_rect = egui::Rect::from_min_max(
-                egui::pos2(layout.remaining.max.x, layout.remaining.min.y),
-                egui::pos2(right_rect.min.x, layout.remaining.max.y),
-            );
-            let gap_resp = crate::widgets::split_handle::gap(ui, "__right_island_gap__", gap_rect);
-            if gap_resp.hovered() || gap_resp.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.right_split"));
-            if gap_resp.dragged() {
-                let pad = gap + edge;
-                let max_w = (ui.ctx().viewport_rect().width() - 60.0 - pad)
-                    .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
-                self.layout.right_panel_width = (self.layout.right_panel_width
-                    - gap_resp.drag_delta().x)
-                    .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
-            }
-            if gap_resp.drag_stopped() || gap_resp.double_clicked() {
-                if gap_resp.double_clicked() {
-                    self.layout.right_panel_width = LayoutSettings::default().right_panel_width;
-                }
-                self.layout_needs_save = true;
-            }
-
-            // 属性栏岛：右缘留 8px（看齐 playback bar）；左侧的 4px 就是上面拖拽的 gap。
-            // 和 AR/PR 一样，内容贴边，画完后再沿圆角向外描边。
-            ui.painter()
-                .rect_filled(full, 0.0, crate::theme::workspace_bg());
-            ui.painter()
-                .rect_filled(right_rect, 0.0, crate::theme::island_bg());
-            let right_content = right_rect;
-            let profile = self.profile();
-            let is_mix = self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
-            let doc = self
-                .docs
-                .workspace_mut()
-                .active_doc
-                .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
-            let (
-                changed,
-                jump_request,
-                history_jump,
-                width_drag_ended,
-                mixer_changed,
-                routing_changed,
-                mixer_before,
-                synth_config,
-                soundfont_changed,
-                automation_picker_req,
-                dock_req,
-            ) = crate::right_panel::show(
-                ui,
-                right_content,
-                &mut self.layout.right_panel_width,
-                &mut self.layout.right_tab,
-                &mut self.layout.right_panel_layout,
-                &mut self.layout.left_panel_layout,
-                is_mix,
-                profile,
-                doc,
-                Some(self.settings.audio_mut()),
-                self.audio.state.handle.as_ref(),
-                &mut self.event_browser_state,
-                &mut self.layout.info_content,
-                self.automation_drag_ghost,
-            );
-            ui.painter().rect_stroke(
-                right_rect,
-                crate::theme::ISLAND_RADIUS,
-                egui::Stroke::new(
-                    crate::theme::ISLAND_CORNER_MASK,
-                    crate::theme::workspace_bg(),
-                ),
-                egui::StrokeKind::Outside,
-            );
-            if let Some(ch) = synth_config {
-                self.mix_host.ui.synth_config_for = Some(ch);
-                crate::chrome::dialog::raise_viewport(
-                    ui.ctx(),
-                    crate::dialogs::synth_config::viewport_id(ch),
+            let slide =
+                super::panel_slide_progress(ui.ctx(), super::RIGHT_PANEL_ANIM_ID, right_open);
+            if slide > 0.0 {
+                // 岛保持完整目标宽度，随进度从右侧滑入/滑出。
+                let island_w = self.layout.right_panel_width;
+                let shift = (1.0 - slide) * (edge + island_w);
+                let right_x = full.max.x - edge - island_w + shift;
+                let right_rect = egui::Rect::from_min_max(
+                    egui::pos2(right_x, full.min.y),
+                    egui::pos2(right_x + island_w, full.max.y),
                 );
-            }
-            if routing_changed {
-                // 音频目标（LC / AP / ---）改变：ChannelLayout 可能新增/删除
-                // LC 通道，必须强制重建引擎；随后全量推混音参数。
-                self.teardown_audio();
-                if let Some(idx) = self.docs.workspace_mut().active_doc {
-                    self.sync_track_lc_racks(idx);
-                    self.push_mixer_state_to_engine(idx);
-                }
-            }
-            if changed {
-                // 右栏改动（改 port/channel、图层拖动排序）→ 统一走 notify：
-                // 通道集合真的变了才 teardown 重建，重排等只 reload_notes。
-                self.notify_audio_model_changed();
-                // 通道归属/主输出变化在通道集合不变时只走 notify，
-                // 这里补一次混音全量推送，保证引擎输出路由同步。
-                if let Some(idx) = self.docs.workspace_mut().active_doc {
-                    self.sync_track_lc_racks(idx);
-                    self.push_mixer_state_to_engine(idx);
-                }
-            }
-            if soundfont_changed {
-                self.settings.audio_mut().save();
-                self.sync_soundfonts_online();
-            }
-            if mixer_changed {
-                // 通道属性面板：推子/声像/听感/主输出等只改混音参数，
-                // 不需要重建音频模型（与混音台 apply_strip 同一 undo 合并路径）。
-                let label = t!("undo.mix_param").to_string();
-                if let Some(idx) = self.docs.workspace_mut().active_doc {
-                    if let Some(before) = mixer_before {
-                        self.note_mixer_edit_before(&label, before);
-                    } else {
-                        self.note_mixer_edit(&label);
+                let visible = right_rect.intersect(full);
+                if right_open {
+                    // 内容贴边，分隔带就是主内容岛与右栏岛之间的 4px gap；
+                    // 不能再向两侧扩命中区，否则会压到 PR 垂直滚动条和右栏标签。
+                    let gap_rect = egui::Rect::from_min_max(
+                        egui::pos2(layout.remaining.max.x, layout.remaining.min.y),
+                        egui::pos2(right_rect.min.x, layout.remaining.max.y),
+                    );
+                    let gap_resp =
+                        crate::widgets::split_handle::gap(ui, "__right_island_gap__", gap_rect);
+                    if gap_resp.hovered() || gap_resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                     }
-                    self.docs.workspace_mut().documents[idx].mark_mixer_dirty();
-                    if !changed {
+                    crate::widgets::hint::hover(ui.ctx(), &gap_resp, t!("hint.panel.right_split"));
+                    if gap_resp.dragged() {
+                        let pad = gap + edge;
+                        let max_w = (ui.ctx().viewport_rect().width() - 60.0 - pad)
+                            .max(crate::theme::RIGHT_PANEL_MIN_WIDTH);
+                        self.layout.right_panel_width = (self.layout.right_panel_width
+                            - gap_resp.drag_delta().x)
+                            .clamp(crate::theme::RIGHT_PANEL_MIN_WIDTH, max_w);
+                    }
+                    if gap_resp.drag_stopped() || gap_resp.double_clicked() {
+                        if gap_resp.double_clicked() {
+                            self.layout.right_panel_width =
+                                LayoutSettings::default().right_panel_width;
+                        }
+                        self.layout_needs_save = true;
+                    }
+                }
+
+                // 属性栏岛：右缘留 8px（看齐 playback bar）；左侧的 4px 就是上面拖拽的 gap。
+                // 和 AR/PR 一样，内容贴边，画完后再沿圆角向外描边。
+                ui.painter()
+                    .rect_filled(full, 0.0, crate::theme::workspace_bg());
+                ui.painter()
+                    .rect_filled(right_rect, 0.0, crate::theme::island_bg());
+                let old_clip = ui.clip_rect();
+                ui.set_clip_rect(visible.intersect(old_clip));
+                let profile = self.profile();
+                let is_mix = self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
+                let mut local_tab = self
+                    .layout
+                    .right_tab
+                    .or(Some(crate::right_panel::RightTab::Info));
+                let doc = self
+                    .docs
+                    .workspace_mut()
+                    .active_doc
+                    .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
+                let (
+                    changed,
+                    jump_request,
+                    history_jump,
+                    width_drag_ended,
+                    mixer_changed,
+                    routing_changed,
+                    mixer_before,
+                    synth_config,
+                    soundfont_changed,
+                    automation_picker_req,
+                    dock_req,
+                ) = crate::right_panel::show(
+                    ui,
+                    right_rect,
+                    &mut self.layout.right_panel_width,
+                    &mut local_tab,
+                    &mut self.layout.right_panel_layout,
+                    &mut self.layout.left_panel_layout,
+                    is_mix,
+                    profile,
+                    doc,
+                    Some(self.settings.audio_mut()),
+                    self.audio.state.handle.as_ref(),
+                    &mut self.event_browser_state,
+                    &mut self.layout.info_content,
+                    self.automation_drag_ghost,
+                );
+                ui.set_clip_rect(old_clip);
+                ui.painter().with_clip_rect(full).rect_stroke(
+                    right_rect,
+                    crate::theme::ISLAND_RADIUS,
+                    egui::Stroke::new(
+                        crate::theme::ISLAND_CORNER_MASK,
+                        crate::theme::workspace_bg(),
+                    ),
+                    egui::StrokeKind::Outside,
+                );
+                if let Some(ch) = synth_config {
+                    self.mix_host.ui.synth_config_for = Some(ch);
+                    crate::chrome::dialog::raise_viewport(
+                        ui.ctx(),
+                        crate::dialogs::synth_config::viewport_id(ch),
+                    );
+                }
+                if routing_changed {
+                    // 音频目标（LC / AP / ---）改变：ChannelLayout 可能新增/删除
+                    // LC 通道，必须强制重建引擎；随后全量推混音参数。
+                    self.teardown_audio();
+                    if let Some(idx) = self.docs.workspace_mut().active_doc {
+                        self.sync_track_lc_racks(idx);
                         self.push_mixer_state_to_engine(idx);
                     }
                 }
-            }
-            if width_drag_ended {
-                self.layout_needs_save = true;
-            }
-            if let Some(track_idx) = automation_picker_req {
-                self.open_automation_picker(ui.ctx(), track_idx);
-            }
-            if self.cap(Cap::MixerView)
-                && let Some(context) = dock_req
-                && let Some(idx) = self.docs.workspace_mut().active_doc
-            {
-                crate::mix::open_dock_context(self, idx, context);
-            }
-            if let Some(req) = jump_request {
-                self.handle_jump_request(req, layout);
-            }
-            if let Some(target) = history_jump {
-                self.jump_history_to(target);
+                if changed {
+                    // 右栏改动（改 port/channel、图层拖动排序）→ 统一走 notify：
+                    // 通道集合真的变了才 teardown 重建，重排等只 reload_notes。
+                    self.notify_audio_model_changed();
+                    // 通道归属/主输出变化在通道集合不变时只走 notify，
+                    // 这里补一次混音全量推送，保证引擎输出路由同步。
+                    if let Some(idx) = self.docs.workspace_mut().active_doc {
+                        self.sync_track_lc_racks(idx);
+                        self.push_mixer_state_to_engine(idx);
+                    }
+                }
+                if soundfont_changed {
+                    self.settings.audio_mut().save();
+                    self.sync_soundfonts_online();
+                }
+                if mixer_changed {
+                    // 通道属性面板：推子/声像/听感/主输出等只改混音参数，
+                    // 不需要重建音频模型（与混音台 apply_strip 同一 undo 合并路径）。
+                    let label = t!("undo.mix_param").to_string();
+                    if let Some(idx) = self.docs.workspace_mut().active_doc {
+                        if let Some(before) = mixer_before {
+                            self.note_mixer_edit_before(&label, before);
+                        } else {
+                            self.note_mixer_edit(&label);
+                        }
+                        self.docs.workspace_mut().documents[idx].mark_mixer_dirty();
+                        if !changed {
+                            self.push_mixer_state_to_engine(idx);
+                        }
+                    }
+                }
+                if width_drag_ended {
+                    self.layout_needs_save = true;
+                }
+                if let Some(track_idx) = automation_picker_req {
+                    self.open_automation_picker(ui.ctx(), track_idx);
+                }
+                if self.cap(Cap::MixerView)
+                    && let Some(context) = dock_req
+                    && let Some(idx) = self.docs.workspace_mut().active_doc
+                {
+                    crate::mix::open_dock_context(self, idx, context);
+                }
+                if let Some(req) = jump_request {
+                    self.handle_jump_request(req, layout);
+                }
+                if let Some(target) = history_jump {
+                    self.jump_history_to(target);
+                }
             }
         }
 
