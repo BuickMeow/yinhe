@@ -13,6 +13,7 @@ pub(crate) mod accelerator;
 pub(crate) mod menu;
 pub(crate) mod menu_refresh;
 pub(crate) mod open_files;
+pub(crate) mod terminate;
 pub(crate) mod window;
 
 use menu::menu_sender;
@@ -23,6 +24,9 @@ pub(crate) use window::{
 };
 
 pub(crate) use open_files::register_open_files_handler;
+pub(crate) use terminate::{
+    install_terminate_handler, reply_terminate, set_terminate_notifier, take_terminate_request,
+};
 
 pub(super) fn cls(name: &std::ffi::CStr) -> Option<&'static AnyClass> {
     AnyClass::get(name)
@@ -52,6 +56,7 @@ impl MenuBarInner {
         let (tx, rx) = mpsc::channel();
         *menu_sender().lock().unwrap() = Some(tx);
         let open_files_rx = register_open_files_handler();
+        install_terminate_handler();
         if let Err(e) = menu::init_native_menu() {
             tracing::error!("Failed to init macOS menu bar: {e:?}");
         }

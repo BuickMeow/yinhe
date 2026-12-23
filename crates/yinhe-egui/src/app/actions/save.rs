@@ -137,6 +137,7 @@ impl App {
             idx,
             Some(Box::new(|app| {
                 app.jobs.pending_unsaved = None;
+                app.cancel_exit();
             })),
         );
     }

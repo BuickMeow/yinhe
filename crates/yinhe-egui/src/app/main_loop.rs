@@ -1,7 +1,7 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::app::{App, PendingFileAction};
+use crate::app::App;
 use crate::chrome::title_bar;
 
 use crate::chrome::action_bar;
@@ -84,16 +84,21 @@ fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
 
 impl eframe::App for App {
     /// 正常退出：清理自动保存备份（异常退出时保留，供下次启动恢复）。
+    ///
+    /// 只有用户已授权退出（确认框选择不保存，或全部脏文档保存完成），或所有文档
+    /// 本来就没有未保存修改，才清理备份。未经确认的终止路径（包括未接管的系统
+    /// 终止）必须保留备份，交给下次启动的恢复询问处理。
     /// device lost 自动重启例外：备份要留给新进程恢复，绝不能删。
     fn on_exit(&mut self) {
-        if self.jobs.autosave.lost_started {
-            return;
+        let clear = crate::app::exit::should_clear_autosave_on_exit(
+            self.jobs.exit_authorized,
+            self.has_dirty_documents(),
+            self.jobs.autosave.lost_started,
+            self.jobs.autosave.recovery.is_some(),
+        );
+        if clear {
+            self.clear_autosave();
         }
-        // 启动残留的恢复弹窗还没处理就退出：备份是唯一副本，删掉就再也找不回。
-        if self.jobs.autosave.recovery.is_some() {
-            return;
-        }
-        self.clear_autosave();
     }
 
     /// macOS: 把 Ctrl+左键改写为右键（系统惯例，Finder/多数原生应用如此）。
@@ -252,22 +257,24 @@ impl eframe::App for App {
         // ── MIDI 输入（直通试听/录音），每帧消费 ──
         self.poll_midi_input();
 
+        // ── 系统级终止请求（macOS Dock 右键退出 / 活动监视器 / 注销关机）──
+        // 走统一退出流程：有未保存修改时弹确认，用户取消则拒绝系统终止。
+        if crate::platform::take_terminate_request() {
+            self.request_exit();
+        }
+
         // ── Close interception ──
         let close_requested = ui.ctx().input(|i| i.viewport().close_requested());
         if close_requested && !self.jobs.should_exit {
-            let any_dirty = self
-                .docs
-                .workspace_mut()
-                .documents
-                .iter()
-                .any(|d| d.is_dirty());
-            if any_dirty {
+            if self.has_dirty_documents() {
                 // Cancel the close and show the unsaved dialog instead
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.jobs.pending_unsaved = Some(PendingFileAction::Exit);
-                // 让 Dock 栏图标跳动，提示用户注意
-                crate::platform::request_user_attention();
+                self.request_exit();
+            } else {
+                // 无未保存修改：允许关闭，并授权 on_exit 清理自动备份。
+                self.jobs.exit_authorized = true;
+                crate::platform::reply_terminate(true);
             }
             // If no dirty documents, let the close proceed normally
         }

@@ -204,18 +204,42 @@ pub fn disable_background_window_drag(frame: &eframe::Frame) {
     disable_background_window_drag_inner(frame);
 }
 
+/// 登记用于唤醒主循环的 egui 上下文（系统终止请求到达时请求重绘）。
+/// 非 macOS 平台为空操作。
+pub fn set_terminate_notifier(ctx: &eframe::egui::Context) {
+    set_terminate_notifier_inner(ctx);
+}
+
+/// 主循环每帧调用：是否收到系统级退出请求（macOS Dock 退出、活动监视器退出、
+/// 注销/关机）。非 macOS 平台恒为 false。
+pub fn take_terminate_request() -> bool {
+    take_terminate_request_inner()
+}
+
+/// 回答待处理的系统终止请求（macOS `replyToApplicationShouldTerminate:`）。
+/// 没有待答请求时为空操作。
+pub fn reply_terminate(allow: bool) {
+    reply_terminate_inner(allow);
+}
+
 // Re-export the platform-specific inner type and function.
 #[cfg(target_os = "macos")]
 use macos::{
     MenuBarInner, disable_background_window_drag as disable_background_window_drag_inner,
+    reply_terminate as reply_terminate_inner,
     request_user_attention as request_user_attention_inner,
     set_app_nap_enabled as set_app_nap_enabled_inner,
     set_document_edited as set_document_edited_inner,
+    set_terminate_notifier as set_terminate_notifier_inner,
+    take_terminate_request as take_terminate_request_inner,
 };
 #[cfg(not(target_os = "macos"))]
 use stub::{
     MenuBarInner, disable_background_window_drag as disable_background_window_drag_inner,
+    reply_terminate as reply_terminate_inner,
     request_user_attention as request_user_attention_inner,
     set_app_nap_enabled as set_app_nap_enabled_inner,
     set_document_edited as set_document_edited_inner,
+    set_terminate_notifier as set_terminate_notifier_inner,
+    take_terminate_request as take_terminate_request_inner,
 };

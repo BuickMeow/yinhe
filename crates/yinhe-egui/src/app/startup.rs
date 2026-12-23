@@ -71,9 +71,13 @@ impl App {
     /// 启动阶段每帧：隐藏主窗口、驱动必要的后台轮询、显示启动页；
     /// 就绪后恢复主窗口（下一帧起走正常主循环）。
     pub(crate) fn startup_ui(&mut self, ui: &mut egui::Ui) {
-        // 启动页请求退出（关闭/Cmd+Q）：走正常退出路径，不再显示启动页。
+        // 启动页请求退出（关闭/Cmd+Q）：走统一退出流程，不再显示启动页。
         if self.startup.shared.exit_requested.load(Ordering::Relaxed) {
-            self.jobs.should_exit = true;
+            self.request_exit();
+        }
+        // 系统级终止请求（Dock 退出 / 注销关机）：同样走统一退出流程。
+        if crate::platform::take_terminate_request() {
+            self.request_exit();
         }
         if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -118,7 +122,7 @@ impl App {
             },
         ) {
             if matches!(action, crate::platform::MenuAction::Exit) {
-                self.jobs.should_exit = true;
+                self.request_exit();
             }
         }
         if self.jobs.should_exit {
@@ -227,6 +231,9 @@ impl App {
     /// 与启动页同一原则：只驱动必要后台流程（音频 / 文件加载 / 插件扫描），
     /// 反馈（加载 toast 等）统一由主界面承担。
     pub(crate) fn welcome_ui(&mut self, ui: &mut egui::Ui) {
+        if crate::platform::take_terminate_request() {
+            self.request_exit();
+        }
         if self.jobs.should_exit {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -278,7 +285,7 @@ impl App {
                 continue;
             }
             match action {
-                MenuAction::Exit => self.jobs.should_exit = true,
+                MenuAction::Exit => self.request_exit(),
                 MenuAction::NewProject => {
                     self.handle_file_action(
                         crate::chrome::action_bar::FileAction::NewProject,
@@ -310,7 +317,7 @@ impl App {
         );
         if closed {
             // 无工程则退出（启动向导语义：关闭欢迎窗口 = 放弃启动）。
-            self.jobs.should_exit = true;
+            self.request_exit();
         }
         if let Some(action) = action {
             if matches!(action, crate::welcome::WelcomeAction::NewProject) {

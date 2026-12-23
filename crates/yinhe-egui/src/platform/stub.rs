@@ -45,3 +45,16 @@ pub(crate) fn set_app_nap_enabled(_enabled: bool) {
 pub(crate) fn disable_background_window_drag(_frame: &eframe::Frame) {
     // No-op on non-macOS platforms
 }
+
+pub(crate) fn set_terminate_notifier(_ctx: &eframe::egui::Context) {
+    // No-op on non-macOS platforms
+}
+
+pub(crate) fn take_terminate_request() -> bool {
+    // No-op on non-macOS platforms
+    false
+}
+
+pub(crate) fn reply_terminate(_allow: bool) {
+    // No-op on non-macOS platforms
+}

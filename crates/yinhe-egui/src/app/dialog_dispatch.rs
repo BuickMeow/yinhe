@@ -123,7 +123,8 @@ impl App {
                         .clone();
                 }
                 AudioDeviceSwitchAction::Exit => {
-                    self.jobs.should_exit = true;
+                    // 走统一退出流程：有未保存修改时先弹确认，不能直接关窗。
+                    self.request_exit();
                 }
             }
         }
@@ -619,6 +620,8 @@ impl App {
             }
             crate::dialogs::unsaved::Action::Cancel => {
                 self.jobs.pending_unsaved = None;
+                // 若本次退出由系统终止请求（Dock 退出等）触发，必须明确拒绝。
+                self.cancel_exit();
             }
             crate::dialogs::unsaved::Action::None => {}
         }

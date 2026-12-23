@@ -35,6 +35,9 @@ pub(crate) struct JobCenter {
     pub pending_unsaved: Option<crate::app::PendingFileAction>,
     /// 用户选择「不保存直接退出」。
     pub should_exit: bool,
+    /// 本次退出已获用户授权（选择不保存）或全部文档已保存干净：
+    /// 只有这种情况下 `on_exit` 才允许清理自动保存备份。
+    pub exit_authorized: bool,
 
     // ── 异步保存 ──
     /// 异步保存结果：`Some` 表示保存进行中。
@@ -81,6 +84,7 @@ impl JobCenter {
             flp_export: crate::app::flp_export::FlpExportState::new(),
             pending_unsaved: None,
             should_exit: false,
+            exit_authorized: false,
             save_rx: None,
             save_progress: Default::default(),
             save_progress_rx: None,

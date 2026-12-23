@@ -23,6 +23,13 @@ impl App {
         action: action_bar::FileAction,
         ctx: &egui::Context,
     ) {
+        // 退出走统一的退出协调（检查全部文档而不仅是活动文档；
+        // macOS Dock 退出等系统终止请求也汇入同一路径）。
+        if matches!(action, action_bar::FileAction::Exit) {
+            self.request_exit();
+            return;
+        }
+
         // Actions that never need the unsaved dialog
         match action {
             action_bar::FileAction::Save
@@ -54,8 +61,7 @@ impl App {
                 action_bar::FileAction::CloseDocument => PendingFileAction::CloseDocument(
                     self.docs.workspace_mut().documents[idx].doc_id,
                 ),
-                action_bar::FileAction::Exit => PendingFileAction::Exit,
-                _ => unreachable!(), // filtered above
+                _ => unreachable!(), // filtered above / Exit handled at top
             };
             self.jobs.pending_unsaved = Some(pending);
             return;
@@ -230,7 +236,8 @@ impl App {
                 self.export_audio_dialog(ctx);
             }
             action_bar::FileAction::Exit => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // handle_file_action 已在最前面转给 request_exit；这里兜底同一条路。
+                self.request_exit();
             }
             action_bar::FileAction::Settings => {
                 self.settings.audio_mut().ui_session.show_settings = true;
@@ -283,7 +290,7 @@ impl App {
                         self.jobs.pending_unsaved = Some(PendingFileAction::Exit);
                     }
                     ExitSaveStep::Done => {
-                        self.jobs.should_exit = true;
+                        self.finish_exit();
                     }
                 }
             }
@@ -302,7 +309,7 @@ impl App {
                     self.close_document(idx);
                 }
             }
-            PendingFileAction::Exit => self.jobs.should_exit = true,
+            PendingFileAction::Exit => self.finish_exit(),
         }
     }
 

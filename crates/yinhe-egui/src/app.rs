@@ -13,6 +13,7 @@ pub(crate) mod clipboard_sync;
 pub(crate) mod dialog_dispatch;
 pub(crate) mod dialog_state;
 pub(crate) mod escape;
+pub(crate) mod exit;
 pub(crate) mod export_state;
 pub(crate) mod floating;
 pub(crate) mod flp_export;
@@ -252,6 +253,8 @@ impl App {
         audio_settings: crate::audio_settings::AudioSettings,
     ) -> Self {
         rust_i18n::set_locale(&audio_settings.locale);
+        // 系统终止请求（Dock 退出等）到达时靠 ctx 唤醒主循环处理未保存确认。
+        crate::platform::set_terminate_notifier(&cc.egui_ctx);
         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Ui, || {
             crate::fonts::install(
                 &cc.egui_ctx,
