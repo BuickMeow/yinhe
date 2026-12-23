@@ -177,14 +177,6 @@ fn compute_transform(
     (time, pitch)
 }
 
-fn map_rect(
-    rect: (f64, f64, u8, u8),
-    time: Option<TimeTransform>,
-    pitch: Option<PitchTransform>,
-) -> (f64, f64, u8, u8) {
-    map_transform_rect(rect, time, pitch)
-}
-
 /// 手势中的音符预览：只收集变换后落入当前视口的源音符。
 #[allow(clippy::too_many_arguments)]
 fn fill_transform_ghost(
@@ -666,7 +658,7 @@ mod tests {
     #[test]
     fn preview_rect_mapping_matches_core_rounding() {
         let rect = (100.0, 301.0, 60, 72);
-        let mapped = map_rect(rect, Some((100.0, 2.0)), Some((60.0, 0.5)));
+        let mapped = map_transform_rect(rect, Some((100.0, 2.0)), Some((60.0, 0.5)));
         assert_eq!(mapped, (100.0, 502.0, 60, 66));
     }
 }
