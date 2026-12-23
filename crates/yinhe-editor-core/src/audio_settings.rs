@@ -45,11 +45,13 @@ pub enum FileDialogKind {
     ExportAudio,
     /// 导出 MIDI 压缩包。
     ExportArchive,
+    /// 导出 FL Studio 工程（.flp / .zip）。
+    ExportFlp,
 }
 
 impl FileDialogKind {
     /// 设置页按此顺序展示。
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Open,
         Self::ImportAudio,
         Self::ImportMidi,
@@ -59,6 +61,7 @@ impl FileDialogKind {
         Self::ExportMidi,
         Self::ExportAudio,
         Self::ExportArchive,
+        Self::ExportFlp,
     ];
 }
 

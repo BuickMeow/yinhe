@@ -1663,3 +1663,15 @@ hint.status.master_overload: "마스터 출력 피크가 0 dBFS를 넘어 리미
 toast.disk_full_title: "디스크 공간이 부족합니다"
 toast.disk_full_save: "디스크가 가득 차 프로젝트를 저장하지 못했습니다. 원본 파일은 덮어쓰지 않았습니다. 공간을 확보한 후 다시 시도하세요."
 toast.disk_full_export: "디스크가 가득 차 내보내기를 완료하지 못했습니다. 공간을 확보한 후 다시 시도하세요."
+
+# ── FL Studio project export ──
+file.export_flp: "Export FL Studio Project…"
+file_dialog.flp: "FL Studio project (.flp)"
+file_dialog.flp_zip: "Compressed FL Studio project (.zip)"
+settings.files.export_flp: "Export FL Studio project"
+settings.files.export_flp_desc: "Export .flp or compressed .zip project"
+toast.exporting_flp: "Exporting FL Studio project"
+toast.flp_export_done: "FL Studio project exported"
+toast.flp_export_failed: "FL Studio project export failed"
+toast.flp_export_lossy_title: "Some content not written to FL Studio project"
+toast.flp_export_lossy: "This version writes notes, tracks/patterns and channel rack only; tempo/time-signature automation, CC/pitch bend, mixer and plugins are omitted"

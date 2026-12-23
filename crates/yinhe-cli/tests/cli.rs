@@ -2051,3 +2051,28 @@ fn midi_cc_stream_roundtrip_acceptance() {
     assert_eq!(full_counts[&73], 2);
     assert_eq!(full_counts[&74], 2);
 }
+
+#[test]
+fn export_flp_writes_flp_and_zipped_project() {
+    let tmp = TempDir::new().unwrap();
+    let mid = write_fixture(tmp.path());
+    let flp = tmp.path().join("song.flp");
+    let out = run_ok(&["export-flp", &s(&mid), "-o", &s(&flp)]);
+    assert_eq!(out["result"]["output"]["format"], "flp");
+    assert_eq!(out["result"]["options"]["min_version"], "12.3");
+    assert_eq!(out["result"]["stats"]["notes"], 9);
+    assert!(out["result"]["stats"]["patterns"].as_u64().unwrap() >= 1);
+    let bytes = std::fs::read(&flp).unwrap();
+    assert_eq!(&bytes[0..4], b"FLhd");
+    assert_eq!(&bytes[14..18], b"FLdt");
+    assert!(bytes.windows(10).any(|w| w == b"12.3.0.33\0"));
+
+    let exists = run_err(&["export-flp", &s(&mid), "-o", &s(&flp)]);
+    assert_eq!(exists["error"]["code"], "output_exists");
+
+    let zip = tmp.path().join("song.zip");
+    let out = run_ok(&["export-flp", &s(&mid), "-o", &s(&zip)]);
+    assert_eq!(out["result"]["output"]["format"], "flp_zip");
+    let zip_bytes = std::fs::read(&zip).unwrap();
+    assert_eq!(&zip_bytes[0..2], b"PK");
+}

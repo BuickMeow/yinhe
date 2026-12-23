@@ -16,6 +16,7 @@ yinhe-core = { path = "../yinhe-core" }
 yinhe-types = { path = "../yinhe-types" }
 yinhe-yin = { path = "../yinhe-yin" }
 yinhe-midi = { path = "../yinhe-midi" }
+yinhe-flp = { path = "../yinhe-flp" }
 yinhe-synth = { path = "../yinhe-synth" }
 yinhe-mixer = { path = "../yinhe-mixer" }
 serde = { workspace = true }

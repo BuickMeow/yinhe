@@ -25,6 +25,8 @@ pub enum FileAction {
     ExportMidi7z,
     /// 合并导出 MIDI：手动多选 `.yin` 按顺序拼接导出。
     ExportMidiMerge,
+    /// 导出 FL Studio 12.3+ 工程（.flp / 压缩 .zip）。
+    ExportFlp,
     ProjectSettings,
     Settings,
     Exit,
@@ -33,7 +35,7 @@ pub enum FileAction {
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 16] = [
+    pub const ALL: [FileAction; 17] = [
         FileAction::NewProject,
         FileAction::Open,
         FileAction::ImportAudio,
@@ -50,6 +52,7 @@ impl FileAction {
         FileAction::Settings,
         FileAction::Exit,
         FileAction::About,
+        FileAction::ExportFlp,
     ];
 
     /// 图钉数组索引：新增项追加在末尾，保证既有 pin 持久化数据不错位。
@@ -72,6 +75,7 @@ impl FileAction {
             FileAction::ImportMidi => 13,
             FileAction::ExportMidi7z => 14,
             FileAction::ExportMidiMerge => 15,
+            FileAction::ExportFlp => 16,
         }
     }
 
@@ -93,7 +97,8 @@ impl FileAction {
             | FileAction::About
             | FileAction::ImportMidi
             | FileAction::ExportMidi7z
-            | FileAction::ExportMidiMerge => "",
+            | FileAction::ExportMidiMerge
+            | FileAction::ExportFlp => "",
         }
     }
 
@@ -111,6 +116,7 @@ impl FileAction {
             FileAction::ExportMidi => ICON_MUSIC_NOTE,
             FileAction::ExportMidi7z => ICON_ARCHIVE,
             FileAction::ExportMidiMerge => ICON_MERGE,
+            FileAction::ExportFlp => ICON_NUTRITION,
             FileAction::ProjectSettings => ICON_TUNE,
             FileAction::Settings => ICON_SETTINGS,
             FileAction::Exit => ICON_EXIT_TO_APP,
@@ -125,6 +131,7 @@ impl FileAction {
             FileAction::ImportMidi => "file.import_midi",
             FileAction::ExportMidi7z => "file.export_midi_7z",
             FileAction::ExportMidiMerge => "file.export_midi_merge",
+            FileAction::ExportFlp => "file.export_flp",
             _ => crate::shortcuts::action_label_key(self.action_id()),
         }
     }
@@ -146,6 +153,7 @@ impl FileAction {
             | FileAction::ExportAudio
             | FileAction::ExportMidi
             | FileAction::ExportMidi7z
+            | FileAction::ExportFlp
             | FileAction::ProjectSettings => has_active,
         }
     }
@@ -733,6 +741,7 @@ pub const FILE_GROUPS: [MenuGroup<'static, FileAction>; 5] = [
             FileAction::ExportMidi,
             FileAction::ExportMidiMerge,
             FileAction::ExportMidi7z,
+            FileAction::ExportFlp,
         ],
     ),
     // 组 5 不进 macOS 文件菜单（设置/退出在 App 菜单），About 也随之只在应用内菜单出现。
@@ -874,6 +883,26 @@ mod tests {
         assert_eq!(indices, (0..FileAction::ALL.len()).collect::<Vec<_>>());
         assert!(action.is_enabled(false, false));
         assert!(!action.is_enabled(true, true));
+    }
+
+    #[test]
+    fn flp_export_uses_nutrition_icon_and_is_grouped_once() {
+        let action = FileAction::ExportFlp;
+        assert_eq!(action.pinned_index(), 16);
+        assert_eq!(action.label_key(), "file.export_flp");
+        assert_eq!(action.action_id(), "");
+        assert_eq!(action.icon().codepoint, ICON_NUTRITION.codepoint);
+        assert_eq!(
+            FILE_GROUPS
+                .iter()
+                .flat_map(|g| g.items.iter().copied())
+                .filter(|a| *a == action)
+                .count(),
+            1
+        );
+        assert!(!action.is_enabled(false, false));
+        assert!(action.is_enabled(true, false));
+        assert!(action.is_enabled(true, true));
     }
 
     /// 默认配置钉住原快捷操作栏的 12 个选区操作（不含去重两项），其余菜单无默认图钉。

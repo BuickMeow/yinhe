@@ -15,6 +15,7 @@ pub(crate) mod dialog_state;
 pub(crate) mod escape;
 pub(crate) mod export_state;
 pub(crate) mod floating;
+pub(crate) mod flp_export;
 mod freeze;
 pub(crate) mod hosts;
 pub(crate) mod input_target;

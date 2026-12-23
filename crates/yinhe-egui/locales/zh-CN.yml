@@ -1657,3 +1657,15 @@ hint.status.master_overload: "主输出峰值超过 0 dBFS，限幅器正在压�
 toast.disk_full_title: "磁盘空间不足"
 toast.disk_full_save: "磁盘空间不足，工程未能保存。原文件未被覆盖，请释放空间后重试。"
 toast.disk_full_export: "磁盘空间不足，导出未能完成。请释放空间后重试。"
+
+# ── FL Studio project export ──
+file.export_flp: "导出 FL Studio 工程…"
+file_dialog.flp: "FL Studio 工程 (.flp)"
+file_dialog.flp_zip: "压缩 FL Studio 工程 (.zip)"
+settings.files.export_flp: "导出 FL Studio 工程"
+settings.files.export_flp_desc: "导出 .flp 或压缩 .zip 工程"
+toast.exporting_flp: "正在导出 FL Studio 工程"
+toast.flp_export_done: "FL Studio 工程导出完成"
+toast.flp_export_failed: "FL Studio 工程导出失败"
+toast.flp_export_lossy_title: "部分内容未写入 FL Studio 工程"
+toast.flp_export_lossy: "首版仅导出音符、轨道/Pattern 与通道机架；速度/拍号自动化、CC/弯音、混音台和插件未写入"

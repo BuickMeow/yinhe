@@ -27,6 +27,8 @@ pub(crate) struct JobCenter {
     pub midi_import: crate::app::midi_import::MidiImportState,
     /// 导出压缩 MIDI（.7z）的后台任务。
     pub midi7z: crate::app::midi7z::Midi7zState,
+    /// 导出 FL Studio 工程（.flp / .zip）后台任务。
+    pub flp_export: crate::app::flp_export::FlpExportState,
 
     // ── 未保存确认 ──
     /// 等待用户选择保存/丢弃/取消的文件动作。
@@ -73,6 +75,7 @@ impl JobCenter {
             file_loader: crate::file_loader::FileLoader::new(load_progress.clone()),
             midi_import: Default::default(),
             midi7z: Default::default(),
+            flp_export: crate::app::flp_export::FlpExportState::new(),
             pending_unsaved: None,
             should_exit: false,
             save_rx: None,

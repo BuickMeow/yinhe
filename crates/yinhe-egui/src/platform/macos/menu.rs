@@ -104,6 +104,7 @@ impl MenuActionFrom for crate::chrome::action_bar::FileAction {
             FileAction::ExportMidi => MenuAction::ExportMidi,
             FileAction::ExportMidi7z => MenuAction::ExportMidi7z,
             FileAction::ExportMidiMerge => MenuAction::ExportMidiMerge,
+            FileAction::ExportFlp => MenuAction::ExportFlp,
             FileAction::ProjectSettings => MenuAction::ProjectSettings,
             FileAction::Settings => MenuAction::Settings,
             FileAction::Exit => MenuAction::Exit,

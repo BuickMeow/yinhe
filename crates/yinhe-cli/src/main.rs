@@ -4,6 +4,7 @@ mod args;
 mod capabilities;
 mod edit;
 mod error;
+mod flp;
 mod midi;
 mod midi_scan;
 mod query;
@@ -108,6 +109,7 @@ fn dispatch(argv: &[String]) -> CliResult<Value> {
         "query" => command_query(rest),
         "import-midi" => midi::run_import_midi(rest),
         "export-midi" => midi::run_export_midi(rest),
+        "export-flp" => flp::run_export_flp(rest),
         "render" => render::run_render(rest),
         "create" => edit::run_create(rest),
         "apply" => edit::run_apply(rest),

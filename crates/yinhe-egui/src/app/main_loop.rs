@@ -358,6 +358,7 @@ impl eframe::App for App {
                 MenuAction::ExportMidi => action_bar::FileAction::ExportMidi,
                 MenuAction::ExportMidi7z => action_bar::FileAction::ExportMidi7z,
                 MenuAction::ExportMidiMerge => action_bar::FileAction::ExportMidiMerge,
+                MenuAction::ExportFlp => action_bar::FileAction::ExportFlp,
                 MenuAction::ProjectSettings => action_bar::FileAction::ProjectSettings,
                 MenuAction::Undo => {
                     self.handle_edit_action(action_bar::EditAction::Undo, ui_ctx);
@@ -1219,6 +1220,7 @@ impl eframe::App for App {
         self.show_midi_import_ui(ui.ctx());
         self.poll_midi7z(ui.ctx());
         self.show_midi7z_ui(ui.ctx());
+        self.poll_flp_export(ui.ctx());
         crate::chrome::top_bar_customize::show(ui.ctx(), self.settings.audio_mut());
         self.show_unsaved_dialog(ui);
         self.show_dialogs(ui);

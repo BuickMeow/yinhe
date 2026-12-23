@@ -36,6 +36,10 @@ fn kind_copy(kind: FileDialogKind) -> (String, String) {
             "settings.files.export_archive",
             "settings.files.export_archive_desc",
         ),
+        FileDialogKind::ExportFlp => (
+            "settings.files.export_flp",
+            "settings.files.export_flp_desc",
+        ),
     };
     (t!(title_key).to_string(), t!(desc_key).to_string())
 }

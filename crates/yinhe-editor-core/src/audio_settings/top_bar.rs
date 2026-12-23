@@ -53,7 +53,7 @@ impl TopBarIsland {
 }
 
 /// 文件菜单按 `FileAction::pinned_index()` 排列的稳定 ID。
-pub const FILE_PIN_IDS: [&str; 16] = [
+pub const FILE_PIN_IDS: [&str; 17] = [
     "file.new_project",
     "file.open",
     "file.import_audio",
@@ -70,6 +70,7 @@ pub const FILE_PIN_IDS: [&str; 16] = [
     "file.import_midi",
     "file.export_midi_7z",
     "file.export_midi_merge",
+    "file.export_flp",
 ];
 
 /// 编辑/操作菜单按 `EditAction::pinned_index()` 排列的稳定 ID。
@@ -157,6 +158,7 @@ pub const TOP_BAR_ITEM_ORDER: &[&str] = &[
     "file.export_midi",
     "file.export_midi_7z",
     "file.export_midi_merge",
+    "file.export_flp",
     "file.project_settings",
     "file.settings",
     "file.exit",

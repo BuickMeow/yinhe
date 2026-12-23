@@ -32,6 +32,7 @@ impl App {
             | action_bar::FileAction::ExportMidi
             | action_bar::FileAction::ExportMidi7z
             | action_bar::FileAction::ExportMidiMerge
+            | action_bar::FileAction::ExportFlp
             | action_bar::FileAction::ExportAudio
             | action_bar::FileAction::Settings
             | action_bar::FileAction::ProjectSettings
@@ -210,6 +211,9 @@ impl App {
             }
             action_bar::FileAction::ExportMidiMerge => {
                 self.export_midi_merge_dialog();
+            }
+            action_bar::FileAction::ExportFlp => {
+                self.export_flp_dialog();
             }
             action_bar::FileAction::ExportAudio => {
                 self.export_audio_dialog(ctx);

@@ -1658,3 +1658,15 @@ hint.status.master_overload: "Il picco dell’uscita master supera 0 dBFS e il l
 toast.disk_full_title: "Spazio su disco insufficiente"
 toast.disk_full_save: "Impossibile salvare il progetto: il disco è pieno. Il file originale non è stato sovrascritto; libera spazio e riprova."
 toast.disk_full_export: "L’esportazione non è terminata perché il disco è pieno. Libera spazio e riprova."
+
+# ── FL Studio project export ──
+file.export_flp: "Export FL Studio Project…"
+file_dialog.flp: "FL Studio project (.flp)"
+file_dialog.flp_zip: "Compressed FL Studio project (.zip)"
+settings.files.export_flp: "Export FL Studio project"
+settings.files.export_flp_desc: "Export .flp or compressed .zip project"
+toast.exporting_flp: "Exporting FL Studio project"
+toast.flp_export_done: "FL Studio project exported"
+toast.flp_export_failed: "FL Studio project export failed"
+toast.flp_export_lossy_title: "Some content not written to FL Studio project"
+toast.flp_export_lossy: "This version writes notes, tracks/patterns and channel rack only; tempo/time-signature automation, CC/pitch bend, mixer and plugins are omitted"

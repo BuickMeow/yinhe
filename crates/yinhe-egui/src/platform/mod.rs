@@ -20,6 +20,7 @@ pub enum MenuAction {
     ExportMidi,
     ExportMidi7z,
     ExportMidiMerge,
+    ExportFlp,
     Undo,
     Redo,
     Cut,

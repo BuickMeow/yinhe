@@ -91,6 +91,18 @@ pub fn run_capabilities() -> CliResult<Value> {
             json!(["yinhe-cli export-midi song.yin -o roundtrip.mid"]),
         ),
         command(
+            "export-flp",
+            "导出 FL Studio 12.3+ 工程：每 Yinhe MIDI 轨一个 Pattern、每个活跃全局通道一个 MIDI Out 通道机架槽；.zip 输出为标准 Deflate ZIP 工程",
+            json!([
+                {"name":"input","type":"path","required":true,"description":".yin/.mid/.midi"},
+                {"name":"-o/--output","type":"path","required":true,"description":"输出 .flp；扩展名为 .zip 时输出含 .flp 的 ZIP 工程；拒绝覆盖输入或已存在文件"}
+            ]),
+            json!([
+                "yinhe-cli export-flp song.yin -o song.flp",
+                "yinhe-cli export-flp song.yin -o song.zip"
+            ]),
+        ),
+        command(
             "render",
             "纯 CPU 离线渲染 WAV（不启动窗口、不依赖默认音频输出设备）；缺失音色库明确失败",
             json!([
@@ -219,7 +231,7 @@ pub fn run_capabilities() -> CliResult<Value> {
         "program_version": env!("CARGO_PKG_VERSION"),
         "yin_format_version": yinhe_yin::VERSION,
         "commands": commands,
-        "implemented_commands": ["capabilities","summary","query","import-midi","export-midi","render","create","apply","snapshot","session"],
+        "implemented_commands": ["capabilities","summary","query","import-midi","export-midi","export-flp","render","create","apply","snapshot","session"],
         "build_features": {
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "memtrace": cfg!(feature = "memtrace"),
