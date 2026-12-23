@@ -50,12 +50,21 @@ pub(crate) fn arrange_snapped_bounds(
     let scroll_y = view.base.scroll_y;
     let (track_lo, track_hi, view_sy, view_ey) = if vertical {
         let th = data.num_tracks - 1;
-        (0, th, 0.0, data.num_tracks as f32 * lh - scroll_y)
+        (
+            0,
+            th,
+            0.0,
+            (f64::from(data.num_tracks as f32 * lh) - scroll_y) as f32,
+        )
     } else {
         let sy = start.y.min(end.y);
         let ey = start.y.max(end.y);
-        let row_lo = ((scroll_y + sy) / lh).floor().max(0.0) as usize;
-        let row_hi = ((scroll_y + ey) / lh).floor().max(0.0) as usize;
+        let row_lo = ((scroll_y + f64::from(sy)) / f64::from(lh))
+            .floor()
+            .max(0.0) as usize;
+        let row_hi = ((scroll_y + f64::from(ey)) / f64::from(lh))
+            .floor()
+            .max(0.0) as usize;
         if row_lo >= row_layout.total_rows() {
             return None;
         }
@@ -67,9 +76,10 @@ pub(crate) fn arrange_snapped_bounds(
             .row_hit(row_hi.min(row_layout.total_rows().saturating_sub(1)))
             .and_then(|h| h.track_opt())
             .unwrap_or_else(|| data.num_tracks.saturating_sub(1));
-        let view_sy = row_layout.track_y(track_lo, lh) - scroll_y;
-        let view_ey =
-            row_layout.track_y(track_hi, lh) + row_layout.track_height(track_hi, lh) - scroll_y;
+        let view_sy = (f64::from(row_layout.track_y(track_lo, lh)) - scroll_y) as f32;
+        let view_ey = (f64::from(row_layout.track_y(track_hi, lh))
+            + f64::from(row_layout.track_height(track_hi, lh))
+            - scroll_y) as f32;
         (track_lo, track_hi, view_sy, view_ey)
     };
     let view_sx = view.tick_to_x(t_start);
@@ -100,9 +110,10 @@ pub(crate) fn is_inside_sel_rect(
                 let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
                 let lh = view.lane_height();
                 let scroll_y = view.base.scroll_y;
-                let sy = row_layout.track_y(track_lo, lh) - scroll_y;
-                let ey = row_layout.track_y(track_hi, lh) + row_layout.track_height(track_hi, lh)
-                    - scroll_y;
+                let sy = (f64::from(row_layout.track_y(track_lo, lh)) - scroll_y) as f32;
+                let ey = (f64::from(row_layout.track_y(track_hi, lh))
+                    + f64::from(row_layout.track_height(track_hi, lh))
+                    - scroll_y) as f32;
                 let sx = view.tick_to_x(t_start);
                 let ex = view.tick_to_x(t_end);
                 let rect = egui::Rect::from_min_max(
@@ -126,7 +137,7 @@ pub(crate) fn is_on_am_row(
         hit_rect.contains(pos)
             && matches!(
                 row_layout.hit_at_music_y(
-                    pos.y - content_rect.min.y + view.base.scroll_y,
+                    (f64::from(pos.y - content_rect.min.y) + view.base.scroll_y) as f32,
                     view.lane_height(),
                 ),
                 Some(ArRow::Automation(..))
@@ -219,7 +230,7 @@ pub(crate) fn auto_scroll_arrange(
     let full_w = content_rect.width();
     crate::selection::drag::auto_scroll_on_drag(ui, &mut view.base, hit_rect, pos, |base, _, h| {
         base.clamp_scroll_x(full_w, total_ticks);
-        let max_scroll_y = ((row_layout.total_rows() + 1) as f32 * lh - h).max(0.0);
+        let max_scroll_y = f64::from(((row_layout.total_rows() + 1) as f32 * lh - h).max(0.0));
         base.scroll_y = base.scroll_y.clamp(0.0, max_scroll_y);
     });
 }

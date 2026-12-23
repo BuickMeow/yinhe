@@ -225,12 +225,12 @@ impl App {
                         if let Some(doc) = self.docs.workspace_mut().documents.get_mut(doc_idx) {
                             let ppt = doc.edit.arrange_view.base.pixels_per_tick.max(0.001);
                             doc.edit.arrange_view.base.scroll_x =
-                                (outcome.start_tick as f32 * ppt - 160.0).max(0.0);
-                            let row_h = doc.edit.arrange_view.lane_height();
+                                (f64::from(outcome.start_tick) * ppt - 160.0).max(0.0);
+                            let row_h = f64::from(doc.edit.arrange_view.lane_height());
                             doc.edit.arrange_view.base.scroll_y =
-                                (outcome.first_track as f32 * row_h - 120.0).max(0.0);
+                                (outcome.first_track as f64 * row_h - 120.0).max(0.0);
                             doc.edit.arrange_view.base.track_panel_scroll_y =
-                                doc.edit.arrange_view.base.scroll_y;
+                                doc.edit.arrange_view.base.scroll_y as f32;
                             doc.edit.arrange_view.base.dirty = true;
                         }
                         self.notify_audio_model_changed();

@@ -78,7 +78,7 @@ pub(crate) fn marquee_drag_frame(
         let raw_tick = super::drag::main_px_to_tick_dir(view, main_px);
         let start_tick = crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
         // 副轴起始位置存「未滚动」坐标：横向 = content_y + scroll_y；纵向 = content_x + scroll_x。
-        let start_cross = cross_px + view.cross_scroll_val();
+        let start_cross = (f64::from(cross_px) + view.cross_scroll_val()) as f32;
         drag = Some(((start_tick, start_cross), local, local));
     }
 
@@ -87,11 +87,14 @@ pub(crate) fn marquee_drag_frame(
     let start_pixel = drag.map(|((tick, cross_unscrolled), _, _)| {
         if view.is_vertical() {
             egui::pos2(
-                cross_unscrolled - view.base.scroll_x,
+                (f64::from(cross_unscrolled) - view.base.scroll_x) as f32,
                 view.tick_to_main_px(tick),
             )
         } else {
-            egui::pos2(view.tick_to_x(tick), cross_unscrolled - view.base.scroll_y)
+            egui::pos2(
+                view.tick_to_x(tick),
+                (f64::from(cross_unscrolled) - view.base.scroll_y) as f32,
+            )
         }
     });
 
@@ -125,7 +128,7 @@ pub(crate) fn marquee_drag_frame(
             let snapped_cur =
                 crate::view_interaction::snap_tick(raw_cur, quantize, ppq, bar_line_data);
             let dt = (snapped_cur - s_tick).round() as i64;
-            let s_key = view.cross_px_to_key(s_cross - view.cross_scroll_val());
+            let s_key = view.cross_px_to_key((f64::from(s_cross) - view.cross_scroll_val()) as f32);
             let cur_key = view.cross_px_to_key(cross_px);
             let dk = cur_key as i32 - s_key as i32;
             let lines = vec![
@@ -195,13 +198,13 @@ pub(crate) fn draw_marquee_box(
         // 绘制用 start_music（量化后）和 end（当前鼠标）计算选区 bounds
         let start = if view.is_vertical() {
             egui::pos2(
-                start_music.1 - view.base.scroll_x,
+                (f64::from(start_music.1) - view.base.scroll_x) as f32,
                 view.tick_to_main_px(start_music.0),
             )
         } else {
             egui::pos2(
                 view.tick_to_x(start_music.0),
-                start_music.1 - view.base.scroll_y,
+                (f64::from(start_music.1) - view.base.scroll_y) as f32,
             )
         };
         let (x0, x1, y0, y1, _, _, _, _) =

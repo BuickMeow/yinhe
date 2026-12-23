@@ -501,7 +501,8 @@ pub fn render_frame(gpu: &Gpu, t: &mut Target) {
         let tick_lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
-        if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu, tick_lo, tick_hi) {
+        if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu as f32, tick_lo, tick_hi)
+        {
             let data_key = revision ^ tv_hash.rotate_left(32);
             t.renderer
                 .poll_velocity_summary(Some(model), &visible, data_key, window);

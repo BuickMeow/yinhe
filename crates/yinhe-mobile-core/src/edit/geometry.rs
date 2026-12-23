@@ -45,7 +45,7 @@ pub fn pr_selection_handle(s: &RenderScene, geom: &PrGeom, x: f32, y: f32) -> Op
     let x1 = geom.tick_to_x(t1);
     let y0 = geom.key_to_y(k1);
     let y1 = geom.key_to_y(k0) + geom.kh;
-    let interval_px = quantize_of(s).tick_interval(s.ppq).max(1) as f32 * geom.ppu;
+    let interval_px = (f64::from(quantize_of(s).tick_interval(s.ppq).max(1)) * geom.ppu) as f32;
     let edge = selection_handle_hit(x0, y0, x1, y1, x, y, Some(interval_px))?;
     Some(SelHandle {
         edge,
@@ -139,7 +139,7 @@ pub fn quantize_of(s: &RenderScene) -> QuantizePreset {
         })
         .unwrap_or((4, 2));
     raw.resolved_with_time_sig(
-        ppu,
+        ppu as f32,
         s.ppq,
         num,
         den_pow,

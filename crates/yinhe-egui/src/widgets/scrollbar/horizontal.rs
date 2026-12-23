@@ -9,8 +9,8 @@ use super::{EDGE_WIDTH, colors};
 use crate::theme;
 
 /// Pixel-range allowed for `pixels_per_tick`.
-const PPT_MIN: f32 = yinhe_types::PIXELS_PER_TICK_MIN;
-const PPT_MAX: f32 = yinhe_types::PIXELS_PER_TICK_MAX;
+const PPT_MIN: f64 = yinhe_types::PIXELS_PER_TICK_MIN;
+const PPT_MAX: f64 = yinhe_types::PIXELS_PER_TICK_MAX;
 
 /// 密度预览的绘制参数：计数数据 + 轨道配色（索引 = track id，`[r,g,b,a]`）。
 pub(crate) struct DensityPreview<'a> {
@@ -35,8 +35,8 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     view_width: f32,
-    scroll_x: &mut f32,
-    pixels_per_tick: &mut f32,
+    scroll_x: &mut f64,
+    pixels_per_tick: &mut f64,
     total_ticks: f64,
     preview: Option<&DensityPreview<'_>>,
     play_tick: Option<f64>,
@@ -86,7 +86,7 @@ pub(crate) fn show(
     // past [0, max] after the caller's clamp_scroll, producing a visible
     // one-frame bounce-back effect (same root cause as the ruler bounce
     // fixed in arrange.rs).
-    let max_scroll_x = |ppt: f32| (total_ticks as f32 * ppt - view_width).max(0.0);
+    let max_scroll_x = |ppt: f64| (total_ticks * ppt - f64::from(view_width)).max(0.0);
     *scroll_x = scroll_x.clamp(0.0, max_scroll_x(*pixels_per_tick));
 
     // Scale: scrollbar pixels per MIDI tick.
@@ -94,8 +94,8 @@ pub(crate) fn show(
 
     // ── Rectangle position and size (derived from current view state) ──
 
-    let start_tick = *scroll_x as f64 / *pixels_per_tick as f64;
-    let viewport_ticks = view_width as f64 / *pixels_per_tick as f64;
+    let start_tick = *scroll_x / *pixels_per_tick;
+    let viewport_ticks = f64::from(view_width) / *pixels_per_tick;
 
     let rect_left = (start_tick * scale) as f32;
     let rect_width = (viewport_ticks * scale) as f32;
@@ -254,8 +254,8 @@ pub(crate) fn show(
             if vertical { WarpAxis::Y } else { WarpAxis::X },
         );
         let delta = signed(drag_main(drag));
-        let delta_ticks = delta as f64 / scale;
-        *scroll_x = (*scroll_x as f64 + delta_ticks * *pixels_per_tick as f64) as f32;
+        let delta_ticks = f64::from(delta) / scale;
+        *scroll_x += delta_ticks * *pixels_per_tick;
         *scroll_x = scroll_x.clamp(0.0, max_scroll_x(*pixels_per_tick));
         *dirty = true;
         ui.ctx().request_repaint();
@@ -266,10 +266,9 @@ pub(crate) fn show(
     // overshoots; this avoids a one-frame bounce when the caller's
     // clamp_scroll runs on the next frame.
     let mut apply_zoom =
-        |scroll_x: &mut f32, ppt: &mut f32, new_start_tick: f64, new_viewport_ticks: f64| {
-            let new_ppt = (view_width as f64 / new_viewport_ticks)
-                .clamp(PPT_MIN as f64, PPT_MAX as f64) as f32;
-            let new_scroll_x = (new_start_tick * new_ppt as f64) as f32;
+        |scroll_x: &mut f64, ppt: &mut f64, new_start_tick: f64, new_viewport_ticks: f64| {
+            let new_ppt = (f64::from(view_width) / new_viewport_ticks).clamp(PPT_MIN, PPT_MAX);
+            let new_scroll_x = new_start_tick * new_ppt;
             *ppt = new_ppt;
             *scroll_x = new_scroll_x.clamp(0.0, max_scroll_x(new_ppt));
             *dirty = true;

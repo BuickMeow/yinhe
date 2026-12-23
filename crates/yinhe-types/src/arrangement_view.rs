@@ -83,7 +83,7 @@ impl ArrangementView {
 
     /// Get the screen y coordinate for a track lane.
     pub fn lane_y(&self, track_idx: usize) -> f32 {
-        track_idx as f32 * self.lane_height() - self.base.scroll_y
+        track_idx as f32 * self.lane_height() - self.base.scroll_y as f32
     }
 
     /// The tick range visible on screen.
@@ -94,7 +94,12 @@ impl ArrangementView {
 
     /// The track range visible on screen.
     pub fn visible_track_range(&self, height: f32, num_tracks: usize) -> (usize, usize) {
-        Self::visible_track_range_static(self.base.scroll_y, height, self.lane_height(), num_tracks)
+        Self::visible_track_range_static(
+            self.base.scroll_y as f32,
+            height,
+            self.lane_height(),
+            num_tracks,
+        )
     }
 
     /// Static version of `visible_track_range` — no view reference needed.
@@ -118,7 +123,7 @@ impl ArrangementView {
         self.base.clamp_scroll_x(width, total_ticks);
 
         // Vertical
-        let max_scroll_y = (num_tracks as f32 * self.lane_height() - height).max(0.0);
+        let max_scroll_y = f64::from((num_tracks as f32 * self.lane_height() - height).max(0.0));
         self.base.scroll_y = self.base.scroll_y.clamp(0.0, max_scroll_y);
 
         if old_x != self.base.scroll_x || old_y != self.base.scroll_y {
@@ -163,8 +168,8 @@ impl ArrangementView {
         }
         self.base.track_panel_row_height = new_h;
 
-        let track_frac = (pointer_y + self.base.scroll_y) / old;
-        self.base.scroll_y = track_frac * new_h - pointer_y;
+        let track_frac = (f64::from(pointer_y) + self.base.scroll_y) / f64::from(old);
+        self.base.scroll_y = track_frac * f64::from(new_h) - f64::from(pointer_y);
         self.base.scroll_y = self.base.scroll_y.max(0.0);
         self.base.dirty = true;
     }
@@ -173,7 +178,7 @@ impl ArrangementView {
     pub fn fit_time(&mut self, width: f32, total_ticks: f64) {
         if total_ticks > 0.0 && width > 0.0 {
             self.base.pixels_per_tick =
-                (width / total_ticks as f32).clamp(PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
+                (f64::from(width) / total_ticks).clamp(PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
             self.base.scroll_x = 0.0;
             self.base.dirty = true;
         }
@@ -191,13 +196,14 @@ impl ArrangementView {
     /// Hash of all fields that affect GPU rendering output.
     /// Used as cache key for GPU layers.
     pub fn render_hash(&self) -> u64 {
-        crate::hash::hash_f32s(&[
-            self.base.pixels_per_tick,
-            self.base.scroll_x,
-            self.base.scroll_y,
-            self.base.left_panel_width,
-            self.lane_height(),
-        ])
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.base.pixels_per_tick.to_bits().hash(&mut h);
+        self.base.scroll_x.to_bits().hash(&mut h);
+        self.base.scroll_y.to_bits().hash(&mut h);
+        self.base.left_panel_width.to_bits().hash(&mut h);
+        self.lane_height().to_bits().hash(&mut h);
+        h.finish()
     }
 }
 

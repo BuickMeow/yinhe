@@ -79,13 +79,21 @@ struct Uniforms {
     row_count: u32,
     layout_hash: u32,
     note_label_enabled: u32,
-    layout_pad1: f32,
+    tick_origin: u32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
     unfilled_factor: f32, // PR 力度未填充背景亮度系数（1=与音符本色相同）
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
+}
+
+// ── 时间轴相对 tick：u32 先做整数差再转 f32，避免长工程后半段丢精度 ──
+fn tick_delta_f32(tick: u32, origin: u32) -> f32 {
+    if tick >= origin {
+        return f32(tick - origin);
+    }
+    return -f32(origin - tick);
 }
 
 // ── PR 音高行几何（统一查表：CPU PitchLayout 生成，每行等高 1 单位）──
@@ -299,9 +307,9 @@ fn vs_main(
         // PR notes: x=start_tick, y=key_number, w=end_tick, h=unused
         // tag stores track_index (u16 in lower bits)
         // x/w → pixel via ppu + scroll_x; y/h → pixel via key_height + scroll_y
-        let start_tick = pixel_x;
+        let start_tick = pixel_x - f32(u.tick_origin);
         let key = pixel_y;
-        let end_tick = pixel_w;
+        let end_tick = pixel_w - f32(u.tick_origin);
         let ppu = u.pixels_per_tick;
         let x_offset = u.keyboard_width - u.scroll_x;
         pixel_x = x_offset + start_tick * ppu;
@@ -315,8 +323,8 @@ fn vs_main(
 
     if u.mode == 2u && vel > 0u {
         // AR notes: x=start_tick, w=end_tick (y/h are pixel, unchanged)
-        let start_tick = pixel_x;
-        let end_tick = pixel_w;
+        let start_tick = pixel_x - f32(u.tick_origin);
+        let end_tick = pixel_w - f32(u.tick_origin);
         let ppu = u.pixels_per_tick;
         let x_offset = u.keyboard_width - u.scroll_x;
         pixel_x = x_offset + start_tick * ppu;
@@ -466,16 +474,16 @@ fn note_geometry(
         pixel_x = kpx.x;
         right = pixel_x + kpx.y;
         pixel_w = kpx.y;
-        let y_a = u.height - (f32(s_tick) * ppu - u.scroll_y);
-        let y_b = u.height - (f32(e_tick) * ppu - u.scroll_y);
+        let y_a = u.height - (tick_delta_f32(s_tick, u.tick_origin) * ppu - u.scroll_y);
+        let y_b = u.height - (tick_delta_f32(e_tick, u.tick_origin) * ppu - u.scroll_y);
         pixel_y = min(y_a, y_b);
         pixel_h = max(max(y_a, y_b) - pixel_y, 2.0);
     } else {
         let x_offset = u.keyboard_width - u.scroll_x;
 
         // 右边界直接算（与相邻音符的左边界完全相同的表达式），杜绝 1px 缝隙。
-        var raw_x = x_offset + f32(s_tick) * ppu;
-        var raw_right = x_offset + f32(e_tick) * ppu;
+        var raw_x = x_offset + tick_delta_f32(s_tick, u.tick_origin) * ppu;
+        var raw_right = x_offset + tick_delta_f32(e_tick, u.tick_origin) * ppu;
         // ghost 的时间轴偏移要先参与可见性判断（下面不再重复叠加 dx）。
         if is_ghost {
             raw_x += u.ghost_dx;
@@ -699,7 +707,7 @@ fn vs_main_velocity(
     let ppu = u.pixels_per_tick;
     let x_offset = u.keyboard_width - u.scroll_x;
 
-    let marker_x = x_offset + f32(tick) * ppu;
+    let marker_x = x_offset + tick_delta_f32(tick, u.tick_origin) * ppu;
     let gate_px = select(f32(length) * ppu, 0.0, dot_only || line_only);
     // 选中略微放大（CPU 命中留足余量，不依赖此视觉半径）。
     let r = select(

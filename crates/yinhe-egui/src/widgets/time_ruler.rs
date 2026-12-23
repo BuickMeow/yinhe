@@ -25,7 +25,7 @@ pub(crate) struct RulerOutcome {
 pub(crate) trait TimeRulerView {
     fn tick_to_x(&self, tick: f64) -> f32;
     fn x_to_tick(&self, x: f32) -> f64;
-    fn pixels_per_tick(&self) -> f32;
+    fn pixels_per_tick(&self) -> f64;
     /// Minimum x where content (and ruler labels) should appear.
     fn content_left(&self) -> f32;
     /// 水平缩放（围绕指定 x，x 已转换为 view 局部坐标）。
@@ -58,7 +58,7 @@ pub(crate) trait TimeRulerView {
     }
 
     /// 主轴滚动位置的可变引用（时间轴：横向=scroll_x，纵向=scroll_y）。
-    fn scroll_main_mut(&mut self) -> &mut f32;
+    fn scroll_main_mut(&mut self) -> &mut f64;
 
     /// CLIP 模式立即夹紧（默认无操作；AR 无 scope）。
     fn clamp_scope(&mut self) {}
@@ -71,7 +71,7 @@ impl TimeRulerView for yinhe_types::PianoRollView {
     fn x_to_tick(&self, x: f32) -> f64 {
         self.x_to_tick(x)
     }
-    fn pixels_per_tick(&self) -> f32 {
+    fn pixels_per_tick(&self) -> f64 {
         self.base.pixels_per_tick
     }
     fn content_left(&self) -> f32 {
@@ -107,7 +107,7 @@ impl TimeRulerView for yinhe_types::PianoRollView {
         }
     }
 
-    fn scroll_main_mut(&mut self) -> &mut f32 {
+    fn scroll_main_mut(&mut self) -> &mut f64 {
         if self.is_vertical() {
             &mut self.base.scroll_y
         } else {
@@ -127,7 +127,7 @@ impl TimeRulerView for yinhe_types::ArrangementView {
     fn x_to_tick(&self, x: f32) -> f64 {
         self.x_to_tick(x)
     }
-    fn pixels_per_tick(&self) -> f32 {
+    fn pixels_per_tick(&self) -> f64 {
         self.base.pixels_per_tick
     }
     fn content_left(&self) -> f32 {
@@ -140,7 +140,7 @@ impl TimeRulerView for yinhe_types::ArrangementView {
         self.base.dirty = true;
     }
 
-    fn scroll_main_mut(&mut self) -> &mut f32 {
+    fn scroll_main_mut(&mut self) -> &mut f64 {
         &mut self.base.scroll_x
     }
 }
@@ -286,7 +286,7 @@ pub(crate) fn interactive_ruler(
         let delta = crate::widgets::auto_scroll::auto_scroll_main(ui, ruler_rect, pos, orientation);
         if delta != 0.0 {
             let scroll = view.scroll_main_mut();
-            *scroll += delta;
+            *scroll += f64::from(delta);
             // 左边界 clamp：拖出第一小节最左时不得产生负滚动（PR/AR 网格已 clamp，但
             // AM 面板在同一帧 ruler 之后绘制，会透传负值导致网格/GPU 一起右移）。
             *scroll = scroll.max(0.0);
@@ -422,16 +422,17 @@ fn paint_labels(
 
     let bar_offsets = cumulative_bar_offsets(tpb, &segments);
 
-    let pixels_per_beat = tpb as f32 * ppu;
-    let pixels_per_sub = ticks_per_sub as f32 * ppu;
+    let min_spacing = f64::from(MIN_LABEL_SPACING);
+    let pixels_per_beat = f64::from(tpb) * ppu;
+    let pixels_per_sub = f64::from(ticks_per_sub) * ppu;
     let pixels_per_tick = ppu;
 
-    let show_beat = pixels_per_beat >= MIN_LABEL_SPACING;
-    let show_sub = pixels_per_sub >= MIN_LABEL_SPACING;
-    let show_tick = pixels_per_tick >= MIN_LABEL_SPACING;
+    let show_beat = pixels_per_beat >= min_spacing;
+    let show_sub = pixels_per_sub >= min_spacing;
+    let show_tick = pixels_per_tick >= min_spacing;
 
     let tick_step = if show_tick {
-        (MIN_LABEL_SPACING / ppu).ceil() as u32
+        (min_spacing / ppu).ceil() as u32
     } else {
         0
     };
@@ -455,8 +456,8 @@ fn paint_labels(
 
         // 多小节合并：缩很小时 measure label 太密，按 2/4/8… 小节合并，
         // 只在合并后的边界显示小节号（如 4 小节一条线时显示 1, 5, 9…）。
-        let pixels_per_measure = ticks_per_measure as f32 * ppu;
-        let measure_divisor = compute_measure_divisor(pixels_per_measure, MIN_LABEL_SPACING);
+        let pixels_per_measure = f64::from(ticks_per_measure) * ppu;
+        let measure_divisor = compute_measure_divisor(pixels_per_measure as f32, MIN_LABEL_SPACING);
         let merged_measure_ticks = ticks_per_measure.saturating_mul(measure_divisor);
 
         // 主循环步长：显示 beat/sub 时仍用 ticks_per_sub 遍历，
@@ -647,7 +648,7 @@ mod tests {
         base: TimelineViewBase,
     }
 
-    fn make_base(ppu: f32) -> TimelineViewBase {
+    fn make_base(ppu: f64) -> TimelineViewBase {
         TimelineViewBase {
             pixels_per_tick: ppu,
             scroll_x: 0.0,
@@ -669,7 +670,7 @@ mod tests {
         fn x_to_tick(&self, x: f32) -> f64 {
             self.base.x_to_tick(x)
         }
-        fn pixels_per_tick(&self) -> f32 {
+        fn pixels_per_tick(&self) -> f64 {
             self.base.pixels_per_tick
         }
         fn content_left(&self) -> f32 {
@@ -677,7 +678,7 @@ mod tests {
         }
         fn zoom_around_x(&mut self, _pointer_x: f32, _factor: f32) {}
         fn mark_dirty(&mut self) {}
-        fn scroll_main_mut(&mut self) -> &mut f32 {
+        fn scroll_main_mut(&mut self) -> &mut f64 {
             &mut self.base.scroll_x
         }
     }

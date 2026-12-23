@@ -79,17 +79,21 @@ pub fn overlay_json() -> String {
                         } else {
                             (
                                 view.base.tick_to_x(*t0),
-                                *tr_lo as f32 * lane_h - view.base.scroll_y,
+                                (f64::from(*tr_lo as u32) * f64::from(lane_h) - view.base.scroll_y)
+                                    as f32,
                                 view.base.tick_to_x(*t1),
-                                (*tr_hi as f32 + 1.0) * lane_h - view.base.scroll_y,
+                                ((f64::from(*tr_hi as u32) + 1.0) * f64::from(lane_h)
+                                    - view.base.scroll_y) as f32,
                             )
                         }
                     } else {
                         (
                             view.base.tick_to_x(*t0),
-                            *tr_lo as f32 * lane_h - view.base.scroll_y,
+                            (f64::from(*tr_lo as u32) * f64::from(lane_h) - view.base.scroll_y)
+                                as f32,
                             view.base.tick_to_x(*t1),
-                            (*tr_hi as f32 + 1.0) * lane_h - view.base.scroll_y,
+                            ((f64::from(*tr_hi as u32) + 1.0) * f64::from(lane_h)
+                                - view.base.scroll_y) as f32,
                         )
                     };
                     first = false;
@@ -151,7 +155,7 @@ pub fn set_play_cursor(tick: f64) {
             .tempo_map
             .time_sig_at_tick(tick.max(0.0) as u32);
         let q = q.resolved_with_time_sig(
-            ppu,
+            ppu as f32,
             s.ppq,
             num,
             den_pow,
@@ -181,18 +185,16 @@ pub fn focus_arr_tick(tick: f64) {
     let total_ticks = s.total_ticks;
     let num_tracks = s.num_tracks;
     let view = &mut s.arr_view;
-    let content_w = (lw - view.base.left_panel_width).max(1.0);
+    let content_w = f64::from((lw - view.base.left_panel_width).max(1.0));
     let ppt = view.base.pixels_per_tick.max(0.001);
-    let max_scroll = (total_ticks as f32 * ppt - content_w).max(0.0);
-    view.base.scroll_x = (tick as f32 * ppt - content_w * 0.25)
-        .max(0.0)
-        .min(max_scroll);
-    let row_h = view.lane_height();
-    let max_y = (num_tracks as f32 * row_h - lh).max(0.0);
-    view.base.scroll_y = (selected_track as f32 * row_h - lh * 0.25)
+    let max_scroll = (total_ticks * ppt - content_w).max(0.0);
+    view.base.scroll_x = (tick * ppt - content_w * 0.25).max(0.0).min(max_scroll);
+    let row_h = f64::from(view.lane_height());
+    let max_y = (num_tracks as f64 * row_h - f64::from(lh)).max(0.0);
+    view.base.scroll_y = (selected_track as f64 * row_h - f64::from(lh) * 0.25)
         .max(0.0)
         .min(max_y);
-    view.base.track_panel_scroll_y = view.base.scroll_y;
+    view.base.track_panel_scroll_y = view.base.scroll_y as f32;
     view.base.follow_target = None;
     view.base.dirty = true;
     s.overlay_rev = s.overlay_rev.wrapping_add(1);
@@ -213,7 +215,7 @@ pub fn jump_to_event(tick: f64) {
         let view = &mut s.pr_view;
         let main_size = view.main_axis_len(lw, lh);
         let ppt = view.base.pixels_per_tick.max(0.001);
-        *view.main_scroll() = seek_to as f32 * ppt - main_size * 0.5;
+        *view.main_scroll() = seek_to * ppt - f64::from(main_size) * 0.5;
         view.clamp_main_scroll(main_size, total_ticks);
         view.base.follow_target = None;
         view.base.dirty = true;
@@ -402,8 +404,8 @@ pub fn ruler_labels_json() -> String {
         return "[]".into();
     }
 
-    let start_tick = (((-kb_w + scroll_x) / ppu).max(0.0)) as f64;
-    let end_tick = (((width - kb_w + scroll_x) / ppu).max(0.0)) as f64;
+    let start_tick = ((-f64::from(kb_w) + scroll_x) / ppu).max(0.0);
+    let end_tick = ((f64::from(width) - f64::from(kb_w) + scroll_x) / ppu).max(0.0);
     let end_i = end_tick.floor() as i64;
     let mut out = String::from("[");
     let mut first_label = true;
@@ -416,11 +418,11 @@ pub fn ruler_labels_json() -> String {
         let mticks = measure_ticks(ppq, num, den);
         let bticks = (mticks / u32::from(num.max(1))).max(1);
         let sub_ticks = (bticks / SUB_BEAT_DIV).clamp(1, mticks);
-        let divisor = compute_measure_divisor(mticks as f32 * ppu, MIN_LABEL_SPACING);
+        let divisor = compute_measure_divisor((f64::from(mticks) * ppu) as f32, MIN_LABEL_SPACING);
         let merged = mticks * divisor;
-        let show_beat = bticks as f32 * ppu >= MIN_LABEL_SPACING;
-        let show_sub = sub_ticks as f32 * ppu >= MIN_LABEL_SPACING;
-        let show_tick = ppu >= MIN_LABEL_SPACING;
+        let show_beat = f64::from(bticks) * ppu >= f64::from(MIN_LABEL_SPACING);
+        let show_sub = f64::from(sub_ticks) * ppu >= f64::from(MIN_LABEL_SPACING);
+        let show_tick = ppu >= f64::from(MIN_LABEL_SPACING);
         let step = if show_beat || show_sub {
             sub_ticks
         } else {
@@ -434,7 +436,7 @@ pub fn ruler_labels_json() -> String {
         };
         let mut tick = seg_start as i64 + ((first - seg_start as i64) / step) * step;
         while tick <= end_i && tick < seg_end as i64 {
-            let x = tick as f32 * ppu - scroll_x + kb_w;
+            let x = (tick as f64 * ppu - scroll_x + f64::from(kb_w)) as f32;
             if x >= kb_w && x <= width + 40.0 {
                 let local = (tick - seg_start as i64) as u32;
                 let is_measure = local.is_multiple_of(merged);
@@ -508,8 +510,8 @@ pub fn time_grid_json() -> String {
         return "[]".into();
     }
 
-    let start_tick = (((scroll_x - left_inset) / ppu).max(0.0)) as f64;
-    let end_tick = (((scroll_x - left_inset + width) / ppu).max(0.0)) as f64;
+    let start_tick = ((scroll_x - f64::from(left_inset)) / ppu).max(0.0);
+    let end_tick = ((scroll_x - f64::from(left_inset) + f64::from(width)) / ppu).max(0.0);
     let end_i = end_tick.floor() as i64;
     let sub_ticks = (ppq / 4).max(1);
     // AR 只画小节/拍线；PR/AM 才有细分和 tick 层。Auto 量化用同一开关。
@@ -524,14 +526,14 @@ pub fn time_grid_json() -> String {
         let seg_end = segments.get(i + 1).map_or(u32::MAX, |s| s.0);
         let mticks = measure_ticks(ppq, num, den);
         let bticks = (mticks / u32::from(num.max(1))).max(1);
-        let divisor = compute_measure_divisor(mticks as f32 * ppu, MIN_SPACING);
+        let divisor = compute_measure_divisor((f64::from(mticks) * ppu) as f32, MIN_SPACING);
         let merged = divisor > 1;
         let show_beat = !merged;
-        let show_sub = allow_sub && show_beat && bticks as f32 * ppu >= MIN_SPACING;
+        let show_sub = allow_sub && show_beat && f64::from(bticks) * ppu >= f64::from(MIN_SPACING);
         let show_tick = allow_sub && show_sub && ppu >= 10.0;
         // 与 Auto 量化共用的唯一来源：当前实际画出的最细网格步长。
         let step = yinhe_editor_core::quantize::visible_grid_step(
-            ppu, ppq, num, den, allow_sub, allow_sub,
+            ppu as f32, ppq, num, den, allow_sub, allow_sub,
         );
 
         let first = if seg_start as f64 > start_tick {
@@ -597,9 +599,9 @@ pub fn view_snapshot() -> [f32; 15] {
     match s.view_mode {
         ViewMode::Pianoroll => [
             1.0,
-            s.pr_view.base.pixels_per_tick,
-            s.pr_view.base.scroll_x,
-            s.pr_view.base.scroll_y,
+            s.pr_view.base.pixels_per_tick as f32,
+            s.pr_view.base.scroll_x as f32,
+            s.pr_view.base.scroll_y as f32,
             s.pr_view.key_height,
             s.pr_view.keyboard_width(),
             0.0,
@@ -614,9 +616,9 @@ pub fn view_snapshot() -> [f32; 15] {
         ],
         ViewMode::Arrangement => [
             0.0,
-            s.arr_view.base.pixels_per_tick,
-            s.arr_view.base.scroll_x,
-            s.arr_view.base.scroll_y,
+            s.arr_view.base.pixels_per_tick as f32,
+            s.arr_view.base.scroll_x as f32,
+            s.arr_view.base.scroll_y as f32,
             0.0,
             s.arr_view.base.left_panel_width,
             s.arr_view.lane_height(),
@@ -670,7 +672,7 @@ pub fn scroll_at(x: f32, y: f32, dx: f32, dy: f32, ctrl: bool) -> i32 {
                     view.zoom_main_around(x - view.keyboard_width(), factor);
                 }
             } else {
-                *view.main_scroll() -= dx + dy;
+                *view.main_scroll() -= f64::from(dx) + f64::from(dy);
             }
             s.pr_view.clamp_scroll(lw, lh, total);
         }
@@ -684,7 +686,7 @@ pub fn scroll_at(x: f32, y: f32, dx: f32, dy: f32, ctrl: bool) -> i32 {
                     view.base.zoom_around_x(x, factor);
                 }
             } else {
-                view.base.scroll_x -= dx + dy;
+                view.base.scroll_x -= f64::from(dx) + f64::from(dy);
             }
             s.arr_view.clamp_scroll(lw, lh, total, num_tracks + 1);
         }
@@ -746,8 +748,8 @@ pub fn apply_follow(s: &mut RenderScene, w: f32, h: f32, tick: f64) {
         .clamp(0.0, 0.1);
     s.follow_last_at = Some(now);
 
-    let cursor_x = tick as f32 * ppu - scroll + left;
-    let out = cursor_x < left - 1.0 || cursor_x > w + 1.0;
+    let cursor_x = tick * ppu - scroll + f64::from(left);
+    let out = cursor_x < f64::from(left) - 1.0 || cursor_x > f64::from(w) + 1.0;
     if s.follow_paused {
         if !out {
             s.follow_out_since = None;
@@ -761,15 +763,23 @@ pub fn apply_follow(s: &mut RenderScene, w: f32, h: f32, tick: f64) {
         s.follow_out_since = None;
         s.follow_anim_until = Some(now + FOLLOW_ANIM);
     }
-    let target = (tick as f32 * ppu - content_w * 0.5).max(0.0);
+    let target = (tick * ppu - f64::from(content_w) * 0.5).max(0.0);
     // 起点/大幅跳转（例如切到另一个视图）先做固定 0.3s 平滑吸附；
     // 稳定跟随时每帧精确居中，避免“平滑系数 + 匀速目标”的速度相关滞后。
-    if s.follow_anim_until.is_none() && (scroll - target).abs() > content_w * 0.5 {
+    if s.follow_anim_until.is_none() && (scroll - target).abs() > f64::from(content_w) * 0.5 {
         s.follow_anim_until = Some(now + FOLLOW_ANIM);
     }
     let catching = s.follow_anim_until.is_some_and(|until| now < until);
     let next = if catching {
-        yinhe_editor_core::follow::follow_interpolate(scroll, target, dt, FOLLOW_SMOOTH_TAU)
+        // 以当前 scroll 为基点传差值，避免大滚动值在 f32 接口丢精度。
+        let delta = (target - scroll) as f32;
+        scroll
+            + f64::from(yinhe_editor_core::follow::follow_interpolate(
+                0.0,
+                delta,
+                dt,
+                FOLLOW_SMOOTH_TAU,
+            ))
     } else {
         s.follow_anim_until = None;
         target
@@ -818,8 +828,8 @@ pub fn viewport_gesture(
             let mut key_accum = s.pr_key_zoom_accum;
             let view = &mut s.pr_view;
             if do_pan {
-                *view.main_scroll() -= pan_x;
-                *view.cross_scroll() -= pan_y;
+                *view.main_scroll() -= f64::from(pan_x);
+                *view.cross_scroll() -= f64::from(pan_y);
             }
             if do_zoom {
                 match mode {
@@ -840,8 +850,8 @@ pub fn viewport_gesture(
         ViewMode::Arrangement => {
             let view = &mut s.arr_view;
             if do_pan {
-                view.base.scroll_x -= pan_x;
-                view.base.scroll_y -= pan_y;
+                view.base.scroll_x -= f64::from(pan_x);
+                view.base.scroll_y -= f64::from(pan_y);
             }
             if do_zoom {
                 match mode {

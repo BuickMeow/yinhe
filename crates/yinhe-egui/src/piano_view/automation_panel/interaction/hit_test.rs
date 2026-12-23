@@ -27,8 +27,8 @@ pub(crate) fn hit_line_on_lane(
     lane: &AutomationLane,
     tick: u32,
     value: f32,
-    _ppu: f32,
-    _scroll_x: f32,
+    _ppu: f64,
+    _scroll_x: f64,
     _grid_min_x: f32,
     _panel_min_y: f32,
     panel: &AutomationPanelView,
@@ -65,14 +65,14 @@ pub(crate) fn hit_line_on_lane(
 pub(crate) fn hit_control_point_on_lane(
     lane: &AutomationLane,
     mouse: egui::Pos2,
-    ppu: f32,
-    scroll_x: f32,
+    ppu: f64,
+    scroll_x: f64,
     grid_area: egui::Rect,
     panel_rect: egui::Rect,
     panel: &AutomationPanelView,
     max_val: f32,
 ) -> Option<ControlPointHit> {
-    let x_offset = grid_area.min.x - scroll_x;
+    let x_offset = f64::from(grid_area.min.x) - scroll_x;
     let hit_sq = ANCHOR_HIT_PX * ANCHOR_HIT_PX;
     let mut best: Option<ControlPointHit> = None;
     for i in 1..lane.events.len() {
@@ -85,9 +85,9 @@ pub(crate) fn hit_control_point_on_lane(
             continue;
         }
 
-        let px0 = x_offset + prev.tick as f32 * ppu;
+        let px0 = (x_offset + f64::from(prev.tick) * ppu) as f32;
         let py0 = panel_rect.min.y + panel.value_to_y(prev.value, max_val);
-        let px3 = x_offset + cur.tick as f32 * ppu;
+        let px3 = (x_offset + f64::from(cur.tick) * ppu) as f32;
         let py3 = panel_rect.min.y + panel.value_to_y(cur.value, max_val);
 
         // 两个控制点屏幕坐标（偏移量 *4：P1 相对 P0，P2 相对 P3）
@@ -140,8 +140,8 @@ pub(crate) fn compute_ctrl_from_mouse(
     prev_tick: u32,
     which: CtrlEnd,
     mouse: egui::Pos2,
-    ppu: f32,
-    scroll_x: f32,
+    ppu: f64,
+    scroll_x: f64,
     grid_area: egui::Rect,
     panel_rect: egui::Rect,
     panel: &AutomationPanelView,
@@ -150,10 +150,10 @@ pub(crate) fn compute_ctrl_from_mouse(
     let prev_idx = lane.events.iter().position(|e| e.tick == prev_tick)?;
     let prev = &lane.events[prev_idx];
     let next = lane.events.get(prev_idx + 1)?;
-    let x_offset = grid_area.min.x - scroll_x;
-    let px0 = x_offset + prev.tick as f32 * ppu;
+    let x_offset = f64::from(grid_area.min.x) - scroll_x;
+    let px0 = (x_offset + f64::from(prev.tick) * ppu) as f32;
     let py0 = panel_rect.min.y + panel.value_to_y(prev.value, max_val);
-    let px3 = x_offset + next.tick as f32 * ppu;
+    let px3 = (x_offset + f64::from(next.tick) * ppu) as f32;
     let py3 = panel_rect.min.y + panel.value_to_y(next.value, max_val);
     let dx = px3 - px0;
     let dy = py3 - py0;

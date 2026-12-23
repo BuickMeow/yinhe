@@ -17,7 +17,7 @@ pub(crate) fn draw_track_lanes(
     first_row: usize,
     last_row: usize,
     lh: f32,
-    scroll_y: f32,
+    scroll_y: f64,
 ) {
     painter.rect_filled(rect, 0.0, crate::theme::canvas_bg());
     let lb_w = view.base.left_panel_width;
@@ -33,7 +33,7 @@ pub(crate) fn draw_track_lanes(
         if row % 2 != 0 {
             continue;
         }
-        let y = rect.min.y + row as f32 * lh - scroll_y;
+        let y = (f64::from(rect.min.y) + row as f64 * f64::from(lh) - scroll_y) as f32;
         let col = crate::theme::canvas_stripe();
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(rect.min.x + lb_w, y), egui::vec2(w - lb_w, lh)),
@@ -102,7 +102,7 @@ pub(crate) fn upload_note_layers(
     let notes_key = layer_cache_key(&[
         tick_lo.to_bits(),
         tick_hi.to_bits(),
-        u64::from(view.base.pixels_per_tick.to_bits()),
+        view.base.pixels_per_tick.to_bits(),
         track_range.0 as u64,
         track_range.1 as u64,
         tv_hash,
@@ -160,7 +160,8 @@ pub(crate) fn draw_midi_clips(
         if !data.track_visible.get(track_idx).copied().unwrap_or(true) {
             continue;
         }
-        let y_top = rect.min.y + row_layout.track_y(track_idx, lh) - scroll_y;
+        let y_top = (f64::from(rect.min.y) + f64::from(row_layout.track_y(track_idx, lh))
+            - scroll_y) as f32;
         if y_top >= rect.max.y || y_top + lh <= rect.min.y {
             continue;
         }
@@ -267,7 +268,8 @@ pub(crate) fn draw_audio_clips(
         if !data.track_visible.get(track_idx).copied().unwrap_or(true) {
             continue;
         }
-        let y_top = rect.min.y + row_layout.track_y(track_idx, lh) - scroll_y;
+        let y_top = (f64::from(rect.min.y) + f64::from(row_layout.track_y(track_idx, lh))
+            - scroll_y) as f32;
         let h = row_layout.track_height(track_idx, lh);
         if y_top >= rect.max.y || y_top + h <= rect.min.y {
             continue;
@@ -462,12 +464,12 @@ pub(crate) fn rgb(c: [f32; 4]) -> egui::Color32 {
 pub(crate) fn collect_folded_previews<'a>(
     row_layout: &ArRowLayout,
     data: &crate::arrange::ArrangeData<'a>,
-    scroll_y: f32,
+    scroll_y: f64,
     h: f32,
     lh: f32,
 ) -> Vec<yinhe_wgpu::ArrAutomationLane<'a>> {
     let mut folded = Vec::new();
-    let (first_track, last_track) = row_layout.visible_track_range(scroll_y, h, lh);
+    let (first_track, last_track) = row_layout.visible_track_range(scroll_y as f32, h, lh);
     let conductor = data.conductor_track_idx;
     for track in first_track..last_track.min(data.tracks.len()) {
         if row_layout.lane_count(track) != 0
@@ -475,7 +477,7 @@ pub(crate) fn collect_folded_previews<'a>(
         {
             continue;
         }
-        let y_top = row_layout.track_y(track, lh) - scroll_y;
+        let y_top = (f64::from(row_layout.track_y(track, lh)) - scroll_y) as f32;
         if conductor == Some(track as u16) {
             // Master 主行折叠时显示 Tempo 自动化的半透明竖线；
             // 垂直最大值与展开 lane 一致（本工程 tempo 事件最大 BPM）。
@@ -562,7 +564,7 @@ pub(crate) fn prepare_automation(
             .unwrap_or(yinhe_types::AnchorSelection::None);
         am_render.push(yinhe_wgpu::ArrAutomationLane {
             lane,
-            y_top: r.y_top - scroll_y,
+            y_top: (f64::from(r.y_top) - scroll_y) as f32,
             height: r.height,
             max_val: crate::arrange::am_lanes::lane_max_val(lane),
             selection,

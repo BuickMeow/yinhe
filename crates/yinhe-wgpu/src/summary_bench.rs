@@ -230,7 +230,7 @@ fn p95(values: &[f64]) -> f64 {
     v[idx]
 }
 
-fn make_view(ppu: f32) -> PianoRollView {
+fn make_view(ppu: f64) -> PianoRollView {
     PianoRollView {
         base: TimelineViewBase {
             pixels_per_tick: ppu,
@@ -368,7 +368,7 @@ fn bench_cpu_summary() {
     );
 
     let ppu = WIDTH as f32 / model.tick_length.max(1) as f32;
-    let view = make_view(ppu);
+    let view = make_view(f64::from(ppu));
     let window = plan_window(&view, WIDTH as f32, HEIGHT as f32);
     let level = select_summary_level(ppu).expect("全曲 ppu 应进入摘要档");
     let block_ticks = SUMMARY_BLOCK_TICKS[level];
@@ -584,7 +584,7 @@ fn bench_cpu_summary() {
         let small = yinhe_midi::parse_path(&small_path).expect("解析小曲失败");
         let small_parse_ms = elapsed_ms(t);
         let small_ppu = WIDTH as f32 / small.tick_length.max(1) as f32;
-        let small_view = make_view(small_ppu);
+        let small_view = make_view(f64::from(small_ppu));
         let small_window = plan_window(&small_view, WIDTH as f32, HEIGHT as f32);
         let small_level = select_summary_level(small_ppu).expect("小曲全曲应进入摘要档");
         let small_block = SUMMARY_BLOCK_TICKS[small_level];

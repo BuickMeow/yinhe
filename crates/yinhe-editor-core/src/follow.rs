@@ -40,19 +40,19 @@ pub fn total_ticks_padded(tick_length: u64, ppq: u32) -> f64 {
 /// - `current_scroll_x`: 当前视口滚动位置（翻页/居中边界判断的基准）
 pub fn compute_follow_scroll(
     cursor_tick: f64,
-    pixels_per_tick: f32,
-    viewport_width: f32,
-    left_boundary: f32,
+    pixels_per_tick: f64,
+    viewport_width: f64,
+    left_boundary: f64,
     follow_mode: FollowMode,
-    continuous_inset: f32,
-    current_scroll_x: f32,
-) -> Option<f32> {
+    continuous_inset: f64,
+    current_scroll_x: f64,
+) -> Option<f64> {
     match follow_mode {
         FollowMode::None => None,
         FollowMode::Centered => {
             // 持续居中：每帧都把光标拉到内容区中央，类似 Continuous 的中央版。
             // 无需边缘判定，避免“从右半区跳到中间”的突兀感。
-            let cursor_x = cursor_tick as f32 * pixels_per_tick;
+            let cursor_x = cursor_tick * pixels_per_tick;
             let content_width = (viewport_width - left_boundary).max(1.0);
             Some(cursor_x - content_width * 0.5)
         }
@@ -63,14 +63,14 @@ pub fn compute_follow_scroll(
             //   仍保持 inset > margin 以避免贴边振荡（下一帧不在对侧 margin 内）。
             // - 远距离跳转（seek）：若光标远离视口一页以上，直接跳到含光标的页，
             //   保持同样动画时长，避免逐页翻叠加多秒。
-            let cursor_x = cursor_tick as f32 * pixels_per_tick;
+            let cursor_x = cursor_tick * pixels_per_tick;
             let page = (viewport_width - left_boundary).max(1.0);
             // 可见 tick 区间为 [scroll, scroll+page]（page 已扣除 left_boundary 的钢琴/面板宽），
             // cursor_x = tick*ppu 不含 left，避免 left 重复计入（钢琴距离只在 page 中扣一次）。
             let right_edge = current_scroll_x + page;
             let left_edge = current_scroll_x;
-            let margin = (page * 0.0006).max(1.0_f32);
-            let inset = (page * 0.001).max(2.0_f32);
+            let margin = (page * 0.0006).max(1.0_f64);
+            let inset = (page * 0.001).max(2.0_f64);
 
             let far_forward = cursor_x > right_edge + page;
             let far_backward = cursor_x < left_edge - page;
@@ -97,7 +97,7 @@ pub fn compute_follow_scroll(
             }
         }
         FollowMode::Continuous => {
-            let target = cursor_tick as f32 * pixels_per_tick;
+            let target = cursor_tick * pixels_per_tick;
             Some(target - continuous_inset)
         }
     }
@@ -122,7 +122,7 @@ pub fn follow_interpolate(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
 
 /// 翻页固定时长缓动（ease-out cubic），与距离无关。
 /// `elapsed` 为已流逝时间，`duration` 为总时长。
-pub fn follow_page_lerp(start: f32, target: f32, elapsed: f32, duration: f32) -> f32 {
+pub fn follow_page_lerp(start: f64, target: f64, elapsed: f64, duration: f64) -> f64 {
     if duration <= 1e-6 {
         return target;
     }
@@ -218,8 +218,8 @@ mod tests {
         let target = turned.unwrap();
         // 翻页后光标相对新视口位置应在 inset 附近（> margin），不触发回翻
         // 新逻辑 left 不重复计入：offset = cursor - scroll（左缘即 scroll）
-        let page: f32 = 700.0;
-        let margin = (page * 0.0006).max(1.0_f32);
+        let page: f64 = 700.0;
+        let margin = (page * 0.0006).max(1.0_f64);
         let offset = 805.0 - target;
         assert!(
             offset > margin,

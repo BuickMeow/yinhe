@@ -83,7 +83,7 @@ fn pan_then_zoom_keeps_initial_focal_content_under_moved_focal() {
     let factor = 1.7;
 
     // 内容跟随手指：先平移。
-    base.scroll_x -= dm;
+    base.scroll_x -= f64::from(dm);
     // 再围绕当前焦点缩放。
     base.zoom_around_x(m1, factor);
 

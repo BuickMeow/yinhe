@@ -224,7 +224,7 @@ impl Document {
                 self.edit
                     .quantize_arrange
                     .resolved_with_time_sig(
-                        self.edit.arrange_view.base.pixels_per_tick,
+                        self.edit.arrange_view.base.pixels_per_tick as f32,
                         ppq,
                         num,
                         den,

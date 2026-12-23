@@ -807,7 +807,7 @@ fn cull_real_midi_vs_cpu() {
 
             orientation: yinhe_types::Orientation::Horizontal,
             base: yinhe_types::TimelineViewBase {
-                pixels_per_tick: ppu,
+                pixels_per_tick: ppu as f64,
                 scroll_x: 0.0,
                 scroll_y: 0.0,
                 left_panel_width: kb_w,
@@ -2130,8 +2130,8 @@ fn cull_render_pixel_check() {
 
             orientation: yinhe_types::Orientation::Horizontal,
             base: yinhe_types::TimelineViewBase {
-                pixels_per_tick: ppu,
-                scroll_x,
+                pixels_per_tick: ppu as f64,
+                scroll_x: scroll_x as f64,
                 scroll_y: 0.0,
                 left_panel_width: kb_w,
                 dirty: true,
@@ -2393,8 +2393,8 @@ fn cull_visible_buffer_content_check() {
 
         orientation: yinhe_types::Orientation::Horizontal,
         base: yinhe_types::TimelineViewBase {
-            pixels_per_tick: ppu,
-            scroll_x,
+            pixels_per_tick: ppu as f64,
+            scroll_x: scroll_x as f64,
             scroll_y: 0.0,
             left_panel_width: kb_w,
             dirty: true,
@@ -2620,8 +2620,8 @@ fn cull_draw_c_lo_nonzero_minimal() {
 
             orientation: yinhe_types::Orientation::Horizontal,
             base: yinhe_types::TimelineViewBase {
-                pixels_per_tick: ppu,
-                scroll_x,
+                pixels_per_tick: ppu as f64,
+                scroll_x: scroll_x as f64,
                 scroll_y: 0.0,
                 left_panel_width: kb_w,
                 dirty: true,
@@ -2881,8 +2881,8 @@ fn note_boundary_no_gap_large_tick() {
 
             orientation: yinhe_types::Orientation::Horizontal,
             base: yinhe_types::TimelineViewBase {
-                pixels_per_tick: ppu,
-                scroll_x: scroll_x.max(0.0),
+                pixels_per_tick: ppu as f64,
+                scroll_x: scroll_x.max(0.0) as f64,
                 scroll_y: 2380.0, // key 60 行居中
                 left_panel_width: kb_w,
                 dirty: true,
@@ -3110,9 +3110,9 @@ fn cull_bench_vs_cpu_start_mid() {
 
                 orientation: yinhe_types::Orientation::Horizontal,
                 base: yinhe_types::TimelineViewBase {
-                    pixels_per_tick: ppu,
-                    scroll_x: scroll_x0,
-                    scroll_y,
+                    pixels_per_tick: ppu as f64,
+                    scroll_x: scroll_x0 as f64,
+                    scroll_y: scroll_y as f64,
                     left_panel_width: kb_w,
                     dirty: true,
                     track_panel_row_height: 40.0,

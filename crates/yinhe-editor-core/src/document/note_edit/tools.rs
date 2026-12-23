@@ -101,7 +101,7 @@ impl Document {
                 .edit
                 .quantize_arrange
                 .resolved_with_time_sig(
-                    self.edit.arrange_view.base.pixels_per_tick,
+                    self.edit.arrange_view.base.pixels_per_tick as f32,
                     ppq,
                     sig_num,
                     sig_den,
@@ -129,7 +129,7 @@ impl Document {
                 .edit
                 .quantize_pianoroll
                 .resolved_with_time_sig(
-                    self.edit.pianoroll_view.base.pixels_per_tick,
+                    self.edit.pianoroll_view.base.pixels_per_tick as f32,
                     ppq,
                     sig_num,
                     sig_den,
@@ -308,7 +308,7 @@ impl Document {
         let (sig_num, sig_den) = self.data.model.tempo_map.time_sig_default;
         // Auto 先按 PR 缩放出具体网格（与直线工具预览一致）；Off 无网格不生成。
         let quantize = self.edit.quantize_pianoroll.resolved_with_time_sig(
-            self.edit.pianoroll_view.base.pixels_per_tick,
+            self.edit.pianoroll_view.base.pixels_per_tick as f32,
             ppq,
             sig_num,
             sig_den,
@@ -342,7 +342,7 @@ impl Document {
         let (sig_num, sig_den) = self.data.model.tempo_map.time_sig_default;
         // Auto 先按 PR 缩放出具体网格（与剪刀预览一致）；Off 无网格不吸附。
         let quantize = self.edit.quantize_pianoroll.resolved_with_time_sig(
-            self.edit.pianoroll_view.base.pixels_per_tick,
+            self.edit.pianoroll_view.base.pixels_per_tick as f32,
             ppq,
             sig_num,
             sig_den,

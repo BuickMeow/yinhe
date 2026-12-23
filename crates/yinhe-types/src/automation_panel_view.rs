@@ -217,8 +217,8 @@ impl AutomationPanelView {
     /// Sync horizontal scroll state from the pianoroll view.
     pub fn sync_from_pianoroll(
         &mut self,
-        scroll_x: f32,
-        pixels_per_tick: f32,
+        scroll_x: f64,
+        pixels_per_tick: f64,
         left_panel_width: f32,
     ) {
         if self.base.scroll_x != scroll_x
@@ -241,15 +241,20 @@ impl AutomationPanelView {
     /// Hash of all fields that affect GPU rendering output.
     /// Used as cache key for GPU layers (Layer 0 grid only depends on geometry).
     pub fn render_hash(&self) -> u64 {
-        crate::hash::hash_f32s(&[
-            self.base.pixels_per_tick,
-            self.base.scroll_x,
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.base.pixels_per_tick.to_bits().hash(&mut h);
+        self.base.scroll_x.to_bits().hash(&mut h);
+        for v in [
             self.base.left_panel_width,
             self.panel_height,
             self.value_zoom,
             self.value_scroll,
             self.y_offset,
-        ])
+        ] {
+            v.to_bits().hash(&mut h);
+        }
+        h.finish()
     }
 
     /// 将自动化值转换为宿主纹理 Y 坐标（像素，含 y_offset）。

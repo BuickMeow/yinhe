@@ -11,7 +11,7 @@ pub fn hit_note(s: &RenderScene, geom: &PrGeom, x: f32, y: f32) -> Option<NoteHi
     let tick_u = tick.floor() as u32;
     let write = write_track(s)?;
     // 时间轴方向允许外扩 NOTE_HIT_PAD 像素；命中多个时取离按下点最近的音符。
-    let pad_ticks = (NOTE_HIT_PAD / geom.ppu.max(0.0001)).ceil() as i64;
+    let pad_ticks = (f64::from(NOTE_HIT_PAD) / geom.ppu.max(0.0001)).ceil() as i64;
     let pad = pad_ticks.max(0).min(u32::MAX as i64) as u32;
     let (y0, y1) = (geom.key_to_y(key), geom.key_to_y(key) + geom.kh);
     // tick 窗口与「最近的候选」由 core 统一，像素换算与作用域留在端上。

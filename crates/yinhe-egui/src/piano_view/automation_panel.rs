@@ -128,7 +128,7 @@ pub fn show_panels(
 
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
             if grid_area.contains(pos) {
-                let x_in_grid = pos.x - grid_area.min.x;
+                let x_in_grid = f64::from(pos.x - grid_area.min.x);
                 let raw_tick =
                     ((x_in_grid + panel.base.scroll_x) / panel.base.pixels_per_tick).max(0.0);
                 let y_in_panel = (pos.y - panel_rect.min.y).clamp(0.0, panel_rect.height());
@@ -137,7 +137,7 @@ pub fn show_panels(
                     .clamp(0.0, max_val_f);
                 let pos_str = match cfg.bar_line_data {
                     Some((ppq, num, den, events)) => {
-                        format_tick_bar_beat_with_time_sig(raw_tick as f64, ppq, events, num, den)
+                        format_tick_bar_beat_with_time_sig(raw_tick, ppq, events, num, den)
                     }
                     None => format!("{}", raw_tick as u32),
                 };

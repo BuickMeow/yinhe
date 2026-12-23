@@ -118,7 +118,7 @@ pub fn show(
     // 方形比例锁定的基准时值（tick）；None = 关闭。
     square_lock_ticks: Option<u32>,
     // 方形锁定上一帧的 (pixels_per_tick, key_height)（调用方按文档保存）。
-    square_prev: &mut Option<(f32, f32)>,
+    square_prev: &mut Option<(f64, f32)>,
     // PR 工作调式/显示模式同步目标。
     scale_target: Option<ScaleTarget<'_>>,
 ) -> Option<PianoViewEvent> {
@@ -235,16 +235,16 @@ pub fn show(
         && !view.is_vertical()
         && let Some(row) = clip_row.as_ref()
     {
-        let viewport_w = (w as f32 - kb_w).max(1.0);
-        let clip_len = (row.clip.end_tick.saturating_sub(row.clip.start_tick)).max(1) as f32;
+        let viewport_w = f64::from((w as f32 - kb_w).max(1.0));
+        let clip_len = f64::from(row.clip.end_tick.saturating_sub(row.clip.start_tick).max(1));
         let min_ppu = viewport_w / clip_len;
         ppu_min = ppu_min.max(min_ppu);
         if view.base.pixels_per_tick < min_ppu {
             view.base.pixels_per_tick = min_ppu;
         }
         let ppu = view.base.pixels_per_tick;
-        let min_scroll = row.clip.start_tick as f32 * ppu;
-        let max_scroll = (row.clip.end_tick as f32 * ppu - viewport_w).max(min_scroll);
+        let min_scroll = f64::from(row.clip.start_tick) * ppu;
+        let max_scroll = (f64::from(row.clip.end_tick) * ppu - viewport_w).max(min_scroll);
         view.base.scroll_x = view.base.scroll_x.clamp(min_scroll, max_scroll);
     }
 
@@ -396,7 +396,8 @@ pub fn show(
     // 默认缩放走 16 tick 摘要时不触碰字体栈；纵向/移动端不走这里。
     let want_note_labels = show_note_labels
         && !view.is_vertical()
-        && !(lod_enabled && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick).is_some());
+        && !(lod_enabled
+            && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick as f32).is_some());
     let note_label_atlas = if want_note_labels {
         note_labels::ensure_atlas(ui.ctx(), pianoroll)
     } else {

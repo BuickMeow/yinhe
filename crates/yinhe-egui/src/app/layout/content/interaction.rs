@@ -178,8 +178,8 @@ impl App {
         };
         let view = &mut self.docs.workspace_mut().documents[idx].edit.pianoroll_view;
         let viewport_w = layout.remaining.width();
-        let content_w = viewport_w - view.base.left_panel_width;
-        let target_x = req.tick as f32 * view.base.pixels_per_tick;
+        let content_w = f64::from(viewport_w - view.base.left_panel_width);
+        let target_x = f64::from(req.tick) * view.base.pixels_per_tick;
         view.base.scroll_x = (target_x - content_w * 0.5).max(0.0);
         view.base.dirty = true;
     }
@@ -234,7 +234,7 @@ impl App {
             let ppq = doc.data.model.meta.ppq;
             let (num, den_pow) = doc.data.model.tempo_map.time_sig_default;
             let q = doc.edit.quantize_pianoroll.resolved_with_time_sig(
-                doc.edit.pianoroll_view.base.pixels_per_tick,
+                doc.edit.pianoroll_view.base.pixels_per_tick as f32,
                 ppq,
                 num,
                 den_pow,

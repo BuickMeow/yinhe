@@ -434,11 +434,10 @@ pub(crate) fn show_am_context_menu(
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         && !crate::view_interaction::overlay_at(ui.ctx(), pos)
     {
-        let ppu = panel.base.pixels_per_tick.max(f32::EPSILON);
-        let raw_tick = ((pos.x - grid_area.min.x + panel.base.scroll_x) / ppu).max(0.0);
+        let ppu = panel.base.pixels_per_tick.max(f64::EPSILON);
+        let raw_tick = ((f64::from(pos.x - grid_area.min.x) + panel.base.scroll_x) / ppu).max(0.0);
         let tick =
-            crate::view_interaction::snap_tick(raw_tick as f64, quantize, ppq, bar_line_data)
-                .max(0.0);
+            crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data).max(0.0);
         // 右键落点同步播放头，与菜单创建锚点/粘贴共享同一吸附 tick。
         *cursor_tick = Some(tick);
         let value = panel

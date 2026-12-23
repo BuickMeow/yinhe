@@ -233,7 +233,7 @@ fn split_selection_by_grid_resolves_auto_quantize() {
     let interval = doc
         .edit
         .quantize_pianoroll
-        .resolved(doc.edit.pianoroll_view.base.pixels_per_tick, ppq)
+        .resolved(doc.edit.pianoroll_view.base.pixels_per_tick as f32, ppq)
         .tick_interval(ppq);
     assert!(interval > 0, "Auto 应解析出具体网格");
 
@@ -360,7 +360,7 @@ fn generate_pen_notes_resolves_auto_quantize() {
         .edit
         .quantize_pianoroll
         .resolved(
-            doc.edit.pianoroll_view.base.pixels_per_tick,
+            doc.edit.pianoroll_view.base.pixels_per_tick as f32,
             doc.data.model.meta.ppq,
         )
         .tick_interval(doc.data.model.meta.ppq);
@@ -396,7 +396,7 @@ fn split_scissors_line_resolves_auto_quantize() {
         .edit
         .quantize_pianoroll
         .resolved(
-            doc.edit.pianoroll_view.base.pixels_per_tick,
+            doc.edit.pianoroll_view.base.pixels_per_tick as f32,
             doc.data.model.meta.ppq,
         )
         .tick_interval(doc.data.model.meta.ppq);

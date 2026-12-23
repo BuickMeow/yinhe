@@ -42,7 +42,7 @@ pub(crate) fn handle_eraser(
         {
             let rect = egui::Rect::from_two_pos(start_pos, p);
             let tick_from_x = |x: f32| -> f64 {
-                ((x - ctx.grid_area.min.x + ctx.scroll_x) / ctx.ppu).max(0.0) as f64
+                ((f64::from(x - ctx.grid_area.min.x) + ctx.scroll_x) / ctx.ppu).max(0.0)
             };
             let t0 = tick_from_x(rect.min.x);
             let t1 = tick_from_x(rect.max.x);

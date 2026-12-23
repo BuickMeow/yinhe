@@ -618,8 +618,7 @@ pub(crate) fn show(
                         .unwrap_or(preview.origin);
                     let target = snap(
                         f64::from(preview.origin)
-                            + f64::from(delta.x)
-                                / f64::from(view.pixels_per_tick().max(f32::EPSILON)),
+                            + f64::from(delta.x) / view.pixels_per_tick().max(f64::EPSILON),
                     );
                     let mut new_origin = target.max(0.0) as i64;
                     if new_origin - i64::from(preview.origin) < -i64::from(min_tick) {
@@ -907,8 +906,8 @@ fn handle_row_input(ui: &egui::Ui, full_rect: egui::Rect, view: &mut impl TimeRu
         }
     } else {
         // 纯滚轮：沿时间轴平移（与 AR 的纯滚轮语义一致）。
-        *view.scroll_main_mut() -= scroll.x;
-        *view.scroll_main_mut() -= scroll.y;
+        *view.scroll_main_mut() -= f64::from(scroll.x);
+        *view.scroll_main_mut() -= f64::from(scroll.y);
         view.mark_dirty();
         ui.ctx().request_repaint();
     }
@@ -1119,11 +1118,11 @@ fn loop_drag_range(
     orig_start: u32,
     orig_end: u32,
     total_delta_px: f32,
-    pixels_per_tick: f32,
+    pixels_per_tick: f64,
     snap: &impl Fn(f64) -> f64,
 ) -> (u32, u32) {
-    let ppu = pixels_per_tick.max(f32::EPSILON);
-    let dt = f64::from(total_delta_px / ppu);
+    let ppu = pixels_per_tick.max(f64::EPSILON);
+    let dt = f64::from(total_delta_px) / ppu;
     let start = snap((f64::from(orig_start) + dt).max(0.0)).max(0.0) as u32;
     let end = start.saturating_add(orig_end.saturating_sub(orig_start));
     (start, end)
@@ -1220,18 +1219,18 @@ mod tests {
 
     /// 测试用的最小 view：只实现滚动所需的主轴访问器。
     struct FakeView {
-        scroll: f32,
+        scroll: f64,
         zooms: Vec<f32>,
     }
 
     impl TimeRulerView for FakeView {
         fn tick_to_x(&self, tick: f64) -> f32 {
-            (tick as f32) - self.scroll
+            (tick - self.scroll) as f32
         }
         fn x_to_tick(&self, x: f32) -> f64 {
-            f64::from(x + self.scroll)
+            f64::from(x) + self.scroll
         }
-        fn pixels_per_tick(&self) -> f32 {
+        fn pixels_per_tick(&self) -> f64 {
             1.0
         }
         fn content_left(&self) -> f32 {
@@ -1242,7 +1241,7 @@ mod tests {
         fn zoom_main_around(&mut self, _main_px: f32, factor: f32, _view_size: f32) {
             self.zooms.push(factor);
         }
-        fn scroll_main_mut(&mut self) -> &mut f32 {
+        fn scroll_main_mut(&mut self) -> &mut f64 {
             &mut self.scroll
         }
     }
@@ -1266,18 +1265,18 @@ mod tests {
     #[test]
     fn row_zoom_excludes_header_and_uses_content_anchor() {
         struct RecView {
-            scroll: f32,
+            scroll: f64,
             content_left: f32,
             calls: Vec<(f32, f32, f32)>,
         }
         impl TimeRulerView for RecView {
             fn tick_to_x(&self, tick: f64) -> f32 {
-                (tick as f32) - self.scroll
+                (tick - self.scroll) as f32
             }
             fn x_to_tick(&self, x: f32) -> f64 {
-                f64::from(x + self.scroll)
+                f64::from(x) + self.scroll
             }
-            fn pixels_per_tick(&self) -> f32 {
+            fn pixels_per_tick(&self) -> f64 {
                 1.0
             }
             fn content_left(&self) -> f32 {
@@ -1288,7 +1287,7 @@ mod tests {
             fn zoom_main_around(&mut self, main_px: f32, factor: f32, view_size: f32) {
                 self.calls.push((main_px, factor, view_size));
             }
-            fn scroll_main_mut(&mut self) -> &mut f32 {
+            fn scroll_main_mut(&mut self) -> &mut f64 {
                 &mut self.scroll
             }
         }

@@ -133,8 +133,8 @@ fn gpu_mb() -> f64 {
 pub(super) fn make_view(ppu: f32, scroll_x: f32) -> PianoRollView {
     PianoRollView {
         base: TimelineViewBase {
-            pixels_per_tick: ppu,
-            scroll_x,
+            pixels_per_tick: ppu as f64,
+            scroll_x: scroll_x as f64,
             scroll_y: 0.0,
             left_panel_width: 0.0,
             dirty: true,
@@ -159,9 +159,9 @@ pub(super) fn make_uniforms(view: &PianoRollView, track_count: usize) -> Uniform
     Uniforms {
         width: WIDTH as f32,
         height: HEIGHT as f32,
-        scroll_x: view.base.scroll_x,
-        scroll_y: view.base.scroll_y,
-        pixels_per_tick: view.base.pixels_per_tick,
+        scroll_x: view.base.scroll_x as f32,
+        scroll_y: view.base.scroll_y as f32,
+        pixels_per_tick: view.base.pixels_per_tick as f32,
         key_height: view.key_height,
         keyboard_width: view.base.left_panel_width,
         mode: 1,

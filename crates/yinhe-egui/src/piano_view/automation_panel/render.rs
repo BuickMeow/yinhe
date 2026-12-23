@@ -157,7 +157,7 @@ pub(crate) fn draw_panel_overlay(
         }
     }
     if overlay.marquee_rect.is_none() {
-        let x_offset = grid_area.min.x - panel.base.scroll_x;
+        let x_offset = f64::from(grid_area.min.x) - panel.base.scroll_x;
         let ppu = panel.base.pixels_per_tick;
         let move_offset_id = ui.scope_id().with("auto_move_offset").with(panel_idx);
         let (d_tick, d_value) = ui
@@ -168,8 +168,8 @@ pub(crate) fn draw_panel_overlay(
         for sel_rect in &panel.anchor_sel_rects {
             let ts = (sel_rect.tick_start.min(sel_rect.tick_end) + d_tick as f64).max(0.0);
             let te = (sel_rect.tick_start.max(sel_rect.tick_end) + d_tick as f64).max(0.0);
-            let x1 = x_offset + (ts as f32) * ppu;
-            let x2 = x_offset + (te as f32) * ppu;
+            let x1 = (x_offset + ts * ppu) as f32;
+            let x2 = (x_offset + te * ppu) as f32;
             let (y1, y2) = match sel_rect.value_range {
                 None => (grid_area.min.y, grid_area.max.y),
                 Some((vmin, vmax)) => {

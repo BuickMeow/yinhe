@@ -83,13 +83,13 @@ pub fn tick() -> i32 {
     let num_tracks = s.num_tracks;
     match s.view_mode {
         ViewMode::Pianoroll => {
-            *s.pr_view.main_scroll() -= dx;
-            *s.pr_view.cross_scroll() -= dy;
+            *s.pr_view.main_scroll() -= f64::from(dx);
+            *s.pr_view.cross_scroll() -= f64::from(dy);
             s.pr_view.clamp_scroll(lw, lh, total_ticks);
         }
         ViewMode::Arrangement => {
-            s.arr_view.base.scroll_x -= dx;
-            s.arr_view.base.scroll_y -= dy;
+            s.arr_view.base.scroll_x -= f64::from(dx);
+            s.arr_view.base.scroll_y -= f64::from(dy);
             s.arr_view.clamp_scroll(lw, lh, total_ticks, num_tracks + 1);
         }
     }

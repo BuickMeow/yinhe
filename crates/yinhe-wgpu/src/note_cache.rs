@@ -203,7 +203,7 @@ impl NoteLayerCache {
         }
         let plan = plan_window(p.view, p.width, p.height);
         let summary_level = if p.lod_enabled {
-            select_summary_level(p.view.base.pixels_per_tick)
+            select_summary_level(p.view.base.pixels_per_tick as f32)
         } else {
             None
         };
@@ -1016,7 +1016,7 @@ mod tests {
         view.base.pixels_per_tick = 0.02; // 64 tick 摘要档
         view.layout = PitchLayout::new(128, WorkingScale::C_MAJOR, ScaleViewMode::Scale);
         // Scale 折叠后行数变少：让底部低音键行落入 100px 视口。
-        view.base.scroll_y = view.layout.row_count() as f32 * view.key_height - 100.0;
+        view.base.scroll_y = f64::from(view.layout.row_count() as f32 * view.key_height - 100.0);
         let mut cache = NoteLayerCache::new(1);
         let visible = [true];
         let selection = Selection::default();
@@ -1226,7 +1226,7 @@ mod tests {
             .expect("YIN_BENCH_STARTS")
             .split(',')
         {
-            view.base.scroll_x = midi.tempo_map.tick_at_time(start.parse().expect("秒数")) as f32
+            view.base.scroll_x = midi.tempo_map.tick_at_time(start.parse().expect("秒数"))
                 * view.base.pixels_per_tick;
             let base = plan_window(&view, 1440., 2560.);
             let (lo, hi) = view.visible_main_range(view.main_axis_len(1440., 2560.));

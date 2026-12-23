@@ -478,7 +478,7 @@ fn draw_drag_ghost(
     let Some((geom_y, geom_h)) = geom.track_row_yh(state.track as u16) else {
         return;
     };
-    let y_top = rect.min.y + geom_y - scroll_y;
+    let y_top = (f64::from(rect.min.y) + f64::from(geom_y) - scroll_y) as f32;
     let h = geom_h;
     let track_color = data
         .track_colors
@@ -558,14 +558,14 @@ pub(crate) fn hit_test(
     rect: egui::Rect,
 ) -> Option<(usize, AudioClip)> {
     let scroll_y = view.base.scroll_y;
-    let my = pos.y - rect.min.y + scroll_y;
+    let my = (f64::from(pos.y - rect.min.y) + scroll_y) as f32;
     let track = geom.track_at_music_y(my)? as usize;
     let track_data = data.tracks.get(track)?;
     if track_data.kind != TrackKind::Audio {
         return None;
     }
     let (gy, gh) = geom.track_row_yh(track as u16)?;
-    let y_top = rect.min.y + gy - scroll_y;
+    let y_top = (f64::from(rect.min.y) + f64::from(gy) - scroll_y) as f32;
     let h = gh;
     if pos.y < y_top || pos.y > y_top + h {
         return None;
@@ -597,7 +597,7 @@ fn hit_zone(
     // 上角手柄优先（淡入/淡出）。
     let y_top = geom
         .track_row_yh(track as u16)
-        .map(|(gy, _)| rect.min.y + gy - view.base.scroll_y)
+        .map(|(gy, _)| (f64::from(rect.min.y) + f64::from(gy) - view.base.scroll_y) as f32)
         .unwrap_or(0.0);
     if pos.y < y_top + FADE_HANDLE + 2.0 {
         if (local_x - x0).abs() <= FADE_HANDLE {

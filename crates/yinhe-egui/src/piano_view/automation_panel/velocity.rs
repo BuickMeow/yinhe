@@ -124,8 +124,8 @@ fn build_preview(
         .touched
         .values()
         .map(|b| {
-            let x = grid_area.min.x + b.start_tick as f32 * ppu - scroll_x;
-            let gate_w = b.length as f32 * ppu;
+            let x = (f64::from(grid_area.min.x) + f64::from(b.start_tick) * ppu - scroll_x) as f32;
+            let gate_w = (f64::from(b.length) * ppu) as f32;
             // 与 shader 共用 1..=127 力度轴（上下按 marker 半径留白）。
             let y =
                 panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(b.new_velocity));
@@ -179,7 +179,7 @@ pub(crate) fn handle_velocity_interaction(
     // 鼠标位置 → (tick, velocity)。y clamp 在面板内（与 automation 铅笔一致）。
     let ppu = panel.base.pixels_per_tick;
     let mouse = pos.map(|p| {
-        let tick = (((p.x - grid_area.min.x + panel.base.scroll_x) / ppu) as f64).max(0.0);
+        let tick = ((f64::from(p.x - grid_area.min.x) + panel.base.scroll_x) / ppu).max(0.0);
         let y = (p.y - panel_rect.min.y).clamp(0.0, panel_rect.height());
         let value = panel.velocity_from_y(MARKER_RADIUS, y).clamp(1.0, 127.0);
         (p, tick, value)
@@ -191,7 +191,7 @@ pub(crate) fn handle_velocity_interaction(
         ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id));
         return (Vec::new(), None, None, None);
     }
-    let hit_ticks = (HIT_PX / ppu) as f64;
+    let hit_ticks = f64::from(HIT_PX) / ppu;
     let selection = VelocitySelection {
         pr_sel_rect,
         pr_track_selected,
@@ -501,7 +501,7 @@ fn hit_test_velocity_marker(
     pr_track_selected: &std::collections::HashSet<u16>,
 ) -> Option<VelocityBarInstance> {
     let ppu = panel.base.pixels_per_tick;
-    let x_offset = grid_area.min.x - panel.base.scroll_x;
+    let x_offset = f64::from(grid_area.min.x) - panel.base.scroll_x;
     let circle_slop = MARKER_HIT_RADIUS;
     let circle_slop_sq = circle_slop * circle_slop;
     let line_slop = 3.0;
@@ -531,13 +531,13 @@ fn hit_test_velocity_marker(
         {
             continue;
         }
-        let cx = x_offset + m.tick as f32 * ppu;
+        let cx = (x_offset + f64::from(m.tick) * ppu) as f32;
         let dx = pos.x - cx;
         if dy <= circle_slop && dx * dx + dy * dy <= circle_slop_sq {
             return Some(*m);
         }
         if line_fallback.is_none() && dy <= line_slop {
-            let gate_px = m.length as f32 * ppu;
+            let gate_px = (f64::from(m.length) * ppu) as f32;
             if pos.x >= cx && pos.x <= cx + gate_px {
                 line_fallback = Some(*m);
             }
@@ -567,10 +567,10 @@ fn hit_test_original_dots(
     if !ppu.is_finite() || ppu <= 0.0 {
         return Vec::new();
     }
-    let x_offset = grid_area.min.x - panel.base.scroll_x;
+    let x_offset = f64::from(grid_area.min.x) - panel.base.scroll_x;
     let circle_slop = MARKER_HIT_RADIUS;
-    let tick_radius = f64::from(circle_slop / ppu).max(1.0);
-    let center_tick = f64::from((pos.x - x_offset) / ppu);
+    let tick_radius = (f64::from(circle_slop) / ppu).max(1.0);
+    let center_tick = ((f64::from(pos.x) - x_offset) / ppu).max(0.0);
     let lo_f = (center_tick - tick_radius).max(0.0);
     let hi_f = (center_tick + tick_radius).max(0.0);
     let lo = lo_f.floor().min(f64::from(u32::MAX)) as u32;
@@ -591,7 +591,7 @@ fn hit_test_original_dots(
             {
                 continue;
             }
-            let cx = x_offset + note.start_tick as f32 * ppu;
+            let cx = (x_offset + f64::from(note.start_tick) * ppu) as f32;
             let cy =
                 panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(note.velocity));
             let dx = pos.x - cx;
@@ -863,11 +863,11 @@ pub(crate) fn handle_velocity_marker_interaction(
             .unwrap_or([0.8, 0.8, 0.8, 1.0]);
         let color = crate::theme::rgba_to_color32((c[0], c[1], c[2], c[3]));
         let ppu = panel.base.pixels_per_tick;
-        let x_offset = grid_area.min.x - panel.base.scroll_x;
+        let x_offset = f64::from(grid_area.min.x) - panel.base.scroll_x;
         let preview_marker = |start_tick: u32, length: u32, velocity: u8| {
-            let x = x_offset + start_tick as f32 * ppu;
+            let x = (x_offset + f64::from(start_tick) * ppu) as f32;
             let y = panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(velocity));
-            let gate_w = length as f32 * ppu;
+            let gate_w = (f64::from(length) * ppu) as f32;
             VelocityMarkerPreview {
                 center: egui::pos2(x, y),
                 radius: yinhe_types::velocity_marker_radius(MARKER_RADIUS, true),

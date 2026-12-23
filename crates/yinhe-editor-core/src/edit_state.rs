@@ -178,9 +178,9 @@ pub struct EditState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScaleExpandRestore {
     pub before_key_height: f32,
-    pub before_cross_scroll: f32,
+    pub before_cross_scroll: f64,
     pub expanded_key_height: f32,
-    pub expanded_cross_scroll: f32,
+    pub expanded_cross_scroll: f64,
 }
 
 impl Default for EditState {

@@ -392,7 +392,7 @@ pub(crate) fn interact_all(
             (Some(_), None) => continue,
         };
 
-        let y_top = r.y_top - scroll_y; // 纹理坐标
+        let y_top = (f64::from(r.y_top) - scroll_y) as f32; // 纹理坐标
         let sy = rect.min.y + y_top; // 屏幕坐标
         let lane_rect = egui::Rect::from_min_max(
             egui::pos2(music_rect.min.x, sy),

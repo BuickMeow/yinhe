@@ -242,7 +242,8 @@ pub(crate) fn compute_hover_info(
                 .and_then(|l| l.events.iter().find(|e| e.tick == anchor_tick))
                 .map(|e| e.value);
             if let Some(v) = anchor_value {
-                let ax = ctx.grid_area.min.x + anchor_tick as f32 * ctx.ppu - ctx.scroll_x;
+                let ax = (f64::from(ctx.grid_area.min.x) + f64::from(anchor_tick) * ctx.ppu
+                    - ctx.scroll_x) as f32;
                 let ay = ctx.panel_rect.min.y + ctx.panel.value_to_y(v, ctx.max_val);
                 Some(HoverTooltip::Anchor {
                     tick: anchor_tick,

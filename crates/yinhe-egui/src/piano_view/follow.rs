@@ -32,9 +32,13 @@ pub(crate) fn update_follow(
     // 沿主轴跟随：横向滚动目标 = scroll_x（视口宽 w）；纵向 = scroll_y（视口高 h，
     // 时间轴起点在顶部、无键盘列偏移）。compute_follow_scroll 数学单轴通用。
     let (main_len, left_boundary, cur_main) = if view.is_vertical() {
-        (layout.h as f32, 0.0, view.base.scroll_y)
+        (layout.h as f64, 0.0, view.base.scroll_y)
     } else {
-        (layout.w as f32, view.keyboard_width(), view.base.scroll_x)
+        (
+            layout.w as f64,
+            f64::from(view.keyboard_width()),
+            view.base.scroll_x,
+        )
     };
 
     // 持续跟随（居中 / 左侧）直接贴合，无固定时长动画
@@ -83,8 +87,8 @@ pub(crate) fn update_follow(
         let new_scroll = crate::view_interaction::follow_page_lerp(
             view.base.follow_anim_start,
             target,
-            view.base.follow_anim_elapsed,
-            crate::view_interaction::FOLLOW_PAGE_DURATION,
+            f64::from(view.base.follow_anim_elapsed),
+            f64::from(crate::view_interaction::FOLLOW_PAGE_DURATION),
         );
         *view.main_scroll() = new_scroll;
         view.clamp_scroll(layout.w as f32, layout.h as f32, layout.total_ticks);

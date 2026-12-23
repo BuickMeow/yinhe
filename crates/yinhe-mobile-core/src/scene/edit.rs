@@ -565,7 +565,7 @@ pub fn velocity_ready() -> i32 {
     };
     let lo = scan_lo.max(0.0).floor() as u32;
     let hi = scan_hi.max(scan_lo + 1.0).ceil().min(u32::MAX as f64) as u32;
-    if yinhe_wgpu::VelocitySummary::view_window(ppu, lo, hi).is_none() {
+    if yinhe_wgpu::VelocitySummary::view_window(ppu as f32, lo, hi).is_none() {
         return 1;
     }
     i32::from(crate::velocity_cache::get(velocity_key(&s)).is_some())
@@ -596,12 +596,12 @@ pub fn velocity_bars() -> Vec<f64> {
     let scan_hi_tick = scan_hi.max(scan_lo + 1.0).ceil().min(u32::MAX as f64) as u32;
 
     let mut bars: Vec<(u32, u32, u8, u16)> = Vec::new();
-    if yinhe_wgpu::VelocitySummary::view_window(ppu, scan_lo_tick, scan_hi_tick).is_some() {
+    if yinhe_wgpu::VelocitySummary::view_window(ppu as f32, scan_lo_tick, scan_hi_tick).is_some() {
         let Some(snapshot) = crate::velocity_cache::get(velocity_key(&s)) else {
             return Vec::new();
         };
         let summary = snapshot.summary();
-        let Some(level) = summary.level_for_view_or_fallback(ppu, scan_lo, scan_hi) else {
+        let Some(level) = summary.level_for_view_or_fallback(ppu as f32, scan_lo, scan_hi) else {
             return Vec::new();
         };
         for b in summary.level(level) {
@@ -852,7 +852,7 @@ pub fn velocity_stroke(points: &[(f64, f32)]) -> i32 {
     }
 
     let ppu = s.pr_view.base.pixels_per_tick.max(0.001);
-    let hit_ticks = (2.0 / ppu) as f64;
+    let hit_ticks = 2.0 / ppu;
     // 与桌面共用同一套资格判定：成员位图 + 矩形 + 属性筛选 + 轨道范围。
     let selection = yinhe_editor_core::document::note_pencil::VelocitySelection {
         pr_sel_rect: &doc.edit.sel_rect,
@@ -956,7 +956,7 @@ pub fn tick_at_x(s: &RenderScene, x: f32) -> f64 {
             s.arr_view.base.left_panel_width,
         ),
     };
-    let raw = f64::from((x - origin + scroll_x) / ppu.max(0.0001)).max(0.0);
+    let raw = ((f64::from(x) - f64::from(origin) + scroll_x) / ppu.max(0.0001)).max(0.0);
     let Some(doc) = s.document.as_ref() else {
         return raw;
     };
@@ -966,7 +966,7 @@ pub fn tick_at_x(s: &RenderScene, x: f32) -> f64 {
     };
     let (num, den_pow) = doc.data.model.tempo_map.time_sig_at_tick(raw as u32);
     let q = q.resolved_with_time_sig(
-        ppu,
+        ppu as f32,
         s.ppq,
         num,
         den_pow,
@@ -1210,7 +1210,7 @@ fn pr_quantize_interval(doc: &Document, cursor_tick: f64) -> u32 {
     doc.edit
         .quantize_pianoroll
         .resolved_with_time_sig(
-            doc.edit.pianoroll_view.base.pixels_per_tick,
+            doc.edit.pianoroll_view.base.pixels_per_tick as f32,
             ppq,
             num,
             den_pow,

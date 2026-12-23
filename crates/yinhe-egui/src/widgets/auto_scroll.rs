@@ -55,12 +55,12 @@ pub fn delta_with_config(
 
 /// 可滚动目标的抽象：`TimelineViewBase` 与 `PianoRollView` 统一。
 pub trait Scrollable {
-    fn scroll_mut(&mut self) -> (&mut f32, &mut f32);
+    fn scroll_mut(&mut self) -> (&mut f64, &mut f64);
     fn dirty_mut(&mut self) -> &mut bool;
 }
 
 impl Scrollable for TimelineViewBase {
-    fn scroll_mut(&mut self) -> (&mut f32, &mut f32) {
+    fn scroll_mut(&mut self) -> (&mut f64, &mut f64) {
         (&mut self.scroll_x, &mut self.scroll_y)
     }
     fn dirty_mut(&mut self) -> &mut bool {
@@ -69,7 +69,7 @@ impl Scrollable for TimelineViewBase {
 }
 
 impl Scrollable for PianoRollView {
-    fn scroll_mut(&mut self) -> (&mut f32, &mut f32) {
+    fn scroll_mut(&mut self) -> (&mut f64, &mut f64) {
         (&mut self.base.scroll_x, &mut self.base.scroll_y)
     }
     fn dirty_mut(&mut self) -> &mut bool {
@@ -102,8 +102,8 @@ pub fn auto_scroll_with_config<T: Scrollable>(
         let (sx, sy) = target.scroll_mut();
         let old_x = *sx;
         let old_y = *sy;
-        *sx += dx;
-        *sy += dy;
+        *sx += f64::from(dx);
+        *sy += f64::from(dy);
         clamp_fn(target, content_rect.width(), content_rect.height());
         let (sx2, sy2) = target.scroll_mut();
         let actual_dx = *sx2 - old_x;
@@ -111,7 +111,7 @@ pub fn auto_scroll_with_config<T: Scrollable>(
         if actual_dx != 0.0 || actual_dy != 0.0 {
             *target.dirty_mut() = true;
             ui.ctx().request_repaint();
-            return (actual_dx, actual_dy);
+            return (actual_dx as f32, actual_dy as f32);
         }
     }
     (0.0, 0.0)

@@ -699,7 +699,7 @@ fn apply_document(mut doc: Document, min_ticks: f64) {
     pr_view.set_key_count(crate::audio::pr_key_count());
 
     let arr_base = TimelineViewBase {
-        pixels_per_tick: (1280.0 * 2.0 / content_ticks as f32).clamp(
+        pixels_per_tick: (1280.0 * 2.0 / content_ticks).clamp(
             yinhe_types::PIXELS_PER_TICK_MIN,
             yinhe_types::PIXELS_PER_TICK_MAX,
         ),

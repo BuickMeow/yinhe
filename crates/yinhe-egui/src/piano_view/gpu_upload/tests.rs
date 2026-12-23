@@ -410,7 +410,7 @@ fn simultaneous_edit_visibility_and_hidden_matches_fresh_upload() {
     for (ppu, tag) in view_ppus {
         let v = yinhe_types::PianoRollView {
             base: yinhe_types::TimelineViewBase {
-                pixels_per_tick: ppu,
+                pixels_per_tick: f64::from(ppu),
                 ..view.base.clone()
             },
             ..view.clone()
@@ -507,8 +507,8 @@ fn render_job_view(
         scope_ticks: None,
         scope_viewport_w: 0.0,
         base: yinhe_types::TimelineViewBase {
-            pixels_per_tick: ppu,
-            scroll_x,
+            pixels_per_tick: f64::from(ppu),
+            scroll_x: f64::from(scroll_x),
             scroll_y: 2000.0,
             left_panel_width: 60.0,
             dirty: true,
@@ -620,8 +620,8 @@ fn incremental_edits_match_full_upload_and_touch_only_changed_data() {
                 scope_ticks: None,
                 scope_viewport_w: 0.0,
                 base: yinhe_types::TimelineViewBase {
-                    pixels_per_tick: ppu,
-                    scroll_x,
+                    pixels_per_tick: f64::from(ppu),
+                    scroll_x: f64::from(scroll_x),
                     scroll_y: 2000.0,
                     left_panel_width: 60.0,
                     dirty: true,
@@ -1090,7 +1090,7 @@ fn document_edit_and_undo_redo_flow_matches_full_upload() {
                 scope_ticks: None,
                 scope_viewport_w: 0.0,
                 base: yinhe_types::TimelineViewBase {
-                    pixels_per_tick: ppu,
+                    pixels_per_tick: f64::from(ppu),
                     scroll_x: 0.0,
                     scroll_y: 2000.0,
                     left_panel_width: 60.0,

@@ -211,8 +211,8 @@ static DRAG: std::sync::Mutex<DragState> = std::sync::Mutex::new(DragState {
 // ── 几何 ──
 
 pub struct PrGeom {
-    ppu: f32,
-    scroll_x: f32,
+    ppu: f64,
+    scroll_x: f64,
     scroll_y: f32,
     kh: f32,
     layout: yinhe_types::PitchLayout,
@@ -224,20 +224,20 @@ impl PrGeom {
         Self {
             ppu: view.base.pixels_per_tick,
             scroll_x: view.base.scroll_x,
-            scroll_y: view.base.scroll_y,
+            scroll_y: view.base.scroll_y as f32,
             kh: view.key_height.max(0.001),
             layout: view.layout.clone(),
             kbw: view.keyboard_width(),
         }
     }
     fn x_to_tick(&self, x: f32) -> f64 {
-        f64::from((x - self.kbw + self.scroll_x) / self.ppu.max(0.0001))
+        (f64::from(x) - f64::from(self.kbw) + self.scroll_x) / self.ppu.max(0.0001)
     }
     fn y_to_key(&self, y: f32) -> u8 {
         self.layout.y_to_key(y, self.kh, self.scroll_y) as u8
     }
     fn tick_to_x(&self, tick: f64) -> f32 {
-        tick as f32 * self.ppu - self.scroll_x + self.kbw
+        (tick * self.ppu - self.scroll_x + f64::from(self.kbw)) as f32
     }
     fn key_to_y(&self, key: u8) -> f32 {
         self.layout.key_to_y(u16::from(key), self.kh, self.scroll_y)
@@ -245,8 +245,8 @@ impl PrGeom {
 }
 
 pub struct ArGeom {
-    ppu: f32,
-    scroll_x: f32,
+    ppu: f64,
+    scroll_x: f64,
     scroll_y: f32,
     lane_h: f32,
     panel_w: f32,
@@ -257,16 +257,16 @@ impl ArGeom {
         Self {
             ppu: view.base.pixels_per_tick,
             scroll_x: view.base.scroll_x,
-            scroll_y: view.base.scroll_y,
+            scroll_y: view.base.scroll_y as f32,
             lane_h: view.lane_height().max(0.001),
             panel_w: view.base.left_panel_width,
         }
     }
     fn x_to_tick(&self, x: f32) -> f64 {
-        f64::from((x - self.panel_w + self.scroll_x) / self.ppu.max(0.0001))
+        (f64::from(x) - f64::from(self.panel_w) + self.scroll_x) / self.ppu.max(0.0001)
     }
     fn tick_to_x(&self, tick: f64) -> f32 {
-        tick as f32 * self.ppu - self.scroll_x + self.panel_w
+        (tick * self.ppu - self.scroll_x + f64::from(self.panel_w)) as f32
     }
     fn y_to_row(&self, y: f32) -> usize {
         ((y + self.scroll_y) / self.lane_h).max(0.0) as usize

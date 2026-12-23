@@ -908,7 +908,7 @@ fn paint_rect_grid(
         return;
     }
     // 网格间距不足 1px 时画出来是一片纯色，跳过内部线。
-    if (interval as f32) * view.base.pixels_per_tick < 1.0 {
+    if f64::from(interval) * view.base.pixels_per_tick < 1.0 {
         return;
     }
     let (vis0, vis1) = view.visible_main_range(main_len);

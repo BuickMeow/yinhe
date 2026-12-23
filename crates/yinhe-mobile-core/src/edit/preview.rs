@@ -769,7 +769,7 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                             && old_hash == stamp.2
                         {
                             s.nudge_ghost(
-                                (old_dt - dt) as f32 * geom.ppu,
+                                ((old_dt - dt) as f64 * geom.ppu) as f32,
                                 // PR 的 key 越大 y 越小，这里要取反，否则动画会从下一格倒着回来。
                                 (dk - old_dk) as f32 * geom.kh,
                             );
@@ -833,7 +833,7 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                             && old_hash == stamp.2
                         {
                             s.nudge_ghost(
-                                (old_dt - dt) as f32 * s.arr_view.base.pixels_per_tick,
+                                ((old_dt - dt) as f64 * s.arr_view.base.pixels_per_tick) as f32,
                                 (old_dtr - dtr) as f32 * s.arr_view.lane_height(),
                             );
                         }
@@ -841,7 +841,7 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                         let (tick_lo, tick_hi) = s.arr_view.visible_tick_range(lw);
                         let (first_row, last_row) =
                             yinhe_types::ArrangementView::visible_track_range_static(
-                                s.arr_view.base.scroll_y,
+                                s.arr_view.base.scroll_y as f32,
                                 lh,
                                 s.arr_view.lane_height(),
                                 s.num_tracks,
@@ -1082,7 +1082,7 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                 };
                 if same_view {
                     s.nudge_ghost(
-                        (old_dt - dt) as f32 * geom.ppu,
+                        ((old_dt - dt) as f64 * geom.ppu) as f32,
                         // 同上：key 增长方向与屏幕 y 相反。
                         (dk - old_dk) as f32 * geom.kh,
                     );

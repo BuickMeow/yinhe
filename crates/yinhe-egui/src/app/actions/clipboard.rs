@@ -324,7 +324,7 @@ impl App {
         doc.edit
             .quantize_pianoroll
             .resolved_with_time_sig(
-                doc.edit.pianoroll_view.base.pixels_per_tick,
+                doc.edit.pianoroll_view.base.pixels_per_tick as f32,
                 ppq,
                 sig_num,
                 sig_den,

@@ -69,8 +69,8 @@ pub fn show(
             if let Some(t) = crate::view_interaction::compute_follow_scroll(
                 ct,
                 view.base.pixels_per_tick,
-                w as f32,
-                lp,
+                f64::from(w),
+                f64::from(lp),
                 *cfg.follow_mode,
                 0.0,
                 view.base.scroll_x,
@@ -89,8 +89,8 @@ pub fn show(
             if let Some(t) = crate::view_interaction::compute_follow_scroll(
                 ct,
                 view.base.pixels_per_tick,
-                w as f32,
-                lp,
+                f64::from(w),
+                f64::from(lp),
                 *cfg.follow_mode,
                 0.0,
                 view.base.scroll_x,
@@ -107,8 +107,8 @@ pub fn show(
                 view.base.scroll_x = crate::view_interaction::follow_page_lerp(
                     view.base.follow_anim_start,
                     target,
-                    view.base.follow_anim_elapsed,
-                    crate::view_interaction::FOLLOW_PAGE_DURATION,
+                    f64::from(view.base.follow_anim_elapsed),
+                    f64::from(crate::view_interaction::FOLLOW_PAGE_DURATION),
                 );
                 view.clamp_scroll(
                     w as f32,
@@ -141,12 +141,15 @@ pub fn show(
     {
         tc_colors[c_idx] = crate::theme::conductor_color_f32();
     }
+    let (tick_origin, rel_scroll_x) =
+        yinhe_types::split_time_scroll(view.base.scroll_x, view.base.pixels_per_tick);
     let uniforms = Uniforms {
         width: w as f32,
         height: h as f32,
-        scroll_x: view.base.scroll_x,
-        scroll_y: view.base.scroll_y,
-        pixels_per_tick: view.base.pixels_per_tick,
+        scroll_x: rel_scroll_x,
+        scroll_y: view.base.scroll_y as f32,
+        pixels_per_tick: view.base.pixels_per_tick as f32,
+        tick_origin,
         key_height: 0.0,
         keyboard_width: view.base.left_panel_width,
         mode: 2,
@@ -219,10 +222,11 @@ pub fn show(
     };
     let lh = view.lane_height();
     let scroll_y = view.base.scroll_y;
-    let first_row = ((scroll_y / lh).floor().max(0.0) as usize).min(row_layout.total_rows());
+    let lh64 = f64::from(lh);
+    let first_row = ((scroll_y / lh64).floor().max(0.0) as usize).min(row_layout.total_rows());
     let last_row =
-        (((scroll_y + h as f32) / lh).ceil().max(0.0) as usize).min(row_layout.total_rows());
-    let track_range = row_layout.visible_track_range(scroll_y, h as f32, lh);
+        (((scroll_y + f64::from(h)) / lh64).ceil().max(0.0) as usize).min(row_layout.total_rows());
+    let track_range = row_layout.visible_track_range(scroll_y as f32, h as f32, lh);
     renderer.upload_track_offsets(&row_layout.track_offsets(lh));
     // 轨道 AR 每行均为全行高：上传全 lane_height，shader 行为与 row_heights 引入前一致。
     renderer.upload_row_heights(&vec![lh; row_layout.total_rows()]);
@@ -353,7 +357,8 @@ pub fn show(
                 (rect.min.y, rect.max.y)
             } else if let Some(track) = edit.track_selected.iter().min().copied() {
                 let t = track as usize;
-                let top = rect.min.y + row_layout.track_y(t, lh) - scroll_y;
+                let top = (f64::from(rect.min.y) + f64::from(row_layout.track_y(t, lh)) - scroll_y)
+                    as f32;
                 (top, (top + lh).min(rect.max.y))
             } else {
                 (rect.min.y, rect.max.y)
@@ -377,9 +382,10 @@ pub fn show(
         interaction::eraser_drag_frame_arrange(ui, rect, music_rect, view, row_layout, &data, edit);
     }
     for &(t_start, t_end, track_lo, track_hi) in edit.arr_sel_rect.iter() {
-        let view_sy = row_layout.track_y(track_lo, lh) - scroll_y;
-        let view_ey =
-            row_layout.track_y(track_hi, lh) + row_layout.track_height(track_hi, lh) - scroll_y;
+        let view_sy = (f64::from(row_layout.track_y(track_lo, lh)) - scroll_y) as f32;
+        let view_ey = (f64::from(row_layout.track_y(track_hi, lh))
+            + f64::from(row_layout.track_height(track_hi, lh))
+            - scroll_y) as f32;
         let view_sx = view.tick_to_x(t_start);
         let view_ex = view.tick_to_x(t_end);
         let snapped = egui::Rect::from_min_max(
@@ -401,7 +407,8 @@ pub fn show(
         if let Some((start_music, end)) = drag {
             let start_pixel = egui::pos2(
                 view.tick_to_x(start_music.0),
-                start_music.1 * view.lane_height() - view.base.scroll_y,
+                (f64::from(start_music.1) * f64::from(view.lane_height()) - view.base.scroll_y)
+                    as f32,
             );
             if (end - start_pixel).length() >= 3.0
                 && let Some(b) =
@@ -523,7 +530,10 @@ fn arrange_context_menu(
             ui.data_mut(|d| d.remove::<TimelineMenuCtx>(cid));
             return;
         }
-        let row = row_layout.hit_at_music_y(local.y + view.base.scroll_y, view.lane_height());
+        let row = row_layout.hit_at_music_y(
+            (f64::from(local.y) + view.base.scroll_y) as f32,
+            view.lane_height(),
+        );
         let track = row
             .and_then(|r| r.track_opt())
             .filter(|&t| Some(t as u16) != data.conductor_track_idx)

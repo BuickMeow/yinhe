@@ -199,6 +199,77 @@ fn velocity_fill_modes_change_pixels() {
     );
 }
 
+/// 长工程高倍率：shader 用整数 tick 原点做相对坐标，1 亿 tick 附近仍能
+/// 准确画到对应像素，不再被 f32 绝对 tick 吞掉。
+#[test]
+fn note_shader_uses_relative_tick_origin_at_large_tick() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (width, height) = (200u32, 200u32);
+    let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("large_tick_target"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let origin = 100_000_000u32;
+    let uniforms = Uniforms {
+        width: width as f32,
+        height: height as f32,
+        // origin 取整 tick；相对滚动 40px，音符 [origin+50, origin+110) 映射到 x=[60,180)。
+        scroll_x: 40.0,
+        scroll_y: 1240.0,
+        pixels_per_tick: 2.0,
+        key_height: 20.0,
+        keyboard_width: 0.0,
+        mode: 1,
+        tick_origin: origin,
+        note_outline: 1,
+        track_count: 1,
+        ..Default::default()
+    };
+    renderer.upload_track_colors(&[[0.2, 0.7, 1.0, 1.0]]);
+    renderer.upload_selection(&SelectionUniform {
+        rects: [[0; 4]; MAX_SEL_RECTS * 2],
+    });
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |out| {
+        out.push(NoteInstance {
+            start_tick: origin + 50,
+            end_tick: origin + 110,
+            packed: NoteInstance::pack(60, 0, 127),
+        });
+    });
+    renderer.upload_uniforms(uniforms);
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &target_view, width, height);
+    queue.submit([enc.finish()]);
+    let pixels = read_rgba(&device, &queue, &target, width, height);
+    let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
+    let inside = at(100, 110);
+    let left_outside = at(20, 110);
+    assert!(
+        inside[2] > 150 && inside[1] > 100,
+        "1 亿 tick 处的音符应准确落在 x=60..180，实际内部像素 {inside:?}"
+    );
+    assert!(
+        left_outside[2] < 120,
+        "音符左边界外不应被错误的绝对 tick 偏移涂色，实际 {left_outside:?}"
+    );
+}
+
 /// 音名标签：图集覆盖率真的画到了音符内，且文字放不下时不画。
 #[test]
 fn note_label_draws_when_fits_and_hides_when_too_wide() {

@@ -327,7 +327,7 @@ fn draw_ruler_band(
         let sig_events = model.tempo_map.time_sig_events.as_slice();
         // 量化档位解析：Auto（自适应）按当前 AR 缩放出具体网格。
         let ar_quantize = doc.edit.quantize_arrange.resolved_with_time_sig(
-            doc.edit.arrange_view.base.pixels_per_tick,
+            doc.edit.arrange_view.base.pixels_per_tick as f32,
             tpb,
             def_num,
             def_den,
@@ -389,7 +389,7 @@ fn draw_event_rows_band(
         let (def_num, def_den) = model.tempo_map.time_sig_default;
         let sig_events = model.tempo_map.time_sig_events.as_slice();
         let ar_quantize = doc.edit.quantize_arrange.resolved_with_time_sig(
-            doc.edit.arrange_view.base.pixels_per_tick,
+            doc.edit.arrange_view.base.pixels_per_tick as f32,
             tpb,
             def_num,
             def_den,
@@ -457,7 +457,7 @@ fn handle_blank_double_click(
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         && music_rect.contains(pos)
         && let Some(yinhe_types::ArRow::Track(track_idx)) = row_layout.hit_at_music_y(
-            pos.y - music_rect.min.y + doc.edit.arrange_view.base.scroll_y,
+            (f64::from(pos.y - music_rect.min.y) + doc.edit.arrange_view.base.scroll_y) as f32,
             doc.edit.arrange_view.lane_height(),
         )
     {
@@ -477,11 +477,13 @@ fn handle_blank_double_click(
         });
         // 只有 Clip 标题栏可以进入 CLIP；主体留给音符选择/框选。
         let lane_h = doc.edit.arrange_view.lane_height();
-        let music_y = pos.y - music_rect.min.y + doc.edit.arrange_view.base.scroll_y;
-        let track_y = row_layout.track_y(track_idx, lane_h);
-        let header_h = view_ui::render::MIDI_CLIP_HEADER_H
-            .min(lane_h - 2.0)
-            .max(0.0);
+        let music_y = f64::from(pos.y - music_rect.min.y) + doc.edit.arrange_view.base.scroll_y;
+        let track_y = f64::from(row_layout.track_y(track_idx, lane_h));
+        let header_h = f64::from(
+            view_ui::render::MIDI_CLIP_HEADER_H
+                .min(lane_h - 2.0)
+                .max(0.0),
+        );
         let on_header = music_y >= track_y && music_y <= track_y + header_h;
         if !occupied {
             let before = doc.capture_snapshot();
@@ -718,7 +720,7 @@ fn draw_track_panel(
     ui.painter()
         .rect_filled(tp_rect, 0.0, crate::theme::app_bg());
 
-    doc.edit.arrange_view.base.track_panel_scroll_y = doc.edit.arrange_view.base.scroll_y;
+    doc.edit.arrange_view.base.track_panel_scroll_y = doc.edit.arrange_view.base.scroll_y as f32;
 
     let zoom_delta = ui.input(|i| i.zoom_delta());
     if (zoom_delta - 1.0).abs() > 0.001
@@ -734,7 +736,8 @@ fn draw_track_panel(
         if doc.edit.arrange_view.lane_height() != prev_h {
             // zoom_lane_height 锚定的是 base.scroll_y，写回面板滚动值
             // （面板 scope 结束处会把 track_panel_scroll_y 同步回 scroll_y）。
-            doc.edit.arrange_view.base.track_panel_scroll_y = doc.edit.arrange_view.base.scroll_y;
+            doc.edit.arrange_view.base.track_panel_scroll_y =
+                doc.edit.arrange_view.base.scroll_y as f32;
         }
     }
 
@@ -839,7 +842,8 @@ fn draw_track_panel(
         row_layout.total_rows() + 1,
     );
 
-    doc.edit.arrange_view.base.scroll_y = doc.edit.arrange_view.base.track_panel_scroll_y;
+    doc.edit.arrange_view.base.scroll_y =
+        f64::from(doc.edit.arrange_view.base.track_panel_scroll_y);
     ui.set_clip_rect(prev_clip);
 }
 
@@ -896,7 +900,7 @@ fn draw_arrangement_view<'a>(
             track_colors: &doc.edit.track_cache.colors,
             track_info: &doc.edit.track_cache.info,
             quantize: doc.edit.quantize_arrange.resolved_with_time_sig(
-                doc.edit.arrange_view.base.pixels_per_tick,
+                doc.edit.arrange_view.base.pixels_per_tick as f32,
                 model.meta.ppq,
                 def_num,
                 def_den,
@@ -1047,7 +1051,7 @@ fn draw_hover_hint(
         // 行布局命中：AM 子行附带 target 名（如「CC 007」）。
         let track_str = |track: usize| t!("hint.track", n = format!("{:03}", track)).to_string();
         let hover_desc = |y: f32| {
-            let my = y - tp_rect.min.y + scroll_y;
+            let my = (f64::from(y - tp_rect.min.y) + scroll_y) as f32;
             match row_layout.hit_at_music_y(my, lh) {
                 Some(yinhe_types::ArRow::Automation(t, sub)) => {
                     if doc.edit.track_cache.conductor_idx == Some(t as u16) {

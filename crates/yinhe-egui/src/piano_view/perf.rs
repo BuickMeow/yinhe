@@ -71,7 +71,7 @@ pub fn submit(ctx: PerfCtx) {
             FollowMode::Continuous => "Continuous",
         },
         total_notes,
-        ppt: view.base.pixels_per_tick,
+        ppt: view.base.pixels_per_tick as f32,
         visible_ticks: e - s,
     });
 }

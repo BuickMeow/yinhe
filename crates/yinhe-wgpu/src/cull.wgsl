@@ -57,7 +57,7 @@ struct Uniforms {
     row_count: u32,
     layout_hash: u32,
     note_label_enabled: u32,
-    layout_pad1: f32,
+    tick_origin: u32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32,
     velocity_line_width: f32,
@@ -65,6 +65,13 @@ struct Uniforms {
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 };
+
+fn tick_delta_f32(tick: u32, origin: u32) -> f32 {
+    if tick >= origin {
+        return f32(tick - origin);
+    }
+    return -f32(origin - tick);
+}
 
 const HIDDEN_ROW: u32 = 0xFFFFFFFFu;
 
@@ -189,8 +196,10 @@ fn main(
                 let kpx = pr_key_px(key);
                 let key_x = kpx.x;
                 let key_x_right = key_x + kpx.y;
-                let tick_y = f32(start_tick) * u.pixels_per_tick - u.scroll_y;
-                let tick_y_bottom = f32(end_tick) * u.pixels_per_tick - u.scroll_y;
+                let tick_y =
+                    tick_delta_f32(start_tick, u.tick_origin) * u.pixels_per_tick - u.scroll_y;
+                let tick_y_bottom =
+                    tick_delta_f32(end_tick, u.tick_origin) * u.pixels_per_tick - u.scroll_y;
                 if key_x_right >= 0.0 && key_x <= u.width && tick_y_bottom >= 0.0 && tick_y <= u.height
                 {
                     visible = 1u;
@@ -201,8 +210,8 @@ fn main(
 
                 // X bounds in pixels. 视口左边界 = keyboard_width（键盘列/轨道面板列
                 // 由 egui 层绘制，音符不画到其下方，避免浪费填充率）。
-                let pixel_x = x_offset + f32(start_tick) * ppu;
-                let pixel_right = x_offset + f32(end_tick) * ppu;
+                let pixel_x = x_offset + tick_delta_f32(start_tick, u.tick_origin) * ppu;
+                let pixel_right = x_offset + tick_delta_f32(end_tick, u.tick_origin) * ppu;
 
                 if pixel_right >= u.keyboard_width && pixel_x <= u.width {
                     // Y bounds in pixels
@@ -316,15 +325,15 @@ fn note_classify(inst: NoteInstance) -> u32 {
         let kpx = pr_key_px(key);
         let key_x = kpx.x;
         let key_x_right = key_x + kpx.y;
-        let tick_y = f32(start_tick) * ppu - u.scroll_y;
-        let tick_y_bottom = f32(end_tick) * ppu - u.scroll_y;
+        let tick_y = tick_delta_f32(start_tick, u.tick_origin) * ppu - u.scroll_y;
+        let tick_y_bottom = tick_delta_f32(end_tick, u.tick_origin) * ppu - u.scroll_y;
         if !(key_x_right >= 0.0 && key_x <= u.width && tick_y_bottom >= 0.0 && tick_y <= u.height) {
             return 0u;
         }
     } else {
         let x_offset = u.keyboard_width - u.scroll_x;
-        let pixel_x = x_offset + f32(start_tick) * ppu;
-        let pixel_right = x_offset + f32(end_tick) * ppu;
+        let pixel_x = x_offset + tick_delta_f32(start_tick, u.tick_origin) * ppu;
+        let pixel_right = x_offset + tick_delta_f32(end_tick, u.tick_origin) * ppu;
         if !(pixel_right >= u.keyboard_width && pixel_x <= u.width) {
             return 0u;
         }

@@ -155,7 +155,8 @@ pub fn prepare(
 ) -> bool {
     let w = width as f32;
     let h = height as f32;
-    let scroll_x = view.base.scroll_x;
+    let (tick_origin, scroll_x) =
+        yinhe_types::split_time_scroll(view.base.scroll_x, view.base.pixels_per_tick);
 
     // Build track colors in GPU format (vec4) — needed for velocity pipeline
     // which fetches color via `tc[track]` in the shader.
@@ -176,8 +177,9 @@ pub fn prepare(
         height: h,
         scroll_x,
         scroll_y: 0.0,
-        pixels_per_tick: view.base.pixels_per_tick,
+        pixels_per_tick: view.base.pixels_per_tick as f32,
         key_height: 0.0,
+        tick_origin,
         keyboard_width: view.base.left_panel_width,
         mode: 0, // pixel mode (automation uses rgba_packed directly)
         min_border_width,
@@ -231,7 +233,7 @@ pub fn prepare(
         let lo = vis_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
         let hi = vis_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
         crate::automation::VelocitySummary::view_window(
-            view.base.pixels_per_tick,
+            view.base.pixels_per_tick as f32,
             lo,
             hi.max(lo.saturating_add(1)),
         )
@@ -241,7 +243,7 @@ pub fn prepare(
         .filter(|s| s.data_key() == velocity_data_key)
         .and_then(|s| {
             s.summary()
-                .level_for_view_or_fallback(view.base.pixels_per_tick, vis_lo, vis_hi)
+                .level_for_view_or_fallback(view.base.pixels_per_tick as f32, vis_lo, vis_hi)
         });
     let geometry_current = renderer
         .velocity_layer_geometry()

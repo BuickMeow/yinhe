@@ -2861,7 +2861,7 @@ fn perf_scale_group_drag_large_model() {
         }
     }
     let sample_tick = sample_tick.unwrap_or(0);
-    view.base.scroll_x = ((sample_tick as f32 * view.base.pixels_per_tick) - 200.0).max(0.0);
+    view.base.scroll_x = (f64::from(sample_tick) * view.base.pixels_per_tick - 200.0).max(0.0);
 
     let max_tick = (model.tick_length as u64 + 1).min(u32::MAX as u64) as u32;
     let keys = layout.editable_keys();

@@ -24,6 +24,7 @@ pub(crate) fn culling_relevant_eq(a: &Uniforms, b: &Uniforms) -> bool {
         && a.scroll_x == b.scroll_x
         && a.keyboard_width == b.keyboard_width
         && a.pixels_per_tick == b.pixels_per_tick
+        && a.tick_origin == b.tick_origin
         && a.key_height == b.key_height
         && a.scroll_y == b.scroll_y
         && a.mode == b.mode
@@ -44,24 +45,29 @@ pub(crate) fn culling_relevant_eq(a: &Uniforms, b: &Uniforms) -> bool {
 /// 渲染，chunk 调度范围随之左移。
 /// 纵向：时间轴沿 Y，可见 tick 范围由 scroll_y / height 决定。
 pub(crate) fn visible_tick_range(uniforms: &Uniforms) -> (u32, u32) {
-    let ppu = uniforms.pixels_per_tick;
+    let ppu = f64::from(uniforms.pixels_per_tick);
+    let origin = i64::from(uniforms.tick_origin);
     let pad = (1.0 / ppu).ceil() as i64 + 2;
     if uniforms.orientation == 1 {
-        let ts = (((uniforms.scroll_y) / ppu).floor() as i64 - pad)
+        let rel_lo = f64::from(uniforms.scroll_y) / ppu;
+        let rel_hi = (f64::from(uniforms.scroll_y) + f64::from(uniforms.height)) / ppu;
+        let ts = (origin + rel_lo.floor() as i64 - pad)
             .max(0)
-            .min(u32::MAX as i64);
-        let te = (((uniforms.scroll_y + uniforms.height) / ppu).ceil() as i64 + pad)
+            .min(i64::from(u32::MAX));
+        let te = (origin + rel_hi.ceil() as i64 + pad)
             .max(0)
-            .min(u32::MAX as i64);
+            .min(i64::from(u32::MAX));
         return (ts as u32, te as u32);
     }
-    let x_offset = uniforms.keyboard_width - uniforms.scroll_x;
-    let ts = (((uniforms.keyboard_width - x_offset) / ppu).floor() as i64 - pad)
+    let x_offset = f64::from(uniforms.keyboard_width - uniforms.scroll_x);
+    let rel_lo = (f64::from(uniforms.keyboard_width) - x_offset) / ppu;
+    let rel_hi = (f64::from(uniforms.width) - x_offset) / ppu;
+    let ts = (origin + rel_lo.floor() as i64 - pad)
         .max(0)
-        .min(u32::MAX as i64);
-    let te = (((uniforms.width - x_offset) / ppu).ceil() as i64 + pad)
+        .min(i64::from(u32::MAX));
+    let te = (origin + rel_hi.ceil() as i64 + pad)
         .max(0)
-        .min(u32::MAX as i64);
+        .min(i64::from(u32::MAX));
     (ts as u32, te as u32)
 }
 

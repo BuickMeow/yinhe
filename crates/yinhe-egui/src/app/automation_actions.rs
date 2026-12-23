@@ -352,7 +352,7 @@ impl App {
         let ppq = doc.data.model.meta.ppq;
         let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
         let quantize = doc.edit.quantize_pianoroll.resolved_with_time_sig(
-            doc.edit.pianoroll_view.base.pixels_per_tick,
+            doc.edit.pianoroll_view.base.pixels_per_tick as f32,
             ppq,
             sig_num,
             sig_den,

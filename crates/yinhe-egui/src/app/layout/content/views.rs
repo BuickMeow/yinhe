@@ -554,7 +554,7 @@ impl App {
                 // Off（关闭吸附）没有网格，默认长度回退 1/16 音符间隔。
                 let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
                 let pr_quantize = doc.edit.quantize_pianoroll.resolved_with_time_sig(
-                    doc.edit.pianoroll_view.base.pixels_per_tick,
+                    doc.edit.pianoroll_view.base.pixels_per_tick as f32,
                     tpb,
                     sig_num,
                     sig_den,

@@ -237,7 +237,7 @@ pub(crate) fn handle_select(
                         let min_x = start_pos.x.min(p.x);
                         let max_x = start_pos.x.max(p.x);
                         let tick_from_x = |x: f32| -> f64 {
-                            ((x - ctx.grid_area.min.x + ctx.scroll_x) / ctx.ppu).max(0.0) as f64
+                            ((f64::from(x - ctx.grid_area.min.x) + ctx.scroll_x) / ctx.ppu).max(0.0)
                         };
                         let new_rect = AnchorSelRect {
                             tick_start: tick_from_x(min_x),

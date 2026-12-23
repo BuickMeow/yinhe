@@ -40,8 +40,8 @@ impl FollowModeExt for FollowMode {
 
 /// Trait unifying the zoom/pan/cursor interface of PianoRollView and ArrangementView.
 pub(crate) trait ViewInteraction {
-    fn scroll_x(&mut self) -> &mut f32;
-    fn scroll_y(&mut self) -> &mut f32;
+    fn scroll_x(&mut self) -> &mut f64;
+    fn scroll_y(&mut self) -> &mut f64;
     fn dirty(&mut self) -> &mut bool;
     fn x_to_tick(&self, x: f32) -> f64;
     fn zoom_around_x(&mut self, pointer_x: f32, factor: f32);
@@ -69,10 +69,10 @@ pub(crate) trait ViewInteraction {
 }
 
 impl ViewInteraction for yinhe_types::PianoRollView {
-    fn scroll_x(&mut self) -> &mut f32 {
+    fn scroll_x(&mut self) -> &mut f64 {
         &mut self.base.scroll_x
     }
-    fn scroll_y(&mut self) -> &mut f32 {
+    fn scroll_y(&mut self) -> &mut f64 {
         &mut self.base.scroll_y
     }
     fn dirty(&mut self) -> &mut bool {
@@ -102,10 +102,10 @@ impl ViewInteraction for yinhe_types::PianoRollView {
 }
 
 impl ViewInteraction for yinhe_types::ArrangementView {
-    fn scroll_x(&mut self) -> &mut f32 {
+    fn scroll_x(&mut self) -> &mut f64 {
         &mut self.base.scroll_x
     }
-    fn scroll_y(&mut self) -> &mut f32 {
+    fn scroll_y(&mut self) -> &mut f64 {
         &mut self.base.scroll_y
     }
     fn dirty(&mut self) -> &mut bool {
@@ -232,16 +232,16 @@ pub(crate) fn handle_input(
                     // 纵向：x/y 同时存在时只取主方向。音高轴（X）与时间轴（Y）
                     // 各自绑定自己的滚动量，GPU 着色器也按方向取对应的音高滚动。
                     if scroll.y.abs() >= scroll.x.abs() {
-                        *view.scroll_y() += scroll.y;
-                        scroll.y
+                        *view.scroll_y() += f64::from(scroll.y);
+                        f64::from(scroll.y)
                     } else {
-                        *view.scroll_x() -= scroll.x;
+                        *view.scroll_x() -= f64::from(scroll.x);
                         0.0
                     }
                 } else {
-                    *view.scroll_x() -= scroll.x;
-                    *view.scroll_y() -= scroll.y;
-                    scroll.x
+                    *view.scroll_x() -= f64::from(scroll.x);
+                    *view.scroll_y() -= f64::from(scroll.y);
+                    f64::from(scroll.x)
                 };
                 *view.dirty() = true;
                 // Manual horizontal scroll during playback escapes follow mode.
@@ -295,11 +295,11 @@ pub(crate) fn handle_input(
     // Middle-button drag → pan (always, regardless of tool)
     if pointer_in_rect && ui.input(|i| i.pointer.middle_down()) {
         let delta = ui.input(|i| i.pointer.delta());
-        *view.scroll_x() -= delta.x;
+        *view.scroll_x() -= f64::from(delta.x);
         if vertical {
-            *view.scroll_y() += delta.y;
+            *view.scroll_y() += f64::from(delta.y);
         } else {
-            *view.scroll_y() -= delta.y;
+            *view.scroll_y() -= f64::from(delta.y);
         }
         *view.dirty() = true;
         if is_playing && *follow_mode != FollowMode::None {
@@ -311,11 +311,11 @@ pub(crate) fn handle_input(
     // Left-button drag → pan (Pan tool only)
     if *active_tool == Tool::Pan && content_resp.dragged() {
         let delta = content_resp.drag_delta();
-        *view.scroll_x() -= delta.x;
+        *view.scroll_x() -= f64::from(delta.x);
         if vertical {
-            *view.scroll_y() += delta.y;
+            *view.scroll_y() += f64::from(delta.y);
         } else {
-            *view.scroll_y() -= delta.y;
+            *view.scroll_y() -= f64::from(delta.y);
         }
         *view.dirty() = true;
         // Manual drag during playback escapes follow mode.

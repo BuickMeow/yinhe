@@ -65,7 +65,11 @@ struct SegSpan {
 /// 单锚点情况下，visible_events 只有 1 个事件，循环第一次迭代产生
 /// dx=0 的竖直跳变段（chase_y → evt.value），render_segment 走 dx<=0 分支
 /// 正确画竖线；right 段从锚点画到右边界，保持锚点值。
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+#[inline]
+fn event_x(view: &AutomationPanelView, tick: u32) -> f32 {
+    view.base.tick_to_x(f64::from(tick))
+}
+
 fn collect_segments(
     lane: &AutomationLane,
     view: &AutomationPanelView,
@@ -73,10 +77,8 @@ fn collect_segments(
     w: f32,
     pad_start: u32,
     pad_end: u32,
-    x_offset: f32,
     grid_left_x: f32,
 ) -> Vec<SegSpan> {
-    let ppu = view.base.pixels_per_tick;
     let visible_events = lane.events_in_range(pad_start, pad_end);
     let mut segs = Vec::new();
 
@@ -115,7 +117,7 @@ fn collect_segments(
         0.0
     };
     let first_tick = visible_events[0].tick;
-    let first_x = x_offset + first_tick as f32 * ppu;
+    let first_x = event_x(view, first_tick);
     let chase_y = view.value_to_y(chase_val, max_val);
 
     // chase 段：grid_left → first_event
@@ -143,7 +145,7 @@ fn collect_segments(
     let mut prev_value = chase_val;
 
     for evt in visible_events {
-        let x2 = (x_offset + evt.tick as f32 * ppu).clamp(grid_left_x, w);
+        let x2 = event_x(view, evt.tick).clamp(grid_left_x, w);
         let y2 = view.value_to_y(evt.value, max_val);
         segs.push(SegSpan {
             x1: prev_x,
@@ -167,7 +169,7 @@ fn collect_segments(
     let last_visible_tick = visible_events[visible_events.len() - 1].tick;
     let next_idx = lane.events.partition_point(|e| e.tick <= last_visible_tick);
     let right_bound = if next_idx < lane.events.len() {
-        (x_offset + lane.events[next_idx].tick as f32 * ppu).clamp(grid_left_x, w)
+        event_x(view, lane.events[next_idx].tick).clamp(grid_left_x, w)
     } else {
         w
     };
@@ -226,11 +228,9 @@ pub fn build_data_lines(
         return;
     }
 
-    let ppu = view.base.pixels_per_tick;
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
     let pad_start = tick_start.max(0.0) as u32;
     let pad_end = tick_end.max(0.0) as u32;
-    let x_offset = view.base.left_panel_width - view.base.scroll_x;
     let grid_left_x = view.base.left_panel_width;
 
     let mut selected_anchors: Vec<CurveInstance> = Vec::new();
@@ -250,16 +250,7 @@ pub fn build_data_lines(
         let color = lane_rgb(lane, track_color); // 曲线用 RGB，alpha 由 CurveInstance 打包时固定
 
         // 收集并绘制所有段
-        let segs = collect_segments(
-            lane,
-            view,
-            max_val,
-            w,
-            pad_start,
-            pad_end,
-            x_offset,
-            grid_left_x,
-        );
+        let segs = collect_segments(lane, view, max_val, w, pad_start, pad_end, grid_left_x);
         for seg in &segs {
             render_segment(out, seg, view, max_val, color, alpha);
         }
@@ -270,7 +261,7 @@ pub fn build_data_lines(
             // 锚点形状按插值类型分派：Step → 方块，缓动 → 菱形。
             for evt in visible_events {
                 // clamp 到 [grid_left_x, w]：锚点不画到 combo 列下方
-                let x = (x_offset + evt.tick as f32 * ppu).clamp(grid_left_x, w);
+                let x = event_x(view, evt.tick).clamp(grid_left_x, w);
                 let y = view.value_to_y(evt.value, max_val);
                 let selected = selection.is_selected(evt);
                 let (anchor_color, scale, target) = if selected {
@@ -304,8 +295,6 @@ pub fn build_data_lines(
                 visible_events,
                 view,
                 max_val,
-                x_offset,
-                ppu,
                 grid_left_x,
                 w,
                 color,
@@ -335,20 +324,9 @@ pub(crate) fn build_lane_instances(
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
     let pad_start = tick_start.max(0.0) as u32;
     let pad_end = tick_end.max(0.0) as u32;
-    let x_offset = view.base.left_panel_width - view.base.scroll_x;
     let grid_left_x = view.base.left_panel_width;
-    let ppu = view.base.pixels_per_tick;
 
-    let segs = collect_segments(
-        lane,
-        view,
-        max_val,
-        w,
-        pad_start,
-        pad_end,
-        x_offset,
-        grid_left_x,
-    );
+    let segs = collect_segments(lane, view, max_val, w, pad_start, pad_end, grid_left_x);
     for seg in &segs {
         render_segment(out, seg, view, max_val, color, LINE_ALPHA);
     }
@@ -357,7 +335,7 @@ pub(crate) fn build_lane_instances(
         let visible_events = lane.events_in_range(pad_start, pad_end);
         for evt in visible_events {
             // clamp 到 [grid_left_x, w]：锚点不画到 combo 列下方
-            let x = (x_offset + evt.tick as f32 * ppu).clamp(grid_left_x, w);
+            let x = event_x(view, evt.tick).clamp(grid_left_x, w);
             let y = view.value_to_y(evt.value, max_val);
             let anchor_color = [color[0], color[1], color[2], 1.0];
             match evt.shape {
@@ -381,8 +359,6 @@ pub(crate) fn build_lane_instances(
             visible_events,
             view,
             max_val,
-            x_offset,
-            ppu,
             grid_left_x,
             w,
             color,
@@ -416,11 +392,9 @@ pub(crate) fn build_folded_stems(
         return;
     }
 
-    let ppu = view.base.pixels_per_tick;
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
     let pad_start = tick_start.max(0.0) as u32;
     let pad_end = tick_end.max(0.0) as u32;
-    let x_offset = view.base.left_panel_width - view.base.scroll_x;
     let grid_left_x = view.base.left_panel_width;
 
     let base_val = if lane.target.has_center_line() {
@@ -436,7 +410,7 @@ pub(crate) fn build_folded_stems(
         if skip_ticks.binary_search(&evt.tick).is_ok() {
             continue;
         }
-        let x = (x_offset + evt.tick as f32 * ppu).clamp(grid_left_x, w);
+        let x = event_x(view, evt.tick).clamp(grid_left_x, w);
         let y = view.value_to_y(evt.value, max_val);
         // 与基线几乎重合：零长竖线不画。
         if (y - y_base).abs() < 0.5 {
@@ -468,8 +442,6 @@ fn push_curve_control_points(
     visible_events: &[AutomationEvent],
     view: &AutomationPanelView,
     max_val: f32,
-    x_offset: f32,
-    ppu: f32,
     grid_left_x: f32,
     w: f32,
     color: [f32; 3],
@@ -491,9 +463,9 @@ fn push_curve_control_points(
         {
             // 段 p → evt：P0=p, P3=evt。端点 clamp 到 [grid_left_x, w]
             // （控制点/手柄不画到 combo 列下方）。
-            let px0 = (x_offset + p.tick as f32 * ppu).clamp(grid_left_x, w);
+            let px0 = event_x(view, p.tick).clamp(grid_left_x, w);
             let py0 = view.value_to_y(p.value, max_val);
-            let px3 = (x_offset + evt.tick as f32 * ppu).clamp(grid_left_x, w);
+            let px3 = event_x(view, evt.tick).clamp(grid_left_x, w);
             let py3 = view.value_to_y(evt.value, max_val);
             // 两个控制点屏幕坐标（偏移量 *4 放大）
             let c1x = (px0 + (px3 - px0) * x1 * 4.0).clamp(grid_left_x, w);

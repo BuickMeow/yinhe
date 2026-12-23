@@ -40,8 +40,8 @@ pub(crate) struct InteractionCtx<'a> {
     pub track_color: [f32; 3],
     pub max_val: f32,
     pub value_cap: f32,
-    pub ppu: f32,
-    pub scroll_x: f32,
+    pub ppu: f64,
+    pub scroll_x: f64,
     pub drag_id: egui::Id,
     pub move_offset_id: egui::Id,
     pub drag_state: Option<AutoDrag>,
@@ -179,15 +179,11 @@ pub(crate) fn handle_automation_interaction(
 
     let pos = pointer_hover_pos;
     let mouse_info = pos.map(|p| {
-        let x_in_grid = p.x - grid_area.min.x;
+        let x_in_grid = f64::from(p.x - grid_area.min.x);
         let raw_tick = ((x_in_grid + scroll_x) / ppu).max(0.0);
-        let snapped_tick = crate::view_interaction::snap_tick(
-            raw_tick as f64,
-            ctx.quantize,
-            ctx.ppq,
-            ctx.bar_line_data,
-        )
-        .max(0.0) as u32;
+        let snapped_tick =
+            crate::view_interaction::snap_tick(raw_tick, ctx.quantize, ctx.ppq, ctx.bar_line_data)
+                .max(0.0) as u32;
         let y_in_panel = p.y - panel_rect.min.y;
         let value = panel.y_to_value(y_in_panel, max_val).clamp(0.0, value_cap);
         (p, snapped_tick, value)
@@ -211,7 +207,7 @@ pub(crate) fn handle_automation_interaction(
             .min_by_key(|(_, e)| (e.tick as i64 - snapped_tick as i64).unsigned_abs())
             .and_then(|(i, e)| {
                 let (p, _, _) = mouse_info?;
-                let ex = grid_area.min.x + (e.tick as f32) * ppu - scroll_x;
+                let ex = (f64::from(grid_area.min.x) + f64::from(e.tick) * ppu - scroll_x) as f32;
                 let ey = panel_rect.min.y + panel.value_to_y(e.value, max_val);
                 let dist = ((ex - p.x).powi(2) + (ey - p.y).powi(2)).sqrt();
                 if dist <= ANCHOR_HIT_PX {

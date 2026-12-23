@@ -183,7 +183,10 @@ pub(crate) fn sel_drag_frame_arrange(
         let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
         let click_tick = view.x_to_tick(local.x);
         let click_track_f = row_layout
-            .hit_at_music_y(local.y + view.base.scroll_y, view.lane_height())
+            .hit_at_music_y(
+                (f64::from(local.y) + view.base.scroll_y) as f32,
+                view.lane_height(),
+            )
             .and_then(|h| h.track_opt())
             .map(|t| t as f32)
             .unwrap_or_else(|| data.num_tracks.saturating_sub(1) as f32);
@@ -252,8 +255,9 @@ pub(crate) fn sel_drag_frame_arrange(
             move_had_moved = false;
             drag = None;
         } else {
-            let start_track_y = (local.y + view.base.scroll_y) / view.lane_height();
-            drag = Some(((click_tick, start_track_y), local));
+            let start_track_y =
+                (f64::from(local.y) + view.base.scroll_y) / f64::from(view.lane_height());
+            drag = Some(((click_tick, start_track_y as f32), local));
             if !additive {
                 edit.arr_sel_rect.clear();
                 edit.selected.clear_rects();
@@ -352,7 +356,10 @@ pub(crate) fn sel_drag_frame_arrange(
                 0
             };
             let row = row_layout
-                .hit_at_music_y(local.y + view.base.scroll_y, view.lane_height())
+                .hit_at_music_y(
+                    (f64::from(local.y) + view.base.scroll_y) as f32,
+                    view.lane_height(),
+                )
                 .and_then(|h| h.track_opt())
                 .map(|t| t as i64)
                 .unwrap_or_else(|| data.num_tracks.saturating_sub(1) as i64);
@@ -525,7 +532,7 @@ pub(crate) fn sel_drag_frame_arrange(
         }
         let start_pixel = egui::pos2(
             view.tick_to_x(start_music.0),
-            start_music.1 * view.lane_height() - view.base.scroll_y,
+            (f64::from(start_music.1) * f64::from(view.lane_height()) - view.base.scroll_y) as f32,
         );
         if let Some((_, end)) = drag
             && (end - start_pixel).length() >= 3.0
@@ -628,7 +635,10 @@ fn arr_move_cursor_at(
     let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
     let tick = view.x_to_tick(local.x);
     let track = row_layout
-        .hit_at_music_y(local.y + view.base.scroll_y, view.lane_height())
+        .hit_at_music_y(
+            (f64::from(local.y) + view.base.scroll_y) as f32,
+            view.lane_height(),
+        )
         .and_then(|h| h.track_opt())
         .map(|t| t as f32)
         .unwrap_or_else(|| num_tracks.saturating_sub(1) as f32);
@@ -647,7 +657,10 @@ fn ar_pointer_hits_note(
     };
     let tick = view.x_to_tick(local.x).max(0.0) as u32;
     let Some(track) = row_layout
-        .hit_at_music_y(local.y + view.base.scroll_y, view.lane_height())
+        .hit_at_music_y(
+            (f64::from(local.y) + view.base.scroll_y) as f32,
+            view.lane_height(),
+        )
         .and_then(|h| h.track_opt())
     else {
         return false;
@@ -703,8 +716,9 @@ pub(crate) fn eraser_drag_frame_arrange(
     {
         let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
         let start_tick = view.x_to_tick(local.x);
-        let start_track_f = (local.y + view.base.scroll_y) / view.lane_height();
-        drag = Some(((start_tick, start_track_f), local));
+        let start_track_f =
+            (f64::from(local.y) + view.base.scroll_y) / f64::from(view.lane_height());
+        drag = Some(((start_tick, start_track_f as f32), local));
         *edit.arr_eraser_rect = None;
     }
     if let Some((start_music, _)) = drag {
@@ -730,7 +744,7 @@ pub(crate) fn eraser_drag_frame_arrange(
         }
         let start_pixel = egui::pos2(
             view.tick_to_x(start_music.0),
-            start_music.1 * view.lane_height() - view.base.scroll_y,
+            (f64::from(start_music.1) * f64::from(view.lane_height()) - view.base.scroll_y) as f32,
         );
         if pointer.primary_released() {
             if let Some((_, end)) = drag {
@@ -762,8 +776,9 @@ fn arr_single_rect(
     let scroll_y = view.base.scroll_y;
     let x0 = view.tick_to_x(t0);
     let x1 = view.tick_to_x(t1);
-    let y0 = row_layout.track_y(r0, lh) - scroll_y;
-    let y1 = row_layout.track_y(r1, lh) + row_layout.track_height(r1, lh) - scroll_y;
+    let y0 = (f64::from(row_layout.track_y(r0, lh)) - scroll_y) as f32;
+    let y1 = (f64::from(row_layout.track_y(r1, lh)) + f64::from(row_layout.track_height(r1, lh))
+        - scroll_y) as f32;
     let rect = egui::Rect::from_min_max(
         egui::pos2(x0.min(x1), y0.min(y1)),
         egui::pos2(x0.max(x1), y0.max(y1)),

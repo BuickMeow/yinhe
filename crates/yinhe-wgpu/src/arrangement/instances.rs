@@ -124,7 +124,7 @@ fn build_notes_range(
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
 ) {
-    let ppu = view.base.pixels_per_tick;
+    let ppu = view.base.pixels_per_tick as f32;
     let (trk_first, trk_last) = track_range;
 
     let note_instances: Vec<Vec<NoteInstance>> = (0u8..=yinhe_types::MAX_KEY)
@@ -273,7 +273,7 @@ pub fn build_notes_culled(
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
 ) {
-    let ppu = view.base.pixels_per_tick;
+    let ppu = view.base.pixels_per_tick as f32;
     let (tick_start_f, tick_end_f) = view.visible_tick_range(w);
     let tick_start = tick_start_f.max(0.0) as u32;
     let tick_end = tick_end_f.max(tick_start_f + 1.0) as u32;
@@ -418,7 +418,7 @@ pub fn build_ghost_notes(
     if ghost_notes.is_empty() {
         return;
     }
-    let ppu = view.base.pixels_per_tick;
+    let ppu = view.base.pixels_per_tick as f32;
     let (tick_start, tick_end) = view.visible_tick_range(w);
     let (trk_first, trk_last) = track_range;
     let merge_gap_ticks = (1.0 / ppu).ceil() as u32;
@@ -470,7 +470,7 @@ pub fn build_channel_notes(
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
 ) {
-    let ppu = view.base.pixels_per_tick;
+    let ppu = view.base.pixels_per_tick as f32;
     let (tick_start, tick_end) = view.visible_tick_range(w);
     let merge_gap_ticks = (1.0 / ppu).ceil() as u32;
 
@@ -581,7 +581,7 @@ pub fn build_channel_ghost_notes(
     if ghost_notes.is_empty() {
         return;
     }
-    let ppu = view.base.pixels_per_tick;
+    let ppu = view.base.pixels_per_tick as f32;
     let (tick_start, tick_end) = view.visible_tick_range(w);
     let merge_gap_ticks = (1.0 / ppu).ceil() as u32;
 

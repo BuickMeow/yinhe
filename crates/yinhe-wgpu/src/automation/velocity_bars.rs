@@ -665,7 +665,7 @@ mod tests {
         let (ppu, w) = (0.01f32, 31000.0f32);
         let view = AutomationPanelView {
             base: yinhe_types::TimelineViewBase {
-                pixels_per_tick: ppu,
+                pixels_per_tick: ppu as f64,
                 scroll_x: 0.0,
                 scroll_y: 0.0,
                 left_panel_width: 0.0,
@@ -710,8 +710,8 @@ mod tests {
         let scroll_x2 = (kb + max_end * ppu2 * 0.87 - w2 / 2.0).max(0.0);
         let view2 = AutomationPanelView {
             base: yinhe_types::TimelineViewBase {
-                pixels_per_tick: ppu2,
-                scroll_x: scroll_x2,
+                pixels_per_tick: ppu2 as f64,
+                scroll_x: scroll_x2 as f64,
                 scroll_y: 0.0,
                 left_panel_width: kb,
                 dirty: true,

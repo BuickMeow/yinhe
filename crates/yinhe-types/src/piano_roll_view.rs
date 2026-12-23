@@ -147,7 +147,7 @@ impl PianoRollView {
     /// Key 127 (G9) is at the top, key 0 (C-1) is at the bottom.
     pub fn key_to_y(&self, key: u8) -> f32 {
         self.layout
-            .key_to_y(key as u16, self.key_height, self.base.scroll_y)
+            .key_to_y(key as u16, self.key_height, self.base.scroll_y as f32)
     }
 
     /// Convert screen x to MIDI tick（横向语义：相对内容区左缘）。
@@ -158,7 +158,8 @@ impl PianoRollView {
 
     /// Convert screen y to MIDI key（横向语义）。
     pub fn y_to_key(&self, y: f32) -> u8 {
-        self.layout.y_to_key(y, self.key_height, self.base.scroll_y) as u8
+        self.layout
+            .y_to_key(y, self.key_height, self.base.scroll_y as f32) as u8
     }
 
     /// The tick range visible on screen（横向语义，需音乐区宽度）。
@@ -185,7 +186,7 @@ impl PianoRollView {
     /// 音符自上而下落）；因此为 `main_size - (tick*ppt - scroll)`。
     #[inline]
     pub fn tick_to_main_px(&self, tick: f64) -> f32 {
-        let base = tick as f32 * self.base.pixels_per_tick - self.main_scroll_val();
+        let base = (tick * self.base.pixels_per_tick - self.main_scroll_val()) as f32;
         if self.is_vertical() {
             self.main_size - base
         } else {
@@ -197,15 +198,15 @@ impl PianoRollView {
     #[inline]
     pub fn main_px_to_tick(&self, px: f32) -> f64 {
         let base = if self.is_vertical() {
-            self.main_size - px
+            f64::from(self.main_size) - f64::from(px)
         } else {
-            px
+            f64::from(px)
         };
-        ((base + self.main_scroll_val()) / self.base.pixels_per_tick) as f64
+        (base + self.main_scroll_val()) / self.base.pixels_per_tick
     }
 
     /// 主轴滚动值（&mut）：横向 = scroll_x（tick 滚动），纵向 = scroll_y。
-    pub fn main_scroll(&mut self) -> &mut f32 {
+    pub fn main_scroll(&mut self) -> &mut f64 {
         match self.orientation {
             Orientation::Horizontal => &mut self.base.scroll_x,
             Orientation::Vertical => &mut self.base.scroll_y,
@@ -213,7 +214,7 @@ impl PianoRollView {
     }
 
     #[inline]
-    pub fn main_scroll_val(&self) -> f32 {
+    pub fn main_scroll_val(&self) -> f64 {
         match self.orientation {
             Orientation::Horizontal => self.base.scroll_x,
             Orientation::Vertical => self.base.scroll_y,
@@ -242,14 +243,14 @@ impl PianoRollView {
 
     /// 锁定下 ppu 的可行范围：同时满足 ppu 常量范围与
     /// 行高 `[view/C, view/12]` 反推的范围，避免缩到边界后继续滚把视角推走。
-    fn square_lock_ppu_range(&self, ticks: f32) -> Option<(f32, f32)> {
+    fn square_lock_ppu_range(&self, ticks: f64) -> Option<(f64, f64)> {
         let cross = self.viewport_h;
         if cross <= 0.0 || !self.key_height.is_finite() || !self.base.pixels_per_tick.is_finite() {
             return None;
         }
-        let count = self.layout.row_count().max(1) as f32;
-        let kh_lo = (cross / count).max(0.0);
-        let kh_hi = (cross / 12.0).max(kh_lo);
+        let count = self.layout.row_count().max(1) as f64;
+        let kh_lo = (f64::from(cross) / count).max(0.0);
+        let kh_hi = (f64::from(cross) / 12.0).max(kh_lo);
         let lo = PIXELS_PER_TICK_MIN.max(kh_lo / ticks);
         let hi = PIXELS_PER_TICK_MAX.min(kh_hi / ticks);
         if lo <= hi {
@@ -262,8 +263,8 @@ impl PianoRollView {
     }
 
     /// 锁定下按 factor 算新（ppu, key_height）；factor/输入非法返回 None。
-    fn square_lock_scales(&self, factor: f32) -> Option<(f32, f32, f32, f32)> {
-        let ticks = self.square_lock_ticks.filter(|&t| t > 0)? as f32;
+    fn square_lock_scales(&self, factor: f32) -> Option<(f64, f32, f64, f32)> {
+        let ticks = f64::from(self.square_lock_ticks.filter(|&t| t > 0)?);
         let old_ppu = self.base.pixels_per_tick;
         let old_kh = self.key_height;
         if !factor.is_finite()
@@ -276,35 +277,39 @@ impl PianoRollView {
             return None;
         }
         let (lo, hi) = self.square_lock_ppu_range(ticks)?;
-        let new_ppu = (old_ppu * factor).clamp(lo, hi);
-        let new_kh = new_ppu * ticks;
+        let new_ppu = (old_ppu * f64::from(factor)).clamp(lo, hi);
+        let new_kh = (new_ppu * ticks) as f32;
         Some((old_ppu, old_kh, new_ppu, new_kh))
     }
 
     /// 保持指针下的 tick（横向时间轴）不动。
-    fn anchor_time_x(&mut self, old_ppu: f32, new_ppu: f32, x: f32) {
-        let b = x - self.base.left_panel_width;
+    fn anchor_time_x(&mut self, old_ppu: f64, new_ppu: f64, x: f32) {
+        let b = f64::from(x) - f64::from(self.base.left_panel_width);
         let tick = (b + self.base.scroll_x) / old_ppu;
         self.base.scroll_x = tick * new_ppu - b;
     }
 
     /// 保持指针下的 tick（纵向时间轴，镜像）不动。
-    fn anchor_time_y(&mut self, old_ppu: f32, new_ppu: f32, y: f32) {
-        let tick = (self.main_size + self.base.scroll_y - y) / old_ppu;
-        self.base.scroll_y = tick * new_ppu + y - self.main_size;
+    fn anchor_time_y(&mut self, old_ppu: f64, new_ppu: f64, y: f32) {
+        let y = f64::from(y);
+        let main = f64::from(self.main_size);
+        let tick = (main + self.base.scroll_y - y) / old_ppu;
+        self.base.scroll_y = tick * new_ppu + y - main;
     }
 
     /// 保持指针下的音高位置（横向副轴 Y）不动。
     fn anchor_cross_y(&mut self, old_kh: f32, new_kh: f32, y: f32) {
-        self.base.scroll_y = (self.base.scroll_y + y) / old_kh * new_kh - y;
+        let y = f64::from(y);
+        self.base.scroll_y = (self.base.scroll_y + y) / f64::from(old_kh) * f64::from(new_kh) - y;
     }
 
     /// 保持指针下的音高位置（纵向副轴 X）不动。
     fn anchor_cross_x(&mut self, old_kh: f32, new_kh: f32, x: f32) {
-        self.base.scroll_x = (self.base.scroll_x + x) / old_kh * new_kh - x;
+        let x = f64::from(x);
+        self.base.scroll_x = (self.base.scroll_x + x) / f64::from(old_kh) * f64::from(new_kh) - x;
     }
 
-    fn write_square_scales(&mut self, new_ppu: f32, new_kh: f32) {
+    fn write_square_scales(&mut self, new_ppu: f64, new_kh: f32) {
         self.base.pixels_per_tick = new_ppu;
         self.key_height = new_kh;
         self.base.dirty = true;
@@ -390,13 +395,13 @@ impl PianoRollView {
     /// 主轴上围绕 `px` 缩放（时间轴缩放）。
     pub fn zoom_main_around(&mut self, px: f32, factor: f32) {
         let old = self.base.pixels_per_tick;
-        self.base.pixels_per_tick =
-            (self.base.pixels_per_tick * factor).clamp(PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
+        self.base.pixels_per_tick = (self.base.pixels_per_tick * f64::from(factor))
+            .clamp(PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
         // 锚点对应的「未滚动」主轴坐标：纵向镜像后取 main_size - px。
         let base = if self.is_vertical() {
-            self.main_size - px
+            f64::from(self.main_size) - f64::from(px)
         } else {
-            px
+            f64::from(px)
         };
         // Keep the tick under the pointer stationary
         let tick = (base + self.main_scroll_val()) / old;
@@ -406,7 +411,7 @@ impl PianoRollView {
 
     /// Clamp 主轴滚动到 [0, max]（总 tick 域）。
     pub fn clamp_main_scroll(&mut self, main_size: f32, total_ticks: f64) {
-        let max_scroll = (total_ticks as f32 * self.base.pixels_per_tick - main_size).max(0.0);
+        let max_scroll = (total_ticks * self.base.pixels_per_tick - f64::from(main_size)).max(0.0);
         let s = self.main_scroll();
         *s = s.clamp(0.0, max_scroll);
     }
@@ -453,7 +458,7 @@ impl PianoRollView {
             Orientation::Horizontal => self.key_to_y(key),
             Orientation::Vertical => {
                 self.layout
-                    .key_to_x(key as u16, self.key_height, self.base.scroll_x)
+                    .key_to_x(key as u16, self.key_height, self.base.scroll_x as f32)
             }
         }
     }
@@ -464,17 +469,17 @@ impl PianoRollView {
         match self.orientation {
             Orientation::Horizontal => {
                 self.layout
-                    .y_to_key(px, self.key_height, self.base.scroll_y) as u8
+                    .y_to_key(px, self.key_height, self.base.scroll_y as f32) as u8
             }
             Orientation::Vertical => {
                 self.layout
-                    .x_to_key(px, self.key_height, self.base.scroll_x) as u8
+                    .x_to_key(px, self.key_height, self.base.scroll_x as f32) as u8
             }
         }
     }
 
     /// 副轴滚动值（&mut）：横向 = scroll_y（key 滚动），纵向 = scroll_x。
-    pub fn cross_scroll(&mut self) -> &mut f32 {
+    pub fn cross_scroll(&mut self) -> &mut f64 {
         match self.orientation {
             Orientation::Horizontal => &mut self.base.scroll_y,
             Orientation::Vertical => &mut self.base.scroll_x,
@@ -482,7 +487,7 @@ impl PianoRollView {
     }
 
     #[inline]
-    pub fn cross_scroll_val(&self) -> f32 {
+    pub fn cross_scroll_val(&self) -> f64 {
         match self.orientation {
             Orientation::Horizontal => self.base.scroll_y,
             Orientation::Vertical => self.base.scroll_x,
@@ -499,8 +504,10 @@ impl PianoRollView {
         let kh = self.key_height.max(f32::EPSILON);
         let (lo_row, hi_row) = match self.orientation {
             Orientation::Horizontal => {
-                let top = self.layout.y_to_key(0.0, kh, self.base.scroll_y);
-                let bottom = self.layout.y_to_key(cross_size, kh, self.base.scroll_y);
+                let top = self.layout.y_to_key(0.0, kh, self.base.scroll_y as f32);
+                let bottom = self
+                    .layout
+                    .y_to_key(cross_size, kh, self.base.scroll_y as f32);
                 let r0 = self.layout.key_to_row(top).unwrap_or(0);
                 let r1 = self.layout.key_to_row(bottom).unwrap_or(last);
                 let (a, b) = (r0.min(r1), r0.max(r1));
@@ -508,8 +515,9 @@ impl PianoRollView {
             }
             Orientation::Vertical => {
                 // 纵向按行单位换算（每行等高），与键盘/背景共享同一几何。
-                let lo_units = self.base.scroll_x / kh;
-                let hi_units = (self.base.scroll_x + cross_size) / kh;
+                let scroll = self.base.scroll_x;
+                let lo_units = scroll / f64::from(kh);
+                let hi_units = (scroll + f64::from(cross_size)) / f64::from(kh);
                 let a = ((lo_units.floor() as i64) - 1).clamp(0, last as i64) as u16;
                 let b = (hi_units.ceil() as i64).clamp(0, last as i64) as u16;
                 (a.min(b), a.max(b))
@@ -530,7 +538,7 @@ impl PianoRollView {
         }
         self.viewport_h = cross_size;
         self.key_height = cross_size / keys;
-        *self.cross_scroll() = (self.total_key_height() - cross_size).max(0.0) / 2.0;
+        *self.cross_scroll() = f64::from((self.total_key_height() - cross_size).max(0.0)) / 2.0;
         self.base.dirty = true;
     }
 
@@ -541,7 +549,9 @@ impl PianoRollView {
         let max_kh = (cross_size / 12.0).max(min_kh);
         let old = self.key_height;
         self.key_height = (self.key_height * factor).clamp(min_kh, max_kh);
-        let new_scroll = (*self.cross_scroll() + px) / old * self.key_height - px;
+        let old = f64::from(old);
+        let px = f64::from(px);
+        let new_scroll = (*self.cross_scroll() + px) / old * f64::from(self.key_height) - px;
         *self.cross_scroll() = new_scroll;
         self.base.dirty = true;
     }
@@ -576,14 +586,16 @@ impl PianoRollView {
             return;
         }
         self.key_height = new_h;
-        *self.cross_scroll() = (*self.cross_scroll() + px) / old * new_h - px;
+        let old = f64::from(old);
+        let px = f64::from(px);
+        *self.cross_scroll() = (*self.cross_scroll() + px) / old * f64::from(new_h) - px;
         self.clamp_cross_scroll(cross_size);
         self.base.dirty = true;
     }
 
     /// Clamp 副轴滚动到 [0, max]（128 键域）。
     pub fn clamp_cross_scroll(&mut self, cross_size: f32) {
-        let max_scroll = (self.total_key_height() - cross_size).max(0.0);
+        let max_scroll = f64::from((self.total_key_height() - cross_size).max(0.0));
         let s = self.cross_scroll();
         *s = s.clamp(0.0, max_scroll);
     }
@@ -597,10 +609,10 @@ impl PianoRollView {
     pub fn render_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.base.pixels_per_tick.to_bits().hash(&mut h);
+        self.base.scroll_x.to_bits().hash(&mut h);
+        self.base.scroll_y.to_bits().hash(&mut h);
         for v in [
-            self.base.pixels_per_tick,
-            self.base.scroll_x,
-            self.base.scroll_y,
             self.base.left_panel_width,
             self.key_height,
             self.orientation as u8 as f32,
@@ -635,11 +647,12 @@ impl PianoRollView {
                     cross_size / 12.0,
                 );
                 let s = self.cross_scroll();
-                *s *= ratio;
+                *s *= f64::from(ratio);
             } else if self.viewport_h == 0.0 {
                 // 首次初始化：默认显示 64 键，视口居中。
                 self.key_height = cross_size / 64.0;
-                *self.cross_scroll() = (self.total_key_height() - cross_size).max(0.0) / 2.0;
+                *self.cross_scroll() =
+                    f64::from((self.total_key_height() - cross_size).max(0.0)) / 2.0;
             }
         }
         self.viewport_h = cross_size;
@@ -694,15 +707,15 @@ impl PianoRollView {
         if self.is_vertical() || self.scope_viewport_w <= 0.0 {
             return;
         }
-        let len = (end - start).max(1.0) as f32;
-        let viewport = (self.scope_viewport_w - self.base.left_panel_width).max(1.0);
+        let len = (end - start).max(1.0);
+        let viewport = f64::from((self.scope_viewport_w - self.base.left_panel_width).max(1.0));
         let min_ppu = viewport / len;
         if self.base.pixels_per_tick < min_ppu {
             self.base.pixels_per_tick = min_ppu;
         }
         let ppu = self.base.pixels_per_tick;
-        let min_scroll = (start as f32 * ppu).max(0.0);
-        let max_scroll = (end as f32 * ppu - viewport).max(min_scroll);
+        let min_scroll = (start * ppu).max(0.0);
+        let max_scroll = (end * ppu - viewport).max(min_scroll);
         self.base.scroll_x = self.base.scroll_x.clamp(min_scroll, max_scroll);
     }
 
@@ -724,8 +737,8 @@ impl PianoRollView {
     /// 时间轴 fit：让全曲 tick 范围铺满主轴视口。
     pub fn fit_time(&mut self, main_size: f32, total_ticks: f64) {
         if total_ticks > 0.0 && main_size > 0.0 {
-            self.base.pixels_per_tick =
-                (main_size / total_ticks as f32).clamp(PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
+            self.base.pixels_per_tick = (f64::from(main_size) / total_ticks)
+                .clamp(PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
             *self.main_scroll() = 0.0;
             self.base.dirty = true;
         }
@@ -791,14 +804,15 @@ impl PianoRollView {
                 if rows == 0 {
                     return;
                 }
-                let u = (rows as f32 * kh - self.base.scroll_y - px) / kh;
+                let u = (f64::from(rows as f32 * kh) - self.base.scroll_y - f64::from(px))
+                    / f64::from(kh);
                 let (row, frac) = if u <= 0.0 {
-                    (0u16, 0.0)
-                } else if u >= rows as f32 {
+                    (0u16, 0.0f64)
+                } else if u >= rows as f64 {
                     (rows - 1, 1.0)
                 } else {
                     let r = u.floor() as u16;
-                    (r, u - r as f32)
+                    (r, u - f64::from(r))
                 };
                 (old.row_to_key(row).unwrap_or(old.start), frac)
             }
@@ -807,14 +821,14 @@ impl PianoRollView {
                 if rows == 0 {
                     return;
                 }
-                let u = (px + self.base.scroll_x) / kh;
+                let u = (f64::from(px) + self.base.scroll_x) / f64::from(kh);
                 let (row, frac) = if u <= 0.0 {
-                    (0u16, 0.0)
-                } else if u >= rows as f32 {
+                    (0u16, 1.0f64 * 0.0)
+                } else if u >= rows as f64 {
                     (rows - 1, 1.0)
                 } else {
                     let r = u.floor() as u16;
-                    (r, u - r as f32)
+                    (r, u - f64::from(r))
                 };
                 (old.row_to_key(row).unwrap_or(old.start), frac)
             }
@@ -829,11 +843,12 @@ impl PianoRollView {
         };
         match self.orientation {
             Orientation::Horizontal => {
-                let u_new = new_row as f32 + frac;
-                self.base.scroll_y = (self.layout.row_count() as f32 - u_new) * kh - px;
+                let u_new = new_row as f64 + frac;
+                self.base.scroll_y =
+                    (self.layout.row_count() as f64 - u_new) * f64::from(kh) - f64::from(px);
             }
             Orientation::Vertical => {
-                self.base.scroll_x = (new_row as f32 + frac) * kh - px;
+                self.base.scroll_x = (new_row as f64 + frac) * f64::from(kh) - f64::from(px);
             }
         }
         self.clamp_cross_scroll(cross_size);
@@ -969,7 +984,10 @@ mod tests {
         assert_eq!(v.layout.working, working);
         assert!(v.layout.is_visible_key(62));
         assert!(!v.layout.is_visible_key(63)); // D#4 不在 D 大调
-        assert!(v.cross_scroll_val() <= (v.total_key_height() - v.viewport_h).max(0.0) + 0.01);
+        assert!(
+            v.cross_scroll_val()
+                <= f64::from((v.total_key_height() - v.viewport_h).max(0.0)) + 0.01
+        );
     }
 
     #[test]
@@ -1296,7 +1314,7 @@ mod tests {
         // 副轴（scroll_x）首次初始化为 64 键居中（纵向音高轴铺满内容宽度，不扣键盘列宽）
         let cross_size = 1100.0;
         assert!((v.key_height - cross_size / 64.0).abs() < 0.01);
-        assert!(v.base.scroll_x <= (128.0 * v.key_height - cross_size) / 2.0 + 0.01);
+        assert!(v.base.scroll_x <= f64::from((128.0 * v.key_height - cross_size) / 2.0) + 0.01);
     }
 
     #[test]
@@ -1325,7 +1343,7 @@ mod tests {
     fn make_locked_horizontal(ticks: u32) -> PianoRollView {
         let mut v = make_view();
         v.set_square_lock_ticks(Some(ticks));
-        v.key_height = v.base.pixels_per_tick * ticks as f32;
+        v.key_height = (v.base.pixels_per_tick * f64::from(ticks)) as f32;
         v.viewport_h = 800.0; // 避免 clamp_scroll 按首次初始化把 key_height 改成 800/64
         v.base.scroll_x = 800.0;
         v.base.scroll_y = 200.0;
@@ -1337,7 +1355,7 @@ mod tests {
         let mut v = make_vertical();
         v.set_square_lock_ticks(Some(ticks));
         v.base.pixels_per_tick = 0.1;
-        v.key_height = v.base.pixels_per_tick * ticks as f32;
+        v.key_height = (v.base.pixels_per_tick * f64::from(ticks)) as f32;
         v.viewport_h = 1100.0; // 纵向副轴视口宽，避免首次初始化覆盖 key_height
         v.base.scroll_x = 80.0;
         v.base.scroll_y = 100.0;
@@ -1352,7 +1370,7 @@ mod tests {
         let mut v = make_locked_horizontal(ticks);
         let (px, py) = (420.0, 230.0);
         let tick_before = v.x_to_tick(px);
-        let cross_before = (v.base.scroll_y + py) / v.key_height;
+        let cross_before = (v.base.scroll_y + f64::from(py)) / f64::from(v.key_height);
         let ppu_before = v.base.pixels_per_tick;
         let kh_before = v.key_height;
 
@@ -1363,12 +1381,12 @@ mod tests {
             (v.x_to_tick(px) - tick_before).abs() < 0.5,
             "横轴缩放后指针下 tick 应不动"
         );
-        let cross_after = (v.base.scroll_y + py) / v.key_height;
+        let cross_after = (v.base.scroll_y + f64::from(py)) / f64::from(v.key_height);
         assert!(
             (cross_after - cross_before).abs() < 1e-4,
             "锁定缩放也应锚定鼠标 y 轴: {cross_before} -> {cross_after}"
         );
-        assert!((v.base.pixels_per_tick * ticks as f32 - v.key_height).abs() < 1e-4);
+        assert!((v.base.pixels_per_tick * f64::from(ticks) - f64::from(v.key_height)).abs() < 1e-4);
     }
 
     /// 纵向：锁定后缩放锚定鼠标 x/y 两轴（音高位置与时间 tick 都不动）。
@@ -1378,7 +1396,7 @@ mod tests {
         let mut v = make_locked_vertical(ticks);
         let (px, py) = (310.0, 220.0);
         let tick_before = v.main_px_to_tick(py);
-        let cross_before = (v.base.scroll_x + px) / v.key_height;
+        let cross_before = (v.base.scroll_x + f64::from(px)) / f64::from(v.key_height);
         let ppu_before = v.base.pixels_per_tick;
         let kh_before = v.key_height;
 
@@ -1386,7 +1404,7 @@ mod tests {
         assert!((v.base.pixels_per_tick - ppu_before * 0.8).abs() < 1e-5);
         assert!((v.key_height - kh_before * 0.8).abs() < 1e-4);
         assert!((v.main_px_to_tick(py) - tick_before).abs() < 0.5);
-        let cross_after = (v.base.scroll_x + px) / v.key_height;
+        let cross_after = (v.base.scroll_x + f64::from(px)) / f64::from(v.key_height);
         assert!(
             (cross_after - cross_before).abs() < 1e-4,
             "纵向锁定缩放应锚定指针 x 轴: {cross_before} -> {cross_after}"
@@ -1402,7 +1420,7 @@ mod tests {
         for _ in 0..80 {
             v.zoom_square_around_pointer(420.0, 230.0, 0.8);
         }
-        let min_ppu = (800.0 / 128.0) / ticks as f32;
+        let min_ppu = (800.0 / 128.0) / f64::from(ticks);
         // 模拟每帧 clamp_scroll：缩小时 scroll 可能被左界 0 夹住，但不能越过。
         for _ in 0..80 {
             v.zoom_square_around_pointer(420.0, 230.0, 0.8);
@@ -1444,12 +1462,12 @@ mod tests {
     fn test_square_lock_single_axis_zoom_clamps_and_keeps_ratio() {
         let ticks = 120u32;
         let mut v = make_locked_horizontal(ticks);
-        let min_ppu = (800.0 / 128.0) / ticks as f32;
+        let min_ppu = (800.0 / 128.0) / f64::from(ticks);
         for _ in 0..80 {
             v.zoom_around_x(400.0, 0.8);
         }
         assert!((v.base.pixels_per_tick - min_ppu).abs() < 1e-5);
-        assert!((v.base.pixels_per_tick * ticks as f32 - v.key_height).abs() < 1e-4);
+        assert!((v.base.pixels_per_tick * f64::from(ticks) - f64::from(v.key_height)).abs() < 1e-4);
         let sx = v.base.scroll_x;
         v.zoom_around_x(400.0, 0.8);
         assert_eq!(v.base.scroll_x, sx, "单轴缩到下限后继续缩不能推走 scroll_x");

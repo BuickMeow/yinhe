@@ -80,7 +80,8 @@ pub(crate) fn upload_and_prepare(
         let tick_lo = tick_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
-        if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu, tick_lo, tick_hi) {
+        if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu as f32, tick_lo, tick_hi)
+        {
             let data_key = revision ^ tv_hash.rotate_left(32);
             pianoroll.poll_velocity_summary(midi_arc, track_visible, data_key, window);
         }
@@ -120,7 +121,7 @@ pub(crate) fn upload_and_prepare(
     // 这里用与 GPU 路径同一档位公式回写；无条件写（含 None）防止切回 GPU 路径前残留旧档位。
     if !cull_ready {
         let block = if lod_enabled {
-            yinhe_wgpu::select_summary_level(view.base.pixels_per_tick)
+            yinhe_wgpu::select_summary_level(view.base.pixels_per_tick as f32)
                 .map(|level| yinhe_wgpu::SUMMARY_BLOCK_TICKS[level])
         } else {
             None
@@ -138,7 +139,8 @@ pub(crate) fn upload_and_prepare(
     // 桌面 egui 在进入原始层前已上传图集；移动端永不置位。
     let note_labels_enabled = note_label_atlas.is_some()
         && !view.is_vertical()
-        && !(lod_enabled && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick).is_some());
+        && !(lod_enabled
+            && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick as f32).is_some());
 
     if cull_ready {
         // GPU cull path: upload ghost layer (GPU cull handles notes)

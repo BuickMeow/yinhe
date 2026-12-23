@@ -21,8 +21,8 @@ fn run_frame(
     ctx: &egui::Context,
     raw: egui::RawInput,
     rect: egui::Rect,
-    scroll_x: &mut f32,
-    ppt: &mut f32,
+    scroll_x: &mut f64,
+    ppt: &mut f64,
     dirty: &mut bool,
 ) -> f32 {
     let mut out = 0.0f32;
@@ -56,8 +56,8 @@ fn bench_density_draw() {
     use std::time::Instant;
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(2000.0, 24.0));
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 0.0002f32; // 2000px 视口 ≈ 全曲 1000 万 tick
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 0.0002f64; // 2000px 视口 ≈ 全曲 1000 万 tick
     let mut dirty = false;
     let n_buckets = 9766; // 10_000_000 / 1024
     let n_keys = 128;
@@ -129,8 +129,8 @@ fn bench_density_draw() {
 #[test]
 fn density_texture_invalidation_matrix() {
     let ctx = egui::Context::default();
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 1.0f32;
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 1.0f64;
     let mut dirty = false;
     let n_buckets = 100;
     let n_keys = 128;
@@ -254,8 +254,8 @@ fn density_preview_has_no_periodic_gaps() {
 fn density_preview_renders_without_panic() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 16.0));
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 1.0f32;
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 1.0f64;
     let mut dirty = false;
     let n_buckets = 100;
     let n_keys = 128;
@@ -471,15 +471,15 @@ fn scrollbar_drag_warps_away_from_window_edge() {
     let ctx = egui::Context::default();
     // 滚动条贴近窗口底部：y=278，距 300 的底边只有 22px。
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 270.0), egui::vec2(300.0, 16.0));
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 1.0f32;
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 1.0f64;
     let mut dirty = false;
     fn run(
         ctx: &egui::Context,
         raw: egui::RawInput,
         rect: egui::Rect,
-        scroll_x: &mut f32,
-        ppt: &mut f32,
+        scroll_x: &mut f64,
+        ppt: &mut f64,
         dirty: &mut bool,
     ) -> egui::FullOutput {
         let mut out = ctx.run_ui(raw, |ui| {
@@ -583,8 +583,8 @@ fn scrollbar_drag_warps_away_from_window_edge() {
 fn background_drag_does_not_zoom() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 16.0));
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 1.0f32;
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 1.0f64;
     let mut dirty = false;
 
     let start = egui::pos2(200.0, 8.0);
@@ -627,8 +627,8 @@ fn background_drag_does_not_zoom() {
 fn horizontal_scrollbar_ignores_drag_outside_band() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 16.0));
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 1.0f32;
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 1.0f64;
     let mut dirty = false;
 
     // 鼠标在 band 外（y=-3，距 band 上边缘 3px < interact_radius=5），x 在 thumb 中间
@@ -674,8 +674,8 @@ fn horizontal_scrollbar_ignores_drag_outside_band() {
 fn thumb_drag_pans_and_returns_zero() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 16.0));
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 1.0f32;
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 1.0f64;
     let mut dirty = false;
 
     // thumb 中间 (45, 8)，拖到 (95, 8)：平移 50px = 50/0.3 tick。
@@ -717,8 +717,8 @@ fn thumb_drag_pans_and_returns_zero() {
 fn thumb_vertical_drag_returns_dy() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 16.0));
-    let mut scroll_x = 0.0f32;
-    let mut ppt = 1.0f32;
+    let mut scroll_x = 0.0f64;
+    let mut ppt = 1.0f64;
     let mut dirty = false;
 
     let start = egui::pos2(45.0, 8.0);
@@ -860,7 +860,7 @@ fn run_frame_vertical(
     ctx: &egui::Context,
     raw: egui::RawInput,
     rect: egui::Rect,
-    scroll_y: &mut f32,
+    scroll_y: &mut f64,
     cell_size: &mut f32,
     dirty: &mut bool,
 ) -> f32 {
@@ -891,7 +891,7 @@ fn run_frame_vertical(
 fn vertical_background_drag_does_not_zoom() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(16.0, 100.0));
-    let mut scroll_y = 0.0f32;
+    let mut scroll_y = 0.0f64;
     let mut cell_size = 2.0f32;
     let mut dirty = false;
 
@@ -935,7 +935,7 @@ fn vertical_background_drag_does_not_zoom() {
 fn vertical_thumb_drag_pans_scroll_y() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(16.0, 100.0));
-    let mut scroll_y = 0.0f32;
+    let mut scroll_y = 0.0f64;
     let mut cell_size = 2.0f32;
     let mut dirty = false;
 
@@ -980,7 +980,7 @@ fn run_frame_vertical_stepped(
     ctx: &egui::Context,
     raw: egui::RawInput,
     rect: egui::Rect,
-    scroll_y: &mut f32,
+    scroll_y: &mut f64,
     cell_size: &mut f32,
     cell_step: Option<f32>,
     dirty: &mut bool,
@@ -1013,7 +1013,7 @@ fn run_frame_vertical_stepped(
 fn vertical_end_edge_drag_snaps_cell_size() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(16.0, 100.0));
-    let mut scroll_y = 0.0f32;
+    let mut scroll_y = 0.0f64;
     let mut cell_size = 2.0f32;
     let mut dirty = false;
     let step = Some(0.5f32);
@@ -1155,7 +1155,7 @@ fn value_top_edge_zoom_anchors_bottom() {
 fn vertical_scrollbar_ignores_drag_outside_band() {
     let ctx = egui::Context::default();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(16.0, 100.0));
-    let mut scroll_y = 0.0f32;
+    let mut scroll_y = 0.0f64;
     let mut cell_size = 2.0f32;
     let mut dirty = false;
 

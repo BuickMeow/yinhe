@@ -53,8 +53,8 @@ pub(crate) struct PanelsLayout {
 /// 面板渲染/联动配置。
 #[derive(Clone, Copy)]
 pub(crate) struct PanelsCfg<'a> {
-    pub pianoroll_scroll_x: f32,
-    pub pianoroll_ppt: f32,
+    pub pianoroll_scroll_x: f64,
+    pub pianoroll_ppt: f64,
     pub min_border_width: f32,
     pub revision: u64,
     /// 成员态选中高亮的排除表（与 PR 共用）。

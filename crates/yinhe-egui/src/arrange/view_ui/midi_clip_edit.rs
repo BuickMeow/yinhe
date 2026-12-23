@@ -331,14 +331,14 @@ pub(crate) fn hit_test(
     rect: egui::Rect,
 ) -> Option<(u16, Clip)> {
     let scroll_y = view.base.scroll_y;
-    let my = pos.y - rect.min.y + scroll_y;
+    let my = (f64::from(pos.y - rect.min.y) + scroll_y) as f32;
     let track = geom.track_at_music_y(my)?;
     let track_data = data.tracks.get(track as usize)?;
     if track_data.kind != TrackKind::Midi {
         return None;
     }
     let (gy, gh) = geom.track_row_yh(track)?;
-    let y_top = rect.min.y + gy - scroll_y;
+    let y_top = (f64::from(rect.min.y) + f64::from(gy) - scroll_y) as f32;
     if pos.y < y_top || pos.y > y_top + gh {
         return None;
     }
@@ -380,7 +380,7 @@ fn hit_zone(
         .unwrap_or(0.0);
     let y_top = geom
         .track_row_yh(track)
-        .map(|(gy, _)| rect.min.y + gy - view.base.scroll_y)
+        .map(|(gy, _)| (f64::from(rect.min.y) + f64::from(gy) - view.base.scroll_y) as f32)
         .unwrap_or(0.0);
     if pos.y <= y_top + header_h {
         HitZone::Header

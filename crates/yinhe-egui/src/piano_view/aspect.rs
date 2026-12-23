@@ -24,23 +24,24 @@ pub(crate) const SQUARE_EPSILON: f32 = 1e-4;
 /// 返回值始终满足 `ppu * ticks == key_height`（除 ticks 为 0 或输入非法），
 /// 除非两个夹范围互相冲突——此时 ppu 的绝对范围优先。
 pub(crate) fn reconcile_square(
-    ppu: f32,
+    ppu: f64,
     key_height: f32,
-    prev: Option<(f32, f32)>,
+    prev: Option<(f64, f32)>,
     ticks: u32,
-    ppu_range: (f32, f32),
+    ppu_range: (f64, f64),
     kh_range: (f32, f32),
-) -> (f32, f32) {
+) -> (f64, f32) {
     if ticks == 0 || !ppu.is_finite() || !key_height.is_finite() || ppu <= 0.0 || key_height <= 0.0
     {
         return (ppu, key_height);
     }
-    let ticks = ticks as f32;
+    let ticks_f = f64::from(ticks);
+    let kh_f = f64::from(key_height);
     let (ppu_lo, ppu_hi) = ordered(ppu_range);
-    let (kh_lo, kh_hi) = ordered(kh_range);
+    let (kh_lo, kh_hi) = ordered_f32(kh_range);
 
     // 已成立（相对误差 < SQUARE_EPSILON）：不动。
-    if (ppu * ticks - key_height).abs() <= key_height * SQUARE_EPSILON {
+    if (ppu * ticks_f - kh_f).abs() <= kh_f * f64::from(SQUARE_EPSILON) {
         return (ppu, key_height);
     }
 
@@ -48,33 +49,37 @@ pub(crate) fn reconcile_square(
     // 以行高为准反推 ppu（行高更接近「用户看到的键数」直觉）。
     let ppu_leads = match prev {
         Some((p0, k0)) if p0 > 0.0 && k0 > 0.0 => {
-            (ppu / p0).ln().abs() > (key_height / k0).ln().abs()
+            (ppu / p0).ln().abs() > (kh_f / f64::from(k0)).ln().abs()
         }
         _ => false,
     };
 
     let (mut p, mut kh) = if ppu_leads {
         let p = ppu.clamp(ppu_lo, ppu_hi);
-        (p, p * ticks)
+        (p, p * ticks_f)
     } else {
-        let kh = key_height.clamp(kh_lo, kh_hi);
-        (kh / ticks, kh)
+        let kh = kh_f.clamp(f64::from(kh_lo), f64::from(kh_hi));
+        (kh / ticks_f, kh)
     };
     // 行高越界 → 夹住后反推 ppu。
-    if kh < kh_lo || kh > kh_hi {
-        kh = kh.clamp(kh_lo, kh_hi);
-        p = kh / ticks;
+    if kh < f64::from(kh_lo) || kh > f64::from(kh_hi) {
+        kh = kh.clamp(f64::from(kh_lo), f64::from(kh_hi));
+        p = kh / ticks_f;
     }
     // ppu 越界 → 夹住后反推行高；等式由这次反推保证。
     if p < ppu_lo || p > ppu_hi {
         p = p.clamp(ppu_lo, ppu_hi);
-        kh = p * ticks;
+        kh = p * ticks_f;
     }
-    (p, kh)
+    (p, kh as f32)
 }
 
 /// 把范围摆成 `(lo, hi)`（调用方偶尔会传反，避免 clamp panic）。
-fn ordered((a, b): (f32, f32)) -> (f32, f32) {
+fn ordered((a, b): (f64, f64)) -> (f64, f64) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+fn ordered_f32((a, b): (f32, f32)) -> (f32, f32) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
@@ -86,9 +91,9 @@ fn ordered((a, b): (f32, f32)) -> (f32, f32) {
 /// `ticks == 0`（关闭或基准非法）时清掉上一帧记录，下次启用按行高重新对齐。
 pub(crate) fn apply_square_lock(
     view: &mut PianoRollView,
-    prev: &mut Option<(f32, f32)>,
+    prev: &mut Option<(f64, f32)>,
     ticks: u32,
-    ppu_min: f32,
+    ppu_min: f64,
 ) {
     if ticks == 0 {
         *prev = None;
@@ -130,7 +135,7 @@ mod tests {
     const PPQ: u32 = 480;
     /// 1/16 分音符在 480 PPQ 下 = 120 tick。
     const TICKS: u32 = 120;
-    const PPU_RANGE: (f32, f32) = (PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
+    const PPU_RANGE: (f64, f64) = (PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
     const KH_RANGE: (f32, f32) = (5.0, 40.0);
 
     /// 基准常量和设置里的 1/16 默认值同一来源。
@@ -142,11 +147,12 @@ mod tests {
         );
     }
 
-    fn assert_square(ppu: f32, key_height: f32) {
+    fn assert_square(ppu: f64, key_height: f32) {
+        let kh = f64::from(key_height);
         assert!(
-            (ppu * TICKS as f32 - key_height).abs() <= key_height * SQUARE_EPSILON,
+            (ppu * f64::from(TICKS) - kh).abs() <= kh * f64::from(SQUARE_EPSILON),
             "方形不成立: ppu={ppu} kh={key_height} (ppu*ticks={})",
-            ppu * TICKS as f32
+            ppu * f64::from(TICKS)
         );
     }
 
@@ -181,7 +187,7 @@ mod tests {
             KH_RANGE,
         );
         assert!((ppu - PIXELS_PER_TICK_MAX).abs() < 1e-6);
-        assert!((kh - PIXELS_PER_TICK_MAX * ticks as f32).abs() < 1e-4);
+        assert!((f64::from(kh) - PIXELS_PER_TICK_MAX * f64::from(ticks)).abs() < 1e-4);
     }
 
     #[test]
@@ -189,7 +195,7 @@ mod tests {
         // 行高触顶（视口 / 12 上限）：ppu 按夹住后的行高反推。
         let (ppu, kh) = reconcile_square(0.4, 30.0, Some((0.1, 30.0)), TICKS, PPU_RANGE, KH_RANGE);
         assert!((kh - KH_RANGE.1).abs() < 1e-4, "行高应停在 {KH_RANGE:?}");
-        assert!((ppu - KH_RANGE.1 / TICKS as f32).abs() < 1e-5);
+        assert!((ppu - f64::from(KH_RANGE.1) / f64::from(TICKS)).abs() < 1e-5);
         assert_square(ppu, kh);
     }
 
@@ -235,7 +241,7 @@ mod tests {
             reconcile_square(0.0, 10.0, None, TICKS, PPU_RANGE, KH_RANGE),
             (0.0, 10.0)
         );
-        let (ppu, kh) = reconcile_square(f32::NAN, 10.0, None, TICKS, PPU_RANGE, KH_RANGE);
+        let (ppu, kh) = reconcile_square(f64::NAN, 10.0, None, TICKS, PPU_RANGE, KH_RANGE);
         assert!(ppu.is_nan());
         assert_eq!(kh, 10.0);
         assert_eq!(
@@ -272,7 +278,7 @@ mod tests {
     }
 
     /// 一帧的收口顺序：clamp_scroll → 方形锁定。
-    fn frame(view: &mut PianoRollView, prev: &mut Option<(f32, f32)>) {
+    fn frame(view: &mut PianoRollView, prev: &mut Option<(f64, f32)>) {
         view.clamp_scroll(1200.0, 800.0, 7680.0);
         apply_square_lock(view, prev, TICKS, PIXELS_PER_TICK_MIN);
     }

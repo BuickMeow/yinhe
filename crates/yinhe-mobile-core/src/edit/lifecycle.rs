@@ -209,11 +209,11 @@ pub fn tick_scroll() -> i32 {
             }
             let mut changed = false;
             if vx != 0.0 {
-                *s.pr_view.main_scroll() -= vx;
+                *s.pr_view.main_scroll() -= f64::from(vx);
                 changed = true;
             }
             if vy != 0.0 {
-                *s.pr_view.cross_scroll() -= vy;
+                *s.pr_view.cross_scroll() -= f64::from(vy);
                 changed = true;
             }
             if changed {
@@ -234,11 +234,11 @@ pub fn tick_scroll() -> i32 {
             }
             let mut changed = false;
             if vx != 0.0 {
-                s.arr_view.base.scroll_x -= vx;
+                s.arr_view.base.scroll_x -= f64::from(vx);
                 changed = true;
             }
             if vy != 0.0 {
-                s.arr_view.base.scroll_y -= vy;
+                s.arr_view.base.scroll_y -= f64::from(vy);
                 changed = true;
             }
             if changed {

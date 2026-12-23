@@ -1766,8 +1766,8 @@ fn real_midi_edit_bench() {
         let view = view_centered(ppu, dense_tick);
         let uniforms = make_uniforms(&view, tracks);
         // 选该视口内实际可见的音符。
-        let lo = (view.base.scroll_x / ppu) as u32;
-        let hi = ((view.base.scroll_x + WIDTH as f32) / ppu) as u32 + 1;
+        let lo = (view.base.scroll_x / f64::from(ppu)) as u32;
+        let hi = ((view.base.scroll_x + f64::from(WIDTH)) / f64::from(ppu)) as u32 + 1;
         let note = model_arc.notes[key as usize]
             .range(lo.min(hi), hi)
             .next()
@@ -2417,9 +2417,9 @@ fn make_view_wh(
 ) -> yinhe_types::PianoRollView {
     yinhe_types::PianoRollView {
         base: yinhe_types::TimelineViewBase {
-            pixels_per_tick: ppu,
-            scroll_x,
-            scroll_y,
+            pixels_per_tick: ppu as f64,
+            scroll_x: scroll_x as f64,
+            scroll_y: scroll_y as f64,
             left_panel_width: 0.0,
             dirty: true,
             track_panel_row_height: 40.0,
@@ -2448,9 +2448,9 @@ fn make_uniforms_wh(
     Uniforms {
         width: width as f32,
         height: height as f32,
-        scroll_x: view.base.scroll_x,
-        scroll_y: view.base.scroll_y,
-        pixels_per_tick: view.base.pixels_per_tick,
+        scroll_x: view.base.scroll_x as f32,
+        scroll_y: view.base.scroll_y as f32,
+        pixels_per_tick: view.base.pixels_per_tick as f32,
         key_height: view.key_height,
         keyboard_width: 0.0,
         mode: 1,

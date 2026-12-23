@@ -348,8 +348,8 @@ fn bench_synthetic_scale() {
         let tos = (total_ticks / div).max(64);
         // 真实 app 的 view 缩放下限为 PIXELS_PER_TICK_MIN（view_base.rs），基准同样 clamp，
         // 否则会测出真实不可达的 ppu（大档位被删后那种档宽会严重亚像素）。
-        let ppu = (main_w / tos as f32).max(yinhe_types::PIXELS_PER_TICK_MIN);
-        let scroll_x = ((total_ticks as f32 * ppu - main_w) / 2.0).max(0.0);
+        let ppu = (f64::from(main_w) / tos as f64).max(yinhe_types::PIXELS_PER_TICK_MIN);
+        let scroll_x = ((total_ticks as f64 * ppu - f64::from(main_w)) / 2.0).max(0.0);
 
         let mut min_cpu = f64::MAX;
         let mut min_gpu = f64::MAX;
@@ -357,9 +357,9 @@ fn bench_synthetic_scale() {
             let u = Uniforms {
                 width: pw as f32,
                 height: ph as f32,
-                scroll_x: scroll_x + f as f32,
+                scroll_x: scroll_x as f32 + f as f32,
                 scroll_y: 0.0,
-                pixels_per_tick: ppu,
+                pixels_per_tick: ppu as f32,
                 key_height: kh,
                 keyboard_width: kb_w,
                 mode: 1,
@@ -383,7 +383,7 @@ fn bench_synthetic_scale() {
             }
         }
         // 摘要层生效时，原始层 args 不含本帧内容；直接显示摘要段数。
-        let active_level = crate::pianoroll::select_summary_level(ppu).and_then(|best| {
+        let active_level = crate::pianoroll::select_summary_level(ppu as f32).and_then(|best| {
             (best..crate::pianoroll::SUMMARY_BLOCK_TICKS.len())
                 .find(|&level| renderer.cull.summary_level_ready(level))
         });
@@ -417,7 +417,8 @@ fn bench_synthetic_scale() {
             height: ph as f32,
             scroll_x: 0.0,
             scroll_y: 0.0,
-            pixels_per_tick: (main_w / total_ticks as f32).max(yinhe_types::PIXELS_PER_TICK_MIN),
+            pixels_per_tick: (f64::from(main_w) / total_ticks as f64)
+                .max(yinhe_types::PIXELS_PER_TICK_MIN) as f32,
             key_height: 1000.0, // 纵向只覆盖 1 个 key
             keyboard_width: kb_w,
             mode: 1,
@@ -620,10 +621,10 @@ fn bench_real_midi() {
     for (start, tos) in cases {
         // 真实 app 的 view 缩放下限为 PIXELS_PER_TICK_MIN（view_base.rs），基准同样 clamp，
         // 否则会测出真实不可达的 ppu（大档位被删后那种档宽会严重亚像素）。
-        let ppu = (main_w / tos as f32).max(yinhe_types::PIXELS_PER_TICK_MIN);
+        let ppu = (f64::from(main_w) / tos as f64).max(yinhe_types::PIXELS_PER_TICK_MIN);
         let scroll_x = match start {
-            Some(sec) => model.tempo_map.tick_at_time(sec) as f32 * ppu,
-            None => ((total_ticks as f32 * ppu - main_w) / 2.0).max(0.0),
+            Some(sec) => model.tempo_map.tick_at_time(sec) * ppu,
+            None => ((total_ticks as f64 * ppu - f64::from(main_w)) / 2.0).max(0.0),
         };
         let mut elapsed = Vec::with_capacity(frames);
         let mut min_cpu = f64::MAX;
@@ -632,9 +633,9 @@ fn bench_real_midi() {
             let u = Uniforms {
                 width: pw as f32,
                 height: ph as f32,
-                scroll_x: scroll_x + f as f32,
+                scroll_x: scroll_x as f32 + f as f32,
                 scroll_y: 0.0,
-                pixels_per_tick: ppu,
+                pixels_per_tick: ppu as f32,
                 key_height: kh,
                 keyboard_width: kb_w,
                 mode: 1,
@@ -667,7 +668,7 @@ fn bench_real_midi() {
                 elapsed[elapsed.len() - 1]
             );
         }
-        let active_level = crate::pianoroll::select_summary_level(ppu).and_then(|best| {
+        let active_level = crate::pianoroll::select_summary_level(ppu as f32).and_then(|best| {
             (best..crate::pianoroll::SUMMARY_BLOCK_TICKS.len())
                 .find(|&level| renderer.cull.summary_level_ready(level))
         });
@@ -715,8 +716,8 @@ fn bench_real_midi() {
         let tos = (total_ticks / u64::from(div)).max(64);
         // 真实 app 的 view 缩放下限为 PIXELS_PER_TICK_MIN（view_base.rs），基准同样 clamp，
         // 否则会测出真实不可达的 ppu（大档位被删后那种档宽会严重亚像素）。
-        let ppu = (main_w / tos as f32).max(yinhe_types::PIXELS_PER_TICK_MIN);
-        let scroll_x = ((total_ticks as f32 * ppu - main_w) / 2.0).max(0.0);
+        let ppu = (f64::from(main_w) / tos as f64).max(yinhe_types::PIXELS_PER_TICK_MIN);
+        let scroll_x = ((total_ticks as f64 * ppu - f64::from(main_w)) / 2.0).max(0.0);
         let view = AutomationPanelView {
             base: TimelineViewBase {
                 pixels_per_tick: ppu,
@@ -732,14 +733,14 @@ fn bench_real_midi() {
             },
             ..Default::default()
         };
-        let level = vsum.level_for_ppu(ppu);
+        let level = vsum.level_for_ppu(ppu as f32);
         let mut bars = Vec::new();
         let mut min_ms = f64::MAX;
         for _ in 0..3 {
             bars.clear();
             let t = std::time::Instant::now();
             let window = crate::automation::VelocitySummary::view_window(
-                ppu,
+                ppu as f32,
                 0,
                 total_ticks.min(u64::from(u32::MAX)) as u32,
             );

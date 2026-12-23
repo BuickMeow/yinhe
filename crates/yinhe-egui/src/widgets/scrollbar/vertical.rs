@@ -43,7 +43,7 @@ pub(crate) fn show_vertical(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     view_height: f32,
-    scroll_y: &mut f32,
+    scroll_y: &mut f64,
     cell_size: &mut f32,
     content_units: f32, // 内容总长度（单位 × cell_size = 总像素；折叠后行高不等，用浮点）
 
@@ -77,18 +77,19 @@ pub(crate) fn show_vertical(
         return 0.0;
     }
 
-    let total_pixels = content_units * *cell_size;
+    let total_pixels = f64::from(content_units) * f64::from(*cell_size);
 
     // max_scroll：当 total_pixels <= view_height 时为 0（无滚动空间，但仍然绘制 thumb）
-    let max_scroll = (total_pixels - view_height).max(0.0);
+    let max_scroll = (total_pixels - f64::from(view_height)).max(0.0);
     *scroll_y = scroll_y.clamp(0.0, max_scroll);
 
     // Scale: scrollbar pixels per content pixel.
-    let scale = sb_h / total_pixels.max(view_height);
+    let scale = f64::from(sb_h) / total_pixels.max(f64::from(view_height));
 
     // ── Rectangle position and size (derived from current view state) ──
-    let rect_top = (*scroll_y * scale).clamp(0.0, sb_h);
-    let rect_height = (view_height * scale).min(sb_h - rect_top);
+    let rect_top = (*scroll_y * scale).clamp(0.0, f64::from(sb_h)) as f32;
+    let rect_height =
+        ((f64::from(view_height) * scale).min(f64::from(sb_h) - f64::from(rect_top))) as f32;
     let rect_bottom = rect_top + rect_height;
 
     let (bg_color, rect_color, rect_hover_color, rect_drag_color) = colors();
@@ -182,7 +183,7 @@ pub(crate) fn show_vertical(
                 if transpose { WarpAxis::X } else { WarpAxis::Y },
             );
             let delta = drag_main(drag);
-            *scroll_y = (*scroll_y + delta / scale).clamp(0.0, max_scroll);
+            *scroll_y = (*scroll_y + f64::from(delta) / scale).clamp(0.0, max_scroll);
             *dirty = true;
             ui.ctx().request_repaint();
             return drag_cross(drag);
@@ -196,10 +197,10 @@ pub(crate) fn show_vertical(
             .clamp(0.0, rect_bottom - 2.0 * EDGE_WIDTH);
         let new_thumb_len_sb = (rect_bottom - new_thumb_start_sb).max(2.0 * EDGE_WIDTH);
         let new_cs = snap_cell_size(k_constant / new_thumb_len_sb, cell_min, cell_max, cell_step);
-        let new_scale = sb_h / (content_units * new_cs);
-        let new_scroll = rect_bottom / new_scale - view_height;
-        let new_total_pixels = content_units * new_cs;
-        let max_sy = (new_total_pixels - view_height).max(0.0);
+        let new_scale = f64::from(sb_h) / (f64::from(content_units) * f64::from(new_cs));
+        let new_scroll = f64::from(rect_bottom) / new_scale - f64::from(view_height);
+        let new_total_pixels = f64::from(content_units) * f64::from(new_cs);
+        let max_sy = (new_total_pixels - f64::from(view_height)).max(0.0);
         *cell_size = new_cs;
         *scroll_y = new_scroll.clamp(0.0, max_sy);
         *dirty = true;
@@ -213,10 +214,10 @@ pub(crate) fn show_vertical(
             .clamp(rect_top + 2.0 * EDGE_WIDTH, sb_h);
         let new_thumb_len_sb = (new_thumb_end_sb - rect_top).max(2.0 * EDGE_WIDTH);
         let new_cs = snap_cell_size(k_constant / new_thumb_len_sb, cell_min, cell_max, cell_step);
-        let new_scale = sb_h / (content_units * new_cs);
-        let new_scroll = rect_top / new_scale;
-        let new_total_pixels = content_units * new_cs;
-        let max_sy = (new_total_pixels - view_height).max(0.0);
+        let new_scale = f64::from(sb_h) / (f64::from(content_units) * f64::from(new_cs));
+        let new_scroll = f64::from(rect_top) / new_scale;
+        let new_total_pixels = f64::from(content_units) * f64::from(new_cs);
+        let max_sy = (new_total_pixels - f64::from(view_height)).max(0.0);
         *cell_size = new_cs;
         *scroll_y = new_scroll.clamp(0.0, max_sy);
         *dirty = true;

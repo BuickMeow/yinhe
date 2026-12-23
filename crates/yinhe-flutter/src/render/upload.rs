@@ -42,7 +42,7 @@ pub(super) fn folded_automation_lanes<'a>(
         return Vec::new();
     }
     let (first, last) = ArrangementView::visible_track_range_static(
-        view.base.scroll_y,
+        view.base.scroll_y as f32,
         height,
         view.lane_height(),
         num_tracks,
@@ -60,7 +60,7 @@ pub(super) fn folded_automation_lanes<'a>(
             if !lane.events.is_empty() {
                 lanes.push(yinhe_wgpu::ArrAutomationLane {
                     lane,
-                    y_top: i as f32 * lane_h - view.base.scroll_y,
+                    y_top: (i as f64 * f64::from(lane_h) - view.base.scroll_y) as f32,
                     height: lane_h,
                     max_val: crate::scene::tempo_max_bpm(model),
                     selection: yinhe_types::AnchorSelection::None,
@@ -89,7 +89,7 @@ pub(super) fn folded_automation_lanes<'a>(
                 .unwrap_or(&[]);
             lanes.push(yinhe_wgpu::ArrAutomationLane {
                 lane,
-                y_top: i as f32 * lane_h - view.base.scroll_y,
+                y_top: (i as f64 * f64::from(lane_h) - view.base.scroll_y) as f32,
                 height: lane_h,
                 max_val,
                 selection: yinhe_types::AnchorSelection::None,
@@ -249,12 +249,15 @@ pub(super) fn upload_arrangement(
     t.renderer.upload_row_heights(&heights);
     t.renderer.upload_track_colors(track_colors);
 
+    let (tick_origin, rel_scroll_x) =
+        yinhe_types::split_time_scroll(view.base.scroll_x, view.base.pixels_per_tick);
     let uniforms = yinhe_wgpu::Uniforms {
         width: w,
         height: h,
-        scroll_x: view.base.scroll_x,
-        scroll_y: view.base.scroll_y,
-        pixels_per_tick: view.base.pixels_per_tick,
+        scroll_x: rel_scroll_x,
+        scroll_y: view.base.scroll_y as f32,
+        pixels_per_tick: view.base.pixels_per_tick as f32,
+        tick_origin,
         key_height: 0.0, // AR 未使用
         keyboard_width: view.base.left_panel_width,
         mode: 2, // AR notes
@@ -283,7 +286,7 @@ pub(super) fn upload_arrangement(
     // key 只用于「画面完全相同就不要重复构建/上传」；滚动/缩放/编辑会变化。
     let (tick_lo, tick_hi) = view.visible_tick_range(w);
     let (trk_first, trk_last) = ArrangementView::visible_track_range_static(
-        view.base.scroll_y,
+        view.base.scroll_y as f32,
         h,
         view.lane_height(),
         num_tracks,
@@ -305,7 +308,7 @@ pub(super) fn upload_arrangement(
         layout_key,
         tick_lo.to_bits(),
         tick_hi.to_bits(),
-        u64::from(view.base.pixels_per_tick.to_bits()),
+        view.base.pixels_per_tick.to_bits(),
         trk_first as u64,
         trk_last as u64,
         revision.wrapping_mul(0x9E37_79B9_7F4A_7C15),
@@ -383,7 +386,7 @@ pub(super) fn upload_arrangement(
     for (g, lane) in preview.auto_ghost.iter().zip(&ghost_owners) {
         ghost_lanes.push(yinhe_wgpu::ArrAutomationLane {
             lane,
-            y_top: f32::from(g.track) * lane_h - view.base.scroll_y,
+            y_top: (f64::from(g.track) * f64::from(lane_h) - view.base.scroll_y) as f32,
             height: lane_h,
             max_val: g.max_val,
             selection: yinhe_types::AnchorSelection::None,

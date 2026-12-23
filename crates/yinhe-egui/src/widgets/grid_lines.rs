@@ -87,7 +87,7 @@ pub fn paint_grid_lines(
 
     // `tick_to_x` 返回相对内容区左缘（含 `left_panel_width` 偏移）的坐标；
     // painter 原点是 painter_rect.min，用 offset_x 桥接（仅横向使用）。
-    let offset_x = painter_rect.min.x - base.left_panel_width;
+    let offset_x = f64::from(painter_rect.min.x - base.left_panel_width);
     let top = painter_rect.min.y;
     let bottom = painter_rect.max.y;
     let left = painter_rect.min.x;
@@ -98,12 +98,13 @@ pub fn paint_grid_lines(
     // - 纵向：屏顶缘 = scroll_y / ppu
     let (tick_start, tick_end) = match orientation {
         Orientation::Horizontal => (
-            base.x_to_tick((left - offset_x).max(0.0)).max(0.0),
-            base.x_to_tick(right - offset_x),
+            base.x_to_tick_f64((f64::from(left) - offset_x).max(0.0))
+                .max(0.0),
+            base.x_to_tick_f64(f64::from(right) - offset_x),
         ),
         Orientation::Vertical => (
-            (base.scroll_y / ppu).max(0.0) as f64,
-            ((base.scroll_y + painter_rect.height()) / ppu) as f64,
+            (base.scroll_y / ppu).max(0.0),
+            (base.scroll_y + f64::from(painter_rect.height())) / ppu,
         ),
     };
 
@@ -133,7 +134,8 @@ pub fn paint_grid_lines(
 
         // 基础步长与 Auto 量化同源；细分网格在其下以连续 alpha 淡入，
         // 避免缩放跨过阈值时突然出现一整排明显的线（吸附/量化仍用同一份 step）。
-        let visible = yinhe_editor_core::quantize::visible_grid(ppu, tpb, num, den, true, true);
+        let visible =
+            yinhe_editor_core::quantize::visible_grid(ppu as f32, tpb, num, den, true, true);
         let step = visible.step;
         let paint_step = |step: u32, alpha: u8| {
             // 对齐到段内网格：变拍子段的 seg_start 通常不在全局 step 网格上，
@@ -150,9 +152,11 @@ pub fn paint_grid_lines(
                 // 主轴位置：横向 = 屏幕 x（offset_x + tick_to_x）；
                 // 纵向瀑布流 = 屏幕 y，时间轴反转（tick 越大越靠上，tick0 在底部）。
                 let main_pos = match orientation {
-                    Orientation::Horizontal => offset_x + base.tick_to_x(tick as f64),
+                    Orientation::Horizontal => {
+                        (offset_x + f64::from(base.tick_to_x(tick as f64))) as f32
+                    }
                     Orientation::Vertical => {
-                        painter_rect.max.y - (tick as f32 * ppu - base.scroll_y)
+                        (f64::from(painter_rect.max.y) - (tick as f64 * ppu - base.scroll_y)) as f32
                     }
                 };
 
@@ -180,7 +184,7 @@ pub fn paint_grid_lines(
             (step.is_multiple_of(2) && step > 2).then_some(step / 2)
         } else {
             let sub = (tpb / 4).max(1);
-            let fine = yinhe_editor_core::quantize::fine_grid_preset(ppu, tpb)
+            let fine = yinhe_editor_core::quantize::fine_grid_preset(ppu as f32, tpb)
                 .tick_interval(tpb)
                 .min(sub)
                 .max(1);
@@ -188,8 +192,8 @@ pub fn paint_grid_lines(
         };
         if let Some(extra) = extra_step {
             // 像素间距越小越透明，连续三次曲线淡入；9.5px 时达到满强度。
-            let spacing = extra as f32 * ppu;
-            let t = (spacing / 9.5).clamp(0.0, 1.0);
+            let spacing = f64::from(extra) * ppu;
+            let t = ((spacing / 9.5).clamp(0.0, 1.0)) as f32;
             let alpha = (t * t * t * 255.0).round() as u8;
             if alpha > 0 {
                 paint_step(extra, alpha);
@@ -234,7 +238,7 @@ fn paint_line(
 mod tests {
     use super::*;
 
-    fn make_base(ppu: f32) -> TimelineViewBase {
+    fn make_base(ppu: f64) -> TimelineViewBase {
         TimelineViewBase {
             pixels_per_tick: ppu,
             scroll_x: 0.0,
@@ -332,14 +336,19 @@ mod tests {
         let base = make_base(0.02);
         let rect = egui::Rect::from_min_max(egui::pos2(60.0, 0.0), egui::pos2(1060.0, 50.0));
         let xs = paint_and_collect(&base, rect, 480, 4, 2, &[], &GridColors::from_theme());
-        // 屏幕上应有 4 小节的 beat 线（每小节 4 条）+
-        let measure_count = xs.iter().filter(|x| (*x % 1920.0).abs() < 1.0).count();
-        let beat_count = xs
+        // 同一 tick 可能同时有主网格线与淡入细分线（alpha 叠加），按 tick 去重后
+        // 统计每小节应有的 3 条非小节拍线。
+        let mut ticks: Vec<i64> = xs.iter().map(|x| x.round() as i64).collect();
+        ticks.sort_unstable();
+        ticks.dedup();
+        let measure_count = ticks.iter().filter(|&&t| t % 1920 == 0).count();
+        let beat_count = ticks
             .iter()
-            .filter(|x| (*x % 480.0).abs() < 1.0 && (*x % 1920.0).abs() >= 1.0)
+            .filter(|&&t| t % 480 == 0 && t % 1920 != 0)
             .count();
+        // 最后一个完整小节可能只露出部分，按完整小节数要求每小节 3 条拍线。
         assert!(
-            beat_count >= measure_count * 3,
+            beat_count >= measure_count.saturating_sub(1) * 3,
             "小节标签显示时应有四分音符线：measure={measure_count} beat={beat_count} xs={xs:?}"
         );
     }
@@ -476,7 +485,7 @@ mod tests {
     /// 细分网格随像素间距连续淡入：缩放变大时淡入档 alpha 单调提高，不突然整排出现。
     #[test]
     fn subdivision_grid_fades_in_continuously() {
-        let max_faded_alpha = |ppu: f32| -> u8 {
+        let max_faded_alpha = |ppu: f64| -> u8 {
             let base = make_base(ppu);
             let rect = egui::Rect::from_min_max(egui::pos2(60.0, 0.0), egui::pos2(2660.0, 50.0));
             let ctx = egui::Context::default();

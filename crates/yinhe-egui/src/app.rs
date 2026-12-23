@@ -155,7 +155,7 @@ pub struct App {
 
     /// PR 方形比例锁定上一帧的 `(pixels_per_tick, key_height)` 与所属文档 id。
     /// 切换文档时清空，避免把另一个文档的缩放当成本帧的两轴变化。
-    pub(crate) piano_square_prev: Option<(f32, f32)>,
+    pub(crate) piano_square_prev: Option<(f64, f32)>,
     pub(crate) piano_square_doc: Option<u64>,
 
     // ── PR/AR/AM 三视图选框互斥 ──

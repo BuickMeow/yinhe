@@ -109,9 +109,27 @@ pub fn build_render_job(
     let h = height as f32;
     let kb_w = view.keyboard_width();
     let kh = view.key_height;
-    let scroll_y = view.base.scroll_y;
     let ppu = view.base.pixels_per_tick;
-    let scroll_x = view.base.scroll_x;
+    let vertical = view.is_vertical();
+    let (tick_origin, rel_time_scroll) = yinhe_types::split_time_scroll(
+        if vertical {
+            view.base.scroll_y
+        } else {
+            view.base.scroll_x
+        },
+        ppu,
+    );
+    // 时间滚动用视口相对像素；副轴滚动仍是小范围像素值。
+    let scroll_x = if vertical {
+        view.base.scroll_x as f32
+    } else {
+        rel_time_scroll
+    };
+    let scroll_y = if vertical {
+        rel_time_scroll
+    } else {
+        view.base.scroll_y as f32
+    };
 
     // Build track colors — dynamic Vec, no fixed 1MB allocation.
     let track_count = track_colors.len().min(MAX_TRACKS) as u32;
@@ -126,7 +144,7 @@ pub fn build_render_job(
         height: h,
         scroll_x,
         scroll_y,
-        pixels_per_tick: ppu,
+        pixels_per_tick: ppu as f32,
         key_height: kh,
         keyboard_width: kb_w,
         mode: 1, // PR notes: tick→pixel + compute rounding in shader
@@ -134,6 +152,7 @@ pub fn build_render_job(
         track_count,
         sel_rect_count,
         note_outline: if note_outline { 1 } else { 0 },
+        tick_origin,
         lane_height: 0.0,  // PR unused (shader uses key_height)
         value_zoom: 0.0,   // PR unused (automation panel only)
         value_scroll: 0.0, // PR unused (automation panel only)
