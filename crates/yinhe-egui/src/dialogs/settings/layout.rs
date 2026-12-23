@@ -420,9 +420,11 @@ pub(crate) fn icon_segmented(
     painter.rect_filled(rect, scale(8.0), crate::theme::btn_bg());
 
     let mut clicked = None;
+    let mut seg_rects = Vec::with_capacity(items.len());
+    let mut seg_responses = Vec::with_capacity(items.len());
     let mut x = rect.min.x + container_pad;
     let inner_h = (h - container_pad * 2.0).max(1.0);
-    for (i, ((icon, label), seg_w)) in items.iter().zip(seg_widths.iter()).enumerate() {
+    for (i, seg_w) in seg_widths.iter().enumerate() {
         let seg_rect = egui::Rect::from_min_size(
             egui::pos2(x, rect.min.y + container_pad),
             egui::vec2(*seg_w, inner_h),
@@ -437,21 +439,47 @@ pub(crate) fn icon_segmented(
                 egui::Role::Button,
                 ui.is_enabled(),
                 Some(i) == active,
-                label,
+                items[i].1,
             )
         });
-        let selected = Some(i) == active;
-        if selected {
-            let tint =
-                yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), crate::theme::accent(), 0.16);
-            painter.rect_filled(seg_rect, scale(6.0), tint);
-        } else if resp.hovered() {
+        if resp.hovered() {
+            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+        seg_rects.push(seg_rect);
+        seg_responses.push(resp);
+        x += seg_w;
+    }
+
+    let selected_idx = clicked.or(active);
+    let tint = yinhe_theme::egui_colors::mix(crate::theme::btn_bg(), crate::theme::accent(), 0.16);
+    for (i, seg_rect) in seg_rects.iter().enumerate() {
+        if Some(i) != selected_idx && seg_responses[i].hovered() {
             painter.rect_filled(
-                seg_rect,
+                *seg_rect,
                 scale(6.0),
                 crate::theme::hover_color(crate::theme::btn_bg()),
             );
         }
+    }
+    if let Some(i) = selected_idx
+        && let Some(seg_rect) = seg_rects.get(i)
+    {
+        let indicator = crate::ui_kit::animation::animate_rect(
+            &ctx,
+            ui.scope_id()
+                .with(("settings_segmented_indicator", id_salt)),
+            *seg_rect,
+            crate::ui_kit::animation::duration::MOVE,
+            clicked.is_some() && clicked != active,
+        );
+        painter.rect_filled(indicator, scale(6.0), tint);
+    }
+
+    for (i, ((icon, label), seg_rect)) in items.iter().zip(seg_rects.iter()).enumerate() {
+        let selected = Some(i) == selected_idx;
         let color = if selected {
             crate::theme::accent_text()
         } else {
@@ -482,16 +510,9 @@ pub(crate) fn icon_segmented(
         );
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         painter.galley(seg_rect.center() - galley.size() * 0.5, galley, color);
-        if resp.has_focus() {
-            crate::widgets::a11y::paint_focus_ring(ui, seg_rect, scale(6.0));
+        if seg_responses[i].has_focus() {
+            crate::widgets::a11y::paint_focus_ring(ui, *seg_rect, scale(6.0));
         }
-        if resp.hovered() {
-            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            clicked = Some(i);
-        }
-        x += seg_w;
     }
     clicked
 }

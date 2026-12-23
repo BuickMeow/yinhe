@@ -11,6 +11,8 @@ use eframe::egui::{self, Color32};
 pub(crate) mod duration {
     /// 悬停反馈。
     pub(crate) const HOVER: f32 = 0.08;
+    /// 控件位移（分段滑块、标签宽度等）。
+    pub(crate) const MOVE: f32 = 0.16;
 }
 
 const EPS: f32 = 1e-4;
@@ -107,6 +109,103 @@ pub(crate) fn animate_f32(
 }
 
 fn elapsed(anim: &Tween, now: f64) -> f32 {
+    ((now - anim.start) as f32 / anim.duration).clamp(0.0, 1.0)
+}
+
+#[derive(Clone, Copy)]
+struct RectTween {
+    from: egui::Rect,
+    to: egui::Rect,
+    start: f64,
+    duration: f32,
+}
+
+fn lerp_rect(a: egui::Rect, b: egui::Rect, t: f32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(
+            egui::lerp(a.min.x..=b.min.x, t),
+            egui::lerp(a.min.y..=b.min.y, t),
+        ),
+        egui::pos2(
+            egui::lerp(a.max.x..=b.max.x, t),
+            egui::lerp(a.max.y..=b.max.y, t),
+        ),
+    )
+}
+
+fn rect_close(a: egui::Rect, b: egui::Rect) -> bool {
+    (a.min - b.min).length() < 0.05 && (a.max - b.max).length() < 0.05
+}
+
+/// 矩形可打断过渡，供分段选择器选中背景等位移场景使用。
+///
+/// 与 [`animate_f32`] 相同：首次出现或 `animate = false` 时直接落到目标。
+pub(crate) fn animate_rect(
+    ctx: &egui::Context,
+    id: egui::Id,
+    target: egui::Rect,
+    duration: f32,
+    animate: bool,
+) -> egui::Rect {
+    if duration <= 0.0 {
+        ctx.data_mut(|d| d.remove::<RectTween>(id));
+        return target;
+    }
+    let now = effective_now(ctx);
+    let (cur, needs_repaint) = ctx.data_mut(|data| match data.get_temp::<RectTween>(id) {
+        Some(mut anim) => {
+            let changed = !rect_close(anim.to, target);
+            if changed {
+                if !animate {
+                    data.insert_temp(
+                        id,
+                        RectTween {
+                            from: target,
+                            to: target,
+                            start: now,
+                            duration,
+                        },
+                    );
+                    return (target, false);
+                }
+                let t = elapsed_rect(&anim, now);
+                let current = lerp_rect(anim.from, anim.to, ease_out(t));
+                anim = RectTween {
+                    from: current,
+                    to: target,
+                    start: now,
+                    duration,
+                };
+                data.insert_temp(id, anim);
+                return (current, true);
+            }
+            let t = elapsed_rect(&anim, now);
+            if t < 1.0 {
+                (lerp_rect(anim.from, anim.to, ease_out(t)), true)
+            } else {
+                (anim.to, false)
+            }
+        }
+        None => {
+            data.insert_temp(
+                id,
+                RectTween {
+                    from: target,
+                    to: target,
+                    start: now,
+                    duration,
+                },
+            );
+            (target, false)
+        }
+    });
+    if needs_repaint {
+        ctx.request_repaint();
+    }
+    cur
+}
+
+fn elapsed_rect(anim: &RectTween, now: f64) -> f32 {
     ((now - anim.start) as f32 / anim.duration).clamp(0.0, 1.0)
 }
 

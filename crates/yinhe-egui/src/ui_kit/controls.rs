@@ -869,8 +869,9 @@ pub(crate) fn segmented_control(
         .rect_filled(outer, radius, tokens.palette.surface_2);
 
     let mut clicked: Option<usize> = None;
+    let mut rects = Vec::with_capacity(options.len());
+    let mut responses = Vec::with_capacity(options.len());
     let mut x = outer.min.x + pad;
-    let mut changed = false;
     for (index, label) in options.iter().enumerate() {
         let width = widths[index];
         let rect = egui::Rect::from_min_size(
@@ -887,19 +888,50 @@ pub(crate) fn segmented_control(
         resp.widget_info(|| {
             WidgetInfo::selected(egui::Role::Button, enabled, selected, (*label).to_owned())
         });
-        let seg_radius = tokens.px(6.0);
-        let bg = if !enabled {
-            Color32::TRANSPARENT
-        } else if selected {
-            tokens.palette.accent_soft
-        } else if resp.hovered() {
-            tokens.palette.surface_hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, seg_radius, bg);
+        if resp.clicked() && enabled {
+            clicked = Some(index);
         }
+        rects.push(rect);
+        responses.push(resp);
+        x += width + gap;
+    }
+
+    let mut changed = false;
+    if let Some(index) = clicked
+        && index != *active
+    {
+        *active = index;
+        changed = true;
+    }
+
+    // 选中背景在目标段之间平滑移动，宽度随文字宽度变化；程序改变选中项时直接落位。
+    let indicator = if enabled && *active < rects.len() {
+        Some(crate::ui_kit::animation::animate_rect(
+            ui.ctx(),
+            ui.scope_id().with((id_salt, "segment_indicator")),
+            rects[*active],
+            crate::ui_kit::animation::duration::MOVE,
+            changed,
+        ))
+    } else {
+        None
+    };
+
+    let seg_radius = tokens.px(6.0);
+    if enabled {
+        for (index, resp) in responses.iter().enumerate() {
+            if index != *active && resp.hovered() {
+                ui.painter()
+                    .rect_filled(rects[index], seg_radius, tokens.palette.surface_hover);
+            }
+        }
+    }
+    if let Some(rect) = indicator {
+        ui.painter()
+            .rect_filled(rect, seg_radius, tokens.palette.accent_soft);
+    }
+    for (index, (label, resp)) in options.iter().zip(responses.iter()).enumerate() {
+        let selected = *active == index;
         let color = if !enabled {
             tokens.color(ColorRole::Disabled)
         } else if selected {
@@ -911,24 +943,15 @@ pub(crate) fn segmented_control(
         };
         let galley =
             typography::layout_no_wrap(ui.painter(), tokens, TypeStyle::SmallButton, color, label);
+        let rect = rects[index];
         let pos = egui::pos2(
             rect.center().x - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
         );
         ui.painter().galley(pos, galley, color);
-        if resp.clicked() && enabled {
-            clicked = Some(index);
-        }
         if selected && resp.has_focus() && enabled {
             focus_ring(ui.painter(), rect, seg_radius, tokens);
         }
-        x += width + gap;
-    }
-    if let Some(index) = clicked
-        && index != *active
-    {
-        *active = index;
-        changed = true;
     }
     changed
 }
