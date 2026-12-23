@@ -497,19 +497,9 @@ pub(crate) fn nav_item_sized(
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, active, label.to_owned()));
     if ui.is_rect_visible(rect) {
-        let radius = tokens.px(8.0);
-        if active {
+        if !active && resp.hovered() {
             ui.painter()
-                .rect_filled(rect, radius, tokens.palette.accent_soft);
-            let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.min.x, rect.min.y + tokens.px(7.0)),
-                egui::vec2(tokens.px(3.0), rect.height() - tokens.px(14.0)),
-            );
-            ui.painter()
-                .rect_filled(bar, tokens.px(3.0), tokens.palette.accent);
-        } else if resp.hovered() {
-            ui.painter()
-                .rect_filled(rect, radius, tokens.palette.surface_hover);
+                .rect_filled(rect, tokens.px(8.0), tokens.palette.surface_hover);
         }
         let pad_x = tokens.px(10.0);
         let icon_color = if active {
