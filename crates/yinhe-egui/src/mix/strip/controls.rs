@@ -88,14 +88,16 @@ pub(super) fn strip_frame(
     // min_rect（被 PAD_X 内缩、更窄）回退父游标，导致下一张卡覆盖本卡右侧。
     // 每条通道条必须有独立 id_salt：否则所有条的圆点、旋钮、dB 等自动 Id
     // 会重复，egui 只让其中一条真正可交互（其余条点击无反应）。
+    let parent_clip = ui.clip_rect();
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(id_salt)
             .max_rect(content)
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
-    // clip 放宽到整卡片：电平表/发送区不受内容区左右内缩裁剪。
-    child.set_clip_rect(rect);
+    // clip 放宽到整卡片：电平表/发送区不受内容区左右内缩裁剪；
+    // 仍与父级裁剪求交，避免 MIX 收起滑动时通道条画到可见槽位外。
+    child.set_clip_rect(rect.intersect(parent_clip));
     child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     add_contents(&mut child, content.height());
 

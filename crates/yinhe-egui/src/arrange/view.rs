@@ -728,8 +728,9 @@ fn draw_track_panel(
 ) {
     // 只在本面板绘制期间裁剪；返回前恢复，否则后续 GPU 主区继承 tp_rect，
     // 与 music_rect 求交后变成空矩形，整块编曲区（wgpu 纹理）被裁掉。
+    // 必须与父级裁剪（AR 收起动画的可见槽位）求交，否则面板会画到槽位外。
     let prev_clip = ui.clip_rect();
-    ui.set_clip_rect(tp_rect);
+    ui.set_clip_rect(tp_rect.intersect(prev_clip));
     ui.painter()
         .rect_filled(tp_rect, 0.0, crate::theme::app_bg());
 

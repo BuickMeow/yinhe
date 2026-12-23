@@ -120,7 +120,12 @@ pub(crate) fn show_target_combo(
     ui.painter().rect_filled(combo_rect, 0.0, theme::app_bg());
     let combo_inner = combo_rect.shrink(4.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(combo_inner), |ui| {
-        ui.set_clip_rect(combo_inner.intersect(panels_area_rect));
+        let parent_clip = ui.clip_rect();
+        ui.set_clip_rect(
+            combo_inner
+                .intersect(panels_area_rect)
+                .intersect(parent_clip),
+        );
         let layout = egui::Layout::top_down(egui::Align::Center);
         ui.with_layout(layout, |ui| {
             let targets = automation_targets(channel);
