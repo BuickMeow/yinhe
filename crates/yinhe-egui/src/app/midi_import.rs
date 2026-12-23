@@ -117,7 +117,7 @@ impl App {
         }
         let dialog =
             crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::ImportMidi)
-                .add_filter("MIDI", &["mid", "midi"]);
+                .add_filter("MIDI", &["mid", "midi", "kar"]);
         self.begin_file_dialog(
             move || crate::file_dialog::single(dialog.pick_file()),
             |app, answer| {

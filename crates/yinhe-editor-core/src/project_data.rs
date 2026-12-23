@@ -144,6 +144,7 @@ impl ProjectData {
         self.project_file.copyright = meta.copyright.clone();
         self.project_file.artists = meta.artists.clone();
         self.project_file.work_time_secs = self.work_time_secs;
+        self.project_file.language = meta.language.clone();
         self.project_file.cover = self.cover.clone();
     }
 

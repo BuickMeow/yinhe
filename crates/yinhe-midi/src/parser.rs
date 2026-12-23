@@ -118,6 +118,7 @@ pub fn parse_bytes_with_encoding(
         let per_key_count = collected.per_key_count;
         let per_track_count = collected.per_track_count;
         let rpn_decisions = collected.rpn_decisions;
+        let kar_lyrics_by_track = collected.kar_lyrics_by_track;
         let notes_total: u64 = per_track_count.iter().map(|&n| n as u64).sum();
         progress(LoadProgress {
             current_track: 0,
@@ -176,12 +177,17 @@ pub fn parse_bytes_with_encoding(
                         .get(base_track + i)
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
+                    let kar_lyrics = kar_lyrics_by_track
+                        .get(&(base_track + i))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
                     let r = parse_track(
                         events,
                         base_track + i,
                         encoding,
                         expected,
                         decisions,
+                        kar_lyrics,
                         &mut |batch: u64| {
                             let d = notes_done
                                 .fetch_add(batch, std::sync::atomic::Ordering::Relaxed)
@@ -272,6 +278,7 @@ pub fn parse_bytes_with_encoding(
             artist: artists.first().map(|a| a.name.clone()).unwrap_or_default(),
             artists,
             ppq: ticks_per_beat,
+            language: cond_meta.language,
             ..ProjectMeta::default()
         };
 
@@ -343,6 +350,8 @@ struct ConductorMeta {
     song_title: Option<String>,
     /// track 0 的全部 Copyright（FF 02）；每个非空事件对应一位艺术家。
     artists: Vec<String>,
+    /// KAR `@L` 识别的语言码（普通 MIDI 为空）。
+    language: String,
 }
 
 struct ConductorPass {
@@ -351,6 +360,8 @@ struct ConductorPass {
     per_key_count: [u32; KEY_COUNT],
     per_track_count: Vec<u32>,
     rpn_decisions: Vec<Vec<Option<RpnDecision>>>,
+    /// KAR FF 01 歌词：原轨下标 → 歌词（无 KAR 标记或已有 FF 05 时为空）。
+    kar_lyrics_by_track: std::collections::HashMap<usize, Vec<yinhe_types::LyricsEvent>>,
 }
 
 fn collect_conductor(
@@ -364,6 +375,8 @@ fn collect_conductor(
     let mut lyrics: Vec<yinhe_types::LyricsEvent> = Vec::new();
     let mut song_title: Option<String> = None;
     let mut artists: Vec<String> = Vec::new();
+    // 每轨文本事件扫描：用于识别 KAR（FF 01 歌词）与元信息。
+    let mut kar_scans: Vec<crate::kar::KarTrackScan> = Vec::new();
     // 每个 key 的 NoteOn 数（含未配对）：NoteLoader 精确预分配容量的上界。
     let mut per_key_count = [0u32; KEY_COUNT];
     // 每条轨的 NoteOn 数：parse_track 的 `td.notes` 上界，避免 Vec 翻倍扩容。
@@ -375,6 +388,9 @@ fn collect_conductor(
     for (track_idx, track_result) in track_iter.enumerate() {
         if per_track_count.len() <= track_idx {
             per_track_count.resize(track_idx + 1, 0);
+        }
+        if kar_scans.len() <= track_idx {
+            kar_scans.resize_with(track_idx + 1, crate::kar::KarTrackScan::default);
         }
         let events = track_result?;
         let mut tick: u32 = 0;
@@ -433,7 +449,21 @@ fn collect_conductor(
                 midly::TrackEventKind::Meta(midly::MetaMessage::TrackName(name))
                     if track_idx == 0 && song_title.is_none() =>
                 {
-                    song_title = Some(encoding.decode(name));
+                    let decoded = encoding.decode(name);
+                    song_title = Some(decoded.clone());
+                    if kar_scans[track_idx].name.is_empty() {
+                        kar_scans[track_idx].name = decoded;
+                    }
+                }
+                midly::TrackEventKind::Meta(midly::MetaMessage::TrackName(name)) => {
+                    if kar_scans[track_idx].name.is_empty() {
+                        kar_scans[track_idx].name = encoding.decode(name);
+                    }
+                }
+                midly::TrackEventKind::Meta(midly::MetaMessage::Text(text)) => {
+                    kar_scans[track_idx]
+                        .texts
+                        .push((tick, encoding.decode(text)));
                 }
                 // SMF 标准：track 0 的 Copyright（FF 02）= artist。
                 // 允许一个文件写多条 Copyright，每条对应一位艺术家；
@@ -451,10 +481,14 @@ fn collect_conductor(
                 // 这些歌词在 parse_track 里会因为 track 0 无 MIDI 消息被丢弃，
                 // 因此这里在 collect_conductor 抢先收集到 ConductorData.lyrics。
                 midly::TrackEventKind::Meta(midly::MetaMessage::Lyric(text)) if track_idx == 0 => {
+                    kar_scans[track_idx].has_lyric = true;
                     lyrics.push(yinhe_types::LyricsEvent {
                         tick,
                         text: encoding.decode(text),
                     });
+                }
+                midly::TrackEventKind::Meta(midly::MetaMessage::Lyric(_)) => {
+                    kar_scans[track_idx].has_lyric = true;
                 }
                 midly::TrackEventKind::Meta(midly::MetaMessage::MidiPort(port)) => {
                     current_port = port.as_int();
@@ -488,6 +522,22 @@ fn collect_conductor(
                 _ => {}
             }
         }
+    }
+
+    let mut language = String::new();
+    let mut kar_lyrics_by_track = std::collections::HashMap::new();
+    if let Some(kar) = crate::kar::extract(&kar_scans) {
+        // KAR `@T` 是显式的歌曲标题/作者；比轨名更可信。
+        if let Some(title) = kar.title {
+            song_title = Some(title);
+        }
+        for artist in kar.artists {
+            if !artist.trim().is_empty() && !artists.iter().any(|a| a == &artist) {
+                artists.push(artist);
+            }
+        }
+        language = kar.language;
+        kar_lyrics_by_track = kar.lyrics_by_track;
     }
 
     dedup_conductor_keep_last(&mut tempo_events, |e| e.tick);
@@ -530,10 +580,12 @@ fn collect_conductor(
         meta: ConductorMeta {
             song_title,
             artists,
+            language,
         },
         per_key_count,
         per_track_count,
         rpn_decisions,
+        kar_lyrics_by_track,
     })
 }
 
@@ -729,6 +781,7 @@ fn parse_track(
     encoding: MidiImportEncoding,
     expected_notes: usize,
     rpn_decisions: &[Option<RpnDecision>],
+    kar_lyrics: &[yinhe_types::LyricsEvent],
     on_notes: &mut dyn FnMut(u64),
 ) -> Result<Option<ParsedTrack>, MidiError> {
     let mut pending_report = 0u64;
@@ -936,8 +989,15 @@ fn parse_track(
     }
 
     // Skip conductor-only tracks (no MIDI messages at all).
-    if !has_midi_message {
+    // KAR 歌词轨或非 0 号纯歌词轨可能只有文本/Lyric 事件：保留以维持轨道归属。
+    // 0 号纯歌词轨按既有语义归入 conductor，不额外保留内容轨避免重复。
+    if !has_midi_message && kar_lyrics.is_empty() && (track_idx == 0 || td.lyrics.is_empty()) {
         return Ok(None);
+    }
+
+    if !kar_lyrics.is_empty() {
+        td.lyrics.extend(kar_lyrics.iter().cloned());
+        td.lyrics.sort_by_key(|e| e.tick);
     }
 
     // Pin port/channel from first MIDI event seen, or default.

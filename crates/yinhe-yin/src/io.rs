@@ -442,6 +442,7 @@ fn load_yin_bytes_inner(
             copyright: project.copyright.clone(),
             artists: project.artists.clone(),
             work_time_secs: project.work_time_secs,
+            language: project.language.clone(),
         },
         audio_sources,
         ..Default::default()

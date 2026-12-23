@@ -94,9 +94,9 @@ impl Archive {
         &self.path
     }
 
-    /// List all MIDI files (.mid/.midi) in the archive, sorted by name A-Z.
+    /// List all MIDI files (.mid/.midi/.kar) in the archive, sorted by name A-Z.
     pub fn list_midi_files(&self) -> Vec<ArchiveEntry> {
-        self.list_files(&["mid", "midi"])
+        self.list_files(&["mid", "midi", "kar"])
     }
 
     /// List files with the given extensions (case-insensitive), sorted by name.

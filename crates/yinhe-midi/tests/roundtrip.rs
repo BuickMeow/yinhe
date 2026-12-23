@@ -1690,3 +1690,162 @@ fn pairing_stacks_are_port_scoped_and_reusable() {
         "端口隔离与弹空复用后的配对必须保持原语义"
     );
 }
+
+// ── KAR（Soft Karaoke）兼容 ──
+
+fn kar_vlq(mut v: u32) -> Vec<u8> {
+    let mut out = vec![v as u8 & 0x7F];
+    v >>= 7;
+    while v > 0 {
+        out.push((v as u8 & 0x7F) | 0x80);
+        v >>= 7;
+    }
+    out.reverse();
+    out
+}
+
+fn kar_meta(typ: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xFF, typ];
+    out.extend(kar_vlq(payload.len() as u32));
+    out.extend_from_slice(payload);
+    out
+}
+
+fn kar_track(events: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut prev = 0u32;
+    for (tick, ev) in events {
+        body.extend(kar_vlq(tick.saturating_sub(prev)));
+        body.extend_from_slice(ev);
+        prev = *tick;
+    }
+    body.extend([0x00, 0xFF, 0x2F, 0x00]);
+    let mut out = b"MTrk".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend(body);
+    out
+}
+
+fn kar_smf(tracks: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"MThd".to_vec();
+    out.extend_from_slice(&6u32.to_be_bytes());
+    out.extend_from_slice(&[0, 1, 0, tracks.len() as u8, 1, 0xE0]);
+    for t in tracks {
+        out.extend_from_slice(t);
+    }
+    out
+}
+
+/// Format 1 KAR：标记轨 + Words 歌词轨（只有文本事件）+ 音符轨。
+#[test]
+fn kar_imports_ff01_lyrics_with_track_ownership_and_encoding() {
+    let soft = kar_track(&[
+        (0, kar_meta(0x03, b"Soft karaoke")),
+        (0, kar_meta(0x01, b"@KMIDI KARAOKE FILE")),
+    ]);
+    let words = kar_track(&[
+        (0, kar_meta(0x03, b"Words")),
+        (0, kar_meta(0x01, b"@LFRENCH")),
+        (0, kar_meta(0x01, b"@TCaf\xe9")),
+        (0, kar_meta(0x01, b"@TArtist")),
+        (10, kar_meta(0x01, b"\\\xd4")),
+        (20, kar_meta(0x01, b" la")),
+        (30, kar_meta(0x01, b"/vie")),
+        (40, kar_meta(0x01, b"\\bis")),
+    ]);
+    let notes = kar_track(&[(0, vec![0x90, 60, 100]), (100, vec![0x80, 60, 0])]);
+    let bytes = kar_smf(&[soft, words, notes]);
+    let model =
+        yinhe_midi::parse_bytes_with_encoding(&bytes, MidiImportEncoding::Windows1252, |_| {})
+            .expect("KAR 应可解析");
+
+    assert_eq!(model.meta.name, "Café", "KAR @T 标题应识别");
+    assert_eq!(model.meta.language, "fr", "@L 语言码应识别");
+    assert_eq!(model.meta.artists.len(), 1);
+    assert_eq!(model.meta.artists[0].name, "Artist");
+
+    let lyric_track = model
+        .tracks
+        .iter()
+        .find(|t| t.name == "Words")
+        .expect("只有文本事件的歌词轨也应保留");
+    let lyrics: Vec<(u32, &str)> = lyric_track
+        .lyrics
+        .iter()
+        .map(|e| (e.tick, e.text.as_str()))
+        .collect();
+    assert_eq!(
+        lyrics,
+        vec![(10, "Ô"), (20, " la"), (30, "\nvie"), (40, "\n\nbis"),],
+        "tick/轨道归属/编码/换行换段应保持"
+    );
+    assert_eq!(
+        model
+            .tracks
+            .iter()
+            .filter(|t| t.kind == yinhe_core::TrackKind::Master)
+            .count(),
+        1
+    );
+    assert!(
+        model.notes[60]
+            .iter()
+            .any(|n| n.start_tick == 0 && n.end_tick == 100)
+    );
+
+    // 导出为标准 .mid：歌词转为 FF 05，重开一致。
+    let mid = write_to_bytes(&model).expect("导出 MIDI");
+    let reopened = parse_bytes(&mid).expect("重开 MIDI");
+    let reopened_words = reopened
+        .tracks
+        .iter()
+        .find(|t| t.name == "Words")
+        .expect("导出后歌词轨仍存在");
+    let reopened_lyrics: Vec<(u32, &str)> = reopened_words
+        .lyrics
+        .iter()
+        .map(|e| (e.tick, e.text.as_str()))
+        .collect();
+    assert_eq!(
+        reopened_lyrics,
+        vec![(10, "Ô"), (20, " la"), (30, "\nvie"), (40, "\n\nbis"),]
+    );
+}
+
+/// 普通 MIDI 的 FF 01 文本备注不是歌词。
+#[test]
+fn plain_midi_text_is_not_lyric() {
+    let track = kar_track(&[
+        (0, kar_meta(0x03, b"Piano")),
+        (0, kar_meta(0x01, b"sequenced by someone")),
+        (0, vec![0x90, 60, 100]),
+        (10, vec![0x80, 60, 0]),
+    ]);
+    let bytes = kar_smf(&[track]);
+    let model = parse_bytes(&bytes).expect("parse");
+    assert!(model.conductor.lyrics.is_empty());
+    assert!(model.tracks.iter().all(|t| t.lyrics.is_empty()));
+    assert!(model.meta.language.is_empty());
+}
+
+/// 同时存在 KAR FF 01 与标准 FF 05 时，优先 FF 05，避免重复歌词。
+#[test]
+fn kar_prefers_ff05_when_both_exist() {
+    let soft = kar_track(&[(0, kar_meta(0x01, b"@KMIDI KARAOKE FILE"))]);
+    let words = kar_track(&[
+        (0, kar_meta(0x03, b"Words")),
+        (0, kar_meta(0x01, b"@LENGL")),
+        (10, kar_meta(0x01, b"text lyric")),
+        (20, kar_meta(0x05, b"standard lyric")),
+    ]);
+    let bytes = kar_smf(&[soft, words]);
+    let model = parse_bytes(&bytes).expect("parse");
+    let words = model
+        .tracks
+        .iter()
+        .find(|t| t.name == "Words")
+        .expect("Words track");
+    let texts: Vec<&str> = words.lyrics.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, vec!["standard lyric"], "只保留 FF 05 歌词");
+    assert_eq!(model.meta.language, "en");
+}

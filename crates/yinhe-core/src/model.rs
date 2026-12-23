@@ -774,6 +774,9 @@ pub struct ProjectMeta {
     /// 累计前台工作时间（秒）；只在保存时落盘，不计入 undo。
     #[serde(default)]
     pub work_time_secs: u64,
+    /// 歌词语言（KAR `@L` 等识别而来；空 = 未设置/未识别）。
+    #[serde(default)]
+    pub language: String,
 }
 
 fn default_project_bpm() -> f32 {
@@ -803,6 +806,7 @@ impl Default for ProjectMeta {
             copyright: String::new(),
             artists: Vec::new(),
             work_time_secs: 0,
+            language: String::new(),
         }
     }
 }

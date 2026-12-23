@@ -563,8 +563,24 @@ impl eframe::App for App {
         }
 
         // ── macOS: Finder/桌面双击或"打开方式"传入的文件（Apple Events）──
-        for path in self.platform.menu_bar.poll_open_files() {
-            tracing::info!("Opening file from Finder: {}", path);
+        let dropped_files: Vec<String> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_string_lossy().into_owned())
+                .collect()
+        });
+        let open_paths = self
+            .platform
+            .menu_bar
+            .poll_open_files()
+            .into_iter()
+            .chain(dropped_files);
+        for path in open_paths {
+            if self.jobs.file_loader.is_loading() {
+                break;
+            }
+            tracing::info!("Opening file from Finder / drop: {}", path);
             self.jobs.file_loader.load_path(
                 path,
                 self.settings.audio_mut().file_tasks.midi_import_encoding,

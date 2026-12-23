@@ -5,6 +5,7 @@
 
 mod encoding;
 mod error;
+mod kar;
 mod parser;
 mod writer;
 

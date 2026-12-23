@@ -35,7 +35,16 @@ const DOCUMENT_TYPES_JSON: &str = r#"[
     "CFBundleTypeRole": "Editor",
     "LSHandlerRank": "Alternate",
     "CFBundleTypeIconFile": "yinhe",
-    "LSItemContentTypes": ["public.midi-audio"]
+    "LSItemContentTypes": ["public.midi-audio"],
+    "CFBundleTypeExtensions": ["mid", "midi"]
+  },
+  {
+    "CFBundleTypeName": "Karaoke MIDI File",
+    "CFBundleTypeRole": "Editor",
+    "LSHandlerRank": "Alternate",
+    "CFBundleTypeIconFile": "yinhe",
+    "LSItemContentTypes": ["public.midi-audio"],
+    "CFBundleTypeExtensions": ["kar"]
   }
 ]"#;
 
