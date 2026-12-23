@@ -6,7 +6,7 @@ use super::drag::{curve_drag_shape, segment_drag_values};
 use super::hit_test::{compute_ctrl_from_mouse, merge_ctrl_shape};
 use super::hover::{CtrlEnd, HoverTooltip};
 use yinhe_types::SegmentShape;
-use yinhe_wgpu::{AutomationGhost, build_lane_multi_copy, build_lane_multi_move};
+use yinhe_wgpu::AutomationGhost;
 
 pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGhost> {
     let drag_now = ctx.egui_ctx.data(|d| d.get_temp::<AutoDrag>(ctx.drag_id));
@@ -18,11 +18,7 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
             start_tick: _,
             start_value: _,
         } => ctx.lane.map(|l| {
-            let override_lane = yinhe_wgpu::build_lane_override(l, old_tick, cur_tick, cur_value);
-            AutomationGhost::Move {
-                lane: override_lane,
-                color: ctx.track_color,
-            }
+            AutomationGhost::move_anchor(l, old_tick, cur_tick, cur_value, ctx.track_color)
         }),
         AutoDrag::DragControlPoint {
             prev_tick, which, ..
@@ -40,11 +36,12 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
                 ctx.max_val,
             )?;
             let new_shape = merge_ctrl_shape(l, prev_tick, which, new_ctrl);
-            let override_lane = yinhe_wgpu::build_lane_shape_override(l, prev_tick, new_shape);
-            Some(AutomationGhost::Move {
-                lane: override_lane,
-                color: ctx.track_color,
-            })
+            Some(AutomationGhost::shape_override(
+                l,
+                prev_tick,
+                new_shape,
+                ctx.track_color,
+            ))
         }),
         AutoDrag::MoveAnchors {
             start_tick,
@@ -93,14 +90,10 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
                 if moves.is_empty() {
                     return None;
                 }
-                let override_lane = if alt {
-                    build_lane_multi_copy(l, &moves)
+                Some(if alt {
+                    AutomationGhost::copy_many(l, &moves, ctx.track_color)
                 } else {
-                    build_lane_multi_move(l, &moves)
-                };
-                Some(AutomationGhost::Move {
-                    lane: override_lane,
-                    color: ctx.track_color,
+                    AutomationGhost::move_many(l, &moves, ctx.track_color)
                 })
             })
         }
@@ -131,10 +124,8 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
             if !step {
                 moves.push((right_tick, right_tick, nr));
             }
-            ctx.lane.map(|l| AutomationGhost::Move {
-                lane: build_lane_multi_move(l, &moves),
-                color: ctx.track_color,
-            })
+            ctx.lane
+                .map(|l| AutomationGhost::move_many(l, &moves, ctx.track_color))
         }
         AutoDrag::CurveSegment { prev_tick, start_y } => ctx.lane.and_then(|l| {
             let idx = l.events.iter().position(|e| e.tick == prev_tick)?;
@@ -152,10 +143,12 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
             if (start_y - p.y).abs() <= 1.0 || shape == prev.shape {
                 return None;
             }
-            Some(AutomationGhost::Move {
-                lane: yinhe_wgpu::build_lane_shape_override(l, prev_tick, shape),
-                color: ctx.track_color,
-            })
+            Some(AutomationGhost::shape_override(
+                l,
+                prev_tick,
+                shape,
+                ctx.track_color,
+            ))
         }),
         AutoDrag::MarqueeSelect { .. } | AutoDrag::EraserMarquee { .. } => None,
     }

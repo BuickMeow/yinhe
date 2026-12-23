@@ -3587,7 +3587,6 @@ fn ar_ghost_preview_replaces_original_lane() {
             shape: yinhe_types::SegmentShape::Step,
         }],
     };
-    let ghost_lane = crate::automation::build_lane_multi_move(&lane, &[(40, 120, 0.5)]);
     // 自动化子行通常位于音轨主行下方（y_top = 40），验证 ghost 跟随 y_offset。
     let lanes = [crate::ArrAutomationLane {
         lane: &lane,
@@ -3647,10 +3646,7 @@ fn ar_ghost_preview_replaces_original_lane() {
     queue.submit([enc.finish()]);
     // 第 2 帧：有 ghost（旧位置隐藏，新位置绘制）
     let ghost = Some((
-        crate::AutomationGhost::Move {
-            lane: ghost_lane,
-            color: [1.0, 0.0, 0.0],
-        },
+        crate::AutomationGhost::move_many(&lane, &[(40, 120, 0.5)], [1.0, 0.0, 0.0]),
         40.0,
         40.0,
         1.0,

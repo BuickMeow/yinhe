@@ -148,10 +148,7 @@ pub fn render_automation_frame(
             .get(state.active_track)
             .map(|c| [c[0], c[1], c[2]])
             .unwrap_or([0.5, 0.5, 0.5]);
-        Some(AutomationGhost::Move {
-            lane: yinhe_wgpu::build_lane_multi_move(lane, &ghost_moves),
-            color,
-        })
+        Some(AutomationGhost::move_many(lane, &ghost_moves, color))
     });
 
     let view = AutomationPanelView {

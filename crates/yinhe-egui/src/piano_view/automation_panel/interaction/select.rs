@@ -298,14 +298,10 @@ pub(crate) fn handle_select(
                             })
                             .collect();
                         if !moves.is_empty() {
-                            let ghost_lane = if alt {
-                                yinhe_wgpu::build_lane_multi_copy(l, &moves)
+                            release_ghost = Some(if alt {
+                                yinhe_wgpu::AutomationGhost::copy_many(l, &moves, ctx.track_color)
                             } else {
-                                yinhe_wgpu::build_lane_multi_move(l, &moves)
-                            };
-                            release_ghost = Some(yinhe_wgpu::AutomationGhost::Move {
-                                lane: ghost_lane,
-                                color: ctx.track_color,
+                                yinhe_wgpu::AutomationGhost::move_many(l, &moves, ctx.track_color)
                             });
                             if alt {
                                 for &(tick, new_tick, new_value) in &moves {

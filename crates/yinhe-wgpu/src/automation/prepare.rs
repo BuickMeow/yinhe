@@ -1,30 +1,15 @@
 use yinhe_types::automation::ParamDevice;
 use yinhe_types::{
-    AnchorSelection, AutomationLane, AutomationTarget, NoteSource, SegmentShape, TimelineViewBase,
+    AnchorSelection, AutomationLane, AutomationTarget, NoteSource, TimelineViewBase,
 };
 
 use super::data_lines;
-use super::ghost;
+use super::ghost::{self, AutomationGhost};
 use super::velocity_bars;
 use crate::layer::layer_cache_key;
 use crate::renderer::{InstanceRenderer, VelocityGeometry};
 use crate::vertex::Uniforms;
 use yinhe_types::AutomationPanelView;
-
-/// 拖拽预览（ghost）。由交互层每帧计算，传给 wgpu 在 ghost 层绘制。
-///
-/// 坐标为 panel 局部像素坐标（原点在 panel 左上角）。
-#[derive(Clone, Debug)]
-pub enum AutomationGhost {
-    /// Pencil 拖拽锚点：整条 lane 用被拖事件的临时位置重新生成。
-    /// 固定层完全跳过该 lane，由 ghost 层画完整覆盖后的 lane。
-    Move {
-        /// 覆盖后的完整 lane（已将被拖事件移动到新位置）。
-        lane: AutomationLane,
-        /// 音轨颜色（ghost 用 track color 而非黄色）。
-        color: [f32; 3],
-    },
-}
 
 /// ghost 层「无 ghost」时用的固定非零缓存键：首次清空后命中缓存不再上传。
 /// 0 保留给「有 ghost」的强制每帧重建语义。
@@ -73,36 +58,13 @@ fn target_hash(target: &AutomationTarget) -> u64 {
     }
 }
 
-/// Hash automation lane 事件内容（tick + value + shape）。
-/// 用于 ghost_lane_hash：拖拽过程中 ghost lane 不通过 Document 编辑，
-/// revision 不会 bump，所以需要单独 hash ghost 自身内容来触发 Layer 1 重建。
-fn hash_lane(lane: &AutomationLane) -> u64 {
-    let mut h: u64 = 0;
-    h = h
-        .wrapping_mul(0x9e3779b97f4a7c15)
-        .wrapping_add(lane.events.len() as u64);
-    for e in &lane.events {
-        h = h
-            .wrapping_mul(0x9e3779b97f4a7c15)
-            .wrapping_add(e.tick as u64);
-        h = h
-            .wrapping_mul(0x9e3779b97f4a7c15)
-            .wrapping_add(e.value.to_bits() as u64);
-        let shape_bits = match e.shape {
-            SegmentShape::Step => 0u64,
-            SegmentShape::Curve { x1, y1, x2, y2 } => {
-                1 + (x1.to_bits() as u64)
-                    .wrapping_mul(0x9e3779b97f4a7c15)
-                    .wrapping_add(y1.to_bits() as u64)
-                    .wrapping_mul(0x9e3779b97f4a7c15)
-                    .wrapping_add(x2.to_bits() as u64)
-                    .wrapping_mul(0x9e3779b97f4a7c15)
-                    .wrapping_add(y2.to_bits() as u64)
-            }
-        };
-        h = h.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(shape_bits);
+/// 固定层跳过键：ghost 覆盖哪条 lane 只需身份（track + target），与每帧
+/// 变化的位移/形状补丁无关。固定层在拖拽期间无需逐帧重建。
+fn ghost_skip_hash(ghost: Option<&AutomationGhost>) -> u64 {
+    match ghost {
+        Some(g) => layer_cache_key(&[1, u64::from(g.track), target_hash(&g.target)]),
+        None => 0,
     }
-    h
 }
 
 /// Prepare an automation panel for rendering using the layered cache API.
@@ -283,14 +245,9 @@ pub fn prepare(
         }
         h
     };
-    // ghost_lane_hash：被 ghost 覆盖的 lane 内容变化时触发 Layer 0 重建。
-    // 拖拽过程中 ghost 不通过 Document 编辑，revision 不会 bump，所以需要单独 hash。
-    let ghost_lane_hash = ghost
-        .as_ref()
-        .map(|g| match g {
-            AutomationGhost::Move { lane, .. } => hash_lane(lane),
-        })
-        .unwrap_or(0);
+    // ghost_skip_hash：拖拽开始/结束/换 lane 时触发 Layer 0 重建（隐藏或恢复
+    // 被覆盖的源 lane）；拖拽过程中位移变化不重建固定层。
+    let ghost_lane_hash = ghost_skip_hash(ghost.as_ref());
     // 固定层 lane 内容变化由 revision 检测：所有 lane 编辑路径
     // (add/move/delete/set_shape/arrange_move/apply_automation_delta) 都 bump revision。
     // 拖拽 ghost 时 revision 不变，固定层 cache 复用——正是想要的行为。
@@ -313,7 +270,10 @@ pub fn prepare(
         renderer.velocity_summary_gen(),
         anchor_selection.state_hash(),
     ]);
-    let ghost_for_layer0 = ghost.clone();
+    let ghost_base_lane = ghost
+        .as_ref()
+        .and_then(|g| lanes.iter().copied().find(|l| g.matches_lane(l)));
+    let ghost_ref = ghost.as_ref();
     let anchor_selection_for_layer0 = anchor_selection;
     let theme = renderer.theme();
 
@@ -393,10 +353,6 @@ pub fn prepare(
         // Data lines + anchors via curve pipeline (CurveInstance)
         // Tempo 与 CC/PB/RPN 共用此路径；max_val 由调用方传入。
         renderer.upload_curve_layer(layer_base, bars_key, |out| {
-            let skip_lane = match ghost_for_layer0 {
-                Some(AutomationGhost::Move { ref lane, .. }) => Some(lane),
-                _ => None,
-            };
             // 选中轨道置顶：lane 绘制顺序 = (未选中在前, 选中在后, 组内轨道号大的在前)。
             let mut ordered: Vec<&AutomationLane> = lanes.to_vec();
             ordered.sort_unstable_by(|a, b| {
@@ -415,7 +371,7 @@ pub fn prepare(
                 track_colors,
                 show_anchors,
                 anchor_scale,
-                skip_lane,
+                ghost_base_lane,
                 anchor_selection_for_layer0,
                 data_lines::LINE_ALPHA,
                 &theme,
@@ -477,10 +433,11 @@ pub fn prepare(
             layer_base + 1,
             if ghost.is_some() { 0 } else { EMPTY_GHOST_KEY },
             |out| {
-                if let Some(g) = ghost {
+                if let (Some(g), Some(base_lane)) = (ghost_ref, ghost_base_lane) {
                     ghost::build_ghost(
                         out,
                         g,
+                        base_lane,
                         w,
                         view,
                         max_val,
@@ -731,8 +688,8 @@ pub fn prepare_folded_automation_ghost(
 /// width/height/scroll，与 AR 的 uniforms 兼容。
 ///
 /// cache_key：调用方算（含 render 相关 hash + revision——任何编辑都 bump
-/// revision，展开/布局变化进布局 hash）。ghost 覆盖 lane 的内容 hash 在本函数
-/// 内部额外混入数据层 key（拖拽不 bump revision，见 prepare 的 ghost_lane_hash）；
+/// revision，展开/布局变化进布局 hash）。ghost 覆盖哪条 lane 的身份 hash 在本
+/// 函数内部额外混入数据层 key（拖拽不 bump revision，见 prepare 的 ghost_lane_hash）；
 /// 可见 lane 集合/位置 hash 也由本函数内部混入（展开/收起不一定改变调用方 hash）。
 ///
 /// ghost：(ghost, y_top, height, max_val)——ghost lane 画在哪个子行。
@@ -751,13 +708,8 @@ pub fn prepare_arr_automation(
     cache_key: u64,
 ) {
     // ghost_lane_hash：拖拽 ghost 不经 Document 编辑、revision 不 bump，
-    // 需单独 hash ghost lane 内容以触发数据层重建（逻辑同 prepare）。
-    let ghost_lane_hash = ghost
-        .as_ref()
-        .map(|(g, ..)| match g {
-            AutomationGhost::Move { lane, .. } => hash_lane(lane),
-        })
-        .unwrap_or(0);
+    // 需单独混入被覆盖 lane 的身份以触发数据层重建（逻辑同 prepare）。
+    let ghost_lane_hash = ghost_skip_hash(ghost.as_ref().map(|(g, ..)| g));
     // Conductor 颜色跟随主题主文字变化时，曲线烘焙色需重建（同 prepare 的 tc_hash）
     let tc_hash = {
         let mut h: u64 = 0;
@@ -785,10 +737,12 @@ pub fn prepare_arr_automation(
     ]);
     let folded_key = layer_cache_key(&[cache_key, tc_hash, lane_set_hash(&folded)]);
 
-    // 数据层 skip_lane：ghost 为 Move 时被覆盖的 lane 由 ghost 层完整重画。
-    let skip_lane = ghost.as_ref().map(|(g, ..)| {
-        let AutomationGhost::Move { lane, .. } = g;
-        lane
+    // 数据层 skip_lane：被 ghost 覆盖的源 lane 由 ghost 层按 patch 重画。
+    let skip_lane = ghost.as_ref().and_then(|(g, ..)| {
+        lanes
+            .iter()
+            .find(|l| !l.translucent && g.matches_lane(l.lane))
+            .map(|l| l.lane)
     });
 
     let theme = renderer.theme();
@@ -837,11 +791,11 @@ pub fn prepare_arr_automation(
 
     // Layer 3: ghost（拖拽预览，无缓存，每帧重建）。
     renderer.upload_curve_layer(3, 0, |out| {
-        if let Some((g, y_top, h, max_val)) = ghost {
+        if let (Some((g, y_top, h, max_val)), Some(base_lane)) = (ghost.as_ref(), skip_lane) {
             let view = AutomationPanelView {
                 base: base.clone(),
-                panel_height: h,
-                y_offset: y_top,
+                panel_height: *h,
+                y_offset: *y_top,
                 show_velocity: false,
                 value_zoom: 1.0,
                 value_scroll: 0.0,
@@ -850,9 +804,10 @@ pub fn prepare_arr_automation(
             ghost::build_ghost(
                 out,
                 g,
+                base_lane,
                 width,
                 &view,
-                max_val,
+                *max_val,
                 show_anchors,
                 anchor_scale,
                 &theme,
@@ -891,6 +846,43 @@ mod tests {
         let data_dark = layer_cache_key(&[vh, 0, dark_hash]);
         let data_light = layer_cache_key(&[vh, 0, light_hash]);
         assert_ne!(data_dark, data_light);
+    }
+
+    /// 回归：固定层缓存键只随 ghost 覆盖的 lane 身份变化，不随每帧位移变化，
+    /// 避免拖拽时整层数据每帧重建。
+    #[test]
+    fn ghost_skip_hash_is_stable_across_patch_changes() {
+        let lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![yinhe_types::AutomationEvent {
+                id: 1,
+                tick: 40,
+                value: 0.5,
+                shape: yinhe_types::SegmentShape::Step,
+            }],
+        };
+        let moved_a = AutomationGhost::move_anchor(&lane, 40, 80, 0.5, [1.0; 3]);
+        let moved_b = AutomationGhost::move_anchor(&lane, 40, 120, 0.7, [1.0; 3]);
+        assert_eq!(
+            ghost_skip_hash(Some(&moved_a)),
+            ghost_skip_hash(Some(&moved_b)),
+            "位移变化不应让固定层重建"
+        );
+        assert_ne!(ghost_skip_hash(Some(&moved_a)), 0);
+        assert_ne!(ghost_skip_hash(None), ghost_skip_hash(Some(&moved_a)));
+        let mut other_track = moved_a.clone();
+        other_track.track = 1;
+        assert_ne!(
+            ghost_skip_hash(Some(&moved_a)),
+            ghost_skip_hash(Some(&other_track))
+        );
+        let mut other_target = moved_a.clone();
+        other_target.target = AutomationTarget::CC { controller: 8 };
+        assert_ne!(
+            ghost_skip_hash(Some(&moved_a)),
+            ghost_skip_hash(Some(&other_target))
+        );
     }
 
     /// 回归：统一参数模型的 target_hash 命名空间必须隔离。撞 hash 会让

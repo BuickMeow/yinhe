@@ -501,7 +501,7 @@ pub(crate) fn interact_all(
         }
 
         if let Some(g) = ghost {
-            // Move ghost 携带整条 lane，渲染时按 y_offset 重建，无需平移。
+            // ghost 只携带相对源 lane 的 patch，渲染时按 y_offset 取当前视口重建。
             let max_val = match (r.node, r.sub) {
                 (Some(node), Some(sub)) => {
                     let lanes = io

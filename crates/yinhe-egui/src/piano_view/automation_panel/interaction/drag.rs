@@ -1,8 +1,6 @@
 use eframe::egui;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget, SegmentShape};
-use yinhe_wgpu::{
-    AutomationGhost, build_lane_multi_move, build_lane_override, build_lane_shape_override,
-};
+use yinhe_wgpu::AutomationGhost;
 
 use super::hit_test::{compute_ctrl_from_mouse, merge_ctrl_shape};
 use super::hover::CtrlEnd;
@@ -139,11 +137,13 @@ pub(crate) fn commit_anchor_or_ctrl_release(
                     }
                     // 构造 ghost 用于本帧渲染（防止松手瞬间旧线段闪现）
                     if let Some(l) = lane {
-                        let override_lane = build_lane_override(l, old_tick, new_tick, new_value);
-                        return Some(AutomationGhost::Move {
-                            lane: override_lane,
-                            color: track_color,
-                        });
+                        return Some(AutomationGhost::move_anchor(
+                            l,
+                            old_tick,
+                            new_tick,
+                            new_value,
+                            track_color,
+                        ));
                     }
                 }
             }
@@ -172,11 +172,12 @@ pub(crate) fn commit_anchor_or_ctrl_release(
                     tick: prev_tick,
                     shape: new_shape,
                 });
-                let override_lane = build_lane_shape_override(l, prev_tick, new_shape);
-                return Some(AutomationGhost::Move {
-                    lane: override_lane,
-                    color: track_color,
-                });
+                return Some(AutomationGhost::shape_override(
+                    l,
+                    prev_tick,
+                    new_shape,
+                    track_color,
+                ));
             }
         }
         Some(AutoDrag::DragSegment {
@@ -211,11 +212,7 @@ pub(crate) fn commit_anchor_or_ctrl_release(
                         moves: moves.clone(),
                     });
                     if let Some(l) = lane {
-                        let override_lane = build_lane_multi_move(l, &moves);
-                        return Some(AutomationGhost::Move {
-                            lane: override_lane,
-                            color: track_color,
-                        });
+                        return Some(AutomationGhost::move_many(l, &moves, track_color));
                     }
                 }
             }
@@ -246,11 +243,12 @@ pub(crate) fn commit_anchor_or_ctrl_release(
                         tick: prev_tick,
                         shape: cur_shape,
                     });
-                    let override_lane = build_lane_shape_override(l, prev_tick, cur_shape);
-                    return Some(AutomationGhost::Move {
-                        lane: override_lane,
-                        color: track_color,
-                    });
+                    return Some(AutomationGhost::shape_override(
+                        l,
+                        prev_tick,
+                        cur_shape,
+                        track_color,
+                    ));
                 }
             }
         }
