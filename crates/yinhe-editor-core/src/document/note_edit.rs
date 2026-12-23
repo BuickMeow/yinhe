@@ -52,18 +52,69 @@ pub enum FlipAxis {
     Vertical,
 }
 
-/// 人性化参数：三路独立随机偏差的幅度（0 = 该项不动）。
+/// 随机分布：自然分布（三角，集中靠近 0）/ 均匀分布。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HumanizeDistribution {
+    /// 两个独立均匀随机数之差：小偏差常见、大偏差少见，且天然有界。
+    #[default]
+    Natural,
+    /// 区间内等概率。
+    Uniform,
+}
+
+/// 起始时间偏移单位。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HumanizeTimingUnit {
+    /// 毫秒：按音符所在位置的速度换算成 tick。
+    #[default]
+    Milliseconds,
+    /// 直接按 tick。
+    Ticks,
+}
+
+/// 音符长度偏移单位。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HumanizeGateUnit {
+    /// 相对原始长度的百分比。
+    #[default]
+    Percent,
+    /// 直接按 tick。
+    Ticks,
+}
+
+/// 人性化参数：时间 / 力度 / 时值随机偏差幅度 + 和弦同步度与分布。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HumanizeParams {
-    /// 时间：start/end 整体平移 ±timing tick（gate 不变）。
+    /// 起始时间偏移幅度（单位由 `timing_unit` 决定，0 = 不动）。
     pub timing: u32,
+    /// 起始时间偏移单位。
+    pub timing_unit: HumanizeTimingUnit,
     /// 力度：velocity ±velocity（clamp 0..=127）。
     pub velocity: u8,
-    /// 时值：gate ±gate tick（最短 1 tick）。
+    /// 音符长度偏移幅度（单位由 `gate_unit` 决定，0 = 不动）。
     pub gate: u32,
+    /// 音符长度偏移单位。
+    pub gate_unit: HumanizeGateUnit,
+    /// 和弦同步度 0..=100：同轨同起点音符共享时间/力度随机量的比例。
+    pub chord_sync: u8,
+    /// 随机分布。
+    pub distribution: HumanizeDistribution,
 }
 
 impl HumanizeParams {
+    /// 旧版三参数（tick）构造：用于仍以 tick 传参的调用方（移动端 FFI）。
+    pub fn from_ticks(timing: u32, velocity: u8, gate: u32) -> Self {
+        Self {
+            timing,
+            timing_unit: HumanizeTimingUnit::Ticks,
+            velocity,
+            gate,
+            gate_unit: HumanizeGateUnit::Ticks,
+            chord_sync: 0,
+            distribution: HumanizeDistribution::Natural,
+        }
+    }
+
     /// 三路幅度全为 0：不产生任何修改。
     pub fn is_noop(&self) -> bool {
         self.timing == 0 && self.velocity == 0 && self.gate == 0

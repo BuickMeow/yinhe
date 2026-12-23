@@ -729,7 +729,7 @@ impl App {
                     }
                 }
                 PianoViewEvent::SelectionAction(action) => {
-                    self.handle_selection_action(action);
+                    self.handle_selection_action(action, ui.ctx());
                 }
                 PianoViewEvent::SelectKeys {
                     track,

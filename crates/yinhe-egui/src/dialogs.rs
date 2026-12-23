@@ -10,6 +10,7 @@ pub mod error_modal;
 pub mod export;
 pub mod filter;
 pub mod gpu_device_lost;
+pub mod humanize;
 pub mod insert_event;
 pub mod instrument_params;
 pub mod memory_breakdown;

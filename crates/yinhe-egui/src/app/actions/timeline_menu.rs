@@ -70,7 +70,7 @@ impl App {
                     tick,
                 } => {
                     self.with_menu_cursor_tick(tick, |app| {
-                        app.apply_pr_note_action(target, action)
+                        app.apply_pr_note_action(target, action, ctx)
                     });
                 }
                 TimelineCommand::PrInsertNote {
@@ -211,7 +211,7 @@ impl App {
             A::LengthHalf => self.scale_selected_length(1, 2),
             A::FlipHorizontal => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal),
             A::FlipVertical => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical),
-            A::Humanize => self.humanize_selected_notes(),
+            A::Humanize => self.open_humanize_dialog(ctx),
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
@@ -274,7 +274,12 @@ impl App {
     }
 
     /// PR 单音符菜单：按 id 精确构造临时选区执行，旁观的用户选区与 undo 快照保持不变。
-    fn apply_pr_note_action(&mut self, target: NoteTarget, action: EditAction) {
+    fn apply_pr_note_action(
+        &mut self,
+        target: NoteTarget,
+        action: EditAction,
+        ctx: &egui::Context,
+    ) {
         if target.id == 0 {
             return;
         }
@@ -318,13 +323,10 @@ impl App {
             EditAction::FlipVertical => (t!("undo.flip_vertical").to_string(), |doc| {
                 doc.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical)
             }),
-            EditAction::Humanize => (t!("undo.humanize").to_string(), |doc| {
-                doc.humanize_selected(yinhe_editor_core::HumanizeParams {
-                    timing: 8,
-                    velocity: 8,
-                    gate: 8,
-                })
-            }),
+            EditAction::Humanize => {
+                self.open_humanize_dialog_for_note(ctx, target);
+                return;
+            }
             EditAction::FillGaps => (t!("undo.fill_gaps").to_string(), |doc| {
                 doc.fill_gaps_selected()
             }),
@@ -448,7 +450,10 @@ impl App {
     }
 }
 
-fn note_target_exists(doc: &yinhe_editor_core::document::Document, target: &NoteTarget) -> bool {
+pub(super) fn note_target_exists(
+    doc: &yinhe_editor_core::document::Document,
+    target: &NoteTarget,
+) -> bool {
     if Some(target.track) == doc.edit.track_cache.conductor_idx
         || doc
             .edit
@@ -484,7 +489,7 @@ fn note_target_exists(doc: &yinhe_editor_core::document::Document, target: &Note
 }
 
 /// 按音符 id 构造只包含该音符的选区（重叠同起点音符不会被一并选中）。
-fn note_target_selection(
+pub(super) fn note_target_selection(
     target: &NoteTarget,
 ) -> (
     yinhe_core::Selection,

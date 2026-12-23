@@ -164,15 +164,71 @@ impl App {
         }
     }
 
-    /// 人性化：给选中音符注入温和随机偏差（时间/力度/时值各 ±8）。
-    pub(crate) fn humanize_selected_notes(&mut self) {
-        self.with_undo(t!("undo.humanize").as_ref(), |doc| {
-            doc.humanize_selected(yinhe_editor_core::HumanizeParams {
-                timing: 8,
-                velocity: 8,
-                gate: 8,
-            })
-        });
+    /// 打开类人化参数弹窗：作用于当前明确选中的音符。
+    pub(crate) fn open_humanize_dialog(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return;
+        };
+        let doc = &self.docs.workspace().documents[idx];
+        if !yinhe_editor_core::batch_ops::any_selected(&doc.data.model, &doc.edit.selected) {
+            return;
+        }
+        let doc_id = doc.doc_id;
+        self.dialogs.humanize.open(ctx.viewport_id(), doc_id, None);
+    }
+
+    /// 打开类人化参数弹窗：作用于右键明确指定的单个音符。
+    pub(crate) fn open_humanize_dialog_for_note(
+        &mut self,
+        ctx: &egui::Context,
+        target: crate::context_menu_target::NoteTarget,
+    ) {
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return;
+        };
+        let doc = &self.docs.workspace().documents[idx];
+        if !super::timeline_menu::note_target_exists(doc, &target) {
+            return;
+        }
+        let doc_id = doc.doc_id;
+        self.dialogs
+            .humanize
+            .open(ctx.viewport_id(), doc_id, Some(target));
+    }
+
+    /// 类人化弹窗确认：按绑定的文档/目标与固定种子执行一次编辑与撤销。
+    pub(crate) fn apply_humanize_dialog(
+        &mut self,
+        doc_id: u64,
+        target: Option<crate::context_menu_target::NoteTarget>,
+        params: yinhe_editor_core::HumanizeParams,
+        seed: u64,
+    ) {
+        let Some(idx) = self.docs.workspace().index_of_doc(doc_id) else {
+            return;
+        };
+        if self.docs.workspace().active_doc != Some(idx) {
+            return;
+        }
+        let label = t!("undo.humanize");
+        if let Some(target) = target {
+            let valid = {
+                let doc = &self.docs.workspace().documents[idx];
+                super::timeline_menu::note_target_exists(doc, &target)
+            };
+            if !valid {
+                return;
+            }
+            let (selection, sel_rect) = super::timeline_menu::note_target_selection(&target);
+            self.with_note_target_undo(label.as_ref(), selection, sel_rect, |doc| {
+                doc.humanize_selected_with_seed(params, seed)
+                    .map(|action| (action, ()))
+            });
+        } else {
+            self.with_undo(label.as_ref(), |doc| {
+                doc.humanize_selected_with_seed(params, seed)
+            });
+        }
     }
 
     /// 填缝：把框选内音符终点贴合到同轨道「下一个不同起点」。

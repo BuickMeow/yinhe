@@ -455,6 +455,9 @@ impl App {
             crate::dialogs::batch::show_viewport(&ctx, &mut self.dialogs.batch_open, doc);
         }
 
+        // ── 类人化参数弹窗 ──
+        self.show_humanize_dialog(&ctx);
+
         // ── 新建音轨对话框 ──
         self.show_new_track_dialog(&ctx);
 
@@ -632,10 +635,42 @@ impl App {
     pub(in crate::app) fn show_viewport_owned_modals(&mut self, ctx: &egui::Context) {
         self.show_new_track_dialog(ctx);
         self.show_insert_dialogs(ctx);
+        self.show_humanize_dialog(ctx);
         self.show_automation_picker(ctx);
         self.show_scale_dialog(ctx);
         self.show_project_settings_dialog(ctx);
         crate::mix::show_picker_modal(self, ctx);
+    }
+
+    /// 类人化参数弹窗：每帧渲染并在确认时按打开时绑定的文档/目标执行。
+    fn show_humanize_dialog(&mut self, ctx: &egui::Context) {
+        use crate::dialogs::humanize::HumanizeDialogAction;
+        if !self.dialogs.humanize.open {
+            return;
+        }
+        let doc_id = self.dialogs.humanize.doc_id();
+        if !self
+            .docs
+            .workspace()
+            .documents
+            .iter()
+            .any(|doc| doc.doc_id == doc_id)
+        {
+            self.dialogs.humanize.close();
+            return;
+        }
+        match self.dialogs.humanize.show_modal(ctx) {
+            HumanizeDialogAction::Confirm {
+                doc_id,
+                target,
+                params,
+                seed,
+            } => {
+                self.apply_humanize_dialog(doc_id, target, params, seed);
+            }
+            HumanizeDialogAction::Cancel => self.dialogs.humanize.close(),
+            HumanizeDialogAction::None => {}
+        }
     }
 
     /// 新建音轨对话框（内部模态）：由 AR 走带面板「+」写入本窗口请求，

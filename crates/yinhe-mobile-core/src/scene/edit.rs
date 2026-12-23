@@ -296,11 +296,7 @@ fn select_track_all(doc: &mut Document, track: u16, arrange: bool) -> bool {
 /// 幅度全 0 = 不改。一次操作一个 undo。
 pub fn humanize_selection(timing: u32, velocity: u32, gate: u32) -> i32 {
     use yinhe_editor_core::HumanizeParams;
-    let params = HumanizeParams {
-        timing,
-        velocity: velocity.min(127) as u8,
-        gate,
-    };
+    let params = HumanizeParams::from_ticks(timing, velocity.min(127) as u8, gate);
     if params.is_noop() {
         return 0;
     }
@@ -509,11 +505,7 @@ fn note_selection_action(doc: &mut Document, action: i32, view_mode: ViewMode) -
         22 => ("垂直翻转", doc.flip_selected_notes(FlipAxis::Vertical)),
         16 => (
             "人性化",
-            doc.humanize_selected(HumanizeParams {
-                timing: 8,
-                velocity: 8,
-                gate: 8,
-            }),
+            doc.humanize_selected(HumanizeParams::from_ticks(8, 8, 8)),
         ),
         17 => ("填缝", doc.fill_gaps_selected()),
         18 => ("合并音符", doc.merge_adjacent_selected()),

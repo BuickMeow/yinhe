@@ -1,16 +1,15 @@
 use super::*;
 
+fn tick_params(timing: u32, velocity: u8, gate: u32) -> HumanizeParams {
+    HumanizeParams::from_ticks(timing, velocity, gate)
+}
+
 #[test]
 fn humanize_applies_bounded_offsets() {
     let mut doc = make_doc_with_note(); // 音符：100~200，key 60，velocity 100
     let before = doc.data.model.notes[60][0];
-    let mut rng = 0x1234_5678_9ABC_DEF0u64;
-    let params = HumanizeParams {
-        timing: 10,
-        velocity: 8,
-        gate: 6,
-    };
-    let action = doc.humanize_selected_with_rng(params, &mut rng);
+    let params = tick_params(10, 8, 6);
+    let action = doc.humanize_selected_with_seed(params, 0x1234_5678_9ABC_DEF0);
     assert!(action.is_some(), "有选中音符应产生动作");
     let after = doc.data.model.notes[60][0];
 
@@ -33,16 +32,8 @@ fn humanize_undo_restores_original() {
     let mut doc = make_doc_with_note();
     let before = doc.data.model.notes[60][0];
     let snap = doc.capture_snapshot();
-    let mut rng = 42u64;
     let action = doc
-        .humanize_selected_with_rng(
-            HumanizeParams {
-                timing: 12,
-                velocity: 6,
-                gate: 8,
-            },
-            &mut rng,
-        )
+        .humanize_selected_with_seed(tick_params(12, 6, 8), 42)
         .expect("应产生动作");
     doc.push_undo(action, "humanize", snap);
     assert!(doc.undo(), "undo 应成功");
@@ -56,30 +47,15 @@ fn humanize_undo_restores_original() {
 #[test]
 fn humanize_noop_or_empty_returns_none() {
     let mut doc = make_doc_with_note();
-    let mut rng = 7u64;
     assert!(
-        doc.humanize_selected_with_rng(
-            HumanizeParams {
-                timing: 0,
-                velocity: 0,
-                gate: 0
-            },
-            &mut rng
-        )
-        .is_none(),
+        doc.humanize_selected_with_seed(tick_params(0, 0, 0), 7)
+            .is_none(),
         "全 0 参数应无动作"
     );
     doc.edit.selected.clear();
     assert!(
-        doc.humanize_selected_with_rng(
-            HumanizeParams {
-                timing: 5,
-                velocity: 5,
-                gate: 5
-            },
-            &mut rng
-        )
-        .is_none(),
+        doc.humanize_selected_with_seed(tick_params(5, 5, 5), 7)
+            .is_none(),
         "空选区应无动作"
     );
 }
@@ -90,17 +66,124 @@ fn humanize_many_rounds_stay_valid() {
     // 全时间轴选中，保证每轮都命中音符（抖动后不脱出）。
     doc.edit.selected.clear();
     doc.edit.selected.add_rect_track(0, u32::MAX, 60, 60, 0, 0);
-    let params = HumanizeParams {
-        timing: 500,
-        velocity: 127,
-        gate: 500,
-    };
+    let params = tick_params(500, 127, 500);
     for seed in 1..=200u64 {
-        let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let _ = doc.humanize_selected_with_rng(params, &mut rng);
+        let _ = doc.humanize_selected_with_seed(params, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let n = doc.data.model.notes[60][0];
         assert!(n.end_tick > n.start_tick, "seed {seed}: end 应大于 start");
         assert!(n.velocity <= 127, "seed {seed}: velocity 应 ≤127");
+    }
+}
+
+#[test]
+fn humanize_same_seed_is_deterministic() {
+    let mut a = make_doc_with_note();
+    let mut b = make_doc_with_note();
+    doc_humanize(&mut a, 12345);
+    doc_humanize(&mut b, 12345);
+    assert_eq!(note_tuples(&a), note_tuples(&b));
+    let mut c = make_doc_with_note();
+    doc_humanize(&mut c, 54321);
+    assert_ne!(note_tuples(&a), note_tuples(&c), "不同种子应产生不同扰动");
+}
+
+fn doc_humanize(doc: &mut Document, seed: u64) {
+    let _ = doc.humanize_selected_with_seed(
+        HumanizeParams {
+            chord_sync: 80,
+            distribution: HumanizeDistribution::Natural,
+            ..tick_params(10, 8, 8)
+        },
+        seed,
+    );
+}
+
+#[test]
+fn humanize_chord_sync_shares_timing_and_velocity() {
+    let mut doc = make_doc_with_note(); // k60 [100,200)
+    doc.add_note(
+        0,
+        NoteEvent {
+            id: 0,
+            start_tick: 100,
+            end_tick: 250,
+            key: 64,
+            velocity: 90,
+        },
+    );
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(100, 251, 60, 64, 0, 0);
+    let params = HumanizeParams {
+        timing: 10,
+        timing_unit: HumanizeTimingUnit::Ticks,
+        velocity: 6,
+        gate: 0,
+        gate_unit: HumanizeGateUnit::Ticks,
+        chord_sync: 100,
+        distribution: HumanizeDistribution::Natural,
+    };
+    let action = doc.humanize_selected_with_seed(params, 98765);
+    assert!(action.is_some());
+    let n60 = doc.data.model.notes[60][0];
+    let n64 = doc.data.model.notes[64][0];
+    let d60 = n60.start_tick as i64 - 100;
+    let d64 = n64.start_tick as i64 - 100;
+    assert_eq!(d60, d64, "同步度 100% 时同轨同起点共享时间偏移");
+    let dv60 = n60.velocity as i64 - 100;
+    let dv64 = n64.velocity as i64 - 90;
+    assert_eq!(dv60, dv64, "同步度 100% 时力度偏移也共享");
+    assert_eq!(n60.end_tick - n60.start_tick, 100, "时间平移不改变长度");
+    assert_eq!(n64.end_tick - n64.start_tick, 150);
+}
+
+#[test]
+fn humanize_timing_near_zero_preserves_gate_length() {
+    for seed in 0..64u64 {
+        let mut doc = make_doc_with_note();
+        let note_before = doc.data.model.notes[60][0];
+        let _ = doc.humanize_selected_with_seed(
+            HumanizeParams {
+                gate: 0,
+                ..HumanizeParams::from_ticks(20, 0, 0)
+            },
+            seed,
+        );
+        let note_after = doc.data.model.notes[60][0];
+        assert_eq!(
+            note_after.end_tick - note_after.start_tick,
+            note_before.end_tick - note_before.start_tick,
+            "seed {seed}: 只开时间偏移不得改变音符长度"
+        );
+    }
+}
+
+#[test]
+fn humanize_relative_gate_tracks_original_length() {
+    for seed in 0..64u64 {
+        let mut doc = make_doc_with_note();
+        doc.add_note(0, ev(400, 1400, 62)); // 长度 1000
+        doc.edit.selected.clear();
+        doc.edit.selected.add_rect_track(300, 1500, 60, 64, 0, 0);
+        let params = HumanizeParams {
+            timing: 0,
+            timing_unit: HumanizeTimingUnit::Ticks,
+            velocity: 0,
+            gate: 5,
+            gate_unit: HumanizeGateUnit::Percent,
+            chord_sync: 0,
+            distribution: HumanizeDistribution::Natural,
+        };
+        let _ = doc.humanize_selected_with_seed(params, seed);
+        let n60 = doc.data.model.notes[60][0];
+        let n62 = doc.data.model.notes[62][0];
+        assert!(
+            ((n60.end_tick - n60.start_tick) as i64 - 100).abs() <= 5,
+            "短音符 ±5% 至多 ±5 tick"
+        );
+        assert!(
+            ((n62.end_tick - n62.start_tick) as i64 - 1000).abs() <= 50,
+            "长音符 ±5% 至多 ±50 tick"
+        );
     }
 }
 

@@ -224,7 +224,7 @@ impl App {
         }
         match target {
             CommandTarget::Pianoroll => self.handle_pr_edit_action(action, ctx),
-            CommandTarget::Arrange => self.handle_arrange_edit_action(action),
+            CommandTarget::Arrange => self.handle_arrange_edit_action(action, ctx),
             CommandTarget::Automation => self.handle_automation_edit_action(action),
             CommandTarget::None => {}
             CommandTarget::TextInput | CommandTarget::ShortcutRecorder | CommandTarget::Modal => {}
@@ -255,7 +255,7 @@ impl App {
             A::LengthHalf => self.scale_selected_length(1, 2),
             A::FlipHorizontal => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Horizontal),
             A::FlipVertical => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical),
-            A::Humanize => self.humanize_selected_notes(),
+            A::Humanize => self.open_humanize_dialog(ctx),
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
@@ -264,7 +264,7 @@ impl App {
     }
 
     /// AR 目标：保持 AR 主框选对音符 / 自动化事件 / 音频片段的联合语义。
-    fn handle_arrange_edit_action(&mut self, action: action_bar::EditAction) {
+    fn handle_arrange_edit_action(&mut self, action: action_bar::EditAction, ctx: &egui::Context) {
         use crate::widgets::selection_actions::SelectionAction as S;
         use action_bar::EditAction as A;
         match action {
@@ -280,18 +280,18 @@ impl App {
             A::SelectAll => self.select_all_ar_objects(),
             A::SelectNotesOnly => self.select_notes_only(),
             A::FilterSelection => self.open_filter_dialog(),
-            A::Duplicate => self.handle_selection_action(S::Duplicate),
-            A::Delete => self.handle_selection_action(S::Delete),
-            A::TransposeUp => self.handle_selection_action(S::TransposeUp),
-            A::TransposeDown => self.handle_selection_action(S::TransposeDown),
-            A::LengthDouble => self.handle_selection_action(S::LengthDouble),
-            A::LengthHalf => self.handle_selection_action(S::LengthHalf),
-            A::FlipHorizontal => self.handle_selection_action(S::FlipHorizontal),
-            A::FlipVertical => self.handle_selection_action(S::FlipVertical),
-            A::Humanize => self.handle_selection_action(S::Humanize),
-            A::FillGaps => self.handle_selection_action(S::FillGaps),
-            A::MergeNotes => self.handle_selection_action(S::MergeNotes),
-            A::GridSplit => self.handle_selection_action(S::GridConfirm),
+            A::Duplicate => self.handle_selection_action(S::Duplicate, ctx),
+            A::Delete => self.handle_selection_action(S::Delete, ctx),
+            A::TransposeUp => self.handle_selection_action(S::TransposeUp, ctx),
+            A::TransposeDown => self.handle_selection_action(S::TransposeDown, ctx),
+            A::LengthDouble => self.handle_selection_action(S::LengthDouble, ctx),
+            A::LengthHalf => self.handle_selection_action(S::LengthHalf, ctx),
+            A::FlipHorizontal => self.handle_selection_action(S::FlipHorizontal, ctx),
+            A::FlipVertical => self.handle_selection_action(S::FlipVertical, ctx),
+            A::Humanize => self.handle_selection_action(S::Humanize, ctx),
+            A::FillGaps => self.handle_selection_action(S::FillGaps, ctx),
+            A::MergeNotes => self.handle_selection_action(S::MergeNotes, ctx),
+            A::GridSplit => self.handle_selection_action(S::GridConfirm, ctx),
             A::Undo | A::Redo | A::Deselect | A::DedupWithinTrack | A::DedupAcrossTracks => {}
         }
     }
@@ -338,6 +338,7 @@ impl App {
     pub(crate) fn handle_selection_action(
         &mut self,
         action: crate::widgets::selection_actions::SelectionAction,
+        ctx: &egui::Context,
     ) {
         use super::target::EditTarget as T;
         use crate::widgets::selection_actions::SelectionAction as A;
@@ -383,7 +384,7 @@ impl App {
             A::TransposeUp => self.transpose_selected_notes(12),
             A::TransposeDown => self.transpose_selected_notes(-12),
             A::FlipVertical => self.flip_selected_notes(yinhe_editor_core::FlipAxis::Vertical),
-            A::Humanize => self.humanize_selected_notes(),
+            A::Humanize => self.open_humanize_dialog(ctx),
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridConfirm => self.grid_split_selection(),

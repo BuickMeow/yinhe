@@ -24,6 +24,8 @@ pub(crate) struct DialogState {
     pub insert_bpm: crate::dialogs::insert_event::InsertBpmState,
     pub insert_timesig: crate::dialogs::insert_event::InsertTimeSigState,
     pub insert_pc: crate::dialogs::insert_event::InsertPcState,
+    /// 类人化参数弹窗。
+    pub humanize: crate::dialogs::humanize::HumanizeDialogState,
     /// 工程设置内部模态。
     pub project_settings: crate::dialogs::prop_panels::ProjectSettingsState,
     /// 批处理弹窗是否打开。
@@ -46,6 +48,9 @@ impl DialogState {
         }
         if self.insert_pc.open && self.insert_pc.owner() == owner {
             self.insert_pc.open = false;
+        }
+        if self.humanize.open && self.humanize.owner() == owner {
+            self.humanize.close();
         }
         if self.automation_picker.open && self.automation_picker.owner() == owner {
             self.automation_picker.open = false;
@@ -72,6 +77,9 @@ impl DialogState {
         if self.insert_pc.open && self.insert_pc.doc_id() == doc_id {
             self.insert_pc.open = false;
         }
+        if self.humanize.open && self.humanize.doc_id() == doc_id {
+            self.humanize.close();
+        }
         if self.automation_picker.open && self.automation_picker.doc_id() == doc_id {
             self.automation_picker.open = false;
         }
@@ -89,6 +97,7 @@ impl DialogState {
         self.insert_bpm.open = false;
         self.insert_timesig.open = false;
         self.insert_pc.open = false;
+        self.humanize.close();
         self.automation_picker.open = false;
         if self.scale.open {
             self.scale.close();
