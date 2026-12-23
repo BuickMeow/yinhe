@@ -84,7 +84,7 @@ pub(crate) fn animate_f32(
                 }
                 let t = elapsed(&anim, now);
                 let cur = evaluate(&anim, now);
-                if t < 1.0 {
+                if t < 1.0 && (anim.from - anim.to).abs() > EPS {
                     (cur, true)
                 } else {
                     (anim.to, false)
@@ -182,7 +182,7 @@ pub(crate) fn animate_rect(
                 return (current, true);
             }
             let t = elapsed_rect(&anim, now);
-            if t < 1.0 {
+            if t < 1.0 && !rect_close(anim.from, anim.to) {
                 (lerp_rect(anim.from, anim.to, ease_out(t)), true)
             } else {
                 (anim.to, false)
