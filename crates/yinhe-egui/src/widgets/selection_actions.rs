@@ -198,6 +198,41 @@ pub fn set_grid_preview_hover(ctx: &egui::Context, hovered: bool) {
 /// `buttons` 决定按钮数量与动作：选择工具是 `SELECT_BAR_BUTTONS`，
 /// 直线/剪刀工具各一个确认按钮。
 /// Returns the action that was clicked, if any.
+/// 浮动操作栏淡入状态：连续可见期间不重播，选区消失后再出现重新淡入。
+#[derive(Clone, Copy)]
+struct FadeInState {
+    last_frame: u64,
+    start: f64,
+}
+
+fn bar_opacity(ctx: &egui::Context) -> f32 {
+    let id = egui::Id::unique("pr_selection_actions_fade");
+    let frame = ctx.cumulative_frame_nr();
+    let now = ctx.input(|i| i.time);
+    let dt = ctx.input(|i| i.predicted_dt) as f64;
+    let state = ctx.data_mut(|d| {
+        let prev = d.get_temp::<FadeInState>(id);
+        let continuous = prev.is_some_and(|p| frame <= p.last_frame + 1);
+        let mut state = match prev {
+            Some(p) if continuous => p,
+            _ => FadeInState {
+                last_frame: frame,
+                start: now,
+            },
+        };
+        state.last_frame = frame;
+        d.insert_temp(id, state);
+        state
+    });
+    let duration = crate::ui_kit::animation::duration::SELECTION_BAR as f64;
+    let t = ((now + dt * 0.5 - state.start) / duration).clamp(0.0, 1.0) as f32;
+    let alpha = egui::emath::easing::cubic_out(t);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    alpha
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     content_rect: egui::Rect,
@@ -209,6 +244,7 @@ pub fn show(
     if btn_count == 0 {
         return None;
     }
+    let opacity = bar_opacity(ui.ctx());
 
     // 几何与命中测试共享同一实现（bar_rect），避免两处重复计算。
     let bar = bar_rect(content_rect, sel, btn_count)?;
@@ -216,10 +252,14 @@ pub fn show(
     // Bar dimensions（按钮排布用）
     let bar_w = ICON_SIZE + H_PAD * 2.0;
 
+    // 淡入期间整体降低透明度；交互命中仍按原始矩形计算，避免首帧点击失效。
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(opacity);
+
     // Draw background pill (rounded rect with semi-circle ends)
     let bg_color = crate::theme::line_fg();
     let corner_radius = bar_w / 2.0;
-    ui.painter().rect_filled(bar, corner_radius, bg_color);
+    painter.rect_filled(bar, corner_radius, bg_color);
 
     let mut result = None;
     let mut grid_hovered = false;
@@ -267,7 +307,7 @@ pub fn show(
             } else {
                 crate::theme::hover_color(crate::theme::app_bg())
             };
-            ui.painter().rect_filled(btn_rect, 4.0, bg);
+            painter.rect_filled(btn_rect, 4.0, bg);
         }
         let color = if hovered {
             crate::theme::contrast_fg()
@@ -279,7 +319,7 @@ pub fn show(
         let icon_font_id = egui::FontId::new(ICON_SIZE, icon.font_family());
         let angle = bar_button_rotation(action);
         if angle == 0.0 {
-            ui.painter().text(
+            painter.text(
                 btn_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 icon.codepoint,
@@ -287,13 +327,11 @@ pub fn show(
                 color,
             );
         } else {
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(icon.codepoint.to_string(), icon_font_id, color);
+            let galley = painter.layout_no_wrap(icon.codepoint.to_string(), icon_font_id, color);
             let pos = egui::Align2::CENTER_CENTER
                 .anchor_size(btn_rect.center(), galley.size())
                 .min;
-            ui.painter().add(
+            painter.add(
                 egui::epaint::TextShape::new(pos, galley, color)
                     .with_angle_and_anchor(angle, egui::Align2::CENTER_CENTER),
             );

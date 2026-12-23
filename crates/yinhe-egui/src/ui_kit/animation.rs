@@ -15,6 +15,8 @@ pub(crate) mod duration {
     pub(crate) const STATE: f32 = 0.12;
     /// 控件位移（分段滑块、标签宽度等）。
     pub(crate) const MOVE: f32 = 0.16;
+    /// PR 选区浮动操作栏首次出现。
+    pub(crate) const SELECTION_BAR: f32 = 0.08;
 }
 
 const EPS: f32 = 1e-4;
