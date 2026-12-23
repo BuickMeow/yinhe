@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use eframe::egui;
 
 use yinhe_types::{ArRowLayout, ArrangementView, HiddenNotes};
@@ -8,8 +6,8 @@ use super::types::GhostNote;
 use crate::selection::drag::rect_main_edge_hit;
 
 use super::types::{
-    arrange_snapped_bounds, auto_scroll_arrange, build_ghosts_for_move, build_ghosts_for_scale,
-    is_inside_sel_rect, is_on_am_row,
+    arrange_snapped_bounds, auto_scroll_arrange, build_ghosts_for_move_selected,
+    build_ghosts_for_scale_selected, is_inside_sel_rect, is_on_am_row,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -43,12 +41,6 @@ pub(crate) fn sel_drag_frame_arrange(
     let mut move_had_moved: bool = ui
         .data_mut(|d| d.get_persisted(move_had_moved_id))
         .unwrap_or(false);
-    // 拖拽启动时收集一次的选中音符（每帧只做视口裁剪，避免全选区重扫）。
-    type ArrMoveNotes = std::sync::Arc<Vec<crate::selection::drag::CollectedNote>>;
-    let move_notes_id = ui.scope_id().with("arr_move_notes");
-    let mut move_notes: Option<ArrMoveNotes> = ui
-        .data_mut(|d| d.get_persisted(move_notes_id))
-        .unwrap_or(None);
     // 选区内容的最左 tick（音符 / 选框 / 自动化事件的下界）；拖拽时据此把
     // delta 截断，使内容不能越过 tick 0。启动时算一次，避免每帧全选区重扫。
     let move_min_tick_id = ui.scope_id().with("arr_move_min_tick");
@@ -58,10 +50,6 @@ pub(crate) fn sel_drag_frame_arrange(
     let scale_state_id = ui.scope_id().with("arr_scale_state");
     let mut scale_state: Option<(f64, f64, usize, usize)> = ui
         .data_mut(|d| d.get_persisted(scale_state_id))
-        .unwrap_or(None);
-    let scale_notes_id = ui.scope_id().with("arr_scale_notes");
-    let mut scale_notes: Option<ArrMoveNotes> = ui
-        .data_mut(|d| d.get_persisted(scale_notes_id))
         .unwrap_or(None);
     let riff_state_id = ui.scope_id().with("arr_riff_state");
     let mut riff_state: Option<(f64, f64, usize, usize)> = ui
@@ -89,10 +77,8 @@ pub(crate) fn sel_drag_frame_arrange(
         move_orig_sel.clear();
         move_had_moved = false;
         move_blank = false;
-        move_notes = None;
         move_min_tick = f64::INFINITY;
         scale_state = None;
-        scale_notes = None;
         riff_state = None;
         ui.data_mut(|d| {
             d.insert_persisted(sel_id, drag);
@@ -100,10 +86,8 @@ pub(crate) fn sel_drag_frame_arrange(
             d.insert_persisted(move_orig_id, move_orig_sel);
             d.insert_persisted(move_had_moved_id, move_had_moved);
             d.insert_persisted(move_blank_id, move_blank);
-            d.insert_persisted(move_notes_id, move_notes);
             d.insert_persisted(move_min_tick_id, move_min_tick);
             d.insert_persisted(scale_state_id, scale_state);
-            d.insert_persisted(scale_notes_id, scale_notes);
             d.insert_persisted(riff_state_id, riff_state);
         });
         view.base.dirty = true;
@@ -120,15 +104,10 @@ pub(crate) fn sel_drag_frame_arrange(
         move_orig_sel.clear();
         move_had_moved = false;
         move_blank = false;
-        move_notes = None;
         move_min_tick = f64::INFINITY;
     }
     if scale_state.is_some() && !pointer.primary_down() && !pointer.primary_released() {
         scale_state = None;
-        scale_notes = None;
-    }
-    if scale_state.is_none() {
-        scale_notes = None;
     }
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
         ui.data_mut(|d| d.insert_persisted(sel_id, drag));
@@ -136,10 +115,8 @@ pub(crate) fn sel_drag_frame_arrange(
         ui.data_mut(|d| d.insert_persisted(move_orig_id, move_orig_sel));
         ui.data_mut(|d| d.insert_persisted(move_had_moved_id, move_had_moved));
         ui.data_mut(|d| d.insert_persisted(move_blank_id, move_blank));
-        ui.data_mut(|d| d.insert_persisted(move_notes_id, move_notes));
         ui.data_mut(|d| d.insert_persisted(move_min_tick_id, move_min_tick));
         ui.data_mut(|d| d.insert_persisted(scale_state_id, scale_state));
-        ui.data_mut(|d| d.insert_persisted(scale_notes_id, scale_notes));
         ui.data_mut(|d| d.insert_persisted(riff_state_id, riff_state));
         return (ghost_notes, hidden_notes, drag_rect);
     }
@@ -207,46 +184,17 @@ pub(crate) fn sel_drag_frame_arrange(
                 crate::widgets::selection_actions::SelectionDragMode::Gate
                 | crate::widgets::selection_actions::SelectionDragMode::Scale => {
                     scale_state = Some((t0, t1, r0, r1));
-                    // 变速 ghost 只收集一次选中音符；拖动中按 snapped new_t1 重算。
-                    scale_notes = Some(std::sync::Arc::new(
-                        crate::selection::drag::collect_selected_notes(
-                            edit.selected,
-                            data.midi,
-                            data.track_visible,
-                            &HashSet::new(),
-                            &[],
-                        ),
-                    ));
                 }
             }
         } else if inside_sel_rect && !additive {
-            // 先按当前选区收集一次（下一行会清空选区）。
-            move_notes = Some(std::sync::Arc::new(
-                crate::selection::drag::collect_selected_notes(
-                    edit.selected,
-                    data.midi,
-                    data.track_visible,
-                    &HashSet::new(),
-                    &[],
-                ),
-            ));
             move_orig_sel = edit.arr_sel_rect.clone();
             edit.arr_sel_rect.clear();
-            // 内容最左 tick：选框左端（覆盖自动化事件下界）+ 选中音符的实际
-            // 起始 tick（长音符可能早于选框左端）。
-            let rect_min = move_orig_sel
+            // 内容最左 tick：选框左端（覆盖自动化事件下界；AR 物化按音符起点
+            // 采样，选中音符起点不会早于选框左端）。
+            move_min_tick = move_orig_sel
                 .iter()
                 .map(|r| r.0)
                 .fold(f64::INFINITY, f64::min);
-            let notes_min = move_notes
-                .as_deref()
-                .map(|ns| {
-                    ns.iter()
-                        .map(|n| n.start_tick as f64)
-                        .fold(f64::INFINITY, f64::min)
-                })
-                .unwrap_or(f64::INFINITY);
-            move_min_tick = rect_min.min(notes_min);
             let origin = (click_tick, click_track_f);
             let alt = ui.input(|i| i.modifiers.alt);
             move_drag = Some((origin, origin, alt));
@@ -287,17 +235,18 @@ pub(crate) fn sel_drag_frame_arrange(
                 r.2 = r0;
                 r.3 = r1;
             }
-            if let Some(notes) = scale_notes.as_deref() {
-                let (g, h) = build_ghosts_for_scale(
-                    t0,
-                    t1,
-                    new_t1,
-                    notes,
-                    view.visible_tick_range(content_rect.width()),
-                );
-                ghost_notes.extend(g);
-                hidden_notes.extend_from(&h);
-            }
+            let (g, h) = build_ghosts_for_scale_selected(
+                view,
+                content_rect.width(),
+                t0,
+                t1,
+                new_t1,
+                edit.selected,
+                data.midi,
+                data.track_visible,
+            );
+            ghost_notes.extend(g);
+            hidden_notes.extend_from(&h);
             view.base.dirty = true;
         }
         if pointer.primary_released() {
@@ -316,23 +265,23 @@ pub(crate) fn sel_drag_frame_arrange(
                 let new_span = (snapped - t0).max(min_span);
                 *edit.arr_scale_span = Some(new_span.round().max(1.0) as u64);
                 // 松手帧仍保留最终缩放 ghost，等模型刷新后再撤掉，避免闪回旧位置。
-                if let Some(notes) = scale_notes.as_deref() {
-                    let (g, h) = build_ghosts_for_scale(
-                        t0,
-                        t1,
-                        t0 + new_span,
-                        notes,
-                        view.visible_tick_range(content_rect.width()),
-                    );
-                    ghost_notes.extend(g);
-                    hidden_notes.extend_from(&h);
-                }
+                let (g, h) = build_ghosts_for_scale_selected(
+                    view,
+                    content_rect.width(),
+                    t0,
+                    t1,
+                    t0 + new_span,
+                    edit.selected,
+                    data.midi,
+                    data.track_visible,
+                );
+                ghost_notes.extend(g);
+                hidden_notes.extend_from(&h);
             }
             if let Some(r) = edit.arr_sel_rect.first_mut() {
                 *r = (t0, t1, r0, r1);
             }
             scale_state = None;
-            scale_notes = None;
             view.base.dirty = true;
         }
     }
@@ -448,10 +397,17 @@ pub(crate) fn sel_drag_frame_arrange(
             move_had_moved = true;
         }
         {
-            let notes = move_notes.as_deref().map(Vec::as_slice).unwrap_or(&[]);
-            let tick_range = view.visible_tick_range(content_rect.width());
-            let (g, h) =
-                build_ghosts_for_move(dt, dtr, alt, notes, tick_range, data.num_tracks as u16);
+            let (g, h) = build_ghosts_for_move_selected(
+                view,
+                content_rect.width(),
+                dt,
+                dtr,
+                alt,
+                edit.selected,
+                data.midi,
+                data.track_visible,
+                data.num_tracks as u16,
+            );
             ghost_notes.extend(g);
             hidden_notes.extend_from(&h);
         }
@@ -505,7 +461,6 @@ pub(crate) fn sel_drag_frame_arrange(
         move_orig_sel.clear();
         move_had_moved = false;
         move_blank = false;
-        move_notes = None;
         move_min_tick = f64::INFINITY;
         drag_rect = None;
     }
@@ -616,10 +571,8 @@ pub(crate) fn sel_drag_frame_arrange(
     ui.data_mut(|d| d.insert_persisted(move_orig_id, move_orig_sel));
     ui.data_mut(|d| d.insert_persisted(move_had_moved_id, move_had_moved));
     ui.data_mut(|d| d.insert_persisted(move_blank_id, move_blank));
-    ui.data_mut(|d| d.insert_persisted(move_notes_id, move_notes));
     ui.data_mut(|d| d.insert_persisted(move_min_tick_id, move_min_tick));
     ui.data_mut(|d| d.insert_persisted(scale_state_id, scale_state));
-    ui.data_mut(|d| d.insert_persisted(scale_notes_id, scale_notes));
     ui.data_mut(|d| d.insert_persisted(riff_state_id, riff_state));
     (ghost_notes, hidden_notes, drag_rect)
 }
