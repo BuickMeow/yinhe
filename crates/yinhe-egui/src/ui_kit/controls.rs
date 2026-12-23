@@ -1096,7 +1096,11 @@ pub(crate) fn slider<Num: egui::emath::Numeric>(
         } else {
             tokens.color(ColorRole::Disabled)
         };
-        let fill_rect = egui::Rect::from_min_max(rect.min, egui::pos2(center_x, rect.max.y));
+        // 蓝条是胶囊而不是以数值点为右缘的圆角矩形：
+        // 右端半圆的圆心必须与滑块圆心重合（右缘要多出一个半径），
+        // 最小值时蓝条也是一个直径等于轨道高度的圆，不会缩成纵向胶囊。
+        let fill_right = (center_x + radius).min(rect.max.x);
+        let fill_rect = egui::Rect::from_min_max(rect.min, egui::pos2(fill_right, rect.max.y));
         ui.painter().rect_filled(fill_rect, radius, accent);
         let center = egui::pos2(center_x, rect.center().y);
         ui.painter().circle_filled(
@@ -1986,6 +1990,82 @@ mod tests {
             "最小值时拇指圆心应与左半圆同心：{min_center} vs {}",
             rect.min.x + r
         );
+    }
+
+    /// 蓝色填充胶囊的右半圆圆心与滑块圆心重合，且任何值下都不会窄成纵向胶囊。
+    #[test]
+    fn slider_fill_capsule_aligns_with_thumb_and_never_turns_vertical() {
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(240.0, 60.0))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    let tokens = Tokens::active(ui.ctx());
+                    slider(ui, &tokens, value, 0.0..=1.0, 170.0, "缩放", true, None);
+                },
+                0.0f32,
+            );
+        h.run();
+        let rect = h
+            .query_all_by_role(egui::Role::Slider)
+            .next()
+            .expect("滑块应可查询")
+            .rect();
+        let accent = Tokens::active(&h.ctx).palette.accent;
+
+        fn collect(
+            shape: &egui::Shape,
+            accent: egui::Color32,
+            thumb_x: &mut Option<f32>,
+            fill: &mut Option<egui::epaint::RectShape>,
+        ) {
+            match shape {
+                egui::Shape::Circle(circle) if (circle.radius - 9.0).abs() < 0.1 => {
+                    *thumb_x = Some(circle.center.x);
+                }
+                egui::Shape::Rect(shape) if shape.fill == accent => {
+                    *fill = Some(shape.clone());
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, accent, thumb_x, fill);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for value in [0.0f32, 0.05, 0.5, 0.8, 1.0] {
+            *h.state_mut() = value;
+            h.step();
+            h.step();
+            let mut thumb_x = None;
+            let mut fill = None;
+            for clipped in &h.output().shapes {
+                collect(&clipped.shape, accent, &mut thumb_x, &mut fill);
+            }
+            let thumb_x = thumb_x.expect("应绘制滑块拇指圆");
+            let fill = fill.expect("应绘制蓝色填充胶囊");
+            assert!(
+                fill.rect.width() >= fill.rect.height() - 0.5,
+                "value={value} 蓝色胶囊不应窄成纵向: {:?}",
+                fill.rect
+            );
+            let cap_radius = f32::from(fill.corner_radius.ne);
+            let fill_cap_center = fill.rect.max.x - cap_radius;
+            assert!(
+                (fill_cap_center - thumb_x).abs() < 0.6,
+                "value={value} 蓝色胶囊右半圆圆心应与滑块圆心重合: \
+                 fill_cap={fill_cap_center} thumb={thumb_x} fill={:?}",
+                fill.rect
+            );
+            assert!(
+                fill.rect.min.x >= rect.min.x - 0.01 && fill.rect.max.x <= rect.max.x + 0.01,
+                "value={value} 蓝色胶囊应留在轨道内: {:?} vs {rect:?}",
+                fill.rect
+            );
+        }
     }
 
     /// 双击拇指圆重置到默认值（双击滑轨其它位置不改值）。
