@@ -176,6 +176,10 @@ struct TabPlan {
     icon: egui_material_icons::MaterialIcon,
     selected: bool,
     galley: std::sync::Arc<egui::Galley>,
+    /// 展开完成后的目标宽度（溢出判定与自动滚动使用，避免动画中途抖动）。
+    target_w: f32,
+    /// 选中/展开进度 0..=1（与宽度、底色、图标色和文字显隐共用同一缓动）。
+    progress: f32,
     width: f32,
     rect: egui::Rect,
 }
@@ -384,6 +388,12 @@ fn paint_drop_preview(
     }
 }
 
+/// 标签标题显隐：展开进度约一半后开始淡入，避免胶囊刚展开就整段跳出。
+fn tab_label_alpha(progress: f32) -> f32 {
+    let t = ((progress - 0.45) / (0.90 - 0.45)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// 画一栏的选项卡头并处理点击/拖动；`chips` 收集本栏选项卡矩形。
 ///
 /// 样式对齐 PR 顶部工具栏：island 底 + 方形图标按钮；选中标签展开成
@@ -434,17 +444,22 @@ fn paint_header(
         } else {
             tab_size
         };
-        let anim_id = egui::Id::unique(("rpanel_tab_width", side, ci, kind));
-        let width = ui
-            .ctx()
-            .animate_value_with_time(anim_id, target_w, TAB_ANIM_TIME)
-            .max(tab_size);
+        let progress = crate::ui_kit::animation::animate_f32(
+            ui.ctx(),
+            egui::Id::unique(("rpanel_tab_select", side, ci, kind)),
+            if selected { 1.0 } else { 0.0 },
+            TAB_ANIM_TIME,
+            true,
+        );
+        let width = tab_size + (target_w - tab_size).max(0.0) * progress.clamp(0.0, 1.0);
         plans.push(TabPlan {
             kind,
             label,
             icon: panel_icon(kind),
             selected,
             galley,
+            target_w,
+            progress,
             width,
             rect: egui::Rect::ZERO,
         });
@@ -455,7 +470,7 @@ fn paint_header(
     let inner_right = g.header.max.x - pad_x;
     let avail_w = (inner_right - inner_left).max(0.0);
     let total_w =
-        plans.iter().map(|p| p.width).sum::<f32>() + gap * plans.len().saturating_sub(1) as f32;
+        plans.iter().map(|p| p.target_w).sum::<f32>() + gap * plans.len().saturating_sub(1) as f32;
     let overflow = total_w > avail_w + 0.5;
     let arrows_reserve = if overflow {
         tokens.px(SCROLL_BTN_W) * 2.0 + tokens.px(2.0)
@@ -475,9 +490,9 @@ fn paint_header(
     let last_active: Option<usize> = ui.data(|d| d.get_temp(active_mem_id));
     if last_active != Some(col.active) {
         if let Some(sel_idx) = plans.iter().position(|p| p.selected) {
-            let before: f32 = plans[..sel_idx].iter().map(|p| p.width + gap).sum();
+            let before: f32 = plans[..sel_idx].iter().map(|p| p.target_w + gap).sum();
             let sel_left = before;
-            let sel_right = sel_left + plans[sel_idx].width;
+            let sel_right = sel_left + plans[sel_idx].target_w;
             if sel_left < scroll_x {
                 scroll_x = sel_left;
             } else if sel_right > scroll_x + clip_w {
@@ -517,14 +532,7 @@ fn paint_header(
         crate::widgets::a11y::name_tab(&resp, plan.label.clone(), plan.selected);
         crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", plan.kind.label_key()));
         let hovered = resp.hovered();
-        let anim = crate::ui_kit::animation::duration::MOVE;
-        let select_t = crate::ui_kit::animation::animate_f32(
-            ui.ctx(),
-            egui::Id::unique(("rpanel_tab_select", side, ci, plan.kind)),
-            if plan.selected { 1.0 } else { 0.0 },
-            anim,
-            true,
-        );
+        let select_t = plan.progress;
         let hover_t = crate::ui_kit::animation::animate_f32(
             ui.ctx(),
             egui::Id::unique(("rpanel_tab_hover", side, ci, plan.kind)),
@@ -581,12 +589,17 @@ fn paint_header(
             egui::FontId::new(icon_size, plan.icon.font_family()),
             color,
         );
-        if plan.rect.width() > tab_size + 0.5 {
+        // 文字先让胶囊打开一段再淡入；收起时先淡出再收胶囊。裁剪到标签自身，
+        // 避免动画中间文字溢出到相邻标签。
+        let text_alpha = tab_label_alpha(plan.progress);
+        if text_alpha > 0.0 {
             let pos = egui::pos2(
                 plan.rect.min.x + label_offset,
                 plan.rect.center().y - plan.galley.size().y * 0.5,
             );
-            clip_painter.galley(pos, plan.galley.clone(), color);
+            let text_clip = plan.rect.intersect(tabs_clip);
+            let text_painter = ui.painter().with_clip_rect(text_clip);
+            text_painter.galley(pos, plan.galley.clone(), color.gamma_multiply(text_alpha));
         }
         if hovered {
             crate::widgets::hint::set(ui.ctx(), plan.label.clone());
@@ -933,6 +946,134 @@ mod tests {
             after[1].width() > TAB_H + 4.0,
             "新选中标签应展开：{:?}",
             after[1]
+        );
+    }
+
+    #[test]
+    fn tab_label_reveal_starts_after_capsule_opens() {
+        assert_eq!(tab_label_alpha(0.0), 0.0);
+        assert_eq!(tab_label_alpha(0.44), 0.0);
+        assert_eq!(tab_label_alpha(0.45), 0.0);
+        let mid = tab_label_alpha(0.675);
+        assert!(mid > 0.0 && mid < 1.0, "文字应在中段淡入：{mid}");
+        assert_eq!(tab_label_alpha(0.90), 1.0);
+        assert_eq!(tab_label_alpha(1.0), 1.0);
+    }
+
+    fn find_text_shapes(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                out.push((text.galley.text().to_owned(), text.fallback_color, text.pos))
+            }
+            egui::Shape::Vec(items) => {
+                for item in items {
+                    find_text_shapes(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 展开动画中段：新标签文字透明度处于中间值，且裁剪在标签自身矩形内，
+    /// 不再在宽度刚超过方形按钮时整段瞬间出现。
+    #[test]
+    fn tab_label_fades_in_clipped_to_its_own_rect() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let origin_in = origin.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_step_dt(1.0 / 60.0)
+            .with_size(egui::vec2(340.0, 300.0))
+            .build_ui_state(
+                move |ui, layout: &mut RightPanelLayout| {
+                    let rect = ui.max_rect();
+                    origin_in.set(rect.min);
+                    let mut other = RightPanelLayout::default();
+                    show(
+                        ui,
+                        rect,
+                        DockSide::Right,
+                        layout,
+                        &mut other,
+                        Profile::Daw,
+                        |_ui, _kind, _rect| {},
+                    );
+                },
+                RightPanelLayout {
+                    columns: vec![PanelColumn {
+                        tabs: vec![PanelKind::Track, PanelKind::Channel],
+                        active: 0,
+                        height_weight: 1.0,
+                    }],
+                },
+            );
+        h.run();
+        let origin = origin.get();
+        let tab_rects = |h: &egui_kittest::Harness<'_, RightPanelLayout>| -> Vec<egui::Rect> {
+            h.query_all_by_role(egui::Role::Tab)
+                .map(|n| n.rect().translate(-origin.to_vec2()))
+                .collect()
+        };
+        let before = tab_rects(&h);
+        let pos = before[1].center();
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        // 等展开动画走到文字淡入区间。
+        for _ in 0..5 {
+            h.step();
+        }
+        let tabs = tab_rects(&h);
+        let label = tab_label(PanelKind::Channel, Profile::Daw);
+        let mut shapes = Vec::new();
+        for clipped in &h.output().shapes {
+            find_text_shapes(&clipped.shape, &mut shapes);
+        }
+        let (_, color, text_pos) = shapes
+            .iter()
+            .find(|(text, _, pos)| text == &label && pos.x >= origin.x + tabs[1].min.x - 1.0)
+            .expect("展开中段应绘制新标签标题");
+        assert!(
+            color.a() > 0 && color.a() < 255,
+            "标题应在中段渐显而不是瞬间全亮：{color:?}"
+        );
+        assert!(
+            text_pos.y >= origin.y + tabs[1].min.y && text_pos.y <= origin.y + tabs[1].max.y,
+            "标题应在标签垂直范围内：pos={text_pos:?} tab={:?}",
+            tabs[1]
+        );
+        // 文字裁剪矩形不能超出标签自身右边界（仅允许亚像素误差）。
+        let label_clip = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                let mut tmp = Vec::new();
+                find_text_shapes(&clipped.shape, &mut tmp);
+                tmp.iter()
+                    .any(|(text, _, _)| text == &label)
+                    .then_some(clipped.clip_rect)
+            })
+            .expect("应有裁剪后的标题形状");
+        assert!(
+            label_clip.max.x <= origin.x + tabs[1].max.x + 0.5,
+            "标题裁剪不得溢出标签：clip={label_clip:?} tab={:?}",
+            tabs[1]
         );
     }
 
