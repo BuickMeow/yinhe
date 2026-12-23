@@ -2,6 +2,7 @@
 
 use eframe::egui;
 
+use yinhe_editor_core::document::note_edit::{scale_selection_note_bounds, scale_selection_rect};
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::TimeSigEvent;
 
@@ -20,6 +21,26 @@ fn snapped_main_tick(
     let raw = main_px_to_tick_dir(view, main_px);
     let tick = crate::view_interaction::snap_tick(raw, quantize, ppq, bar_line_data);
     (tick, cross_px)
+}
+
+/// 变速提交跨度：拖拽预览与松手提交共用同一取整规则。
+fn resolved_scale_span(raw_span: f64) -> f64 {
+    raw_span.round().max(1.0)
+}
+
+/// 当前变速比例下的选框预览（与核心 scale_sel_ticks 共用映射）。
+fn scale_preview_rects(
+    sel_rect: &yinhe_editor_core::edit_state::SelRectState,
+    t0: f64,
+    old_span: f64,
+    new_span: f64,
+) -> Vec<(f64, f64, u8, u8)> {
+    let factor = new_span / old_span;
+    sel_rect
+        .rects
+        .iter()
+        .map(|&r| scale_selection_rect(t0, factor, r))
+        .collect()
 }
 
 /// 按最终跨度重建选区变速 ghost 与 hidden（拖拽帧与松手帧共用）。
@@ -42,13 +63,12 @@ fn rebuild_scale_ghost(
     let (tick_lo, tick_hi) = view.visible_tick_range(music_rect.width());
     let (key_lo, key_hi) =
         view.visible_cross_range(view.cross_axis_len(content_rect.width(), content_rect.height()));
-    let scale = |v: f64| (t0 + (v - t0) * factor).round().max(t0);
     for info in notes.iter() {
         if info.key < key_lo || info.key > key_hi {
             continue;
         }
-        let new_start = scale(f64::from(info.start_tick)) as u32;
-        let new_end = (scale(f64::from(info.end_tick)) as u32).max(new_start.saturating_add(1));
+        let (new_start, new_end) =
+            scale_selection_note_bounds(t0, factor, info.start_tick, info.end_tick);
         if f64::from(new_start) >= tick_hi || f64::from(new_end) <= tick_lo {
             continue;
         }
@@ -92,9 +112,10 @@ pub(crate) fn sel_scale_frame(
         let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
         let local = egui::pos2(local_x, local_y);
         let (tick, _) = snapped_main_tick(view, local, quantize, ppq, bar_line_data);
-        let new_span = (tick - t0).max(min_span);
+        let new_span = resolved_scale_span((tick - t0).max(min_span));
         let dt = (new_span - old_span).round() as i64;
-        sel_rect.update_resize(dt);
+        let preview = scale_preview_rects(sel_rect, t0, old_span, new_span);
+        sel_rect.set_preview_rects(preview);
 
         // ghost：选中音符相对 t0 等比缩放，原位置隐藏。
         rebuild_scale_ghost(
@@ -124,8 +145,7 @@ pub(crate) fn sel_scale_frame(
             let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
             let local = egui::pos2(local_x, local_y);
             let (tick, _) = snapped_main_tick(view, local, quantize, ppq, bar_line_data);
-            let new_span = (tick - t0).max(min_span);
-            let committed_span = new_span.round().max(1.0);
+            let committed_span = resolved_scale_span((tick - t0).max(min_span));
             *selection_scale_delta = Some(committed_span as u64);
             // 松手帧保留最终预览：ghost/hidden 按提交后的整数跨度生成，
             // 选框用 preview_rects 显示最终范围，等模型刷新后再撤掉。
@@ -138,16 +158,7 @@ pub(crate) fn sel_scale_frame(
                 old_span,
                 committed_span,
             );
-            let factor = committed_span / old_span;
-            let preview: Vec<_> = sel_rect
-                .rects
-                .iter()
-                .map(|&(ts, te, kl, kh)| {
-                    let nts = (t0 + (ts - t0) * factor).round().max(0.0);
-                    let nte = (t0 + (te - t0) * factor).round().max(nts + 1.0);
-                    (nts, nte, kl, kh)
-                })
-                .collect();
+            let preview = scale_preview_rects(sel_rect, t0, old_span, committed_span);
             sel_rect.cancel_resize();
             sel_rect.set_preview_rects(preview);
         } else {

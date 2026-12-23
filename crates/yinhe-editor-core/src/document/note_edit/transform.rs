@@ -8,6 +8,76 @@ use crate::history::{NoteDelta, UndoAction};
 
 use super::FlipAxis;
 
+/// 自由变换的时间映射：`v' = anchor + (v - anchor) * factor`，四舍五入并夹到 tick 范围。
+///
+/// 核心提交与 UI 预览共用，避免两边取整/边界规则漂移。
+pub fn map_transform_tick(v: f64, time: Option<(f64, f64)>) -> f64 {
+    match time {
+        Some((anchor, factor)) => (anchor + (v - anchor) * factor)
+            .round()
+            .clamp(0.0, f64::from(u32::MAX)),
+        None => v,
+    }
+}
+
+/// 自由变换的音高映射：四舍五入并夹到 `0..=MAX_KEY`。
+pub fn map_transform_key(key: u8, pitch: Option<(f32, f32)>) -> u8 {
+    match pitch {
+        Some((anchor, factor)) => (anchor + (f32::from(key) - anchor) * factor)
+            .round()
+            .clamp(0.0, yinhe_types::MAX_KEY as f32) as u8,
+        None => key,
+    }
+}
+
+/// 自由变换后的选框矩形：tick 按同一映射，且保证 `t1 > t0`；key 两端排序。
+pub fn map_transform_rect(
+    rect: (f64, f64, u8, u8),
+    time: Option<(f64, f64)>,
+    pitch: Option<(f32, f32)>,
+) -> (f64, f64, u8, u8) {
+    let (t0, t1, k0, k1) = rect;
+    let nt0 = map_transform_tick(t0, time);
+    let nt1 = map_transform_tick(t1, time)
+        .max(nt0 + 1.0)
+        .min(f64::from(u32::MAX));
+    let a = map_transform_key(k0, pitch);
+    let b = map_transform_key(k1, pitch);
+    (nt0, nt1, a.min(b), a.max(b))
+}
+
+/// 选框整体变速的单个 tick 映射：`t0 + (v - t0) * factor`，四舍五入、不小于
+/// `t0` 并夹到 u32 tick 上限。核心提交与 UI ghost/选框预览共用。
+pub fn map_scaled_tick(t0: f64, factor: f64, v: f64) -> f64 {
+    let s = (t0 + (v - t0) * factor).round().max(t0);
+    s.clamp(0.0, f64::from(u32::MAX))
+}
+
+/// 选框整体变速后的 `(start, end)`：保持 `end >= start + 1`。
+pub fn scale_selection_note_bounds(t0: f64, factor: f64, start: u32, end: u32) -> (u32, u32) {
+    let new_start = map_scaled_tick(t0, factor, f64::from(start)) as u32;
+    let min_end = f64::from(new_start.saturating_add(1));
+    let new_end = map_scaled_tick(t0, factor, f64::from(end))
+        .max(min_end)
+        .min(f64::from(u32::MAX)) as u32;
+    (new_start, new_end)
+}
+
+/// 选框整体变速后的一对 tick 边界（选框/选框矩形共用）。
+pub fn scale_selection_tick_pair(t0: f64, factor: f64, a: f64, b: f64) -> (f64, f64) {
+    let na = map_scaled_tick(t0, factor, a);
+    let nb = map_scaled_tick(t0, factor, b)
+        .max(na + 1.0)
+        .min(f64::from(u32::MAX));
+    (na, nb)
+}
+
+/// 选框整体变速后的选框矩形：tick 两端按同一比例缩放，key/track 不动。
+pub fn scale_selection_rect(t0: f64, factor: f64, rect: (f64, f64, u8, u8)) -> (f64, f64, u8, u8) {
+    let (nt0, nt1) = scale_selection_tick_pair(t0, factor, rect.0, rect.1);
+    (nt0, nt1, rect.2, rect.3)
+}
+
 impl Document {
     /// Transpose all selected notes by `semitones`. Returns an `UndoAction` if any notes were transposed.
     ///
@@ -95,16 +165,7 @@ impl Document {
             return None; // 跨度相同：无操作
         }
         let factor = new_span as f64 / span as f64;
-        let scale_tick = |v: u64| -> u64 {
-            let s = (t0 as f64 + (v as f64 - t0 as f64) * factor)
-                .round()
-                .max(t0 as f64);
-            if s > u32::MAX as f64 {
-                u32::MAX as u64
-            } else {
-                s as u64
-            }
-        };
+        let t0_f = t0 as f64;
 
         let model = Arc::make_mut(&mut self.data.model);
         let originals = batch_ops::remove_selected(model, &self.edit.selected);
@@ -116,8 +177,8 @@ impl Document {
             std::collections::HashMap::new();
         let mut changed = false;
         for (note, key) in &originals {
-            let new_start = scale_tick(note.start_tick as u64) as u32;
-            let new_end = scale_tick(note.end_tick as u64).max(new_start as u64 + 1) as u32;
+            let (new_start, new_end) =
+                scale_selection_note_bounds(t0_f, factor, note.start_tick, note.end_tick);
             if new_start != note.start_tick || new_end != note.end_tick {
                 changed = true;
             }
@@ -302,24 +363,8 @@ impl Document {
         if self.edit.selected.is_empty() {
             return None;
         }
-        let map_tick = |v: u32| -> u32 {
-            match time {
-                Some((anchor, factor)) => {
-                    let n = (anchor + (f64::from(v) - anchor) * factor).round();
-                    n.clamp(0.0, f64::from(u32::MAX)) as u32
-                }
-                None => v,
-            }
-        };
-        let map_key = |k: u8| -> u8 {
-            match pitch {
-                Some((anchor, factor)) => (anchor + (f32::from(k) - anchor) * factor)
-                    .round()
-                    .clamp(0.0, yinhe_types::MAX_KEY as f32)
-                    as u8,
-                None => k,
-            }
-        };
+        let map_tick = |v: u32| -> u32 { map_transform_tick(f64::from(v), time) as u32 };
+        let map_key = |k: u8| -> u8 { map_transform_key(k, pitch) };
         let model = Arc::make_mut(&mut self.data.model);
         let originals = batch_ops::remove_selected(model, &self.edit.selected);
         if originals.is_empty() {

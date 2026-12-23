@@ -139,6 +139,41 @@ fn run_sel_frame_full(
     track_selected: &std::collections::HashSet<u16>,
     write_track: Option<u16>,
 ) -> SelFrameOutFull {
+    run_sel_frame_full_quantize(
+        ctx,
+        raw,
+        view,
+        midi,
+        selected,
+        cursor_tick,
+        note_drag_delta,
+        note_resize_delta,
+        selection_scale_delta,
+        riff_repeat,
+        sel_rect,
+        track_selected,
+        write_track,
+        QuantizePreset::Fraction(1, 16),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sel_frame_full_quantize(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    view: &mut yinhe_types::PianoRollView,
+    midi: &dyn yinhe_types::NoteSource,
+    selected: &mut yinhe_core::Selection,
+    cursor_tick: &mut Option<f64>,
+    note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
+    note_resize_delta: &mut Option<(yinhe_editor_core::ResizeSide, i64)>,
+    selection_scale_delta: &mut Option<u64>,
+    riff_repeat: &mut Option<(i64, i64)>,
+    sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
+    track_selected: &std::collections::HashSet<u16>,
+    write_track: Option<u16>,
+    quantize: QuantizePreset,
+) -> SelFrameOutFull {
     let mut out = SelFrameOutFull {
         note_event: None,
         previews: Vec::new(),
@@ -167,7 +202,7 @@ fn run_sel_frame_full(
             view,
             Some(midi),
             selected,
-            QuantizePreset::Fraction(1, 16),
+            quantize,
             480,
             None,
             10000.0,
@@ -573,6 +608,114 @@ fn scale_drag_release_keeps_final_ghost_and_selection_preview() {
         sel_rect.rects,
         vec![(0.0, 480.0, 100, 110)],
         "正式选框仍为原值，由提交缩放正式落位"
+    );
+}
+
+/// 回归：量化关闭时指针 tick 可为小数，拖动预览必须和提交使用同一个取整跨度。
+/// 曾用未取整 span 计算 ghost，命中提交跨度取整后位置会差 1 tick。
+#[test]
+fn scale_drag_fractional_pointer_uses_committed_span() {
+    let ctx = egui::Context::default();
+    store_drag_mode(&ctx, SelectionDragMode::Scale);
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(100, 0, 240, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 480, 100, 110, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 480.0, 100, 110), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let mut selection_scale_delta = None;
+    let mut riff_repeat = None;
+    let mut frame = |raw| {
+        run_sel_frame_full_quantize(
+            &ctx,
+            raw,
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut selection_scale_delta,
+            &mut riff_repeat,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+            QuantizePreset::Off,
+        )
+    };
+    let press = egui::pos2(480.0, 225.0);
+    // 拖到 600.5 tick：span=600.5，提交取整为 601。
+    let drag = egui::pos2(600.5, 225.0);
+    let _ = frame(press_event(press));
+    let drag_out = frame(drag_event(drag));
+    let out = frame(release_event(drag));
+    assert_eq!(out.scale_delta, Some(601));
+    assert_eq!(
+        drag_out.ghosts, out.ghosts,
+        "拖动帧 ghost 必须与松手提交帧一致（span=601）"
+    );
+    assert_eq!(
+        out.ghosts,
+        vec![(0, 301, 100, 0, 100)],
+        "0..240 按 601/480 缩放后末点 = round(300.5) = 301"
+    );
+}
+
+/// 回归：组拖越界时预览与核心提交一样把单个音符起点夹到 0，
+/// 而不是丢弃越界音符导致预览少音符。
+#[test]
+fn note_drag_negative_offsets_clamp_ghosts_to_zero_like_commit() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 0, 120, 0, 100), (90, 120, 240, 0, 100)]);
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 240, 90, 90, 0, 0);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 240.0, 90, 90), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let mut selection_scale_delta = None;
+    let mut riff_repeat = None;
+    let mut frame = |raw| {
+        run_sel_frame_full(
+            &ctx,
+            raw,
+            &mut view,
+            &midi,
+            &mut selected,
+            &mut cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut selection_scale_delta,
+            &mut riff_repeat,
+            &mut sel_rect,
+            &std::collections::HashSet::new(),
+            Some(0),
+        )
+    };
+    // press tick 180（选中音符内），拖到 tick 60 → dt = -120。
+    let press = egui::pos2(180.0, 375.0);
+    let drag = egui::pos2(60.0, 375.0);
+    let _ = frame(press_event(press));
+    let drag_out = frame(drag_event(drag));
+    let out = frame(release_event(drag));
+    let mut drag_ghosts = drag_out.ghosts.clone();
+    drag_ghosts.sort_unstable();
+    assert_eq!(
+        drag_ghosts,
+        vec![(0, 120, 90, 0, 100), (0, 120, 90, 0, 100)],
+        "0..120 保持在 0..120，120..240 夹到 0..120"
+    );
+    assert_eq!(out.ghost_count, 2, "松手帧保留最终预览");
+    assert_eq!(
+        note_drag_delta,
+        Some(crate::piano_view::NoteDragDelta::chromatic(-120, 0, false))
     );
 }
 

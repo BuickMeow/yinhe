@@ -7,6 +7,44 @@ use crate::document::Document;
 use crate::edit_state::ResizeSide;
 use crate::history::{NoteDelta, UndoAction};
 
+/// 音符拉伸允许的最短 gate：不超过当前量化格，原本更短的音符保持原长度下限。
+///
+/// 核心提交与 UI 预览/提示共用，避免拖拽预览与落盘结果不一致。
+pub fn note_min_gate(gate: u32, min_gate: u32) -> u32 {
+    gate.min(min_gate.max(1)).max(1)
+}
+
+/// 单边拉伸后的 `(start_tick, end_tick)`。
+///
+/// `min_gate` 为量化格；每个音符独立按 [`note_min_gate`] 夹紧，右端不越过 u32。
+pub fn resize_note_bounds(
+    side: ResizeSide,
+    start: u32,
+    end: u32,
+    dt: i64,
+    min_gate: u32,
+) -> (u32, u32) {
+    let min_g = i64::from(note_min_gate(end.saturating_sub(start), min_gate));
+    match side {
+        ResizeSide::Left => {
+            let new_start = (i64::from(start) + dt).clamp(0, i64::from(end) - min_g) as u32;
+            (new_start, end)
+        }
+        ResizeSide::Right => {
+            let new_end =
+                (i64::from(end) + dt).clamp(i64::from(start) + min_g, i64::from(u32::MAX)) as u32;
+            (start, new_end)
+        }
+    }
+}
+
+/// 音符时间平移后的起点：下限 0、上限 u32。预览与提交共用。
+pub fn translate_note_tick(tick: u32, delta: i64) -> u32 {
+    i64::from(tick)
+        .saturating_add(delta)
+        .clamp(0, i64::from(u32::MAX)) as u32
+}
+
 impl Document {
     /// Move all selected notes by (delta_ticks, delta_keys).
     ///
@@ -89,7 +127,7 @@ impl Document {
                         moved_ids.insert(n.id);
                     }
                     let length = n.end_tick - n.start_tick;
-                    n.start_tick = (n.start_tick as i64 + delta_ticks) as u32;
+                    n.start_tick = translate_note_tick(n.start_tick, delta_ticks);
                     n.end_tick = n.start_tick + length;
                 });
                 model.rebuild_dirty();
@@ -128,7 +166,7 @@ impl Document {
         // - ReplaceTarget：删除目标重叠音符并移动（原消失，目标被覆盖）
         for (note, old_key) in &originals {
             let new_key = pitch.map_key(*old_key);
-            let new_tick = (note.start_tick as i64 + delta_ticks).max(0) as u32;
+            let new_tick = translate_note_tick(note.start_tick, delta_ticks);
             let original = (*note, *old_key);
             // 「允许新重叠音符」关闭：目标位置与非本次移动的已有音符重叠
             // （移动集合已先移除，检查看不到它们）→ 按 behavior 处理。
@@ -228,8 +266,6 @@ impl Document {
             return None;
         }
         let min_gate_limit = min_gate.max(1);
-        // 下限：长音符收缩到一个量化格为止；原本就短于量化的音符以自身为下限。
-        let note_min_gate = |gate: u32| -> i64 { i64::from(gate.min(min_gate_limit).max(1)) };
 
         // ── 快速路径：无 clamp、目标无重叠 → 逐桶原地改（操作式 undo）──
         // 判定全部流式只读（不物化）；target 区域用平移后的选框近似
@@ -242,16 +278,15 @@ impl Document {
             let mut ok = true;
             batch_ops::for_each_selected(model, &selection_before, |n, _| {
                 hit_any = true;
+                let min_g = i64::from(note_min_gate(n.end_tick - n.start_tick, min_gate_limit));
                 match side {
                     ResizeSide::Left => {
-                        let min_g = note_min_gate(n.end_tick - n.start_tick);
                         let ns = n.start_tick as i64 + dt;
                         if ns < 0 || ns > n.end_tick as i64 - min_g {
                             ok = false;
                         }
                     }
                     ResizeSide::Right => {
-                        let min_g = note_min_gate(n.end_tick - n.start_tick);
                         let ne = n.end_tick as i64 + dt;
                         if ne < n.start_tick as i64 + min_g || ne > u32::MAX as i64 {
                             ok = false;
@@ -289,13 +324,11 @@ impl Document {
                     resized_ids.insert(n.id);
                 }
                 let old_start = n.start_tick;
+                let (new_start, new_end) =
+                    resize_note_bounds(side, n.start_tick, n.end_tick, dt, min_gate_limit);
                 match side {
-                    ResizeSide::Left => {
-                        n.start_tick = (n.start_tick as i64 + dt) as u32;
-                    }
-                    ResizeSide::Right => {
-                        n.end_tick = (n.end_tick as i64 + dt) as u32;
-                    }
+                    ResizeSide::Left => n.start_tick = new_start,
+                    ResizeSide::Right => n.end_tick = new_end,
                 }
                 // 记录"最近修改长度"（同轨取时间最晚，左拉伸用原 start 比较）
                 let gate = n.end_tick - n.start_tick;
@@ -342,29 +375,17 @@ impl Document {
         let mut moved_after: Vec<(yinhe_types::Note, u8)> = Vec::new();
         let mut blocked_any = false;
         for (note, old_key) in &originals {
+            let (new_start, new_end) =
+                resize_note_bounds(side, note.start_tick, note.end_tick, dt, min_gate_limit);
             let new_note = match side {
-                ResizeSide::Left => {
-                    // start_tick += dt，clamp 到 [0, end_tick - min_gate]
-                    let min_g = note_min_gate(note.end_tick - note.start_tick);
-                    let new_start = (note.start_tick as i64 + dt)
-                        .max(0)
-                        .min(note.end_tick as i64 - min_g)
-                        as u32;
-                    yinhe_types::Note {
-                        start_tick: new_start,
-                        ..*note
-                    }
-                }
-                ResizeSide::Right => {
-                    // end_tick += dt，clamp 到 [start_tick + min_gate, u32::MAX]
-                    let min_g = note_min_gate(note.end_tick - note.start_tick);
-                    let new_end =
-                        (note.end_tick as i64 + dt).max(note.start_tick as i64 + min_g) as u32;
-                    yinhe_types::Note {
-                        end_tick: new_end,
-                        ..*note
-                    }
-                }
+                ResizeSide::Left => yinhe_types::Note {
+                    start_tick: new_start,
+                    ..*note
+                },
+                ResizeSide::Right => yinhe_types::Note {
+                    end_tick: new_end,
+                    ..*note
+                },
             };
             // 「允许新重叠音符」关闭：拉伸后与已有音符重叠 → 该音符保持原样。
             // （选中集合已移除，检查看不到它们，批次内部互不影响）

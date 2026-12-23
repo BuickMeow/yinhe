@@ -84,49 +84,29 @@ impl EditState {
 
     /// 音符选框 tick 范围相对 t0 等比缩放
     pub fn scale_sel_ticks(&mut self, t0: u64, factor: f64) {
-        let scale = |v: u64| -> u64 {
-            let s = (t0 as f64 + (v as f64 - t0 as f64) * factor)
-                .round()
-                .max(t0 as f64);
-            if s > u32::MAX as f64 {
-                u32::MAX as u64
-            } else {
-                s as u64
-            }
-        };
-        let scale_rect = |ts: &mut u64, te: &mut u64| {
-            let nts = scale(*ts);
-            let nte = scale(*te).max(nts + 1);
-            *ts = nts;
-            *te = nte;
+        let t0 = t0 as f64;
+        let scale_f = |a: f64, b: f64| -> (f64, f64) {
+            crate::document::note_edit::scale_selection_tick_pair(t0, factor, a, b)
         };
         for r in &mut self.selected.rects {
-            let mut ts = r.0 as u64;
-            let mut te = r.1 as u64;
-            scale_rect(&mut ts, &mut te);
-            r.0 = ts as u32;
-            r.1 = te as u32;
+            let (nts, nte) = scale_f(f64::from(r.0), f64::from(r.1));
+            r.0 = nts as u32;
+            r.1 = nte as u32;
         }
         for r in &mut self.sel_rect.rects {
-            let mut ts = r.0 as u64;
-            let mut te = r.1 as u64;
-            scale_rect(&mut ts, &mut te);
-            r.0 = ts as f64;
-            r.1 = te as f64;
+            let (nts, nte) = scale_f(r.0, r.1);
+            r.0 = nts;
+            r.1 = nte;
         }
         for r in &mut self.arr_sel_rect {
-            let mut ts = r.0 as u64;
-            let mut te = r.1 as u64;
-            scale_rect(&mut ts, &mut te);
-            r.0 = ts as f64;
-            r.1 = te as f64;
+            let (nts, nte) = scale_f(r.0, r.1);
+            r.0 = nts;
+            r.1 = nte;
         }
         for r in &mut self.chan_ar_sel {
-            let mut ts = r.t_start as u64;
-            let mut te = r.t_end as u64;
-            scale_rect(&mut ts, &mut te);
-            r.t_start = ts as f64;
-            r.t_end = te as f64;
+            let (nts, nte) = scale_f(r.t_start, r.t_end);
+            r.t_start = nts;
+            r.t_end = nte;
         }
     }
 
@@ -169,39 +149,17 @@ impl EditState {
     /// 自由变换提交后同步选中集合与 PR 选框的时间/音高范围。
     /// `time = (anchor_tick, factor)`，`pitch = (anchor_key, factor)`。
     pub fn transform_sel_bounds(&mut self, time: Option<(f64, f64)>, pitch: Option<(f32, f32)>) {
-        let map_t = |v: f64| -> f64 {
-            match time {
-                Some((anchor, factor)) => (anchor + (v - anchor) * factor)
-                    .round()
-                    .clamp(0.0, f64::from(u32::MAX)),
-                None => v,
-            }
-        };
-        let map_k = |k: u8| -> u8 {
-            match pitch {
-                Some((anchor, factor)) => (anchor + (f32::from(k) - anchor) * factor)
-                    .round()
-                    .clamp(0.0, MAX_KEY as f32) as u8,
-                None => k,
-            }
-        };
+        use crate::document::note_edit::map_transform_rect;
         for r in &mut self.selected.rects {
-            let nts = map_t(f64::from(r.0)) as u32;
-            let nte = (map_t(f64::from(r.1)) as u32).max(nts.saturating_add(1));
-            r.0 = nts;
-            r.1 = nte;
-            let (a, b) = (map_k(r.2), map_k(r.3));
-            r.2 = a.min(b);
-            r.3 = a.max(b);
+            let mapped =
+                map_transform_rect((f64::from(r.0), f64::from(r.1), r.2, r.3), time, pitch);
+            r.0 = mapped.0 as u32;
+            r.1 = mapped.1 as u32;
+            r.2 = mapped.2;
+            r.3 = mapped.3;
         }
         for r in &mut self.sel_rect.rects {
-            let nts = map_t(r.0);
-            let nte = map_t(r.1).max(nts + 1.0);
-            r.0 = nts;
-            r.1 = nte;
-            let (a, b) = (map_k(r.2), map_k(r.3));
-            r.2 = a.min(b);
-            r.3 = a.max(b);
+            *r = map_transform_rect(*r, time, pitch);
         }
     }
 }

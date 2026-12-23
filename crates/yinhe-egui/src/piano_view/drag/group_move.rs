@@ -6,6 +6,7 @@
 
 use eframe::egui;
 
+use yinhe_editor_core::document::note_edit::translate_note_tick;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{NoteSource, PitchLayout, PitchShift, ScaleViewMode, TimeSigEvent};
 
@@ -178,11 +179,8 @@ fn collect_visible_drag(
         src_key_hi,
     );
     for info in source_notes {
-        let new_tick_i = i64::from(info.start_tick) + dt;
-        if new_tick_i < 0 || new_tick_i > i64::from(u32::MAX) {
-            continue;
-        }
-        let new_tick = new_tick_i as u32;
+        // 与核心 move_selected_notes_pitch 同一平移/下限规则（越界夹到 0）。
+        let new_tick = translate_note_tick(info.start_tick, dt);
         let new_key = pitch.map_key(info.key);
         let length = info.end_tick - info.start_tick;
         let new_end = new_tick.saturating_add(length);
@@ -201,15 +199,40 @@ fn collect_visible_drag(
     (ghosts, hidden, previews)
 }
 
-/// 组拖时间位移：约束最早音符不越过 0，返回实际有效位移。
-fn effective_group_dt(
-    drag_notes: Option<&std::sync::Arc<Vec<super::SelDragNoteInfo>>>,
-    raw_dt: i64,
-) -> i64 {
-    match drag_notes.and_then(|notes| notes.iter().map(|n| n.start_tick).min()) {
-        Some(min_start) => (i64::from(min_start) + raw_dt).max(0) - i64::from(min_start),
-        None => raw_dt,
-    }
+/// 指针位置对应的组拖位移与音高变换（拖动帧与松手帧共用同一目标查询）。
+#[allow(clippy::too_many_arguments)]
+fn note_drag_pointer(
+    ui: &egui::Ui,
+    view: &yinhe_types::PianoRollView,
+    content_rect: egui::Rect,
+    music_rect: egui::Rect,
+    pos: egui::Pos2,
+    quantize: QuantizePreset,
+    ppq: u32,
+    bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    layout: &PitchLayout,
+    row_range: Option<(i32, i32)>,
+    origin_tick: f64,
+    origin_key: f64,
+    lock_vertical: bool,
+) -> (i64, PitchShift) {
+    let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
+    let (main_px, cross_px) = main_cross_x_y(view, (local_x, local_y));
+    let raw_tick = main_px_to_tick_dir(view, main_px);
+    let snapped_tick = crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
+    let current_key = view.cross_px_to_key(cross_px);
+    let dt = super::free_quant::delta(
+        ui,
+        "free_quant_note_drag",
+        raw_tick,
+        origin_tick,
+        snapped_tick,
+        quantize,
+        ppq,
+        main_px,
+    );
+    let pitch = pitch_for_drag(layout, row_range, origin_key, current_key, lock_vertical);
+    (dt, pitch)
 }
 
 /// 选区整体移动状态机（note_drag）：拖拽中更新 ghost/预览/选框，
@@ -247,27 +270,23 @@ pub(crate) fn note_drag_frame(
             && let Some(pos) = pointer.hover_pos()
         {
             drag_scroll_and_clamp(ui, view, content_rect, music_rect, total_ticks, pos);
-
-            let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
-            let (main_px, cross_px) = main_cross_x_y(view, (local_x, local_y));
-            let raw_tick = main_px_to_tick_dir(view, main_px);
-            let snapped_tick =
-                crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
-            let current_key = view.cross_px_to_key(cross_px);
-            let raw_dt = super::free_quant::delta(
-                ui,
-                "free_quant_note_drag",
-                raw_tick,
-                origin_tick,
-                snapped_tick,
-                quantize,
-                ppq,
-                main_px,
-            );
-            let dt = effective_group_dt(state.drag_notes.as_ref(), raw_dt);
             // 垂直选框（垂直工具或空区域框选自动生成的全键选框）：只能水平移动。
             let lock_vertical = vertical || sel_rect.has_auto_vertical();
-            let pitch = pitch_for_drag(&layout, row_range, origin_key, current_key, lock_vertical);
+            let (dt, pitch) = note_drag_pointer(
+                ui,
+                view,
+                content_rect,
+                music_rect,
+                pos,
+                quantize,
+                ppq,
+                bar_line_data,
+                &layout,
+                row_range,
+                origin_tick,
+                origin_key,
+                lock_vertical,
+            );
 
             if dt != 0 || !pitch.is_zero() {
                 state.note_drag_had_moved = true;
@@ -334,25 +353,22 @@ pub(crate) fn note_drag_frame(
             let mut dt = 0i64;
             let mut pitch = PitchShift::Semitones(0);
             if let Some(pos) = pointer.hover_pos() {
-                let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
-                let (main_px, cross_px) = main_cross_x_y(view, (local_x, local_y));
-                let raw_tick = main_px_to_tick_dir(view, main_px);
-                let snapped_tick =
-                    crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
-                let current_key = view.cross_px_to_key(cross_px);
-                let raw_dt = super::free_quant::delta(
+                let lock_vertical = vertical || sel_rect.has_auto_vertical();
+                (dt, pitch) = note_drag_pointer(
                     ui,
-                    "free_quant_note_drag",
-                    raw_tick,
-                    origin_tick,
-                    snapped_tick,
+                    view,
+                    content_rect,
+                    music_rect,
+                    pos,
                     quantize,
                     ppq,
-                    main_px,
+                    bar_line_data,
+                    &layout,
+                    row_range,
+                    origin_tick,
+                    origin_key,
+                    lock_vertical,
                 );
-                dt = effective_group_dt(state.drag_notes.as_ref(), raw_dt);
-                let lock_vertical = vertical || sel_rect.has_auto_vertical();
-                pitch = pitch_for_drag(&layout, row_range, origin_key, current_key, lock_vertical);
                 if dt != 0 || !pitch.is_zero() {
                     state.note_drag_had_moved = true;
                 }

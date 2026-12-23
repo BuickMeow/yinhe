@@ -291,3 +291,38 @@ fn transform_selected_notes_scales_pitch_and_time_from_anchor() {
     assert_eq!(bucket_60.len(), 3, "所有音符允许折叠到同一 key");
     assert!(doc.data.model.notes[62].is_empty());
 }
+
+/// 共用映射规则：自由变换预览与提交同一取整，选框保持非空宽度。
+#[test]
+fn shared_transform_mapping_rounds_and_clamps() {
+    assert_eq!(map_transform_tick(150.0, Some((100.0, 0.5))), 125.0);
+    assert_eq!(map_transform_tick(-100.0, Some((0.0, 2.0))), 0.0);
+    assert_eq!(
+        map_transform_tick(f64::from(u32::MAX), Some((0.0, 2.0))),
+        f64::from(u32::MAX)
+    );
+    assert_eq!(map_transform_key(60, Some((60.0, 0.5))), 60);
+    assert_eq!(
+        map_transform_key(200, Some((0.0, 2.0))),
+        yinhe_types::MAX_KEY
+    );
+    assert_eq!(
+        map_transform_rect((100.0, 100.0, 70, 60), None, Some((60.0, 0.5))),
+        (100.0, 101.0, 60, 65)
+    );
+}
+
+/// 共用变速规则：小数组件按四舍五入并保持 gate >= 1，与 core 提交一致。
+#[test]
+fn shared_scale_bounds_match_core_rounding() {
+    // 跨度 480 → 601：240 * 601/480 = 300.5 → round = 301。
+    assert_eq!(
+        scale_selection_note_bounds(0.0, 601.0 / 480.0, 0, 240),
+        (0, 301)
+    );
+    assert_eq!(scale_selection_note_bounds(0.0, 0.01, 100, 100), (1, 2));
+    assert_eq!(
+        scale_selection_rect(0.0, 601.0 / 480.0, (0.0, 480.0, 100, 110)),
+        (0.0, 601.0, 100, 110)
+    );
+}

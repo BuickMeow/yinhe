@@ -483,3 +483,20 @@ fn move_with_velocity_filter_moves_subset_and_undo_restores() {
         "k62 从未移动"
     );
 }
+
+/// 共用拉伸/平移规则：左缘收缩受 min_gate 约束，右缘扩展不越过 u32。
+#[test]
+fn shared_resize_and_translate_helpers_clamp() {
+    assert_eq!(note_min_gate(480, 120), 120);
+    assert_eq!(note_min_gate(20, 120), 20);
+    assert_eq!(
+        resize_note_bounds(ResizeSide::Left, 100, 580, 1000, 120),
+        (460, 580)
+    );
+    assert_eq!(
+        resize_note_bounds(ResizeSide::Right, 100, 580, -1000, 120),
+        (100, 220)
+    );
+    assert_eq!(translate_note_tick(100, -150), 0);
+    assert_eq!(translate_note_tick(100, 50), 150);
+}

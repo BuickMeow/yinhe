@@ -147,7 +147,8 @@ impl Document {
                 let orig_note = *find_drag_note(model, *track, *start_tick, *key, *id)?;
                 let new_key =
                     ((*key as i32) + delta_keys).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
-                let new_tick = (orig_note.start_tick as i64 + delta_ticks).max(0) as u32;
+                let new_tick =
+                    super::note_edit::translate_note_tick(orig_note.start_tick, *delta_ticks);
 
                 if *delta_ticks != 0 || *delta_keys != 0 {
                     // 「允许新重叠音符」关闭：目标与已有音符重叠 → 拒绝移动（模型不动，无 undo）

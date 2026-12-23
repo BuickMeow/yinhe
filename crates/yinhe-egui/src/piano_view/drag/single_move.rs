@@ -2,12 +2,92 @@
 
 use eframe::egui;
 
+use yinhe_editor_core::document::note_edit::translate_note_tick;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::TimeSigEvent;
 
 use super::interact::{clamped_local, drag_scroll_and_clamp};
 use super::state::SelDragFrameState;
 use crate::selection::drag::{main_cross_x_y, main_px_to_tick_dir};
+
+/// 单音符移动的目标结果：有效位移与吸附后的新位置。
+#[derive(Clone, Copy)]
+struct SingleMoveTarget {
+    new_start: u32,
+    new_key: u8,
+    eff_dt: i64,
+    eff_dk: i32,
+}
+
+/// 指针位置对应的单音符移动目标（预览与提交共用同一套吸附/边界规则）。
+#[allow(clippy::too_many_arguments)]
+fn resolve_single_move_target(
+    ui: &egui::Ui,
+    view: &yinhe_types::PianoRollView,
+    content_rect: egui::Rect,
+    music_rect: egui::Rect,
+    pos: egui::Pos2,
+    quantize: QuantizePreset,
+    ppq: u32,
+    bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    orig_start: u32,
+    orig_key: u8,
+    press_tick: f64,
+    vertical: bool,
+) -> SingleMoveTarget {
+    let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
+    let (main_px, cross_px) = main_cross_x_y(view, (local_x, local_y));
+    let raw_tick = main_px_to_tick_dir(view, main_px);
+    let snapped_tick = crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
+    let raw_dt = super::free_quant::delta(
+        ui,
+        "free_quant_sel_note",
+        raw_tick,
+        press_tick,
+        snapped_tick,
+        quantize,
+        ppq,
+        main_px,
+    );
+    let raw_dk = if vertical {
+        0
+    } else {
+        i32::from(view.cross_px_to_key(cross_px)) - i32::from(orig_key)
+    };
+    let new_start = translate_note_tick(orig_start, raw_dt);
+    let new_key = (i32::from(orig_key) + raw_dk).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
+    SingleMoveTarget {
+        new_start,
+        new_key,
+        eff_dt: i64::from(new_start) - i64::from(orig_start),
+        eff_dk: i32::from(new_key) - i32::from(orig_key),
+    }
+}
+
+/// 写入单音符移动 ghost；`hide_original` 为 true 时同时隐藏原音符。
+#[allow(clippy::too_many_arguments)]
+fn push_single_move_ghost(
+    state: &mut SelDragFrameState,
+    trk: u16,
+    orig_start: u32,
+    orig_end: u32,
+    orig_key: u8,
+    orig_id: u32,
+    note_vel: u8,
+    target: SingleMoveTarget,
+    hide_original: bool,
+) {
+    state.ghost_notes.push((
+        target.new_start,
+        target.new_start + (orig_end - orig_start),
+        target.new_key,
+        trk,
+        note_vel,
+    ));
+    if hide_original {
+        state.hidden_notes.push((orig_id, orig_key));
+    }
+}
 
 /// 单音符移动状态机（不用先选中，与铅笔一致）：
 /// release 提交 `PencilNoteDrag::Move`，Alt 拖拽复制走 `note_drag_delta` 通道。
@@ -41,47 +121,31 @@ pub(crate) fn single_note_move_frame(
             && let Some(pos) = pointer.hover_pos()
         {
             drag_scroll_and_clamp(ui, view, content_rect, music_rect, total_ticks, pos);
-
-            let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
-            let (main_px, cross_px) = main_cross_x_y(view, (local_x, local_y));
-            let raw_tick = main_px_to_tick_dir(view, main_px);
-            let snapped_tick =
-                crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
-            let dt = super::free_quant::delta(
+            let target = resolve_single_move_target(
                 ui,
-                "free_quant_sel_note",
-                raw_tick,
-                press_tick,
-                snapped_tick,
+                view,
+                content_rect,
+                music_rect,
+                pos,
                 quantize,
                 ppq,
-                main_px,
+                bar_line_data,
+                orig_start,
+                orig_key,
+                press_tick,
+                vertical,
             );
-            // 垂直选框工具：只能水平移动，dk 强制为 0
-            let dk = if vertical {
-                0
-            } else {
-                view.cross_px_to_key(cross_px) as i32 - orig_key as i32
-            };
-
-            let new_start = (orig_start as i64 + dt).max(0) as u32;
-            let new_key = (orig_key as i32 + dk).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
-            let eff_dt = i64::from(new_start) - i64::from(orig_start);
-            let eff_dk = i32::from(new_key) - i32::from(orig_key);
+            let new_start = target.new_start;
+            let new_key = target.new_key;
+            let eff_dt = target.eff_dt;
+            let eff_dk = target.eff_dk;
             if eff_dt != 0 || eff_dk != 0 {
                 state.single_note_had_moved = true;
             }
-            state.ghost_notes.push((
-                new_start,
-                new_start + (orig_end - orig_start),
-                new_key,
-                trk,
-                note_vel,
-            ));
             // Alt（复制模式）：原音符保留可见，不 push hidden_notes。
-            if !alt {
-                state.hidden_notes.push((orig_id, orig_key));
-            }
+            push_single_move_ghost(
+                state, trk, orig_start, orig_end, orig_key, orig_id, note_vel, target, !alt,
+            );
 
             // 音符预览：每变化 1 key 触发一次（gate 长度，原力度）。
             // 力度阈值过滤统一在 `send_note_previews`。
@@ -116,33 +180,25 @@ pub(crate) fn single_note_move_frame(
         if pointer.primary_released() {
             let mut dt = 0i64;
             let mut dk = 0i32;
+            let mut release_target = None;
             if let Some(pos) = pointer.hover_pos() {
-                let (local_x, local_y) = clamped_local(pos, content_rect, music_rect);
-                let (main_px, cross_px) = main_cross_x_y(view, (local_x, local_y));
-                let raw_tick = main_px_to_tick_dir(view, main_px);
-                let snapped_tick =
-                    crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
-                let raw_dt = super::free_quant::delta(
+                let target = resolve_single_move_target(
                     ui,
-                    "free_quant_sel_note",
-                    raw_tick,
-                    press_tick,
-                    snapped_tick,
+                    view,
+                    content_rect,
+                    music_rect,
+                    pos,
                     quantize,
                     ppq,
-                    main_px,
+                    bar_line_data,
+                    orig_start,
+                    orig_key,
+                    press_tick,
+                    vertical,
                 );
-                let raw_dk = if vertical {
-                    0
-                } else {
-                    view.cross_px_to_key(cross_px) as i32 - orig_key as i32
-                };
-                // 与拖动预览一致：提交受时间 0 / 音高边界约束后的有效位移。
-                let new_start = (orig_start as i64 + raw_dt).max(0) as u32;
-                let new_key =
-                    (orig_key as i32 + raw_dk).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
-                dt = i64::from(new_start) - i64::from(orig_start);
-                dk = i32::from(new_key) - i32::from(orig_key);
+                dt = target.eff_dt;
+                dk = target.eff_dk;
+                release_target = Some(target);
                 if dt != 0 || dk != 0 {
                     state.single_note_had_moved = true;
                 }
@@ -173,16 +229,12 @@ pub(crate) fn single_note_move_frame(
                     *note_drag_delta =
                         Some(crate::piano_view::NoteDragDelta::chromatic(dt, dk, true));
                     // Keep ghost alive on the release frame
-                    let new_start = (orig_start as i64 + dt).max(0) as u32;
-                    let new_key =
-                        (orig_key as i32 + dk).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
-                    state.ghost_notes.push((
-                        new_start,
-                        new_start + (orig_end - orig_start),
-                        new_key,
-                        trk,
-                        note_vel,
-                    ));
+                    if let Some(target) = release_target {
+                        push_single_move_ghost(
+                            state, trk, orig_start, orig_end, orig_key, orig_id, note_vel, target,
+                            false,
+                        );
+                    }
                 }
             } else {
                 *pencil_note_drag = Some(yinhe_types::PencilNoteDrag::Move {
@@ -194,16 +246,11 @@ pub(crate) fn single_note_move_frame(
                     delta_keys: dk,
                 });
                 // Keep ghost/hidden alive on the release frame
-                let new_start = (orig_start as i64 + dt).max(0) as u32;
-                let new_key = (orig_key as i32 + dk).clamp(0, yinhe_types::MAX_KEY as i32) as u8;
-                state.ghost_notes.push((
-                    new_start,
-                    new_start + (orig_end - orig_start),
-                    new_key,
-                    trk,
-                    note_vel,
-                ));
-                state.hidden_notes.push((orig_id, orig_key));
+                if let Some(target) = release_target {
+                    push_single_move_ghost(
+                        state, trk, orig_start, orig_end, orig_key, orig_id, note_vel, target, true,
+                    );
+                }
             }
             state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
             super::free_quant::clear(ui, "free_quant_sel_note");

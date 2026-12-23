@@ -21,6 +21,12 @@ mod move_resize;
 mod tools;
 mod transform;
 
+pub use move_resize::{note_min_gate, resize_note_bounds, translate_note_tick};
+pub use transform::{
+    map_scaled_tick, map_transform_key, map_transform_rect, map_transform_tick,
+    scale_selection_note_bounds, scale_selection_rect, scale_selection_tick_pair,
+};
+
 #[cfg(test)]
 mod tests;
 

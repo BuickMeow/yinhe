@@ -5,6 +5,9 @@
 
 use eframe::egui;
 
+use yinhe_editor_core::document::note_edit::{
+    map_transform_key, map_transform_rect, map_transform_tick,
+};
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{MAX_KEY, NoteSource, TimeSigEvent};
 
@@ -174,44 +177,12 @@ fn compute_transform(
     (time, pitch)
 }
 
-fn map_tick_f(v: f64, time: Option<TimeTransform>) -> f64 {
-    match time {
-        Some((anchor, factor)) => {
-            let n = (anchor + (v - anchor) * factor).round();
-            n.max(0.0)
-        }
-        None => v,
-    }
-}
-
-fn map_tick(v: u32, time: Option<TimeTransform>) -> u32 {
-    let n = map_tick_f(f64::from(v), time);
-    if n > f64::from(u32::MAX) {
-        u32::MAX
-    } else {
-        n as u32
-    }
-}
-
-fn map_key(v: u8, pitch: Option<PitchTransform>) -> u8 {
-    match pitch {
-        Some((anchor, factor)) => (anchor + (f32::from(v) - anchor) * factor)
-            .round()
-            .clamp(0.0, f32::from(MAX_KEY)) as u8,
-        None => v,
-    }
-}
-
 fn map_rect(
     rect: (f64, f64, u8, u8),
     time: Option<TimeTransform>,
     pitch: Option<PitchTransform>,
 ) -> (f64, f64, u8, u8) {
-    let (t0, t1, k0, k1) = rect;
-    let nt0 = map_tick_f(t0, time);
-    let nt1 = map_tick_f(t1, time).max(nt0 + 1.0);
-    let (a, b) = (map_key(k0, pitch), map_key(k1, pitch));
-    (nt0, nt1, a.min(b), a.max(b))
+    map_transform_rect(rect, time, pitch)
 }
 
 /// 手势中的音符预览：只收集变换后落入当前视口的源音符。
@@ -323,9 +294,10 @@ fn fill_transform_ghost(
         src_k_hi,
     );
     for info in source_notes {
-        let new_start = map_tick(info.start_tick, time);
-        let new_end = map_tick(info.end_tick, time).max(new_start.saturating_add(1));
-        let new_key = map_key(info.key, pitch);
+        let new_start = map_transform_tick(f64::from(info.start_tick), time) as u32;
+        let new_end = (map_transform_tick(f64::from(info.end_tick), time) as u32)
+            .max(new_start.saturating_add(1));
+        let new_key = map_transform_key(info.key, pitch);
         if new_key < vis_k0
             || new_key > vis_k1
             || f64::from(new_start) >= vis_t1_f
@@ -337,6 +309,72 @@ fn fill_transform_ghost(
             .ghost_notes
             .push((new_start, new_end, new_key, info.track, info.velocity));
     }
+}
+
+/// 指针位置对应的变换参数；无指针或无变化时返回 (None, None)。
+#[allow(clippy::too_many_arguments)]
+fn transform_at_pos(
+    view: &yinhe_types::PianoRollView,
+    content_rect: egui::Rect,
+    music_rect: egui::Rect,
+    pos: egui::Pos2,
+    drag: TransformDrag,
+    quantize: QuantizePreset,
+    ppq: u32,
+    bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+) -> TransformMaps {
+    let (lx, ly) = clamped_local(pos, content_rect, music_rect);
+    let local = egui::pos2(lx, ly);
+    compute_transform(
+        view,
+        drag.bounds,
+        drag.handle,
+        local,
+        quantize,
+        ppq,
+        bar_line_data,
+    )
+}
+
+/// 应用本次变换的选框与音符 ghost 预览（拖动帧与松手帧共用同一映射）。
+#[allow(clippy::too_many_arguments)]
+fn apply_transform_preview(
+    state: &mut SelDragFrameState,
+    view: &yinhe_types::PianoRollView,
+    content_rect: egui::Rect,
+    drag: TransformDrag,
+    time: Option<TimeTransform>,
+    pitch: Option<PitchTransform>,
+    sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
+    midi: Option<&dyn NoteSource>,
+    selected: &yinhe_core::Selection,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
+) {
+    if time.is_none() && pitch.is_none() {
+        sel_rect.clear_preview_rects();
+    } else {
+        let preview = sel_rect
+            .rects
+            .iter()
+            .map(|&r| map_transform_rect(r, time, pitch))
+            .collect();
+        sel_rect.set_preview_rects(preview);
+    }
+    fill_transform_ghost(
+        state,
+        view,
+        content_rect,
+        drag.bounds,
+        time,
+        pitch,
+        midi,
+        selected,
+        track_visible,
+        track_selected,
+        track_locked,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,34 +406,24 @@ pub(crate) fn transform_frame(
         && let Some(pos) = pointer.hover_pos()
     {
         drag_scroll_and_clamp(ui, view, content_rect, music_rect, total_ticks, pos);
-        let (lx, ly) = clamped_local(pos, content_rect, music_rect);
-        let local = egui::pos2(lx, ly);
-        let (time, pitch) = compute_transform(
+        let (time, pitch) = transform_at_pos(
             view,
-            drag.bounds,
-            drag.handle,
-            local,
+            content_rect,
+            music_rect,
+            pos,
+            drag,
             quantize,
             ppq,
             bar_line_data,
         );
-        if time.is_none() && pitch.is_none() {
-            sel_rect.clear_preview_rects();
-        } else {
-            let preview = sel_rect
-                .rects
-                .iter()
-                .map(|&r| map_rect(r, time, pitch))
-                .collect();
-            sel_rect.set_preview_rects(preview);
-        }
-        fill_transform_ghost(
+        apply_transform_preview(
             state,
             view,
             content_rect,
-            drag.bounds,
+            drag,
             time,
             pitch,
+            sel_rect,
             midi,
             selected,
             track_visible,
@@ -428,37 +456,27 @@ pub(crate) fn transform_frame(
         let (time, pitch) = pointer
             .hover_pos()
             .map(|pos| {
-                let (lx, ly) = clamped_local(pos, content_rect, music_rect);
-                let local = egui::pos2(lx, ly);
-                compute_transform(
+                transform_at_pos(
                     view,
-                    drag.bounds,
-                    drag.handle,
-                    local,
+                    content_rect,
+                    music_rect,
+                    pos,
+                    drag,
                     quantize,
                     ppq,
                     bar_line_data,
                 )
             })
             .unwrap_or((None, None));
-        if time.is_none() && pitch.is_none() {
-            sel_rect.clear_preview_rects();
-        } else {
-            let preview = sel_rect
-                .rects
-                .iter()
-                .map(|&r| map_rect(r, time, pitch))
-                .collect();
-            sel_rect.set_preview_rects(preview);
-        }
         // 松手帧保留最终预览：模型尚未刷新，不重建 ghost 会闪回旧位置。
-        fill_transform_ghost(
+        apply_transform_preview(
             state,
             view,
             content_rect,
-            drag.bounds,
+            drag,
             time,
             pitch,
+            sel_rect,
             midi,
             selected,
             track_visible,
