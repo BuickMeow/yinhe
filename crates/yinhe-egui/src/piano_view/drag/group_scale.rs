@@ -81,9 +81,7 @@ pub(crate) fn sel_scale_frame(
                     .ghost_notes
                     .push((new_start, new_end, info.key, info.track, info.velocity));
                 if f64::from(info.start_tick) < tick_hi && f64::from(info.end_tick) > tick_lo {
-                    state
-                        .hidden_notes
-                        .push((info.track, info.start_tick, info.key));
+                    state.hidden_notes.push((info.id, info.key));
                 }
             }
         }

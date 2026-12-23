@@ -6,6 +6,8 @@ use yinhe_types::{NoteSource, PianoRollView, TimeSigEvent};
 /// 一次拖拽中收集的选中音符信息（move / resize 共用）。
 #[derive(Clone, Debug)]
 pub struct CollectedNote {
+    /// 音符身份：隐藏原位置时按 id 精确过滤，避免同位置重音误隐藏。
+    pub id: u32,
     pub track: u16,
     pub start_tick: u32,
     pub end_tick: u32,
@@ -272,6 +274,7 @@ pub fn collect_selected_notes_in_range(
                     continue;
                 }
                 out.push(CollectedNote {
+                    id: n.id,
                     track: n.track,
                     start_tick: n.start_tick,
                     end_tick: n.end_tick,
@@ -350,6 +353,7 @@ pub fn collect_selected_notes_in_rect_range(
                     continue;
                 }
                 out.push(CollectedNote {
+                    id: n.id,
                     track: n.track,
                     start_tick: n.start_tick,
                     end_tick: n.end_tick,

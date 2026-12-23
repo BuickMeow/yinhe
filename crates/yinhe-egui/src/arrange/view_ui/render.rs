@@ -1,13 +1,10 @@
 use eframe::egui;
 
-use std::collections::HashSet;
-
-use yinhe_types::{ArRowLayout, ArrangementView};
+use yinhe_types::{ArRowLayout, ArrangementView, HiddenFilter, HiddenNotes};
 use yinhe_wgpu::{InstanceRenderer, layer_cache_key};
 use yinhe_wgpu::{build_arr_notes_culled, build_ghost_notes};
 
 use super::types::GhostNote;
-use crate::piano_view::drag::HiddenNote;
 
 /// 绘制轨道条纹背景。
 #[allow(clippy::too_many_arguments)]
@@ -88,7 +85,7 @@ pub(crate) fn upload_note_layers(
     view: &ArrangementView,
     row_layout: &ArRowLayout,
     data: &crate::arrange::ArrangeData<'_>,
-    hidden_notes: &HashSet<HiddenNote>,
+    hidden_notes: &HiddenNotes,
     ghost_notes: &mut [GhostNote],
     w: f32,
     h: f32,
@@ -110,7 +107,7 @@ pub(crate) fn upload_note_layers(
         track_range.1 as u64,
         tv_hash,
         revision,
-        hidden_notes.len() as u64,
+        hidden_notes.hidden_count(),
     ]);
     renderer.upload_note_layer(0, notes_key, |out| {
         if let Some(midi) = data.midi {

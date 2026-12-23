@@ -1,10 +1,6 @@
-use std::collections::HashSet;
-
 use eframe::egui;
 
-use yinhe_types::{ArRow, ArRowLayout, ArrangementView};
-
-use crate::piano_view::drag::HiddenNote;
+use yinhe_types::{ArRow, ArRowLayout, ArrangementView, HiddenNotes};
 
 /// 走带视图拖拽预览：(start_tick, end_tick, key, track)。
 /// 走带音符不参与 PR 力度填充，不需要力度字段。
@@ -150,9 +146,9 @@ pub(crate) fn build_ghosts_for_move(
     notes: &[crate::selection::drag::CollectedNote],
     tick_range: (f64, f64),
     num_tracks: u16,
-) -> (Vec<GhostNote>, HashSet<HiddenNote>) {
+) -> (Vec<GhostNote>, HiddenNotes) {
     let mut ghosts = Vec::new();
-    let mut hidden = HashSet::new();
+    let mut hidden = HiddenNotes::default();
     if dt == 0 && dtr == 0 {
         return (ghosts, hidden);
     }
@@ -168,7 +164,7 @@ pub(crate) fn build_ghosts_for_move(
             ghosts.push((new_tick, new_end, note.key, new_track));
         }
         if !alt && (note.start_tick as f64) < tick_hi && (note.end_tick as f64) > tick_lo {
-            hidden.insert((note.track, note.start_tick, note.key));
+            hidden.insert(note.id, note.key);
         }
     }
     (ghosts, hidden)
@@ -184,9 +180,9 @@ pub(crate) fn build_ghosts_for_scale(
     new_t1: f64,
     notes: &[crate::selection::drag::CollectedNote],
     tick_range: (f64, f64),
-) -> (Vec<GhostNote>, HashSet<HiddenNote>) {
+) -> (Vec<GhostNote>, HiddenNotes) {
     let mut ghosts = Vec::new();
-    let mut hidden = HashSet::new();
+    let mut hidden = HiddenNotes::default();
     let old_span = old_t1 - t0;
     if old_span <= 0.0 || (new_t1 - old_t1).abs() < 1e-9 {
         return (ghosts, hidden);
@@ -204,7 +200,7 @@ pub(crate) fn build_ghosts_for_scale(
             ghosts.push((new_start, new_end, note.key, note.track));
         }
         if f64::from(note.start_tick) < tick_hi && f64::from(note.end_tick) > tick_lo {
-            hidden.insert((note.track, note.start_tick, note.key));
+            hidden.insert(note.id, note.key);
         }
     }
     (ghosts, hidden)
@@ -299,9 +295,11 @@ pub(crate) fn clamp_delta_to_zero(dt: i64, min_tick: f64) -> i64 {
 mod tests {
     use super::*;
     use crate::selection::drag::CollectedNote;
+    use yinhe_types::HiddenFilter;
 
     fn note(track: u16, start: u32, end: u32, key: u8) -> CollectedNote {
         CollectedNote {
+            id: start + 1,
             track,
             start_tick: start,
             end_tick: end,
@@ -316,9 +314,23 @@ mod tests {
         let notes = vec![note(0, 100, 200, 60), note(0, 5000, 5100, 61)];
         let (ghosts, hidden) = build_ghosts_for_move(50, 0, false, &notes, (0.0, 1000.0), 4);
         assert_eq!(ghosts, vec![(150, 250, 60, 0)]);
-        assert_eq!(hidden.len(), 1, "只有视口内的原音符产生 hidden");
-        assert!(hidden.contains(&(0, 100, 60)));
-        assert!(!hidden.contains(&(0, 5000, 61)));
+        assert_eq!(hidden.hidden_count(), 1, "只有视口内的原音符产生 hidden");
+        let inside = yinhe_types::Note {
+            id: 101,
+            start_tick: 100,
+            end_tick: 200,
+            track: 0,
+            velocity: 100,
+        };
+        let outside = yinhe_types::Note {
+            id: 5001,
+            start_tick: 5000,
+            end_tick: 5100,
+            track: 0,
+            velocity: 100,
+        };
+        assert!(yinhe_types::HiddenFilter::is_hidden(&hidden, &inside, 60));
+        assert!(!yinhe_types::HiddenFilter::is_hidden(&hidden, &outside, 61));
     }
 
     /// alt（复制）模式不产生 hidden；零位移无 ghost/hidden。
@@ -342,10 +354,13 @@ mod tests {
             vec![(100, 300, 60, 0), (1700, 1900, 61, 1)],
             "左端固定，内部/右端按 factor=2 拉伸"
         );
-        assert_eq!(hidden.len(), 2, "原音符应隐藏");
+        assert_eq!(hidden.hidden_count(), 2, "原音符应隐藏");
         let (none, hidden_none) =
             build_ghosts_for_scale(100.0, 1000.0, 1000.0, &notes, (0.0, 5000.0));
-        assert!(none.is_empty() && hidden_none.is_empty());
+        assert!(
+            none.is_empty() && hidden_none.is_empty(),
+            "零变化不产生 ghost/hidden"
+        );
     }
 
     /// 轨道位移 clamp 到 [0, num_tracks-1]。

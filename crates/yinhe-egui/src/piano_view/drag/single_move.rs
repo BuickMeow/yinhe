@@ -80,7 +80,7 @@ pub(crate) fn single_note_move_frame(
             ));
             // Alt（复制模式）：原音符保留可见，不 push hidden_notes。
             if !alt {
-                state.hidden_notes.push((trk, orig_start, orig_key));
+                state.hidden_notes.push((orig_id, orig_key));
             }
 
             // 音符预览：每变化 1 key 触发一次（gate 长度，原力度）。
@@ -203,7 +203,7 @@ pub(crate) fn single_note_move_frame(
                     trk,
                     note_vel,
                 ));
-                state.hidden_notes.push((trk, orig_start, orig_key));
+                state.hidden_notes.push((orig_id, orig_key));
             }
             state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
             super::free_quant::clear(ui, "free_quant_sel_note");

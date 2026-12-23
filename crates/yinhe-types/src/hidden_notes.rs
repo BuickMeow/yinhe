@@ -3,8 +3,9 @@
 //! 移动端用按 note id 索引的分页位图（[`HiddenNotes`]）：大选区（百万级）
 //! 只占几十 KB，且 hash/count 是 O(1) 维护，不再在 UI 线程遍历 HashSet。
 //!
-//! 桌面 egui 仍以 `(track, start_tick, key)` 位置集合收集隐藏音符；两者通过
-//! [`HiddenFilter`] 统一给 wgpu 的实例构建使用，避免渲染层出现两套路径。
+//! 桌面 egui 与移动端都按 note id 隐藏；旧的 `(track, start_tick, key)`
+//! 位置集合实现仅留给对照测试/基准，避免同位置重音被误隐藏。
+//! 两者通过 [`HiddenFilter`] 统一给 wgpu 的实例构建使用。
 
 use std::collections::HashSet;
 
@@ -23,12 +24,17 @@ pub trait HiddenFilter: Send + Sync {
     fn hidden_count(&self) -> u64;
     /// 内容指纹：内容相同必须得到相同值，空集合必须为 0。
     fn hidden_hash(&self) -> u64;
+    /// 隐藏集合影响的音高桶掩码（GPU 增量上传用）。
+    /// 默认全部 key，表示无法精确定位时安全回退为全量重建。
+    fn key_mask(&self) -> [u64; KEY_WORDS] {
+        [u64::MAX; KEY_WORDS]
+    }
     fn is_empty_hidden(&self) -> bool {
         self.hidden_count() == 0
     }
 }
 
-/// 位置集合（桌面 egui 路径）：按 `(track, start_tick, key)` 判定。
+/// 位置集合（仅供旧测试/基准对照）：按 `(track, start_tick, key)` 判定。
 impl HiddenFilter for HashSet<(u16, u32, u8)> {
     fn is_hidden(&self, note: &Note, key: u8) -> bool {
         self.contains(&(note.track, note.start_tick, key))
@@ -47,6 +53,17 @@ impl HiddenFilter for HashSet<(u16, u32, u8)> {
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(u64::from(key))
         })
+    }
+
+    fn key_mask(&self) -> [u64; KEY_WORDS] {
+        let mut mask = [0u64; KEY_WORDS];
+        for &(_, _, key) in self {
+            let k = key as usize;
+            if k < KEY_COUNT {
+                mask[k / 64] |= 1u64 << (k % 64);
+            }
+        }
+        mask
     }
 }
 
@@ -95,6 +112,29 @@ impl HiddenNotes {
     pub fn len(&self) -> u64 {
         self.count
     }
+
+    pub fn clear(&mut self) {
+        self.bits.clear();
+        self.keys = [0u64; KEY_WORDS];
+        self.hash = 0;
+        self.count = 0;
+    }
+
+    /// 合并另一个按身份隐藏的集合（用于多个预览来源合并）。
+    pub fn extend_from(&mut self, other: &HiddenNotes) {
+        if other.count == 0 {
+            return;
+        }
+        other.bits.for_each_id(|id| {
+            if self.bits.insert(id) {
+                self.count += 1;
+                self.hash = self.hash.wrapping_add(mix_id(id));
+            }
+        });
+        for (dst, src) in self.keys.iter_mut().zip(other.keys) {
+            *dst |= src;
+        }
+    }
 }
 
 impl HiddenFilter for HiddenNotes {
@@ -108,6 +148,10 @@ impl HiddenFilter for HiddenNotes {
 
     fn hidden_hash(&self) -> u64 {
         self.hash
+    }
+
+    fn key_mask(&self) -> [u64; KEY_WORDS] {
+        self.keys
     }
 }
 
@@ -184,6 +228,27 @@ mod tests {
         c.insert(10, 60);
         assert_eq!(c.hidden_count(), 1);
         assert_eq!(c.hidden_hash(), HiddenNotes::single(10, 60).hidden_hash());
+    }
+
+    #[test]
+    fn merge_clear_and_key_mask_follow_ids() {
+        let mut a = HiddenNotes::default();
+        a.insert(1, 60);
+        let mut b = HiddenNotes::default();
+        b.insert(2, 61);
+        a.extend_from(&b);
+        assert_eq!(a.hidden_count(), 2);
+        let expected: Vec<u64> = b
+            .key_mask()
+            .iter()
+            .zip(HiddenNotes::single(1, 60).key_mask())
+            .map(|(left, right)| left | right)
+            .collect();
+        assert_eq!(a.key_mask().to_vec(), expected);
+        a.clear();
+        assert!(a.is_empty());
+        assert_eq!(a.hidden_hash(), 0);
+        assert_eq!(a.key_mask(), [0u64; KEY_WORDS]);
     }
 
     #[test]

@@ -76,7 +76,7 @@ pub(crate) fn single_note_resize_frame(
                     ));
                 }
             }
-            state.hidden_notes.push((trk, orig_start, orig_key));
+            state.hidden_notes.push((orig_id, orig_key));
 
             // ── Tooltip：显示 ±gate ──
             let orig_gate = orig_end as i64 - orig_start as i64;
@@ -142,7 +142,7 @@ pub(crate) fn single_note_resize_frame(
                         ));
                     }
                 }
-                state.hidden_notes.push((trk, orig_start, orig_key));
+                state.hidden_notes.push((orig_id, orig_key));
             }
             state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
             state.sel_note_resize = None;

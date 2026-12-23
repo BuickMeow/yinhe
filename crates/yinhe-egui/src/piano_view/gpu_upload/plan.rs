@@ -92,15 +92,8 @@ pub(crate) struct PlanInput<'a> {
     pub sync: &'a UploadSyncState,
 }
 
-pub(crate) fn hidden_key_mask(
-    hidden_notes: &std::collections::HashSet<(u16, u32, u8)>,
-) -> HiddenKeyMask {
-    let mut mask = [0u64; KEY_COUNT / 64];
-    for &(_, _, key) in hidden_notes {
-        let k = key as usize;
-        mask[k / 64] |= 1u64 << (k % 64);
-    }
-    mask
+pub(crate) fn hidden_key_mask(hidden_notes: &dyn yinhe_types::HiddenFilter) -> HiddenKeyMask {
+    hidden_notes.key_mask()
 }
 
 fn mask_union(a: &HiddenKeyMask, b: &HiddenKeyMask) -> HiddenKeyMask {

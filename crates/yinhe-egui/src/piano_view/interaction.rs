@@ -8,7 +8,7 @@ use eframe::egui;
 
 use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_editor_core::quantize::QuantizePreset;
-use yinhe_types::{PianoRollView, TimeSigEvent};
+use yinhe_types::{HiddenNotes, HiddenNotesBuilder, PianoRollView, TimeSigEvent};
 
 use crate::widgets::tools_panel::Tool;
 
@@ -20,7 +20,7 @@ pub(crate) struct InteractionOutput {
     /// ghost 是否为「选中态预览」（选择工具拖动）：渲染时按选中样式加深，
     /// 与选框/深色选区一起移动（铅笔/刷子预览保持原色）。
     pub(crate) ghost_selected: bool,
-    pub(crate) hidden_notes: HashSet<(u16, u32, u8)>,
+    pub(crate) hidden_notes: HiddenNotes,
     pub(crate) pencil_event: Option<PianoViewEvent>,
     pub(crate) eraser_event: Option<PianoViewEvent>,
     pub(crate) quick_delete_event: Option<PianoViewEvent>,
@@ -60,7 +60,7 @@ pub(crate) fn dispatch(
 ) -> InteractionOutput {
     let mut ghost_notes: Vec<(u32, u32, u8, u16, u8)> = Vec::new();
     let mut ghost_selected = false;
-    let mut hidden_notes: HashSet<(u16, u32, u8)> = HashSet::new();
+    let mut hidden_builder = HiddenNotesBuilder::new();
     let effective_tool = super::tool::effective_tool(
         ui,
         *active_tool,
@@ -142,7 +142,9 @@ pub(crate) fn dispatch(
             );
         ghost_notes = sel_ghosts;
         ghost_selected = true;
-        hidden_notes = sel_hidden.into_iter().collect();
+        for (id, key) in sel_hidden {
+            hidden_builder.insert(id, key);
+        }
         feedback.preview_reqs.extend(sel_previews);
         if let Some((track, start_tick, key)) = sel_quick {
             quick_delete_event = Some(PianoViewEvent::QuickDelete {
@@ -175,7 +177,9 @@ pub(crate) fn dispatch(
                 default_gate,
             );
         ghost_notes = ghost;
-        hidden_notes.extend(hidden);
+        for (id, key) in hidden {
+            hidden_builder.insert(id, key);
+        }
         *feedback.pencil_note_drag = pencil_drag;
         if let Some(p) = preview {
             feedback.preview_reqs.push(p);
@@ -274,7 +278,7 @@ pub(crate) fn dispatch(
         effective_tool,
         ghost_notes,
         ghost_selected,
-        hidden_notes,
+        hidden_notes: hidden_builder.build(),
         pencil_event,
         eraser_event,
         quick_delete_event,

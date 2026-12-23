@@ -117,6 +117,7 @@ struct SelFrameOutFull {
     velocity_delta: Option<i16>,
     ghost_count: usize,
     hidden_count: usize,
+    hidden: Vec<crate::piano_view::drag::HiddenNote>,
     velocity_ghosts: Vec<crate::piano_view::VelocityGhostNote>,
 }
 
@@ -147,6 +148,7 @@ fn run_sel_frame_full(
         velocity_delta: None,
         ghost_count: 0,
         hidden_count: 0,
+        hidden: Vec::new(),
         velocity_ghosts: Vec::new(),
     };
     let mut selection_warp: Option<(f64, f64, f32)> = None;
@@ -199,6 +201,7 @@ fn run_sel_frame_full(
             velocity_delta: selection_velocity_delta,
             ghost_count: ghosts.len(),
             hidden_count: hidden.len(),
+            hidden,
             velocity_ghosts: std::mem::take(&mut velocity_ghost_notes),
         };
     })
@@ -2220,6 +2223,7 @@ fn note_drag_ghost_survives_viewport_cull() {
                         ui.scope_id().with("drag_notes"),
                         Some(std::sync::Arc::new(vec![
                             crate::selection::drag::CollectedNote {
+                                id: 1,
                                 track: 0,
                                 start_tick: 1100,
                                 end_tick: 1400,
@@ -3058,6 +3062,75 @@ fn cmd_click_cycles_overlapping_note_candidates_and_drag_uses_id() {
         ),
         "拖拽应提交选中候选 id=2 的精确移动，实际 {pencil_drag:?}"
     );
+}
+
+/// 回归：同轨同 key 同起点的重音叠在一起时，只选中并拖动其中一条，
+/// hidden 只能按身份隐藏被拖的那条，其他重音保持可见。
+#[test]
+fn moving_one_of_stacked_notes_hides_only_that_note_id() {
+    use yinhe_types::{HiddenFilter, NoteSource};
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let midi = make_midi(vec![(90, 0, 100, 0, 100), (90, 0, 100, 0, 70)]);
+    let notes: Vec<yinhe_types::Note> = midi.key_notes(90).iter().copied().collect();
+    assert_eq!(notes.len(), 2);
+    let target = notes.iter().find(|n| n.velocity == 70).unwrap();
+    let other = notes.iter().find(|n| n.velocity == 100).unwrap();
+    assert_ne!(target.id, other.id);
+
+    let mut selected = yinhe_core::Selection::default();
+    selected.add_rect_track(0, 100, 90, 90, 0, 0);
+    selected.set_members([target.id]);
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((0.0, 100.0, 90, 90), false);
+    let mut cursor_tick = None;
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let track_selected = std::collections::HashSet::new();
+    let pos = egui::pos2(50.0, 375.0); // key 90 行中心、tick 50
+    let _ = run_sel_frame(
+        &ctx,
+        press_event(pos),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+    let out = run_sel_frame_full(
+        &ctx,
+        drag_event(egui::pos2(170.0, 375.0)),
+        &mut view,
+        &midi,
+        &mut selected,
+        &mut cursor_tick,
+        &mut note_drag_delta,
+        &mut note_resize_delta,
+        &mut None,
+        &mut None,
+        &mut sel_rect,
+        &track_selected,
+        Some(0),
+    );
+    assert!(!out.hidden.is_empty(), "拖动帧应隐藏被拖音符");
+    assert!(
+        out.hidden
+            .iter()
+            .all(|&(id, key)| id == target.id && key == 90),
+        "hidden 必须按 id 只隐藏目标音符，实际 {:?}",
+        out.hidden
+    );
+    let mut hidden = yinhe_types::HiddenNotes::default();
+    for (id, key) in out.hidden {
+        hidden.insert(id, key);
+    }
+    assert!(hidden.is_hidden(target, 90), "被拖音符应隐藏");
+    assert!(!hidden.is_hidden(other, 90), "同位置旁观重音不得隐藏");
 }
 
 /// 点击选框内空白并松手：只在松手确认是单击时取消选择。

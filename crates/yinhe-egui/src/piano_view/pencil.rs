@@ -13,17 +13,18 @@ use yinhe_types::TimeSigEvent;
 pub(crate) enum PencilDrag {
     /// Creating a new note: (start_tick, key)
     Create(f64, u8),
-    /// Moving an existing note: (track, original_start_tick, original_key, original_end, press_snapped_tick, last_dk)
-    Move(u16, u32, u8, u32, f64, i32),
-    /// Resizing right edge: (track, start_tick, end_tick, key)
-    ResizeRight(u16, u32, u32, u8),
-    /// Resizing left edge: (track, start_tick, end_tick, key)
-    ResizeLeft(u16, u32, u32, u8),
+    /// Moving an existing note: (track, original_start_tick, original_key, original_end, press_snapped_tick, last_dk, note_id)
+    Move(u16, u32, u8, u32, f64, i32, u32),
+    /// Resizing right edge: (track, start_tick, end_tick, key, note_id)
+    ResizeRight(u16, u32, u32, u8, u32),
+    /// Resizing left edge: (track, start_tick, end_tick, key, note_id)
+    ResizeLeft(u16, u32, u32, u8, u32),
 }
 
 /// Result of hit-testing the cursor against existing notes.
 #[derive(Clone)]
 pub(crate) struct HitNote {
+    pub id: u32,
     pub track: u16,
     pub start_tick: u32,
     pub end_tick: u32,
@@ -62,7 +63,7 @@ pub(crate) fn valid_pencil_track(
 /// or hover over / drag existing notes to move or resize them.
 /// Returns `(note_event, ghost_notes, hidden_notes, pencil_note_drag)`.
 /// ghost_notes are (start_tick, end_tick, key, track) as u32/u8/u16 — color fetched from storage buffer in shader.
-/// hidden_notes are (track, start_tick, key) for notes being dragged.
+/// hidden_notes are (note_id, key) for notes being dragged.
 /// 快速删除的提交：(track, start_tick, key)。
 pub(crate) type PencilQuickDelete = Option<(u16, u32, u8)>;
 
@@ -200,6 +201,7 @@ pub(crate) fn pencil_frame(
                     HitMode::Move
                 };
                 return Some(HitNote {
+                    id: note.id,
                     track: note.track,
                     start_tick: note.start_tick,
                     end_tick: note.end_tick,
@@ -258,6 +260,7 @@ pub(crate) fn pencil_frame(
                 HitMode::Move
             };
             return Some(HitNote {
+                id: note.id,
                 track: note.track,
                 start_tick: note.start_tick,
                 end_tick: note.end_tick,
@@ -325,11 +328,15 @@ pub(crate) fn pencil_frame(
             }
             let new_drag = match hit.mode {
                 HitMode::ResizeLeft => {
-                    PencilDrag::ResizeLeft(hit.track, hit.start_tick, hit.end_tick, hit.key)
+                    PencilDrag::ResizeLeft(hit.track, hit.start_tick, hit.end_tick, hit.key, hit.id)
                 }
-                HitMode::ResizeRight => {
-                    PencilDrag::ResizeRight(hit.track, hit.start_tick, hit.end_tick, hit.key)
-                }
+                HitMode::ResizeRight => PencilDrag::ResizeRight(
+                    hit.track,
+                    hit.start_tick,
+                    hit.end_tick,
+                    hit.key,
+                    hit.id,
+                ),
                 HitMode::Move => {
                     let press_tick = preview.map(|(t, _)| t).unwrap_or(0.0);
                     PencilDrag::Move(
@@ -339,6 +346,7 @@ pub(crate) fn pencil_frame(
                         hit.end_tick,
                         press_tick,
                         0,
+                        hit.id,
                     )
                 }
             };
@@ -436,7 +444,15 @@ pub(crate) fn pencil_frame(
                 ui.data_mut(|d| d.insert_persisted(pencil_id, Option::<PencilDrag>::None));
             }
         }
-        Some(PencilDrag::Move(trk, orig_tick, orig_key, orig_end, press_tick, last_dk)) => {
+        Some(PencilDrag::Move(
+            trk,
+            orig_tick,
+            orig_key,
+            orig_end,
+            press_tick,
+            last_dk,
+            note_id,
+        )) => {
             if pointer.primary_down()
                 && !pointer.primary_released()
                 && let Some(pos) = hover_pos
@@ -483,7 +499,7 @@ pub(crate) fn pencil_frame(
                     *trk,
                     note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
                 ));
-                hidden_notes.push((*trk, *orig_tick, *orig_key));
+                hidden_notes.push((*note_id, *orig_key));
 
                 // ── Tooltip：显示有效 ±key / ±tick（已按量化 snap 与边界约束）──
                 let lines = vec![
@@ -498,7 +514,7 @@ pub(crate) fn pencil_frame(
                 if pointer.primary_released() {
                     preview_req = Some(super::PreviewReq::Stop);
                     pencil_note_drag = Some(PencilNoteDrag::Move {
-                        id: 0,
+                        id: *note_id,
                         track: *trk,
                         start_tick: *orig_tick,
                         key: *orig_key,
@@ -514,7 +530,7 @@ pub(crate) fn pencil_frame(
                 }
             }
         }
-        Some(PencilDrag::ResizeRight(trk, orig_tick, orig_end, orig_key)) => {
+        Some(PencilDrag::ResizeRight(trk, orig_tick, orig_end, orig_key, note_id)) => {
             if pointer.primary_down()
                 && !pointer.primary_released()
                 && let Some(pos) = hover_pos
@@ -548,7 +564,7 @@ pub(crate) fn pencil_frame(
                     *trk,
                     note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
                 ));
-                hidden_notes.push((*trk, *orig_tick, *orig_key));
+                hidden_notes.push((*note_id, *orig_key));
 
                 // ── Tooltip：显示 ±gate（新长度 - 原长度）──
                 let orig_gate = *orig_end as i64 - *orig_tick as i64;
@@ -566,7 +582,7 @@ pub(crate) fn pencil_frame(
                 if pointer.primary_released() {
                     preview_req = Some(super::PreviewReq::Stop);
                     pencil_note_drag = Some(PencilNoteDrag::ResizeRight {
-                        id: 0,
+                        id: *note_id,
                         track: *trk,
                         start_tick: *orig_tick,
                         key: *orig_key,
@@ -581,7 +597,7 @@ pub(crate) fn pencil_frame(
                 }
             }
         }
-        Some(PencilDrag::ResizeLeft(trk, orig_tick, orig_end, orig_key)) => {
+        Some(PencilDrag::ResizeLeft(trk, orig_tick, orig_end, orig_key, note_id)) => {
             if pointer.primary_down()
                 && !pointer.primary_released()
                 && let Some(pos) = hover_pos
@@ -612,7 +628,7 @@ pub(crate) fn pencil_frame(
                     *trk,
                     note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
                 ));
-                hidden_notes.push((*trk, *orig_tick, *orig_key));
+                hidden_notes.push((*note_id, *orig_key));
 
                 // ── Tooltip：显示 ±tick / ±gate（左端变化量 + 长度变化量）──
                 let dt = new_start as i64 - *orig_tick as i64;
@@ -630,7 +646,7 @@ pub(crate) fn pencil_frame(
                 if pointer.primary_released() {
                     preview_req = Some(super::PreviewReq::Stop);
                     pencil_note_drag = Some(PencilNoteDrag::ResizeLeft {
-                        id: 0,
+                        id: *note_id,
                         track: *trk,
                         start_tick: *orig_tick,
                         key: *orig_key,

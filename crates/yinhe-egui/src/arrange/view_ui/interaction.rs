@@ -2,10 +2,9 @@ use std::collections::HashSet;
 
 use eframe::egui;
 
-use yinhe_types::{ArRowLayout, ArrangementView};
+use yinhe_types::{ArRowLayout, ArrangementView, HiddenNotes};
 
 use super::types::GhostNote;
-use crate::piano_view::drag::HiddenNote;
 use crate::selection::drag::rect_main_edge_hit;
 
 use super::types::{
@@ -24,9 +23,9 @@ pub(crate) fn sel_drag_frame_arrange(
     edit: &mut crate::arrange::ArrangeEdit<'_>,
     vertical: bool,
     drag_mode: crate::widgets::selection_actions::SelectionDragMode,
-) -> (Vec<GhostNote>, HashSet<HiddenNote>, Option<egui::Rect>) {
+) -> (Vec<GhostNote>, HiddenNotes, Option<egui::Rect>) {
     let mut ghost_notes: Vec<GhostNote> = Vec::new();
-    let mut hidden_notes: HashSet<HiddenNote> = HashSet::new();
+    let mut hidden_notes = HiddenNotes::default();
     let mut drag_rect: Option<egui::Rect> = None;
     let sel_id = ui.scope_id().with("sel_drag_arr");
     let mut drag: Option<((f64, f32), egui::Pos2)> =
@@ -108,7 +107,7 @@ pub(crate) fn sel_drag_frame_arrange(
             d.insert_persisted(riff_state_id, riff_state);
         });
         view.base.dirty = true;
-        return (Vec::new(), HashSet::new(), None);
+        return (Vec::new(), HiddenNotes::default(), None);
     }
     let pointer = ui.input(|i| i.pointer.clone());
     let cmd = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
@@ -293,7 +292,7 @@ pub(crate) fn sel_drag_frame_arrange(
                     view.visible_tick_range(content_rect.width()),
                 );
                 ghost_notes.extend(g);
-                hidden_notes.extend(h);
+                hidden_notes.extend_from(&h);
             }
             view.base.dirty = true;
         }
@@ -322,7 +321,7 @@ pub(crate) fn sel_drag_frame_arrange(
                         view.visible_tick_range(content_rect.width()),
                     );
                     ghost_notes.extend(g);
-                    hidden_notes.extend(h);
+                    hidden_notes.extend_from(&h);
                 }
             }
             if let Some(r) = edit.arr_sel_rect.first_mut() {
@@ -442,7 +441,7 @@ pub(crate) fn sel_drag_frame_arrange(
             let (g, h) =
                 build_ghosts_for_move(dt, dtr, alt, notes, tick_range, data.num_tracks as u16);
             ghost_notes.extend(g);
-            hidden_notes.extend(h);
+            hidden_notes.extend_from(&h);
         }
     }
     if move_drag.is_some() && pointer.primary_released() {

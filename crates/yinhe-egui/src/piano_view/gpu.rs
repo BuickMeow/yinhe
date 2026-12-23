@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use yinhe_core::YinModel;
-use yinhe_types::{KEY_COUNT, PianoRollView};
+use yinhe_types::{HiddenFilter, KEY_COUNT, PianoRollView};
 
 use super::gpu_upload;
 
@@ -32,7 +32,7 @@ pub(crate) fn upload_and_prepare(
     track_visible: &[bool],
     track_selected: &HashSet<u16>,
     z_order_track: Option<u16>,
-    hidden_notes: &HashSet<(u16, u32, u8)>,
+    hidden_notes: &dyn HiddenFilter,
     track_colors: &[[f32; 4]],
     revision: u64,
     note_revisions: &[u64; KEY_COUNT],

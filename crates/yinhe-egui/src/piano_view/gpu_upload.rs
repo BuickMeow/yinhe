@@ -24,7 +24,7 @@ mod test_util;
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
-use yinhe_types::{KEY_COUNT, NoteSource};
+use yinhe_types::{HiddenFilter, KEY_COUNT, NoteSource};
 use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_LEVEL_COUNT};
 
 use plan::{PlanInput, UploadAction, plan_upload};
@@ -60,7 +60,7 @@ impl BuiltKey {
 pub(crate) fn upload_all_with_summaries(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
-    hidden_notes: &HashSet<(u16, u32, u8)>,
+    hidden_notes: &dyn HiddenFilter,
     track_visible: &[bool],
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,
@@ -123,7 +123,7 @@ pub(crate) fn upload_key_with_summaries(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
     key: u8,
-    hidden_notes: &HashSet<(u16, u32, u8)>,
+    hidden_notes: &dyn HiddenFilter,
     track_visible: &[bool],
     revision: u64,
     lod_enabled: bool,
@@ -156,7 +156,7 @@ pub struct GpuUploadState<'a> {
     pub track_visible: &'a [bool],
     /// 选中轨道集合：驱动 cull 的「选中置顶」分区（每帧同步，内部去重）。
     pub track_selected: &'a HashSet<u16>,
-    pub hidden_notes: &'a HashSet<(u16, u32, u8)>,
+    pub hidden_notes: &'a dyn HiddenFilter,
     /// 调用方预先算好的 `track_visible` hash（mask 同步与 note_key 共用）。
     pub tv_hash: u64,
     /// 调用方预先算好的 `hidden_notes` hash（增量判定与 note_key 共用）。
@@ -174,7 +174,7 @@ pub struct GpuUploadState<'a> {
 fn full_upload(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
-    hidden_notes: &HashSet<(u16, u32, u8)>,
+    hidden_notes: &dyn HiddenFilter,
     track_visible: &[bool],
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,
@@ -198,7 +198,7 @@ fn rebuild_lod_summaries_streaming(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
     track_visible: &[bool],
-    hidden_notes: &HashSet<(u16, u32, u8)>,
+    hidden_notes: &dyn HiddenFilter,
     cancel: Option<&AtomicBool>,
 ) -> bool {
     if !pianoroll.summary_ready() {
@@ -234,7 +234,7 @@ fn rebuild_lod_summaries_streaming(
 fn upload_dirty_keys(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
-    hidden_notes: &HashSet<(u16, u32, u8)>,
+    hidden_notes: &dyn HiddenFilter,
     track_visible: &[bool],
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,

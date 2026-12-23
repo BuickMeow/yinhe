@@ -786,6 +786,11 @@ impl HiddenFilter for Selection {
     fn hidden_hash(&self) -> u64 {
         self.state_hash()
     }
+
+    fn key_mask(&self) -> [u64; yinhe_types::KEY_COUNT.div_ceil(64)] {
+        // 选区矩形可能覆盖任意 key；保守返回全量，安全回退整键重建。
+        [u64::MAX; yinhe_types::KEY_COUNT.div_ceil(64)]
+    }
 }
 
 #[cfg(test)]

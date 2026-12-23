@@ -78,9 +78,7 @@ pub(crate) fn sel_resize_frame(
                             ));
                         }
                         if (info.start_tick as f64) < tick_hi && (info.end_tick as f64) > tick_lo {
-                            state
-                                .hidden_notes
-                                .push((info.track, info.start_tick, info.key));
+                            state.hidden_notes.push((info.id, info.key));
                         }
                     }
                     ResizeSide::Left => {
@@ -98,9 +96,7 @@ pub(crate) fn sel_resize_frame(
                             ));
                         }
                         if (info.start_tick as f64) < tick_hi && (info.end_tick as f64) > tick_lo {
-                            state
-                                .hidden_notes
-                                .push((info.track, info.start_tick, info.key));
+                            state.hidden_notes.push((info.id, info.key));
                         }
                     }
                 }
@@ -180,9 +176,7 @@ pub(crate) fn sel_resize_frame(
                             if (info.start_tick as f64) < tick_hi
                                 && (info.end_tick as f64) > tick_lo
                             {
-                                state
-                                    .hidden_notes
-                                    .push((info.track, info.start_tick, info.key));
+                                state.hidden_notes.push((info.id, info.key));
                             }
                         }
                         ResizeSide::Left => {
@@ -202,9 +196,7 @@ pub(crate) fn sel_resize_frame(
                             if (info.start_tick as f64) < tick_hi
                                 && (info.end_tick as f64) > tick_lo
                             {
-                                state
-                                    .hidden_notes
-                                    .push((info.track, info.start_tick, info.key));
+                                state.hidden_notes.push((info.id, info.key));
                             }
                         }
                     }

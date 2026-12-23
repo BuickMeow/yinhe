@@ -188,6 +188,21 @@ impl NoteBitset {
             self.version = next_version();
         }
     }
+
+    /// 按升序遍历所有已置位的 id（合并/导出用）。
+    pub fn for_each_id(&self, mut f: impl FnMut(u32)) {
+        for (&page_idx, page) in &self.pages {
+            let base = page_idx << PAGE_SHIFT;
+            for (word_idx, &word) in page.iter().enumerate() {
+                let mut bits = word;
+                while bits != 0 {
+                    let bit = bits.trailing_zeros();
+                    f(base + (word_idx as u32 * 64) + bit);
+                    bits &= bits - 1;
+                }
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for NoteBitset {

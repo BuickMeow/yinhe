@@ -263,9 +263,7 @@ fn fill_transform_ghost(
             && info.key >= vis_k0
             && info.key <= vis_k1
         {
-            state
-                .hidden_notes
-                .push((info.track, info.start_tick, info.key));
+            state.hidden_notes.push((info.id, info.key));
         }
     }
 

@@ -8,8 +8,6 @@ pub(crate) mod types;
 pub(crate) use audio_edit::AudioEditCmd;
 pub(crate) use midi_clip_edit::ClipEditCmd;
 
-use std::collections::HashSet;
-
 use eframe::egui;
 
 use yinhe_types::{ArRowLayout, ArrangementView};
@@ -187,7 +185,7 @@ pub fn show(
         !clip_consumed && audio_edit::frame(ui, rect, music_rect, view, &track_geom, &data, edit);
     if clip_consumed || audio_consumed {
         ghost_notes = Vec::new();
-        hidden_notes = HashSet::new();
+        hidden_notes = yinhe_types::HiddenNotes::default();
         drag_rect = None;
     } else if cfg.active_tool.is_selection_tool() {
         let vertical = *cfg.active_tool == Tool::SelectVertical;
@@ -202,7 +200,7 @@ pub fn show(
         drag_rect = d;
     } else {
         ghost_notes = Vec::new();
-        hidden_notes = HashSet::new();
+        hidden_notes = yinhe_types::HiddenNotes::default();
         drag_rect = None;
     }
     let vh = view.render_hash();
