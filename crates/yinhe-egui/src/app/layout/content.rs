@@ -177,6 +177,7 @@ impl App {
             }
             crate::widgets::hint::hover(ui.ctx(), &h_split_resp, t!("hint.pr.auto_split"));
             if h_split_resp.dragged() {
+                super::cancel_island_show_anim(ui.ctx());
                 let total_y = layout.remaining.size().y;
                 let delta = h_split_resp.drag_delta().y;
                 if has_piano {
@@ -232,6 +233,7 @@ impl App {
             }
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.pr.auto_split"));
             if resp.dragged() {
+                super::cancel_island_show_anim(ui.ctx());
                 crate::ui_kit::animation::cancel_reset_anim(
                     ui.ctx(),
                     egui::Id::unique(RESET_MIX_HEIGHT_ID),

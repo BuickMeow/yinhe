@@ -74,6 +74,52 @@ pub(in crate::app) struct LayoutInfo {
     pub left_panel_rect: egui::Rect,
 }
 
+/// AR/PR/MIX 岛显示切换（展开/收回）的过渡状态 key。
+const ISLAND_LAYOUT_ANIM_ID: &str = "main_island_layout_anim";
+
+#[derive(Clone, Copy)]
+struct IslandLayoutAnim {
+    flags: (bool, bool, bool),
+    heights: [f32; 3],
+    gaps: [f32; 2],
+    from_heights: [f32; 3],
+    from_gaps: [f32; 2],
+    start: f64,
+    active: bool,
+}
+
+fn lerp_f32_slice<const N: usize>(from: [f32; N], to: [f32; N], t: f32) -> [f32; N] {
+    std::array::from_fn(|i| egui::lerp(from[i]..=to[i], t))
+}
+
+/// 按 [AR, PR, MIX] 高度与两个间隙（AR 后、PR 后）堆叠出岛矩形。
+/// 高度为 0 的岛不占矩形（返回 `Rect::NOTHING`），空闲高度留在下方与旧布局一致。
+fn island_rects(remaining: egui::Rect, heights: [f32; 3], gaps: [f32; 2]) -> [egui::Rect; 3] {
+    let x0 = remaining.min.x;
+    let x1 = remaining.max.x;
+    let mut y = remaining.min.y;
+    let mut out = [egui::Rect::NOTHING; 3];
+    for (i, &h) in heights.iter().enumerate() {
+        if h > 0.0 {
+            let top = y.min(remaining.max.y);
+            let bottom = (y + h).min(remaining.max.y).max(top);
+            if bottom > top {
+                out[i] = egui::Rect::from_min_max(egui::pos2(x0, top), egui::pos2(x1, bottom));
+            }
+        }
+        y += h;
+        if let Some(&gap) = gaps.get(i) {
+            y += gap;
+        }
+    }
+    out
+}
+
+/// 取消岛显示/收回过渡（手动拖拽分割线时立即交给跟手布局）。
+pub(in crate::app) fn cancel_island_show_anim(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<IslandLayoutAnim>(egui::Id::unique(ISLAND_LAYOUT_ANIM_ID)));
+}
+
 /// 底部面板自上而下的高度分配结果。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) struct IslandHeights {
@@ -253,44 +299,64 @@ impl App {
             self.layout.mix_height = heights.mixer;
         }
 
-        let x0 = remaining.min.x;
-        let x1 = remaining.max.x;
         let gap = crate::theme::ISLAND_GAP;
-        let mut y = remaining.min.y;
-        let arr_rect = if has_arr {
-            let r = egui::Rect::from_min_max(
-                egui::pos2(x0, y),
-                egui::pos2(x1, (y + heights.arr).min(remaining.max.y)),
-            );
-            y = r.max.y;
-            if has_piano || has_mixer {
-                y += gap;
+        let target_heights = [heights.arr, heights.piano, heights.mixer];
+        let target_gaps = [
+            if has_arr && (has_piano || has_mixer) {
+                gap
+            } else {
+                0.0
+            },
+            if has_piano && has_mixer { gap } else { 0.0 },
+        ];
+        let target_flags = (has_arr, has_piano, has_mixer);
+        let state_id = egui::Id::unique(ISLAND_LAYOUT_ANIM_ID);
+        let now = ui.ctx().input(|i| i.time);
+        let pred = ui.ctx().input(|i| i.predicted_dt) as f64 * 0.5;
+        let now_eff = now + pred;
+        let duration = crate::ui_kit::animation::duration::PANEL as f64;
+        let (display_heights, display_gaps, animating) = ui.ctx().data_mut(|d| {
+            let mut state = d
+                .get_temp::<IslandLayoutAnim>(state_id)
+                .unwrap_or(IslandLayoutAnim {
+                    flags: target_flags,
+                    heights: target_heights,
+                    gaps: target_gaps,
+                    from_heights: target_heights,
+                    from_gaps: target_gaps,
+                    start: now_eff,
+                    active: false,
+                });
+            if state.flags != target_flags {
+                state.from_heights = state.heights;
+                state.from_gaps = state.gaps;
+                state.flags = target_flags;
+                state.start = now_eff;
+                state.active = true;
             }
-            r
-        } else {
-            egui::Rect::NOTHING
-        };
-        let piano_rect = if has_piano {
-            let r = egui::Rect::from_min_max(
-                egui::pos2(x0, y),
-                egui::pos2(x1, (y + heights.piano).min(remaining.max.y)),
-            );
-            y = r.max.y;
-            if has_mixer {
-                y += gap;
+            if state.active {
+                let t = ((now_eff - state.start) / duration).clamp(0.0, 1.0) as f32;
+                let eased = egui::emath::easing::cubic_out(t);
+                state.heights = lerp_f32_slice(state.from_heights, target_heights, eased);
+                state.gaps = lerp_f32_slice(state.from_gaps, target_gaps, eased);
+                if t >= 1.0 {
+                    state.heights = target_heights;
+                    state.gaps = target_gaps;
+                    state.active = false;
+                }
+            } else {
+                state.heights = target_heights;
+                state.gaps = target_gaps;
             }
-            r
-        } else {
-            egui::Rect::NOTHING
-        };
-        let mixer_rect = if has_mixer {
-            egui::Rect::from_min_max(
-                egui::pos2(x0, y),
-                egui::pos2(x1, (y + heights.mixer).min(remaining.max.y)),
-            )
-        } else {
-            egui::Rect::NOTHING
-        };
+            let out = (state.heights, state.gaps, state.active);
+            d.insert_temp(state_id, state);
+            out
+        });
+        if animating {
+            ui.ctx().request_repaint();
+        }
+        let [arr_rect, piano_rect, mixer_rect] =
+            island_rects(remaining, display_heights, display_gaps);
 
         LayoutInfo {
             remaining,
@@ -556,6 +622,26 @@ mod tests {
             (right_island.width() - right_island_w).abs() < 0.01,
             "右栏岛宽应保持 right_panel_width: {right_island:?}"
         );
+    }
+
+    /// 岛显示切换的堆叠布局：AR/PR 高度与间隙插值后总和不变，不互相重叠。
+    #[test]
+    fn island_rects_interpolate_without_overlap() {
+        let remaining = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let full = island_rects(remaining, [180.0, 262.0, 150.0], [4.0, 4.0]);
+        assert_eq!(full[0].max.y, 180.0);
+        assert_eq!(full[1].min.y, 184.0);
+        assert_eq!(full[1].max.y, 446.0);
+        assert_eq!(full[2].min.y, 450.0);
+        assert_eq!(full[2].max.y, 600.0);
+        // PR 收起到 0（AR 吃掉空间）过程中的中间帧：矩形不重叠且贴底不变。
+        let mid = island_rects(remaining, [313.0, 131.0, 150.0], [4.0, 2.0]);
+        assert!(!mid[0].intersects(mid[1]));
+        assert!(!mid[1].intersects(mid[2]));
+        assert_eq!(mid[2].max.y, 600.0);
+        let hidden = island_rects(remaining, [446.0, 0.0, 150.0], [4.0, 0.0]);
+        assert!(!hidden[1].is_positive());
+        assert_eq!(hidden[2].min.y, 450.0);
     }
 
     /// 侧栏展开动画占用宽度：关闭态保持主视图外缘 8px 留白，展开态吃满目标宽。
