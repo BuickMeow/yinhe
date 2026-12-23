@@ -66,7 +66,7 @@ pub(crate) fn visible_lane_count(lanes: &[AutomationLane], midi_only: bool) -> u
 }
 
 /// 收集可视范围内的 AM 行（展开 lane + Conductor 主行）。
-/// 轨道 AR 行高均匀：y_top = row * lane_height、height = lane_height。
+/// 行高随该轨展开进度缩放（主行恒为 lane_height）。
 #[allow(clippy::too_many_arguments)] // 行布局上下文透传
 pub(crate) fn visible_am_rows(
     layout: &ArRowLayout,
@@ -80,7 +80,11 @@ pub(crate) fn visible_am_rows(
 ) -> Vec<AmRowRef> {
     let mut out = Vec::new();
     for row in first_row..last_row.min(layout.total_rows()) {
-        let y_top = row as f32 * lane_height;
+        let height = layout.row_height(row, lane_height);
+        if height <= 0.0 {
+            continue;
+        }
+        let y_top = layout.row_y(row, lane_height);
         match layout.row_hit(row) {
             Some(ArRow::Automation(track, _sub)) if conductor == Some(track as u16) => {
                 // Conductor 的自动化子行固定为 Tempo lane（sub 0）。
@@ -89,7 +93,7 @@ pub(crate) fn visible_am_rows(
                     sub: None,
                     node: None,
                     y_top,
-                    height: lane_height,
+                    height,
                 });
             }
             Some(ArRow::Automation(track, sub)) => {
@@ -106,7 +110,7 @@ pub(crate) fn visible_am_rows(
                             sub: Some(original),
                             node: None,
                             y_top,
-                            height: lane_height,
+                            height,
                         });
                     }
                 } else if !midi_only
@@ -124,7 +128,7 @@ pub(crate) fn visible_am_rows(
                         sub: Some(lane_idx),
                         node: Some(node),
                         y_top,
-                        height: lane_height,
+                        height,
                     });
                 }
             }

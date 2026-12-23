@@ -101,8 +101,8 @@ pub(crate) fn show(
     // Clamp scroll_y（总行数含展开的 AM 子行）
     let total_rows = row_layout.total_rows();
     // 末尾多一行「添加音轨」占位行：与移动端一致，按钮跟在最后一个轨道后面。
-    let scroll_rows = total_rows + 1;
-    let max_scroll = (scroll_rows as f32 * *row_height - panel_h).max(0.0);
+    let lh = *row_height;
+    let max_scroll = (row_layout.total_height(lh) + lh - panel_h).max(0.0);
     *scroll_y = scroll_y.clamp(0.0, max_scroll);
 
     // ── 滚轮垂直滚动 ──
@@ -120,9 +120,12 @@ pub(crate) fn show(
     let mut drag: Option<crate::widgets::reorder::DragReorder> =
         ui.data_mut(|d| d.get_temp(drag_id)).unwrap_or_default();
 
-    // Visible row range（含展开的 AM 子行；行高均匀 = 音轨行高）
-    let lh = *row_height;
-    let (first_row, last_row) = render::visible_range(*scroll_y, panel_h, lh, scroll_rows);
+    // Visible row range（含展开的 AM 子行；子行高随展开进度缩放）
+    let (first_row, mut last_row) = row_layout.visible_row_range(*scroll_y, panel_h, lh);
+    let add_row_y = panel_rect.min.y + row_layout.total_height(lh) - *scroll_y;
+    if add_row_y < panel_rect.max.y && add_row_y + lh > panel_rect.min.y {
+        last_row = last_row.max(total_rows + 1);
+    }
 
     let painter = ui.painter().clone();
     let mut audio_dirty = false;
@@ -151,9 +154,23 @@ pub(crate) fn show(
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
 
     for row in first_row..last_row {
-        let y = panel_rect.min.y + row as f32 * lh - *scroll_y;
+        let row_h = if row == total_rows {
+            lh
+        } else {
+            row_layout.row_height(row, lh)
+        };
+        if row_h <= 0.0 {
+            continue;
+        }
+        let y = panel_rect.min.y
+            + if row == total_rows {
+                row_layout.total_height(lh)
+            } else {
+                row_layout.row_y(row, lh)
+            }
+            - *scroll_y;
         let row_rect =
-            egui::Rect::from_min_size(egui::pos2(panel_rect.min.x, y), egui::vec2(panel_w, lh));
+            egui::Rect::from_min_size(egui::pos2(panel_rect.min.x, y), egui::vec2(panel_w, row_h));
         // 最后一个轨道之后的占位行：整行都是「添加音轨」按钮。
         if row == total_rows {
             render::draw_add_track_row(ui, &painter, row_rect, row);
@@ -213,9 +230,10 @@ pub(crate) fn show(
             } else {
                 super::am_lanes::visible_lane_targets(tracks, track_mixer_lanes, track, midi_only)
             };
+            let row_painter = painter.with_clip_rect(painter.clip_rect().intersect(row_rect));
             let (dirty, acts) = render::draw_automation_row(
                 ui,
-                &painter,
+                &row_painter,
                 row_rect,
                 row,
                 lh,

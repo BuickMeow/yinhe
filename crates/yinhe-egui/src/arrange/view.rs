@@ -122,6 +122,7 @@ pub fn show(
                 .map(|track| am_lanes::track_mixer_lanes(track, &doc.mixer))
                 .collect()
         };
+    let am_progress = layout::am_expand_progress(ui.ctx(), doc.doc_id, &doc.edit.arr_am_expanded);
     let mut row_layout = build_row_layout(
         &doc.edit,
         &doc.data.model,
@@ -129,6 +130,7 @@ pub fn show(
         conductor_idx,
         &track_mixer_lanes,
         midi_only,
+        Some(&am_progress),
     );
     // 清理已删除 lane 的残留视图状态（undo 删除 lane 后）
     let lane_exists = |t: u16, target: &yinhe_types::AutomationTarget| {
@@ -827,6 +829,7 @@ fn draw_track_panel(
     );
 
     // 展开状态 / lane 数可能刚变：重建行布局并重新 clamp。
+    let am_progress = layout::am_expand_progress(ui.ctx(), doc.doc_id, &doc.edit.arr_am_expanded);
     *row_layout = build_row_layout(
         &doc.edit,
         &doc.data.model,
@@ -834,6 +837,7 @@ fn draw_track_panel(
         conductor_idx,
         track_mixer_lanes,
         midi_only,
+        Some(&am_progress),
     );
     doc.edit.arrange_view.clamp_scroll(
         gpu_rect.width(),

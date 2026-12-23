@@ -75,13 +75,6 @@ pub fn draw_badge(
     badge_rect
 }
 
-/// 可视范围与总行数计算，抽自 `show` 顶部，避免在 `show` 中散落 clamp 逻辑
-pub fn visible_range(scroll_y: f32, panel_h: f32, lh: f32, total_rows: usize) -> (usize, usize) {
-    let first = (scroll_y / lh).floor().max(0.0) as usize;
-    let last = ((scroll_y + panel_h) / lh).ceil().max(0.0) as usize + 1;
-    (first.min(total_rows), last.min(total_rows))
-}
-
 /// 根据 `row_layout` 计算每轨主行矩形，用于拖拽插入线
 pub fn build_item_rects(
     row_layout: &ArRowLayout,

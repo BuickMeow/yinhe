@@ -62,22 +62,15 @@ pub(crate) fn arrange_snapped_bounds(
     } else {
         let sy = start.y.min(end.y);
         let ey = start.y.max(end.y);
-        let row_lo = ((scroll_y + f64::from(sy)) / f64::from(lh))
-            .floor()
-            .max(0.0) as usize;
-        let row_hi = ((scroll_y + f64::from(ey)) / f64::from(lh))
-            .floor()
-            .max(0.0) as usize;
-        if row_lo >= row_layout.total_rows() {
+        let lo_y = (scroll_y as f32 + sy).max(0.0);
+        let hi_y = (scroll_y as f32 + ey).max(0.0);
+        let Some(hit_lo) = row_layout.hit_at_music_y(lo_y, lh) else {
             return None;
-        }
-        let track_lo = row_layout
-            .row_hit(row_lo)
-            .and_then(|h| h.track_opt())
-            .unwrap_or_else(|| data.num_tracks.saturating_sub(1));
+        };
+        let track_lo = hit_lo.track();
         let track_hi = row_layout
-            .row_hit(row_hi.min(row_layout.total_rows().saturating_sub(1)))
-            .and_then(|h| h.track_opt())
+            .hit_at_music_y(hi_y, lh)
+            .and_then(ArRow::track_opt)
             .unwrap_or_else(|| data.num_tracks.saturating_sub(1));
         let view_sy = (f64::from(row_layout.track_y(track_lo, lh)) - scroll_y) as f32;
         let view_ey = (f64::from(row_layout.track_y(track_hi, lh))

@@ -33,10 +33,17 @@ pub(crate) fn draw_track_lanes(
         if row % 2 != 0 {
             continue;
         }
-        let y = (f64::from(rect.min.y) + row as f64 * f64::from(lh) - scroll_y) as f32;
+        let row_h = row_layout.row_height(row, lh);
+        if row_h <= 0.0 {
+            continue;
+        }
+        let y = (f64::from(rect.min.y) + f64::from(row_layout.row_y(row, lh)) - scroll_y) as f32;
         let col = crate::theme::canvas_stripe();
         painter.rect_filled(
-            egui::Rect::from_min_size(egui::pos2(rect.min.x + lb_w, y), egui::vec2(w - lb_w, lh)),
+            egui::Rect::from_min_size(
+                egui::pos2(rect.min.x + lb_w, y),
+                egui::vec2(w - lb_w, row_h),
+            ),
             0.0,
             col,
         );

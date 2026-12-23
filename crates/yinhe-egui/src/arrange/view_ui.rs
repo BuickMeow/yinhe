@@ -222,10 +222,7 @@ pub fn show(
     };
     let lh = view.lane_height();
     let scroll_y = view.base.scroll_y;
-    let lh64 = f64::from(lh);
-    let first_row = ((scroll_y / lh64).floor().max(0.0) as usize).min(row_layout.total_rows());
-    let last_row =
-        (((scroll_y + f64::from(h)) / lh64).ceil().max(0.0) as usize).min(row_layout.total_rows());
+    let (first_row, last_row) = row_layout.visible_row_range(scroll_y as f32, h as f32, lh);
     let track_range = row_layout.visible_track_range(scroll_y as f32, h as f32, lh);
     renderer.upload_track_offsets(&row_layout.track_offsets(lh));
     // 轨道 AR 每行均为全行高：上传全 lane_height，shader 行为与 row_heights 引入前一致。

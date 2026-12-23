@@ -203,9 +203,9 @@ pub(crate) fn sel_drag_frame_arrange(
             move_had_moved = false;
             drag = None;
         } else {
-            let start_track_y =
-                (f64::from(local.y) + view.base.scroll_y) / f64::from(view.lane_height());
-            drag = Some(((click_tick, start_track_y as f32), local));
+            let start_track_y = row_layout
+                .uniform_row_at_music_y(local.y + view.base.scroll_y as f32, view.lane_height());
+            drag = Some(((click_tick, start_track_y), local));
             if !additive {
                 edit.arr_sel_rect.clear();
                 edit.selected.clear_rects();
@@ -669,9 +669,9 @@ pub(crate) fn eraser_drag_frame_arrange(
     {
         let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
         let start_tick = view.x_to_tick(local.x);
-        let start_track_f =
-            (f64::from(local.y) + view.base.scroll_y) / f64::from(view.lane_height());
-        drag = Some(((start_tick, start_track_f as f32), local));
+        let start_track_f = row_layout
+            .uniform_row_at_music_y(local.y + view.base.scroll_y as f32, view.lane_height());
+        drag = Some(((start_tick, start_track_f), local));
         *edit.arr_eraser_rect = None;
     }
     if let Some((start_music, _)) = drag {

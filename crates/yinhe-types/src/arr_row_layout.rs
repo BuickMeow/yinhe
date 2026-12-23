@@ -1,9 +1,12 @@
 //! AR（编排视图）行布局：音轨可展开自动化 lane 后，每轨占据
-//! 1（未展开）或 1 + lane_count（展开）个等高行。
+//! 1（未展开）或 1 + lane_count（展开）行。
 //!
-//! 所有行等高（= 音轨行高 lane_height），因此 y ↔ 行号的换算保持均匀模型：
-//! y = row * lane_height - scroll_y；只有“行号 → (音轨, 子 lane)”的映射
-//! 是不均匀的，由本结构的前缀和提供 O(log n) 查询。
+//! 主行恒为全高（= 音轨行高 lane_height），展开/收起的自动化子行高度按每轨
+//! 展开进度 `progress` 缩放，用于行展开动画。默认构造（`new` /
+//! `new_with_visible`）所有子行进度为 1，行为与等高行模型一致。
+//!
+//! 行号 → (音轨, 子 lane) 的映射与音乐坐标 y 的前缀和都由本结构维护，
+//! y ↔ 行号的换算在非均匀行高下仍可通过前缀和 O(log n) 查询。
 
 /// 一行的命中结果：所属音轨 + 是否自动化子行（子 lane 索引）/ 末尾加号行。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +28,16 @@ pub struct ArRowLayout {
     rows: Vec<ArRow>,
     /// 总行数。
     total_rows: u32,
+    /// 每轨自动化子行的展开进度（0..=1），len = num_tracks。
+    progress: Vec<f32>,
+    /// 每轨主行顶部 y（单位：lane_height），len = num_tracks。
+    track_y_units: Vec<f32>,
+    /// 每行顶部 y（单位：lane_height），len = total_rows。
+    row_y_units: Vec<f32>,
+    /// 每行高度（单位：lane_height），len = total_rows。
+    row_h_units: Vec<f32>,
+    /// 全部可见行总高（单位：lane_height）。
+    total_h_units: f32,
 }
 
 impl ArRowLayout {
@@ -37,29 +50,67 @@ impl ArRowLayout {
 
     /// 带可见性构造：折叠文件夹的子轨 `visible=false`，不占行。
     pub fn new_with_visible(expanded_lane_counts: &[u32], visible: &[bool]) -> Self {
-        let mut row_starts = Vec::new();
-        let mut row_counts = Vec::new();
+        Self::build(expanded_lane_counts, visible, None)
+    }
+
+    /// 带展开进度的构造：自动化子行行高按 `progress[track]`（0..=1）缩放，
+    /// 主行与各轨 y 前缀随进度连续变化。缺省进度按 1（完全展开）处理。
+    pub fn new_with_visible_and_progress(
+        expanded_lane_counts: &[u32],
+        visible: &[bool],
+        progress: &[f32],
+    ) -> Self {
+        Self::build(expanded_lane_counts, visible, Some(progress))
+    }
+
+    fn build(expanded_lane_counts: &[u32], visible: &[bool], progress: Option<&[f32]>) -> Self {
+        let count_tracks = expanded_lane_counts.len();
+        let mut row_starts = Vec::with_capacity(count_tracks);
+        let mut row_counts = Vec::with_capacity(count_tracks);
         let mut rows = Vec::new();
-        let mut acc = 0u32;
+        let mut track_progress = Vec::with_capacity(count_tracks);
+        let mut track_y_units = Vec::with_capacity(count_tracks);
+        let mut row_y_units = Vec::new();
+        let mut row_h_units = Vec::new();
+        let mut acc_rows = 0u32;
+        let mut acc_units = 0.0f32;
         for (i, &lanes) in expanded_lane_counts.iter().enumerate() {
-            row_starts.push(acc);
+            row_starts.push(acc_rows);
+            track_y_units.push(acc_units);
             if !visible.get(i).copied().unwrap_or(true) {
                 row_counts.push(0);
+                track_progress.push(0.0);
                 continue;
             }
+            let p = progress
+                .and_then(|values| values.get(i).copied())
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            track_progress.push(p);
             let count = 1 + lanes;
             row_counts.push(count);
             rows.push(ArRow::Track(i));
+            row_y_units.push(acc_units);
+            row_h_units.push(1.0);
+            acc_units += 1.0;
             for sub in 0..lanes as usize {
                 rows.push(ArRow::Automation(i, sub));
+                row_y_units.push(acc_units);
+                row_h_units.push(p);
+                acc_units += p;
             }
-            acc += count;
+            acc_rows += count;
         }
         Self {
             row_starts,
             row_counts,
             rows,
-            total_rows: acc,
+            total_rows: acc_rows,
+            progress: track_progress,
+            track_y_units,
+            row_y_units,
+            row_h_units,
+            total_h_units: acc_units,
         }
     }
 
@@ -91,6 +142,28 @@ impl ArRowLayout {
             .unwrap_or(0)
     }
 
+    /// 音轨自动化子行的当前展开进度（0..=1）。隐藏/不存在返回 0。
+    #[inline]
+    pub fn expand_progress(&self, track: usize) -> f32 {
+        self.progress.get(track).copied().unwrap_or(0.0)
+    }
+
+    /// 某行顶部 y（音乐坐标，未减 scroll_y）。
+    #[inline]
+    pub fn row_y(&self, row: usize, lane_height: f32) -> f32 {
+        self.row_y_units
+            .get(row)
+            .copied()
+            .unwrap_or(self.total_h_units)
+            * lane_height
+    }
+
+    /// 某行高度（音乐坐标；自动化子行随展开进度缩放）。
+    #[inline]
+    pub fn row_height(&self, row: usize, lane_height: f32) -> f32 {
+        self.row_h_units.get(row).copied().unwrap_or(0.0) * lane_height
+    }
+
     /// 音轨的自动化子行 sub 的行号。
     #[inline]
     pub fn lane_row(&self, track: usize, sub: usize) -> usize {
@@ -102,46 +175,112 @@ impl ArRowLayout {
         self.rows.get(row).copied()
     }
 
+    fn row_at_music_y(&self, y: f32, lane_height: f32) -> Option<usize> {
+        if y < 0.0 || lane_height <= 0.0 || self.total_h_units <= 0.0 {
+            return None;
+        }
+        let y_units = y / lane_height;
+        if y_units >= self.total_h_units {
+            return None;
+        }
+        let idx = self.row_y_units.partition_point(|&top| top <= y_units);
+        if idx == 0 {
+            return None;
+        }
+        let mut row = idx - 1;
+        while self.row_h_units.get(row).copied().unwrap_or(0.0) <= 0.0 {
+            if row == 0 {
+                return None;
+            }
+            row -= 1;
+        }
+        let top = self.row_y_units[row];
+        let h = self.row_h_units[row];
+        (y_units < top + h).then_some(row)
+    }
+
     /// 音乐坐标 y（未减 scroll_y）→ 命中行。
     #[inline]
     pub fn hit_at_music_y(&self, y: f32, lane_height: f32) -> Option<ArRow> {
-        if y < 0.0 || lane_height <= 0.0 {
-            return None;
+        self.row_at_music_y(y, lane_height)
+            .and_then(|row| self.row_hit(row))
+    }
+
+    /// 把音乐坐标 y 换算为「等效均匀行号」（乘以 lane_height 还原原 y）。
+    ///
+    /// 供选框/擦除等以行号浮点持久化起点的交互使用：行高动画期间也能精确还原
+    /// 像素位置；完全展开后与旧的 `y / lane_height` 一致。
+    pub fn uniform_row_at_music_y(&self, y: f32, lane_height: f32) -> f32 {
+        if lane_height <= 0.0 || y <= 0.0 {
+            return 0.0;
         }
-        self.row_hit((y / lane_height).floor() as usize)
+        let Some(row) = self.row_at_music_y(y, lane_height) else {
+            return self.total_rows as f32 + (y - self.total_height(lane_height)) / lane_height;
+        };
+        row as f32 + (y - self.row_y(row, lane_height)) / lane_height
     }
 
     /// 音轨主行的音乐坐标 y（未减 scroll_y）。
     #[inline]
     pub fn track_y(&self, track: usize, lane_height: f32) -> f32 {
-        self.track_row(track) as f32 * lane_height
+        self.track_y_units.get(track).copied().unwrap_or(0.0) * lane_height
     }
 
     /// 音轨的音乐坐标总高（主行 + 展开的子行）。
     #[inline]
     pub fn track_height(&self, track: usize, lane_height: f32) -> f32 {
-        self.track_rows(track) as f32 * lane_height
+        if self.row_counts.get(track).copied().unwrap_or(1) == 0 {
+            return 0.0;
+        }
+        let lanes = self.lane_count(track) as f32;
+        let p = self.progress.get(track).copied().unwrap_or(1.0);
+        (1.0 + lanes * p) * lane_height
     }
 
     /// 全部音轨主行的音乐坐标 y（供 GPU shader 的 per-track 偏移表）。
     pub fn track_offsets(&self, lane_height: f32) -> Vec<f32> {
-        self.row_starts
+        self.track_y_units
             .iter()
             .zip(&self.row_counts)
-            .map(|(&s, &count)| {
-                if count == 0 {
-                    -1.0e6
-                } else {
-                    s as f32 * lane_height
-                }
-            })
+            .map(
+                |(&y, &count)| {
+                    if count == 0 { -1.0e6 } else { y * lane_height }
+                },
+            )
             .collect()
     }
 
     /// 内容总高（音乐坐标）。
     #[inline]
     pub fn total_height(&self, lane_height: f32) -> f32 {
-        self.total_rows as f32 * lane_height
+        self.total_h_units * lane_height
+    }
+
+    /// 可视行范围 [first, last)（含部分可见的行）。
+    pub fn visible_row_range(
+        &self,
+        scroll_y: f32,
+        height: f32,
+        lane_height: f32,
+    ) -> (usize, usize) {
+        let total_rows = self.total_rows as usize;
+        if total_rows == 0 || lane_height <= 0.0 || height <= 0.0 {
+            return (0, 0);
+        }
+        let total_h = self.total_height(lane_height);
+        let start = scroll_y.max(0.0).min(total_h);
+        let end = (scroll_y + height).max(start).min(total_h);
+        let first = self
+            .row_at_music_y(start, lane_height)
+            .unwrap_or(if start >= total_h { total_rows } else { 0 });
+        let last = if end <= start {
+            first
+        } else {
+            self.row_at_music_y((end - 0.01).max(start), lane_height)
+                .map(|row| row + 1)
+                .unwrap_or(total_rows)
+        };
+        (first.min(total_rows), last.min(total_rows))
     }
 
     /// 可视音轨范围 [first, last)：任一可见行所属的音轨（含部分可见）。
@@ -152,17 +291,28 @@ impl ArRowLayout {
         lane_height: f32,
     ) -> (usize, usize) {
         let num_tracks = self.row_starts.len();
-        if num_tracks == 0 || lane_height <= 0.0 {
+        if num_tracks == 0 || lane_height <= 0.0 || self.total_rows == 0 {
             return (0, 0);
         }
-        let first_row = (scroll_y / lane_height).floor().max(0.0) as usize;
-        let last_row = ((scroll_y + height) / lane_height).ceil().max(0.0) as usize;
+        let total_h = self.total_height(lane_height);
+        if total_h <= 0.0 || height <= 0.0 {
+            return (0, 0);
+        }
+        let y0 = scroll_y.max(0.0).min(total_h);
+        let y1 = (scroll_y + height).min(total_h);
+        let first_row = self.row_at_music_y(y0, lane_height).unwrap_or(0);
+        let last_row = if y1 <= y0 {
+            first_row
+        } else {
+            self.row_at_music_y((y1 - 0.01).max(y0), lane_height)
+                .unwrap_or_else(|| self.total_rows.saturating_sub(1) as usize)
+        };
         let first = self
             .row_hit(first_row)
             .and_then(ArRow::track_opt)
             .unwrap_or(0);
         let last = self
-            .row_hit(last_row.min(self.total_rows as usize).saturating_sub(1))
+            .row_hit(last_row)
             .and_then(ArRow::track_opt)
             .map(|t| t + 1)
             .unwrap_or(num_tracks)
@@ -261,6 +411,24 @@ mod tests {
         // 空布局。
         let empty = ArRowLayout::new([]);
         assert_eq!(empty.visible_track_range(0.0, 100.0, lh), (0, 0));
+    }
+
+    #[test]
+    fn progress_scales_only_child_rows() {
+        let l = ArRowLayout::new_with_visible_and_progress(&[2, 0], &[true, true], &[0.5, 1.0]);
+        let lh = 40.0;
+        assert_eq!(l.row_y(0, lh), 0.0);
+        assert_eq!(l.row_height(0, lh), 40.0);
+        assert_eq!(l.row_y(1, lh), 40.0);
+        assert_eq!(l.row_height(1, lh), 20.0);
+        assert_eq!(l.row_y(2, lh), 60.0);
+        assert_eq!(l.row_height(2, lh), 20.0);
+        assert_eq!(l.track_y(1, lh), 80.0);
+        assert_eq!(l.track_height(1, lh), 40.0);
+        assert_eq!(l.total_height(lh), 120.0);
+        assert_eq!(l.hit_at_music_y(79.9, lh), Some(ArRow::Automation(0, 1)));
+        assert_eq!(l.hit_at_music_y(80.0, lh), Some(ArRow::Track(1)));
+        assert_eq!(l.visible_row_range(0.0, 120.0, lh), (0, 4));
     }
 
     #[test]
