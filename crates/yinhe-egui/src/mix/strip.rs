@@ -354,6 +354,7 @@ pub(crate) fn selected_channels(
 }
 
 /// 该混音通道是否被选中（同一套 `doc.edit.track_selected`，与 AR 行一致）。
+#[cfg(test)]
 pub(crate) fn strip_selected_doc(
     doc: &yinhe_editor_core::document::Document,
     ch: ChannelId,
