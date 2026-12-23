@@ -4,21 +4,18 @@
 //! - 像素空间滚动条（AR 行高 / PR 音高）：[`vertical::show_vertical`]
 //! - 值空间滚动条（自动化面板）：[`vertical::show_vertical_value`]
 //! - 密度预览纹理：[`density`]
-//! - 拖动防撞边：[`drag_warp`]
 
 use eframe::egui;
 
 use crate::theme;
 
 mod density;
-mod drag_warp;
 mod horizontal;
 mod vertical;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use drag_warp::{WarpAxis, drag_delta_with_edge_warp, finish_edge_warp};
 pub(crate) use horizontal::{DensityPreview, show};
 pub(crate) use vertical::{show_vertical, show_vertical_value};
 

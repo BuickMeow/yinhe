@@ -42,6 +42,7 @@ impl App {
             return;
         }
         // 切到不开放录音的工作区：先结束进行中的 MIDI / 音频录音。
+        crate::widgets::relative_drag::cancel_all(ctx);
         if !profile.has(Cap::Recording) {
             self.stop_recording();
             self.stop_audio_recording();

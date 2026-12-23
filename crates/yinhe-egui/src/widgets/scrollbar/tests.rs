@@ -436,12 +436,11 @@ fn drag_event(pos: egui::Pos2) -> egui::RawInput {
     raw
 }
 
-fn has_cursor_position(out: &egui::FullOutput) -> bool {
-    out.viewport_output.values().any(|v| {
-        v.commands
-            .iter()
-            .any(|c| matches!(c, egui::ViewportCommand::CursorPosition(_)))
-    })
+fn viewport_commands(out: &egui::FullOutput) -> Vec<egui::ViewportCommand> {
+    out.viewport_output
+        .values()
+        .flat_map(|v| v.commands.iter().cloned())
+        .collect()
 }
 
 fn raw_with_screen(pos: egui::Pos2, pressed: Option<bool>) -> egui::RawInput {
@@ -464,10 +463,16 @@ fn raw_with_screen(pos: egui::Pos2, pressed: Option<bool>) -> egui::RawInput {
     raw
 }
 
-/// 指针靠近窗口边缘时拖动滚动条：瞬移到窗口中心；下一帧的反向 delta
-/// 必须被丢弃，之后仍可继续拖动。松手后指针回到按下位置。
+fn raw_with_motion(pos: egui::Pos2, motion: egui::Vec2) -> egui::RawInput {
+    let mut raw = raw_with_screen(pos, None);
+    raw.events.push(egui::Event::MouseMoved(motion));
+    raw
+}
+
+/// 指针靠近窗口边缘时拖动滚动条：隐藏并锁定指针，改用相对鼠标运动继续平移；
+/// 不再把指针瞬移到窗口中心。正常松手按「解锁 -> 显示 -> 归位」恢复。
 #[test]
-fn scrollbar_drag_warps_away_from_window_edge() {
+fn scrollbar_drag_locks_pointer_and_uses_relative_motion() {
     let ctx = egui::Context::default();
     // 滚动条贴近窗口底部：y=278，距 300 的底边只有 22px。
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 270.0), egui::vec2(300.0, 16.0));
@@ -499,9 +504,11 @@ fn scrollbar_drag_warps_away_from_window_edge() {
         out.textures_delta.clear();
         out
     }
+
+    let start = egui::pos2(45.0, 278.0);
     let _ = run(
         &ctx,
-        raw_with_screen(egui::pos2(45.0, 278.0), None),
+        raw_with_screen(start, None),
         rect,
         &mut scroll_x,
         &mut ppt,
@@ -509,68 +516,96 @@ fn scrollbar_drag_warps_away_from_window_edge() {
     );
     let _ = run(
         &ctx,
-        raw_with_screen(egui::pos2(45.0, 278.0), Some(true)),
+        raw_with_screen(start, Some(true)),
         rect,
         &mut scroll_x,
         &mut ppt,
         &mut dirty,
     );
 
-    // 向右拖到窗口右缘；y 仍在底边附近，但横向滚动条只检查 X 轴，
-    // 不应因为贴底而吞掉横向位移。
+    // 开始拖动：指针移到 start+10，并给出同样的相对运动。
     let out = run(
         &ctx,
-        raw_with_screen(egui::pos2(370.0, 278.0), None),
+        raw_with_motion(egui::pos2(55.0, 278.0), egui::vec2(10.0, 0.0)),
         rect,
         &mut scroll_x,
         &mut ppt,
         &mut dirty,
     );
-    let after_drag = scroll_x;
+    let cmds = viewport_commands(&out);
     assert!(
-        after_drag > 0.0,
-        "拖动本身仍应平移，实际 scroll_x={after_drag}"
+        cmds.iter().any(|c| matches!(
+            c,
+            egui::ViewportCommand::CursorGrab(egui::CursorGrab::Locked)
+        )),
+        "拖动开始后应锁定指针: {cmds:?}"
     );
     assert!(
-        has_cursor_position(&out),
-        "指针靠近窗口边缘时应瞬移到窗口中心"
+        cmds.iter()
+            .any(|c| matches!(c, egui::ViewportCommand::CursorVisible(false))),
+        "拖动开始后应隐藏指针: {cmds:?}"
+    );
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::CursorPosition(_))),
+        "指针锁定期间不应瞬移指针: {cmds:?}"
+    );
+    let after_start = scroll_x;
+    assert!(
+        after_start > 0.0,
+        "拖动本身应平移，实际 scroll_x={after_start}"
     );
 
-    // 模拟瞬移后的 PointerMoved：指针已跳到中心，此时绝不能把反向 delta
-    // 当成拖动，scroll_x 必须保持不变。
+    // 之后鼠标绝对位置不变，只给相对运动：仍能无限继续平移，且不依赖屏幕边缘。
     let out = run(
         &ctx,
-        raw_with_screen(egui::pos2(200.0, 150.0), None),
+        raw_with_motion(egui::pos2(55.0, 278.0), egui::vec2(20.0, 0.0)),
         rect,
         &mut scroll_x,
         &mut ppt,
         &mut dirty,
     );
-    assert_eq!(scroll_x, after_drag, "瞬移产生的反向 delta 必须被丢弃");
-    assert!(!has_cursor_position(&out), "中心位置不应再次瞬移");
-
-    // 从中心继续拖（反向 10px）→ 正常平移。上一步已把 scroll 拖到上限，
-    // 只有反向移动才能观察到变化。
-    let _ = run(
-        &ctx,
-        raw_with_screen(egui::pos2(190.0, 150.0), None),
-        rect,
-        &mut scroll_x,
-        &mut ppt,
-        &mut dirty,
+    assert!(
+        scroll_x > after_start,
+        "相对鼠标运动应继续平移: {after_start} -> {}",
+        scroll_x
     );
-    assert!(scroll_x < after_drag, "瞬移后应能继续拖动");
+    let cmds = viewport_commands(&out);
+    assert!(
+        cmds.iter()
+            .all(|c| !matches!(c, egui::ViewportCommand::CursorPosition(_))),
+        "贴边拖动不应产生中心瞬移: {cmds:?}"
+    );
 
-    // 松手：指针放回按下位置 (45,278)。
+    // 正常松手：解除锁定 -> 恢复可见 -> 放回按下位置 (45, 278)。
     let out = run(
         &ctx,
-        raw_with_screen(egui::pos2(210.0, 150.0), Some(false)),
+        raw_with_screen(egui::pos2(55.0, 278.0), Some(false)),
         rect,
         &mut scroll_x,
         &mut ppt,
         &mut dirty,
     );
-    assert!(has_cursor_position(&out), "松手后应把可见指针放回按下位置");
+    let cmds = viewport_commands(&out);
+    let unlock = cmds
+        .iter()
+        .position(|c| matches!(c, egui::ViewportCommand::CursorGrab(egui::CursorGrab::None)))
+        .expect("应解除指针锁定");
+    let show = cmds
+        .iter()
+        .position(|c| matches!(c, egui::ViewportCommand::CursorVisible(true)))
+        .expect("应恢复指针可见");
+    let restore = cmds
+        .iter()
+        .position(|c| {
+            matches!(
+                c,
+                egui::ViewportCommand::CursorPosition(p) if *p == start
+            )
+        })
+        .expect("松手后应把可见指针放回按下位置");
+    assert!(unlock < show && show < restore, "恢复顺序错误: {cmds:?}");
 }
 
 /// 背景拖拽（thumb 之外的 band 区域）→ 不返回 dy、不平移。
@@ -973,6 +1008,74 @@ fn vertical_thumb_drag_pans_scroll_y() {
         "thumb 下拖 30px 应平移 scroll_y≈120，实际 {scroll_y}"
     );
     assert_eq!(cell_size, 2.0, "平移不应改变 cell_size");
+}
+
+/// 回归：内容不足一屏（max_scroll == 0）时拖 thumb 中段，
+/// 主轴不能平移，但副轴位移仍必须返回给调用方用于缩放对面轴。
+#[test]
+fn vertical_thumb_drag_returns_cross_when_no_scroll_space() {
+    let ctx = egui::Context::default();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(16.0, 100.0));
+    let mut scroll_y = 0.0f64;
+    let mut cell_size = 2.0f32;
+    let mut dirty = false;
+    let run = |ctx: &egui::Context,
+               raw: egui::RawInput,
+               scroll_y: &mut f64,
+               cell_size: &mut f32,
+               dirty: &mut bool|
+     -> f32 {
+        let mut out = 0.0f32;
+        ctx.run_ui(raw, |ui| {
+            out = show_vertical(
+                ui,
+                rect,
+                100.0,
+                scroll_y,
+                cell_size,
+                40.0, // 40×2=80px < 视口 100px → max_scroll = 0
+                0.5,
+                8.0,
+                None,
+                dirty,
+                yinhe_types::Orientation::Horizontal,
+            );
+        })
+        .textures_delta
+        .clear();
+        out
+    };
+
+    // thumb 占满整条，middle 为 [4,96]；按下 (8,50)，水平右移 20px。
+    let start = egui::pos2(8.0, 50.0);
+    let end = egui::pos2(28.0, 50.0);
+    let _ = run(
+        &ctx,
+        drag_event(start),
+        &mut scroll_y,
+        &mut cell_size,
+        &mut dirty,
+    );
+    let _ = run(
+        &ctx,
+        press_event(start),
+        &mut scroll_y,
+        &mut cell_size,
+        &mut dirty,
+    );
+    let dx = run(
+        &ctx,
+        drag_event(end),
+        &mut scroll_y,
+        &mut cell_size,
+        &mut dirty,
+    );
+    assert_eq!(scroll_y, 0.0, "无滚动空间时不应平移 scroll_y");
+    assert_eq!(cell_size, 2.0, "平移不应改变 cell_size");
+    assert!(
+        (dx - 20.0).abs() < 0.5,
+        "max_scroll == 0 时仍应返回副轴位移≈20，实际 {dx}"
+    );
 }
 
 /// 与 `run_frame_vertical` 相同，但可指定 cell 离散档位（测试吸附）。

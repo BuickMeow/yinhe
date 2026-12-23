@@ -547,40 +547,33 @@ fn draw_horizontal_scrollbar(
         // 拖动同时缩放横竖两轴；双击横竖一起 fit（对齐 FL）。
         let corner_rect = egui::Rect::from_min_max(gpu_rect.max, arr_rect.max);
         {
-            let resp = ui.interact(
+            if let Some(action) = crate::widgets::corner_grip::show(
+                ui,
                 corner_rect,
-                ui.scope_id().with("arr_corner_zoom"),
-                egui::Sense::click_and_drag(),
-            );
-            let press_on = ui
-                .input(|i| i.pointer.press_origin())
-                .is_some_and(|p| corner_rect.contains(p));
-            let active = press_on && resp.dragged();
-            crate::widgets::corner_grip::paint(ui.painter(), corner_rect, active, resp.hovered());
-            if resp.hovered() || active {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-            }
-            if active {
-                let d = resp.drag_delta();
-                let k = 0.005;
-                let anchor_x = corner_rect.center().x - arr_rect.min.x;
-                let anchor_y = corner_rect.center().y - arr_rect.min.y;
-                doc.edit.arrange_view.zoom_around_x(anchor_x, 1.0 + d.x * k);
-                doc.edit
-                    .arrange_view
-                    .zoom_lane_height(anchor_y, 1.0 + d.y * k);
-                ui.ctx().request_repaint();
-            } else if crate::widgets::scrollbar::double_clicked_in(ui, corner_rect) {
-                doc.edit
-                    .arrange_view
-                    .fit_time(music_rect.width(), total_ticks);
-                doc.edit
-                    .arrange_view
-                    .fit_lane_height(gpu_rect.height(), row_layout.total_rows());
-                ui.ctx().request_repaint();
-            }
-            if crate::view_interaction::pointer_hits(ui, corner_rect) {
-                crate::widgets::hint::set(ui.ctx(), t!("hint.arrange.corner_zoom"));
+                "arr_corner_zoom",
+                &t!("hint.arrange.corner_zoom"),
+            ) {
+                match action {
+                    crate::widgets::corner_grip::CornerGripAction::Drag(d) => {
+                        let k = 0.005;
+                        let anchor_x = corner_rect.center().x - arr_rect.min.x;
+                        let anchor_y = corner_rect.center().y - arr_rect.min.y;
+                        doc.edit.arrange_view.zoom_around_x(anchor_x, 1.0 + d.x * k);
+                        doc.edit
+                            .arrange_view
+                            .zoom_lane_height(anchor_y, 1.0 + d.y * k);
+                        ui.ctx().request_repaint();
+                    }
+                    crate::widgets::corner_grip::CornerGripAction::Fit => {
+                        doc.edit
+                            .arrange_view
+                            .fit_time(music_rect.width(), total_ticks);
+                        doc.edit
+                            .arrange_view
+                            .fit_lane_height(gpu_rect.height(), row_layout.total_rows());
+                        ui.ctx().request_repaint();
+                    }
+                }
             }
         }
 

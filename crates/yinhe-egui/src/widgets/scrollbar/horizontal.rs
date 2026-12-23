@@ -4,9 +4,9 @@ use eframe::egui;
 use yinhe_editor_core::density::NoteDensityView;
 
 use super::density::draw_density_image;
-use super::drag_warp::{WarpAxis, drag_delta_with_edge_warp, finish_edge_warp};
 use super::{EDGE_WIDTH, colors};
 use crate::theme;
+use crate::widgets::relative_drag::RelativeDrag;
 
 /// Pixel-range allowed for `pixels_per_tick`.
 const PPT_MIN: f64 = yinhe_types::PIXELS_PER_TICK_MIN;
@@ -144,7 +144,6 @@ pub(crate) fn show(
     let edge_id_left = ui.scope_id().with("__sb_left__");
     let edge_id_right = ui.scope_id().with("__sb_right__");
     let middle_id = ui.scope_id().with("__sb_mid__");
-    let warp_id = ui.scope_id().with("__sb_warp__");
 
     let left_resp = ui.interact(left_edge_rect, edge_id_left, egui::Sense::click_and_drag());
     let right_resp = ui.interact(
@@ -165,6 +164,13 @@ pub(crate) fn show(
         .input(|i| i.pointer.press_origin())
         .is_some_and(|p| rect.contains(p));
 
+    let left_relative = RelativeDrag::new(edge_id_left);
+    let right_relative = RelativeDrag::new(edge_id_right);
+    let middle_relative = RelativeDrag::new(middle_id);
+    let left_drag = left_relative.update(ui, &left_resp, press_on_sb);
+    let right_drag = right_relative.update(ui, &right_resp, press_on_sb);
+    let middle_drag = middle_relative.update(ui, &middle_resp, press_on_sb);
+
     let left_hovered = on_sb && (left_resp.hovered() || left_resp.dragged());
     let right_hovered = on_sb && (right_resp.hovered() || right_resp.dragged());
     let middle_hovered = on_sb && (middle_resp.hovered() || middle_resp.dragged());
@@ -172,14 +178,16 @@ pub(crate) fn show(
     // Paint rectangle with appropriate color。
     // thumb 半透明：视口铺满整条（fit 全曲）时也必须透出密度预览；
     // hover/drag 提升到 80% 保证交互可见性。边框（文本色系）让轮廓清晰。
-    let thumb_color =
-        if on_sb && (left_resp.dragged() || right_resp.dragged() || middle_resp.dragged()) {
-            rect_drag_color.gamma_multiply(0.8)
-        } else if middle_hovered || left_hovered || right_hovered {
-            rect_hover_color.gamma_multiply(0.8)
-        } else {
-            rect_color.gamma_multiply(0.45)
-        };
+    let sb_dragging = left_relative.is_active(ui)
+        || right_relative.is_active(ui)
+        || middle_relative.is_active(ui);
+    let thumb_color = if sb_dragging {
+        rect_drag_color.gamma_multiply(0.8)
+    } else if middle_hovered || left_hovered || right_hovered {
+        rect_hover_color.gamma_multiply(0.8)
+    } else {
+        rect_color.gamma_multiply(0.45)
+    };
     ui.painter().rect_filled(rect_rect, 0.0, thumb_color);
     ui.painter().rect_stroke(
         rect_rect,
@@ -219,9 +227,7 @@ pub(crate) fn show(
     }
 
     // ── Cursor ──
-    // 拖动中隐藏系统指针：滚动条拖到窗口边缘时，指针不会在那里晃/触发系统 UI。
-    let sb_dragging =
-        press_on_sb && (left_resp.dragged() || right_resp.dragged() || middle_resp.dragged());
+    // 拖动中隐藏系统指针由相对拖动模块统一管理。
     if sb_dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     } else if left_hovered {
@@ -245,20 +251,19 @@ pub(crate) fn show(
     // 拖拽不触发任何操作——确保"移动组件被按下才能开始缩放"。
 
     // Drag middle → pan（x 方向）；垂直位移 → 返回 dy 供调用处缩放对面轴。
-    // 斜拖 = 平移 + 缩放同时进行。
-    if press_on_sb && middle_resp.dragged() {
-        let drag = drag_delta_with_edge_warp(
-            ui,
-            warp_id,
-            &middle_resp,
-            if vertical { WarpAxis::Y } else { WarpAxis::X },
-        );
-        let delta = signed(drag_main(drag));
-        let delta_ticks = f64::from(delta) / scale;
-        *scroll_x += delta_ticks * *pixels_per_tick;
-        *scroll_x = scroll_x.clamp(0.0, max_scroll_x(*pixels_per_tick));
-        *dirty = true;
-        ui.ctx().request_repaint();
+    // 斜拖 = 平移 + 缩放同时进行，两者独立。
+    if let Some(drag) = middle_drag {
+        if drag != egui::Vec2::ZERO {
+            let delta = signed(drag_main(drag));
+            let delta_ticks = f64::from(delta) / scale;
+            let new_scroll = (*scroll_x + delta_ticks * *pixels_per_tick)
+                .clamp(0.0, max_scroll_x(*pixels_per_tick));
+            if new_scroll != *scroll_x {
+                *scroll_x = new_scroll;
+                *dirty = true;
+            }
+            ui.ctx().request_repaint();
+        }
         return drag_cross(drag);
     }
 
@@ -275,34 +280,37 @@ pub(crate) fn show(
         };
 
     // Drag left edge → zoom, anchoring at right edge
-    if press_on_sb && left_resp.dragged() {
-        let new_left = (rect_left + signed(drag_main(left_resp.drag_delta())))
-            .clamp(0.0, rect_right - 2.0 * EDGE_WIDTH);
-        let new_start_tick = new_left as f64 / scale;
-        let right_tick = start_tick + viewport_ticks;
-        let new_viewport_ticks = (right_tick - new_start_tick).max(1.0);
-        apply_zoom(
-            scroll_x,
-            pixels_per_tick,
-            new_start_tick,
-            new_viewport_ticks,
-        );
+    if let Some(drag) = left_drag {
+        if drag != egui::Vec2::ZERO {
+            let new_left =
+                (rect_left + signed(drag_main(drag))).clamp(0.0, rect_right - 2.0 * EDGE_WIDTH);
+            let new_start_tick = new_left as f64 / scale;
+            let right_tick = start_tick + viewport_ticks;
+            let new_viewport_ticks = (right_tick - new_start_tick).max(1.0);
+            apply_zoom(
+                scroll_x,
+                pixels_per_tick,
+                new_start_tick,
+                new_viewport_ticks,
+            );
+        }
         ui.ctx().request_repaint();
         return 0.0;
     }
 
     // Drag right edge → zoom, anchoring at left edge
-    if press_on_sb && right_resp.dragged() {
-        let new_right = (rect_right + signed(drag_main(right_resp.drag_delta())))
-            .clamp(rect_left + 2.0 * EDGE_WIDTH, sb_w);
-        let new_right_tick = new_right as f64 / scale;
-        let new_viewport_ticks = (new_right_tick - start_tick).max(1.0);
-        apply_zoom(scroll_x, pixels_per_tick, start_tick, new_viewport_ticks);
+    if let Some(drag) = right_drag {
+        if drag != egui::Vec2::ZERO {
+            let new_right =
+                (rect_right + signed(drag_main(drag))).clamp(rect_left + 2.0 * EDGE_WIDTH, sb_w);
+            let new_right_tick = new_right as f64 / scale;
+            let new_viewport_ticks = (new_right_tick - start_tick).max(1.0);
+            apply_zoom(scroll_x, pixels_per_tick, start_tick, new_viewport_ticks);
+        }
         ui.ctx().request_repaint();
     }
 
     // 背景区域 / 未按下：返回 0，不触发任何缩放/平移。
     // （缩放对面轴的 dy 已由 thumb 中间拖拽的垂直位移提供。）
-    finish_edge_warp(ui, warp_id);
     0.0
 }

@@ -30,6 +30,7 @@ pub mod quantize_button;
 pub mod quantize_popup;
 pub(crate) mod quantize_selector;
 pub(crate) mod radio;
+pub(crate) mod relative_drag;
 pub(crate) mod reorder;
 pub(crate) mod rows;
 pub(crate) mod scale_selector;

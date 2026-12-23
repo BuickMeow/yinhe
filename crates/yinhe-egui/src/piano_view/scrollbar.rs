@@ -51,42 +51,29 @@ pub(crate) fn show_scrollbars(
         (content_rect.width(), content_rect.height())
     };
     {
-        let warp_id = ui.scope_id().with("pr_corner_warp");
-        let resp = ui.interact(
+        if let Some(action) = crate::widgets::corner_grip::show(
+            ui,
             corner_rect,
-            ui.scope_id().with("pr_corner_zoom"),
-            egui::Sense::click_and_drag(),
-        );
-        let press_on = ui
-            .input(|i| i.pointer.press_origin())
-            .is_some_and(|p| corner_rect.contains(p));
-        let active = press_on && resp.dragged();
-        crate::widgets::corner_grip::paint(ui.painter(), corner_rect, active, resp.hovered());
-        if active {
-            // 拖动夹角缩放时隐藏系统指针（同各滚动条）。
-            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-        } else if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            "pr_corner_zoom",
+            &t!("hint.pr.corner_zoom"),
+        ) {
+            match action {
+                crate::widgets::corner_grip::CornerGripAction::Drag(d) => {
+                    let k = 0.005;
+                    let anchor_x = content_rect.center().x - content_rect.min.x;
+                    let anchor_y = content_rect.center().y - content_rect.min.y;
+                    view.zoom_around_x(anchor_x, 1.0 + d.x * k);
+                    view.zoom_around_y(anchor_y, 1.0 + d.y * k, content_rect.height());
+                    ui.ctx().request_repaint();
+                }
+                crate::widgets::corner_grip::CornerGripAction::Fit => {
+                    // 双击夹角：横竖一起 fit。
+                    view.fit_time(main_size, total_ticks);
+                    view.fit_pitch(cross_size);
+                    ui.ctx().request_repaint();
+                }
+            }
         }
-        if active {
-            let d =
-                scrollbar::drag_delta_with_edge_warp(ui, warp_id, &resp, scrollbar::WarpAxis::Both);
-            let k = 0.005;
-            let anchor_x = content_rect.center().x - content_rect.min.x;
-            let anchor_y = content_rect.center().y - content_rect.min.y;
-            view.zoom_around_x(anchor_x, 1.0 + d.x * k);
-            view.zoom_around_y(anchor_y, 1.0 + d.y * k, content_rect.height());
-            ui.ctx().request_repaint();
-        } else if scrollbar::double_clicked_in(ui, corner_rect) {
-            // 双击夹角：横竖一起 fit。
-            view.fit_time(main_size, total_ticks);
-            view.fit_pitch(cross_size);
-            ui.ctx().request_repaint();
-        }
-        if crate::view_interaction::pointer_hits(ui, corner_rect) {
-            crate::widgets::hint::set(ui.ctx(), t!("hint.pr.corner_zoom"));
-        }
-        scrollbar::finish_edge_warp(ui, warp_id);
     }
 
     if view.is_vertical() {

@@ -2,8 +2,8 @@
 
 use eframe::egui;
 
-use super::drag_warp::{WarpAxis, drag_delta_with_edge_warp, finish_edge_warp};
 use super::{EDGE_WIDTH, colors};
+use crate::widgets::relative_drag::RelativeDrag;
 
 // ── Vertical scrollbar (pixel-space) ──
 
@@ -110,7 +110,6 @@ pub(crate) fn show_vertical(
     let edge_id_start = ui.scope_id().with("__vsb_start__");
     let edge_id_end = ui.scope_id().with("__vsb_end__");
     let middle_id = ui.scope_id().with("__vsb_mid__");
-    let warp_id = ui.scope_id().with("__vsb_warp__");
 
     let start_resp = ui.interact(
         start_edge_rect,
@@ -130,25 +129,31 @@ pub(crate) fn show_vertical(
         .input(|i| i.pointer.press_origin())
         .is_some_and(|p| rect.contains(p));
 
+    let start_relative = RelativeDrag::new(edge_id_start);
+    let end_relative = RelativeDrag::new(edge_id_end);
+    let middle_relative = RelativeDrag::new(middle_id);
+    let start_drag = start_relative.update(ui, &start_resp, press_on_sb);
+    let end_drag = end_relative.update(ui, &end_resp, press_on_sb);
+    let middle_drag = middle_relative.update(ui, &middle_resp, press_on_sb);
+
     let start_hovered = on_sb && (start_resp.hovered() || start_resp.dragged());
     let end_hovered = on_sb && (end_resp.hovered() || end_resp.dragged());
     let middle_hovered = on_sb && (middle_resp.hovered() || middle_resp.dragged());
 
     // Paint rectangle with appropriate color
-    let thumb_color =
-        if on_sb && (start_resp.dragged() || end_resp.dragged() || middle_resp.dragged()) {
-            rect_drag_color
-        } else if middle_hovered || start_hovered || end_hovered {
-            rect_hover_color
-        } else {
-            rect_color
-        };
+    let sb_dragging =
+        start_relative.is_active(ui) || end_relative.is_active(ui) || middle_relative.is_active(ui);
+    let thumb_color = if sb_dragging {
+        rect_drag_color
+    } else if middle_hovered || start_hovered || end_hovered {
+        rect_hover_color
+    } else {
+        rect_color
+    };
     ui.painter().rect_filled(rect_rect, 0.0, thumb_color);
 
     // ── Cursor ──
-    // 拖动中隐藏系统指针（同水平滚动条）。
-    let sb_dragging =
-        press_on_sb && (start_resp.dragged() || end_resp.dragged() || middle_resp.dragged());
+    // 拖动中隐藏系统指针由相对拖动模块统一管理。
     if sb_dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     } else if start_hovered {
@@ -174,58 +179,62 @@ pub(crate) fn show_vertical(
     // 缩放/平移一律从 thumb（或边缘）按下开始；背景区域拖拽不触发任何操作。
 
     // Drag middle → pan（主轴方向）；副轴位移 → 返回供调用处缩放对面轴。
-    if press_on_sb && middle_resp.dragged() {
-        if max_scroll > 0.0 {
-            let drag = drag_delta_with_edge_warp(
-                ui,
-                warp_id,
-                &middle_resp,
-                if transpose { WarpAxis::X } else { WarpAxis::Y },
-            );
+    // 平移与缩放互相独立：即使 max_scroll == 0 不能平移，也必须返回副轴位移。
+    if let Some(drag) = middle_drag {
+        if drag != egui::Vec2::ZERO {
             let delta = drag_main(drag);
-            *scroll_y = (*scroll_y + f64::from(delta) / scale).clamp(0.0, max_scroll);
-            *dirty = true;
+            if max_scroll > 0.0 && delta != 0.0 {
+                let new_scroll = (*scroll_y + f64::from(delta) / scale).clamp(0.0, max_scroll);
+                if new_scroll != *scroll_y {
+                    *scroll_y = new_scroll;
+                    *dirty = true;
+                }
+            }
             ui.ctx().request_repaint();
-            return drag_cross(drag);
         }
-        return 0.0;
+        return drag_cross(drag);
     }
 
     // Drag start edge → zoom，锚定 thumb 终点 sb 位置（rect_bottom 不动）
-    if press_on_sb && start_resp.dragged() {
-        let new_thumb_start_sb = (rect_top + drag_main(start_resp.drag_delta()))
-            .clamp(0.0, rect_bottom - 2.0 * EDGE_WIDTH);
-        let new_thumb_len_sb = (rect_bottom - new_thumb_start_sb).max(2.0 * EDGE_WIDTH);
-        let new_cs = snap_cell_size(k_constant / new_thumb_len_sb, cell_min, cell_max, cell_step);
-        let new_scale = f64::from(sb_h) / (f64::from(content_units) * f64::from(new_cs));
-        let new_scroll = f64::from(rect_bottom) / new_scale - f64::from(view_height);
-        let new_total_pixels = f64::from(content_units) * f64::from(new_cs);
-        let max_sy = (new_total_pixels - f64::from(view_height)).max(0.0);
-        *cell_size = new_cs;
-        *scroll_y = new_scroll.clamp(0.0, max_sy);
-        *dirty = true;
+    if let Some(drag) = start_drag {
+        if drag != egui::Vec2::ZERO {
+            let new_thumb_start_sb =
+                (rect_top + drag_main(drag)).clamp(0.0, rect_bottom - 2.0 * EDGE_WIDTH);
+            let new_thumb_len_sb = (rect_bottom - new_thumb_start_sb).max(2.0 * EDGE_WIDTH);
+            let new_cs =
+                snap_cell_size(k_constant / new_thumb_len_sb, cell_min, cell_max, cell_step);
+            let new_scale = f64::from(sb_h) / (f64::from(content_units) * f64::from(new_cs));
+            let new_scroll = f64::from(rect_bottom) / new_scale - f64::from(view_height);
+            let new_total_pixels = f64::from(content_units) * f64::from(new_cs);
+            let max_sy = (new_total_pixels - f64::from(view_height)).max(0.0);
+            *cell_size = new_cs;
+            *scroll_y = new_scroll.clamp(0.0, max_sy);
+            *dirty = true;
+        }
         ui.ctx().request_repaint();
         return 0.0;
     }
 
     // Drag end edge → zoom，锚定 thumb 起点 sb 位置（rect_top 不动）
-    if press_on_sb && end_resp.dragged() {
-        let new_thumb_end_sb = (rect_bottom + drag_main(end_resp.drag_delta()))
-            .clamp(rect_top + 2.0 * EDGE_WIDTH, sb_h);
-        let new_thumb_len_sb = (new_thumb_end_sb - rect_top).max(2.0 * EDGE_WIDTH);
-        let new_cs = snap_cell_size(k_constant / new_thumb_len_sb, cell_min, cell_max, cell_step);
-        let new_scale = f64::from(sb_h) / (f64::from(content_units) * f64::from(new_cs));
-        let new_scroll = f64::from(rect_top) / new_scale;
-        let new_total_pixels = f64::from(content_units) * f64::from(new_cs);
-        let max_sy = (new_total_pixels - f64::from(view_height)).max(0.0);
-        *cell_size = new_cs;
-        *scroll_y = new_scroll.clamp(0.0, max_sy);
-        *dirty = true;
+    if let Some(drag) = end_drag {
+        if drag != egui::Vec2::ZERO {
+            let new_thumb_end_sb =
+                (rect_bottom + drag_main(drag)).clamp(rect_top + 2.0 * EDGE_WIDTH, sb_h);
+            let new_thumb_len_sb = (new_thumb_end_sb - rect_top).max(2.0 * EDGE_WIDTH);
+            let new_cs =
+                snap_cell_size(k_constant / new_thumb_len_sb, cell_min, cell_max, cell_step);
+            let new_scale = f64::from(sb_h) / (f64::from(content_units) * f64::from(new_cs));
+            let new_scroll = f64::from(rect_top) / new_scale;
+            let new_total_pixels = f64::from(content_units) * f64::from(new_cs);
+            let max_sy = (new_total_pixels - f64::from(view_height)).max(0.0);
+            *cell_size = new_cs;
+            *scroll_y = new_scroll.clamp(0.0, max_sy);
+            *dirty = true;
+        }
         ui.ctx().request_repaint();
     }
 
     // 背景区域 / 未按下：返回 0，不触发任何缩放/平移。
-    finish_edge_warp(ui, warp_id);
     0.0
 }
 
@@ -309,7 +318,6 @@ pub(crate) fn show_vertical_value(
     let edge_id_top = ui.scope_id().with("__vsb_v_top__");
     let edge_id_bottom = ui.scope_id().with("__vsb_v_bottom__");
     let middle_id = ui.scope_id().with("__vsb_v_mid__");
-    let warp_id = ui.scope_id().with("__vsb_v_warp__");
 
     let top_resp = ui.interact(top_edge_rect, edge_id_top, egui::Sense::click_and_drag());
     let bottom_resp = ui.interact(
@@ -331,23 +339,30 @@ pub(crate) fn show_vertical_value(
         .input(|i| i.pointer.press_origin())
         .is_some_and(|p| rect.contains(p));
 
+    let top_relative = RelativeDrag::new(edge_id_top);
+    let bottom_relative = RelativeDrag::new(edge_id_bottom);
+    let middle_relative = RelativeDrag::new(middle_id);
+    let top_drag = top_relative.update(ui, &top_resp, press_on_sb);
+    let bottom_drag = bottom_relative.update(ui, &bottom_resp, press_on_sb);
+    let middle_drag = middle_relative.update(ui, &middle_resp, press_on_sb);
+
     let top_hovered = on_sb && (top_resp.hovered() || top_resp.dragged());
     let bottom_hovered = on_sb && (bottom_resp.hovered() || bottom_resp.dragged());
     let middle_hovered = on_sb && (middle_resp.hovered() || middle_resp.dragged());
 
-    let thumb_color =
-        if on_sb && (top_resp.dragged() || bottom_resp.dragged() || middle_resp.dragged()) {
-            rect_drag_color
-        } else if middle_hovered || top_hovered || bottom_hovered {
-            rect_hover_color
-        } else {
-            rect_color
-        };
+    let sb_dragging = top_relative.is_active(ui)
+        || bottom_relative.is_active(ui)
+        || middle_relative.is_active(ui);
+    let thumb_color = if sb_dragging {
+        rect_drag_color
+    } else if middle_hovered || top_hovered || bottom_hovered {
+        rect_hover_color
+    } else {
+        rect_color
+    };
     ui.painter().rect_filled(rect_rect, 0.0, thumb_color);
 
-    // 拖动中隐藏系统指针（同水平滚动条）。
-    let sb_dragging =
-        press_on_sb && (top_resp.dragged() || bottom_resp.dragged() || middle_resp.dragged());
+    // 拖动中隐藏系统指针由相对拖动模块统一管理。
     if sb_dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     } else if top_hovered {
@@ -361,47 +376,54 @@ pub(crate) fn show_vertical_value(
     // ── Interaction（仅当鼠标按下时在滚动条 band 上才有效）──
 
     // Drag middle → pan value_scroll（仅当 max_scroll > 0 时有效）
-    if press_on_sb && middle_resp.dragged() && max_scroll > 0.0 {
-        let delta = drag_delta_with_edge_warp(ui, warp_id, &middle_resp, WarpAxis::Y).y;
-        // y 增加 = 向下滚 = value_scroll 减小
-        *value_scroll = (*value_scroll - delta / scale).clamp(0.0, max_scroll);
-        *dirty = true;
-        ui.ctx().request_repaint();
+    if let Some(drag) = middle_drag {
+        if max_scroll > 0.0 && drag.y != 0.0 {
+            // y 增加 = 向下滚 = value_scroll 减小
+            let new_scroll = (*value_scroll - drag.y / scale).clamp(0.0, max_scroll);
+            if new_scroll != *value_scroll {
+                *value_scroll = new_scroll;
+                *dirty = true;
+            }
+        }
+        if drag != egui::Vec2::ZERO {
+            ui.ctx().request_repaint();
+        }
         return;
     }
 
     // Drag top edge → zoom, anchoring at bottom edge (固定 bottom_value)
-    if press_on_sb && top_resp.dragged() {
-        let new_top_pixel =
-            (rect_top + top_resp.drag_delta().y).clamp(0.0, rect_bottom - 2.0 * EDGE_WIDTH);
-        let new_top_value = total_value - new_top_pixel / scale;
-        let new_visible = (new_top_value - bottom_value).max(0.01);
-        let new_z = (total_value / new_visible).clamp(zoom_min, zoom_max);
-        let new_visible_clamped = total_value / new_z;
-        // 固定底边，scroll = bottom_value
-        let new_scroll = bottom_value.clamp(0.0, (total_value - new_visible_clamped).max(0.0));
-        *value_zoom = new_z;
-        *value_scroll = new_scroll;
-        *dirty = true;
+    if let Some(drag) = top_drag {
+        if drag.y != 0.0 {
+            let new_top_pixel = (rect_top + drag.y).clamp(0.0, rect_bottom - 2.0 * EDGE_WIDTH);
+            let new_top_value = total_value - new_top_pixel / scale;
+            let new_visible = (new_top_value - bottom_value).max(0.01);
+            let new_z = (total_value / new_visible).clamp(zoom_min, zoom_max);
+            let new_visible_clamped = total_value / new_z;
+            // 固定底边，scroll = bottom_value
+            let new_scroll = bottom_value.clamp(0.0, (total_value - new_visible_clamped).max(0.0));
+            *value_zoom = new_z;
+            *value_scroll = new_scroll;
+            *dirty = true;
+        }
         ui.ctx().request_repaint();
         return;
     }
 
     // Drag bottom edge → zoom, anchoring at top edge (固定 top_value)
-    if press_on_sb && bottom_resp.dragged() {
-        let new_bottom_pixel =
-            (rect_bottom + bottom_resp.drag_delta().y).clamp(rect_top + 2.0 * EDGE_WIDTH, sb_h);
-        let new_bottom_value = total_value - new_bottom_pixel / scale;
-        let new_visible = (top_value - new_bottom_value).max(0.01);
-        let new_z = (total_value / new_visible).clamp(zoom_min, zoom_max);
-        let new_visible_clamped = total_value / new_z;
-        // 固定顶边，scroll = top_value - new_visible
-        let new_scroll = (top_value - new_visible_clamped)
-            .clamp(0.0, (total_value - new_visible_clamped).max(0.0));
-        *value_zoom = new_z;
-        *value_scroll = new_scroll;
-        *dirty = true;
+    if let Some(drag) = bottom_drag {
+        if drag.y != 0.0 {
+            let new_bottom_pixel = (rect_bottom + drag.y).clamp(rect_top + 2.0 * EDGE_WIDTH, sb_h);
+            let new_bottom_value = total_value - new_bottom_pixel / scale;
+            let new_visible = (top_value - new_bottom_value).max(0.01);
+            let new_z = (total_value / new_visible).clamp(zoom_min, zoom_max);
+            let new_visible_clamped = total_value / new_z;
+            // 固定顶边，scroll = top_value - new_visible
+            let new_scroll = (top_value - new_visible_clamped)
+                .clamp(0.0, (total_value - new_visible_clamped).max(0.0));
+            *value_zoom = new_z;
+            *value_scroll = new_scroll;
+            *dirty = true;
+        }
         ui.ctx().request_repaint();
     }
-    finish_edge_warp(ui, warp_id);
 }

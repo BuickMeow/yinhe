@@ -572,6 +572,8 @@ impl eframe::App for App {
             }
             // 筛选弹窗绑定当前文档的选区，切换文档时关闭避免作用错对象。
             self.dialogs.filter.open = false;
+            // 拖动中的相对手势绑定旧文档，切换后异常结束，不把指针拉回。
+            crate::widgets::relative_drag::cancel_all(ui.ctx());
             // 文档绑定的编辑弹窗全部取消；旧草稿不得写入新文档。
             self.cancel_doc_bound_modals(ui.ctx());
             // 旧文档上打开的弹层/右键菜单立即关闭，避免点击执行到新文档。
@@ -962,8 +964,10 @@ impl eframe::App for App {
                 right_tab: self.layout.right_tab,
             },
         );
-        if let Some((switch, on)) = playback_response.set_view {
-            self.set_view_switch(switch, on);
+        if let Some((switch, on)) = playback_response.set_view
+            && self.set_view_switch(switch, on)
+        {
+            crate::widgets::relative_drag::cancel_all(ui.ctx());
         }
         if let Some((switch, float)) = playback_response.float_request {
             self.apply_float_request(ui.ctx(), switch, float);
@@ -1065,11 +1069,13 @@ impl eframe::App for App {
 
         // ── 钢琴卷帘方向切换（单按钮切换 / 视图菜单）──
         if let Some(orientation) = transport_response.set_orientation {
+            crate::widgets::relative_drag::cancel_all(ui.ctx());
             self.set_pr_orientation(orientation);
         }
 
         // ── 自动化面板显隐（视图菜单开关）──
         if let Some(show) = transport_response.set_automation_panels {
+            crate::widgets::relative_drag::cancel_all(ui.ctx());
             self.set_automation_panels(show);
         }
 
