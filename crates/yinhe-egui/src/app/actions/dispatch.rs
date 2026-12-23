@@ -210,6 +210,16 @@ impl App {
                 self.cancel_selection();
                 return;
             }
+            // 去重始终作用于全曲，不依赖当前焦点视图或选区；菜单、原生菜单、
+            // 工具栏和快捷键共用这一入口。
+            A::DedupWithinTrack => {
+                self.dedup_overlapping_notes(false);
+                return;
+            }
+            A::DedupAcrossTracks => {
+                self.dedup_overlapping_notes(true);
+                return;
+            }
             _ => {}
         }
         match target {
@@ -249,9 +259,7 @@ impl App {
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
-            A::DedupWithinTrack => self.dedup_overlapping_notes(false),
-            A::DedupAcrossTracks => self.dedup_overlapping_notes(true),
-            A::Undo | A::Redo | A::Deselect => {}
+            A::Undo | A::Redo | A::Deselect | A::DedupWithinTrack | A::DedupAcrossTracks => {}
         }
     }
 
@@ -284,9 +292,7 @@ impl App {
             A::FillGaps => self.handle_selection_action(S::FillGaps),
             A::MergeNotes => self.handle_selection_action(S::MergeNotes),
             A::GridSplit => self.handle_selection_action(S::GridConfirm),
-            A::DedupWithinTrack => self.dedup_overlapping_notes(false),
-            A::DedupAcrossTracks => self.dedup_overlapping_notes(true),
-            A::Undo | A::Redo | A::Deselect => {}
+            A::Undo | A::Redo | A::Deselect | A::DedupWithinTrack | A::DedupAcrossTracks => {}
         }
     }
 

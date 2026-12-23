@@ -141,16 +141,27 @@ impl App {
         });
     }
 
-    /// 一键为整首歌去重重叠音符（黑乐谱叠音清理）。
+    /// 全曲去重重叠音符（黑乐谱叠音清理）；不依赖选框，无选框时同样可用。
     pub(crate) fn dedup_overlapping_notes(&mut self, cross_track: bool) {
+        use crate::widgets::toast::model::toast_text;
         let label = if cross_track {
             t!("undo.dedup_across_tracks")
         } else {
             t!("undo.dedup_within_track")
         };
-        self.with_undo(label.as_ref(), |doc| {
-            doc.dedup_overlapping_notes(cross_track)
+        let removed = self.with_undo_result(label.as_ref(), |doc| {
+            doc.dedup_overlapping_notes(cross_track).map(|action| {
+                let count = super::history::undo_action_note_count(&action);
+                (action, count)
+            })
         });
+        if let Some(count) = removed {
+            self.platform.notifications.push(
+                ToastKind::Info,
+                toast_text!("toast.dedup_done", n = count),
+                "",
+            );
+        }
     }
 
     /// 人性化：给选中音符注入温和随机偏差（时间/力度/时值各 ±8）。

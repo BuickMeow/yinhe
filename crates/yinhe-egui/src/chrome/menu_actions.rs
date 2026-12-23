@@ -386,8 +386,6 @@ impl PopupRow for EditAction {
                 | EditAction::Delete
                 | EditAction::TransposeUp
                 | EditAction::TransposeDown
-                | EditAction::DedupWithinTrack
-                | EditAction::DedupAcrossTracks
                 | EditAction::Humanize
                 | EditAction::FillGaps
                 | EditAction::MergeNotes
@@ -883,6 +881,14 @@ mod tests {
         assert_eq!(indices, (0..FileAction::ALL.len()).collect::<Vec<_>>());
         assert!(action.is_enabled(false, false));
         assert!(!action.is_enabled(true, true));
+    }
+
+    /// 全曲去重不依赖选区：无选框、PR/AR/AM 焦点下都可用。
+    #[test]
+    fn dedup_actions_do_not_require_selection() {
+        assert!(!EditAction::DedupWithinTrack.needs_selection());
+        assert!(!EditAction::DedupAcrossTracks.needs_selection());
+        assert!(EditAction::Humanize.needs_selection());
     }
 
     #[test]
