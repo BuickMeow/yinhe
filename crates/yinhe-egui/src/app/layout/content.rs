@@ -29,6 +29,15 @@ const RESET_RIGHT_WIDTH_ID: &str = "layout_reset_right_panel_width";
 const RESET_ARR_SPLIT_ID: &str = "layout_reset_arr_split";
 const RESET_MIX_HEIGHT_ID: &str = "layout_reset_mix_height";
 
+/// 在受限裁剪区内执行绘制：岛显示/收起滑动时内容保持完整高度，
+/// 仅由当前槽位裁剪，避免内部底栏/滚动条随收缩移出边界。
+fn with_clip_rect(ui: &mut egui::Ui, clip: egui::Rect, f: impl FnOnce(&mut egui::Ui)) {
+    let prev = ui.clip_rect();
+    ui.set_clip_rect(prev.intersect(clip));
+    f(ui);
+    ui.set_clip_rect(prev);
+}
+
 impl App {
     /// 推进左右栏宽度、AR 分割比例、混音台高度的双击重置缓动。
     /// 必须在占位/布局计算之前调用；用户中途拖拽会取消对应过渡。
@@ -142,13 +151,15 @@ impl App {
             if self.layout.float_arrange {
                 Self::paint_float_yielded(ui, layout.arr_rect);
             } else {
-                self.show_arrange_view(
-                    ui,
-                    layout.arr_rect,
-                    layout.arr_rect.height(),
-                    &mut follow_mode,
-                    false,
-                );
+                with_clip_rect(ui, layout.arr_rect, |ui| {
+                    self.show_arrange_view(
+                        ui,
+                        layout.arr_content_rect,
+                        layout.arr_content_rect.height(),
+                        &mut follow_mode,
+                        false,
+                    );
+                });
             }
         }
 
@@ -257,20 +268,24 @@ impl App {
                 // PR 是主视图：浮动窗口打开时主窗口让位（GPU 视图单实例）。
                 Self::paint_float_yielded(ui, layout.piano_rect);
             } else {
-                self.show_pianoroll_split(
-                    ui,
-                    layout.piano_rect,
-                    idx,
-                    is_playing,
-                    &mut follow_mode,
-                    sel_hint.as_ref(),
-                );
+                with_clip_rect(ui, layout.piano_rect, |ui| {
+                    self.show_pianoroll_split(
+                        ui,
+                        layout.piano_content_rect,
+                        idx,
+                        is_playing,
+                        &mut follow_mode,
+                        sel_hint.as_ref(),
+                    );
+                });
             }
         }
 
         // 混音台面板（底部；可单独或与钢琴卷帘/走带同开）。
         if has_mixer {
-            crate::mix::show(self, ui, layout.mixer_rect);
+            with_clip_rect(ui, layout.mixer_rect, |ui| {
+                crate::mix::show(self, ui, layout.mixer_content_rect);
+            });
         }
 
         // 岛外圆角遮罩：内容贴边画完后沿圆角向外描 workspace_bg。

@@ -72,6 +72,11 @@ pub(in crate::app) struct LayoutInfo {
     pub right_panel_rect: egui::Rect,
     /// 左栏完整矩形（含左缘留白与右侧岛间 gap）。左栏未打开时为 [`egui::Rect::NOTHING`]。
     pub left_panel_rect: egui::Rect,
+    /// 岛内容布局矩形：显示/收起滑动时保持完整内容高度，由对应槽位裁切，
+    /// 避免内部底栏随高度收缩移出边界；稳定状态等于对应岛矩形。
+    pub arr_content_rect: egui::Rect,
+    pub piano_content_rect: egui::Rect,
+    pub mixer_content_rect: egui::Rect,
 }
 
 /// AR/PR/MIX 岛显示切换（展开/收回）的过渡状态 key。
@@ -84,6 +89,9 @@ struct IslandLayoutAnim {
     gaps: [f32; 2],
     from_heights: [f32; 3],
     from_gaps: [f32; 2],
+    from_present: [bool; 3],
+    /// 各岛内容布局高度：自身显示/收起时保持完整高度，稳定态跟随槽位高度。
+    content_heights: [f32; 3],
     start: f64,
     active: bool,
 }
@@ -113,6 +121,28 @@ fn island_rects(remaining: egui::Rect, heights: [f32; 3], gaps: [f32; 2]) -> [eg
         }
     }
     out
+}
+
+/// 计算岛内容布局矩形：自身显示/收起时内容保持完整高度，只由槽位裁剪。
+/// AR 顶部对齐窗口顶边，按底边滑动；PR/MIX 顶部对齐槽位顶边。
+fn island_content_rects(
+    slots: [egui::Rect; 3],
+    content_heights: [f32; 3],
+    sliding: [bool; 3],
+) -> [egui::Rect; 3] {
+    std::array::from_fn(|i| {
+        let slot = slots[i];
+        if !slot.is_positive() {
+            return egui::Rect::NOTHING;
+        }
+        if sliding[i] && content_heights[i] > 0.0 {
+            let h = content_heights[i];
+            let y = if i == 0 { slot.max.y - h } else { slot.min.y };
+            egui::Rect::from_min_size(egui::pos2(slot.min.x, y), egui::vec2(slot.width(), h))
+        } else {
+            slot
+        }
+    })
 }
 
 /// 取消岛显示/收回过渡（手动拖拽分割线时立即交给跟手布局）。
@@ -310,53 +340,95 @@ impl App {
             if has_piano && has_mixer { gap } else { 0.0 },
         ];
         let target_flags = (has_arr, has_piano, has_mixer);
+        let target_present = [has_arr, has_piano, has_mixer];
         let state_id = egui::Id::unique(ISLAND_LAYOUT_ANIM_ID);
         let now = ui.ctx().input(|i| i.time);
         let pred = ui.ctx().input(|i| i.predicted_dt) as f64 * 0.5;
         let now_eff = now + pred;
         let duration = crate::ui_kit::animation::duration::PANEL as f64;
-        let (display_heights, display_gaps, animating) = ui.ctx().data_mut(|d| {
-            let mut state = d
-                .get_temp::<IslandLayoutAnim>(state_id)
-                .unwrap_or(IslandLayoutAnim {
-                    flags: target_flags,
-                    heights: target_heights,
-                    gaps: target_gaps,
-                    from_heights: target_heights,
-                    from_gaps: target_gaps,
-                    start: now_eff,
-                    active: false,
-                });
-            if state.flags != target_flags {
-                state.from_heights = state.heights;
-                state.from_gaps = state.gaps;
-                state.flags = target_flags;
-                state.start = now_eff;
-                state.active = true;
-            }
-            if state.active {
-                let t = ((now_eff - state.start) / duration).clamp(0.0, 1.0) as f32;
-                let eased = egui::emath::easing::cubic_out(t);
-                state.heights = lerp_f32_slice(state.from_heights, target_heights, eased);
-                state.gaps = lerp_f32_slice(state.from_gaps, target_gaps, eased);
-                if t >= 1.0 {
+        let (display_heights, display_gaps, content_heights, sliding, animating) =
+            ui.ctx().data_mut(|d| {
+                let mut state =
+                    d.get_temp::<IslandLayoutAnim>(state_id)
+                        .unwrap_or(IslandLayoutAnim {
+                            flags: target_flags,
+                            heights: target_heights,
+                            gaps: target_gaps,
+                            from_heights: target_heights,
+                            from_gaps: target_gaps,
+                            from_present: target_present,
+                            content_heights: target_heights,
+                            start: now_eff,
+                            active: false,
+                        });
+                if state.flags != target_flags {
+                    let prev_present = [state.flags.0, state.flags.1, state.flags.2];
+                    state.from_heights = state.heights;
+                    state.from_gaps = state.gaps;
+                    state.from_present = prev_present;
+                    state.flags = target_flags;
+                    state.start = now_eff;
+                    state.active = true;
+                    for i in 0..3 {
+                        if prev_present[i] != target_present[i] {
+                            if target_present[i] {
+                                if state.content_heights[i] <= 0.0 {
+                                    state.content_heights[i] = target_heights[i];
+                                }
+                            } else if state.content_heights[i] <= 0.0 {
+                                state.content_heights[i] = state.from_heights[i];
+                            }
+                        }
+                    }
+                }
+                if state.active {
+                    let t = ((now_eff - state.start) / duration).clamp(0.0, 1.0) as f32;
+                    let eased = egui::emath::easing::cubic_out(t);
+                    state.heights = lerp_f32_slice(state.from_heights, target_heights, eased);
+                    state.gaps = lerp_f32_slice(state.from_gaps, target_gaps, eased);
+                    if t >= 1.0 {
+                        state.heights = target_heights;
+                        state.gaps = target_gaps;
+                        state.active = false;
+                    }
+                } else {
                     state.heights = target_heights;
                     state.gaps = target_gaps;
-                    state.active = false;
                 }
-            } else {
-                state.heights = target_heights;
-                state.gaps = target_gaps;
-            }
-            let out = (state.heights, state.gaps, state.active);
-            d.insert_temp(state_id, state);
-            out
-        });
+                let mut sliding = [false; 3];
+                let mut content_heights = [0.0f32; 3];
+                for i in 0..3 {
+                    sliding[i] = state.active && state.from_present[i] != target_present[i];
+                    if sliding[i] {
+                        if state.content_heights[i] <= 0.0 {
+                            state.content_heights[i] = state.heights[i];
+                        }
+                        content_heights[i] = state.content_heights[i];
+                    } else {
+                        state.content_heights[i] = state.heights[i];
+                        content_heights[i] = state.heights[i];
+                    }
+                }
+                if !state.active {
+                    state.from_present = target_present;
+                }
+                let out = (
+                    state.heights,
+                    state.gaps,
+                    content_heights,
+                    sliding,
+                    state.active,
+                );
+                d.insert_temp(state_id, state);
+                out
+            });
         if animating {
             ui.ctx().request_repaint();
         }
         let [arr_rect, piano_rect, mixer_rect] =
             island_rects(remaining, display_heights, display_gaps);
+        let slots = [arr_rect, piano_rect, mixer_rect];
+        let content_rects = island_content_rects(slots, content_heights, sliding);
 
         LayoutInfo {
             remaining,
@@ -366,6 +438,9 @@ impl App {
             mixer_rect,
             right_panel_rect,
             left_panel_rect,
+            arr_content_rect: content_rects[0],
+            piano_content_rect: content_rects[1],
+            mixer_content_rect: content_rects[2],
         }
     }
 
@@ -642,6 +717,21 @@ mod tests {
         let hidden = island_rects(remaining, [446.0, 0.0, 150.0], [4.0, 0.0]);
         assert!(!hidden[1].is_positive());
         assert_eq!(hidden[2].min.y, 450.0);
+    }
+
+    /// AR 收起时内容保持完整高度、底栏贴住动画槽位底边并被裁剪，不得越界后突失。
+    #[test]
+    fn collapsing_ar_content_stays_inside_slot() {
+        let remaining = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let slots = island_rects(remaining, [100.0, 316.0, 176.0], [4.0, 4.0]);
+        let content = island_content_rects(slots, [200.0, 316.0, 176.0], [true, false, false]);
+        assert_eq!(content[0].height(), 200.0);
+        assert_eq!(content[0].max.y, slots[0].max.y);
+        assert!(content[0].min.y < slots[0].min.y);
+        let tiny = island_rects(remaining, [4.0, 412.0, 176.0], [4.0, 4.0]);
+        let content_tiny = island_content_rects(tiny, [200.0, 412.0, 176.0], [true, false, false]);
+        assert_eq!(content_tiny[0].height(), 200.0);
+        assert_eq!(content_tiny[0].max.y, tiny[0].max.y);
     }
 
     /// 侧栏展开动画占用宽度：关闭态保持主视图外缘 8px 留白，展开态吃满目标宽。
