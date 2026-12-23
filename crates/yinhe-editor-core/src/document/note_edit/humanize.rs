@@ -332,30 +332,22 @@ mod tests {
 
     #[test]
     fn milliseconds_convert_with_local_tempo() {
-        let mut model = YinModel::default();
-        model.tempo_map = Arc::new(TempoMap {
-            ticks_per_beat: 480,
-            tempo_segments: vec![TempoSegment {
-                start_tick: 0,
-                start_time: 0.0,
-                micros_per_quarter: 500_000,
-            }],
-            ..TempoMap::default()
-        });
+        let model_at = |micros_per_quarter| YinModel {
+            tempo_map: Arc::new(TempoMap {
+                ticks_per_beat: 480,
+                tempo_segments: vec![TempoSegment {
+                    start_tick: 0,
+                    start_time: 0.0,
+                    micros_per_quarter,
+                }],
+                ..TempoMap::default()
+            }),
+            ..YinModel::default()
+        };
         // 120 BPM、480 PPQ：1 ms = 0.96 tick，100 ms = 96 tick。
-        assert_eq!(milliseconds_to_ticks(&model, 0, 100), 96);
-
-        model.tempo_map = Arc::new(TempoMap {
-            ticks_per_beat: 480,
-            tempo_segments: vec![TempoSegment {
-                start_tick: 0,
-                start_time: 0.0,
-                micros_per_quarter: 1_000_000,
-            }],
-            ..TempoMap::default()
-        });
+        assert_eq!(milliseconds_to_ticks(&model_at(500_000), 0, 100), 96);
         // 60 BPM：同样 100 ms 为 48 tick。
-        assert_eq!(milliseconds_to_ticks(&model, 0, 100), 48);
-        assert_eq!(milliseconds_to_ticks(&model, 0, 0), 0);
+        assert_eq!(milliseconds_to_ticks(&model_at(1_000_000), 0, 100), 48);
+        assert_eq!(milliseconds_to_ticks(&model_at(1_000_000), 0, 0), 0);
     }
 }
