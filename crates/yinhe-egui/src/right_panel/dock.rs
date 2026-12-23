@@ -30,7 +30,19 @@ const TAB_GAP: f32 = 2.0;
 /// 选中标签展开后图标与标题文字之间的间距。
 const TAB_TITLE_GAP: f32 = 4.0;
 /// 选中标签展开/收起的动画时长（秒）。
-const TAB_ANIM_TIME: f32 = 0.16;
+const TAB_ANIM_TIME: f32 = crate::ui_kit::animation::duration::MOVE;
+/// 拖放落位后标签短暂高亮的时长（秒）。
+const DROP_PULSE_TIME: f32 = 0.2;
+/// 拖放落位高亮状态：记录落位侧、目标栏与标签，绘制时按时间淡出。
+const DROP_PULSE_ID: &str = "yinhe_side_dock_drop_pulse";
+
+#[derive(Clone, Copy, Debug)]
+struct DropPulse {
+    side: DockSide,
+    column: usize,
+    kind: PanelKind,
+    start: f64,
+}
 /// 标签栏溢出时左右滚动按钮的宽高。
 const SCROLL_BTN_W: f32 = 22.0;
 const SCROLL_BTN_H: f32 = 24.0;
@@ -164,7 +176,6 @@ struct TabPlan {
     icon: egui_material_icons::MaterialIcon,
     selected: bool,
     galley: std::sync::Arc<egui::Galley>,
-    color: egui::Color32,
     width: f32,
     rect: egui::Rect,
 }
@@ -300,6 +311,23 @@ pub(crate) fn show(
                     DropTarget::Split(at) => layout.split_new_column_from(other, kind, at),
                 }
             }
+            let column = match target {
+                DropTarget::Merge { column, .. } => column,
+                DropTarget::Split(at) => at,
+            };
+            let start = ui.input(|i| i.time);
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::unique(DROP_PULSE_ID),
+                    DropPulse {
+                        side,
+                        column,
+                        kind,
+                        start,
+                    },
+                )
+            });
+            ui.ctx().request_repaint();
             changed = true;
             drag = None;
         }
@@ -394,13 +422,13 @@ fn paint_header(
     for (ti, &kind) in col.tabs.iter().enumerate() {
         let selected = ti == col.active;
         let label = tab_label(kind, profile);
-        let color = if selected {
-            theme::accent_text()
-        } else {
-            theme::text_primary()
-        };
-        let galley =
-            typography::layout_no_wrap(ui.painter(), &tokens, TypeStyle::Label, color, &label);
+        let galley = typography::layout_no_wrap(
+            ui.painter(),
+            &tokens,
+            TypeStyle::Label,
+            egui::Color32::PLACEHOLDER,
+            &label,
+        );
         let target_w = if selected {
             tab_size + title_gap + galley.size().x
         } else {
@@ -417,7 +445,6 @@ fn paint_header(
             icon: panel_icon(kind),
             selected,
             galley,
-            color,
             width,
             rect: egui::Rect::ZERO,
         });
@@ -490,12 +517,58 @@ fn paint_header(
         crate::widgets::a11y::name_tab(&resp, plan.label.clone(), plan.selected);
         crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", plan.kind.label_key()));
         let hovered = resp.hovered();
+        let anim = crate::ui_kit::animation::duration::MOVE;
+        let select_t = crate::ui_kit::animation::animate_f32(
+            ui.ctx(),
+            egui::Id::unique(("rpanel_tab_select", side, ci, plan.kind)),
+            if plan.selected { 1.0 } else { 0.0 },
+            anim,
+            true,
+        );
+        let hover_t = crate::ui_kit::animation::animate_f32(
+            ui.ctx(),
+            egui::Id::unique(("rpanel_tab_hover", side, ci, plan.kind)),
+            if hovered && !plan.selected { 1.0 } else { 0.0 },
+            crate::ui_kit::animation::duration::HOVER,
+            true,
+        );
+        let color = crate::ui_kit::animation::lerp_color(
+            theme::text_primary(),
+            theme::accent_text(),
+            select_t,
+        );
 
         let radius = tokens.px(4.0);
-        if plan.selected {
-            clip_painter.rect_filled(plan.rect, radius, theme::accent_soft());
-        } else if hovered {
-            clip_painter.rect_filled(plan.rect, radius, theme::hover_color(theme::island_bg()));
+        let hover_bg = crate::ui_kit::animation::lerp_color(
+            egui::Color32::TRANSPARENT,
+            theme::hover_color(theme::island_bg()),
+            hover_t,
+        );
+        let bg = crate::ui_kit::animation::lerp_color(hover_bg, theme::accent_soft(), select_t);
+        if bg.a() > 0 {
+            clip_painter.rect_filled(plan.rect, radius, bg);
+        }
+        // 拖放落位后短暂高亮该标签，200ms 内淡出。
+        let pulse = ui.data(|d| d.get_temp::<DropPulse>(egui::Id::unique(DROP_PULSE_ID)));
+        if let Some(pulse) = pulse
+            && pulse.side == side
+            && pulse.column == ci
+            && pulse.kind == plan.kind
+        {
+            let now = ui.input(|i| i.time);
+            let elapsed = (now - pulse.start) as f32 / DROP_PULSE_TIME;
+            if elapsed < 1.0 {
+                let alpha = 1.0 - egui::emath::easing::cubic_out(elapsed.clamp(0.0, 1.0));
+                let pulse_bg = crate::ui_kit::animation::lerp_color(
+                    egui::Color32::TRANSPARENT,
+                    theme::accent_soft(),
+                    alpha,
+                );
+                clip_painter.rect_filled(plan.rect, radius, pulse_bg);
+                ui.ctx().request_repaint();
+            } else if elapsed >= 1.0 {
+                ui.data_mut(|d| d.remove::<DropPulse>(egui::Id::unique(DROP_PULSE_ID)));
+            }
         }
         let icon_center = egui::pos2(
             plan.rect.min.x + icon_pad + icon_size * 0.5,
@@ -506,14 +579,14 @@ fn paint_header(
             egui::Align2::CENTER_CENTER,
             plan.icon.codepoint,
             egui::FontId::new(icon_size, plan.icon.font_family()),
-            plan.color,
+            color,
         );
         if plan.rect.width() > tab_size + 0.5 {
             let pos = egui::pos2(
                 plan.rect.min.x + label_offset,
                 plan.rect.center().y - plan.galley.size().y * 0.5,
             );
-            clip_painter.galley(pos, plan.galley.clone(), plan.color);
+            clip_painter.galley(pos, plan.galley.clone(), color);
         }
         if hovered {
             crate::widgets::hint::set(ui.ctx(), plan.label.clone());
