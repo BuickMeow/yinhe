@@ -27,6 +27,7 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
             alert: true,
             scope: crate::chrome::modal::ModalScope::Application,
             doc_id: None,
+            draggable: false,
         },
         |ui, tokens| {
             ui.add(

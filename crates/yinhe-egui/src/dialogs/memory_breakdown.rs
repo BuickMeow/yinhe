@@ -22,6 +22,7 @@ pub(crate) fn show_modal(ctx: &egui::Context, open: &mut bool, mem_mb: f64, meta
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: None,
+            draggable: false,
         },
         |ui, tokens| {
             ui.set_width(ui.available_width().max(1.0));

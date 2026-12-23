@@ -82,6 +82,7 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
             alert: true,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: None,
+            draggable: false,
         },
         |ui, tokens| {
             let width = ui.available_width().max(1.0);

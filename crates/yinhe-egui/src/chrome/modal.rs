@@ -4,6 +4,7 @@
 //! 按父窗口可用宽高夹紧、岛式底色/圆角/轻阴影、遮罩颜色（暗色 35% /
 //! 亮色 25%，不做模糊）、Esc / 点击背景关闭策略、AlertDialog 语义，
 //! 以及在弹窗打开（及关闭当帧）期间广播输入封锁，防止快捷键与点击穿透到底层。
+//! 可拖动模态由 `ModalOptions::draggable` 显式开启，仅允许拖动固定标题区。
 //!
 //! 具体弹窗只负责内容、草稿与动作；不在这里集中管理业务状态或猜测屏幕高度。
 
@@ -65,6 +66,8 @@ pub(crate) struct ModalOptions<'a> {
     pub scope: ModalScope,
     /// 绑定的文档身份（None = 不绑定文档，供应用级弹窗或纯工具弹窗使用）。
     pub doc_id: Option<u64>,
+    /// 是否允许拖动固定标题区移动弹窗（仅内容较多的表单/选择器开启）。
+    pub draggable: bool,
 }
 
 pub(crate) struct ModalOutcome<R> {
@@ -292,12 +295,23 @@ pub(crate) fn release_viewport(ctx: &egui::Context, vp: egui::ViewportId) {
         return;
     };
     let entry_key = entry_start_key(slot.id);
+    let modal_id = slot.id.with("modal");
+    let last_center = ctx.data_mut(|d| {
+        let state = d.get_temp::<ModalDragState>(drag_state_key(modal_id));
+        d.remove::<ModalDragState>(drag_state_key(modal_id));
+        state.and_then(|state| state.last_center)
+    });
     ctx.data_mut(|d| {
         d.remove::<f64>(entry_key);
     });
     if vp == ctx.viewport_id() {
         let layer_id = egui::LayerId::new(egui::Order::Foreground, slot.id.with("modal"));
-        capture_exit_snapshot(ctx, layer_id, ctx.content_rect().center(), entry_key);
+        capture_exit_snapshot(
+            ctx,
+            layer_id,
+            last_center.unwrap_or_else(|| ctx.content_rect().center()),
+            entry_key,
+        );
     }
 }
 
@@ -336,6 +350,20 @@ fn modal_anim_state_id() -> egui::Id {
 
 fn entry_start_key(modal_id: egui::Id) -> egui::Id {
     modal_id.with("modal_entry_start")
+}
+
+fn drag_state_key(modal_id: egui::Id) -> egui::Id {
+    modal_id.with("modal_drag_state")
+}
+
+/// 可拖动模态的会话内位置状态：只在本次打开期间保留，关闭重开回中。
+#[derive(Clone, Copy, Default)]
+struct ModalDragState {
+    offset: egui::Vec2,
+    header_rect: Option<egui::Rect>,
+    frame_size: egui::Vec2,
+    last_center: Option<egui::Pos2>,
+    dragging: bool,
 }
 
 fn ensure_animation_hook(ctx: &egui::Context) {
@@ -678,6 +706,7 @@ fn show_inner<R>(
             start
         } else {
             data.insert_temp(entry_key, now);
+            data.remove::<ModalDragState>(drag_state_key(modal_id));
             now
         }
     });
@@ -687,7 +716,6 @@ fn show_inner<R>(
     let dark = crate::theme::dark_mode();
     let tokens = Tokens::new(ctx, dark);
     let content_rect = ctx.content_rect();
-    let center = content_rect.center();
     let screen = content_rect.size();
     let screen_w = screen.x.max(1.0);
     let screen_h = screen.y.max(1.0);
@@ -706,10 +734,58 @@ fn show_inner<R>(
     let content_max_h = (max_outer_h - pad_y * 2.0).max(1.0);
     let content_width = tokens.px(opts.width).min(content_max_w).max(1.0);
 
+    // 可拖动模态的位置只在本次打开期间记录；拖动通过原始指针位移更新并在
+    // 父窗口安全边距内夹紧，正文控件、底栏按钮和遮罩不参与拖动。
+    let mut drag_state = if opts.draggable {
+        ctx.data(|data| data.get_temp::<ModalDragState>(drag_state_key(modal_id)))
+            .unwrap_or_default()
+    } else {
+        ModalDragState::default()
+    };
+    if opts.draggable {
+        let popup_open = egui::Popup::is_any_open(ctx);
+        let (primary_down, any_pressed, press_origin, pointer_delta) = ctx.input(|input| {
+            (
+                input.pointer.primary_down(),
+                input.pointer.any_pressed(),
+                input.pointer.press_origin(),
+                input.pointer.delta(),
+            )
+        });
+        let started_now = !drag_state.dragging
+            && primary_down
+            && any_pressed
+            && !popup_open
+            && press_origin.is_some_and(|origin| {
+                drag_state
+                    .header_rect
+                    .is_some_and(|rect| rect.contains(origin))
+            });
+        if started_now {
+            drag_state.dragging = true;
+        } else if drag_state.dragging {
+            drag_state.offset += pointer_delta;
+        }
+        if !primary_down {
+            drag_state.dragging = false;
+        }
+        if drag_state.frame_size.x > 0.0 && drag_state.frame_size.y > 0.0 {
+            let max_dx = ((screen_w - drag_state.frame_size.x) * 0.5 - outer_margin).max(0.0);
+            let max_dy = ((screen_h - drag_state.frame_size.y) * 0.5 - outer_margin).max(0.0);
+            drag_state.offset.x = drag_state.offset.x.clamp(-max_dx, max_dx);
+            drag_state.offset.y = drag_state.offset.y.clamp(-max_dy, max_dy);
+        } else {
+            drag_state.offset = egui::Vec2::ZERO;
+        }
+    }
+
     let frame = egui::Frame::new()
         .fill(crate::theme::island_bg())
         .corner_radius(egui::CornerRadius::same(
-            crate::theme::ISLAND_RADIUS.round() as u8,
+            tokens
+                .px(crate::theme::MODAL_RADIUS)
+                .round()
+                .clamp(0.0, 255.0) as u8,
         ))
         .inner_margin(egui::Margin::symmetric(
             pad_x.round().clamp(0.0, 127.0) as i8,
@@ -728,9 +804,20 @@ fn show_inner<R>(
         backdrop_color(dark),
         entry_ease,
     );
-    let modal = egui::Modal::new(modal_id)
+    let area = egui::Modal::default_area(modal_id)
         // 弹窗自身的淡入由外壳统一控制，避免 egui 默认 Area 淡入叠加成双份曲线。
-        .area(egui::Modal::default_area(modal_id).fade_in(false))
+        .fade_in(false)
+        .anchor(
+            egui::Align2::CENTER_CENTER,
+            if opts.draggable {
+                drag_state.offset
+            } else {
+                egui::Vec2::ZERO
+            },
+        );
+    let mut drag_header_rect = None;
+    let modal = egui::Modal::new(modal_id)
+        .area(area)
         .backdrop_color(backdrop)
         .frame(frame)
         .show(ctx, |ui| {
@@ -783,6 +870,9 @@ fn show_inner<R>(
                     egui::Sense::hover(),
                 );
                 if header_h > 0.0 {
+                    if opts.draggable {
+                        drag_header_rect = Some(header_rect);
+                    }
                     ui.painter().galley(
                         egui::pos2(
                             header_rect.center().x - title_galley.size().x * 0.5,
@@ -824,9 +914,18 @@ fn show_inner<R>(
         });
 
     let layer_id = modal.response.layer_id;
+    let modal_center = modal.response.rect.center();
+    if opts.draggable {
+        drag_state.header_rect = drag_header_rect;
+        drag_state.frame_size = modal.response.rect.size();
+        drag_state.last_center = Some(modal_center);
+        ctx.data_mut(|data| {
+            data.insert_temp(drag_state_key(modal_id), drag_state);
+        });
+    }
     if entry_progress < 1.0 {
         let scale = MODAL_SCALE_FROM + (1.0 - MODAL_SCALE_FROM) * entry_ease;
-        let transform = scale_transform(center, scale);
+        let transform = scale_transform(modal_center, scale);
         ctx.graphics_mut(|graphics| {
             let Some(list) = graphics.get_mut(layer_id) else {
                 return;
@@ -872,7 +971,7 @@ fn show_inner<R>(
     if dismissed || footer_clicked.is_some() {
         // 底栏点击不一定真的关闭（例如错误弹窗的“复制”）：先抓关闭帧快照；
         // 若下一帧仍调用 show，会在开头丢弃快照并保持入场状态，不会重播动画。
-        capture_exit_snapshot(ctx, layer_id, center, entry_key);
+        capture_exit_snapshot(ctx, layer_id, modal_center, entry_key);
     }
     if dismissed {
         release_current(ctx);
@@ -922,6 +1021,7 @@ mod tests {
                                 alert: true,
                                 scope: ModalScope::Viewport,
                                 doc_id: None,
+                                draggable: false,
                             },
                             |ui, tokens| {
                                 controls::button(
@@ -998,6 +1098,7 @@ mod tests {
                                 alert: true,
                                 scope: ModalScope::Viewport,
                                 doc_id: None,
+                                draggable: false,
                             },
                             |ui, tokens| {
                                 controls::button(
@@ -1056,6 +1157,7 @@ mod tests {
             alert: false,
             scope,
             doc_id,
+            draggable: false,
         }
     }
 
@@ -1208,6 +1310,7 @@ mod tests {
                                 alert: true,
                                 scope: ModalScope::Application,
                                 doc_id: None,
+                                draggable: false,
                             },
                             |_, _| {},
                         )
@@ -1226,6 +1329,7 @@ mod tests {
                                 alert: false,
                                 scope: ModalScope::Viewport,
                                 doc_id: Some(7),
+                                draggable: false,
                             },
                             |_, _| {
                                 st.business_renders += 1;
@@ -1354,6 +1458,7 @@ mod tests {
                             alert: false,
                             scope: ModalScope::Viewport,
                             doc_id: None,
+                            draggable: false,
                         },
                         |ui, tokens| {
                             ui.add_space(body_h);
@@ -1407,6 +1512,7 @@ mod tests {
                             alert: false,
                             scope: ModalScope::Viewport,
                             doc_id: None,
+                            draggable: false,
                         },
                         |ui, tokens| {
                             for index in 0..30 {
@@ -1449,7 +1555,7 @@ mod tests {
         let (modal, corner, stroke) = modal_frame_shape(&h);
         assert_eq!(
             corner,
-            egui::CornerRadius::same(crate::theme::ISLAND_RADIUS as u8)
+            egui::CornerRadius::same(crate::theme::MODAL_RADIUS.round() as u8)
         );
         assert_eq!(stroke, egui::Stroke::NONE, "模态外框不得加边框");
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 240.0));
@@ -1622,7 +1728,7 @@ mod tests {
     fn modal_frame_visual<State>(
         h: &Harness<'_, State>,
     ) -> Option<(egui::Rect, egui::Color32, egui::emath::TSTransform)> {
-        let radius = egui::CornerRadius::same(crate::theme::ISLAND_RADIUS.round() as u8);
+        let radius = egui::CornerRadius::same(crate::theme::MODAL_RADIUS.round() as u8);
         output_rects(h)
             .into_iter()
             .filter(|(_, corner, _, _)| *corner == radius)
@@ -1688,6 +1794,7 @@ mod tests {
                             alert: false,
                             scope: ModalScope::Viewport,
                             doc_id: None,
+                            draggable: false,
                         },
                         |ui, tokens| {
                             controls::button(
@@ -1848,6 +1955,179 @@ mod tests {
             "退场结束后不再绘制弹窗内容"
         );
         assert!(backdrop_alpha(&h).is_none(), "退场结束后不再绘制遮罩");
+    }
+
+    #[derive(Default)]
+    struct DragModalState {
+        open: bool,
+    }
+
+    fn drag_modal_harness(draggable: bool) -> Harness<'static, DragModalState> {
+        Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(640.0, 420.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                move |ui, st: &mut DragModalState| {
+                    if !st.open {
+                        return;
+                    }
+                    let outcome = show_with_footer(
+                        ui.ctx(),
+                        ModalOptions {
+                            id: egui::Id::unique("modal_drag_test"),
+                            title: "可拖动",
+                            width: 320.0,
+                            dismiss: ModalDismiss::CANCEL,
+                            alert: false,
+                            scope: ModalScope::Viewport,
+                            doc_id: None,
+                            draggable,
+                        },
+                        |ui, tokens| {
+                            controls::button(
+                                ui,
+                                tokens,
+                                "正文按钮",
+                                controls::ButtonKind::Secondary,
+                                true,
+                            );
+                        },
+                        ModalFooter::cancel_primary("取消", "确定", true),
+                    );
+                    if outcome.is_some_and(|outcome| outcome.dismissed) {
+                        st.open = false;
+                    }
+                },
+                DragModalState { open: true },
+            )
+    }
+
+    fn press_at<State>(h: &mut Harness<'_, State>, pos: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(pos));
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+
+    fn move_pointer<State>(h: &mut Harness<'_, State>, pos: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(pos));
+        h.step();
+    }
+
+    fn release_at<State>(h: &mut Harness<'_, State>, pos: egui::Pos2) {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+
+    /// 开启拖动的模态只能从固定标题区拖动，且被夹在父窗口安全边距内。
+    #[test]
+    fn draggable_modal_moves_by_title_area_and_clamps_to_viewport() {
+        let mut h = drag_modal_harness(true);
+        for _ in 0..12 {
+            h.step();
+        }
+        let (before, ..) = modal_frame_shape(&h);
+
+        // 正文按钮区域按下拖动不移动弹窗。
+        let body = h.get_by_label("正文按钮").rect().center();
+        press_at(&mut h, body);
+        move_pointer(&mut h, body + egui::vec2(60.0, 20.0));
+        release_at(&mut h, body + egui::vec2(60.0, 20.0));
+        let (after_body, ..) = modal_frame_shape(&h);
+        assert!(
+            (after_body.min - before.min).length() < 0.1,
+            "正文区域拖动不应移动弹窗: {before:?} -> {after_body:?}"
+        );
+
+        // 标题区拖动：弹窗跟随指针位移。
+        let title = painted_text_center(&h, "可拖动").expect("应绘制标题");
+        assert!(after_body.contains(title));
+        press_at(&mut h, title);
+        move_pointer(&mut h, title + egui::vec2(60.0, 30.0));
+        release_at(&mut h, title + egui::vec2(60.0, 30.0));
+        let (moved, ..) = modal_frame_shape(&h);
+        assert!(
+            (moved.min.x - after_body.min.x - 60.0).abs() < 0.6
+                && (moved.min.y - after_body.min.y - 30.0).abs() < 0.6,
+            "标题区拖动应平移弹窗: before={after_body:?} after={moved:?}"
+        );
+
+        // 继续拖动远超窗口边界：应被夹在父窗口（保留 24px 安全边距）。
+        let title = painted_text_center(&h, "可拖动").expect("应绘制标题");
+        press_at(&mut h, title);
+        move_pointer(&mut h, title + egui::vec2(2000.0, 2000.0));
+        release_at(&mut h, title + egui::vec2(2000.0, 2000.0));
+        let (clamped, ..) = modal_frame_shape(&h);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0));
+        assert!(
+            screen.contains_rect(clamped),
+            "拖动后仍在父窗口内: {clamped:?}"
+        );
+        assert!(
+            clamped.max.x <= screen.max.x - 24.0 + 0.6
+                && clamped.max.y <= screen.max.y - 24.0 + 0.6,
+            "拖动后应保留安全边距: {clamped:?}"
+        );
+    }
+
+    #[test]
+    fn non_draggable_modal_ignores_title_drag() {
+        let mut h = drag_modal_harness(false);
+        for _ in 0..12 {
+            h.step();
+        }
+        let (before, ..) = modal_frame_shape(&h);
+        let title = painted_text_center(&h, "可拖动").expect("应绘制标题");
+        press_at(&mut h, title);
+        move_pointer(&mut h, title + egui::vec2(120.0, 60.0));
+        release_at(&mut h, title + egui::vec2(120.0, 60.0));
+        let (after, ..) = modal_frame_shape(&h);
+        assert!(
+            (after.min - before.min).length() < 0.1,
+            "未开启拖动的模态必须保持居中: {before:?} -> {after:?}"
+        );
+    }
+
+    #[test]
+    fn reopened_draggable_modal_returns_centered() {
+        let mut h = drag_modal_harness(true);
+        for _ in 0..12 {
+            h.step();
+        }
+        let (initial, ..) = modal_frame_shape(&h);
+        let title = painted_text_center(&h, "可拖动").expect("应绘制标题");
+        press_at(&mut h, title);
+        move_pointer(&mut h, title + egui::vec2(80.0, 40.0));
+        release_at(&mut h, title + egui::vec2(80.0, 40.0));
+        let (moved, ..) = modal_frame_shape(&h);
+        assert!(
+            (moved.min - initial.min).length() > 40.0,
+            "拖动后弹窗应确实移动: {initial:?} -> {moved:?}"
+        );
+        h.key_press(egui::Key::Escape);
+        h.step();
+        assert!(!h.state().open, "Esc 应关闭弹窗");
+        h.state_mut().open = true;
+        for _ in 0..12 {
+            h.step();
+        }
+        let (reopened, ..) = modal_frame_shape(&h);
+        assert!(
+            (reopened.min - initial.min).length() < 0.6,
+            "关闭重开后应回到父窗口居中: initial={initial:?} reopened={reopened:?}"
+        );
     }
 
     #[test]

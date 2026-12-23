@@ -46,6 +46,7 @@ fn show_param_window(
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: Some(doc_id),
+            draggable: false,
         },
         |ui, tokens| {
             ui.spacing_mut().item_spacing.y = tokens.px(8.0);

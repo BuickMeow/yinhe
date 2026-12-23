@@ -31,6 +31,7 @@ pub(crate) fn show_settings_modal(
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id,
+            draggable: false,
         },
         |ui, tokens| {
             ui.spacing_mut().item_spacing.y = tokens.px(10.0);

@@ -141,6 +141,7 @@ impl ScaleDialogState {
                 alert: false,
                 scope: crate::chrome::modal::ModalScope::Viewport,
                 doc_id: Some(doc_id),
+                draggable: true,
             },
             |ui, tokens| {
                 let content = ui.available_rect_before_wrap();

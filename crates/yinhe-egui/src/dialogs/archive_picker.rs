@@ -103,6 +103,7 @@ pub(crate) fn show_modal(
         alert: false,
         scope: crate::chrome::modal::ModalScope::Viewport,
         doc_id: None,
+        draggable: true,
     };
     let outcome = match state.as_ref() {
         Some(ArchivePickerState::Opened(picker)) => {
@@ -353,6 +354,7 @@ pub(crate) fn show_password_prompt_modal(
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: None,
+            draggable: false,
         },
         |ui, tokens| {
             if let Some(prompt) = state.as_mut() {

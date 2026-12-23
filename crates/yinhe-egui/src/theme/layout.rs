@@ -14,6 +14,8 @@ pub const SPLIT_HANDLE_W: f32 = 2.0;
 pub const ISLAND_GAP: f32 = 4.0;
 /// 岛容器的圆角半径。内容贴边绘制；与快捷操作栏按钮（flat 按钮 6px）一致。
 pub const ISLAND_RADIUS: f32 = 6.0;
+/// 模态弹窗的外层圆角半径：浮层比工作区岛更大，与卡片 12px 对齐。
+pub const MODAL_RADIUS: f32 = 12.0;
 /// 靠窗口边缘的留白：主视图/右栏岛、播放栏、快捷操作栏/状态栏共用。
 pub const WINDOW_EDGE_PAD: f32 = 8.0;
 /// 岛外圆角遮罩宽度：用背景色描边盖住方形内容溢到圆角外的方角。

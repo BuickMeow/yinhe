@@ -147,6 +147,7 @@ pub(crate) fn show_modal(ctx: &egui::Context, show: &mut bool) {
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: None,
+            draggable: false,
         },
         content,
     );

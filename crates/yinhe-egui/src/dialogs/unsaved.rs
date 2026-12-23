@@ -49,6 +49,7 @@ pub(crate) fn show_modal(
             alert: true,
             scope: ModalScope::Application,
             doc_id: None,
+            draggable: false,
         },
         |ui, tokens| {
             let width = ui.available_width().max(1.0);

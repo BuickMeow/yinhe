@@ -345,6 +345,7 @@ pub(crate) fn show_modal(
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: Some(doc_id),
+            draggable: false,
         },
         |ui, tokens| {
             ui.set_width(ui.available_width().max(1.0));

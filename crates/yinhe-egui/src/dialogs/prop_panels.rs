@@ -89,6 +89,7 @@ pub(crate) fn show_project_settings_modal(
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: Some(doc_id),
+            draggable: true,
         },
         |ui, _tokens| {
             crate::dialogs::project_info::show(ui, draft, cover_dir);

@@ -774,6 +774,7 @@ fn picker_window(
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id,
+            draggable: true,
         },
         |ui, tokens| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);

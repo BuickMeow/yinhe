@@ -283,6 +283,7 @@ impl App {
                     alert: false,
                     scope: crate::chrome::modal::ModalScope::Viewport,
                     doc_id: None,
+                    draggable: false,
                 },
                 |ui, _tokens| {
                     ui.label(&job.path);
@@ -315,6 +316,7 @@ impl App {
                     alert: false,
                     scope: crate::chrome::modal::ModalScope::Viewport,
                     doc_id: None,
+                    draggable: false,
                 },
                 |ui, _tokens| {
                     ui.add(
@@ -357,6 +359,7 @@ impl App {
                 alert: false,
                 scope: crate::chrome::modal::ModalScope::Viewport,
                 doc_id: pending.doc_id,
+                draggable: true,
             },
             |ui, _tokens| {
                 ui.label(&pending.path);

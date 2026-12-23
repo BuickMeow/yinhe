@@ -237,6 +237,7 @@ pub(crate) fn show_modal(
             alert: false,
             scope: crate::chrome::modal::ModalScope::Viewport,
             doc_id: Some(doc_id),
+            draggable: true,
         },
         |ui, tokens| {
             if state.filter_dirty {
