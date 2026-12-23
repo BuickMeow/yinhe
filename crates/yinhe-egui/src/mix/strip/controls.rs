@@ -51,12 +51,19 @@ pub(super) fn strip_frame(
     card.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, title));
     let painter = ui.painter_at(rect);
     // 卡片背景：选中时整条用全局 selection.bg_fill（与 AR 轨道行选中同色），
-    // 未选中用默认背景色。
-    let bg = if selected {
-        ui.visuals().selection.bg_fill
-    } else {
-        crate::theme::app_bg()
-    };
+    // 未选中用默认背景色；切换选中态时 120ms 渐变。
+    let select_t = crate::ui_kit::animation::animate_f32(
+        ui.ctx(),
+        card.id.with("select_anim"),
+        if selected { 1.0 } else { 0.0 },
+        crate::ui_kit::animation::duration::STATE,
+        true,
+    );
+    let bg = crate::ui_kit::animation::lerp_color(
+        crate::theme::app_bg(),
+        ui.visuals().selection.bg_fill,
+        select_t,
+    );
     painter.rect_filled(rect, 0.0, bg);
 
     // 顶部色带（轨道/通道色）。
