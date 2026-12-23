@@ -11,6 +11,8 @@ use eframe::egui::{self, Color32};
 pub(crate) mod duration {
     /// 悬停反馈。
     pub(crate) const HOVER: f32 = 0.08;
+    /// 状态切换（选中、图标切换等）。
+    pub(crate) const STATE: f32 = 0.12;
     /// 控件位移（分段滑块、标签宽度等）。
     pub(crate) const MOVE: f32 = 0.16;
 }

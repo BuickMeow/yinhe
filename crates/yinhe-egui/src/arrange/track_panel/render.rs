@@ -632,12 +632,6 @@ pub(super) fn draw_badge_icons(
                 }
             }
         } else {
-            let icon = if expanded {
-                ICON_KEYBOARD_ARROW_DOWN
-            } else {
-                ICON_KEYBOARD_ARROW_RIGHT
-            };
-            // chevron 仅在该轨家族被悬浮时显示；颜色按音轨颜色亮度选黑/白保证对比度。
             let icon_rect = egui::Rect::from_center_size(
                 egui::pos2(
                     badge_rect.center().x,
@@ -653,16 +647,52 @@ pub(super) fn draw_badge_icons(
             crate::widgets::hint::hover(ui.ctx(), &chev_resp, t!("hint.arrange.am_expand"));
             if family_hovered {
                 no_drag_rects.push(icon_rect);
-                painter.text(
-                    icon_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    icon.codepoint,
-                    egui::FontId::new(crate::theme::ICON_FONT, icon.font_family()),
-                    icon_color,
+            }
+            // 圆点淡出、箭头淡入；展开时向右箭头顺时针旋转 90°。
+            let arrow_t = crate::ui_kit::animation::animate_f32(
+                ui.ctx(),
+                ui.scope_id().with(("am_chevron_visible", idx)),
+                if family_hovered || expanded { 1.0 } else { 0.0 },
+                crate::ui_kit::animation::duration::STATE,
+                true,
+            );
+            let angle = crate::ui_kit::animation::animate_f32(
+                ui.ctx(),
+                ui.scope_id().with(("am_chevron_angle", idx)),
+                if expanded {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.0
+                },
+                crate::ui_kit::animation::duration::STATE,
+                true,
+            );
+            if arrow_t > 0.01 {
+                let arrow_color = icon_color.gamma_multiply(arrow_t);
+                let font = egui::FontId::new(
+                    crate::theme::ICON_FONT,
+                    ICON_KEYBOARD_ARROW_RIGHT.font_family(),
                 );
-            } else if has_any_lane {
-                // Bitwig 风格占位：不显示 chevron 时用淡点提示该轨有自动化。
-                painter.circle_filled(icon_rect.center(), 2.0, icon_color.gamma_multiply(0.3));
+                let galley = painter.layout_no_wrap(
+                    ICON_KEYBOARD_ARROW_RIGHT.codepoint.to_string(),
+                    font,
+                    arrow_color,
+                );
+                let pos = egui::Align2::CENTER_CENTER
+                    .anchor_size(icon_rect.center(), galley.size())
+                    .min;
+                painter.add(
+                    egui::epaint::TextShape::new(pos, galley, arrow_color)
+                        .with_angle_and_anchor(angle, egui::Align2::CENTER_CENTER),
+                );
+            }
+            if has_any_lane && arrow_t < 0.99 {
+                // Bitwig 风格占位：不显示 chevron 时用淡点提示该轨有自动化，随箭头淡入淡出。
+                painter.circle_filled(
+                    icon_rect.center(),
+                    2.0,
+                    icon_color.gamma_multiply(0.3 * (1.0 - arrow_t)),
+                );
             }
             if chev_resp.clicked()
                 && let Some(e) = arr_am_expanded.get_mut(idx)
