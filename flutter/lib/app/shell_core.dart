@@ -271,10 +271,15 @@ mixin _ShellCore on _ShellBase {
       failureTitle: l.loadFailed,
     );
     if (!mounted) {
+      _loadUiSettled = true;
       return;
     }
     if (_loadState() == 2) {
       _pushAllQuantizes();
+    } else {
+      // 进度框出现后加载失败（或未进入成功态）没有 generation 变化回调，
+      // 必须在这里复位，否则 _needsFrames 永久为真、空闲也 60fps 空转。
+      _loadUiSettled = true;
     }
   }
 
