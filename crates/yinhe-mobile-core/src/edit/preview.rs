@@ -296,6 +296,25 @@ pub fn select_note(s: &mut RenderScene, track: u16, start_tick: u32, end_tick: u
     doc.edit.selected.set_members([note.id]);
 }
 
+/// 把移动后的音符转成试听参数（预览与拖动扫描共用同一规则）。
+fn preview_param_for_moved(
+    model: &yinhe_core::YinModel,
+    note: &yinhe_types::Note,
+    new_key: u8,
+    new_start: u32,
+    len: u32,
+) -> Option<yinhe_audio::PreviewNoteParams> {
+    let track = model.tracks.get(note.track as usize)?;
+    Some(yinhe_audio::PreviewNoteParams {
+        track: note.track,
+        channel: track.global_channel(),
+        key: new_key,
+        velocity: note.velocity,
+        target_tick: new_start,
+        duration_ticks: len,
+    })
+}
+
 /// 选区整体移动的听觉预览：只取当前视口内目标音符，避免超大选区全量送进音频线程。
 pub fn preview_group(s: &RenderScene, d: &DragState, dt: i64, dk: i32) {
     if s.view_mode != ViewMode::Pianoroll {
@@ -329,23 +348,18 @@ pub fn preview_group(s: &RenderScene, d: &DragState, dt: i64, dk: i32) {
             if new_key < key_lo || new_key > key_hi {
                 return;
             }
-            let new_start = (i64::from(note.start_tick) + dt).max(0) as u32;
             let len = note.end_tick.saturating_sub(note.start_tick);
+            let new_start = (i64::from(note.start_tick) + dt).max(0) as u32;
             let new_end = new_start.saturating_add(len);
             if f64::from(new_start) >= tick_hi || f64::from(new_end) <= tick_lo {
                 return;
             }
-            let Some(t) = doc.data.model.tracks.get(note.track as usize) else {
+            let Some(param) =
+                preview_param_for_moved(&doc.data.model, note, new_key, new_start, len)
+            else {
                 return;
             };
-            notes.push(yinhe_audio::PreviewNoteParams {
-                track: note.track,
-                channel: t.global_channel(),
-                key: new_key,
-                velocity: note.velocity,
-                target_tick: new_start,
-                duration_ticks: len,
-            });
+            notes.push(param);
         },
     );
     crate::audio::preview_notes(notes, true);
@@ -523,17 +537,33 @@ pub fn build_ar_auto_ghost(s: &RenderScene, dt: i64, dtr: i32) -> Vec<scene::Aut
         return Vec::new();
     }
 
-    let mut selected_tracks = std::collections::HashSet::new();
-    for &(_t0, _t1, _k0, _k1, tl, th) in &doc.edit.selected.rects {
-        for t in tl..=th {
-            selected_tracks.insert(t as usize);
+    let tracks = &doc.data.model.tracks;
+    if tracks.is_empty() {
+        return Vec::new();
+    }
+
+    // 先按选区矩形收集每轨的 tick 区间（裁剪到实际轨道数）：扫描只访问
+    // 与区间相交的事件，不再遍历 lane 内全部屏外事件。
+    let last_track = tracks.len() - 1;
+    let mut track_ranges: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
+    for &(t0, t1, _k0, _k1, tl, th) in &doc.edit.selected.rects {
+        if t1 <= t0 {
+            continue;
+        }
+        let lo = tl as usize;
+        if lo > last_track {
+            continue;
+        }
+        let hi = (th as usize).min(last_track);
+        for ti in lo..=hi {
+            track_ranges.entry(ti).or_default().push((t0, t1));
         }
     }
 
     // key 含源轨：跨轨移动被夹到同一目标轨时仍能分别隐藏各自的原竖线。
     let mut by_lane: HashMap<(u16, AutomationTarget, u16), AutoGhostBucket> = HashMap::new();
-    for ti in selected_tracks {
-        let Some(track) = doc.data.model.tracks.get(ti) else {
+    for (ti, mut ranges) in track_ranges {
+        let Some(track) = tracks.get(ti) else {
             continue;
         };
         if track.kind == TrackKind::Master {
@@ -542,20 +572,31 @@ pub fn build_ar_auto_ghost(s: &RenderScene, dt: i64, dtr: i32) -> Vec<scene::Aut
         if !doc.edit.track_visible.get(ti).copied().unwrap_or(true) {
             continue;
         }
+        // 合并重叠区间：同一事件不能因为选框重叠被收集两次。
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+        for (t0, t1) in ranges {
+            match merged.last_mut() {
+                Some(last) if t0 <= last.1 => last.1 = last.1.max(t1),
+                _ => merged.push((t0, t1)),
+            }
+        }
         for lane in &track.automation_lanes {
             let mut events = Vec::new();
             let mut src_ticks = Vec::new();
-            for ev in &lane.events {
-                if !doc
-                    .edit
-                    .selected
-                    .accepts_automation_event(ti as u16, &lane.target, ev)
-                {
-                    continue;
+            for &(t0, t1) in &merged {
+                for ev in lane.events_in_range(t0, t1) {
+                    if !doc
+                        .edit
+                        .selected
+                        .accepts_automation_event(ti as u16, &lane.target, ev)
+                    {
+                        continue;
+                    }
+                    let tick = (i64::from(ev.tick) + dt).max(0) as u32;
+                    events.push(AutomationEvent { tick, ..*ev });
+                    src_ticks.push(ev.tick);
                 }
-                let tick = (i64::from(ev.tick) + dt).max(0) as u32;
-                events.push(AutomationEvent { tick, ..*ev });
-                src_ticks.push(ev.tick);
             }
             if events.is_empty() {
                 continue;
@@ -786,6 +827,9 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                         let mut ghost = Vec::new();
                         let src_lo = (i32::from(key_lo) - dk).clamp(0, 255) as u8;
                         let src_hi = (i32::from(key_hi) - dk).clamp(0, 255) as u8;
+                        // 跨键变化才需要重发试听；与 ghost 共享同一遍视口候选扫描。
+                        let audio_due = dk != d.preview_last_dk;
+                        let mut audio_notes = Vec::new();
                         if let Some(selection) = d.drag.as_ref() {
                             for_each_selected_in_range(
                                 s,
@@ -796,22 +840,36 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                                 src_hi,
                                 |note, src_key| {
                                     let new_key = (i32::from(src_key) + dk).clamp(0, 255) as u8;
+                                    let len = note.end_tick.saturating_sub(note.start_tick);
                                     let new_start = (i64::from(note.start_tick) + dt).max(0) as u32;
-                                    let new_end = new_start.saturating_add(
-                                        note.end_tick.saturating_sub(note.start_tick),
-                                    );
+                                    let new_end = new_start.saturating_add(len);
                                     if f64::from(new_start) < tick_hi
                                         && f64::from(new_end) > tick_lo
                                     {
                                         ghost.push((new_start, new_end, new_key, note.track));
+                                        if audio_due
+                                            && new_key >= key_lo
+                                            && new_key <= key_hi
+                                            && let Some(doc) = s.document.as_ref()
+                                            && let Some(param) = preview_param_for_moved(
+                                                &doc.data.model,
+                                                note,
+                                                new_key,
+                                                new_start,
+                                                len,
+                                            )
+                                        {
+                                            audio_notes.push(param);
+                                        }
                                     }
                                 },
                             );
                         }
                         apply_preview(s, d, std::mem::take(&mut ghost), true);
-                        if dk != d.preview_last_dk {
+                        if audio_due {
                             d.preview_last_dk = dk;
-                            preview_group(s, d, dt, dk);
+                            // 与旧 preview_group 一致：即使为空也发送以结束旧试听会话。
+                            crate::audio::preview_notes(audio_notes, true);
                         }
                     }
                 }

@@ -238,3 +238,55 @@ fn hit_note_uses_shared_window_and_scope() {
     other.active_track = Some(2);
     assert!(hit_note(&other, &geom, geom.tick_to_x(800.0), y).is_none());
 }
+
+/// AR 自动化 ghost：按选区 tick 区间扫描并合并重叠选框，屏外事件不进入预览，
+/// 同一事件不会因选框重叠重复出现。
+#[test]
+fn ar_auto_ghost_scans_selected_ranges_once() {
+    use std::sync::Arc;
+    use yinhe_types::automation::{
+        AutomationEvent, AutomationLane, AutomationTarget, SegmentShape,
+    };
+
+    let mut doc = yinhe_editor_core::Document::empty();
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        let track = Arc::make_mut(&mut model.tracks[1]);
+        track.automation_lanes.push(AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 1,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 10,
+                    value: 64.0,
+                    shape: SegmentShape::default(),
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 10_000_000,
+                    value: 127.0,
+                    shape: SegmentShape::default(),
+                },
+            ],
+        });
+    }
+    doc.edit.selected.add_rect_track(0, 100, 0, 127, 1, 1);
+    doc.edit.selected.add_rect_track(50, 150, 0, 127, 1, 1);
+    let s = RenderScene {
+        num_tracks: doc.data.model.tracks.len(),
+        document: Some(doc),
+        ..Default::default()
+    };
+
+    let ghost = build_ar_auto_ghost(&s, 5, 0);
+    assert_eq!(ghost.len(), 1, "应收敛到一条 lane ghost");
+    assert_eq!(
+        ghost[0].events.len(),
+        1,
+        "选框重叠不得重复收集事件，屏外事件也不能进入"
+    );
+    assert_eq!(ghost[0].events[0].id, 1);
+    assert_eq!(ghost[0].events[0].tick, 15);
+    assert_eq!(ghost[0].src_ticks, vec![10]);
+}
