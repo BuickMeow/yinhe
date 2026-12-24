@@ -1167,6 +1167,34 @@ impl AutomationLane {
         }
     }
 
+    /// 把 `incoming` 合并进当前 lane，保持 tick 严格唯一与升序。
+    ///
+    /// 同 tick 冲突按音频 dispatch 的既有规则保留较大值；值相等时保留
+    /// 原有事件（身份稳定）。AR 搬运/复制与其它批量写入共用，避免出现
+    /// 同 tick 重复锚点导致后续按 tick 删除一次删多颗。
+    pub fn merge_max_events(&mut self, incoming: &[AutomationEvent]) {
+        if incoming.is_empty() {
+            return;
+        }
+        let mut all = Vec::with_capacity(self.events.len() + incoming.len());
+        all.append(&mut self.events);
+        all.extend_from_slice(incoming);
+        // 稳定排序：同 tick 时原有事件排在 incoming 前，平局保留旧身份。
+        all.sort_by_key(|e| e.tick);
+        let mut out: Vec<AutomationEvent> = Vec::with_capacity(all.len());
+        for evt in all {
+            match out.last_mut() {
+                Some(last) if last.tick == evt.tick => {
+                    if evt.value > last.value {
+                        *last = evt;
+                    }
+                }
+                _ => out.push(evt),
+            }
+        }
+        self.events = out;
+    }
+
     /// 整体替换事件列表并保持有序（undo 回放/批量搬运用）。返回旧列表。
     pub fn replace_all(&mut self, mut events: Vec<AutomationEvent>) -> Vec<AutomationEvent> {
         events.sort_by_key(|e| e.tick);

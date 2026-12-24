@@ -233,10 +233,9 @@ impl Document {
             let before_src = src_lane.events.clone();
 
             if delta_tracks == 0 {
-                // Same lane: add moved events back with offset ticks（整体保持有序）
-                let mut merged = lm.remaining.clone();
-                merged.extend(lm.events.iter().copied());
-                src_lane.replace_all(merged);
+                // Same lane: add moved events back with offset ticks（保持 tick 唯一）
+                src_lane.events = lm.remaining.clone();
+                src_lane.merge_max_events(&lm.events);
             } else {
                 src_lane.events = lm.remaining.clone();
             }
@@ -266,9 +265,7 @@ impl Document {
                     let src_track = Arc::make_mut(&mut model.tracks[lm.src_track]);
                     let src_lane = &mut src_track.automation_lanes[lm.lane_idx];
                     let before_readd = src_lane.events.clone();
-                    let mut merged = std::mem::take(&mut src_lane.events);
-                    merged.extend(lm.events.iter().copied());
-                    src_lane.replace_all(merged);
+                    src_lane.merge_max_events(&lm.events);
                     sub_actions.push(UndoAction::Automation(AutomationDelta {
                         track_idx: lm.src_track,
                         lane_idx: lm.lane_idx,
@@ -284,9 +281,7 @@ impl Document {
                     continue; // 轨道不存在（防御，不 panic）
                 };
                 let before_dst = dst_lane.events.clone();
-                let mut merged = dst_lane.events.clone();
-                merged.extend(lm.events.iter().copied());
-                dst_lane.replace_all(merged);
+                dst_lane.merge_max_events(&lm.events);
                 sub_actions.push(UndoAction::Automation(AutomationDelta {
                     track_idx: dst_track_idx,
                     lane_idx: dst_lane_idx,
@@ -455,14 +450,19 @@ impl Document {
                     ..*e
                 })
                 .collect();
-            dup_event_ids.extend(copies.iter().map(|e| e.id));
             if delta_tracks == 0 {
-                // Same track: append copies to the source lane.
+                // Same track: merge copies into the source lane.
                 let src_track = Arc::make_mut(&mut model.tracks[lc.src_track]);
                 let lane = &mut src_track.automation_lanes[lc.lane_idx];
                 let before = lane.events.clone();
-                lane.events.extend(copies.iter().copied());
-                lane.events.sort_by_key(|e| e.tick);
+                lane.merge_max_events(&copies);
+                dup_event_ids.extend(copies.iter().filter_map(|copy| {
+                    lane.events
+                        .binary_search_by_key(&copy.tick, |e| e.tick)
+                        .ok()
+                        .filter(|&idx| lane.events[idx].id == copy.id)
+                        .map(|_| copy.id)
+                }));
                 sub_actions.push(UndoAction::Automation(AutomationDelta {
                     track_idx: lc.src_track,
                     lane_idx: lc.lane_idx,
@@ -471,7 +471,7 @@ impl Document {
                     after: lane.events.clone(),
                 }));
             } else {
-                // Cross-track: append copies to the destination lane (create if missing).
+                // Cross-track: merge copies into the destination lane (create if missing).
                 let Some(dst_track_idx) = yinhe_core::resolve_capable_track(
                     &automation_capable,
                     lc.src_track,
@@ -499,8 +499,15 @@ impl Document {
                 };
                 let dst_lane = &mut dst_track.automation_lanes[dst_lane_idx];
                 let before_dst = dst_lane.events.clone();
-                dst_lane.events.extend(copies.iter().copied());
-                dst_lane.events.sort_by_key(|e| e.tick);
+                dst_lane.merge_max_events(&copies);
+                dup_event_ids.extend(copies.iter().filter_map(|copy| {
+                    dst_lane
+                        .events
+                        .binary_search_by_key(&copy.tick, |e| e.tick)
+                        .ok()
+                        .filter(|&idx| dst_lane.events[idx].id == copy.id)
+                        .map(|_| copy.id)
+                }));
                 sub_actions.push(UndoAction::Automation(AutomationDelta {
                     track_idx: dst_track_idx,
                     lane_idx: dst_lane_idx,
@@ -1076,6 +1083,138 @@ mod tests {
             1,
             "redo 再现目标轨写入"
         );
+    }
+
+    /// 同轨 AR 自动化搬运撞上已有 tick：按最大值合并为唯一锚点，
+    /// 后续按 tick 删除一次只删该 tick 的唯一事件；undo/redo 精确。
+    #[test]
+    fn arrange_automation_move_merges_same_tick_to_single_event() {
+        let mut doc = make_doc();
+        let target = yinhe_types::AutomationTarget::CC { controller: 7 };
+        {
+            let model = Arc::make_mut(&mut doc.data.model);
+            let track = Arc::make_mut(&mut model.tracks[0]);
+            track.automation_lanes.push(yinhe_types::AutomationLane {
+                target: target.clone(),
+                track: 0,
+                events: vec![
+                    yinhe_types::AutomationEvent {
+                        id: 1,
+                        tick: 100,
+                        value: 0.2,
+                        shape: yinhe_types::SegmentShape::Step,
+                    },
+                    yinhe_types::AutomationEvent {
+                        id: 2,
+                        tick: 300,
+                        value: 0.8,
+                        shape: yinhe_types::SegmentShape::Step,
+                    },
+                ],
+            });
+            model.next_automation_id = 10;
+        }
+        doc.edit
+            .selected
+            .add_rect_track(100, 101, 0, yinhe_types::MAX_KEY, 0, 0);
+        let tracks = doc.data.model.tracks.clone();
+        doc.edit.selected.materialize_automation_pending(&tracks);
+
+        let before = doc.capture_snapshot();
+        let action = doc.move_selected_arrange(200, 0).expect("搬运应产生 undo");
+        doc.push_undo(action, "arrange_auto_move", before);
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 1, "同 tick 必须合并，不能留下重复 tick");
+        assert_eq!(lane.events[0].tick, 300);
+        assert!((lane.events[0].value - 0.8).abs() < 1e-6, "冲突保留较大值");
+        assert!(lane.events[0].id == 2, "平局/高值已有事件身份保留");
+
+        assert!(doc.undo());
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(
+            lane.events
+                .iter()
+                .map(|e| (e.id, e.tick))
+                .collect::<Vec<_>>(),
+            vec![(1, 100), (2, 300)]
+        );
+        assert!(doc.redo());
+        assert_eq!(doc.data.model.tracks[0].automation_lanes[0].events.len(), 1);
+
+        doc.delete_automation_event(0, 0, &target, 300)
+            .expect("按 tick 应能删除唯一锚点");
+        assert!(
+            doc.data.model.tracks[0].automation_lanes[0]
+                .events
+                .is_empty()
+        );
+    }
+
+    /// 同轨 AR 自动化复制撞上已有 tick：仍保持每 tick 唯一，
+    /// 副本值更高时接管该 tick 身份；删除/undo/redo 不误删多颗。
+    #[test]
+    fn duplicate_arrange_automation_merges_same_tick_to_single_event() {
+        let mut doc = make_doc();
+        {
+            let model = Arc::make_mut(&mut doc.data.model);
+            let track = Arc::make_mut(&mut model.tracks[0]);
+            track.automation_lanes.push(yinhe_types::AutomationLane {
+                target: yinhe_types::AutomationTarget::CC { controller: 7 },
+                track: 0,
+                events: vec![
+                    yinhe_types::AutomationEvent {
+                        id: 1,
+                        tick: 100,
+                        value: 0.9,
+                        shape: yinhe_types::SegmentShape::Step,
+                    },
+                    yinhe_types::AutomationEvent {
+                        id: 2,
+                        tick: 300,
+                        value: 0.8,
+                        shape: yinhe_types::SegmentShape::Step,
+                    },
+                ],
+            });
+            model.next_automation_id = 10;
+        }
+        doc.edit
+            .selected
+            .add_rect_track(100, 101, 0, yinhe_types::MAX_KEY, 0, 0);
+        let tracks = doc.data.model.tracks.clone();
+        doc.edit.selected.materialize_automation_pending(&tracks);
+
+        let before = doc.capture_snapshot();
+        let action = doc
+            .duplicate_selected_arrange(200, 0)
+            .expect("复制应产生 undo");
+        doc.push_undo(action, "arrange_auto_dup", before);
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 2, "复制不能制造重复 tick");
+        let at300 = lane.events.iter().find(|e| e.tick == 300).unwrap();
+        assert!((at300.value - 0.9).abs() < 1e-6);
+        assert_eq!(at300.id, 10, "更高值副本接管该 tick");
+
+        assert!(doc.undo());
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(
+            lane.events
+                .iter()
+                .map(|e| (e.id, e.tick, e.value))
+                .collect::<Vec<_>>(),
+            vec![(1, 100, 0.9), (2, 300, 0.8)]
+        );
+        assert!(doc.redo());
+        doc.delete_automation_event(
+            0,
+            0,
+            &yinhe_types::AutomationTarget::CC { controller: 7 },
+            300,
+        )
+        .expect("按 tick 删除唯一锚点");
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 1);
+        assert_eq!(lane.events[0].tick, 100);
     }
 
     /// 回归：两个重叠 rect 命中同一 lane 时，同一锚点只搬一次
