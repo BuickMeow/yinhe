@@ -63,7 +63,8 @@ fn gap_before(ui: &mut egui::Ui, placed: &mut bool) {
     *placed = true;
 }
 
-/// 快捷操作栏（仅顶部右侧图钉动作，无工具状态）。
+/// 快捷操作栏（仅顶部右侧图钉动作，无工具状态）；测试辅助入口。
+#[cfg(test)]
 pub fn show(ui: &mut egui::Ui, ctx: &mut ActionBarContext<'_>) -> ActionBarResponse {
     show_with_top(ui, ctx, None)
 }

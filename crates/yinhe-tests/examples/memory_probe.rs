@@ -246,7 +246,7 @@ fn batch(base: usize) {
 // cache：NoteLayerCache 窗口外桶
 // ---------------------------------------------------------------------------
 
-fn cache_view(scroll_y: f32) -> PianoRollView {
+fn cache_view(scroll_y: f64) -> PianoRollView {
     PianoRollView {
         base: TimelineViewBase {
             pixels_per_tick: 0.3, // >0.25：不触发 16 tick 摘要，走原始层
@@ -281,7 +281,7 @@ fn cache() {
     let base_bytes = current();
     let mut last_report = 0usize;
     for step in 0..=256 {
-        view.base.scroll_y = step as f32 * 10.0;
+        view.base.scroll_y = step as f64 * 10.0;
         cache.update(&NoteCacheParams {
             midi: &model,
             view: &view,

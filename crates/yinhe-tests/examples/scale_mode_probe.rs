@@ -167,7 +167,7 @@ fn model_key_range(model: &yinhe_core::YinModel) -> (u8, u8) {
     if lo == 255 { (0, 0) } else { (lo, hi) }
 }
 
-fn view_for(count: u16, ppu: f32) -> PianoRollView {
+fn view_for(count: u16, ppu: f64) -> PianoRollView {
     let mut view = PianoRollView {
         base: TimelineViewBase {
             pixels_per_tick: ppu,
@@ -240,7 +240,7 @@ fn main() {
     let mut view = view_for(count, 10.0);
     // 把视口放到工程中部，避免视口落在空白开头导致缓存实例为空。
     let ppu = view.base.pixels_per_tick;
-    view.base.scroll_x = ((model.tick_length as f32 * 0.5) * ppu - 900.0).max(0.0);
+    view.base.scroll_x = ((model.tick_length as f64 * 0.5) * ppu - 900.0).max(0.0);
     let mut switch_samples = Vec::new();
     let mut uniform_samples = Vec::new();
     let mut job_samples = Vec::new();

@@ -11,6 +11,7 @@ pub(crate) fn line_insertion(lane: &AutomationLane, tick: u32) -> Option<LineIns
 }
 
 /// 兼容辅助：返回 tick 处插值 value 与可继承形状（左事件 shape）。
+#[cfg(test)]
 pub(crate) fn line_value_and_shape(
     lane: &AutomationLane,
     tick: u32,
