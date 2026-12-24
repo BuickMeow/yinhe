@@ -326,18 +326,12 @@ mixin _ShellDocument on _ShellBase {
     }
     if (rust.archiveOpenEntry(index) == 1) {
       unawaited(_showLoadProgress());
-      setState(() => _fileName = entries[index].name);
-      rust.setViewMode(kViewArrangement);
-      rust.setDisplayTrack(-1);
-      rust.setGrayOtherTracks(0);
-      rust.setActiveTrack(-1);
-      setState(() {
-        _viewMode = kViewArrangement;
-        _activeTrack = null;
-        _displayTrack = -1;
-        _showAllTracks = true;
-        _grayOtherTracks = false;
-      });
+      _resetViewForOpenedDocument(entries[index].name);
+      _ensureSurface();
+      // 工程身份延后到条目真正开始加载后才更新；取消/空包/失败不动当前工程。
+      _rememberProject(path);
+    } else if (mounted) {
+      showSnack(context, l.loadFailed);
     }
   }
 
@@ -454,11 +448,10 @@ mixin _ShellDocument on _ShellBase {
     }
   }
 
-  /// 真正开始替换文档（调用方已完成未保存确认）。
-  void _startOpenPath(String path, {String? displayName}) {
-    _archivePolling = _isArchivePath(path);
+  /// 文档开始加载后再切 UI 状态：压缩包在选中条目之前不能改动当前工程外观。
+  void _resetViewForOpenedDocument(String displayName) {
     setState(() {
-      _fileName = displayName ?? path.split('/').last;
+      _fileName = displayName;
       _viewMode = kViewArrangement;
       _activeTrack = null;
       _displayTrack = -1;
@@ -475,6 +468,27 @@ mixin _ShellDocument on _ShellBase {
     rust.setGrayOtherTracks(0);
     rust.setActiveTrack(-1);
     _syncArrPanelWidth();
+  }
+
+  /// 真正开始替换文档（调用方已完成未保存确认）。
+  void _startOpenPath(String path, {String? displayName}) {
+    final archive = _isArchivePath(path);
+    if (archive) {
+      // 压缩包只建立归档会话，选中条目并成功开始加载前不碰当前文档、
+      // 视图或平台工程身份。
+      _archivePolling = true;
+      _archivePasswordAsking = false;
+      _closeArchiveBusy();
+      final p = path.toNativeUtf8();
+      try {
+        rust.openPath(p);
+      } finally {
+        calloc.free(p);
+      }
+      return;
+    }
+    _archivePolling = false;
+    _resetViewForOpenedDocument(displayName ?? path.split('/').last);
     final p = path.toNativeUtf8();
     try {
       rust.openPath(p);
@@ -484,9 +498,7 @@ mixin _ShellDocument on _ShellBase {
     _ensureSurface();
     // 工程身份 = 私有副本路径；平台按它查找保存目标，不再按同名文件猜。
     _rememberProject(path);
-    if (!_archivePolling) {
-      unawaited(_showLoadProgress());
-    }
+    unawaited(_showLoadProgress());
   }
 
   /// 文件选择回调：先判同一文件/未保存，再让 Rust 开始加载。
