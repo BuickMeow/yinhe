@@ -193,6 +193,7 @@ mixin _ShellCore on _ShellBase {
       _quickSlotActiveAr = false;
       _songTitle = '';
       _playing = false;
+      _amDeselectTick++;
     });
     _pushTool();
     _updateTimecode();

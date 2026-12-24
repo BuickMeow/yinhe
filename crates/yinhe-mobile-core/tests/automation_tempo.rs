@@ -73,3 +73,14 @@ fn tempo_am_batch_and_delete_apply_to_conductor() {
         vec![(100, 140.0), (300, 200.0)]
     );
 }
+
+#[test]
+fn automation_selection_drops_ticks_missing_from_current_lane() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(scene::new_project(), 1);
+    assert_eq!(scene::insert_automation(0, 0, 100.0, 0, 120.0), 1);
+    scene::set_automation_panel(320.0, 120.0, true, 0, None, true);
+    scene::set_automation_selection(&[100, 999]);
+    let s = scene::scene().lock().expect("scene");
+    assert_eq!(s.automation_panel.selected_ticks, vec![100]);
+}

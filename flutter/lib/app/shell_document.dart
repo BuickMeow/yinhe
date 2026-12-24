@@ -461,6 +461,7 @@ mixin _ShellDocument on _ShellBase {
       _mainToolAr = 0;
       _quickToolAr = quickToolsAr.last;
       _quickSlotActiveAr = false;
+      _amDeselectTick++;
     });
     _pushTool();
     rust.setViewMode(kViewArrangement);

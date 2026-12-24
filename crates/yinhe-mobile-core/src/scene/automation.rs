@@ -119,6 +119,8 @@ pub fn set_automation_panel(
 }
 
 /// AM 选区同步：当前 lane 上被选中的锚点 tick（升序去重）。
+///
+/// 只保留当前 target/lane 上真实存在的锚点，防止撤销/重载后旧 tick 残留。
 pub fn set_automation_selection(ticks: &[u32]) {
     let Ok(mut s) = scene().lock() else {
         return;
@@ -126,6 +128,22 @@ pub fn set_automation_selection(ticks: &[u32]) {
     let mut ticks = ticks.to_vec();
     ticks.sort_unstable();
     ticks.dedup();
+    let existing: Option<HashSet<u32>> = {
+        let Some(doc) = s.document.as_ref() else {
+            s.automation_panel.selected_ticks.clear();
+            return;
+        };
+        let Some((track_idx, raw_idx, target)) = panel_lane_location(doc, &s.automation_panel)
+        else {
+            s.automation_panel.selected_ticks.clear();
+            return;
+        };
+        panel_lane_events(doc, track_idx, raw_idx, &target)
+            .map(|events| events.iter().map(|e| e.tick).collect())
+    };
+    if let Some(existing) = existing {
+        ticks.retain(|tick| existing.contains(tick));
+    }
     s.automation_panel.selected_ticks = ticks;
 }
 

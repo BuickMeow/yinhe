@@ -893,6 +893,9 @@ fn apply_document(mut doc: Document, min_ticks: f64) {
     s.document = Some(doc);
     s.source_path = source_path;
     s.model_epoch = s.model_epoch.wrapping_add(1);
+    // 文档替换：旧文档的 AM 选区/ghost 不能带到新工程。
+    s.automation_panel.selected_ticks.clear();
+    s.automation_panel.ghost.clear();
     s.pr_view = pr_view;
     s.arr_view = arr_view;
     s.pr_key_zoom_accum = 1.0;

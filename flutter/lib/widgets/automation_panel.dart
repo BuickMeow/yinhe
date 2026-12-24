@@ -8,6 +8,7 @@ import 'package:ffi/ffi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../core/automation_index.dart';
 import '../core/edit_status.dart';
 import '../core/ffi.dart' as rust;
 import '../core/gesture_cancel_tracker.dart';
@@ -295,8 +296,34 @@ class _AutomationPanelState extends State<AutomationPanel>
         _pendingTarget = null;
       }
     }
+    if (!identical(oldWidget.lanes, widget.lanes) ||
+        oldWidget.activeTrack != widget.activeTrack ||
+        oldWidget.isConductor != widget.isConductor) {
+      _reconcileSelectionWithLane();
+    }
     _publishType();
     _sendAmState();
+  }
+
+  /// 撤销/重载/文档替换后：选中锚点若已不存在则从 UI 与 Rust 选区一起移除。
+  void _reconcileSelectionWithLane() {
+    final laneIdx = _laneIdx;
+    final points =
+        laneIdx == null || laneIdx >= widget.lanes.length
+        ? const <Offset>[]
+        : widget.lanes[laneIdx].points;
+    final valid = reconcileSelectedTicks(_selectedTicks, points);
+    final changed = valid.length != _selectedTicks.length;
+    _selectedTicks
+      ..clear()
+      ..addAll(valid);
+    if (changed) {
+      _singleSelection = _selectedTicks.length == 1;
+      if (_selectedTicks.isEmpty) {
+        _marqueeTicks = null;
+      }
+    }
+    _syncSelection();
   }
 
   /// 把当前 lane 的显示名同步给顶栏自动化按钮。
@@ -410,6 +437,7 @@ class _AutomationPanelState extends State<AutomationPanel>
   @override
   void dispose() {
     rust.setAutomationPanel(0, 0, 0, widget.activeTrack, _laneIdx ?? -1, 0);
+    rust.setAutomationSelection(const []);
     rust.pushAutomationGhost(const []);
     _lpTicker.dispose();
     _marqueeTicker.dispose();
