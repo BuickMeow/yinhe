@@ -211,6 +211,16 @@ impl DragPreview {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// 增量追加 ghost（刷子每笔只追加新落格，避免每次重建整份 Vec）。
+    pub fn append_ghost(&mut self, new: Vec<(u32, u32, u8, u16)>, selected: bool) {
+        if new.is_empty() && self.selected == selected {
+            return;
+        }
+        Arc::make_mut(&mut self.ghost).extend(new);
+        self.selected = selected;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub fn set_auto_ghost(&mut self, lanes: Vec<AutoGhostLane>) {
         if lanes.is_empty() && self.auto_ghost.is_empty() {
             return;

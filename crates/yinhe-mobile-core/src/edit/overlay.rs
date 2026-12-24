@@ -8,15 +8,21 @@ pub fn pencil_box(s: &mut RenderScene, d: &DragState, geom: &PrGeom) {
     bump(s);
 }
 
+/// 回落一格在画布中的覆盖矩形。
+pub fn brush_cell_rect(geom: &PrGeom, idx: u32, key: u8, interval: u32) -> [f32; 4] {
+    let t0 = f64::from(idx.saturating_mul(interval));
+    let t1 = f64::from(idx.saturating_mul(interval).saturating_add(interval));
+    let x0 = geom.tick_to_x(t0);
+    let x1 = geom.tick_to_x(t1).max(x0 + 2.0);
+    let y = geom.key_to_y(key);
+    [x0, y, x1, y + geom.kh]
+}
+
 pub fn brush_cells(s: &mut RenderScene, d: &DragState, geom: &PrGeom, interval: u32) {
     s.overlay_cells.clear();
-    for (idx, key) in &d.cells {
-        let t0 = f64::from(idx.saturating_mul(interval));
-        let t1 = f64::from(idx.saturating_mul(interval).saturating_add(interval));
-        let x0 = geom.tick_to_x(t0);
-        let x1 = geom.tick_to_x(t1).max(x0 + 2.0);
-        let y = geom.key_to_y(*key);
-        s.overlay_cells.push([x0, y, x1, y + geom.kh]);
+    for &(idx, key) in &d.cells {
+        s.overlay_cells
+            .push(brush_cell_rect(geom, idx, key, interval));
     }
     bump(s);
 }

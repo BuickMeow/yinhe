@@ -510,3 +510,59 @@ fn edge_auto_scroll_scales_with_frame_dt() {
         "dt 翻倍滚动量应翻倍: one={one}, two={two}"
     );
 }
+
+/// 刷子路径去重与 ghost 增量追加：重复路径/视口滚动不会重复堆叠格子或 ghost。
+#[test]
+fn brush_dedups_cells_and_appends_ghost_incrementally() {
+    use std::sync::Arc;
+    use yinhe_types::HiddenNotes;
+
+    let mut s = RenderScene {
+        num_tracks: 2,
+        view_mode: ViewMode::Pianoroll,
+        ..Default::default()
+    };
+    s.pr_view.base.pixels_per_tick = 1.0;
+    s.pr_view.key_height = 10.0;
+    let geom = PrGeom::new(&s.pr_view);
+    let interval = u64::from(quantize_of(&s).tick_interval(s.ppq).max(1));
+    let cell0 = (0u32, 60u8);
+    let mut d = DragState {
+        kind: kind::BRUSH,
+        px: geom.tick_to_x(0.0) + 1.0,
+        py: geom.key_to_y(60) + 1.0,
+        dragged: true,
+        last_cell: cell0,
+        cells: vec![cell0],
+        cell_set: [cell0].into_iter().collect(),
+        brush_ghost_len: 0,
+        brush_overlay_len: 1,
+        brush_view_hash: Some(s.pr_view.render_hash()),
+        drag_hidden: Some(Arc::new(HiddenNotes::default())),
+        ..Default::default()
+    };
+    s.overlay_cells.push([0.0; 4]);
+    refresh_preview(&mut d, &mut s);
+    assert_eq!(s.preview.ghost.len(), 1, "首格追加到 ghost");
+
+    // 移到 cell 2：Bresenham 补 1、2 两格，总体 cells=3。
+    d.px = geom.tick_to_x((interval * 2) as f64) + 0.5;
+    refresh_preview(&mut d, &mut s);
+    assert_eq!(d.cells.len(), 3);
+    assert_eq!(s.preview.ghost.len(), 3);
+    assert_eq!(s.overlay_cells.len(), 3);
+
+    // 原路拖回 cell 0：全部已存在，不得重复添加。
+    d.px = geom.tick_to_x(0.0) + 1.0;
+    refresh_preview(&mut d, &mut s);
+    assert_eq!(d.cells.len(), 3);
+    assert_eq!(s.preview.ghost.len(), 3);
+    assert_eq!(s.overlay_cells.len(), 3);
+
+    // 视口滚动：覆盖层按新视口重建，ghost 不重复追加。
+    s.pr_view.base.scroll_x = 50.0;
+    d.px -= 50.0;
+    refresh_preview(&mut d, &mut s);
+    assert_eq!(s.overlay_cells.len(), 3);
+    assert_eq!(s.preview.ghost.len(), 3);
+}

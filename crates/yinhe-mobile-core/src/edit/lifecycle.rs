@@ -1101,8 +1101,14 @@ pub fn begin_pr(d: &mut DragState, s: &mut RenderScene, x: f32, y: f32, tool: To
             d.kind = kind::BRUSH;
             d.last_cell = cell;
             d.cells.clear();
+            d.cell_set.clear();
             d.cells.push(cell);
+            d.cell_set.insert(cell);
+            d.brush_ghost_len = 0;
+            d.brush_overlay_len = 0;
             brush_cells(s, d, &geom, interval as u32);
+            d.brush_overlay_len = d.cells.len();
+            d.brush_view_hash = Some(s.pr_view.render_hash());
         }
         Tool::Line => {
             d.drag_hidden = Some(std::sync::Arc::new(yinhe_types::HiddenNotes::default()));

@@ -4,7 +4,7 @@
 //! 单指按下 → 编辑；双指 → Flutter 取消本模块拖拽后进入缩放/平移。
 //! 所有提交都在释放时进行一次（一步一 undo），拖拽期间只更新覆盖层预览。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yinhe_core::{Selection, TrackKind};
 use yinhe_editor_core::ResizeSide;
@@ -140,6 +140,14 @@ pub struct DragState {
     cur_end: f64,
     /// 刷子/直线：已落格。刷子存量化格索引；直线存绝对 tick（见 kind::LINE）。
     cells: Vec<(u32, u8)>,
+    /// 刷子去重集合：路径重复扫过同一格只保留一次，避免 O(C²) 的 Vec::contains。
+    cell_set: HashSet<(u32, u8)>,
+    /// 刷子已推给 ghost 的格子数（只追加新格，不重建整份 ghost）。
+    brush_ghost_len: usize,
+    /// 刷子已画进 overlay_cells 的格子数（视口不变时只追加）。
+    brush_overlay_len: usize,
+    /// 上次生成 overlay 时的 PR 视图 hash；滚动/缩放变化才全量重算。
+    brush_view_hash: Option<u64>,
     last_cell: (u32, u8),
     /// 本次长按来自时间标尺（插入落点微调只在标尺上开放）。
     from_ruler: bool,
@@ -177,45 +185,18 @@ impl Default for DragState {
             start_f: 0.0,
             cur_end: 0.0,
             cells: Vec::new(),
+            cell_set: HashSet::new(),
+            brush_ghost_len: 0,
+            brush_overlay_len: 0,
+            brush_view_hash: None,
             last_cell: (0, 0),
             from_ruler: false,
         }
     }
 }
 
-static DRAG: std::sync::Mutex<DragState> = std::sync::Mutex::new(DragState {
-    kind: kind::NONE,
-    x0: 0.0,
-    y0: 0.0,
-    px: 0.0,
-    py: 0.0,
-    dragged: false,
-    last_scroll_at: None,
-    anchor_tick: 0.0,
-    anchor_tick_raw: 0.0,
-    anchor_key: 0,
-    anchor_row: 0,
-    box_ticks: None,
-    box_rows: None,
-    note_id: 0,
-    track: 0,
-    start_tick: 0,
-    end_tick: 0,
-    key: 0,
-    side: 0,
-    drag: None,
-    drag_hidden: None,
-    last_ghost: None,
-    preview_last_dk: 0,
-    sel_edge: 0,
-    sel_tr_lo: 0,
-    sel_tr_hi: 0,
-    start_f: 0.0,
-    cur_end: 0.0,
-    cells: Vec::new(),
-    last_cell: (0, 0),
-    from_ruler: false,
-});
+static DRAG: std::sync::LazyLock<std::sync::Mutex<DragState>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(DragState::default()));
 
 // ── 几何 ──
 

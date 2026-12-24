@@ -981,26 +981,55 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                 let mut add: Vec<(u32, u8)> = Vec::new();
                 walk_line(last, cell, &mut |cx, cy| add.push((cx, cy)));
                 for c in add {
-                    if !d.cells.contains(&c) {
+                    // HashSet 去重：路径重叠不反复扫整份 cells。
+                    if d.cell_set.insert(c) {
                         d.cells.push(c);
                     }
                 }
                 d.last_cell = cell;
             }
-            brush_cells(s, d, &geom, interval as u32);
             let interval = interval as u32;
+            let view_hash = s.pr_view.render_hash();
+            if d.brush_view_hash != Some(view_hash) {
+                // 滚动/缩放/布局变化：已有格子的屏幕矩形需要按新视口重算。
+                s.overlay_cells.clear();
+                for &(idx, key) in &d.cells {
+                    s.overlay_cells
+                        .push(brush_cell_rect(&geom, idx, key, interval));
+                }
+                d.brush_view_hash = Some(view_hash);
+                d.brush_overlay_len = d.cells.len();
+                bump(s);
+            } else if d.brush_overlay_len < d.cells.len() {
+                for &(idx, key) in &d.cells[d.brush_overlay_len..] {
+                    s.overlay_cells
+                        .push(brush_cell_rect(&geom, idx, key, interval));
+                }
+                d.brush_overlay_len = d.cells.len();
+                bump(s);
+            }
             if let Some(track) = write_track(s) {
-                let ghost: Vec<(u32, u32, u8, u16)> = d
-                    .cells
+                if let Some(hidden) = &d.drag_hidden {
+                    s.preview.set_hidden_arc(std::sync::Arc::clone(hidden));
+                }
+                // ghost 只追加本次新增格子：不与视口/覆盖层重建耦合。
+                let start = d.brush_ghost_len;
+                let new_ghost: Vec<(u32, u32, u8, u16)> = d.cells[start..]
                     .iter()
                     .map(|&(idx, key)| {
-                        let start = idx.saturating_mul(interval);
-                        (start, start.saturating_add(interval), key, track as u16)
+                        let t0 = idx.saturating_mul(interval);
+                        (t0, t0.saturating_add(interval), key, track as u16)
                     })
                     .collect();
-                apply_preview(s, d, ghost, false);
+                if !new_ghost.is_empty() {
+                    s.preview.append_ghost(new_ghost, false);
+                    d.brush_ghost_len = d.cells.len();
+                } else if s.preview.selected {
+                    s.preview.append_ghost(Vec::new(), false);
+                }
             } else {
                 s.preview.clear();
+                d.brush_ghost_len = 0;
             }
         }
         kind::SEL_GATE => {
