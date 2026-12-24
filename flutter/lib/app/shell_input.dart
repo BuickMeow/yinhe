@@ -183,7 +183,9 @@ mixin _ShellInput on _ShellBase {
     _pinchRebase = false;
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
     _gestureEditing = false;
-    if (d.pointerCount == 1) {
+    // 本序列已经出现过多指：一指先抬起后，Scale 会以剩余单指重新 Start。
+    // 这条剩余手指只能继续平移视口，不能重新进入铅笔/刷子/选框编辑。
+    if (d.pointerCount == 1 && _maxActivePointers < 2) {
       // 用按下点判定（scale 起手点已经被第一次移动带偏）。
       // 选择层优先：选框控制点 → 选框内部 → 音符边缘/中部。
       // 橡皮不抢音符移动，交给 editBegin 拖动擦除。
@@ -287,6 +289,13 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleScaleEnd(ScaleEndDetails d) {
     _wake();
+    // 两指→一指时 Flutter 会先发一次 ScaleEnd 再用余指重新 Start。
+    // 这不是整个手势结束：不能提交编辑，也不能按中途速度启动惯性。
+    if (_activePointers.isNotEmpty) {
+      _pinchRebase = true;
+      _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
+      return;
+    }
     final wasEditing = _gestureEditing || _gestureWasEditing;
     if (_gestureEditing) {
       _finishEditGesture(_lastFocal, moved: _gestureMoved || _lpMoved);
