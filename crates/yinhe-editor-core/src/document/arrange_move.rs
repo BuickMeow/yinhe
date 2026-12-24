@@ -938,6 +938,54 @@ mod tests {
         assert!(ticks.contains(&(2, 300)), "id2 应留在 300，实际 {ticks:?}");
     }
 
+    /// 回归：AR 矩形选区跨轨拖动后撤销，不得带走落点轨上的旁观音符。
+    #[test]
+    fn undo_rect_arrange_move_keeps_neighbor() {
+        let mut doc = make_doc_tracks(2);
+        add(&mut doc, 100, 200, 60); // A track0（选中）
+        doc.add_note(
+            1,
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 60,
+                velocity: 100,
+            },
+        ); // B track1 落点旁观音符（不在选区）
+        doc.edit.selected.add_rect_track(100, 201, 60, 60, 0, 0);
+        doc.edit.allow_overlapping_notes = true;
+
+        let before = doc.capture_snapshot();
+        let action = doc.move_selected_arrange(0, 1).expect("应产生 undo");
+        doc.push_undo(action, "arrange", before);
+        let entries = |doc: &Document| -> Vec<(u16, u32)> {
+            let mut v: Vec<(u16, u32)> = (0..=yinhe_types::MAX_KEY)
+                .flat_map(|k| {
+                    doc.data.model.notes[k as usize]
+                        .iter()
+                        .map(move |n| (n.track, n.start_tick))
+                })
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            entries(&doc),
+            vec![(1, 100), (1, 100)],
+            "A 搬到 track1 与 B 同轨"
+        );
+
+        assert!(doc.undo());
+        assert_eq!(
+            entries(&doc),
+            vec![(0, 100), (1, 100)],
+            "撤销只把 A 搬回 track0，不能带走 B"
+        );
+        assert!(doc.redo());
+        assert_eq!(entries(&doc), vec![(1, 100), (1, 100)]);
+    }
+
     /// 多轨测试文档（track_visible 长度与轨道数一致）。
     fn make_doc_tracks(n: usize) -> Document {
         let mut doc = make_doc();
