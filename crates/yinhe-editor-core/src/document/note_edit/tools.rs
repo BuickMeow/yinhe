@@ -80,7 +80,9 @@ impl Document {
     ///   `Off` / 0 间隔无网格可切，返回 `None`；
     /// - 只切选框与音符的交集区段：框外的音符头/尾保留；
     /// - 切点 = 落在 `[t0, t1]` 且严格处于音符内部的量化网格点；
-    /// - 作用域与其它 PR 编辑一致：`track_selected`（空 = 全部）∩ PR 可见轨。
+    /// - 作用域与 PR 选区一致：以 `edit.selected` 为准（成员态按 id，
+    ///   矩形态按 rect + 轨道范围 + 属性筛选），再叠加 PR 轨道可见性；
+    ///   `track_selected` 不再参与，避免残留值切错轨。
     ///
     /// 返回副本制 undo（before = 原音符，after = 各段）。
     pub fn split_selection_by_grid(&mut self) -> Option<UndoAction> {
@@ -95,6 +97,8 @@ impl Document {
     fn split_selection_by_grid_in(&mut self, arrangement: bool) -> Option<UndoAction> {
         let ppq = self.data.model.meta.ppq;
         let (sig_num, sig_den) = self.data.model.tempo_map.time_sig_default;
+        let selection = self.edit.selected.clone();
+        let track_selected = self.edit.track_selected.clone();
         // AR 只画小节/拍线，Auto 不解析到 1/16 以下；PR 则有更细的网格。
         let (interval, rects, visible) = if arrangement {
             let interval = self
@@ -136,12 +140,10 @@ impl Document {
                     true,
                 )
                 .tick_interval(ppq);
-            let rects: Vec<(f64, f64, u8, u8, u16, u16)> = self
-                .edit
-                .sel_rect
+            let rects: Vec<(f64, f64, u8, u8, u16, u16)> = selection
                 .rects
                 .iter()
-                .map(|&(t0, t1, k0, k1)| (t0, t1, k0, k1, 0, u16::MAX))
+                .map(|&(t0, t1, k0, k1, tr_lo, tr_hi)| (t0 as f64, t1 as f64, k0, k1, tr_lo, tr_hi))
                 .collect();
             (interval, rects, &self.edit.track_pianoroll_visible)
         };
@@ -152,7 +154,6 @@ impl Document {
         let mut before: Vec<(yinhe_types::Note, u8)> = Vec::new();
         let mut after: Vec<(yinhe_types::Note, u8)> = Vec::new();
         {
-            let selected = &self.edit.track_selected;
             let model = Arc::make_mut(&mut self.data.model);
             for &(t0f, t1f, key_lo, key_hi, track_lo, track_hi) in &rects {
                 let t0 = t0f.max(0.0) as u32;
@@ -169,10 +170,12 @@ impl Document {
                                 && n.end_tick > t0
                                 && track >= track_lo
                                 && track <= track_hi
-                                && (arrangement
-                                    || selected.is_empty()
-                                    || selected.contains(&n.track))
-                                && visible.get(n.track as usize).copied().unwrap_or(true)
+                                && if arrangement {
+                                    track_selected.is_empty() || track_selected.contains(&track)
+                                } else {
+                                    selection.accepts_note(n, key)
+                                }
+                                && visible.get(track as usize).copied().unwrap_or(true)
                                 && !grid_cuts_in_note(n, t0, t1, interval).is_empty()
                         })
                     };

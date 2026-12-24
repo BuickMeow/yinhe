@@ -103,6 +103,15 @@ fn split_selection_by_grid_cuts_inside_box_only() {
     doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Absolute(480);
     doc.add_note(0, ev(0, 960, 62)); // 跨框边界的长音
     doc.add_note(0, ev(100, 300, 64)); // 不跨任何网格点
+    // 明确选择跨框长音 k62；选框 [480,960) 提供切点窗口。
+    let long_id = doc.data.model.notes[62]
+        .iter()
+        .find(|n| n.start_tick == 0)
+        .unwrap()
+        .id;
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(480, 960, 60, 64, 0, 0);
+    doc.edit.selected.set_members([long_id]);
     doc.edit.sel_rect.rects = vec![(480.0, 960.0, 60, 64)];
 
     let before_snap = doc.capture_snapshot();
@@ -145,6 +154,10 @@ fn split_selection_by_grid_multi_segments() {
     let mut doc = make_doc_with_note(); // k60 [100,200)
     doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Absolute(120);
     doc.add_note(0, ev(0, 600, 62));
+    let long_id = doc.data.model.notes[62][0].id;
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(120, 480, 62, 62, 0, 0);
+    doc.edit.selected.set_members([long_id]);
     doc.edit.sel_rect.rects = vec![(120.0, 480.0, 62, 62)];
     // 切点：240, 360, 480 → [0,240) 跨框左界？不对：切点含框边界 120 吗？
     // 120 在音符内部 (0<120<600) 且 t0<=120<=t1 → 是切点；
@@ -168,6 +181,50 @@ fn split_selection_by_grid_multi_segments() {
         }
         other => panic!("期望副本制 Notes，实际 {other:?}"),
     }
+}
+
+/// 网格切割尊重 Selection：成员外的同轨长音、其它轨音符不切；
+/// 残留的 track_selected 也不能把切割转移到别的轨道。
+#[test]
+fn split_selection_by_grid_respects_members_and_track_scope() {
+    let mut doc = make_doc_tracks(2);
+    doc.add_note(0, ev(100, 600, 60)); // 同轨同起点未选长音
+    doc.add_note(1, ev(100, 600, 60)); // 另一轨音符
+    let selected_id = doc.data.model.notes[60]
+        .iter()
+        .find(|n| n.track == 0 && n.end_tick == 200)
+        .unwrap()
+        .id;
+    doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Absolute(120);
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(100, 201, 60, 60, 0, 0);
+    doc.edit.selected.set_members([selected_id]);
+    doc.edit.sel_rect.rects = vec![(100.0, 600.0, 60, 60)];
+    doc.edit.track_selected.insert(1); // 陈旧/残留
+
+    doc.split_selection_by_grid().expect("选中音符应被切");
+    let mut track0: Vec<(u32, u32)> = doc.data.model.notes[60]
+        .iter()
+        .filter(|n| n.track == 0)
+        .map(|n| (n.start_tick, n.end_tick))
+        .collect();
+    let mut track1: Vec<(u32, u32)> = doc.data.model.notes[60]
+        .iter()
+        .filter(|n| n.track == 1)
+        .map(|n| (n.start_tick, n.end_tick))
+        .collect();
+    track0.sort_unstable();
+    track1.sort_unstable();
+    assert_eq!(
+        track0,
+        vec![(100, 120), (100, 600), (120, 200)],
+        "只切选中音符，同轨未选长音保持原样"
+    );
+    assert_eq!(
+        track1,
+        vec![(100, 600)],
+        "残留 track_selected 不得切到其它轨"
+    );
 }
 
 /// AR 网格切割：用 AR 选框（tick × track 行）和 AR 量化，而不是 PR 量化。
@@ -203,18 +260,16 @@ fn split_selection_by_grid_arrangement_respects_ar_visibility() {
 fn split_selection_by_grid_returns_none_when_scope_blocks() {
     let mut doc = make_doc_with_note();
     doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Absolute(480);
-    assert!(doc.split_selection_by_grid().is_none(), "无选框");
+    doc.edit.selected.clear();
+    assert!(doc.split_selection_by_grid().is_none(), "无选区");
 
-    // 框与 k60 [100,200) 相交且含切点 120（边界）。
+    // 选区与 k60 [100,200) 相交且含切点 120（边界）。
+    doc.edit.selected.add_rect_track(120, 480, 60, 60, 0, 0);
     doc.edit.sel_rect.rects = vec![(120.0, 480.0, 60, 60)];
     doc.edit.track_pianoroll_visible = vec![false];
     assert!(doc.split_selection_by_grid().is_none(), "不可见轨不切");
 
     doc.edit.track_pianoroll_visible = vec![true];
-    doc.edit.track_selected.insert(5);
-    assert!(doc.split_selection_by_grid().is_none(), "选中其他轨时不切");
-
-    doc.edit.track_selected.clear();
     doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Absolute(0);
     assert!(doc.split_selection_by_grid().is_none(), "interval 0 不切");
     doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Off;
@@ -240,6 +295,8 @@ fn split_selection_by_grid_resolves_auto_quantize() {
     // 放一条横跨 8 个网格点的长音，框住整条 → 应切成 8 段。
     let span = interval * 8;
     doc.add_note(0, ev(0, span, 62));
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(0, span, 62, 62, 0, 0);
     doc.edit.sel_rect.rects = vec![(0.0, span as f64, 62, 62)];
     doc.split_selection_by_grid().expect("Auto 解析后应能切");
     let starts: Vec<u32> = doc.data.model.notes[62]
