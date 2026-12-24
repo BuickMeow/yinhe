@@ -38,12 +38,16 @@ class EventRowsBar extends StatefulWidget {
     required this.loop,
     required this.data,
     required this.visibleKinds,
+    this.onLoopChanged,
   });
 
   final ValueNotifier<List<double>> snap;
   final ValueNotifier<LoopState> loop;
   final EventRowsData data;
   final List<String> visibleKinds;
+
+  /// LOOP 行拖动改区间后通知壳层唤醒渲染/更新行高。
+  final VoidCallback? onLoopChanged;
 
   @override
   State<EventRowsBar> createState() => _EventRowsBarState();
@@ -185,6 +189,7 @@ class _EventRowsBarState extends State<EventRowsBar> {
       return;
     }
     widget.loop.value = LoopState(enabled: true, start: start, end: end);
+    widget.onLoopChanged?.call();
   }
 
   void _endDrag() {

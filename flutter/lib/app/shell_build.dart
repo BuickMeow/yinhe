@@ -214,6 +214,7 @@ mixin _ShellBuild on _ShellBase {
         }
         if (_showSettings) {
           setState(() => _showSettings = false);
+          _wake();
         } else if (_viewMode == kViewPianoroll) {
           _setView(kViewArrangement);
         } else {
@@ -541,6 +542,10 @@ mixin _ShellBuild on _ShellBase {
                                               data: _eventRowsData,
                                               visibleKinds:
                                                   _visibleEventRowKinds,
+                                              onLoopChanged: () {
+                                                setState(() {});
+                                                _wake();
+                                              },
                                             ),
                                           ),
                                           Positioned(
@@ -780,6 +785,7 @@ mixin _ShellBuild on _ShellBase {
                                                       automationType:
                                                           _automationType,
                                                       onReload: _loadAutomation,
+                                                      onNeedsFrame: _wake,
                                                       textureId: _amTextureId,
                                                       pencilActive:
                                                           _tool == 2 ||
@@ -864,7 +870,10 @@ mixin _ShellBuild on _ShellBase {
                       SettingsView(
                         revision: _sfRevision,
                         onPickSoundFont: _pickSoundFont,
-                        onBack: () => setState(() => _showSettings = false),
+                        onBack: () {
+                          setState(() => _showSettings = false);
+                          _wake();
+                        },
                       ),
                     // 统一长任务进度：底部一条，IgnorePointer 不拦手势。
                     Positioned(
@@ -1013,6 +1022,7 @@ mixin _ShellBuild on _ShellBase {
       onDeselect: () {
         rust.clearSelection();
         setState(() => _amDeselectTick++);
+        _wake();
       },
       keyCount: _keyCount,
       onKeyCount: _setKeyCount,
@@ -1042,6 +1052,8 @@ mixin _ShellBuild on _ShellBase {
       _loadAutomation();
       _loadVelocity();
     }
+    // 空闲停帧时切轨也要重画当前轨高亮/过滤与 AM 目标。
+    _wake();
   }
 
   /// 设置 PR 的“其他轨道”显示方式：彩色 / 黑白 / 只显示当前轨。
@@ -1055,6 +1067,7 @@ mixin _ShellBuild on _ShellBase {
     });
     rust.setDisplayTrack(_displayTrack);
     rust.setGrayOtherTracks(_grayOtherTracks ? 1 : 0);
+    _wake();
   }
 
   /// 「显示其他轨道（彩色）」：已选中时关闭，否则切到彩色。

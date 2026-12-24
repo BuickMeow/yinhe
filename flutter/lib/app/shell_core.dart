@@ -688,12 +688,14 @@ mixin _ShellCore on _ShellBase {
   void _toggleLoop() {
     rust.loopToggle();
     setState(() => _loop.value = _readLoop());
+    _wake();
   }
 
   /// EVENT 菜单直接设置循环开关。
   void _setLoopEnabled(bool enabled) {
     rust.loopSetEnabled(enabled ? 1 : 0);
     setState(() => _loop.value = _readLoop());
+    _wake();
   }
 
   /// 从视图快照同步 PR 音域键数（88/128/256）；无效值保持当前。

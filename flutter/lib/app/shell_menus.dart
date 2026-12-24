@@ -347,6 +347,8 @@ mixin _ShellMenus on _ShellBase {
     _selectEditTrack(track);
     _setView(kViewPianoroll);
     rust.jumpToEvent(tick);
+    // 已在 PR 时 _setView 早退，跳转本身也需要唤醒渲染滚动后的视口。
+    _wake();
   }
 
   /// 删除音轨（连同音符；一步一 undo）。已经过二次确认。

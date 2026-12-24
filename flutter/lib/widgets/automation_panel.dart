@@ -41,6 +41,7 @@ class AutomationPanel extends StatefulWidget {
     required this.formatTick,
     required this.automationType,
     required this.onReload,
+    this.onNeedsFrame,
     required this.textureId,
     required this.pencilActive,
     required this.deselectTick,
@@ -76,6 +77,9 @@ class AutomationPanel extends StatefulWidget {
   /// 当前自动化类型同步给顶部栏按钮。
   final ValueNotifier<String> automationType;
   final VoidCallback onReload;
+
+  /// 面板状态（lane/尺寸/可见性）变化后请求壳层唤醒一帧。
+  final VoidCallback? onNeedsFrame;
 
   /// AM wgpu 独立纹理 ID；null = 尚未创建（退回 Flutter 绘制）。
   final int? textureId;
@@ -307,6 +311,8 @@ class _AutomationPanelState extends State<AutomationPanel>
     _amLane = lane;
     // 移动端默认显示锚点圆点（不再只在铅笔工具下显示）。
     rust.setAutomationPanel(w, h, visible ? 1 : 0, track, lane, 1);
+    // 空闲时切换 lane 不会自己出帧；面板目标/尺寸已写入 Rust，必须唤醒重绘。
+    widget.onNeedsFrame?.call();
   }
 
   /// 把拖动预览推给 wgpu ghost 层；空 map 清除 ghost。

@@ -29,6 +29,7 @@ mixin _ShellTransport on _ShellBase {
       return;
     }
     setState(() => _autoLanes = lanes);
+    _wake();
   }
 
   /// 可见窗口变化后延迟重载力度条，避免滚动时每帧扫音符。
