@@ -45,8 +45,10 @@ export class YinheSurfacePlugin implements MethodCallHandler {
   private mainEntry: SurfaceTextureEntry | null = null;
   private amEntry: SurfaceTextureEntry | null = null;
 
-  /** 当前工程的保存位置（name → uri），用于「保存」直接覆盖。 */
+  /** 当前工程的保存位置（projectPath → uri），按工程身份路径索引。 */
   private projectUris: Map<string, string> = new Map();
+  /** 每次导出/保存使用独立暂存文件，取消或重试互不覆盖。 */
+  private tempSeq: number = 0;
 
   constructor(engine: FlutterEngine, context: common.UIAbilityContext) {
     this.engine = engine;
@@ -105,33 +107,41 @@ export class YinheSurfacePlugin implements MethodCallHandler {
         break;
       case 'exportTempPath': {
         const ext = (call.argument('ext') as string | null) ?? '';
-        const name = ext.length === 0 ? 'export.yin' : `export_tmp.${ext}`;
-        result.success(`${this.context.filesDir}/${name}`);
+        result.success(this.nextTempPath(ext));
         break;
       }
       case 'saveProject': {
         const name = (call.argument('name') as string | null) ?? 'Untitled';
         const saveAs = (call.argument('saveAs') as boolean | null) ?? false;
-        this.saveProject(name, saveAs, result);
+        const projectPath = (call.argument('projectPath') as string | null) ?? '';
+        const tempPathArg = call.argument('tempPath') as string | null;
+        const requestId =
+          ((call.argument('requestId') as number | null) ?? 0);
+        const tempPath = tempPathArg !== null && tempPathArg.length > 0
+          ? tempPathArg
+          : this.nextTempPath('');
+        // 与 Android/iOS 一致：立即完成 MethodChannel 调用，结果通过事件回传。
+        this.saveProject(name, saveAs, projectPath, tempPath, requestId);
+        result.success(null);
         break;
       }
       case 'openSavePicker': {
         const name = (call.argument('name') as string | null) ?? 'Untitled';
-        this.saveProject(name, true, result);
+        this.saveProject(name, true, '', this.nextTempPath(''), 0);
+        result.success(null);
         break;
       }
       case 'saveExport': {
         const name = (call.argument('name') as string | null) ?? 'export';
         const ext = (call.argument('ext') as string | null) ?? '';
-        this.saveExport(name, ext, result);
+        const tempPath = call.argument('tempPath') as string | null;
+        this.saveExport(name, ext, tempPath, result);
         break;
       }
       case 'rememberProject': {
-        const name = call.argument('name') as string | null;
-        if (name !== null && name.length > 0) {
-          // 最近列表恢复：只记录名字，真正覆盖保存仍走「另存为」。
-          this.projectUris.delete(name);
-        }
+        const path = (call.argument('path') as string | null)
+          ?? (call.argument('name') as string | null) ?? '';
+        this.rememberProject(path);
         result.success(null);
         break;
       }
@@ -254,39 +264,84 @@ export class YinheSurfacePlugin implements MethodCallHandler {
     return exts.includes(name.substring(dot + 1).toLowerCase());
   }
 
-  private async saveProject(name: string, saveAs: boolean, result: MethodResult): Promise<void> {
-    const tempPath = `${this.context.filesDir}/export.yin`;
+  private nextTempPath(ext: string): string {
+    this.tempSeq += 1;
+    const id = `${Date.now()}_${this.tempSeq}`;
+    const file = ext.length === 0
+      ? `export_${id}.yin`
+      : `export_tmp_${id}.${ext}`;
+    return `${this.context.filesDir}/${file}`;
+  }
+
+  private rememberProject(path: string): void {
+    // 工程身份按 projectPath 索引；切换/新建只影响以后首次保存的路径选择，
+    // 不删除旧工程已记住的保存目标（另存为/回到旧工程仍可覆盖原位置）。
+    if (path.length > 0 && !this.projectUris.has(path)) {
+      console.info('[yinhe] 工程无显式保存目标，首次保存将重新选择位置');
+    }
+  }
+
+  private sendProjectSaveEvent(
+    method: string,
+    requestId: number,
+    value: string,
+    newPath: string = ''
+  ): void {
+    const payload: Map<string, Object> = new Map();
+    payload.set('requestId', requestId);
+    payload.set('value', value);
+    if (newPath.length > 0) {
+      payload.set('newPath', newPath);
+    }
+    this.channel.invokeMethod(method, payload, null);
+  }
+
+  private async saveProject(
+    name: string,
+    saveAs: boolean,
+    projectPath: string,
+    tempPath: string,
+    requestId: number
+  ): Promise<void> {
     const fileName = name.endsWith('.yin') ? name : `${name}.yin`;
     try {
-      if (!saveAs) {
-        const known = this.projectUris.get(name);
+      if (!saveAs && projectPath.length > 0) {
+        const known = this.projectUris.get(projectPath);
         if (known !== undefined) {
           await this.copyToUri(tempPath, known, 'saveProject', fileName);
-          this.channel.invokeMethod('onProjectSaved', 'ok', null);
-          result.success(null);
+          // 私有身份副本保持最新，最近列表重新打开不会读到旧内容。
+          await this.copyChunked(
+            tempPath, projectPath,
+            fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC,
+            'saveProject', fileName, false);
+          this.sendProjectSaveEvent(
+            'onProjectSaved', requestId, 'ok', projectPath);
           return;
         }
       }
       const uri = await this.saveFile(fileName);
       if (uri === null) {
-        this.channel.invokeMethod('onProjectSaveCancelled', 'cancel', null);
-        result.success(null);
+        this.sendProjectSaveEvent('onProjectSaveCancelled', requestId, 'cancel');
         return;
       }
       await this.copyToUri(tempPath, uri, 'saveProject', fileName);
-      this.projectUris.set(name, uri);
-      this.channel.invokeMethod('onProjectSaved', 'ok', null);
-      result.success(null);
+      // 唯一暂存文件本身就是新工程私有身份副本（与 Android 新身份含义一致）。
+      this.projectUris.set(tempPath, uri);
+      this.sendProjectSaveEvent('onProjectSaved', requestId, 'ok', tempPath);
     } catch (e) {
-      this.channel.invokeMethod('onProjectSaveFailed', `${e}`, null);
-      result.error('save_failed', `${e}`, null);
+      this.sendProjectSaveEvent('onProjectSaveFailed', requestId, `${e}`);
     }
   }
 
-  private async saveExport(name: string, ext: string, result: MethodResult): Promise<void> {
-    const tempPath = ext.length === 0
-      ? `${this.context.filesDir}/export.yin`
-      : `${this.context.filesDir}/export_tmp.${ext}`;
+  private async saveExport(
+    name: string,
+    ext: string,
+    tempPathArg: string | null,
+    result: MethodResult
+  ): Promise<void> {
+    const tempPath = tempPathArg !== null && tempPathArg.length > 0
+      ? tempPathArg
+      : this.nextTempPath(ext);
     try {
       const fileName = ext.length === 0
         ? name
@@ -364,7 +419,12 @@ export class YinheSurfacePlugin implements MethodCallHandler {
    * `destMode` 决定是新建沙箱文件还是覆盖用户选中的目标。
    */
   private async copyChunked(
-    src: string, dest: string, destMode: number, kind: string, name: string
+    src: string,
+    dest: string,
+    destMode: number,
+    kind: string,
+    name: string,
+    report: boolean = true
   ): Promise<void> {
     const srcFile = await fs.open(src, fs.OpenMode.READ_ONLY);
     try {
@@ -374,7 +434,9 @@ export class YinheSurfacePlugin implements MethodCallHandler {
       } catch (e) {
         total = -1;
       }
-      this.emitCopyStart(kind, name, total);
+      if (report) {
+        this.emitCopyStart(kind, name, total);
+      }
       const dstFile = await fs.open(dest, destMode);
       try {
         const buffer = new ArrayBuffer(COPY_CHUNK_SIZE);
@@ -390,13 +452,13 @@ export class YinheSurfacePlugin implements MethodCallHandler {
           await fs.write(dstFile.fd, buffer, options);
           done += readLength;
           const now = Date.now();
-          if (now - lastReport >= COPY_PROGRESS_INTERVAL_MS) {
+          if (report && now - lastReport >= COPY_PROGRESS_INTERVAL_MS) {
             lastReport = now;
             reported = done;
             this.emitCopyProgress(kind, name, total, done);
           }
         }
-        if (done !== reported) {
+        if (report && done !== reported) {
           this.emitCopyProgress(kind, name, total, done);
         }
       } finally {
